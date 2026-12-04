@@ -6,10 +6,12 @@ use crate::candidatas::{Tolerancias, Triangulo, medir, separar_corpos, transform
 /// Mede cada nó com malha (a malha levada ao espaço global, em mm), conferindo antes o
 /// limite de triângulos somados.
 ///
-/// Para cada nó: [`transformar`] com a matriz global e `mm_por_unidade`, [`medir`] na
-/// malha inteira (vai para [`No::candidata`]) e [`separar_corpos`]; se houver dois ou
-/// mais corpos, [`medir`] em cada um (vai para [`No::corpos`]). Os triângulos de um nó
-/// com mais de um corpo contam duas vezes no limite `max_triangulos_medidos`.
+/// Para cada nó: [`transformar`] com a matriz global e `mm_por_unidade` e
+/// [`separar_corpos`]. Com um corpo só, [`medir`] na malha inteira vai para
+/// [`No::candidata`]. Com dois ou mais corpos, [`No::candidata`] fica `None` (a
+/// medição da malha inteira não vale para uma montagem) e [`medir`] em cada corpo vai
+/// para [`No::corpos`]. Os triângulos de um nó com mais de um corpo contam duas vezes
+/// no limite `max_triangulos_medidos`.
 pub(crate) fn medir_nos(
     nos: &mut [No],
     malhas: &[Malha],
@@ -43,12 +45,14 @@ fn medir_nos_com(
             continue;
         };
         let em_mm = transformar(&malha.triangulos, &no.matriz_global, mm_por_unidade);
-        no.candidata = medir(&em_mm, &opcoes.tolerancias);
         no.corpos.clear();
         let grupos = separar(&em_mm, &opcoes.tolerancias);
         if grupos.len() < 2 {
+            no.candidata = medir(&em_mm, &opcoes.tolerancias);
             continue;
         }
+        // Com vários corpos a malha inteira não é uma peça: só valem os corpos.
+        no.candidata = None;
         // Os triângulos dos corpos são medidos de novo: contam mais uma vez.
         let em_corpos: usize = grupos.iter().map(Vec::len).sum();
         total = total.saturating_add(em_corpos);
@@ -183,6 +187,17 @@ mod testes {
             [b.comprimento_mm, b.largura_mm, b.espessura_mm],
             [500.0, 300.0, 15.0]
         );
+    }
+
+    #[test]
+    fn com_dois_corpos_a_candidata_do_no_e_vazia_mesmo_que_a_malha_inteira_passe() {
+        // Uma caixa só que a separação (de mentira) parte ao meio: `medir` na malha
+        // inteira daria uma chapa, mas com dois corpos a medição inteira não vale.
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [no_com_malha(0)];
+        medir_nos_com(&mut nos, &malhas, 1.0, &Opcoes::default(), dois_corpos).unwrap();
+        assert_eq!(nos[0].corpos.len(), 2);
+        assert!(nos[0].candidata.is_none());
     }
 
     #[test]

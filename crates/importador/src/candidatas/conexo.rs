@@ -2,6 +2,7 @@
 
 use super::grade::Grade;
 use super::preparo::lado_da_grade;
+use super::solda::soldar;
 use super::vetor::{Vetor3, celula, distancia2, vizinhas_proximas};
 use super::{Tol, Util};
 
@@ -66,6 +67,35 @@ pub(super) fn corpo_unico(uteis: &[Util<'_>], tol: &Tol) -> bool {
 
     let raiz = achar(&mut pai, 0);
     (0..vertices.len()).all(|i| achar(&mut pai, i) == raiz)
+}
+
+/// `true` se nenhuma aresta (par de vértices soldados) é usada por mais de 2 triângulos.
+///
+/// Uma chapa não tem contato com outra peça nem faces sobrepostas: aresta com 3 ou
+/// mais triângulos quer dizer duas peças fundidas (ou faces repetidas com outra
+/// triangulação), e a medição da malha inteira seria de outra coisa (por exemplo,
+/// duas chapas coplanares encostadas viram uma de comprimento somado).
+///
+/// As lascas ficam de fora da conta: são triângulos finos de T-junção, que repetem
+/// arestas de triângulos vizinhos sem haver sobreposição de peças. Triângulo com dois
+/// vértices soldados no mesmo é degenerado e também não conta.
+pub(super) fn arestas_com_no_maximo_dois_triangulos(uteis: &[Util<'_>], tol: &Tol) -> bool {
+    let faces: Vec<&Util<'_>> = uteis.iter().filter(|u| !u.lasca).collect();
+    let cantos: Vec<Vetor3> = faces.iter().flat_map(|u| u.tri.posicoes).collect();
+    let (ids, _) = soldar(&cantos, tol);
+    let mut arestas: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
+    for v in ids.chunks_exact(3) {
+        if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
+            continue;
+        }
+        for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+            arestas.push((a.min(b), a.max(b)));
+        }
+    }
+    arestas.sort_unstable();
+    arestas
+        .chunk_by(|x, y| x == y)
+        .all(|grupo| grupo.len() <= 2)
 }
 
 #[cfg(test)]

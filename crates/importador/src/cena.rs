@@ -19,8 +19,10 @@
 //! Um móvel que vem como um objeto só (uma malha com vários painéis) é separado em
 //! corpos soltos por [`crate::candidatas::separar_corpos`], e cada corpo é medido.
 //! [`No::corpos`] fica vazio quando a malha é um corpo só (nesse caso [`No::candidata`]
-//! já é a medição do corpo). Com dois ou mais corpos, traz todos, em ordem do menor
-//! índice de triângulo, e [`No::candidata`] continua sendo a medição da malha inteira.
+//! é a medição do corpo). Com dois ou mais corpos, traz todos, em ordem do menor índice
+//! de triângulo, e [`No::candidata`] é `None`: a medição da malha inteira não vale para
+//! uma montagem (duas chapas encostadas e coplanares, por exemplo, dariam uma chapa
+//! só, de comprimento somado). Os corpos que são chapas trazem a sua candidata.
 
 mod erro;
 pub(crate) mod matriz;
@@ -92,7 +94,7 @@ pub struct Limites {
     /// Máximo de triângulos somados em todas as medições, isto é, a soma, por nó com
     /// malha, dos triângulos da malha (uma malha usada por 10 nós conta 10 vezes). Os
     /// triângulos de um nó com mais de um corpo solto contam duas vezes (na medição da
-    /// malha inteira e na dos corpos). Padrão: 20 milhões.
+    /// malha inteira do nó e na dos corpos). Padrão: 20 milhões.
     pub max_triangulos_medidos: usize,
 }
 
@@ -187,11 +189,14 @@ pub struct No {
     pub malha: Option<usize>,
     /// Dados extras do nó.
     pub extras: Option<Value>,
-    /// Medição de chapa da malha inteira do nó já na posição global, em milímetros.
-    /// `None` se o nó não tem malha ou se a malha não é uma candidata a chapa.
+    /// Medição de chapa da malha do nó já na posição global, em milímetros, quando a
+    /// malha é um corpo só. `None` se o nó não tem malha, se a malha não é uma
+    /// candidata a chapa ou se ela tem dois ou mais corpos soltos (então a medição da
+    /// malha inteira não vale e as candidatas estão em [`No::corpos`]).
     pub candidata: Option<Candidata>,
-    /// Corpos soltos da malha, quando são dois ou mais; vazio quando a malha é um
-    /// corpo só (ou não há malha). Em ordem do menor índice de triângulo.
+    /// Corpos soltos da malha, quando são dois ou mais, cada um com a sua candidata;
+    /// vazio quando a malha é um corpo só (ou não há malha), caso em que
+    /// [`No::candidata`] é a medição. Em ordem do menor índice de triângulo.
     pub corpos: Vec<Corpo>,
 }
 

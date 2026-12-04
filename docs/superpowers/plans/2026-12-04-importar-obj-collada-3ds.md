@@ -52,8 +52,8 @@ pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena>;
 pub mod matriz { IDENTIDADE, multiplicar, finita, de_trs, ... }   // movido de gltf/matriz.rs, pub(crate)
 ```
 
-- Matrizes 4x4 em coluna-maior, como hoje. `No::corpos`: vazio quando a malha é um corpo só; com dois ou mais corpos, traz todos (candidata ou não), em ordem do menor índice de triângulo. `No::candidata` continua sendo a medição da malha inteira.
-- Medição (`medir_nos`, comum a todos os formatos): `transformar(malha, matriz_global, cena.mm_por_unidade)`, `medir` na malha inteira; depois `candidatas::separar_corpos`; se houver 2 ou mais corpos, `medir` em cada um. Os triângulos de nó com mais de um corpo contam duas vezes em `max_triangulos_medidos`.
+- Matrizes 4x4 em coluna-maior, como hoje. `No::corpos`: vazio quando a malha é um corpo só; com dois ou mais corpos, traz todos (candidata ou não), em ordem do menor índice de triângulo. `No::candidata` é `None` (a medição da malha inteira não vale para uma montagem; cada corpo traz a sua candidata). Com um corpo só, `corpos` fica vazio e `No::candidata` é a medição.
+- Medição (`medir_nos`, comum a todos os formatos): `transformar(malha, matriz_global, cena.mm_por_unidade)`, `candidatas::separar_corpos`; com 1 corpo, `medir` na malha inteira (vai para `No::candidata`); com 2 ou mais corpos, `No::candidata = None` e `medir` em cada um. Os triângulos de nó com mais de um corpo contam duas vezes em `max_triangulos_medidos`.
 - `gltf` continua exportando `Cena, No, Malha, Material, Opcoes, Limites, ler_glb` (`pub use crate::cena::...`). `ErroGltf` fica como está e ganha `impl From<ErroCena>` (mapeando para as variantes de mesmo nome que já tem).
 
 ### `src/recursos.rs` (módulo público `importador::recursos`)

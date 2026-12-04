@@ -25,9 +25,6 @@ pub const DISTANCIA_MAXIMA: f64 = 10_000_000.0;
 pub const GRAUS_POR_PIXEL: f64 = 0.4;
 /// Fator de distância por passo de roda (0,85 = 15% mais perto a cada passo).
 pub const FATOR_POR_PASSO: f64 = 0.85;
-/// Distância base (mm) usada para andar para a frente, passo a passo, quando a câmera já está
-/// na [`DISTANCIA_MINIMA`] e a roda continua aproximando.
-pub const PASSO_DE_PASSAGEM: f64 = 500.0;
 
 /// Perspectiva ou paralela.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,17 +159,27 @@ impl Camera {
     /// Aproxima (`passos` > 0) ou afasta (`passos` < 0). Com `cursor_ndc` (x e y de −1 a 1,
     /// y para cima) o ponto do plano do alvo sob o cursor fica parado na tela.
     ///
-    /// **Não trava no alvo.** Quando a distância já está em [`DISTANCIA_MINIMA`] e a roda pede
-    /// mais, o alvo anda para a frente ao longo da direção de visão (como atravessar o plano
-    /// do alvo): `PASSO_DE_PASSAGEM` por passo, e a distância fica no mínimo.
+    /// **Perspectiva: não trava no alvo.** Quando a distância já está em [`DISTANCIA_MINIMA`]
+    /// e a roda pede mais, o alvo anda para a frente ao longo da direção de visão (como
+    /// atravessar o plano do alvo). O avanço total do olho é o mesmo de um zoom sem limite,
+    /// `antiga · (1 − FATOR_POR_PASSO^passos)`: a parte que a distância absorve até o mínimo
+    /// mais a que sobra e anda o alvo. Por isso o passo é proporcional e contínuo (perto do
+    /// mínimo, 15% da distância por passo, sem salto).
+    ///
+    /// **Paralela: só a escala muda.** A imagem não depende da distância, só da altura
+    /// visível, então andar o alvo para a frente não mostraria nada e o tiraria da obra sem
+    /// a pessoa perceber. No mínimo o zoom para; o alvo só anda no plano, para manter o ponto
+    /// sob o cursor parado.
     pub fn aproximar(&mut self, passos: f64, cursor_ndc: Option<(f64, f64)>, aspecto: f64) {
         let antiga = self.distancia;
         let desejada = antiga * FATOR_POR_PASSO.powf(passos);
         let nova = desejada.clamp(DISTANCIA_MINIMA, DISTANCIA_MAXIMA);
-        // Quanto do pedido sobrou depois de chegar ao mínimo: atravessa o plano do alvo.
-        let passagem = if passos > 0.0 && desejada < DISTANCIA_MINIMA {
-            let pedido = antiga.max(PASSO_DE_PASSAGEM) * (1.0 - FATOR_POR_PASSO.powf(passos));
-            (pedido - (antiga - nova)).max(0.0)
+        // Quanto do avanço pedido sobrou depois de chegar ao mínimo.
+        let passagem = if passos > 0.0
+            && desejada < DISTANCIA_MINIMA
+            && self.projecao == TipoProjecao::Perspectiva
+        {
+            (antiga * (1.0 - FATOR_POR_PASSO.powf(passos)) - (antiga - nova)).max(0.0)
         } else {
             0.0
         };
@@ -403,24 +410,22 @@ mod testes {
     }
 
     #[test]
-    fn aproximar_no_minimo_atravessa_o_plano_do_alvo_em_vez_de_travar() {
-        for proj in [TipoProjecao::Perspectiva, TipoProjecao::Paralela] {
-            for cursor in [None, Some((0.3, -0.2))] {
-                let mut c = Camera::default();
-                c.projecao = proj;
-                c.distancia = DISTANCIA_MINIMA;
-                let (frente, _, _) = c.direcoes();
-                let (olho, alvo) = (c.posicao(), c.alvo);
-                c.aproximar(3.0, cursor, 1.5);
-                assert_eq!(c.distancia, DISTANCIA_MINIMA, "{proj:?}");
-                let andou = subtrair(c.alvo, alvo);
-                assert!(
-                    vista3d::matematica::dot(andou, frente) > 10.0,
-                    "{proj:?} {cursor:?}: o alvo devia andar para a frente ({andou:?})"
-                );
-                // O olho foi junto, para a frente.
-                assert!(vista3d::matematica::dot(subtrair(c.posicao(), olho), frente) > 10.0);
-            }
+    fn aproximar_no_minimo_atravessa_o_plano_do_alvo_na_perspectiva() {
+        for cursor in [None, Some((0.3, -0.2))] {
+            let mut c = Camera::default();
+            c.projecao = TipoProjecao::Perspectiva;
+            c.distancia = DISTANCIA_MINIMA;
+            let (frente, _, _) = c.direcoes();
+            let (olho, alvo) = (c.posicao(), c.alvo);
+            c.aproximar(3.0, cursor, 1.5);
+            assert_eq!(c.distancia, DISTANCIA_MINIMA);
+            let andou = subtrair(c.alvo, alvo);
+            assert!(
+                vista3d::matematica::dot(andou, frente) > 3.0,
+                "{cursor:?}: o alvo devia andar para a frente ({andou:?})"
+            );
+            // O olho foi junto, para a frente.
+            assert!(vista3d::matematica::dot(subtrair(c.posicao(), olho), frente) > 3.0);
         }
         // Afastar não mexe no alvo.
         let mut c = Camera::default();
@@ -429,6 +434,68 @@ mod testes {
         c.aproximar(-3.0, None, 1.0);
         assert_eq!(c.alvo, alvo);
         assert!(c.distancia > DISTANCIA_MINIMA);
+    }
+
+    #[test]
+    fn aproximar_na_paralela_so_muda_a_escala_e_nao_move_o_alvo() {
+        let mut c = Camera::default();
+        c.projecao = TipoProjecao::Paralela;
+        c.distancia = DISTANCIA_MINIMA;
+        let alvo = c.alvo;
+        // Sem cursor: o alvo não anda, nem em muitas voltas de roda.
+        for _ in 0..50 {
+            c.aproximar(3.0, None, 1.5);
+        }
+        assert_eq!(c.distancia, DISTANCIA_MINIMA);
+        assert_eq!(c.alvo, alvo);
+        // Chegando ao mínimo vindo de longe, o alvo também não anda.
+        let mut c = Camera::default();
+        c.projecao = TipoProjecao::Paralela;
+        c.aproximar(10_000.0, None, 1.0);
+        assert_eq!(c.distancia, DISTANCIA_MINIMA);
+        assert_eq!(c.alvo, Camera::default().alvo);
+        // Com cursor no mínimo: o alvo continua no plano do alvo (nada ao longo da visão).
+        let (frente, _, _) = c.direcoes();
+        c.aproximar(3.0, Some((0.3, -0.2)), 1.5);
+        assert!(
+            vista3d::matematica::dot(subtrair(c.alvo, Camera::default().alvo), frente).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn passo_da_roda_perto_do_minimo_e_continuo_na_perspectiva() {
+        // Avanço do olho ao longo da visão num passo de roda, em função da distância inicial,
+        // atravessando o mínimo: não pode haver salto.
+        let avanco = |d: f64| {
+            let mut c = Camera::default();
+            c.projecao = TipoProjecao::Perspectiva;
+            c.distancia = d;
+            let (frente, _, _) = c.direcoes();
+            let antes = c.posicao();
+            c.aproximar(1.0, None, 1.0);
+            vista3d::matematica::dot(subtrair(c.posicao(), antes), frente)
+        };
+        let mut anterior = avanco(12.0);
+        let mut d = 12.0;
+        while d > DISTANCIA_MINIMA - 1e-12 {
+            d -= 0.05;
+            let atual = avanco(d.max(DISTANCIA_MINIMA));
+            assert!(
+                (atual - anterior).abs() < 0.02,
+                "salto em d = {d}: {anterior} -> {atual}"
+            );
+            anterior = atual;
+        }
+        // No mínimo o passo é 15% da distância, não centenas de mm.
+        let no_minimo = avanco(DISTANCIA_MINIMA);
+        assert!((no_minimo - DISTANCIA_MINIMA * (1.0 - FATOR_POR_PASSO)).abs() < 1e-9);
+        // Em todo o trecho o avanço é 15% da distância (sem degrau na passagem).
+        for d in [10.0, 10.5, 11.0, 11.76, 12.0, 100.0] {
+            assert!(
+                (avanco(d) - d * (1.0 - FATOR_POR_PASSO)).abs() < 1e-9,
+                "d = {d}"
+            );
+        }
     }
 
     #[test]

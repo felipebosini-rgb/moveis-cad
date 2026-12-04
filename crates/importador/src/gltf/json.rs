@@ -1,0 +1,198 @@
+//! Estruturas do JSON do glTF 2.0 (só os campos que a leitura usa).
+//!
+//! Campos desconhecidos são ignorados. Campos obrigatórios que faltam e valores do tipo
+//! errado (inclusive índices negativos) viram [`super::ErroGltf::JsonInvalido`].
+
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Raiz do documento glTF.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Raiz {
+    pub asset: Option<Asset>,
+    pub scene: Option<usize>,
+    pub scenes: Vec<CenaJson>,
+    pub nodes: Vec<NoJson>,
+    pub meshes: Vec<MalhaJson>,
+    pub materials: Vec<MaterialJson>,
+    /// Só a quantidade importa (para conferir o índice da textura).
+    pub textures: Vec<IgnoredAny>,
+    pub accessors: Vec<AcessorJson>,
+    pub buffer_views: Vec<VisaoJson>,
+    pub buffers: Vec<BufferJson>,
+    pub extensions_required: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Asset {
+    pub generator: Option<String>,
+    pub extras: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct CenaJson {
+    pub nodes: Vec<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct NoJson {
+    pub name: Option<String>,
+    pub children: Vec<usize>,
+    pub mesh: Option<usize>,
+    pub matrix: Option<[f64; 16]>,
+    pub translation: Option<[f64; 3]>,
+    pub rotation: Option<[f64; 4]>,
+    pub scale: Option<[f64; 3]>,
+    pub skin: Option<usize>,
+    pub weights: Vec<f64>,
+    pub extensions: Option<Value>,
+    pub extras: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct MalhaJson {
+    pub name: Option<String>,
+    pub primitives: Vec<PrimitivaJson>,
+    pub weights: Vec<f64>,
+    pub extras: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct PrimitivaJson {
+    /// Nome do atributo (`POSITION`, `TEXCOORD_0`...) -> índice do acessor.
+    pub attributes: BTreeMap<String, usize>,
+    pub indices: Option<usize>,
+    pub material: Option<usize>,
+    pub mode: Option<u32>,
+    /// Só importa se existe algum alvo de morfologia (morph target).
+    pub targets: Vec<IgnoredAny>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct MaterialJson {
+    pub name: Option<String>,
+    pub pbr_metallic_roughness: Option<PbrJson>,
+    pub extras: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct PbrJson {
+    pub base_color_factor: Option<[f64; 4]>,
+    pub base_color_texture: Option<TexturaRefJson>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TexturaRefJson {
+    pub index: usize,
+    /// Qual `TEXCOORD_n` a textura usa.
+    #[serde(default)]
+    pub tex_coord: usize,
+    #[serde(default)]
+    pub extensions: Option<Value>,
+}
+
+impl TexturaRefJson {
+    /// As UVs do atributo `TEXCOORD_n` dão a direção certa do veio.
+    ///
+    /// Falso quando a textura tem `KHR_texture_transform` que não seja comprovadamente
+    /// inofensivo: rotação diferente de zero, escala com componente negativa ou
+    /// diferente entre os eixos, `texCoord` sobrescrito ou conteúdo mal formado. Só
+    /// deslocamento (`offset`) e escala positiva igual nos dois eixos mantêm a
+    /// direção em que U cresce.
+    pub fn uvs_sao_confiaveis(&self) -> bool {
+        let Some(transformacao) = self
+            .extensions
+            .as_ref()
+            .and_then(|e| e.get("KHR_texture_transform"))
+        else {
+            return true;
+        };
+        let Some(objeto) = transformacao.as_object() else {
+            return false;
+        };
+        if objeto.contains_key("texCoord") {
+            return false;
+        }
+        let rotacao_nula = objeto
+            .get("rotation")
+            .is_none_or(|r| r.as_f64() == Some(0.0));
+        let escala_uniforme_positiva = objeto.get("scale").is_none_or(|e| {
+            matches!(
+                e.as_array().map(Vec::as_slice),
+                Some([a, b]) if matches!((a.as_f64(), b.as_f64()), (Some(x), Some(y)) if x > 0.0 && x == y)
+            )
+        });
+        rotacao_nula && escala_uniforme_positiva
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AcessorJson {
+    #[serde(default)]
+    pub buffer_view: Option<usize>,
+    #[serde(default)]
+    pub byte_offset: usize,
+    pub component_type: u32,
+    #[serde(default)]
+    pub normalized: bool,
+    pub count: usize,
+    #[serde(rename = "type")]
+    pub tipo: String,
+    #[serde(default)]
+    pub sparse: Option<EsparsoJson>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct EsparsoJson {
+    pub count: usize,
+    pub indices: EsparsoIndicesJson,
+    pub values: EsparsoValoresJson,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EsparsoIndicesJson {
+    pub buffer_view: usize,
+    #[serde(default)]
+    pub byte_offset: usize,
+    pub component_type: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EsparsoValoresJson {
+    pub buffer_view: usize,
+    #[serde(default)]
+    pub byte_offset: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VisaoJson {
+    pub buffer: usize,
+    #[serde(default)]
+    pub byte_offset: usize,
+    pub byte_length: usize,
+    #[serde(default)]
+    pub byte_stride: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BufferJson {
+    pub byte_length: usize,
+    #[serde(default)]
+    pub uri: Option<String>,
+}

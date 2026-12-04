@@ -2,8 +2,10 @@
 //! ezdxf no CI (`tests/auditar_ezdxf.py`).
 //!
 //! Uso: `cargo run -p cad2d --example gravar_referencias -- <saida> [<pasta dos dxf>]`.
-//! A pasta padrão é `crates/cad2d/tests/dxf`. Para cada `x.dxf` grava `<saida>/x.dxf` e
-//! `<saida>/x.dxf.avisos.txt`; sai com erro se algum arquivo não puder ser lido ou gravado.
+//! Sem a pasta, lê `crates/cad2d/tests/dxf` (os de referência do AutoCAD) e
+//! `crates/cad2d/tests/dxf/casos` (os dos casos da especificação de comportamento). Para cada
+//! `x.dxf` grava `<saida>/x.dxf` e `<saida>/x.dxf.avisos.txt`; sai com erro se algum arquivo não
+//! puder ser lido ou gravado.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,25 +18,32 @@ fn main() -> ExitCode {
         eprintln!("uso: gravar_referencias <saida> [<pasta dos dxf>]");
         return ExitCode::from(2);
     };
-    let entrada = args.next().map_or_else(
-        || PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dxf")),
-        PathBuf::from,
-    );
+    let entradas: Vec<PathBuf> = match args.next() {
+        Some(pasta) => vec![PathBuf::from(pasta)],
+        None => vec![
+            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dxf")),
+            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dxf/casos")),
+        ],
+    };
     if let Err(e) = std::fs::create_dir_all(&saida) {
         eprintln!("{}: {e}", saida.display());
         return ExitCode::FAILURE;
     }
-    let mut arquivos: Vec<PathBuf> = match std::fs::read_dir(&entrada) {
-        Ok(lista) => lista
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dxf")))
-            .collect(),
-        Err(e) => {
-            eprintln!("{}: {e}", entrada.display());
-            return ExitCode::FAILURE;
+    let mut arquivos: Vec<PathBuf> = Vec::new();
+    for entrada in &entradas {
+        match std::fs::read_dir(entrada) {
+            Ok(lista) => arquivos.extend(
+                lista
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dxf"))),
+            ),
+            Err(e) => {
+                eprintln!("{}: {e}", entrada.display());
+                return ExitCode::FAILURE;
+            }
         }
-    };
+    }
     arquivos.sort();
     let mut falhas = 0;
     for caminho in &arquivos {

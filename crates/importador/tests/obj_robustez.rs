@@ -188,9 +188,9 @@ fn muitos_objetos_param_no_limite_de_nos() {
 
 #[test]
 fn poligonos_enormes_tem_teto_de_trabalho() {
-    // Um polígono de 100 mil vértices (círculo) é triangulado; muitos deles passam do
+    // Um polígono de 10 mil vértices (círculo, o máximo de uma face) é triangulado; muitos deles passam do
     // teto de trabalho e viram erro em vez de levar minutos.
-    let n = 20_000usize;
+    let n = 10_000usize;
     let mut texto = String::new();
     for i in 0..n {
         let a = i as f64 / n as f64 * std::f64::consts::TAU;

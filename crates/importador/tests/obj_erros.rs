@@ -171,7 +171,7 @@ fn face_com_menos_de_tres_vertices() {
 #[test]
 fn face_com_vertices_demais() {
     let mut texto = String::from("v 0 0 0\nv 1 0 0\nv 1 1 0\nf");
-    for _ in 0..100_001 {
+    for _ in 0..10_001 {
         texto += " 1";
     }
     texto += "\n";
@@ -179,7 +179,7 @@ fn face_com_vertices_demais() {
         erro(&texto),
         ErroObj::FaceGrandeDemais {
             linha: 4,
-            maximo: 100_000
+            maximo: 10_000
         }
     );
 }

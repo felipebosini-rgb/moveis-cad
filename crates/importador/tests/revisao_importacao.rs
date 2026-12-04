@@ -278,3 +278,104 @@ fn separar_corpos_nao_e_quadratico_com_vertices_todos_proximos() {
         "separar_corpos levou {tempo:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Item 4: polígono que se cruza não vira triângulos com área inventada
+// ---------------------------------------------------------------------------
+
+fn obj_com_face(pontos: &[[f64; 3]]) -> Vec<u8> {
+    let mut s = String::new();
+    for p in pontos {
+        s.push_str(&format!("v {} {} {}\n", p[0], p[1], p[2]));
+    }
+    s.push('f');
+    for i in 1..=pontos.len() {
+        s.push_str(&format!(" {i}"));
+    }
+    s.push('\n');
+    s.into_bytes()
+}
+
+fn area_do_triangulo(t: &Triangulo) -> f64 {
+    let [a, b, c] = t.posicoes;
+    norma(cruz(sub(b, a), sub(c, a))) / 2.0
+}
+
+fn area_de_newell(p: &[[f64; 3]]) -> f64 {
+    let mut n = [0.0; 3];
+    for k in 0..p.len() {
+        let c = cruz(p[k], p[(k + 1) % p.len()]);
+        n = [n[0] + c[0], n[1] + c[1], n[2] + c[2]];
+    }
+    norma(n) / 2.0
+}
+
+fn ler_face(pontos: &[[f64; 3]]) -> Option<importador::Cena> {
+    importador::obj::ler_obj(
+        &obj_com_face(pontos),
+        &importador::recursos::SemRecursos,
+        &Opcoes::default(),
+    )
+    .ok()
+}
+
+#[test]
+fn face_obj_que_se_cruza_e_pulada() {
+    let cruzado = [
+        [3.0, 2.0, 0.0],
+        [3.0, 6.0, 0.0],
+        [5.0, 4.0, 0.0],
+        [4.0, 5.0, 0.0],
+        [4.0, 4.0, 0.0],
+        [0.0, 6.0, 0.0],
+    ];
+    let cena = ler_face(&cruzado).expect("o arquivo é lido; só a face é pulada");
+    let triangulos: usize = cena.malhas.iter().map(|m| m.triangulos.len()).sum();
+    assert_eq!(triangulos, 0);
+}
+
+#[test]
+fn face_obj_com_mais_de_dez_mil_vertices_e_recusada_sem_demora() {
+    // Pente com 44 mil vértices (metade deles reflexos): levava 7 s para triangular.
+    let m = 22_000usize;
+    let mut p = vec![[0.0, 0.0, 0.0], [m as f64, 0.0, 0.0]];
+    for i in (0..=m).rev() {
+        p.push([i as f64, if i % 2 == 0 { 10.0 } else { 9.0 }, 0.0]);
+    }
+    let inicio = std::time::Instant::now();
+    let _ = ler_face(&p);
+    assert!(inicio.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn faces_obj_aleatorias_nunca_ganham_area() {
+    // Polígonos pequenos com vértices numa grade 7 x 7, simples ou não: quando a face
+    // é aceita, a soma das áreas dos triângulos é a área do polígono.
+    let mut estado = 99u64;
+    let mut r = move || {
+        estado = estado
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((estado >> 11) % 7) as f64
+    };
+    for _ in 0..30_000 {
+        let n = 4 + (r() as usize % 4);
+        let p: Vec<[f64; 3]> = (0..n).map(|_| [r(), r(), 0.0]).collect();
+        let alvo = area_de_newell(&p);
+        if alvo < 1e-9 {
+            continue;
+        }
+        let Some(cena) = ler_face(&p) else { continue };
+        let soma: f64 = cena
+            .malhas
+            .iter()
+            .flat_map(|m| &m.triangulos)
+            .map(area_do_triangulo)
+            .sum();
+        // Pode ser pulada (soma 0); aceita, a área tem de bater com a do polígono.
+        assert!(
+            soma == 0.0 || (soma - alvo).abs() <= 1e-9 * alvo.max(1.0),
+            "polígono {p:?}: soma {soma}, área {alvo}"
+        );
+    }
+}

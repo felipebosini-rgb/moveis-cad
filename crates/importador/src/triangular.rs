@@ -12,11 +12,16 @@
 //! - Polígono que dá voltas (a soma dos giros não é uma volta completa) ou em que não
 //!   se acha orelha é [`ErroPoligono::NaoSimples`]; o leitor pula a face em vez de
 //!   inventar geometria.
+//! - Polígono que se cruza mas dá uma volta só passa por essas checagens; por isso, no
+//!   fim, a soma das áreas dos triângulos (no plano de projeção, com tolerância
+//!   relativa de 1e-9) precisa bater com a área do polígono (a de Newell, projetada).
+//!   Se não bate, os triângulos se sobrepõem e o resultado é
+//!   [`ErroPoligono::NaoSimples`].
 //! - Custo O(n²) no pior caso, com um teto de trabalho que o garante; `n` acima de
-//!   [`MAX_VERTICES`] é recusado.
+//!   [`MAX_VERTICES`] (10 mil: faces de móvel não chegam perto) é recusado.
 
 /// Máximo de vértices de uma face; acima disso o polígono é recusado.
-pub(crate) const MAX_VERTICES: usize = 100_000;
+pub(crate) const MAX_VERTICES: usize = 10_000;
 
 /// Por que o polígono não pôde ser triangulado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,11 +35,15 @@ pub(crate) enum ErroPoligono {
 /// Tolerância relativa (ao quadrado do tamanho do polígono) para "colinear".
 const TOLERANCIA_RELATIVA: f64 = 1e-14;
 
+/// Tolerância relativa entre a soma das áreas dos triângulos e a área do polígono.
+const TOLERANCIA_AREA: f64 = 1e-9;
+
 /// Corte de orelhas no plano do polígono (normal de Newell).
 ///
 /// Devolve triângulos como índices em `pontos`, mantendo o sentido do polígono (um
 /// polígono anti-horário dá triângulos anti-horários, e vice-versa). A soma das áreas
-/// dos triângulos é a área do polígono.
+/// dos triângulos é a área do polígono (conferida; se não bate, é
+/// [`ErroPoligono::NaoSimples`]).
 pub(crate) fn triangular(pontos: &[[f64; 3]]) -> Result<Vec<[usize; 3]>, ErroPoligono> {
     if pontos.len() < 3 {
         return Err(ErroPoligono::Degenerado);
@@ -114,7 +123,27 @@ pub(crate) fn triangular(pontos: &[[f64; 3]]) -> Result<Vec<[usize; 3]>, ErroPol
     if n == 3 {
         return Ok(vec![[indices[0], indices[1], indices[2]]]);
     }
-    cortar_orelhas(&p2, &indices, sentido, eps)
+    let triangulos = cortar_orelhas(&p2, &indices, sentido, eps)?;
+    // Polígono que se cruza pode passar pela checagem dos giros e pelo corte de
+    // orelhas, mas aí os triângulos se sobrepõem e a soma das áreas passa da área do
+    // polígono: recusa. A conta é no plano de projeção (como a área de Newell, sem
+    // depender de o polígono ser perfeitamente plano).
+    let area_poligono = normal[eixo].abs() / 2.0;
+    let area_triangulos: f64 = triangulos
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| {
+                let p = relativo(i);
+                [p[u], p[v]]
+            });
+            sentido * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+        })
+        .sum();
+    let diferenca = (area_triangulos - area_poligono).abs();
+    if diferenca.is_nan() || diferenca > TOLERANCIA_AREA * area_poligono + eps {
+        return Err(ErroPoligono::NaoSimples);
+    }
+    Ok(triangulos)
 }
 
 /// Produto vetorial 2D de `(b - a)` por `(c - b)`: o giro em `b`.
@@ -459,7 +488,7 @@ mod testes {
     }
 
     #[test]
-    fn convexo_de_cem_mil_vertices() {
+    fn convexo_no_maximo_de_vertices() {
         let n = MAX_VERTICES;
         let pontos: Vec<[f64; 3]> = (0..n)
             .map(|i| {
@@ -472,9 +501,46 @@ mod testes {
     }
 
     #[test]
-    fn mais_de_cem_mil_vertices_e_recusado() {
+    fn acima_do_maximo_de_vertices_e_recusado() {
         let pontos = vec![p3(0.0, 0.0); MAX_VERTICES + 1];
         assert_eq!(triangular(&pontos), Err(ErroPoligono::NaoSimples));
+    }
+
+    #[test]
+    fn o_maximo_de_vertices_e_dez_mil() {
+        assert_eq!(MAX_VERTICES, 10_000);
+    }
+
+    #[test]
+    fn poligono_que_se_cruza_nao_inventa_area() {
+        // Dá uma volta só (passa na checagem dos giros), mas se cruza: os triângulos
+        // somavam 6,5 contra a área de 2,5 do polígono.
+        let cruzado = [
+            p3(3.0, 2.0),
+            p3(3.0, 6.0),
+            p3(5.0, 4.0),
+            p3(4.0, 5.0),
+            p3(4.0, 4.0),
+            p3(0.0, 6.0),
+        ];
+        assert_eq!(triangular(&cruzado), Err(ErroPoligono::NaoSimples));
+        assert_eq!(
+            triangular(&reverso(&cruzado)),
+            Err(ErroPoligono::NaoSimples)
+        );
+    }
+
+    #[test]
+    fn poligono_levemente_nao_plano_ainda_triangula() {
+        // Quadrilátero com um canto 0,5 mm fora do plano (empenado): a área projetada
+        // continua batendo.
+        let pontos = [
+            [0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0],
+            [100.0, 100.0, 0.5],
+            [0.0, 100.0, 0.0],
+        ];
+        assert_eq!(triangular(&pontos).unwrap().len(), 2);
     }
 
     #[test]

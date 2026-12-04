@@ -401,9 +401,22 @@
           "alvo": {
             "tipo": "ferragem",
             "valor": {
-              "no": 5,
-              "papel": {
-                "tipo": "porta"
+              "tipo": "dobradica",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_esquerda"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 5,
+                  "papel": {
+                    "tipo": "porta"
+                  },
+                  "indice": 0
+                }
               },
               "indice": 0
             }
@@ -417,9 +430,22 @@
           "alvo": {
             "tipo": "ferragem",
             "valor": {
-              "no": 5,
-              "papel": {
-                "tipo": "porta"
+              "tipo": "dobradica",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_esquerda"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 5,
+                  "papel": {
+                    "tipo": "porta"
+                  },
+                  "indice": 0
+                }
               },
               "indice": 0
             }
@@ -710,19 +736,33 @@
       "origem": {
         "tipo": "gerada",
         "chave": {
-          "no": 5,
-          "papel": {
-            "tipo": "porta"
+          "tipo": "dobradica",
+          "chapas": {
+            "primeira": {
+              "no": 0,
+              "papel": {
+                "tipo": "lateral_esquerda"
+              },
+              "indice": 0
+            },
+            "segunda": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
           },
           "indice": 0
         }
       },
       "chapas": [
-        "00000000-0000-0000-0000-00000000002a",
-        "00000000-0000-0000-0000-000000000029"
+        "00000000-0000-0000-0000-000000000029",
+        "00000000-0000-0000-0000-00000000002a"
       ],
       "posicao": 100.0,
       "afastamento": 22.5,
+      "comprimento_nominal": null,
       "etiquetas": []
     }
   },

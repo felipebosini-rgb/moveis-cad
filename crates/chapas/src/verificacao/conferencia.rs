@@ -1,4 +1,6 @@
-//! As duas funções de entrada: [`verificar_com`] e [`verificar_moveis_com`].
+//! As funções de entrada: [`verificar`] e [`verificar_moveis`] (contexto padrão, com a
+//! previsão de chaves do motor) e [`verificar_com`] e [`verificar_moveis_com`] (contexto dado
+//! por quem chama, por exemplo com as revisões do catálogo da empresa).
 
 use modelo::{Id, Movel, Projeto};
 
@@ -9,6 +11,24 @@ use super::{
     atravessam, corredicas, dobradicas, ferragens, fitas, fundo, furos, informacoes,
     limites_da_peca, orfaos, pecas, portas, prateleiras, sobreposicao,
 };
+use crate::motor::PrevisaoDoMotor;
+
+/// Verifica o projeto inteiro com o contexto padrão: a previsão de chaves do motor
+/// ([`PrevisaoDoMotor`]), sem catálogo da empresa (a informação de revisão antiga não é
+/// avaliada) e a versão atual do motor. Mesmas garantias de [`verificar_com`].
+pub fn verificar(projeto: &Projeto) -> Vec<Achado> {
+    verificar_com(projeto, &contexto_padrao())
+}
+
+/// Verifica só os móveis dados, com o contexto padrão de [`verificar`]. Mesmas garantias de
+/// [`verificar_moveis_com`].
+pub fn verificar_moveis(projeto: &Projeto, moveis: &[Id<Movel>]) -> Vec<Achado> {
+    verificar_moveis_com(projeto, moveis, &contexto_padrao())
+}
+
+fn contexto_padrao() -> Contexto<'static> {
+    Contexto::novo().com_previsao(&PrevisaoDoMotor)
+}
 
 /// Verifica o projeto inteiro. Função pura: o mesmo projeto e o mesmo contexto dão sempre a
 /// mesma lista, ordenada por (móvel, código, objetos).

@@ -207,16 +207,43 @@ pub fn rasgo(
 
 const ID_Y_RASGO: f64 = 538.75;
 
+/// Chave de ferragem de teste: a chave da chapa dada, como ferragem de uma chapa só do
+/// tipo dado e com o mesmo índice.
+pub fn chave_ferragem(tipo: TipoFerragem, chave: Chave) -> ChaveFerragem {
+    let indice = chave.indice;
+    ChaveFerragem::de_uma_chapa(tipo, chave, indice)
+}
+
+/// O tipo de ferragem gerada de cada item do catálogo de teste.
+fn tipo_do_item(item: u128) -> TipoFerragem {
+    match item {
+        MINIFIX => TipoFerragem::Minifix,
+        CAVILHA => TipoFerragem::Cavilha,
+        DOBRADICA => TipoFerragem::Dobradica,
+        CORREDICA => TipoFerragem::Corredica,
+        SUPORTE => TipoFerragem::Suporte,
+        _ => TipoFerragem::Puxador,
+    }
+}
+
+/// Dobradiça `n` da porta, como o motor grava: a lateral (calço) primeiro, a porta (caneco)
+/// depois.
 fn dobradica_aplicada(n: u32, posicao: f64) -> FerragemAplicada {
     FerragemAplicada {
         movel: id(MOVEL),
         item: id(DOBRADICA),
         origem: Origem::Gerada {
-            chave: Chave::nova(1, Papel::Porta, n as u16),
+            chave: ChaveFerragem::juncao(
+                TipoFerragem::Dobradica,
+                Chave::nova(0, Papel::LateralEsquerda, 0),
+                Chave::nova(1, Papel::Porta, 0),
+                n as u16,
+            ),
         },
-        chapas: vec![id(PORTA), id(LATERAL_ESQ)],
+        chapas: vec![id(LATERAL_ESQ), id(PORTA)],
         posicao: mm(posicao),
         afastamento: None,
+        comprimento_nominal: None,
         etiquetas: vec![],
     }
 }
@@ -465,17 +492,20 @@ impl Cenario {
         self.ferragens.get_mut(&n).expect("ferragem do cenário")
     }
 
-    /// Acrescenta uma ferragem ao cenário.
+    /// Acrescenta uma ferragem ao cenário (a chave vira [`chave_ferragem`] do tipo do item).
     pub fn adicionar_ferragem(&mut self, n: u128, item: u128, chapas: &[u128], chave: Chave) {
         self.ferragens.insert(
             n,
             FerragemAplicada {
                 movel: id(MOVEL),
                 item: id(item),
-                origem: Origem::Gerada { chave },
+                origem: Origem::Gerada {
+                    chave: chave_ferragem(tipo_do_item(item), chave),
+                },
                 chapas: chapas.iter().map(|c| id(*c)).collect(),
                 posicao: Medida::ZERO,
                 afastamento: None,
+                comprimento_nominal: None,
                 etiquetas: vec![],
             },
         );

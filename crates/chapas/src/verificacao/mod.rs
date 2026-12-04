@@ -7,8 +7,10 @@
 //!
 //! # Uso
 //!
-//! - [`verificar_com`]: projeto inteiro. [`verificar_moveis_com`]: só os móveis dados.
-//!   Ambas são funções puras e determinísticas (mesma entrada, mesma lista, ordenada por
+//! - [`verificar`]: projeto inteiro. [`verificar_moveis`]: só os móveis dados. Usam o contexto
+//!   padrão, com a previsão de chaves do motor ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor)).
+//! - [`verificar_com`] e [`verificar_moveis_com`]: o mesmo com o [`Contexto`] dado por quem
+//!   chama (por exemplo, com as revisões do catálogo da empresa). Todas são funções puras e determinísticas (mesma entrada, mesma lista, ordenada por
 //!   móvel, código e objetos) e nunca entram em pânico.
 //! - [`moveis_afetados`]: dado o [`Registro`](modelo::Registro) de uma transação, os móveis
 //!   que precisam ser conferidos de novo.
@@ -77,11 +79,11 @@ mod impressao;
 mod informacoes;
 mod limites_da_peca;
 mod orfaos;
-mod pecas;
+pub(crate) mod pecas;
 mod portas;
 mod prateleiras;
 mod saida;
-mod sobreposicao;
+pub(crate) mod sobreposicao;
 mod texto;
 mod uso;
 mod vista;
@@ -91,6 +93,6 @@ pub use achado::{
     aviso_aceito_de, pendentes_de_ciencia, pode_exportar,
 };
 pub use afetados::moveis_afetados;
-pub use conferencia::{verificar_com, verificar_moveis_com};
+pub use conferencia::{verificar, verificar_com, verificar_moveis, verificar_moveis_com};
 pub use furos::SOBRA_MINIMA_DE_CADA_LADO;
 pub use impressao::fnv1a_64;

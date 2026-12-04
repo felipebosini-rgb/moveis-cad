@@ -178,7 +178,31 @@ fn variantes_de_enums() {
             chave: Chave::nova(1, p, 0),
         });
     }
-    ida_e_volta(&Origem::Manual);
+    ida_e_volta(&Origem::<Chave>::Manual);
+    ida_e_volta(&Origem::<ChaveFerragem>::Manual);
+    for tipo in [
+        TipoFerragem::Minifix,
+        TipoFerragem::Cavilha,
+        TipoFerragem::Parafuso,
+        TipoFerragem::Dobradica,
+        TipoFerragem::Corredica,
+        TipoFerragem::Suporte,
+        TipoFerragem::Puxador,
+    ] {
+        let juncao = ChaveFerragem::juncao(
+            tipo,
+            Chave::nova(0, Papel::LateralDireita, 0),
+            Chave::nova(3, Papel::Outro("Nicho".into()), 1),
+            2,
+        );
+        ida_e_volta(&juncao);
+        ida_e_volta(&Origem::Gerada { chave: juncao });
+        ida_e_volta(&Alvo::Ferragem(ChaveFerragem::de_uma_chapa(
+            tipo,
+            Chave::nova(2, Papel::Porta, 1),
+            0,
+        )));
+    }
     for f in [Fundo::Sobreposto, PadraoConstrutivo::default().fundo] {
         ida_e_volta(&f);
     }
@@ -296,6 +320,29 @@ fn formato_do_json_legivel() {
         "00000000-0000-0000-0000-000000000032"
     );
     assert_eq!(v["fitas"]["c1"], serde_json::Value::Null);
+
+    // A chave da ferragem é estrutura própria, legível, sem texto codificado.
+    let v = serde_json::to_value(dobradica_aplicada()).unwrap();
+    assert_eq!(
+        v["origem"],
+        serde_json::json!({
+            "tipo": "gerada",
+            "chave": {
+                "tipo": "dobradica",
+                "chapas": {
+                    "primeira": {"no": 0, "papel": {"tipo": "lateral_esquerda"}, "indice": 0},
+                    "segunda": {"no": 5, "papel": {"tipo": "porta"}, "indice": 0}
+                },
+                "indice": 0
+            }
+        })
+    );
+    assert_eq!(v["comprimento_nominal"], serde_json::Value::Null);
+    let puxador = ChaveFerragem::de_uma_chapa(TipoFerragem::Puxador, chave_porta(), 0);
+    let v = serde_json::to_value(Alvo::Ferragem(puxador)).unwrap();
+    assert_eq!(v["tipo"], "ferragem");
+    assert_eq!(v["valor"]["tipo"], "puxador");
+    assert_eq!(v["valor"]["chapas"]["segunda"], serde_json::Value::Null);
 
     let v = serde_json::to_value(aviso()).unwrap();
     assert_eq!(v["impressao"], (u64::MAX - 5).to_string());

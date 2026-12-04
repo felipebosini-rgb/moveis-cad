@@ -549,7 +549,7 @@ fn ch016_rotacao_fora_de_90_graus_nao_e_avaliada() {
 fn ajuste_em(chave: Chave, ferragem: bool, mudanca: Mudanca) -> Ajuste {
     Ajuste {
         alvo: if ferragem {
-            Alvo::Ferragem(chave)
+            Alvo::Ferragem(chave_ferragem(TipoFerragem::Dobradica, chave))
         } else {
             Alvo::Chapa(chave)
         },
@@ -569,8 +569,14 @@ fn previsao_da_receita() -> PrevisaoFalsa {
         p.chapas.insert(Chave::nova(0, papel, 0));
     }
     p.chapas.insert(Chave::nova(1, Papel::Porta, 0));
-    p.ferragens.insert(Chave::nova(1, Papel::Porta, 0));
-    p.ferragens.insert(Chave::nova(1, Papel::Porta, 1));
+    p.ferragens.insert(chave_ferragem(
+        TipoFerragem::Dobradica,
+        Chave::nova(1, Papel::Porta, 0),
+    ));
+    p.ferragens.insert(chave_ferragem(
+        TipoFerragem::Dobradica,
+        Chave::nova(1, Papel::Porta, 1),
+    ));
     PrevisaoFalsa(Some(p))
 }
 

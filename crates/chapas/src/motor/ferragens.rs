@@ -4,20 +4,22 @@
 //!
 //! **Desvio de colisão.** Cada ferragem é calculada na posição da regra e conferida contra o
 //! que já ocupa as chapas (os rasgos do fundo e as ferragens de prioridade maior ou já
-//! colocadas): se algum furo dela colide com outro, ou sai da peça, ela desliza ao longo da
-//! junção pelo passo de 32 mm (+32, −32, +64, −64... até [`MAX_PASSOS_DESVIO`] passos). Sem
+//! colocadas): se algum furo dela colide com outro (a mesma conta de sobreposição da
+//! verificação `CH003`), ou sai da peça, ela desliza ao longo da junção pelo passo de 32 mm
+//! (+32, −32, +64, −64... até [`MAX_PASSOS_DESVIO`] passos), primeiro para o lado do meio da
+//! peça: a dobradiça de cima e a coluna de suporte do fundo tentam antes recuar (−32, +32...),
+//! para não irem parar rente à borda. Sem
 //! solução, a ferragem não é colocada e o motor relata a pendência (decisão do programador:
 //! assim nunca sai furo sobreposto nem fora da peça; a verificação acusa a falta, por
 //! exemplo "porta com menos dobradiças que a tabela pede").
 //!
 //! **Posições** (propostas do programador onde a especificação não diz):
 //!
-//! - minifix: quantidade pela tabela da regra conforme o comprimento da junção, primeira e
-//!   última a `distancia_extremas` das pontas; junção curta demais para duas leva uma no
-//!   meio;
-//! - cavilha: uma por minifix, a `distancia_do_minifix` dele, do lado do meio da junção;
-//!   junção só de cavilha ou só de parafuso usa as posições do minifix (da regra do minifix
-//!   do padrão, ou a regra de valores iniciais);
+//! - minifix e cavilha: quantidade e posição conforme o comprimento da junção, pela regra
+//!   descrita no [módulo arranjo](crate::motor::arranjo) (a da especificação na junção comprida;
+//!   par centralizado ou só um minifix na junção curta); junção só de cavilha ou só de
+//!   parafuso usa a quantidade e as extremas da regra do minifix do padrão (ou a de valores
+//!   iniciais). O desvio de colisão só tenta posições que respeitam as margens da junção;
 //! - dobradiça: quantidade pela tabela de altura da porta, extremas a 100 das pontas;
 //! - corrediça: primeiro furo a 37 da frente da lateral da gaveta;
 //! - suporte: coluna da frente a `distancia_frente` da frente da lateral, coluna do fundo a
@@ -29,13 +31,14 @@
 use std::collections::BTreeMap;
 
 use modelo::{
-    Chave, Id, ItemFerragem, JuncaoCaixa, Medida, OrigemUsinagem, PadraoConstrutivo, RegraFuracao,
-    RegraMinifix, Usinagem,
+    Alvo, Chave, ChaveFerragem, Id, ItemFerragem, JuncaoCaixa, Medida, OrigemUsinagem,
+    PadraoConstrutivo, RegraFuracao, RegraMinifix, Usinagem,
 };
 
 use crate::catalogo::Catalogo;
 use crate::geometria::{ChapaNoEspaco, Eixo};
 use crate::medidas::{arredondar, distribuir, metade};
+use crate::motor::arranjo;
 use crate::motor::chaves::{TipoFerragem, chave_ferragem, indice};
 use crate::motor::intencao::{AlvoPuxador, Intencao, LadoDobradica};
 use crate::pendencia::{CodigoPendencia, Pendencia};
@@ -48,7 +51,7 @@ pub const MAX_PASSOS_DESVIO: i32 = 8;
 /// Uma ferragem planejada (ainda sem identificador).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plano {
-    pub chave: Chave,
+    pub chave: ChaveFerragem,
     pub item: Id<ItemFerragem>,
     /// Chaves das chapas, na ordem da regra.
     pub chapas: Vec<Chave>,
@@ -58,6 +61,8 @@ pub(crate) struct Plano {
     pub faixa: Option<(Medida, Medida)>,
     /// Eixo da posição, conhecido depois que a regra foi calculada.
     pub eixo: Option<Eixo>,
+    /// Comprimento nominal (corrediça), gravado na ferragem aplicada.
+    pub comprimento_nominal: Option<Medida>,
 }
 
 pub(crate) struct Planejador<'a> {
@@ -69,18 +74,49 @@ pub(crate) struct Planejador<'a> {
     pub pendencias: Vec<Pendencia>,
 }
 
+/// Uma junção borda-face em planejamento: as chapas (A recebe, B chega), o comprimento do
+/// contato e a distância da cavilha ao minifix.
+struct JuncaoPlanejada<'c> {
+    a: &'c Chave,
+    b: &'c Chave,
+    comprimento: Medida,
+    distancia: Medida,
+}
+
+/// Só as posições candidatas que respeitam a margem nas duas pontas da junção (ver
+/// [`arranjo`]).
+fn nas_margens(cands: Vec<Medida>, comprimento: Medida, margem: Medida) -> Vec<Medida> {
+    cands
+        .into_iter()
+        .filter(|p| arranjo::dentro_das_margens(*p, comprimento, margem))
+        .collect()
+}
+
 /// As posições candidatas do desvio, a começar pela da regra.
 fn candidatos(p0: Medida) -> Vec<Medida> {
+    candidatos_rumo(p0, true)
+}
+
+/// As posições candidatas do desvio, tentando primeiro o sentido dado (`true` = posição
+/// maior) em cada passo.
+fn candidatos_rumo(p0: Medida, primeiro_para_mais: bool) -> Vec<Medida> {
+    let s = if primeiro_para_mais { 1 } else { -1 };
     let mut v = vec![p0];
     for k in 1..=MAX_PASSOS_DESVIO {
-        v.push(p0 + PASSO_SISTEMA_32 * k);
-        v.push(p0 - PASSO_SISTEMA_32 * k);
+        v.push(p0 + PASSO_SISTEMA_32 * (k * s));
+        v.push(p0 - PASSO_SISTEMA_32 * (k * s));
     }
     v
 }
 
+/// As candidatas que deslizam primeiro para o meio de um comprimento: a ferragem perto do
+/// fim tenta antes recuar, para não ir parar rente à borda.
+fn candidatos_ao_meio(p0: Medida, comprimento: Medida) -> Vec<Medida> {
+    candidatos_rumo(p0, p0 * 2 <= comprimento)
+}
+
 impl<'a> Planejador<'a> {
-    fn pendencia(&mut self, codigo: CodigoPendencia, chave: Option<Chave>, msg: String) {
+    fn pendencia(&mut self, codigo: CodigoPendencia, chave: Option<impl Into<Alvo>>, msg: String) {
         let p = Pendencia::nova(codigo, chave, msg);
         if !self.pendencias.contains(&p) {
             self.pendencias.push(p);
@@ -103,7 +139,8 @@ impl<'a> Planejador<'a> {
                     lateral,
                     gaveta,
                     item,
-                } => self.corredica(lateral, gaveta, *item),
+                    comprimento,
+                } => self.corredica(lateral, gaveta, *item, *comprimento),
                 Intencao::Suporte {
                     lateral,
                     prateleira,
@@ -127,7 +164,7 @@ impl<'a> Planejador<'a> {
         let Some(id) = item else {
             self.pendencia(
                 CodigoPendencia::ItemAusente,
-                None,
+                None::<Alvo>,
                 format!("o padrão construtivo não indica o item de {nome}; essa ferragem não foi colocada"),
             );
             return None;
@@ -202,7 +239,7 @@ impl<'a> Planejador<'a> {
         }
         let (p, calc) = match escolhido {
             Some(e) => e,
-            None if calculou => {
+            None if calculou || candidatos.is_empty() => {
                 self.pendencia(
                     CodigoPendencia::ColisaoSemSolucao,
                     Some(plano.chave.clone()),
@@ -233,7 +270,7 @@ impl<'a> Planejador<'a> {
         Some(p)
     }
 
-    fn plano(&self, chave: Chave, item: Id<ItemFerragem>, chapas: Vec<Chave>) -> Plano {
+    fn plano(&self, chave: ChaveFerragem, item: Id<ItemFerragem>, chapas: Vec<Chave>) -> Plano {
         Plano {
             chave,
             item,
@@ -242,6 +279,7 @@ impl<'a> Planejador<'a> {
             afastamento: None,
             faixa: None,
             eixo: None,
+            comprimento_nominal: None,
         }
     }
 
@@ -262,6 +300,7 @@ impl<'a> Planejador<'a> {
         };
         let comp = j.comprimento();
         let itens = self.padrao.itens;
+        let dist_min = self.padrao.limites.distancia_minima_furo_borda;
         let e_minifix = |r: &RegraFuracao| matches!(r, RegraFuracao::Minifix(_));
         // Regra de distribuição: a do minifix do padrão, ou a de valores iniciais.
         let distribuicao = match itens.minifix.and_then(|id| self.catalogo.item(id)) {
@@ -271,12 +310,15 @@ impl<'a> Planejador<'a> {
             },
             None => RegraMinifix::default(),
         };
-        let posicoes = |r: &RegraMinifix| {
-            distribuir(
-                comp,
-                r.quantidade.quantidade_para(comp).unwrap_or(0),
-                r.distancia_extremas,
-            )
+        let curta = |s: &mut Self| {
+            s.pendencia(
+                CodigoPendencia::JuncaoCurta,
+                Some(b.clone()),
+                format!(
+                    "a junção com {a} tem {comp}, curta demais para uma ferragem longe das \
+                     pontas; a junção ficou sem ferragem"
+                ),
+            );
         };
         match self.padrao.juncao {
             JuncaoCaixa::MinifixCavilha => {
@@ -294,27 +336,36 @@ impl<'a> Planejador<'a> {
                     |r| matches!(r, RegraFuracao::Cavilha(_)),
                     Some(b),
                 );
-                for (i, p) in posicoes(rm).into_iter().enumerate() {
-                    let chave = chave_ferragem(TipoFerragem::Minifix, b, Some(a), indice(i));
-                    let plano = self.plano(chave, id_m, vec![a.clone(), b.clone()]);
-                    let final_ = self.colocar(plano, &regra_m, candidatos(p));
-                    let (Some(pf), Some((id_c, regra_c))) = (final_, &cavilha) else {
-                        continue;
-                    };
-                    let RegraFuracao::Cavilha(rc) = regra_c else {
-                        continue;
-                    };
-                    let d = rc.distancia_do_minifix;
-                    // Para o lado do meio da junção.
-                    let sinal = if pf * 2 <= comp { 1 } else { -1 };
-                    let base = pf + d * sinal;
-                    let mut cands = vec![base, pf - d * sinal];
-                    cands.extend(candidatos(base).into_iter().skip(1));
-                    let chave = chave_ferragem(TipoFerragem::Cavilha, b, Some(a), indice(i));
-                    let plano = self.plano(chave, *id_c, vec![a.clone(), b.clone()]);
-                    let regra_c = regra_c.clone();
-                    self.colocar(plano, &regra_c, cands);
-                }
+                let margem_m = arranjo::margem(dist_min, arranjo::maior_diametro(&regra_m));
+                let margem_c = cavilha
+                    .as_ref()
+                    .map(|(_, r)| arranjo::margem(dist_min, arranjo::maior_diametro(r)));
+                let distancia = match &cavilha {
+                    Some((_, RegraFuracao::Cavilha(rc))) => rc.distancia_do_minifix,
+                    _ => PASSO_SISTEMA_32,
+                };
+                let opcoes = arranjo::minifix_cavilha(
+                    comp,
+                    rm.quantidade.quantidade_para(comp).unwrap_or(0),
+                    rm.distancia_extremas,
+                    distancia,
+                    margem_m,
+                    margem_c,
+                );
+                let juncao = JuncaoPlanejada {
+                    a,
+                    b,
+                    comprimento: comp,
+                    distancia,
+                };
+                let minifix = (id_m, &regra_m, margem_m);
+                let cavilha = cavilha
+                    .as_ref()
+                    .zip(margem_c)
+                    .map(|((id, r), m)| (*id, r, m));
+                self.melhor_arranjo(&opcoes, curta, |s, opcao| {
+                    s.colocar_minifix_cavilha(&juncao, opcao, minifix, cavilha)
+                });
             }
             JuncaoCaixa::Cavilha | JuncaoCaixa::Parafuso => {
                 let (tipo, item, nome, certo): (_, _, _, fn(&RegraFuracao) -> bool) =
@@ -330,13 +381,91 @@ impl<'a> Planejador<'a> {
                 let Some((id, regra)) = self.regra_do_item(item, nome, certo, Some(b)) else {
                     return;
                 };
-                for (i, p) in posicoes(&distribuicao).into_iter().enumerate() {
-                    let chave = chave_ferragem(tipo, b, Some(a), indice(i));
-                    let plano = self.plano(chave, id, vec![a.clone(), b.clone()]);
-                    self.colocar(plano, &regra, candidatos(p));
-                }
+                let margem = arranjo::margem(dist_min, arranjo::maior_diametro(&regra));
+                let distancia = match &regra {
+                    RegraFuracao::Cavilha(rc) => rc.distancia_do_minifix,
+                    _ => PASSO_SISTEMA_32,
+                };
+                let opcoes = arranjo::uma_ferragem(
+                    comp,
+                    distribuicao.quantidade.quantidade_para(comp).unwrap_or(0),
+                    distribuicao.distancia_extremas,
+                    distancia,
+                    margem,
+                );
+                self.melhor_arranjo(&opcoes, curta, |s, opcao| {
+                    let mut todas = true;
+                    for (i, p) in opcao.iter().enumerate() {
+                        let chave = chave_ferragem(tipo, b, Some(a), indice(i));
+                        let plano = s.plano(chave, id, vec![a.clone(), b.clone()]);
+                        let cands = nas_margens(candidatos(*p), comp, margem);
+                        todas &= s.colocar(plano, &regra, cands).is_some();
+                    }
+                    todas
+                });
             }
         }
+    }
+
+    /// Tenta os arranjos na ordem e fica com o primeiro em que todas as ferragens acham lugar;
+    /// se nenhum acha, refaz o primeiro (com as pendências dele). Sem arranjo, `curta`.
+    fn melhor_arranjo<T>(
+        &mut self,
+        opcoes: &[T],
+        curta: impl FnOnce(&mut Self),
+        mut colocar: impl FnMut(&mut Self, &T) -> bool,
+    ) {
+        let Some(primeira) = opcoes.first() else {
+            curta(self);
+            return;
+        };
+        for opcao in opcoes {
+            let (planos, ocupacao, pendencias) = (
+                self.planos.len(),
+                self.ocupacao.clone(),
+                self.pendencias.len(),
+            );
+            if colocar(self, opcao) {
+                return;
+            }
+            self.planos.truncate(planos);
+            self.ocupacao = ocupacao;
+            self.pendencias.truncate(pendencias);
+        }
+        colocar(self, primeira);
+    }
+
+    /// Coloca os minifix de um arranjo e a cavilha de cada um. Devolve se todos acharam lugar.
+    fn colocar_minifix_cavilha(
+        &mut self,
+        j: &JuncaoPlanejada<'_>,
+        opcao: &[arranjo::MinifixComCavilha],
+        (id_m, regra_m, margem_m): (Id<ItemFerragem>, &RegraFuracao, Medida),
+        cavilha: Option<(Id<ItemFerragem>, &RegraFuracao, Medida)>,
+    ) -> bool {
+        let (a, b) = (j.a, j.b);
+        let mut todas = true;
+        for (i, (p, sinal)) in opcao.iter().enumerate() {
+            let chave = chave_ferragem(TipoFerragem::Minifix, b, Some(a), indice(i));
+            let plano = self.plano(chave, id_m, vec![a.clone(), b.clone()]);
+            let cands = nas_margens(candidatos(*p), j.comprimento, margem_m);
+            let final_ = self.colocar(plano, regra_m, cands);
+            let Some(pf) = final_ else {
+                todas = false;
+                continue;
+            };
+            let (Some(sinal), Some((id_c, regra_c, mc))) = (sinal, cavilha) else {
+                continue;
+            };
+            let base = pf + j.distancia * *sinal;
+            let mut cands = vec![base, pf - j.distancia * *sinal];
+            cands.extend(candidatos(base).into_iter().skip(1));
+            let cands = nas_margens(cands, j.comprimento, mc);
+            let chave = chave_ferragem(TipoFerragem::Cavilha, b, Some(a), indice(i));
+            let plano = self.plano(chave, id_c, vec![a.clone(), b.clone()]);
+            todas &= self.colocar(plano, regra_c, cands).is_some();
+        }
+        todas
     }
 
     fn dobradica(
@@ -386,11 +515,17 @@ impl<'a> Planejador<'a> {
         {
             let chave = chave_ferragem(TipoFerragem::Dobradica, porta, Some(lateral), indice(i));
             let plano = self.plano(chave, id, vec![lateral.clone(), porta.clone()]);
-            self.colocar(plano, &regra, candidatos(p));
+            self.colocar(plano, &regra, candidatos_ao_meio(p, altura));
         }
     }
 
-    fn corredica(&mut self, lateral: &Chave, gaveta: &Chave, item: Id<ItemFerragem>) {
+    fn corredica(
+        &mut self,
+        lateral: &Chave,
+        gaveta: &Chave,
+        item: Id<ItemFerragem>,
+        comprimento: Medida,
+    ) {
         let Some((id, regra)) = self.regra_do_item(
             Some(item),
             "corrediça",
@@ -403,7 +538,8 @@ impl<'a> Planejador<'a> {
             return;
         };
         let chave = chave_ferragem(TipoFerragem::Corredica, gaveta, Some(lateral), 0);
-        let plano = self.plano(chave, id, vec![lateral.clone(), gaveta.clone()]);
+        let mut plano = self.plano(chave, id, vec![lateral.clone(), gaveta.clone()]);
+        plano.comprimento_nominal = Some(comprimento);
         let p0 = r.distancia_linha_furos;
         self.colocar(plano, &regra, candidatos(p0));
     }
@@ -446,7 +582,11 @@ impl<'a> Planejador<'a> {
         );
         let mut plano = self.plano(chave, id, vec![lateral.clone(), prateleira.clone()]);
         plano.faixa = Some(faixa);
-        self.colocar(plano, &regra, candidatos(p0));
+        // A coluna do fundo desliza primeiro para a frente, a da frente para o fundo; e só
+        // até a distância mínima de furo à borda da lateral (a mesma do aviso `CH010`).
+        let margem = arranjo::margem(self.padrao.limites.distancia_minima_furo_borda, r.diametro);
+        let cands = nas_margens(candidatos_rumo(p0, !fundo), ga.caixa().extensao(u), margem);
+        self.colocar(plano, &regra, cands);
     }
 
     fn puxador(&mut self, frente: &Chave, item: Id<ItemFerragem>, alvo: AlvoPuxador) {

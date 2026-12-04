@@ -20,10 +20,10 @@ use crate::motor::construcao::{Peca, veio_padrao};
 use crate::motor::ferragens::Plano;
 use crate::pendencia::{CodigoPendencia, Pendencia};
 
-fn ignorado(pend: &mut Vec<Pendencia>, i: usize, chave: &Chave, motivo: &str) {
+fn ignorado(pend: &mut Vec<Pendencia>, i: usize, chave: impl Into<Alvo>, motivo: &str) {
     pend.push(Pendencia::nova(
         CodigoPendencia::AjusteIgnorado,
-        Some(chave.clone()),
+        Some(chave),
         format!("ajuste {i} ignorado: {motivo}"),
     ));
 }
@@ -51,7 +51,7 @@ pub(crate) fn chapas(
             None => ignorado(
                 pend,
                 i,
-                k,
+                k.clone(),
                 "o material não é uma chapa do catálogo do projeto",
             ),
         }
@@ -73,7 +73,12 @@ pub(crate) fn chapas(
                 if ok {
                     c.fitas.definir(*borda, *fita);
                 } else {
-                    ignorado(pend, i, k, "o material da fita não é uma fita do catálogo");
+                    ignorado(
+                        pend,
+                        i,
+                        k.clone(),
+                        "o material da fita não é uma fita do catálogo",
+                    );
                 }
             }
             Mudanca::Medida { campo, valor } => {
@@ -86,7 +91,7 @@ pub(crate) fn chapas(
                     Valor::Fixar(m) => *m,
                 };
                 if novo <= Medida::ZERO {
-                    ignorado(pend, i, k, "a medida ficaria zero ou negativa");
+                    ignorado(pend, i, k.clone(), "a medida ficaria zero ou negativa");
                 } else {
                     match campo {
                         Campo::Comprimento => c.comprimento = novo,
@@ -106,7 +111,7 @@ pub(crate) fn chapas(
                 ignorado(
                     pend,
                     i,
-                    k,
+                    k.clone(),
                     "trocar item e reposicionar só valem para ferragem",
                 );
             }
@@ -140,13 +145,13 @@ pub(crate) fn ferragens(
                 if catalogo.item(*item).is_some() {
                     p.item = *item;
                 } else {
-                    ignorado(pend, i, k, "o item não está no catálogo do projeto");
+                    ignorado(pend, i, k.clone(), "o item não está no catálogo do projeto");
                 }
             }
             Mudanca::Reposicionar(m) => p.posicao = *m,
             Mudanca::Deslocar { dx, dy, dz } => match p.eixo {
                 Some(e) => p.posicao += [*dx, *dy, *dz][e.indice()],
-                None => ignorado(pend, i, k, "a ferragem não tem junção calculada"),
+                None => ignorado(pend, i, k.clone(), "a ferragem não tem junção calculada"),
             },
             Mudanca::Nota(_) => {}
             Mudanca::Material(_)
@@ -154,7 +159,7 @@ pub(crate) fn ferragens(
             | Mudanca::Fita { .. }
             | Mudanca::Medida { .. }
             | Mudanca::UsinagemExtra(_) => {
-                ignorado(pend, i, k, "esta mudança só vale para chapa");
+                ignorado(pend, i, k.clone(), "esta mudança só vale para chapa");
             }
         }
     }

@@ -17,7 +17,7 @@
 //! | Dobradiça de caneco | [lateral, porta] | a altura da porta, desde a ponta de menor coordenada | centro do caneco até a borda da porta (22,5) |
 //! | Corrediça telescópica | [lateral da caixa, lateral da gaveta] | o comprimento da lateral da gaveta, desde a frente: primeiro furo (37) | altura da linha de furos desde a borda de baixo da lateral da gaveta (22,5, proposta) |
 //! | Suporte de prateleira | [lateral, prateleira] | a profundidade, desde a frente da lateral: a coluna de furos | não usa |
-//! | Puxador | [frente] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
+//! | Puxador | \[frente\] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
 
 mod caixa;
 pub mod colisao;

@@ -364,7 +364,7 @@ fn nos_da_receita_unicos_e_menores_que_o_contador() {
 #[test]
 fn ajustes_validam_ids_e_combinacoes() {
     let porta = Alvo::Chapa(chave_porta());
-    let ferragem = Alvo::Ferragem(chave_porta());
+    let ferragem = Alvo::Ferragem(chave_dobradica());
     let com_ajuste = |alvo: Alvo, mudanca: Mudanca| {
         move |tx: &mut Tx<'_>| {
             tx.alterar(id::<Movel>(BALCAO), |m| {
@@ -536,7 +536,7 @@ fn etiquetas_recursos_cenas_desenhos_e_avisos() {
     // Remover uma chapa citada num aviso aceito é recusado.
     let e = recusa(|tx| {
         tx.alterar(id::<FerragemAplicada>(DOBRADICA_APLICADA), |f| {
-            f.chapas.truncate(1)
+            f.chapas.retain(|c| *c != id(LATERAL))
         })?;
         tx.alterar(id::<Chapa>(LATERAL), |c| c.usinagens.clear())?;
         tx.remover(id::<Chapa>(LATERAL)).map(drop)

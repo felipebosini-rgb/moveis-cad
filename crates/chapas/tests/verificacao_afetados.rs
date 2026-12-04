@@ -72,6 +72,7 @@ fn projeto() -> Projeto {
                 chapas: vec![id(CHAPA_DO_OUTRO), id(LATERAL_ESQ)],
                 posicao: Medida::ZERO,
                 afastamento: None,
+                comprimento_nominal: None,
                 etiquetas: vec![],
             },
         )?;

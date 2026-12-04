@@ -40,6 +40,8 @@ pub(crate) enum Intencao {
         lateral: Chave,
         gaveta: Chave,
         item: Id<ItemFerragem>,
+        /// Comprimento nominal escolhido pelo gaveteiro (o da lateral da gaveta).
+        comprimento: Medida,
     },
     Suporte {
         lateral: Chave,

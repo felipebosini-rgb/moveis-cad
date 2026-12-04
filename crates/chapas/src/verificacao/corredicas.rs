@@ -2,11 +2,12 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - A ferragem aplicada não grava o comprimento nominal da corrediça (o motor o escolhe na
-//!   geração: o maior da faixa da regra que cabe). A verificação confere, então, se **a menor
-//!   corrediça da regra** (`comprimento_minimo`) cabe: é erro quando ela é **mais comprida**
-//!   que a profundidade interna. Igual cabe. A folga traseira da regra não entra na conta,
-//!   para não acusar caso que ainda se instala.
+//! - O comprimento conferido é o **nominal gravado na ferragem**
+//!   (`FerragemAplicada::comprimento_nominal`, que o motor preenche com o que escolheu: o
+//!   maior da faixa da regra que cabe). Ferragem sem ele (manual) usa **a menor corrediça da
+//!   regra** (`comprimento_minimo`). É erro quando ele é **mais comprido** que a profundidade
+//!   interna. Igual cabe. A folga traseira da regra não entra na conta, para não acusar caso
+//!   que ainda se instala.
 //! - **Profundidade interna** = profundidade da caixa menos o que o fundo ocupa na traseira:
 //!   com fundo em rasgo, o recuo mais a espessura do fundo; com fundo sobreposto, a espessura
 //!   do fundo.
@@ -44,7 +45,11 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
         let RegraFuracao::CorredicaTelescopica(regra) = &item.regra else {
             continue;
         };
-        if i64::from(regra.comprimento_minimo.um()) <= interna {
+        let (comprimento, qual) = match ferragem.comprimento_nominal {
+            Some(n) => (n, "escolhida"),
+            None => (regra.comprimento_minimo, "mais curta da regra"),
+        };
+        if i64::from(comprimento.um()) <= interna {
             continue;
         }
         let mut objetos = vec![RefObjeto::Ferragem(id)];
@@ -52,10 +57,10 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
         ocorrencias.adicionar(
             objetos,
             format!(
-                "A corrediça «{}» mais curta da regra tem {} e a profundidade interna do móvel é {} \
+                "A corrediça «{}» {qual} tem {} e a profundidade interna do móvel é {} \
                  (profundidade de {} menos {} do fundo)",
                 item.nome,
-                mm(regra.comprimento_minimo),
+                mm(comprimento),
                 mm_um(interna),
                 mm(receita.caixa.profundidade),
                 mm_um(ocupado),

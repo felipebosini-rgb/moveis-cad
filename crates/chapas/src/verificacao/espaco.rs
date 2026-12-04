@@ -5,9 +5,15 @@
 //! O espaço do móvel tem **X na largura, Y na profundidade e Z na altura**. A **frente** do
 //! móvel fica do lado de **−Y** (a porta fica em y negativo, a caixa em y ≥ 0). É a convenção
 //! que as verificações de fita, de largura e de altura de porta usam; o motor de geração
-//! precisa segui-la.
+//! segue a mesma (ver [`crate::geometria`] e o teste de conjunto `tests/conjunto.rs`).
+//!
+//! As caixas daqui são em milímetros decimais e servem a chapas giradas em qualquer ângulo
+//! (o móvel livre pode ter uma); a geometria inteira do motor ([`crate::geometria`]) só
+//! aceita múltiplos de 90°. Por isso as duas convivem; o critério de "a 90°" é um só.
 
 use modelo::{Borda, Chapa, Transformacao};
+
+use crate::geometria::Orientacao;
 
 /// Direção da frente do móvel no espaço do móvel.
 pub(super) const FRENTE: [f64; 3] = [0.0, -1.0, 0.0];
@@ -71,12 +77,11 @@ pub(super) fn caixa_da_chapa(chapa: &Chapa) -> Option<CaixaNoMovel> {
     })
 }
 
-/// Se a rotação só troca e inverte eixos.
+/// Se a rotação só troca e inverte eixos (múltiplos de 90°, sem espelho). É o mesmo critério
+/// do motor e das regras de furação ([`Orientacao::de_rotacao`]), para que motor e verificação
+/// concordem sobre quais chapas estão "a 90°".
 pub(super) fn rotacao_alinhada(t: &Transformacao) -> bool {
-    t.rotacao.iter().flatten().all(|v| {
-        let a = v.abs();
-        a < 1e-6 || (a - 1.0).abs() < 1e-6
-    })
+    Orientacao::de_rotacao(&t.rotacao).is_some()
 }
 
 /// Uma direção local da chapa no espaço do móvel.

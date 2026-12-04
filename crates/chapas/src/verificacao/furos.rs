@@ -17,9 +17,20 @@
 //!   da porta fica com a parede a 5 mm da borda por projeto da ferragem; acusá-lo faria todo
 //!   armário com porta ter aviso. Vale para o furo gerado por uma ferragem de regra
 //!   `DobradicaCaneco` com o diâmetro do caneco da regra.
+//! - **A borda coberta pela chapa que chega fica de fora.** Os furos de face de uma junção
+//!   (pino do minifix, cavilha, passante do parafuso) ficam, por projeto da regra, no eixo da
+//!   espessura da chapa que chega. Quando ela chega rente à ponta da peça (a base no pé da
+//!   lateral), o furo fica a meia espessura da borda: num MDF de 15 mm, a parede de um furo
+//!   Ø8 fica a 3,5 mm dela. Não se acusa a distância às bordas cuja normal segue o eixo da
+//!   espessura de outra chapa da mesma ferragem, quando o centro do furo cai dentro dessa
+//!   espessura. A distância às outras bordas (ao longo da junção) continua conferida: um
+//!   minifix reposicionado à mão perto da frente ainda é aviso. Vale só para chapas do mesmo
+//!   móvel com rotação de 90° exata (geometria inteira de [`crate::geometria`]).
 //! - Distância exatamente igual ao limite não é aviso.
 
-use modelo::{Borda, Chapa, Face, Medida, OrigemUsinagem, RegraFuracao, Usinagem};
+use modelo::{Borda, Chapa, Face, Id, Medida, OrigemUsinagem, RegraFuracao, Usinagem};
+
+use crate::geometria::{ChapaNoEspaco, Eixo};
 
 use super::achado::Codigo;
 use super::formas::dobro;
@@ -55,7 +66,15 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
                     finos.adicionar(objetos_da_usinagem(id, u), texto);
                 }
             } else if !e_caneco(conf, *origem, *diametro)
-                && let Some(texto) = furo_perto(chapa, *face, *x, *y, *diametro, limite)
+                && let Some(texto) = furo_perto(
+                    chapa,
+                    *face,
+                    *x,
+                    *y,
+                    *diametro,
+                    limite,
+                    &eixos_cobertos(conf, id, chapa, *origem, *face, *x, *y),
+                )
             {
                 perto.adicionar(objetos_da_usinagem(id, u), texto);
             }
@@ -102,6 +121,7 @@ fn furo_perto(
     y: Medida,
     diametro: Medida,
     limite: Medida,
+    cobertas: &[Borda],
 ) -> Option<String> {
     let (fx, fy) = face.tamanho(chapa.dimensoes());
     let d = i64::from(diametro.um());
@@ -113,7 +133,10 @@ fn furo_perto(
         (Borda::C1, dobro(y) - d),
         (Borda::C2, dobro(fy) - dobro(y) - d),
     ];
-    let (borda, menor) = distancias.into_iter().min_by_key(|(_, v)| *v)?;
+    let (borda, menor) = distancias
+        .into_iter()
+        .filter(|(b, _)| !cobertas.contains(b))
+        .min_by_key(|(_, v)| *v)?;
     let limite2 = 2 * i64::from(limite.um());
     // Negativa: o furo sai da peça, assunto do CH002.
     if menor < 0 || menor >= limite2 {
@@ -141,4 +164,49 @@ fn e_caneco(conf: &Conferencia<'_>, origem: OrigemUsinagem, diametro: Medida) ->
         .is_some_and(|item| {
             matches!(&item.regra, RegraFuracao::DobradicaCaneco(r) if r.diametro_caneco == diametro)
         })
+}
+
+/// As bordas da chapa cobertas por outra chapa da mesma ferragem: as de normal no eixo da
+/// espessura dela, quando o centro do furo cai dentro dessa espessura (ver o módulo).
+fn eixos_cobertos(
+    conf: &Conferencia<'_>,
+    id: Id<Chapa>,
+    chapa: &Chapa,
+    origem: OrigemUsinagem,
+    face: Face,
+    x: Medida,
+    y: Medida,
+) -> Vec<Borda> {
+    let OrigemUsinagem::Ferragem(f) = origem else {
+        return Vec::new();
+    };
+    let Some(ferragem) = conf.projeto.ferragens().obter(f) else {
+        return Vec::new();
+    };
+    let Ok(geo) = ChapaNoEspaco::de_chapa(chapa) else {
+        return Vec::new();
+    };
+    let centro = geo.ponto_da_face(face, x, y);
+    let mut eixos: Vec<Eixo> = Vec::new();
+    for outra_id in ferragem.chapas.iter().filter(|c| **c != id) {
+        let Some(outra) = conf.projeto.chapas().obter(*outra_id) else {
+            continue;
+        };
+        if outra.movel != chapa.movel {
+            continue;
+        }
+        let Ok(g) = ChapaNoEspaco::de_chapa(outra) else {
+            continue;
+        };
+        let eixo = g.normal_principal().eixo;
+        let (min, max) = g.caixa().faixa(eixo);
+        let c = centro[eixo.indice()];
+        if min <= c && c <= max {
+            eixos.push(eixo);
+        }
+    }
+    Borda::TODAS
+        .into_iter()
+        .filter(|b| eixos.contains(&geo.normal_da_face(b.face()).eixo))
+        .collect()
 }

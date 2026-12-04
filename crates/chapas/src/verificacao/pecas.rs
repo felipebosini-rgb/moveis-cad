@@ -13,7 +13,7 @@
 //!   inverso: a final é a maior e evita falso alarme. O mínimo vale para comprimento e
 //!   largura; a espessura vem do material.
 
-use modelo::{Borda, Chapa, PadraoConstrutivo, RefObjeto, TipoMaterial, Veio};
+use modelo::{Borda, Chapa, Id, Material, PadraoConstrutivo, RefObjeto, TipoMaterial, Veio};
 
 use super::achado::Codigo;
 use super::saida::{Ocorrencias, Saida};
@@ -86,10 +86,13 @@ fn medida_invalida(
     }
 }
 
+/// Busca de material por identificador (o projeto, ou o catálogo do motor).
+pub(crate) type BuscaMaterial<'a> = &'a dyn Fn(Id<Material>) -> Option<&'a Material>;
+
 /// A medida de corte (comprimento, largura) em micrômetros: a final menos a fita das bordas
 /// que a regra manda descontar.
 fn medida_de_corte(
-    conf: &Conferencia<'_>,
+    materiais: BuscaMaterial<'_>,
     padrao: &PadraoConstrutivo,
     chapa: &Chapa,
 ) -> (i64, i64) {
@@ -100,12 +103,7 @@ fn medida_de_corte(
         let Some(fita) = chapa.fitas.obter(borda) else {
             return 0;
         };
-        match conf
-            .projeto
-            .materiais()
-            .obter(fita)
-            .and_then(|m| m.espessura())
-        {
+        match materiais(fita).and_then(|m| m.espessura()) {
             Some(espessura) if espessura >= limite => i64::from(espessura.um()),
             _ => 0,
         }
@@ -116,16 +114,21 @@ fn medida_de_corte(
     )
 }
 
-fn maior_que_a_chapa(
-    conf: &Conferencia<'_>,
+/// A peça (de corte) comparada com a chapa útil do material.
+struct Comparacao<'a> {
+    material: &'a Material,
+    corte: (i64, i64),
+    util: (i64, i64),
+    pode_girar: bool,
+    cabe: bool,
+}
+
+fn comparar<'a>(
+    materiais: BuscaMaterial<'a>,
     padrao: &PadraoConstrutivo,
     chapa: &Chapa,
-    objetos: &[RefObjeto],
-    grandes: &mut Ocorrencias,
-) {
-    let Some(material) = conf.projeto.materiais().obter(chapa.material) else {
-        return;
-    };
+) -> Option<Comparacao<'a>> {
+    let material = materiais(chapa.material)?;
     let TipoMaterial::Chapa {
         comprimento,
         largura,
@@ -134,12 +137,12 @@ fn maior_que_a_chapa(
         ..
     } = &material.tipo
     else {
-        return;
+        return None;
     };
     let refilo2 = 2 * i64::from(refilo.um());
     let util_c = i64::from(comprimento.um()) - refilo2;
     let util_l = i64::from(largura.um()) - refilo2;
-    let (pc, pl) = medida_de_corte(conf, padrao, chapa);
+    let (pc, pl) = medida_de_corte(materiais, padrao, chapa);
 
     let direto = pc <= util_c && pl <= util_l;
     let girado = pc <= util_l && pl <= util_c;
@@ -150,6 +153,54 @@ fn maior_que_a_chapa(
         direto
     } else {
         girado
+    };
+    Some(Comparacao {
+        material,
+        corte: (pc, pl),
+        util: (util_c, util_l),
+        pode_girar,
+        cabe,
+    })
+}
+
+/// Se a peça é maior que a chapa inteira do material, pela mesma conta do `CH001` (medida de
+/// corte, refilo, veio). Material ausente ou que não é chapa: `false` (não se sabe). O motor
+/// usa esta função para relatar a pendência em vez de gerar em silêncio uma peça que não se
+/// corta.
+pub(crate) fn maior_que_a_chapa_inteira(
+    materiais: BuscaMaterial<'_>,
+    padrao: &PadraoConstrutivo,
+    chapa: &Chapa,
+) -> bool {
+    comparar(materiais, padrao, chapa).is_some_and(|c| !c.cabe)
+}
+
+fn maior_que_a_chapa(
+    conf: &Conferencia<'_>,
+    padrao: &PadraoConstrutivo,
+    chapa: &Chapa,
+    objetos: &[RefObjeto],
+    grandes: &mut Ocorrencias,
+) {
+    let buscar = |id: Id<Material>| conf.projeto.materiais().obter(id);
+    let Some(Comparacao {
+        material,
+        corte: (pc, pl),
+        util: (util_c, util_l),
+        pode_girar,
+        cabe,
+    }) = comparar(&buscar, padrao, chapa)
+    else {
+        return;
+    };
+    let TipoMaterial::Chapa {
+        comprimento,
+        largura,
+        refilo,
+        ..
+    } = &material.tipo
+    else {
+        return;
     };
     if cabe {
         return;

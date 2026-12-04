@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Veio;
-use crate::chave::Chave;
+use crate::chave::{Chave, ChaveFerragem};
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::usinagem::{Borda, Usinagem};
@@ -19,18 +19,31 @@ pub struct Ajuste {
     pub mudanca: Mudanca,
 }
 
-/// O objeto gerado a que o ajuste se aplica.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// O objeto gerado a que o ajuste se aplica, pela chave estável.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "tipo", content = "valor", rename_all = "snake_case")]
 pub enum Alvo {
     Chapa(Chave),
-    Ferragem(Chave),
+    Ferragem(ChaveFerragem),
 }
 
-impl Alvo {
-    pub const fn chave(&self) -> &Chave {
+impl From<Chave> for Alvo {
+    fn from(c: Chave) -> Self {
+        Alvo::Chapa(c)
+    }
+}
+
+impl From<ChaveFerragem> for Alvo {
+    fn from(c: ChaveFerragem) -> Self {
+        Alvo::Ferragem(c)
+    }
+}
+
+impl std::fmt::Display for Alvo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Alvo::Chapa(c) | Alvo::Ferragem(c) => c,
+            Alvo::Chapa(c) => write!(f, "chapa «{c}»"),
+            Alvo::Ferragem(c) => write!(f, "ferragem «{c}»"),
         }
     }
 }

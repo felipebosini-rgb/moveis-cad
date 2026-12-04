@@ -3,6 +3,8 @@
 //!
 //! # Leituras escolhidas
 //!
+//! - **A porta da dobradiça** é a chapa de papel de frente entre as duas que ela une (o motor
+//!   grava a lateral primeiro e a porta depois; ver o módulo `ferragens`).
 //! - **A frente da porta** é achada pelo número de nó da chave da chapa da porta (ou, na falta
 //!   dela, pelo da ferragem) contra os nós das frentes da receita. Sem receita ou sem a frente,
 //!   a sobreposição pedida é desconhecida e o CH007 não avalia.
@@ -20,6 +22,7 @@ use modelo::{Chapa, Frente, Id, Papel, RefObjeto, RegraFuracao, TipoFrente};
 
 use super::achado::Codigo;
 use super::espaco::{caixa_da_chapa, um_de_mm};
+use super::ferragens;
 use super::saida::{Ocorrencias, Saida};
 use super::texto::{mm_um, nome_sobreposicao, rotulo};
 use super::vista::{Conferencia, Vista, chapa_com_medidas_validas};
@@ -44,12 +47,14 @@ fn sobreposicao(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>
         let RegraFuracao::DobradicaCaneco(regra) = &item.regra else {
             continue;
         };
-        let porta = ferragem
-            .chapas
-            .first()
-            .and_then(|c| conf.projeto.chapas().obter(*c));
+        let (porta_com_id, _) = ferragens::porta_e_lateral(conf, ferragem);
+        let porta = porta_com_id.map(|(_, c)| c);
         let frente = porta.and_then(|p| frente_da_chapa(vista, p)).or_else(|| {
-            let no = ferragem.chave()?.no;
+            let chapas = &ferragem.chave()?.chapas;
+            let no = std::iter::once(&chapas.primeira)
+                .chain(chapas.segunda.as_ref())
+                .find(|k| k.papel == Papel::Porta)?
+                .no;
             vista.receita?.frentes.iter().find(|f| f.no == no)
         });
         let Some(frente) = frente else { continue };
@@ -57,7 +62,7 @@ fn sobreposicao(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>
             continue;
         }
         let mut objetos = vec![RefObjeto::Ferragem(id)];
-        objetos.extend(ferragem.chapas.first().map(|c| RefObjeto::Chapa(*c)));
+        objetos.extend(porta_com_id.map(|(c, _)| RefObjeto::Chapa(c)));
         ocorrencias.adicionar(
             objetos,
             format!(

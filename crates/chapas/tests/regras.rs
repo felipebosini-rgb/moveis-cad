@@ -6,7 +6,10 @@ use chapas::geometria::{Aabb, ChapaNoEspaco};
 use chapas::motor::orientacoes as ori;
 use chapas::regras::{self, ErroRegra, comprimento_nominal};
 use comum::mm;
-use modelo::{Face, Medida, OrigemUsinagem, RegraCorredicaTelescopica, RegraFuracao, Usinagem};
+use modelo::{
+    Face, Medida, OrigemUsinagem, Papel, RegraCorredicaTelescopica, RegraFuracao, Tampo,
+    TipoFerragem, Usinagem,
+};
 
 fn caixa(x: (f64, f64), y: (f64, f64), z: (f64, f64)) -> Aabb {
     Aabb::de_faixas((mm(x.0), mm(x.1)), (mm(y.0), mm(y.1)), (mm(z.0), mm(z.1)))
@@ -310,7 +313,7 @@ fn puxador() {
 #[test]
 fn desvio_de_colisao() {
     use comum::*;
-    use modelo::{Base, Papel};
+    use modelo::Base;
     // Caixa de 448 de altura no chão: vão de 15 a 433; a prateleira fica com a face de baixo
     // em 216,5, o pino em 213,5 e o furo mais baixo em 117,5, onde está o calço da dobradiça
     // de baixo (porta de 1,5 a 446,5: 101,5 ± 16).
@@ -319,19 +322,19 @@ fn desvio_de_colisao() {
     r.caixa.base = Base::Chao;
     let g = gerar_simples(&r, &[]);
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
-    let suporte_frente = |lado: &str| {
+    let suporte_frente = |lado: Papel| {
         g.ferragens
             .iter()
             .find(|f| {
                 let k = f.ferragem.chave().unwrap();
-                k.indice == 0 && matches!(&k.papel, Papel::Outro(t) if t.starts_with("suporte") && t.ends_with(lado))
+                k.indice == 0 && k.tipo == TipoFerragem::Suporte && k.chapas.primeira.papel == lado
             })
             .unwrap()
             .ferragem
             .posicao
     };
-    assert_eq!(suporte_frente("lateral_esquerda.0"), mm(69.0));
-    assert_eq!(suporte_frente("lateral_direita.0"), mm(69.0));
+    assert_eq!(suporte_frente(Papel::LateralEsquerda), mm(69.0));
+    assert_eq!(suporte_frente(Papel::LateralDireita), mm(69.0));
     // Sem a dobradiça, fica em 37.
     let mut sem = r.clone();
     sem.frentes[0].dobradica = None;
@@ -340,28 +343,73 @@ fn desvio_de_colisao() {
         .ferragens
         .iter()
         .filter(|f| f.ferragem.chave().unwrap().indice == 0)
-        .filter(|f| matches!(&f.ferragem.chave().unwrap().papel, Papel::Outro(t) if t.starts_with("suporte")))
+        .filter(|f| f.ferragem.chave().unwrap().tipo == TipoFerragem::Suporte)
         .map(|f| f.ferragem.posicao)
         .collect();
     assert_eq!(pos, vec![mm(37.0), mm(37.0)]);
 }
 
-/// Junção curta demais para a cavilha ao lado do minifix: sem solução vira pendência e a
-/// cavilha não é gerada.
+/// Junção curta (ver `motor::arranjo`): a travessa frontal de 80 mm leva o par minifix +
+/// cavilha centralizado; na traseira o rasgo do fundo tira o lugar da cavilha do par e fica
+/// só o minifix no meio; o encontro da divisória com a travessa traseira (até o rasgo do
+/// fundo) também só leva o minifix. Nenhuma pendência.
 #[test]
-fn colisao_sem_solucao_vira_pendencia() {
-    use chapas::CodigoPendencia;
+fn juncao_curta_leva_so_o_que_cabe() {
     let g = comum::gerar_simples(&comum::exemplo_especificacao(), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    let juncao = |recebe: Papel, chega: Papel| -> Vec<(TipoFerragem, Medida)> {
+        let mut v: Vec<(TipoFerragem, Medida)> = g
+            .ferragens
+            .iter()
+            .filter_map(|f| {
+                let k = f.ferragem.chave()?;
+                let segunda = k.chapas.segunda.as_ref()?;
+                (k.chapas.primeira.papel == recebe && segunda.papel == chega)
+                    .then_some((k.tipo, f.ferragem.posicao))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        juncao(Papel::LateralEsquerda, Papel::TravessaFrontal),
+        vec![
+            (TipoFerragem::Minifix, mm(24.0)),
+            (TipoFerragem::Cavilha, mm(56.0))
+        ]
+    );
+    assert_eq!(
+        juncao(Papel::LateralEsquerda, Papel::TravessaTraseira),
+        vec![(TipoFerragem::Minifix, mm(40.0))]
+    );
+    let divisoria = juncao(Papel::TravessaTraseira, Papel::Divisoria);
+    assert_eq!(divisoria.len(), 1, "{divisoria:?}");
+    assert_eq!(divisoria[0].0, TipoFerragem::Minifix);
+}
+
+/// Junção curta demais para qualquer ferragem longe das pontas: pendência e nenhuma
+/// ferragem nela.
+#[test]
+fn juncao_curta_demais_vira_pendencia() {
+    use chapas::CodigoPendencia;
+    let mut r = comum::exemplo_especificacao();
+    r.caixa.tampo = Tampo::Travessas { largura: mm(30.0) };
+    let g = comum::gerar_simples(&r, &[]);
     let p: Vec<_> = g
         .pendencias
         .iter()
-        .filter(|p| p.codigo == CodigoPendencia::ColisaoSemSolucao)
+        .filter(|p| p.codigo == CodigoPendencia::JuncaoCurta)
         .collect();
-    assert_eq!(p.len(), 1, "{:?}", g.pendencias);
-    let chave = p[0].chave.clone().unwrap();
+    assert!(!p.is_empty(), "{:?}", g.pendencias);
     assert!(
-        g.ferragens
+        g.pendencias
             .iter()
-            .all(|f| f.ferragem.chave() != Some(&chave))
+            .all(|p| p.codigo == CodigoPendencia::JuncaoCurta)
     );
+    let e_travessa =
+        |k: &modelo::Chave| matches!(k.papel, Papel::TravessaFrontal | Papel::TravessaTraseira);
+    assert!(g.ferragens.iter().all(|f| {
+        let k = f.ferragem.chave().unwrap();
+        !e_travessa(&k.chapas.primeira) && !k.chapas.segunda.as_ref().is_some_and(e_travessa)
+    }));
 }

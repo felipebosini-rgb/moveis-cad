@@ -2,9 +2,9 @@
 
 use std::fmt;
 
+use crate::ajuste::Alvo;
 use crate::ambiente::Parede;
 use crate::catalogo::Material;
-use crate::chave::Chave;
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::movel::Movel;
@@ -83,7 +83,7 @@ pub enum Erro {
     ChaveRepetida {
         movel: Id<Movel>,
         objeto: IdQualquer,
-        chave: Chave,
+        chave: Alvo,
     },
     /// Ajuste com uma mudança que não serve ao tipo de alvo (por exemplo trocar o item de
     /// uma chapa).
@@ -190,7 +190,7 @@ impl fmt::Display for Erro {
                 chave,
             } => write!(
                 f,
-                "móvel {movel}: {objeto} repete a chave \"{chave}\" de outro objeto gerado"
+                "móvel {movel}: {objeto} repete a chave da {chave} de outro objeto gerado"
             ),
             Erro::AjusteIncompativel {
                 movel,

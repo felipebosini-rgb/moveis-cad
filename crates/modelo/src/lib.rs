@@ -64,7 +64,7 @@ pub use catalogo::{
     RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
-pub use chave::{Chave, Origem, Papel};
+pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use erro::{Erro, TipoEsperado};
 pub use geometria::{PontoPlanta, Transformacao};
 pub use historico::{Historico, LIMITE_PADRAO};

@@ -3,10 +3,13 @@
 //! # Papéis das chapas
 //!
 //! Como diz `FerragemAplicada::chapas`, a **primeira** chapa é a que recebe o furo de face
-//! (lateral, porta) e a **segunda** a que chega a ela (base, tampo, prateleira, lateral de
-//! gaveta). A dobradiça é a exceção natural: a primeira é a porta (caneco) e a segunda a
-//! lateral (calço). Quantidade: puxador **1**, todos os outros modelos **2**, duas chapas
-//! diferentes.
+//! (lateral) e a **segunda** a que chega a ela (base, tampo, prateleira, lateral de gaveta).
+//! Na dobradiça o motor grava a lateral (calço) primeiro e a porta (caneco) depois, a mesma
+//! ordem das regras de furação. Para não depender só da ordem (uma ferragem gravada à mão pode
+//! vir ao contrário), a porta da dobradiça é a chapa de papel de frente (`Porta`,
+//! `FrenteFixa`, `FrenteGaveta`); se nenhuma ou as duas forem de frente, vale a ordem do motor
+//! (ver [`porta_e_lateral`]). Quantidade: puxador **1**, todos os outros modelos **2**, duas
+//! chapas diferentes.
 //!
 //! # O que cada regra confere na espessura
 //!
@@ -18,12 +21,12 @@
 //! | Minifix | pino entra demais | tambor sem profundidade para a espessura ou entra demais; haste sem espaço |
 //! | Cavilha | furo de face entra demais | furo de borda sem espaço |
 //! | Parafuso de montagem | — (passante) | guia de borda sem espaço |
-//! | Dobradiça | caneco entra demais | furo do calço entra demais |
+//! | Dobradiça | furo do calço entra demais (na lateral) | caneco entra demais (na porta) |
 //! | Corrediça | furo entra demais | furo entra demais |
 //! | Suporte de prateleira | furo entra demais | — |
 //! | Puxador | — | — |
 
-use modelo::{Chapa, FerragemAplicada, Medida, RefObjeto, RegraFuracao};
+use modelo::{Chapa, FerragemAplicada, Id, Medida, Papel, RefObjeto, RegraFuracao};
 
 use super::achado::Codigo;
 use super::furos::SOBRA_MINIMA_DE_CADA_LADO;
@@ -44,14 +47,22 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
             ocorrencias.adicionar(objetos, texto);
             continue;
         }
-        let primeira = ferragem
-            .chapas
-            .first()
-            .and_then(|c| conf.projeto.chapas().obter(*c));
-        let segunda = ferragem
-            .chapas
-            .get(1)
-            .and_then(|c| conf.projeto.chapas().obter(*c));
+        let (primeira, segunda) = if matches!(item.regra, RegraFuracao::DobradicaCaneco(_)) {
+            // A tabela abaixo lê a dobradiça como (porta, lateral).
+            let (porta, lateral) = porta_e_lateral(conf, ferragem);
+            (porta.map(|(_, c)| c), lateral.map(|(_, c)| c))
+        } else {
+            (
+                ferragem
+                    .chapas
+                    .first()
+                    .and_then(|c| conf.projeto.chapas().obter(*c)),
+                ferragem
+                    .chapas
+                    .get(1)
+                    .and_then(|c| conf.projeto.chapas().obter(*c)),
+            )
+        };
         for problema in problemas_de_espessura(&item.regra, primeira, segunda) {
             ocorrencias.adicionar(objetos.clone(), format!("{}: {problema}", item.nome));
         }
@@ -62,6 +73,35 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
         vista.id,
         "Reaplique a ferragem às chapas certas ou troque-a por um item cuja regra sirva à espessura.",
     );
+}
+
+/// Uma chapa do projeto com o identificador.
+pub(super) type ChapaComId<'a> = (Id<Chapa>, &'a Chapa);
+
+/// A porta e a lateral de uma dobradiça (ver o [módulo](self)).
+pub(super) fn porta_e_lateral<'a>(
+    conf: &Conferencia<'a>,
+    f: &FerragemAplicada,
+) -> (Option<ChapaComId<'a>>, Option<ChapaComId<'a>>) {
+    let obter = |i: usize| {
+        f.chapas
+            .get(i)
+            .and_then(|c| conf.projeto.chapas().obter(*c).map(|ch| (*c, ch)))
+    };
+    let (primeira, segunda) = (obter(0), obter(1));
+    let e_frente = |c: &Option<ChapaComId<'_>>| {
+        c.is_some_and(|(_, ch)| {
+            matches!(
+                ch.papel,
+                Papel::Porta | Papel::FrenteFixa | Papel::FrenteGaveta
+            )
+        })
+    };
+    if e_frente(&primeira) && !e_frente(&segunda) {
+        (primeira, segunda)
+    } else {
+        (segunda, primeira)
+    }
 }
 
 /// Quantas chapas o modelo de regra une.

@@ -40,12 +40,12 @@ fn recalcular_e_desfazer() {
     let (resumo, reg) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
     hist.registrar(reg);
     assert_eq!(resumo.chapas_novas.len(), 10);
-    assert_eq!(resumo.ferragens_novas.len(), 30);
+    assert_eq!(resumo.ferragens_novas.len(), 28);
     // O ponto de partida já grava a versão atual do motor.
     assert!(!resumo.motor_muda);
     assert!(resumo.pendencias.is_empty());
     assert_eq!(p.chapas_do_movel(id(MOVEL)).count(), 10);
-    assert_eq!(p.ferragens_do_movel(id(MOVEL)).count(), 30);
+    assert_eq!(p.ferragens_do_movel(id(MOVEL)).count(), 28);
     assert_ne!(p, antes);
     hist.desfazer(&mut p).expect("desfazer");
     assert_eq!(p, antes);

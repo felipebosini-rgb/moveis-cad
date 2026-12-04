@@ -19,18 +19,27 @@ fn ch(no: u32, papel: Papel, indice: u16) -> Alvo {
     Alvo::Chapa(Chave::nova(no, papel, indice))
 }
 
-fn fe(no: u32, texto: &str, indice: u16) -> Alvo {
-    Alvo::Ferragem(Chave::nova(no, Papel::Outro(texto.into()), indice))
+/// Ferragem da junção: `recebe` e `chega` são as chapas, `indice` a posição na junção.
+fn fe(tipo: TipoFerragem, recebe: Chave, chega: Chave, indice: u16) -> Alvo {
+    Alvo::Ferragem(ChaveFerragem::juncao(tipo, recebe, chega, indice))
+}
+
+/// O primeiro minifix da base com a lateral esquerda.
+fn minifix_base_esq() -> Alvo {
+    fe(
+        TipoFerragem::Minifix,
+        Chave::nova(0, Papel::LateralEsquerda, 0),
+        Chave::nova(0, Papel::Base, 0),
+        0,
+    )
 }
 
 fn ferragem<'a>(g: &'a Geracao, alvo: &Alvo) -> Option<&'a FerragemAplicada> {
     g.ferragens
         .iter()
-        .find(|f| f.ferragem.chave() == Some(alvo.chave()))
+        .find(|f| matches!(alvo, Alvo::Ferragem(k) if f.ferragem.chave() == Some(k)))
         .map(|f| &f.ferragem)
 }
-
-const MINIFIX_BASE_ESQ: &str = "minifix:base.0>0.lateral_esquerda.0";
 
 #[test]
 fn material_troca_espessura_e_veio() {
@@ -228,10 +237,13 @@ fn suprimir_chapa_tira_as_ferragens_dela() {
             .all(|c| c.chapa.papel != Papel::TravessaFrontal)
     );
     assert!(g.ferragens.iter().all(|f| {
-        !matches!(&f.ferragem.chave().unwrap().papel, Papel::Outro(t) if t.contains("travessa_frontal"))
+        let k = f.ferragem.chave().unwrap();
+        k.chapas.primeira.papel != Papel::TravessaFrontal
+            && k.chapas.segunda.as_ref().map(|c| &c.papel) != Some(&Papel::TravessaFrontal)
     }));
-    // As laterais não ficam com furos da travessa: 30 ferragens − 4 da travessa frontal.
-    assert_eq!(g.ferragens.len(), 26);
+    // As laterais não ficam com furos da travessa: 28 ferragens − 4 da travessa frontal
+    // (minifix e cavilha em cada lateral).
+    assert_eq!(g.ferragens.len(), 24);
     let l = chapa(&g, Papel::LateralEsquerda, 0);
     let base = gerar_simples(&balcao(), &[]);
     assert_eq!(
@@ -266,8 +278,12 @@ fn usinagem_extra_fica_manual() {
 
 #[test]
 fn ferragem_suprimir_trocar_reposicionar_deslocar() {
-    let alvo = fe(0, MINIFIX_BASE_ESQ, 0);
-    let pux = fe(2, "puxador:porta.0", 0);
+    let alvo = minifix_base_esq();
+    let pux = Alvo::Ferragem(ChaveFerragem::de_uma_chapa(
+        TipoFerragem::Puxador,
+        Chave::nova(2, Papel::Porta, 0),
+        0,
+    ));
     let base = gerar_simples(&balcao(), &[]);
     assert_eq!(ferragem(&base, &alvo).unwrap().posicao, mm(50.0));
 
@@ -313,7 +329,7 @@ fn ferragem_suprimir_trocar_reposicionar_deslocar() {
 
 #[test]
 fn trocar_item_que_nao_existe_e_ignorado() {
-    let alvo = fe(0, MINIFIX_BASE_ESQ, 0);
+    let alvo = minifix_base_esq();
     let g = gerar_simples(&balcao(), &[aj(alvo.clone(), Mudanca::TrocarItem(id(999)))]);
     assert_eq!(ferragem(&g, &alvo).unwrap().item, id(MINIFIX));
     assert!(
@@ -330,7 +346,7 @@ fn nota_nao_muda_nada() {
         &balcao(),
         &[
             aj(ch(0, Papel::Base, 0), Mudanca::Nota("conferir".into())),
-            aj(fe(0, MINIFIX_BASE_ESQ, 0), Mudanca::Nota("idem".into())),
+            aj(minifix_base_esq(), Mudanca::Nota("idem".into())),
         ],
     );
     assert_eq!(g, base);
@@ -348,7 +364,12 @@ fn orfao_volta_a_valer() {
             },
         ),
         aj(
-            fe(1, "suporte:prateleira_regulavel.1>0.lateral_esquerda.0", 0),
+            fe(
+                TipoFerragem::Suporte,
+                Chave::nova(0, Papel::LateralEsquerda, 0),
+                Chave::nova(1, Papel::PrateleiraRegulavel, 1),
+                0,
+            ),
             Mudanca::Suprimir,
         ),
     ];
@@ -380,7 +401,12 @@ fn orfao_volta_a_valer() {
     assert!(
         ferragem(
             &g,
-            &fe(1, "suporte:prateleira_regulavel.1>0.lateral_direita.0", 0)
+            &fe(
+                TipoFerragem::Suporte,
+                Chave::nova(0, Papel::LateralDireita, 0),
+                Chave::nova(1, Papel::PrateleiraRegulavel, 1),
+                0,
+            )
         )
         .is_some()
     );
@@ -429,15 +455,9 @@ fn divisao_inserida_preserva_chaves_e_ajustes() {
     r.proximo_no = 5;
     let g = gerar_simples(&r, &ajustes);
     assert!(g.ajustes_orfaos.is_empty());
-    // A única pendência é a cavilha curta da divisória com a travessa traseira (80 de
-    // largura, o minifix ocupa o lugar): fica sem solução, como no exemplo da especificação.
-    assert!(
-        g.pendencias
-            .iter()
-            .all(|p| p.codigo == CodigoPendencia::ColisaoSemSolucao),
-        "{:?}",
-        g.pendencias
-    );
+    // A junção curta da divisória com a travessa traseira leva só o que cabe (ver
+    // `motor::arranjo`): nenhuma pendência.
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
     // Toda chapa de antes continua com a mesma chave.
     let chaves = |g: &Geracao| -> Vec<Chave> {
         g.chapas

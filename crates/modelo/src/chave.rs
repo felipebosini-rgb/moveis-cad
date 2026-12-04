@@ -93,20 +93,136 @@ impl std::fmt::Display for Chave {
     }
 }
 
-/// De onde veio uma chapa ou uma ferragem aplicada.
+/// Tipo de uma ferragem gerada pelo motor de caixa.
+///
+/// No JSON: `"minifix"`, `"cavilha"`, `"parafuso"`, `"dobradica"`, `"corredica"`,
+/// `"suporte"`, `"puxador"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoFerragem {
+    Minifix,
+    Cavilha,
+    /// Parafuso de montagem.
+    Parafuso,
+    Dobradica,
+    Corredica,
+    /// Suporte de prateleira.
+    Suporte,
+    Puxador,
+}
+
+impl TipoFerragem {
+    /// Nome sem acento, o mesmo do JSON.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            TipoFerragem::Minifix => "minifix",
+            TipoFerragem::Cavilha => "cavilha",
+            TipoFerragem::Parafuso => "parafuso",
+            TipoFerragem::Dobradica => "dobradica",
+            TipoFerragem::Corredica => "corredica",
+            TipoFerragem::Suporte => "suporte",
+            TipoFerragem::Puxador => "puxador",
+        }
+    }
+
+    /// Nome em português para mensagens.
+    pub const fn descricao(self) -> &'static str {
+        match self {
+            TipoFerragem::Minifix => "minifix",
+            TipoFerragem::Cavilha => "cavilha",
+            TipoFerragem::Parafuso => "parafuso de montagem",
+            TipoFerragem::Dobradica => "dobradiça",
+            TipoFerragem::Corredica => "corrediça",
+            TipoFerragem::Suporte => "suporte de prateleira",
+            TipoFerragem::Puxador => "puxador",
+        }
+    }
+}
+
+/// As chapas de uma ferragem gerada, pelas chaves, na mesma ordem de
+/// [`FerragemAplicada::chapas`](crate::FerragemAplicada::chapas): numa junção a primeira é a
+/// peça fixa que recebe o furo de face (a lateral) e a segunda a que chega a ela (base,
+/// prateleira, porta, lateral da gaveta); o puxador só tem a primeira (a frente).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ChapasDaFerragem {
+    pub primeira: Chave,
+    pub segunda: Option<Chave>,
+}
+
+/// Chave estável de uma ferragem gerada pela receita: o tipo, as chaves das chapas que ela
+/// une e o índice dela nessa junção (0, 1, 2... a partir do começo da junção; no suporte de
+/// prateleira, 0 = coluna da frente e 1 = coluna do fundo).
+///
+/// Como é feita das chaves das chapas, é tão estável quanto elas: inserir uma divisão não
+/// muda as ferragens vizinhas, e se a chapa que recebe mudar a junção é outra (os ajustes da
+/// antiga ficam órfãos). A ordem (`Ord`) é por tipo, depois chapas, depois índice.
+///
+/// No JSON:
+/// `{"tipo": "minifix", "chapas": {"primeira": {...}, "segunda": {...}}, "indice": 0}`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ChaveFerragem {
+    pub tipo: TipoFerragem,
+    pub chapas: ChapasDaFerragem,
+    pub indice: u16,
+}
+
+impl ChaveFerragem {
+    /// Ferragem que une duas chapas (`primeira` recebe, `segunda` chega).
+    pub fn juncao(tipo: TipoFerragem, primeira: Chave, segunda: Chave, indice: u16) -> Self {
+        ChaveFerragem {
+            tipo,
+            chapas: ChapasDaFerragem {
+                primeira,
+                segunda: Some(segunda),
+            },
+            indice,
+        }
+    }
+
+    /// Ferragem de uma chapa só (o puxador).
+    pub fn de_uma_chapa(tipo: TipoFerragem, chapa: Chave, indice: u16) -> Self {
+        ChaveFerragem {
+            tipo,
+            chapas: ChapasDaFerragem {
+                primeira: chapa,
+                segunda: None,
+            },
+            indice,
+        }
+    }
+}
+
+impl std::fmt::Display for ChaveFerragem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} em {}",
+            self.tipo.descricao(),
+            self.indice,
+            self.chapas.primeira
+        )?;
+        if let Some(s) = &self.chapas.segunda {
+            write!(f, " e {s}")?;
+        }
+        Ok(())
+    }
+}
+
+/// De onde veio uma chapa ou uma ferragem aplicada. `K` é o tipo da chave estável: [`Chave`]
+/// na chapa, [`ChaveFerragem`] na ferragem.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
-pub enum Origem {
+pub enum Origem<K = Chave> {
     /// Gerada pela receita do móvel, com chave estável. Ao recalcular, o objeto com a mesma
     /// chave mantém o identificador, as etiquetas e os ajustes.
-    Gerada { chave: Chave },
+    Gerada { chave: K },
     /// Criada à mão pelo usuário; a receita não toca nela.
     Manual,
 }
 
-impl Origem {
+impl<K> Origem<K> {
     /// A chave, se o objeto foi gerado pela receita.
-    pub fn chave(&self) -> Option<&Chave> {
+    pub fn chave(&self) -> Option<&K> {
         match self {
             Origem::Gerada { chave } => Some(chave),
             Origem::Manual => None,

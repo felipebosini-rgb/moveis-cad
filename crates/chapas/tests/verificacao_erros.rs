@@ -870,6 +870,36 @@ fn ch008_corredica_mais_comprida_que_a_profundidade_dispara() {
 }
 
 #[test]
+fn ch008_usa_o_comprimento_nominal_gravado() {
+    // Interna de 536 mm (560 − 18 − 6). A de 500 cabe; a de 550 gravada não, embora a menor
+    // da regra (250) coubesse.
+    let monta = |nominal: f64| {
+        let mut c = Cenario::armario();
+        c.adicionar_ferragem(
+            330,
+            CORREDICA,
+            &[LATERAL_ESQ, LATERAL_DIR],
+            Chave::nova(6, Papel::LateralGaveta, 0),
+        );
+        c.ferragem(330).comprimento_nominal = Some(mm(nominal));
+        c.verificar()
+    };
+    nao_dispara(&monta(500.0), Codigo::CorredicaMaisCompridaQueAProfundidade);
+    let achados = monta(550.0);
+    let a = dispara(
+        &achados,
+        Codigo::CorredicaMaisCompridaQueAProfundidade,
+        &[ferragem(330), chapa(LATERAL_ESQ), chapa(LATERAL_DIR)],
+    );
+    assert!(
+        a.mensagem.contains("escolhida tem 550,0 mm"),
+        "{}",
+        a.mensagem
+    );
+    assert!(a.mensagem.contains("536,0 mm"), "{}", a.mensagem);
+}
+
+#[test]
 fn ch008_fundo_sobreposto_so_desconta_a_espessura() {
     let mut c = Cenario::armario();
     c.adicionar_ferragem(

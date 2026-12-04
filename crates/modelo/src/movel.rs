@@ -7,7 +7,7 @@ use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
-use crate::chave::{Chave, Origem};
+use crate::chave::{ChaveFerragem, Origem};
 use crate::geometria::Transformacao;
 use crate::id::Id;
 use crate::medida::Medida;
@@ -39,9 +39,12 @@ pub struct Movel {
 pub struct FerragemAplicada {
     pub movel: Id<Movel>,
     pub item: Id<ItemFerragem>,
-    pub origem: Origem,
-    /// Chapas que a ferragem une: duas numa junção (a primeira é a que recebe o furo de
-    /// face — lateral, porta —, a segunda a que chega a ela) e uma só para o puxador. A
+    /// Gerada pela receita (com [`ChaveFerragem`]) ou manual.
+    pub origem: Origem<ChaveFerragem>,
+    /// Chapas que a ferragem une: duas numa junção (a primeira é a peça fixa que recebe o
+    /// furo de face — a lateral —, a segunda a que chega a ela — base, prateleira, lateral de
+    /// gaveta; na dobradiça, a lateral do calço e depois a porta do caneco) e uma só para o
+    /// puxador. A
     /// quantidade certa é assunto das verificações de fabricação, não da transação. As
     /// chapas podem ser de outro móvel (união entre módulos).
     pub chapas: Vec<Id<Chapa>>,
@@ -52,12 +55,18 @@ pub struct FerragemAplicada {
     /// Distância da linha da ferragem até a borda de referência, quando o usuário a trocou à
     /// mão. `None` usa o valor da regra (por exemplo 22,5 mm do caneco, 37 mm do sistema 32).
     pub afastamento: Option<Medida>,
+    /// Comprimento nominal escolhido para a ferragem que tem um (a corrediça: o maior da
+    /// faixa da regra que cabe na profundidade interna). O motor de caixa preenche; `None`
+    /// quando o modelo da regra não tem comprimento ou quando não se sabe (ferragem manual).
+    /// Ausente no JSON vale `None`.
+    #[serde(default)]
+    pub comprimento_nominal: Option<Medida>,
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
 impl FerragemAplicada {
     /// A chave estável, se a ferragem foi gerada pela receita.
-    pub fn chave(&self) -> Option<&Chave> {
+    pub fn chave(&self) -> Option<&ChaveFerragem> {
         self.origem.chave()
     }
 }

@@ -461,11 +461,16 @@ fn montar(caso: &Caso) -> Projeto {
                     movel: id(MOVEL),
                     item: id(DOBRADICA + (*item % caso.regras.len()) as u128),
                     origem: Origem::Gerada {
-                        chave: Chave::nova(1, Papel::Porta, i as u16),
+                        chave: ChaveFerragem::de_uma_chapa(
+                            TipoFerragem::Dobradica,
+                            Chave::nova(1, Papel::Porta, 0),
+                            i as u16,
+                        ),
                     },
                     chapas,
                     posicao: Medida::ZERO,
                     afastamento: None,
+                    comprimento_nominal: None,
                     etiquetas: vec![],
                 },
             )?;

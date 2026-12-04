@@ -12,6 +12,9 @@
 //!    rasgo do fundo vem da receita (origem `Receita`, [`usinagens`]).
 //! 6. As usinagens manuais (`UsinagemExtra`) são acrescentadas com origem `Manual`.
 //!
+//! Por fim, a peça que não sai da chapa inteira do material (a conta do `CH001`) vira a
+//! pendência [`MaiorQueAChapa`](CodigoPendencia::MaiorQueAChapa).
+//!
 //! (O passo 7, verificações de fabricação, é do módulo `verificacao`.)
 //!
 //! # Determinismo
@@ -21,6 +24,7 @@
 //! (chapas, depois ferragens). A saída vem ordenada por chave.
 
 pub mod ajustes;
+pub mod arranjo;
 pub mod caixa;
 pub mod chaves;
 pub mod construcao;
@@ -36,8 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{
-    Ajuste, Alvo, Chapa, Chave, FerragemAplicada, Id, Material, Medida, Movel, Origem,
-    OrigemUsinagem, Receita, Uuid,
+    Ajuste, Alvo, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, Material, Medida, Movel,
+    Origem, OrigemUsinagem, Receita, Uuid,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +64,7 @@ pub struct Entrada<'a> {
     /// Chapas que já existem: a mesma chave mantém o mesmo identificador.
     pub chapas_existentes: &'a BTreeMap<Chave, Id<Chapa>>,
     /// Ferragens que já existem: a mesma chave mantém o mesmo identificador.
-    pub ferragens_existentes: &'a BTreeMap<Chave, Id<FerragemAplicada>>,
+    pub ferragens_existentes: &'a BTreeMap<ChaveFerragem, Id<FerragemAplicada>>,
 }
 
 /// Uma chapa gerada, com o identificador.
@@ -89,11 +93,12 @@ pub struct Geracao {
     pub pendencias: Vec<Pendencia>,
 }
 
-/// As chaves que a receita gera antes dos ajustes (serve para achar ajuste órfão).
+/// As chaves que a receita gera antes dos ajustes (serve para achar ajuste órfão). É o mesmo
+/// tipo que a verificação recebe da [`PrevisaoDeChaves`](crate::verificacao::PrevisaoDeChaves).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChavesPrevistas {
     pub chapas: BTreeSet<Chave>,
-    pub ferragens: BTreeSet<Chave>,
+    pub ferragens: BTreeSet<ChaveFerragem>,
 }
 
 impl ChavesPrevistas {
@@ -204,6 +209,20 @@ pub fn chaves_previstas(
 ) -> Result<ChavesPrevistas, ErroGeracao> {
     let c = construcao::construir(Id::de_uuid(Uuid::nil()), receita, catalogo)?;
     Ok(previstas_de(&c))
+}
+
+/// A previsão de chaves das verificações feita pelo motor: [`chaves_previstas`] com o catálogo
+/// gravado no projeto (as cópias dos materiais e itens de ferragem). Receita que o motor não
+/// consegue gerar (material ausente, espessura inválida) dá `None`, e o ajuste órfão não é
+/// avaliado nesse móvel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrevisaoDoMotor;
+
+impl crate::verificacao::PrevisaoDeChaves for PrevisaoDoMotor {
+    fn prever(&self, projeto: &modelo::Projeto, movel: &Movel) -> Option<ChavesPrevistas> {
+        let receita = movel.receita.as_ref()?;
+        chaves_previstas(receita, projeto).ok()
+    }
 }
 
 /// O motor de caixa (ver a [ordem do cálculo](self)).
@@ -325,6 +344,7 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
                 chapas: chapas_ids,
                 posicao: plano.posicao,
                 afastamento: plano.afastamento,
+                comprimento_nominal: plano.comprimento_nominal,
                 etiquetas: Vec::new(),
             },
         });
@@ -332,6 +352,27 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
 
     // 6. Usinagens manuais.
     ajustes::usinagens_extras(&mut pecas, entrada.ajustes);
+
+    // Peça que não sai da chapa inteira (a mesma conta do `CH001`): a receita pede o
+    // impossível (uma gaveta de 2 m de altura, um vão maior que a chapa); relata.
+    let buscar = |id: Id<Material>| entrada.catalogo.material(id);
+    for (k, p) in &pecas {
+        if crate::verificacao::pecas::maior_que_a_chapa_inteira(
+            &buscar,
+            &entrada.receita.padrao,
+            &p.chapa,
+        ) {
+            pendencias.push(Pendencia::nova(
+                CodigoPendencia::MaiorQueAChapa,
+                Some(k.clone()),
+                format!(
+                    "a peça de {} × {} não sai da chapa inteira do material (contando o veio \
+                     e o refilo); reduza o móvel ou divida o vão",
+                    p.chapa.comprimento, p.chapa.largura
+                ),
+            ));
+        }
+    }
 
     let chapas = pecas
         .into_iter()

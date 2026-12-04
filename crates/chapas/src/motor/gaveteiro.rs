@@ -239,6 +239,7 @@ impl Construcao<'_> {
                     lateral: a.clone(),
                     gaveta,
                     item: corredica,
+                    comprimento: y.1 - y.0,
                 });
             }
         }

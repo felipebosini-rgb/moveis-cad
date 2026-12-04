@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{
-    Alteracao, Chapa, Chave, FerragemAplicada, Id, IdQualquer, ItemFerragem, Movel, Origem,
-    OrigemUsinagem, Projeto, Registro, Usinagem,
+    Alteracao, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, IdQualquer, ItemFerragem, Movel,
+    Origem, OrigemUsinagem, Projeto, Registro, Usinagem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,9 +86,9 @@ pub struct ResumoGeracao {
     pub chapas_novas: Vec<Chave>,
     pub chapas_alteradas: Vec<Chave>,
     pub chapas_removidas: Vec<Chave>,
-    pub ferragens_novas: Vec<Chave>,
-    pub ferragens_alteradas: Vec<Chave>,
-    pub ferragens_removidas: Vec<Chave>,
+    pub ferragens_novas: Vec<ChaveFerragem>,
+    pub ferragens_alteradas: Vec<ChaveFerragem>,
+    pub ferragens_removidas: Vec<ChaveFerragem>,
     /// Chapas e ferragens manuais tocadas: usinagens de ferragem manual refeitas, ou
     /// ferragem manual removida porque uma chapa que ela unia deixou de existir.
     pub manuais_alterados: Vec<IdQualquer>,
@@ -122,12 +122,12 @@ impl ResumoGeracao {
             pendencias,
             ..Default::default()
         };
-        fn classificar<T>(
+        fn classificar<T, K>(
             antes: Option<&T>,
             depois: Option<&T>,
-            chave: Option<Chave>,
+            chave: Option<K>,
             obj: IdQualquer,
-            listas: [&mut Vec<Chave>; 3],
+            listas: [&mut Vec<K>; 3],
             manuais: (&mut Vec<IdQualquer>, &mut Vec<IdQualquer>),
         ) {
             let [novas, alteradas, removidas] = listas;
@@ -194,6 +194,10 @@ impl ResumoGeracao {
             &mut s.chapas_novas,
             &mut s.chapas_alteradas,
             &mut s.chapas_removidas,
+        ] {
+            l.sort();
+        }
+        for l in [
             &mut s.ferragens_novas,
             &mut s.ferragens_alteradas,
             &mut s.ferragens_removidas,
@@ -298,7 +302,7 @@ pub fn recalcular_movel(
         .chapas_do_movel(movel)
         .filter_map(|(id, c)| c.chave().map(|k| (k.clone(), id)))
         .collect();
-    let ferragens_exist: BTreeMap<Chave, Id<FerragemAplicada>> = projeto
+    let ferragens_exist: BTreeMap<ChaveFerragem, Id<FerragemAplicada>> = projeto
         .ferragens_do_movel(movel)
         .filter_map(|(id, f)| f.chave().map(|k| (k.clone(), id)))
         .collect();
@@ -414,7 +418,7 @@ pub fn recalcular_movel(
                 }
                 Err(e) => pend.push(Pendencia::nova(
                     CodigoPendencia::RegraNaoServe,
-                    None,
+                    None::<modelo::Alvo>,
                     format!("a ferragem manual {fid} ficou sem usinagens: {e}"),
                 )),
             }

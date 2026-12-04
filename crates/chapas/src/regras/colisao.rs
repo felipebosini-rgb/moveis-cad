@@ -72,8 +72,14 @@ fn como_furo(u: &Usinagem) -> Option<Circulo> {
 ///   somadas passam da espessura atravessada (um furo encontra o outro por dentro). Furo
 ///   passante colide com qualquer furo sobreposto da face oposta.
 /// - Furo e rasgo: a mesma conta, com a distância do centro ao eixo do rasgo.
-/// - Outras combinações (rasgo com rasgo, rebaixo, recorte) não entram no desvio.
+/// - Em qualquer combinação (furo de face contra furo de borda, rasgo, rebaixo, recorte),
+///   também colidem quando os sólidos se sobrepõem pelo modelo da verificação `CH003`
+///   (cilindros e caixas no sistema local da chapa): o motor nunca aceita o que ela acusaria.
 pub fn colidem(a: &Usinagem, b: &Usinagem, d: Dimensoes) -> bool {
+    colidem_na_face(a, b, d) || crate::verificacao::sobreposicao::usinagens_se_sobrepoem(a, b, d)
+}
+
+fn colidem_na_face(a: &Usinagem, b: &Usinagem, d: Dimensoes) -> bool {
     match (a, b) {
         (Usinagem::Furo { .. }, Usinagem::Furo { .. }) => {
             let (Some(fa), Some(fb)) = (como_furo(a), como_furo(b)) else {

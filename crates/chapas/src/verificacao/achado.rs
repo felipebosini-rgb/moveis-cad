@@ -1,10 +1,11 @@
 //! Tipos do resultado da verificação: [`Achado`], [`Codigo`], [`Nivel`] e o [`Contexto`] com o
 //! que não está no projeto.
 
-use std::collections::BTreeSet;
 use std::fmt;
 
-use modelo::{AvisoAceito, Chave, Id, Movel, Projeto, RefObjeto};
+use modelo::{AvisoAceito, Id, Movel, Projeto, RefObjeto};
+
+pub use crate::motor::ChavesPrevistas;
 
 /// Gravidade de um achado.
 ///
@@ -238,20 +239,12 @@ pub fn aviso_aceito_de(achado: &Achado) -> Option<AvisoAceito> {
     })
 }
 
-/// Chaves que a receita de um móvel gera antes dos ajustes manuais.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ChavesPrevistas {
-    /// Chaves das chapas geradas.
-    pub chapas: BTreeSet<Chave>,
-    /// Chaves das ferragens geradas.
-    pub ferragens: BTreeSet<Chave>,
-}
-
 /// O que a verificação de ajuste órfão precisa do motor de geração: dado um móvel com receita,
 /// as chaves de chapa e de ferragem que a receita gera **antes** dos ajustes (uma chapa
 /// suprimida por ajuste continua na previsão).
 ///
-/// O motor implementa este traço; nos testes usa-se uma implementação falsa.
+/// O motor implementa este traço ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor), usada
+/// por [`verificar`](super::verificar)); nos testes usa-se uma implementação falsa.
 pub trait PrevisaoDeChaves {
     /// As chaves previstas, ou `None` se não for possível prever (então o móvel não é
     /// avaliado). Recebe o projeto porque a geração consulta o catálogo gravado nele

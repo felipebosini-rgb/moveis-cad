@@ -214,9 +214,19 @@ pub fn chave_porta() -> Chave {
     Chave::nova(5, Papel::Porta, 0)
 }
 
+/// A primeira dobradiça da porta: une a lateral esquerda (calço) à porta (caneco).
+pub fn chave_dobradica() -> ChaveFerragem {
+    ChaveFerragem::juncao(
+        TipoFerragem::Dobradica,
+        Chave::nova(0, Papel::LateralEsquerda, 0),
+        chave_porta(),
+        0,
+    )
+}
+
 pub fn ajustes() -> Vec<Ajuste> {
     let porta = || Alvo::Chapa(chave_porta());
-    let ferragem = || Alvo::Ferragem(Chave::nova(5, Papel::Porta, 0));
+    let ferragem = || Alvo::Ferragem(chave_dobradica());
     vec![
         Ajuste {
             alvo: porta(),
@@ -410,11 +420,12 @@ pub fn dobradica_aplicada() -> FerragemAplicada {
         movel: id(BALCAO),
         item: id(DOBRADICA),
         origem: Origem::Gerada {
-            chave: Chave::nova(5, Papel::Porta, 0),
+            chave: chave_dobradica(),
         },
-        chapas: vec![id(PORTA), id(LATERAL)],
+        chapas: vec![id(LATERAL), id(PORTA)],
         posicao: mm(100.0),
         afastamento: Some(mm(22.5)),
+        comprimento_nominal: None,
         etiquetas: vec![],
     }
 }

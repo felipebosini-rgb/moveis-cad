@@ -3,7 +3,7 @@
 //!
 //! Nas junções borda-face (minifix, cavilha, parafuso) a ordem das chapas é acertada pela
 //! geometria: a que recebe o furo de face vem primeiro. Nas outras regras a ordem é a da
-//! tabela de [`regras`](crate::regras). Sem contato, ou geometria que não serve à regra, é
+//! [tabela de regras](crate::regras). Sem contato, ou geometria que não serve à regra, é
 //! erro com a frase do motivo; nada é gravado.
 
 use modelo::{
@@ -65,6 +65,7 @@ fn aplicar_com_geos(
             chapas,
             posicao,
             afastamento,
+            comprimento_nominal: None,
             etiquetas: Vec::new(),
         },
         usinagens,

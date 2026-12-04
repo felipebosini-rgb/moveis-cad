@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use modelo::Chave;
+use modelo::Alvo;
 use serde::{Deserialize, Serialize};
 
 /// Tipo da pendência (código fixo).
@@ -22,6 +22,9 @@ pub enum CodigoPendencia {
     SemContato,
     /// Ferragem que colide com outra e não achou lugar deslizando pelo passo de 32 mm.
     ColisaoSemSolucao,
+    /// Junção da caixa curta demais para qualquer ferragem longe das pontas (ver
+    /// [`arranjo`](crate::motor::arranjo)).
+    JuncaoCurta,
     /// Nenhum comprimento de corrediça cabe na profundidade interna.
     CorredicaNaoCabe,
     /// Frente que cita vão inexistente ou cobre um gaveteiro junto com outros vãos.
@@ -31,6 +34,9 @@ pub enum CodigoPendencia {
     /// Ajuste que não pôde ser aplicado (combinação inválida, material errado, medida
     /// negativa).
     AjusteIgnorado,
+    /// Peça gerada maior que a chapa inteira do material (contando veio e refilo): a mesma
+    /// conta da verificação `CH001`.
+    MaiorQueAChapa,
     /// Parte da receita que o motor do MVP ainda não constrói.
     NaoImplementado,
 }
@@ -39,21 +45,23 @@ pub enum CodigoPendencia {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pendencia {
     pub codigo: CodigoPendencia,
-    /// A chapa ou ferragem envolvida, quando há uma.
-    pub chave: Option<Chave>,
+    /// A chapa ou ferragem envolvida (pela chave estável), quando há uma.
+    pub alvo: Option<Alvo>,
     /// Frase em português que diz o que aconteceu.
     pub mensagem: String,
 }
 
 impl Pendencia {
+    /// `alvo`: a chave da chapa ([`Chave`](modelo::Chave)) ou da ferragem
+    /// ([`ChaveFerragem`](modelo::ChaveFerragem)) envolvida, ou `None::<Alvo>`.
     pub fn nova(
         codigo: CodigoPendencia,
-        chave: Option<Chave>,
+        alvo: Option<impl Into<Alvo>>,
         mensagem: impl Into<String>,
     ) -> Self {
         Pendencia {
             codigo,
-            chave,
+            alvo: alvo.map(Into::into),
             mensagem: mensagem.into(),
         }
     }
@@ -61,7 +69,7 @@ impl Pendencia {
 
 impl fmt::Display for Pendencia {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.chave {
+        match &self.alvo {
             Some(c) => write!(f, "{c}: {}", self.mensagem),
             None => f.write_str(&self.mensagem),
         }

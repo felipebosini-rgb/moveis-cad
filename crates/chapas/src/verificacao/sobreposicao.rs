@@ -88,6 +88,16 @@ fn conferir_chapa(id: Id<Chapa>, chapa: &Chapa, ocorrencias: &mut Ocorrencias) {
     }
 }
 
+/// Se duas usinagens da mesma chapa se sobrepõem pelo modelo geométrico deste módulo (sem a
+/// exceção da mesma ferragem). O desvio de colisão do motor usa esta conta, para que ele
+/// nunca aceite uma posição que o `CH003` acusaria.
+pub(crate) fn usinagens_se_sobrepoem(a: &Usinagem, b: &Usinagem, d: Dimensoes) -> bool {
+    match (solido(a, d), solido(b, d)) {
+        (Some(x), Some(y)) => se_sobrepoem(&x, &y),
+        _ => false,
+    }
+}
+
 fn dedup(mut objetos: Vec<RefObjeto>) -> Vec<RefObjeto> {
     objetos.sort();
     objetos.dedup();

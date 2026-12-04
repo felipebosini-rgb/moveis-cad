@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
 use crate::catalogo::{Material, TipoMaterial};
-use crate::chave::Chave;
+use crate::chave::{Chave, ChaveFerragem};
 use crate::erro::{Erro, TipoEsperado};
 use crate::geometria::Transformacao;
 use crate::id::Id;
@@ -435,7 +435,7 @@ impl Validador<'_> {
                 return Err(Erro::ChaveRepetida {
                     movel: c.movel,
                     objeto: o,
-                    chave: chave.clone(),
+                    chave: Alvo::Chapa(chave.clone()),
                 });
             }
             nao_negativa(o, "comprimento", c.comprimento)?;
@@ -462,7 +462,7 @@ impl Validador<'_> {
 
     fn ferragens(&self) -> R {
         let d = self.d;
-        let mut chaves: HashSet<(Id<Movel>, &Chave)> = HashSet::new();
+        let mut chaves: HashSet<(Id<Movel>, &ChaveFerragem)> = HashSet::new();
         for (id, f) in d.ferragens.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "movel", f.movel)?;
@@ -473,12 +473,15 @@ impl Validador<'_> {
                 return Err(Erro::ChaveRepetida {
                     movel: f.movel,
                     objeto: o,
-                    chave: chave.clone(),
+                    chave: Alvo::Ferragem(chave.clone()),
                 });
             }
             referencias(d, o, "chapas", &f.chapas)?;
             if let Some(a) = f.afastamento {
                 nao_negativa(o, "afastamento", a)?;
+            }
+            if let Some(c) = f.comprimento_nominal {
+                nao_negativa(o, "comprimento_nominal", c)?;
             }
             referencias(d, o, "etiquetas", &f.etiquetas)?;
         }

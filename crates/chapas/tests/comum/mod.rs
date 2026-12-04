@@ -1,6 +1,8 @@
 //! Catálogo e projeto de teste, com identificadores fixos.
 #![allow(dead_code)]
 
+pub mod receitas;
+
 use std::collections::BTreeMap;
 
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida};

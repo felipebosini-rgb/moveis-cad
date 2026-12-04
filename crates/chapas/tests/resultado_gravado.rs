@@ -72,9 +72,11 @@ nó 2 / porta / 1                              717 mm × 397 mm × 18 mm
 ";
     assert_eq!(lista_de_corte(&g), esperado);
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
-    // 2 junções de 560 (3 minifix + 3 cavilhas cada), 4 de travessa (1 + 1), 4 suportes,
-    // 2 portas × 2 dobradiças, 2 puxadores.
-    assert_eq!(g.ferragens.len(), 12 + 8 + 4 + 4 + 2);
+    // 2 junções de 560 (3 minifix + 3 cavilhas cada); 4 de travessa, curtas (80 mm): a
+    // frontal com o par minifix + cavilha centralizado, a traseira só com o minifix no meio
+    // (a cavilha do par cairia no rasgo do fundo); 4 suportes, 2 portas × 2 dobradiças,
+    // 2 puxadores.
+    assert_eq!(g.ferragens.len(), 12 + (2 + 2 + 1 + 1) + 4 + 4 + 2);
     // Fundo: 800 − 2·15 + 2·(8 − 1) = 784; altura 720 − 2·15 + 2·7 = 704.
     let fundo = chapa(&g, Papel::Fundo, 0);
     assert_eq!(fundo.comprimento, mm(784.0));

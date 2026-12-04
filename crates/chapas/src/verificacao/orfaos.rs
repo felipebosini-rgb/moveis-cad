@@ -9,7 +9,7 @@
 //! - Um achado por móvel, com todos os ajustes órfãos na mensagem; o objeto envolvido é o
 //!   móvel (a impressão dele cobre a receita e os ajustes, não a posição no ambiente).
 
-use modelo::{Alvo, Mudanca, RefObjeto};
+use modelo::{Mudanca, RefObjeto};
 
 use super::achado::Codigo;
 use super::saida::{Ocorrencias, Saida};
@@ -24,16 +24,13 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
     };
     let mut ocorrencias = Ocorrencias::default();
     for ajuste in &vista.movel.ajustes {
-        let (existe, tipo, chave) = match &ajuste.alvo {
-            Alvo::Chapa(c) => (chaves.chapas.contains(c), "chapa", c),
-            Alvo::Ferragem(c) => (chaves.ferragens.contains(c), "ferragem", c),
-        };
-        if !existe {
+        if !chaves.contem(&ajuste.alvo) {
             ocorrencias.adicionar(
                 vec![RefObjeto::Movel(vista.id)],
                 format!(
-                    "O ajuste de {} na {tipo} «{chave}» não encontra a peça: a receita já não a gera",
-                    nome_da_mudanca(&ajuste.mudanca)
+                    "O ajuste de {} na {} não encontra a peça: a receita já não a gera",
+                    nome_da_mudanca(&ajuste.mudanca),
+                    ajuste.alvo
                 ),
             );
         }

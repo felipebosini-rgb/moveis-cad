@@ -78,6 +78,19 @@ pub mod para_testes {
         material: &dyn Fn(&PecaFabricacao) -> String,
         furacao_liberada: bool,
     ) -> Vec<u8> {
+        tentar_etiquetas_pdf(perfil, obra, pecas, material, furacao_liberada)
+            .expect("etiquetas devem caber")
+    }
+
+    /// Como [`etiquetas_pdf`], mas devolve o erro quando algo não cabe na etiqueta. Só para
+    /// testes.
+    pub fn tentar_etiquetas_pdf(
+        perfil: &Perfil,
+        obra: &str,
+        pecas: &[PecaFabricacao],
+        material: &dyn Fn(&PecaFabricacao) -> String,
+        furacao_liberada: bool,
+    ) -> Result<Vec<u8>, String> {
         gerar_etiquetas(obra, perfil, pecas, material, furacao_liberada)
     }
 

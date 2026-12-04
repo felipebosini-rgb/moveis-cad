@@ -483,6 +483,47 @@ pub struct ConfigEtiquetas {
     /// folha adesiva pré-cortada costuma ficar desligada). Ausente no JSON vale `false`.
     #[serde(default)]
     pub moldura: bool,
+    /// Menor largura de módulo (a barra mais fina) do Code 128, em mm. Código que só cabe com
+    /// módulo menor não é impresso: a exportação das etiquetas recusa e aponta a peça. 0,33 mm é
+    /// o valor usual de térmica; laser aceita 0,25. Ausente no JSON vale 0,33.
+    #[serde(default = "modulo_minimo_padrao")]
+    pub modulo_minimo_mm: f64,
+    /// Resolução da impressora, em pontos por polegada. O módulo do código de barras é
+    /// arredondado para um número inteiro de pontos (barra de 1,5 ponto sai borrada). Ausente
+    /// no JSON vale 203 (térmica comum).
+    #[serde(default = "dpi_padrao")]
+    pub dpi: u32,
+    /// Margem entre a borda da etiqueta e o conteúdo, em mm (impressora de escritório não
+    /// imprime nos primeiros milímetros da folha). Ausente no JSON vale 3.
+    #[serde(default = "margem_interna_padrao")]
+    pub margem_interna_mm: f64,
+    /// Calibração da impressora: desloca toda a grade, em mm (x para a direita, y para baixo;
+    /// pode ser negativo). Ausente no JSON vale 0.
+    #[serde(default)]
+    pub deslocamento_x_mm: f64,
+    #[serde(default)]
+    pub deslocamento_y_mm: f64,
+    /// Posição (1 = primeira etiqueta da folha, da esquerda para a direita e de cima para
+    /// baixo) onde a primeira etiqueta é impressa: para aproveitar uma folha já usada. Só vale
+    /// em folha (no rolo é sempre 1). Ausente no JSON vale 1.
+    #[serde(default = "primeira_posicao_padrao")]
+    pub primeira_posicao: u32,
+}
+
+fn modulo_minimo_padrao() -> f64 {
+    0.33
+}
+
+fn dpi_padrao() -> u32 {
+    203
+}
+
+fn margem_interna_padrao() -> f64 {
+    3.0
+}
+
+fn primeira_posicao_padrao() -> u32 {
+    1
 }
 
 impl Default for ConfigEtiquetas {
@@ -491,7 +532,31 @@ impl Default for ConfigEtiquetas {
             formato: FormatoEtiqueta::a4_3x8(),
             campos: CamposDaEtiqueta::default(),
             moldura: false,
+            modulo_minimo_mm: modulo_minimo_padrao(),
+            dpi: dpi_padrao(),
+            margem_interna_mm: margem_interna_padrao(),
+            deslocamento_x_mm: 0.0,
+            deslocamento_y_mm: 0.0,
+            primeira_posicao: primeira_posicao_padrao(),
         }
+    }
+}
+
+impl ConfigEtiquetas {
+    /// Posições da primeira folha que ficam vazias (`primeira_posicao` - 1; zero no rolo).
+    pub fn posicoes_puladas(&self) -> usize {
+        match self.formato {
+            FormatoEtiqueta::A4 { .. } => self.primeira_posicao.saturating_sub(1) as usize,
+            FormatoEtiqueta::Rolo { .. } => 0,
+        }
+    }
+
+    /// Páginas para `etiquetas` etiquetas, contando as posições puladas (no mínimo 1).
+    pub fn paginas_para(&self, etiquetas: usize) -> usize {
+        let por_pagina = self.formato.por_pagina().max(1);
+        (etiquetas + self.posicoes_puladas())
+            .div_ceil(por_pagina)
+            .max(1)
     }
 }
 
@@ -999,6 +1064,37 @@ impl Perfil {
             return;
         }
         let (largura, altura) = formato.tamanho_da_etiqueta_mm();
+        let cfg = &self.etiquetas;
+        if !(0.1..=2.0).contains(&cfg.modulo_minimo_mm) {
+            erros.push(erro("etiquetas.modulo_minimo_mm", "use de 0,1 a 2 mm"));
+        }
+        if !(50..=2400).contains(&cfg.dpi) {
+            erros.push(erro(
+                "etiquetas.dpi",
+                "use de 50 a 2400 pontos por polegada",
+            ));
+        }
+        if !(0.0..=largura.min(altura) / 4.0).contains(&cfg.margem_interna_mm) {
+            erros.push(erro(
+                "etiquetas.margem_interna_mm",
+                "use de 0 até um quarto do menor lado da etiqueta",
+            ));
+        }
+        for (campo, v) in [
+            ("deslocamento_x_mm", cfg.deslocamento_x_mm),
+            ("deslocamento_y_mm", cfg.deslocamento_y_mm),
+        ] {
+            if !(-20.0..=20.0).contains(&v) {
+                erros.push(erro(&format!("etiquetas.{campo}"), "use de -20 a 20 mm"));
+            }
+        }
+        let por_pagina = u32::try_from(formato.por_pagina()).unwrap_or(u32::MAX);
+        if cfg.primeira_posicao < 1 || cfg.primeira_posicao > por_pagina {
+            erros.push(erro(
+                "etiquetas.primeira_posicao",
+                format!("use de 1 a {por_pagina} (etiquetas por folha)"),
+            ));
+        }
         if largura < MENOR_ETIQUETA_LARGURA_MM || altura < MENOR_ETIQUETA_ALTURA_MM {
             erros.push(erro(
                 "etiquetas.formato",

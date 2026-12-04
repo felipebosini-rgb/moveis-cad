@@ -42,13 +42,15 @@ use std::path::{Component, Path, PathBuf};
 use modelo::Projeto;
 
 use crate::dxf::gerar_dxf;
-use crate::etiquetas::{gerar_etiquetas, paginas_para};
+use crate::etiquetas::gerar_etiquetas;
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
 use crate::plano_corte::planejar;
 use crate::plano_pdf::gerar_plano_pdf;
-use crate::resumo::{DadosDoResumo, ResumoDxf, ResumoEtiquetas, ResumoPlano, escrever_resumo};
+use crate::resumo::{
+    DadosDoResumo, FurosNaEtiqueta, ResumoDxf, ResumoEtiquetas, ResumoPlano, escrever_resumo,
+};
 use crate::verificacao::{
     Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
 };
@@ -67,6 +69,10 @@ pub struct Exportacao {
     /// Por que o DXF não saiu, se estava livre mas o escritor recusou (por exemplo, nome de
     /// camada inválido para um valor da peça). Só o DXF cai: lista e orçamento saem.
     pub erro_dxf: Option<String>,
+    /// Por que as etiquetas não saíram, se estavam livres mas algo não coube (número, medida de
+    /// corte, material ou código de barras de uma peça; a mensagem aponta a peça). Só as
+    /// etiquetas caem: o resto sai.
+    pub erro_etiquetas: Option<String>,
     /// Por que o plano de corte não saiu, se estava livre mas não foi possível montá-lo (por
     /// exemplo, material que não é chapa). Só o plano cai: o resto sai.
     pub erro_plano: Option<String>,
@@ -256,6 +262,7 @@ pub fn exportar(
     }
 
     let mut resumo_etiquetas = None;
+    let mut erro_etiquetas = None;
     if livres.etiquetas {
         let sistema = perfil.identificacao.sistema_codigo_externo.as_deref();
         let material = |p: &PecaFabricacao| -> String {
@@ -270,21 +277,42 @@ pub fn exportar(
                         .clone()
                 })
         };
-        arquivos.insert(
-            "etiquetas.pdf".to_owned(),
-            gerar_etiquetas(
-                &projeto.meta().nome,
-                perfil,
-                &pecas,
-                &material,
-                livres.furacao_na_etiqueta,
-            ),
-        );
-        resumo_etiquetas = Some(ResumoEtiquetas {
-            etiquetas: pecas.len(),
-            paginas: paginas_para(pecas.len(), perfil.etiquetas.formato.por_pagina()),
-            com_furos: livres.furacao_na_etiqueta && perfil.etiquetas.campos.furos,
-        });
+        let furos = if !(perfil.etiquetas.campos.furos && perfil.etiquetas.campos.croqui) {
+            FurosNaEtiqueta::DesligadosNoPerfil
+        } else if !livres.furacao_na_etiqueta {
+            FurosNaEtiqueta::NaoLiberada
+        } else {
+            FurosNaEtiqueta::Marcados
+        };
+        match gerar_etiquetas(
+            &projeto.meta().nome,
+            perfil,
+            &pecas,
+            &material,
+            livres.furacao_na_etiqueta,
+        ) {
+            Ok(pdf) => {
+                arquivos.insert("etiquetas.pdf".to_owned(), pdf);
+                resumo_etiquetas = Some(ResumoEtiquetas {
+                    etiquetas: pecas.len(),
+                    paginas: perfil.etiquetas.paginas_para(pecas.len()),
+                    furos,
+                    erro: None,
+                });
+            }
+            // Algo não coube na etiqueta: só as etiquetas caem, o resto sai.
+            Err(mensagem) => {
+                resumo_etiquetas = Some(ResumoEtiquetas {
+                    etiquetas: 0,
+                    paginas: 0,
+                    furos,
+                    erro: Some(mensagem.clone()),
+                });
+                livres.etiquetas = false;
+                bloqueadas_no_resumo.etiquetas = true;
+                erro_etiquetas = Some(mensagem);
+            }
+        }
     }
 
     // O plano de corte não depende da usinagem: só os erros gerais (que bloqueiam `plano`) o seguram.
@@ -333,6 +361,7 @@ pub fn exportar(
         verificacoes,
         geradas: livres,
         erro_dxf,
+        erro_etiquetas,
         erro_plano,
     })
 }
@@ -604,6 +633,7 @@ mod testes {
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
             erro_dxf: None,
+            erro_etiquetas: None,
             erro_plano: None,
         };
         let mut p = perfil();
@@ -639,6 +669,7 @@ mod testes {
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
             erro_dxf: None,
+            erro_etiquetas: None,
             erro_plano: None,
         };
         let p = perfil();
@@ -676,6 +707,7 @@ mod testes {
                 verificacoes: vec![],
                 geradas: Saidas::NENHUMA,
                 erro_dxf: None,
+                erro_etiquetas: None,
                 erro_plano: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);

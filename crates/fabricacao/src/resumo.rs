@@ -32,8 +32,21 @@ pub struct ResumoEtiquetas {
     pub etiquetas: usize,
     /// Páginas do PDF.
     pub paginas: usize,
-    /// Os furos foram marcados. `false` = a furação não foi liberada pelas travas.
-    pub com_furos: bool,
+    /// O que os furos têm na etiqueta.
+    pub furos: FurosNaEtiqueta,
+    /// Por que as etiquetas não saíram (algo não coube; ver [`crate::etiquetas`]).
+    pub erro: Option<String>,
+}
+
+/// Os furos nas etiquetas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FurosNaEtiqueta {
+    /// Marcados no croqui.
+    Marcados,
+    /// Não saem porque a furação não foi liberada pelas travas (a etiqueta traz o aviso).
+    NaoLiberada,
+    /// Não saem porque o perfil os desliga nas etiquetas (ou desliga o croqui).
+    DesligadosNoPerfil,
 }
 
 /// O que o resumo diz do plano de corte.
@@ -214,9 +227,19 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
     }
     if let Some(e) = d.etiquetas {
         let _ = writeln!(t);
-        let _ = writeln!(t, "Etiquetas: {} em {} página(s)", e.etiquetas, e.paginas);
-        if !e.com_furos {
-            let _ = writeln!(t, "- sem furos: furação não liberada");
+        if let Some(erro) = &e.erro {
+            let _ = writeln!(t, "Etiquetas: ERRO: as etiquetas não foram geradas: {erro}");
+        } else {
+            let _ = writeln!(t, "Etiquetas: {} em {} página(s)", e.etiquetas, e.paginas);
+            match e.furos {
+                FurosNaEtiqueta::Marcados => {}
+                FurosNaEtiqueta::NaoLiberada => {
+                    let _ = writeln!(t, "- sem furos: furação não liberada");
+                }
+                FurosNaEtiqueta::DesligadosNoPerfil => {
+                    let _ = writeln!(t, "- sem furos: desligados no perfil");
+                }
+            }
         }
     }
     if let Some(pl) = d.plano {

@@ -257,10 +257,16 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb005(perfil, pecas, &mut v);
         fb006(perfil, pecas, &mut v);
     }
-    // O DXF só existe se o perfil o liga.
+    // O DXF só existe se o perfil o liga: o FB013 e o FB014 inteiro são dele. Só com etiquetas
+    // com furos no croqui, o FB014 vale para os furos (furo fora do contorno não se desenha).
+    let furos_na_etiqueta = perfil.identificacao.saidas.etiquetas
+        && perfil.etiquetas.campos.furos
+        && perfil.etiquetas.campos.croqui;
     if perfil.identificacao.saidas.dxf {
         fb013(perfil, pecas, &mut v);
-        fb014(perfil, pecas, &mut v);
+        fb014(perfil, pecas, false, &mut v);
+    } else if furos_na_etiqueta {
+        fb014(perfil, pecas, true, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -437,6 +443,13 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 }
 
 fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    // A operação de bancada só sai na linha "Bancada: ..." da etiqueta; sem etiquetas não sai em
+    // arquivo nenhum (o DXF a omite).
+    let onde_sai_a_bancada = if perfil.identificacao.saidas.etiquetas {
+        "sai só na etiqueta, na linha \"Bancada\""
+    } else {
+        "não sai em arquivo nenhum (as etiquetas estão desligadas no perfil): anote-a à mão"
+    };
     for p in pecas {
         let mut faces: BTreeSet<Face> = BTreeSet::new();
         let mut operacoes = 0usize;
@@ -461,8 +474,9 @@ fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 "FB006",
                 Nivel::Aviso,
                 format!(
-                    "A peça {} ({}) tem {} usinagem(ns) em face que a máquina do perfil não faz ({}): vira operação de bancada, só na etiqueta.",
-                    p.numero, p.nome, operacoes, nomes.join(", ")
+                    "A peça {} ({}) tem {} usinagem(ns) em face que a máquina do perfil não faz ({}): vira operação de bancada; {}.",
+                    p.numero, p.nome, operacoes, nomes.join(", "), onde_sai_a_bancada
+
                 ),
             )
             .da_peca(p),
@@ -502,10 +516,12 @@ fn fb013(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 
 /// Geometria que sai do contorno de corte: no nesting ela furaria a peça vizinha. Erro que
 /// bloqueia só a usinagem; o escritor nem a desenha.
-fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+/// `so_furos`: o DXF está desligado e só as etiquetas usam a furação; só os furos contam.
+fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], so_furos: bool, v: &mut Vec<Verificacao>) {
     for p in pecas {
         let fora: Vec<String> = planejar(perfil, p)
             .into_iter()
+            .filter(|i| !so_furos || matches!(i.usinagem, modelo::Usinagem::Furo { .. }))
             .filter_map(|i| match i.destino {
                 Destino::Desenha(d) => d.fora_do_contorno,
                 Destino::Omite(_) => None,
@@ -1453,5 +1469,49 @@ mod testes {
             ],
         );
         assert!(com_codigo(&rodar(&c, &perfil_dxf()), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb014_roda_so_com_etiquetas_quando_ha_furo_fora_do_contorno() {
+        // Furo de face no vão da fita (ver o caso acima), DXF desligado, só etiquetas.
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut so_etiquetas = perfil_dxf();
+        so_etiquetas.identificacao.saidas.dxf = false;
+        so_etiquetas.identificacao.saidas.etiquetas = true;
+        let r = rodar(&c, &so_etiquetas);
+        assert_eq!(com_codigo(&r, "FB014").len(), 1, "{r:?}");
+        assert_eq!(saidas_bloqueadas(&r), Saidas::SO_USINAGEM);
+        // Furos desligados nas etiquetas (ou croqui desligado): nada a conferir.
+        let mut sem_furos = so_etiquetas.clone();
+        sem_furos.etiquetas.campos.furos = false;
+        assert!(com_codigo(&rodar(&c, &sem_furos), "FB014").is_empty());
+        let mut sem_croqui = so_etiquetas.clone();
+        sem_croqui.etiquetas.campos.croqui = false;
+        assert!(com_codigo(&rodar(&c, &sem_croqui), "FB014").is_empty());
+        // Só etiquetas: rasgo fora do contorno não bloqueia (a etiqueta não o desenha).
+        let c = cena_com(
+            true,
+            vec![rasgo(Face::Principal, (0.0, 100.0), (700.0, 100.0))],
+        );
+        assert!(com_codigo(&rodar(&c, &so_etiquetas), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb006_diz_onde_sai_a_bancada_conforme_o_perfil() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![rasgo(Face::Verso, (100.0, 100.0), (300.0, 100.0))];
+        c.inserir(chapa);
+        let mut p = perfil_dxf();
+        p.usinagem.faces_usinadas = vec![Face::Principal];
+        p.identificacao.saidas.etiquetas = true;
+        let r = rodar(&c, &p);
+        let m = &com_codigo(&r, "FB006")[0].mensagem;
+        assert!(m.contains("só na etiqueta") && m.contains("Bancada"), "{m}");
+        p.identificacao.saidas.etiquetas = false;
+        let r = rodar(&c, &p);
+        let m = &com_codigo(&r, "FB006")[0].mensagem;
+        assert!(m.contains("não sai em arquivo nenhum"), "{m}");
+        assert!(!m.contains("só na etiqueta"), "{m}");
     }
 }

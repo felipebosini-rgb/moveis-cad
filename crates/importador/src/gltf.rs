@@ -1,10 +1,14 @@
 //! Leitura de arquivos glTF 2.0: binários (`.glb`) e em JSON com pasta (`.gltf`).
 //!
-//! [`ler_glb`] recebe os bytes de um arquivo e devolve uma [`Cena`] (o tipo comum a
-//! todos os formatos, veja [`crate::cena`]): a árvore de nós (com as matrizes local e
-//! global), as malhas de triângulos, os materiais, as texturas e, para cada nó com
-//! malha, a medição de chapa ([`crate::candidatas::Candidata`]) feita por
-//! [`crate::candidatas::medir`], e a dos corpos soltos quando a malha tem mais de um.
+//! [`ler_glb`] (`.glb` sem arquivos externos), [`ler_glb_com_recursos`] (`.glb` com
+//! buffers externos) e [`ler_gltf`] (`.gltf`) recebem os bytes de um arquivo e devolvem
+//! uma [`Cena`] (o tipo comum a todos os formatos, veja [`crate::cena`]): a árvore de
+//! nós (com as matrizes local e global), as malhas de triângulos, os materiais, as
+//! texturas e, para cada nó com malha, a medição de chapa
+//! ([`crate::candidatas::Candidata`]) feita por [`crate::candidatas::medir`]: no nó,
+//! quando a malha é um corpo só; em [`crate::cena::No::corpos`], quando tem mais de um
+//! corpo solto. Quem tem só o caminho do arquivo usa [`crate::ler_arquivo`], que
+//! detecta o formato e escolhe a função certa.
 //!
 //! # O que é lido
 //!

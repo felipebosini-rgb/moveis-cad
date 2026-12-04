@@ -9,14 +9,22 @@
 //! - [`candidatas`]: a função pura de medição de chapa e a separação de corpos soltos.
 //! - [`cena`]: a [`Cena`] comum a todos os formatos (nós, malhas, materiais,
 //!   texturas, unidade e eixo), com a medição por nó e por corpo solto.
-//! - [`gltf`], [`obj`], [`collada`], [`tres_ds`]: um leitor por formato, cada um com o
-//!   seu tipo de erro.
+//! - [`gltf`], [`obj`], [`collada`], [`tres_ds`]: um leitor por formato (todos
+//!   implementados), cada um com o seu tipo de erro.
 //! - [`recursos`]: de onde vêm os arquivos externos (`.bin`, `.mtl`, texturas), sem
 //!   nunca sair da pasta do modelo.
 //! - A entrada única: [`ler_arquivo`] (por caminho) e [`ler_bytes`] (por bytes), com a
 //!   detecção do formato em [`Formato::detectar`].
 //!
-//! Interface ainda fica para etapas posteriores.
+//! # Uso
+//!
+//! A entrada única é [`ler_arquivo`]: recebe o caminho, detecta o formato (glTF/GLB,
+//! OBJ, Collada ou 3DS) pelo conteúdo e pela extensão, lê com os arquivos externos
+//! procurados só na pasta do modelo e devolve a [`Cena`] com as medições. [`ler_bytes`]
+//! faz o mesmo a partir de bytes e de um formato já conhecido. Os leitores de cada
+//! formato também são públicos, para quem precisa de um deles diretamente.
+//!
+//! A interface (telas) fica para etapas posteriores.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

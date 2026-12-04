@@ -20,6 +20,7 @@ jobs:
   verificar:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -50,14 +51,14 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Testes
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
-      # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows; sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
+      # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows. O `runner` do cargo coloca `RUST_MIN_STACK` apenas na execução dos binários de teste: uma variável de ambiente do passo valeria também para o `rustc` e o `cargo` (poderia contaminar `target/.rustc_info.json`). Sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
       - name: Testes com pilha reduzida
         if: runner.os == 'Linux'
         env:
-          RUST_MIN_STACK: "524288"
-        run: cargo test --workspace --lib --bins --tests
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
+        run: cargo test --workspace --locked --lib --bins --tests

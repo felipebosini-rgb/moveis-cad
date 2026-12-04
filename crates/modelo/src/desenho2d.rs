@@ -1123,12 +1123,29 @@ impl EstiloTexto {
     }
 }
 
-/// Estilo de cota (DIMSTYLE). Guarda as variáveis numéricas e de texto e os blocos de seta
-/// pelo nome (341 a 344; vazio = seta cheia). O estilo de texto não é guardado.
+/// Estilo de cota (DIMSTYLE). Guarda as variáveis numéricas e de texto, os blocos de seta pelo
+/// nome (341 a 344; vazio = seta cheia) e o estilo de texto (DIMTXSTY, grupo 340) pelo nome.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EstiloCota {
     pub nome: String,
+    /// Nome do estilo de texto da cota (DIMTXSTY, grupo 340 do DIMSTYLE: no arquivo é o
+    /// handle do estilo, aqui o nome). Vazio vale `Standard`. No JSON, `Standard` não é
+    /// escrito, e o campo que falta vale `Standard`: os documentos do formato v2 criados antes
+    /// de o campo existir abrem como estavam e voltam com os mesmos bytes.
+    #[serde(
+        default = "nome_estilo_padrao",
+        skip_serializing_if = "e_estilo_padrao"
+    )]
+    pub estilo_texto: String,
     pub variaveis: Vec<VariavelCota>,
+}
+
+fn nome_estilo_padrao() -> String {
+    "Standard".to_owned()
+}
+
+fn e_estilo_padrao(nome: &String) -> bool {
+    nome == "Standard"
 }
 
 impl EstiloCota {
@@ -1136,6 +1153,7 @@ impl EstiloCota {
     pub fn novo(nome: impl Into<String>) -> Self {
         EstiloCota {
             nome: nome.into(),
+            estilo_texto: nome_estilo_padrao(),
             variaveis: Vec::new(),
         }
     }
@@ -1197,6 +1215,9 @@ impl EstiloCota {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bloco {
     pub nome: String,
+    /// Descrição do bloco (grupo 4 do BLOCK); vazia se não tem.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub descricao: String,
     pub ponto_base: Vetor3D,
     /// Bloco anônimo (flag 1 do DXF, como os `*D` das cotas).
     pub anonimo: bool,
@@ -1209,6 +1230,7 @@ impl Bloco {
         Bloco {
             anonimo: nome.starts_with('*'),
             nome,
+            descricao: String::new(),
             ponto_base: Vetor3D::default(),
             entidades: Vec::new(),
         }

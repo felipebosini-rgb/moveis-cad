@@ -43,6 +43,7 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
     };
     c.atualizar_cotas(d);
     c.conferir_setas(d);
+    c.conferir_estilos_de_texto_das_cotas(d);
     c.conferir_lista(d, Lista::Modelo, "no modelo");
     c.conferir_folhas(d);
     // Por índice: a cota sem bloco pode ganhar um bloco novo no fim da lista.
@@ -164,6 +165,45 @@ impl Conferencia<'_> {
                     ));
                     if let Forma2D::Cota(c) = &mut lista_mut(d, l)[k].forma {
                         c.remover_ajuste(cod);
+                    }
+                }
+            }
+        }
+    }
+
+    /// O estilo de texto do estilo de cota (DIMTXSTY) e o do ajuste 340 de cada cota têm de
+    /// existir: o que não existe vira o `Standard`, com aviso.
+    fn conferir_estilos_de_texto_das_cotas(&mut self, d: &mut Documento2D) {
+        let existe = |d: &Documento2D, nome: &str| {
+            let nome = if nome.is_empty() { "Standard" } else { nome };
+            d.estilo_texto(nome).is_some() || nome.eq_ignore_ascii_case("Standard")
+        };
+        for k in 0..d.estilos_cota.len() {
+            let estilo = d.estilos_cota[k].estilo_texto.clone();
+            if !existe(d, &estilo) {
+                let nome = d.estilos_cota[k].nome.clone();
+                self.avisos.avisar(format!(
+                    "Estilo de cota {nome}: estilo de texto {estilo} não existe; usado Standard."
+                ));
+                d.estilos_cota[k].estilo_texto = "Standard".to_owned();
+            }
+        }
+        let mut listas = vec![Lista::Modelo];
+        listas.extend((0..d.blocos.len()).map(Lista::Bloco));
+        listas.extend((0..d.folhas.len()).map(Lista::Folha));
+        for l in listas {
+            for k in 0..lista_mut(d, l).len() {
+                let estilo = match &lista_mut(d, l)[k].forma {
+                    Forma2D::Cota(c) => c.ajuste(340).map(str::to_owned),
+                    _ => None,
+                };
+                let Some(estilo) = estilo else { continue };
+                if !existe(d, &estilo) {
+                    self.avisos.avisar(format!(
+                        "Ajuste de cota: estilo de texto {estilo} não existe; usado Standard."
+                    ));
+                    if let Forma2D::Cota(c) = &mut lista_mut(d, l)[k].forma {
+                        c.ajustar(340, "Standard");
                     }
                 }
             }

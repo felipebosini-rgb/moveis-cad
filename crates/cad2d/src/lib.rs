@@ -12,4 +12,6 @@
 pub mod documento;
 pub mod dxf;
 
-pub use dxf::{ErroDxf, Gravacao, Leitura, gravar_dxf, gravar_dxf_com, ler_dxf};
+pub use dxf::{
+    ErroDxf, Gravacao, Leitura, OpcoesLeitura, gravar_dxf, gravar_dxf_com, ler_dxf, ler_dxf_com,
+};

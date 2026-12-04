@@ -108,6 +108,8 @@ struct Gravador<'a> {
     h_layout_papel: String,
     h_vport_ativo: String,
     h_estilo_padrao: String,
+    /// Handle de cada estilo de texto, pelo nome em minúsculas.
+    h_estilo_texto: HashMap<String, String>,
     h_dic_raiz: String,
     h_dic_grupos: String,
     h_dic_layouts: String,
@@ -276,6 +278,7 @@ impl<'a> Gravador<'a> {
             h_layout_papel: vazio(),
             h_vport_ativo: vazio(),
             h_estilo_padrao: vazio(),
+            h_estilo_texto: HashMap::new(),
             h_dic_raiz: vazio(),
             h_dic_grupos: vazio(),
             h_dic_layouts: vazio(),
@@ -357,6 +360,16 @@ impl<'a> Gravador<'a> {
 
     fn bloco_por_nome(&self, nome: &str) -> Option<usize> {
         self.indice_blocos.get(&nome.to_lowercase()).copied()
+    }
+
+    /// Handle do estilo de texto pelo nome (vazio ou inexistente: o `Standard`; a conferência
+    /// já trocou o que não existe, e avisou).
+    fn handle_do_estilo_texto(&self, nome: &str) -> String {
+        let nome = if nome.is_empty() { "standard" } else { nome };
+        self.h_estilo_texto
+            .get(&nome.to_lowercase())
+            .unwrap_or(&self.h_estilo_padrao)
+            .clone()
     }
 
     /// Handle do BLOCK_RECORD pelo nome do bloco; "0" se for a seta cheia (nome vazio).
@@ -673,6 +686,9 @@ impl<'a> Gravador<'a> {
             } else {
                 self.novo_handle()
             };
+            self.h_estilo_texto
+                .entry(e.nome.to_lowercase())
+                .or_insert_with(|| h.clone());
             self.inicio_registro("STYLE", &h, &h_tab_style, "AcDbTextStyleTableRecord");
             self.gt(2, &e.nome);
             self.gi(70, 0);
@@ -711,7 +727,6 @@ impl<'a> Gravador<'a> {
         self.inicio_tabela("DIMSTYLE", &h_tab_dimstyle, d.estilos_cota.len());
         self.g(100, "AcDbDimStyleTable");
         self.gi(71, 0);
-        let h_estilo_padrao = self.h_estilo_padrao.clone();
         for ec in &d.estilos_cota {
             let h = self.novo_handle();
             self.inicio_registro("DIMSTYLE", &h, &h_tab_dimstyle, "AcDbDimStyleTableRecord");
@@ -723,7 +738,8 @@ impl<'a> Gravador<'a> {
                 }
                 self.gt(v.codigo, &v.valor);
             }
-            self.g(340, &h_estilo_padrao);
+            let h_texto = self.handle_do_estilo_texto(&ec.estilo_texto);
+            self.g(340, &h_texto);
             // Setas pelo handle do bloco; a seta cheia ("") não é gravada, como no AutoCAD.
             for v in &ec.variaveis {
                 if codigo_de_seta(v.codigo) {
@@ -780,6 +796,7 @@ impl<'a> Gravador<'a> {
         h_dono: &str,
         flags: i32,
         base: Vetor3D,
+        descricao: &str,
         lista: Option<&[Entidade2D]>,
         papel: bool,
     ) {
@@ -798,6 +815,9 @@ impl<'a> Gravador<'a> {
         self.gp(10, base);
         self.gt(3, nome);
         self.g(1, "");
+        if !descricao.is_empty() {
+            self.gt(4, descricao);
+        }
         if let Some(lista) = lista {
             self.no_papel = papel;
             self.entidades(lista, h_dono);
@@ -825,10 +845,19 @@ impl<'a> Gravador<'a> {
             &h_modelo,
             0,
             Vetor3D::default(),
+            "",
             None,
             false,
         );
-        self.um_bloco("*Paper_Space", &h_papel, 0, Vetor3D::default(), None, true);
+        self.um_bloco(
+            "*Paper_Space",
+            &h_papel,
+            0,
+            Vetor3D::default(),
+            "",
+            None,
+            true,
+        );
         for k in 0..d.folhas.len() {
             if k != self.i_ativa {
                 self.folha_atual = Some(k);
@@ -841,6 +870,7 @@ impl<'a> Gravador<'a> {
                     &hb,
                     0,
                     Vetor3D::default(),
+                    "",
                     Some(&d.folhas[k].entidades),
                     true,
                 );
@@ -856,7 +886,15 @@ impl<'a> Gravador<'a> {
                 flags |= 2;
             }
             let hb = self.h_blocos[k].clone();
-            self.um_bloco(&b.nome, &hb, flags, b.ponto_base, Some(&b.entidades), false);
+            self.um_bloco(
+                &b.nome,
+                &hb,
+                flags,
+                b.ponto_base,
+                &b.descricao,
+                Some(&b.entidades),
+                false,
+            );
         }
         self.g(0, "ENDSEC");
     }
@@ -1407,6 +1445,10 @@ impl<'a> Gravador<'a> {
                 if codigo_de_seta(v.codigo) {
                     self.gi(1070, v.codigo);
                     let h = self.handle_do_bloco(&v.valor);
+                    self.g(1005, &h);
+                } else if v.codigo == 340 {
+                    self.gi(1070, v.codigo);
+                    let h = self.handle_do_estilo_texto(&v.valor);
                     self.g(1005, &h);
                 } else if tipo == 1000 {
                     self.gi(1070, v.codigo);

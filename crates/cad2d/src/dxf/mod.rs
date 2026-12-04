@@ -32,8 +32,19 @@ use std::path::Path;
 use modelo::Documento2D;
 
 pub use gravacao::{gravar_dxf, gravar_dxf_com};
-pub use leitura::ler_dxf;
+pub use leitura::{ler_dxf, ler_dxf_com};
 pub use texto::{cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi};
+
+/// Opções da leitura de DXF. O padrão é o modo estrito.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpcoesLeitura {
+    /// Modo de recuperação: a entidade (ou registro de tabela, ou objeto) com valor numérico
+    /// ilegível, ou com código de grupo inválido dentro dele, é pulada com um aviso que diz o
+    /// tipo e a linha, e o resto do arquivo abre. Estrutura quebrada (arquivo binário ou
+    /// vazio, par incompleto, seção sem nome, valor ilegível no cabeçalho) continua erro.
+    /// `false` (padrão): qualquer valor ilegível é erro e nada é pulado.
+    pub recuperar: bool,
+}
 
 /// O documento lido e os avisos da leitura (o que não foi lido, o que foi ajustado).
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +152,12 @@ fn erro_de_arquivo(caminho: &Path, e: &std::io::Error) -> ErroDxf {
 pub fn ler_dxf_de_arquivo(caminho: &Path) -> Result<Leitura, ErroDxf> {
     let bytes = std::fs::read(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
     ler_dxf(&bytes)
+}
+
+/// Lê um arquivo DXF em texto com as opções dadas (ver [`OpcoesLeitura`]).
+pub fn ler_dxf_de_arquivo_com(caminho: &Path, opcoes: &OpcoesLeitura) -> Result<Leitura, ErroDxf> {
+    let bytes = std::fs::read(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    ler_dxf_com(&bytes, opcoes)
 }
 
 /// Grava o documento em DXF R2000 no caminho dado: escreve num temporário na mesma pasta

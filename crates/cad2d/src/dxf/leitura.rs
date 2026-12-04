@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use modelo::Id;
 
 use super::texto::{cp1252_para_utf8, decodificar_u, utf8_valido_com_acento};
-use super::{Avisos, ErroDxf, Leitura};
+use super::{Avisos, ErroDxf, Leitura, OpcoesLeitura};
 use crate::documento::{
     Arco, Atributo, Bloco, BordaHachura, Camada, Circulo, ContornoHachura, Cota, DefinicaoAtributo,
     Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura, Insercao,
@@ -91,6 +91,9 @@ fn comeca_com_ci(nome: &str, prefixo: &str) -> bool {
 // Estruturas do leitor
 // ---------------------------------------------------------------------------------------
 
+/// Código de um par cuja linha de código não é um inteiro (só no modo de recuperação).
+const CODIGO_INVALIDO: i32 = i32::MIN;
+
 struct Par<'a> {
     codigo: i32,
     valor: &'a [u8],
@@ -153,6 +156,10 @@ const TIPOS_GUARDADOS: [&str; 6] = ["ELLIPSE", "SPLINE", "3DFACE", "RAY", "XLINE
 
 struct Leitor<'a> {
     pares: Vec<Par<'a>>,
+    /// Modo de recuperação (ver [`OpcoesLeitura`]).
+    recuperar: bool,
+    /// Pares com código inválido que caíram dentro de um item pulado (e já foram avisados).
+    invalidos_avisados: usize,
     doc: Documento2D,
     utf8: bool,
     avisos: Avisos,
@@ -165,6 +172,8 @@ struct Leitor<'a> {
     leu_standard: bool,
     /// Handle do BLOCK_RECORD (maiúsculas) -> nome; montado na primeira consulta.
     nomes_de_bloco: Option<HashMap<String, String>>,
+    /// Handle do STYLE (maiúsculas) -> nome; montado na primeira consulta.
+    nomes_de_estilo: Option<HashMap<String, String>>,
     /// Entidades do papel por bloco (`*PAPER_SPACE`, `*PAPER_SPACE0`...), pelo nome em maiúsculas.
     papel_por_bloco: HashMap<String, Vec<Entidade2D>>,
     layouts: Vec<LayoutLido>,
@@ -178,10 +187,23 @@ struct Leitor<'a> {
 }
 
 /// Lê um DXF em texto. Devolve o documento e os avisos do que não foi lido ou foi ajustado.
+/// Modo estrito: valor ilegível ou código de grupo inválido é erro (ver [`ler_dxf_com`]).
 pub fn ler_dxf(dados: &[u8]) -> Result<Leitura, ErroDxf> {
-    let pares = separar(dados)?;
+    ler_dxf_com(dados, &OpcoesLeitura::default())
+}
+
+/// Lê um DXF em texto com as opções dadas. Com `recuperar`, a entidade, o registro de tabela
+/// ou o objeto com valor numérico ilegível, ou com um código de grupo inválido dentro dele, é
+/// pulado, e o aviso diz o que foi pulado e em que linha; o resto abre. Estrutura quebrada
+/// (arquivo binário, vazio ou que acaba no meio de um par, seção sem nome, valor ilegível no
+/// cabeçalho ou no cabeçalho de um bloco) continua sendo erro.
+pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, ErroDxf> {
+    let pares = separar(dados, opcoes.recuperar)?;
     Leitor {
         pares,
+        recuperar: opcoes.recuperar,
+        invalidos_avisados: 0,
+        nomes_de_estilo: None,
         doc: Documento2D::novo(),
         utf8: false,
         avisos: Avisos::default(),
@@ -206,7 +228,7 @@ pub fn ler_dxf(dados: &[u8]) -> Result<Leitura, ErroDxf> {
 }
 
 /// Divide o arquivo em pares código/valor.
-fn separar(dados: &[u8]) -> Result<Vec<Par<'_>>, ErroDxf> {
+fn separar(dados: &[u8], recuperar: bool) -> Result<Vec<Par<'_>>, ErroDxf> {
     if dados.starts_with(b"AutoCAD Binary DXF") {
         return Err(ErroDxf::Binario);
     }
@@ -229,10 +251,16 @@ fn separar(dados: &[u8]) -> Result<Vec<Par<'_>>, ErroDxf> {
     }
     let mut pares = Vec::with_capacity(linhas.len() / 2);
     for (i, par) in linhas.chunks_exact(2).enumerate() {
-        let codigo = val_inteiro(par[0]).ok_or_else(|| ErroDxf::CodigoInvalido {
-            linha: 2 * i + 1,
-            texto: para_texto(par[0]),
-        })?;
+        let codigo = match val_inteiro(par[0]) {
+            Some(c) => c,
+            None if recuperar => CODIGO_INVALIDO,
+            None => {
+                return Err(ErroDxf::CodigoInvalido {
+                    linha: 2 * i + 1,
+                    texto: para_texto(par[0]),
+                });
+            }
+        };
         pares.push(Par {
             codigo,
             valor: par[1],
@@ -326,6 +354,32 @@ impl<'a> Leitor<'a> {
         *self.ignoradas.entry(tipo.to_owned()).or_insert(0) += 1;
     }
 
+    /// Handle (maiúsculas) -> nome de cada registro de tabela do tipo dado (`BLOCK_RECORD`,
+    /// `STYLE`), varrendo o arquivo todo: a tabela pode vir depois de quem a cita.
+    fn nomes_por_handle(&self, tipo: &str) -> HashMap<String, String> {
+        let mut mapa = HashMap::new();
+        for k in 0..self.n().saturating_sub(1) {
+            if !self.eh(k, 0, tipo) {
+                continue;
+            }
+            let mut nome_reg = String::new();
+            let mut handle1 = String::new();
+            let mut j = k + 1;
+            while j < self.n() && self.pares[j].codigo != 0 {
+                match self.pares[j].codigo {
+                    5 => handle1 = maiusculas(self.pares[j].valor),
+                    2 => nome_reg = self.texto(j),
+                    _ => {}
+                }
+                j += 1;
+            }
+            if !handle1.is_empty() && !nome_reg.is_empty() {
+                mapa.insert(handle1, nome_reg);
+            }
+        }
+        mapa
+    }
+
     /// Nome do bloco pelo handle do BLOCK_RECORD. Handle 0 ou vazio = nenhum bloco (seta cheia):
     /// `Some("")`. A tabela BLOCK_RECORD vem depois da DIMSTYLE, por isso o mapa é montado na
     /// primeira consulta, varrendo o arquivo todo.
@@ -335,32 +389,90 @@ impl<'a> Leitor<'a> {
             return Some(String::new());
         }
         if self.nomes_de_bloco.is_none() {
-            let mut mapa = HashMap::new();
-            for k in 0..self.n().saturating_sub(1) {
-                if !self.eh(k, 0, "BLOCK_RECORD") {
-                    continue;
-                }
-                let mut nome_reg = String::new();
-                let mut handle1 = String::new();
-                let mut j = k + 1;
-                while j < self.n() && self.pares[j].codigo != 0 {
-                    match self.pares[j].codigo {
-                        5 => handle1 = maiusculas(self.pares[j].valor),
-                        2 => nome_reg = self.texto(j),
-                        _ => {}
-                    }
-                    j += 1;
-                }
-                if !handle1.is_empty() && !nome_reg.is_empty() {
-                    mapa.insert(handle1, nome_reg);
-                }
-            }
-            self.nomes_de_bloco = Some(mapa);
+            self.nomes_de_bloco = Some(self.nomes_por_handle("BLOCK_RECORD"));
         }
         self.nomes_de_bloco
             .as_ref()
             .and_then(|m| m.get(&h))
             .cloned()
+    }
+
+    /// Nome do estilo de texto pelo handle do STYLE (o DIMTXSTY, grupo 340 do DIMSTYLE e do
+    /// ajuste da cota). Handle 0 ou vazio = `Standard`. `None`: nenhum STYLE com esse handle.
+    fn nome_do_estilo_texto(&mut self, handle: &[u8]) -> Option<String> {
+        let h = maiusculas(handle);
+        if h.is_empty() || h == "0" {
+            return Some("Standard".to_owned());
+        }
+        if self.nomes_de_estilo.is_none() {
+            self.nomes_de_estilo = Some(self.nomes_por_handle("STYLE"));
+        }
+        self.nomes_de_estilo
+            .as_ref()
+            .and_then(|m| m.get(&h))
+            .cloned()
+    }
+
+    /// Fim da entidade que começa em `ini` (o `0 TIPO`), com o que vem preso a ela: os ATTRIB
+    /// e o SEQEND da inserção, os VERTEX e o SEQEND da polilinha antiga.
+    fn fim_da_entidade(&self, ini: usize) -> usize {
+        let mut f = self.fim_do_grupo(ini + 1);
+        let sub = if self.eh(ini, 0, "INSERT") {
+            "ATTRIB"
+        } else if self.eh(ini, 0, "POLYLINE") {
+            "VERTEX"
+        } else {
+            return f;
+        };
+        while self.eh(f, 0, sub) {
+            f = self.fim_do_grupo(f + 1);
+        }
+        if self.eh(f, 0, "SEQEND") {
+            f = self.fim_do_grupo(f + 1);
+        }
+        f
+    }
+
+    /// Roda `f` sobre o item que ocupa os pares de `ini` a `fim`. No modo estrito é só `f`. No
+    /// modo de recuperação, o item com código de grupo inválido, ou cujo valor `f` não consegue
+    /// ler, é pulado com um aviso que diz o que foi e em que linha; devolve `false` se pulou.
+    fn tolerar(
+        &mut self,
+        o_que: &str,
+        ini: usize,
+        fim: usize,
+        f: impl FnOnce(&mut Self) -> Result<(), ErroDxf>,
+    ) -> Result<bool, ErroDxf> {
+        if !self.recuperar {
+            f(self)?;
+            return Ok(true);
+        }
+        let linha = self.pares[ini].linha;
+        let ruins: Vec<usize> = (ini..fim)
+            .filter(|&k| self.pares[k].codigo == CODIGO_INVALIDO)
+            .collect();
+        if let Some(&k) = ruins.first() {
+            self.invalidos_avisados += ruins.len();
+            let l = self.pares[k].linha - 1;
+            self.avisar(format!(
+                "Recuperação: item pulado, {o_que} na linha {linha}: código de grupo inválido na linha {l}."
+            ));
+            return Ok(false);
+        }
+        match f(self) {
+            Ok(()) => Ok(true),
+            Err(
+                e @ (ErroDxf::NumeroInvalido { .. }
+                | ErroDxf::InteiroInvalido { .. }
+                | ErroDxf::BordaDeHachuraDesconhecida { .. }),
+            ) => {
+                self.avisar(format!(
+                    "Recuperação: item pulado, {o_que} na linha {linha}: {e}"
+                ));
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn pular_ate(&mut self, i: &mut usize, valor: &str) {
@@ -424,6 +536,20 @@ impl<'a> Leitor<'a> {
                 "Entidades não lidas nesta versão (tipo: quantidade): {resumo}."
             ));
         }
+        if self.recuperar {
+            let invalidos = self
+                .pares
+                .iter()
+                .filter(|p| p.codigo == CODIGO_INVALIDO)
+                .count();
+            if invalidos > self.invalidos_avisados {
+                let q = invalidos - self.invalidos_avisados;
+                self.avisar(format!(
+                    "Recuperação: {q} linha(s) com código de grupo inválido fora de entidades, \
+                     ignorada(s)."
+                ));
+            }
+        }
         if self.no_papel > 0 {
             let q = self.no_papel;
             self.avisar(format!(
@@ -463,7 +589,9 @@ impl<'a> Leitor<'a> {
                 *i = self.fim_do_grupo(*i + 1);
                 while *i < self.n() && !self.eh(*i, 0, "ENDTAB") && !self.eh(*i, 0, "ENDSEC") {
                     let b = self.fim_do_grupo(*i + 1);
-                    self.ler_registro(&tabela, *i + 1, b)?;
+                    let o_que = format!("registro da tabela {tabela}");
+                    let (a, tabela_ref) = (*i + 1, tabela.as_str());
+                    self.tolerar(&o_que, *i, b, |l| l.ler_registro(tabela_ref, a, b))?;
                     *i = b;
                 }
                 if self.eh(*i, 0, "ENDTAB") {
@@ -609,6 +737,14 @@ impl<'a> Leitor<'a> {
                         "Estilo de cota {nome}: bloco de seta não encontrado; usada a seta cheia."
                     )),
                 }
+            } else if codigo == 340 {
+                // DIMTXSTY: o handle do estilo de texto vira o nome dele.
+                match self.nome_do_estilo_texto(self.pares[k].valor) {
+                    Some(nome_estilo) => ec.estilo_texto = nome_estilo,
+                    None => self.avisar(format!(
+                        "Estilo de cota {nome}: estilo de texto não encontrado; usado Standard."
+                    )),
+                }
             }
         }
         // Arquivo antigo gravado por este programa: o Standard só tinha DIMZIN, DIMDEC e DIMDSEP.
@@ -685,11 +821,13 @@ impl<'a> Leitor<'a> {
             }
             let b = self.fim_do_grupo(*i + 1);
             let mut nome = String::new();
+            let mut descricao = String::new();
             let mut flags = 0;
             let mut base = Vetor3D::default();
             for k in *i + 1..b {
                 match self.pares[k].codigo {
                     2 => nome = self.texto(k),
+                    4 => descricao = self.texto(k),
                     70 => flags = self.inteiro(k)?,
                     10 => base.x = self.numero(k)?,
                     20 => base.y = self.numero(k)?,
@@ -723,6 +861,7 @@ impl<'a> Leitor<'a> {
             self.doc.blocos.push(Bloco {
                 anonimo: flags & 1 != 0,
                 nome,
+                descricao,
                 ponto_base: base,
                 entidades: Vec::new(),
             });
@@ -768,6 +907,19 @@ impl<'a> Leitor<'a> {
     }
 
     fn ler_entidade(&mut self, i: &mut usize, destino: &Destino) -> Result<(), ErroDxf> {
+        if !self.recuperar {
+            return self.ler_entidade_estrita(i, destino);
+        }
+        let ini = *i;
+        let fim = self.fim_da_entidade(ini);
+        let o_que = format!("entidade {}", maiusculas(self.pares[ini].valor));
+        if !self.tolerar(&o_que, ini, fim, |l| l.ler_entidade_estrita(i, destino))? {
+            *i = fim;
+        }
+        Ok(())
+    }
+
+    fn ler_entidade_estrita(&mut self, i: &mut usize, destino: &Destino) -> Result<(), ErroDxf> {
         let tipo = maiusculas(self.pares[*i].valor);
         let a0 = *i + 1;
         let b0 = self.fim_do_grupo(a0);
@@ -818,16 +970,14 @@ impl<'a> Leitor<'a> {
                 tipo: t.to_owned(),
                 grupos: self.grupos_da_entidade(a0, b0),
             },
-            _ => {
-                if tipo == "POLYLINE" {
-                    // Polilinha antiga: pula vértices e SEQEND.
-                    while self.eh(*i, 0, "VERTEX") {
-                        *i = self.fim_do_grupo(*i + 1);
-                    }
-                    if self.eh(*i, 0, "SEQEND") {
-                        *i = self.fim_do_grupo(*i + 1);
-                    }
+            "POLYLINE" => match self.ler_polilinha_antiga(i, a0, b0)? {
+                Some(forma) => forma,
+                None => {
+                    self.ignorar("POLYLINE");
+                    return Ok(());
                 }
+            },
+            _ => {
                 if tipo != "SEQEND" {
                     self.ignorar(&tipo);
                 }
@@ -969,6 +1119,63 @@ impl<'a> Leitor<'a> {
             }
         }
         Ok(Forma2D::Polilinha(p))
+    }
+
+    /// POLYLINE 2D antiga (`POLYLINE`, `VERTEX`..., `SEQEND`) lida como polilinha leve: vértices
+    /// com bojo (42) e larguras (40 e 41, ou as padrão da polilinha), fechada pelo bit 1 do
+    /// grupo 70 e elevação (30 da polilinha). `i` está no primeiro `VERTEX` e termina depois
+    /// do `SEQEND`. Devolve `None` (a polilinha não é lida e fica na lista de avisos) se ela
+    /// não é uma polilinha 2D simples: 3D (bit 8), malha poligonal (16, 32) ou de faces (64),
+    /// com vértices de ajuste de curva ou de spline (bits 2 e 4, e vértices com os bits 1, 8
+    /// ou 16), porque o resultado como polilinha leve seria outro desenho.
+    fn ler_polilinha_antiga(
+        &self,
+        i: &mut usize,
+        a: usize,
+        b: usize,
+    ) -> Result<Option<Forma2D>, ErroDxf> {
+        let mut p = Polilinha::default();
+        let mut flags = 0;
+        let (mut largura_inicio, mut largura_fim) = (0.0, 0.0);
+        for k in a..b {
+            match self.pares[k].codigo {
+                70 => flags = self.inteiro(k)?,
+                30 => p.elevacao = self.numero(k)?,
+                40 => largura_inicio = self.numero(k)?,
+                41 => largura_fim = self.numero(k)?,
+                _ => {}
+            }
+        }
+        let mut simples = flags & (2 | 4 | 8 | 16 | 32 | 64) == 0;
+        while self.eh(*i, 0, "VERTEX") {
+            let fim = self.fim_do_grupo(*i + 1);
+            let mut v = VerticePoli {
+                largura_inicio,
+                largura_fim,
+                ..VerticePoli::default()
+            };
+            for k in *i + 1..fim {
+                match self.pares[k].codigo {
+                    10 => v.x = self.numero(k)?,
+                    20 => v.y = self.numero(k)?,
+                    40 => v.largura_inicio = self.numero(k)?,
+                    41 => v.largura_fim = self.numero(k)?,
+                    42 => v.bojo = self.numero(k)?,
+                    70 if self.inteiro(k)? & (1 | 8 | 16 | 32 | 64 | 128) != 0 => simples = false,
+                    _ => {}
+                }
+            }
+            p.vertices.push(v);
+            *i = fim;
+        }
+        if self.eh(*i, 0, "SEQEND") {
+            *i = self.fim_do_grupo(*i + 1);
+        }
+        if !simples {
+            return Ok(None);
+        }
+        p.fechada = flags & 1 != 0;
+        Ok(Some(Forma2D::Polilinha(p)))
     }
 
     fn ler_circulo(&self, a: usize, b: usize, arco: bool) -> Result<Forma2D, ErroDxf> {
@@ -1160,10 +1367,17 @@ impl<'a> Leitor<'a> {
                 || c == 481
                 || c >= 1000)
             {
-                r.push(GrupoDxf {
-                    codigo: c,
-                    valor: self.texto(k),
-                });
+                // Booleano (290 a 299): lido como booleano, não como texto nem como inteiro
+                // qualquer; "1", " 1" e "1.0" são o mesmo valor.
+                let valor = if (290..=299).contains(&c) {
+                    match val_inteiro_ou_real(self.pares[k].valor) {
+                        Some(n) => i32::from(n != 0).to_string(),
+                        None => self.texto(k),
+                    }
+                } else {
+                    self.texto(k)
+                };
+                r.push(GrupoDxf { codigo: c, valor });
             }
             k += 1;
         }
@@ -1289,8 +1503,8 @@ impl<'a> Leitor<'a> {
 
     /// Ajustes da cota no XDATA: 1001 ACAD, 1000 DSTYLE, 1002 `{`, pares (1070 código do
     /// DIMSTYLE, valor em 1040, 1070, 1000 ou 1005), 1002 `}`. Os blocos de seta (1005, 341 a
-    /// 344) são guardados pelo nome. Fica de fora o que não é guardado no estilo: o estilo de
-    /// texto (340) e os códigos novos.
+    /// 344) e o estilo de texto (340) são guardados pelo nome. Fica de fora o que não é
+    /// guardado no estilo: os códigos novos.
     fn ler_ajustes_cota(&mut self, c: &mut Cota, a: usize, b: usize) -> Result<(), ErroDxf> {
         let mut k = a;
         while k < b && self.pares[k].codigo < 1000 {
@@ -1311,7 +1525,12 @@ impl<'a> Leitor<'a> {
         while k + 1 < b && self.pares[k].codigo == 1070 {
             let codigo = self.inteiro(k)?;
             let tipo_valor = self.pares[k + 1].codigo;
-            if codigo_de_seta(codigo) && tipo_valor == 1005 {
+            if codigo == 340 && tipo_valor == 1005 {
+                match self.nome_do_estilo_texto(self.pares[k + 1].valor) {
+                    Some(nome) => c.ajustar(codigo, nome),
+                    None => descartou = true,
+                }
+            } else if codigo_de_seta(codigo) && tipo_valor == 1005 {
                 match self.nome_do_bloco(self.pares[k + 1].valor) {
                     Some(nome) => c.ajustar(codigo, nome),
                     None => descartou = true,
@@ -1455,7 +1674,8 @@ impl<'a> Leitor<'a> {
         while *i < self.n() && !self.eh(*i, 0, "ENDSEC") {
             if self.eh(*i, 0, "DIMASSOC") {
                 let b = self.fim_do_grupo(*i + 1);
-                self.ler_associacao(*i + 1, b)?;
+                let a = *i + 1;
+                self.tolerar("objeto DIMASSOC", *i, b, |l| l.ler_associacao(a, b))?;
                 *i = b;
                 continue;
             }

@@ -37,7 +37,26 @@ use crate::selecao::{
 pub enum Ferramenta {
     Selecionar,
     FitaMetrica,
+    /// Câmera: arrastar com o botão esquerdo gira a vista em volta do alvo.
+    Orbitar,
+    /// Câmera: arrastar com o botão esquerdo desloca a vista (panorâmica).
+    Panoramica,
+    /// Câmera: arrastar para cima aproxima, para baixo afasta.
+    Zoom,
 }
+
+impl Ferramenta {
+    /// Se é uma das ferramentas de câmera (o botão esquerdo move a vista, não seleciona).
+    pub const fn e_de_camera(self) -> bool {
+        matches!(
+            self,
+            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom
+        )
+    }
+}
+
+/// Pixels lógicos de arrasto vertical por passo de zoom, com a ferramenta Zoom.
+pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
@@ -353,12 +372,29 @@ impl Sessao {
         dx: f64,
         dy: f64,
     ) -> AcaoCamera {
-        let acao = self.esquema().acao_de_arrasto(botoes, mods);
+        let mut acao = self.esquema().acao_de_arrasto(botoes, mods);
+        // As ferramentas de câmera dão ao botão esquerdo sozinho o que o esquema dá ao meio.
+        if acao == AcaoCamera::Nada && botoes == Botoes::ESQUERDO {
+            acao = match self.ferramenta {
+                Ferramenta::Orbitar if mods.shift => AcaoCamera::Deslocar,
+                Ferramenta::Orbitar => AcaoCamera::Orbitar,
+                Ferramenta::Panoramica => AcaoCamera::Deslocar,
+                Ferramenta::Zoom => AcaoCamera::Aproximar {
+                    passos: -dy / (PIXELS_POR_PASSO_DE_ZOOM * self.escala),
+                    no_cursor: false,
+                },
+                Ferramenta::Selecionar | Ferramenta::FitaMetrica => AcaoCamera::Nada,
+            };
+        }
         match acao {
             AcaoCamera::Orbitar => self.camera.orbitar(dx / self.escala, dy / self.escala),
             AcaoCamera::Deslocar => {
                 let altura = self.viewport.1;
                 self.camera.deslocar(dx, dy, altura);
+            }
+            AcaoCamera::Aproximar { passos, .. } if self.ferramenta == Ferramenta::Zoom => {
+                let aspecto = self.aspecto();
+                self.camera.aproximar(passos, None, aspecto);
             }
             _ => {}
         }
@@ -402,6 +438,8 @@ impl Sessao {
                     .clicar(alvo, ModoSelecao::dos_modificadores(mods));
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
+            // Com uma ferramenta de câmera o clique não seleciona nem mede.
+            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
         }
     }
 
@@ -419,7 +457,12 @@ impl Sessao {
             self.fita.cancelar();
             if !self.fita.ativa() {
                 self.ferramenta = Ferramenta::Selecionar;
+                // A dica da ferramenta volta ao rodapé.
+                self.mensagem.clear();
             }
+        } else if self.ferramenta.e_de_camera() {
+            self.ferramenta = Ferramenta::Selecionar;
+            self.mensagem.clear();
         } else {
             self.selecao.esc();
         }
@@ -508,14 +551,20 @@ impl Sessao {
 
     // ------------------------------------------------------------ fita métrica
 
+    /// Troca a ferramenta. A última mensagem ("Medida: …", "Desfeito: …") vale só até a
+    /// troca: depois dela o rodapé volta a mostrar a dica da ferramenta.
     pub fn definir_ferramenta(&mut self, ferramenta: Ferramenta) {
         if ferramenta == self.ferramenta {
             return;
         }
         self.ferramenta = ferramenta;
+        self.mensagem.clear();
         match ferramenta {
             Ferramenta::FitaMetrica => self.fita.ativar(),
-            Ferramenta::Selecionar => self.fita.desativar(),
+            Ferramenta::Selecionar
+            | Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom => self.fita.desativar(),
         }
     }
 

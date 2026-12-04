@@ -9,8 +9,9 @@
 //!   caixas; decorações importadas viram malhas), com um id numérico por objeto.
 //! - [`montagem`]: vértices para a GPU, **relativos a uma origem perto da câmera** (conversão
 //!   `f64` → `f32` relativa, para nada tremer em obra grande). Código puro, sem GPU.
+//! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
-//!   contorno de seleção e a imagem de id.
+//!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
 //!
 //! O pacote não sabe nada do sistema operacional nem de janelas: recebe `wgpu::Device` e
 //! `wgpu::Queue` prontos (do Slint, no programa; de um dispositivo sem janela, nos testes).
@@ -19,15 +20,17 @@
 pub mod camera;
 pub mod cena;
 pub mod gpu;
+pub mod maquete;
 pub mod matematica;
 pub mod montagem;
 
-pub use camera::{CameraVista, Raio, projetar_com};
+pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
     ANGULO_ARESTA_GRAUS, CenaVista, CenasImportadas, MalhaMundo, ObjetoVista, ReferenciaObjeto,
     caixa_da_decoracao,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
+pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;

@@ -1,0 +1,500 @@
+// Estilo do Axiordos Arq: paleta Petróleo e creme, tipografia e os componentes pequenos.
+// Segue o desenho aprovado (telas em HTML, PR #9). As fontes são arquivos em `fontes/`
+// (licença SIL OFL 1.1, textos em `fontes/OFL-*.txt`) e vão embutidas no programa. Origem:
+// IBM Plex Sans e Mono: github.com/IBM/plex (packages/plex-sans e plex-mono, TTF completos);
+// Archivo SemiBold e Bold: github.com/Omnibus-Type/Archivo (fonts/ttf). Baixadas em 2026-12-04.
+
+import "../fontes/IBMPlexSans-Regular.ttf";
+import "../fontes/IBMPlexSans-Medium.ttf";
+import "../fontes/IBMPlexSans-SemiBold.ttf";
+import "../fontes/IBMPlexMono-Regular.ttf";
+import "../fontes/IBMPlexMono-Medium.ttf";
+import "../fontes/Archivo-SemiBold.ttf";
+import "../fontes/Archivo-Bold.ttf";
+
+export global Paleta {
+    out property <color> petroleo: #15434d;
+    out property <color> petroleo-hover: #245661;
+    out property <color> petroleo-borda: #2c6a77;
+    out property <color> petroleo-traco: #658389;
+    out property <color> creme: #f7f2e9;
+    out property <color> papel: #fffdf8;
+    out property <color> borda: #d5cdbf;
+    out property <color> borda-forte: #cfc6b4;
+    out property <color> linha-tabela: #e4dccd;
+    out property <color> texto: #1d2a2d;
+    out property <color> texto-suave: #4d676a;
+    out property <color> rotulo: #5c6b6e;
+    out property <color> sobre-petroleo: #c9d6d6;
+    out property <color> hover: #e3ecec;
+    out property <color> campo: #eef4f3;
+    out property <color> ambar-fundo: #fbf1dc;
+    out property <color> ambar-texto: #4a3608;
+    out property <color> ambar-borda: #82601c;
+    out property <string> sans: "IBM Plex Sans";
+    out property <string> mono: "IBM Plex Mono";
+    out property <string> titulo: "Archivo";
+}
+
+// Dica flutuante (tooltip): quem passa o mouse escreve aqui, a janela desenha.
+export global Dica {
+    in-out property <bool> visivel: false;
+    in-out property <string> texto;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+// Botão de ícone de 44 × 44 (paleta de ferramentas e barra de câmera).
+export component Ferr inherits Rectangle {
+    in property <image> icone;
+    in property <string> titulo;
+    in property <bool> ativa: false;
+    in property <bool> habilitada: true;
+    in property <bool> dica-abaixo: false;
+    callback clicado();
+    width: 44px;
+    height: 44px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ativa ? Paleta.petroleo : transparent;
+    background: root.ativa ? Paleta.petroleo : (area.has-hover && root.habilitada) ? Paleta.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.titulo;
+    accessible-enabled: root.habilitada;
+    Image {
+        source: root.icone;
+        width: 20px;
+        height: 20px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.ativa ? Paleta.papel : Paleta.texto;
+        opacity: root.habilitada ? 1 : 0.38;
+    }
+    area := TouchArea {
+        mouse-cursor: root.habilitada ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.habilitada) {
+                root.clicado();
+            }
+        }
+        changed has-hover => {
+            if (self.has-hover) {
+                Dica.texto = root.habilitada ? root.titulo : root.titulo + " · em breve";
+                if (root.dica-abaixo) {
+                    Dica.x = root.absolute-position.x;
+                    Dica.y = root.absolute-position.y + root.height + 4px;
+                } else {
+                    Dica.x = root.absolute-position.x + root.width + 6px;
+                    Dica.y = root.absolute-position.y + 8px;
+                }
+                Dica.visivel = true;
+            } else {
+                Dica.visivel = false;
+            }
+        }
+    }
+}
+
+// Botão de texto de 44 px (VISTA, ESTILO, diálogos).
+export component Botao inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    in property <bool> habilitado: true;
+    in property <length> altura: 44px;
+    callback clicado();
+    preferred-width: rotulo.preferred-width + 28px;
+    min-width: self.preferred-width;
+    height: root.altura;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover && root.habilitado) ? Paleta.hover : Paleta.papel;
+    accessible-role: button;
+    accessible-label: root.texto;
+    rotulo := Text {
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        opacity: root.habilitado ? 1 : 0.45;
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Aba de cena (Planta, 3D).
+export component Aba inherits Rectangle {
+    in property <string> num;
+    in property <string> texto;
+    in property <bool> ativa: false;
+    callback clicado();
+    preferred-width: linha.preferred-width + 36px;
+    min-width: self.preferred-width;
+    height: 44px;
+    background: root.ativa ? Paleta.papel : transparent;
+    accessible-role: tab;
+    accessible-label: root.texto;
+    linha := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        Text {
+            text: root.num;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: root.ativa ? Paleta.petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            font-weight: root.ativa ? 600 : 500;
+            color: root.ativa || area.has-hover ? Paleta.petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        background: root.ativa ? Paleta.petroleo : transparent;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Rótulo de grupo em caixa alta (VISTA, ESTILO, MÓVEL SELECIONADO).
+export component RotuloGrupo inherits Text {
+    font-family: Paleta.mono;
+    font-size: 12px;
+    font-weight: 500;
+    color: Paleta.rotulo;
+    vertical-alignment: center;
+}
+
+export component Divisor inherits Rectangle {
+    width: 1px;
+    height: 28px;
+    background: Paleta.borda;
+}
+
+// Selo arredondado (legendas sobre a vista, "Paramétrico").
+export component Selo inherits Rectangle {
+    in property <string> texto;
+    in property <color> fundo: Paleta.hover;
+    in property <color> cor-texto: Paleta.petroleo;
+    in property <length> tamanho: 12px;
+    in property <bool> mono: true;
+    in property <int> peso: 500;
+    preferred-width: t.preferred-width + 20px;
+    min-width: self.preferred-width;
+    height: self.tamanho + 12px;
+    border-radius: self.height / 2;
+    background: root.fundo;
+    t := Text {
+        text: root.texto;
+        font-family: root.mono ? Paleta.mono : Paleta.sans;
+        font-size: root.tamanho;
+        font-weight: root.peso;
+        color: root.cor-texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Campo só de leitura, no jeito dos campos do desenho.
+export component CampoLeitura inherits Rectangle {
+    in property <string> rotulo;
+    in property <string> valor;
+    height: 62px;
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.rotulo;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            overflow: elide;
+        }
+        Rectangle {
+            height: 40px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Paleta.borda;
+            background: Paleta.campo;
+            Text {
+                x: 10px;
+                width: parent.width - 20px;
+                text: root.valor;
+                font-family: Paleta.mono;
+                font-size: 14px;
+                font-weight: 500;
+                color: Paleta.texto;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Seção de uma bandeja: margem de 16 × 20 e uma linha embaixo.
+export component Secao inherits Rectangle {
+    in property <bool> linha-embaixo: true;
+    in property <length> espacamento: 12px;
+    VerticalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: root.espacamento;
+        @children
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.linha-embaixo ? 1px : 0px;
+        background: Paleta.borda;
+    }
+}
+
+// Grupo da paleta de ferramentas: rótulo e a grade de botões.
+export component GrupoFerr inherits VerticalLayout {
+    in property <string> nome;
+    spacing: 6px;
+    RotuloGrupo {
+        text: root.nome;
+        font-size: 11px;
+    }
+    @children
+}
+
+// Caixa de marcar só visual (Etiquetas), desabilitada por enquanto.
+export component Etiqueta inherits Rectangle {
+    in property <string> texto;
+    in property <bool> marcada: false;
+    height: 36px;
+    opacity: 0.5;
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: root.marcada ? Paleta.petroleo : Paleta.borda-forte;
+            background: root.marcada ? Paleta.petroleo : Paleta.papel;
+            Text {
+                visible: root.marcada;
+                text: "✓";
+                color: Paleta.papel;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ---- menus do cabeçalho
+
+export component ItemMenu inherits Rectangle {
+    in property <string> texto;
+    in property <string> atalho;
+    in property <bool> habilitado: true;
+    in property <bool> marcado: false;
+    callback ativado();
+    height: 34px;
+    border-radius: 4px;
+    background: (area.has-hover && root.habilitado) ? Paleta.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.texto;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: root.marcado ? "●" : "";
+            width: 14px;
+            font-size: 9px;
+            color: Paleta.petroleo;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            opacity: root.habilitado ? 1 : 0.42;
+        }
+        Text {
+            text: root.atalho;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: Paleta.rotulo;
+            vertical-alignment: center;
+            opacity: root.habilitado ? 1 : 0.6;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.habilitado) {
+                root.ativado();
+            }
+        }
+    }
+}
+
+export component SeparadorMenu inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        y: 4px;
+        height: 1px;
+        background: Paleta.borda;
+    }
+}
+
+// Botão do menu principal; o conteúdo (ItemMenu) vai num popup logo abaixo.
+export component MenuCab inherits Rectangle {
+    in property <string> titulo;
+    in property <length> largura-menu: 300px;
+    preferred-width: rotulo.preferred-width + 20px;
+    min-width: self.preferred-width;
+    height: 44px;
+    border-radius: 6px;
+    background: area.has-hover ? Paleta.petroleo-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.titulo;
+    rotulo := Text {
+        text: root.titulo;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.papel;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.largura-menu;
+        Rectangle {
+            background: Paleta.papel;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Paleta.borda;
+            VerticalLayout {
+                padding: 6px;
+                @children
+            }
+        }
+    }
+}
+
+// Botão do cabeçalho (Lista de corte, Enviar para fábrica).
+export component BotaoCabecalho inherits Rectangle {
+    in property <string> texto;
+    in property <bool> preenchido: false;
+    in property <bool> habilitado: true;
+    preferred-width: rotulo.preferred-width + 32px;
+    min-width: self.preferred-width;
+    height: 44px;
+    border-radius: 6px;
+    border-width: root.preenchido ? 0px : 1px;
+    border-color: Paleta.petroleo-traco;
+    background: root.preenchido ? Paleta.papel : transparent;
+    opacity: root.habilitado ? 1 : 0.55;
+    rotulo := Text {
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        font-weight: root.preenchido ? 600 : 500;
+        color: root.preenchido ? Paleta.petroleo : Paleta.papel;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// ---- diálogos
+
+export component OpcaoEsquema inherits Rectangle {
+    in property <string> nome;
+    in property <string> resumo;
+    in property <bool> escolhido;
+    callback clicado();
+    height: 76px;
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: root.escolhido ? Paleta.petroleo : Paleta.borda;
+    background: area.has-hover ? Paleta.hover : Paleta.papel;
+    accessible-role: button;
+    accessible-label: root.nome;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        Text {
+            text: root.nome;
+            font-family: Paleta.titulo;
+            font-size: 16px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: root.resumo;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Cartão de diálogo sobre um fundo escurecido.
+export component Dialogo inherits Rectangle {
+    in property <length> largura: 520px;
+    in property <length> altura: 420px;
+    background: #15434d99;
+    TouchArea { }
+    Rectangle {
+        width: min(root.largura, parent.width - 40px);
+        height: root.altura;
+        background: Paleta.papel;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+            @children
+        }
+    }
+}

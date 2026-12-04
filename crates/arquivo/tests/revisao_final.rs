@@ -59,8 +59,16 @@ fn salvar_recusa_se_o_arquivo_foi_trocado_por_fora_e_nao_substitui_nada() {
     let c = Cenario::nova("mudou-fora");
     let mut a = c.abrir_ana();
     let mut p = a.projeto.clone();
+    // Uma primeira gravação, para já haver um `.bak` que a recusa não pode tocar.
+    a.documento
+        .registrar(&renomear(&mut p, "Primeira"))
+        .unwrap();
+    a.documento.salvar(&p).unwrap();
+    let bak = c.pasta.caminho("obra.axarq.bak");
+    let bak_antes = fs::read(&bak).unwrap();
     a.documento.registrar(&renomear(&mut p, "Da Ana")).unwrap();
     let do_outro = c.sincronizar_de_fora("Do outro computador");
+    assert_ne!(bak_antes, do_outro);
 
     let erro = a.documento.salvar(&p).unwrap_err();
     match &erro {
@@ -81,6 +89,11 @@ fn salvar_recusa_se_o_arquivo_foi_trocado_por_fora_e_nao_substitui_nada() {
     }
     // Nada foi substituído e o temporário foi limpo; o documento segue como estava.
     assert_eq!(fs::read(c.caminho()).unwrap(), do_outro);
+    assert_eq!(
+        fs::read(&bak).unwrap(),
+        bak_antes,
+        "a conferência vem antes do `.bak`: o anterior não muda"
+    );
     assert!(
         !c.pasta.listar().iter().any(|n| n.ends_with(".tmp")),
         "{:?}",

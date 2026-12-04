@@ -126,6 +126,18 @@ pub enum Aviso {
     /// funcionou, mas outras sessões não conseguem saber se esta está viva, só pelo sinal
     /// de vida por tempo.
     BloqueioNaoSuportado { caminho: PathBuf },
+    /// O arquivo de recuperação (salvamento automático) não está protegendo o trabalho agora:
+    /// uma escrita falhou, ou a trava passou para outra sessão. Com a falha de escrita, o
+    /// próximo registro tenta recriar o arquivo inteiro; com a trava perdida, só "salvar como"
+    /// em outro caminho protege.
+    RecuperacaoSemProtecao { motivo: String },
+    /// Um arquivo de recuperação antigo (de outra gravação, de outro projeto ou de outra
+    /// versão do formato) ou vazio não pôde ser guardado de lado nem apagado; o projeto abriu
+    /// assim mesmo, mas o salvamento automático fica desligado até ele sair do lugar.
+    RecuperacaoAntigaNaoGuardada { caminho: PathBuf, motivo: String },
+    /// Os bytes de recursos adicionados e ainda não gravados não puderam ser guardados com a
+    /// recuperação (o recurso está na memória, mas não sobreviveria a uma queda).
+    RecursoSemProtecao { nome: String, motivo: String },
     /// O projeto abriu, mas a tabela de recursos cita estes (`<hash>.<extensao>`) e eles não
     /// estão no arquivo (por exemplo uma textura que se perdeu). O resto do projeto está
     /// inteiro.
@@ -172,8 +184,8 @@ pub(crate) struct Trava {
     liberada: bool,
 }
 
-/// O que se obteve de `.trava.viva`.
-enum Bloqueio {
+/// O que se obteve de um arquivo de vida.
+pub(crate) enum Bloqueio {
     Obtido {
         arquivo: File,
         /// O arquivo não existia (foi criado agora).
@@ -524,7 +536,7 @@ fn escrever_arquivo(caminho: &Path, dados: &DadosTrava) -> io::Result<()> {
 }
 
 /// Tenta o bloqueio exclusivo de `.trava.viva`, criando o arquivo se não existir.
-fn bloquear_viva(caminho: &Path) -> Result<Bloqueio, Erro> {
+pub(crate) fn bloquear_viva(caminho: &Path) -> Result<Bloqueio, Erro> {
     // Repete só se o arquivo some entre o `create_new` e a abertura (o dono largou agora).
     for _ in 0..3 {
         let (arquivo, nova) = match OpenOptions::new()
@@ -556,6 +568,24 @@ fn bloquear_viva(caminho: &Path) -> Result<Bloqueio, Erro> {
         });
     }
     Ok(Bloqueio::Indisponivel)
+}
+
+/// Só consulta um arquivo de vida, sem criar nada: `None` se o arquivo não existe (ninguém
+/// segura). Conseguindo o bloqueio, solta em seguida ([`Vida::Morta`]).
+pub(crate) fn consultar_vida(caminho: &Path) -> Result<Option<Vida>, Erro> {
+    let arquivo = match OpenOptions::new().read(true).open(caminho) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Erro::io(Operacao::Ler, caminho, e)),
+    };
+    Ok(Some(match classificar(arquivo.try_lock()) {
+        Classe::Obtido => {
+            let _ = arquivo.unlock();
+            Vida::Morta
+        }
+        Classe::Ocupado => Vida::Viva,
+        Classe::Indisponivel => Vida::Desconhecida,
+    }))
 }
 
 /// O que o resultado de `try_lock` diz.

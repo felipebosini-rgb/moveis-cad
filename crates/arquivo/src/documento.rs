@@ -5,8 +5,26 @@
 //! O [`Projeto`] em si fica com quem chama (é ele que faz as transações e o desfazer): o
 //! documento recebe o projeto para salvar e recebe cada [`Registro`] efetivamente aplicado
 //! (transação, desfazer, refazer) em [`Documento::registrar`].
+//!
+//! # Recuperação pendente
+//!
+//! Se, ao abrir para edição, há recuperação a oferecer, o resultado é
+//! [`Abertura::Recuperacao`]: um [`RecuperacaoPendente`], que só vira [`Aberto`] (com o
+//! [`Documento`] editável) depois de [`aplicar`](RecuperacaoPendente::aplicar) ou
+//! [`descartar`](RecuperacaoPendente::descartar). Não existe `Documento` "pendente".
+//!
+//! # De quem é cada arquivo
+//!
+//! O arquivo de recuperação leva o `id_sessao` de quem o escreve. Antes de apagar, mover,
+//! truncar ou substituir o arquivo ao lado do projeto, o documento confere (a) que a trava
+//! ainda é desta sessão e (b) que o arquivo em disco é desta sessão; senão não toca. A
+//! exceção é herdar o arquivo da sessão anterior ao assumir a trava (ver
+//! [`RecuperacaoPendente`]). Acrescentar a um arquivo que o documento já tem aberto não
+//! precisa da conferência: se outra sessão trocou o arquivo, as linhas vão para o arquivo
+//! antigo, que já saiu do lugar.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -22,11 +40,14 @@ use crate::disco;
 use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
-    self, Cabecalho, Diario, SituacaoRecuperacao, caminho_da_recuperacao,
-    caminho_da_recuperacao_sem_arquivo, mover_de_lado,
+    self, Cabecalho, Diario, DonoDoDiario, ProblemaRecuperacao, SituacaoRecuperacao,
+    caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo, caminho_da_vida_sem_arquivo,
+    mover_de_lado, remover_diario,
 };
 use crate::recursos::{nome_do_recurso, recurso_de_bytes};
-use crate::trava::{Aviso, Obtencao, Trava, TravaAlheia, caminho_da_trava, com_sufixo};
+use crate::trava::{
+    Aviso, Bloqueio, Obtencao, Trava, TravaAlheia, bloquear_viva, caminho_da_trava, com_sufixo,
+};
 
 /// Extensão do arquivo de projeto, sem ponto. **Provisória**: a escolha final está com o
 /// dono do produto; trocar aqui troca em todo lugar.
@@ -45,7 +66,12 @@ pub struct Configuracao {
     pub identidade: Identidade,
     /// Versão do programa, gravada no manifesto.
     pub versao_programa: String,
-    /// Pasta dos arquivos de recuperação; `None` = ao lado do projeto.
+    /// **A** pasta dos arquivos de recuperação. `None` (o padrão): projeto com arquivo ao
+    /// lado dele (`<arquivo>.recuperacao`) e projeto ainda sem arquivo (que não tem "ao
+    /// lado") numa pasta do usuário
+    /// ([`pasta_de_recuperacao_sem_arquivo`](Self::pasta_de_recuperacao_sem_arquivo)). `Some(pasta)`: **todos** vão para essa pasta
+    /// (útil para tirar a recuperação de uma pasta de rede ou do OneDrive); os de projeto com
+    /// arquivo têm o caminho do projeto no nome (ver [`caminho_da_recuperacao`]).
     pub pasta_recuperacao: Option<PathBuf>,
     /// Intervalo mínimo entre sincronizações do arquivo de recuperação (padrão 2 s).
     pub intervalo_sincronizacao: Duration,
@@ -83,17 +109,48 @@ impl Configuracao {
         }
     }
 
+    /// A pasta das recuperações de projetos ainda sem arquivo: `pasta_recuperacao` se
+    /// configurada; senão a pasta de dados do usuário
+    /// (`%LOCALAPPDATA%\Axiordos Arq\recuperacao` no Windows,
+    /// `$XDG_STATE_HOME/Axiordos Arq/recuperacao` ou `~/.local/state/...` nos outros) e, sem
+    /// ela, a pasta temporária. É a pasta para
+    /// [`listar_recuperacoes_sem_arquivo`](crate::listar_recuperacoes_sem_arquivo) ao
+    /// iniciar.
+    pub fn pasta_de_recuperacao_sem_arquivo(&self) -> PathBuf {
+        self.pasta_recuperacao
+            .clone()
+            .unwrap_or_else(pasta_padrao_de_recuperacao)
+    }
+
     fn agora(&self) -> DataHora {
         DataHora::de_system_time(self.relogio.agora())
     }
 }
 
-/// Projeto aberto com sucesso.
+fn pasta_padrao_de_recuperacao() -> PathBuf {
+    let ambiente = |nome: &str| std::env::var_os(nome).filter(|v| !v.is_empty());
+    let base = if cfg!(windows) {
+        ambiente("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        ambiente("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| ambiente("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+    };
+    base.unwrap_or_else(std::env::temp_dir)
+        .join("Axiordos Arq")
+        .join("recuperacao")
+}
+
+/// Projeto aberto, pronto para editar.
 #[derive(Debug)]
 pub struct Aberto {
     pub documento: Documento,
-    /// O projeto como está gravado (a recuperação, se houver, ainda não foi aplicada).
+    /// O projeto como está gravado, mais a recuperação aplicada se houve.
     pub projeto: Projeto,
+    /// O que se fez com um arquivo de recuperação que **não** foi oferecido (de outra
+    /// gravação, de outra versão do formato...). Nunca é
+    /// [`SituacaoRecuperacao::Disponivel`]: recuperação a oferecer vem como
+    /// [`Abertura::Recuperacao`].
     pub recuperacao: SituacaoRecuperacao,
     pub avisos: Vec<Aviso>,
 }
@@ -102,15 +159,314 @@ pub struct Aberto {
 #[derive(Debug)]
 pub enum Abertura {
     Aberto(Box<Aberto>),
+    /// O arquivo foi aberto e há trabalho não gravado para recuperar: aplique ou descarte para
+    /// obter o [`Aberto`].
+    Recuperacao(Box<RecuperacaoPendente>),
     /// Outra sessão está com o projeto. A interface oferece
     /// [`Documento::abrir_somente_leitura`] ou [`Documento::assumir_trava`].
     Travado(TravaAlheia),
+}
+
+/// Função que um teste do pacote roda no meio de uma gravação.
+#[cfg(test)]
+pub(crate) struct Gancho(pub(crate) std::cell::RefCell<Option<Box<dyn FnOnce()>>>);
+
+#[cfg(test)]
+impl fmt::Debug for Gancho {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gancho")
+    }
+}
+
+/// Se o salvamento automático está protegendo o trabalho agora.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Protecao {
+    /// Cada registro vai para o arquivo de recuperação.
+    Ativa,
+    /// Uma escrita falhou (ou o arquivo de recuperação ao lado é de outro dono): os registros
+    /// ficam na memória e o próximo [`Documento::registrar`] tenta recriar o arquivo inteiro.
+    Falhou { motivo: String },
+    /// A trava passou para outra sessão: o arquivo de recuperação ao lado do projeto não é
+    /// mais nosso e não é tocado. Só "salvar como" em outro caminho volta a proteger.
+    TravaPerdida,
+}
+
+/// Como tratar o arquivo de recuperação que já existe ao substituí-lo.
+#[derive(Clone, Copy, Debug)]
+enum Guardar {
+    /// Substitui (só é permitido sobre arquivo nosso ou herdado).
+    Nao,
+    /// Guarda o nosso (ou herdado) de lado com este rótulo antes de substituir.
+    Original(&'static str),
+    /// Se for de outro dono, guarda de lado com este rótulo e segue; nosso é substituído.
+    SeAlheio(&'static str),
+}
+
+/// De quem é o arquivo de recuperação que está em disco, para este documento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Posse {
+    /// Não existe.
+    Livre,
+    /// É desta sessão (ou da sessão cujo arquivo herdamos).
+    Nossa,
+    /// É de outra sessão ou está ilegível.
+    Alheia,
+    /// Esta sessão não tem mais direito de mexer nos arquivos (trava perdida).
+    SemDireito,
+}
+
+#[derive(Debug)]
+enum Substituicao {
+    Feita,
+    NaoMexeu(Motivo),
+}
+
+#[derive(Debug)]
+enum Motivo {
+    TravaPerdida,
+    DiarioAlheio,
 }
 
 /// Recuperação encontrada ao abrir, à espera de aplicar ou descartar.
 #[derive(Debug)]
 struct Pendente {
     registros: Vec<Registro>,
+    problema: Option<ProblemaRecuperacao>,
+    /// A sessão que escreveu o arquivo (a que caiu): o dono que herdamos.
+    sessao_origem: Uuid,
+}
+
+/// O que `examinar_recuperacao` encontrou.
+#[derive(Debug)]
+enum Achado {
+    Nenhuma,
+    /// Havia arquivo que não se oferece; foi guardado de lado.
+    Guardada(SituacaoRecuperacao),
+    Pendente(Pendente),
+}
+
+/// Projeto sem arquivo: pasta da recuperação, projeto de partida e bloqueio de vida.
+#[derive(Debug)]
+struct SemArquivo {
+    pasta: PathBuf,
+    base: Projeto,
+    /// Bloqueio exclusivo do sistema, seguro enquanto a sessão vive (`None` se o sistema de
+    /// arquivos não suporta bloqueio). Fica num arquivo de vida ao lado (`.viva`), e não no
+    /// arquivo de recuperação, porque este é substituído por `rename` a cada recriação.
+    bloqueio: Option<File>,
+}
+
+/// Recuperação à espera de aplicar ou descartar. Carrega o [`Documento`] (ainda não
+/// editável), o projeto como está gravado e os passos lidos do arquivo de recuperação.
+///
+/// Quem **assume** a trava herda o arquivo de recuperação da sessão anterior: é este tipo que
+/// o oferece. Só depois de [`aplicar`](Self::aplicar) ou [`descartar`](Self::descartar) há um
+/// [`Aberto`].
+#[derive(Debug)]
+pub struct RecuperacaoPendente {
+    documento: Documento,
+    projeto: Projeto,
+    pendente: Pendente,
+    avisos: Vec<Aviso>,
+}
+
+/// Por que não se obteve o [`Aberto`] de uma [`RecuperacaoPendente`].
+#[derive(Debug)]
+pub enum FalhaAoRecuperar {
+    /// Erro de disco: nada mudou e a recuperação continua pendente (tente de novo, ou
+    /// descarte).
+    Disco {
+        pendente: Box<RecuperacaoPendente>,
+        erro: Erro,
+    },
+    /// O passo `passo` (contado de 1) da recuperação não aplicou; os `aplicados` anteriores
+    /// ficaram aplicados e o documento está pronto para editar. O arquivo original ficou
+    /// guardado de lado (`.nao-aplicada-<data>`).
+    PassoNaoAplicou {
+        aberto: Box<Aberto>,
+        passo: usize,
+        aplicados: usize,
+        erro: Box<modelo::Erro>,
+    },
+}
+
+impl fmt::Display for FalhaAoRecuperar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FalhaAoRecuperar::Disco { erro, .. } => {
+                write!(f, "a recuperação não pôde ser feita: {erro}")
+            }
+            FalhaAoRecuperar::PassoNaoAplicou {
+                passo,
+                aplicados,
+                erro,
+                ..
+            } => write!(
+                f,
+                "o passo {passo} da recuperação não aplicou ({erro}); {aplicados} aplicados"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FalhaAoRecuperar {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            FalhaAoRecuperar::Disco { erro, .. } => Some(erro),
+            FalhaAoRecuperar::PassoNaoAplicou { erro, .. } => Some(&**erro),
+        }
+    }
+}
+
+impl RecuperacaoPendente {
+    /// Quantos passos a recuperação tem para aplicar.
+    pub fn passos(&self) -> usize {
+        self.pendente.registros.len()
+    }
+
+    /// Defeito encontrado ao ler os passos (a última linha cortada, ou uma linha estragada
+    /// no meio: a leitura parou ali).
+    pub fn problema(&self) -> Option<ProblemaRecuperacao> {
+        self.pendente.problema
+    }
+
+    /// Como [`SituacaoRecuperacao::Disponivel`].
+    pub fn situacao(&self) -> SituacaoRecuperacao {
+        SituacaoRecuperacao::Disponivel {
+            passos: self.passos(),
+            problema: self.problema(),
+        }
+    }
+
+    /// O projeto como está gravado (a recuperação ainda não foi aplicada).
+    pub fn projeto(&self) -> &Projeto {
+        &self.projeto
+    }
+
+    /// O documento, só para consulta (caminho, identificadores, trava).
+    pub fn documento(&self) -> &Documento {
+        &self.documento
+    }
+
+    /// Avisos da abertura.
+    pub fn avisos(&self) -> &[Aviso] {
+        &self.avisos
+    }
+
+    /// Aplica a recuperação ao projeto, passo a passo, por [`Projeto::aplicar`] (com a
+    /// validação normal). Se um passo não aplica, para ali:
+    /// [`FalhaAoRecuperar::PassoNaoAplicou`] traz o documento com os passos anteriores
+    /// aplicados.
+    ///
+    /// O arquivo de recuperação é regravado com os passos aplicados, para continuar
+    /// protegendo o que ainda não foi salvo. **Antes** de ser regravado, o original é guardado
+    /// de lado (`.nao-aplicada-<data>` se um passo não aplicou, `.com-defeito-<data>` se havia
+    /// linha estragada): nenhuma linha se perde. Em erro de disco, nada muda
+    /// ([`FalhaAoRecuperar::Disco`]). Se a trava passou para outra sessão nesse meio-tempo, o
+    /// arquivo de recuperação não é tocado, a recuperação é aplicada na memória e o
+    /// documento volta com [`Protecao::TravaPerdida`] e o aviso correspondente.
+    pub fn aplicar(self) -> Result<Aberto, FalhaAoRecuperar> {
+        let RecuperacaoPendente {
+            mut documento,
+            projeto,
+            pendente,
+            mut avisos,
+        } = self;
+        let mut copia = projeto.clone();
+        let mut aplicados = Vec::new();
+        let mut falha = None;
+        for (i, r) in pendente.registros.iter().enumerate() {
+            match copia.aplicar(r) {
+                Ok(feito) => aplicados.push(feito),
+                Err(e) => {
+                    falha = Some((i + 1, e));
+                    break;
+                }
+            }
+        }
+        let guardar = if falha.is_some() {
+            Guardar::Original("nao-aplicada")
+        } else if matches!(
+            pendente.problema,
+            Some(ProblemaRecuperacao::LinhaEstragada { .. })
+        ) {
+            Guardar::Original("com-defeito")
+        } else {
+            Guardar::Nao
+        };
+        let n_aplicados = aplicados.len();
+        documento.registros = aplicados;
+        match documento.recriar_diario(guardar) {
+            // Sem direito sobre o arquivo (trava perdida): segue só na memória.
+            Ok(()) | Err(Erro::RecuperacaoInterrompida) => {}
+            Err(erro) => {
+                documento.registros.clear();
+                documento.protecao = Protecao::Ativa;
+                return Err(FalhaAoRecuperar::Disco {
+                    pendente: Box::new(RecuperacaoPendente {
+                        documento,
+                        projeto,
+                        pendente,
+                        avisos,
+                    }),
+                    erro,
+                });
+            }
+        }
+        if let Some(a) = documento.aviso_de_protecao() {
+            avisos.push(a);
+        }
+        documento.alterado = n_aplicados > 0;
+        avisos.extend(documento.tomar_avisos());
+        let aberto = Aberto {
+            documento,
+            projeto: copia,
+            recuperacao: SituacaoRecuperacao::Nenhuma,
+            avisos,
+        };
+        match falha {
+            Some((passo, erro)) => Err(FalhaAoRecuperar::PassoNaoAplicou {
+                aberto: Box::new(aberto),
+                passo,
+                aplicados: n_aplicados,
+                erro: Box::new(erro),
+            }),
+            None => Ok(aberto),
+        }
+    }
+
+    /// Descarta a recuperação: o arquivo é renomeado de lado (`.descartada-<data>`), nunca
+    /// apagado. Se a trava passou para outra sessão, o arquivo não é tocado (e o documento
+    /// volta com [`Protecao::TravaPerdida`]).
+    pub fn descartar(self) -> Result<Aberto, FalhaAoRecuperar> {
+        let RecuperacaoPendente {
+            mut documento,
+            projeto,
+            pendente,
+            mut avisos,
+        } = self;
+        if let Err(erro) = documento.guardar_diario_de_lado("descartada") {
+            return Err(FalhaAoRecuperar::Disco {
+                pendente: Box::new(RecuperacaoPendente {
+                    documento,
+                    projeto,
+                    pendente,
+                    avisos,
+                }),
+                erro,
+            });
+        }
+        if let Some(a) = documento.aviso_de_protecao() {
+            avisos.push(a);
+        }
+        avisos.extend(documento.tomar_avisos());
+        Ok(Aberto {
+            documento,
+            projeto,
+            recuperacao: SituacaoRecuperacao::Nenhuma,
+            avisos,
+        })
+    }
 }
 
 /// O documento aberto. Ver o módulo.
@@ -128,16 +484,25 @@ pub struct Documento {
     id_gravacao: Option<Uuid>,
     miniatura: Option<Vec<u8>>,
     recursos: BTreeMap<String, Vec<u8>>,
-    /// Projeto sem arquivo: pasta da recuperação e o projeto de partida.
-    pasta_sem_arquivo: Option<PathBuf>,
-    base_sem_arquivo: Option<Projeto>,
+    sem_arquivo: Option<SemArquivo>,
+    /// Os registros aplicados desde a base (a gravação, ou o projeto de partida): se o
+    /// arquivo de recuperação falhar, o próximo `registrar` o recria inteiro a partir deles.
+    registros: Vec<Registro>,
     diario: Option<Diario>,
-    pendente: Option<Pendente>,
-    /// Uma escrita na recuperação falhou: as alterações seguintes não estão protegidas.
-    interrompido: bool,
+    /// A sessão cujo arquivo de recuperação herdamos e ainda está em disco (aceita como
+    /// "nosso" até a primeira substituição).
+    herdado_de: Option<Uuid>,
+    protecao: Protecao,
+    avisos: Vec<Aviso>,
     alterado: bool,
     #[cfg(test)]
     pub(crate) falhar_em: Option<PassoGravacao>,
+    /// Roda uma vez, no ponto de injeção do passo dado (só nos testes do pacote).
+    #[cfg(test)]
+    pub(crate) gancho: Option<(PassoGravacao, Gancho)>,
+    /// Faz toda criação do arquivo de recuperação falhar (só nos testes do pacote).
+    #[cfg(test)]
+    pub(crate) falhar_diario: bool,
 }
 
 impl Documento {
@@ -153,30 +518,52 @@ impl Documento {
             id_gravacao: None,
             miniatura: None,
             recursos: BTreeMap::new(),
-            pasta_sem_arquivo: None,
-            base_sem_arquivo: None,
+            sem_arquivo: None,
+            registros: Vec::new(),
             diario: None,
-            pendente: None,
-            interrompido: false,
+            herdado_de: None,
+            protecao: Protecao::Ativa,
+            avisos: Vec::new(),
             alterado: false,
             #[cfg(test)]
             falhar_em: None,
+            #[cfg(test)]
+            gancho: None,
+            #[cfg(test)]
+            falhar_diario: false,
         }
     }
 
     /// Documento de um projeto novo, ainda sem arquivo. A recuperação vai para
-    /// `pasta_recuperacao/<id do projeto>.recuperacao` e já guarda `projeto` como ponto de
-    /// partida (por isso é criada aqui).
-    pub fn novo(
-        projeto: &Projeto,
-        cfg: Configuracao,
-        pasta_recuperacao: &Path,
-    ) -> Result<Documento, Erro> {
+    /// `<pasta>/<id do projeto>.recuperacao`, em que `pasta` é
+    /// [`Configuracao::pasta_de_recuperacao_sem_arquivo`], e já guarda `projeto` como ponto
+    /// de partida (por isso é criada aqui). Enquanto a sessão vive, o arquivo fica com
+    /// bloqueio exclusivo do sistema: outra instância não o lista como disponível, não o abre
+    /// nem o descarta ([`listar_recuperacoes_sem_arquivo`](crate::listar_recuperacoes_sem_arquivo)).
+    /// Sistema de arquivos sem bloqueio: segue sem ele, com [`Aviso::BloqueioNaoSuportado`]
+    /// em [`tomar_avisos`](Self::tomar_avisos).
+    pub fn novo(projeto: &Projeto, cfg: Configuracao) -> Result<Documento, Erro> {
         let agora = cfg.agora();
+        let pasta = cfg.pasta_de_recuperacao_sem_arquivo();
+        fs::create_dir_all(&pasta).map_err(|e| Erro::io(Operacao::Criar, &pasta, e))?;
         let mut doc = Documento::vazio(cfg, Uuid::new_v4(), agora);
-        doc.pasta_sem_arquivo = Some(pasta_recuperacao.to_owned());
-        doc.base_sem_arquivo = Some(projeto.clone());
-        doc.iniciar_diario(&[])?;
+        let diario = caminho_da_recuperacao_sem_arquivo(&pasta, doc.id_projeto);
+        let vida = caminho_da_vida_sem_arquivo(&diario);
+        let bloqueio = match bloquear_viva(&vida)? {
+            Bloqueio::Obtido { arquivo, .. } => Some(arquivo),
+            Bloqueio::Ocupado => return Err(Erro::RecuperacaoEmUso { caminho: diario }),
+            Bloqueio::Indisponivel => {
+                doc.avisos
+                    .push(Aviso::BloqueioNaoSuportado { caminho: vida });
+                None
+            }
+        };
+        doc.sem_arquivo = Some(SemArquivo {
+            pasta,
+            base: projeto.clone(),
+            bloqueio,
+        });
+        doc.recriar_diario(Guardar::Nao)?;
         Ok(doc)
     }
 
@@ -199,10 +586,7 @@ impl Documento {
     ) -> Result<Abertura, Erro> {
         match obtencao {
             Obtencao::Alheia(a) => Ok(Abertura::Travado(a)),
-            Obtencao::Obtida(trava, avisos) => {
-                let aberto = Self::abrir_com_trava(caminho, cfg, trava, avisos)?;
-                Ok(Abertura::Aberto(Box::new(aberto)))
-            }
+            Obtencao::Obtida(trava, avisos) => Self::abrir_com_trava(caminho, cfg, trava, avisos),
         }
     }
 
@@ -210,6 +594,9 @@ impl Documento {
     /// Recusa com [`Erro::TravaMudou`] se a trava não for mais a que foi mostrada. Se outra
     /// sessão assumiu antes, devolve [`Abertura::Travado`] com os dados do vencedor. A sessão
     /// que perdeu a trava descobre ao renovar a trava ou ao tentar salvar.
+    ///
+    /// Quem assume herda o arquivo de recuperação da sessão anterior: vem como
+    /// [`Abertura::Recuperacao`] se houver trabalho a recuperar.
     pub fn assumir_trava(
         caminho: &Path,
         mostrada: &TravaAlheia,
@@ -248,45 +635,76 @@ impl Documento {
 
     /// Abre a recuperação de um projeto que nunca foi gravado (achada com
     /// [`listar_recuperacoes_sem_arquivo`](crate::listar_recuperacoes_sem_arquivo)). O
-    /// projeto devolvido é o de partida; a recuperação fica pendente.
+    /// projeto é o de partida; a recuperação fica pendente. Recusa com
+    /// [`Erro::RecuperacaoEmUso`] se outra janela está com ela.
     pub fn abrir_recuperacao_sem_arquivo(
         arquivo_recuperacao: &Path,
         cfg: Configuracao,
-    ) -> Result<Aberto, Erro> {
+    ) -> Result<RecuperacaoPendente, Erro> {
         let invalida = |motivo: &str| Erro::RecuperacaoInvalida {
             caminho: arquivo_recuperacao.to_owned(),
             motivo: motivo.to_owned(),
         };
-        let bytes = fs::read(arquivo_recuperacao)
-            .map_err(|e| Erro::io(Operacao::Ler, arquivo_recuperacao, e))?;
-        let lida = recuperacao::ler(&bytes);
-        let cabecalho = lida
-            .cabecalho
-            .ok_or_else(|| invalida("cabeçalho ilegível"))?;
-        let (None, Some(base)) = (cabecalho.id_gravacao, cabecalho.projeto_base) else {
-            return Err(invalida("não é de projeto sem arquivo"));
+        let vida = caminho_da_vida_sem_arquivo(arquivo_recuperacao);
+        let (bloqueio, nova, aviso) = match bloquear_viva(&vida)? {
+            Bloqueio::Obtido { arquivo, nova } => (Some(arquivo), nova, None),
+            Bloqueio::Ocupado => {
+                return Err(Erro::RecuperacaoEmUso {
+                    caminho: arquivo_recuperacao.to_owned(),
+                });
+            }
+            Bloqueio::Indisponivel => (
+                None,
+                false,
+                Some(Aviso::BloqueioNaoSuportado {
+                    caminho: vida.clone(),
+                }),
+            ),
         };
-        let pasta = arquivo_recuperacao
-            .parent()
-            .ok_or_else(|| invalida("sem pasta"))?;
-        if caminho_da_recuperacao_sem_arquivo(pasta, cabecalho.id_projeto) != arquivo_recuperacao {
-            return Err(invalida("o nome não confere com o projeto"));
-        }
-        let mut doc = Documento::vazio(cfg, cabecalho.id_projeto, cabecalho.criado_em);
-        doc.pasta_sem_arquivo = Some(pasta.to_owned());
-        doc.base_sem_arquivo = Some(base.clone());
-        let passos = lida.registros.len();
-        doc.pendente = Some(Pendente {
-            registros: lida.registros,
-        });
-        Ok(Aberto {
-            documento: doc,
-            projeto: base,
-            recuperacao: SituacaoRecuperacao::Disponivel {
-                passos,
-                problema: lida.problema,
-            },
-            avisos: Vec::new(),
+        let abrir = || -> Result<RecuperacaoPendente, Erro> {
+            let bytes = fs::read(arquivo_recuperacao)
+                .map_err(|e| Erro::io(Operacao::Ler, arquivo_recuperacao, e))?;
+            let lida = recuperacao::ler(&bytes);
+            let cabecalho = lida
+                .cabecalho
+                .ok_or_else(|| invalida("cabeçalho ilegível"))?;
+            if cabecalho.versao_formato != modelo::VERSAO_FORMATO {
+                return Err(invalida("escrita para outra versão do formato do projeto"));
+            }
+            let (None, Some(base)) = (cabecalho.id_gravacao, cabecalho.projeto_base) else {
+                return Err(invalida("não é de projeto sem arquivo"));
+            };
+            let pasta = arquivo_recuperacao
+                .parent()
+                .ok_or_else(|| invalida("sem pasta"))?;
+            if caminho_da_recuperacao_sem_arquivo(pasta, cabecalho.id_projeto)
+                != arquivo_recuperacao
+            {
+                return Err(invalida("o nome não confere com o projeto"));
+            }
+            let mut doc = Documento::vazio(cfg, cabecalho.id_projeto, cabecalho.criado_em);
+            doc.sem_arquivo = Some(SemArquivo {
+                pasta: pasta.to_owned(),
+                base: base.clone(),
+                bloqueio,
+            });
+            doc.herdado_de = Some(cabecalho.id_sessao);
+            Ok(RecuperacaoPendente {
+                documento: doc,
+                projeto: base,
+                pendente: Pendente {
+                    registros: lida.registros,
+                    problema: lida.problema,
+                    sessao_origem: cabecalho.id_sessao,
+                },
+                avisos: aviso.into_iter().collect(),
+            })
+        };
+        // Se não deu para abrir, o arquivo de vida criado por esta tentativa não fica.
+        abrir().inspect_err(|_| {
+            if nova {
+                disco::remover_sem_erro(cfg_relogio_padrao().as_ref(), &vida);
+            }
         })
     }
 
@@ -295,79 +713,130 @@ impl Documento {
         cfg: Configuracao,
         trava: Trava,
         avisos: Vec<Aviso>,
-    ) -> Result<Aberto, Erro> {
+    ) -> Result<Abertura, Erro> {
         // Lido depois de travar: ninguém grava no meio. Se falhar, a trava é solta no `Drop`.
         let pacote = ler_pacote(caminho, &cfg)?;
-        let mut avisos = avisos;
-        avisos.extend(avisos_do_pacote(&pacote));
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
+        doc.avisos = avisos;
+        doc.avisos.extend(avisos_do_pacote(&pacote));
         doc.caminho = Some(caminho.to_owned());
         doc.id_sessao = trava.dados().id_sessao;
         doc.trava = Some(trava);
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
-        let recuperacao = doc.examinar_recuperacao()?;
-        Ok(Aberto {
-            documento: doc,
-            projeto: pacote.projeto,
-            recuperacao,
-            avisos,
+        let projeto = pacote.projeto;
+        let achado = doc.examinar_recuperacao()?;
+        let avisos = doc.tomar_avisos();
+        Ok(match achado {
+            Achado::Pendente(pendente) => {
+                doc.herdado_de = Some(pendente.sessao_origem);
+                Abertura::Recuperacao(Box::new(RecuperacaoPendente {
+                    documento: doc,
+                    projeto,
+                    pendente,
+                    avisos,
+                }))
+            }
+            Achado::Nenhuma => Abertura::Aberto(Box::new(Aberto {
+                documento: doc,
+                projeto,
+                recuperacao: SituacaoRecuperacao::Nenhuma,
+                avisos,
+            })),
+            Achado::Guardada(recuperacao) => Abertura::Aberto(Box::new(Aberto {
+                documento: doc,
+                projeto,
+                recuperacao,
+                avisos,
+            })),
         })
     }
 
-    /// Procura o arquivo de recuperação do arquivo recém-aberto.
-    fn examinar_recuperacao(&mut self) -> Result<SituacaoRecuperacao, Erro> {
+    /// Procura o arquivo de recuperação do arquivo recém-aberto. A trava acabou de ser obtida:
+    /// o que está ali é da sessão anterior (herdado), nunca de uma sessão viva. Arquivo que
+    /// não pôde ser guardado de lado ou apagado não impede abrir: vira aviso.
+    fn examinar_recuperacao(&mut self) -> Result<Achado, Erro> {
         let Some(caminho) = self.caminho_recuperacao() else {
-            return Ok(SituacaoRecuperacao::Nenhuma);
+            return Ok(Achado::Nenhuma);
         };
         let bytes = match fs::read(&caminho) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SituacaoRecuperacao::Nenhuma);
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Achado::Nenhuma),
             Err(e) => return Err(Erro::io(Operacao::Ler, &caminho, e)),
         };
         if bytes.is_empty() {
-            remover(self.cfg.relogio.as_ref(), &caminho)?;
-            return Ok(SituacaoRecuperacao::Nenhuma);
+            self.apagar_ou_avisar(&caminho);
+            return Ok(Achado::Nenhuma);
         }
         let lida = recuperacao::ler(&bytes);
-        let confere = lida
-            .cabecalho
-            .as_ref()
-            .is_some_and(|c| c.id_projeto == self.id_projeto && c.id_gravacao == self.id_gravacao);
-        if !confere {
-            let movido_para = mover_de_lado(
-                self.cfg.relogio.as_ref(),
-                &caminho,
-                "antiga",
-                self.cfg.agora(),
-            )?;
-            return Ok(SituacaoRecuperacao::DeOutraGravacao {
-                id_projeto: lida.cabecalho.as_ref().map(|c| c.id_projeto),
-                id_gravacao: lida.cabecalho.and_then(|c| c.id_gravacao),
-                movido_para,
-            });
+        let Some(cabecalho) = lida.cabecalho else {
+            let movido = self.guardar_ou_avisar(&caminho, "antiga");
+            return Ok(guardada(movido.map(|movido_para| {
+                SituacaoRecuperacao::DeOutraGravacao {
+                    id_projeto: None,
+                    id_gravacao: None,
+                    movido_para,
+                }
+            })));
+        };
+        if cabecalho.versao_formato != modelo::VERSAO_FORMATO {
+            let movido = self.guardar_ou_avisar(&caminho, "outra-versao");
+            return Ok(guardada(movido.map(|movido_para| {
+                SituacaoRecuperacao::DeOutraVersaoDoFormato {
+                    versao_formato: cabecalho.versao_formato,
+                    movido_para,
+                }
+            })));
+        }
+        if cabecalho.id_projeto != self.id_projeto || cabecalho.id_gravacao != self.id_gravacao {
+            let movido = self.guardar_ou_avisar(&caminho, "antiga");
+            return Ok(guardada(movido.map(|movido_para| {
+                SituacaoRecuperacao::DeOutraGravacao {
+                    id_projeto: Some(cabecalho.id_projeto),
+                    id_gravacao: cabecalho.id_gravacao,
+                    movido_para,
+                }
+            })));
         }
         let nada = lida.registros.is_empty()
             && matches!(
                 lida.problema,
-                None | Some(recuperacao::ProblemaRecuperacao::UltimaLinhaCortada)
+                None | Some(ProblemaRecuperacao::UltimaLinhaCortada)
             );
         if nada {
-            remover(self.cfg.relogio.as_ref(), &caminho)?;
-            return Ok(SituacaoRecuperacao::Nenhuma);
+            self.apagar_ou_avisar(&caminho);
+            return Ok(Achado::Nenhuma);
         }
-        let passos = lida.registros.len();
-        self.pendente = Some(Pendente {
+        Ok(Achado::Pendente(Pendente {
             registros: lida.registros,
-        });
-        Ok(SituacaoRecuperacao::Disponivel {
-            passos,
             problema: lida.problema,
-        })
+            sessao_origem: cabecalho.id_sessao,
+        }))
+    }
+
+    /// Guarda o arquivo de lado; falhando, o aviso diz e a abertura segue.
+    fn guardar_ou_avisar(&mut self, caminho: &Path, rotulo: &str) -> Option<PathBuf> {
+        match mover_de_lado(self.cfg.relogio.as_ref(), caminho, rotulo, self.cfg.agora()) {
+            Ok(destino) => Some(destino),
+            Err(e) => {
+                self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
+                    caminho: caminho.to_owned(),
+                    motivo: e.to_string(),
+                });
+                None
+            }
+        }
+    }
+
+    fn apagar_ou_avisar(&mut self, caminho: &Path) {
+        if let Err(e) = remover_diario(self.cfg.relogio.as_ref(), caminho) {
+            self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
+                caminho: caminho.to_owned(),
+                motivo: e.to_string(),
+            });
+        }
     }
 
     /// Caminho do arquivo de recuperação deste documento (`None` só para leitura).
@@ -375,12 +844,15 @@ impl Documento {
         if self.somente_leitura {
             return None;
         }
-        match (&self.caminho, &self.pasta_sem_arquivo) {
+        match (&self.caminho, &self.sem_arquivo) {
             (Some(c), _) => Some(caminho_da_recuperacao(
                 c,
                 self.cfg.pasta_recuperacao.as_deref(),
             )),
-            (None, Some(p)) => Some(caminho_da_recuperacao_sem_arquivo(p, self.id_projeto)),
+            (None, Some(s)) => Some(caminho_da_recuperacao_sem_arquivo(
+                &s.pasta,
+                self.id_projeto,
+            )),
             (None, None) => None,
         }
     }
@@ -405,13 +877,20 @@ impl Documento {
     pub fn alterado(&self) -> bool {
         self.alterado
     }
-    /// Quantos passos de recuperação esperam aplicar ou descartar.
-    pub fn recuperacao_pendente(&self) -> Option<usize> {
-        self.pendente.as_ref().map(|p| p.registros.len())
+    /// Se o salvamento automático está protegendo o trabalho agora. Uma falha de escrita não é
+    /// permanente: o próximo [`registrar`](Self::registrar) tenta recriar o arquivo inteiro.
+    pub fn protecao(&self) -> &Protecao {
+        &self.protecao
     }
-    /// Se o salvamento automático foi interrompido por erro (até a próxima gravação).
+    /// `true` se o salvamento automático **não** está protegendo o trabalho agora (ver
+    /// [`protecao`](Self::protecao)).
     pub fn recuperacao_interrompida(&self) -> bool {
-        self.interrompido
+        !self.somente_leitura && self.protecao != Protecao::Ativa
+    }
+    /// Os avisos acumulados desde a última chamada (falha do salvamento automático, bloqueio
+    /// não suportado...), que a interface mostra ao usuário. Esvazia a lista.
+    pub fn tomar_avisos(&mut self) -> Vec<Aviso> {
+        std::mem::take(&mut self.avisos)
     }
     /// Os dados da trava desta sessão (`None` só para leitura ou sem arquivo).
     pub fn trava(&self) -> Option<&crate::DadosTrava> {
@@ -440,9 +919,6 @@ impl Documento {
     /// gravação depois que uma linha da tabela o cita. O mesmo conteúdo duas vezes é um
     /// recurso só (use [`procurar_recurso`](crate::procurar_recurso) antes de inserir uma
     /// linha nova).
-    ///
-    /// Atenção: os bytes de um recurso adicionado ainda não gravado não vão para o arquivo
-    /// de recuperação (só o registro da linha da tabela vai).
     pub fn adicionar_recurso(
         &mut self,
         bytes: Vec<u8>,
@@ -473,10 +949,14 @@ impl Documento {
     /// guardado no histórico); para uma transação, o registro que `Projeto::transacao`
     /// devolve.
     ///
-    /// Só leitura: só marca como alterado. Com recuperação pendente:
-    /// [`Erro::RecuperacaoPendente`]. Se uma escrita falhar, as seguintes devolvem
-    /// [`Erro::RecuperacaoInterrompida`] até a próxima gravação (o registro perdido
-    /// quebraria a sequência).
+    /// O documento guarda na memória todos os registros desde a base. Se a escrita falhar, o
+    /// erro desta chamada diz o que houve e a situação fica em [`protecao`](Self::protecao)
+    /// (e no aviso [`Aviso::RecuperacaoSemProtecao`], em [`tomar_avisos`](Self::tomar_avisos));
+    /// **a próxima chamada recria o arquivo inteiro**, de forma atômica, com tudo que foi
+    /// registrado. Perdida a trava, só devolve [`Erro::RecuperacaoInterrompida`] (o registro
+    /// fica na memória; "salvar como" em outro caminho volta a proteger).
+    ///
+    /// Só leitura: só marca como alterado.
     pub fn registrar(&mut self, registro: &Registro) -> Result<(), Erro> {
         if registro.e_vazio() {
             return Ok(());
@@ -485,43 +965,53 @@ impl Documento {
         if self.somente_leitura {
             return Ok(());
         }
-        if self.pendente.is_some() {
-            return Err(Erro::RecuperacaoPendente);
-        }
-        if self.interrompido {
-            return Err(Erro::RecuperacaoInterrompida);
-        }
-        if self.diario.is_none()
-            && let Err(e) = self.iniciar_diario(&[])
-        {
-            self.interrompido = true;
-            return Err(e);
-        }
-        let Some(diario) = &mut self.diario else {
-            return Ok(());
+        self.registros.push(registro.clone());
+        let estava_ativa = self.protecao == Protecao::Ativa;
+        let resultado = match (&self.protecao, &mut self.diario) {
+            (Protecao::TravaPerdida, _) => return Err(Erro::RecuperacaoInterrompida),
+            (Protecao::Ativa, Some(diario)) => diario.registrar(registro).inspect_err(|e| {
+                self.protecao = Protecao::Falhou {
+                    motivo: e.to_string(),
+                };
+                self.diario = None;
+            }),
+            // Primeiro registro de uma sessão sem arquivo ainda, ou recuperação depois de uma
+            // falha: cria o arquivo completo.
+            _ => self.recriar_diario(Guardar::Nao),
         };
-        diario.registrar(registro).inspect_err(|_| {
-            self.interrompido = true;
-            self.diario = None;
-        })
+        if resultado.is_err()
+            && estava_ativa
+            && let Some(aviso) = self.aviso_de_protecao()
+        {
+            self.avisos.push(aviso);
+        }
+        resultado
     }
 
     /// Sincroniza a recuperação com o disco se o intervalo venceu. O programa chama de
     /// tempos em tempos (por exemplo junto com [`renovar_trava`](Self::renovar_trava)), para
     /// a última alteração não ficar sem sincronizar.
     pub fn sincronizar_se_vencido(&mut self) -> Result<(), Erro> {
-        match &mut self.diario {
-            Some(d) => d.sincronizar_se_vencido(),
-            None => Ok(()),
-        }
+        let Some(diario) = &mut self.diario else {
+            return Ok(());
+        };
+        diario.sincronizar_se_vencido().inspect_err(|e| {
+            self.protecao = Protecao::Falhou {
+                motivo: e.to_string(),
+            };
+            self.diario = None;
+            if let Some(a) = self.aviso_de_protecao() {
+                self.avisos.push(a);
+            }
+        })
     }
 
     /// Atualiza o sinal de vida da trava (o programa chama a cada minuto). Recusa com
     /// [`Erro::TravaPerdida`] se outra sessão assumiu.
     ///
     /// Trava perdida também para o salvamento automático desta sessão (o arquivo de
-    /// recuperação ao lado do projeto passa a ser de quem assumiu): as alterações daqui em
-    /// diante só ficam protegidas com "salvar como" em outro caminho.
+    /// recuperação ao lado do projeto passa a ser de quem assumiu e não é mais tocado): as
+    /// alterações daqui em diante só ficam protegidas com "salvar como" em outro caminho.
     pub fn renovar_trava(&mut self) -> Result<(), Erro> {
         let resultado = match &mut self.trava {
             Some(t) => t.renovar(),
@@ -538,135 +1028,244 @@ impl Documento {
             t.perdida();
         }
         self.diario = None;
-        self.interrompido = true;
-    }
-
-    /// Aplica a recuperação pendente ao projeto, passo a passo, por
-    /// [`Projeto::aplicar`] (com a validação normal). Se um passo não aplicar, para ali: os
-    /// anteriores ficam aplicados e o erro diz qual passo falhou; o arquivo original fica
-    /// guardado de lado (`.nao-aplicada-<data>`).
-    ///
-    /// O arquivo de recuperação é regravado com os passos aplicados, para continuar
-    /// protegendo o que ainda não foi salvo. Em erro de disco, o projeto não muda e a
-    /// recuperação continua pendente.
-    pub fn aplicar_recuperacao(&mut self, projeto: &mut Projeto) -> Result<usize, Erro> {
-        let pendente = self.pendente.take().ok_or(Erro::SemRecuperacao)?;
-        let mut copia = projeto.clone();
-        let mut aplicados = Vec::new();
-        let mut falha = None;
-        for (i, r) in pendente.registros.iter().enumerate() {
-            match copia.aplicar(r) {
-                Ok(feito) => aplicados.push(feito),
-                Err(e) => {
-                    falha = Some((i + 1, e));
-                    break;
-                }
+        if self.protecao != Protecao::TravaPerdida {
+            self.protecao = Protecao::TravaPerdida;
+            if let Some(a) = self.aviso_de_protecao() {
+                self.avisos.push(a);
             }
         }
-        let arquivos = (|| {
-            if falha.is_some()
-                && let Some(c) = self.caminho_recuperacao()
-                && c.exists()
+    }
+
+    /// O aviso que corresponde à proteção de agora (`None` se está ativa).
+    fn aviso_de_protecao(&self) -> Option<Aviso> {
+        match &self.protecao {
+            Protecao::Ativa => None,
+            Protecao::Falhou { motivo } => Some(Aviso::RecuperacaoSemProtecao {
+                motivo: motivo.clone(),
+            }),
+            Protecao::TravaPerdida => Some(Aviso::RecuperacaoSemProtecao {
+                motivo: "a trava do projeto passou para outra sessão".to_owned(),
+            }),
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Arquivo de recuperação: de quem é e como se substitui.
+    // ----------------------------------------------------------------------------------
+
+    /// Se esta sessão ainda pode mexer nos arquivos de recuperação: tem a trava (projeto com
+    /// arquivo) ou é dona do projeto sem arquivo (que ninguém mais abre enquanto vive).
+    fn tem_direito(&self) -> Result<bool, Erro> {
+        if self.sem_arquivo.is_some() {
+            return Ok(true);
+        }
+        match &self.trava {
+            Some(t) => match t.conferir() {
+                Ok(()) => Ok(true),
+                Err(Erro::TravaPerdida { .. }) => Ok(false),
+                Err(e) => Err(e),
+            },
+            None => Ok(false),
+        }
+    }
+
+    fn posse_do_diario(&self, caminho: &Path) -> Result<Posse, Erro> {
+        if !self.tem_direito()? {
+            return Ok(Posse::SemDireito);
+        }
+        let dono = recuperacao::ler_dono(caminho, self.cfg.limites.max_entrada_json)
+            .map_err(|e| Erro::io(Operacao::Ler, caminho, e))?;
+        Ok(match dono {
+            DonoDoDiario::Ausente => Posse::Livre,
+            DonoDoDiario::Cabecalho(c)
+                if c.id_sessao == self.id_sessao || Some(c.id_sessao) == self.herdado_de =>
             {
+                Posse::Nossa
+            }
+            _ => Posse::Alheia,
+        })
+    }
+
+    /// Substitui o arquivo de recuperação por um novo com `passos`, **atômico** (temporário
+    /// completo antes de qualquer outra coisa). Só mexe se a trava é nossa e o arquivo em
+    /// disco é nosso (ou não existe); senão devolve [`Substituicao::NaoMexeu`].
+    fn substituir_diario(
+        &mut self,
+        passos: &[Registro],
+        guardar: Guardar,
+    ) -> Result<Substituicao, Erro> {
+        // Solta o arquivo aberto antes de trocar o que está no caminho.
+        self.diario = None;
+        let Some(caminho) = self.caminho_recuperacao() else {
+            return Ok(Substituicao::Feita);
+        };
+        self.injetar_diario(&caminho)?;
+        let rotulo = match (self.posse_do_diario(&caminho)?, guardar) {
+            (Posse::SemDireito, _) => return Ok(Substituicao::NaoMexeu(Motivo::TravaPerdida)),
+            (Posse::Alheia, Guardar::SeAlheio(r)) | (Posse::Nossa, Guardar::Original(r)) => Some(r),
+            (Posse::Alheia, _) => return Ok(Substituicao::NaoMexeu(Motivo::DiarioAlheio)),
+            _ => None,
+        };
+        let cabecalho = Cabecalho::novo(
+            self.id_projeto,
+            self.id_gravacao,
+            self.id_sessao,
+            self.cfg.agora(),
+            self.sem_arquivo.as_ref().map(|s| s.base.clone()),
+        );
+        let (diario, _) = Diario::criar(
+            &caminho,
+            &cabecalho,
+            passos,
+            Arc::clone(&self.cfg.relogio),
+            self.cfg.intervalo_sincronizacao,
+            rotulo.map(|r| (r, self.cfg.agora())),
+        )?;
+        self.diario = Some(diario);
+        self.herdado_de = None;
+        Ok(Substituicao::Feita)
+    }
+
+    /// Recria o arquivo de recuperação inteiro a partir dos registros em memória e acerta a
+    /// [`Protecao`]. Erro: de disco, ou [`Erro::RecuperacaoInterrompida`] se não pôde mexer
+    /// (trava perdida, arquivo de outro dono).
+    fn recriar_diario(&mut self, guardar: Guardar) -> Result<(), Erro> {
+        let passos = std::mem::take(&mut self.registros);
+        let resultado = self.substituir_diario(&passos, guardar);
+        self.registros = passos;
+        match resultado {
+            Ok(Substituicao::Feita) => {
+                self.protecao = Protecao::Ativa;
+                Ok(())
+            }
+            Ok(Substituicao::NaoMexeu(Motivo::TravaPerdida)) => {
+                self.diario = None;
+                self.protecao = Protecao::TravaPerdida;
+                Err(Erro::RecuperacaoInterrompida)
+            }
+            Ok(Substituicao::NaoMexeu(Motivo::DiarioAlheio)) => {
+                self.diario = None;
+                self.protecao = Protecao::Falhou {
+                    motivo: "o arquivo de recuperação que está no lugar é de outra sessão"
+                        .to_owned(),
+                };
+                Err(Erro::RecuperacaoInterrompida)
+            }
+            Err(e) => {
+                self.diario = None;
+                self.protecao = Protecao::Falhou {
+                    motivo: e.to_string(),
+                };
+                Err(e)
+            }
+        }
+    }
+
+    /// Guarda de lado o arquivo de recuperação (se for nosso). Sem direito sobre ele (trava
+    /// perdida, outro dono), não toca e marca a proteção.
+    fn guardar_diario_de_lado(&mut self, rotulo: &str) -> Result<(), Erro> {
+        self.diario = None;
+        let Some(caminho) = self.caminho_recuperacao() else {
+            return Ok(());
+        };
+        match self.posse_do_diario(&caminho)? {
+            Posse::Livre => {}
+            Posse::Nossa => {
                 mover_de_lado(
                     self.cfg.relogio.as_ref(),
-                    &c,
-                    "nao-aplicada",
+                    &caminho,
+                    rotulo,
                     self.cfg.agora(),
                 )?;
+                self.herdado_de = None;
             }
-            self.iniciar_diario(&aplicados)
-        })();
-        if let Err(e) = arquivos {
-            self.pendente = Some(pendente);
-            return Err(e);
-        }
-        *projeto = copia;
-        if !aplicados.is_empty() {
-            self.alterado = true;
-        }
-        match falha {
-            Some((passo, erro)) => Err(Erro::RegistroNaoAplicou {
-                passo,
-                aplicados: aplicados.len(),
-                erro: Box::new(erro),
-            }),
-            None => Ok(aplicados.len()),
-        }
-    }
-
-    /// Descarta a recuperação pendente: o arquivo é renomeado de lado
-    /// (`.descartada-<data>`), nunca apagado.
-    pub fn descartar_recuperacao(&mut self) -> Result<(), Erro> {
-        let pendente = self.pendente.take().ok_or(Erro::SemRecuperacao)?;
-        if let Some(c) = self.caminho_recuperacao()
-            && c.exists()
-            && let Err(e) = mover_de_lado(
-                self.cfg.relogio.as_ref(),
-                &c,
-                "descartada",
-                self.cfg.agora(),
-            )
-        {
-            self.pendente = Some(pendente);
-            return Err(e);
+            Posse::SemDireito => self.protecao = Protecao::TravaPerdida,
+            Posse::Alheia => {
+                self.protecao = Protecao::Falhou {
+                    motivo: "o arquivo de recuperação que está no lugar é de outra sessão"
+                        .to_owned(),
+                }
+            }
         }
         Ok(())
     }
 
+    /// Recomeça o arquivo de recuperação depois de uma gravação: a base mudou, os registros
+    /// anteriores já estão no definitivo. Falha aqui não desfaz a gravação: vira aviso.
+    fn recomecar_apos_gravar(&mut self) -> Vec<Aviso> {
+        self.registros.clear();
+        self.protecao = Protecao::Ativa;
+        match self.recriar_diario(Guardar::Nao) {
+            Ok(()) => Vec::new(),
+            Err(_) => self.aviso_de_protecao().into_iter().collect(),
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Gravação.
+    // ----------------------------------------------------------------------------------
+
     /// Grava no caminho atual. Ver [`salvar_como`](Self::salvar_como) para os passos.
-    pub fn salvar(&mut self, projeto: &Projeto) -> Result<(), Erro> {
+    /// Devolve avisos (o arquivo de recuperação novo não pôde ser iniciado, por exemplo: a
+    /// gravação valeu).
+    pub fn salvar(&mut self, projeto: &Projeto) -> Result<Vec<Aviso>, Erro> {
         if self.somente_leitura {
             return Err(Erro::SomenteLeitura);
         }
         let caminho = self.caminho.clone().ok_or(Erro::SemCaminho)?;
-        if self.pendente.is_some() {
-            return Err(Erro::RecuperacaoPendente);
-        }
-        let trava = self.trava.take();
-        let resultado = match &trava {
-            Some(t) => self.gravar(&caminho, projeto, t),
+        let resultado = match &self.trava {
+            Some(t) => self.gravar_definitivo(&caminho, projeto, t),
             None => Err(Erro::Gravacao {
                 passo: PassoGravacao::ConferirTrava,
                 causa: Box::new(Erro::TravaPerdida { dono: None }),
             }),
         };
-        self.trava = trava;
-        if let Err(Erro::Gravacao { causa, .. }) = &resultado
-            && matches!(**causa, Erro::TravaPerdida { .. })
-        {
-            self.perdeu_a_trava();
+        match resultado {
+            Ok(id_gravacao) => {
+                self.id_gravacao = Some(id_gravacao);
+                self.alterado = false;
+                self.diario = None;
+                Ok(self.recomecar_apos_gravar())
+            }
+            Err(e) => {
+                if let Erro::Gravacao { causa, .. } = &e
+                    && matches!(**causa, Erro::TravaPerdida { .. })
+                {
+                    self.perdeu_a_trava();
+                }
+                Err(e)
+            }
         }
-        resultado
     }
 
     /// Grava em outro caminho e passa a editar lá: cria a trava no destino, grava, e só
-    /// então solta a trava antiga e apaga a recuperação antiga. Destino aberto por outra
-    /// sessão: [`Erro::DestinoTravado`]. Mesmo caminho: é [`salvar`](Self::salvar) (e só
-    /// leitura recusa).
+    /// então solta a trava antiga e apaga a recuperação antiga (se ainda forem nossas: depois
+    /// de perder a trava, "salvar como" não mexe no que é de quem assumiu). Destino aberto
+    /// por outra sessão: [`Erro::DestinoTravado`]. Mesmo caminho: é [`salvar`](Self::salvar)
+    /// (e só leitura recusa). Um arquivo de recuperação de outro dono no destino é guardado de
+    /// lado (`.alheia-<data>`), não sobrescrito.
     ///
     /// # Passos da gravação
     ///
     /// 1. Confere que a trava ainda é desta sessão.
     /// 2. Grava num temporário na mesma pasta e sincroniza com o disco.
     /// 3. Reabre o temporário e confere (entradas iguais, manifesto e projeto lidos iguais).
-    /// 4. Copia o arquivo atual para `<arquivo>.bak`.
-    /// 5. Troca o temporário pelo definitivo com `rename` (e sincroniza a pasta, no Unix).
-    /// 6. Inicia o arquivo de recuperação novo.
+    /// 4. Confere a trava de novo e copia o arquivo atual para `<arquivo>.bak` (por
+    ///    temporário e `rename`).
+    /// 5. Confere a trava de novo e troca o temporário pelo definitivo com `rename` (e
+    ///    sincroniza a pasta, no Unix).
+    /// 6. Inicia o arquivo de recuperação novo (só se a trava ainda é nossa).
     ///
     /// Falha em 1 a 5: o definitivo anterior fica intacto e o temporário é apagado. Falha em
-    /// 6: o definitivo já é o novo ([`PassoGravacao::definitivo_ja_gravado`]) e as próximas
-    /// alterações ficam sem salvamento automático até a próxima gravação.
+    /// 6 não é erro: o definitivo já é o novo, e o resultado traz
+    /// [`Aviso::RecuperacaoSemProtecao`] (o próximo `registrar` tenta de novo).
     pub fn salvar_como(&mut self, destino: &Path, projeto: &Projeto) -> Result<Vec<Aviso>, Erro> {
-        if self.pendente.is_some() {
-            return Err(Erro::RecuperacaoPendente);
-        }
         if let Some(atual) = &self.caminho
             && mesmo_arquivo(atual, destino)
         {
-            return self.salvar(projeto).map(|()| Vec::new());
+            return self.salvar(projeto);
         }
-        let (trava, avisos) = match Trava::obter(
+        let (trava, mut avisos) = match Trava::obter(
             &caminho_da_trava(destino),
             self.id_sessao,
             &self.cfg.identidade,
@@ -676,37 +1275,59 @@ impl Documento {
             Obtencao::Obtida(t, a) => (t, a),
             Obtencao::Alheia(a) => return Err(Erro::DestinoTravado(Box::new(a))),
         };
-        let recuperacao_antiga = self.caminho_recuperacao();
-        let resultado = self.gravar(destino, projeto, &trava);
-        let gravou = match &resultado {
-            Ok(()) => true,
-            Err(e) => e
-                .passo_gravacao()
-                .is_some_and(PassoGravacao::definitivo_ja_gravado),
-        };
-        if !gravou {
-            // A trava nova é solta no `Drop`; o documento continua como estava.
-            return resultado.map(|()| Vec::new());
-        }
+        // O que é nosso no lugar de partida, conferido antes de largar a trava de lá.
+        let diario_antigo = self
+            .caminho_recuperacao()
+            .filter(|c| matches!(self.posse_do_diario(c), Ok(Posse::Nossa)));
+        // Se falhar, a trava nova é solta no `Drop`; o documento continua como estava.
+        let id_gravacao = self.gravar_definitivo(destino, projeto, &trava)?;
+
+        // O definitivo é o novo e o documento passa a editar lá.
+        self.diario = None;
         if let Some(antiga) = self.trava.replace(trava) {
             antiga.soltar();
         }
-        if let Some(antiga) = recuperacao_antiga
-            && Some(&antiga) != self.caminho_recuperacao().as_ref()
+        let sem_arquivo = self.sem_arquivo.take();
+        self.caminho = Some(destino.to_owned());
+        self.somente_leitura = false;
+        self.id_gravacao = Some(id_gravacao);
+        self.alterado = false;
+        self.registros.clear();
+        self.herdado_de = None;
+        self.protecao = Protecao::Ativa;
+        // Recuperação nova ao lado do destino (guardando de lado a de outro dono, se houver).
+        avisos.extend(match self.recriar_diario(Guardar::SeAlheio("alheia")) {
+            Ok(()) => None,
+            Err(_) => self.aviso_de_protecao(),
+        });
+        // Só agora a antiga some: o trabalho já está no definitivo e a nova protege o resto.
+        if let Some(antigo) = diario_antigo
+            && Some(&antigo) != self.caminho_recuperacao().as_ref()
         {
-            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &antiga);
+            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &antigo);
+            let _ = fs::remove_dir_all(recuperacao::pasta_dos_recursos(&antigo));
         }
-        resultado.map(|()| avisos)
+        if let Some(sem) = sem_arquivo {
+            soltar_sem_arquivo(self.cfg.relogio.as_ref(), &self.id_projeto, sem);
+        }
+        Ok(avisos)
     }
 
-    /// Os seis passos da gravação. Ver [`salvar_como`](Self::salvar_como).
-    fn gravar(&mut self, destino: &Path, projeto: &Projeto, trava: &Trava) -> Result<(), Erro> {
+    /// Os passos 1 a 5 da gravação. Ver [`salvar_como`](Self::salvar_como). Devolve o
+    /// identificador da gravação nova.
+    fn gravar_definitivo(
+        &self,
+        destino: &Path,
+        projeto: &Projeto,
+        trava: &Trava,
+    ) -> Result<Uuid, Erro> {
         let falhou = |passo: PassoGravacao| {
             move |causa: Erro| Erro::Gravacao {
                 passo,
                 causa: Box::new(causa),
             }
         };
+        let relogio = self.cfg.relogio.as_ref();
 
         // 1. A trava ainda é nossa.
         trava
@@ -727,7 +1348,7 @@ impl Documento {
         let nome = destino.file_name().unwrap_or_default().to_string_lossy();
         let temporario = pasta.join(format!(".{nome}.{}.tmp", Uuid::new_v4().simple()));
         let limpar = |e: Erro| {
-            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &temporario);
+            disco::remover_sem_erro(relogio, &temporario);
             e
         };
 
@@ -753,40 +1374,30 @@ impl Documento {
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::ConferirTemporario))?;
 
-        // 4. Cópia de segurança do atual.
-        copiar_bak(self.cfg.relogio.as_ref(), destino)
+        // 4. Cópia de segurança do atual, com a trava conferida de novo: a escrita e a
+        // conferência acima levam tempo, e outra sessão pode ter assumido nesse intervalo.
+        trava
+            .conferir()
+            .and_then(|()| copiar_bak(relogio, destino))
             .and_then(|()| self.injetar(PassoGravacao::CopiarBak, destino))
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::CopiarBak))?;
 
-        // 5. Troca atômica. No Windows o `rename` da biblioteca padrão substitui o destino,
-        // mas falha se outro programa estiver com o definitivo aberto sem compartilhar
-        // exclusão (antivírus, indexador, cliente do OneDrive): nesse caso o definitivo
-        // anterior continua intacto e o erro é deste passo.
+        // 5. Troca atômica, com a trava conferida mais uma vez logo antes. No Windows o
+        // `rename` da biblioteca padrão substitui o destino, mas falha se outro programa
+        // estiver com o definitivo aberto sem compartilhar exclusão (antivírus, indexador,
+        // cliente do OneDrive): por isso o `rename` é repetido algumas vezes (ver `disco`); se
+        // ainda falhar, o definitivo anterior continua intacto e o erro é deste passo.
         self.injetar(PassoGravacao::Trocar, destino)
+            .and_then(|()| trava.conferir())
             .and_then(|()| {
-                disco::renomear(self.cfg.relogio.as_ref(), &temporario, destino)
+                disco::renomear(relogio, &temporario, destino)
                     .map_err(|e| Erro::io(Operacao::Renomear, &temporario, e))
             })
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::Trocar))?;
         disco::sincronizar_pasta(destino);
-
-        // O definitivo é o novo (e, em "salvar como", o documento passa a editar lá).
-        self.caminho = Some(destino.to_owned());
-        self.somente_leitura = false;
-        self.pasta_sem_arquivo = None;
-        self.base_sem_arquivo = None;
-        self.id_gravacao = Some(manifesto.id_gravacao);
-        self.alterado = false;
-        self.interrompido = false;
-        self.diario = None;
-
-        // 6. Recuperação nova, com o cabeçalho desta gravação.
-        self.injetar(PassoGravacao::IniciarRecuperacao, destino)
-            .and_then(|()| self.iniciar_diario(&[]))
-            .inspect_err(|_| self.interrompido = true)
-            .map_err(falhou(PassoGravacao::IniciarRecuperacao))
+        Ok(manifesto.id_gravacao)
     }
 
     fn escrever_temporario(
@@ -835,77 +1446,59 @@ impl Documento {
         Ok(())
     }
 
-    /// (Re)cria o arquivo de recuperação com o cabeçalho da base atual e os passos dados.
-    fn iniciar_diario(&mut self, passos: &[Registro]) -> Result<(), Erro> {
-        self.diario = None;
-        let Some(caminho) = self.caminho_recuperacao() else {
-            return Ok(());
-        };
-        let cabecalho = Cabecalho::novo(
-            self.id_projeto,
-            self.id_gravacao,
-            self.cfg.agora(),
-            self.base_sem_arquivo.clone(),
-        );
-        let diario = Diario::criar(
-            &caminho,
-            &cabecalho,
-            passos,
-            Arc::clone(&self.cfg.relogio),
-            self.cfg.intervalo_sincronizacao,
-        )?;
-        self.diario = Some(diario);
-        Ok(())
-    }
+    // ----------------------------------------------------------------------------------
+    // Fechar.
+    // ----------------------------------------------------------------------------------
 
     /// Fecha o documento e solta a trava. A recuperação é apagada se não houver alteração
     /// sem gravar; havendo, fica (o trabalho continua protegido). Para fechar sem salvar de
-    /// propósito, use [`fechar_descartando`](Self::fechar_descartando).
+    /// propósito, use [`fechar_descartando`](Self::fechar_descartando). Depois de perder a
+    /// trava, nada do que é de quem assumiu é apagado.
     pub fn fechar(mut self) -> Result<(), Erro> {
-        let guardar = self.alterado || self.pendente.is_some();
-        let resultado = match self.diario.take() {
-            Some(mut d) => {
-                let r = d.sincronizar();
-                let caminho = d.caminho().to_owned();
-                let vazio = d.passos() == 0;
-                drop(d);
-                if vazio && !guardar {
-                    remover(self.cfg.relogio.as_ref(), &caminho).and(r)
-                } else {
-                    r
-                }
-            }
+        let sincronizou = match self.diario.take() {
+            Some(mut d) => d.sincronizar(),
             None => Ok(()),
         };
-        if let Some(t) = self.trava.take() {
-            t.soltar();
-        }
-        resultado
+        let nada_a_guardar = self.registros.is_empty() && !self.alterado;
+        let apagou = match self.caminho_recuperacao() {
+            Some(c) if nada_a_guardar && matches!(self.posse_do_diario(&c), Ok(Posse::Nossa)) => {
+                remover_diario(self.cfg.relogio.as_ref(), &c)
+                    .map_err(|e| Erro::io(Operacao::Remover, &c, e))
+            }
+            _ => Ok(()),
+        };
+        self.largar();
+        sincronizou.and(apagou)
     }
 
     /// Fecha sem salvar, por escolha do usuário: a recuperação é renomeada de lado
-    /// (`.descartada-<data>`, nunca apagada) e a trava é solta.
+    /// (`.descartada-<data>`, nunca apagada) e a trava é solta. Depois de perder a trava, a
+    /// recuperação (que passou a ser de quem assumiu) não é tocada.
     pub fn fechar_descartando(mut self) -> Result<(), Erro> {
-        self.diario = None;
-        let resultado = match self.caminho_recuperacao() {
-            Some(c) if c.exists() => mover_de_lado(
-                self.cfg.relogio.as_ref(),
-                &c,
-                "descartada",
-                self.cfg.agora(),
-            )
-            .map(|_| ()),
-            _ => Ok(()),
-        };
+        let resultado = self.guardar_diario_de_lado("descartada");
+        self.largar();
+        resultado
+    }
+
+    /// Solta a trava e o bloqueio do projeto sem arquivo (apagando o arquivo de vida).
+    fn largar(&mut self) {
         if let Some(t) = self.trava.take() {
             t.soltar();
         }
-        resultado
+        if let Some(sem) = self.sem_arquivo.take() {
+            soltar_sem_arquivo(self.cfg.relogio.as_ref(), &self.id_projeto, sem);
+        }
     }
 
     /// Ponto de injeção de falha (só nos testes do pacote).
     #[cfg(test)]
     fn injetar(&self, passo: PassoGravacao, caminho: &Path) -> Result<(), Erro> {
+        if let Some((p, g)) = &self.gancho
+            && *p == passo
+            && let Some(f) = g.0.borrow_mut().take()
+        {
+            f();
+        }
         if self.falhar_em == Some(passo) {
             return Err(Erro::io(
                 Operacao::Gravar,
@@ -921,6 +1514,42 @@ impl Documento {
     fn injetar(&self, _passo: PassoGravacao, _caminho: &Path) -> Result<(), Erro> {
         Ok(())
     }
+
+    #[cfg(test)]
+    fn injetar_diario(&self, caminho: &Path) -> Result<(), Erro> {
+        if self.falhar_diario {
+            return Err(Erro::io(
+                Operacao::Criar,
+                caminho,
+                std::io::Error::other("falha injetada no arquivo de recuperação"),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn injetar_diario(&self, _caminho: &Path) -> Result<(), Erro> {
+        Ok(())
+    }
+}
+
+fn guardada(situacao: Option<SituacaoRecuperacao>) -> Achado {
+    // Sem situação: o arquivo não pôde ser guardado (há um aviso) e a abertura segue.
+    situacao.map_or(Achado::Nenhuma, Achado::Guardada)
+}
+
+/// Solta o bloqueio de um projeto sem arquivo, apagando o arquivo de vida enquanto o
+/// bloqueio ainda é nosso.
+fn soltar_sem_arquivo(relogio: &dyn Relogio, id_projeto: &Uuid, sem: SemArquivo) {
+    if sem.bloqueio.is_some() {
+        let diario = caminho_da_recuperacao_sem_arquivo(&sem.pasta, *id_projeto);
+        disco::remover_sem_erro(relogio, &caminho_da_vida_sem_arquivo(&diario));
+    }
+}
+
+fn cfg_relogio_padrao() -> Arc<dyn Relogio> {
+    Arc::new(RelogioSistema)
 }
 
 /// Avisos de uma abertura que deu certo, vindos do conteúdo do pacote.
@@ -961,30 +1590,10 @@ fn copiar_bak(relogio: &dyn Relogio, destino: &Path) -> Result<(), Erro> {
     copiar().inspect_err(|_| disco::remover_sem_erro(relogio, &temporario))
 }
 
-fn remover(relogio: &dyn Relogio, caminho: &Path) -> Result<(), Erro> {
-    disco::remover(relogio, caminho).map_err(|e| Erro::io(Operacao::Remover, caminho, e))
-}
-
 /// Se os dois caminhos são o mesmo arquivo (pela pasta canônica e pelo nome; o arquivo pode
 /// ainda não existir). No Windows a comparação do nome ignora maiúsculas.
 fn mesmo_arquivo(a: &Path, b: &Path) -> bool {
-    let canonico = |p: &Path| {
-        let pasta = p
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let pasta = fs::canonicalize(pasta).unwrap_or_else(|_| pasta.to_owned());
-        let nome = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if cfg!(windows) {
-            (pasta, nome.to_lowercase())
-        } else {
-            (pasta, nome)
-        }
-    };
-    canonico(a) == canonico(b)
+    disco::caminho_canonico(a) == disco::caminho_canonico(b)
 }
 
 #[cfg(test)]

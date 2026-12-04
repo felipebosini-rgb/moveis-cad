@@ -12,19 +12,10 @@ use arquivo::*;
 use comum::*;
 use modelo::Projeto;
 
-fn aberto(a: Abertura) -> Aberto {
-    match a {
-        Abertura::Aberto(a) => *a,
-        Abertura::Travado(t) => panic!("travado: {t:?}"),
-    }
-}
-
-/// Cria `obra.axarq` com o projeto dado e devolve o documento aberto nele.
+/// Cria `obra.axarq` com o projeto dado e devolve o documento aberto nele (a recuperação
+/// fica ao lado do arquivo).
 fn criar(pasta: &PastaTemp, relogio: &RelogioFalso, projeto: &Projeto) -> Documento {
-    let mut doc = Documento::novo(projeto, configuracao(relogio), &pasta.0).unwrap();
-    doc.salvar_como(&pasta.caminho("obra.axarq"), projeto)
-        .unwrap();
-    doc
+    criar_e_abrir(&pasta.caminho("obra.axarq"), projeto, configuracao(relogio)).documento
 }
 
 #[test]
@@ -54,21 +45,20 @@ fn projeto_completo_com_miniatura_ida_e_volta() {
     let pasta = PastaTemp::nova("completo");
     let relogio = RelogioFalso::novo();
     let p = projeto_completo();
-    let mut doc = Documento::novo(&p, configuracao(&relogio), &pasta.0).unwrap();
+    let rec = PastaTemp::nova("rec-completo");
+    let mut doc = Documento::novo(&p, configuracao_com_pasta(&relogio, &rec)).unwrap();
     doc.definir_miniatura(Some(vec![0x89, b'P', b'N', b'G']));
     let caminho = pasta.caminho("obra.axarq");
     doc.salvar_como(&caminho, &p).unwrap();
-    // Aberto: trava e recuperação (só cabeçalho) ao lado.
+    // Aberto: trava e a recuperação (só cabeçalho) na pasta configurada; a de projeto sem
+    // arquivo foi embora.
     assert_eq!(
         pasta.listar(),
-        [
-            "obra.axarq",
-            "obra.axarq.recuperacao",
-            "obra.axarq.trava",
-            "obra.axarq.trava.viva"
-        ]
+        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
     );
+    assert_eq!(rec.listar().len(), 1, "{:?}", rec.listar());
     doc.fechar().unwrap();
+    assert!(rec.listar().is_empty(), "{:?}", rec.listar());
 
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, p);
@@ -175,10 +165,10 @@ fn saida_deterministica_fora_datas_e_id_de_gravacao() {
 
 #[test]
 fn sem_caminho_pede_salvar_como() {
-    let pasta = PastaTemp::nova("sem-caminho");
     let relogio = RelogioFalso::novo();
     let p = Projeto::novo("x");
-    let mut doc = Documento::novo(&p, configuracao(&relogio), &pasta.0).unwrap();
+    let rec = PastaTemp::nova("rec-sem-caminho");
+    let mut doc = Documento::novo(&p, configuracao_com_pasta(&relogio, &rec)).unwrap();
     assert!(matches!(doc.salvar(&p), Err(Erro::SemCaminho)));
     assert_eq!(doc.caminho(), None);
     assert_eq!(doc.id_gravacao(), None);
@@ -354,9 +344,10 @@ fn falha_real_ao_gravar_e_ao_conferir_o_temporario() {
         doc.fechar().unwrap();
 
         // Documento novo que grava com o contêiner defeituoso por cima do arquivo bom.
-        let mut cfg = configuracao(&relogio);
+        let rec = PastaTemp::nova("rec-defeito");
+        let mut cfg = configuracao_com_pasta(&relogio, &rec);
         cfg.conteiner = Arc::new(ConteinerDefeituoso { falhar_ao_escrever });
-        let mut doc = Documento::novo(&p, cfg, &pasta.0).unwrap();
+        let mut doc = Documento::novo(&p, cfg).unwrap();
         doc.registrar(&renomear(&mut p, "Nova")).unwrap();
         // "salvar como" sobre o arquivo existente (livre).
         let erro = doc
@@ -399,46 +390,61 @@ fn falha_real_ao_copiar_o_bak() {
     confere_intacto(&pasta, &relogio, "Original");
     // E as alterações continuam protegidas pela recuperação.
     drop(doc);
-    let a = aberto(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
+    let r =
+        pendente(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
     assert!(matches!(
-        a.recuperacao,
+        r.situacao(),
         SituacaoRecuperacao::Disponivel { passos: 1, .. }
     ));
 }
 
 #[test]
-fn falha_real_ao_iniciar_a_recuperacao() {
+fn falha_ao_iniciar_a_recuperacao_depois_de_gravar_e_aviso_e_nao_erro() {
     let pasta = PastaTemp::nova("rec-pasta");
     let relogio = RelogioFalso::novo();
     let mut p = Projeto::novo("Original");
     let mut doc = criar(&pasta, &relogio, &p);
-    // Uma pasta não vazia no lugar do arquivo de recuperação: o `rename` sobre ela falha.
+    // O arquivo de recuperação só nasce com o primeiro registro.
+    doc.registrar(&renomear(&mut p, "Antes")).unwrap();
+    // Uma pasta não vazia no lugar do arquivo de recuperação: não dá para recriá-lo.
     fs::remove_file(pasta.caminho("obra.axarq.recuperacao")).unwrap();
     fs::create_dir(pasta.caminho("obra.axarq.recuperacao")).unwrap();
     fs::write(pasta.caminho("obra.axarq.recuperacao").join("x"), b"x").unwrap();
-    // O diário aberto continua escrevendo no arquivo antigo (já apagado): não percebe.
+    // O arquivo aberto continua escrevendo no antigo (já apagado): não percebe.
     doc.registrar(&renomear(&mut p, "Nova")).unwrap();
-    let erro = doc.salvar(&p).unwrap_err();
-    assert_eq!(
-        erro.passo_gravacao(),
-        Some(PassoGravacao::IniciarRecuperacao),
-        "{erro:?}"
+    // A gravação vale: o resultado é Ok, com o aviso de que a proteção falhou.
+    let avisos = doc.salvar(&p).unwrap();
+    assert!(
+        matches!(&avisos[..], [Aviso::RecuperacaoSemProtecao { .. }]),
+        "{avisos:?}"
     );
-    assert!(PassoGravacao::IniciarRecuperacao.definitivo_ja_gravado());
-    // A gravação valeu.
     confere_intacto(&pasta, &relogio, "Nova");
     assert!(!doc.alterado());
     assert!(doc.recuperacao_interrompida());
+    assert!(matches!(doc.protecao(), Protecao::Falhou { .. }));
+    // Cada registro seguinte tenta recriar o arquivo; enquanto o obstáculo está lá, falha.
     assert!(matches!(
         doc.registrar(&renomear(&mut p, "Outra")),
-        Err(Erro::RecuperacaoInterrompida)
+        Err(Erro::Io { .. })
     ));
-    // Tirando o obstáculo, a próxima gravação volta a proteger.
+    // Tirando o obstáculo, o próximo registro recria o arquivo com tudo que não foi gravado.
     fs::remove_dir_all(pasta.caminho("obra.axarq.recuperacao")).unwrap();
-    doc.salvar(&p).unwrap();
-    assert!(!doc.recuperacao_interrompida());
     doc.registrar(&renomear(&mut p, "Mais")).unwrap();
-    doc.fechar().unwrap();
+    assert_eq!(doc.protecao(), &Protecao::Ativa);
+    assert!(!doc.recuperacao_interrompida());
+    drop(doc);
+    let r =
+        pendente(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
+    assert_eq!(r.passos(), 2, "o registro que falhou não se perdeu");
+    assert!(
+        r.situacao()
+            == SituacaoRecuperacao::Disponivel {
+                passos: 2,
+                problema: None
+            }
+    );
+    let a = r.aplicar().unwrap();
+    assert_eq!(a.projeto.meta().nome, "Mais");
 }
 
 #[cfg(unix)]

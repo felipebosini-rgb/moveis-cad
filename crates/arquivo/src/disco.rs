@@ -92,6 +92,25 @@ pub(crate) fn sincronizar_pasta(arquivo: &Path) {
     let _ = arquivo;
 }
 
+/// O caminho absoluto "canônico" de um arquivo que pode ainda não existir: pasta canônica
+/// (links resolvidos) mais o nome. No Windows, em minúsculas (o sistema não diferencia).
+pub(crate) fn caminho_canonico(arquivo: &Path) -> std::path::PathBuf {
+    let pasta = arquivo
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let pasta = fs::canonicalize(pasta)
+        .or_else(|_| std::path::absolute(pasta))
+        .unwrap_or_else(|_| pasta.to_owned());
+    let nome = arquivo.file_name().unwrap_or_default();
+    let canonico = pasta.join(nome);
+    if cfg!(windows) {
+        std::path::PathBuf::from(canonico.to_string_lossy().to_lowercase())
+    } else {
+        canonico
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use std::cell::RefCell;

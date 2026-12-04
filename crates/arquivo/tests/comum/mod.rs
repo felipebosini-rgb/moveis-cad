@@ -239,3 +239,65 @@ impl<R> Seek for SoLeitura<R> {
         Err(io::Error::other("sem busca"))
     }
 }
+
+/// O documento aberto de uma abertura que não tem recuperação nem trava alheia.
+pub fn aberto(a: Abertura) -> Aberto {
+    match a {
+        Abertura::Aberto(a) => *a,
+        Abertura::Recuperacao(p) => panic!("recuperação pendente: {:?}", p.situacao()),
+        Abertura::Travado(t) => panic!("travado: {t:?}"),
+    }
+}
+
+/// A recuperação pendente de uma abertura.
+pub fn pendente(a: Abertura) -> RecuperacaoPendente {
+    match a {
+        Abertura::Recuperacao(p) => *p,
+        Abertura::Aberto(a) => panic!("aberto sem recuperação: {:?}", a.documento),
+        Abertura::Travado(t) => panic!("travado: {t:?}"),
+    }
+}
+
+/// A trava alheia de uma abertura recusada.
+pub fn travado(a: Abertura) -> TravaAlheia {
+    match a {
+        Abertura::Travado(t) => t,
+        Abertura::Aberto(a) => panic!("abriu: {:?}", a.documento),
+        Abertura::Recuperacao(p) => panic!("recuperação pendente: {:?}", p.situacao()),
+    }
+}
+
+/// Configuração para um projeto ainda sem arquivo: a recuperação vai para `rec` (e não para
+/// a pasta do usuário).
+pub fn configuracao_com_pasta(relogio: &RelogioFalso, rec: &PastaTemp) -> Configuracao {
+    let mut c = configuracao(relogio);
+    c.pasta_recuperacao = Some(rec.0.clone());
+    c
+}
+
+/// Grava `projeto` em `caminho` e fecha, sem deixar nada além do arquivo.
+pub fn criar_arquivo(caminho: &Path, projeto: &Projeto, cfg: Configuracao) {
+    let rec = PastaTemp::nova("rec-criar");
+    let mut cfg = cfg;
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let mut doc = Documento::novo(projeto, cfg).unwrap();
+    doc.salvar_como(caminho, projeto).unwrap();
+    doc.fechar().unwrap();
+}
+
+/// Cria `caminho` com `projeto` e o abre para edição com `cfg` (recuperação ao lado).
+pub fn criar_e_abrir(caminho: &Path, projeto: &Projeto, cfg: Configuracao) -> Aberto {
+    criar_arquivo(caminho, projeto, cfg.clone());
+    aberto(Documento::abrir(caminho, cfg).unwrap())
+}
+
+/// Simula a queda do programa: o documento some sem fechar (o `Drop` solta só a trava e o
+/// bloqueio; os arquivos de recuperação ficam).
+pub fn queda(a: Aberto) {
+    drop(a);
+}
+
+/// Igual a [`queda`], para um documento sem o projeto.
+pub fn queda_documento(d: Documento) {
+    drop(d);
+}

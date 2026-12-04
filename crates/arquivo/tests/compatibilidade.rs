@@ -42,10 +42,11 @@ fn texto(v: &[u8]) -> String {
 /// Um `.axarq` gravado pelo programa (projeto completo, miniatura e recursos).
 fn gravar(pasta: &PastaTemp) -> std::path::PathBuf {
     let relogio = RelogioFalso::novo();
-    let mut cfg = configuracao(&relogio);
+    let rec = PastaTemp::nova("rec-compat");
+    let mut cfg = configuracao_com_pasta(&relogio, &rec);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let p = projeto_completo();
-    let mut doc = Documento::novo(&p, cfg, &pasta.0).unwrap();
+    let mut doc = Documento::novo(&p, cfg).unwrap();
     doc.definir_miniatura(Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]));
     for (bytes, ext, nome) in [
         (&b"test"[..], "png", "carvalho.png"),

@@ -11,28 +11,15 @@ use arquivo::*;
 use comum::*;
 use modelo::{Projeto, Uuid};
 
-fn aberto(a: Abertura) -> Aberto {
-    match a {
-        Abertura::Aberto(a) => *a,
-        Abertura::Travado(t) => panic!("travado: {t:?}"),
-    }
-}
-
-fn travado(a: Abertura) -> TravaAlheia {
-    match a {
-        Abertura::Travado(t) => t,
-        Abertura::Aberto(a) => panic!("abriu: {:?}", a.documento),
-    }
-}
-
 /// `obra.axarq` gravado e fechado, com o projeto "Original".
 fn preparar(nome: &str) -> (PastaTemp, RelogioFalso) {
     let pasta = PastaTemp::nova(nome);
     let relogio = RelogioFalso::novo();
-    let p = Projeto::novo("Original");
-    let mut doc = Documento::novo(&p, configuracao(&relogio), &pasta.0).unwrap();
-    doc.salvar_como(&pasta.caminho("obra.axarq"), &p).unwrap();
-    doc.fechar().unwrap();
+    criar_arquivo(
+        &pasta.caminho("obra.axarq"),
+        &Projeto::novo("Original"),
+        configuracao(&relogio),
+    );
     (pasta, relogio)
 }
 
@@ -305,8 +292,8 @@ fn assumida_por_outro_antes_de_salvar() {
 
     let cfg_bia = cfg_de(&relogio, "bia", "balcao");
     let t = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
-    let b = aberto(Documento::assumir_trava(&caminho, &t, cfg_bia).unwrap());
-    let dados_b = b.documento.trava().unwrap().clone();
+    let b = pendente(Documento::assumir_trava(&caminho, &t, cfg_bia).unwrap());
+    let dados_b = b.documento().trava().unwrap().clone();
     assert_eq!(dados_b.usuario, "bia");
 
     // A Ana tenta salvar: recusado no passo 1, com os dados de quem assumiu.
@@ -338,19 +325,16 @@ fn assumida_por_outro_antes_de_salvar() {
 
     // A Bia recebe o trabalho não salvo da Ana como recuperação, aplica e salva.
     assert_eq!(
-        b.recuperacao,
+        b.situacao(),
         SituacaoRecuperacao::Disponivel {
             passos: 1,
             problema: None
         }
     );
-    let mut bia = b.documento;
-    let mut pb = b.projeto;
-    assert!(matches!(bia.salvar(&pb), Err(Erro::RecuperacaoPendente)));
-    assert_eq!(bia.aplicar_recuperacao(&mut pb).unwrap(), 1);
-    assert_eq!(pb.meta().nome, "Da Ana");
-    bia.salvar(&pb).unwrap();
-    bia.fechar().unwrap();
+    let mut bia = b.aplicar().unwrap();
+    assert_eq!(bia.projeto.meta().nome, "Da Ana");
+    bia.documento.salvar(&bia.projeto).unwrap();
+    bia.documento.fechar().unwrap();
 }
 
 #[test]
@@ -492,7 +476,10 @@ fn salvar_como_sobre_arquivo_aberto_por_outro() {
     let caminho = pasta.caminho("obra.axarq");
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     let p = Projeto::novo("Outro");
-    let mut b = Documento::novo(&p, cfg_de(&relogio, "bia", "balcao"), &pasta.0).unwrap();
+    let rec = PastaTemp::nova("rec-destino");
+    let mut cfg = cfg_de(&relogio, "bia", "balcao");
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let mut b = Documento::novo(&p, cfg).unwrap();
     match b.salvar_como(&caminho, &p) {
         Err(Erro::DestinoTravado(t)) => {
             assert_eq!(t.dados.as_ref(), a.documento.trava())

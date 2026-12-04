@@ -1,12 +1,13 @@
 //! Arquivo de recuperação (salvamento automático): `<projeto>.recuperacao`, em JSON Lines.
 //!
 //! A primeira linha é o cabeçalho: identificador do projeto e da gravação que serve de base
-//! (o `id_gravacao` do manifesto). Depois vem uma linha por [`Registro`] aplicado ao projeto
+//! (o `id_gravacao` do manifesto), `id_sessao` (a sessão que escreve) e `versao_formato` (a
+//! do formato do projeto, de que dependem os registros). Depois vem uma linha por [`Registro`] aplicado ao projeto
 //! desde aquela gravação, com número de sequência (1, 2, 3...). Cada linha termina com a
 //! soma de verificação CRC-32 do resto da linha:
 //!
 //! ```text
-//! {"formato":"axiordos-arq-recuperacao","versao":1,...,"crc":"1a2b3c4d"}
+//! {"formato":"axiordos-arq-recuperacao","versao":2,...,"crc":"1a2b3c4d"}
 //! {"seq":1,"registro":{...},"crc":"89abcdef"}
 //! ```
 //!
@@ -19,10 +20,26 @@
 //!
 //! Ao ler: cabeçalho que não bate com o arquivo aberto nunca é aplicado; a última linha sem
 //! fim de linha (gravação cortada) é ignorada; linha estragada no meio (soma errada, JSON
-//! inválido, sequência fora de ordem) para a leitura ali, e valem os passos anteriores.
+//! inválido, sequência fora de ordem) para a leitura ali, e valem os passos anteriores (o
+//! arquivo original é sempre guardado de lado antes de ser regravado).
+//!
+//! # De quem é o arquivo
+//!
+//! O `id_sessao` do cabeçalho diz quem escreve. Nenhuma operação que apague, mova, trunque ou
+//! substitua o arquivo ao lado do projeto acontece sem conferir antes que a trava ainda é
+//! desta sessão e que o arquivo em disco é desta sessão (ver `documento`). A exceção é quem
+//! **assume** a trava: ele herda o arquivo da sessão anterior como recuperação a oferecer.
+//!
+//! # Nomes
+//!
+//! Ao lado do projeto: `<arquivo>.recuperacao`. Em pasta configurada:
+//! `<arquivo>.<16 hex do SHA-256 do caminho absoluto canônico>.recuperacao` (dois projetos de
+//! mesmo nome em pastas diferentes não se misturam). Projeto sem arquivo:
+//! `<id do projeto>.recuperacao`. Os bytes dos recursos adicionados e ainda não gravados
+//! ficam em `<recuperação>.recursos/`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,12 +53,13 @@ use crate::crc32::crc32;
 use crate::data::DataHora;
 use crate::disco;
 use crate::erro::{Erro, Operacao};
-use crate::trava::com_sufixo;
+use crate::recursos::hash_sha256;
+use crate::trava::{Aviso, Vida, com_sufixo, consultar_vida};
 
 /// Nome do formato do arquivo de recuperação, no cabeçalho.
 pub const FORMATO_RECUPERACAO: &str = "axiordos-arq-recuperacao";
 /// Versão do formato do arquivo de recuperação.
-pub const VERSAO_RECUPERACAO: u32 = 1;
+pub const VERSAO_RECUPERACAO: u32 = 2;
 /// Extensão do arquivo de recuperação (acrescentada ao nome do projeto).
 pub const SUFIXO_RECUPERACAO: &str = ".recuperacao";
 
@@ -50,9 +68,14 @@ pub const SUFIXO_RECUPERACAO: &str = ".recuperacao";
 pub(crate) struct Cabecalho {
     pub formato: String,
     pub versao: u32,
+    /// A versão do formato do projeto ([`modelo::VERSAO_FORMATO`]) de que dependem os
+    /// registros.
+    pub versao_formato: u32,
     pub id_projeto: Uuid,
     /// A gravação que serve de base; `None` para projeto ainda sem arquivo.
     pub id_gravacao: Option<Uuid>,
+    /// A sessão que escreve este arquivo (o `id_sessao` da trava).
+    pub id_sessao: Uuid,
     pub criado_em: DataHora,
     /// O projeto de partida, só para projeto ainda sem arquivo (não há outro lugar de onde
     /// tirar a base).
@@ -63,14 +86,17 @@ impl Cabecalho {
     pub(crate) fn novo(
         id_projeto: Uuid,
         id_gravacao: Option<Uuid>,
+        id_sessao: Uuid,
         criado_em: DataHora,
         projeto_base: Option<Projeto>,
     ) -> Self {
         Cabecalho {
             formato: FORMATO_RECUPERACAO.into(),
             versao: VERSAO_RECUPERACAO,
+            versao_formato: modelo::VERSAO_FORMATO,
             id_projeto,
             id_gravacao,
+            id_sessao,
             criado_em,
             projeto_base,
         }
@@ -93,8 +119,7 @@ pub enum SituacaoRecuperacao {
     /// Nada a recuperar.
     Nenhuma,
     /// Há `passos` alterações não gravadas que podem ser aplicadas
-    /// ([`Documento::aplicar_recuperacao`](crate::Documento::aplicar_recuperacao)) ou
-    /// descartadas.
+    /// ([`RecuperacaoPendente::aplicar`](crate::RecuperacaoPendente::aplicar)) ou descartadas.
     Disponivel {
         passos: usize,
         problema: Option<ProblemaRecuperacao>,
@@ -104,6 +129,13 @@ pub enum SituacaoRecuperacao {
     DeOutraGravacao {
         id_projeto: Option<Uuid>,
         id_gravacao: Option<Uuid>,
+        movido_para: PathBuf,
+    },
+    /// O arquivo de recuperação foi escrito para outra versão do formato do projeto
+    /// (`versao_formato`), e os registros dele não valem para esta. Foi renomeado para
+    /// `movido_para`, intacto.
+    DeOutraVersaoDoFormato {
+        versao_formato: u32,
         movido_para: PathBuf,
     },
 }
@@ -196,14 +228,20 @@ pub(crate) fn ler(bytes: &[u8]) -> Lida {
     }
 }
 
-/// Caminho do arquivo de recuperação: na pasta dada (ou ao lado do projeto), com o nome do
-/// projeto mais `.recuperacao`.
+/// Caminho do arquivo de recuperação de um projeto com arquivo. Sem `pasta`: ao lado do
+/// projeto, `<arquivo>.recuperacao`. Com `pasta`:
+/// `<pasta>/<arquivo>.<16 hex do SHA-256 do caminho absoluto canônico>.recuperacao`, para
+/// projetos de mesmo nome em pastas diferentes nunca dividirem o arquivo.
 pub fn caminho_da_recuperacao(projeto: &Path, pasta: Option<&Path>) -> PathBuf {
     let ao_lado = com_sufixo(projeto, SUFIXO_RECUPERACAO);
-    match (pasta, ao_lado.file_name()) {
-        (Some(p), Some(nome)) => p.join(nome),
-        _ => ao_lado,
-    }
+    let (Some(pasta), Some(nome)) = (pasta, projeto.file_name()) else {
+        return ao_lado;
+    };
+    let canonico = disco::caminho_canonico(projeto);
+    let hash = hash_sha256(canonico.to_string_lossy().as_bytes());
+    let mut arquivo = nome.to_os_string();
+    arquivo.push(format!(".{}{SUFIXO_RECUPERACAO}", &hash[..16]));
+    pasta.join(arquivo)
 }
 
 /// Caminho do arquivo de recuperação de um projeto ainda sem arquivo:
@@ -212,27 +250,66 @@ pub fn caminho_da_recuperacao_sem_arquivo(pasta: &Path, id_projeto: Uuid) -> Pat
     pasta.join(format!("{}{SUFIXO_RECUPERACAO}", id_projeto.hyphenated()))
 }
 
+/// O que há numa pasta de recuperações de projetos sem arquivo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListagemSemArquivo {
+    /// Recuperações que ninguém está usando: podem ser abertas
+    /// ([`Documento::abrir_recuperacao_sem_arquivo`](crate::Documento::abrir_recuperacao_sem_arquivo)),
+    /// em ordem de nome.
+    pub disponiveis: Vec<PathBuf>,
+    /// Recuperações de projetos que **outra janela tem abertos agora** (o bloqueio do sistema
+    /// está seguro): não se abrem nem se descartam.
+    pub em_uso: Vec<PathBuf>,
+    /// Avisos da listagem (sistema de arquivos sem bloqueio: o que parece disponível pode
+    /// estar em uso).
+    pub avisos: Vec<Aviso>,
+}
+
+/// Caminho do arquivo de vida (bloqueio) de uma recuperação de projeto sem arquivo.
+pub(crate) fn caminho_da_vida_sem_arquivo(diario: &Path) -> PathBuf {
+    com_sufixo(diario, ".viva")
+}
+
+/// Pasta dos bytes dos recursos ainda não gravados de uma recuperação.
+pub(crate) fn pasta_dos_recursos(diario: &Path) -> PathBuf {
+    com_sufixo(diario, ".recursos")
+}
+
 /// Arquivos de recuperação de projetos sem arquivo numa pasta (nome `<uuid>.recuperacao`),
-/// em ordem de nome. Pasta inexistente dá lista vazia.
-pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<Vec<PathBuf>, Erro> {
+/// separados em disponíveis e em uso por outra janela. Pasta inexistente dá listagem vazia.
+pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<ListagemSemArquivo, Erro> {
     let entradas = match fs::read_dir(pasta) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ListagemSemArquivo::default()),
         Err(e) => return Err(Erro::io(Operacao::Ler, pasta, e)),
     };
-    let mut achados = Vec::new();
+    let mut lista = ListagemSemArquivo::default();
     for entrada in entradas {
         let entrada = entrada.map_err(|e| Erro::io(Operacao::Ler, pasta, e))?;
         let nome = entrada.file_name();
         let Some(nome) = nome.to_str() else { continue };
-        if let Some(id) = nome.strip_suffix(SUFIXO_RECUPERACAO)
-            && Uuid::parse_str(id).is_ok()
-        {
-            achados.push(entrada.path());
+        let Some(id) = nome.strip_suffix(SUFIXO_RECUPERACAO) else {
+            continue;
+        };
+        if Uuid::parse_str(id).is_err() {
+            continue;
+        }
+        let caminho = entrada.path();
+        match consultar_vida(&caminho_da_vida_sem_arquivo(&caminho))? {
+            Some(Vida::Viva) => lista.em_uso.push(caminho),
+            Some(Vida::Desconhecida) => {
+                lista.avisos.push(Aviso::BloqueioNaoSuportado {
+                    caminho: caminho_da_vida_sem_arquivo(&caminho),
+                });
+                lista.disponiveis.push(caminho);
+            }
+            // Livre (dono morto) ou sem arquivo de vida: ninguém segura.
+            Some(Vida::Morta) | None => lista.disponiveis.push(caminho),
         }
     }
-    achados.sort();
-    Ok(achados)
+    lista.disponiveis.sort();
+    lista.em_uso.sort();
+    Ok(lista)
 }
 
 /// Renomeia o arquivo para um nome livre `<arquivo>.<rotulo>-<data>` (com `-2`, `-3`... se
@@ -254,15 +331,63 @@ pub(crate) fn mover_de_lado(
         if destino.exists() {
             continue;
         }
-        return disco::renomear(relogio, caminho, &destino)
-            .map(|()| destino)
-            .map_err(|e| Erro::io(Operacao::Renomear, caminho, e));
+        disco::renomear(relogio, caminho, &destino)
+            .map_err(|e| Erro::io(Operacao::Renomear, caminho, e))?;
+        // Os recursos acompanham o arquivo (melhor esforço: o arquivo já está guardado).
+        let recursos = pasta_dos_recursos(caminho);
+        if recursos.is_dir() {
+            let _ = disco::renomear(relogio, &recursos, &pasta_dos_recursos(&destino));
+        }
+        return Ok(destino);
     }
     Err(Erro::io(
         Operacao::Renomear,
         caminho,
         io::Error::from(io::ErrorKind::AlreadyExists),
     ))
+}
+
+/// De quem é o arquivo de recuperação que está em disco.
+#[derive(Debug)]
+pub(crate) enum DonoDoDiario {
+    /// Não existe.
+    Ausente,
+    /// Existe e o cabeçalho (a primeira linha) é legível.
+    Cabecalho(Box<Cabecalho>),
+    /// Existe, mas a primeira linha não é um cabeçalho válido.
+    Ilegivel,
+}
+
+/// Lê só a primeira linha do arquivo de recuperação (até `limite` bytes) para saber de quem
+/// é, sem carregar os passos.
+pub(crate) fn ler_dono(caminho: &Path, limite: u64) -> io::Result<DonoDoDiario> {
+    let arquivo = match File::open(caminho) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DonoDoDiario::Ausente),
+        Err(e) => return Err(e),
+    };
+    let mut linha = Vec::new();
+    BufReader::new(arquivo.take(limite)).read_until(b'\n', &mut linha)?;
+    if linha.last() != Some(&b'\n') {
+        return Ok(DonoDoDiario::Ilegivel);
+    }
+    linha.pop();
+    Ok(
+        match decodificar::<Cabecalho>(&linha).filter(Cabecalho::valido) {
+            Some(c) => DonoDoDiario::Cabecalho(Box::new(c)),
+            None => DonoDoDiario::Ilegivel,
+        },
+    )
+}
+
+/// Apaga o arquivo de recuperação e a pasta de recursos dele (melhor esforço na pasta).
+pub(crate) fn remover_diario(relogio: &dyn Relogio, caminho: &Path) -> io::Result<()> {
+    disco::remover(relogio, caminho)?;
+    let recursos = pasta_dos_recursos(caminho);
+    if recursos.is_dir() {
+        let _ = fs::remove_dir_all(recursos);
+    }
+    Ok(())
 }
 
 /// O arquivo de recuperação aberto para escrita.
@@ -284,15 +409,21 @@ pub(crate) struct Diario {
 impl Diario {
     /// Cria (ou substitui) o arquivo com o cabeçalho e os passos dados, de forma atômica
     /// (temporário sincronizado + `rename`), e o deixa aberto para acrescentar.
+    ///
+    /// Com `guardar` (rótulo e data), o arquivo que já existe é guardado de lado
+    /// ([`mover_de_lado`]) **depois** de o novo estar inteiro em temporário e **antes** do
+    /// `rename`; se o `rename` falhar, o original volta ao lugar. Assim nenhuma falha deixa
+    /// o projeto sem o original nem sem o novo. Devolve também para onde o original foi.
     pub(crate) fn criar(
         caminho: &Path,
         cabecalho: &Cabecalho,
         passos: &[Registro],
         relogio: Arc<dyn Relogio>,
         intervalo: Duration,
-    ) -> Result<Diario, Erro> {
+        guardar: Option<(&str, DataHora)>,
+    ) -> Result<(Diario, Option<PathBuf>), Erro> {
         let temporario = com_sufixo(caminho, &format!(".{}.tmp", Uuid::new_v4().simple()));
-        let resultado = (|| {
+        let escrever = || -> io::Result<()> {
             let mut conteudo = codificar(cabecalho)?;
             for (i, registro) in passos.iter().enumerate() {
                 conteudo.extend(codificar(&LinhaPasso {
@@ -305,11 +436,34 @@ impl Diario {
                 .create_new(true)
                 .open(&temporario)?;
             f.write_all(&conteudo)?;
-            f.sync_all()?;
-            drop(f);
-            disco::renomear(relogio.as_ref(), &temporario, caminho)
-        })();
-        if let Err(e) = resultado {
+            f.sync_all()
+        };
+        if let Err(e) = escrever() {
+            disco::remover_sem_erro(relogio.as_ref(), &temporario);
+            return Err(Erro::io(Operacao::Criar, caminho, e));
+        }
+        let mut guardado = None;
+        if let Some((rotulo, agora)) = guardar
+            && caminho.exists()
+        {
+            match mover_de_lado(relogio.as_ref(), caminho, rotulo, agora) {
+                Ok(destino) => guardado = Some(destino),
+                Err(e) => {
+                    disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = disco::renomear(relogio.as_ref(), &temporario, caminho) {
+            // Desfaz: o original volta ao lugar e o temporário some.
+            if let Some(g) = &guardado {
+                let _ = disco::renomear(relogio.as_ref(), g, caminho);
+                let recursos = pasta_dos_recursos(g);
+                if recursos.is_dir() {
+                    let _ =
+                        disco::renomear(relogio.as_ref(), &recursos, &pasta_dos_recursos(caminho));
+                }
+            }
             disco::remover_sem_erro(relogio.as_ref(), &temporario);
             return Err(Erro::io(Operacao::Criar, caminho, e));
         }
@@ -324,7 +478,7 @@ impl Diario {
         };
         let arquivo = abrir().map_err(|e| Erro::io(Operacao::Criar, caminho, e))?;
         let agora = relogio.instante();
-        Ok(Diario {
+        let diario = Diario {
             caminho: caminho.to_owned(),
             arquivo,
             seq: passos.len() as u64,
@@ -333,16 +487,8 @@ impl Diario {
             ultima_sincronizacao: agora,
             pendente: false,
             sincronizacoes: 0,
-        })
-    }
-
-    pub(crate) fn caminho(&self) -> &Path {
-        &self.caminho
-    }
-
-    /// Passos escritos desde o cabeçalho.
-    pub(crate) fn passos(&self) -> u64 {
-        self.seq
+        };
+        Ok((diario, guardado))
     }
 
     /// Acrescenta um passo e sincroniza se o intervalo venceu.
@@ -418,6 +564,7 @@ mod testes {
         Cabecalho::novo(
             Uuid::from_u128(1),
             Some(Uuid::from_u128(2)),
+            Uuid::from_u128(3),
             DataHora::de_segundos(0),
             None,
         )
@@ -508,8 +655,10 @@ mod testes {
             &[],
             relogio.clone(),
             Duration::from_secs(2),
+            None,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         let avancar = |ms| *relogio.0.lock().unwrap() += Duration::from_millis(ms);
 
         d.registrar(&registro(1)).unwrap();
@@ -576,8 +725,10 @@ mod testes {
             &[],
             relogio.clone(),
             Duration::from_secs(2),
+            None,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         // A hora de parede salta uma hora (alguém acertou o relógio): nada a sincronizar
         // ainda, porque o tempo real não passou.
         *relogio.parede.lock().unwrap() += Duration::from_secs(3600);

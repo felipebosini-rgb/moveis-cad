@@ -105,10 +105,7 @@ fn exemplo_v1_abre_como_documento() {
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("exemplo.axarq");
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v1")))).unwrap();
-    let a = match Documento::abrir(&caminho, configuracao(&relogio)).unwrap() {
-        Abertura::Aberto(a) => *a,
-        Abertura::Travado(t) => panic!("{t:?}"),
-    };
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo());
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(
@@ -158,10 +155,7 @@ fn exemplo_v1_axarq_abre_como_documento_e_regrava() {
     fs::copy(dados("exemplo-v1.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
-    let a = match Documento::abrir(&caminho, cfg.clone()).unwrap() {
-        Abertura::Aberto(a) => *a,
-        Abertura::Travado(t) => panic!("{t:?}"),
-    };
+    let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo());
     assert!(a.avisos.is_empty());
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);

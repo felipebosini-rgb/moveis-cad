@@ -473,15 +473,11 @@ fn configuracao_padrao_usa_o_zip_e_o_documento_grava_zip_de_verdade() {
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let p = projeto_completo();
-    let mut doc = Documento::novo(&p, cfg.clone(), &pasta.0).unwrap();
     let caminho = pasta.caminho("obra.axarq");
-    doc.salvar_como(&caminho, &p).unwrap();
-    doc.fechar().unwrap();
+    criar_arquivo(&caminho, &p, cfg.clone());
 
     let bytes = std::fs::read(&caminho).unwrap();
     assert_eq!(&bytes[..4], b"PK\x03\x04");
-    let Abertura::Aberto(a) = Documento::abrir(&caminho, cfg).unwrap() else {
-        panic!("travado")
-    };
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
     assert_eq!(a.projeto, p);
 }

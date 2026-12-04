@@ -17,11 +17,8 @@ fn cfg_zip(relogio: &RelogioFalso) -> Configuracao {
     c
 }
 
-fn aberto(caminho: &Path, relogio: &RelogioFalso) -> Aberto {
-    match Documento::abrir(caminho, cfg_zip(relogio)).unwrap() {
-        Abertura::Aberto(a) => *a,
-        Abertura::Travado(t) => panic!("travado: {t:?}"),
-    }
+fn abrir(caminho: &Path, relogio: &RelogioFalso) -> Aberto {
+    aberto(Documento::abrir(caminho, cfg_zip(relogio)).unwrap())
 }
 
 /// Insere a linha na tabela `recursos` por transação; devolve o registro.
@@ -54,7 +51,10 @@ fn projeto_gravado(
     relogio: &RelogioFalso,
 ) -> (std::path::PathBuf, Projeto, Recurso) {
     let mut p = Projeto::novo("Com recurso");
-    let mut doc = Documento::novo(&p, cfg_zip(relogio), &pasta.0).unwrap();
+    let rec = PastaTemp::nova("rec-recurso");
+    let mut cfg = cfg_zip(relogio);
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let mut doc = Documento::novo(&p, cfg).unwrap();
     let r = doc
         .adicionar_recurso(b"test".to_vec(), "PNG", "carvalho.png")
         .unwrap();
@@ -111,7 +111,10 @@ fn recurso_novo_vai_para_o_arquivo_e_o_mesmo_conteudo_e_um_so() {
     let pasta = PastaTemp::nova("recurso-novo");
     let relogio = RelogioFalso::novo();
     let mut p = Projeto::novo("Obra");
-    let mut doc = Documento::novo(&p, cfg_zip(&relogio), &pasta.0).unwrap();
+    let rec = PastaTemp::nova("rec-recurso-novo");
+    let mut cfg = cfg_zip(&relogio);
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let mut doc = Documento::novo(&p, cfg).unwrap();
     let a = doc
         .adicionar_recurso(b"test".to_vec(), "png", "um.png")
         .unwrap();
@@ -145,7 +148,7 @@ fn recurso_novo_vai_para_o_arquivo_e_o_mesmo_conteudo_e_um_so() {
     );
     doc.fechar().unwrap();
 
-    let reaberto = aberto(&caminho, &relogio);
+    let reaberto = abrir(&caminho, &relogio);
     assert!(reaberto.avisos.is_empty());
     assert_eq!(reaberto.projeto, p);
     assert_eq!(
@@ -197,7 +200,7 @@ fn recurso_citado_que_falta_abre_com_aviso() {
             .filter(|e| !e.nome.starts_with("recursos/"))
             .collect()
     });
-    let a = aberto(&caminho, &relogio);
+    let a = abrir(&caminho, &relogio);
     assert_eq!(a.projeto, p, "o projeto abre inteiro");
     assert_eq!(
         a.avisos,
@@ -210,7 +213,7 @@ fn recurso_citado_que_falta_abre_com_aviso() {
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
     doc.fechar().unwrap();
-    let de_novo = aberto(&caminho, &relogio);
+    let de_novo = abrir(&caminho, &relogio);
     assert_eq!(
         de_novo.avisos,
         vec![Aviso::RecursosAusentes { nomes: vec![nome] }]
@@ -252,7 +255,7 @@ fn recurso_que_nenhuma_linha_cita_e_ignorado_e_nao_e_regravado() {
         4
     );
 
-    let a = aberto(&caminho, &relogio);
+    let a = abrir(&caminho, &relogio);
     assert!(a.avisos.is_empty());
     assert_eq!(a.projeto, p);
     assert_eq!(

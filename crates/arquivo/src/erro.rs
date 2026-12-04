@@ -211,17 +211,6 @@ pub enum PassoGravacao {
     CopiarBak,
     /// 5. Trocar o temporário pelo definitivo.
     Trocar,
-    /// 6. Iniciar o arquivo de recuperação novo.
-    IniciarRecuperacao,
-}
-
-impl PassoGravacao {
-    /// Se, ao falhar neste passo, o arquivo definitivo já é o novo. Só no último passo: a
-    /// gravação valeu, mas o arquivo de recuperação novo não pôde ser criado (as próximas
-    /// alterações não estão protegidas até a próxima gravação).
-    pub fn definitivo_ja_gravado(self) -> bool {
-        self == PassoGravacao::IniciarRecuperacao
-    }
 }
 
 impl fmt::Display for PassoGravacao {
@@ -232,7 +221,6 @@ impl fmt::Display for PassoGravacao {
             PassoGravacao::ConferirTemporario => "conferir o arquivo temporário",
             PassoGravacao::CopiarBak => "copiar a cópia de segurança",
             PassoGravacao::Trocar => "trocar o arquivo",
-            PassoGravacao::IniciarRecuperacao => "iniciar o arquivo de recuperação",
         })
     }
 }
@@ -249,8 +237,9 @@ pub enum Erro {
     },
     /// O conteúdo do arquivo não pôde ser aberto.
     Pacote(ErroPacote),
-    /// A gravação falhou no passo dado. Fora de
-    /// [`PassoGravacao::IniciarRecuperacao`], o arquivo definitivo anterior está intacto.
+    /// A gravação falhou no passo dado: o arquivo definitivo anterior está intacto. (Falha ao
+    /// iniciar o arquivo de recuperação *depois* da troca não é erro: a gravação valeu e a
+    /// falha vem como [`Aviso::RecuperacaoSemProtecao`](crate::Aviso::RecuperacaoSemProtecao).)
     Gravacao {
         passo: PassoGravacao,
         causa: Box<Erro>,
@@ -268,22 +257,15 @@ pub enum Erro {
     SomenteLeitura,
     /// Projeto ainda sem caminho: use "salvar como".
     SemCaminho,
-    /// Há recuperação encontrada ao abrir, ainda não aplicada nem descartada.
-    RecuperacaoPendente,
-    /// Não há recuperação pendente.
-    SemRecuperacao,
-    /// Uma gravação no arquivo de recuperação falhou antes; as alterações seguintes não
-    /// estão protegidas até a próxima gravação do projeto.
+    /// O salvamento automático não está protegendo o trabalho: o registro foi guardado na
+    /// memória, mas não no arquivo de recuperação. Se foi uma falha de escrita, o próximo
+    /// registro tenta recriar o arquivo; se a trava passou para outra sessão, só "salvar
+    /// como" em outro caminho protege (ver [`Documento::protecao`](crate::Documento::protecao)).
     RecuperacaoInterrompida,
     /// O arquivo de recuperação não pôde ser lido (abertura de projeto sem caminho).
     RecuperacaoInvalida { caminho: PathBuf, motivo: String },
-    /// Ao aplicar a recuperação, o passo `passo` (contado de 1) não aplicou; os `aplicados`
-    /// anteriores ficaram aplicados.
-    RegistroNaoAplicou {
-        passo: usize,
-        aplicados: usize,
-        erro: Box<modelo::Erro>,
-    },
+    /// A recuperação de projeto sem arquivo está em uso por outra janela.
+    RecuperacaoEmUso { caminho: PathBuf },
 }
 
 impl Erro {
@@ -341,25 +323,18 @@ impl fmt::Display for Erro {
             Erro::TravaMudou => f.write_str("a trava mudou desde que foi consultada"),
             Erro::SomenteLeitura => f.write_str("o projeto está aberto só para leitura"),
             Erro::SemCaminho => f.write_str("o projeto ainda não tem arquivo"),
-            Erro::RecuperacaoPendente => {
-                f.write_str("há recuperação pendente: aplique ou descarte antes")
-            }
-            Erro::SemRecuperacao => f.write_str("não há recuperação pendente"),
             Erro::RecuperacaoInterrompida => {
-                f.write_str("o salvamento automático foi interrompido até a próxima gravação")
+                f.write_str("o salvamento automático não está protegendo o trabalho agora")
             }
+            Erro::RecuperacaoEmUso { caminho } => write!(
+                f,
+                "a recuperação {} está em uso por outra janela",
+                caminho.display()
+            ),
             Erro::RecuperacaoInvalida { caminho, motivo } => write!(
                 f,
                 "arquivo de recuperação inválido {}: {motivo}",
                 caminho.display()
-            ),
-            Erro::RegistroNaoAplicou {
-                passo,
-                aplicados,
-                erro,
-            } => write!(
-                f,
-                "o passo {passo} da recuperação não aplicou ({erro}); {aplicados} aplicados"
             ),
         }
     }
@@ -371,7 +346,6 @@ impl std::error::Error for Erro {
             Erro::Io { erro, .. } => Some(erro),
             Erro::Pacote(e) => Some(e),
             Erro::Gravacao { causa, .. } => Some(&**causa),
-            Erro::RegistroNaoAplicou { erro, .. } => Some(&**erro),
             _ => None,
         }
     }

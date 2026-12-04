@@ -45,20 +45,33 @@
 //! # Gravar sem risco
 //!
 //! Temporário na mesma pasta, sincronizado; relido e conferido; arquivo atual copiado para
-//! `.bak`; troca por `rename`; recuperação nova. Falha em qualquer passo antes da troca deixa
-//! o arquivo anterior intacto ([`PassoGravacao`], [`Documento::salvar_como`]).
+//! `.bak` (por temporário e `rename`); troca por `rename`; recuperação nova. A trava é
+//! conferida antes do temporário, antes do `.bak` e antes da troca. Falha em qualquer passo
+//! antes da troca deixa o arquivo anterior intacto ([`PassoGravacao`],
+//! [`Documento::salvar_como`]); falha ao iniciar a recuperação nova, depois da troca, não é
+//! erro: vem como [`Aviso::RecuperacaoSemProtecao`].
 //!
 //! # Recuperação (salvamento automático)
 //!
 //! Cada registro **efetivamente aplicado** ao projeto (transação, desfazer, refazer; ver
 //! [`modelo::Historico`]) é entregue a [`Documento::registrar`] e acrescentado ao arquivo de
-//! recuperação ao lado do projeto. Depois de uma queda, ao abrir, a situação é
-//! [`SituacaoRecuperacao`] e [`Documento::aplicar_recuperacao`] reproduz o estado final.
+//! recuperação ao lado do projeto (ou na pasta configurada, com o caminho do projeto no
+//! nome). Depois de uma queda, abrir devolve [`Abertura::Recuperacao`]: um
+//! [`RecuperacaoPendente`] que só vira projeto editável ([`Aberto`]) depois de
+//! [`aplicar`](RecuperacaoPendente::aplicar) (reproduz o estado final) ou
+//! [`descartar`](RecuperacaoPendente::descartar). Cada arquivo de recuperação leva o
+//! identificador da sessão que o escreve: ninguém apaga, move ou substitui o de outra
+//! sessão. O projeto ainda sem arquivo tem a recuperação em pasta própria
+//! ([`Configuracao::pasta_de_recuperacao_sem_arquivo`], [`listar_recuperacoes_sem_arquivo`])
+//! e fica bloqueado enquanto a janela vive.
 //!
 //! # Trava
 //!
 //! Um arquivo de trava ao lado do projeto avisa que outra pessoa está com ele aberto
 //! ([`Abertura::Travado`], [`Documento::assumir_trava`], [`Documento::abrir_somente_leitura`]).
+//! São dois arquivos: `.trava` (JSON legível, nunca mantido aberto) e `.trava.viva`, com
+//! bloqueio exclusivo do sistema enquanto a sessão vive. O estado do dono é [`Vida`]; a
+//! idade do sinal de vida é medida pelo relógio do servidor de arquivos ([`IdadeDoSinal`]).
 //!
 //! # Versão do formato
 //!
@@ -106,7 +119,10 @@ pub use ambiente::{Identidade, Relogio, RelogioSistema};
 pub use conteiner_zip::ConteinerZip;
 pub use crc32::crc32;
 pub use data::{DataHora, ErroData};
-pub use documento::{Aberto, Abertura, Configuracao, Documento, EXTENSAO};
+pub use documento::{
+    Aberto, Abertura, Configuracao, Documento, EXTENSAO, FalhaAoRecuperar, Protecao,
+    RecuperacaoPendente,
+};
 pub use erro::{
     Erro, ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto, Operacao, PassoGravacao,
 };
@@ -115,8 +131,9 @@ pub use pacote::{
     NOME_PROJETO, Origem, PASTA_DESENHOS, PASTA_RECURSOS, Pacote, montar_entradas, validar_nome,
 };
 pub use recuperacao::{
-    FORMATO_RECUPERACAO, ProblemaRecuperacao, SituacaoRecuperacao, VERSAO_RECUPERACAO,
-    caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo, listar_recuperacoes_sem_arquivo,
+    FORMATO_RECUPERACAO, ListagemSemArquivo, ProblemaRecuperacao, SituacaoRecuperacao,
+    VERSAO_RECUPERACAO, caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo,
+    listar_recuperacoes_sem_arquivo,
 };
 pub use recursos::{
     MAX_EXTENSAO, TAMANHO_HASH, hash_sha256, nome_do_recurso, procurar_recurso, recurso_de_bytes,

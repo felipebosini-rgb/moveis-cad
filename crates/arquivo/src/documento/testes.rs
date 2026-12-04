@@ -109,6 +109,21 @@ fn nomes(pasta: &Path) -> Vec<String> {
     v
 }
 
+/// Cria `obra.axarq` em `dir` e devolve o documento aberto nele, com a recuperação ao lado.
+fn criar(dir: &Pasta, p: &Projeto) -> Documento {
+    let rec = pasta();
+    let mut c = cfg();
+    c.pasta_recuperacao = Some(rec.0.clone());
+    let mut doc = Documento::novo(p, c).unwrap();
+    let caminho = dir.0.join("obra.axarq");
+    doc.salvar_como(&caminho, p).unwrap();
+    doc.fechar().unwrap();
+    match Documento::abrir(&caminho, cfg()).unwrap() {
+        Abertura::Aberto(a) => a.documento,
+        outra => panic!("{outra:?}"),
+    }
+}
+
 #[test]
 fn falha_em_cada_passo_antes_da_troca_deixa_o_definitivo_intacto() {
     for passo in [
@@ -121,8 +136,7 @@ fn falha_em_cada_passo_antes_da_troca_deixa_o_definitivo_intacto() {
         let dir = pasta();
         let caminho = dir.0.join("obra.axarq");
         let mut p = Projeto::novo("Original");
-        let mut doc = Documento::novo(&p, cfg(), &dir.0).unwrap();
-        doc.salvar_como(&caminho, &p).unwrap();
+        let mut doc = criar(&dir, &p);
         let gravacao = doc.id_gravacao();
         let bytes_antes = fs::read(&caminho).unwrap();
 
@@ -130,7 +144,6 @@ fn falha_em_cada_passo_antes_da_troca_deixa_o_definitivo_intacto() {
         doc.falhar_em = Some(passo);
         let erro = doc.salvar(&p).unwrap_err();
         assert_eq!(erro.passo_gravacao(), Some(passo), "{erro:?}");
-        assert!(!passo.definitivo_ja_gravado());
 
         // O definitivo é o anterior, abre, e não sobrou temporário.
         assert_eq!(fs::read(&caminho).unwrap(), bytes_antes, "{passo:?}");
@@ -157,37 +170,43 @@ fn falha_em_cada_passo_antes_da_troca_deixa_o_definitivo_intacto() {
 }
 
 #[test]
-fn falha_ao_iniciar_a_recuperacao_ja_gravou() {
+fn falha_ao_iniciar_a_recuperacao_depois_de_gravar_e_aviso() {
     let dir = pasta();
     let caminho = dir.0.join("obra.axarq");
     let mut p = Projeto::novo("Original");
-    let mut doc = Documento::novo(&p, cfg(), &dir.0).unwrap();
-    doc.salvar_como(&caminho, &p).unwrap();
+    let mut doc = criar(&dir, &p);
     doc.registrar(&renomear(&mut p, "Nova")).unwrap();
-    doc.falhar_em = Some(PassoGravacao::IniciarRecuperacao);
-    let erro = doc.salvar(&p).unwrap_err();
-    assert_eq!(
-        erro.passo_gravacao(),
-        Some(PassoGravacao::IniciarRecuperacao)
+    doc.falhar_diario = true;
+    // A gravação vale e o resultado é Ok, com o aviso.
+    let avisos = doc.salvar(&p).unwrap();
+    assert!(
+        matches!(&avisos[..], [Aviso::RecuperacaoSemProtecao { .. }]),
+        "{avisos:?}"
     );
     let lido = Documento::abrir_somente_leitura(&caminho, cfg()).unwrap();
     assert_eq!(lido.projeto.meta().nome, "Nova");
     assert_eq!(doc.id_gravacao(), lido.documento.id_gravacao());
     assert!(!doc.alterado());
     assert!(doc.recuperacao_interrompida());
+    // O registro seguinte tenta de novo; falhando, devolve o erro de disco (e fica na memória).
     assert!(matches!(
         doc.registrar(&renomear(&mut p, "x")),
-        Err(Erro::RecuperacaoInterrompida)
+        Err(Erro::Io { .. })
     ));
+    // Sem a falha, o próximo registro recria o arquivo com tudo que ainda não foi gravado.
+    doc.falhar_diario = false;
+    doc.registrar(&renomear(&mut p, "y")).unwrap();
+    assert_eq!(doc.protecao(), &Protecao::Ativa);
+    assert_eq!(doc.registros.len(), 2);
 }
 
 #[test]
 fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
     let dir = pasta();
     let caminho = dir.0.join("obra.axarq");
-    let p = Projeto::novo("Original");
-    let mut doc = Documento::novo(&p, cfg(), &dir.0).unwrap();
-    doc.salvar_como(&caminho, &p).unwrap();
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Nova")).unwrap();
     doc.falhar_em = Some(PassoGravacao::Trocar);
     let erro = doc.salvar_como(&dir.0.join("copia.axarq"), &p).unwrap_err();
     assert_eq!(erro.passo_gravacao(), Some(PassoGravacao::Trocar));
@@ -202,12 +221,17 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
         ]
     );
 
-    // Falha no último passo do "salvar como": já gravou, então muda de caminho.
-    doc.falhar_em = Some(PassoGravacao::IniciarRecuperacao);
-    let erro = doc.salvar_como(&dir.0.join("copia.axarq"), &p).unwrap_err();
-    assert_eq!(
-        erro.passo_gravacao(),
-        Some(PassoGravacao::IniciarRecuperacao)
+    // Falha no último passo do "salvar como": já gravou, então muda de caminho; a
+    // recuperação nova não pôde ser criada e a antiga (nossa) é largada mesmo assim: o
+    // trabalho está no definitivo.
+    doc.falhar_em = None;
+    doc.falhar_diario = true;
+    let avisos = doc.salvar_como(&dir.0.join("copia.axarq"), &p).unwrap();
+    assert!(
+        avisos
+            .iter()
+            .any(|a| matches!(a, Aviso::RecuperacaoSemProtecao { .. })),
+        "{avisos:?}"
     );
     assert_eq!(doc.caminho(), Some(dir.0.join("copia.axarq").as_path()));
     assert_eq!(
@@ -219,4 +243,83 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
             "obra.axarq"
         ]
     );
+}
+
+#[test]
+fn trava_assumida_entre_o_bak_e_a_troca_impede_a_troca() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+    let antes = fs::read(&caminho).unwrap();
+    // Entre a cópia do `.bak` (passo 4) e a troca (passo 5), outra sessão assume.
+    let caminho_bia = caminho.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let guardar = slot.clone();
+    doc.gancho = Some((
+        PassoGravacao::Trocar,
+        Gancho(std::cell::RefCell::new(Some(Box::new(move || {
+            let mut bia = cfg();
+            bia.identidade.usuario = "bia".into();
+            let Abertura::Travado(t) = Documento::abrir(&caminho_bia, bia.clone()).unwrap() else {
+                panic!("deveria estar travado")
+            };
+            *guardar.borrow_mut() = Some(Documento::assumir_trava(&caminho_bia, &t, bia).unwrap());
+        })))),
+    ));
+    let erro = doc.salvar(&p).unwrap_err();
+    assert_eq!(
+        erro.passo_gravacao(),
+        Some(PassoGravacao::Trocar),
+        "{erro:?}"
+    );
+    assert!(
+        matches!(&erro, Erro::Gravacao { causa, .. } if matches!(**causa, Erro::TravaPerdida { .. })),
+        "{erro:?}"
+    );
+    assert_eq!(fs::read(&caminho).unwrap(), antes, "o definitivo não mudou");
+    assert!(slot.borrow().is_some());
+    assert!(!nomes(&dir.0).iter().any(|n| n.ends_with(".tmp")));
+    assert_eq!(doc.protecao(), &Protecao::TravaPerdida);
+}
+
+#[test]
+fn falha_ao_guardar_a_recuperacao_antiga_vira_aviso_e_nao_impede_abrir() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    // Uma recuperação de outra gravação (guardada de lado ao abrir).
+    doc.registrar(&renomear(&mut p, "x")).unwrap();
+    let rec = caminho_da_recuperacao(&caminho, None);
+    let velha = fs::read(&rec).unwrap();
+    doc.salvar(&p).unwrap();
+    doc.fechar().unwrap();
+    fs::write(&rec, velha).unwrap();
+    // Todos os nomes de "guardar de lado" ocupados por pastas: não dá para mover.
+    for n in 1..1000 {
+        let sufixo = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let data = DataHora::de_segundos(1_796_391_910).para_nome_de_arquivo();
+        let nome = format!("obra.axarq.recuperacao.antiga-{data}{sufixo}");
+        fs::create_dir(dir.0.join(nome)).unwrap();
+    }
+    match Documento::abrir(&caminho, cfg()).unwrap() {
+        Abertura::Aberto(a) => {
+            assert!(
+                a.avisos
+                    .iter()
+                    .any(|a| matches!(a, Aviso::RecuperacaoAntigaNaoGuardada { .. })),
+                "{:?}",
+                a.avisos
+            );
+            assert_eq!(a.recuperacao, SituacaoRecuperacao::Nenhuma);
+            assert!(rec.exists(), "o arquivo não sumiu");
+        }
+        outra => panic!("{outra:?}"),
+    }
 }

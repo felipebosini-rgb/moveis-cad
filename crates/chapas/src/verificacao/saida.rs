@@ -75,6 +75,13 @@ impl<'a> Saida<'a> {
         });
     }
 
+    /// Se algum achado do móvel com este código já cita o objeto.
+    pub(super) fn cita(&self, movel: Id<Movel>, codigo: Codigo, objeto: &RefObjeto) -> bool {
+        self.achados
+            .iter()
+            .any(|a| a.movel == Some(movel) && a.codigo == codigo && a.objetos.contains(objeto))
+    }
+
     /// A lista final, ordenada por (móvel, código, objetos) e, para desempate, pela mensagem.
     pub(super) fn finalizar(mut self) -> Vec<Achado> {
         self.achados.sort_by(|a, b| {

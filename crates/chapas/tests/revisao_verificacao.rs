@@ -153,3 +153,54 @@ fn ch024_duas_frentes_no_mesmo_vao() {
     c.receita().proximo_no = 3;
     dispara(&c.verificar(), Codigo::ReceitaComConflito, &[movel()]);
 }
+
+/// Segunda revisão, N5: o fundo no rasgo feito à mão (móvel livre, ou ajuste `UsinagemExtra`,
+/// origem `Manual`) também é esperado. Antes virava o aviso CH016.
+#[test]
+fn ch016_fundo_em_rasgo_manual_e_isento() {
+    let mut c = Cenario::armario();
+    c.tornar_livre();
+    let mut trocados = 0;
+    for n in [LATERAL_ESQ, LATERAL_DIR, BASE, TAMPO] {
+        for u in &mut c.chapa(n).usinagens {
+            if let Usinagem::Rasgo { origem, .. } = u
+                && *origem == OrigemUsinagem::Receita
+            {
+                *origem = OrigemUsinagem::Manual;
+                trocados += 1;
+            }
+        }
+    }
+    assert!(
+        trocados >= 2,
+        "o cenário mudou: {trocados} rasgos da receita"
+    );
+    nao_dispara(&c.verificar(), Codigo::ChapasSeAtravessam);
+    // A interseção ainda precisa caber no rasgo: o fundo 5 mm além dele é aviso.
+    c.chapa(FUNDO).posicao.translacao[0] = 5.0;
+    dispara(
+        &c.verificar(),
+        Codigo::ChapasSeAtravessam,
+        &[chapa(LATERAL_ESQ), chapa(FUNDO)],
+    );
+}
+
+/// Segunda revisão, N7: a dobradiça que une a porta a uma lateral de outro móvel (aplicada à
+/// mão entre móveis) tem a mesma isenção do caneco. Antes o caneco virava o aviso CH010.
+#[test]
+fn ch010_caneco_com_a_lateral_em_outro_movel_continua_isento() {
+    const OUTRO: u128 = 101;
+    let mut c = Cenario::armario();
+    let mut outro = c.movel().clone();
+    outro.nome = "Vizinho".into();
+    outro.receita = None;
+    c.moveis.insert(OUTRO, outro);
+    c.chapa(LATERAL_ESQ).movel = id(OUTRO);
+    c.chapa(LATERAL_ESQ).origem = Origem::Manual;
+    let achados = c.verificar();
+    let do_caneco: Vec<_> = do_codigo(&achados, Codigo::FuroPertoDaBorda)
+        .into_iter()
+        .filter(|a| a.objetos.contains(&chapa(PORTA)))
+        .collect();
+    assert!(do_caneco.is_empty(), "{do_caneco:#?}");
+}

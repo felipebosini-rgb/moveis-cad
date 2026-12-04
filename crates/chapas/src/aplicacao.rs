@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::VERSAO_MOTOR;
 use crate::geometria::{ChapaNoEspaco, ErroGeometria};
 use crate::ids::{FonteIds, IdsAleatorios};
-use crate::motor::{Entrada, ErroGeracao, gerar};
+use crate::motor::{Entrada, ErroGeracao, Geracao, gerar};
 use crate::pendencia::{CodigoPendencia, Pendencia};
 use crate::regras::{self, ErroRegra};
 
@@ -289,49 +289,43 @@ fn de_ferragem_em(u: &Usinagem, conjunto: &BTreeSet<Id<FerragemAplicada>>) -> bo
     matches!(u.origem(), OrigemUsinagem::Ferragem(f) if conjunto.contains(&f))
 }
 
-/// Recalcula o móvel e grava o resultado numa transação (um passo de desfazer).
-///
-/// - Roda [`gerar`] com as chaves que já existem: a mesma chave mantém o identificador, as
-///   etiquetas e o nome dado pelo usuário.
-/// - Remove as chapas e ferragens geradas que deixaram de ser geradas, em cascata
-///   ([`modelo::Tx::remover_chapa_em_cascata`] e
-///   [`modelo::Tx::remover_ferragem_em_cascata`]): saem junto as usinagens dessas ferragens
-///   e os avisos aceitos que citam o que saiu (listados em
-///   [`ResumoGeracao::avisos_aceitos_removidos`]).
-/// - Não toca nas chapas e ferragens manuais, com duas exceções: refaz as usinagens das
-///   ferragens manuais que tocam chapas do móvel (as chapas geradas voltam sem elas), e
-///   remove a ferragem manual que unia uma chapa que deixou de existir (fica no resumo).
-/// - Grava `receita.motor = VERSAO_MOTOR`.
-pub fn recalcular_movel(
-    projeto: &mut Projeto,
+/// As chapas e ferragens geradas que o móvel já tem, por chave.
+pub(crate) fn existentes(
+    projeto: &Projeto,
     movel: Id<Movel>,
-    ids: &mut dyn FonteIds,
-) -> Result<(ResumoGeracao, Registro), ErroAplicacao> {
-    let m = projeto
-        .obter(movel)
-        .ok_or(ErroAplicacao::MovelInexistente(movel))?
-        .clone();
-    let receita = m.receita.clone().ok_or(ErroAplicacao::MovelLivre(movel))?;
-    let chapas_exist: BTreeMap<Chave, Id<Chapa>> = projeto
+) -> (
+    BTreeMap<Chave, Id<Chapa>>,
+    BTreeMap<ChaveFerragem, Id<FerragemAplicada>>,
+) {
+    let chapas = projeto
         .chapas_do_movel(movel)
         .filter_map(|(id, c)| c.chave().map(|k| (k.clone(), id)))
         .collect();
-    let ferragens_exist: BTreeMap<ChaveFerragem, Id<FerragemAplicada>> = projeto
+    let ferragens = projeto
         .ferragens_do_movel(movel)
         .filter_map(|(id, f)| f.chave().map(|k| (k.clone(), id)))
         .collect();
-    let ger = gerar(
-        &Entrada {
-            movel,
-            receita: &receita,
-            ajustes: &m.ajustes,
-            catalogo: &*projeto,
-            chapas_existentes: &chapas_exist,
-            ferragens_existentes: &ferragens_exist,
-        },
-        ids,
-    )?;
+    (chapas, ferragens)
+}
 
+/// O que o recálculo tira do projeto e as ferragens manuais cujas usinagens ele refaz.
+struct PlanoRecalculo {
+    chapas_remover: BTreeSet<Id<Chapa>>,
+    ferragens_remover: BTreeSet<Id<FerragemAplicada>>,
+    regenerar: Vec<Id<FerragemAplicada>>,
+}
+
+type Existentes<'a> = (
+    &'a BTreeMap<Chave, Id<Chapa>>,
+    &'a BTreeMap<ChaveFerragem, Id<FerragemAplicada>>,
+);
+
+fn planejar(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    ger: &Geracao,
+    (chapas_exist, ferragens_exist): Existentes<'_>,
+) -> PlanoRecalculo {
     let geradas_c: BTreeSet<Id<Chapa>> = ger.chapas.iter().map(|c| c.id).collect();
     let geradas_f: BTreeSet<Id<FerragemAplicada>> = ger.ferragens.iter().map(|f| f.id).collect();
     let chapas_remover: BTreeSet<Id<Chapa>> = chapas_exist
@@ -361,6 +355,143 @@ pub fn recalcular_movel(
             regenerar.push(id);
         }
     }
+    PlanoRecalculo {
+        chapas_remover,
+        ferragens_remover,
+        regenerar,
+    }
+}
+
+/// Se gravar a geração `ger` do móvel (o que [`recalcular_movel`] faz) mudaria o projeto: o
+/// mesmo que [`comparar_movel`] não vazio, fora a versão do motor gravada na receita, mas sem
+/// copiar o projeto nem gerar de novo. Faz as mesmas contas do recálculo (as mesmas chaves,
+/// remoções e usinagens refeitas das ferragens manuais) sobre cópias só das chapas tocadas.
+/// `ger` precisa ter saído de [`gerar`] com os identificadores de [`existentes`].
+pub(crate) fn recalculo_muda(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    ger: &Geracao,
+    existentes: Existentes<'_>,
+) -> bool {
+    let (chapas_exist, ferragens_exist) = existentes;
+    let plano = planejar(projeto, movel, ger, existentes);
+    if !plano.chapas_remover.is_empty() || !plano.ferragens_remover.is_empty() {
+        return true;
+    }
+    // Chapas geradas: a mesma chave, o mesmo identificador e o mesmo conteúdo (etiquetas e
+    // nome são do usuário e ficam). As usinagens das ferragens manuais são refeitas abaixo.
+    let mut finais: BTreeMap<Id<Chapa>, Chapa> = BTreeMap::new();
+    for cg in &ger.chapas {
+        let Some(antes) = cg
+            .chapa
+            .chave()
+            .filter(|k| chapas_exist.get(*k) == Some(&cg.id))
+            .and_then(|_| projeto.obter(cg.id))
+        else {
+            return true;
+        };
+        let mut nova = cg.chapa.clone();
+        nova.etiquetas.clone_from(&antes.etiquetas);
+        nova.nome.clone_from(&antes.nome);
+        let sem_usinagens = |c: &Chapa| Chapa {
+            usinagens: Vec::new(),
+            ..c.clone()
+        };
+        if sem_usinagens(&nova) != sem_usinagens(antes) {
+            return true;
+        }
+        finais.insert(cg.id, nova);
+    }
+    for fg in &ger.ferragens {
+        let Some(antes) = fg
+            .ferragem
+            .chave()
+            .filter(|k| ferragens_exist.get(*k) == Some(&fg.id))
+            .and_then(|_| projeto.obter(fg.id))
+        else {
+            return true;
+        };
+        let mut nova = fg.ferragem.clone();
+        nova.etiquetas.clone_from(&antes.etiquetas);
+        if &nova != antes {
+            return true;
+        }
+    }
+    // Ferragens manuais: as usinagens refeitas, na mesma ordem do recálculo. A geometria das
+    // chapas geradas é a gravada (conferido acima), então a conta pode ler o projeto.
+    for fid in plano.regenerar {
+        let Some(f) = projeto.obter(fid) else {
+            continue;
+        };
+        let calculo = usinagens_da_ferragem(projeto.vista(), fid, f);
+        let so_esta: BTreeSet<Id<FerragemAplicada>> = [fid].into_iter().collect();
+        for c in &f.chapas {
+            if let Some(atual) = projeto.obter(*c) {
+                finais
+                    .entry(*c)
+                    .or_insert_with(|| atual.clone())
+                    .usinagens
+                    .retain(|u| !de_ferragem_em(u, &so_esta));
+            }
+        }
+        if let Ok(lista) = calculo {
+            for (cid, us) in lista {
+                if let Some(atual) = projeto.obter(cid) {
+                    finais
+                        .entry(cid)
+                        .or_insert_with(|| atual.clone())
+                        .usinagens
+                        .extend(us);
+                }
+            }
+        }
+    }
+    finais
+        .iter()
+        .any(|(id, nova)| projeto.obter(*id) != Some(nova))
+}
+
+/// Recalcula o móvel e grava o resultado numa transação (um passo de desfazer).
+///
+/// - Roda [`gerar`] com as chaves que já existem: a mesma chave mantém o identificador, as
+///   etiquetas e o nome dado pelo usuário.
+/// - Remove as chapas e ferragens geradas que deixaram de ser geradas, em cascata
+///   ([`modelo::Tx::remover_chapa_em_cascata`] e
+///   [`modelo::Tx::remover_ferragem_em_cascata`]): saem junto as usinagens dessas ferragens
+///   e os avisos aceitos que citam o que saiu (listados em
+///   [`ResumoGeracao::avisos_aceitos_removidos`]).
+/// - Não toca nas chapas e ferragens manuais, com duas exceções: refaz as usinagens das
+///   ferragens manuais que tocam chapas do móvel (as chapas geradas voltam sem elas), e
+///   remove a ferragem manual que unia uma chapa que deixou de existir (fica no resumo).
+/// - Grava `receita.motor = VERSAO_MOTOR`.
+pub fn recalcular_movel(
+    projeto: &mut Projeto,
+    movel: Id<Movel>,
+    ids: &mut dyn FonteIds,
+) -> Result<(ResumoGeracao, Registro), ErroAplicacao> {
+    let m = projeto
+        .obter(movel)
+        .ok_or(ErroAplicacao::MovelInexistente(movel))?
+        .clone();
+    let receita = m.receita.clone().ok_or(ErroAplicacao::MovelLivre(movel))?;
+    let (chapas_exist, ferragens_exist) = existentes(projeto, movel);
+    let ger = gerar(
+        &Entrada {
+            movel,
+            receita: &receita,
+            ajustes: &m.ajustes,
+            catalogo: &*projeto,
+            chapas_existentes: &chapas_exist,
+            ferragens_existentes: &ferragens_exist,
+        },
+        ids,
+    )?;
+
+    let PlanoRecalculo {
+        chapas_remover,
+        ferragens_remover,
+        regenerar,
+    } = planejar(projeto, movel, &ger, (&chapas_exist, &ferragens_exist));
     let pendencias = ger.pendencias.clone();
     let orfaos = ger.ajustes_orfaos.clone();
 

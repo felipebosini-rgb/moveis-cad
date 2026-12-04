@@ -110,12 +110,24 @@ pub struct Geracao {
 ///   receita prevê entre chapas que existem depois dos ajustes de chapa: lateral com base,
 ///   tampo ou travessa, divisória, prateleira fixa. Toda uma precisa de ao menos uma ferragem
 ///   de junção (`CH020`).
+/// - `pendencias`: o que a geração não resolveu. Na [`PrevisaoDoMotor`], as de [`gerar`]
+///   inteiro (as mesmas que o recálculo relataria); em [`chaves_previstas`], as dos passos 1
+///   a 3. A verificação transforma as de "não foi gerado" em erro (`CH026`).
+/// - `erro_geracao`: o motor não gera o móvel (o [`ErroGeracao`] em texto); os demais campos
+///   ficam vazios. A verificação dá `CH026` no móvel.
+/// - `recalculo_muda`: se recalcular o móvel agora mudaria o projeto (o que
+///   [`comparar_movel`](crate::comparar_movel) mostraria, fora a versão do motor). `None`
+///   quando não foi avaliado ([`chaves_previstas`] não olha o projeto). A verificação dá
+///   `CH027` quando é `Some(true)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChavesPrevistas {
     pub chapas: BTreeSet<Chave>,
     pub ferragens: BTreeSet<ChaveFerragem>,
     pub suprimidas: BTreeSet<Chave>,
     pub juncoes: BTreeSet<(Chave, Chave)>,
+    pub pendencias: Vec<Pendencia>,
+    pub recalculo_muda: Option<bool>,
+    pub erro_geracao: Option<String>,
 }
 
 impl ChavesPrevistas {
@@ -219,6 +231,9 @@ impl Etapas {
                 .cloned()
                 .collect(),
             juncoes: self.juncoes.clone(),
+            pendencias: self.pendencias.clone(),
+            recalculo_muda: None,
+            erro_geracao: None,
         }
     }
 }
@@ -283,29 +298,76 @@ pub fn chaves_previstas(
     Ok(etapas(Id::de_uuid(Uuid::nil()), receita, ajustes, catalogo)?.previstas())
 }
 
-/// A previsão de chaves das verificações feita pelo motor: [`chaves_previstas`] com os ajustes
-/// do móvel e o catálogo gravado no projeto (as cópias dos materiais e itens de ferragem).
-/// Receita que o motor não consegue gerar (material ausente, espessura inválida) dá `None`, e
-/// o que depende da previsão não é avaliado nesse móvel.
+/// A previsão das verificações feita pelo motor: uma geração só ([`gerar`] com os ajustes do
+/// móvel, o catálogo gravado no projeto e os identificadores que já existem) dá as chaves
+/// previstas, as pendências e se o recálculo mudaria o projeto (ver [`ChavesPrevistas`]).
+/// Receita que o motor não consegue gerar (material ausente, espessura inválida) dá a previsão
+/// com o [`ErroGeracao`] em `erro_geracao`, que a verificação transforma em erro (`CH026`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrevisaoDoMotor;
 
+/// A instância usada pelo contexto padrão da verificação.
+pub(crate) static PREVISAO_DO_MOTOR: PrevisaoDoMotor = PrevisaoDoMotor;
+
 impl crate::verificacao::PrevisaoDeChaves for PrevisaoDoMotor {
-    fn prever(&self, projeto: &modelo::Projeto, movel: &Movel) -> Option<ChavesPrevistas> {
+    fn prever(
+        &self,
+        projeto: &modelo::Projeto,
+        id: Id<Movel>,
+        movel: &Movel,
+    ) -> Option<ChavesPrevistas> {
         let receita = movel.receita.as_ref()?;
-        chaves_previstas(receita, &movel.ajustes, projeto).ok()
+        let (chapas_existentes, ferragens_existentes) = crate::aplicacao::existentes(projeto, id);
+        // Os identificadores novos só saem para chaves que não existem, e aí o recálculo já
+        // muda o projeto: a fonte não influi no resultado.
+        let geracao = gerar_com_previsao(
+            &Entrada {
+                movel: id,
+                receita,
+                ajustes: &movel.ajustes,
+                catalogo: projeto,
+                chapas_existentes: &chapas_existentes,
+                ferragens_existentes: &ferragens_existentes,
+            },
+            &mut crate::ids::IdsSequenciais::novo(0),
+        );
+        let (ger, mut previstas) = match geracao {
+            Ok(g) => g,
+            Err(e) => {
+                return Some(ChavesPrevistas {
+                    erro_geracao: Some(e.to_string()),
+                    ..ChavesPrevistas::default()
+                });
+            }
+        };
+        previstas.recalculo_muda = Some(crate::aplicacao::recalculo_muda(
+            projeto,
+            id,
+            &ger,
+            (&chapas_existentes, &ferragens_existentes),
+        ));
+        Some(previstas)
     }
 }
 
 /// O motor de caixa (ver a [ordem do cálculo](self)).
 pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, ErroGeracao> {
+    gerar_com_previsao(entrada, ids).map(|(g, _)| g)
+}
+
+/// [`gerar`] e as chaves previstas da mesma geração (as mesmas etapas), com todas as
+/// pendências dela.
+pub(crate) fn gerar_com_previsao(
+    entrada: &Entrada<'_>,
+    ids: &mut dyn FonteIds,
+) -> Result<(Geracao, ChavesPrevistas), ErroGeracao> {
     let et = etapas(
         entrada.movel,
         entrada.receita,
         entrada.ajustes,
         entrada.catalogo,
     )?;
-    let previstas = et.previstas();
+    let mut previstas = et.previstas();
     let ajustes_orfaos: Vec<usize> = entrada
         .ajustes
         .iter()
@@ -376,7 +438,7 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
         // pendência e a verificação acusa a ferragem prevista que falta (`CH023`).
         let Some(item) = entrada.catalogo.item(plano.item) else {
             pendencias.push(Pendencia::nova(
-                CodigoPendencia::ItemAusente,
+                CodigoPendencia::FerragemNaoAplicada,
                 Some(plano.chave.clone()),
                 "o item da ferragem não está no catálogo do projeto; ela não foi colocada"
                     .to_string(),
@@ -400,7 +462,7 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
             }
             Err(e) => {
                 pendencias.push(Pendencia::nova(
-                    CodigoPendencia::RegraNaoServe,
+                    CodigoPendencia::FerragemNaoAplicada,
                     Some(plano.chave.clone()),
                     format!(
                         "a regra \"{}\" não pôde ser aplicada: {e}; a ferragem não foi colocada",
@@ -460,10 +522,14 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
             })
         })
         .collect();
-    Ok(Geracao {
-        chapas,
-        ferragens: ferragens_saida,
-        ajustes_orfaos,
-        pendencias,
-    })
+    previstas.pendencias.clone_from(&pendencias);
+    Ok((
+        Geracao {
+            chapas,
+            ferragens: ferragens_saida,
+            ajustes_orfaos,
+            pendencias,
+        },
+        previstas,
+    ))
 }

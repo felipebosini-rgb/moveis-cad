@@ -552,6 +552,7 @@ impl<'a> Planejador<'a> {
             );
         }
         let (Some(ga), Some(gb)) = (self.geos.get(lateral), self.geos.get(porta)) else {
+            self.levou_junto(lateral, porta, "a dobradiça");
             return;
         };
         let Some(u) = Eixo::terceiro(ga.orientacao.z.eixo, gb.orientacao.z.eixo) else {
@@ -600,7 +601,28 @@ impl<'a> Planejador<'a> {
         plano.comprimento_nominal = Some(comprimento);
         plano.profundidade = Some(profundidade);
         let p0 = r.distancia_linha_furos;
+        if !self.geos.contains_key(lateral) {
+            self.levou_junto(lateral, gaveta, "a corrediça");
+            return;
+        }
         self.colocar(plano, &regra, candidatos(p0));
+    }
+
+    /// A peça que recebe a ferragem (`recebe`) saiu por ajuste e a outra (`fica`) continua:
+    /// a ferragem não é colocada e a pendência explica o erro que a verificação dá por isso
+    /// (porta sem dobradiça `CH021`, gaveta sem corrediça `CH022`).
+    fn levou_junto(&mut self, recebe: &Chave, fica: &Chave, oque: &str) {
+        if self.geos.contains_key(recebe) || !self.geos.contains_key(fica) {
+            return;
+        }
+        self.pendencia(
+            CodigoPendencia::SuprimidaLevouFerragem,
+            Some(fica.clone()),
+            format!(
+                "{recebe} não está no projeto (suprimida por ajuste); {oque} de {fica} não foi \
+                 colocada"
+            ),
+        );
     }
 
     fn suporte(

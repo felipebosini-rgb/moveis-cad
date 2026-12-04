@@ -8,8 +8,9 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - Só avaliam móvel com receita e com a previsão no contexto (sem previsão, como em
-//!   [`verificar_com`](super::verificar_com) com o contexto vazio, não avaliam).
+//! - Só avaliam móvel com receita gerado pela versão atual do motor e sem alteração por
+//!   recalcular (ver o módulo `verificacao`: o móvel de versão anterior tem só o `CH019`; o
+//!   alterado e não recalculado, só o `CH027`), e quando a previsão consegue gerar a receita.
 //! - **CH020**: toda junção estrutural prevista (lateral com base, tampo ou travessa;
 //!   divisória; prateleira fixa) entre duas chapas que estão no projeto precisa de ao menos
 //!   uma ferragem de junção (regra de minifix, cavilha ou parafuso de montagem), gerada ou
@@ -19,11 +20,9 @@
 //! - **CH023**: toda ferragem que as regras colocam (sobre as chapas já com os ajustes de
 //!   chapa) precisa estar no projeto, a não ser que um ajuste do móvel a suprima. Pega a
 //!   ferragem cuja regra não se aplicou (o motor não a grava, para não sair ferragem sem furo)
-//!   e a apagada por fora do motor. Só avalia móvel gerado pela versão atual do motor (outra
-//!   versão poderia prever outras chaves; o `CH019` já avisa que ele é de versão anterior).
-//!   Uma colisão sem solução não entra aqui (a ferragem nem chega a ser prevista); ela aparece
-//!   no `CH020`, no `CH021` (porta sem dobradiça), no `CH022` (gaveta sem corrediça) ou no
-//!   `CH012` (porta com menos dobradiças).
+//!   e a apagada por fora do motor. Uma colisão sem solução não entra aqui (a ferragem nem
+//!   chega a ser prevista); ela aparece no `CH026` (ou no `CH020`, `CH021`, `CH022` quando um
+//!   deles já mostra a mesma peça).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,7 +42,7 @@ pub(super) const fn e_de_juncao(regra: &RegraFuracao) -> bool {
 }
 
 pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
-    let (Some(previstas), Some(receita)) = (&vista.previstas, vista.receita) else {
+    let Some(previstas) = vista.previsao_atual(conf.versao_motor) else {
         return;
     };
     let por_chave: BTreeMap<&Chave, (Id<Chapa>, &Chapa)> = vista
@@ -89,9 +88,6 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
          ou aplique uma ferragem à mão; sem ferragem a peça não se monta.",
     );
 
-    if receita.motor != conf.versao_motor {
-        return;
-    }
     let presentes: BTreeSet<_> = vista
         .ferragens
         .iter()

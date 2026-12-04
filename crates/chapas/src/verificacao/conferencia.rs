@@ -8,13 +8,12 @@ use super::achado::{Achado, Contexto};
 use super::saida::Saida;
 use super::vista::Conferencia;
 use super::{
-    atravessam, corredicas, dobradicas, ferragens, fitas, fundo, furos, informacoes, juncoes,
-    limites_da_peca, orfaos, pecas, portas, prateleiras, receita, sobreposicao,
+    atravessam, corredicas, dobradicas, ferragens, fitas, fundo, furos, geracao, informacoes,
+    juncoes, limites_da_peca, orfaos, pecas, portas, prateleiras, receita, sobreposicao,
 };
-use crate::motor::PrevisaoDoMotor;
 
 /// Verifica o projeto inteiro com o contexto padrão: a previsão de chaves do motor
-/// ([`PrevisaoDoMotor`]), sem catálogo da empresa (a informação de revisão antiga não é
+/// ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor)), sem catálogo da empresa (a informação de revisão antiga não é
 /// avaliada) e a versão atual do motor. Mesmas garantias de [`verificar_com`].
 pub fn verificar(projeto: &Projeto) -> Vec<Achado> {
     verificar_com(projeto, &contexto_padrao())
@@ -27,7 +26,7 @@ pub fn verificar_moveis(projeto: &Projeto, moveis: &[Id<Movel>]) -> Vec<Achado> 
 }
 
 fn contexto_padrao() -> Contexto<'static> {
-    Contexto::novo().com_previsao(&PrevisaoDoMotor)
+    Contexto::novo()
 }
 
 /// Verifica o projeto inteiro. Função pura: o mesmo projeto e o mesmo contexto dão sempre a
@@ -86,6 +85,8 @@ fn executar(
         informacoes::conferir(&conf, &vista, &mut saida);
         juncoes::conferir(&conf, &vista, &mut saida);
         receita::conferir(&conf, &vista, &mut saida);
+        // Depois dos específicos (CH020 a CH025), que o CH026 não repete.
+        geracao::conferir(&conf, &vista, &mut saida);
     }
     if do_projeto {
         informacoes::conferir_projeto(&conf, &mut saida);

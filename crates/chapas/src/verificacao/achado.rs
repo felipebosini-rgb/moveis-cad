@@ -94,11 +94,17 @@ pub enum Codigo {
     ReceitaComConflito,
     /// `CH025` (erro): suporte de prateleira fora da projeção da prateleira.
     SuporteForaDaPrateleira,
+    /// `CH026` (erro): a receita pede uma peça ou ferragem que o motor não pôde gerar (uma
+    /// pendência de "não foi gerado" que nenhum erro mais específico mostra).
+    ReceitaNaoGerada,
+    /// `CH027` (erro): o móvel foi alterado (receita, ajustes, peças geradas) e não foi
+    /// recalculado: o projeto não bate com o que a receita gera.
+    MovelNaoRecalculado,
 }
 
 impl Codigo {
     /// Todos os códigos, na ordem da tabela.
-    pub const TODOS: [Codigo; 25] = [
+    pub const TODOS: [Codigo; 27] = [
         Codigo::PecaMaiorQueChapa,
         Codigo::UsinagemForaDaPeca,
         Codigo::UsinagensSobrepostas,
@@ -124,6 +130,8 @@ impl Codigo {
         Codigo::FerragemPrevistaAusente,
         Codigo::ReceitaComConflito,
         Codigo::SuporteForaDaPrateleira,
+        Codigo::ReceitaNaoGerada,
+        Codigo::MovelNaoRecalculado,
     ];
 
     /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
@@ -154,6 +162,8 @@ impl Codigo {
             Codigo::FerragemPrevistaAusente => "CH023",
             Codigo::ReceitaComConflito => "CH024",
             Codigo::SuporteForaDaPrateleira => "CH025",
+            Codigo::ReceitaNaoGerada => "CH026",
+            Codigo::MovelNaoRecalculado => "CH027",
         }
     }
 
@@ -179,7 +189,9 @@ impl Codigo {
             | Codigo::GavetaSemCorredica
             | Codigo::FerragemPrevistaAusente
             | Codigo::ReceitaComConflito
-            | Codigo::SuporteForaDaPrateleira => Nivel::Erro,
+            | Codigo::SuporteForaDaPrateleira
+            | Codigo::ReceitaNaoGerada
+            | Codigo::MovelNaoRecalculado => Nivel::Erro,
             Codigo::FuroPertoDaBorda
             | Codigo::PrateleiraComVaoGrande
             | Codigo::PortaComPoucasDobradicas
@@ -220,6 +232,8 @@ impl Codigo {
             Codigo::FerragemPrevistaAusente => "Ferragem prevista ausente",
             Codigo::ReceitaComConflito => "Receita com peças em conflito",
             Codigo::SuporteForaDaPrateleira => "Suporte fora da prateleira",
+            Codigo::ReceitaNaoGerada => "Peça ou ferragem da receita não gerada",
+            Codigo::MovelNaoRecalculado => "Móvel alterado e não recalculado",
         }
     }
 }
@@ -281,16 +295,19 @@ pub fn aviso_aceito_de(achado: &Achado) -> Option<AvisoAceito> {
 }
 
 /// O que as verificações que comparam o projeto com a receita (ajuste órfão `CH017`, junção sem
-/// ferragem `CH020`, ferragem prevista ausente `CH023`) precisam do motor de geração: dado um
+/// ferragem `CH020`, ferragem prevista ausente `CH023`, receita que não pôde ser gerada
+/// `CH026`, móvel alterado e não recalculado `CH027`) precisam do motor de geração: dado um
 /// móvel com receita, o que ela gera com os ajustes do móvel (ver [`ChavesPrevistas`]).
 ///
-/// O motor implementa este traço ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor), usada
-/// por [`verificar`](super::verificar)); nos testes usa-se uma implementação falsa.
+/// O motor implementa este traço ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor), a do
+/// contexto padrão); nos testes usa-se uma implementação falsa.
 pub trait PrevisaoDeChaves {
-    /// As chaves previstas, ou `None` se não for possível prever (então o móvel não é
-    /// avaliado). Recebe o projeto porque a geração consulta o catálogo gravado nele
-    /// (materiais e itens de ferragem). Só é chamada para móvel com receita.
-    fn prever(&self, projeto: &Projeto, movel: &Movel) -> Option<ChavesPrevistas>;
+    /// As chaves previstas, ou `None` se não for possível prever. Num móvel da versão atual do
+    /// motor, `None` (ou a previsão com `erro_geracao`) vira o erro `CH026`: o que depende da
+    /// previsão não pôde ser avaliado, e isso não passa em silêncio. Recebe o projeto porque a geração consulta o
+    /// catálogo gravado nele (materiais e itens de ferragem) e o compara com o que o móvel tem.
+    /// Só é chamada para móvel com receita.
+    fn prever(&self, projeto: &Projeto, id: Id<Movel>, movel: &Movel) -> Option<ChavesPrevistas>;
 }
 
 /// A revisão atual de cada item no catálogo da empresa, para a informação de revisão antiga.
@@ -302,10 +319,18 @@ pub trait RevisoesDoCatalogo {
 }
 
 /// O que a verificação usa e que não está no projeto.
+///
+/// [`Contexto::novo`] e `Default` já trazem a previsão do motor
+/// ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor)): não há contexto sem previsão, porque
+/// sem ela os erros que comparam o projeto com a receita (`CH020`, `CH023`, `CH026`, `CH027`)
+/// não seriam avaliados e a exportação seria liberada em silêncio. Quem quiser outra (testes)
+/// troca com [`Contexto::com_previsao`].
 #[derive(Clone, Copy)]
 pub struct Contexto<'a> {
-    /// Previsão das chaves geradas. Sem ela, o ajuste órfão não é avaliado.
-    pub previsao: Option<&'a dyn PrevisaoDeChaves>,
+    /// Previsão do que a receita gera. A do motor, a não ser que quem chama a troque; uma
+    /// previsão que devolve `None` num móvel da versão atual do motor dá o erro `CH026` nele
+    /// (e não avalia `CH017`, `CH020`, `CH023` nem `CH027`).
+    pub previsao: &'a dyn PrevisaoDeChaves,
     /// Revisões do catálogo. Sem ele, a informação de revisão antiga não é avaliada.
     pub catalogo: Option<&'a dyn RevisoesDoCatalogo>,
     /// Versão atual do motor, para a informação de móvel gerado por versão anterior.
@@ -315,7 +340,7 @@ pub struct Contexto<'a> {
 impl Default for Contexto<'_> {
     fn default() -> Self {
         Contexto {
-            previsao: None,
+            previsao: &crate::motor::PREVISAO_DO_MOTOR,
             catalogo: None,
             versao_motor: crate::VERSAO_MOTOR,
         }
@@ -323,15 +348,15 @@ impl Default for Contexto<'_> {
 }
 
 impl<'a> Contexto<'a> {
-    /// Contexto sem previsão nem catálogo, com a versão atual do motor.
+    /// Contexto com a previsão do motor, sem catálogo da empresa e com a versão atual do motor.
     pub fn novo() -> Self {
         Self::default()
     }
 
-    /// Acrescenta a previsão de chaves.
+    /// Troca a previsão do motor por outra (testes).
     #[must_use]
     pub fn com_previsao(mut self, previsao: &'a dyn PrevisaoDeChaves) -> Self {
-        self.previsao = Some(previsao);
+        self.previsao = previsao;
         self
     }
 
@@ -353,7 +378,7 @@ impl<'a> Contexto<'a> {
 impl fmt::Debug for Contexto<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Contexto")
-            .field("previsao", &self.previsao.is_some())
+            .field("previsao", &"dyn PrevisaoDeChaves")
             .field("catalogo", &self.catalogo.is_some())
             .field("versao_motor", &self.versao_motor)
             .finish()

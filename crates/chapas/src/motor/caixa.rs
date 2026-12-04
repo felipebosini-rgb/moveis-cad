@@ -166,7 +166,7 @@ impl Construcao<'_> {
                             z1 - e + entra
                         } else {
                             self.pendencia(
-                                CodigoPendencia::MedidaImpossivel,
+                                CodigoPendencia::ReceitaAdaptada,
                                 Some(chave.clone()),
                                 "a travessa traseira é estreita demais para receber o rasgo do \
                                  fundo; o fundo para embaixo dela"

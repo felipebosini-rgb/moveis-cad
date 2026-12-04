@@ -13,7 +13,7 @@ use verificacao::*;
 fn armario_correto_nao_gera_nenhum_achado() {
     let c = Cenario::armario();
     let projeto = c.construir();
-    let achados = verificar_com(&projeto, &Contexto::default());
+    let achados = verificar_com(&projeto, &contexto_cenario());
     assert!(
         achados.is_empty(),
         "esperava lista vazia, veio: {:#?}",
@@ -38,7 +38,7 @@ fn armario_correto_como_movel_livre_nao_gera_erro() {
 #[test]
 fn codigos_sao_unicos_e_em_ordem_da_tabela() {
     let textos: Vec<&str> = Codigo::TODOS.iter().map(|c| c.as_str()).collect();
-    let esperados: Vec<String> = (1..=25).map(|n| format!("CH{n:03}")).collect();
+    let esperados: Vec<String> = (1..=27).map(|n| format!("CH{n:03}")).collect();
     assert_eq!(
         textos,
         esperados.iter().map(String::as_str).collect::<Vec<_>>()
@@ -58,7 +58,7 @@ fn codigos_sao_unicos_e_em_ordem_da_tabela() {
         .iter()
         .filter(|c| c.nivel() == Nivel::Informacao)
         .count();
-    assert_eq!((erros, avisos, infos), (15, 8, 2));
+    assert_eq!((erros, avisos, infos), (17, 8, 2));
 }
 
 // ---------- aviso aceito ----------
@@ -83,7 +83,7 @@ fn aceitar(projeto: &mut Projeto, achado: &Achado) {
 #[test]
 fn aceitar_o_aviso_marca_aceito_e_mudar_a_peca_traz_o_aviso_de_volta() {
     let mut projeto = com_aviso_de_fita().construir();
-    let ctx = Contexto::default();
+    let ctx = contexto_cenario();
 
     let achados = verificar_com(&projeto, &ctx);
     let a = dispara(&achados, Codigo::BordaAVistaSemFita, &[chapa(LATERAL_ESQ)]);
@@ -119,7 +119,7 @@ fn aceitar_o_aviso_marca_aceito_e_mudar_a_peca_traz_o_aviso_de_volta() {
 #[test]
 fn mudar_outra_peca_nao_traz_o_aviso_de_volta() {
     let mut projeto = com_aviso_de_fita().construir();
-    let ctx = Contexto::default();
+    let ctx = contexto_cenario();
     let a = dispara(
         &verificar_com(&projeto, &ctx),
         Codigo::BordaAVistaSemFita,
@@ -142,7 +142,7 @@ fn erro_nunca_e_aceitavel() {
     let mut c = Cenario::armario();
     c.chapa(PORTA).comprimento = Medida::ZERO;
     let mut projeto = c.construir();
-    let achados = verificar_com(&projeto, &Contexto::default());
+    let achados = verificar_com(&projeto, &contexto_cenario());
     let erro = dispara(&achados, Codigo::MedidaDaPeca, &[chapa(PORTA)]);
     assert_eq!(erro.nivel, Nivel::Erro);
     assert!(aviso_aceito_de(erro).is_none());
@@ -160,7 +160,7 @@ fn erro_nunca_e_aceitavel() {
             Ok(())
         })
         .expect("grava");
-    let achados = verificar_com(&projeto, &Contexto::default());
+    let achados = verificar_com(&projeto, &contexto_cenario());
     let erro = dispara(&achados, Codigo::MedidaDaPeca, &[chapa(PORTA)]);
     assert!(!erro.aceito);
     assert!(!pode_exportar(&achados));
@@ -187,7 +187,7 @@ fn aviso_do_movel_nao_volta_quando_o_movel_so_muda_de_lugar() {
     });
     let mut projeto = c.construir();
     let previsao = PrevisaoFalsa(Some(ChavesPrevistas::default()));
-    let ctx = Contexto::default().com_previsao(&previsao);
+    let ctx = contexto_cenario().com_previsao(&previsao);
     let a = dispara(
         &verificar_com(&projeto, &ctx),
         Codigo::AjusteOrfao,
@@ -268,7 +268,7 @@ fn dois_moveis() -> (Projeto, Id<Movel>, Id<Movel>) {
 #[test]
 fn saida_e_ordenada_e_deterministica() {
     let (projeto, a, b) = dois_moveis();
-    let ctx = Contexto::default();
+    let ctx = contexto_cenario();
     let primeira = verificar_com(&projeto, &ctx);
     let segunda = verificar_com(&projeto.clone(), &ctx);
     assert_eq!(primeira, segunda);
@@ -287,7 +287,7 @@ fn saida_e_ordenada_e_deterministica() {
 #[test]
 fn verificar_moveis_da_so_os_moveis_pedidos() {
     let (projeto, a, b) = dois_moveis();
-    let ctx = Contexto::default();
+    let ctx = contexto_cenario();
     let todos = verificar_com(&projeto, &ctx);
     let so_a = verificar_moveis_com(&projeto, &[a], &ctx);
     let so_b = verificar_moveis_com(&projeto, &[b], &ctx);
@@ -317,11 +317,11 @@ fn revisao_antiga_de_material_e_informacao() {
     let projeto = Cenario::armario().construir();
     // Material com revisão 3 no projeto.
     let igual = catalogo(3, 2);
-    let achados = verificar_com(&projeto, &Contexto::default().com_catalogo(&igual));
+    let achados = verificar_com(&projeto, &contexto_cenario().com_catalogo(&igual));
     nao_dispara(&achados, Codigo::RevisaoAntigaNoCatalogo);
 
     let nova = catalogo(4, 2);
-    let achados = verificar_com(&projeto, &Contexto::default().com_catalogo(&nova));
+    let achados = verificar_com(&projeto, &contexto_cenario().com_catalogo(&nova));
     let a = dispara(&achados, Codigo::RevisaoAntigaNoCatalogo, &[movel()]);
     assert_eq!(a.nivel, Nivel::Informacao);
     assert!(a.mensagem.contains("MDF-BR-15"), "{}", a.mensagem);
@@ -336,11 +336,11 @@ fn revisao_antiga_de_ferragem_e_informacao() {
     // Ferragem com revisão 2 no projeto.
     let igual = catalogo(3, 2);
     nao_dispara(
-        &verificar_com(&projeto, &Contexto::default().com_catalogo(&igual)),
+        &verificar_com(&projeto, &contexto_cenario().com_catalogo(&igual)),
         Codigo::RevisaoAntigaNoCatalogo,
     );
     let nova = catalogo(3, 3);
-    let achados = verificar_com(&projeto, &Contexto::default().com_catalogo(&nova));
+    let achados = verificar_com(&projeto, &contexto_cenario().com_catalogo(&nova));
     let a = dispara(&achados, Codigo::RevisaoAntigaNoCatalogo, &[movel()]);
     assert!(a.mensagem.contains("DOB35"), "{}", a.mensagem);
 }
@@ -349,7 +349,7 @@ fn revisao_antiga_de_ferragem_e_informacao() {
 fn sem_catalogo_nao_avalia_revisao() {
     let projeto = Cenario::armario().construir();
     nao_dispara(
-        &verificar_com(&projeto, &Contexto::default()),
+        &verificar_com(&projeto, &contexto_cenario()),
         Codigo::RevisaoAntigaNoCatalogo,
     );
 }
@@ -363,7 +363,7 @@ fn item_que_nenhum_movel_usa_sai_no_achado_do_projeto() {
     let projeto = c.construir();
     let mut cat = catalogo(3, 2);
     cat.materiais.insert("MDF-CZ-15".into(), 9);
-    let ctx = Contexto::default().com_catalogo(&cat);
+    let ctx = contexto_cenario().com_catalogo(&cat);
 
     let achados = verificar_com(&projeto, &ctx);
     let a = do_codigo(&achados, Codigo::RevisaoAntigaNoCatalogo);
@@ -384,18 +384,18 @@ fn movel_de_motor_antigo_e_informacao() {
     let projeto = c.construir();
     // Mesma versão: nada.
     nao_dispara(
-        &verificar_com(&projeto, &Contexto::default().com_versao_motor(1)),
+        &verificar_com(&projeto, &contexto_cenario().com_versao_motor(1)),
         Codigo::MovelDeMotorAntigo,
     );
     // Versão atual maior: informação.
-    let achados = verificar_com(&projeto, &Contexto::default().com_versao_motor(2));
+    let achados = verificar_com(&projeto, &contexto_cenario().com_versao_motor(2));
     let a = dispara(&achados, Codigo::MovelDeMotorAntigo, &[movel()]);
     assert_eq!(a.nivel, Nivel::Informacao);
     assert!(a.mensagem.contains("versão 1"), "{}", a.mensagem);
     assert!(a.mensagem.contains("é a 2"), "{}", a.mensagem);
     // Versão atual menor que a do móvel (projeto de programa mais novo): nada.
     nao_dispara(
-        &verificar_com(&projeto, &Contexto::default().com_versao_motor(0)),
+        &verificar_com(&projeto, &contexto_cenario().com_versao_motor(0)),
         Codigo::MovelDeMotorAntigo,
     );
 }

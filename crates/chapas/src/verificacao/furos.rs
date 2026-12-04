@@ -22,7 +22,8 @@
 //!   das dobradiças** (a borda da porta voltada para a chapa que recebe o calço), e só quando
 //!   ela é exatamente a da regra (`afastamento` da ferragem, ou `distancia_caneco_borda`,
 //!   menos o raio). As outras três bordas continuam conferidas: um caneco levado a 20 mm da
-//!   ponta da porta é aviso.
+//!   ponta da porta é aviso. Vale também quando a chapa do calço é de outro móvel (a
+//!   dobradiça aplicada à mão entre móveis): ela é posta no sistema do móvel da porta.
 //! - **A borda coberta pela chapa que chega fica de fora.** Os furos de face de uma junção
 //!   (pino do minifix, cavilha, passante do parafuso) ficam, por projeto da regra, no eixo da
 //!   espessura da chapa que chega. Quando ela chega rente à ponta da peça (a base no pé da
@@ -180,18 +181,16 @@ fn isencao_do_caneco(
     if r.diametro_caneco != diametro {
         return None;
     }
-    // A chapa do calço: a outra chapa da ferragem.
+    // A chapa do calço: a outra chapa da ferragem, que pode ser de outro móvel (posta no
+    // sistema do móvel da porta).
     let outra = ferragem
         .chapas
         .iter()
         .find(|c| **c != id)
         .and_then(|c| conf.projeto.chapas().obter(*c))?;
-    if outra.movel != chapa.movel {
-        return None;
-    }
     let (porta, lateral) = (
         ChapaNoEspaco::de_chapa(chapa).ok()?,
-        ChapaNoEspaco::de_chapa(outra).ok()?,
+        crate::aplicacao::geo_no_movel(conf.projeto.vista(), outra, chapa.movel).ok()?,
     );
     let eixo = lateral.normal_principal().eixo;
     let lado = match sinal_centros(&lateral.caixa(), &porta.caixa(), eixo) {

@@ -661,7 +661,7 @@ fn ch017_sem_previsao_ou_sem_receita_nao_avalia() {
         false,
         Mudanca::Suprimir,
     )];
-    // Sem previsão no contexto.
+    // Previsão espelho do cenário (prevê o alvo do ajuste).
     nao_dispara(&c.verificar(), Codigo::AjusteOrfao);
     // A previsão não sabe prever este móvel.
     nao_dispara(

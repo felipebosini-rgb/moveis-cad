@@ -12,7 +12,7 @@ use super::achado::{ChavesPrevistas, Contexto, PrevisaoDeChaves, RevisoesDoCatal
 /// Dados compartilhados por todas as verificações de uma chamada.
 pub(super) struct Conferencia<'a> {
     pub(super) projeto: &'a Projeto,
-    pub(super) previsao: Option<&'a dyn PrevisaoDeChaves>,
+    pub(super) previsao: &'a dyn PrevisaoDeChaves,
     pub(super) catalogo: Option<&'a dyn RevisoesDoCatalogo>,
     pub(super) versao_motor: u32,
     /// Padrão usado por móvel livre (sem receita).
@@ -49,10 +49,7 @@ impl<'a> Conferencia<'a> {
         let movel = self.projeto.moveis().obter(id)?;
         let receita = movel.receita.as_ref();
         let padrao = receita.map_or(&self.padrao_livre, |r| &r.padrao);
-        let previstas = match (self.previsao, receita) {
-            (Some(p), Some(_)) => p.prever(self.projeto, movel),
-            _ => None,
-        };
+        let previstas = receita.and_then(|_| self.previsao.prever(self.projeto, id, movel));
         Some(Vista {
             id,
             movel,
@@ -82,6 +79,20 @@ pub(super) struct Vista<'a> {
     /// O que a receita gera, pela previsão do contexto (uma vez por móvel). `None` sem
     /// previsão, sem receita ou se a previsão não conseguiu gerar.
     pub(super) previstas: Option<ChavesPrevistas>,
+}
+
+impl Vista<'_> {
+    /// A previsão do motor, quando o projeto deve ser comparado com ela (`CH020`, `CH023`,
+    /// `CH026`): móvel com receita, gerado pela versão atual do motor e sem alteração por
+    /// recalcular (essa dá só o `CH027`). Ver o módulo `verificacao`.
+    pub(super) fn previsao_atual(&self, versao_motor: u32) -> Option<&ChavesPrevistas> {
+        let receita = self.receita?;
+        let previstas = self.previstas.as_ref()?;
+        (receita.motor == versao_motor
+            && previstas.erro_geracao.is_none()
+            && previstas.recalculo_muda != Some(true))
+        .then_some(previstas)
+    }
 }
 
 /// Se a chapa tem as três medidas positivas. Chapa com medida zero ou negativa é acusada pela

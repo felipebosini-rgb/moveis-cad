@@ -251,6 +251,12 @@ fn medidas_do_exemplo_da_especificacao() {
 /// resultado gravado. Resultado que muda sem mudar a versão quebra este teste: ou a mudança
 /// sobe a `VERSAO_MOTOR` (móveis gravados passam a ser de motor anterior, `CH019`), ou, antes
 /// do primeiro lançamento, é regravada de propósito com `ATUALIZAR_DADOS=1`.
+///
+/// **Regra depois do primeiro lançamento:** toda mudança num resultado gravado exige subir a
+/// `VERSAO_MOTOR` no mesmo commit. Regravar com `ATUALIZAR_DADOS=1` sem subir a versão deixa
+/// este teste verde (o mesmo comando regrava as impressões), mas os móveis já gravados pelos
+/// clientes passariam a ser recalculados de outro jeito sem o aviso `CH019`; a revisão do
+/// commit precisa conferir isso.
 #[test]
 fn versao_do_motor_anda_com_os_resultados_gravados() {
     let dados = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dados");

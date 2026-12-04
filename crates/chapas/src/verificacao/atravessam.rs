@@ -9,8 +9,9 @@
 //!   (sobreposição zero) ou sobrepor até 0,05 mm não é achado.
 //! - **Fundo no rasgo é esperado.** Entre uma chapa de papel `Fundo` ou `FundoGaveta` e uma
 //!   chapa que tem rasgo da receita, a sobreposição não é achado quando a caixa comum às duas
-//!   cabe (com 0,05 mm de tolerância) no sólido de um rasgo de origem `Receita` dessa chapa,
-//!   no espaço do móvel: é o fundo entrando no rasgo. Se o fundo entra mais fundo que o rasgo,
+//!   cabe (com 0,05 mm de tolerância) no sólido de um rasgo dessa chapa de origem `Receita`
+//!   ou `Manual` (o rasgo feito à mão no móvel livre ou por ajuste `UsinagemExtra`), no espaço
+//!   do móvel: é o fundo entrando no rasgo. O rasgo de ferragem não conta. Se o fundo entra mais fundo que o rasgo,
 //!   ou fora dele (um fundo deslocado para onde a lateral não tem rasgo), é achado.
 //! - Só compara chapas do mesmo móvel e com medidas válidas.
 
@@ -27,13 +28,15 @@ struct Peca<'a> {
     id: Id<Chapa>,
     chapa: &'a Chapa,
     caixa: CaixaNoMovel,
-    /// Os rasgos da receita da chapa, como caixas no espaço do móvel (mm).
+    /// Os rasgos da receita ou manuais da chapa, como caixas no espaço do móvel (mm).
     rasgos: Vec<([f64; 3], [f64; 3])>,
 }
 
-/// O sólido de um rasgo da receita no espaço do móvel, em milímetros.
+/// O sólido de um rasgo da receita ou manual no espaço do móvel, em milímetros.
 fn rasgo_no_movel(chapa: &Chapa, u: &Usinagem) -> Option<([f64; 3], [f64; 3])> {
-    if u.origem() != OrigemUsinagem::Receita || !matches!(u, Usinagem::Rasgo { .. }) {
+    if !matches!(u.origem(), OrigemUsinagem::Receita | OrigemUsinagem::Manual)
+        || !matches!(u, Usinagem::Rasgo { .. })
+    {
         return None;
     }
     let (min, max) = caixa_local(u, chapa.dimensoes())?;
@@ -133,7 +136,8 @@ fn sobreposicao(a: &Peca<'_>, b: &Peca<'_>) -> Option<([f64; 3], [f64; 3], [f64;
     Some((min, max, s))
 }
 
-/// Se `fundo` é um fundo e a caixa comum com `rasgada` cabe num rasgo da receita dela.
+/// Se `fundo` é um fundo e a caixa comum com `rasgada` cabe num rasgo (da receita ou manual)
+/// dela.
 fn fundo_no_rasgo(fundo: &Peca<'_>, rasgada: &Peca<'_>, comum: &([f64; 3], [f64; 3])) -> bool {
     matches!(fundo.chapa.papel, Papel::Fundo | Papel::FundoGaveta)
         && rasgada.rasgos.iter().any(|(r0, r1)| {

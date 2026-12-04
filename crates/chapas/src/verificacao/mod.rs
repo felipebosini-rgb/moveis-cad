@@ -18,8 +18,9 @@
 //!   aceitar um aviso: grava-se o [`AvisoAceito`](modelo::AvisoAceito) numa transação e o
 //!   achado passa a sair com `aceito = true`, até que uma das peças envolvidas mude (a
 //!   impressão digital muda e o aviso volta). Erro nunca é aceitável.
-//! - O [`Contexto`] leva o que não está no projeto: a [`PrevisaoDeChaves`] (o motor de geração
-//!   a implementa; sem ela não se avalia ajuste órfão), as [`RevisoesDoCatalogo`] (sem elas
+//! - O [`Contexto`] leva o que não está no projeto: a [`PrevisaoDeChaves`] (a do motor de
+//!   geração vem sempre no contexto padrão; dela dependem o ajuste órfão e os erros `CH020`,
+//!   `CH023`, `CH026` e `CH027`), as [`RevisoesDoCatalogo`] (sem elas
 //!   não se avalia revisão antiga) e a versão atual do motor.
 //!
 //! # Códigos
@@ -51,11 +52,23 @@
 //! | `CH023` | Ferragem prevista pelas regras que falta no projeto | Erro |
 //! | `CH024` | Receita que gera peças em conflito | Erro |
 //! | `CH025` | Suporte de prateleira fora da projeção da prateleira | Erro |
+//! | `CH026` | A receita pede uma peça ou ferragem que não pôde ser gerada | Erro |
+//! | `CH027` | Móvel alterado e não recalculado | Erro |
 //!
 //! Os códigos são fixos e **nunca reaproveitados**. De `CH020` em diante são acréscimos à
 //! tabela da especificação, para que "o que não tiver solução vira erro de verificação"
 //! valha de fato: o que o motor não consegue colocar (e só relata como pendência, que não é
-//! gravada) aparece aqui e impede a exportação.
+//! gravada) aparece aqui e impede a exportação. A tabela de cada pendência do motor e o erro
+//! que ela vira está em [`destino_da_pendencia`] (`CH026`, `CH027`).
+//!
+//! # Móvel com receita: o que se compara com o motor
+//!
+//! - Gerado pela versão atual do motor e igual ao que o recálculo daria: `CH020`, `CH023` e
+//!   `CH026` comparam o projeto com a receita.
+//! - Gerado pela versão atual, mas alterado e não recalculado (o recálculo mudaria o
+//!   projeto): só o `CH027`, um erro claro no lugar de vários derivados.
+//! - Gerado por versão anterior do motor: só a informação `CH019` (nada recalcula sozinho),
+//!   sem `CH020`, `CH023`, `CH026` nem `CH027`.
 //!
 //! # Convenções que as verificações assumem
 //!
@@ -84,6 +97,7 @@ mod fitas;
 mod formas;
 mod fundo;
 mod furos;
+mod geracao;
 mod impressao;
 mod informacoes;
 mod juncoes;
@@ -105,4 +119,5 @@ pub use achado::{
 };
 pub use afetados::moveis_afetados;
 pub use conferencia::{verificar, verificar_com, verificar_moveis, verificar_moveis_com};
+pub use geracao::{DestinoDaPendencia, destino_da_pendencia};
 pub use impressao::fnv1a_64;

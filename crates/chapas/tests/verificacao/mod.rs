@@ -580,10 +580,49 @@ impl Cenario {
         p
     }
 
-    /// Monta e verifica com o contexto padrão (sem previsão nem catálogo).
+    /// Monta e verifica com [`contexto_cenario`]: o cenário é montado à mão, não pelo motor.
     pub fn verificar(&self) -> Vec<Achado> {
-        verificar_com(&self.construir(), &Contexto::default())
+        verificar_com(&self.construir(), &contexto_cenario())
     }
+}
+
+/// Previsão espelho: prevê exatamente as chapas e ferragens geradas que o móvel tem e os
+/// alvos dos ajustes dele, sem junções nem pendências. Com ela as verificações que comparam com
+/// a receita não acusam nada.
+pub struct PrevisaoEspelho;
+
+impl PrevisaoDeChaves for PrevisaoEspelho {
+    fn prever(&self, projeto: &Projeto, id: Id<Movel>, movel: &Movel) -> Option<ChavesPrevistas> {
+        let mut p = ChavesPrevistas {
+            chapas: projeto
+                .chapas_do_movel(id)
+                .filter_map(|(_, c)| c.chave().cloned())
+                .collect(),
+            ferragens: projeto
+                .ferragens_do_movel(id)
+                .filter_map(|(_, f)| f.chave().cloned())
+                .collect(),
+            ..ChavesPrevistas::default()
+        };
+        for a in &movel.ajustes {
+            match &a.alvo {
+                Alvo::Chapa(k) => {
+                    p.chapas.insert(k.clone());
+                }
+                Alvo::Ferragem(k) => {
+                    p.ferragens.insert(k.clone());
+                }
+            }
+        }
+        Some(p)
+    }
+}
+
+/// O contexto dos cenários montados à mão: a previsão do motor trocada explicitamente pela
+/// [`PrevisaoEspelho`] (o cenário não é o que o motor gera, e a previsão do motor acusaria o
+/// `CH027` em todos), sem catálogo e com a versão atual do motor.
+pub fn contexto_cenario() -> Contexto<'static> {
+    Contexto::default().com_previsao(&PrevisaoEspelho)
 }
 
 /// Os achados de um código.
@@ -647,7 +686,12 @@ pub fn nao_dispara(achados: &[Achado], codigo: Codigo) {
 pub struct PrevisaoFalsa(pub Option<ChavesPrevistas>);
 
 impl PrevisaoDeChaves for PrevisaoFalsa {
-    fn prever(&self, _projeto: &Projeto, _movel: &Movel) -> Option<ChavesPrevistas> {
+    fn prever(
+        &self,
+        _projeto: &Projeto,
+        _id: Id<Movel>,
+        _movel: &Movel,
+    ) -> Option<ChavesPrevistas> {
         self.0.clone()
     }
 }

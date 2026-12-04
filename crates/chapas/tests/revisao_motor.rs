@@ -601,7 +601,7 @@ fn regra_que_falha_nao_grava_a_ferragem() {
         .map(drop)
     });
     assert!(
-        tem_pendencia(&pend, CodigoPendencia::RegraNaoServe)
+        tem_pendencia(&pend, CodigoPendencia::FerragemNaoAplicada)
             || tem_pendencia(&pend, CodigoPendencia::RegraErrada),
         "{pend:?}"
     );

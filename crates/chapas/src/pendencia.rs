@@ -48,6 +48,17 @@ pub enum CodigoPendencia {
     ReceitaEmConflito,
     /// Divisão de vão sem partes, ou só com partes fixas que não somam o vão.
     DivisaoInvalida,
+    /// A regra do item não pôde ser aplicada às chapas na hora de usinar (passo 5), ou o item
+    /// saiu do catálogo depois de planejada a ferragem: ela não foi gravada (sairia sem furo).
+    /// A verificação `CH023` acusa a ferragem prevista que falta.
+    FerragemNaoAplicada,
+    /// A receita foi atendida de outro jeito, que ainda se fabrica (por exemplo, o fundo para
+    /// embaixo da travessa traseira estreita demais para o rasgo). Só informa.
+    ReceitaAdaptada,
+    /// Uma chapa suprimida por ajuste levou junto a ferragem que a unia a outra peça que
+    /// continua no projeto (a dobradiça da porta, a corrediça da gaveta). Só explica o erro que
+    /// a verificação dá por isso (`CH021`, `CH022`).
+    SuprimidaLevouFerragem,
 }
 
 /// Uma pendência relatada pelo motor.

@@ -3,7 +3,8 @@
 //! # Leituras escolhidas
 //!
 //! - Só avalia com a [`PrevisaoDeChaves`](super::PrevisaoDeChaves) no contexto e para móvel com
-//!   receita; sem previsão, ou se a previsão devolve `None`, não avalia.
+//!   receita; se a previsão devolve `None` ou o motor não gera o móvel, não avalia (o `CH026`
+//!   acusa).
 //! - A previsão é a do motor (ver [`ChavesPrevistas`](super::ChavesPrevistas)): as chapas
 //!   **antes dos ajustes** (uma chapa suprimida por ajuste continua prevista, então os outros
 //!   ajustes dela não ficam órfãos) e as ferragens que as regras colocam **depois dos ajustes
@@ -20,7 +21,11 @@ use super::saida::{Ocorrencias, Saida};
 use super::vista::{Conferencia, Vista};
 
 pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
-    let Some(chaves) = &vista.previstas else {
+    let Some(chaves) = vista
+        .previstas
+        .as_ref()
+        .filter(|p| p.erro_geracao.is_none())
+    else {
         return;
     };
     let mut ocorrencias = Ocorrencias::default();

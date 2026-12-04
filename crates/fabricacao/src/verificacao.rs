@@ -6,18 +6,18 @@
 //! | FB001 | Peça menor que a mínima ou maior que a máxima do perfil | Erro |
 //! | FB002 | Peça maior que a chapa inteira menos o refilo | Erro |
 //! | FB003 | Espessura que o fornecedor não trabalha | Erro |
-//! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro |
-//! | FB005 | Profundidade maior que a máxima da máquina | Erro |
+//! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
+//! | FB005 | Profundidade maior que a máxima da máquina | Erro só de usinagem |
 //! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
 //! | FB007 | Material ou fita sem código externo para o sistema do perfil | Aviso |
 //! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
 //! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
 //! | FB010 | Móvel gerado por versão anterior do motor e não recalculado | Erro |
-//! | FB011 | Medida enviada com mais precisão que as casas decimais do perfil | Aviso |
+//! | FB011 | Medida escrita na lista (corte, final, espessura) com mais precisão que as casas do perfil | Aviso |
 //! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
-//! saídas, menos `FB009`, que bloqueia só as de usinagem (DXF e a furação marcada na
+//! saídas, menos `FB004`, `FB005` e `FB009`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
@@ -34,7 +34,7 @@ use modelo::{
 };
 
 use crate::peca::PecaFabricacao;
-use crate::perfil::{MedidaEnviada, Perfil, TamanhoPeca};
+use crate::perfil::{CampoColuna, MedidaEnviada, Perfil, TamanhoPeca};
 
 /// Gravidade de uma verificação.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -116,7 +116,7 @@ pub struct Verificacao {
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
     pub mensagem: String,
-    /// Saídas que este achado bloqueia: todas para erro (menos `FB009`), nenhuma para aviso.
+    /// Saídas que este achado bloqueia: todas para erro (menos `FB004`, `FB005` e `FB009`, que são de usinagem), nenhuma para aviso.
     pub bloqueia: Saidas,
     /// Chapa (peça) envolvida, para a interface selecionar ao clicar.
     pub chapa: Option<Id<Chapa>>,
@@ -375,7 +375,8 @@ fn fb004(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                     p.numero, p.nome, lista.join(", "), brocas_txt.join(", ")
                 ),
             )
-            .da_peca(p),
+            .da_peca(p)
+            .bloqueando(Saidas::SO_USINAGEM),
         );
     }
 }
@@ -411,7 +412,8 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                         p.numero, p.nome, mm(prof), mm(maxima)
                     ),
                 )
-                .da_peca(p),
+                .da_peca(p)
+                .bloqueando(Saidas::SO_USINAGEM),
             );
         }
     }
@@ -568,18 +570,52 @@ fn fb010(projeto: &Projeto, v: &mut Vec<Verificacao>) {
     }
 }
 
+/// Toda medida que a lista do perfil escreve com menos casas do que a peça tem: colunas de
+/// corte, finais (a "enviada" do perfil) e espessura. Só quando o perfil liga a lista.
 fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    if !perfil.identificacao.saidas.lista {
+        return;
+    }
+    let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
+    let (comp_corte, larg_corte) = (
+        tem(CampoColuna::ComprimentoCorte),
+        tem(CampoColuna::LarguraCorte),
+    );
+    let corte = perfil.medidas.medida_enviada == MedidaEnviada::Corte;
     for p in pecas {
-        let (c, l) = medidas_enviadas(p, perfil);
-        let (rc, rl) = (perfil.arredondar(c), perfil.arredondar(l));
-        if rc != c || rl != l {
+        let (comp_env, larg_env) = medidas_enviadas(p, perfil);
+        let mut candidatas: Vec<(&str, Medida)> = Vec::new();
+        if comp_corte {
+            candidatas.push(("comprimento de corte", p.comprimento_corte));
+        }
+        if larg_corte {
+            candidatas.push(("largura de corte", p.largura_corte));
+        }
+        // Com a medida enviada = corte, a coluna é a mesma de corte (não repete o aviso).
+        if tem(CampoColuna::Comprimento) && !(corte && comp_corte) {
+            candidatas.push(("comprimento final", comp_env));
+        }
+        if tem(CampoColuna::Largura) && !(corte && larg_corte) {
+            candidatas.push(("largura final", larg_env));
+        }
+        if tem(CampoColuna::Espessura) {
+            candidatas.push(("espessura", p.espessura));
+        }
+        let partes: Vec<String> = candidatas
+            .into_iter()
+            .filter_map(|(rotulo, m)| {
+                let r = perfil.arredondar(m);
+                (r != m).then(|| format!("{rotulo} {} sai {}", mm(m), mm(r)))
+            })
+            .collect();
+        if !partes.is_empty() {
             v.push(
                 Verificacao::nova(
                     "FB011",
                     Nivel::Aviso,
                     format!(
-                        "A peça {} ({}) mede {} x {}, com mais casas que as {} do perfil: sai {} x {}.",
-                        p.numero, p.nome, mm(c), mm(l), perfil.medidas.casas_decimais, mm(rc), mm(rl)
+                        "A peça {} ({}) tem medida com mais casas que as {} do perfil, e a lista arredonda: {}.",
+                        p.numero, p.nome, perfil.medidas.casas_decimais, partes.join("; ")
                     ),
                 )
                 .da_peca(p),

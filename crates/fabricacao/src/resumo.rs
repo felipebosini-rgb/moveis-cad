@@ -4,7 +4,7 @@
 //! como parâmetro, então mesmo projeto + mesmo perfil + mesma data = mesmos bytes.
 //!
 //! Conteúdo, nesta ordem: obra, data, perfil (nome e versão do formato), versão do motor de
-//! chapas, contagens, avisos aceitos (código, peça e mensagem), informações, saídas
+//! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, saídas
 //! bloqueadas e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
 //! não entra na lista (um arquivo não consegue conter o próprio hash).
 
@@ -115,6 +115,15 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             let _ = writeln!(t, "{}", linha_de_verificacao(v));
         }
     };
+    secao(
+        &mut t,
+        "Erros",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Erro)
+            .collect(),
+    );
     secao(
         &mut t,
         "Avisos aceitos",

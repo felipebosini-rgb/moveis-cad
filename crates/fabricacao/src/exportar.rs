@@ -5,8 +5,11 @@
 //! [`exportar`] roda [`pecas_do_projeto`], [`verificar`] e [`verificar_chapas`] e recusa
 //! ([`ErroExportacao::Bloqueada`]) quando:
 //!
-//! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga (erro que só bloqueia
-//!    saídas desligadas, como `FB009` num perfil sem DXF nem etiquetas, não impede nada);
+//! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga **e** nenhuma saída
+//!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`) bloqueia só o DXF e a
+//!    furação na etiqueta: lista e orçamento saem, e o `resumo.txt` registra os erros e as
+//!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`)
+//!    bloqueia tudo. Erro que só bloqueia saídas desligadas não impede nada;
 //! 2. há **aviso não aceito**. A tela dá ciência ao usuário e devolve os avisos aceitos.
 //!
 //! # Como um aviso é identificado para aceite
@@ -36,7 +39,9 @@ use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_d
 use crate::peca::{ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
 use crate::resumo::{DadosDoResumo, escrever_resumo};
-use crate::verificacao::{Nivel, Saidas, Verificacao, verificar, verificar_chapas};
+use crate::verificacao::{
+    Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
+};
 
 /// O que foi exportado.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +113,18 @@ fn saidas_ligadas(perfil: &Perfil) -> Saidas {
     }
 }
 
+/// As saídas ligadas que nenhum erro bloqueia.
+fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
+    Saidas {
+        lista: ligadas.lista && !bloqueadas.lista,
+        orcamento: ligadas.orcamento && !bloqueadas.orcamento,
+        etiquetas: ligadas.etiquetas && !bloqueadas.etiquetas,
+        furacao_na_etiqueta: ligadas.furacao_na_etiqueta && !bloqueadas.furacao_na_etiqueta,
+        dxf: ligadas.dxf && !bloqueadas.dxf,
+        plano: ligadas.plano && !bloqueadas.plano,
+    }
+}
+
 fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
     (bloqueadas.lista && ligadas.lista)
         || (bloqueadas.orcamento && ligadas.orcamento)
@@ -158,7 +175,11 @@ pub fn exportar(
         .filter(|v| v.nivel == Nivel::Aviso && !v.aceito)
         .cloned()
         .collect();
-    if !erros.is_empty() || !avisos_pendentes.is_empty() {
+    // Erro de usinagem (FB004, FB005, FB009) bloqueia só as saídas de usinagem: o que sobra
+    // ligado e livre ainda sai. Só recusa tudo quando nenhuma saída ligada fica livre.
+    let bloqueadas = saidas_bloqueadas(&verificacoes);
+    let livres = livres(ligadas, bloqueadas);
+    if (!erros.is_empty() && livres.e_vazia()) || !avisos_pendentes.is_empty() {
         return Err(ErroExportacao::Bloqueada {
             erros,
             avisos_pendentes,
@@ -168,14 +189,14 @@ pub fn exportar(
     let mut arquivos: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut linhas_lista = None;
     let mut linhas_orcamento = None;
-    if perfil.identificacao.saidas.lista {
+    if livres.lista {
         arquivos.insert(
             "lista.csv".to_owned(),
             escrever_lista(projeto, perfil, &pecas, &ferragens),
         );
         linhas_lista = Some(linhas_da_lista(perfil, &pecas, &ferragens));
     }
-    if perfil.identificacao.saidas.orcamento {
+    if livres.orcamento {
         arquivos.insert(
             "orcamento.csv".to_owned(),
             escrever_orcamento(projeto, &pecas, &ferragens),

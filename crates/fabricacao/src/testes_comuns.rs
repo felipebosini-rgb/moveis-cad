@@ -103,6 +103,7 @@ pub fn cena() -> Cena {
                 revisao: 1,
                 tipo: "minifix".into(),
                 unidade: "un".into(),
+                pecas_por_unidade: 1,
                 codigos_externos: Default::default(),
                 regra: RegraFuracao::minifix(),
                 conferido_em: None,

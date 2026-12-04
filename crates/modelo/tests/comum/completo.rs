@@ -175,7 +175,7 @@ pub fn aereo() -> Movel {
         ajustes,
         encostado_em: Some(id(PAREDE_CENTRO)),
         etiquetas: vec![],
-        numero: 0,
+        numero: 1,
     }
 }
 
@@ -218,7 +218,7 @@ pub fn torre() -> Movel {
         ajustes: vec![],
         encostado_em: None,
         etiquetas: vec![id(ETIQUETA)],
-        numero: 0,
+        numero: 2,
     }
 }
 
@@ -233,7 +233,7 @@ pub fn movel_livre() -> Movel {
         ajustes: vec![],
         encostado_em: Some(id(PAREDE_DIREITA)),
         etiquetas: vec![],
-        numero: 0,
+        numero: 3,
     }
 }
 
@@ -318,7 +318,17 @@ pub fn exemplo_completo() -> Projeto {
     p.transacao("completar exemplo", |tx| {
         tx.alterar_meta(|m| {
             m.codigos_externos.insert("erp".into(), "OBRA-77".into());
+            // Três móveis numerados (1, 2, 3); o balcão do exemplo base ficou sem número.
+            m.proximo_numero_movel = 4;
         });
+        // Corrediça vendida em par (duas por unidade) e com a regra conferida.
+        tx.alterar(id::<ItemFerragem>(CORREDICA), |i| {
+            i.pecas_por_unidade = 2;
+            i.conferido_em = Some(Conferencia {
+                data: "2026-12-04".into(),
+                por: "Maria".into(),
+            });
+        })?;
         let parede_com = |lado, inicio: (f64, f64), fim: (f64, f64)| Parede {
             ambiente: id(COZINHA),
             inicio: PontoPlanta::novo(inicio.0, inicio.1),

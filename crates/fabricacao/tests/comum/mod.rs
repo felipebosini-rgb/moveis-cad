@@ -53,6 +53,7 @@ fn item(nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao) -> ItemFerrag
         revisao: 1,
         tipo: tipo.into(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: Default::default(),
         regra,
         conferido_em: Some(Conferencia {

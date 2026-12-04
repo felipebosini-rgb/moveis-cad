@@ -66,6 +66,7 @@ pub fn item(nome: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 1,
         tipo: nome.into(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: Default::default(),
         regra,
         conferido_em: None,

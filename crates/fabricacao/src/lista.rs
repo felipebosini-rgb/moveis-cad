@@ -4,9 +4,11 @@
 //!
 //! - **Cabeçalho**: o título de cada coluna do perfil, na ordem do perfil.
 //! - **Linhas de peça**: uma por grupo de peças iguais quando `agrupar_iguais` (ver abaixo)
-//!   ou uma por peça. Depois delas, uma linha por ferragem agregada por ambiente
-//!   (`Tipo de material = Ferragem`, medidas vazias, `Quantidade` em unidades, `Etiquetas`
-//!   e `Ambiente` com o nome do ambiente).
+//!   ou uma por peça. Depois delas, uma linha por ferragem agregada por ambiente, item e
+//!   comprimento nominal (`Tipo de material = Ferragem`, medidas vazias, `Nome` e `Material`
+//!   com o comprimento quando há, como "Corrediça telescópica 350", `Quantidade` em
+//!   **unidades de compra** do item: `ceil(aplicadas / pecas_por_unidade)`, por exemplo 1 par
+//!   para duas corrediças; `Etiquetas` e `Ambiente` com o nome do ambiente).
 //! - **Fim de linha**: sempre CRLF ([`FIM_DE_LINHA`]), o padrão de CSV/Excel, inclusive depois
 //!   da última linha. O perfil não escolhe o fim de linha (os leitores de planilha aceitam
 //!   CRLF; o `resumo.txt` é que usa LF).
@@ -17,10 +19,14 @@
 //!
 //! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros):
 //! ambiente, material, espessura, medidas finais e de corte, fita (material e desconto) nas
-//! quatro bordas, veio e usinagens (em coordenadas de corte, na mesma ordem). Nome, móvel e
-//! número **não** entram na comparação: a linha do grupo traz o número, o nome e o móvel da
-//! **primeira peça do grupo** (na ordem de `pecas`) e `Quantidade` é o tamanho do grupo.
-//! Os grupos saem na ordem da primeira peça de cada um.
+//! quatro bordas, veio e usinagens. O **móvel** entra na comparação (peças de móveis
+//! diferentes nunca se juntam). Nome e número não entram. Nas usinagens vale só a geometria
+//! (tipo, face, posição e medidas, em coordenadas de corte), em qualquer ordem: quem pediu o
+//! furo (`origem`: ferragem, receita ou manual) não conta, senão duas prateleiras iguais com
+//! furos de ferragens diferentes nunca se agrupariam. A linha do grupo traz o nome e o móvel da
+//! **primeira peça do grupo** (na ordem de `pecas`), `Quantidade` é o tamanho do grupo e a
+//! coluna `Número` lista o número de **todas** as peças, separados por espaço
+//! (`A-01-04 A-01-05`). Os grupos saem na ordem da primeira peça de cada um.
 //!
 //! # Medidas
 //!
@@ -49,7 +55,9 @@
 
 use std::collections::HashMap;
 
-use modelo::{Id, Material, Medida, Projeto, TipoMaterial, Usinagem, Veio};
+use modelo::{
+    Ambiente, Id, Material, Medida, Movel, OrigemUsinagem, Projeto, TipoMaterial, Usinagem, Veio,
+};
 
 use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
 use crate::perfil::{
@@ -88,11 +96,14 @@ struct Estilo<'a> {
 pub(crate) struct Grupo<'a> {
     pub primeira: &'a PecaFabricacao,
     pub quantidade: u32,
+    /// Número de cada peça do grupo, na ordem das peças.
+    pub numeros: Vec<&'a str>,
 }
 
 type ChaveFita = Option<(Id<Material>, Medida)>;
 type ChaveDoGrupo = (
-    modelo::Id<modelo::Ambiente>,
+    Id<Movel>,
+    Id<Ambiente>,
     Id<Material>,
     Medida,
     [Medida; 4],
@@ -104,6 +115,7 @@ type ChaveDoGrupo = (
 fn chave_do_grupo(p: &PecaFabricacao) -> ChaveDoGrupo {
     let fita = |f: Option<FitaDaBorda>| f.map(|f| (f.material, f.descontada));
     (
+        p.movel,
         p.ambiente,
         p.material,
         p.espessura,
@@ -120,8 +132,28 @@ fn chave_do_grupo(p: &PecaFabricacao) -> ChaveDoGrupo {
             fita(p.fitas.l2),
         ],
         p.veio,
-        p.usinagens.clone(),
+        usinagens_sem_origem(&p.usinagens),
     )
+}
+
+/// As usinagens sem `origem` (quem pediu o furo não muda a peça) e em ordem fixa, para
+/// comparar a geometria: tipo, face, posição e medidas.
+fn usinagens_sem_origem(usinagens: &[Usinagem]) -> Vec<Usinagem> {
+    let mut v: Vec<Usinagem> = usinagens
+        .iter()
+        .cloned()
+        .map(|mut u| {
+            match &mut u {
+                Usinagem::Furo { origem, .. }
+                | Usinagem::Rasgo { origem, .. }
+                | Usinagem::Rebaixo { origem, .. }
+                | Usinagem::Recorte { origem, .. } => *origem = OrigemUsinagem::Manual,
+            }
+            u
+        })
+        .collect();
+    v.sort_by_cached_key(|u| format!("{u:?}"));
+    v
 }
 
 /// Agrupa as peças iguais (ver o módulo), na ordem da primeira peça de cada grupo. Sem
@@ -133,6 +165,7 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
             .map(|primeira| Grupo {
                 primeira,
                 quantidade: 1,
+                numeros: vec![primeira.numero.as_str()],
             })
             .collect();
     }
@@ -140,12 +173,17 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
     let mut grupos: Vec<Grupo<'_>> = Vec::new();
     for p in pecas {
         match indice.entry(chave_do_grupo(p)) {
-            std::collections::hash_map::Entry::Occupied(e) => grupos[*e.get()].quantidade += 1,
+            std::collections::hash_map::Entry::Occupied(e) => {
+                let g = &mut grupos[*e.get()];
+                g.quantidade += 1;
+                g.numeros.push(p.numero.as_str());
+            }
             std::collections::hash_map::Entry::Vacant(e) => {
                 e.insert(grupos.len());
                 grupos.push(Grupo {
                     primeira: p,
                     quantidade: 1,
+                    numeros: vec![p.numero.as_str()],
                 });
             }
         }
@@ -194,6 +232,19 @@ fn formatar_medida(medida: Medida, f: FormatoMedida) -> String {
         s.push_str(" mm");
     }
     s
+}
+
+/// Medida exata em milímetros, sem unidade: vírgula decimal, até 3 casas, sem zeros à direita
+/// (`350`, `716,5`). Usada em nomes de linha.
+pub(crate) fn medida_exata(medida: Medida) -> String {
+    formatar_medida(
+        medida,
+        FormatoMedida {
+            casas: None,
+            separador: ',',
+            unidade: false,
+        },
+    )
 }
 
 /// Campo CSV com o escape do separador, aspas e quebras de linha.
@@ -255,7 +306,7 @@ fn celula_de_peca(
         MedidaEnviada::Corte => (p.comprimento_corte, p.largura_corte),
     };
     match campo {
-        CampoColuna::Numero => p.numero.clone(),
+        CampoColuna::Numero => g.numeros.join(" "),
         CampoColuna::Nome => p.nome.clone(),
         CampoColuna::Quantidade => g.quantidade.to_string(),
         CampoColuna::ComprimentoCorte => med(p.comprimento_corte),

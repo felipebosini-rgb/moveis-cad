@@ -48,6 +48,7 @@ use modelo::{
     PadraoConstrutivo, Ponto2, Projeto, TipoMaterial, Usinagem, Veio,
 };
 
+use crate::lista::medida_exata;
 use crate::perfil::{DescontoFita, Perfil};
 
 /// Fita de uma borda da peça.
@@ -321,40 +322,58 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
     saida.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Ferragem agregada por ambiente: quantas unidades de um item o ambiente leva.
+/// Ferragem agregada por ambiente, item e comprimento nominal: quantas unidades de compra o
+/// ambiente leva.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FerragemAgregada {
     pub ambiente: Id<Ambiente>,
     pub nome_ambiente: String,
     pub item: Id<ItemFerragem>,
+    /// Nome do item; quando a ferragem tem comprimento nominal (a corrediça), ele vem no fim
+    /// ("Corrediça telescópica 350"), em milímetros, sem unidade e com vírgula decimal.
     pub nome: String,
     pub codigo: String,
     /// Código do item no sistema do perfil (`sistema_codigo_externo`), se houver.
     pub codigo_externo: Option<String>,
     pub tipo: String,
     pub unidade: String,
-    /// Cada `FerragemAplicada` conta como uma unidade do item.
+    /// Comprimento nominal que diferencia a linha (`FerragemAplicada::comprimento_nominal`).
+    pub comprimento_nominal: Option<Medida>,
+    /// Quantas `FerragemAplicada` (peças físicas) a linha reúne.
+    pub aplicadas: u32,
+    /// Em **unidades de compra**: `ceil(aplicadas / pecas_por_unidade)` do item. Para item
+    /// comprado uma a uma (`pecas_por_unidade = 1`) é igual a `aplicadas`.
     pub quantidade: u32,
 }
 
-/// Ferragens do projeto somadas por ambiente e item, ordenadas por ambiente (`ordem`), nome do
-/// item e identificadores. Ferragem de móvel sem ambiente ou de item que não existe é ignorada.
+/// Ferragens do projeto somadas por ambiente, item e comprimento nominal (corrediças de 350 e
+/// de 500 mm são linhas diferentes), em unidades de compra do item (ver
+/// [`FerragemAgregada::quantidade`]), ordenadas por ambiente (`ordem`), nome do item,
+/// comprimento e identificadores. Ferragem de móvel sem ambiente ou de item que não existe é
+/// ignorada.
 pub fn ferragens_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<FerragemAgregada> {
-    let mut contagem: BTreeMap<(Id<Ambiente>, Id<ItemFerragem>), u32> = BTreeMap::new();
+    type Chave = (Id<Ambiente>, Id<ItemFerragem>, Option<Medida>);
+    let mut contagem: BTreeMap<Chave, u32> = BTreeMap::new();
     for (_, ferragem) in projeto.ferragens().iter() {
         let Some(movel) = projeto.moveis().obter(ferragem.movel) else {
             continue;
         };
-        *contagem.entry((movel.ambiente, ferragem.item)).or_default() += 1;
+        *contagem
+            .entry((movel.ambiente, ferragem.item, ferragem.comprimento_nominal))
+            .or_default() += 1;
     }
     let sistema = perfil.identificacao.sistema_codigo_externo.as_deref();
     let mut saida: Vec<(u32, FerragemAgregada)> = Vec::new();
-    for ((id_ambiente, id_item), quantidade) in contagem {
+    for ((id_ambiente, id_item, comprimento), aplicadas) in contagem {
         let (Some(ambiente), Some(item)) = (
             projeto.ambientes().obter(id_ambiente),
             projeto.itens_ferragem().obter(id_item),
         ) else {
             continue;
+        };
+        let nome = match comprimento {
+            Some(c) => format!("{} {}", item.nome, medida_exata(c)),
+            None => item.nome.clone(),
         };
         saida.push((
             ambiente.ordem,
@@ -362,24 +381,36 @@ pub fn ferragens_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<FerragemA
                 ambiente: id_ambiente,
                 nome_ambiente: ambiente.nome.clone(),
                 item: id_item,
-                nome: item.nome.clone(),
+                nome,
                 codigo: item.codigo.clone(),
                 codigo_externo: sistema.and_then(|s| item.codigos_externos.get(s).cloned()),
                 tipo: item.tipo.clone(),
                 unidade: item.unidade.clone(),
-                quantidade,
+                comprimento_nominal: comprimento,
+                aplicadas,
+                quantidade: aplicadas.div_ceil(item.pecas_por_unidade.max(1)),
             },
         ));
     }
     saida.sort_by(|(oa, a), (ob, b)| {
-        (oa, &a.nome_ambiente, a.ambiente, &a.nome, &a.codigo, a.item).cmp(&(
-            ob,
-            &b.nome_ambiente,
-            b.ambiente,
-            &b.nome,
-            &b.codigo,
-            b.item,
-        ))
+        (
+            oa,
+            &a.nome_ambiente,
+            a.ambiente,
+            &a.nome,
+            a.comprimento_nominal,
+            &a.codigo,
+            a.item,
+        )
+            .cmp(&(
+                ob,
+                &b.nome_ambiente,
+                b.ambiente,
+                &b.nome,
+                b.comprimento_nominal,
+                &b.codigo,
+                b.item,
+            ))
     });
     saida.into_iter().map(|(_, f)| f).collect()
 }

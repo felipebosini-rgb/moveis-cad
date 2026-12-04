@@ -78,6 +78,16 @@ pub struct ItemFerragem {
     pub tipo: String,
     /// Unidade de compra (por exemplo "un", "par").
     pub unidade: String,
+    /// Quantas ferragens aplicadas (peças físicas, uma por lado, por furo...) formam **uma**
+    /// unidade de compra: 2 para a corrediça vendida em "par" com uma aplicada por lado da
+    /// gaveta; 1 (o padrão) quando se compra uma a uma. A lista de compras usa
+    /// `ceil(aplicadas / pecas_por_unidade)`. Ausente no JSON vale 1, e 1 não é gravado
+    /// (arquivos antigos abrem iguais). Zero é tratado como 1.
+    #[serde(
+        default = "um_por_unidade",
+        skip_serializing_if = "ItemFerragem::e_um_por_unidade"
+    )]
+    pub pecas_por_unidade: u32,
     /// Códigos do item em sistemas externos, por nome do sistema. Ver
     /// [`Meta::codigos_externos`](crate::Meta::codigos_externos).
     pub codigos_externos: BTreeMap<String, String>,
@@ -100,7 +110,15 @@ pub struct Conferencia {
     pub por: String,
 }
 
+fn um_por_unidade() -> u32 {
+    1
+}
+
 impl ItemFerragem {
+    fn e_um_por_unidade(n: &u32) -> bool {
+        *n == 1
+    }
+
     /// Apaga a conferência se a regra de furação é diferente da de `anterior` e a conferência
     /// não foi renovada (continua igual à de `anterior`): quem muda uma medida precisa
     /// conferir de novo. Devolve se apagou. Conferência nova, posta junto com a regra

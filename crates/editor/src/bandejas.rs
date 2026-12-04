@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Chapa, Id, Material, Movel, Papel, Projeto, TipoMaterial};
+use modelo::{Chapa, Id, Material, Movel, Papel, Projeto, TipoMaterial, Veio};
 
 use crate::selecao::{Contexto, Item, Selecao};
 
@@ -52,24 +52,34 @@ pub struct LinhaChapa {
     /// Nome-base: "Lateral" reúne a lateral esquerda e a direita.
     pub nome: String,
     pub quantidade: usize,
-    /// Corte, com o comprimento sempre maior ou igual à largura.
+    /// Corte. Com veio indiferente o comprimento é o maior lado (a peça pode girar no plano de
+    /// corte); com veio definido ele segue o da chapa e pode ser menor que a largura.
     pub comprimento_mm: f64,
     pub largura_mm: f64,
     /// Nome do material das chapas da linha.
     pub material: String,
+    /// Outra linha tem o mesmo nome e corte em material diferente: o rótulo traz o material.
+    pub mostrar_material: bool,
     pub espessura_mm: f64,
     /// A espessura é a do corpo do móvel (a mais comum entre as chapas dele).
     pub espessura_do_corpo: bool,
 }
 
 impl LinhaChapa {
-    /// O nome para a tabela: a espessura vem junto só quando difere da do corpo ("Fundo 6 mm").
+    /// O nome para a tabela: a espessura vem junto só quando difere da do corpo ("Fundo 6 mm") e
+    /// o material, só quando outra linha de mesmo nome e corte é de outro material
+    /// ("Porta · MDF Madeirado").
     pub fn rotulo(&self) -> String {
-        if self.espessura_do_corpo {
+        let mut texto = if self.espessura_do_corpo {
             self.nome.clone()
         } else {
             format!("{} {} mm", self.nome, texto_mm(self.espessura_mm))
+        };
+        if self.mostrar_material && !self.material.is_empty() {
+            texto.push_str(" · ");
+            texto.push_str(&self.material);
         }
+        texto
     }
 }
 
@@ -256,9 +266,11 @@ fn material_da_chapa(projeto: &Projeto, c: &Chapa) -> Option<LinhaMaterial> {
     })
 }
 
-/// As chapas do móvel da seleção, agrupadas por nome-base, material, espessura e corte (a
+/// As chapas do móvel da seleção, agrupadas por nome-base, material, espessura, veio e corte (a
 /// mesma peça com o mesmo corte soma; peças de material ou espessura diferentes ficam em
-/// linhas separadas). Vazio sem seleção, ou se a seleção não é de um móvel só.
+/// linhas separadas). Só chapas de veio indiferente têm o corte girado para comprimento maior
+/// ou igual à largura; com veio definido a medida fica como está, porque girar trocaria a
+/// direção do veio. Vazio sem seleção, ou se a seleção não é de um móvel só.
 pub fn chapas_do_selecionado(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaChapa> {
     let Some(movel) = movel_da_selecao(projeto, selecao) else {
         return Vec::new();
@@ -273,21 +285,29 @@ pub fn chapas_do_selecionado(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaC
         .iter()
         .max_by_key(|(espessura, n)| (**n, **espessura))
         .map(|(espessura, _)| *espessura);
-    // Chave: nome-base, material, espessura e corte, em décimos de mm.
-    type Chave = (String, Id<Material>, i64, i64, i64);
+    // Chave: nome-base, material, espessura, veio e corte, em décimos de mm.
+    type Chave = (String, Id<Material>, i64, u8, i64, i64);
     let mut grupos: BTreeMap<Chave, LinhaChapa> = BTreeMap::new();
     for (_, c) in projeto.chapas_do_movel(movel) {
         let nome = nome_base(c);
-        let (maior, menor) = if c.comprimento.mm() >= c.largura.mm() {
+        // Só o veio indiferente deixa girar o corte; com veio, comprimento e largura valem como são.
+        let (maior, menor) = if c.veio != Veio::Indiferente || c.comprimento.mm() >= c.largura.mm()
+        {
             (c.comprimento.mm(), c.largura.mm())
         } else {
             (c.largura.mm(), c.comprimento.mm())
+        };
+        let veio = match c.veio {
+            Veio::Comprimento => 0,
+            Veio::Largura => 1,
+            Veio::Indiferente => 2,
         };
         let espessura = decimos(c.espessura.mm());
         let chave = (
             nome.clone(),
             c.material,
             espessura,
+            veio,
             decimos(maior),
             decimos(menor),
         );
@@ -303,11 +323,29 @@ pub fn chapas_do_selecionado(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaC
                     .obter(c.material)
                     .map(|m| m.nome.clone())
                     .unwrap_or_default(),
+                mostrar_material: false,
                 espessura_mm: c.espessura.mm(),
                 espessura_do_corpo: corpo == Some(espessura),
             });
     }
-    grupos.into_values().collect()
+    let mut linhas: Vec<LinhaChapa> = grupos.into_values().collect();
+    // Mesmo nome e corte em materiais diferentes: o rótulo precisa dizer qual é qual.
+    let materiais_por_corte = |l: &LinhaChapa, outras: &[LinhaChapa]| {
+        outras.iter().any(|o| {
+            o.nome == l.nome
+                && decimos(o.comprimento_mm) == decimos(l.comprimento_mm)
+                && decimos(o.largura_mm) == decimos(l.largura_mm)
+                && o.material != l.material
+        })
+    };
+    let repetidos: Vec<bool> = linhas
+        .iter()
+        .map(|l| materiais_por_corte(l, &linhas))
+        .collect();
+    for (l, repetido) in linhas.iter_mut().zip(repetidos) {
+        l.mostrar_material = repetido;
+    }
+    linhas
 }
 
 /// O nome da chapa na tabela: as duas laterais (sem nome dado pelo usuário) viram "Lateral".

@@ -137,7 +137,7 @@ fn ler_bytes_despacha_para_o_leitor_do_formato() {
                     Formato::Obj => matches!(erro, ErroImportacao::Obj(_)),
                     Formato::Collada => matches!(erro, ErroImportacao::Collada(_)),
                     Formato::TresDs => matches!(erro, ErroImportacao::TresDs(_)),
-                    Formato::Glb => unreachable!(),
+                    _ => unreachable!("formato fora da lista do teste"),
                 };
                 assert!(certo, "{formato:?} deu {erro:?}");
                 assert!(!erro.to_string().is_empty());
@@ -217,20 +217,18 @@ fn ler_arquivo_confere_o_tamanho_antes_de_ler() {
     let mut opcoes = Opcoes::default();
     opcoes.limites.tamanho_max_bytes = 999;
     let erro = ler_arquivo(&caminho, &opcoes).unwrap_err();
-    match &erro {
-        ErroImportacao::Es(mensagem) => {
-            assert!(
-                mensagem.contains("1000") && mensagem.contains("999"),
-                "{mensagem}"
-            )
+    assert_eq!(
+        erro,
+        ErroImportacao::ArquivoGrandeDemais {
+            tamanho: 1000,
+            maximo: 999
         }
-        outro => panic!("esperava Es, veio {outro:?}"),
-    }
+    );
     // No limite, não é recusado por tamanho.
     opcoes.limites.tamanho_max_bytes = 1000;
     let resultado = ler_arquivo(&caminho, &opcoes);
     assert!(
-        !matches!(resultado, Err(ErroImportacao::Es(_))),
+        !matches!(resultado, Err(ErroImportacao::ArquivoGrandeDemais { .. })),
         "{resultado:?}"
     );
 }
@@ -243,6 +241,10 @@ fn mensagens_em_portugues_e_trait_error() {
             extensao: Some("xyz".to_string()),
         },
         ErroImportacao::Es("falha".to_string()),
+        ErroImportacao::ArquivoGrandeDemais {
+            tamanho: 10,
+            maximo: 5,
+        },
         ler_bytes(Formato::Glb, b"glTF", &SemRecursos, &Opcoes::default()).unwrap_err(),
     ];
     for erro in erros {

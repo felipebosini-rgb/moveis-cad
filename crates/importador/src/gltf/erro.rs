@@ -168,7 +168,7 @@ impl fmt::Display for ErroGltf {
             },
             Self::ValorNaoFinito { onde } => write!(
                 f,
-                "Valor numérico fora do limite (infinito ou indefinido) em {onde}."
+                "Valor numérico inválido (infinito ou indefinido): {onde}."
             ),
             Self::DadoInvalido { onde, motivo } => {
                 write!(f, "Dado inválido em {onde}: {motivo}.")

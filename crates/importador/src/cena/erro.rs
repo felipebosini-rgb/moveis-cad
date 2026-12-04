@@ -67,7 +67,7 @@ impl fmt::Display for ErroCena {
             ),
             Self::ValorNaoFinito { onde } => write!(
                 f,
-                "Valor numérico fora do limite (infinito ou indefinido) em {onde}."
+                "Valor numérico inválido (infinito ou indefinido): {onde}."
             ),
             Self::HierarquiaInvalida { no, problema } => match problema {
                 ProblemaHierarquia::Ciclo => write!(

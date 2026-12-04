@@ -104,21 +104,29 @@ pub fn ler_bytes(
 /// Lê um modelo 3D de um arquivo: detecta o formato (conteúdo e extensão) e lê, com os
 /// arquivos externos procurados na pasta do próprio arquivo (sem nunca sair dela).
 ///
-/// O tamanho do arquivo é conferido pelos metadados, contra
-/// [`cena::Limites::tamanho_max_bytes`], antes de ler.
+/// Só lê arquivo comum: pasta, FIFO e dispositivo são recusados antes de abrir
+/// ([`ErroImportacao::Es`]). O tamanho é conferido pelos metadados, contra
+/// [`cena::Limites::tamanho_max_bytes`], antes de ler
+/// ([`ErroImportacao::ArquivoGrandeDemais`]).
 pub fn ler_arquivo(caminho: &Path, opcoes: &Opcoes) -> Result<Cena, ErroImportacao> {
-    let es = |e: std::io::Error| ErroImportacao::Es(e.to_string());
+    let es = |e: std::io::Error| ErroImportacao::Es(recursos::mensagem_es(&e).to_string());
+    let nao_comum = || ErroImportacao::Es(recursos::MENSAGEM_NAO_E_ARQUIVO_COMUM.to_string());
+    // Confere o tipo ANTES de abrir: abrir um FIFO (pipe) para leitura trava até
+    // aparecer um escritor.
+    if !std::fs::metadata(caminho).map_err(es)?.is_file() {
+        return Err(nao_comum());
+    }
     let mut arquivo = std::fs::File::open(caminho).map_err(es)?;
     let metadados = arquivo.metadata().map_err(es)?;
     if !metadados.is_file() {
-        return Err(ErroImportacao::Es("não é um arquivo".to_string()));
+        return Err(nao_comum());
     }
     let maximo = opcoes.limites.tamanho_max_bytes as u64;
     if metadados.len() > maximo {
-        return Err(ErroImportacao::Es(format!(
-            "o arquivo tem {} bytes, e o máximo permitido é {maximo}",
-            metadados.len()
-        )));
+        return Err(ErroImportacao::ArquivoGrandeDemais {
+            tamanho: metadados.len(),
+            maximo,
+        });
     }
     // O arquivo pode crescer depois dos metadados: lê no máximo um byte além do limite.
     let mut bytes = Vec::with_capacity(metadados.len() as usize);
@@ -128,9 +136,10 @@ pub fn ler_arquivo(caminho: &Path, opcoes: &Opcoes) -> Result<Cena, ErroImportac
         .read_to_end(&mut bytes)
         .map_err(es)?;
     if bytes.len() as u64 > maximo {
-        return Err(ErroImportacao::Es(format!(
-            "o arquivo passa do máximo permitido de {maximo} bytes"
-        )));
+        return Err(ErroImportacao::ArquivoGrandeDemais {
+            tamanho: bytes.len() as u64,
+            maximo,
+        });
     }
 
     let extensao = caminho.extension().and_then(|e| e.to_str());

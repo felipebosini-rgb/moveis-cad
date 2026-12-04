@@ -121,7 +121,10 @@ pub enum Eixo {
 }
 
 /// O formato do arquivo de onde a cena foi lida.
+///
+/// O enum é `#[non_exhaustive]`: novos formatos podem surgir nas próximas etapas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Formato {
     /// glTF 2.0 binário (`.glb`).
     Glb,

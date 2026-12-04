@@ -379,3 +379,312 @@ fn faces_obj_aleatorias_nunca_ganham_area() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Itens 5 e 6: arquivo que não é comum, mensagens de E/S em português
+// ---------------------------------------------------------------------------
+
+use importador::recursos::{ErroRecurso, Recursos, RecursosDaPasta, RecursosEmMemoria};
+use importador::{ErroImportacao, ler_arquivo};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Pasta temporária própria do teste, apagada ao sair.
+struct Pasta(PathBuf);
+
+impl Pasta {
+    fn nova(nome: &str) -> Self {
+        let caminho =
+            std::env::temp_dir().join(format!("importador_revisao_{nome}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&caminho);
+        std::fs::create_dir_all(&caminho).unwrap();
+        Self(caminho)
+    }
+}
+
+impl Drop for Pasta {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn criar_fifo(caminho: &Path) {
+    let ok = std::process::Command::new("mkfifo")
+        .arg(caminho)
+        .status()
+        .expect("mkfifo disponível")
+        .success();
+    assert!(ok, "mkfifo falhou");
+}
+
+/// Roda `f` numa thread e espera até 3 s; se travar, destrava o FIFO (abrindo-o para
+/// escrita) e falha o teste.
+#[cfg(unix)]
+fn sem_travar<T: Send + 'static>(fifo: &Path, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(resultado) => resultado,
+        Err(_) => {
+            let _ = std::fs::OpenOptions::new().write(true).open(fifo);
+            panic!("a leitura travou num arquivo que não é comum (FIFO)");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recursos_da_pasta_nao_trava_em_fifo() {
+    let pasta = Pasta::nova("fifo_recursos");
+    let fifo = pasta.0.join("modelo.bin");
+    criar_fifo(&fifo);
+    let raiz = pasta.0.clone();
+    let resultado = sem_travar(&fifo, move || {
+        RecursosDaPasta::nova(raiz).ler("modelo.bin", 1000)
+    });
+    match resultado {
+        Err(ErroRecurso::Es(mensagem)) => {
+            assert!(mensagem.contains("arquivo comum"), "{mensagem}")
+        }
+        outro => panic!("esperava erro de E/S, veio {outro:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ler_arquivo_nao_trava_em_fifo() {
+    let pasta = Pasta::nova("fifo_arquivo");
+    let fifo = pasta.0.join("modelo.glb");
+    criar_fifo(&fifo);
+    let caminho = fifo.clone();
+    let resultado = sem_travar(&fifo, move || ler_arquivo(&caminho, &Opcoes::default()));
+    match resultado {
+        Err(ErroImportacao::Es(mensagem)) => {
+            assert!(mensagem.contains("arquivo comum"), "{mensagem}")
+        }
+        outro => panic!(
+            "esperava erro de E/S, veio {:?}",
+            outro.map(|c| c.nos.len())
+        ),
+    }
+}
+
+/// Palavras que só aparecem em mensagens de erro do sistema em inglês.
+fn tem_ingles(texto: &str) -> bool {
+    let minusculo = texto.to_lowercase();
+    [
+        "no such file",
+        "permission denied",
+        "is a directory",
+        "os error",
+        "not found",
+    ]
+    .iter()
+    .any(|p| minusculo.contains(p))
+}
+
+#[test]
+fn mensagens_de_es_do_ler_arquivo_sao_em_portugues() {
+    let pasta = Pasta::nova("mensagens");
+    let erro = ler_arquivo(&pasta.0.join("nao_existe.glb"), &Opcoes::default()).unwrap_err();
+    let texto = erro.to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+    assert!(texto.contains("não foi encontrado"), "{texto}");
+    let erro = ler_arquivo(&pasta.0, &Opcoes::default()).unwrap_err();
+    let texto = erro.to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+    assert!(texto.contains("arquivo comum"), "{texto}");
+}
+
+#[test]
+fn mensagens_de_es_dos_recursos_sao_em_portugues() {
+    let pasta = Pasta::nova("mensagens_recursos");
+    std::fs::create_dir_all(pasta.0.join("sub")).unwrap();
+    let recursos = RecursosDaPasta::nova(&pasta.0);
+    let erro = recursos.ler("sub", 1000).unwrap_err();
+    let texto = erro.to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+    assert!(texto.contains("arquivo comum"), "{texto}");
+    let texto = RecursosDaPasta::nova(pasta.0.join("nada"))
+        .ler("a.bin", 1000)
+        .unwrap_err()
+        .to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+}
+
+#[cfg(unix)]
+#[test]
+fn arquivo_sem_permissao_tem_mensagem_em_portugues() {
+    use std::os::unix::fs::PermissionsExt;
+    let pasta = Pasta::nova("permissao");
+    let caminho = pasta.0.join("modelo.obj");
+    std::fs::write(&caminho, b"v 0 0 0\n").unwrap();
+    std::fs::set_permissions(&caminho, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Quem roda como root lê mesmo assim: então não há erro para conferir.
+    if std::fs::File::open(&caminho).is_ok() {
+        return;
+    }
+    let erro = ler_arquivo(&caminho, &Opcoes::default()).unwrap_err();
+    let texto = erro.to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+    assert!(texto.contains("permissão"), "{texto}");
+    let erro = RecursosDaPasta::nova(&pasta.0)
+        .ler("modelo.obj", 1000)
+        .unwrap_err();
+    let texto = erro.to_string();
+    assert!(!tem_ingles(&texto), "{texto}");
+    assert!(texto.contains("permissão"), "{texto}");
+}
+
+#[test]
+fn arquivo_maior_que_o_limite_tem_erro_estruturado() {
+    let pasta = Pasta::nova("grande");
+    let caminho = pasta.0.join("grande.obj");
+    std::fs::write(&caminho, [b'#'; 1000]).unwrap();
+    let mut opcoes = Opcoes::default();
+    opcoes.limites.tamanho_max_bytes = 999;
+    let erro = ler_arquivo(&caminho, &opcoes).unwrap_err();
+    assert_eq!(
+        erro,
+        ErroImportacao::ArquivoGrandeDemais {
+            tamanho: 1000,
+            maximo: 999
+        }
+    );
+    let texto = erro.to_string();
+    assert!(texto.contains("1000") && texto.contains("999"), "{texto}");
+    assert!(texto.ends_with('.'), "{texto}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 7: concordância das mensagens de valor não finito
+// ---------------------------------------------------------------------------
+
+#[test]
+fn valor_nao_finito_nao_tem_em_a() {
+    use importador::cena::ErroCena;
+    use importador::gltf::ErroGltf;
+    let cena = ErroCena::ValorNaoFinito {
+        onde: "a matriz local do nó 3".to_string(),
+    };
+    assert_eq!(
+        cena.to_string(),
+        "Valor numérico inválido (infinito ou indefinido): a matriz local do nó 3."
+    );
+    let gltf = ErroGltf::ValorNaoFinito {
+        onde: "a matriz local do nó 3".to_string(),
+    };
+    assert_eq!(gltf.to_string(), cena.to_string());
+}
+
+#[test]
+fn matriz_com_nan_gera_mensagem_correta_em_montar() {
+    let mut matriz = matriz_identidade();
+    matriz[12] = f64::NAN;
+    let erro = montar(
+        CenaBruta {
+            formato: Formato::Obj,
+            nos: vec![NoBruto {
+                nome: None,
+                filhos: vec![],
+                matriz_local: matriz,
+                malha: None,
+                extras: None,
+            }],
+            raizes: vec![0],
+            malhas: vec![],
+            materiais: vec![],
+            texturas: vec![],
+            mm_por_unidade: 1.0,
+            unidade_informada: false,
+            eixo_para_cima: Eixo::Y,
+            avisos: vec![],
+            gerador: None,
+            extras: None,
+        },
+        &Opcoes::default(),
+    )
+    .unwrap_err();
+    let texto = erro.to_string();
+    assert!(!texto.contains(" em a "), "{texto}");
+    assert!(
+        texto.starts_with(
+            "Valor numérico inválido (infinito ou indefinido): a matriz local do nó 0"
+        ),
+        "{texto}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Item 10: nomes de recurso perigosos em qualquer sistema
+// ---------------------------------------------------------------------------
+
+const NOMES_PERIGOSOS: &[&str] = &[
+    "a:b.bin",
+    "pasta/a:b",
+    "fluxo.bin:oculto",
+    "arquivo.",
+    "arquivo ",
+    "pasta./x.bin",
+    "pasta /x.bin",
+    "...",
+    "\\\\servidor\\compartilhamento\\a.bin",
+    "//servidor/compartilhamento/a.bin",
+    "CON",
+    "con.txt",
+    "Aux.bin",
+    "pasta/NUL",
+    "PRN.tga",
+    "COM1",
+    "com9.bin",
+    "LPT1.png",
+    "pasta\\lpt9.tga",
+    "CON.tar.gz",
+];
+
+const NOMES_COMUNS: &[&str] = &[
+    "madeira.jpg",
+    "texturas/madeira.jpg",
+    "texturas\\madeira.jpg",
+    "a.b.c.png",
+    ".oculto",
+    "console.bin",
+    "com10.bin",
+    "com0.bin",
+    "lpt.bin",
+    "con_x.bin",
+    "auxiliar.bin",
+    "nul2.bin",
+];
+
+#[test]
+fn nomes_perigosos_sao_fora_da_pasta_em_qualquer_sistema() {
+    let pasta = Pasta::nova("nomes");
+    let da_pasta = RecursosDaPasta::nova(&pasta.0);
+    let em_memoria = RecursosEmMemoria::novo().com("qualquer.bin", [1]);
+    for nome in NOMES_PERIGOSOS {
+        assert_eq!(
+            da_pasta.ler(nome, 1000),
+            Err(ErroRecurso::ForaDaPasta),
+            "RecursosDaPasta {nome:?}"
+        );
+        assert_eq!(
+            em_memoria.ler(nome, 1000),
+            Err(ErroRecurso::ForaDaPasta),
+            "RecursosEmMemoria {nome:?}"
+        );
+    }
+}
+
+#[test]
+fn nomes_comuns_continuam_valendo() {
+    let em_memoria = NOMES_COMUNS
+        .iter()
+        .fold(RecursosEmMemoria::novo(), |m, nome| m.com(nome, [7]));
+    for nome in NOMES_COMUNS {
+        assert_eq!(em_memoria.ler(nome, 1000), Ok(vec![7]), "{nome:?}");
+    }
+}

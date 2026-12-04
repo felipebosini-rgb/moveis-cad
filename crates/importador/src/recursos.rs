@@ -11,8 +11,15 @@
 //!
 //! O `nome` é o caminho relativo como aparece no arquivo do modelo, já decodificado
 //! (por exemplo, sem `%20`). A barra invertida (`\`) vale como barra, componentes
-//! vazios e `.` são ignorados, e são recusados ([`ErroRecurso::ForaDaPasta`]) o caminho
-//! absoluto, a letra de unidade (`C:`) e qualquer componente `..`.
+//! vazios e `.` são ignorados. São recusados ([`ErroRecurso::ForaDaPasta`]), em qualquer
+//! sistema (defesa em profundidade: o mesmo modelo pode ser aberto no Windows):
+//!
+//! - o caminho absoluto, inclusive o de rede (`\\servidor`, `//servidor`);
+//! - qualquer componente `..`;
+//! - componente com `:` (letra de unidade `C:` e fluxos alternativos `a.bin:fluxo`);
+//! - componente terminado em ponto ou espaço (o Windows os apaga e o nome vira outro);
+//! - nomes reservados do Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1` a `COM9`, `LPT1` a
+//!   `LPT9`), com ou sem extensão, sem diferenciar maiúsculas de minúsculas.
 //!
 //! # Orçamento
 //!
@@ -36,7 +43,10 @@ pub trait Recursos {
 ///
 /// As mensagens (`Display`) são frases completas, escritas para o usuário final, em
 /// português; os erros dos formatos as usam depois do nome do arquivo.
+///
+/// O enum é `#[non_exhaustive]`: novas variantes podem surgir nas próximas etapas.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ErroRecurso {
     /// O arquivo não existe (ou não há onde procurá-lo).
     NaoEncontrado,
@@ -48,7 +58,8 @@ pub enum ErroRecurso {
         /// O máximo de bytes que era permitido.
         maximo: usize,
     },
-    /// Falha do sistema de arquivos (permissão, é um diretório...). Traz a mensagem.
+    /// Falha do sistema de arquivos (permissão, não é um arquivo comum...). Traz a
+    /// mensagem, em português.
     Es(String),
 }
 
@@ -161,10 +172,16 @@ impl Recursos for RecursosDaPasta {
 
 /// Lê o arquivo inteiro, conferindo `max_bytes` antes (metadados) e durante a leitura.
 fn ler_arquivo_limitado(caminho: &Path, max_bytes: usize) -> Result<Vec<u8>, ErroRecurso> {
+    // Confere o tipo ANTES de abrir: abrir um FIFO (pipe) para leitura trava até
+    // aparecer um escritor.
+    let antes = std::fs::metadata(caminho).map_err(erro_es)?;
+    if !antes.is_file() {
+        return Err(ErroRecurso::Es(MENSAGEM_NAO_E_ARQUIVO_COMUM.to_string()));
+    }
     let mut arquivo = std::fs::File::open(caminho).map_err(erro_es)?;
     let metadados = arquivo.metadata().map_err(erro_es)?;
     if !metadados.is_file() {
-        return Err(ErroRecurso::Es("não é um arquivo".to_string()));
+        return Err(ErroRecurso::Es(MENSAGEM_NAO_E_ARQUIVO_COMUM.to_string()));
     }
     let maximo = max_bytes as u64;
     if metadados.len() > maximo {
@@ -183,11 +200,30 @@ fn ler_arquivo_limitado(caminho: &Path, max_bytes: usize) -> Result<Vec<u8>, Err
     Ok(bytes)
 }
 
+/// Mensagem para o que existe mas não é um arquivo comum (pasta, pipe, dispositivo...).
+pub(crate) const MENSAGEM_NAO_E_ARQUIVO_COMUM: &str =
+    "o caminho não é um arquivo comum (é uma pasta, um pipe ou outro tipo especial)";
+
+/// Mensagem em português para um erro de E/S, por tipo de erro: o texto do sistema
+/// (em inglês, ou no idioma do sistema) nunca é mostrado ao usuário.
+pub(crate) fn mensagem_es(erro: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match erro.kind() {
+        ErrorKind::NotFound => "o arquivo não foi encontrado",
+        ErrorKind::PermissionDenied => "sem permissão para ler o arquivo",
+        ErrorKind::IsADirectory | ErrorKind::NotADirectory => MENSAGEM_NAO_E_ARQUIVO_COMUM,
+        ErrorKind::InvalidFilename => "o nome do arquivo é inválido",
+        ErrorKind::InvalidData => "o conteúdo do arquivo não pôde ser lido",
+        ErrorKind::TimedOut | ErrorKind::Interrupted => "a leitura do arquivo foi interrompida",
+        _ => "erro do sistema ao ler o arquivo",
+    }
+}
+
 fn erro_es(erro: std::io::Error) -> ErroRecurso {
     if erro.kind() == std::io::ErrorKind::NotFound {
         ErroRecurso::NaoEncontrado
     } else {
-        ErroRecurso::Es(erro.to_string())
+        ErroRecurso::Es(mensagem_es(&erro).to_string())
     }
 }
 
@@ -195,8 +231,9 @@ fn erro_es(erro: std::io::Error) -> ErroRecurso {
 /// os vazios e os `.`.
 ///
 /// Devolve `Ok(None)` se não sobra componente nenhum (nome vazio ou só `.`). Recusa
-/// caminho absoluto (começa com `/`), letra de unidade (`C:`), componente `..` e nome
-/// com caractere nulo.
+/// caminho absoluto ou de rede (começa com `/` ou `\`), componente `..`, componente
+/// com `:`, terminado em ponto ou espaço, ou com nome reservado do Windows (ver a
+/// documentação do módulo), e nome com caractere nulo.
 fn normalizar(nome: &str) -> Result<Option<Vec<&str>>, ErroRecurso> {
     if nome.contains('\0') {
         return Err(ErroRecurso::Es(
@@ -206,15 +243,12 @@ fn normalizar(nome: &str) -> Result<Option<Vec<&str>>, ErroRecurso> {
     if nome.starts_with(['/', '\\']) {
         return Err(ErroRecurso::ForaDaPasta);
     }
-    let bytes = nome.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err(ErroRecurso::ForaDaPasta);
-    }
     let mut componentes = Vec::new();
     for parte in nome.split(['/', '\\']) {
         match parte {
             "" | "." => {}
             ".." => return Err(ErroRecurso::ForaDaPasta),
+            outro if componente_perigoso(outro) => return Err(ErroRecurso::ForaDaPasta),
             outro => componentes.push(outro),
         }
     }
@@ -223,4 +257,25 @@ fn normalizar(nome: &str) -> Result<Option<Vec<&str>>, ErroRecurso> {
     } else {
         Some(componentes)
     })
+}
+
+/// Componente que o Windows trata de outro jeito: com `:` (unidade, fluxo alternativo),
+/// terminado em ponto ou espaço, ou com nome reservado (`CON`, `NUL`, `COM1`...).
+fn componente_perigoso(componente: &str) -> bool {
+    if componente.contains(':') || componente.ends_with(['.', ' ']) {
+        return true;
+    }
+    // O nome reservado vale com qualquer extensão (`CON.txt`) e com espaços antes do
+    // ponto (`CON .txt`).
+    let base = componente
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefixo| {
+            base.strip_prefix(prefixo)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        })
 }

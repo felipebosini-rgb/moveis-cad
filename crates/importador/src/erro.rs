@@ -27,8 +27,17 @@ pub enum ErroImportacao {
         /// A extensão do arquivo, se tiver.
         extensao: Option<String>,
     },
-    /// Falha ao abrir ou ler o arquivo principal (não existe, sem permissão, grande
-    /// demais...). Traz a mensagem.
+    /// O arquivo principal é maior que o máximo permitido
+    /// ([`crate::cena::Limites::tamanho_max_bytes`]).
+    ArquivoGrandeDemais {
+        /// O tamanho do arquivo, em bytes (se ele cresceu durante a leitura, os bytes
+        /// lidos até parar).
+        tamanho: u64,
+        /// O máximo de bytes permitido.
+        maximo: u64,
+    },
+    /// Falha ao abrir ou ler o arquivo principal (não existe, sem permissão, não é um
+    /// arquivo comum...). Traz a mensagem, em português.
     Es(String),
 }
 
@@ -51,6 +60,10 @@ impl fmt::Display for ErroImportacao {
                 "Formato de arquivo não reconhecido (o arquivo não tem extensão). Os formatos \
                  suportados são .glb, .gltf, .obj, .dae e .3ds."
             ),
+            Self::ArquivoGrandeDemais { tamanho, maximo } => write!(
+                f,
+                "O arquivo é grande demais: tem {tamanho} bytes e o máximo permitido é {maximo}."
+            ),
             Self::Es(mensagem) => write!(f, "Não foi possível ler o arquivo: {mensagem}."),
         }
     }
@@ -63,7 +76,9 @@ impl std::error::Error for ErroImportacao {
             Self::Obj(erro) => Some(erro),
             Self::Collada(erro) => Some(erro),
             Self::TresDs(erro) => Some(erro),
-            Self::FormatoDesconhecido { .. } | Self::Es(_) => None,
+            Self::FormatoDesconhecido { .. } | Self::ArquivoGrandeDemais { .. } | Self::Es(_) => {
+                None
+            }
         }
     }
 }

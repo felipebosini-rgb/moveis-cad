@@ -53,10 +53,17 @@ fn srgb_para_linear(c: vec3<f32>) -> vec3<f32> {
     return select(alto, baixo, c <= vec3<f32>(0.04045));
 }
 
+fn linear_para_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let baixo = x * 12.92;
+    let alto = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(alto, baixo, x <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (g.modo.x == 3u) {
-        return vec4<f32>(srgb_para_linear(g.fundo.rgb), 1.0);
+        return vec4<f32>(g.fundo.rgb, 1.0);
     }
     var n = normalize(s.normal);
     var para_olho = g.para_olho.xyz;
@@ -72,7 +79,8 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     let brilho = 0.30 + 0.20 * ceu + 0.50 * difusa;
     let base = srgb_para_linear(s.cor.rgb);
     let alfa = select(1.0, 0.18, g.modo.x == 2u);
-    return vec4<f32>(base * brilho, alfa);
+    // A textura é gravada já codificada em sRGB (formato Rgba8Unorm).
+    return vec4<f32>(linear_para_srgb(base * brilho), alfa);
 }
 
 struct EntradaLinha {
@@ -98,13 +106,15 @@ fn vs_linha(e: EntradaLinha) -> SaidaLinha {
 
 @fragment
 fn fs_linha(s: SaidaLinha) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_para_linear(s.cor.rgb), s.cor.a);
+    return vec4<f32>(s.cor.rgb, s.cor.a);
 }
 
 // ---- Contorno de seleção, sobre a imagem de id ----
 
 @group(1) @binding(0) var imagem_id: texture_2d<u32>;
-@group(1) @binding(1) var<storage, read> marcas: array<u32>;
+// Marcas de seleção: um texel por id (id % 1024, id / 1024). Textura, e não buffer de
+// armazenamento, porque o Slint pede limites "downlevel" (sem buffers de armazenamento).
+@group(1) @binding(1) var marcas: texture_2d<u32>;
 
 @vertex
 fn vs_tela(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -119,10 +129,12 @@ fn marcado(c: vec2<i32>) -> bool {
         return false;
     }
     let id = textureLoad(imagem_id, c, 0).x;
-    if (id >= arrayLength(&marcas)) {
+    let tam = textureDimensions(marcas);
+    let cel = vec2<u32>(id % 1024u, id / 1024u);
+    if (cel.x >= tam.x || cel.y >= tam.y) {
         return false;
     }
-    return (marcas[id] & 1u) != 0u;
+    return (textureLoad(marcas, vec2<i32>(cel), 0).x & 1u) != 0u;
 }
 
 @fragment
@@ -145,5 +157,5 @@ fn fs_contorno(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if (!diferente) {
         discard;
     }
-    return vec4<f32>(srgb_para_linear(g.cor_contorno.rgb), 1.0);
+    return vec4<f32>(g.cor_contorno.rgb, 1.0);
 }

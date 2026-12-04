@@ -132,6 +132,12 @@ impl Sessao {
         self
     }
 
+    /// Troca o esquema de mouse e devolve a configuração para o programa gravar.
+    pub fn escolher_esquema(&mut self, esquema: EsquemaMouse) -> &Configuracao {
+        self.configuracao.escolher_esquema(esquema);
+        &self.configuracao
+    }
+
     // ------------------------------------------------------------ leitura
 
     pub fn projeto(&self) -> &Projeto {
@@ -551,6 +557,25 @@ impl Sessao {
     /// bytes e a cena lida ficam só na sessão até o pacote `arquivo` gravá-los. Enquanto isso o
     /// hash é provisório ([`hash_provisorio`]).
     pub fn importar_decoracao(
+        &mut self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        let resultado = self.importar_decoracao_sem_mensagem(bytes, nome_arquivo, recursos);
+        match &resultado {
+            Ok(_) => self.mensagem = format!("Importado: {nome_arquivo}"),
+            Err(e) => self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}"),
+        }
+        resultado
+    }
+
+    /// Texto para a barra de status (por exemplo, um erro de leitura de arquivo do programa).
+    pub fn definir_mensagem(&mut self, mensagem: impl Into<String>) {
+        self.mensagem = mensagem.into();
+    }
+
+    fn importar_decoracao_sem_mensagem(
         &mut self,
         bytes: &[u8],
         nome_arquivo: &str,

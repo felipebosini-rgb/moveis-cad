@@ -19,7 +19,13 @@ fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
         ..Default::default()
     }))
     .ok()?;
-    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor::default())).ok()
+    // Os mesmos limites mínimos que o Slint pede (sem buffers de armazenamento, por exemplo):
+    // o renderizador precisa funcionar com eles.
+    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
+        required_limits: wgpu_::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    }))
+    .ok()
 }
 
 macro_rules! precisa_de_gpu {
@@ -272,4 +278,54 @@ fn camera_longe_da_origem_refaz_a_malha_e_continua_acertando() {
     r.desenhar(&camera, &OpcoesDesenho::default(), 100, 100);
     assert_eq!(r.origem(), camera.olho);
     assert_eq!(r.ler_id_em(50, 50), 1);
+}
+
+#[test]
+fn contorno_funciona_com_mais_de_mil_objetos() {
+    let (device, queue) = precisa_de_gpu!();
+    let mut c = CenaVista::vazia();
+    // 1100 caixas em fila: o id 1100 fica na segunda linha da textura de marcas.
+    for i in 0..1100 {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("c{i}"),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(f64::from(i) * 300.0, -100.0, -100.0),
+                200.0,
+                200.0,
+                200.0,
+                [120, 160, 120, 255],
+            ),
+        );
+    }
+    let alvo = [1099.0 * 300.0 + 100.0, 0.0, 0.0];
+    let camera = CameraVista {
+        olho: [alvo[0], -2000.0, 0.0],
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(c), camera.olho);
+    r.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            selecionados: &[1100],
+            ..Default::default()
+        },
+        200,
+        150,
+    );
+    assert_eq!(r.ler_id_em(100, 75), 1100);
+    let img = r.ler_imagem_cor().unwrap();
+    let laranja = img
+        .dados
+        .chunks_exact(4)
+        .filter(|p| p[0] > 240 && (120..160).contains(&p[1]) && p[2] < 40)
+        .count();
+    assert!(laranja > 20, "contorno ausente: {laranja}");
 }

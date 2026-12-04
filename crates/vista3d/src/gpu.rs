@@ -33,10 +33,14 @@ use crate::montagem::{
     origem_precisa_mudar,
 };
 
-/// Formato da textura de cor (a que o Slint mostra).
-pub const FORMATO_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Formato da textura de cor (a que o Slint mostra). `Unorm` e não `UnormSrgb`: o shader
+/// grava os valores já codificados em sRGB, e o Slint mostra a textura sem converter (com
+/// `UnormSrgb` a imagem aparecia escura demais na tela).
+pub const FORMATO_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Formato da imagem de id: um `u32` por pixel.
 pub const FORMATO_ID: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// Largura da textura de marcas (precisa ser igual ao 1024 do shader).
+const LARGURA_MARCAS: u32 = 1024;
 const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Como a cena é desenhada.
@@ -153,21 +157,12 @@ pub struct Renderizador {
     pipeline_linhas: wgpu::RenderPipeline,
     pipeline_linhas_sobrepostas: wgpu::RenderPipeline,
     pipeline_contorno: wgpu::RenderPipeline,
-    marcas: wgpu::Buffer,
-    marcas_capacidade: usize,
+    marcas: wgpu::Texture,
+    marcas_linhas: u32,
     geometria: Geometria,
     cena: Option<Arc<CenaVista>>,
     origem: V3,
     alvos: Option<Alvos>,
-}
-
-fn srgb_para_linear(c: u8) -> f64 {
-    let c = f64::from(c) / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
 }
 
 fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
@@ -219,10 +214,10 @@ impl Renderizador {
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -395,7 +390,7 @@ impl Renderizador {
             cache: None,
         });
 
-        let marcas = Self::criar_marcas(&device, 2);
+        let marcas = Self::criar_marcas(&device, 1);
 
         Renderizador {
             device,
@@ -410,7 +405,7 @@ impl Renderizador {
             pipeline_linhas_sobrepostas,
             pipeline_contorno,
             marcas,
-            marcas_capacidade: 2,
+            marcas_linhas: 1,
             geometria: Geometria {
                 triangulos: None,
                 arestas: None,
@@ -421,12 +416,21 @@ impl Renderizador {
         }
     }
 
-    fn criar_marcas(device: &wgpu::Device, n: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
+    /// Textura de marcas: `LARGURA_MARCAS` texels por linha, `linhas` linhas.
+    fn criar_marcas(device: &wgpu::Device, linhas: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("marcas"),
-            size: (n * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+            size: wgpu::Extent3d {
+                width: LARGURA_MARCAS,
+                height: linhas,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMATO_ID,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
         })
     }
 
@@ -566,13 +570,14 @@ impl Renderizador {
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
 
-        // Marcas de seleção, uma por id.
+        // Marcas de seleção, um texel por id.
         let n_ids = self.cena.as_ref().map_or(0, |c| c.objetos.len()) + 1;
-        if n_ids > self.marcas_capacidade {
-            self.marcas = Self::criar_marcas(&self.device, n_ids);
-            self.marcas_capacidade = n_ids;
+        let linhas = (n_ids as u32).div_ceil(LARGURA_MARCAS).max(1);
+        if linhas > self.marcas_linhas {
+            self.marcas = Self::criar_marcas(&self.device, linhas);
+            self.marcas_linhas = linhas;
         }
-        let mut marcas = vec![0u32; n_ids];
+        let mut marcas = vec![0u32; (self.marcas_linhas * LARGURA_MARCAS) as usize];
         for id in opcoes.selecionados {
             if let Some(m) = marcas.get_mut(*id as usize)
                 && *id != 0
@@ -580,8 +585,25 @@ impl Renderizador {
                 *m = 1;
             }
         }
-        self.queue
-            .write_buffer(&self.marcas, 0, cast_slice(&marcas));
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.marcas,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            cast_slice(&marcas),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(LARGURA_MARCAS * 4),
+                rows_per_image: Some(self.marcas_linhas),
+            },
+            wgpu::Extent3d {
+                width: LARGURA_MARCAS,
+                height: self.marcas_linhas,
+                depth_or_array_layers: 1,
+            },
+        );
 
         let anotacoes = montar_anotacoes(opcoes.anotacoes, self.origem);
         let buffer_anotacoes = (!anotacoes.is_empty()).then(|| {
@@ -648,9 +670,9 @@ impl Renderizador {
         // 2. Cor.
         {
             let fundo = wgpu::Color {
-                r: srgb_para_linear(opcoes.fundo[0]),
-                g: srgb_para_linear(opcoes.fundo[1]),
-                b: srgb_para_linear(opcoes.fundo[2]),
+                r: f64::from(opcoes.fundo[0]) / 255.0,
+                g: f64::from(opcoes.fundo[1]) / 255.0,
+                b: f64::from(opcoes.fundo[2]) / 255.0,
                 a: 1.0,
             };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -714,7 +736,11 @@ impl Renderizador {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: self.marcas.as_entire_binding(),
+                        resource: wgpu::BindingResource::TextureView(
+                            &self
+                                .marcas
+                                .create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
                     },
                 ],
             });

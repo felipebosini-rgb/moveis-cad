@@ -142,7 +142,6 @@ pub(super) fn texto<'a>(no: Node<'a, '_>) -> Cow<'a, str> {
 
 /// O texto de um elemento que guarda uma referência a arquivo (`init_from`): o texto
 /// do próprio elemento ou, no Collada 1.5, o do filho `ref`. Sem espaços nas pontas.
-#[allow(dead_code)] // provisório: usado pelos materiais (próxima etapa)
 pub(super) fn texto_de_referencia(no: Node<'_, '_>) -> String {
     match filho(no, "ref") {
         Some(r) => texto(r).trim().to_string(),

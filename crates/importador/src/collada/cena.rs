@@ -192,10 +192,25 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
         }
         // Material de cada símbolo da geometria, conforme a ligação desta instância.
         let simbolos = lida.simbolos.clone();
-        let materiais: Vec<usize> = simbolos
-            .iter()
-            .map(|s| self.materiais.so_simbolo(s))
-            .collect();
+        let ligacoes: Vec<(&str, Node<'a, 'i>)> =
+            xml::caminho(instancia, &["bind_material", "technique_common"])
+                .into_iter()
+                .flat_map(|t| xml::filhos(t, "instance_material"))
+                .filter_map(|m| Some((m.attribute("symbol")?, m)))
+                .collect();
+        let mut materiais: Vec<usize> = Vec::with_capacity(simbolos.len());
+        for simbolo in &simbolos {
+            let ligacao = ligacoes
+                .iter()
+                .find(|(s, _)| s == simbolo)
+                .map(|(_, no)| *no);
+            materiais.push(self.materiais.ligar(
+                simbolo,
+                ligacao,
+                self.indice,
+                &mut self.avisos,
+            )?);
+        }
         let chave = (id, materiais);
         if let Some(&m) = self.malhas_por_ligacao.get(&chave) {
             return Ok((nome, Some(m)));

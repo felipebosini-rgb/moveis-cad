@@ -14,3 +14,6 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
+# Só nos testes de GPU: o projeto de exemplo do editor para as imagens de comparação do
+# modo Maquete. (O `editor` depende do `vista3d`; um ciclo só por dev-dependency é permitido.)
+editor.workspace = true

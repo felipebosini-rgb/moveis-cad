@@ -20,7 +20,7 @@ use editor::{
     AcaoCamera, Botoes, EsquemaMouse, Ferramenta, Modificadores, Sessao, TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
-use vista3d::{ModoVista, OpcoesDesenho, Renderizador};
+use vista3d::{ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
 
 slint::include_modules!();
 
@@ -53,6 +53,15 @@ fn modo_da_tela(i: i32) -> ModoVista {
         0 => ModoVista::Sombreado,
         2 => ModoVista::RaioX,
         3 => ModoVista::SoArestas,
+        4 => ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+        5 => ModoVista::Maquete {
+            variante: VarianteMaquete::Branca,
+        },
+        6 => ModoVista::Maquete {
+            variante: VarianteMaquete::Esboco,
+        },
         _ => ModoVista::SombreadoComArestas,
     }
 }
@@ -63,6 +72,7 @@ fn indice_do_modo(m: ModoVista) -> i32 {
         ModoVista::SombreadoComArestas => 1,
         ModoVista::RaioX => 2,
         ModoVista::SoArestas => 3,
+        ModoVista::Maquete { variante } => 4 + variante as i32,
     }
 }
 

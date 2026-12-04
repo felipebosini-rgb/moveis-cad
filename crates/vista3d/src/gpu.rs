@@ -11,7 +11,10 @@
 //!    por IA. Ler de volta: [`Renderizador::ler_id_em`] e [`Renderizador::ler_imagem_id`].
 //! 2. **Passe de cor**: faces sombreadas (ou translúcidas, no raio X), arestas e linhas de
 //!    anotação. Nos modos opacos a profundidade do passe de id é reaproveitada.
-//! 3. **Passe de contorno**: lê a imagem de id e desenha um contorno ao redor dos objetos
+//! 3. **Silhueta** (só no modo Maquete): lê a imagem de id e desenha o traço grosso onde o
+//!    grupo (móvel ou decoração) muda. Ver [`crate::maquete`].
+//! 4. **Anotações**: linhas de medida e guias, sempre por cima.
+//! 5. **Passe de contorno**: lê a imagem de id e desenha um contorno ao redor dos objetos
 //!    selecionados (a cor do objeto não muda).
 //!
 //! # Precisão
@@ -25,8 +28,9 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable, cast_slice};
 use wgpu::util::DeviceExt as _;
 
-use crate::camera::CameraVista;
-use crate::cena::CenaVista;
+use crate::camera::{CameraVista, camera_isometrica_para};
+use crate::cena::{CenaVista, CenasImportadas};
+use crate::maquete::{FATOR_DO_TRACO, FUNDO_MINIATURA, VarianteMaquete, grupos_da_cena};
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
@@ -55,6 +59,9 @@ pub enum ModoVista {
     RaioX,
     /// Só as arestas (com as faces ocultas desenhadas na cor do fundo).
     SoArestas,
+    /// Maquete: cor lisa por face, tons em degraus por lado, traço da cor da face e silhueta
+    /// (ver [`crate::maquete`]).
+    Maquete { variante: VarianteMaquete },
 }
 
 impl ModoVista {
@@ -64,6 +71,7 @@ impl ModoVista {
             ModoVista::SombreadoComArestas => 1,
             ModoVista::RaioX => 2,
             ModoVista::SoArestas => 3,
+            ModoVista::Maquete { .. } => 4,
         }
     }
 }
@@ -129,6 +137,11 @@ struct Globais {
     fundo: [f32; 4],
     cor_contorno: [f32; 4],
     modo: [u32; 4],
+    maquete: [f32; 4],
+    tons: [f32; 4],
+    cor_face: [f32; 4],
+    cor_traco: [f32; 4],
+    cor_silhueta: [f32; 4],
 }
 
 struct Alvos {
@@ -157,8 +170,11 @@ pub struct Renderizador {
     pipeline_linhas: wgpu::RenderPipeline,
     pipeline_linhas_sobrepostas: wgpu::RenderPipeline,
     pipeline_contorno: wgpu::RenderPipeline,
+    pipeline_silhueta: wgpu::RenderPipeline,
     marcas: wgpu::Texture,
     marcas_linhas: u32,
+    /// Grupo de cada objeto (índice = id), para a silhueta do modo Maquete.
+    grupos: Vec<u32>,
     geometria: Geometria,
     cena: Option<Arc<CenaVista>>,
     origem: V3,
@@ -169,8 +185,8 @@ fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32]
 }
 
-fn atributos_linha() -> [wgpu::VertexAttribute; 2] {
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4]
+fn atributos_linha() -> [wgpu::VertexAttribute; 3] {
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Unorm8x4]
 }
 
 impl Renderizador {
@@ -390,6 +406,32 @@ impl Renderizador {
             cache: None,
         });
 
+        let pipeline_silhueta = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("silhueta"),
+            layout: Some(&layout_com_contorno),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_tela"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_silhueta"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMATO_COR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let marcas = Self::criar_marcas(&device, 1);
 
         Renderizador {
@@ -404,8 +446,10 @@ impl Renderizador {
             pipeline_linhas,
             pipeline_linhas_sobrepostas,
             pipeline_contorno,
+            pipeline_silhueta,
             marcas,
             marcas_linhas: 1,
+            grupos: vec![0],
             geometria: Geometria {
                 triangulos: None,
                 arestas: None,
@@ -437,6 +481,7 @@ impl Renderizador {
     /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
+        self.grupos = grupos_da_cena(&cena);
         self.cena = Some(cena);
         self.reenviar(origem);
     }
@@ -553,6 +598,20 @@ impl Renderizador {
                 1.0,
             ]
         };
+        let (variante, em_maquete) = match opcoes.modo {
+            ModoVista::Maquete { variante } => (variante, true),
+            _ => (VarianteMaquete::default(), false),
+        };
+        let paleta = variante.paleta();
+        let escala_silhueta = (altura as f32 / 1080.0).max(1.0);
+        let cor3 = |c: [u8; 3], w: f32| {
+            [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+                w,
+            ]
+        };
         let g = Globais {
             vp: para_f32(&vp),
             olho: [
@@ -566,6 +625,22 @@ impl Renderizador {
             fundo: cor(opcoes.fundo),
             cor_contorno: cor([255, 138, 0]),
             modo: [opcoes.modo.codigo(), 0, 0, 0],
+            maquete: [
+                paleta.raio_silhueta * escala_silhueta,
+                FATOR_DO_TRACO,
+                0.0,
+                0.0,
+            ],
+            tons: paleta.tons,
+            cor_face: cor3(
+                paleta.cor_unica.unwrap_or([0; 3]),
+                f32::from(paleta.cor_unica.is_some()),
+            ),
+            cor_traco: cor3(
+                paleta.traco.unwrap_or([0; 3]),
+                f32::from(paleta.traco.is_some()),
+            ),
+            cor_silhueta: cor3(paleta.silhueta, 1.0),
         };
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
@@ -577,12 +652,18 @@ impl Renderizador {
             self.marcas = Self::criar_marcas(&self.device, linhas);
             self.marcas_linhas = linhas;
         }
+        // Cada texel: bit 0 = selecionado; acima dele, o grupo do objeto (silhueta).
         let mut marcas = vec![0u32; (self.marcas_linhas * LARGURA_MARCAS) as usize];
+        for (id, grupo) in self.grupos.iter().enumerate().skip(1) {
+            if let Some(m) = marcas.get_mut(id) {
+                *m = grupo << 1;
+            }
+        }
         for id in opcoes.selecionados {
             if let Some(m) = marcas.get_mut(*id as usize)
                 && *id != 0
             {
-                *m = 1;
+                *m |= 1;
             }
         }
         self.queue.write_texture(
@@ -717,16 +798,11 @@ impl Renderizador {
                 p.set_vertex_buffer(0, buf.slice(..));
                 p.draw(0..*n, 0..1);
             }
-            if let Some(buf) = &buffer_anotacoes {
-                p.set_pipeline(&self.pipeline_linhas_sobrepostas);
-                p.set_vertex_buffer(0, buf.slice(..));
-                p.draw(0..anotacoes.len() as u32, 0..1);
-            }
         }
 
-        // 3. Contorno da seleção.
-        if !opcoes.selecionados.is_empty() {
-            let grupo = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        // Os passes seguintes leem a imagem de id e as marcas (seleção e grupos).
+        let grupo_id_e_marcas = (em_maquete || !opcoes.selecionados.is_empty()).then(|| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("contorno"),
                 layout: &self.layout_contorno,
                 entries: &[
@@ -743,7 +819,62 @@ impl Renderizador {
                         ),
                     },
                 ],
+            })
+        });
+        // 3. Silhueta do modo Maquete.
+        if let (true, Some(grupo)) = (em_maquete, &grupo_id_e_marcas) {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("silhueta"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_cor,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
             });
+            p.set_pipeline(&self.pipeline_silhueta);
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_bind_group(1, grupo, &[]);
+            p.draw(0..3, 0..1);
+        }
+
+        // 4. Anotações (medidas e guias), por cima da silhueta.
+        if let Some(buf) = &buffer_anotacoes {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("anotacoes"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_cor,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &vista_prof,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_pipeline(&self.pipeline_linhas_sobrepostas);
+            p.set_vertex_buffer(0, buf.slice(..));
+            p.draw(0..anotacoes.len() as u32, 0..1);
+        }
+
+        // 5. Contorno da seleção.
+        if let (false, Some(grupo)) = (opcoes.selecionados.is_empty(), &grupo_id_e_marcas) {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("contorno"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -762,7 +893,7 @@ impl Renderizador {
             });
             p.set_pipeline(&self.pipeline_contorno);
             p.set_bind_group(0, &self.grupo_globais, &[]);
-            p.set_bind_group(1, &grupo, &[]);
+            p.set_bind_group(1, grupo, &[]);
             p.draw(0..3, 0..1);
         }
 
@@ -811,6 +942,72 @@ impl Renderizador {
             altura: a.altura,
             dados,
         })
+    }
+
+    /// Desenha a miniatura de um projeto (para os cartões da tela inicial e da biblioteca):
+    /// monta a cena, põe a câmera isométrica enquadrando a caixa do projeto e desenha em
+    /// Maquete Colorida sobre o fundo de miniatura. Decorações importadas só aparecem em
+    /// [`desenhar_miniatura_com`](Self::desenhar_miniatura_com).
+    ///
+    /// Usa o mesmo `Renderizador`, fora da tela: a cena e o tamanho do quadro anteriores são
+    /// restaurados (o quadro seguinte da janela é redesenhado do zero).
+    pub fn desenhar_miniatura(
+        &mut self,
+        projeto: &modelo::Projeto,
+        largura: u32,
+        altura: u32,
+    ) -> ImagemCor {
+        self.desenhar_miniatura_com(projeto, &CenasImportadas::new(), largura, altura)
+    }
+
+    /// Como [`desenhar_miniatura`](Self::desenhar_miniatura), com as cenas das decorações.
+    pub fn desenhar_miniatura_com(
+        &mut self,
+        projeto: &modelo::Projeto,
+        importadas: &CenasImportadas,
+        largura: u32,
+        altura: u32,
+    ) -> ImagemCor {
+        let (largura, altura) = (largura.max(1), altura.max(1));
+        let anterior = self.cena.clone();
+        let origem_anterior = self.origem;
+        let cena = Arc::new(CenaVista::montar(projeto, importadas));
+        let camera = camera_isometrica_para(
+            cena.objetos
+                .iter()
+                .flat_map(|o| o.malha.posicoes.iter().copied()),
+            f64::from(largura) / f64::from(altura),
+        );
+        self.definir_cena(cena, camera.alvo);
+        self.desenhar(
+            &camera,
+            &OpcoesDesenho {
+                modo: ModoVista::Maquete {
+                    variante: VarianteMaquete::Colorida,
+                },
+                fundo: FUNDO_MINIATURA,
+                ..OpcoesDesenho::default()
+            },
+            largura,
+            altura,
+        );
+        let imagem = self.ler_imagem_cor().unwrap_or(ImagemCor {
+            largura,
+            altura,
+            dados: vec![0; (largura * altura * 4) as usize],
+        });
+        match anterior {
+            Some(c) => self.definir_cena(c, origem_anterior),
+            None => {
+                self.cena = None;
+                self.grupos = vec![0];
+                self.geometria = Geometria {
+                    triangulos: None,
+                    arestas: None,
+                };
+            }
+        }
+        imagem
     }
 
     /// Copia uma região de uma textura para a CPU (bloqueia até terminar). Devolve as linhas

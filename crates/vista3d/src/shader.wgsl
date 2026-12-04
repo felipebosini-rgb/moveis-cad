@@ -10,8 +10,18 @@ struct Globais {
     luz: vec4<f32>,
     fundo: vec4<f32>,
     cor_contorno: vec4<f32>,
-    // x: modo (0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas).
+    // x: modo (0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4 Maquete).
     modo: vec4<u32>,
+    // Modo Maquete (ver `maquete.rs`).
+    // x: raio da silhueta em pixels; y: fator do traço (cor da face escurecida).
+    maquete: vec4<f32>,
+    // Fatores de tom: mais iluminada, meio, contra a luz, por baixo.
+    tons: vec4<f32>,
+    // rgb: cor única das faces; w = 1 liga (Branca, Esboço), 0 usa a cor do material.
+    cor_face: vec4<f32>,
+    // rgb: cor fixa do traço; w = 1 liga, 0 usa a cor da face escurecida.
+    cor_traco: vec4<f32>,
+    cor_silhueta: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globais;
@@ -75,6 +85,24 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
         n = -n;
     }
     let difusa = max(dot(n, normalize(g.luz.xyz)), 0.0);
+    if (g.modo.x == 4u) {
+        // Maquete: a cor da face (ou a cor única da variante) vezes o fator do degrau. Os
+        // limites são os de `maquete.rs`. A conta é em sRGB, sem passar pelo linear.
+        var degrau = g.tons.z;
+        if (difusa >= 0.55) {
+            degrau = g.tons.x;
+        } else if (difusa >= 0.20) {
+            degrau = g.tons.y;
+        }
+        if (n.z < -0.5) {
+            degrau = g.tons.w;
+        }
+        var cor = s.cor.rgb;
+        if (g.cor_face.w > 0.5) {
+            cor = g.cor_face.rgb;
+        }
+        return vec4<f32>(clamp(cor * degrau, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
     let ceu = 0.5 + 0.5 * n.z;
     let brilho = 0.30 + 0.20 * ceu + 0.50 * difusa;
     let base = srgb_para_linear(s.cor.rgb);
@@ -86,11 +114,14 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
 struct EntradaLinha {
     @location(0) posicao: vec3<f32>,
     @location(1) cor: vec4<f32>,
+    // Cor da face vizinha; alfa 0 = linha de anotação (nunca recolorida pelo modo Maquete).
+    @location(2) cor_face: vec4<f32>,
 };
 
 struct SaidaLinha {
     @builtin(position) posicao: vec4<f32>,
     @location(0) cor: vec4<f32>,
+    @location(1) cor_face: vec4<f32>,
 };
 
 @vertex
@@ -101,11 +132,18 @@ fn vs_linha(e: EntradaLinha) -> SaidaLinha {
     p.z = p.z - 4.0e-6 * p.w;
     s.posicao = p;
     s.cor = e.cor;
+    s.cor_face = e.cor_face;
     return s;
 }
 
 @fragment
 fn fs_linha(s: SaidaLinha) -> @location(0) vec4<f32> {
+    if (g.modo.x == 4u && s.cor_face.a > 0.5) {
+        if (g.cor_traco.w > 0.5) {
+            return vec4<f32>(g.cor_traco.rgb, 1.0);
+        }
+        return vec4<f32>(s.cor_face.rgb * g.maquete.y, 1.0);
+    }
     return vec4<f32>(s.cor.rgb, s.cor.a);
 }
 
@@ -158,4 +196,49 @@ fn fs_contorno(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(g.cor_contorno.rgb, 1.0);
+}
+
+// ---- Silhueta do modo Maquete, sobre a imagem de id ----
+
+// Grupo do pixel: as marcas guardam, acima do bit 0 (seleção), o grupo do objeto (as chapas
+// de um móvel formam um grupo só). O fundo (id 0) é o grupo 0. Fora da imagem: -1.
+fn grupo_em(c: vec2<i32>) -> i32 {
+    let dim = vec2<i32>(textureDimensions(imagem_id));
+    if (c.x < 0 || c.y < 0 || c.x >= dim.x || c.y >= dim.y) {
+        return -1;
+    }
+    let id = textureLoad(imagem_id, c, 0).x;
+    let tam = textureDimensions(marcas);
+    let cel = vec2<u32>(id % 1024u, id / 1024u);
+    if (cel.x >= tam.x || cel.y >= tam.y) {
+        return 0;
+    }
+    return i32(textureLoad(marcas, vec2<i32>(cel), 0).x >> 1u);
+}
+
+@fragment
+fn fs_silhueta(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = vec2<i32>(p.xy);
+    let eu = grupo_em(c);
+    let raio = g.maquete.x;
+    let r = i32(ceil(raio));
+    var diferente = false;
+    for (var dy = -r; dy <= r; dy = dy + 1) {
+        for (var dx = -r; dx <= r; dx = dx + 1) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            if (sqrt(f32(dx * dx + dy * dy)) > raio + 0.001) {
+                continue;
+            }
+            let outro = grupo_em(c + vec2<i32>(dx, dy));
+            if (outro >= 0 && outro != eu) {
+                diferente = true;
+            }
+        }
+    }
+    if (!diferente) {
+        discard;
+    }
+    return vec4<f32>(g.cor_silhueta.rgb, 1.0);
 }

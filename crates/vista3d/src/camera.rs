@@ -111,6 +111,66 @@ pub fn projetar_com(m: &Mat4, p: V3, largura: f64, altura: f64) -> Option<(f64, 
     Some(((nx * 0.5 + 0.5) * largura, (0.5 - ny * 0.5) * altura, nz))
 }
 
+/// A câmera isométrica (paralela) que enquadra `caixa` numa imagem de proporção `aspecto`
+/// (largura / altura), com 10% de folga. Olha de (+X, −Y, +Z), a mesma vista isométrica do
+/// editor. Caixa vazia: um enquadramento de 2 m em volta da origem.
+pub fn camera_isometrica(caixa: &crate::Caixa3, aspecto: f64) -> CameraVista {
+    camera_isometrica_para(caixa.cantos(), aspecto)
+}
+
+/// Como [`camera_isometrica`], mas enquadra um conjunto de pontos (por exemplo, todos os
+/// vértices da cena), o que fica mais justo que os cantos da caixa envolvente. Sem pontos:
+/// um enquadramento de 2 m em volta da origem.
+pub fn camera_isometrica_para(pontos: impl IntoIterator<Item = V3>, aspecto: f64) -> CameraVista {
+    use crate::matematica::{cruz, dot, escalar, normalizar, somar};
+    let (az, el) = (45.0f64.to_radians(), (1.0f64 / 2.0f64.sqrt()).atan());
+    let para_olho = [az.sin() * el.cos(), -az.cos() * el.cos(), el.sin()];
+    let frente = escalar(para_olho, -1.0);
+    let direita = [az.cos(), az.sin(), 0.0];
+    let cima = normalizar(cruz(direita, frente));
+    let pontos: Vec<V3> = pontos
+        .into_iter()
+        .filter(|p| p.iter().all(|c| c.is_finite()))
+        .collect();
+    let caixa = crate::Caixa3::de_pontos(pontos.iter().copied());
+    let (centro, diagonal, meia_largura, meia_altura) = if pontos.is_empty() {
+        ([0.0; 3], 2000.0, 1000.0, 1000.0)
+    } else {
+        // O centro da imagem é o meio da extensão projetada, não o centro da caixa.
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in &pontos {
+            let (x, y) = (dot(*p, direita), dot(*p, cima));
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let c = caixa.centro();
+        let (cx, cy) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+        // Desloca o centro da caixa para o centro da extensão projetada, no plano da imagem.
+        let ajuste = somar(
+            escalar(direita, cx - dot(c, direita)),
+            escalar(cima, cy - dot(c, cima)),
+        );
+        (
+            somar(c, ajuste),
+            caixa.diagonal().max(1.0),
+            ((max_x - min_x) / 2.0).max(1.0),
+            ((max_y - min_y) / 2.0).max(1.0),
+        )
+    };
+    let altura = 2.0 * meia_altura.max(meia_largura / aspecto.max(0.01)) * 1.1;
+    let distancia = diagonal * 1.5 + 1000.0;
+    CameraVista {
+        olho: somar(centro, escalar(para_olho, distancia)),
+        alvo: centro,
+        cima,
+        projecao: Projecao::Ortogonal { altura },
+        perto: distancia - diagonal,
+        longe: distancia + diagonal,
+    }
+}
+
 impl Default for CameraVista {
     fn default() -> Self {
         CameraVista {

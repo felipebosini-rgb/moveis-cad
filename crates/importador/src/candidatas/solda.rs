@@ -36,10 +36,26 @@ impl Uniao {
     }
 }
 
+/// Teto de comparações de distância da solda, por canto. Malha de verdade faz poucas
+/// por canto (a grade tem células de 8 tolerâncias); passar do teto quer dizer muitos
+/// pontos distintos todos a menos da tolerância uns dos outros (custo quadrático), o
+/// que não é móvel.
+const COMPARACOES_POR_CANTO: usize = 64;
+
+/// Teto de comparações para `n` cantos.
+pub(super) fn teto_de_comparacoes(n: usize) -> usize {
+    n.saturating_mul(COMPARACOES_POR_CANTO)
+}
+
 /// Solda os `cantos` a menos de `tol.linear` (fecho transitivo). Devolve o vértice
 /// soldado de cada canto e, por vértice soldado, a posição representante: a menor na
 /// ordem lexicográfica, que não depende da ordem da entrada.
-pub(super) fn soldar(cantos: &[Vetor3], tol: &Tol) -> (Vec<usize>, Vec<Vetor3>) {
+///
+/// Devolve `None` se a solda passa de [`teto_de_comparacoes`] (muitos pontos distintos
+/// dentro da tolerância uns dos outros): quem chama escolhe o resultado seguro.
+pub(super) fn soldar(cantos: &[Vetor3], tol: &Tol) -> Option<(Vec<usize>, Vec<Vetor3>)> {
+    let teto = teto_de_comparacoes(cantos.len());
+    let mut comparacoes = 0usize;
     let mut uniao = Uniao::nova(cantos.len());
     let lado = lado_da_grade(tol);
     let limite2 = tol.linear * tol.linear;
@@ -48,6 +64,10 @@ pub(super) fn soldar(cantos: &[Vetor3], tol: &Tol) -> (Vec<usize>, Vec<Vetor3>) 
         let mut identico = false;
         'busca: for c in vizinhas_proximas(p, lado, tol.linear) {
             for j in grade.valores(c) {
+                comparacoes += 1;
+                if comparacoes > teto {
+                    return None;
+                }
                 let d2 = distancia2(p, cantos[j]);
                 if d2 <= limite2 {
                     uniao.unir(i, j);
@@ -80,5 +100,5 @@ pub(super) fn soldar(cantos: &[Vetor3], tol: &Tol) -> (Vec<usize>, Vec<Vetor3>) 
         }
         ids.push(id);
     }
-    (ids, representantes)
+    Some((ids, representantes))
 }

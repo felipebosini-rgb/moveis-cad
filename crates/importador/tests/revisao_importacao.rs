@@ -240,3 +240,41 @@ fn um_corpo_continua_com_a_candidata_no_no() {
     let c = cena.nos[0].candidata.expect("candidata do nó");
     assert!(e_uma_das(&c, &[A_300]));
 }
+
+// ---------------------------------------------------------------------------
+// Item 3: a soldagem não é quadrática com muitos vértices dentro da tolerância
+// ---------------------------------------------------------------------------
+
+/// `n` triângulos aleatórios (determinísticos) dentro de um cubo de `lado` mm com um
+/// canto em `origem`: todos os vértices ficam a menos da tolerância linear uns dos
+/// outros.
+fn nuvem_densa(n: usize, lado: f64, origem: [f64; 3]) -> Vec<Triangulo> {
+    let mut s = 12345u64;
+    let mut r = move || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 11) as f64 / (1u64 << 53) as f64 * lado
+    };
+    let mut p = move || {
+        let a = r();
+        let b = r();
+        let c = r();
+        [origem[0] + a, origem[1] + b, origem[2] + c]
+    };
+    (0..n).map(|_| tri(p(), p(), p())).collect()
+}
+
+#[test]
+fn separar_corpos_nao_e_quadratico_com_vertices_todos_proximos() {
+    let m = nuvem_densa(20_000, 0.01, [0.0; 3]);
+    let inicio = std::time::Instant::now();
+    let corpos = separar_corpos(&m, &tol());
+    let tempo = inicio.elapsed();
+    // Resultado seguro: tudo num corpo só (nunca peças separadas por engano).
+    assert!(corpos.len() <= 1, "{} corpos", corpos.len());
+    assert!(
+        tempo < std::time::Duration::from_secs(1),
+        "separar_corpos levou {tempo:?}"
+    );
+}

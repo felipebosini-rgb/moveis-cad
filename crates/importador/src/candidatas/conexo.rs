@@ -2,7 +2,7 @@
 
 use super::grade::Grade;
 use super::preparo::lado_da_grade;
-use super::solda::soldar;
+use super::solda::{soldar, teto_de_comparacoes};
 use super::vetor::{Vetor3, celula, distancia2, vizinhas_proximas};
 use super::{Tol, Util};
 
@@ -28,7 +28,9 @@ fn unir(pai: &mut [usize], a: usize, b: usize) {
 
 /// `true` se todos os triângulos formam um só corpo: triângulos ligados por vértice
 /// compartilhado, com vértices a menos de `tol.linear` considerados o mesmo
-/// (grade espacial com checagem das células vizinhas + união-busca).
+/// (grade espacial com checagem das células vizinhas + união-busca). Passando de 64
+/// comparações por vértice (nuvem de pontos distintos todos dentro da tolerância),
+/// devolve `false`.
 pub(super) fn corpo_unico(uteis: &[Util<'_>], tol: &Tol) -> bool {
     let vertices: Vec<Vetor3> = uteis.iter().flat_map(|u| u.tri.posicoes).collect();
     if vertices.is_empty() {
@@ -43,10 +45,18 @@ pub(super) fn corpo_unico(uteis: &[Util<'_>], tol: &Tol) -> bool {
     let lado = lado_da_grade(tol);
     let limite2 = tol.linear * tol.linear;
     let mut grade = Grade::nova(vertices.len());
+    let teto = teto_de_comparacoes(vertices.len());
+    let mut comparacoes = 0usize;
     for (i, &v) in vertices.iter().enumerate() {
         let mut identico = false;
         'busca: for c in vizinhas_proximas(v, lado, tol.linear) {
             for j in grade.valores(c) {
+                comparacoes += 1;
+                if comparacoes > teto {
+                    // Muitos pontos distintos dentro da tolerância uns dos outros
+                    // (custo quadrático): na dúvida, não é um corpo só.
+                    return false;
+                }
                 let d2 = distancia2(v, vertices[j]);
                 if d2 <= limite2 {
                     unir(&mut pai, i, j);
@@ -82,7 +92,10 @@ pub(super) fn corpo_unico(uteis: &[Util<'_>], tol: &Tol) -> bool {
 pub(super) fn arestas_com_no_maximo_dois_triangulos(uteis: &[Util<'_>], tol: &Tol) -> bool {
     let faces: Vec<&Util<'_>> = uteis.iter().filter(|u| !u.lasca).collect();
     let cantos: Vec<Vetor3> = faces.iter().flat_map(|u| u.tri.posicoes).collect();
-    let (ids, _) = soldar(&cantos, tol);
+    let Some((ids, _)) = soldar(&cantos, tol) else {
+        // Solda cara demais: na dúvida, não é uma chapa.
+        return false;
+    };
     let mut arestas: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
     for v in ids.chunks_exact(3) {
         if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
@@ -158,6 +171,24 @@ mod testes {
             tri([0.24 + 0.01, 5.0, 0.0], [9.0, 5.0, 0.0], [9.0, 0.0, 3.0]),
         ];
         assert!(conexa(&m));
+    }
+
+    #[test]
+    fn nuvem_de_pontos_distintos_dentro_da_tolerancia_nao_e_quadratica() {
+        let mut estado = 12345u64;
+        let mut r = move || {
+            estado = estado
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (estado >> 11) as f64 / (1u64 << 53) as f64 * 0.01
+        };
+        let mut p = move || [r(), r(), r()];
+        let m: Vec<Triangulo> = (0..20_000).map(|_| tri(p(), p(), p())).collect();
+        let uteis = preparar(&m, &tol()).expect("malha válida");
+        let inicio = std::time::Instant::now();
+        // Resultado seguro (não é chapa), e rápido.
+        assert!(!corpo_unico(&uteis, &tol()));
+        assert!(inicio.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

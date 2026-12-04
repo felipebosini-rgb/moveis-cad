@@ -80,7 +80,11 @@ pub fn separar_corpos(triangulos: &[Triangulo], tolerancias: &Tolerancias) -> Ve
         .iter()
         .flat_map(|&i| triangulos[i].posicoes)
         .collect();
-    let (ids, representantes) = soldar(&cantos, &tol);
+    // Solda cara demais (muitos pontos distintos dentro da tolerância): resultado seguro,
+    // um corpo só.
+    let Some((ids, representantes)) = soldar(&cantos, &tol) else {
+        return vec![validos];
+    };
     let faces: Vec<Face> = validos
         .iter()
         .enumerate()

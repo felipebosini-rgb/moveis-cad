@@ -194,7 +194,12 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
     assert_eq!(doc.caminho(), Some(caminho.as_path()));
     assert_eq!(
         nomes(&dir.0),
-        ["obra.axarq", "obra.axarq.recuperacao", "obra.axarq.trava"]
+        [
+            "obra.axarq",
+            "obra.axarq.recuperacao",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva"
+        ]
     );
 
     // Falha no último passo do "salvar como": já gravou, então muda de caminho.
@@ -207,6 +212,11 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
     assert_eq!(doc.caminho(), Some(dir.0.join("copia.axarq").as_path()));
     assert_eq!(
         nomes(&dir.0),
-        ["copia.axarq", "copia.axarq.trava", "obra.axarq"]
+        [
+            "copia.axarq",
+            "copia.axarq.trava",
+            "copia.axarq.trava.viva",
+            "obra.axarq"
+        ]
     );
 }

@@ -121,4 +121,4 @@ pub use recuperacao::{
 pub use recursos::{
     MAX_EXTENSAO, TAMANHO_HASH, hash_sha256, nome_do_recurso, procurar_recurso, recurso_de_bytes,
 };
-pub use trava::{Aviso, DadosTrava, TravaAlheia, caminho_da_trava};
+pub use trava::{Aviso, DadosTrava, IdadeDoSinal, TravaAlheia, Vida, caminho_da_trava};

@@ -117,6 +117,8 @@ struct Pendente {
 #[derive(Debug)]
 pub struct Documento {
     cfg: Configuracao,
+    /// Identificador desta sessão: o `id_sessao` da trava (novo a cada abertura).
+    id_sessao: Uuid,
     caminho: Option<PathBuf>,
     somente_leitura: bool,
     trava: Option<Trava>,
@@ -142,6 +144,7 @@ impl Documento {
     fn vazio(cfg: Configuracao, id_projeto: Uuid, criado_em: DataHora) -> Self {
         Documento {
             cfg,
+            id_sessao: Uuid::new_v4(),
             caminho: None,
             somente_leitura: false,
             trava: None,
@@ -181,36 +184,46 @@ impl Documento {
     pub fn abrir(caminho: &Path, cfg: Configuracao) -> Result<Abertura, Erro> {
         let obtencao = Trava::obter(
             &caminho_da_trava(caminho),
+            Uuid::new_v4(),
             &cfg.identidade,
             &cfg.relogio,
             cfg.limite_abandono,
         )?;
+        Self::depois_da_trava(caminho, cfg, obtencao)
+    }
+
+    fn depois_da_trava(
+        caminho: &Path,
+        cfg: Configuracao,
+        obtencao: Obtencao,
+    ) -> Result<Abertura, Erro> {
         match obtencao {
             Obtencao::Alheia(a) => Ok(Abertura::Travado(a)),
-            Obtencao::Obtida(trava, aviso) => {
-                let aberto =
-                    Self::abrir_com_trava(caminho, cfg, trava, aviso.into_iter().collect())?;
+            Obtencao::Obtida(trava, avisos) => {
+                let aberto = Self::abrir_com_trava(caminho, cfg, trava, avisos)?;
                 Ok(Abertura::Aberto(Box::new(aberto)))
             }
         }
     }
 
     /// Assume a trava de outra sessão (pedido explícito do usuário) e abre para edição.
-    /// Recusa com [`Erro::TravaMudou`] se a trava não for mais a que foi mostrada. A outra
-    /// sessão descobre ao renovar a trava ou ao tentar salvar.
+    /// Recusa com [`Erro::TravaMudou`] se a trava não for mais a que foi mostrada. Se outra
+    /// sessão assumiu antes, devolve [`Abertura::Travado`] com os dados do vencedor. A sessão
+    /// que perdeu a trava descobre ao renovar a trava ou ao tentar salvar.
     pub fn assumir_trava(
         caminho: &Path,
         mostrada: &TravaAlheia,
         cfg: Configuracao,
-    ) -> Result<Aberto, Erro> {
-        let trava = Trava::assumir(
+    ) -> Result<Abertura, Erro> {
+        let obtencao = Trava::assumir(
             &caminho_da_trava(caminho),
             mostrada,
+            Uuid::new_v4(),
             &cfg.identidade,
             &cfg.relogio,
             cfg.limite_abandono,
         )?;
-        Self::abrir_com_trava(caminho, cfg, trava, Vec::new())
+        Self::depois_da_trava(caminho, cfg, obtencao)
     }
 
     /// Abre só para leitura: não cria trava, não lê nem grava recuperação, e recusa salvar
@@ -290,6 +303,7 @@ impl Documento {
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.caminho = Some(caminho.to_owned());
+        doc.id_sessao = trava.dados().id_sessao;
         doc.trava = Some(trava);
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
         doc.miniatura = pacote.miniatura;
@@ -520,6 +534,9 @@ impl Documento {
     }
 
     fn perdeu_a_trava(&mut self) {
+        if let Some(t) = &mut self.trava {
+            t.perdida();
+        }
         self.diario = None;
         self.interrompido = true;
     }
@@ -649,8 +666,9 @@ impl Documento {
         {
             return self.salvar(projeto).map(|()| Vec::new());
         }
-        let (trava, aviso) = match Trava::obter(
+        let (trava, avisos) = match Trava::obter(
             &caminho_da_trava(destino),
+            self.id_sessao,
             &self.cfg.identidade,
             &self.cfg.relogio,
             self.cfg.limite_abandono,
@@ -678,7 +696,7 @@ impl Documento {
         {
             disco::remover_sem_erro(self.cfg.relogio.as_ref(), &antiga);
         }
-        resultado.map(|()| aviso.into_iter().collect())
+        resultado.map(|()| avisos)
     }
 
     /// Os seis passos da gravação. Ver [`salvar_como`](Self::salvar_como).

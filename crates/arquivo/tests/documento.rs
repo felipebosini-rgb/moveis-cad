@@ -61,7 +61,12 @@ fn projeto_completo_com_miniatura_ida_e_volta() {
     // Aberto: trava e recuperação (só cabeçalho) ao lado.
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.recuperacao", "obra.axarq.trava"]
+        [
+            "obra.axarq",
+            "obra.axarq.recuperacao",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva"
+        ]
     );
     doc.fechar().unwrap();
 
@@ -193,6 +198,7 @@ fn salvar_como_muda_trava_e_recuperacao_de_lugar() {
             "copia.axarq",
             "copia.axarq.recuperacao",
             "copia.axarq.trava",
+            "copia.axarq.trava.viva",
             "obra.axarq"
         ]
     );

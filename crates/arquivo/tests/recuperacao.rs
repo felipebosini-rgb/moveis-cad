@@ -379,7 +379,10 @@ fn pasta_de_recuperacao_configuravel() {
         doc.caminho_recuperacao(),
         Some(outra.caminho("obra.axarq.recuperacao"))
     );
-    assert_eq!(pasta.listar(), ["obra.axarq", "obra.axarq.trava"]);
+    assert_eq!(
+        pasta.listar(),
+        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
+    );
     assert_eq!(outra.listar(), ["obra.axarq.recuperacao"]);
     drop(doc);
     let a = aberto(Documento::abrir(&pasta.caminho("obra.axarq"), cfg).unwrap());

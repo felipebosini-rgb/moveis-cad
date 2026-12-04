@@ -280,6 +280,7 @@ mod agrupamento {
                     ajustes: vec![],
                     encostado_em: None,
                     etiquetas: vec![],
+                    numero: 0,
                 });
                 for (m, papel, c, l, veio) in chapas {
                     let mut ch = chapa(movel, ids[*m], papel.clone(), *c, *l, 18);

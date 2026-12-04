@@ -357,7 +357,7 @@ fn dimlfac_no_leitor_e_ida_e_volta() {
 // Pascal: TTesteDxf.PadroesAusentesIguaisAoAutoCad (parte da etapa 1: o que o AutoCAD gravou
 // para estilos sem variável; a comparação com o bloco refeito pelo programa é da etapa 2).
 #[test]
-fn padroes_ausentes_do_autocad_lidos() {
+fn padroes_ausentes_iguais_ao_autocad() {
     for arq in ["autocad-2020-cad9-r2000.dxf", "autocad-2020-cad9-r2018.dxf"] {
         let d = doc(arq);
         assert_eq!(
@@ -422,4 +422,34 @@ fn standard_do_programa_leva_os_mm() {
     let s = v.estilo_cota("Standard").unwrap();
     perto(2.5, s.numero(41, -1.0), 1e-12);
     perto(0.625, s.numero(147, -1.0), 1e-12);
+}
+
+// Pascal: TTesteDxf.SetaQueNaoExisteViraCheia (parte da etapa 1: a gravação avisa e tira do
+// estilo e do ajuste da cota o bloco de seta que não existe; o desenho da cota nova com seta
+// cheia, `NovaCotaLinear`, é da etapa 2).
+#[test]
+fn seta_que_nao_existe_vira_cheia() {
+    let mut d = doc("autocad-2020-cad4-r2018.dxf");
+    d.estilo_cota_mut("COTA-50")
+        .unwrap()
+        .definir(342, "MINHA-SETA");
+    let id_cota = achar(&d.modelo, "DIMENSION", 0).id;
+    for e in &mut d.modelo {
+        if e.id == id_cota
+            && let Forma2D::Cota(c) = &mut e.forma
+        {
+            c.ajustar(343, "OUTRA-SETA");
+        }
+    }
+    let g = cad2d::gravar_dxf(&d).unwrap();
+    let avisos = texto_dos_avisos(&g.avisos);
+    assert!(avisos.contains("MINHA-SETA"), "aviso do estilo: {avisos}");
+    assert!(avisos.contains("OUTRA-SETA"), "aviso do ajuste: {avisos}");
+    let v = ler_dxf(&g.bytes).unwrap().documento;
+    assert!(
+        v.estilo_cota("COTA-50").unwrap().valor(342).is_none(),
+        "estilo sem a seta"
+    );
+    let c = cota(achar(&v.modelo, "DIMENSION", 0));
+    assert!(c.ajuste(343).is_none(), "ajuste tirado");
 }

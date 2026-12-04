@@ -141,6 +141,8 @@ struct Leitor<'a> {
     trabalho: u64,
     faces_vistas: usize,
     faces_invalidas: usize,
+    /// Faces com menos de três vértices (puladas).
+    faces_curtas: usize,
     avisos: Vec<String>,
     gerador: Option<String>,
 
@@ -185,6 +187,7 @@ pub(super) fn ler(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Res
         trabalho: 0,
         faces_vistas: 0,
         faces_invalidas: 0,
+        faces_curtas: 0,
         avisos: Vec::new(),
         gerador: None,
         vertices_da_face: Vec::new(),
@@ -352,16 +355,14 @@ impl Leitor<'_> {
             }
             vertices.push(VerticeFace { posicao, uv });
         }
-        if vertices.len() < 3 {
-            return Err(ErroObj::FaceCurta {
-                linha: n,
-                vertices: vertices.len(),
-            });
-        }
         Ok(())
     }
 
     fn triangular_face(&mut self, vertices: &[VerticeFace]) -> Result<(), ErroObj> {
+        if vertices.len() < 3 {
+            self.faces_curtas += 1;
+            return Ok(());
+        }
         let maximo = self.opcoes.limites.max_triangulos_lidos;
         let novos = vertices.len() - 2;
         if self.triangulos_lidos.saturating_add(novos) > maximo {
@@ -573,6 +574,16 @@ impl Leitor<'_> {
             } else {
                 format!(
                     "{n} faces inválidas (degeneradas ou com o contorno cruzado) foram ignoradas na leitura do arquivo OBJ."
+                )
+            });
+        }
+        if self.faces_curtas > 0 {
+            let n = self.faces_curtas;
+            self.avisos.push(if n == 1 {
+                "1 face com menos de 3 vértices foi ignorada na leitura do arquivo OBJ.".to_string()
+            } else {
+                format!(
+                    "{n} faces com menos de 3 vértices foram ignoradas na leitura do arquivo OBJ."
                 )
             });
         }

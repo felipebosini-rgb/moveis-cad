@@ -72,13 +72,6 @@ fn linha_incompleta() {
             diretiva: "vt"
         }
     );
-    assert_eq!(
-        erro(&format!("{BASE}f\n")),
-        ErroObj::FaceCurta {
-            linha: 6,
-            vertices: 0
-        }
-    );
 }
 
 #[test]
@@ -150,21 +143,6 @@ fn indice_de_face_fora_do_intervalo() {
     assert!(matches!(
         erro(&format!("{BASE}f 1 2 -9223372036854775808\n")),
         ErroObj::IndiceForaDoIntervalo { linha: 6, .. }
-    ));
-}
-
-#[test]
-fn face_com_menos_de_tres_vertices() {
-    assert_eq!(
-        erro(&format!("{BASE}f 1 2\n")),
-        ErroObj::FaceCurta {
-            linha: 6,
-            vertices: 2
-        }
-    );
-    assert!(matches!(
-        erro(&format!("{BASE}f 1\n")),
-        ErroObj::FaceCurta { vertices: 1, .. }
     ));
 }
 

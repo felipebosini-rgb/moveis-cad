@@ -13,8 +13,8 @@
 //!   para conferir os índices).
 //! - `f` com `v`, `v/vt`, `v//vn` e `v/vt/vn`; índices negativos são relativos ao que
 //!   já foi lido. Faces com mais de três lados são trianguladas
-//!   (inclusive as côncavas); face com contorno degenerado ou que se cruza é **pulada**
-//!   e contada num aviso.
+//!   (inclusive as côncavas); face com contorno degenerado ou que se cruza, ou com
+//!   menos de três vértices, é **pulada** e contada num aviso.
 //! - `o` e `g` começam um nó novo. O nome do nó é o do objeto, o do grupo (se só há
 //!   grupo) ou `"objeto/grupo"`; `g` com vários nomes usa o texto inteiro. Faces antes
 //!   do primeiro `o`/`g` vão para um nó sem nome. Nó sem faces não é criado. Todos os
@@ -31,8 +31,7 @@
 //! Curvas e superfícies livres (`curv`, `surf`, `cstype`...) dão
 //! [`ErroObj::RecursoNaoSuportado`]: ignorá-las daria uma peça diferente da do arquivo.
 //! Número inválido ou não finito, índice zero, fora do intervalo ou que aponta para
-//! algo ainda não lido, e face com menos de três vértices dão erro com o número da
-//! linha. `l`, `p`, `s` e diretivas desconhecidas são ignoradas.
+//! algo ainda não lido dão erro com o número da linha. `l`, `p`, `s` e diretivas desconhecidas são ignoradas.
 //!
 //! # Unidades e convenções
 //!

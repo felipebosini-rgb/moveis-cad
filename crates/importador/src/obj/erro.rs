@@ -62,13 +62,6 @@ pub enum ErroObj {
         /// Quantos itens já tinham sido lidos.
         total: usize,
     },
-    /// Uma face tem menos de três vértices.
-    FaceCurta {
-        /// Número da linha.
-        linha: usize,
-        /// Quantos vértices a face tem.
-        vertices: usize,
-    },
     /// Uma face tem vértices demais.
     FaceGrandeDemais {
         /// Número da linha.
@@ -123,11 +116,6 @@ impl fmt::Display for ErroObj {
                 f,
                 "Linha {linha} do arquivo OBJ: o índice {indice} de {o_que} não existe \
                  (até esta linha foram lidos {total})."
-            ),
-            Self::FaceCurta { linha, vertices } => write!(
-                f,
-                "Linha {linha} do arquivo OBJ: a face tem {vertices} vértice(s), e o mínimo \
-                 é 3."
             ),
             Self::FaceGrandeDemais { linha, maximo } => write!(
                 f,

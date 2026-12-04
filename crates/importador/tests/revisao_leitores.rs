@@ -130,4 +130,25 @@ mod obj {
         let cena = ler_sem_recursos(&texto).unwrap();
         assert_eq!(cena.materiais[0].nome.as_deref(), Some("MDF#2"));
     }
+
+    // -- item 12 -----------------------------------------------------------------
+
+    #[test]
+    fn item12_face_com_menos_de_tres_vertices_e_pulada_com_aviso_agregado() {
+        let texto = format!("{}f 1 2\nf 1\nf\nf 1 2 3\n", "v 0 0 0\nv 600 0 0\nv 600 400 0\n");
+        let cena = ler_sem_recursos(&texto).unwrap();
+        assert_eq!(cena.malhas[0].triangulos.len(), 1);
+        let avisos: Vec<_> = cena.avisos.iter().filter(|a| a.contains("3 vértices")).collect();
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+        assert!(avisos[0].contains('3'), "{}", avisos[0]);
+    }
+
+    #[test]
+    fn item12_indice_de_vertice_fora_do_intervalo_continua_erro_em_face_curta() {
+        let texto = "v 0 0 0\nv 1 0 0\nf 1 9\n";
+        match ler_sem_recursos(texto) {
+            Err(ErroObj::IndiceForaDoIntervalo { linha: 3, .. }) => {}
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+    }
 }

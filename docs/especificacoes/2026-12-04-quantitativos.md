@@ -1,0 +1,230 @@
+# Quantitativos de arquitetura (Modo Arquitetura, etapa 3)
+
+Quadros de áreas, acabamentos, paredes, esquadrias e reforma, **calculados do modelo a cada exportação**, nunca
+digitados nem gravados no projeto. Saem em CSV e numa planilha `.xlsx` com uma aba por quadro, conforme um **perfil
+de quantitativos** (JSON versionado), no mesmo espírito do perfil de fabricação: nada é fixo para um escritório; os
+perfis de fábrica são pontos de partida que a empresa duplica e ajusta.
+
+Pacote novo `crates/quantitativos` (depende só de `modelo`, `serde`, `serde_json`, `sha2` e `zip`, todos já no
+espaço de trabalho). **Não muda o modelo nem o formato `.axarq`** (continua na versão 2; o CAD 2D sobe para a 3 sem
+conflito com este pacote).
+
+Plano aprovado: "Axiordos Arq para arquitetos: plano" (Modo Arquitetura, etapa 3). Objetos usados:
+[objetos de construção](2026-12-04-objetos-de-construcao.md).
+
+## Princípios
+
+1. Toda quantidade sai de `Projeto` (contornos, paredes, aberturas, pisos, forros). Nenhum número é guardado.
+2. Mesma entrada, mesmos bytes: ordenação total e determinística (nunca pela ordem de um `HashMap`), sem data/hora
+   dentro dos arquivos (a data só entra no nome da pasta, vinda de quem chama), zip com data fixa.
+3. Cálculo em `f64` e milímetros; arredondamento **só na saída**, com as casas do perfil. **Totais e subtotais somam
+   os valores já arredondados das linhas** (aritmética inteira em unidades de 10^-casas), para que a soma que o leitor
+   confere na planilha bata com o total escrito.
+4. Avisos (`QT0xx`) nunca bloqueiam: a planilha sai sempre, e os avisos vão no `resumo.txt` e na aba Avisos.
+
+## Unidades de saída
+
+| Grandeza | Unidade | Casas padrão |
+| --- | --- | --- |
+| Área | m² | 2 |
+| Comprimento, altura, perímetro, medidas de esquadria | m | 2 |
+| Volume | m³ | 3 |
+| Espessura de piso e forro | mm | 0 |
+| Quantidade | un | 0 |
+
+Arredondamento: metade para longe do zero, no valor em unidades de 10^-casas (`(v * 10^c).round()` como `i64`).
+
+## Associação de abertura a cômodo (geométrica)
+
+Parede e abertura não apontam para cômodo; a ligação é geométrica, recalculada a cada exportação.
+
+Para a parede `W` (eixo `a = inicio`, `b = fim`, comprimento `L`, direção unitária `u`, normal à esquerda
+`n = (-u.y, u.x)`) as faces ficam nas distâncias assinadas (ao longo de `n`):
+
+| `lado_referencia` | faces |
+| --- | --- |
+| `centro` | `+e/2` e `-e/2` |
+| `esquerdo` (o eixo é a face esquerda, cresce para a direita) | `0` e `-e` |
+| `direito` (o eixo é a face direita, cresce para a esquerda) | `+e` e `0` |
+
+A abertura `A` ocupa no eixo o trecho `[s0, s1] = [posicao, min(posicao + largura, L)]`. Uma aresta `p_i -> p_{i+1}`
+do contorno de um cômodo **recebe** a abertura quando:
+
+- é paralela ao eixo: `|u x e_unit| <= 1e-3` (seno do ângulo);
+- a distância assinada da reta da aresta ao eixo, ao longo de `n`, está em `[min(faces) - tol, max(faces) + tol]`,
+  com `tol = perfil.regras.tolerancia_associacao_mm` (padrão 20 mm). Assim vale tanto contorno desenhado na face
+  da parede quanto no eixo;
+- a projeção de `[s0, s1]` sobre a aresta se sobrepõe a ela em mais de `tol_poligono` (0,001 mm).
+
+A largura recebida pelo cômodo é a soma das sobreposições em todas as arestas que recebem, limitada a `s1 - s0`.
+Uma porta entre dois cômodos é descontada dos dois (os dois lados são pintados). Arestas e paredes de comprimento
+zero são ignoradas.
+
+## Altura de parede para acabamento
+
+`perfil.regras.altura_parede_acabamento`:
+
+- `ate_o_forro` (padrão): a menor `altura` entre os forros do cômodo que cobrem o cômodo inteiro
+  (`contorno = None`) e não estão na fase `demolir`; sem esse forro, o pé-direito efetivo do cômodo.
+- `ate_o_pe_direito`: sempre o pé-direito efetivo.
+
+## Regra de desconto de vãos
+
+Enum `DescontoVaos`, aplicado **a cada vão separadamente** (área do vão naquela face ou parede):
+
+| Valor JSON | Efeito |
+| --- | --- |
+| `{"tipo": "todos"}` | desconta a área inteira do vão |
+| `{"tipo": "nenhum"}` | não desconta |
+| `{"tipo": "excedente", "limite_m2": 2.0}` | desconta só o que passa de `limite_m2` (vão de 3 m² desconta 1 m²) |
+| `{"tipo": "acima_de", "limite_m2": 2.0}` | desconta o vão inteiro só se a área passa de `limite_m2` |
+
+Existem duas regras no perfil: `desconto_vaos_alvenaria` e `desconto_vaos_acabamento`. Critérios usados no Brasil
+variam (SINAPI desconta os vãos de alvenaria; TCPO e cadernos como o do DER-ES descontam só o que exceder 2 m² em
+pintura); por isso é perfil, não código. Limite finito e não negativo.
+
+## Quadros
+
+Ordem dos níveis: `(ordem, nome, id)`. Dos cômodos: `(nível, nome, id)`. Das paredes: `(ordem do ambiente, nome do
+ambiente, inicio.x, inicio.y, fim.x, fim.y, id)`. Texto comparado byte a byte (sem localidade). A fase "final" de
+uma obra = `existente` + `construir`.
+
+### 1. Áreas (`areas.csv`, aba "Áreas")
+
+Uma linha por cômodo: nível, cômodo, ambiente (nome ou vazio), área (m²), perímetro (m), pé-direito efetivo (m).
+Com `linhas_de_total`, uma linha "Subtotal <nível>" depois de cada nível e uma "Total" no fim (somam área e
+perímetro).
+
+### 2. Acabamentos por cômodo (`acabamentos.csv`, aba "Acabamentos")
+
+Uma linha por cômodo, estado final (pisos e forros fora da fase `demolir`, aberturas fora da fase `demolir`):
+
+- piso: acabamentos dos pisos, distintos, ordenados, unidos por `"; "`; área de piso (soma das áreas efetivas);
+- rodapé (m): perímetro menos a largura recebida das aberturas com `peitoril <= 1 mm` (portas e vãos até o chão),
+  nunca negativo;
+- altura de parede (m) conforme a regra acima; parede bruta (m²) = perímetro × altura; vãos descontados (m²) pela
+  `desconto_vaos_acabamento`, com a área de cada vão = largura recebida × parte vertical do vão dentro de
+  `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
+- forro: acabamentos distintos, área de forro (soma), menor altura (m).
+
+`linhas_de_total`: linha "Total" somando as áreas, o rodapé e as paredes.
+
+### 3. Resumo de acabamentos (`resumo-acabamentos.csv`, aba "Resumo de acabamentos")
+
+Uma linha por `(tipo, acabamento, fase)`, tipo ∈ {Piso, Forro}, em todas as fases: área total (m²), quantidade de
+cômodos, nomes dos cômodos (ordenados, unidos por `", "`). Ordem: tipo (Piso antes), acabamento, fase (`existente`,
+`demolir`, `construir`). É o que se leva para compra (fase `construir`).
+
+### 4. Paredes (`paredes.csv`, aba "Paredes")
+
+Uma linha por parede: ambiente, rótulo `"Parede N"` (N a partir de 1 dentro do ambiente, na ordem acima), fase,
+comprimento (m), altura (m), espessura (m), área bruta = comprimento × altura (m², uma face), vãos descontados
+(m², `desconto_vaos_alvenaria`), área líquida (m²), volume (m³) = área com **todos** os vãos descontados × espessura
+(volume físico, independe do critério de medição), número de aberturas.
+
+Aberturas que contam como vão na própria parede: parede `existente` ou `demolir` → aberturas fora da fase
+`construir` (os buracos que existem hoje); parede `construir` → aberturas fora da fase `demolir`. A área de cada vão
+é cortada à parede: trecho `[s0, s1]` e altura dentro de `[0, altura da parede]`.
+
+`linhas_de_total`: "Subtotal <fase>" por fase e "Total".
+
+### 5. Esquadrias (`esquadrias.csv`, aba "Esquadrias")
+
+Código por tipo + medidas: prefixo do perfil (`P`, `J`, `V` por padrão) + número, dado na ordem
+`(tipo, largura, altura, peitoril)` com medidas comparadas em décimos de mm. Uma linha por `(código, fase)`:
+código, tipo, largura (m), altura (m), peitoril (m), fase, quantidade, área unitária (m²), área total (m²), cômodos
+que recebem essas aberturas (nomes distintos ordenados, `", "`), ambientes das paredes (idem).
+O código depende do conjunto de aberturas: acrescentar uma medida nova pode renumerar as seguintes (limitação
+conhecida, como o número de peça da fabricação).
+
+### 6. Reforma (`reforma.csv`, aba "Reforma")
+
+Linhas fixas `serviço | unidade | quantidade`, todas presentes mesmo com zero, nesta ordem:
+
+| Serviço | Unidades |
+| --- | --- |
+| Demolição de alvenaria (paredes `demolir`) | m², m³, m |
+| Construção de alvenaria (paredes `construir`) | m², m³, m |
+| Abertura de vão em parede existente (abertura `construir` em parede `existente`) | m², un |
+| Fechamento de vão (abertura `demolir` em parede `existente`) | m², un |
+| Retirada de esquadrias (aberturas `demolir`), por tipo | un |
+| Instalação de esquadrias (aberturas `construir`), por tipo | un |
+| Remoção de piso / Piso novo (pisos `demolir` / `construir`) | m² |
+| Remoção de forro / Forro novo (forros `demolir` / `construir`) | m² |
+
+m² de alvenaria = área líquida da linha da parede (pelo critério do perfil); m³ e m como no quadro de paredes.
+Vãos abertos/fechados: área do vão inteira (cortada à parede), sem critério de desconto.
+
+### Avisos
+
+| Código | Quando |
+| --- | --- |
+| QT001 | Cômodo sem piso no estado final |
+| QT002 | Cômodo com mais de um piso (ou forro) cobrindo o cômodo inteiro na mesma fase: área contada duas vezes |
+| QT003 | Abertura que não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé |
+| QT004 | Abertura que passa do fim da parede ou da altura da parede: cortada no cálculo |
+| QT005 | Abertura recebida por mais de dois cômodos: provável contorno sobreposto |
+| QT006 | Parede de comprimento ou altura zero: ignorada nas áreas |
+
+Cada aviso traz o código, o texto em português e os nomes dos objetos (ambiente/cômodo e "Parede N"/código da
+esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.
+
+## Perfil de quantitativos
+
+`PerfilQuantitativos`, JSON com `versao_formato` (`VERSAO_FORMATO_PERFIL_QUANTITATIVOS = 1`):
+
+- `identificacao`: `nome`, `descricao`;
+- `numeros`: `separador_decimal` (`virgula` | `ponto`), `casas_area`, `casas_comprimento`, `casas_volume` (0 a 4);
+- `arquivo`: `separador` (`ponto_e_virgula` | `virgula` | `tabulacao`), `codificacao` (`utf8` | `utf8_com_bom`),
+  `linhas_de_total` (bool), `proteger_formulas` (bool, padrão `true`: texto de célula que começa com `=`, `+`, `-`,
+  `@`, tabulação ou CR ganha um `'` na frente no CSV; no `.xlsx` texto é sempre texto);
+- `saidas`: quais arquivos saem (`areas`, `acabamentos`, `resumo_acabamentos`, `paredes`, `esquadrias`, `reforma`,
+  `xlsx`);
+- `quadros`: para cada quadro, `colunas: [{campo, titulo}]` (ordem e títulos livres; campo de outro quadro é erro);
+- `regras`: `desconto_vaos_alvenaria`, `desconto_vaos_acabamento`, `altura_parede_acabamento`,
+  `tolerancia_associacao_mm` (finita, 0 a 1000);
+- `textos`: fases (`Existente`, `Demolir`, `Construir`), tipos de abertura (`Porta`, `Janela`, `Vão`), prefixos de
+  código (`P`, `J`, `V`, não vazios e distintos), `total` ("Total"), `subtotal` ("Subtotal"), tipos de revestimento
+  (`Piso`, `Forro`).
+
+`PerfilQuantitativos::validar() -> Vec<ErroPerfil>` roda ao salvar o perfil e no começo da exportação (perfil
+inválido é erro de exportação, nunca saída parcial). Separadores decimal e de colunas iguais são erro (vírgula com
+vírgula).
+
+Perfis de fábrica (`perfis_de_fabrica()`):
+
+1. **Medição exata** (padrão): todos os vãos descontados nos dois critérios, até o forro, ponto e vírgula, vírgula
+   decimal, UTF-8 com BOM (Excel em português abre direto).
+2. **Critério TCPO (excedente de 2 m²)**: igual, com `excedente 2 m²` nos dois critérios.
+
+## API
+
+```rust
+pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativos; // quadros + avisos, em f64
+pub fn exportar(projeto: &Projeto, perfil: &PerfilQuantitativos)
+    -> Result<ExportacaoQuantitativos, ErroExportacao>;        // arquivos em memória (nome -> bytes)
+pub fn gravar_pasta(destino_pai: &Path, nome_obra: &str, perfil: &PerfilQuantitativos, data: &str,
+    exportacao: &ExportacaoQuantitativos) -> io::Result<PathBuf>; // nunca sobrescreve
+```
+
+`resumo.txt`: nome e SHA-256 do perfil, versão do formato do projeto, contagens (níveis, cômodos, paredes,
+aberturas, pisos, forros), avisos, e SHA-256 de cada arquivo gerado (como o resumo da fabricação).
+
+## Planilha `.xlsx`
+
+Escrita pelo próprio pacote (SpreadsheetML mínimo dentro de um ZIP com o `zip` já usado pelo pacote `arquivo`):
+`[Content_Types].xml`, `_rels/.rels`, `xl/workbook.xml`, `xl/_rels/workbook.xml.rels`, `xl/styles.xml`,
+`xl/worksheets/sheetN.xml`. Uma aba por quadro ligado, mais "Avisos" quando houver. Texto como `inlineStr`
+(sem tabela de textos compartilhados), número como número (o valor arredondado escrito com ponto), com formato de
+casas do perfil; cabeçalho em negrito; linhas de total em negrito. Data fixa no ZIP para a saída ser determinística.
+Nomes de aba até 31 caracteres, sem `[]:*?/\`.
+
+## Limitações conhecidas
+
+- A parede ainda não tem acabamento próprio no modelo: o quadro dá a área de parede por cômodo, sem descrição do
+  revestimento. Acrescentar acabamento de parede (e faixas como meia parede de azulejo) muda o formato do arquivo e
+  fica para depois do CAD 2D subir para a versão 3.
+- Associação de abertura a cômodo é geométrica (paralela e na faixa da espessura da parede + tolerância). Contornos
+  sobrepostos ou desenhados longe das paredes dão QT003/QT005.
+- Região própria de piso/forro não é conferida dentro do cômodo (pendência da etapa 1).
+- Os quadros na prancha esperam a etapa 6 do CAD 2D; a tela de exportação, a etapa 5 do plano dos arquitetos.

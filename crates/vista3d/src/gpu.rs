@@ -30,7 +30,10 @@ use wgpu::util::DeviceExt as _;
 
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
-use crate::maquete::{FATOR_DO_TRACO, FUNDO_MINIATURA, VarianteMaquete, grupos_da_cena};
+use crate::maquete::{
+    FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
+    LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
+};
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
@@ -138,6 +141,8 @@ struct Globais {
     cor_contorno: [f32; 4],
     modo: [u32; 4],
     maquete: [f32; 4],
+    limites: [f32; 4],
+    luz_maquete: [f32; 4],
     tons: [f32; 4],
     cor_face: [f32; 4],
     cor_traco: [f32; 4],
@@ -590,6 +595,7 @@ impl Renderizador {
         let frente = camera.direcao_de_visao();
         let perspectiva = matches!(camera.projecao, modelo::Projecao::Perspectiva { .. });
         let luz = normalizar([-0.45, -0.6, 0.8]);
+        let luz_maquete = normalizar(LUZ_MAQUETE);
         let cor = |c: [u8; 3]| {
             [
                 f32::from(c[0]) / 255.0,
@@ -626,9 +632,16 @@ impl Renderizador {
             cor_contorno: cor([255, 138, 0]),
             modo: [opcoes.modo.codigo(), 0, 0, 0],
             maquete: [
-                paleta.raio_silhueta * escala_silhueta,
+                paleta.raio_dentro * escala_silhueta,
                 FATOR_DO_TRACO,
+                paleta.raio_fora * escala_silhueta,
                 0.0,
+            ],
+            limites: [LIMITE_ILUMINADA, LIMITE_CONTRA_A_LUZ, LIMITE_POR_BAIXO, 0.0],
+            luz_maquete: [
+                luz_maquete[0] as f32,
+                luz_maquete[1] as f32,
+                luz_maquete[2] as f32,
                 0.0,
             ],
             tons: paleta.tons,
@@ -949,8 +962,10 @@ impl Renderizador {
     /// Maquete Colorida sobre o fundo de miniatura. Decorações importadas só aparecem em
     /// [`desenhar_miniatura_com`](Self::desenhar_miniatura_com).
     ///
-    /// Usa o mesmo `Renderizador`, fora da tela: a cena e o tamanho do quadro anteriores são
-    /// restaurados (o quadro seguinte da janela é redesenhado do zero).
+    /// Usa o mesmo `Renderizador`, fora da tela: a cena e os alvos do quadro anterior (a
+    /// textura de cor, a imagem de id e o tamanho) são restaurados. Logo depois da miniatura,
+    /// [`tamanho`](Self::tamanho) e [`ler_id_em`](Self::ler_id_em) valem para o último quadro
+    /// da janela, e a textura que a interface está mostrando não muda.
     pub fn desenhar_miniatura(
         &mut self,
         projeto: &modelo::Projeto,
@@ -971,6 +986,9 @@ impl Renderizador {
         let (largura, altura) = (largura.max(1), altura.max(1));
         let anterior = self.cena.clone();
         let origem_anterior = self.origem;
+        // Os alvos da janela saem de cena: o `desenhar` abaixo cria os da miniatura (320 × 240,
+        // por exemplo) e eles são descartados no fim.
+        let alvos_anteriores = self.alvos.take();
         let cena = Arc::new(CenaVista::montar(projeto, importadas));
         let camera = camera_isometrica_para(
             cena.objetos
@@ -996,6 +1014,7 @@ impl Renderizador {
             altura,
             dados: vec![0; (largura * altura * 4) as usize],
         });
+        self.alvos = alvos_anteriores;
         match anterior {
             Some(c) => self.definir_cena(c, origem_anterior),
             None => {

@@ -594,9 +594,12 @@ impl Sessao {
             self.fita.cancelar();
             if !self.fita.ativa() {
                 self.ferramenta = Ferramenta::Selecionar;
+                // A dica da ferramenta volta ao rodapé.
+                self.mensagem.clear();
             }
         } else if self.ferramenta.e_de_camera() {
             self.ferramenta = Ferramenta::Selecionar;
+            self.mensagem.clear();
         } else {
             self.selecao.esc();
         }
@@ -685,11 +688,14 @@ impl Sessao {
 
     // ------------------------------------------------------------ fita métrica
 
+    /// Troca a ferramenta. A última mensagem ("Medida: …", "Desfeito: …") vale só até a
+    /// troca: depois dela o rodapé volta a mostrar a dica da ferramenta.
     pub fn definir_ferramenta(&mut self, ferramenta: Ferramenta) {
         if ferramenta == self.ferramenta {
             return;
         }
         self.ferramenta = ferramenta;
+        self.mensagem.clear();
         match ferramenta {
             Ferramenta::FitaMetrica => self.fita.ativar(),
             Ferramenta::Selecionar

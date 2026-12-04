@@ -388,7 +388,7 @@ fn contorno_funciona_com_mais_de_mil_objetos() {
 // ------------------------------------------------------------------------------------------
 
 use vista3d::maquete::{COR_SILHUETA, FUNDO_MAQUETE, FUNDO_MINIATURA, TONS, VarianteMaquete};
-use vista3d::{Caixa3, ImagemCor, camera_isometrica, camera_isometrica_para};
+use vista3d::{Caixa3, ImagemCor, camera_isometrica};
 
 const MDF_BRANCO: [u8; 4] = [236, 232, 224, 255];
 
@@ -513,7 +513,7 @@ fn maquete_caixa_de_mdf_branco_mostra_no_maximo_tres_cores_de_face() {
         "faces: {cores_de_face:?}"
     );
     assert!(traco > 100, "traço ausente: {traco} pixels");
-    // Os tons dessa vista: topo (mais iluminada), frente (meio) e lado direito (contra a luz).
+    // Os tons dessa vista: frente (mais iluminada), topo (meio) e lado direito (contra a luz).
     assert!(cores_de_face.contains(&tom(MDF_BRANCO, TONS[0])));
     assert!(cores_de_face.contains(&tom(MDF_BRANCO, TONS[1])));
     assert!(cores_de_face.contains(&tom(MDF_BRANCO, TONS[2])));
@@ -528,26 +528,102 @@ fn maquete_pixel_da_borda_contra_o_fundo_e_a_silhueta() {
     r.definir_cena(caixa_unica(MDF_BRANCO), [0.0; 3]);
     let camera = camera_em([0.0; 3], 45.0, ELEVACAO_ISO);
     let (w, h) = (400, 300);
-    for (variante, silhueta) in [
-        (VarianteMaquete::Colorida, COR_SILHUETA),
-        (VarianteMaquete::Branca, [0x8f, 0x8f, 0x8a]),
-        (VarianteMaquete::Esboco, [0x1d, 0x2a, 0x2d]),
+    // Espessura em pixels (a imagem tem menos de 1080 linhas, então o raio não escala):
+    // Colorida e Branca têm 2 px (1 do lado do fundo e 1 do lado do objeto); o Esboço, 3 px
+    // (1 do lado do fundo e 2 do lado do objeto).
+    for (variante, silhueta, do_lado_do_objeto) in [
+        (VarianteMaquete::Colorida, COR_SILHUETA, 1),
+        (VarianteMaquete::Branca, [0x8f, 0x8f, 0x8a], 1),
+        (VarianteMaquete::Esboco, [0x1d, 0x2a, 0x2d], 2),
     ] {
         let img = desenhar_maquete(&mut r, &camera, variante, w, h);
         let ids = r.ler_imagem_id().unwrap();
+        let y = h / 2;
         // Na linha do meio: o primeiro e o último pixel do objeto são a borda contra o fundo.
-        let esq = (0..w).find(|x| ids.id_em(*x, h / 2) != 0).unwrap();
-        let dir = (0..w).rev().find(|x| ids.id_em(*x, h / 2) != 0).unwrap();
-        assert_eq!(pixel(&img, esq, h / 2), silhueta, "{variante:?} esquerda");
-        assert_eq!(pixel(&img, dir, h / 2), silhueta, "{variante:?} direita");
-        // E o traço tem 2 px: o pixel de fundo vizinho também é silhueta, o seguinte não.
-        assert_eq!(pixel(&img, esq - 1, h / 2), silhueta, "{variante:?} fora");
+        let esq = (0..w).find(|x| ids.id_em(*x, y) != 0).unwrap();
+        let dir = (0..w).rev().find(|x| ids.id_em(*x, y) != 0).unwrap();
+        assert_eq!(pixel(&img, esq, y), silhueta, "{variante:?} esquerda");
+        assert_eq!(pixel(&img, dir, y), silhueta, "{variante:?} direita");
+        // Do lado do fundo: 1 px de silhueta, o seguinte (esq - 2) já é fundo.
+        assert_eq!(pixel(&img, esq - 1, y), silhueta, "{variante:?} fora");
         assert_eq!(
-            pixel(&img, esq - 3, h / 2),
+            pixel(&img, esq - 2, y),
             FUNDO_MAQUETE,
-            "{variante:?} fundo"
+            "{variante:?}: o 2º pixel de fora é fundo"
+        );
+        // Do lado do objeto: 1 px de silhueta (a borda); o Esboço tem mais um (`esq + 1`).
+        for k in 0..=3 {
+            let p = pixel(&img, esq + k, y);
+            assert_eq!(
+                p == silhueta,
+                k < do_lado_do_objeto,
+                "{variante:?}: pixel esq + {k} = {p:?}"
+            );
+            let q = pixel(&img, dir - k, y);
+            assert_eq!(
+                q == silhueta,
+                k < do_lado_do_objeto,
+                "{variante:?}: pixel dir - {k} = {q:?}"
+            );
+        }
+        assert_eq!(
+            pixel(&img, dir + 1, y),
+            silhueta,
+            "{variante:?} fora, direita"
+        );
+        assert_eq!(
+            pixel(&img, dir + 2, y),
+            FUNDO_MAQUETE,
+            "{variante:?} fundo, direita"
         );
     }
+}
+
+/// Brilho de um pixel (soma dos canais).
+fn brilho(p: [u8; 3]) -> u32 {
+    p.iter().map(|c| u32::from(*c)).sum()
+}
+
+#[test]
+fn maquete_na_isometrica_a_frente_e_mais_clara_que_o_topo_que_e_mais_clara_que_o_lado() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(caixa_unica(MDF_BRANCO), [0.0; 3]);
+    let camera = camera_em([0.0; 3], 45.0, ELEVACAO_ISO);
+    let (w, h) = (400, 300);
+    let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+    let no_centro = |c: [f64; 3]| {
+        let (x, y, _) = camera.projetar(c, f64::from(w), f64::from(h)).unwrap();
+        pixel(&img, x as u32, y as u32)
+    };
+    let frente = no_centro([0.0, -500.0, 0.0]);
+    let topo = no_centro([0.0, 0.0, 500.0]);
+    let lado = no_centro([500.0, 0.0, 0.0]);
+    assert!(
+        brilho(frente) > brilho(topo),
+        "frente {frente:?}, topo {topo:?}"
+    );
+    assert!(brilho(topo) > brilho(lado), "topo {topo:?}, lado {lado:?}");
+    // E são exatamente os degraus 1,00, 0,94 e 0,88 da tabela de referência.
+    assert_eq!(frente, tom(MDF_BRANCO, TONS[0]));
+    assert_eq!(topo, tom(MDF_BRANCO, TONS[1]));
+    assert_eq!(lado, tom(MDF_BRANCO, TONS[2]));
+}
+
+#[test]
+fn maquete_a_face_por_baixo_usa_o_degrau_0_84() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(caixa_unica(MDF_BRANCO), [0.0; 3]);
+    // Câmera abaixo do piso da caixa: a face visível do meio é a de baixo (limite vindo do
+    // uniforme).
+    let camera = camera_em([0.0; 3], 45.0, -ELEVACAO_ISO);
+    let (w, h) = (400, 300);
+    let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+    let (x, y, _) = camera
+        .projetar([0.0, 0.0, -500.0], f64::from(w), f64::from(h))
+        .unwrap();
+    assert_eq!(pixel(&img, x as u32, y as u32), tom(MDF_BRANCO, TONS[3]));
 }
 
 #[test]
@@ -595,9 +671,17 @@ fn maquete_variantes_usam_as_cores_da_especificacao() {
         .unwrap();
     let (tx, ty) = (topo.0 as u32, topo.1 as u32);
     let colorida = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
-    assert_eq!(pixel(&colorida, tx, ty), tom(cor, 1.0));
+    // O topo é o degrau do meio (0,94); a frente é a mais iluminada (1,00).
+    assert_eq!(pixel(&colorida, tx, ty), tom(cor, TONS[1]));
+    let frente_c = camera
+        .projetar([0.0, -500.0, 0.0], f64::from(w), f64::from(h))
+        .unwrap();
+    assert_eq!(
+        pixel(&colorida, frente_c.0 as u32, frente_c.1 as u32),
+        tom(cor, TONS[0])
+    );
     let branca = desenhar_maquete(&mut r, &camera, VarianteMaquete::Branca, w, h);
-    assert_eq!(pixel(&branca, tx, ty), [255, 255, 255]);
+    assert_eq!(pixel(&branca, tx, ty), tom([255, 255, 255, 255], TONS[1]));
     let esboco = desenhar_maquete(&mut r, &camera, VarianteMaquete::Esboco, w, h);
     // No Esboço todas as faces têm a mesma cor de papel (sem tons).
     let frente = camera
@@ -715,14 +799,108 @@ fn modos_antigos_continuam_com_fundo_proprio_e_maquete_aceita_o_fundo_creme() {
 }
 
 #[test]
+fn camera_isometrica_enquadra_a_caixa() {
+    let caixa = Caixa3::de_pontos([[0.0, 0.0, 0.0], [3000.0, 600.0, 2400.0]]);
+    let camera = camera_isometrica(&caixa, 4.0 / 3.0);
+    for p in caixa.cantos() {
+        let (x, y, z) = camera.projetar(p, 320.0, 240.0).unwrap();
+        assert!(
+            (0.0..=320.0).contains(&x) && (0.0..=240.0).contains(&y),
+            "{x} {y}"
+        );
+        assert!((0.0..=1.0).contains(&z));
+    }
+}
+
+/// Um projeto pequeno (sem o `editor`): um móvel com duas chapas, uma deitada e uma de pé.
+fn projeto_de_teste() -> modelo::Projeto {
+    use modelo::{
+        Ambiente, Chapa, Fitas, Material, Medida, Movel, Origem, Papel, Projeto, TipoMaterial, Veio,
+    };
+    let mm = |v: i32| Medida::de_decimos(v * 10);
+    let mut projeto = Projeto::novo("Teste");
+    projeto
+        .transacao("Montar", |tx| {
+            let material = tx.inserir(Material {
+                nome: "MDF".into(),
+                codigo: "MDF".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Chapa {
+                    espessura: mm(18),
+                    comprimento: mm(2750),
+                    largura: mm(1850),
+                    tem_veio: false,
+                    refilo: mm(0),
+                },
+                cor: Some([200, 160, 110]),
+                textura: None,
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let movel = tx.inserir(Movel {
+                ambiente,
+                nome: "Móvel".into(),
+                posicao: Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+            });
+            let de_pe = Transformacao {
+                translacao: [0.0; 3],
+                rotacao: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+            };
+            for (c, l, posicao) in [(800, 500, Transformacao::identidade()), (800, 600, de_pe)] {
+                tx.inserir(Chapa {
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel: Papel::Outro("Teste".into()),
+                    comprimento: mm(c),
+                    largura: mm(l),
+                    espessura: mm(18),
+                    material,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("montar");
+    projeto
+}
+
+#[test]
 fn miniatura_320_por_240_em_maquete_colorida_com_o_fundo_de_miniatura() {
     let (_guarda, device, queue) = precisa_de_gpu!();
-    let projeto = editor::exemplo::projeto_de_exemplo();
+    let projeto = projeto_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
     // Uma cena anterior no renderizador é restaurada depois da miniatura.
     let (cena, camera) = cena_de_teste();
     r.definir_cena(cena, camera.alvo);
+    // O quadro da janela, antes da miniatura: 800 × 600, com um pixel de objeto qualquer.
+    r.desenhar(&camera, &OpcoesDesenho::default(), 800, 600);
+    let imagem_id_antes = r.ler_imagem_id().unwrap();
+    let (px, py) = (0..800)
+        .flat_map(|x| (0..600).map(move |y| (x, y)))
+        .find(|(x, y)| imagem_id_antes.id_em(*x, *y) != 0)
+        .unwrap();
+    let id_antes = r.ler_id_em(px, py);
+    assert_ne!(id_antes, 0);
     let img = r.desenhar_miniatura(&projeto, 320, 240);
+    // Sem redesenhar: o tamanho e a imagem de id são os do quadro da janela, e não os da
+    // miniatura (que uma leitura de clique logo depois pegaria por engano).
+    assert_eq!(r.tamanho(), Some((800, 600)));
+    assert_eq!(r.ler_id_em(px, py), id_antes);
+    assert_eq!(r.ler_imagem_id().unwrap(), imagem_id_antes);
     assert_eq!((img.largura, img.altura), (320, 240));
     assert_eq!(pixel(&img, 0, 0), FUNDO_MINIATURA);
     let objeto = img
@@ -749,138 +927,4 @@ fn miniatura_320_por_240_em_maquete_colorida_com_o_fundo_de_miniatura() {
             .chunks_exact(4)
             .all(|p| p[0..3] == FUNDO_MINIATURA)
     );
-}
-
-#[test]
-fn camera_isometrica_enquadra_a_caixa() {
-    let caixa = Caixa3::de_pontos([[0.0, 0.0, 0.0], [3000.0, 600.0, 2400.0]]);
-    let camera = camera_isometrica(&caixa, 4.0 / 3.0);
-    for p in caixa.cantos() {
-        let (x, y, z) = camera.projetar(p, 320.0, 240.0).unwrap();
-        assert!(
-            (0.0..=320.0).contains(&x) && (0.0..=240.0).contains(&y),
-            "{x} {y}"
-        );
-        assert!((0.0..=1.0).contains(&z));
-    }
-}
-
-/// Imagens de comparação com a tela de design: a cozinha de exemplo nas três variantes do
-/// Maquete e a miniatura. Vão sempre para `target/imagens-maquete/`; com
-/// `AXIORDOS_GRAVAR_IMAGENS_DOCS=1` vão também para `docs/imagens/` (os arquivos de lá foram
-/// recomprimidos depois, sem mudar os pixels).
-#[test]
-fn imagens_de_comparacao_da_cozinha_de_exemplo() {
-    let (_guarda, device, queue) = precisa_de_gpu!();
-    let projeto = editor::exemplo::projeto_de_exemplo();
-    let cena = Arc::new(CenaVista::montar(&projeto, &Default::default()));
-    let (w, h) = (960, 600);
-    let camera = camera_isometrica_para(
-        cena.objetos
-            .iter()
-            .flat_map(|o| o.malha.posicoes.iter().copied()),
-        f64::from(w) / f64::from(h),
-    );
-    let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena, camera.alvo);
-
-    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut pastas = vec![raiz.join("target/imagens-maquete")];
-    if std::env::var("AXIORDOS_GRAVAR_IMAGENS_DOCS").is_ok_and(|v| v == "1") {
-        pastas.push(raiz.join("docs/imagens"));
-    }
-    for pasta in &pastas {
-        std::fs::create_dir_all(pasta).unwrap();
-    }
-    let mut cores_por_variante = Vec::new();
-    for (variante, nome) in [
-        (VarianteMaquete::Colorida, "maquete-colorida"),
-        (VarianteMaquete::Branca, "maquete-branca"),
-        (VarianteMaquete::Esboco, "maquete-esboco"),
-    ] {
-        let img = desenhar_maquete(&mut r, &camera, variante, w, h);
-        let distintas: std::collections::BTreeSet<[u8; 3]> = img
-            .dados
-            .chunks_exact(4)
-            .map(|p| [p[0], p[1], p[2]])
-            .collect();
-        cores_por_variante.push((variante, distintas.len()));
-        // A imagem tem o fundo, faces e traço: bem mais que uma cor, e bem menos que uma
-        // foto (sem textura nem luz contínua).
-        assert!(
-            (3..200).contains(&distintas.len()),
-            "{variante:?}: {} cores",
-            distintas.len()
-        );
-        for pasta in &pastas {
-            std::fs::write(
-                pasta.join(format!("{nome}.png")),
-                png_sem_compressao(img.largura, img.altura, &img.dados),
-            )
-            .unwrap();
-        }
-    }
-    let mini = r.desenhar_miniatura(&projeto, 320, 240);
-    for pasta in &pastas {
-        std::fs::write(
-            pasta.join("miniatura-cozinha.png"),
-            png_sem_compressao(mini.largura, mini.altura, &mini.dados),
-        )
-        .unwrap();
-    }
-}
-
-/// PNG RGBA de 8 bits sem compressão (blocos "stored" do deflate): o suficiente para os
-/// testes gravarem imagens sem uma dependência nova.
-fn png_sem_compressao(largura: u32, altura: u32, rgba: &[u8]) -> Vec<u8> {
-    fn crc32(partes: &[&[u8]]) -> u32 {
-        let mut crc = 0xffff_ffffu32;
-        for parte in partes {
-            for b in *parte {
-                crc ^= u32::from(*b);
-                for _ in 0..8 {
-                    crc = if crc & 1 != 0 {
-                        (crc >> 1) ^ 0xedb8_8320
-                    } else {
-                        crc >> 1
-                    };
-                }
-            }
-        }
-        !crc
-    }
-    fn bloco(saida: &mut Vec<u8>, tipo: &[u8; 4], dados: &[u8]) {
-        saida.extend_from_slice(&(dados.len() as u32).to_be_bytes());
-        saida.extend_from_slice(tipo);
-        saida.extend_from_slice(dados);
-        saida.extend_from_slice(&crc32(&[tipo, dados]).to_be_bytes());
-    }
-    let mut cru = Vec::with_capacity(((largura * 4 + 1) * altura) as usize);
-    for linha in rgba.chunks_exact((largura * 4) as usize) {
-        cru.push(0); // filtro "nenhum"
-        cru.extend_from_slice(linha);
-    }
-    let mut zlib = vec![0x78, 0x01];
-    let mut pedacos = cru.chunks(65_535).peekable();
-    while let Some(p) = pedacos.next() {
-        zlib.push(u8::from(pedacos.peek().is_none()));
-        zlib.extend_from_slice(&(p.len() as u16).to_le_bytes());
-        zlib.extend_from_slice(&(!(p.len() as u16)).to_le_bytes());
-        zlib.extend_from_slice(p);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for x in &cru {
-        a = (a + u32::from(*x)) % 65_521;
-        b = (b + a) % 65_521;
-    }
-    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&largura.to_be_bytes());
-    ihdr.extend_from_slice(&altura.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    bloco(&mut png, b"IHDR", &ihdr);
-    bloco(&mut png, b"IDAT", &zlib);
-    bloco(&mut png, b"IEND", &[]);
-    png
 }

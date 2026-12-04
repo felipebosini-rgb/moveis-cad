@@ -122,3 +122,118 @@ fn projeto_vazio_nao_tem_estrutura() {
     let p = modelo::Projeto::novo("vazio");
     assert!(estrutura(&p, &Selecao::default()).is_empty());
 }
+
+mod agrupamento {
+    use editor::bandejas::chapas_do_selecionado;
+    use editor::{Item, Selecao};
+    use modelo::{
+        Ambiente, Chapa, Fitas, Id, Material, Medida, Movel, Origem, Papel, Projeto, TipoMaterial,
+        Transformacao, Veio,
+    };
+
+    fn mm(v: i32) -> Medida {
+        Medida::de_decimos(v * 10)
+    }
+
+    fn material(nome: &str, espessura: i32) -> Material {
+        Material {
+            nome: nome.into(),
+            codigo: nome.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: mm(espessura),
+                comprimento: mm(2750),
+                largura: mm(1850),
+                tem_veio: false,
+                refilo: mm(0),
+            },
+            cor: None,
+            textura: None,
+        }
+    }
+
+    fn chapa(
+        movel: Id<Movel>,
+        material: Id<Material>,
+        papel: Papel,
+        c: i32,
+        l: i32,
+        e: i32,
+    ) -> Chapa {
+        Chapa {
+            movel,
+            nome: None,
+            origem: Origem::Manual,
+            papel,
+            comprimento: mm(c),
+            largura: mm(l),
+            espessura: mm(e),
+            material,
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: vec![],
+            posicao: Transformacao::identidade(),
+            etiquetas: vec![],
+        }
+    }
+
+    #[test]
+    fn linhas_separam_material_e_espessura_e_juntam_as_laterais() {
+        let mut p = Projeto::novo("Teste");
+        let (movel, _) = p
+            .transacao("Montar", |tx| {
+                let mdf = tx.inserir(material("MDF Branco", 18));
+                let madeirado = tx.inserir(material("MDF Madeirado", 18));
+                let fino = tx.inserir(material("MDF Branco 6", 6));
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Armário".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                });
+                // Duas laterais (esquerda e direita) iguais: uma linha "Lateral" com 2.
+                tx.inserir(chapa(movel, mdf, Papel::LateralEsquerda, 720, 560, 18));
+                tx.inserir(chapa(movel, mdf, Papel::LateralDireita, 720, 560, 18));
+                // Mesmo nome e corte, material diferente: outra linha.
+                tx.inserir(chapa(movel, mdf, Papel::Porta, 700, 396, 18));
+                tx.inserir(chapa(movel, madeirado, Papel::Porta, 700, 396, 18));
+                // Mesmo nome, corte e material, espessura diferente: outra linha, com a
+                // espessura no rótulo (o corpo é de 18 mm). Medidas giradas somam.
+                tx.inserir(chapa(movel, fino, Papel::Fundo, 700, 396, 6));
+                tx.inserir(chapa(movel, fino, Papel::Fundo, 396, 700, 6));
+                Ok(movel)
+            })
+            .unwrap();
+        let mut s = Selecao::default();
+        s.selecionar_so(Item::Movel(movel));
+        let linhas = chapas_do_selecionado(&p, &s);
+        let total: usize = linhas.iter().map(|l| l.quantidade).sum();
+        assert_eq!(total, 6);
+        assert_eq!(linhas.len(), 4, "{linhas:#?}");
+
+        let lateral = linhas.iter().find(|l| l.nome == "Lateral").unwrap();
+        assert_eq!(lateral.quantidade, 2);
+        assert_eq!(lateral.rotulo(), "Lateral");
+
+        let portas: Vec<_> = linhas.iter().filter(|l| l.nome == "Porta").collect();
+        assert_eq!(portas.len(), 2, "uma linha por material");
+        assert!(portas.iter().all(|l| l.quantidade == 1));
+        let materiais: Vec<_> = portas.iter().map(|l| l.material.as_str()).collect();
+        assert!(materiais.contains(&"MDF Branco") && materiais.contains(&"MDF Madeirado"));
+
+        let fundo = linhas.iter().find(|l| l.nome == "Fundo").unwrap();
+        assert_eq!(fundo.quantidade, 2);
+        assert_eq!((fundo.comprimento_mm, fundo.largura_mm), (700.0, 396.0));
+        assert_eq!(fundo.rotulo(), "Fundo 6 mm");
+    }
+}

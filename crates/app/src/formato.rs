@@ -1,7 +1,7 @@
 //! Textos da interface: medidas em milímetros no jeito brasileiro (ponto nos milhares,
 //! vírgula nos decimais) e as legendas das ferramentas.
 
-use editor::Ferramenta;
+use editor::{EsquemaMouse, Ferramenta};
 
 /// Medida em mm para a tela: `1164` → `1.164`, `582,5` → `582,5`, `18` → `18`. Mostra no
 /// máximo um decimal.
@@ -45,7 +45,9 @@ pub struct InfoFerramenta {
     pub medida: &'static str,
 }
 
-pub fn info(ferramenta: Ferramenta) -> InfoFerramenta {
+/// As dicas das ferramentas de câmera dependem do esquema de mouse escolhido (o botão do
+/// meio orbita no SketchUp, mas desloca no Promob e no AutoCAD).
+pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
     match ferramenta {
         Ferramenta::Selecionar => InfoFerramenta {
             id: "selecionar",
@@ -62,20 +64,38 @@ pub fn info(ferramenta: Ferramenta) -> InfoFerramenta {
         Ferramenta::Orbitar => InfoFerramenta {
             id: "orbitar",
             nome: "Orbitar",
-            dica: "Arraste para girar a câmera em volta do modelo. O botão do meio também orbita.",
+            dica: match esquema {
+                EsquemaMouse::SketchUp => {
+                    "Arraste para girar a câmera em volta do modelo. O botão do meio também orbita."
+                }
+                EsquemaMouse::Promob => {
+                    "Arraste para girar a câmera em volta do modelo. O botão do meio com o esquerdo também orbita."
+                }
+                EsquemaMouse::AutoCad => {
+                    "Arraste para girar a câmera em volta do modelo. Shift com o botão do meio também orbita."
+                }
+            },
             medida: "Medidas",
         },
         Ferramenta::Panoramica => InfoFerramenta {
             id: "panoramica",
             nome: "Panorâmica",
-            dica: "Arraste para deslocar a vista. Shift com o botão do meio também.",
+            dica: match esquema {
+                EsquemaMouse::SketchUp => {
+                    "Arraste para deslocar a vista. Shift com o botão do meio também."
+                }
+                EsquemaMouse::Promob | EsquemaMouse::AutoCad => {
+                    "Arraste para deslocar a vista. O botão do meio também desloca."
+                }
+            },
             medida: "Medidas",
         },
         Ferramenta::Zoom => InfoFerramenta {
             id: "zoom",
             nome: "Zoom",
             dica: "Arraste para cima para aproximar e para baixo para afastar. A roda também aproxima.",
-            medida: "Campo de visão",
+            // A caixa de medida só vale para a fita; com ela desabilitada o rótulo fica neutro.
+            medida: "Medidas",
         },
     }
 }
@@ -115,6 +135,44 @@ mod testes {
     }
 
     #[test]
+    fn dicas_de_camera_seguem_o_esquema_de_mouse() {
+        let dica = |f, e| info(f, e).dica;
+        // O que cada esquema promete tem de ser o que o esquema faz (editor::mouse).
+        assert!(
+            dica(Ferramenta::Orbitar, EsquemaMouse::SketchUp)
+                .contains("botão do meio também orbita")
+        );
+        assert!(dica(Ferramenta::Orbitar, EsquemaMouse::Promob).contains("meio com o esquerdo"));
+        assert!(
+            dica(Ferramenta::Orbitar, EsquemaMouse::AutoCad).contains("Shift com o botão do meio")
+        );
+        assert!(
+            dica(Ferramenta::Panoramica, EsquemaMouse::SketchUp)
+                .contains("Shift com o botão do meio")
+        );
+        for e in [EsquemaMouse::Promob, EsquemaMouse::AutoCad] {
+            assert!(dica(Ferramenta::Panoramica, e).contains("botão do meio também desloca"));
+            assert!(!dica(Ferramenta::Panoramica, e).contains("Shift"));
+        }
+    }
+
+    #[test]
+    fn so_a_fita_tem_rotulo_de_medida_proprio() {
+        for f in [
+            Ferramenta::Selecionar,
+            Ferramenta::Orbitar,
+            Ferramenta::Panoramica,
+            Ferramenta::Zoom,
+        ] {
+            assert_eq!(info(f, EsquemaMouse::SketchUp).medida, "Medidas", "{f:?}");
+        }
+        assert_eq!(
+            info(Ferramenta::FitaMetrica, EsquemaMouse::SketchUp).medida,
+            "Comprimento"
+        );
+    }
+
+    #[test]
     fn todas_as_ferramentas_tem_identificador_que_volta() {
         for f in [
             Ferramenta::Selecionar,
@@ -123,7 +181,10 @@ mod testes {
             Ferramenta::Panoramica,
             Ferramenta::Zoom,
         ] {
-            assert_eq!(ferramenta_do_id(info(f).id), Some(f));
+            assert_eq!(
+                ferramenta_do_id(info(f, EsquemaMouse::SketchUp).id),
+                Some(f)
+            );
         }
         assert_eq!(ferramenta_do_id("parede"), None);
     }

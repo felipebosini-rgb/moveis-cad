@@ -14,3 +14,7 @@ vista3d.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+# Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).
+pollster.workspace = true

@@ -636,3 +636,31 @@ fn trocar_de_ferramenta_de_camera_para_fita_e_de_volta() {
     s.definir_ferramenta(Ferramenta::FitaMetrica);
     assert!(s.status().contains("ponto inicial"));
 }
+
+#[test]
+fn mensagem_da_sessao_some_ao_trocar_de_ferramenta_e_a_dica_volta_ao_rodape() {
+    let mut s = sessao();
+    // Uma mensagem (aqui a de "Importado"/"Desfeito") vale só até a próxima troca.
+    s.definir_mensagem("Medida: 560,3 mm");
+    assert_eq!(s.status(), "Medida: 560,3 mm");
+    s.definir_ferramenta(Ferramenta::Orbitar);
+    assert_eq!(s.status(), "", "a mensagem velha não pode ficar no rodapé");
+
+    // Esc que volta de uma ferramenta de câmera para Selecionar.
+    s.definir_mensagem("Desfeito: mover");
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.status(), "");
+
+    // Esc que sai da fita (depois de uma medida, que deixa mensagem).
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.definir_mensagem("Medida: 1.200 mm");
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.status(), "");
+
+    // Esc que só limpa a seleção não apaga a mensagem (a ferramenta não mudou).
+    s.definir_mensagem("Importado: x.glb");
+    s.tecla_esc();
+    assert_eq!(s.status(), "Importado: x.glb");
+}

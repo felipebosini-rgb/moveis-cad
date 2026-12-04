@@ -37,7 +37,7 @@ Hoje o `fs_cor` (`crates/vista3d/src/shader.wgsl`) calcula o brilho de forma con
 | Por baixo | `n.z < -0,5` (vence as outras) | 0,84 |
 
 - Faces paralelas recebem sempre o mesmo tom. Por isso uma caixa mostra no máximo três tons ao mesmo tempo.
-- A luz é a mesma de hoje (`[-0.45, -0.6, 0.8]`), presa à cena e não à câmera. Assim, girar a vista não faz os tons piscarem.
+- O Maquete usa uma luz própria, presa à cena e não à câmera: `normalize([-0.15, -0.85, 0.50])` (constante `LUZ_MAQUETE` em `maquete.rs`). Assim, girar a vista não faz os tons piscarem, e a frente (−Y) fica no degrau 1,00, o topo no 0,94, os lados no 0,88 e a face por baixo no 0,84, como na tabela "Cores de referência" da tela de design. Os outros quatro modos continuam com a luz de antes (`[-0.45, -0.6, 0.8]`). **Decisão do Felipe (4/12/2026): a frente é a face mais clara.** A primeira versão da especificação mantinha a luz de hoje, o que deixava o topo no degrau mais claro e a frente 0,003 abaixo do limite.
 - Os fatores ficam perto de 1, para a cor do material continuar reconhecível. O MDF branco fica branco, e não cinza.
 
 ### 2. Traço
@@ -45,7 +45,7 @@ Hoje o `fs_cor` (`crates/vista3d/src/shader.wgsl`) calcula o brilho de forma con
 | Linha | Quando | Espessura (tela 1080p) | Cor |
 |---|---|---|---|
 | Aresta de vinco | ângulo entre faces ≥ `ANGULO_ARESTA_GRAUS` (30°), a mesma regra de hoje | 1 px | cor da face escurecida para 55% |
-| Silhueta | borda entre um objeto e outro objeto ou o fundo, tirada da imagem de id | 2 px | `#4a443b` |
+| Silhueta | borda entre um objeto e outro objeto ou o fundo, tirada da imagem de id | 2 px (3 px no Esboço) | `#4a443b` |
 | Aresta de porta e gaveta | divisão entre frentes vizinhas | 1 px | igual à aresta de vinco |
 
 - O traço da aresta acompanha a cor da face, e não usa o `COR_ARESTA` fixo (`[38, 38, 46]`). Fica escuro no granito e suave no MDF branco. Isso dá o aspecto de "desenho".
@@ -125,19 +125,34 @@ Decisões tomadas ao implementar, para quem for mexer depois:
   que usa a aresta; o shader a escurece para 55% (Colorida) ou troca pela cor fixa da
   variante. As linhas de anotação (fita métrica) têm alfa 0 nessa cor e nunca são recoloridas.
 - **Espessuras.** A linha de GPU tem sempre 1 px: o traço do Esboço fica em 1 px (a
-  especificação pede 1,5 px) e só a silhueta engrossa (raio de 1,5 px no Esboço, 1 px nas
-  outras, que dá 3 px e 2 px). Ela cresce com a altura da imagem acima de 1080 linhas.
+  especificação pede 1,5 px) e só a silhueta engrossa. O raio da silhueta é assimétrico, um
+  para cada lado da borda (o lado do grupo maior, o "objeto", e o lado do menor, o fundo):
+  Colorida e Branca usam 1 px e 1 px (silhueta de 2 px), o Esboço usa 2 px e 1 px (3 px). Um
+  raio único de 1,5 px não serve: com o teste de distância do shader ele só acrescentaria as
+  diagonais, e uma borda alinhada aos eixos sairia com 2 px, igual às outras variantes. Os
+  raios crescem com a altura da imagem acima de 1080 linhas. Constantes `RAIO_SILHUETA_*` em
+  `maquete.rs`; o teste `maquete_pixel_da_borda_contra_o_fundo_e_a_silhueta` confere pixel a
+  pixel.
 - **Piso e paredes** das variantes ainda não existem na cena (só há chapas e decorações), então
   a tabela de piso e parede não foi implementada.
-- **Tons.** Os limites seguem a tabela da regra 1. Na vista isométrica do editor (olho em
-  +X, −Y, +Z) o topo cai no degrau 1,00, a frente (−Y) no 0,94 e o lado (+X) no 0,88; na
-  tabela de referência da tela de design a frente é a mais clara. Para trocar é só mudar o
-  limite `LIMITE_ILUMINADA` (hoje 0,55; a frente tem difusa 0,547).
+- **Tons.** Os limites seguem a tabela da regra 1 e **vêm do uniforme**: o shader lê
+  `limites.x` (`LIMITE_ILUMINADA`), `limites.y` (`LIMITE_CONTRA_A_LUZ`) e `limites.z`
+  (`LIMITE_POR_BAIXO`), preenchidos a partir das constantes de `maquete.rs`, e a direção da
+  luz do Maquete vem de `luz_maquete` (`LUZ_MAQUETE`). Trocar uma constante muda o shader e o
+  teste puro `indice_do_tom` juntos; um teste de unidade confere que o ramo Maquete do shader
+  não tem esses números escritos à mão. Com a luz própria do Maquete, na isométrica do editor
+  (olho em +X, −Y, +Z) a frente (−Y) fica no degrau 1,00 (difusa 0,85), o topo no 0,94 (0,50)
+  e o lado (+X) no 0,88, e as folgas até os limites são largas (a menor é 0,05), então girar um
+  móvel poucos graus não faz o tom pular de degrau.
 - **Fundo.** `OpcoesDesenho::fundo` continua valendo em todos os modos (o padrão do pacote
   segue o cinza antigo, os testes dos outros modos não mudaram). O programa passa o creme
   `#f7f2e9`; `desenhar_miniatura` usa `#e2dacb`.
 - **Miniatura.** `Renderizador::desenhar_miniatura(projeto, largura, altura)` usa câmera
-  paralela isométrica enquadrando os vértices da cena, e devolve a cena anterior ao
-  renderizador. Imagens de comparação: `docs/imagens/maquete-*.png` e `miniatura-cozinha.png`,
-  geradas pelo teste `imagens_de_comparacao_da_cozinha_de_exemplo` (com
-  `AXIORDOS_GRAVAR_IMAGENS_DOCS=1`; os arquivos em `docs/imagens/` foram recomprimidos).
+  paralela isométrica enquadrando os vértices da cena, e devolve ao renderizador a cena e os
+  alvos do quadro anterior (textura de cor, imagem de id e tamanho): logo depois da miniatura,
+  `tamanho()` e `ler_id_em` valem para o último quadro da janela. Imagens de comparação:
+  `docs/imagens/maquete-*.png` e `miniatura-cozinha.png`, geradas pelo teste
+  `imagens_de_comparacao_da_cozinha_de_exemplo` (em `crates/editor/tests/imagens_maquete.rs`,
+  porque o projeto de exemplo é do `editor`; assim o `vista3d` não precisa depender dele nem
+  nos testes). Com `AXIORDOS_GRAVAR_IMAGENS_DOCS=1` o teste também grava em `docs/imagens/`;
+  os arquivos de lá foram recomprimidos sem perda (paleta de cores).

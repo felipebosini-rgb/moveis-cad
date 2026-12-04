@@ -242,7 +242,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     let chapas: Vec<ChapaUi> = linhas
         .iter()
         .map(|l| ChapaUi {
-            nome: l.nome.as_str().into(),
+            nome: l.rotulo().into(),
             quantidade: l.quantidade.to_string().into(),
             medida: format!(
                 "{} × {}",
@@ -269,8 +269,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
 /// Espelha o estado da sessão nas propriedades da janela.
 fn sincronizar(app: &Janela, e: &mut Estado) {
     let s = &e.projeto.sessao;
-    let info = formato::info(s.ferramenta());
-    app.set_status(s.status().into());
+    let info = formato::info(s.ferramenta(), s.esquema());
     app.set_ferramenta_id(info.id.into());
     app.set_ferramenta_nome(info.nome.into());
     // A dica do rodapé: a mensagem em andamento (a fita fala o que fazer a seguir; uma
@@ -455,6 +454,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
 }
 
 /// O que uma tecla de atalho da barra de ferramentas pede.
+#[derive(Debug, PartialEq)]
 enum Atalho {
     Ferramenta(Ferramenta),
     EnquadrarTudo,
@@ -472,14 +472,19 @@ fn atalho_de_ferramenta(e: &Estado, texto: &str, ctrl: bool, shift: bool) -> Opt
     if digitando {
         return None;
     }
+    atalho_da_letra(texto, shift)
+}
+
+/// A letra (ou o Espaço) de um atalho. Quem decide entre Zoom e Zoom extensões é o Shift, e
+/// não a caixa da letra: com Caps Lock ligado o texto é "Z" sem Shift, e isso é Zoom.
+fn atalho_da_letra(texto: &str, shift: bool) -> Option<Atalho> {
     Some(match texto {
         " " => Atalho::Ferramenta(Ferramenta::Selecionar),
         "t" | "T" => Atalho::Ferramenta(Ferramenta::FitaMetrica),
         "o" | "O" => Atalho::Ferramenta(Ferramenta::Orbitar),
         "h" | "H" => Atalho::Ferramenta(Ferramenta::Panoramica),
-        "Z" => Atalho::EnquadrarTudo,
-        "z" if shift => Atalho::EnquadrarTudo,
-        "z" => Atalho::Ferramenta(Ferramenta::Zoom),
+        "z" | "Z" if shift => Atalho::EnquadrarTudo,
+        "z" | "Z" => Atalho::Ferramenta(Ferramenta::Zoom),
         _ => return None,
     })
 }
@@ -843,7 +848,9 @@ fn main() {
         if let Some(caminho) = &e.arquivo_de_configuracao
             && let Err(erro) = configuracao_disco::gravar(caminho, &configuracao)
         {
-            app.set_status(format!("Não foi possível gravar a configuração: {erro}").into());
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
         }
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);
@@ -939,4 +946,22 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn caps_lock_nao_troca_o_zoom_pelo_zoom_extensoes() {
+        let zoom = Some(Atalho::Ferramenta(Ferramenta::Zoom));
+        let extensoes = Some(Atalho::EnquadrarTudo);
+        assert_eq!(atalho_da_letra("z", false), zoom);
+        // Caps Lock: letra maiúscula sem Shift.
+        assert_eq!(atalho_da_letra("Z", false), zoom);
+        // Shift+Z (maiúscula com Shift) e Shift+Z com Caps Lock (minúscula com Shift).
+        assert_eq!(atalho_da_letra("Z", true), extensoes);
+        assert_eq!(atalho_da_letra("z", true), extensoes);
+        assert_eq!(atalho_da_letra("q", false), None);
+    }
 }

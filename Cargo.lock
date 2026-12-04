@@ -1215,6 +1215,7 @@ dependencies = [
  "chapas",
  "importador",
  "modelo",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
  "sha2",
@@ -5096,7 +5097,6 @@ name = "vista3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "editor",
  "importador",
  "modelo",
  "pollster 0.4.0",

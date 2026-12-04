@@ -46,7 +46,6 @@ export component Janela inherits Window {
 
     // ---- estado vindo do Rust
     in property <image> textura;
-    in property <string> status;
     in-out property <string> medida-texto;
     // 0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4/5/6 Maquete
     // (colorida, branca, esboço).
@@ -900,12 +899,13 @@ export component Janela inherits Window {
                             cor-texto: Paleta.ambar-texto;
                         }
                     }
-                    // Variantes do Maquete (só quando o modo está ligado).
+                    // Variantes do Maquete (só quando o modo está ligado). Na vista estreita (a
+                    // dividida) elas descem para uma segunda linha, para não cobrir as legendas.
                     if root.em-maquete: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
                         x: parent.width - self.width - 12px;
-                        y: 8px;
+                        y: parent.width < 760px ? 44px : 8px;
                         spacing: 4px;
                         Botao {
                             altura: 32px;

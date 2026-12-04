@@ -89,8 +89,8 @@ pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerra
 pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
 pub use erro::{Erro, TipoEsperado};
 pub use geometria::{
-    DefeitoPoligono, PontoPlanta, TOLERANCIA_POLIGONO, TOLERANCIA_ROTACAO, Transformacao,
-    area_poligono, perimetro_poligono, poligono_simples,
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
+    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
 };
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;

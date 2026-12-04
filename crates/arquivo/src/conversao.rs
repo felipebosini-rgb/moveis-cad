@@ -50,6 +50,9 @@ const TABELAS_NOVAS_V2: [&str; 4] = ["niveis", "comodos", "pisos", "forros"];
 /// - em cada ambiente acrescenta `"nivel": null` (o nível de elevação zero implícito);
 /// - passa `meta.versao_formato` do projeto para 2 (o do manifesto é atualizado pela cadeia).
 ///
+/// Exige `meta.versao_formato == 1` no projeto (o manifesto, por conversão em cadeia, já disse
+/// que é 1): se divergir ou faltar, manifesto e projeto discordam e a conversão falha.
+///
 /// Os desenhos não mudam (o conteúdo deles é texto opaco para o modelo). Falha, com um texto
 /// que diz o que faltou, se o JSON não tiver a forma de um projeto da versão 1.
 pub fn de_1_para_2(dados: &mut DadosJson) -> Result<(), String> {
@@ -60,6 +63,24 @@ pub fn de_1_para_2(dados: &mut DadosJson) -> Result<(), String> {
     // Confere tudo antes de mexer, para não deixar o JSON pela metade.
     if !projeto.get("meta").is_some_and(Value::is_object) {
         return Err("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON".into());
+    }
+    // O manifesto diz que o arquivo é da versão 1; o projeto precisa concordar.
+    match projeto["meta"]
+        .get("versao_formato")
+        .and_then(Value::as_u64)
+    {
+        Some(1) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 1, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 1, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
     }
     for tabela in TABELAS_NOVAS_V2 {
         if projeto.contains_key(tabela) {

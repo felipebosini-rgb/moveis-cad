@@ -321,6 +321,78 @@ fn conversao_real_falha_com_texto_claro_se_a_forma_nao_e_a_esperada() {
 }
 
 #[test]
+fn conversao_real_exige_versao_1_no_projeto() {
+    // Divergente (7), de outro tipo, ou ausente: manifesto e projeto discordam, sem mexer em nada.
+    let mut sem = projeto_v1_minimo();
+    sem["meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("versao_formato");
+    for (projeto, trecho) in [
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!(7);
+                p
+            },
+            "projeto.json diz versão 7",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!(2);
+                p
+            },
+            "projeto.json diz versão 2",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!("1");
+                p
+            },
+            "não tem meta.versao_formato",
+        ),
+        (sem, "não tem meta.versao_formato"),
+    ] {
+        let mut d = dados_v1(projeto);
+        let antes = d.clone();
+        let erro = real_1_para_2(&mut d).unwrap_err();
+        assert!(erro.contains("manifesto e projeto discordam"), "{erro}");
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(d, antes, "falhou antes de mexer");
+    }
+}
+
+#[test]
+fn pacote_v1_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(1);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    let mut projeto: Value = serde_json::from_slice(&entradas[1].bytes).unwrap();
+    for tabela in ["niveis", "comodos", "pisos", "forros"] {
+        projeto.as_object_mut().unwrap().remove(tabela);
+    }
+    projeto["meta"]["versao_formato"] = json!(7);
+    entradas[1].bytes = serde_json::to_vec(&projeto).unwrap();
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 1, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
+    }
+}
+
+#[test]
 fn conversao_real_que_falha_vira_erro_do_pacote() {
     let mut entradas = Pacote {
         manifesto: manifesto_fixo(),
@@ -339,6 +411,7 @@ fn conversao_real_que_falha_vira_erro_do_pacote() {
     for tabela in ["paredes", "niveis", "comodos", "pisos", "forros"] {
         projeto.as_object_mut().unwrap().remove(tabela);
     }
+    projeto["meta"]["versao_formato"] = json!(1);
     entradas[1].bytes = serde_json::to_vec(&projeto).unwrap();
     match Pacote::de_entradas(entradas, &Limites::default()) {
         Err(ErroPacote::ConversaoFalhou { de: 1, motivo }) => {

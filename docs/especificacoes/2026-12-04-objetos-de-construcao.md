@@ -50,18 +50,27 @@ o rótulo da marcenaria (rateio de custo), e o cômodo pode apontar para ele.
 | `fase` | `Fase` |
 
 **Forro** (`Forro`, tabela `forros`). Como o piso, mais `altura`: do piso do nível até a face de baixo do forro, mm,
-maior que zero e **não maior que o pé-direito efetivo do cômodo**. A validação roda no projeto inteiro: baixar o
-pé-direito do nível ou do cômodo abaixo de um forro existente também é recusado.
+maior que zero, e `espessura` (mm, não negativa). A regra é **`altura + espessura <= pé-direito efetivo do cômodo`**:
+o forro não pode atravessar a laje (altura igual ao pé-direito só serve com espessura zero). A validação roda no
+projeto inteiro: baixar o pé-direito do nível ou do cômodo abaixo de um forro existente também é recusado.
 
 ## Contorno (polígono)
 
 - Pontos em mm na planta; o último liga ao primeiro, sem repetir o primeiro no fim. Sentido horário ou anti-horário.
-- Pelo menos 3 pontos, todos finitos.
+- De 3 a `MAX_PONTOS_CONTORNO` = 5000 pontos, todos finitos. O teto existe porque a conferência de polígono simples
+  é quadrática e roda em toda transação; é recusado antes de rodá-la. Com a caixa envolvente por par de arestas como
+  pré-filtro, um círculo de 5000 pontos leva cerca de 21 ms em release (cerca de 280 ms em debug).
+- Coordenadas com `|x|` e `|y|` até `COORDENADA_MAXIMA` = 10⁹ mm (1.000 km). Acima disso o contorno é recusado
+  (`CoordenadaForaDoLimite`): os quadrados das conferências estourariam e produziriam NaN ou área infinita.
 - Nenhuma aresta de comprimento zero (pontos consecutivos iguais, contando do último ao primeiro).
 - Polígono simples: nenhuma aresta cruza ou toca outra que não seja vizinha; vizinhas só se encontram no vértice
   comum e não se sobrepõem em linha reta (dobrar de volta é recusado). Vértices colineares no meio de uma aresta são
   aceitos.
-- Área maior que zero.
+- Área finita e maior que zero. A área (fórmula do cadarço) e os cruzamentos são calculados com as coordenadas
+  relativas ao primeiro ponto, para não perder precisão longe da origem (UTM em mm). Distância não numérica conta
+  como toque.
+- Nas mensagens de erro os pontos são numerados a partir de 1; quando o último ponto repete o primeiro, a mensagem
+  diz isso e que o contorno já é fechado sozinho.
 - Tolerância das conferências: `TOLERANCIA_POLIGONO` = 0,001 mm (1 µm). Pontos mais próximos que isso são o mesmo
   ponto; um ponto a menos que isso de uma aresta está sobre ela.
 
@@ -84,7 +93,9 @@ No pacote `arquivo`, sobre o JSON do `projeto.json`, antes de o modelo ler:
 3. Em cada ambiente, `"nivel": null`.
 4. `meta.versao_formato` passa para 2 (o `manifesto.json` é atualizado pela cadeia).
 
-Falha com texto claro se faltar `meta`, uma das tabelas `ambientes`, `paredes` ou `aberturas`, se algum objeto delas
+Antes de mexer em qualquer coisa, exige `meta.versao_formato == 1` no `projeto.json` (o manifesto já disse que o
+arquivo é da versão 1): se divergir ou faltar, falha dizendo que manifesto e projeto discordam. Também falha com texto
+claro se faltar `meta`, uma das tabelas `ambientes`, `paredes` ou `aberturas`, se algum objeto delas
 não for um objeto JSON, ou se o arquivo já tiver uma das tabelas novas. O diário de recuperação não é convertido: um
 diário de outra versão do formato continua sendo guardado ao lado, intacto, e nunca aplicado. O exemplo
 `tests/dados/exemplo-v1.axarq` nunca é regravado e abre pela conversão; o exemplo da versão 2 é
@@ -98,6 +109,18 @@ diário de outra versão do formato continua sendo guardado ao lado, intacto, e 
 | Cômodo | `IfcSpace` (`ambiente` fica como rótulo do rateio) |
 | Piso | `IfcCovering`, `PredefinedType = FLOORING` |
 | Forro | `IfcCovering`, `PredefinedType = CEILING` |
+
+## Decisões e limitações conhecidas (não validadas por ora)
+
+- O cômodo pode estar em um nível diferente do nível do seu ambiente (`Comodo::nivel` e `Ambiente::nivel` não são
+  conferidos entre si).
+- O pé-direito do ambiente (marcenaria) e o do nível coexistem; o do cômodo (ou, na falta, o do nível) vale para a
+  arquitetura (forro), e o do ambiente continua valendo para a marcenaria. Não há conferência entre eles.
+- Abertura com fase `construir` em parede com fase `demolir` é aceita.
+- O diário de recuperação da versão 1 não é convertido: fica guardado ao lado, intacto. A interface deve avisar o
+  usuário disso (pendência).
+- A interface ainda não é avisada de que o arquivo foi convertido da versão 1 para a 2. Pendência: expor a versão
+  lida e guardar uma cópia do arquivo original antes de gravar por cima.
 
 ## Pendências
 

@@ -390,20 +390,39 @@ fn espessura_de_piso_e_forro_nao_pode_ser_negativa() {
 
 #[test]
 fn forro_acima_do_pe_direito_e_recusado() {
-    // O pé-direito do nível do exemplo é 2700.
+    // O pé-direito do nível do exemplo é 2700; o forro do exemplo tem espessura 12,5.
+    // Altura + espessura == pé-direito: encosta na laje e cabe.
     aceita(|tx| {
-        tx.alterar(id::<Forro>(FORRO), |f| f.altura = 2700.0)
+        tx.alterar(id::<Forro>(FORRO), |f| f.altura = 2687.5)
             .map(drop)
     });
+    // Um pouco mais e o forro atravessa a laje, mesmo com a altura abaixo do pé-direito.
     let e = recusa(|tx| {
-        tx.alterar(id::<Forro>(FORRO), |f| f.altura = 2700.5)
+        tx.alterar(id::<Forro>(FORRO), |f| f.altura = 2688.0)
             .map(drop)
     });
     assert!(
-        matches!(&e, Erro::ForroAcimaDoPeDireito { altura, pe_direito, .. } if *altura == 2700.5 && *pe_direito == 2700.0),
+        matches!(&e, Erro::ForroAcimaDoPeDireito { altura, espessura, pe_direito, .. }
+            if *altura == 2688.0 && *espessura == 12.5 && *pe_direito == 2700.0),
         "{e}"
     );
-    assert!(e.to_string().contains("passa do pé-direito"), "{e}");
+    assert!(e.to_string().contains("não cabe sob a laje"), "{e}");
+    // Sem espessura, a altura pode ser o próprio pé-direito.
+    aceita(|tx| {
+        tx.alterar(id::<Forro>(FORRO), |f| {
+            f.altura = 2700.0;
+            f.espessura = 0.0;
+        })
+        .map(drop)
+    });
+    let e = recusa(|tx| {
+        tx.alterar(id::<Forro>(FORRO), |f| {
+            f.altura = 2700.0;
+            f.espessura = 500.0;
+        })
+        .map(drop)
+    });
+    assert!(matches!(&e, Erro::ForroAcimaDoPeDireito { .. }), "{e}");
     // Com pé-direito próprio no cômodo, vale o dele.
     let e = recusa(|tx| {
         tx.alterar(id::<Comodo>(COMODO), |c| c.pe_direito = Some(2500.0))
@@ -604,4 +623,175 @@ fn desfazer_e_refazer_troca_de_nivel_e_fase() {
     assert_eq!(json(&p), inicial);
     h.refazer(&mut p).unwrap();
     assert_eq!(json(&p), depois);
+}
+
+// ---- Limites, precisão e mensagens do contorno (revisão) ----------------------------------
+
+fn circulo(n: usize, raio: f64) -> Vec<PontoPlanta> {
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / n as f64 * std::f64::consts::TAU;
+            PontoPlanta::novo(raio * t.cos(), raio * t.sin())
+        })
+        .collect()
+}
+
+#[test]
+fn coordenadas_enormes_sao_recusadas() {
+    assert_eq!(COORDENADA_MAXIMA, 1e9);
+    // Gravata com coordenadas de 1e160: antes os quadrados estouravam e ela passava.
+    let k = 1e160;
+    let gravata = pts(&[(0.0, 0.0), (4.0 * k, 3.0 * k), (4.0 * k, k), (0.0, 3.0 * k)]);
+    assert!(matches!(
+        poligono_simples(&gravata),
+        Err(DefeitoPoligono::CoordenadaGrande { ponto: 1 })
+    ));
+    // Quadrado de lado 1e200: antes aceito com área infinita.
+    let q = pts(&[(0.0, 0.0), (1e200, 0.0), (1e200, 1e200), (0.0, 1e200)]);
+    assert!(poligono_simples(&q).is_err());
+    let e = com_contorno(q).unwrap_err();
+    assert!(
+        matches!(&e, Erro::CoordenadaForaDoLimite { campo, .. } if campo == "contorno[1]"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("limite de coordenada"), "{e}");
+    // Também no piso e no forro, e com valor negativo.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Piso>(PISO), |p| {
+            p.contorno = Some(pts(&[(-2e9, 0.0), (0.0, 0.0), (0.0, 10.0)]))
+        })
+        .map(drop)
+    });
+    assert!(matches!(&e, Erro::CoordenadaForaDoLimite { .. }), "{e}");
+    // O limite em si é aceito; um pouco além, não.
+    let m = COORDENADA_MAXIMA;
+    assert!(poligono_simples(&pts(&[(m - 1000.0, m - 1000.0), (m, m - 1000.0), (m, m)])).is_ok());
+    assert!(poligono_simples(&pts(&[(m, m), (m + 1.0, m), (m, m - 1000.0)])).is_err());
+    // A área nunca sai infinita nem NaN dentro do limite.
+    let grande = pts(&[(-m, -m), (m, -m), (m, m), (-m, m)]);
+    assert!(poligono_simples(&grande).is_ok());
+    assert!(area_poligono(&grande).is_finite());
+}
+
+#[test]
+fn contorno_com_pontos_demais_e_recusado_antes_do_teste_quadratico() {
+    assert_eq!(MAX_PONTOS_CONTORNO, 5000);
+    assert!(poligono_simples(&circulo(MAX_PONTOS_CONTORNO, 5000.0)).is_ok());
+    let demais = circulo(MAX_PONTOS_CONTORNO + 1, 5000.0);
+    assert_eq!(
+        poligono_simples(&demais),
+        Err(DefeitoPoligono::PontosDemais { quantidade: 5001 })
+    );
+    let e = com_contorno(demais).unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            Erro::ContornoComPontosDemais {
+                quantidade: 5001,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert!(e.to_string().contains("pontos demais (5001)"), "{e}");
+    assert!(e.to_string().contains("máximo é 5000"), "{e}");
+}
+
+#[test]
+fn tempo_do_contorno_de_5000_pontos() {
+    let v = circulo(MAX_PONTOS_CONTORNO, 5000.0);
+    let t0 = std::time::Instant::now();
+    let r = poligono_simples(&v);
+    println!(
+        "poligono_simples com 5000 pontos: {r:?} em {:?}",
+        t0.elapsed()
+    );
+    assert!(r.is_ok());
+}
+
+#[test]
+fn mensagens_do_contorno_nao_repetem_palavras_e_contam_a_partir_de_1() {
+    // Último ponto repete o primeiro.
+    let mut fechado = retangulo();
+    fechado.push(fechado[0]);
+    let e = com_contorno(fechado).unwrap_err().to_string();
+    assert!(
+        e.contains("o último ponto (ponto 5) repete o primeiro; o contorno já é fechado sozinho"),
+        "{e}"
+    );
+    assert!(!e.contains("contorno contorno"), "{e}");
+
+    // Pontos consecutivos iguais no meio: pontos 2 e 3 (índices 1 e 2).
+    let mut r = retangulo();
+    r.insert(2, r[1]);
+    let e = com_contorno(r).unwrap_err().to_string();
+    assert!(
+        e.contains("a aresta que sai do ponto 2 tem comprimento zero"),
+        "{e}"
+    );
+    assert!(e.contains("o campo contorno"), "{e}");
+    assert!(!e.contains("contorno contorno"), "{e}");
+
+    // Gravata: arestas que saem dos pontos 1 e 3.
+    let gravata = pts(&[(0.0, 0.0), (4000.0, 3000.0), (4000.0, 0.0), (0.0, 3000.0)]);
+    let e = com_contorno(gravata).unwrap_err().to_string();
+    assert!(
+        e.contains("o campo contorno não é um polígono simples"),
+        "{e}"
+    );
+    assert!(
+        e.contains("as arestas que saem dos pontos 1 e 3 se cruzam"),
+        "{e}"
+    );
+    assert!(!e.contains("contorno contorno"), "{e}");
+
+    let e = com_contorno(pts(&[(0.0, 0.0), (10.0, 0.0)]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("o campo contorno precisa de pelo menos 3 pontos (tem 2)"),
+        "{e}"
+    );
+    let e = com_contorno(pts(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]))
+        .unwrap_err()
+        .to_string();
+    assert!(!e.contains("contorno contorno"), "{e}");
+}
+
+#[test]
+fn area_longe_da_origem_mantem_a_precisao() {
+    // Cômodo de 4 m × 3 m = 12 m² com o canto em (3,5e8; 7,5e8) mm (como UTM em mm).
+    let (x0, y0) = (3.5e8, 7.5e8);
+    let contorno = pts(&[
+        (x0, y0),
+        (x0 + 4000.0, y0),
+        (x0 + 4000.0, y0 + 3000.0),
+        (x0, y0 + 3000.0),
+    ]);
+    assert!(poligono_simples(&contorno).is_ok());
+    let area = area_poligono(&contorno);
+    assert!(
+        ((area - 12_000_000.0) / 12_000_000.0).abs() < 1e-6,
+        "área {area}"
+    );
+    // O mesmo pelo cômodo do projeto.
+    let mut p = exemplo();
+    p.transacao("longe", |tx| {
+        tx.alterar(id::<Comodo>(COMODO), |c| c.contorno = contorno)
+            .map(drop)
+    })
+    .unwrap();
+    let area_m2 = p.obter(id::<Comodo>(COMODO)).unwrap().area_m2();
+    assert!(((area_m2 - 12.0) / 12.0).abs() < 1e-6, "{area_m2}");
+    // E o cruzamento ainda é visto longe da origem: gravata de 4 m × 3 m.
+    let gravata = pts(&[
+        (x0, y0),
+        (x0 + 4000.0, y0 + 3000.0),
+        (x0 + 4000.0, y0),
+        (x0, y0 + 3000.0),
+    ]);
+    assert!(matches!(
+        poligono_simples(&gravata),
+        Err(DefeitoPoligono::ArestasSeTocam { a: 0, b: 2 })
+    ));
 }

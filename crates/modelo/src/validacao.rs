@@ -181,7 +181,16 @@ fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
             campo: campo_proprio,
             quantidade,
         },
+        DefeitoPoligono::PontosDemais { quantidade } => Erro::ContornoComPontosDemais {
+            objeto,
+            campo: campo_proprio,
+            quantidade,
+        },
         DefeitoPoligono::PontoNaoFinito { ponto } => Erro::NumeroInvalido {
+            objeto,
+            campo: format!("{campo}[{ponto}]"),
+        },
+        DefeitoPoligono::CoordenadaGrande { ponto } => Erro::CoordenadaForaDoLimite {
             objeto,
             campo: format!("{campo}[{ponto}]"),
         },
@@ -189,6 +198,7 @@ fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
             objeto,
             campo: campo_proprio,
             aresta,
+            fecha_sobre_o_primeiro: aresta + 1 == pontos.len(),
         },
         DefeitoPoligono::ArestasSeTocam { a, b } => Erro::ContornoComArestasQueSeTocam {
             objeto,
@@ -582,11 +592,12 @@ impl Validador<'_> {
             referencias(d, o, "etiquetas", &f.etiquetas)?;
             // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).
             if let Some(pe_direito) = VistaProjeto::de(d).pe_direito_efetivo(f.comodo)
-                && f.altura > pe_direito
+                && f.altura + f.espessura > pe_direito
             {
                 return Err(Erro::ForroAcimaDoPeDireito {
                     objeto: o,
                     altura: f.altura,
+                    espessura: f.espessura,
                     pe_direito,
                 });
             }

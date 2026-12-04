@@ -106,8 +106,9 @@ pub struct Forro {
     /// Descrição livre, por exemplo "Gesso liso".
     pub acabamento: String,
     pub material: Option<Id<Material>>,
-    /// Do piso do nível até a face de baixo do forro, em mm (maior que zero e não maior que
-    /// o pé-direito efetivo do cômodo).
+    /// Do piso do nível até a face de baixo do forro, em mm (maior que zero). Com a
+    /// espessura, não passa do pé-direito efetivo do cômodo: `altura + espessura <=
+    /// pé-direito` (o forro não atravessa a laje).
     pub altura: f64,
     /// Espessura em mm (não negativa).
     pub espessura: f64,

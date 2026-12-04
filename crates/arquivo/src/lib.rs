@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 mod ambiente;
+mod conteiner_zip;
 pub mod conversao;
 mod crc32;
 mod data;
@@ -36,13 +37,16 @@ mod recuperacao;
 mod trava;
 
 pub use ambiente::{Identidade, Relogio, RelogioSistema};
+pub use conteiner_zip::ConteinerZip;
 pub use crc32::crc32;
 pub use data::DataHora;
 pub use documento::{Aberto, Abertura, Configuracao, Documento, EXTENSAO};
-pub use erro::{Erro, ErroPacote, MotivoNaoProjeto, Operacao, PassoGravacao};
+pub use erro::{
+    Erro, ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto, Operacao, PassoGravacao,
+};
 pub use pacote::{
-    Conteiner, Entrada, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO, NOME_MINIATURA,
-    NOME_PROJETO, PASTA_DESENHOS, PASTA_RECURSOS, Pacote, montar_entradas, validar_nome,
+    Conteiner, Destino, Entrada, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO, NOME_MINIATURA,
+    NOME_PROJETO, Origem, PASTA_DESENHOS, PASTA_RECURSOS, Pacote, montar_entradas, validar_nome,
 };
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ProblemaRecuperacao, SituacaoRecuperacao, VERSAO_RECUPERACAO,

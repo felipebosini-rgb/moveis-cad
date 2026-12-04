@@ -44,6 +44,21 @@ pub enum MotivoNaoProjeto {
     ManifestoInvalido { detalhe: String },
     /// O manifesto é de outro formato.
     FormatoDiferente { formato: String },
+    /// O arquivo nem é um ZIP (não começa com a assinatura de ZIP).
+    NaoEZip,
+}
+
+/// Por que uma entrada do contêiner não é aceita (o formato só tem arquivos comuns, sem
+/// criptografia e com compressão simples).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MotivoEntradaNaoSuportada {
+    Diretorio,
+    LinkSimbolico,
+    Cifrada,
+    /// Método de compressão que o formato não usa (só "stored" e deflate).
+    Compressao {
+        metodo: String,
+    },
 }
 
 /// Problema no conteúdo do pacote (formato, versão, limites, JSON). Não depende de onde o
@@ -78,8 +93,15 @@ pub enum ErroPacote {
     DesenhoInvalido { entrada: String, motivo: String },
     /// O projeto foi lido, mas o modelo o recusou (validação, versão interna, campos).
     ProjetoInvalido { detalhe: String },
-    /// O contêiner (o ZIP, na etapa 2) está estragado ou não é do tipo esperado.
+    /// O contêiner (o ZIP) está estragado: truncado, byte trocado (CRC), cabeçalhos que não
+    /// conferem, nomes repetidos, entradas sobrepostas.
     ConteinerInvalido { detalhe: String },
+    /// Entrada que o formato não aceita: diretório, link simbólico, cifrada ou com método de
+    /// compressão desconhecido.
+    EntradaNaoSuportada {
+        nome: String,
+        motivo: MotivoEntradaNaoSuportada,
+    },
     /// Erro de leitura dentro do contêiner.
     Leitura(io::Error),
 }
@@ -97,6 +119,7 @@ impl fmt::Display for ErroPacote {
                     MotivoNaoProjeto::FormatoDiferente { formato } => {
                         write!(f, " (formato {formato:?})")
                     }
+                    MotivoNaoProjeto::NaoEZip => f.write_str(" (não é um arquivo ZIP)"),
                 }
             }
             ErroPacote::VersaoMaisNova { arquivo, programa } => write!(
@@ -131,6 +154,17 @@ impl fmt::Display for ErroPacote {
             ErroPacote::ProjetoInvalido { detalhe } => write!(f, "projeto inválido: {detalhe}"),
             ErroPacote::ConteinerInvalido { detalhe } => {
                 write!(f, "arquivo estragado: {detalhe}")
+            }
+            ErroPacote::EntradaNaoSuportada { nome, motivo } => {
+                write!(f, "entrada {nome:?} não suportada: ")?;
+                match motivo {
+                    MotivoEntradaNaoSuportada::Diretorio => f.write_str("é um diretório"),
+                    MotivoEntradaNaoSuportada::LinkSimbolico => f.write_str("é um link simbólico"),
+                    MotivoEntradaNaoSuportada::Cifrada => f.write_str("está cifrada"),
+                    MotivoEntradaNaoSuportada::Compressao { metodo } => {
+                        write!(f, "método de compressão {metodo}")
+                    }
+                }
             }
             ErroPacote::Leitura(e) => write!(f, "erro de leitura: {e}"),
         }

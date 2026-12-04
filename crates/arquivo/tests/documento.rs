@@ -4,7 +4,7 @@
 mod comum;
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -113,7 +113,7 @@ fn salvar_de_novo_guarda_bak_e_novo_id_de_gravacao() {
 fn ler_manifesto(caminho: &std::path::Path) -> Manifesto {
     let bytes = fs::read(caminho).unwrap();
     let entradas = ConteinerDeTeste
-        .ler(&mut &bytes[..], &Limites::default())
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
         .unwrap();
     Pacote::de_entradas(entradas, &Limites::default())
         .unwrap()
@@ -129,7 +129,7 @@ fn saida_deterministica_fora_datas_e_id_de_gravacao() {
     let ler = |nome: &str| {
         let bytes = fs::read(pasta.caminho(nome)).unwrap();
         ConteinerDeTeste
-            .ler(&mut &bytes[..], &Limites::default())
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
             .unwrap()
     };
     let a = ler("obra.axarq");
@@ -280,14 +280,14 @@ struct ConteinerDefeituoso {
 }
 
 impl Conteiner for ConteinerDefeituoso {
-    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Write) -> io::Result<()> {
+    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()> {
         if self.falhar_ao_escrever {
             destino.write_all(b"pela metade")?;
             return Err(io::Error::other("disco cheio"));
         }
         ConteinerDeTeste.escrever(entradas, destino)
     }
-    fn ler(&self, origem: &mut dyn Read, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
+    fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
         let mut entradas = ConteinerDeTeste.ler(origem, limites)?;
         if !self.falhar_ao_escrever {
             // Um bit trocado no disco.

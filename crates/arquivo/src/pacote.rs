@@ -1,8 +1,8 @@
 //! Conteúdo do pacote em memória: a lista ordenada de entradas (nome → bytes) e as funções
 //! puras projeto → entradas e entradas → projeto.
 //!
-//! O contêiner que junta as entradas num arquivo só (o ZIP, na etapa 2) fica atrás do
-//! trait [`Conteiner`]: este módulo não sabe nada dele.
+//! O contêiner que junta as entradas num arquivo só (o ZIP) fica atrás do trait
+//! [`Conteiner`]: este módulo não sabe nada dele.
 //!
 //! # Entradas, nesta ordem
 //!
@@ -19,7 +19,7 @@
 //! ignoradas (como os campos desconhecidos do JSON).
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 
 use modelo::{Projeto, Uuid};
 use serde::{Deserialize, Serialize};
@@ -125,16 +125,27 @@ pub fn validar_nome(nome: &str) -> Result<(), ErroPacote> {
     Ok(())
 }
 
-/// O contêiner que junta as entradas num arquivo só. A etapa 2 implementa o ZIP; os testes
-/// usam um contêiner trivial.
+/// Onde o contêiner lê: tudo que lê e busca (um arquivo, uma memória). O ZIP precisa de
+/// busca porque o diretório central fica no fim do arquivo.
+pub trait Origem: Read + Seek {}
+impl<T: Read + Seek + ?Sized> Origem for T {}
+
+/// Onde o contêiner escreve: tudo que escreve e busca (o ZIP volta ao cabeçalho de cada
+/// entrada para gravar tamanho e CRC).
+pub trait Destino: Write + Seek {}
+impl<T: Write + Seek + ?Sized> Destino for T {}
+
+/// O contêiner que junta as entradas num arquivo só. [`ConteinerZip`](crate::ConteinerZip)
+/// é o do produto; os testes usam também contêineres triviais ou defeituosos.
 ///
 /// `escrever` grava as entradas na ordem dada. `ler` devolve as entradas na ordem do
 /// arquivo e **deve ler cada uma por [`Limites::ler_entrada`]** (o que confere nome e
-/// tamanhos sem carregar mais que o limite). Erros do formato do contêiner viram
-/// [`ErroPacote::ConteinerInvalido`]. Nada é extraído para o disco.
+/// tamanhos sem carregar mais que o limite) e respeitar [`Limites::max_entradas`]. Erros do
+/// formato do contêiner viram [`ErroPacote::ConteinerInvalido`]. Nada é extraído para o
+/// disco.
 pub trait Conteiner: Send + Sync + std::fmt::Debug {
-    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Write) -> io::Result<()>;
-    fn ler(&self, origem: &mut dyn Read, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote>;
+    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()>;
+    fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote>;
 }
 
 /// O `manifesto.json`.

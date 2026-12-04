@@ -379,7 +379,7 @@ fn entrada_gigante_para_na_leitura_sem_ler_tudo() {
     bytes.extend(b"miniatura.png!");
     bytes.extend((10u64 << 30).to_le_bytes());
     // Uma fonte "infinita" de zeros depois do cabeçalho.
-    let mut origem = std::io::Read::chain(&bytes[..], std::io::repeat(0));
+    let mut origem = SoLeitura(std::io::Read::chain(&bytes[..], std::io::repeat(0)));
     let limites = Limites {
         max_entrada: 1 << 20,
         ..Limites::default()
@@ -398,7 +398,7 @@ fn entrada_gigante_para_na_leitura_sem_ler_tudo() {
         ..Limites::default()
     };
     assert!(matches!(
-        ConteinerDeTeste.ler(&mut &gravado[..], &limites),
+        ConteinerDeTeste.ler(&mut std::io::Cursor::new(&gravado[..]), &limites),
         Err(ErroPacote::PacoteGrande { limite: 1000 })
     ));
 }

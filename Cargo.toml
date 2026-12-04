@@ -14,3 +14,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
+# ZIP só com deflate em Rust puro (zlib-rs): sem criptografia, bzip2, zstd, lzma, xz, time nem zopfli.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# SHA-256 dos recursos; sem alloc, oid nem zeroize.
+sha2 = { version = "0.11", default-features = false }

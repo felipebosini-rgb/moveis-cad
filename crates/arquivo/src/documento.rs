@@ -16,6 +16,7 @@ use std::time::Duration;
 use modelo::{Projeto, Registro, Uuid};
 
 use crate::ambiente::{Identidade, Relogio, RelogioSistema};
+use crate::conteiner_zip::ConteinerZip;
 use crate::data::DataHora;
 use crate::erro::{Erro, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
@@ -33,7 +34,7 @@ pub const EXTENSAO: &str = "axarq";
 /// contêiner.
 #[derive(Clone, Debug)]
 pub struct Configuracao {
-    /// O contêiner que junta as entradas num arquivo (o ZIP, na etapa 2).
+    /// O contêiner que junta as entradas num arquivo ([`ConteinerZip`] em [`padrao`](Self::padrao)).
     pub conteiner: Arc<dyn Conteiner>,
     /// Limites ao abrir.
     pub limites: Limites,
@@ -51,7 +52,20 @@ pub struct Configuracao {
     pub limite_abandono: Duration,
 }
 
+impl Default for Configuracao {
+    fn default() -> Self {
+        Self::padrao()
+    }
+}
+
 impl Configuracao {
+    /// A configuração do produto: contêiner [`ConteinerZip`], relógio e identidade do
+    /// sistema. A interface usa esta; os testes usam [`nova`](Self::nova) com outro
+    /// contêiner.
+    pub fn padrao() -> Self {
+        Self::nova(Arc::new(ConteinerZip))
+    }
+
     /// Configuração padrão com o contêiner dado: relógio e identidade do sistema, versão do
     /// programa deste pacote, recuperação ao lado do projeto.
     pub fn nova(conteiner: Arc<dyn Conteiner>) -> Self {

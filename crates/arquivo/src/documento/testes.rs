@@ -1,21 +1,21 @@
 //! Falha injetada em cada passo da gravação: o definitivo anterior continua abrindo, o
 //! temporário é apagado e o erro diz o passo.
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use modelo::Projeto;
 
 use super::*;
-use crate::{Entrada, ErroPacote};
+use crate::{Destino, Entrada, ErroPacote, Origem};
 
 /// Contêiner trivial de teste: linhas "nome\ttamanho\n" seguidas dos bytes.
 #[derive(Debug)]
 struct Simples;
 
 impl Conteiner for Simples {
-    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Write) -> io::Result<()> {
+    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()> {
         for e in entradas {
             writeln!(destino, "{}\t{}", e.nome, e.bytes.len())?;
             destino.write_all(&e.bytes)?;
@@ -23,7 +23,7 @@ impl Conteiner for Simples {
         Ok(())
     }
 
-    fn ler(&self, origem: &mut dyn Read, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
+    fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
         let mut tudo = Vec::new();
         origem.read_to_end(&mut tudo).map_err(ErroPacote::Leitura)?;
         let invalido = || ErroPacote::ConteinerInvalido {

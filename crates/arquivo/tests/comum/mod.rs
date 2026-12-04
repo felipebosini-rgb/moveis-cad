@@ -2,7 +2,7 @@
 //! projetos de exemplo.
 #![allow(dead_code)]
 
-use std::io::{self, Read, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ pub struct ConteinerDeTeste;
 const MAGICO: &[u8] = b"CONTEINER-DE-TESTE\n";
 
 impl Conteiner for ConteinerDeTeste {
-    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Write) -> io::Result<()> {
+    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()> {
         destino.write_all(MAGICO)?;
         destino.write_all(&u32::try_from(entradas.len()).unwrap().to_le_bytes())?;
         for e in entradas {
@@ -36,7 +36,7 @@ impl Conteiner for ConteinerDeTeste {
         Ok(())
     }
 
-    fn ler(&self, origem: &mut dyn Read, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
+    fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
         let invalido = |detalhe: &str| ErroPacote::ConteinerInvalido {
             detalhe: detalhe.to_owned(),
         };
@@ -219,7 +219,23 @@ pub fn manifesto_fixo() -> Manifesto {
 
 /// Grava o pacote com o contêiner de teste e devolve os bytes.
 pub fn em_bytes(entradas: &[Entrada]) -> Vec<u8> {
-    let mut v = Vec::new();
+    let mut v = Cursor::new(Vec::new());
     ConteinerDeTeste.escrever(entradas, &mut v).unwrap();
-    v
+    v.into_inner()
+}
+
+/// Leitor que só lê (a busca falha): para fontes "infinitas" em testes de contêiner que não
+/// busca.
+pub struct SoLeitura<R>(pub R);
+
+impl<R: Read> Read for SoLeitura<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl<R> Seek for SoLeitura<R> {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::other("sem busca"))
+    }
 }

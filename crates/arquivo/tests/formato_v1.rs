@@ -120,7 +120,7 @@ fn exemplo_v1_abre_como_documento() {
     let bytes = fs::read(&caminho).unwrap();
     let relido = Pacote::de_entradas(
         ConteinerDeTeste
-            .ler(&mut &bytes[..], &Limites::default())
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
             .unwrap(),
         &Limites::default(),
     )

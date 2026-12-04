@@ -143,10 +143,30 @@ fn arquivo_corrompido_nunca_da_panico() {
 
 #[test]
 fn contagem_enorme_nao_estoura_a_memoria() {
-    // LWPOLYLINE que diz ter 2 bilhões de vértices e HATCH com 2 bilhões de laços: a leitura
-    // limita a contagem ao que sobra no arquivo.
-    let texto = "  0\r\nSECTION\r\n  2\r\nENTITIES\r\n  0\r\nLWPOLYLINE\r\n 90\r\n2000000000\r\n 10\r\n0.0\r\n 20\r\n0.0\r\n  0\r\nHATCH\r\n 91\r\n2000000000\r\n 93\r\n2000000000\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n";
-    let _ = ler_dxf(texto.as_bytes());
+    // LWPOLYLINE que diz ter 2 bilhões de vértices e HATCH (com o marcador `100 AcDbHatch`, sem
+    // o qual o leitor nem olha as contagens) com 2 bilhões de contornos, vértices, linhas de
+    // padrão e sementes: a leitura limita tudo ao que sobra no arquivo.
+    let texto = "  0\r\nSECTION\r\n  2\r\nENTITIES\r\n  0\r\nLWPOLYLINE\r\n 90\r\n2000000000\r\n 10\r\n0.0\r\n 20\r\n0.0\r\n  0\r\nHATCH\r\n100\r\nAcDbHatch\r\n 91\r\n2000000000\r\n 92\r\n2\r\n 93\r\n2000000000\r\n 10\r\n0.0\r\n 20\r\n0.0\r\n 78\r\n2000000000\r\n 98\r\n2000000000\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n";
+    let pares = texto.lines().count() / 2;
+    let l = ler_dxf(texto.as_bytes()).expect("lê");
+    assert_eq!(
+        contar(&l.documento.modelo, "HATCH"),
+        1,
+        "a hachura foi lida"
+    );
+    let Forma2D::Hachura(h) = &achar(&l.documento.modelo, "HATCH", 0).forma else {
+        panic!("não é hachura");
+    };
+    let itens = h.contornos.len()
+        + h.contornos.iter().map(|c| c.vertices.len()).sum::<usize>()
+        + h.linhas.len()
+        + h.sementes.len();
+    assert!(itens <= pares, "{itens} itens para {pares} pares");
+    assert_eq!(
+        h.contornos.len(),
+        1,
+        "o contorno que o arquivo traz foi lido"
+    );
 }
 
 // ---- JSON ----
@@ -394,15 +414,196 @@ fn entidade() -> impl Strategy<Value = Entidade2D> {
                 em_camada(Forma2D::Polilinha(p), "0")
             }),
         (ponto(), 0.1..100.0f64, texto_qualquer()).prop_map(|(p, h, t)| em_camada(
+            // Sem alinhamento, o leitor põe o ponto de alinhamento na posição.
             Forma2D::Texto(Texto {
                 posicao: p,
+                ponto_alinhamento: p,
                 altura: h,
                 valor: t,
                 ..Texto::default()
             }),
             "0"
         )),
+        hachura(),
+        insercao(),
+        cota_linear(),
+        guardada_elipse(),
     ]
+}
+
+/// Hachura sólida ou de padrão do usuário, com um contorno em polilinha.
+fn hachura() -> impl Strategy<Value = Entidade2D> {
+    use cad2d::documento::{Hachura, Polilinha};
+    (
+        proptest::collection::vec((numero(), numero(), -1.0..1.0f64), 3..6),
+        any::<bool>(),
+        0.0..180.0f64,
+        0.5..50.0f64,
+        any::<bool>(),
+    )
+        .prop_map(|(v, solida, angulo, esp, dupla)| {
+            let mut p = Polilinha {
+                fechada: true,
+                ..Polilinha::default()
+            };
+            for (x, y, b) in v {
+                p.acrescentar(x, y, b);
+            }
+            let mut h = Hachura::default();
+            if !solida {
+                h.definir_usuario(angulo, esp, dupla);
+            }
+            h.acrescentar_polilinha(&p, true);
+            em_camada(Forma2D::Hachura(h), "0")
+        })
+}
+
+/// Inserção do bloco `BLK` (que o documento do teste tem).
+fn insercao() -> impl Strategy<Value = Entidade2D> {
+    use cad2d::documento::Insercao;
+    (ponto(), 0.1..10.0f64, 0.1..10.0f64, 0.0..360.0f64).prop_map(|(p, ex, ey, r)| {
+        em_camada(
+            Forma2D::Insercao(Insercao {
+                nome_bloco: "BLK".into(),
+                posicao: p,
+                escala: Vetor3D::novo(ex, ey, 1.0),
+                rotacao: r,
+                atributos: Vec::new(),
+            }),
+            "0",
+        )
+    })
+}
+
+/// Cota linear com o bloco `*D1` (que o documento do teste tem).
+fn cota_linear() -> impl Strategy<Value = Entidade2D> {
+    (
+        ponto(),
+        ponto(),
+        ponto(),
+        ponto(),
+        0.1..1.0e4f64,
+        0.0..360.0f64,
+    )
+        .prop_map(|(def, txt, p13, p14, medida, rot)| {
+            em_camada(
+                Forma2D::Cota(Cota {
+                    tipo: TipoCota::Linear,
+                    nome_bloco: "*D1".into(),
+                    ponto_definicao: def,
+                    ponto_texto: txt,
+                    ponto13: p13,
+                    ponto14: p14,
+                    medida,
+                    rotacao: rot,
+                    ..Cota::default()
+                }),
+                "0",
+            )
+        })
+}
+
+/// Entidade guardada (ELLIPSE) com grupos numéricos.
+fn guardada_elipse() -> impl Strategy<Value = Entidade2D> {
+    (ponto(), ponto(), 0.01..1.0f64).prop_map(|(c, eixo, razao)| {
+        let g = |cod: i32, v: f64| GrupoDxf::novo(cod, cad2d::dxf::numero_dxf(v).unwrap());
+        em_camada(
+            Forma2D::Guardada {
+                tipo: "ELLIPSE".into(),
+                grupos: vec![
+                    GrupoDxf::novo(100, "AcDbEllipse"),
+                    g(10, c.x),
+                    g(20, c.y),
+                    g(30, 0.0),
+                    g(11, eixo.x + 1.0),
+                    g(21, eixo.y),
+                    g(31, 0.0),
+                    g(40, razao),
+                    g(41, 0.0),
+                    g(42, std::f64::consts::TAU),
+                ],
+            },
+            "0",
+        )
+    })
+}
+
+/// Documento do teste: os blocos que as inserções e as cotas citam, mais as entidades.
+fn documento_com(entidades: Vec<Entidade2D>) -> Documento2D {
+    use cad2d::documento::{Bloco, Circulo, Linha};
+    let mut d = Documento2D::novo();
+    let mut blk = Bloco::novo("BLK");
+    blk.entidades.push(em_camada(
+        Forma2D::Linha(Linha {
+            inicio: v3(0.0, 0.0),
+            fim: v3(3.0, 4.0),
+        }),
+        "0",
+    ));
+    blk.entidades.push(em_camada(
+        Forma2D::Circulo(Circulo {
+            centro: v3(1.0, 1.0),
+            raio: 2.0,
+        }),
+        "0",
+    ));
+    d.blocos.push(blk);
+    let mut cota = Bloco::novo("*D1");
+    cota.anonimo = true;
+    cota.entidades.push(em_camada(
+        Forma2D::Linha(Linha {
+            inicio: v3(0.0, 0.0),
+            fim: v3(10.0, 0.0),
+        }),
+        "0",
+    ));
+    d.blocos.push(cota);
+    d.modelo = entidades;
+    d
+}
+
+/// A forma de cada entidade sem o `Id` (que muda a cada leitura), como JSON.
+fn formas_json(lista: &[Entidade2D]) -> Vec<serde_json::Value> {
+    lista
+        .iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap();
+            tirar_ids(&mut v);
+            v
+        })
+        .collect()
+}
+
+fn tirar_ids(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(m) => {
+            m.remove("id");
+            m.values_mut().for_each(tirar_ids);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(tirar_ids),
+        _ => {}
+    }
+}
+
+/// Igualdade de JSON com tolerância relativa de 1e-9 nos números (o arquivo guarda 15
+/// algarismos).
+fn json_proximo(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::*;
+    match (a, b) {
+        (Number(x), Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+            _ => x == y,
+        },
+        (Array(x), Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_proximo(p, q))
+        }
+        (Object(x), Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, p)| y.get(k).is_some_and(|q| json_proximo(p, q)))
+        }
+        _ => a == b,
+    }
 }
 
 /// A forma de cada entidade (sem o `Id`, que muda a cada leitura), em JSON.
@@ -416,18 +617,25 @@ fn formas(lista: &[Entidade2D]) -> Vec<String> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // Documento pequeno qualquer: grava, relê, e o conteúdo e os bytes se mantêm.
+    // Documento pequeno qualquer: grava, relê, e o que foi lido é o que foi dado (campo a campo,
+    // com a tolerância dos 15 algarismos do arquivo), sem aviso, e os bytes se mantêm.
     #[test]
     fn documento_qualquer_vai_e_volta(entidades in proptest::collection::vec(entidade(), 0..20)) {
-        let mut d = Documento2D::novo();
-        d.modelo = entidades;
+        let d = documento_com(entidades);
         let g = gravar_dxf(&d).unwrap();
         let l = ler_dxf(&g.bytes).unwrap();
         prop_assert!(l.avisos.is_empty(), "{:?}", l.avisos);
-        prop_assert_eq!(l.documento.modelo.len(), d.modelo.len());
-        for (a, b) in d.modelo.iter().zip(&l.documento.modelo) {
-            prop_assert_eq!(a.nome_dxf(), b.nome_dxf());
+        prop_assert!(g.avisos.is_empty(), "{:?}", g.avisos);
+        let (esperado, lido) = (formas_json(&d.modelo), formas_json(&l.documento.modelo));
+        prop_assert_eq!(esperado.len(), lido.len());
+        for (i, (a, b)) in esperado.iter().zip(&lido).enumerate() {
+            prop_assert!(json_proximo(a, b), "entidade {}: esperado {} lido {}", i, a, b);
         }
+        let (esperado, lido) = (
+            d.blocos.iter().map(|b| formas_json(&b.entidades)).collect::<Vec<_>>(),
+            l.documento.blocos.iter().map(|b| formas_json(&b.entidades)).collect::<Vec<_>>(),
+        );
+        prop_assert!(json_proximo(&serde_json::json!(esperado), &serde_json::json!(lido)));
         // Números com 15 algarismos: a segunda volta não muda mais nada.
         let g2 = gravar_dxf(&l.documento).unwrap();
         prop_assert!(g.bytes == g2.bytes);

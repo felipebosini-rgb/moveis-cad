@@ -31,10 +31,14 @@
 //!   já estão no mundo, a hierarquia não muda nenhuma medida. Se algum objeto é citado
 //!   mais de uma vez (instâncias), se há pai inexistente, ciclo, número de nó repetido ou
 //!   nomes de objeto repetidos, a hierarquia é ignorada (todos raízes) e a cena traz um
-//!   aviso. Objetos que o keyframer não cita ficam na raiz.
+//!   aviso. Objetos que o keyframer não cita ficam na raiz. Para cada objeto citado mais
+//!   de uma vez há um aviso próprio (`O objeto "X" aparece N vezes no arquivo (cópias),
+//!   mas só uma foi lida...`): as cópias não viram nós, então a lista de peças pode
+//!   estar incompleta.
 //! - **Materiais:** vêm de `0xAFFF` (cor difusa, transparência e arquivo de textura).
 //!   Cada face leva o material do bloco `0x4130` (a última ocorrência vale); faces sem
-//!   material ficam sem. As texturas não são abertas: só o nome do arquivo é registrado
+//!   material ficam sem (assim como as de um material que o arquivo não define, com um
+//!   aviso). As texturas não são abertas: só o nome do arquivo é registrado
 //!   em [`Cena::texturas`].
 //! - **UVs:** como no `.glb`, um triângulo só leva `uvs` quando o material tem
 //!   textura, o bloco `0x4140` tem um par por vértice e a textura não muda a direção de
@@ -42,23 +46,30 @@
 //!   `uvs` fica `None`, e o veio não é deduzido. Os UVs são passados como estão no
 //!   arquivo (a direção de V não importa para o veio).
 //! - Mais de um bloco `0x4100` por objeto: as malhas são somadas no mesmo nó (os índices
-//!   de cada bloco valem para os vértices do próprio bloco).
+//!   de cada bloco valem para os vértices do próprio bloco). Malha sem faces não é
+//!   guardada, e um objeto sem nenhuma malha com faces não vira nó.
 //!
 //! # O que é recusado
 //!
-//! Face com índice de vértice fora do intervalo, material de face com nome que não
-//! existe, índice de face fora do intervalo, vértice não finito, bloco com tamanho
+//! Face com índice de vértice fora do intervalo, vértice não finito, bloco com tamanho
 //! impossível (menor que 6, maior que o bloco que o contém), contagem maior que o
 //! conteúdo do bloco, nome sem o byte zero final, bloco de vértices, faces ou UVs
 //! repetido na mesma malha, e arquivo cujo bloco principal declara mais bytes do que o
-//! arquivo tem. Bytes depois do fim do bloco principal são ignorados, com aviso.
+//! arquivo tem. Bytes depois do fim do bloco principal, e menos de 6 bytes soltos no
+//! fim de um bloco (preenchimento), são ignorados, com aviso. Também só geram aviso (e
+//! não derrubam o arquivo) o material de face que o arquivo não define (as faces ficam
+//! sem material) e o índice de face fora do intervalo no bloco `0x4130` (a entrada é
+//! ignorada).
 //!
 //! # Segurança contra arquivos corrompidos
 //!
 //! Todo tamanho e contagem é conferido contra o bloco que o contém antes de qualquer
 //! alocação; o arquivo tem uma estrutura de profundidade fixa e é percorrido por
 //! laços, sem recursão; a hierarquia é resolvida em tempo linear, sem recursão; e os
-//! [`crate::cena::Limites`] cortam arquivos grandes demais.
+//! [`crate::cena::Limites`] cortam arquivos grandes demais. `max_nos` vale, durante a
+//! leitura (antes de montar a cena), para o número de objetos com faces, de nós do
+//! keyframer e de materiais (e portanto de texturas, que são no máximo uma por
+//! material).
 
 mod blocos;
 mod erro;
@@ -77,6 +88,7 @@ use blocos::{Blocos, EDITOR, ESCALA_MESTRE, KEYFRAMER, MATERIAL, OBJETO, PRINCIP
 use hierarquia::{Keyframer, resolver};
 use malha::{Observacoes, Orcamento};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// Lê um arquivo 3DS (3D Studio) a partir dos seus bytes.
@@ -105,7 +117,8 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
     }
 
     let mut avisos: Vec<String> = Vec::new();
-    let principal = bloco_principal(bytes, &mut avisos)?;
+    let soltos = Cell::new(0usize);
+    let principal = bloco_principal(bytes, &soltos, &mut avisos)?;
 
     let mut escala_mestre: Option<f32> = None;
     let mut materiais_lidos = Vec::new();
@@ -125,10 +138,22 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
                         ESCALA_MESTRE if escala_mestre.is_none() => {
                             escala_mestre = Some(item.leitor().f32()?);
                         }
-                        MATERIAL => materiais_lidos.push(material::ler_material(&item)?),
+                        MATERIAL => {
+                            conferir_limite(
+                                "o número de materiais",
+                                materiais_lidos.len(),
+                                limites.max_nos,
+                            )?;
+                            materiais_lidos.push(material::ler_material(&item)?);
+                        }
                         OBJETO => {
                             let objeto = malha::ler_objeto(&item, &mut orcamento)?;
                             if !objeto.malhas.is_empty() {
+                                conferir_limite(
+                                    "o número de nós",
+                                    objetos.len(),
+                                    limites.max_nos,
+                                )?;
                                 objetos.push(objeto);
                             }
                         }
@@ -136,7 +161,7 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
                     }
                 }
             }
-            KEYFRAMER => keyframer.ler(&filho)?,
+            KEYFRAMER => keyframer.ler(&filho, limites.max_nos)?,
             _ => {}
         }
     }
@@ -215,6 +240,32 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
             extras,
         });
     }
+    if observacoes.materiais_inexistentes > 0 {
+        let n = observacoes.materiais_inexistentes;
+        avisos.push(if n == 1 {
+            "1 grupo de faces usa um material que não existe no arquivo; essas faces ficaram \
+             sem material."
+                .to_string()
+        } else {
+            format!(
+                "{n} grupos de faces usam materiais que não existem no arquivo; essas faces \
+                 ficaram sem material."
+            )
+        });
+    }
+    if observacoes.faces_inexistentes > 0 {
+        let n = observacoes.faces_inexistentes;
+        avisos.push(if n == 1 {
+            "1 entrada de material de faces aponta para uma face que não existe e foi \
+             ignorada."
+                .to_string()
+        } else {
+            format!(
+                "{n} entradas de material de faces apontam para faces que não existem e foram \
+                 ignoradas."
+            )
+        });
+    }
     if observacoes.uvs_incompativeis > 0 {
         avisos.push(format!(
             "{} coordenadas de textura que não combinam com os vértices; elas foram ignoradas.",
@@ -224,6 +275,12 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
 
     // Hierarquia do keyframer.
     let nomes_dos_objetos: Vec<&str> = objetos.iter().map(|o| o.nome.as_str()).collect();
+    for (nome, vezes) in keyframer.instancias(&nomes_dos_objetos) {
+        avisos.push(format!(
+            "O objeto \"{nome}\" aparece {vezes} vezes no arquivo (cópias), mas só uma foi \
+             lida; a lista de peças pode estar incompleta."
+        ));
+    }
     let mut pais: Vec<Option<usize>> = vec![None; nos.len()];
     if !keyframer.vazio() {
         match resolver(&nomes_dos_objetos, &keyframer) {
@@ -268,6 +325,19 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
         }
     }
 
+    match soltos.get() {
+        0 => {}
+        1 => avisos.push(
+            "1 bloco do arquivo termina com bytes soltos (menos de 6 bytes), que foram \
+             ignorados."
+                .to_string(),
+        ),
+        n => avisos.push(format!(
+            "{n} blocos do arquivo terminam com bytes soltos (menos de 6 bytes), que foram \
+             ignorados."
+        )),
+    }
+
     let bruta = CenaBruta {
         formato: Formato::TresDs,
         nos,
@@ -289,6 +359,7 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
 /// são ignorados, com aviso.
 fn bloco_principal<'a>(
     bytes: &'a [u8],
+    soltos: &'a Cell<usize>,
     avisos: &mut Vec<String>,
 ) -> Result<blocos::Bloco<'a>, Erro3ds> {
     if bytes.len() < blocos::TAMANHO_CABECALHO {
@@ -301,7 +372,7 @@ fn bloco_principal<'a>(
             "o arquivo não começa com a assinatura do bloco principal do 3DS (4D 4D)",
         ));
     }
-    let mut blocos = Blocos::novo(PRINCIPAL, 0, bytes, 0);
+    let mut blocos = Blocos::novo(bytes, 0, soltos);
     let principal = blocos.next().ok_or(Erro3ds::CabecalhoInvalido(
         "o arquivo é menor que o cabeçalho de 6 bytes",
     ))??;
@@ -312,6 +383,19 @@ fn bloco_principal<'a>(
         ));
     }
     Ok(principal)
+}
+
+/// Erro se já há `atuais` itens e o máximo é `maximo` (cabe só até `maximo`).
+fn conferir_limite(limite: &'static str, atuais: usize, maximo: usize) -> Result<(), Erro3ds> {
+    if atuais >= maximo {
+        return Err(ErroCena::LimiteExcedido {
+            limite,
+            valor: atuais as u64 + 1,
+            maximo: maximo as u64,
+        }
+        .into());
+    }
+    Ok(())
 }
 
 fn plural_tem(n: usize) -> String {

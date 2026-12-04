@@ -721,12 +721,11 @@ fn nomes_em_latin1_sao_lidos() {
 }
 
 #[test]
-fn objeto_com_malha_vazia_vira_no_sem_candidata() {
+fn objeto_com_malha_sem_faces_nao_vira_no() {
     let bytes = arquivo(&[objeto("Vazio", &[malha(&[])])], &[]);
     let cena = ler_ok(&bytes);
-    assert_eq!(cena.nos.len(), 1);
-    assert!(cena.nos[0].candidata.is_none());
-    assert!(cena.malhas[0].triangulos.is_empty());
+    assert!(cena.nos.is_empty());
+    assert!(cena.malhas.is_empty());
 }
 
 #[test]

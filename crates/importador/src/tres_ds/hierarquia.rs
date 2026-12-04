@@ -4,6 +4,7 @@
 
 use super::blocos::{Bloco, CABECALHO_DO_NO, ID_DO_NO, KEYFRAMER, NO_DE_OBJETO, NOME_DA_INSTANCIA};
 use super::erro::Erro3ds;
+use crate::cena::ErroCena;
 use std::collections::HashMap;
 
 /// Nome que o 3D Studio dá aos nós sem malha (dummies, "objetos vazios").
@@ -29,7 +30,9 @@ pub(super) struct Keyframer {
 
 impl Keyframer {
     /// Acrescenta os nós de um bloco `0xB000`.
-    pub fn ler(&mut self, bloco: &Bloco<'_>) -> Result<(), Erro3ds> {
+    ///
+    /// Mais de `max_nos` nós no total dá erro de limite, conferido durante a leitura.
+    pub fn ler(&mut self, bloco: &Bloco<'_>, max_nos: usize) -> Result<(), Erro3ds> {
         debug_assert_eq!(bloco.id, KEYFRAMER);
         for filho in bloco.filhos() {
             let filho = filho?;
@@ -54,6 +57,14 @@ impl Keyframer {
                     _ => {}
                 }
             }
+            if self.nos.len() >= max_nos {
+                return Err(ErroCena::LimiteExcedido {
+                    limite: "o número de nós",
+                    valor: self.nos.len() as u64 + 1,
+                    maximo: max_nos as u64,
+                }
+                .into());
+            }
             match cabecalho {
                 Some((nome, pai)) => self.nos.push(NoAnimado {
                     nome,
@@ -65,6 +76,30 @@ impl Keyframer {
             }
         }
         Ok(())
+    }
+
+    /// Os objetos com malha (`objetos`) que o keyframer cita mais de uma vez (cópias, ou
+    /// instâncias), com quantas vezes, na ordem da primeira citação.
+    pub fn instancias(&self, objetos: &[&str]) -> Vec<(String, usize)> {
+        let mut vezes: Vec<(&str, usize)> = Vec::new();
+        let mut posicao: HashMap<&str, usize> = HashMap::new();
+        for no in &self.nos {
+            if no.nome == NOME_DUMMY || !objetos.contains(&no.nome.as_str()) {
+                continue;
+            }
+            match posicao.get(no.nome.as_str()) {
+                Some(&i) => vezes[i].1 += 1,
+                None => {
+                    posicao.insert(no.nome.as_str(), vezes.len());
+                    vezes.push((no.nome.as_str(), 1));
+                }
+            }
+        }
+        vezes
+            .into_iter()
+            .filter(|&(_, n)| n > 1)
+            .map(|(nome, n)| (nome.to_string(), n))
+            .collect()
     }
 
     /// Nenhum nó de objeto foi encontrado: o arquivo não traz hierarquia.

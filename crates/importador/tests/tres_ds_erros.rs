@@ -108,12 +108,13 @@ fn bloco_filho_maior_que_o_pai() {
 }
 
 #[test]
-fn bytes_soltos_no_fim_de_um_bloco_pai() {
+fn bytes_soltos_no_fim_de_um_bloco_pai_sao_ignorados_com_aviso() {
     // Dentro do bloco do editor sobram 3 bytes, menos que um cabeçalho de bloco.
     let mut editor = painel("P", [0.0; 3], 600.0, 400.0, 18.0);
     editor.extend([1, 2, 3]);
-    let erro = erro(&arquivo(&[editor], &[]));
-    assert!(eh_bloco_invalido(&erro, EDITOR), "{erro:?}");
+    let cena = ler_ok(&arquivo(&[editor], &[]));
+    assert_eq!(cena.nos.len(), 1);
+    assert!(cena.avisos.iter().any(|a| a.contains("bytes soltos")));
 }
 
 #[test]
@@ -254,61 +255,6 @@ fn face_sem_nenhum_vertice() {
         matches!(erro, Erro3ds::IndiceInvalido { total: 0, .. }),
         "{erro:?}"
     );
-}
-
-#[test]
-fn material_de_face_com_nome_inexistente() {
-    let (v, f) = caixa([0.0; 3], 600.0, 400.0, 18.0);
-    let erro = erro(&arquivo(
-        &[
-            material("Outro", [1, 2, 3], None),
-            objeto(
-                "P",
-                &[malha(&[
-                    vertices(&v),
-                    faces(&f, &[material_das_faces("Fantasma", &[0])]),
-                ])],
-            ),
-        ],
-        &[],
-    ));
-    match erro {
-        Erro3ds::MaterialInexistente { objeto, nome } => {
-            assert_eq!(objeto, "P");
-            assert_eq!(nome, "Fantasma");
-        }
-        outro => panic!("erro inesperado: {outro:?}"),
-    }
-}
-
-#[test]
-fn material_de_face_com_indice_de_face_fora_do_intervalo() {
-    let (v, f) = caixa([0.0; 3], 600.0, 400.0, 18.0);
-    let erro = erro(&arquivo(
-        &[
-            material("M", [1, 2, 3], None),
-            objeto(
-                "P",
-                &[malha(&[
-                    vertices(&v),
-                    faces(&f, &[material_das_faces("M", &[0, 12])]),
-                ])],
-            ),
-        ],
-        &[],
-    ));
-    match erro {
-        Erro3ds::IndiceInvalido {
-            o_que,
-            indice,
-            total,
-            ..
-        } => {
-            assert_eq!(o_que, "face");
-            assert_eq!((indice, total), (12, 12));
-        }
-        outro => panic!("erro inesperado: {outro:?}"),
-    }
 }
 
 #[test]

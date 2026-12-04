@@ -33,23 +33,16 @@ pub enum Erro3ds {
         /// O que há de errado (frase que continua "o bloco ... ").
         motivo: &'static str,
     },
-    /// Um objeto referencia um vértice ou uma face que não existe.
+    /// Uma face de um objeto referencia um vértice que não existe.
     IndiceInvalido {
         /// Nome do objeto.
         objeto: String,
-        /// O que o índice referencia ("vértice" ou "face").
+        /// O que o índice referencia (hoje, sempre "vértice").
         o_que: &'static str,
         /// O índice encontrado.
         indice: usize,
         /// Quantos itens existem.
         total: usize,
-    },
-    /// Um objeto usa um material que não está definido no arquivo.
-    MaterialInexistente {
-        /// Nome do objeto.
-        objeto: String,
-        /// Nome do material pedido.
-        nome: String,
     },
 }
 
@@ -82,11 +75,6 @@ impl fmt::Display for Erro3ds {
                 f,
                 "Arquivo .3ds corrompido: o objeto \"{objeto}\" referencia o {o_que} de número \
                  {indice}, mas só existem {total}."
-            ),
-            Self::MaterialInexistente { objeto, nome } => write!(
-                f,
-                "Arquivo .3ds corrompido: o objeto \"{objeto}\" usa o material \"{nome}\", que \
-                 não está definido no arquivo."
             ),
         }
     }

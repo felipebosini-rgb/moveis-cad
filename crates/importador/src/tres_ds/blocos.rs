@@ -2,6 +2,7 @@
 //! little-endian, e um leitor de campos com conferência de limites.
 
 use super::erro::Erro3ds;
+use std::cell::Cell;
 
 /// Tamanho do cabeçalho de um bloco (id u16 + tamanho u32).
 pub(super) const TAMANHO_CABECALHO: usize = 6;
@@ -31,6 +32,9 @@ pub(super) struct Bloco<'a> {
     pub dados: &'a [u8],
     /// Posição do cabeçalho do bloco, desde o começo do arquivo.
     pub posicao: usize,
+    /// Contador (compartilhado por todos os blocos do arquivo) dos blocos pai que
+    /// terminam com bytes soltos.
+    soltos: &'a Cell<usize>,
 }
 
 impl<'a> Bloco<'a> {
@@ -55,37 +59,40 @@ impl<'a> Bloco<'a> {
 
     /// Percorre os blocos filhos que formam todo o conteúdo.
     pub fn filhos(&self) -> Blocos<'a> {
-        Blocos::novo(
-            self.id,
-            self.posicao,
-            self.dados,
-            self.posicao + TAMANHO_CABECALHO,
-        )
+        self.filhos_em(self.dados, self.posicao + TAMANHO_CABECALHO)
+    }
+
+    /// Percorre os blocos filhos em `dados` (o trecho do conteúdo depois dos campos
+    /// próprios do bloco), que começa na posição `base` do arquivo.
+    pub fn filhos_em(&self, dados: &'a [u8], base: usize) -> Blocos<'a> {
+        Blocos::novo(dados, base, self.soltos)
     }
 }
 
 /// Sequência de blocos lado a lado dentro de um trecho de bytes. Cada item confere que
 /// o tamanho declarado é de pelo menos 6 bytes e cabe no que resta do trecho; depois do
-/// primeiro erro, a sequência termina.
+/// primeiro erro, a sequência termina. Menos de 6 bytes soltos no fim do trecho (o
+/// preenchimento que alguns exportadores deixam) não são erro: são ignorados e contados.
 pub(super) struct Blocos<'a> {
     dados: &'a [u8],
     cursor: usize,
     /// Posição do primeiro byte de `dados` desde o começo do arquivo.
     base: usize,
-    /// Bloco que contém o trecho (para os erros de bytes soltos no fim).
-    pai: u16,
-    posicao_do_pai: usize,
+    soltos: &'a Cell<usize>,
     terminou: bool,
 }
 
 impl<'a> Blocos<'a> {
-    pub fn novo(pai: u16, posicao_do_pai: usize, dados: &'a [u8], base: usize) -> Self {
+    pub fn novo(
+        dados: &'a [u8],
+        base: usize,
+        soltos: &'a Cell<usize>,
+    ) -> Self {
         Self {
             dados,
             cursor: 0,
             base,
-            pai,
-            posicao_do_pai,
+            soltos,
             terminou: false,
         }
     }
@@ -120,12 +127,10 @@ impl<'a> Iterator for Blocos<'a> {
         let posicao = self.base.saturating_add(self.cursor);
         let restante = self.resto();
         let Some(cabecalho) = restante.get(..TAMANHO_CABECALHO) else {
-            let (pai, posicao_do_pai) = (self.pai, self.posicao_do_pai);
-            return self.falha(
-                pai,
-                posicao_do_pai,
-                "termina com bytes soltos, menores que o cabeçalho de um bloco (6 bytes)",
-            );
+            // Preenchimento no fim do bloco pai: ignorado, só contado.
+            self.soltos.set(self.soltos.get() + 1);
+            self.terminou = true;
+            return None;
         };
         let id = u16::from_le_bytes([cabecalho[0], cabecalho[1]]);
         let tamanho = u32::from_le_bytes([cabecalho[2], cabecalho[3], cabecalho[4], cabecalho[5]]);
@@ -147,7 +152,12 @@ impl<'a> Iterator for Blocos<'a> {
             );
         };
         self.cursor += tamanho;
-        Some(Ok(Bloco { id, dados, posicao }))
+        Some(Ok(Bloco {
+            id,
+            dados,
+            posicao,
+            soltos: self.soltos,
+        }))
     }
 }
 

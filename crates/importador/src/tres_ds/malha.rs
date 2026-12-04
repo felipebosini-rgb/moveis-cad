@@ -1,6 +1,6 @@
 //! Objetos do 3DS (`0x4000`): leitura das malhas (`0x4100`) e conversão em triângulos.
 
-use super::blocos::{Bloco, Blocos, FACES, MALHA, MATERIAL_DAS_FACES, MATRIZ, UVS, VERTICES};
+use super::blocos::{Bloco, FACES, MALHA, MATERIAL_DAS_FACES, MATRIZ, UVS, VERTICES};
 use super::erro::Erro3ds;
 use super::material::MaterialLido;
 use crate::candidatas::Triangulo;
@@ -57,10 +57,14 @@ pub(super) fn ler_objeto(
     let nome = leitor.nome()?;
     let (resto, base) = leitor.resto();
     let mut malhas = Vec::new();
-    for filho in Blocos::novo(bloco.id, bloco.posicao, resto, base) {
+    for filho in bloco.filhos_em(resto, base) {
         let filho = filho?;
         if filho.id == MALHA {
-            malhas.push(ler_malha(&filho, &nome, orcamento)?);
+            let malha = ler_malha(&filho, &nome, orcamento)?;
+            // Malha sem faces não tem o que medir: não é guardada.
+            if !malha.faces.is_empty() {
+                malhas.push(malha);
+            }
         }
     }
     Ok(ObjetoLido { nome, malhas })
@@ -161,7 +165,7 @@ fn ler_faces(
     }
     malha.faces = faces;
     let (resto, base) = l.resto();
-    for sub in Blocos::novo(bloco.id, bloco.posicao, resto, base) {
+    for sub in bloco.filhos_em(resto, base) {
         let sub = sub?;
         if sub.id == MATERIAL_DAS_FACES {
             let mut s = sub.leitor();
@@ -194,6 +198,10 @@ fn ler_uvs(bloco: &Bloco<'_>) -> Result<Vec<[f64; 2]>, Erro3ds> {
 pub(super) struct Observacoes {
     /// Malhas cujo bloco de UVs tem número de pares diferente do de vértices.
     pub uvs_incompativeis: usize,
+    /// Grupos de faces (`0x4130`) cujo material não existe no arquivo.
+    pub materiais_inexistentes: usize,
+    /// Entradas de grupos de faces que apontam para uma face que não existe.
+    pub faces_inexistentes: usize,
 }
 
 /// Converte a malha em triângulos, resolvendo o material por face. Um triângulo só leva
@@ -209,21 +217,15 @@ pub(super) fn para_triangulos(
     let mut material_da_face: Vec<Option<usize>> = vec![None; malha.faces.len()];
     for (nome, indices) in &malha.grupos {
         let Some(&material) = por_nome.get(nome.as_str()) else {
-            return Err(Erro3ds::MaterialInexistente {
-                objeto: nome_do_objeto.to_string(),
-                nome: nome.clone(),
-            });
+            // Material que o arquivo não define: as faces ficam sem material.
+            observacoes.materiais_inexistentes += 1;
+            continue;
         };
         for &face in indices {
-            let destino = material_da_face.get_mut(usize::from(face)).ok_or_else(|| {
-                Erro3ds::IndiceInvalido {
-                    objeto: nome_do_objeto.to_string(),
-                    o_que: "face",
-                    indice: usize::from(face),
-                    total: malha.faces.len(),
-                }
-            })?;
-            *destino = Some(material);
+            match material_da_face.get_mut(usize::from(face)) {
+                Some(destino) => *destino = Some(material),
+                None => observacoes.faces_inexistentes += 1,
+            }
         }
     }
 

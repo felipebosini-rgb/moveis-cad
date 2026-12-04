@@ -204,3 +204,224 @@ mod obj {
         }
     }
 }
+
+mod tres_ds {
+    use super::tres_ds_comum::*;
+    use importador::cena::ErroCena;
+
+    fn com_max_nos(maximo: usize) -> Opcoes {
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_nos = maximo;
+        opcoes
+    }
+
+    fn ler_com(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, Erro3ds> {
+        ler_3ds(bytes, &SemRecursos, opcoes)
+    }
+
+    fn limite_de(erro: Result<Cena, Erro3ds>) -> (&'static str, u64, u64) {
+        match erro {
+            Err(Erro3ds::Cena(ErroCena::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            })) => (limite, valor, maximo),
+            outro => panic!("esperava LimiteExcedido: {:?}", outro.map(|c| c.nos.len())),
+        }
+    }
+
+    fn avisos_com(cena: &Cena, trecho: &str) -> Vec<String> {
+        cena.avisos
+            .iter()
+            .filter(|a| a.contains(trecho))
+            .cloned()
+            .collect()
+    }
+
+    // -- item 4 ------------------------------------------------------------------
+
+    #[test]
+    fn item4_objeto_cuja_malha_nao_tem_faces_nao_e_guardado() {
+        let (v, _) = caixa([0.0; 3], 600.0, 400.0, 18.0);
+        let mut editor = vec![painel("Lateral", [0.0; 3], 600.0, 400.0, 18.0)];
+        for i in 0..10 {
+            editor.push(objeto(&format!("vazio{i}"), &[malha(&[])]));
+            editor.push(objeto(
+                &format!("sem_faces{i}"),
+                &[malha(&[vertices(&v), faces(&[], &[])])],
+            ));
+        }
+        // 21 objetos, mas só um tem faces: cabe em max_nos = 2.
+        let cena = ler_com(&arquivo(&editor, &[]), &com_max_nos(2)).unwrap();
+        assert_eq!(cena.nos.len(), 1);
+        assert_eq!(cena.nos[0].nome.as_deref(), Some("Lateral"));
+    }
+
+    #[test]
+    fn item4_objetos_com_faces_alem_de_max_nos_dao_erro() {
+        let editor: Vec<Vec<u8>> = (0..4)
+            .map(|i| painel(&format!("P{i}"), [0.0; 3], 600.0, 400.0, 18.0))
+            .collect();
+        let erro = ler_com(&arquivo(&editor, &[]), &com_max_nos(3));
+        assert_eq!(limite_de(erro), ("o número de nós", 4, 3));
+    }
+
+    #[test]
+    fn item4_nos_do_keyframer_alem_de_max_nos_dao_erro() {
+        let nos: Vec<Vec<u8>> = (0..10)
+            .map(|i| no_animado("$$$DUMMY", Some(&format!("D{i}")), i, 0xFFFF))
+            .collect();
+        let bytes = arquivo(
+            &[painel("Lateral", [0.0; 3], 600.0, 400.0, 18.0)],
+            &[bloco_de(KEYFRAMER, &nos)],
+        );
+        let (limite, _, maximo) = limite_de(ler_com(&bytes, &com_max_nos(5)));
+        assert_eq!((limite, maximo), ("o número de nós", 5));
+    }
+
+    // -- item 5 ------------------------------------------------------------------
+
+    #[test]
+    fn item5_numero_de_materiais_e_limitado_por_max_nos() {
+        let editor: Vec<Vec<u8>> = (0..4)
+            .map(|i| material(&format!("M{i}"), [1, 2, 3], Some("t.jpg")))
+            .collect();
+        let erro = ler_com(&arquivo(&editor, &[]), &com_max_nos(3));
+        assert_eq!(limite_de(erro), ("o número de materiais", 4, 3));
+        // No limite, passa.
+        let cena = ler_com(&arquivo(&editor[..3], &[]), &com_max_nos(3)).unwrap();
+        assert_eq!((cena.materiais.len(), cena.texturas.len()), (3, 3));
+    }
+
+    // -- item 10 -----------------------------------------------------------------
+
+    fn base_com_soltos_no_editor(soltos: &[u8]) -> Vec<u8> {
+        let mut editor = painel("Lateral", [0.0; 3], 600.0, 400.0, 18.0);
+        editor.extend_from_slice(soltos);
+        bloco_de(
+            PRINCIPAL,
+            &[bloco(0x0002, &3u32.to_le_bytes()), bloco(EDITOR, &editor)],
+        )
+    }
+
+    #[test]
+    fn item10_bytes_soltos_no_fim_de_um_bloco_sao_ignorados_com_aviso() {
+        let cena = ler_ok(&base_com_soltos_no_editor(&[0, 0]));
+        assert_eq!(cena.nos.len(), 1);
+        let avisos = avisos_com(&cena, "bytes soltos");
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+    }
+
+    #[test]
+    fn item10_bloco_maior_que_o_pai_continua_erro() {
+        let mut editor = bloco(0x4999, &[1, 2, 3, 4]);
+        editor[2..6].copy_from_slice(&1000u32.to_le_bytes());
+        let bytes = bloco_de(PRINCIPAL, &[bloco(EDITOR, &editor)]);
+        assert!(matches!(ler(&bytes), Err(Erro3ds::BlocoInvalido { .. })));
+    }
+
+    // -- item 11 -----------------------------------------------------------------
+
+    #[test]
+    fn item11_instancias_no_keyframer_geram_aviso_por_objeto() {
+        let bytes = arquivo(
+            &[
+                painel("Prateleira", [0.0; 3], 600.0, 300.0, 18.0),
+                painel("Porta", [0.0; 3], 600.0, 300.0, 18.0),
+            ],
+            &[bloco_de(
+                KEYFRAMER,
+                &[
+                    no_animado("Prateleira", None, 0, 0xFFFF),
+                    no_animado("Prateleira", Some("Prateleira01"), 1, 0xFFFF),
+                    no_animado("Prateleira", Some("Prateleira02"), 2, 0xFFFF),
+                    no_animado("Porta", None, 3, 0xFFFF),
+                ],
+            )],
+        );
+        let cena = ler_ok(&bytes);
+        let avisos = avisos_com(&cena, "vezes no arquivo");
+        assert_eq!(
+            avisos,
+            vec![
+                "O objeto \"Prateleira\" aparece 3 vezes no arquivo (cópias), mas só uma foi \
+                 lida; a lista de peças pode estar incompleta."
+                    .to_string()
+            ]
+        );
+    }
+
+    // -- item 12 -----------------------------------------------------------------
+
+    #[test]
+    fn item12_material_de_face_inexistente_deixa_as_faces_sem_material() {
+        let (v, f) = caixa([0.0; 3], 600.0, 400.0, 18.0);
+        let bytes = arquivo(
+            &[
+                material("Real", [1, 2, 3], None),
+                objeto(
+                    "Lateral",
+                    &[malha(&[
+                        vertices(&v),
+                        faces(
+                            &f,
+                            &[
+                                material_das_faces("Sumiu", &[0, 1]),
+                                material_das_faces("Real", &[2]),
+                                material_das_faces("Outro", &[3]),
+                            ],
+                        ),
+                    ])],
+                ),
+            ],
+            &[],
+        );
+        let cena = ler_ok(&bytes);
+        let t = &cena.malhas[0].triangulos;
+        assert_eq!(t[0].material, None);
+        assert_eq!(t[1].material, None);
+        assert_eq!(t[2].material, Some(0));
+        assert_eq!(t[3].material, None);
+        let avisos = avisos_com(&cena, "não existem");
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+        assert!(avisos[0].contains('2'), "{}", avisos[0]);
+    }
+
+    #[test]
+    fn item12_indice_de_face_fora_do_intervalo_no_material_e_ignorado() {
+        let (v, f) = caixa([0.0; 3], 600.0, 400.0, 18.0);
+        let bytes = arquivo(
+            &[
+                material("M", [1, 2, 3], None),
+                objeto(
+                    "Lateral",
+                    &[malha(&[
+                        vertices(&v),
+                        faces(&f, &[material_das_faces("M", &[0, 12, 40])]),
+                    ])],
+                ),
+            ],
+            &[],
+        );
+        let cena = ler_ok(&bytes);
+        let t = &cena.malhas[0].triangulos;
+        assert_eq!(t[0].material, Some(0));
+        assert!(t[1..].iter().all(|t| t.material.is_none()));
+        let avisos = avisos_com(&cena, "faces que não existem");
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+        assert!(avisos[0].contains('2'), "{}", avisos[0]);
+    }
+
+    #[test]
+    fn item12_indice_de_vertice_fora_do_intervalo_continua_erro() {
+        let (v, _) = caixa([0.0; 3], 600.0, 400.0, 18.0);
+        let bytes = arquivo(
+            &[objeto(
+                "P",
+                &[malha(&[vertices(&v), faces(&[[0, 1, 8]], &[])])],
+            )],
+            &[],
+        );
+        assert!(matches!(ler(&bytes), Err(Erro3ds::IndiceInvalido { .. })));
+    }
+}

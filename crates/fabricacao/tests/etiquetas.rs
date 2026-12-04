@@ -848,7 +848,7 @@ fn modulo_do_codigo_nao_fica_abaixo_do_minimo_e_e_numero_inteiro_de_pontos() {
     let e = tentar_etiquetas_pdf(
         &perfil(),
         "Obra",
-        &[longo.clone()],
+        std::slice::from_ref(&longo),
         &|_| "MDF".into(),
         false,
     )

@@ -701,3 +701,187 @@ fn m9_versao_em_minusculas_decide_igual_a_maiusculas_sobre_os_dados_de_ajuste() 
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// M1: DIMLFAC minúsculo e coordenadas enormes
+// ---------------------------------------------------------------------------------------
+
+// Sonda s3.
+#[test]
+fn m1_dimlfac_minusculo_nao_estoura_a_medida() {
+    let b = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nDIMSTYLE\n0\nDIMSTYLE\n2\nStandard\n70\n0\n144\n1e-300\n0\nENDTAB\n0\nENDSEC\n\
+        0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\n*D1\n70\n1\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n2\n*D1\n3\nStandard\n70\n32\n42\n1e10\n0\nENDSEC\n0\nEOF\n";
+    let l = ler_dxf(b.as_bytes()).expect("lê");
+    let c = cota(&l.documento.modelo[0]);
+    assert!(c.medida.is_finite());
+    perto(1e10, c.medida, 1.0);
+    assert!(
+        l.avisos
+            .iter()
+            .any(|a| a.contains("DIMLFAC") && a.contains("minúsculo")),
+        "{:?}",
+        l.avisos
+    );
+    assert!(l.documento.primeiro_numero_invalido().is_none());
+    gravar_dxf(&l.documento).expect("o documento lido grava");
+}
+
+#[test]
+fn m1_coordenadas_perto_do_limite_do_f64_gravam() {
+    let mut d = Documento2D::novo();
+    d.modelo
+        .push(linha_de(-1.5e308, -1.5e308, 1.5e308, 1.5e308));
+    assert!(d.primeiro_numero_invalido().is_none());
+    let c = limites(&d).expect("caixa");
+    assert!(c.max.x.is_finite());
+    let g = gravar_dxf(&d).expect("grava");
+    assert!(
+        g.avisos
+            .iter()
+            .any(|a| a.contains("Limites do desenho grandes demais")),
+        "{:?}",
+        g.avisos
+    );
+    // Inserção com escala que estoura: a caixa ignora o ponto.
+    let mut d = Documento2D::novo();
+    let mut b = Bloco::novo("B");
+    b.entidades.push(linha_de(0.0, 0.0, 1.0e300, 1.0e300));
+    d.blocos.push(b);
+    d.modelo.push(insercao_com("B", 0.0, 0.0, 1.0e300, 0.0));
+    d.modelo.push(linha_de(0.0, 0.0, 5.0, 5.0));
+    let c = limites(&d).expect("caixa");
+    assert!(c.min.x.is_finite() && c.max.x.is_finite() && c.max.y.is_finite());
+    gravar_dxf(&d).expect("grava");
+}
+
+// ---------------------------------------------------------------------------------------
+// M2: gravar_dxf_arquivo
+// ---------------------------------------------------------------------------------------
+
+/// Pasta nova e vazia dentro da temporária do sistema (sem dependência de pacote de terceiros).
+struct PastaTemp(std::path::PathBuf);
+
+impl PastaTemp {
+    fn nova(nome: &str) -> Self {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "cad2d-{nome}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        PastaTemp(p)
+    }
+    fn caminho(&self, nome: &str) -> std::path::PathBuf {
+        self.0.join(nome)
+    }
+    fn nomes(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+impl Drop for PastaTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn m2_gravar_arquivo_nao_deixa_temporario_e_nao_toca_arquivo_do_usuario() {
+    use cad2d::{Sobrescrever, gravar_dxf_arquivo};
+    let pasta = PastaTemp::nova("m2a");
+    let alvo = pasta.caminho("desenho.dxf");
+    // Um arquivo do usuário com o nome do antigo temporário fixo não é tocado.
+    let do_usuario = pasta.caminho("desenho.dxf.gravando");
+    std::fs::write(&do_usuario, b"meu arquivo").unwrap();
+    let d = documento_exemplo();
+    gravar_dxf_arquivo(&d, &alvo, Sobrescrever::Nao).expect("cria");
+    assert_eq!(std::fs::read(&do_usuario).unwrap(), b"meu arquivo");
+    assert_eq!(pasta.nomes(), vec!["desenho.dxf", "desenho.dxf.gravando"]);
+    assert!(ler_dxf(&std::fs::read(&alvo).unwrap()).is_ok());
+    // Sem sobrescrever, recusa e não muda nada.
+    let antes = std::fs::read(&alvo).unwrap();
+    let e = gravar_dxf_arquivo(&Documento2D::novo(), &alvo, Sobrescrever::Nao).unwrap_err();
+    assert!(matches!(e, ErroDxf::ArquivoExiste { .. }), "{e:?}");
+    assert_eq!(std::fs::read(&alvo).unwrap(), antes);
+    assert_eq!(pasta.nomes(), vec!["desenho.dxf", "desenho.dxf.gravando"]);
+    // Com sobrescrever, troca.
+    gravar_dxf_arquivo(&Documento2D::novo(), &alvo, Sobrescrever::Sim).expect("troca");
+    assert_ne!(std::fs::read(&alvo).unwrap(), antes);
+    assert_eq!(pasta.nomes(), vec!["desenho.dxf", "desenho.dxf.gravando"]);
+}
+
+// No Windows, duas trocas simultâneas por cima do mesmo arquivo podem recusar (acesso negado)
+// enquanto a outra termina; o contrato (arquivo sempre inteiro) vale, mas o teste não.
+#[cfg(unix)]
+#[test]
+fn m2_gravacoes_simultaneas_no_mesmo_caminho_nao_se_misturam() {
+    use cad2d::{Sobrescrever, gravar_dxf_arquivo};
+    let pasta = PastaTemp::nova("m2b");
+    let alvo = pasta.caminho("desenho.dxf");
+    let d = std::sync::Arc::new(documento_exemplo());
+    let mut ts = Vec::new();
+    for _ in 0..8 {
+        let (d, alvo) = (d.clone(), alvo.clone());
+        ts.push(std::thread::spawn(move || {
+            for _ in 0..5 {
+                gravar_dxf_arquivo(&d, &alvo, Sobrescrever::Sim).expect("grava");
+            }
+        }));
+    }
+    for t in ts {
+        t.join().unwrap();
+    }
+    assert_eq!(
+        pasta.nomes(),
+        vec!["desenho.dxf"],
+        "nenhum temporário sobrou"
+    );
+    let l = ler_dxf(&std::fs::read(&alvo).unwrap()).unwrap();
+    assert_eq!(l.documento.modelo.len(), d.modelo.len());
+}
+
+// Sem sobrescrever, só uma das gravações simultâneas cria o arquivo; as outras recusam.
+#[test]
+fn m2_sem_sobrescrever_so_uma_gravacao_simultanea_vence() {
+    use cad2d::{Sobrescrever, gravar_dxf_arquivo};
+    let pasta = PastaTemp::nova("m2c");
+    let alvo = pasta.caminho("novo.dxf");
+    let d = std::sync::Arc::new(documento_exemplo());
+    let barreira = std::sync::Arc::new(std::sync::Barrier::new(6));
+    let ts: Vec<_> = (0..6)
+        .map(|_| {
+            let (d, alvo, b) = (d.clone(), alvo.clone(), barreira.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                gravar_dxf_arquivo(&d, &alvo, Sobrescrever::Nao)
+            })
+        })
+        .collect();
+    let resultados: Vec<_> = ts.into_iter().map(|t| t.join().unwrap()).collect();
+    let ok = resultados.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(ok, 1, "{resultados:?}");
+    assert!(
+        resultados
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .all(|e| matches!(e, ErroDxf::ArquivoExiste { .. }))
+    );
+    assert_eq!(pasta.nomes(), vec!["novo.dxf"]);
+}
+
+#[test]
+fn m2_pasta_que_nao_existe_e_erro_de_arquivo() {
+    use cad2d::{Sobrescrever, gravar_dxf_arquivo};
+    let pasta = PastaTemp::nova("m2d");
+    let alvo = pasta.caminho("nao_existe").join("d.dxf");
+    let e = gravar_dxf_arquivo(&Documento2D::novo(), &alvo, Sobrescrever::Sim).unwrap_err();
+    assert!(matches!(e, ErroDxf::Arquivo { .. }), "{e:?}");
+}

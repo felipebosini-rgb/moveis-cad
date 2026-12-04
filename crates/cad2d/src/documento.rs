@@ -366,8 +366,13 @@ pub struct Caixa {
     pub max: Vetor3D,
 }
 
-/// Soma um ponto à caixa (cria a caixa no primeiro ponto).
+/// Soma um ponto finito à caixa (cria a caixa no primeiro ponto).
 fn somar(caixa: &mut Option<Caixa>, p: Vetor3D) {
+    // Ponto que estourou (escala enorme sobre coordenada enorme) não entra: a caixa tem de
+    // continuar finita.
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return;
+    }
     match caixa {
         None => *caixa = Some(Caixa { min: p, max: p }),
         Some(c) => {

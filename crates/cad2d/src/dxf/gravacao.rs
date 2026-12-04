@@ -583,9 +583,29 @@ impl<'a> Gravador<'a> {
         self.g(2, "TABLES");
 
         // VPORT: vista inicial enquadrando o desenho.
+        let padrao = (Vetor3D::default(), Vetor3D::novo(100.0, 100.0, 0.0));
         let (min, max) = match limites(self.d) {
-            Some(c) => (c.min, c.max),
-            None => (Vetor3D::default(), Vetor3D::novo(100.0, 100.0, 0.0)),
+            // Coordenadas perto do limite do f64: a largura ou o centro estouram.
+            Some(c)
+                if [
+                    c.max.x - c.min.x,
+                    c.max.y - c.min.y,
+                    c.max.x + c.min.x,
+                    c.max.y + c.min.y,
+                ]
+                .iter()
+                .all(|v| v.is_finite()) =>
+            {
+                (c.min, c.max)
+            }
+            Some(_) => {
+                self.avisos.avisar(
+                    "Limites do desenho grandes demais para calcular a vista inicial; usada a \
+                     vista padrão.",
+                );
+                padrao
+            }
+            None => padrao,
         };
         let largura = (max.x - min.x).max(1e-6);
         let altura = (max.y - min.y).max(1e-6);

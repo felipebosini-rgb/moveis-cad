@@ -179,15 +179,18 @@ pub enum Sobrescrever {
 
 /// Grava o documento em DXF R2000 no caminho dado, **recusando um arquivo que já existe**
 /// (`ErroDxf::ArquivoExiste`, sem tocar nele) a menos que `sobrescrever` seja
-/// [`Sobrescrever::Sim`]. A gravação é atômica no caso simples: escreve num temporário na mesma
-/// pasta (`<caminho>.gravando`) e troca no fim (`rename`), então uma falha no meio deixa o
-/// arquivo que já existia como estava. Devolve os avisos da gravação.
+/// [`Sobrescrever::Sim`]. A gravação é atômica: escreve num temporário de nome único na mesma
+/// pasta (`.<nome>.<processo>.<n>.gravando`, criado só se não existe, então nunca toma o lugar
+/// de um arquivo do usuário nem colide com outra gravação), força o conteúdo para o disco
+/// (`sync_all`) e só então coloca o arquivo no lugar; uma falha no meio deixa o arquivo que já
+/// existia como estava. Com `Sobrescrever::Nao` a colocação é um `hard_link`, que falha se o
+/// destino existe (sem a janela entre conferir e criar); em sistema de arquivos sem ligação
+/// física a conferência volta a ser `exists` seguida de `rename`. Devolve os avisos da gravação.
 ///
 /// O conceito de "arquivo aberto" (gravar por cima do arquivo que o editor tem aberto é o
 /// "salvar" normal; por cima de outro é o "salvar como" que precisa de confirmação) é do
 /// editor: ele passa `Sim` para o primeiro caso e `Nao`, ou `Sim` depois da confirmação do
-/// usuário, para o segundo. Entre a conferência e a troca outro programa pode criar o arquivo;
-/// o `rename` então o troca (a janela é de microssegundos).
+/// usuário, para o segundo.
 pub fn gravar_dxf_arquivo(
     documento: &Documento2D,
     caminho: &Path,
@@ -199,16 +202,78 @@ pub fn gravar_dxf_arquivo(
         });
     }
     let gravacao = gravar_dxf(documento)?;
-    let mut temporario = caminho.as_os_str().to_owned();
-    temporario.push(".gravando");
-    let temporario = std::path::PathBuf::from(temporario);
-    let resultado = std::fs::write(&temporario, &gravacao.bytes)
-        .and_then(|()| std::fs::rename(&temporario, caminho));
-    if let Err(e) = resultado {
-        let _ = std::fs::remove_file(&temporario);
-        return Err(erro_de_arquivo(caminho, &e));
+    let (temporario, mut arquivo) =
+        criar_temporario(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    let resultado = (|| {
+        use std::io::Write;
+        arquivo.write_all(&gravacao.bytes)?;
+        arquivo.sync_all()?;
+        drop(arquivo);
+        match sobrescrever {
+            Sobrescrever::Sim => std::fs::rename(&temporario, caminho),
+            Sobrescrever::Nao => match std::fs::hard_link(&temporario, caminho) {
+                Ok(()) => std::fs::remove_file(&temporario),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+                // Sem ligação física neste sistema de arquivos: confere e troca.
+                Err(_) if caminho.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+                Err(_) => std::fs::rename(&temporario, caminho),
+            },
+        }
+    })();
+    match resultado {
+        Ok(()) => {
+            sincronizar_pasta(caminho);
+            Ok(gravacao.avisos)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&temporario);
+            if e.kind() == std::io::ErrorKind::AlreadyExists && sobrescrever == Sobrescrever::Nao {
+                return Err(ErroDxf::ArquivoExiste {
+                    caminho: caminho.display().to_string(),
+                });
+            }
+            Err(erro_de_arquivo(caminho, &e))
+        }
     }
-    Ok(gravacao.avisos)
+}
+
+/// Cria (só se não existe) um temporário de nome único na pasta do destino.
+fn criar_temporario(caminho: &Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
+    let pasta = match caminho.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let nome = caminho
+        .file_name()
+        .map_or_else(|| "desenho".into(), |n| n.to_string_lossy().into_owned());
+    let mut ultimo = None;
+    for _ in 0..100 {
+        let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+        let temporario = pasta.join(format!(".{nome}.{}.{n}.gravando", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporario)
+        {
+            Ok(f) => return Ok((temporario, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ultimo = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ultimo.unwrap_or_else(|| std::io::ErrorKind::AlreadyExists.into()))
+}
+
+/// Melhor esforço: força a entrada da pasta para o disco (não existe em todo sistema).
+fn sincronizar_pasta(caminho: &Path) {
+    let pasta = match caminho.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if let Ok(f) = std::fs::File::open(pasta) {
+        let _ = f.sync_all();
+    }
 }
 
 /// Grava o documento em DXF R2000 no caminho dado, trocando o arquivo se ele existe (o mesmo

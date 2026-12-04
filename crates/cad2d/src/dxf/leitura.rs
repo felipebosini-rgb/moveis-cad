@@ -1551,7 +1551,17 @@ impl<'a> Leitor<'a> {
         // entidades). Só as cotas linear e alinhada, as que o programa recalcula; as outras
         // guardam o 42 como está (e voltam como estão).
         if matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) {
-            c.medida /= fator_de_escala_linear(&self.doc, &c);
+            let sem_fator = c.medida / fator_de_escala_linear(&self.doc, &c);
+            if sem_fator.is_finite() {
+                c.medida = sem_fator;
+            } else {
+                // Fator minúsculo: a divisão estoura. O 42 fica como veio (o documento tem de
+                // continuar gravável e válido no projeto).
+                self.avisar(
+                    "Fator de escala linear (DIMLFAC) minúsculo demais: a medida da cota ficou como \
+                     veio no arquivo, sem a divisão pelo fator.",
+                );
+            }
         }
         Ok(Forma2D::Cota(c))
     }

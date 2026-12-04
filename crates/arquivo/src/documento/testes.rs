@@ -568,3 +568,43 @@ fn projeto_novo_que_falha_ao_criar_a_recuperacao_nao_deixa_arquivo_de_vida() {
     let ok = Documento::novo(&Projeto::novo("Novo"), c).unwrap();
     drop(ok);
 }
+
+/// Observação 20: o caminho do arquivo de recuperação (que depende do caminho canônico, na
+/// pasta própria de recuperação) é calculado uma vez ao abrir. Se o link por onde o projeto
+/// foi aberto some no meio da sessão, o nome não muda.
+#[cfg(unix)]
+#[test]
+fn caminho_da_recuperacao_nao_muda_no_meio_da_sessao() {
+    let real = pasta();
+    let rec = pasta();
+    let projeto = Projeto::novo("Original");
+    {
+        let mut doc = Documento::novo(&projeto, cfg()).unwrap();
+        doc.salvar_como(&real.0.join("obra.axarq"), &projeto)
+            .unwrap();
+        doc.fechar().unwrap();
+    }
+    let ponte = pasta();
+    let link = ponte.0.join("atalho");
+    std::os::unix::fs::symlink(&real.0, &link).unwrap();
+    let mut c = cfg();
+    c.pasta_recuperacao = Some(rec.0.clone());
+    let Abertura::Aberto(a) = Documento::abrir(&link.join("obra.axarq"), c.clone()).unwrap() else {
+        panic!("deveria abrir")
+    };
+    let doc = a.documento;
+    let antes = doc.caminho_recuperacao().unwrap();
+    assert_eq!(
+        antes,
+        recuperacao::caminho_da_recuperacao(&real.0.join("obra.axarq"), Some(&rec.0)),
+        "calculado a partir do caminho canônico"
+    );
+    // O atalho some: calculado de novo, o resultado seria outro (a pasta não canonicaliza).
+    fs::remove_file(&link).unwrap();
+    assert_ne!(
+        recuperacao::caminho_da_recuperacao(&link.join("obra.axarq"), Some(&rec.0)),
+        antes
+    );
+    assert_eq!(doc.caminho_recuperacao().unwrap(), antes);
+    doc.fechar().ok();
+}

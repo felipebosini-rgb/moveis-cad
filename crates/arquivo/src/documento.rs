@@ -532,6 +532,11 @@ pub struct Documento {
     /// Identificador desta sessão: o `id_sessao` da trava (novo a cada abertura).
     id_sessao: Uuid,
     caminho: Option<PathBuf>,
+    /// O arquivo de recuperação do projeto com arquivo (`None` sem arquivo ou só leitura),
+    /// calculado **uma vez**, quando o caminho é definido: a pasta canônica pode mudar de
+    /// resultado de uma chamada para outra (link, unidade que some), e o nome do arquivo de
+    /// recuperação não pode mudar no meio da sessão.
+    caminho_do_diario: Option<PathBuf>,
     somente_leitura: bool,
     trava: Option<Trava>,
     id_projeto: Uuid,
@@ -581,6 +586,7 @@ impl Documento {
             cfg,
             id_sessao: Uuid::new_v4(),
             caminho: None,
+            caminho_do_diario: None,
             somente_leitura: false,
             trava: None,
             id_projeto,
@@ -686,7 +692,7 @@ impl Documento {
         let avisos = avisos_do_pacote(&pacote);
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
-        doc.caminho = Some(caminho.to_owned());
+        doc.definir_caminho(caminho);
         doc.somente_leitura = true;
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
         doc.miniatura = pacote.miniatura;
@@ -788,7 +794,7 @@ impl Documento {
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.avisos = avisos;
         doc.avisos.extend(avisos_do_pacote(&pacote));
-        doc.caminho = Some(caminho.to_owned());
+        doc.definir_caminho(caminho);
         doc.id_sessao = trava.dados().id_sessao;
         doc.trava = Some(trava);
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
@@ -972,17 +978,26 @@ impl Documento {
         if self.somente_leitura {
             return None;
         }
-        match (&self.caminho, &self.sem_arquivo) {
-            (Some(c), _) => Some(caminho_da_recuperacao(
-                c,
-                self.cfg.pasta_recuperacao.as_deref(),
-            )),
+        match (&self.caminho_do_diario, &self.sem_arquivo) {
+            (Some(d), _) => Some(d.clone()),
             (None, Some(s)) => Some(caminho_da_recuperacao_sem_arquivo(
                 &s.pasta,
                 self.id_projeto,
             )),
             (None, None) => None,
         }
+    }
+
+    /// Define o caminho do projeto e, junto, o do arquivo de recuperação (calculado agora, uma
+    /// única vez).
+    fn definir_caminho(&mut self, caminho: &Path) {
+        let diario = caminho_da_recuperacao(caminho, self.cfg.pasta_recuperacao.as_deref());
+        self.definir_caminho_com(caminho, diario);
+    }
+
+    fn definir_caminho_com(&mut self, caminho: &Path, diario: PathBuf) {
+        self.caminho = Some(caminho.to_owned());
+        self.caminho_do_diario = Some(diario);
     }
 
     pub fn caminho(&self) -> Option<&Path> {
@@ -1527,12 +1542,14 @@ impl Documento {
         // gravação acima levou tempo, e uma sessão que assumiu a origem nesse intervalo é
         // dona do que está lá.
         self.diario = None;
-        avisos.extend(self.largar_recuperacao_antiga(destino));
+        // O caminho da recuperação do destino é calculado uma vez e serve aos dois usos.
+        let diario_novo = caminho_da_recuperacao(destino, self.cfg.pasta_recuperacao.as_deref());
+        avisos.extend(self.largar_recuperacao_antiga(&diario_novo));
         if let Some(antiga) = self.trava.replace(trava) {
             antiga.soltar();
         }
         let sem_arquivo = self.sem_arquivo.take();
-        self.caminho = Some(destino.to_owned());
+        self.definir_caminho_com(destino, diario_novo);
         self.somente_leitura = false;
         self.id_gravacao = Some(id_gravacao);
         self.alterado = false;
@@ -1556,9 +1573,8 @@ impl Documento {
     /// como", se ainda forem desta sessão: a posse é conferida aqui, com a trava de partida
     /// ainda na mão, imediatamente antes de apagar. O trabalho já está no definitivo novo.
     /// Falha ao apagar vira aviso (o arquivo é nosso e fica de sobra).
-    fn largar_recuperacao_antiga(&self, destino: &Path) -> Option<Aviso> {
+    fn largar_recuperacao_antiga(&self, novo: &Path) -> Option<Aviso> {
         let antigo = self.caminho_recuperacao()?;
-        let novo = caminho_da_recuperacao(destino, self.cfg.pasta_recuperacao.as_deref());
         if antigo == novo {
             return None;
         }

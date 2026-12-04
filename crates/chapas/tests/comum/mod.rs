@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod receitas;
+pub mod rica;
 
 use std::collections::BTreeMap;
 
@@ -30,6 +31,7 @@ pub const CORREDICA: u128 = 24;
 pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
 pub const DOBRADICA_EMBUTIDA: u128 = 27;
+pub const DOBRADICA_MEIA: u128 = 28;
 pub const AMBIENTE: u128 = 30;
 pub const MOVEL: u128 = 40;
 /// Primeiro UUID da fonte determinística de teste.
@@ -98,13 +100,15 @@ pub fn materiais() -> Vec<(Id<Material>, Material)> {
 }
 
 pub fn itens() -> Vec<(Id<ItemFerragem>, ItemFerragem)> {
-    let embutida = match RegraFuracao::dobradica_caneco() {
+    let com_sobreposicao = |s: Sobreposicao| match RegraFuracao::dobradica_caneco() {
         RegraFuracao::DobradicaCaneco(mut r) => {
-            r.sobreposicao = Sobreposicao::Embutida;
+            r.sobreposicao = s;
             RegraFuracao::DobradicaCaneco(r)
         }
         outra => outra,
     };
+    let embutida = com_sobreposicao(Sobreposicao::Embutida);
+    let meia = com_sobreposicao(Sobreposicao::Meia);
     vec![
         (id(MINIFIX), item("minifix", RegraFuracao::minifix())),
         (id(CAVILHA), item("cavilha", RegraFuracao::cavilha())),
@@ -117,6 +121,7 @@ pub fn itens() -> Vec<(Id<ItemFerragem>, ItemFerragem)> {
             item("dobradica", RegraFuracao::dobradica_caneco()),
         ),
         (id(DOBRADICA_EMBUTIDA), item("dobradica embutida", embutida)),
+        (id(DOBRADICA_MEIA), item("dobradica meia", meia)),
         (
             id(CORREDICA),
             item("corredica", RegraFuracao::corredica_telescopica()),
@@ -179,6 +184,7 @@ pub fn exemplo_especificacao() -> Receita {
                                 Tamanho::Proporcao(1),
                             ],
                             corredica: id(CORREDICA),
+                            puxador: None,
                         }]),
                     },
                 ),

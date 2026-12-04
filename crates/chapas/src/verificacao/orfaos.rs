@@ -4,8 +4,12 @@
 //!
 //! - Só avalia com a [`PrevisaoDeChaves`](super::PrevisaoDeChaves) no contexto e para móvel com
 //!   receita; sem previsão, ou se a previsão devolve `None`, não avalia.
-//! - A previsão é das chaves geradas **antes dos ajustes**. Uma chapa suprimida por ajuste
-//!   continua prevista, então os outros ajustes dela não ficam órfãos.
+//! - A previsão é a do motor (ver [`ChavesPrevistas`](super::ChavesPrevistas)): as chapas
+//!   **antes dos ajustes** (uma chapa suprimida por ajuste continua prevista, então os outros
+//!   ajustes dela não ficam órfãos) e as ferragens que as regras colocam **depois dos ajustes
+//!   de chapa** (uma base fixada em 380 de profundidade tem 2 minifix; o ajuste no terceiro é
+//!   órfão). O ajuste de ferragem que une uma chapa suprimida não é órfão. O motor usa a mesma
+//!   previsão para os órfãos que devolve.
 //! - Um achado por móvel, com todos os ajustes órfãos na mensagem; o objeto envolvido é o
 //!   móvel (a impressão dele cobre a receita e os ajustes, não a posição no ambiente).
 
@@ -15,11 +19,8 @@ use super::achado::Codigo;
 use super::saida::{Ocorrencias, Saida};
 use super::vista::{Conferencia, Vista};
 
-pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
-    let (Some(previsao), Some(_)) = (conf.previsao, vista.receita) else {
-        return;
-    };
-    let Some(chaves) = previsao.prever(conf.projeto, vista.movel) else {
+pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
+    let Some(chaves) = &vista.previstas else {
         return;
     };
     let mut ocorrencias = Ocorrencias::default();

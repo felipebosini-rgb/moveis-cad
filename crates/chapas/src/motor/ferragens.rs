@@ -22,17 +22,32 @@
 //!   iniciais). O desvio de colisão só tenta posições que respeitam as margens da junção;
 //! - dobradiça: quantidade pela tabela de altura da porta, extremas a 100 das pontas;
 //! - corrediça: primeiro furo a 37 da frente da lateral da gaveta;
-//! - suporte: coluna da frente a `distancia_frente` da frente da lateral, coluna do fundo a
-//!   `distancia_fundo` do fundo da prateleira;
+//! - suporte: coluna da frente a `distancia_frente` da frente da lateral, mas nunca à frente
+//!   da prateleira: no mínimo a `limites.distancia_minima_furo_borda` atrás da frente dela
+//!   (prateleira recuada 60 mm: coluna a 68); coluna do fundo a `distancia_fundo` do fundo da
+//!   prateleira. O desvio de colisão só tenta colunas sob a prateleira, com essa mesma
+//!   distância das bordas dela;
 //! - puxador da porta: no canto oposto às dobradiças, a `distancia_da_borda` (50) da borda de
-//!   abertura e da borda de cima (do móvel suspenso: da borda de baixo); puxador da gaveta:
-//!   no centro.
+//!   abertura e da borda de cima (do móvel suspenso: da borda de baixo). Na porta alta o
+//!   centro do puxador não sobe acima de `puxador.altura_maxima_porta` (de fábrica 1000 mm),
+//!   medida do chão (o z = 0 do móvel apoiado); se a porta toda fica acima disso, o puxador vai
+//!   para a posição de baixo. No móvel suspenso o puxador já fica embaixo e o limite não se
+//!   aplica (o motor não sabe a que altura o móvel vai na parede);
+//! - puxador da gaveta: no centro da frente (o do gaveteiro, ou o da frente que cobre o vão).
+//!   Os furos passantes atravessam só a frente; a contrafrente da caixa da gaveta não recebe
+//!   furo (o parafuso do puxador é escolhido pelo montador). Decisão a levar ao dono do
+//!   produto: furar também a contrafrente, alinhada.
+//!
+//! **Tabela de quantidade sem faixa** para a medida (minifix pela junção, dobradiça pela
+//! altura da porta): a ferragem não é colocada e o motor relata
+//! [`TabelaNaoCobre`](CodigoPendencia::TabelaNaoCobre); a verificação acusa a junção ou a
+//! porta sem ferragem (`CH020`, `CH021`).
 
 use std::collections::BTreeMap;
 
 use modelo::{
     Alvo, Chave, ChaveFerragem, Id, ItemFerragem, JuncaoCaixa, Medida, OrigemUsinagem,
-    PadraoConstrutivo, RegraFuracao, RegraMinifix, Usinagem,
+    PadraoConstrutivo, RegraFuracao, RegraMinifix, TabelaQuantidade, Usinagem,
 };
 
 use crate::catalogo::Catalogo;
@@ -63,6 +78,9 @@ pub(crate) struct Plano {
     pub eixo: Option<Eixo>,
     /// Comprimento nominal (corrediça), gravado na ferragem aplicada.
     pub comprimento_nominal: Option<Medida>,
+    /// Profundidade interna em que a corrediça foi escolhida (para recalcular o comprimento
+    /// nominal numa troca de item).
+    pub profundidade: Option<Medida>,
 }
 
 pub(crate) struct Planejador<'a> {
@@ -123,6 +141,31 @@ impl<'a> Planejador<'a> {
         }
     }
 
+    /// A quantidade da tabela para a medida; sem faixa que sirva, pendência e `None` (nunca
+    /// zero em silêncio).
+    fn quantidade_da_tabela(
+        &mut self,
+        tabela: &TabelaQuantidade,
+        medida: Medida,
+        chega: &Chave,
+        recebe: &Chave,
+        nome: &str,
+    ) -> Option<u8> {
+        let q = tabela.quantidade_para(medida);
+        if q.is_none() {
+            self.pendencia(
+                CodigoPendencia::TabelaNaoCobre,
+                Some(chega.clone()),
+                format!(
+                    "a tabela de quantidade do {nome} não tem faixa para {medida} (junção com \
+                     {recebe}); a ferragem não foi colocada: acrescente uma faixa aberta no \
+                     cadastro do item"
+                ),
+            );
+        }
+        q
+    }
+
     pub(crate) fn planejar(&mut self, intencoes: &[Intencao]) {
         let mut ordem: Vec<&Intencao> = intencoes.iter().collect();
         ordem.sort_by_key(|i| i.prioridade());
@@ -140,7 +183,8 @@ impl<'a> Planejador<'a> {
                     gaveta,
                     item,
                     comprimento,
-                } => self.corredica(lateral, gaveta, *item, *comprimento),
+                    profundidade,
+                } => self.corredica(lateral, gaveta, *item, (*comprimento, *profundidade)),
                 Intencao::Suporte {
                     lateral,
                     prateleira,
@@ -280,6 +324,7 @@ impl<'a> Planejador<'a> {
             faixa: None,
             eixo: None,
             comprimento_nominal: None,
+            profundidade: None,
         }
     }
 
@@ -344,9 +389,14 @@ impl<'a> Planejador<'a> {
                     Some((_, RegraFuracao::Cavilha(rc))) => rc.distancia_do_minifix,
                     _ => PASSO_SISTEMA_32,
                 };
+                let Some(quantidade) =
+                    self.quantidade_da_tabela(&rm.quantidade, comp, b, a, "minifix")
+                else {
+                    return;
+                };
                 let opcoes = arranjo::minifix_cavilha(
                     comp,
-                    rm.quantidade.quantidade_para(comp).unwrap_or(0),
+                    quantidade,
                     rm.distancia_extremas,
                     distancia,
                     margem_m,
@@ -386,9 +436,14 @@ impl<'a> Planejador<'a> {
                     RegraFuracao::Cavilha(rc) => rc.distancia_do_minifix,
                     _ => PASSO_SISTEMA_32,
                 };
+                let Some(quantidade) =
+                    self.quantidade_da_tabela(&distribuicao.quantidade, comp, b, a, "minifix")
+                else {
+                    return;
+                };
                 let opcoes = arranjo::uma_ferragem(
                     comp,
-                    distribuicao.quantidade.quantidade_para(comp).unwrap_or(0),
+                    quantidade,
                     distribuicao.distancia_extremas,
                     distancia,
                     margem,
@@ -508,7 +563,10 @@ impl<'a> Planejador<'a> {
             return;
         };
         let altura = gb.caixa().extensao(u);
-        let q = r.quantidade.quantidade_para(altura).unwrap_or(0);
+        let Some(q) = self.quantidade_da_tabela(&r.quantidade, altura, porta, lateral, "dobradiça")
+        else {
+            return;
+        };
         for (i, p) in distribuir(altura, q, r.distancia_extremas)
             .into_iter()
             .enumerate()
@@ -524,7 +582,7 @@ impl<'a> Planejador<'a> {
         lateral: &Chave,
         gaveta: &Chave,
         item: Id<ItemFerragem>,
-        comprimento: Medida,
+        (comprimento, profundidade): (Medida, Medida),
     ) {
         let Some((id, regra)) = self.regra_do_item(
             Some(item),
@@ -540,6 +598,7 @@ impl<'a> Planejador<'a> {
         let chave = chave_ferragem(TipoFerragem::Corredica, gaveta, Some(lateral), 0);
         let mut plano = self.plano(chave, id, vec![lateral.clone(), gaveta.clone()]);
         plano.comprimento_nominal = Some(comprimento);
+        plano.profundidade = Some(profundidade);
         let p0 = r.distancia_linha_furos;
         self.colocar(plano, &regra, candidatos(p0));
     }
@@ -569,10 +628,15 @@ impl<'a> Planejador<'a> {
         let Some(u) = Eixo::terceiro(ga.orientacao.z.eixo, Eixo::Z) else {
             return;
         };
+        // Medidas a partir da frente da lateral: a prateleira vai de `frente` a `tras`; cada
+        // coluna fica dentro dela, a pelo menos `apoio` das bordas dela.
+        let inicio = ga.caixa().min_em(u);
+        let (frente, tras) = (gb.caixa().min_em(u) - inicio, gb.caixa().max_em(u) - inicio);
+        let apoio = self.padrao.limites.distancia_minima_furo_borda;
         let p0 = if fundo {
-            gb.caixa().max_em(u) - r.distancia_fundo - ga.caixa().min_em(u)
+            tras - r.distancia_fundo
         } else {
-            r.distancia_frente
+            r.distancia_frente.max(frente + apoio)
         };
         let chave = chave_ferragem(
             TipoFerragem::Suporte,
@@ -585,7 +649,11 @@ impl<'a> Planejador<'a> {
         // A coluna do fundo desliza primeiro para a frente, a da frente para o fundo; e só
         // até a distância mínima de furo à borda da lateral (a mesma do aviso `CH010`).
         let margem = arranjo::margem(self.padrao.limites.distancia_minima_furo_borda, r.diametro);
-        let cands = nas_margens(candidatos_rumo(p0, !fundo), ga.caixa().extensao(u), margem);
+        let cands: Vec<Medida> =
+            nas_margens(candidatos_rumo(p0, !fundo), ga.caixa().extensao(u), margem)
+                .into_iter()
+                .filter(|p| *p >= frente + apoio && *p <= tras - apoio)
+                .collect();
         self.colocar(plano, &regra, cands);
     }
 
@@ -609,6 +677,7 @@ impl<'a> Planejador<'a> {
             alvo,
             r.entre_furos,
             self.padrao.puxador.distancia_da_borda,
+            self.padrao.puxador.altura_maxima_porta,
         );
         let chave = chave_ferragem(TipoFerragem::Puxador, frente, None, 0);
         let mut plano = self.plano(chave, id, vec![frente.clone()]);
@@ -624,6 +693,7 @@ fn posicao_puxador(
     alvo: AlvoPuxador,
     entre: Medida,
     dist: Medida,
+    altura_maxima: Option<Medida>,
 ) -> (Medida, Medida) {
     let d = g.dimensoes;
     let longo_em_x = d.comprimento >= d.largura;
@@ -649,10 +719,21 @@ fn posicao_puxador(
                 if perto_do_fim { total - folga } else { folga }
             };
             match dobradica {
-                LadoDobradica::Esquerda | LadoDobradica::Direita => (
-                    ao_longo(dobradica == LadoDobradica::Esquerda, largura, !vertical),
-                    ao_longo(!em_baixo, altura, vertical),
-                ),
+                LadoDobradica::Esquerda | LadoDobradica::Direita => {
+                    let mut cz = ao_longo(!em_baixo, altura, vertical);
+                    // Porta alta: o centro não passa de `altura_maxima` do chão (z = 0 do
+                    // móvel), nem desce abaixo da posição de baixo.
+                    if !em_baixo && let Some(maxima) = altura_maxima {
+                        let base = caixa.min_em(Eixo::Z);
+                        if base + cz > maxima {
+                            cz = (maxima - base).max(ao_longo(false, altura, vertical));
+                        }
+                    }
+                    (
+                        ao_longo(dobradica == LadoDobradica::Esquerda, largura, !vertical),
+                        cz,
+                    )
+                }
                 LadoDobradica::Cima => (metade(largura), ao_longo(false, altura, vertical)),
             }
         }

@@ -1,23 +1,28 @@
 //! Furos perto da borda (CH010) e furos de borda em chapa fina (CH004).
 //!
-//! # Sobra mínima
+//! # Sobra mínima (CH004)
 //!
 //! `limites.sobra_minima_furo_borda` do padrão construtivo (valor de fábrica 3 mm): um furo
-//! na borda de uma chapa precisa deixar esse tanto de material de cada lado dele na
-//! espessura, isto é, `diâmetro + 2 × 3 mm ≤ espessura`. Com
-//! os valores de fábrica, o furo da haste do minifix (Ø8) e o da cavilha (Ø8) cabem em
-//! chapa de 15 mm (8 + 6 = 14), mas não em chapa de 12 mm. É uma proposta do programador, a
-//! conferir com o fornecedor.
+//! na borda de uma chapa precisa deixar esse tanto de material entre a parede dele e cada face
+//! da chapa. A conta usa a **posição** do furo na espessura (a coordenada `y` da face de
+//! borda): sobra = o menor entre `y − raio` e `espessura − y − raio`. Com os valores de
+//! fábrica, o furo da haste do minifix (Ø8) e o da cavilha (Ø8) no meio de uma chapa de 15 mm
+//! deixam 3,5 mm de cada lado e passam; numa chapa de 12 mm, não; e um Ø8 a 5 mm de uma face
+//! de chapa de 15 (1 mm de parede) também não. É uma proposta do programador, a conferir com o
+//! fornecedor.
 //!
 //! # Leituras escolhidas (CH010)
 //!
 //! - Vale só para furo de **face** (principal ou verso): a distância é a da parede do furo
 //!   (centro menos o raio) às quatro bordas da peça. Furo de borda não entra.
 //! - Furo que já sai da peça (distância negativa) é erro do CH002 e **não** repete aqui.
-//! - **O caneco da dobradiça fica de fora.** O caneco Ø35 com o centro a 22,5 mm da borda
-//!   da porta fica com a parede a 5 mm da borda por projeto da ferragem; acusá-lo faria todo
-//!   armário com porta ter aviso. Vale para o furo gerado por uma ferragem de regra
-//!   `DobradicaCaneco` com o diâmetro do caneco da regra.
+//! - **O caneco da dobradiça tem uma isenção só.** O caneco Ø35 com o centro a 22,5 mm da
+//!   borda da porta fica com a parede a 5 mm dessa borda por projeto da ferragem; acusá-lo
+//!   faria todo armário com porta ter aviso. Fica isenta apenas a distância à **borda do lado
+//!   das dobradiças** (a borda da porta voltada para a chapa que recebe o calço), e só quando
+//!   ela é exatamente a da regra (`afastamento` da ferragem, ou `distancia_caneco_borda`,
+//!   menos o raio). As outras três bordas continuam conferidas: um caneco levado a 20 mm da
+//!   ponta da porta é aviso.
 //! - **A borda coberta pela chapa que chega fica de fora.** Os furos de face de uma junção
 //!   (pino do minifix, cavilha, passante do parafuso) ficam, por projeto da regra, no eixo da
 //!   espessura da chapa que chega. Quando ela chega rente à ponta da peça (a base no pé da
@@ -31,7 +36,7 @@
 
 use modelo::{Borda, Chapa, Face, Id, Medida, OrigemUsinagem, RegraFuracao, Usinagem};
 
-use crate::geometria::{ChapaNoEspaco, Eixo};
+use crate::geometria::{ChapaNoEspaco, Direcao, Eixo, sinal_centros};
 
 use super::achado::Codigo;
 use super::formas::dobro;
@@ -61,20 +66,17 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
                 continue;
             };
             if face.borda().is_some() {
-                if let Some(texto) = furo_de_borda_fino(chapa, *face, *diametro, sobra) {
+                if let Some(texto) = furo_de_borda_fino(chapa, *face, *y, *diametro, sobra) {
                     finos.adicionar(objetos_da_usinagem(id, u), texto);
                 }
-            } else if !e_caneco(conf, *origem, *diametro)
-                && let Some(texto) = furo_perto(
-                    chapa,
-                    *face,
-                    *x,
-                    *y,
-                    *diametro,
-                    limite,
-                    &eixos_cobertos(conf, id, chapa, *origem, *face, *x, *y),
-                )
-            {
+            } else if let Some(texto) = furo_perto(
+                chapa,
+                *face,
+                (*x, *y, *diametro),
+                limite,
+                &eixos_cobertos(conf, id, chapa, *origem, *face, *x, *y),
+                isencao_do_caneco(conf, id, chapa, *origem, *diametro),
+            ) {
                 perto.adicionar(objetos_da_usinagem(id, u), texto);
             }
         }
@@ -97,23 +99,26 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
 fn furo_de_borda_fino(
     chapa: &Chapa,
     face: Face,
+    y: Medida,
     diametro: Medida,
     sobra_minima: Medida,
 ) -> Option<String> {
-    let necessario = i64::from(diametro.um()) + 2 * i64::from(sobra_minima.um());
-    let espessura = i64::from(chapa.espessura.um());
-    if necessario <= espessura {
+    // Em dobro (o raio pode cair no meio de um micrômetro).
+    let d = i64::from(diametro.um());
+    let espessura = dobro(chapa.espessura);
+    let sobra = (dobro(y) - d).min(espessura - dobro(y) - d);
+    if sobra >= dobro(sobra_minima) {
         return None;
     }
-    let sobra = (espessura - i64::from(diametro.um())).max(0) / 2;
     Some(format!(
-        "{}: furo de Ø{} na {} de uma chapa de {} de espessura deixa só {} de material de cada lado \
-         (o mínimo é {})",
+        "{}: furo de Ø{} na {} de uma chapa de {} de espessura, a {} de uma face, deixa só {} \
+         de material até a face (o mínimo é {})",
         rotulo(chapa),
         mm(diametro),
         super::texto::nome_face(face),
         mm(chapa.espessura),
-        mm_um(sobra),
+        mm(y.min(chapa.espessura - y)),
+        mm_um(sobra.max(0) / 2),
         mm(sobra_minima),
     ))
 }
@@ -121,11 +126,10 @@ fn furo_de_borda_fino(
 fn furo_perto(
     chapa: &Chapa,
     face: Face,
-    x: Medida,
-    y: Medida,
-    diametro: Medida,
+    (x, y, diametro): (Medida, Medida, Medida),
     limite: Medida,
     cobertas: &[Borda],
+    isenta: Option<(Borda, i64)>,
 ) -> Option<String> {
     let (fx, fy) = face.tamanho(chapa.dimensoes());
     let d = i64::from(diametro.um());
@@ -140,6 +144,7 @@ fn furo_perto(
     let (borda, menor) = distancias
         .into_iter()
         .filter(|(b, _)| !cobertas.contains(b))
+        .filter(|(b, v)| isenta != Some((*b, *v)))
         .min_by_key(|(_, v)| *v)?;
     let limite2 = 2 * i64::from(limite.um());
     // Negativa: o furo sai da peça, assunto do CH002.
@@ -156,18 +161,47 @@ fn furo_perto(
     ))
 }
 
-/// Se o furo é o caneco de uma dobradiça (a regra do item fixa a distância dele à borda).
-fn e_caneco(conf: &Conferencia<'_>, origem: OrigemUsinagem, diametro: Medida) -> bool {
+/// Se o furo é o caneco de uma dobradiça: a borda da porta do lado das dobradiças e a
+/// distância (em dobro) que a regra fixa da parede do caneco a ela (ver o módulo).
+fn isencao_do_caneco(
+    conf: &Conferencia<'_>,
+    id: Id<Chapa>,
+    chapa: &Chapa,
+    origem: OrigemUsinagem,
+    diametro: Medida,
+) -> Option<(Borda, i64)> {
     let OrigemUsinagem::Ferragem(f) = origem else {
-        return false;
+        return None;
     };
-    conf.projeto
-        .ferragens()
-        .obter(f)
-        .and_then(|ferragem| conf.item(ferragem))
-        .is_some_and(|item| {
-            matches!(&item.regra, RegraFuracao::DobradicaCaneco(r) if r.diametro_caneco == diametro)
-        })
+    let ferragem = conf.projeto.ferragens().obter(f)?;
+    let RegraFuracao::DobradicaCaneco(r) = &conf.item(ferragem)?.regra else {
+        return None;
+    };
+    if r.diametro_caneco != diametro {
+        return None;
+    }
+    // A chapa do calço: a outra chapa da ferragem.
+    let outra = ferragem
+        .chapas
+        .iter()
+        .find(|c| **c != id)
+        .and_then(|c| conf.projeto.chapas().obter(*c))?;
+    if outra.movel != chapa.movel {
+        return None;
+    }
+    let (porta, lateral) = (
+        ChapaNoEspaco::de_chapa(chapa).ok()?,
+        ChapaNoEspaco::de_chapa(outra).ok()?,
+    );
+    let eixo = lateral.normal_principal().eixo;
+    let lado = match sinal_centros(&lateral.caixa(), &porta.caixa(), eixo) {
+        1 => Direcao::nova(eixo, true),
+        -1 => Direcao::nova(eixo, false),
+        _ => return None,
+    };
+    let borda = porta.face_com_normal(lado).borda()?;
+    let afastamento = ferragem.afastamento.unwrap_or(r.distancia_caneco_borda);
+    Some((borda, dobro(afastamento) - i64::from(diametro.um())))
 }
 
 /// As bordas da chapa cobertas por outra chapa da mesma ferragem: as de normal no eixo da

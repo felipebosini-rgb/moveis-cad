@@ -19,7 +19,8 @@ use super::uso::{itens_usados, materiais_usados};
 ///   móveis das chapas que ela uniu (antes e depois).
 /// - **Material** alterado: os móveis que o usam (chapas, fitas, receita, ajustes).
 /// - **Item de ferragem** alterado: os móveis que o usam (ferragens aplicadas, receita,
-///   ajustes).
+///   ajustes) e os móveis das chapas que as ferragens desse item unem (uma dobradiça de outro
+///   móvel presa à porta muda o `CH012` da porta).
 /// - **Aviso aceito** inserido, alterado ou removido: os móveis das peças que ele cita.
 /// - Ambiente, parede, abertura, malha, desenho, cena, etiqueta, recurso e dados gerais não
 ///   entram nas verificações e não afetam móvel nenhum.
@@ -56,6 +57,15 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
                 for (id, movel) in projeto_depois.moveis().iter() {
                     if itens_usados(projeto_depois, id, movel).contains(&e.id) {
                         afetados.insert(id);
+                    }
+                }
+                // A ferragem de um móvel pode unir chapas de outro (a dobradiça de um móvel
+                // presa à porta de outro): o móvel das chapas também muda de verificação.
+                for (_, f) in projeto_depois.ferragens().iter() {
+                    if f.item == e.id {
+                        for chapa in &f.chapas {
+                            afetados.extend(movel_da_chapa(projeto_depois, *chapa));
+                        }
                     }
                 }
             }

@@ -50,7 +50,7 @@ proptest! {
         // Determinismo.
         prop_assert_eq!(&gerar_simples(&r, &[]), &ger);
         // Chaves únicas e todas previstas.
-        let prev = chaves_previstas(&r, &catalogo()).unwrap();
+        let prev = chaves_previstas(&r, &[], &catalogo()).unwrap();
         let mut vistas = BTreeSet::new();
         for c in &ger.chapas {
             let k = c.chapa.chave().cloned();

@@ -178,4 +178,4 @@ pub fn calcular(
     }
 }
 
-pub use corredica::comprimento_nominal;
+pub use corredica::{comprimento_nominal, comprimento_oferecido};

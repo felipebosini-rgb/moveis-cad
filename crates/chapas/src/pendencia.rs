@@ -39,6 +39,15 @@ pub enum CodigoPendencia {
     MaiorQueAChapa,
     /// Parte da receita que o motor do MVP ainda não constrói.
     NaoImplementado,
+    /// Tabela de quantidade do item (dobradiças, minifix) sem faixa para a medida: a
+    /// ferragem não foi colocada (nunca vira "zero" em silêncio).
+    TabelaNaoCobre,
+    /// A receita gera peças sobrepostas (itens incompatíveis no mesmo vão, frente sobre
+    /// gaveteiro, duas frentes sobre o mesmo vão): a peça conflitante não foi gerada. A
+    /// verificação `CH024` acusa o mesmo como erro.
+    ReceitaEmConflito,
+    /// Divisão de vão sem partes, ou só com partes fixas que não somam o vão.
+    DivisaoInvalida,
 }
 
 /// Uma pendência relatada pelo motor.

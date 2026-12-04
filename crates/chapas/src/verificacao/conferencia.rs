@@ -8,8 +8,8 @@ use super::achado::{Achado, Contexto};
 use super::saida::Saida;
 use super::vista::Conferencia;
 use super::{
-    atravessam, corredicas, dobradicas, ferragens, fitas, fundo, furos, informacoes,
-    limites_da_peca, orfaos, pecas, portas, prateleiras, sobreposicao,
+    atravessam, corredicas, dobradicas, ferragens, fitas, fundo, furos, informacoes, juncoes,
+    limites_da_peca, orfaos, pecas, portas, prateleiras, receita, sobreposicao,
 };
 use crate::motor::PrevisaoDoMotor;
 
@@ -84,6 +84,8 @@ fn executar(
         atravessam::conferir(&conf, &vista, &mut saida);
         orfaos::conferir(&conf, &vista, &mut saida);
         informacoes::conferir(&conf, &vista, &mut saida);
+        juncoes::conferir(&conf, &vista, &mut saida);
+        receita::conferir(&conf, &vista, &mut saida);
     }
     if do_projeto {
         informacoes::conferir_projeto(&conf, &mut saida);

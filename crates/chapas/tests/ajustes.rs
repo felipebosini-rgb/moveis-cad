@@ -300,12 +300,14 @@ fn ferragem_suprimir_trocar_reposicionar_deslocar() {
         &balcao(),
         &[aj(alvo.clone(), Mudanca::TrocarItem(id(PARAFUSO)))],
     );
-    assert_eq!(ferragem(&g, &alvo).unwrap().item, id(PARAFUSO));
-    // O parafuso passa a lateral: furo passante de 7 no lugar do pino de 5.
-    let l = chapa(&g, Papel::LateralEsquerda, 0);
-    assert!(l.usinagens.iter().any(
-        |u| matches!(u, Usinagem::Furo { diametro, passante: true, .. } if *diametro == mm(7.0))
-    ));
+    // Achado 12 da revisão: minifix e parafuso de montagem são modelos de regra diferentes
+    // (outra furação, outra posição); a troca é recusada e a ferragem fica como estava.
+    assert_eq!(ferragem(&g, &alvo).unwrap().item, id(MINIFIX));
+    assert!(
+        g.pendencias
+            .iter()
+            .any(|p| p.codigo == CodigoPendencia::AjusteIgnorado)
+    );
 
     let g = gerar_simples(
         &balcao(),

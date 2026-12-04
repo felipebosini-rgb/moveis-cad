@@ -658,12 +658,19 @@ impl Validador<'_> {
             Item::PrateleiraFixa { altura, .. } => tamanho(o, "altura", altura),
             Item::PrateleirasRegulaveis { recuo, .. } => nao_negativa(o, "recuo", *recuo),
             Item::Gaveteiro {
-                frentes, corredica, ..
+                frentes,
+                corredica,
+                puxador,
+                ..
             } => {
                 for (i, t) in frentes.iter().enumerate() {
                     tamanho(o, &format!("frentes[{i}]"), t)?;
                 }
-                referencia(self.d, o, "corredica", *corredica)
+                referencia(self.d, o, "corredica", *corredica)?;
+                if let Some(item) = puxador {
+                    referencia(self.d, o, "puxador", *item)?;
+                }
+                Ok(())
             }
         }
     }

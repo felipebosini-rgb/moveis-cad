@@ -45,8 +45,17 @@
 //! | `CH017` | Ajuste manual órfão | Aviso |
 //! | `CH018` | Material ou ferragem com revisão antiga em relação ao catálogo | Informação |
 //! | `CH019` | Móvel gerado por versão anterior do motor | Informação |
+//! | `CH020` | Junção estrutural da caixa sem nenhuma ferragem de junção | Erro |
+//! | `CH021` | Porta sem dobradiça, ou fora da tabela de dobradiças | Erro |
+//! | `CH022` | Lateral de gaveta sem corrediça | Erro |
+//! | `CH023` | Ferragem prevista pelas regras que falta no projeto | Erro |
+//! | `CH024` | Receita que gera peças em conflito | Erro |
+//! | `CH025` | Suporte de prateleira fora da projeção da prateleira | Erro |
 //!
-//! Os códigos são fixos e **nunca reaproveitados**.
+//! Os códigos são fixos e **nunca reaproveitados**. De `CH020` em diante são acréscimos à
+//! tabela da especificação, para que "o que não tiver solução vira erro de verificação"
+//! valha de fato: o que o motor não consegue colocar (e só relata como pendência, que não é
+//! gravada) aparece aqui e impede a exportação.
 //!
 //! # Convenções que as verificações assumem
 //!
@@ -77,11 +86,13 @@ mod fundo;
 mod furos;
 mod impressao;
 mod informacoes;
+mod juncoes;
 mod limites_da_peca;
 mod orfaos;
 pub(crate) mod pecas;
 mod portas;
 mod prateleiras;
+mod receita;
 mod saida;
 pub(crate) mod sobreposicao;
 mod texto;

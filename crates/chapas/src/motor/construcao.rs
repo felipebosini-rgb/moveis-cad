@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::{
-    Base, BordasComFita, Chapa, Chave, Conteudo, Fitas, Fundo, Id, Item, Material, Medida, Movel,
-    Origem, Receita, Vao, Veio,
+    Base, BordasComFita, BordasDePainel, Chapa, Chave, Conteudo, Fitas, Fundo, Id, Item, Material,
+    Medida, Movel, Origem, Receita, Vao, Veio,
 };
 
 use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
+use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::VaoGeo;
 use crate::pendencia::{CodigoPendencia, Pendencia};
@@ -47,8 +48,9 @@ pub(crate) struct Medidas {
 #[derive(Clone, Copy)]
 pub(crate) enum Fita {
     Regra(BordasComFita, Option<Id<Material>>),
-    /// Só as bordas cujas normais apontam nestas direções do móvel.
-    Em(&'static [Direcao], Option<Id<Material>>),
+    /// Peça em pé sem borda de frente (rodapé, peças da caixa da gaveta): bordas pela regra
+    /// de painel ("cima" é a borda de normal +Z; as "pontas", as de normal horizontal).
+    Painel(BordasDePainel, Option<Id<Material>>),
     Nenhuma,
 }
 
@@ -63,9 +65,11 @@ pub(crate) struct Construcao<'a> {
     pub pendencias: Vec<Pendencia>,
     /// Vão com gaveteiro → índice da frente que empresta sobreposição e puxador a ele.
     pub emprestimos: BTreeMap<u32, usize>,
-    pub com_gaveteiro: BTreeSet<u32>,
     /// Vãos cobertos por frente embutida: o interior deles recua a espessura da frente.
     pub embutidas: BTreeSet<u32>,
+    /// Itens e frentes que não são gerados por conflito na receita (ver
+    /// [`conflitos`](crate::motor::conflitos)).
+    pub ignorados: BTreeSet<Ignorado>,
 }
 
 fn espessura(
@@ -131,6 +135,24 @@ impl Medidas {
 
 /// Bordas que levam fita por uma regra, traduzidas pela orientação da peça: "frente" é a
 /// borda com normal −Y, "traseira" a borda com normal +Y.
+/// Bordas de um painel em pé pela regra de painel.
+fn bordas_de_painel(g: &ChapaNoEspaco, regra: BordasDePainel) -> Vec<modelo::Borda> {
+    modelo::Borda::TODAS
+        .into_iter()
+        .filter(|b| {
+            let n = g.normal_da_face(b.face());
+            let cima = n == Direcao::MAIS_Z;
+            let ponta = n.eixo != Eixo::Z;
+            match regra {
+                BordasDePainel::Nenhuma => false,
+                BordasDePainel::SoCima => cima,
+                BordasDePainel::CimaEPontas => cima || ponta,
+                BordasDePainel::Todas => true,
+            }
+        })
+        .collect()
+}
+
 fn bordas_por_regra(g: &ChapaNoEspaco, regra: BordasComFita) -> Vec<modelo::Borda> {
     let borda = |d: Direcao| g.face_com_normal(d).borda();
     match regra {
@@ -203,11 +225,9 @@ impl<'a> Construcao<'a> {
                     fitas.definir(b, f);
                 }
             }
-            Fita::Em(dirs, f) => {
-                for d in dirs {
-                    if let Some(b) = g.face_com_normal(*d).borda() {
-                        fitas.definir(b, f);
-                    }
+            Fita::Painel(regra, f) => {
+                for b in bordas_de_painel(&g, regra) {
+                    fitas.definir(b, f);
                 }
             }
             Fita::Nenhuma => {}
@@ -242,16 +262,18 @@ impl<'a> Construcao<'a> {
     }
 }
 
-fn coletar_gaveteiros(v: &Vao, saida: &mut BTreeSet<u32>) {
+fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTreeSet<u32>) {
     match &v.conteudo {
         Conteudo::Livre(itens) => {
-            if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+            if itens.iter().any(|i| {
+                matches!(i, Item::Gaveteiro { .. }) && !ignorados.contains(&Ignorado::Item(i.no()))
+            }) {
                 saida.insert(v.no);
             }
         }
         Conteudo::Dividido { partes, .. } => {
             for parte in partes {
-                coletar_gaveteiros(&parte.vao, saida);
+                coletar_gaveteiros(&parte.vao, ignorados, saida);
             }
         }
     }
@@ -264,21 +286,30 @@ pub(crate) fn construir<'a>(
     catalogo: &'a dyn Catalogo,
 ) -> Result<Construcao<'a>, ErroGeracao> {
     let m = Medidas::de(receita, catalogo)?;
+    let lista_conflitos = conflitos::conflitos(receita);
+    let ignorados: BTreeSet<Ignorado> = lista_conflitos.iter().map(|c| c.ignorado).collect();
     let mut com_gaveteiro = BTreeSet::new();
-    coletar_gaveteiros(&receita.interior, &mut com_gaveteiro);
+    coletar_gaveteiros(&receita.interior, &ignorados, &mut com_gaveteiro);
+    let frentes_validas = || {
+        receita
+            .frentes
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !ignorados.contains(&Ignorado::Frente(f.no)))
+    };
     let mut emprestimos = BTreeMap::new();
-    for (i, f) in receita.frentes.iter().enumerate() {
+    for (i, f) in frentes_validas() {
         if let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
             emprestimos.entry(*no).or_insert(i);
         }
     }
-    let embutidas = receita
-        .frentes
-        .iter()
-        .filter(|f| f.sobreposicao == modelo::Sobreposicao::Embutida)
-        .flat_map(|f| f.cobre.iter().copied())
+    let embutidas = frentes_validas()
+        .filter(|(_, f)| {
+            f.sobreposicao == modelo::Sobreposicao::Embutida && f.tipo != modelo::TipoFrente::Aberto
+        })
+        .flat_map(|(_, f)| f.cobre.iter().copied())
         .collect();
     let mut c = Construcao {
         movel,
@@ -290,9 +321,16 @@ pub(crate) fn construir<'a>(
         intencoes: Vec::new(),
         pendencias: Vec::new(),
         emprestimos,
-        com_gaveteiro,
         embutidas,
+        ignorados,
     };
+    for conflito in lista_conflitos {
+        c.pendencia(
+            CodigoPendencia::ReceitaEmConflito,
+            None,
+            format!("{}; não foi gerado", conflito.mensagem),
+        );
+    }
     let raiz = c.caixa();
     if let Some(g) = raiz {
         c.vao(&receita.interior, g);

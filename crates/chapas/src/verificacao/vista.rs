@@ -7,7 +7,7 @@ use modelo::{
     Receita, RefObjeto, Usinagem,
 };
 
-use super::achado::{Contexto, PrevisaoDeChaves, RevisoesDoCatalogo};
+use super::achado::{ChavesPrevistas, Contexto, PrevisaoDeChaves, RevisoesDoCatalogo};
 
 /// Dados compartilhados por todas as verificações de uma chamada.
 pub(super) struct Conferencia<'a> {
@@ -49,6 +49,10 @@ impl<'a> Conferencia<'a> {
         let movel = self.projeto.moveis().obter(id)?;
         let receita = movel.receita.as_ref();
         let padrao = receita.map_or(&self.padrao_livre, |r| &r.padrao);
+        let previstas = match (self.previsao, receita) {
+            (Some(p), Some(_)) => p.prever(self.projeto, movel),
+            _ => None,
+        };
         Some(Vista {
             id,
             movel,
@@ -56,6 +60,7 @@ impl<'a> Conferencia<'a> {
             padrao,
             chapas: self.projeto.chapas_do_movel(id).collect(),
             ferragens: self.projeto.ferragens_do_movel(id).collect(),
+            previstas,
         })
     }
 
@@ -74,6 +79,9 @@ pub(super) struct Vista<'a> {
     pub(super) padrao: &'a PadraoConstrutivo,
     pub(super) chapas: Vec<(Id<Chapa>, &'a Chapa)>,
     pub(super) ferragens: Vec<(Id<FerragemAplicada>, &'a FerragemAplicada)>,
+    /// O que a receita gera, pela previsão do contexto (uma vez por móvel). `None` sem
+    /// previsão, sem receita ou se a previsão não conseguiu gerar.
+    pub(super) previstas: Option<ChavesPrevistas>,
 }
 
 /// Se a chapa tem as três medidas positivas. Chapa com medida zero ou negativa é acusada pela

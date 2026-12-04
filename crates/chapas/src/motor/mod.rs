@@ -27,6 +27,7 @@ pub mod ajustes;
 pub mod arranjo;
 pub mod caixa;
 pub mod chaves;
+pub mod conflitos;
 pub mod construcao;
 pub mod ferragens;
 pub mod frentes;
@@ -93,20 +94,41 @@ pub struct Geracao {
     pub pendencias: Vec<Pendencia>,
 }
 
-/// As chaves que a receita gera antes dos ajustes (serve para achar ajuste órfão). É o mesmo
-/// tipo que a verificação recebe da [`PrevisaoDeChaves`](crate::verificacao::PrevisaoDeChaves).
+/// O que a receita gera, para achar ajuste órfão (`CH017`) e o que falta no projeto (`CH020`,
+/// `CH023`). É o mesmo tipo que a verificação recebe da
+/// [`PrevisaoDeChaves`](crate::verificacao::PrevisaoDeChaves), e o motor usa a mesma previsão
+/// para os órfãos que devolve.
+///
+/// - `chapas`: as chaves que a receita gera **antes** dos ajustes (uma chapa suprimida por
+///   ajuste continua aqui, para que os outros ajustes dela não fiquem órfãos).
+/// - `ferragens`: as chaves que as regras colocam sobre as chapas **depois** dos ajustes de
+///   chapa (uma base com a profundidade fixada em 380 tem 2 minifix, não 3) e antes dos
+///   ajustes de ferragem.
+/// - `suprimidas`: as chapas suprimidas por ajuste. O ajuste de ferragem que une uma delas não
+///   é órfão (a ferragem volta se a chapa voltar).
+/// - `juncoes`: as junções estruturais da caixa (a chapa que recebe, a que chega) que a
+///   receita prevê entre chapas que existem depois dos ajustes de chapa: lateral com base,
+///   tampo ou travessa, divisória, prateleira fixa. Toda uma precisa de ao menos uma ferragem
+///   de junção (`CH020`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChavesPrevistas {
     pub chapas: BTreeSet<Chave>,
     pub ferragens: BTreeSet<ChaveFerragem>,
+    pub suprimidas: BTreeSet<Chave>,
+    pub juncoes: BTreeSet<(Chave, Chave)>,
 }
 
 impl ChavesPrevistas {
-    /// Se o alvo do ajuste existe entre as chaves previstas.
+    /// Se o alvo do ajuste existe entre as chaves previstas (ver o tipo).
     pub fn contem(&self, alvo: &Alvo) -> bool {
         match alvo {
             Alvo::Chapa(c) => self.chapas.contains(c),
-            Alvo::Ferragem(c) => self.ferragens.contains(c),
+            Alvo::Ferragem(c) => {
+                self.ferragens.contains(c)
+                    || std::iter::once(&c.chapas.primeira)
+                        .chain(c.chapas.segunda.as_ref())
+                        .any(|k| self.suprimidas.contains(k))
+            }
         }
     }
 }
@@ -172,63 +194,118 @@ fn geometrias(
     g
 }
 
-/// Passo 3 sobre as peças dadas.
-fn planejar_com<'a>(
-    receita: &'a Receita,
-    catalogo: &'a dyn Catalogo,
-    intencoes: &[intencao::Intencao],
-    geos: &'a BTreeMap<Chave, ChapaNoEspaco>,
-) -> ferragens::Planejador<'a> {
-    let mut p = ferragens::Planejador {
-        catalogo,
-        padrao: &receita.padrao,
-        geos,
-        ocupacao: usinagens::rasgos(receita, geos),
-        planos: Vec::new(),
-        pendencias: Vec::new(),
-    };
-    p.planejar(intencoes);
-    p
+/// Os passos 1 a 3 (receita, ajustes de chapa, ferragens pelas regras), comuns a [`gerar`] e
+/// a [`chaves_previstas`]: a previsão de chaves sai daqui nos dois casos.
+struct Etapas {
+    /// Chaves geradas pela receita antes dos ajustes.
+    antes: BTreeSet<Chave>,
+    /// As peças depois dos ajustes de chapa.
+    pecas: BTreeMap<Chave, construcao::Peca>,
+    geos: BTreeMap<Chave, ChapaNoEspaco>,
+    planos: Vec<ferragens::Plano>,
+    juncoes: BTreeSet<(Chave, Chave)>,
+    pendencias: Vec<Pendencia>,
 }
 
-fn previstas_de(c: &construcao::Construcao<'_>) -> ChavesPrevistas {
-    let mut descarte = Vec::new();
-    let geos = geometrias(&c.pecas, &mut descarte);
-    let p = planejar_com(c.receita, c.catalogo, &c.intencoes, &geos);
-    ChavesPrevistas {
-        chapas: c.pecas.keys().cloned().collect(),
-        ferragens: p.planos.iter().map(|p| p.chave.clone()).collect(),
+impl Etapas {
+    fn previstas(&self) -> ChavesPrevistas {
+        ChavesPrevistas {
+            chapas: self.antes.clone(),
+            ferragens: self.planos.iter().map(|p| p.chave.clone()).collect(),
+            suprimidas: self
+                .antes
+                .iter()
+                .filter(|k| !self.pecas.contains_key(*k))
+                .cloned()
+                .collect(),
+            juncoes: self.juncoes.clone(),
+        }
     }
 }
 
-/// As chaves de chapa e de ferragem que a receita gera **antes dos ajustes**. Um ajuste cujo
-/// alvo não está aqui é órfão.
-pub fn chaves_previstas(
+fn etapas(
+    movel: Id<Movel>,
     receita: &Receita,
+    ajustes: &[Ajuste],
     catalogo: &dyn Catalogo,
-) -> Result<ChavesPrevistas, ErroGeracao> {
-    let c = construcao::construir(Id::de_uuid(Uuid::nil()), receita, catalogo)?;
-    Ok(previstas_de(&c))
+) -> Result<Etapas, ErroGeracao> {
+    // 1. Receita.
+    let base = construcao::construir(movel, receita, catalogo)?;
+    let mut pendencias = base.pendencias;
+    let antes: BTreeSet<Chave> = base.pecas.keys().cloned().collect();
+    let mut pecas = base.pecas;
+
+    // 2. Ajustes de chapa.
+    ajustes::chapas(&mut pecas, ajustes, catalogo, &mut pendencias);
+    let geos = geometrias(&pecas, &mut pendencias);
+
+    // 3. Ferragens pelas regras, sobre a geometria final das chapas.
+    let mut planejador = ferragens::Planejador {
+        catalogo,
+        padrao: &receita.padrao,
+        geos: &geos,
+        ocupacao: usinagens::rasgos(receita, &geos),
+        planos: Vec::new(),
+        pendencias: Vec::new(),
+    };
+    planejador.planejar(&base.intencoes);
+    let planos = planejador.planos;
+    pendencias.extend(planejador.pendencias);
+    let juncoes = base
+        .intencoes
+        .iter()
+        .filter_map(|i| match i {
+            intencao::Intencao::Juncao { a, b }
+                if pecas.contains_key(a) && pecas.contains_key(b) =>
+            {
+                Some((a.clone(), b.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(Etapas {
+        antes,
+        pecas,
+        geos,
+        planos,
+        juncoes,
+        pendencias,
+    })
 }
 
-/// A previsão de chaves das verificações feita pelo motor: [`chaves_previstas`] com o catálogo
-/// gravado no projeto (as cópias dos materiais e itens de ferragem). Receita que o motor não
-/// consegue gerar (material ausente, espessura inválida) dá `None`, e o ajuste órfão não é
-/// avaliado nesse móvel.
+/// O que a receita gera, com os ajustes dados (ver [`ChavesPrevistas`]). Um ajuste cujo alvo
+/// não está aqui é órfão.
+pub fn chaves_previstas(
+    receita: &Receita,
+    ajustes: &[Ajuste],
+    catalogo: &dyn Catalogo,
+) -> Result<ChavesPrevistas, ErroGeracao> {
+    Ok(etapas(Id::de_uuid(Uuid::nil()), receita, ajustes, catalogo)?.previstas())
+}
+
+/// A previsão de chaves das verificações feita pelo motor: [`chaves_previstas`] com os ajustes
+/// do móvel e o catálogo gravado no projeto (as cópias dos materiais e itens de ferragem).
+/// Receita que o motor não consegue gerar (material ausente, espessura inválida) dá `None`, e
+/// o que depende da previsão não é avaliado nesse móvel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrevisaoDoMotor;
 
 impl crate::verificacao::PrevisaoDeChaves for PrevisaoDoMotor {
     fn prever(&self, projeto: &modelo::Projeto, movel: &Movel) -> Option<ChavesPrevistas> {
         let receita = movel.receita.as_ref()?;
-        chaves_previstas(receita, projeto).ok()
+        chaves_previstas(receita, &movel.ajustes, projeto).ok()
     }
 }
 
 /// O motor de caixa (ver a [ordem do cálculo](self)).
 pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, ErroGeracao> {
-    let base = construcao::construir(entrada.movel, entrada.receita, entrada.catalogo)?;
-    let previstas = previstas_de(&base);
+    let et = etapas(
+        entrada.movel,
+        entrada.receita,
+        entrada.ajustes,
+        entrada.catalogo,
+    )?;
+    let previstas = et.previstas();
     let ajustes_orfaos: Vec<usize> = entrada
         .ajustes
         .iter()
@@ -236,23 +313,13 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
         .filter(|(_, a)| !previstas.contem(&a.alvo))
         .map(|(i, _)| i)
         .collect();
-
-    let mut pendencias = base.pendencias.clone();
-    let mut pecas = base.pecas.clone();
-
-    // 2. Ajustes de chapa.
-    ajustes::chapas(
-        &mut pecas,
-        entrada.ajustes,
-        entrada.catalogo,
-        &mut pendencias,
-    );
-    let geos = geometrias(&pecas, &mut pendencias);
-
-    // 3. Ferragens pelas regras.
-    let planejador = planejar_com(entrada.receita, entrada.catalogo, &base.intencoes, &geos);
-    pendencias.extend(planejador.pendencias);
-    let mut planos = planejador.planos;
+    let Etapas {
+        mut pecas,
+        geos,
+        mut planos,
+        mut pendencias,
+        ..
+    } = et;
 
     // 4. Ajustes de ferragem.
     ajustes::ferragens(
@@ -305,33 +372,43 @@ pub fn gerar(entrada: &Entrada<'_>, ids: &mut dyn FonteIds) -> Result<Geracao, E
         let (Some(pecas_geo), Some(chapas_ids)) = (pecas_geo, chapas_ids) else {
             continue;
         };
-        match entrada.catalogo.item(plano.item) {
-            None => pendencias.push(Pendencia::nova(
+        // A ferragem cuja regra não se aplica não é gravada (sairia sem furo): o motor relata a
+        // pendência e a verificação acusa a ferragem prevista que falta (`CH023`).
+        let Some(item) = entrada.catalogo.item(plano.item) else {
+            pendencias.push(Pendencia::nova(
                 CodigoPendencia::ItemAusente,
                 Some(plano.chave.clone()),
-                "o item da ferragem não está no catálogo do projeto".to_string(),
-            )),
-            Some(item) => match regras::calcular(
-                &item.regra,
-                &pecas_geo,
-                plano.posicao,
-                plano.afastamento,
-                plano.faixa,
-                OrigemUsinagem::Ferragem(id),
-            ) {
-                Ok(calc) => {
-                    for (i, u) in calc.usinagens {
-                        if let Some(p) = plano.chapas.get(i).and_then(|k| pecas.get_mut(k)) {
-                            p.chapa.usinagens.push(u);
-                        }
+                "o item da ferragem não está no catálogo do projeto; ela não foi colocada"
+                    .to_string(),
+            ));
+            continue;
+        };
+        match regras::calcular(
+            &item.regra,
+            &pecas_geo,
+            plano.posicao,
+            plano.afastamento,
+            plano.faixa,
+            OrigemUsinagem::Ferragem(id),
+        ) {
+            Ok(calc) => {
+                for (i, u) in calc.usinagens {
+                    if let Some(p) = plano.chapas.get(i).and_then(|k| pecas.get_mut(k)) {
+                        p.chapa.usinagens.push(u);
                     }
                 }
-                Err(e) => pendencias.push(Pendencia::nova(
+            }
+            Err(e) => {
+                pendencias.push(Pendencia::nova(
                     CodigoPendencia::RegraNaoServe,
                     Some(plano.chave.clone()),
-                    format!("a regra \"{}\" não pôde ser aplicada: {e}", item.nome),
-                )),
-            },
+                    format!(
+                        "a regra \"{}\" não pôde ser aplicada: {e}; a ferragem não foi colocada",
+                        item.nome
+                    ),
+                ));
+                continue;
+            }
         }
         ferragens_saida.push(FerragemGerada {
             id,

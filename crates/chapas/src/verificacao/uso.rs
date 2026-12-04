@@ -70,8 +70,12 @@ fn itens_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<ItemFerragem>>) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => {
             for item in itens {
-                if let Item::Gaveteiro { corredica, .. } = item {
+                if let Item::Gaveteiro {
+                    corredica, puxador, ..
+                } = item
+                {
                     usados.insert(*corredica);
+                    usados.extend(*puxador);
                 }
             }
         }

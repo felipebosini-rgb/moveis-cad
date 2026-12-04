@@ -229,18 +229,19 @@ fn ch012_a_altura_decide_a_faixa_da_tabela() {
 }
 
 #[test]
-fn ch012_porta_sem_nenhuma_dobradica_usa_a_da_frente() {
+fn ch021_porta_sem_nenhuma_dobradica_e_erro_e_nao_ch012() {
+    // Achado 1 da revisão: porta de receita sem nenhuma dobradiça é erro (CH021), não o aviso
+    // de "poucas dobradiças"; com ou sem dobradiça indicada na frente.
     let mut c = Cenario::armario();
     c.remover_ferragem(DOB1);
     c.remover_ferragem(DOB2);
-    dispara(
-        &c.verificar(),
-        Codigo::PortaComPoucasDobradicas,
-        &[chapa(PORTA)],
-    );
-    // Sem dobradiça pedida pela frente, não há tabela e não avalia.
+    let achados = c.verificar();
+    dispara(&achados, Codigo::PortaSemDobradica, &[chapa(PORTA)]);
+    nao_dispara(&achados, Codigo::PortaComPoucasDobradicas);
     c.receita().frentes[0].dobradica = None;
-    nao_dispara(&c.verificar(), Codigo::PortaComPoucasDobradicas);
+    let achados = c.verificar();
+    dispara(&achados, Codigo::PortaSemDobradica, &[chapa(PORTA)]);
+    nao_dispara(&achados, Codigo::PortaComPoucasDobradicas);
 }
 
 #[test]

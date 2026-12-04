@@ -8,18 +8,18 @@
 //! - Duas chapas se atravessam se a sobreposição passa de **0,05 mm nos três eixos**. Encostar
 //!   (sobreposição zero) ou sobrepor até 0,05 mm não é achado.
 //! - **Fundo no rasgo é esperado.** Entre uma chapa de papel `Fundo` ou `FundoGaveta` e uma
-//!   chapa que tem rasgo, a sobreposição no eixo da espessura da chapa rasgada que não passa
-//!   da maior profundidade de rasgo dela (mais 0,05 mm) é o fundo entrando no rasgo, e não é
-//!   achado. Se o fundo entra mais fundo que o rasgo, é achado.
+//!   chapa que tem rasgo da receita, a sobreposição não é achado quando a caixa comum às duas
+//!   cabe (com 0,05 mm de tolerância) no sólido de um rasgo de origem `Receita` dessa chapa,
+//!   no espaço do móvel: é o fundo entrando no rasgo. Se o fundo entra mais fundo que o rasgo,
+//!   ou fora dele (um fundo deslocado para onde a lateral não tem rasgo), é achado.
 //! - Só compara chapas do mesmo móvel e com medidas válidas.
 
-use modelo::{Chapa, Id, Papel, RefObjeto, Usinagem};
+use modelo::{Chapa, Id, OrigemUsinagem, Papel, RefObjeto, Usinagem};
 
 use super::achado::Codigo;
-use super::espaco::{
-    CaixaNoMovel, TOLERANCIA_MM, caixa_da_chapa, direcao_no_movel, eixo_dominante, um_de_mm,
-};
+use super::espaco::{CaixaNoMovel, TOLERANCIA_MM, caixa_da_chapa, um_de_mm};
 use super::saida::{Ocorrencias, Saida};
+use super::sobreposicao::caixa_local;
 use super::texto::{mm_um, rotulo};
 use super::vista::{Conferencia, Vista, chapa_com_medidas_validas};
 
@@ -27,10 +27,37 @@ struct Peca<'a> {
     id: Id<Chapa>,
     chapa: &'a Chapa,
     caixa: CaixaNoMovel,
-    /// Maior profundidade de rasgo da chapa, em milímetros (zero sem rasgo).
-    rasgo_mm: f64,
-    /// Eixo do móvel ao longo do qual corre a espessura da chapa.
-    eixo_da_espessura: usize,
+    /// Os rasgos da receita da chapa, como caixas no espaço do móvel (mm).
+    rasgos: Vec<([f64; 3], [f64; 3])>,
+}
+
+/// O sólido de um rasgo da receita no espaço do móvel, em milímetros.
+fn rasgo_no_movel(chapa: &Chapa, u: &Usinagem) -> Option<([f64; 3], [f64; 3])> {
+    if u.origem() != OrigemUsinagem::Receita || !matches!(u, Usinagem::Rasgo { .. }) {
+        return None;
+    }
+    let (min, max) = caixa_local(u, chapa.dimensoes())?;
+    let mut a = [f64::INFINITY; 3];
+    let mut b = [f64::NEG_INFINITY; 3];
+    for canto in 0..8_u8 {
+        let local = [0, 1, 2].map(|i| {
+            let v = if canto & (1 << i) == 0 {
+                min[i]
+            } else {
+                max[i]
+            };
+            v as f64 / 1000.0
+        });
+        let p = chapa.posicao.aplicar(local);
+        for i in 0..3 {
+            if !p[i].is_finite() {
+                return None;
+            }
+            a[i] = a[i].min(p[i]);
+            b[i] = b[i].max(p[i]);
+        }
+    }
+    Some((a, b))
 }
 
 pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
@@ -43,20 +70,16 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
             if !caixa.alinhada {
                 return None;
             }
-            let rasgo_mm = chapa
+            let rasgos = chapa
                 .usinagens
                 .iter()
-                .filter_map(|u| match u {
-                    Usinagem::Rasgo { profundidade, .. } => Some(profundidade.mm()),
-                    _ => None,
-                })
-                .fold(0.0, f64::max);
+                .filter_map(|u| rasgo_no_movel(chapa, u))
+                .collect();
             Some(Peca {
                 id,
                 chapa,
                 caixa,
-                rasgo_mm,
-                eixo_da_espessura: eixo_dominante(direcao_no_movel(chapa, [0.0, 0.0, 1.0])),
+                rasgos,
             })
         })
         .collect();
@@ -64,13 +87,14 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
     let mut ocorrencias = Ocorrencias::default();
     for (i, a) in pecas.iter().enumerate() {
         for b in pecas.iter().skip(i + 1) {
-            let Some(sobreposicao) = sobreposicao(a, b) else {
+            let Some((min, max, extensao)) = sobreposicao(a, b) else {
                 continue;
             };
-            if fundo_no_rasgo(a, b, &sobreposicao) || fundo_no_rasgo(b, a, &sobreposicao) {
+            let comum = (min, max);
+            if fundo_no_rasgo(a, b, &comum) || fundo_no_rasgo(b, a, &comum) {
                 continue;
             }
-            let menor = sobreposicao.iter().copied().fold(f64::INFINITY, f64::min);
+            let menor = extensao.iter().copied().fold(f64::INFINITY, f64::min);
             ocorrencias.adicionar(
                 vec![RefObjeto::Chapa(a.id), RefObjeto::Chapa(b.id)],
                 format!(
@@ -90,25 +114,30 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
     );
 }
 
-/// A sobreposição nos três eixos, se passa da tolerância em todos.
-fn sobreposicao(a: &Peca<'_>, b: &Peca<'_>) -> Option<[f64; 3]> {
+/// A sobreposição nos três eixos, se passa da tolerância em todos: a caixa comum (mínimo e
+/// máximo) e a extensão dela em cada eixo.
+fn sobreposicao(a: &Peca<'_>, b: &Peca<'_>) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    let mut min = [0.0; 3];
+    let mut max = [0.0; 3];
     let mut s = [0.0; 3];
-    for (i, valor) in s.iter_mut().enumerate() {
+    for i in 0..3 {
         let (a0, a1) = (*a.caixa.min.get(i)?, *a.caixa.max.get(i)?);
         let (b0, b1) = (*b.caixa.min.get(i)?, *b.caixa.max.get(i)?);
-        *valor = a1.min(b1) - a0.max(b0);
-        if !valor.is_finite() || *valor <= TOLERANCIA_MM {
+        min[i] = a0.max(b0);
+        max[i] = a1.min(b1);
+        s[i] = max[i] - min[i];
+        if !s[i].is_finite() || s[i] <= TOLERANCIA_MM {
             return None;
         }
     }
-    Some(s)
+    Some((min, max, s))
 }
 
-/// Se `fundo` é um fundo e a sobreposição com `rasgada` é ele entrando no rasgo dela.
-fn fundo_no_rasgo(fundo: &Peca<'_>, rasgada: &Peca<'_>, sobreposicao: &[f64; 3]) -> bool {
+/// Se `fundo` é um fundo e a caixa comum com `rasgada` cabe num rasgo da receita dela.
+fn fundo_no_rasgo(fundo: &Peca<'_>, rasgada: &Peca<'_>, comum: &([f64; 3], [f64; 3])) -> bool {
     matches!(fundo.chapa.papel, Papel::Fundo | Papel::FundoGaveta)
-        && rasgada.rasgo_mm > 0.0
-        && sobreposicao
-            .get(rasgada.eixo_da_espessura)
-            .is_some_and(|p| *p <= rasgada.rasgo_mm + TOLERANCIA_MM)
+        && rasgada.rasgos.iter().any(|(r0, r1)| {
+            (0..3)
+                .all(|i| comum.0[i] >= r0[i] - TOLERANCIA_MM && comum.1[i] <= r1[i] + TOLERANCIA_MM)
+        })
 }

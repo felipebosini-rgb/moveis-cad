@@ -343,10 +343,21 @@ fn receita_referencias_e_tipos_de_material() {
         })
     });
     referencia_inexistente(&e, "receita.interior.partes[0].vao.itens[0].corredica");
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+                && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
+                && let Item::Gaveteiro { puxador, .. } = &mut itens[0]
+            {
+                *puxador = Some(id(FALTA));
+            }
+        })
+    });
+    referencia_inexistente(&e, "receita.interior.partes[0].vao.itens[0].puxador");
     // Remover um item de catálogo usado pela receita é recusado.
     let e = recusa(|tx| tx.remover(id::<ItemFerragem>(PUXADOR)).map(drop));
     assert!(
-        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.frentes[0].puxador"),
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.interior.partes[0].vao.itens[0].puxador"),
         "{e}"
     );
 }

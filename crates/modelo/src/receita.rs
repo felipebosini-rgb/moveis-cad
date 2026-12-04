@@ -211,11 +211,14 @@ pub enum Item {
         quantidade: u8,
         recuo: Medida,
     },
-    /// Gaveteiro; frentes de cima para baixo, a sobra vai para a última.
+    /// Gaveteiro; frentes de cima para baixo, a sobra vai para a última. `puxador` vai
+    /// centralizado em cada frente de gaveta (`None` = sem puxador, a não ser que a frente que
+    /// cobre exatamente este vão traga um).
     Gaveteiro {
         no: u32,
         frentes: Vec<Tamanho>,
         corredica: Id<ItemFerragem>,
+        puxador: Option<Id<ItemFerragem>>,
     },
 }
 

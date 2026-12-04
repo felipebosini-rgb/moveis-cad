@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7bcc3155b3d85400d7730bd2cdaddf7c7c60e478d40b50724ff578f96ee04eff # shrinks to g = ReceitaRica { largura: 3000, altura: 3000, profundidade: 2800, caixa18: false, tampo: 0, base: 0, juncao: 0, fundo_sobreposto: false, folgas: (0, 0, 0), interior: Dividido { vertical: false, partes: [(Proporcao(1), Livre([Regulaveis { quantidade: 1, recuo_decimos: 0 }])), (Proporcao(1), Livre([]))] }, frentes: [], tabela: 0, ajustes: [] }
+cc 61d46785a1a5dad00aceedf18eb2723d4d3eadb38800f4d1f4ad880a3c2cf80c # shrinks to g = ReceitaRica { largura: 3000, altura: 3972, profundidade: 2800, caixa18: false, tampo: 2, base: 0, juncao: 0, fundo_sobreposto: false, folgas: (0, 0, 0), interior: Dividido { vertical: true, partes: [(Proporcao(1), Dividido { vertical: true, partes: [(Proporcao(1), Livre([])), (Proporcao(1), Livre([Fixa(Fixo(364,3 mm)), Fixa(Fixo(349,4 mm))]))] }), (Proporcao(1), Livre([]))] }, frentes: [], tabela: 0, ajustes: [] }

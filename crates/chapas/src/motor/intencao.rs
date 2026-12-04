@@ -42,6 +42,10 @@ pub(crate) enum Intencao {
         item: Id<ItemFerragem>,
         /// Comprimento nominal escolhido pelo gaveteiro (o da lateral da gaveta).
         comprimento: Medida,
+        /// Profundidade interna em que o gaveteiro escolheu a corrediça (da frente da caixa,
+        /// ou de trás da frente embutida, até a face do fundo): a troca de item recalcula o
+        /// comprimento nominal sobre ela.
+        profundidade: Medida,
     },
     Suporte {
         lateral: Chave,

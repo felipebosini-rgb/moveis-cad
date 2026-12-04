@@ -3293,7 +3293,7 @@
           {
             "tipo": "furo",
             "face": "principal",
-            "x": 1919.0,
+            "x": 834.5,
             "y": 547.0,
             "diametro": 5.0,
             "profundidade": 18.0,
@@ -3307,7 +3307,7 @@
           {
             "tipo": "furo",
             "face": "principal",
-            "x": 2047.0,
+            "x": 962.5,
             "y": 547.0,
             "diametro": 5.0,
             "profundidade": 18.0,
@@ -5083,7 +5083,7 @@
         "chapas": [
           "00000000-0000-0000-0000-00000000100a"
         ],
-        "posicao": 1983.0,
+        "posicao": 898.5,
         "afastamento": 547.0,
         "comprimento_nominal": null,
         "etiquetas": []

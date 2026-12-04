@@ -5,20 +5,34 @@
 //!   da lista. A medida muda a partir da origem local da chapa (a peça cresce para o lado de
 //!   x ou y local positivo). Deslocar soma à posição. Suprimir tira a chapa: as ferragens que
 //!   dependiam dela não são geradas.
-//! - Ferragem: suprimir, trocar item, reposicionar (posição ao longo da junção), deslocar (a
-//!   componente do deslocamento no eixo da junção soma à posição) e nota.
+//!
+//!   **Para o dono do produto:** como a origem local de cada peça depende de como o motor a
+//!   orienta (ver [`orientacoes`](crate::motor::orientacoes)), peças espelhadas crescem para
+//!   lados opostos do móvel. "Somar 20 mm" no comprimento das duas laterais faz as duas
+//!   crescerem para cima; "somar 20 mm" na largura da lateral esquerda e da direita pode fazer
+//!   uma crescer para o fundo e a outra para a frente, conforme a orientação de cada uma.
+//!   Comportamento mantido; a interface deve mostrar para onde a peça cresce (ou o ajuste
+//!   pode ganhar um lado de ancoragem).
+//! - Ferragem: suprimir, trocar item (só por item do mesmo modelo de regra; ver
+//!   [`trocar_item`]), reposicionar (posição ao longo da junção), deslocar (a componente do
+//!   deslocamento no eixo da junção soma à posição) e nota. Ajuste de ferragem cujo alvo as
+//!   regras não colocam (sobre as chapas já ajustadas) é órfão.
 //! - Nota não muda nada no resultado (fica guardada no ajuste).
 //! - Ajuste que não se aplica ao alvo (combinação inválida, material que não é chapa, fita
 //!   que não é fita, medida que ficaria zero ou negativa) é ignorado e relatado.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use modelo::{Ajuste, Alvo, Campo, Chave, Medida, Mudanca, OrigemUsinagem, Usinagem, Valor};
+use modelo::{
+    Ajuste, Alvo, Campo, Chave, Id, ItemFerragem, Medida, Mudanca, OrigemUsinagem, RegraFuracao,
+    Usinagem, Valor,
+};
 
 use crate::catalogo::{Catalogo, dados_chapa};
 use crate::motor::construcao::{Peca, veio_padrao};
 use crate::motor::ferragens::Plano;
 use crate::pendencia::{CodigoPendencia, Pendencia};
+use crate::regras;
 
 fn ignorado(pend: &mut Vec<Pendencia>, i: usize, chave: impl Into<Alvo>, motivo: &str) {
     pend.push(Pendencia::nova(
@@ -141,13 +155,7 @@ pub(crate) fn ferragens(
             Mudanca::Suprimir => {
                 suprimidas.insert(k.clone());
             }
-            Mudanca::TrocarItem(item) => {
-                if catalogo.item(*item).is_some() {
-                    p.item = *item;
-                } else {
-                    ignorado(pend, i, k.clone(), "o item não está no catálogo do projeto");
-                }
-            }
+            Mudanca::TrocarItem(item) => trocar_item(p, *item, i, catalogo, pend),
             Mudanca::Reposicionar(m) => p.posicao = *m,
             Mudanca::Deslocar { dx, dy, dz } => match p.eixo {
                 Some(e) => p.posicao += [*dx, *dy, *dz][e.indice()],
@@ -164,6 +172,66 @@ pub(crate) fn ferragens(
         }
     }
     planos.retain(|p| !suprimidas.contains(&p.chave));
+}
+
+/// Troca o item de uma ferragem planejada. Só vale para item do **mesmo modelo de regra**
+/// (um minifix por outro minifix): trocar um minifix por um suporte de prateleira deixaria a
+/// ferragem sem furo nenhum. Na corrediça, o comprimento nominal é recalculado pela regra do
+/// item novo sobre a mesma profundidade interna; se nenhum comprimento dela cabe, a troca é
+/// recusada; se o comprimento muda, a caixa da gaveta (feita para o comprimento antigo) não
+/// acompanha e o motor relata.
+fn trocar_item(
+    p: &mut Plano,
+    item: Id<ItemFerragem>,
+    i: usize,
+    catalogo: &dyn Catalogo,
+    pend: &mut Vec<Pendencia>,
+) {
+    let k = p.chave.clone();
+    let Some(novo) = catalogo.item(item) else {
+        ignorado(pend, i, k, "o item não está no catálogo do projeto");
+        return;
+    };
+    let atual = catalogo.item(p.item).map(|it| &it.regra);
+    if atual.is_some_and(|r| std::mem::discriminant(r) != std::mem::discriminant(&novo.regra)) {
+        let motivo = format!(
+            "o item \"{}\" tem regra de {} e a ferragem é de {}; troque por um item do mesmo \
+             modelo de regra",
+            novo.nome,
+            regras::nome_do_modelo(&novo.regra),
+            atual.map_or("", regras::nome_do_modelo)
+        );
+        ignorado(pend, i, k, &motivo);
+        return;
+    }
+    if let (RegraFuracao::CorredicaTelescopica(rc), Some(profundidade)) =
+        (&novo.regra, p.profundidade)
+    {
+        let Some(nominal) = regras::comprimento_nominal(rc, profundidade) else {
+            let motivo = format!(
+                "nenhuma corrediça do item \"{}\" cabe na profundidade interna de {profundidade}",
+                novo.nome
+            );
+            ignorado(pend, i, k, &motivo);
+            return;
+        };
+        let nominal = crate::medidas::arredondar(nominal);
+        if p.comprimento_nominal
+            .is_some_and(|antigo| antigo != nominal)
+        {
+            pend.push(Pendencia::nova(
+                CodigoPendencia::CorredicaNaoCabe,
+                Some(k),
+                format!(
+                    "ajuste {i}: a corrediça nova tem {nominal}, e a caixa da gaveta foi feita \
+                     para {}; troque a corrediça do gaveteiro na receita para refazer a gaveta",
+                    p.comprimento_nominal.unwrap_or_default()
+                ),
+            ));
+        }
+        p.comprimento_nominal = Some(nominal);
+    }
+    p.item = item;
 }
 
 /// A usinagem com outra origem.

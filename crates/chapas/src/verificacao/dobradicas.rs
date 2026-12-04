@@ -1,5 +1,5 @@
-//! Dobradiça que não serve à sobreposição da porta (CH007) e porta com menos dobradiças que a
-//! tabela pede (CH012).
+//! Dobradiça que não serve à sobreposição da porta (CH007), porta com menos dobradiças que a
+//! tabela pede (CH012) e porta sem dobradiça (CH021).
 //!
 //! # Leituras escolhidas
 //!
@@ -17,6 +17,11 @@
 //!   se houver mais de uma regra). Porta sem nenhuma dobradiça usa a da dobradiça que a frente
 //!   da receita pede; sem frente com dobradiça, não há tabela e não avalia.
 //! - Quantidade igual à da tabela não é aviso; só a menor.
+//! - **CH021 (erro)**: a porta gerada por receita sem nenhuma dobradiça (o motor não achou
+//!   lugar para nenhuma, a tabela não cobre a altura, a frente não indica o item ou todas
+//!   foram suprimidas), ou com dobradiça cuja tabela não tem faixa para a altura dela. Tabela
+//!   sem faixa nunca vale "zero dobradiças". Porta de móvel livre sem dobradiça não é avaliada
+//!   (o usuário monta a peça como quiser).
 
 use modelo::{Chapa, Frente, Id, Papel, RefObjeto, RegraFuracao, TipoFrente};
 
@@ -84,6 +89,7 @@ fn sobreposicao(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>
 
 fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
     let mut ocorrencias = Ocorrencias::default();
+    let mut sem = Ocorrencias::default();
     for &(id, chapa) in &vista.chapas {
         if chapa.papel != Papel::Porta || !chapa_com_medidas_validas(chapa) {
             continue;
@@ -92,16 +98,19 @@ fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) 
             continue;
         };
         let frente = frente_da_chapa(vista, chapa);
-        let altura_mm = if frente.is_some_and(|f| f.tipo == TipoFrente::Basculante) {
+        let basculante = frente.is_some_and(|f| f.tipo == TipoFrente::Basculante);
+        let altura_mm = if basculante {
             caixa.extensao(0).max(caixa.extensao(1))
         } else {
             caixa.extensao(2)
         };
         let altura = modelo::Medida::de_um(i32::try_from(um_de_mm(altura_mm)).unwrap_or(i32::MAX));
+        let medida = if basculante { "largura" } else { "altura" };
 
         // Dobradiças de qualquer móvel que unem esta porta.
         let mut presentes: Vec<Id<modelo::FerragemAplicada>> = Vec::new();
         let mut exigida: Option<u8> = None;
+        let mut fora_da_tabela: Vec<String> = Vec::new();
         for fid in conf.ferragens_por_chapa.get(&id).into_iter().flatten() {
             let Some(item) = conf
                 .projeto
@@ -113,8 +122,33 @@ fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) 
             };
             if let RegraFuracao::DobradicaCaneco(r) = &item.regra {
                 presentes.push(*fid);
-                exigida = exigida.max(r.quantidade.quantidade_para(altura));
+                match r.quantidade.quantidade_para(altura) {
+                    Some(q) => exigida = exigida.max(Some(q)),
+                    None => fora_da_tabela.push(item.nome.clone()),
+                }
             }
+        }
+        let gerada_por_receita = vista.receita.is_some() && chapa.chave().is_some();
+        if presentes.is_empty() && gerada_por_receita {
+            sem.adicionar(
+                vec![RefObjeto::Chapa(id)],
+                format!("{}: a porta não tem nenhuma dobradiça", rotulo(chapa)),
+            );
+            continue;
+        }
+        if !fora_da_tabela.is_empty() {
+            let mut objetos = vec![RefObjeto::Chapa(id)];
+            objetos.extend(presentes.iter().map(|f| RefObjeto::Ferragem(*f)));
+            sem.adicionar(
+                objetos,
+                format!(
+                    "{}: a tabela de quantidade de «{}» não tem faixa para {medida} de {}",
+                    rotulo(chapa),
+                    fora_da_tabela.join("», «"),
+                    mm_um(um_de_mm(altura_mm)),
+                ),
+            );
+            continue;
         }
         if presentes.is_empty() {
             exigida = frente
@@ -134,15 +168,10 @@ fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) 
         ocorrencias.adicionar(
             objetos,
             format!(
-                "{}: a porta tem {} dobradiça{} e a tabela pede {exigida} para {} de {}",
+                "{}: a porta tem {} dobradiça{} e a tabela pede {exigida} para {medida} de {}",
                 rotulo(chapa),
                 presentes.len(),
                 if presentes.len() == 1 { "" } else { "s" },
-                if frente.is_some_and(|f| f.tipo == TipoFrente::Basculante) {
-                    "largura"
-                } else {
-                    "altura"
-                },
                 mm_um(um_de_mm(altura_mm)),
             ),
         );
@@ -152,5 +181,12 @@ fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) 
         Codigo::PortaComPoucasDobradicas,
         vista.id,
         "Acrescente dobradiças até a quantidade da tabela, ou aceite o aviso.",
+    );
+    sem.emitir(
+        saida,
+        Codigo::PortaSemDobradica,
+        vista.id,
+        "Indique a dobradiça na frente da receita, acerte a tabela de quantidade no cadastro do \
+         item ou mude a porta para que as dobradiças achem lugar (veja as pendências do motor).",
     );
 }

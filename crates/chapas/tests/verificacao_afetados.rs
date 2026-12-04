@@ -203,12 +203,13 @@ fn item_de_ferragem_alterado_afeta_os_moveis_que_o_usam() {
         Ok(())
     });
     assert_eq!(r, conjunto(&[a()]));
-    // Minifix: só a ferragem de B.
+    // Minifix: só a ferragem de B usa, mas ela fura a lateral esquerda de A; as verificações de
+    // A contam as ferragens pelas chapas dele, então A também é conferido (achado 17 da revisão).
     let r = afetados(&mut p, |tx| {
         tx.alterar(id::<ItemFerragem>(MINIFIX), |i| i.revisao += 1)?;
         Ok(())
     });
-    assert_eq!(r, conjunto(&[b()]));
+    assert_eq!(r, conjunto(&[a(), b()]));
     // Corrediça: ninguém usa.
     let r = afetados(&mut p, |tx| {
         tx.alterar(id::<ItemFerragem>(CORREDICA), |i| i.revisao += 1)?;

@@ -191,6 +191,7 @@ pub fn receita() -> Receita {
                                     Tamanho::Proporcao(1),
                                 ],
                                 corredica: id(CORREDICA),
+                                puxador: Some(id(PUXADOR)),
                             }]),
                         },
                     ),

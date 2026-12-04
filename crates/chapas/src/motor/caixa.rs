@@ -10,23 +10,20 @@
 //!   até o topo das laterais. Fundo sobreposto: atrás de tudo, do tamanho da caixa, e as peças
 //!   da caixa ficam mais rasas na espessura do fundo.
 //! - Rodapé: com pés, rodapé de encaixe a `recuo_rodape` (dos pés) da frente; com rodapé
-//!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes.
+//!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes,
+//!   fita das frentes nas bordas de `padrao.fita.rodape`.
 //! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
 //!   fica fora do MVP e não é gerado.
 
 use modelo::{Base, Chave, Fundo, Medida, Papel, Tampo};
 
-use crate::geometria::{Aabb, Direcao, Eixo};
+use crate::geometria::{Aabb, Eixo};
 use crate::medidas::{arredondar, mm};
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{Limite, VaoGeo};
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
-
-/// Bordas do rodapé que levam a fita das frentes: em cima e nas pontas (proposta do
-/// programador).
-const FITA_RODAPE: &[Direcao] = &[Direcao::MAIS_Z, Direcao::MENOS_X, Direcao::MAIS_X];
 
 impl Construcao<'_> {
     /// Gera as peças da caixa e devolve o vão interno da raiz (ou `None` se a caixa não tiver
@@ -159,7 +156,7 @@ impl Construcao<'_> {
                 folga_profundidade,
                 ..
             } => {
-                let entra = (profundidade - arredondar(folga_profundidade)).max(mm(0));
+                let entra = (arredondar(profundidade) - arredondar(folga_profundidade)).max(mm(0));
                 let y = (m.yf, m.yf + m.ef);
                 let topo = match r.caixa.tampo {
                     Tampo::Inteiro => z1 - e + entra,
@@ -219,7 +216,7 @@ impl Construcao<'_> {
             r.caixa.material_frente,
             Aabb::de_faixas((mm(0), m.l), (recuo, recuo + m.efr), (mm(0), m.zb)),
             ori::PAINEL_FRONTAL,
-            Fita::Em(FITA_RODAPE, r.caixa.material_fita_frente),
+            Fita::Painel(r.padrao.fita.rodape, r.caixa.material_fita_frente),
             Eixo::X,
         );
     }

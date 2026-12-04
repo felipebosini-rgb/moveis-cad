@@ -7,17 +7,24 @@ use crate::medidas::meio;
 use crate::regras::juncao::{com_escareado, face_para, furo, juncao_borda_face, plano, ponto};
 use crate::regras::{Calculo, ErroRegra};
 
-/// Ponto da junção na posição dada, no plano de contato e no eixo da chapa que chega.
+/// Ponto da junção na posição dada, no plano de contato e no eixo da chapa que chega: o meio
+/// da **espessura dela** (não o meio da faixa em que ela encosta na outra). Assim a haste e a
+/// guia de borda ficam centradas na chapa que chega mesmo quando ela passa da ponta da outra
+/// (uma base deslocada para baixo por ajuste), e o pino na outra chapa acompanha.
 fn ponto_na_juncao(
     a: &ChapaNoEspaco,
     b: &ChapaNoEspaco,
     posicao: Medida,
 ) -> Result<(crate::regras::JuncaoBordaFace, [Medida; 3]), ErroRegra> {
     let j = juncao_borda_face(a, b)?;
+    let cb = b.caixa();
     let p = ponto([
         (j.normal.eixo, j.plano),
         (j.eixo_comprimento, j.inicio + posicao),
-        (j.eixo_espessura, meio(j.espessura.0, j.espessura.1)),
+        (
+            j.eixo_espessura,
+            meio(cb.min_em(j.eixo_espessura), cb.max_em(j.eixo_espessura)),
+        ),
     ]);
     Ok((j, p))
 }

@@ -118,6 +118,7 @@ pub fn conteudo(i: &ItemGen, no: &mut u32) -> Conteudo {
                 no: proximo(),
                 frentes,
                 corredica: id(CORREDICA),
+                puxador: Some(id(PUXADOR)),
             }]
         }
     })

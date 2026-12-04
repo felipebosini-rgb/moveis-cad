@@ -1,0 +1,169 @@
+//! Receitas que gerariam peças sobrepostas: o motor não gera a peça conflitante e relata a
+//! pendência; a verificação acusa o mesmo como erro (`CH024`). As duas usam
+//! [`conflitos`], para que nunca discordem.
+//!
+//! # Regras
+//!
+//! - **Itens do mesmo vão livre.** A especificação diz que um vão livre recebe prateleiras
+//!   fixas, prateleiras reguláveis **ou** um gaveteiro. Valem: qualquer número de prateleiras
+//!   fixas; ou um único grupo de prateleiras reguláveis; ou um único gaveteiro. O primeiro item
+//!   decide o tipo do vão; os seguintes que não combinam com ele são o conflito (decisão do
+//!   programador: prateleira fixa e reguláveis no mesmo vão também é recusado, porque as
+//!   reguláveis se distribuem pela altura inteira do vão e atravessariam a fixa).
+//! - **Frente sobre gaveteiro.** Uma frente que cobre um vão com gaveteiro (nele ou em algum vão
+//!   de dentro dele) cairia por cima das frentes de gaveta. A única exceção é a frente que
+//!   cobre **exatamente** o vão do gaveteiro: ela não vira porta, empresta a sobreposição (e o
+//!   puxador, se o gaveteiro não tiver um) às frentes de gaveta.
+//! - **Duas frentes sobre o mesmo vão.** Cada frente cobre os vãos citados e todos os vãos de
+//!   dentro deles; duas frentes cujos conjuntos se cruzam ficariam uma por cima da outra. A
+//!   primeira da lista fica; a seguinte é o conflito.
+//! - Frente `Aberto` não gera peça e não entra nestas contas.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use modelo::{Conteudo, Item, Receita, TipoFrente, Vao};
+
+/// O que fica de fora por causa de um conflito.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ignorado {
+    /// O item (pelo número de nó) não é gerado.
+    Item(u32),
+    /// A frente (pelo número de nó) não é gerada.
+    Frente(u32),
+}
+
+/// Um conflito da receita.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflito {
+    pub ignorado: Ignorado,
+    /// Frase em português: o que conflita e o que fazer.
+    pub mensagem: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TipoVao {
+    Fixas,
+    Regulaveis,
+    Gaveteiro,
+}
+
+fn tipo_do_item(i: &Item) -> TipoVao {
+    match i {
+        Item::PrateleiraFixa { .. } => TipoVao::Fixas,
+        Item::PrateleirasRegulaveis { .. } => TipoVao::Regulaveis,
+        Item::Gaveteiro { .. } => TipoVao::Gaveteiro,
+    }
+}
+
+const fn nome_do_item(i: &Item) -> &'static str {
+    match i {
+        Item::PrateleiraFixa { .. } => "prateleira fixa",
+        Item::PrateleirasRegulaveis { .. } => "prateleiras reguláveis",
+        Item::Gaveteiro { .. } => "gaveteiro",
+    }
+}
+
+/// O que a análise precisa saber de cada vão.
+#[derive(Default)]
+struct Arvore {
+    /// Vão → vãos de dentro dele (ele incluso).
+    descendentes: BTreeMap<u32, BTreeSet<u32>>,
+    /// Vãos com gaveteiro (gerado: o primeiro item do vão).
+    com_gaveteiro: BTreeSet<u32>,
+}
+
+fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTreeSet<u32> {
+    let mut meus = BTreeSet::from([v.no]);
+    match &v.conteudo {
+        Conteudo::Livre(itens) => {
+            let mut tipo: Option<TipoVao> = None;
+            for item in itens {
+                let t = tipo_do_item(item);
+                match tipo {
+                    None => tipo = Some(t),
+                    Some(TipoVao::Fixas) if t == TipoVao::Fixas => {}
+                    Some(_) => conflitos.push(Conflito {
+                        ignorado: Ignorado::Item(item.no()),
+                        mensagem: format!(
+                            "o vão do nó {} já tem {} e recebe também {} (nó {}): um vão livre \
+                             leva prateleiras fixas, um grupo de prateleiras reguláveis ou um \
+                             gaveteiro; divida o vão ou tire o item",
+                            v.no,
+                            itens.first().map_or("", nome_do_item),
+                            nome_do_item(item),
+                            item.no()
+                        ),
+                    }),
+                }
+            }
+            if tipo == Some(TipoVao::Gaveteiro) {
+                arvore.com_gaveteiro.insert(v.no);
+            }
+        }
+        Conteudo::Dividido { partes, .. } => {
+            for p in partes {
+                meus.extend(percorrer(&p.vao, arvore, conflitos));
+            }
+        }
+    }
+    arvore.descendentes.insert(v.no, meus.clone());
+    meus
+}
+
+/// Os conflitos da receita, na ordem: itens (na ordem da árvore), depois frentes (na ordem da
+/// lista). Receita sem conflito: vazio.
+pub fn conflitos(receita: &Receita) -> Vec<Conflito> {
+    let mut saida = Vec::new();
+    let mut arvore = Arvore::default();
+    percorrer(&receita.interior, &mut arvore, &mut saida);
+    let mut ocupados: BTreeMap<u32, u32> = BTreeMap::new();
+    for f in &receita.frentes {
+        if f.tipo == TipoFrente::Aberto {
+            continue;
+        }
+        let cobertos: BTreeSet<u32> = f
+            .cobre
+            .iter()
+            .flat_map(|n| {
+                arvore
+                    .descendentes
+                    .get(n)
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([*n]))
+            })
+            .collect();
+        let emprestimo = matches!(f.cobre.as_slice(), [n] if arvore.com_gaveteiro.contains(n));
+        if !emprestimo && let Some(g) = cobertos.iter().find(|n| arvore.com_gaveteiro.contains(n)) {
+            saida.push(Conflito {
+                ignorado: Ignorado::Frente(f.no),
+                mensagem: format!(
+                    "a frente do nó {} cobre o vão do nó {}, que tem gaveteiro, e ficaria por \
+                     cima das frentes de gaveta; faça a frente cobrir só os outros vãos (a \
+                     frente que cobre exatamente o vão do gaveteiro só dá a sobreposição às \
+                     gavetas)",
+                    f.no, g
+                ),
+            });
+            continue;
+        }
+        if let Some((vao, outra)) = cobertos
+            .iter()
+            .find_map(|n| ocupados.get(n).map(|o| (*n, *o)))
+        {
+            saida.push(Conflito {
+                ignorado: Ignorado::Frente(f.no),
+                mensagem: format!(
+                    "a frente do nó {} cobre o vão do nó {}, que a frente do nó {} já cobre; as \
+                     duas ficariam uma por cima da outra: tire uma delas ou mude os vãos que \
+                     cobrem",
+                    f.no, vao, outra
+                ),
+            });
+            continue;
+        }
+        for n in cobertos {
+            ocupados.insert(n, f.no);
+        }
+    }
+    saida
+}

@@ -33,8 +33,9 @@ impl Nivel {
 /// Código fixo de uma verificação. **Os códigos nunca são reaproveitados**: uma verificação
 /// que sair do programa deixa o seu código aposentado, e uma nova ganha o próximo número.
 ///
-/// A ordem das variantes é a ordem da tabela "Verificações de fabricação" da especificação e
-/// também a ordem usada para ordenar a saída.
+/// A ordem das variantes é a ordem da tabela "Verificações de fabricação" da especificação
+/// (com as verificações acrescentadas depois no fim, `CH020` em diante) e também a ordem usada
+/// para ordenar a saída.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Codigo {
     /// `CH001` (erro): peça maior que a chapa inteira, contando veio e refilo.
@@ -77,11 +78,27 @@ pub enum Codigo {
     RevisaoAntigaNoCatalogo,
     /// `CH019` (informação): móvel gerado por versão anterior do motor.
     MovelDeMotorAntigo,
+    /// `CH020` (erro): junção estrutural da caixa prevista pela receita sem nenhuma ferragem
+    /// de junção gravada.
+    JuncaoSemFerragem,
+    /// `CH021` (erro): porta sem nenhuma dobradiça, ou cuja altura a tabela da dobradiça não
+    /// cobre.
+    PortaSemDobradica,
+    /// `CH022` (erro): lateral de gaveta sem corrediça.
+    GavetaSemCorredica,
+    /// `CH023` (erro): ferragem que as regras colocam e que não está no projeto, sem ajuste
+    /// que a suprima.
+    FerragemPrevistaAusente,
+    /// `CH024` (erro): receita que gera peças sobrepostas (itens incompatíveis no mesmo vão,
+    /// frente sobre gaveteiro, duas frentes sobre o mesmo vão).
+    ReceitaComConflito,
+    /// `CH025` (erro): suporte de prateleira fora da projeção da prateleira.
+    SuporteForaDaPrateleira,
 }
 
 impl Codigo {
     /// Todos os códigos, na ordem da tabela.
-    pub const TODOS: [Codigo; 19] = [
+    pub const TODOS: [Codigo; 25] = [
         Codigo::PecaMaiorQueChapa,
         Codigo::UsinagemForaDaPeca,
         Codigo::UsinagensSobrepostas,
@@ -101,6 +118,12 @@ impl Codigo {
         Codigo::AjusteOrfao,
         Codigo::RevisaoAntigaNoCatalogo,
         Codigo::MovelDeMotorAntigo,
+        Codigo::JuncaoSemFerragem,
+        Codigo::PortaSemDobradica,
+        Codigo::GavetaSemCorredica,
+        Codigo::FerragemPrevistaAusente,
+        Codigo::ReceitaComConflito,
+        Codigo::SuporteForaDaPrateleira,
     ];
 
     /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
@@ -125,6 +148,12 @@ impl Codigo {
             Codigo::AjusteOrfao => "CH017",
             Codigo::RevisaoAntigaNoCatalogo => "CH018",
             Codigo::MovelDeMotorAntigo => "CH019",
+            Codigo::JuncaoSemFerragem => "CH020",
+            Codigo::PortaSemDobradica => "CH021",
+            Codigo::GavetaSemCorredica => "CH022",
+            Codigo::FerragemPrevistaAusente => "CH023",
+            Codigo::ReceitaComConflito => "CH024",
+            Codigo::SuporteForaDaPrateleira => "CH025",
         }
     }
 
@@ -144,7 +173,13 @@ impl Codigo {
             | Codigo::RasgoMaisEstreitoQueFundo
             | Codigo::DobradicaNaoServeASobreposicao
             | Codigo::CorredicaMaisCompridaQueAProfundidade
-            | Codigo::MedidaDaPeca => Nivel::Erro,
+            | Codigo::MedidaDaPeca
+            | Codigo::JuncaoSemFerragem
+            | Codigo::PortaSemDobradica
+            | Codigo::GavetaSemCorredica
+            | Codigo::FerragemPrevistaAusente
+            | Codigo::ReceitaComConflito
+            | Codigo::SuporteForaDaPrateleira => Nivel::Erro,
             Codigo::FuroPertoDaBorda
             | Codigo::PrateleiraComVaoGrande
             | Codigo::PortaComPoucasDobradicas
@@ -179,6 +214,12 @@ impl Codigo {
             Codigo::AjusteOrfao => "Ajuste manual órfão",
             Codigo::RevisaoAntigaNoCatalogo => "Revisão antiga no catálogo",
             Codigo::MovelDeMotorAntigo => "Móvel de versão anterior do motor",
+            Codigo::JuncaoSemFerragem => "Junção sem ferragem",
+            Codigo::PortaSemDobradica => "Porta sem dobradiça",
+            Codigo::GavetaSemCorredica => "Gaveta sem corrediça",
+            Codigo::FerragemPrevistaAusente => "Ferragem prevista ausente",
+            Codigo::ReceitaComConflito => "Receita com peças em conflito",
+            Codigo::SuporteForaDaPrateleira => "Suporte fora da prateleira",
         }
     }
 }
@@ -239,9 +280,9 @@ pub fn aviso_aceito_de(achado: &Achado) -> Option<AvisoAceito> {
     })
 }
 
-/// O que a verificação de ajuste órfão precisa do motor de geração: dado um móvel com receita,
-/// as chaves de chapa e de ferragem que a receita gera **antes** dos ajustes (uma chapa
-/// suprimida por ajuste continua na previsão).
+/// O que as verificações que comparam o projeto com a receita (ajuste órfão `CH017`, junção sem
+/// ferragem `CH020`, ferragem prevista ausente `CH023`) precisam do motor de geração: dado um
+/// móvel com receita, o que ela gera com os ajustes do móvel (ver [`ChavesPrevistas`]).
 ///
 /// O motor implementa este traço ([`PrevisaoDoMotor`](crate::motor::PrevisaoDoMotor), usada
 /// por [`verificar`](super::verificar)); nos testes usa-se uma implementação falsa.

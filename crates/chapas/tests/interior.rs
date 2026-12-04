@@ -88,6 +88,7 @@ fn vao_estreito_vira_pendencia() {
                             no: 3,
                             frentes: vec![Tamanho::Proporcao(1)],
                             corredica: id(CORREDICA),
+                            puxador: None,
                         }]),
                     },
                 ),

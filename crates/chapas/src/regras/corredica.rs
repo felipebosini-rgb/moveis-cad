@@ -11,21 +11,48 @@ const MAX_FUROS: usize = 64;
 
 /// Comprimento nominal: o maior da faixa (de `comprimento_minimo` a `comprimento_maximo`, de
 /// `incremento` em `incremento`) que cabe em `profundidade_interna − folga_traseira`.
+///
+/// Conta direta (sem laço): `mínimo + ⌊(limite − mínimo) / incremento⌋ · incremento`, com
+/// `limite` = o menor entre o máximo e o que cabe. Assim um incremento minúsculo vindo do
+/// cadastro não faz o programa girar bilhões de vezes. Incremento zero ou negativo (o modelo
+/// recusa) vale só o comprimento mínimo.
 pub fn comprimento_nominal(
     r: &RegraCorredicaTelescopica,
     profundidade_interna: Medida,
 ) -> Option<Medida> {
-    let cabe = profundidade_interna - r.folga_traseira;
-    if r.incremento <= Medida::ZERO {
-        return (r.comprimento_minimo <= cabe).then_some(r.comprimento_minimo);
+    let um = |m: Medida| i64::from(m.um());
+    let cabe = um(profundidade_interna) - um(r.folga_traseira);
+    let minimo = um(r.comprimento_minimo);
+    let limite = cabe.min(um(r.comprimento_maximo));
+    if minimo > limite {
+        return None;
     }
-    let mut atual = r.comprimento_minimo;
-    let mut melhor = None;
-    while atual <= r.comprimento_maximo && atual <= cabe {
-        melhor = Some(atual);
-        atual += r.incremento;
+    let incremento = um(r.incremento);
+    if incremento <= 0 {
+        return Some(r.comprimento_minimo);
     }
-    melhor
+    let passos = (limite - minimo) / incremento;
+    Some(crate::medidas::de_i64(minimo + passos * incremento))
+}
+
+/// Se `comprimento` é um dos comprimentos que a regra oferece (dentro da faixa e no passo do
+/// incremento a partir do mínimo).
+pub fn comprimento_oferecido(r: &RegraCorredicaTelescopica, comprimento: Medida) -> bool {
+    let um = |m: Medida| i64::from(m.um());
+    let (c, minimo, maximo, inc) = (
+        um(comprimento),
+        um(r.comprimento_minimo),
+        um(r.comprimento_maximo),
+        um(r.incremento),
+    );
+    if c < minimo || c > maximo {
+        return false;
+    }
+    if inc <= 0 {
+        c == minimo
+    } else {
+        (c - minimo) % inc == 0
+    }
 }
 
 /// `a` = lateral da caixa (ou divisória), `b` = lateral da gaveta; as duas paralelas e de

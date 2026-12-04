@@ -342,7 +342,8 @@ fn exemplo_v1_tem_todas_as_variantes() {
                 => Item::PrateleiraFixa { .. },
             Item::PrateleirasRegulaveis { no: 0, quantidade: 1, recuo: m }
                 => Item::PrateleirasRegulaveis { .. },
-            Item::Gaveteiro { no: 0, frentes: vec![], corredica: id(1) } => Item::Gaveteiro { .. },
+            Item::Gaveteiro { no: 0, frentes: vec![], corredica: id(1), puxador: None }
+                => Item::Gaveteiro { .. },
         ],
     );
     conferir(

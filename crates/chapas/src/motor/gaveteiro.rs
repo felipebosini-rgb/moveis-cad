@@ -13,13 +13,14 @@
 //!     (todos de `padrao.gaveta`);
 //!   - fundo da gaveta (material do fundo) pregado por baixo, do tamanho da caixa da gaveta;
 //!     laterais (material da caixa) sobre ele, de ponta a ponta; contrafrente e traseira
-//!     entre as laterais; fita só na borda de cima das laterais, contrafrente e traseira;
+//!     entre as laterais; fita da caixa nas bordas de `padrao.fita.pecas_gaveta` (de fábrica,
+//!     só a de cima) das laterais, contrafrente e traseira;
 //!   - a montagem da caixa da gaveta (parafuso ou cola) não gera ferragem no MVP.
 //! - **Corrediças**: uma de cada lado, entre a peça do lado do vão e a lateral da gaveta.
 
 use modelo::{Chave, Id, ItemFerragem, Medida, Papel, RegraFuracao, Sobreposicao, Tamanho};
 
-use crate::geometria::{Aabb, Direcao, Eixo};
+use crate::geometria::{Aabb, Eixo};
 use crate::medidas::{arredondar, dividir, mm};
 use crate::motor::chaves::indice;
 use crate::motor::construcao::{Construcao, Fita};
@@ -29,20 +30,20 @@ use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
 use crate::regras::comprimento_nominal;
 
-const FITA_GAVETA: &[Direcao] = &[Direcao::MAIS_Z];
-
 impl Construcao<'_> {
     pub(crate) fn gaveteiro(
         &mut self,
         no: u32,
         frentes: &[Tamanho],
         corredica: Id<ItemFerragem>,
+        puxador: Option<Id<ItemFerragem>>,
         g: &VaoGeo,
     ) {
         let r = self.receita;
         let emprestada = self.emprestimos.get(&g.no).and_then(|i| r.frentes.get(*i));
         let sob = emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao);
-        let puxador = emprestada.and_then(|f| f.puxador);
+        // O puxador do gaveteiro; sem ele, o da frente que cobre exatamente este vão.
+        let puxador = puxador.or_else(|| emprestada.and_then(|f| f.puxador));
         let chave0 = Chave::nova(no, Papel::FrenteGaveta, 0);
         let n = frentes.len();
         if n == 0 {
@@ -56,9 +57,11 @@ impl Construcao<'_> {
         let Some(cf) = self.caixa_da_frente(&[g], sob) else {
             return;
         };
-        let folga = r.padrao.folgas.entre_gavetas;
+        let folga = arredondar(r.padrao.folgas.entre_gavetas);
         let vaos = i32::try_from(n - 1).unwrap_or(i32::MAX);
-        let alturas = dividir(cf.z.1 - cf.z.0 - folga * vaos, frentes);
+        let disponivel = cf.z.1 - cf.z.0 - folga * vaos;
+        let alturas = dividir(disponivel, frentes);
+        self.conferir_so_fixas(no, frentes, disponivel, "o gaveteiro");
         if alturas.iter().any(|h| *h <= mm(0)) {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
@@ -134,8 +137,12 @@ impl Construcao<'_> {
                 });
             }
             if let Some((rc, comprimento)) = nominal {
-                let x = (g.x.0 + rc.folga_lateral, g.x.1 - rc.folga_lateral);
-                self.caixa_gaveta(no, i, fz, x, (y0, y0 + comprimento), g, corredica);
+                // Medidas de chapa em múltiplo de 0,1 mm: a folga lateral e o comprimento da
+                // corrediça do cadastro entram arredondados.
+                let folga_lateral = arredondar(rc.folga_lateral);
+                let x = (g.x.0 + folga_lateral, g.x.1 - folga_lateral);
+                let y = (y0, y0 + arredondar(comprimento));
+                self.caixa_gaveta(no, i, fz, x, y, g, (corredica, g.y.1 - y0));
             }
         }
     }
@@ -149,7 +156,7 @@ impl Construcao<'_> {
         x: (Medida, Medida),
         y: (Medida, Medida),
         g: &VaoGeo,
-        corredica: Id<ItemFerragem>,
+        (corredica, profundidade): (Id<ItemFerragem>, Medida),
     ) {
         let r = self.receita;
         let (e, ef) = (self.m.e, self.m.ef);
@@ -186,7 +193,7 @@ impl Construcao<'_> {
             return;
         }
         let mat = r.caixa.material_caixa;
-        let fita = Fita::Em(FITA_GAVETA, r.caixa.material_fita_caixa);
+        let fita = Fita::Painel(r.padrao.fita.pecas_gaveta, r.caixa.material_fita_caixa);
         self.nova_peca(
             Chave::nova(no, Papel::FundoGaveta, indice(i)),
             r.caixa.material_fundo,
@@ -238,6 +245,7 @@ impl Construcao<'_> {
                     gaveta,
                     item: corredica,
                     comprimento: y.1 - y.0,
+                    profundidade,
                 });
             }
         }

@@ -7,16 +7,22 @@
 //! - **Divisão horizontal**: divisórias deitadas entre as partes, de cima para baixo; chave
 //!   `(nó da parte de cima, Divisória, 0)`; junção com as peças da esquerda e da direita.
 //! - Divisórias com a profundidade do vão (da frente até a face do fundo).
-//! - Vão coberto por frente embutida: o interior dele (divisórias, prateleiras) começa atrás
+//! - Vão coberto por frente embutida (que não seja `Aberto`): o interior dele (divisórias, prateleiras) começa atrás
 //!   da frente, a espessura dela a partir da frente da caixa; a divisória entre duas partes
 //!   recua se uma delas está atrás de frente embutida.
 //! - **Prateleira fixa**: a face de cima na `altura` dada a partir do fundo do vão. As de
 //!   `Proporcao` (proposta do programador) dividem o vão por igual entre elas, de baixo para
 //!   cima, sem olhar o peso. Recuo da frente = `recuo_prateleira` do padrão. Junção da caixa
-//!   com as peças dos lados.
+//!   com as peças dos lados. Uma fixa cuja espessura cruza a de outra fixa já colocada no
+//!   mesmo vão não é gerada: pendência `MedidaImpossivel`.
 //! - **Prateleiras reguláveis**: distribuídas por igual (vãos iguais entre elas), índice 0
-//!   embaixo; recuo da receita e `prateleira.lateral` do padrão de cada lado; quatro suportes
-//!   (duas colunas em cada lado).
+//!   embaixo; recuo da receita na frente, `prateleira.fundo` do padrão atrás (até a face do
+//!   fundo) e `prateleira.lateral` de cada lado; quatro suportes (duas colunas em cada lado).
+//! - **Itens em conflito** (dois tipos de item no mesmo vão livre) não são gerados: ver
+//!   [`conflitos`](crate::motor::conflitos).
+//! - **Divisão sem partes** ou **só com partes fixas que não somam o vão**: pendência
+//!   [`DivisaoInvalida`](crate::CodigoPendencia::DivisaoInvalida) (na segunda, a última parte
+//!   fica com a diferença).
 
 use modelo::{Chave, Conteudo, Item, Medida, Papel, Parte, Sentido, Tamanho, Vao};
 
@@ -89,6 +95,14 @@ impl Construcao<'_> {
     fn dividir_vao(&mut self, no: u32, sentido: Sentido, partes: &[Parte], g: &VaoGeo) {
         let n = partes.len();
         if n == 0 {
+            self.pendencia(
+                CodigoPendencia::DivisaoInvalida,
+                None,
+                format!(
+                    "o vão do nó {no} está dividido em nenhuma parte; o conteúdo dele não foi \
+                     gerado (deixe-o livre ou acrescente partes)"
+                ),
+            );
             return;
         }
         let r = self.receita;
@@ -100,7 +114,9 @@ impl Construcao<'_> {
             Sentido::Vertical => g.x.1 - g.x.0,
             Sentido::Horizontal => g.z.1 - g.z.0,
         };
-        let medidas = dividir(extensao - e * n_i32(n - 1), &tamanhos);
+        let disponivel = extensao - e * n_i32(n - 1);
+        let medidas = dividir(disponivel, &tamanhos);
+        self.conferir_so_fixas(no, &tamanhos, disponivel, "a divisão do vão");
         if medidas.iter().any(|m| *m <= mm(0)) {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
@@ -197,7 +213,47 @@ impl Construcao<'_> {
         }
     }
 
-    fn itens(&mut self, itens: &[Item], g: &VaoGeo) {
+    /// Só partes fixas que não somam o espaço: a diferença vai para a última parte (como
+    /// [`dividir`] faz), mas não em silêncio.
+    pub(crate) fn conferir_so_fixas(
+        &mut self,
+        no: u32,
+        tamanhos: &[Tamanho],
+        disponivel: Medida,
+        oque: &str,
+    ) {
+        if tamanhos.iter().any(|t| matches!(t, Tamanho::Proporcao(_))) {
+            return;
+        }
+        let soma = tamanhos.iter().fold(mm(0), |s, t| match t {
+            Tamanho::Fixo(m) => s + arredondar(*m),
+            Tamanho::Proporcao(_) => s,
+        });
+        if soma != disponivel {
+            self.pendencia(
+                CodigoPendencia::DivisaoInvalida,
+                None,
+                format!(
+                    "{oque} do nó {no} tem só partes fixas, que somam {soma}, e o espaço é \
+                     {disponivel}; a última parte ficou com a diferença: deixe uma parte \
+                     proporcional ou acerte as medidas"
+                ),
+            );
+        }
+    }
+
+    fn itens(&mut self, todos: &[Item], g: &VaoGeo) {
+        // Os itens em conflito (ver `conflitos`) não são gerados.
+        let itens: Vec<Item> = todos
+            .iter()
+            .filter(|i| {
+                !self
+                    .ignorados
+                    .contains(&crate::motor::conflitos::Ignorado::Item(i.no()))
+            })
+            .cloned()
+            .collect();
+        let itens = itens.as_slice();
         let e = self.m.e;
         let altura = g.z.1 - g.z.0;
         // Prateleiras fixas por proporção: vãos iguais entre elas, de baixo para cima.
@@ -223,6 +279,10 @@ impl Construcao<'_> {
             }
         }
         let mut prox_prop = 0usize;
+        // Faixas de altura das prateleiras fixas já colocadas neste vão (base, topo, nó): duas
+        // fixas que se cruzam (uma por medida e outra por proporção, ou duas medidas próximas)
+        // não saem uma dentro da outra; a segunda vira pendência.
+        let mut fixas: Vec<(Medida, Medida, u32)> = Vec::new();
         for item in itens {
             match item {
                 Item::PrateleiraFixa { no, altura } => {
@@ -234,7 +294,23 @@ impl Construcao<'_> {
                             t
                         }
                     };
-                    self.prateleira_fixa(*no, topo, g);
+                    if let Some((_, _, outra)) =
+                        fixas.iter().find(|(b, t, _)| topo - e < *t && *b < topo)
+                    {
+                        self.pendencia(
+                            CodigoPendencia::MedidaImpossivel,
+                            Some(Chave::nova(*no, Papel::PrateleiraFixa, 0)),
+                            format!(
+                                "a prateleira fixa a {} do fundo do vão cruza a prateleira fixa \
+                                 do nó {outra}; mude a altura de uma delas",
+                                topo - g.z.0
+                            ),
+                        );
+                        continue;
+                    }
+                    if self.prateleira_fixa(*no, topo, g) {
+                        fixas.push((topo - e, topo, *no));
+                    }
                 }
                 Item::PrateleirasRegulaveis {
                     no,
@@ -245,12 +321,14 @@ impl Construcao<'_> {
                     no,
                     frentes,
                     corredica,
-                } => self.gaveteiro(*no, frentes, *corredica, g),
+                    puxador,
+                } => self.gaveteiro(*no, frentes, *corredica, *puxador, g),
             }
         }
     }
 
-    fn prateleira_fixa(&mut self, no: u32, topo: Medida, g: &VaoGeo) {
+    /// Gera a prateleira fixa; `true` se ela saiu.
+    fn prateleira_fixa(&mut self, no: u32, topo: Medida, g: &VaoGeo) -> bool {
         let r = self.receita;
         let e = self.m.e;
         let chave = Chave::nova(no, Papel::PrateleiraFixa, 0);
@@ -263,7 +341,7 @@ impl Construcao<'_> {
                     topo - g.z.0
                 ),
             );
-            return;
+            return false;
         }
         let ok = self.nova_peca(
             chave.clone(),
@@ -280,6 +358,7 @@ impl Construcao<'_> {
         if ok {
             self.junta(&[&g.esq, &g.dir], &chave);
         }
+        ok
     }
 
     fn prateleiras_regulaveis(&mut self, no: u32, quantidade: u8, recuo: Medida, g: &VaoGeo) {
@@ -321,6 +400,22 @@ impl Construcao<'_> {
             );
             return;
         }
+        // Da frente (recuo da receita) até a folga do fundo do padrão.
+        let y = (
+            arredondar(recuo).max(g.y.0),
+            g.y.1 - arredondar(r.padrao.prateleira.fundo),
+        );
+        if y.1 <= y.0 {
+            self.pendencia(
+                CodigoPendencia::MedidaImpossivel,
+                Some(Chave::nova(no, Papel::PrateleiraRegulavel, 0)),
+                format!(
+                    "o vão do nó {} é raso demais para a prateleira regulável com recuo de {}",
+                    g.no, recuo
+                ),
+            );
+            return;
+        }
         let mut z = g.z.0;
         for (i, s) in espacos.iter().take(n).enumerate() {
             z += *s;
@@ -328,7 +423,7 @@ impl Construcao<'_> {
             let ok = self.nova_peca(
                 chave.clone(),
                 r.caixa.material_caixa,
-                Aabb::de_faixas(x, (arredondar(recuo).max(g.y.0), g.y.1), (z, z + e)),
+                Aabb::de_faixas(x, y, (z, z + e)),
                 ori::DEITADA,
                 Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa),
                 Eixo::X,

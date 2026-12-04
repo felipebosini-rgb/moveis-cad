@@ -282,9 +282,14 @@ pub struct ParteProjetada {
     pub triangulos: Vec<[(f64, f64); 3]>,
 }
 
-/// Menor `w` (coordenada homogênea) aceito: o que passa disso está atrás (ou em cima) do plano
-/// da câmera e é recortado.
-const W_MINIMO: f64 = 1e-9;
+/// Está do lado de dentro do plano próximo? No espaço de recorte do wgpu (profundidade 0..1)
+/// o plano próximo é `z = 0`, tanto na perspectiva (onde ele é `w = perto`, sempre positivo)
+/// quanto na paralela. Recortar aí, e não em `w ≈ 0`, mantém as coordenadas de tela de um
+/// triângulo que cruza o plano da câmera limitadas (ordem de `tamanho / perto · pixels`, e não
+/// 1e15), o que importa para a precisão do teste de eixos separadores; e é o que se vê na tela.
+fn a_frente_do_plano_proximo(c: &[f64; 4]) -> bool {
+    c[2] >= 0.0
+}
 
 impl ParteProjetada {
     /// Uma parte que é só um retângulo cheio (dois triângulos); útil em testes.
@@ -297,8 +302,8 @@ impl ParteProjetada {
     }
 
     /// Projeta a malha (`vp` é projeção · visão, em `f64`) para uma imagem
-    /// `largura × altura`. Triângulos que cruzam o plano da câmera são recortados; os
-    /// inteiros atrás dela somem. `None` se nada da malha fica à frente da câmera.
+    /// `largura × altura`. Triângulos que cruzam o plano próximo da câmera são recortados nele;
+    /// os inteiros atrás dele somem. `None` se nada da malha fica à frente da câmera.
     pub fn de_malha(malha: &MalhaMundo, vp: &Mat4, largura: f64, altura: f64) -> Option<Self> {
         let clip: Vec<[f64; 4]> = malha.posicoes.iter().map(|p| recortar(vp, *p)).collect();
         let tela = |c: &[f64; 4]| {
@@ -309,7 +314,7 @@ impl ParteProjetada {
         };
         let pixels: Vec<Option<(f64, f64)>> = clip
             .iter()
-            .map(|c| (c[3] > W_MINIMO).then(|| tela(c)))
+            .map(|c| a_frente_do_plano_proximo(c).then(|| tela(c)))
             .collect();
         let mut triangulos = Vec::with_capacity(malha.triangulos.len());
         let mut pontos: Vec<(f64, f64)> = Vec::new();
@@ -319,7 +324,7 @@ impl ParteProjetada {
                 triangulos.push([a, b, c]);
                 continue;
             }
-            // Recorte contra o plano w = W_MINIMO (Sutherland–Hodgman, um plano só).
+            // Recorte contra o plano próximo (Sutherland–Hodgman, um plano só).
             let poligono = recortar_poligono(&[clip[idx[0]], clip[idx[1]], clip[idx[2]]]);
             let pts: Vec<(f64, f64)> = poligono.iter().map(tela).collect();
             for k in 1..pts.len().saturating_sub(1) {
@@ -350,22 +355,22 @@ impl ParteProjetada {
     }
 }
 
-/// Recorta um triângulo em espaço de recorte contra `w >= W_MINIMO`.
+/// Recorta um triângulo em espaço de recorte contra o plano próximo (`z >= 0`).
 fn recortar_poligono(tri: &[[f64; 4]; 3]) -> Vec<[f64; 4]> {
     let mut saida = Vec::with_capacity(4);
     for k in 0..3 {
         let (a, b) = (tri[k], tri[(k + 1) % 3]);
-        let (a_dentro, b_dentro) = (a[3] > W_MINIMO, b[3] > W_MINIMO);
+        let (a_dentro, b_dentro) = (a_frente_do_plano_proximo(&a), a_frente_do_plano_proximo(&b));
         if a_dentro {
             saida.push(a);
         }
         if a_dentro != b_dentro {
-            let t = (W_MINIMO - a[3]) / (b[3] - a[3]);
+            let t = -a[2] / (b[2] - a[2]);
             let mut p = [0.0; 4];
             for (i, v) in p.iter_mut().enumerate() {
                 *v = a[i] + (b[i] - a[i]) * t;
             }
-            p[3] = W_MINIMO.max(p[3]);
+            p[2] = 0.0;
             saida.push(p);
         }
     }
@@ -751,6 +756,81 @@ mod testes {
         };
         assert!(linha.tocada_por(&rect(40.0, 40.0, 60.0, 60.0)));
         assert!(!linha.tocada_por(&rect(70.0, 0.0, 100.0, 30.0)));
+    }
+
+    #[test]
+    fn recorte_e_no_plano_proximo_e_as_coordenadas_de_tela_ficam_limitadas() {
+        use vista3d::{CameraVista, Projecao};
+        // Câmera na origem olhando para +Y, plano próximo em y = 100. Uma chapa de 200 × 200
+        // que vai de y = 50 (antes do plano) a y = 1000.
+        for projecao in [
+            Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            Projecao::Ortogonal { altura: 400.0 },
+        ] {
+            let perspectiva = matches!(projecao, Projecao::Perspectiva { .. });
+            let cam = CameraVista {
+                olho: [0.0, 0.0, 0.0],
+                alvo: [0.0, 1000.0, 0.0],
+                cima: [0.0, 0.0, 1.0],
+                projecao,
+                perto: 100.0,
+                longe: 10_000.0,
+            };
+            let vp = cam.matriz_visao_projecao(1.0);
+            let m = MalhaMundo::caixa_orientada(
+                &modelo::Transformacao::translacao(-100.0, 50.0, -100.0),
+                200.0,
+                950.0,
+                200.0,
+                [0; 4],
+            );
+            let parte = ParteProjetada::de_malha(&m, &vp, 800.0, 800.0).expect("parte à frente");
+            // A seção no plano próximo (y = 100) é de ±100 mm: na perspectiva, a 100 mm do olho
+            // com 60° de campo vertical, vai a ±√3 · 400 px do centro; na paralela (altura 400),
+            // a ±200 px.
+            let esperado = if perspectiva {
+                3f64.sqrt() * 400.0
+            } else {
+                200.0
+            };
+            assert!(
+                (parte.envolvente.x0 - (400.0 - esperado)).abs() < 1e-6
+                    && (parte.envolvente.x1 - (400.0 + esperado)).abs() < 1e-6,
+                "{projecao:?}: {:?}",
+                parte.envolvente
+            );
+        }
+        // Piso de 100 m × 100 m um metro abaixo da câmera, que está dentro da obra: o recorte
+        // em w = 1e-9 daria coordenadas de ordem 1e15; no plano próximo ficam em ~1e6.
+        let cam = CameraVista {
+            olho: [0.0, 0.0, 0.0],
+            alvo: [0.0, 1000.0, 0.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            perto: 10.0,
+            longe: 1.0e6,
+        };
+        let vp = cam.matriz_visao_projecao(1.0);
+        let piso = MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(-50_000.0, -50_000.0, -1000.0),
+            100_000.0,
+            100_000.0,
+            18.0,
+            [0; 4],
+        );
+        let parte = ParteProjetada::de_malha(&piso, &vp, 800.0, 800.0).expect("piso à frente");
+        let maior = parte
+            .triangulos
+            .iter()
+            .flatten()
+            .flat_map(|p| [p.0.abs(), p.1.abs()])
+            .fold(0.0, f64::max);
+        assert!(maior.is_finite() && maior < 1.0e8, "{maior}");
+        assert!(parte.tocada_por(&rect(0.0, 700.0, 800.0, 800.0)));
     }
 
     #[test]

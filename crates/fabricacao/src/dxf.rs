@@ -95,9 +95,14 @@
 //!   peça ("furo de bancada" para o furo de borda, "usinagem de bancada" para o resto);
 //! - rasgo e rebaixo em borda, recorte quando a face principal não é usinada, furo de borda
 //!   que não alcança a peça cortada e geometria degenerada: `FB013`;
-//! - geometria que sai do contorno de corte (recorte, rasgo, rebaixo, furo de face, furo de
-//!   borda fora da extensão da borda): `FB014`, erro que bloqueia a usinagem. Se mesmo assim
-//!   o escritor for chamado, ele **não desenha** essa geometria e registra a observação.
+//! - rasgo, rebaixo e recorte que passam do contorno de corte (o rasgo do fundo corre de ponta a
+//!   ponta em medida final e, antes da fita, as pontas caem na fita): o plano os **recorta**
+//!   pelo contorno (o eixo do rasgo preso ao contorno, o retângulo da fresa montado nele;
+//!   polígonos por Sutherland-Hodgman) e o resumo traz uma observação. O que some inteiro no
+//!   recorte é `FB013`;
+//! - furo que sai do contorno de corte (círculo de face que não cabe, furo de borda fora da
+//!   extensão da borda): `FB014`, erro que bloqueia a usinagem. Se mesmo assim o escritor for
+//!   chamado, ele **não desenha** esse furo e registra a observação.
 //!
 //! `gerar_dxf` e `dxf_da_peca` não são públicos: não rodam as travas, só `exportar` as roda.
 //! Os testes de integração os chamam por `fabricacao::para_testes`, módulo oculto.
@@ -418,6 +423,9 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
                 if let Some(fora) = &desenhada.fora_do_contorno {
                     obs.push(format!("{fora}: fora do DXF"));
                     continue;
+                }
+                if let Some(recortada) = &desenhada.recortada {
+                    obs.push(recortada.clone());
                 }
                 let (d, camadas, ents) = if desenhada.verso {
                     (&verso, &mut camadas_v, &mut ents_v)

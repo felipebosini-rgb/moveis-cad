@@ -1335,3 +1335,154 @@ fn furo_escareado_vai_na_camada_propria_do_perfil_de_face_e_de_borda() {
     p.usinagem.camadas.furo_escareado = "ESC_{nada}".into();
     assert!(!p.validar().is_empty());
 }
+
+#[test]
+fn recorte_que_passa_do_contorno_sai_recortado_r1() {
+    // Peça 600 x 400 com fita de 2 mm em L1, L2 e C2: corte 596 x 398. O recorte do projeto
+    // (500,300)-(600,300)-(600,400) vira (498,300), (598,300), (598,400) no quadro (L1 desloca
+    // 2) e é recortado em x <= 596 e y <= 398: sobra o triângulo (498,300), (596,300), (596,398).
+    let f = FitasDaPeca {
+        l1: Some(fita(2.0)),
+        l2: Some(fita(2.0)),
+        c2: Some(fita(2.0)),
+        ..Default::default()
+    };
+    let recorte = Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(500.0), mm(300.0)),
+            Ponto2::novo(mm(600.0), mm(300.0)),
+            Ponto2::novo(mm(600.0), mm(400.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+    };
+    let pc = peca("A-01-01", (600.0, 400.0), f, 0.0, vec![recorte]);
+    let saida = dxf_da_peca(&perfil(), &pc).expect("dxf");
+    let d = ler(&saida.principal);
+    let r = d.da_camada("RECORTE");
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        r[0].vertices,
+        [(498.0, 300.0), (596.0, 300.0), (596.0, 398.0)]
+    );
+    assert!(
+        saida
+            .observacoes
+            .iter()
+            .any(|o| o.contains("recorte recortado")),
+        "{:?}",
+        saida.observacoes
+    );
+}
+
+#[test]
+fn rasgo_de_ponta_a_ponta_e_recortado_pelo_contorno_com_serra_e_com_fresa() {
+    // Fita de 1 mm em L1 e L2: corte 598 x 400. Rasgo do projeto de 0 a 600: no quadro vai de
+    // 1 a 601 e é preso em 0 e 598.
+    let f = FitasDaPeca {
+        l1: Some(fita(1.0)),
+        l2: Some(fita(1.0)),
+        ..Default::default()
+    };
+    let rasgo = Usinagem::Rasgo {
+        face: Face::Principal,
+        de: Ponto2::novo(mm(0.0), mm(100.0)),
+        ate: Ponto2::novo(mm(600.0), mm(100.0)),
+        largura: mm(6.0),
+        profundidade: mm(8.0),
+        origem: OrigemUsinagem::Receita,
+    };
+    let pc = peca("A-01-01", (600.0, 400.0), f, 0.0, vec![rasgo]);
+    let mut p = perfil();
+    p.usinagem.rasgo = FerramentaRasgo::Serra;
+    let d = principal(&p, &pc);
+    let linha = d.de_tipo("LINE");
+    assert_eq!(linha.len(), 1);
+    assert_eq!(
+        (
+            linha[0].num(10),
+            linha[0].num(20),
+            linha[0].num(11),
+            linha[0].num(21)
+        ),
+        (0.0, 100.0, 598.0, 100.0)
+    );
+    p.usinagem.rasgo = FerramentaRasgo::Fresa;
+    let d = principal(&p, &pc);
+    let r = d.da_camada("RASGO_L6_P8");
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        r[0].vertices,
+        [(0.0, 103.0), (598.0, 103.0), (598.0, 97.0), (0.0, 97.0)]
+    );
+}
+
+#[test]
+fn rasgo_rente_a_borda_tem_a_lateral_da_fresa_recortada() {
+    // Eixo a 2 mm da borda C1 com fresa de 6 mm: a lateral passaria 1 mm do contorno.
+    let rasgo = Usinagem::Rasgo {
+        face: Face::Principal,
+        de: Ponto2::novo(mm(10.0), mm(2.0)),
+        ate: Ponto2::novo(mm(590.0), mm(2.0)),
+        largura: mm(6.0),
+        profundidade: mm(8.0),
+        origem: OrigemUsinagem::Manual,
+    };
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![rasgo],
+    );
+    let mut p = perfil();
+    p.usinagem.rasgo = FerramentaRasgo::Fresa;
+    let d = principal(&p, &pc);
+    let r = d.da_camada("RASGO_L6_P8");
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        r[0].vertices,
+        [(10.0, 5.0), (590.0, 5.0), (590.0, 0.0), (10.0, 0.0)]
+    );
+}
+
+#[test]
+fn escritor_nao_desenha_o_furo_fora_do_contorno_nem_o_que_some_no_recorte() {
+    // Mutação M7: o escritor chamado direto (sem as travas) não desenha o furo que não cabe
+    // no contorno, e a observação diz por quê; rasgo e rebaixo inteiros fora também somem.
+    let f = so_em(Borda::L1, 2.0);
+    let rebaixo = Usinagem::Rebaixo {
+        face: Face::Principal,
+        contorno: vec![
+            Ponto2::novo(mm(0.2), mm(100.0)),
+            Ponto2::novo(mm(1.0), mm(100.0)),
+            Ponto2::novo(mm(1.0), mm(150.0)),
+        ],
+        profundidade: mm(5.0),
+        origem: OrigemUsinagem::Manual,
+    };
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        f,
+        0.0,
+        vec![
+            furo(Face::Principal, 10.0, 200.0, 35.0, 13.0),
+            furo(Face::Principal, 100.0, 200.0, 8.0, 12.0),
+            rebaixo,
+        ],
+    );
+    let saida = dxf_da_peca(&perfil(), &pc).expect("dxf");
+    let d = ler(&saida.principal);
+    // Só o furo de Ø8 (centro em 100 - 0 = 100 no quadro: L1 não desloca antes da fita).
+    assert_eq!(d.de_tipo("CIRCLE").len(), 1, "{:?}", d.camadas);
+    assert!(!d.camadas.iter().any(|c| c.starts_with("FURO_D35")));
+    assert!(!d.camadas.iter().any(|c| c.starts_with("REBAIXO")));
+    assert!(
+        saida
+            .observacoes
+            .iter()
+            .any(|o| o.contains("sai do contorno de corte") && o.contains("fora do DXF")),
+        "{:?}",
+        saida.observacoes
+    );
+}

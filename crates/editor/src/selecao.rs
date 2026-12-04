@@ -5,14 +5,17 @@
 //!   **chapa**. Dentro do contexto, o clique numa chapa daquele móvel seleciona a chapa.
 //! - **Esc** sai do contexto (o móvel fica selecionado); sem contexto, limpa a seleção.
 //! - **Caixa de seleção**: da esquerda para a direita pega só o que está **inteiro** dentro;
-//!   da direita para a esquerda pega o que **toca**. Usa as caixas envolventes projetadas na
-//!   tela.
+//!   da direita para a esquerda pega o que **toca**. "Dentro" usa os vértices reais da malha
+//!   projetados; "toca" testa o retângulo contra os **triângulos** projetados (com recorte
+//!   dos que passam para trás da câmera). Nada de caixa envolvente do mundo: ela é bem maior
+//!   que a silhueta de uma chapa fina ou girada.
 //! - **Shift** alterna, **Ctrl** soma, **Ctrl+Shift** tira (como no SketchUp).
 
 use std::collections::BTreeSet;
 
 use modelo::{Chapa, Id, Movel, ObjetoMalha};
-use vista3d::ReferenciaObjeto;
+use vista3d::matematica::{Mat4, recortar};
+use vista3d::{MalhaMundo, ReferenciaObjeto};
 
 use crate::mouse::Modificadores;
 
@@ -261,17 +264,148 @@ impl Retangulo {
     }
 }
 
-/// Um item candidato à caixa de seleção, com os retângulos projetados das suas partes (um
-/// móvel tem um por chapa).
+/// Uma parte projetada na tela (uma chapa, uma decoração): o retângulo envolvente dos
+/// vértices reais e os triângulos, em pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParteProjetada {
+    /// Menor retângulo que contém os vértices reais projetados (e os pontos de recorte).
+    pub envolvente: Retangulo,
+    pub triangulos: Vec<[(f64, f64); 3]>,
+}
+
+/// Menor `w` (coordenada homogênea) aceito: o que passa disso está atrás (ou em cima) do plano
+/// da câmera e é recortado.
+const W_MINIMO: f64 = 1e-9;
+
+impl ParteProjetada {
+    /// Uma parte que é só um retângulo cheio (dois triângulos); útil em testes.
+    pub fn de_retangulo(r: Retangulo) -> Self {
+        let (a, b, c, d) = ((r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1));
+        ParteProjetada {
+            envolvente: r,
+            triangulos: vec![[a, b, c], [a, c, d]],
+        }
+    }
+
+    /// Projeta a malha (`vp` é projeção · visão, em `f64`) para uma imagem
+    /// `largura × altura`. Triângulos que cruzam o plano da câmera são recortados; os
+    /// inteiros atrás dela somem. `None` se nada da malha fica à frente da câmera.
+    pub fn de_malha(malha: &MalhaMundo, vp: &Mat4, largura: f64, altura: f64) -> Option<Self> {
+        let clip: Vec<[f64; 4]> = malha.posicoes.iter().map(|p| recortar(vp, *p)).collect();
+        let tela = |c: &[f64; 4]| {
+            (
+                (c[0] / c[3] * 0.5 + 0.5) * largura,
+                (0.5 - c[1] / c[3] * 0.5) * altura,
+            )
+        };
+        let pixels: Vec<Option<(f64, f64)>> = clip
+            .iter()
+            .map(|c| (c[3] > W_MINIMO).then(|| tela(c)))
+            .collect();
+        let mut triangulos = Vec::with_capacity(malha.triangulos.len());
+        let mut pontos: Vec<(f64, f64)> = Vec::new();
+        for t in &malha.triangulos {
+            let idx = t.map(|i| i as usize);
+            if let [Some(a), Some(b), Some(c)] = idx.map(|i| pixels[i]) {
+                triangulos.push([a, b, c]);
+                continue;
+            }
+            // Recorte contra o plano w = W_MINIMO (Sutherland–Hodgman, um plano só).
+            let poligono = recortar_poligono(&[clip[idx[0]], clip[idx[1]], clip[idx[2]]]);
+            let pts: Vec<(f64, f64)> = poligono.iter().map(tela).collect();
+            for k in 1..pts.len().saturating_sub(1) {
+                triangulos.push([pts[0], pts[k], pts[k + 1]]);
+            }
+            pontos.extend(pts);
+        }
+        pontos.extend(pixels.iter().flatten().copied());
+        let envolvente = Retangulo::de_pontos(pontos)?;
+        Some(ParteProjetada {
+            envolvente,
+            triangulos,
+        })
+    }
+
+    /// Se a parte está inteira dentro da caixa.
+    pub fn dentro_de(&self, caixa: &Retangulo) -> bool {
+        caixa.contem(&self.envolvente)
+    }
+
+    /// Se a caixa toca a parte (encostar conta): o retângulo cruza algum triângulo.
+    pub fn tocada_por(&self, caixa: &Retangulo) -> bool {
+        caixa.cruza(&self.envolvente)
+            && self
+                .triangulos
+                .iter()
+                .any(|t| triangulo_toca_retangulo(t, caixa))
+    }
+}
+
+/// Recorta um triângulo em espaço de recorte contra `w >= W_MINIMO`.
+fn recortar_poligono(tri: &[[f64; 4]; 3]) -> Vec<[f64; 4]> {
+    let mut saida = Vec::with_capacity(4);
+    for k in 0..3 {
+        let (a, b) = (tri[k], tri[(k + 1) % 3]);
+        let (a_dentro, b_dentro) = (a[3] > W_MINIMO, b[3] > W_MINIMO);
+        if a_dentro {
+            saida.push(a);
+        }
+        if a_dentro != b_dentro {
+            let t = (W_MINIMO - a[3]) / (b[3] - a[3]);
+            let mut p = [0.0; 4];
+            for (i, v) in p.iter_mut().enumerate() {
+                *v = a[i] + (b[i] - a[i]) * t;
+            }
+            p[3] = W_MINIMO.max(p[3]);
+            saida.push(p);
+        }
+    }
+    saida
+}
+
+/// Teste dos eixos separadores entre um triângulo e um retângulo (inclui encostar).
+fn triangulo_toca_retangulo(t: &[(f64, f64); 3], r: &Retangulo) -> bool {
+    let min_x = t.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let max_x = t.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = t.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let max_y = t.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    if max_x < r.x0 || min_x > r.x1 || max_y < r.y0 || min_y > r.y1 {
+        return false;
+    }
+    let cantos = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+    for k in 0..3 {
+        let (a, b) = (t[k], t[(k + 1) % 3]);
+        let n = (b.1 - a.1, a.0 - b.0);
+        if n.0 == 0.0 && n.1 == 0.0 {
+            continue;
+        }
+        let faixa = |pts: &[(f64, f64)]| {
+            pts.iter()
+                .map(|p| n.0 * p.0 + n.1 * p.1)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                })
+        };
+        let (t_lo, t_hi) = faixa(t);
+        let (r_lo, r_hi) = faixa(&cantos);
+        if t_hi < r_lo || r_hi < t_lo {
+            return false;
+        }
+    }
+    true
+}
+
+/// Um item candidato à caixa de seleção, com as partes projetadas (um móvel tem uma por
+/// chapa).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidato {
     pub item: Item,
-    pub retangulos: Vec<Retangulo>,
+    pub partes: Vec<ParteProjetada>,
 }
 
 /// Aplica a regra da caixa: `da_esquerda_para_a_direita` pede os itens **inteiros** dentro
 /// da caixa (todas as partes); caso contrário, os que **tocam** (alguma parte). Candidato sem
-/// retângulo (fora da tela) nunca é pego.
+/// partes (fora da tela) nunca é pego.
 pub fn selecionar_por_caixa(
     caixa: &Retangulo,
     da_esquerda_para_a_direita: bool,
@@ -279,12 +413,12 @@ pub fn selecionar_por_caixa(
 ) -> Vec<Item> {
     candidatos
         .iter()
-        .filter(|c| !c.retangulos.is_empty())
+        .filter(|c| !c.partes.is_empty())
         .filter(|c| {
             if da_esquerda_para_a_direita {
-                c.retangulos.iter().all(|r| caixa.contem(r))
+                c.partes.iter().all(|p| p.dentro_de(caixa))
             } else {
-                c.retangulos.iter().any(|r| caixa.cruza(r))
+                c.partes.iter().any(|p| p.tocada_por(caixa))
             }
         })
         .map(|c| c.item)
@@ -478,6 +612,10 @@ mod testes {
         Retangulo { x0, y0, x1, y1 }
     }
 
+    fn parte(x0: f64, y0: f64, x1: f64, y1: f64) -> ParteProjetada {
+        ParteProjetada::de_retangulo(rect(x0, y0, x1, y1))
+    }
+
     #[test]
     fn caixa_esquerda_para_direita_pega_so_o_que_esta_inteiro() {
         let (dentro, metade, fora) = (
@@ -488,15 +626,15 @@ mod testes {
         let candidatos = vec![
             Candidato {
                 item: dentro,
-                retangulos: vec![rect(10.0, 10.0, 20.0, 20.0)],
+                partes: vec![parte(10.0, 10.0, 20.0, 20.0)],
             },
             Candidato {
                 item: metade,
-                retangulos: vec![rect(40.0, 40.0, 70.0, 70.0)],
+                partes: vec![parte(40.0, 40.0, 70.0, 70.0)],
             },
             Candidato {
                 item: fora,
-                retangulos: vec![rect(200.0, 200.0, 210.0, 210.0)],
+                partes: vec![parte(200.0, 200.0, 210.0, 210.0)],
             },
         ];
         let caixa = rect(0.0, 0.0, 50.0, 50.0);
@@ -516,15 +654,15 @@ mod testes {
         let candidatos = vec![
             Candidato {
                 item: dentro,
-                retangulos: vec![rect(10.0, 10.0, 20.0, 20.0)],
+                partes: vec![parte(10.0, 10.0, 20.0, 20.0)],
             },
             Candidato {
                 item: metade,
-                retangulos: vec![rect(40.0, 40.0, 70.0, 70.0)],
+                partes: vec![parte(40.0, 40.0, 70.0, 70.0)],
             },
             Candidato {
                 item: fora,
-                retangulos: vec![rect(200.0, 200.0, 210.0, 210.0)],
+                partes: vec![parte(200.0, 200.0, 210.0, 210.0)],
             },
         ];
         let caixa = rect(0.0, 0.0, 50.0, 50.0);
@@ -539,7 +677,7 @@ mod testes {
         let m = Item::Movel(movel());
         let c = vec![Candidato {
             item: m,
-            retangulos: vec![rect(10.0, 10.0, 20.0, 20.0), rect(40.0, 10.0, 60.0, 20.0)],
+            partes: vec![parte(10.0, 10.0, 20.0, 20.0), parte(40.0, 10.0, 60.0, 20.0)],
         }];
         let caixa = rect(0.0, 0.0, 50.0, 50.0);
         assert!(selecionar_por_caixa(&caixa, true, &c).is_empty());
@@ -550,7 +688,7 @@ mod testes {
     fn candidato_sem_retangulo_nunca_e_pego() {
         let c = vec![Candidato {
             item: Item::Movel(movel()),
-            retangulos: vec![],
+            partes: vec![],
         }];
         let caixa = rect(-1e9, -1e9, 1e9, 1e9);
         assert!(selecionar_por_caixa(&caixa, true, &c).is_empty());
@@ -570,5 +708,79 @@ mod testes {
             Retangulo::de_pontos([(1.0, 5.0), (3.0, 2.0)]),
             Some(rect(1.0, 2.0, 3.0, 5.0))
         );
+    }
+
+    #[test]
+    fn triangulo_fino_na_diagonal_nao_toca_o_canto_vazio_da_envolvente() {
+        // Faixa estreita de (0,0) a (100,100): a envolvente é o quadrado todo.
+        let faixa = ParteProjetada {
+            envolvente: rect(0.0, 0.0, 100.0, 100.0),
+            triangulos: vec![[(0.0, 0.0), (100.0, 100.0), (100.0, 96.0)]],
+        };
+        // Caixa no canto superior direito (x alto, y baixo): vazio, mas dentro da envolvente.
+        let vazio = rect(80.0, 0.0, 100.0, 20.0);
+        assert!(vazio.cruza(&faixa.envolvente));
+        assert!(!faixa.tocada_por(&vazio));
+        // Sobre a diagonal, toca.
+        assert!(faixa.tocada_por(&rect(48.0, 48.0, 52.0, 52.0)));
+        // Encostar num vértice conta.
+        assert!(faixa.tocada_por(&rect(100.0, 100.0, 120.0, 120.0)));
+        // Retângulo pequeno inteiro dentro de um triângulo grande: toca.
+        let grande = ParteProjetada {
+            envolvente: rect(0.0, 0.0, 200.0, 200.0),
+            triangulos: vec![[(0.0, 0.0), (200.0, 0.0), (0.0, 200.0)]],
+        };
+        assert!(grande.tocada_por(&rect(10.0, 10.0, 12.0, 12.0)));
+        assert!(!grande.tocada_por(&rect(150.0, 150.0, 160.0, 160.0)));
+    }
+
+    #[test]
+    fn triangulo_de_perfil_sem_area_ainda_toca_quando_atravessa() {
+        let linha = ParteProjetada {
+            envolvente: rect(0.0, 0.0, 100.0, 100.0),
+            triangulos: vec![[(0.0, 0.0), (50.0, 50.0), (100.0, 100.0)]],
+        };
+        assert!(linha.tocada_por(&rect(40.0, 40.0, 60.0, 60.0)));
+        assert!(!linha.tocada_por(&rect(70.0, 0.0, 100.0, 30.0)));
+    }
+
+    #[test]
+    fn projetar_malha_recorta_o_que_passa_para_tras_da_camera() {
+        use vista3d::{CameraVista, Projecao};
+        // Câmera em z = 0 olhando para +Y; uma chapa que vai de y = -500 (atrás) a y = 1000.
+        let cam = CameraVista {
+            olho: [0.0, 0.0, 0.0],
+            alvo: [0.0, 1000.0, 0.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            perto: 10.0,
+            longe: 10_000.0,
+        };
+        let vp = cam.matriz_visao_projecao(1.0);
+        let m = MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(-100.0, -500.0, -100.0),
+            200.0,
+            1500.0,
+            200.0,
+            [0; 4],
+        );
+        let parte = ParteProjetada::de_malha(&m, &vp, 800.0, 800.0).expect("parte à frente");
+        assert!(!parte.triangulos.is_empty());
+        assert!(parte.envolvente.x0.is_finite() && parte.envolvente.x1.is_finite());
+        // Uma caixa na tela toda toca; uma caixa de 1 px em cima do ponto de fuga (centro)
+        // também toca (a chapa vai até o infinito à frente).
+        assert!(parte.tocada_por(&rect(0.0, 0.0, 800.0, 800.0)));
+        assert!(parte.tocada_por(&rect(399.0, 399.0, 401.0, 401.0)));
+        // Tudo atrás da câmera: sem parte.
+        let atras = MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(-100.0, -900.0, -100.0),
+            200.0,
+            100.0,
+            200.0,
+            [0; 4],
+        );
+        assert!(ParteProjetada::de_malha(&atras, &vp, 800.0, 800.0).is_none());
     }
 }

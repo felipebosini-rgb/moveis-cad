@@ -17,7 +17,7 @@ use importador::recursos::Recursos;
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
 use modelo::{Ambiente, Historico, Id, ObjetoMalha, Projeto, Recurso, Transformacao};
 use vista3d::matematica::{Caixa3, somar as add_ou};
-use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto, projetar_com};
+use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto};
 
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
@@ -27,7 +27,8 @@ use crate::fita::{
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 use crate::selecao::{
-    Candidato, Contexto, Item, ModoSelecao, Retangulo, Selecao, selecionar_por_caixa,
+    Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
+    selecionar_por_caixa,
 };
 
 /// A ferramenta ativa.
@@ -396,42 +397,35 @@ impl Sessao {
         let camera = self.camera_vista();
         let (l, a) = self.viewport;
         let vp = camera.matriz_visao_projecao(l / a);
-        let retangulo = |c: &Caixa3| {
-            Retangulo::de_pontos(
-                c.cantos()
-                    .iter()
-                    .filter_map(|p| projetar_com(&vp, *p, l, a).map(|(x, y, _)| (x, y))),
-            )
-        };
-        let mut moveis: BTreeMap<Id<modelo::Movel>, Vec<Retangulo>> = BTreeMap::new();
+        let mut moveis: BTreeMap<Id<modelo::Movel>, Vec<ParteProjetada>> = BTreeMap::new();
         let mut candidatos = Vec::new();
         for o in &cena.objetos {
-            let r = retangulo(&o.caixa);
+            // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo).
+            let parte = ParteProjetada::de_malha(&o.malha, &vp, l, a);
             match (o.referencia, self.selecao.contexto()) {
                 (ReferenciaObjeto::Chapa { movel, .. }, Contexto::Raiz) => {
-                    let e = moveis.entry(movel).or_default();
-                    e.extend(r);
+                    moveis.entry(movel).or_default().extend(parte);
                 }
                 (ReferenciaObjeto::Chapa { chapa, movel }, Contexto::Movel(atual)) => {
                     if movel == atual {
                         candidatos.push(Candidato {
                             item: Item::Chapa(chapa),
-                            retangulos: r.into_iter().collect(),
+                            partes: parte.into_iter().collect(),
                         });
                     }
                 }
                 (ReferenciaObjeto::Decoracao { malha }, Contexto::Raiz) => {
                     candidatos.push(Candidato {
                         item: Item::Decoracao(malha),
-                        retangulos: r.into_iter().collect(),
+                        partes: parte.into_iter().collect(),
                     });
                 }
                 (ReferenciaObjeto::Decoracao { .. }, Contexto::Movel(_)) => {}
             }
         }
-        candidatos.extend(moveis.into_iter().map(|(m, retangulos)| Candidato {
+        candidatos.extend(moveis.into_iter().map(|(m, partes)| Candidato {
             item: Item::Movel(m),
-            retangulos,
+            partes,
         }));
         candidatos
     }

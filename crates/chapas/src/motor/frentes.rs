@@ -37,7 +37,7 @@ pub(crate) struct CaixaFrente {
 
 impl CaixaFrente {
     pub(crate) fn aabb(&self) -> Aabb {
-        Aabb::de_faixas(self.x, self.y, self.z)
+        Aabb::de_faixas_exatas(self.x, self.y, self.z)
     }
 }
 

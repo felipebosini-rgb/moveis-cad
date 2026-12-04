@@ -161,7 +161,7 @@ impl Construcao<'_> {
                         let ok = self.nova_peca(
                             chave.clone(),
                             mat,
-                            Aabb::de_faixas((xd, xd + e), y_div, g.z),
+                            Aabb::de_faixas_exatas((xd, xd + e), y_div, g.z),
                             ori::DIVISORIA_VERTICAL,
                             fita,
                             Eixo::Z,
@@ -190,7 +190,7 @@ impl Construcao<'_> {
                         let ok = self.nova_peca(
                             chave.clone(),
                             mat,
-                            Aabb::de_faixas(g.x, y_div, (zd - e, zd)),
+                            Aabb::de_faixas_exatas(g.x, y_div, (zd - e, zd)),
                             ori::DEITADA,
                             fita,
                             Eixo::X,
@@ -346,7 +346,7 @@ impl Construcao<'_> {
         let ok = self.nova_peca(
             chave.clone(),
             r.caixa.material_caixa,
-            Aabb::de_faixas(
+            Aabb::de_faixas_exatas(
                 g.x,
                 (arredondar(r.padrao.recuo_prateleira).max(g.y.0), g.y.1),
                 (topo - e, topo),
@@ -423,7 +423,7 @@ impl Construcao<'_> {
             let ok = self.nova_peca(
                 chave.clone(),
                 r.caixa.material_caixa,
-                Aabb::de_faixas(x, y, (z, z + e)),
+                Aabb::de_faixas_exatas(x, y, (z, z + e)),
                 ori::DEITADA,
                 Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa),
                 Eixo::X,

@@ -185,6 +185,25 @@ impl Aabb {
         }
     }
 
+    /// Caixa pelas faixas em X, Y e Z **sem ordenar**: faixa invertida (`min > max`) fica
+    /// invertida, com extensão negativa.
+    ///
+    /// É o construtor do motor de geração: toda peça passa por `Construcao::nova_peca`, que
+    /// recusa extensão menor ou igual a zero com `MedidaImpossivel`. Com [`Aabb::de_faixas`]
+    /// a faixa invertida (vão menor que as folgas, por exemplo) viraria uma peça válida
+    /// em outro lugar e a trava nunca dispararia; foi assim que uma lateral de gaveta
+    /// atravessou uma frente. Fora do motor (verificação, testes) use `de_faixas`.
+    pub(crate) fn de_faixas_exatas(
+        x: (Medida, Medida),
+        y: (Medida, Medida),
+        z: (Medida, Medida),
+    ) -> Self {
+        Aabb {
+            min: [x.0, y.0, z.0],
+            max: [x.1, y.1, z.1],
+        }
+    }
+
     pub fn min_em(&self, e: Eixo) -> Medida {
         self.min[e.indice()]
     }

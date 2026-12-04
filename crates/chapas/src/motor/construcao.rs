@@ -342,3 +342,80 @@ pub(crate) fn construir<'a>(
     c.frentes();
     Ok(c)
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::catalogo::CatalogoMapa;
+    use crate::medidas::{dmm, mm};
+    use crate::motor::orientacoes as ori;
+    use crate::pontos_de_partida::{FerragensPartida, MateriaisPartida, balcao};
+    use modelo::{Papel, TipoMaterial};
+    use uuid::Uuid;
+
+    #[test]
+    fn faixa_invertida_nao_vira_peca() {
+        let chapa = Id::<Material>::de_uuid(Uuid::from_u128(1));
+        let catalogo = CatalogoMapa {
+            materiais: [(
+                chapa,
+                Material {
+                    nome: "MDF 15".into(),
+                    codigo: "MDF15".into(),
+                    revisao: 1,
+                    codigos_externos: BTreeMap::new(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: mm(15),
+                        comprimento: mm(2750),
+                        largura: mm(1850),
+                        tem_veio: false,
+                        refilo: mm(10),
+                    },
+                    cor: None,
+                    textura: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            itens: BTreeMap::new(),
+        };
+        let materiais = MateriaisPartida {
+            caixa: chapa,
+            fundo: chapa,
+            frente: chapa,
+            fita_caixa: None,
+            fita_frente: None,
+        };
+        let receita = balcao(&materiais, &FerragensPartida::default());
+        let movel = Id::<Movel>::de_uuid(Uuid::from_u128(2));
+        let mut c = construir(movel, &receita, &catalogo).expect("construção");
+        c.pecas.clear();
+        c.pendencias.clear();
+
+        // x de 16,5 a 14,9: a faixa que o gaveteiro calculava no vão de 1,4 mm.
+        let (x, y, z) = ((dmm(165), dmm(149)), (mm(0), mm(18)), (mm(100), mm(300)));
+        let chave = Chave::nova(7, Papel::FrenteGaveta, 0);
+        let ok = c.nova_peca(
+            chave.clone(),
+            chapa,
+            Aabb::de_faixas_exatas(x, y, z),
+            ori::FRENTE,
+            Fita::Nenhuma,
+            Eixo::Z,
+        );
+        assert!(!ok);
+        assert!(c.pecas.is_empty());
+        assert_eq!(c.pendencias.len(), 1);
+        assert_eq!(c.pendencias[0].codigo, CodigoPendencia::MedidaImpossivel);
+
+        // `de_faixas` poria a faixa em ordem e a peça sairia, em silêncio, em outro lugar.
+        assert!(c.nova_peca(
+            chave,
+            chapa,
+            Aabb::de_faixas(x, y, z),
+            ori::FRENTE,
+            Fita::Nenhuma,
+            Eixo::Z,
+        ));
+    }
+}

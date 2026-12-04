@@ -861,6 +861,11 @@ impl Validador<'_> {
 
     fn itens_ferragem(&self) -> R {
         for (id, item) in self.d.itens_ferragem.iter() {
+            if item.pecas_por_unidade == 0 {
+                return Err(Erro::PecasPorUnidadeZero {
+                    objeto: IdQualquer::de(id),
+                });
+            }
             regra(IdQualquer::de(id), &item.regra)?;
         }
         Ok(())

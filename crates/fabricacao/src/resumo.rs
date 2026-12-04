@@ -6,7 +6,7 @@
 //! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
 //! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
 //! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, saídas
-//! bloqueadas e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
+//! bloqueadas (só as ligadas no perfil) e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
 //! não entra na lista (um arquivo não consegue conter o próprio hash).
 
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use chapas::VERSAO_MOTOR;
 use sha2::{Digest, Sha256};
 
 use crate::perfil::Perfil;
-use crate::verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas};
+use crate::verificacao::{Nivel, Saidas, Verificacao};
 
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
@@ -32,9 +32,12 @@ pub struct DadosDoResumo<'a> {
     pub linhas_orcamento: Option<usize>,
     /// Linhas de ferragem (item por ambiente).
     pub ferragens_linhas: usize,
-    /// Unidades de ferragem somadas.
-    pub ferragens_unidades: u32,
+    /// Ferragens somadas por unidade de compra ("un", "par"...), em ordem de unidade:
+    /// unidades diferentes não se somam.
+    pub ferragens_por_unidade: &'a BTreeMap<String, u32>,
     pub verificacoes: &'a [Verificacao],
+    /// Saídas bloqueadas por erro **e** ligadas no perfil (saída desligada não é "bloqueada").
+    pub saidas_bloqueadas: Saidas,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -106,10 +109,20 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
     if let Some(n) = d.linhas_orcamento {
         let _ = writeln!(t, "Linhas do orçamento: {n}");
     }
+    let por_unidade: Vec<String> = d
+        .ferragens_por_unidade
+        .iter()
+        .map(|(unidade, n)| format!("{n} {unidade}"))
+        .collect();
     let _ = writeln!(
         t,
-        "Ferragens: {} unidade(s) em {} linha(s)",
-        d.ferragens_unidades, d.ferragens_linhas
+        "Ferragens: {} em {} linha(s)",
+        if por_unidade.is_empty() {
+            "nenhuma".to_owned()
+        } else {
+            por_unidade.join(", ")
+        },
+        d.ferragens_linhas
     );
 
     let mut ordenadas: Vec<&Verificacao> = d.verificacoes.iter().collect();
@@ -163,7 +176,7 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
     let _ = writeln!(
         t,
         "Saídas bloqueadas: {}",
-        nomes_das_saidas(saidas_bloqueadas(d.verificacoes))
+        nomes_das_saidas(d.saidas_bloqueadas)
     );
     let _ = writeln!(t);
     let _ = writeln!(t, "SHA-256 dos arquivos");
@@ -202,8 +215,9 @@ mod testes {
                 linhas_lista: None,
                 linhas_orcamento: None,
                 ferragens_linhas: 0,
-                ferragens_unidades: 0,
+                ferragens_por_unidade: &BTreeMap::new(),
                 verificacoes: &[],
+                saidas_bloqueadas: Saidas::NENHUMA,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

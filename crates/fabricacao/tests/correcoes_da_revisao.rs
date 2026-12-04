@@ -222,7 +222,7 @@ fn corredicas_de_comprimentos_diferentes_sao_linhas_diferentes_em_unidades_de_co
     let ferragens = ferragens_do_projeto(&e.projeto, &p);
     let c: Vec<_> = ferragens
         .iter()
-        .filter(|f| f.nome.starts_with("Corrediça"))
+        .filter(|f| f.nome.starts_with("Corrediça") && f.nome_ambiente == "Cozinha")
         .map(|f| (f.nome.as_str(), f.aplicadas, f.quantidade))
         .collect();
     assert_eq!(
@@ -230,6 +230,19 @@ fn corredicas_de_comprimentos_diferentes_sao_linhas_diferentes_em_unidades_de_co
         [
             ("Corrediça telescópica 350", 2, 1),
             ("Corrediça telescópica 500", 3, 2)
+        ]
+    );
+    // A corrediça do projeto de exemplo, no Quarto: 350 (2 aplicadas = 1 par) e 450 (4 = 2 pares).
+    let q: Vec<_> = ferragens
+        .iter()
+        .filter(|f| f.nome.starts_with("Corrediça") && f.nome_ambiente == "Quarto")
+        .map(|f| (f.nome.as_str(), f.aplicadas, f.quantidade))
+        .collect();
+    assert_eq!(
+        q,
+        [
+            ("Corrediça telescópica 350", 2, 1),
+            ("Corrediça telescópica 450", 4, 2)
         ]
     );
     // Quem se compra uma a uma continua igual: o minifix do exemplo.
@@ -249,6 +262,28 @@ fn corredicas_de_comprimentos_diferentes_sao_linhas_diferentes_em_unidades_de_co
         orcamento.contains(";Corrediça telescópica 500;2;"),
         "{orcamento}"
     );
+}
+
+#[test]
+fn kit_indivisivel_arredonda_por_ambiente_e_nao_se_divide_entre_ambientes() {
+    // `pecas_por_unidade` é de kit indivisível (par de corrediça): uma aplicada sozinha em
+    // cada ambiente ainda leva um kit inteiro em cada um (2 no total), não "meio par" cada.
+    let mut e = comum::exemplo();
+    let balcao = e.balcao;
+    let item = item_por_nome(&e.projeto, "Corrediça telescópica");
+    e.projeto
+        .transacao("uma corrediça na cozinha", |tx| {
+            aplicar(tx, balcao, item, 350.0);
+            Ok(())
+        })
+        .expect("transação");
+    let ferragens = ferragens_do_projeto(&e.projeto, &perfil());
+    let c350: Vec<_> = ferragens
+        .iter()
+        .filter(|f| f.nome == "Corrediça telescópica 350")
+        .map(|f| (f.nome_ambiente.as_str(), f.aplicadas, f.quantidade))
+        .collect();
+    assert_eq!(c350, [("Cozinha", 1, 1), ("Quarto", 2, 1)]);
 }
 
 #[test]

@@ -294,6 +294,18 @@ fn validacao_dos_numeros_de_movel() {
     assert!(matches!(erro, Erro::ContadorDeMoveisZerado), "{erro:?}");
     assert_eq!(json(&p), antes, "a recusa deixa o projeto intacto");
 
+    // Peças por unidade zero (kit indivisível precisa ter ao menos 1).
+    let mut p = exemplo();
+    let antes = json(&p);
+    let erro = p
+        .transacao("kit zero", |tx| {
+            tx.alterar(id::<ItemFerragem>(MINIFIX), |i| i.pecas_por_unidade = 0)
+        })
+        .expect_err("pecas_por_unidade zero");
+    assert!(matches!(erro, Erro::PecasPorUnidadeZero { .. }), "{erro:?}");
+    assert!(erro.to_string().contains("pelo menos 1"), "{erro}");
+    assert_eq!(json(&p), antes, "a recusa deixa o projeto intacto");
+
     // Número zero (sem número) é válido em qualquer contador: arquivo antigo.
     let mut p = exemplo();
     p.transacao("sem número", |tx| {

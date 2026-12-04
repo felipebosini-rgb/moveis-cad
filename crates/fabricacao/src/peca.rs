@@ -348,7 +348,9 @@ pub struct FerragemAgregada {
     /// Quantas `FerragemAplicada` (peças físicas) a linha reúne.
     pub aplicadas: u32,
     /// Em **unidades de compra**: `ceil(aplicadas / pecas_por_unidade)` do item. Para item
-    /// comprado uma a uma (`pecas_por_unidade = 1`) é igual a `aplicadas`.
+    /// comprado uma a uma (`pecas_por_unidade = 1`) é igual a `aplicadas`. O arredondamento é
+    /// **por ambiente**: `pecas_por_unidade` é de kit indivisível (par de corrediça) e um kit
+    /// não se divide entre ambientes; pacote ou caixa de venda não é assunto deste campo.
     pub quantidade: u32,
 }
 

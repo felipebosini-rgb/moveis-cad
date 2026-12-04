@@ -32,7 +32,7 @@ pub use peca::{
     usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    ErroPerfil, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
+    ErroPerfil, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
     perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};

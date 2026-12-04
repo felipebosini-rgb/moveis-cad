@@ -203,8 +203,13 @@ pub struct ConfigLista {
     pub colunas: Vec<Coluna>,
     pub separador: SeparadorColunas,
     pub codificacao: Codificacao,
-    /// Peças iguais (mesmo material, medidas, fitas, veio, usinagens e ambiente) numa linha só.
+    /// Peças iguais (mesmo móvel, ambiente, material, medidas, fitas, veio e usinagens) numa
+    /// linha só. Peças de móveis diferentes **não** se agrupam, mesmo idênticas.
     pub agrupar_iguais: bool,
+    /// O que a coluna `Numero` escreve numa linha de peças agrupadas: todos os números ou só o
+    /// primeiro. O `orcamento.csv` ignora e escreve todos.
+    #[serde(default)]
+    pub numero_do_grupo: NumeroDoGrupo,
     pub fita_como: FitaComo,
     /// Escrever as ferragens (uma linha por item, por ambiente) na lista do fornecedor.
     /// Fornecedor cujo importador recusa linha sem medida desliga. O `orcamento.csv` sempre
@@ -322,6 +327,18 @@ impl SeparadorColunas {
 pub enum Codificacao {
     Utf8,
     Utf8ComBom,
+}
+
+/// Números de peça escritos na coluna `Numero` de uma linha de peças agrupadas. Fornecedor cujo
+/// importador trata `Numero` como identificador curto da linha escolhe `Primeiro`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumeroDoGrupo {
+    /// Todos os números do grupo, separados por espaço (`A-01-04 A-01-05`).
+    #[default]
+    Todos,
+    /// Só o número da primeira peça do grupo.
+    Primeiro,
 }
 
 /// Como a fita aparece nas colunas de borda.
@@ -919,6 +936,7 @@ fn lista_de_fabrica() -> ConfigLista {
         separador: SeparadorColunas::PontoEVirgula,
         codificacao: Codificacao::Utf8ComBom,
         agrupar_iguais: true,
+        numero_do_grupo: NumeroDoGrupo::Todos,
         fita_como: FitaComo::Nome,
         incluir_ferragens: true,
         textos: TextosDaLista::default(),

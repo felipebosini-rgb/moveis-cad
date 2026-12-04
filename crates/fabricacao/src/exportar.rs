@@ -38,7 +38,7 @@ use std::path::{Component, Path, PathBuf};
 use modelo::Projeto;
 
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
-use crate::peca::{ferragens_do_projeto, pecas_do_projeto};
+use crate::peca::{FerragemAgregada, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
 use crate::resumo::{DadosDoResumo, escrever_resumo};
 use crate::verificacao::{
@@ -52,6 +52,10 @@ pub struct Exportacao {
     pub arquivos: BTreeMap<String, Vec<u8>>,
     /// Todas as verificações, com `aceito` marcado nos avisos aceitos.
     pub verificacoes: Vec<Verificacao>,
+    /// As saídas que de fato saíram: as ligadas no perfil que nenhum erro bloqueia. A tela usa
+    /// para dizer "exportação parcial" quando é menor que as ligadas. O `resumo.txt` não conta
+    /// como saída (sai sempre).
+    pub geradas: Saidas,
 }
 
 /// Por que a exportação não saiu.
@@ -203,7 +207,10 @@ pub fn exportar(
         );
         linhas_orcamento = Some(linhas_do_orcamento(&pecas, &ferragens));
     }
-    // Lugar dos outros PRs: dxf/<número>.dxf, etiquetas.pdf, plano.pdf.
+    // Lugar dos outros PRs (dxf/<número>.dxf, etiquetas.pdf, plano.pdf): gerar cada saída SÓ
+    // se `livres.<saída>` (por exemplo `livres.dxf`, `livres.furacao_na_etiqueta`), nunca pelo
+    // perfil sozinho, senão um erro de usinagem (FB009...) deixaria vazar usinagem sem
+    // conferência. Depois de gerar, a saída entra em `geradas` (já é `livres`).
 
     let resumo = escrever_resumo(&DadosDoResumo {
         obra: &projeto.meta().nome,
@@ -213,15 +220,27 @@ pub fn exportar(
         linhas_lista,
         linhas_orcamento,
         ferragens_linhas: ferragens.len(),
-        ferragens_unidades: ferragens.iter().map(|f| f.quantidade).sum(),
+        ferragens_por_unidade: &ferragens_por_unidade(&ferragens),
         verificacoes: &verificacoes,
+        saidas_bloqueadas: bloqueadas.e(ligadas),
         arquivos: &arquivos,
     });
     arquivos.insert("resumo.txt".to_owned(), resumo);
     Ok(Exportacao {
         arquivos,
         verificacoes,
+        geradas: livres,
     })
+}
+
+/// Total de ferragens por unidade de compra ("un", "par"...): unidades diferentes não se somam.
+fn ferragens_por_unidade(ferragens: &[FerragemAgregada]) -> BTreeMap<String, u32> {
+    let mut total: BTreeMap<String, u32> = BTreeMap::new();
+    for f in ferragens {
+        let t = total.entry(f.unidade.clone()).or_insert(0);
+        *t = t.saturating_add(f.quantidade);
+    }
+    total
 }
 
 const RESERVADOS: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
@@ -278,6 +297,11 @@ fn sanear_nome_ate(nome: &str, maximo: usize) -> String {
     let base = nome.split('.').next().unwrap_or("").trim_end();
     if nome_reservado(base) {
         nome.insert(0, '_');
+        // O prefixo conta no limite.
+        if nome.chars().count() > maximo {
+            nome = nome.chars().take(maximo).collect::<String>();
+            nome = nome.trim_end_matches([' ', '.']).to_owned();
+        }
     }
     nome
 }
@@ -445,6 +469,7 @@ mod testes {
         let e = Exportacao {
             arquivos: BTreeMap::new(),
             verificacoes: vec![],
+            geradas: Saidas::NENHUMA,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -465,6 +490,7 @@ mod testes {
         let e = Exportacao {
             arquivos,
             verificacoes: vec![],
+            geradas: Saidas::NENHUMA,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -499,6 +525,7 @@ mod testes {
             let e = Exportacao {
                 arquivos,
                 verificacoes: vec![],
+                geradas: Saidas::NENHUMA,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

@@ -65,8 +65,8 @@ use modelo::{
 
 use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
 use crate::perfil::{
-    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, Perfil, TextosDaLista,
-    arredondar_para_casas, colunas_opencutlist,
+    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, NumeroDoGrupo, Perfil,
+    TextosDaLista, arredondar_para_casas, colunas_opencutlist,
 };
 
 /// Fim de linha dos arquivos CSV.
@@ -89,6 +89,7 @@ struct Estilo<'a> {
     separador: char,
     bom: bool,
     agrupar: bool,
+    numero_do_grupo: NumeroDoGrupo,
     fita_como: FitaComo,
     medida_enviada: MedidaEnviada,
     formato: FormatoMedida,
@@ -320,7 +321,10 @@ fn celula_de_peca(
         MedidaEnviada::Corte => (p.comprimento_corte, p.largura_corte),
     };
     match campo {
-        CampoColuna::Numero => g.numeros.join(" "),
+        CampoColuna::Numero => match estilo.numero_do_grupo {
+            NumeroDoGrupo::Todos => g.numeros.join(" "),
+            NumeroDoGrupo::Primeiro => g.numeros.first().copied().unwrap_or("").to_owned(),
+        },
         CampoColuna::Nome => p.nome.clone(),
         CampoColuna::Quantidade => g.quantidade.to_string(),
         CampoColuna::ComprimentoCorte => med(p.comprimento_corte),
@@ -414,6 +418,7 @@ pub fn escrever_lista(
         separador: perfil.lista.separador.caractere(),
         bom: perfil.lista.codificacao == Codificacao::Utf8ComBom,
         agrupar: perfil.lista.agrupar_iguais,
+        numero_do_grupo: perfil.lista.numero_do_grupo,
         fita_como: perfil.lista.fita_como,
         medida_enviada: perfil.medidas.medida_enviada,
         formato: FormatoMedida {
@@ -444,6 +449,7 @@ pub fn escrever_orcamento(
         separador: ';',
         bom: true,
         agrupar: true,
+        numero_do_grupo: NumeroDoGrupo::Todos,
         fita_como: FitaComo::Nome,
         medida_enviada: MedidaEnviada::Final,
         formato: FormatoMedida {

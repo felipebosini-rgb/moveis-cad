@@ -78,11 +78,18 @@ pub struct ItemFerragem {
     pub tipo: String,
     /// Unidade de compra (por exemplo "un", "par").
     pub unidade: String,
-    /// Quantas ferragens aplicadas (peças físicas, uma por lado, por furo...) formam **uma**
-    /// unidade de compra: 2 para a corrediça vendida em "par" com uma aplicada por lado da
-    /// gaveta; 1 (o padrão) quando se compra uma a uma. A lista de compras usa
-    /// `ceil(aplicadas / pecas_por_unidade)`. Ausente no JSON vale 1, e 1 não é gravado
-    /// (arquivos antigos abrem iguais). Zero é tratado como 1.
+    /// Quantas ferragens aplicadas (uma por lado, por furo...) formam **um kit indivisível**
+    /// vendido junto: 2 para a corrediça comprada em "par" com uma aplicada por lado da gaveta;
+    /// 1 (o padrão) quando se compra uma a uma.
+    ///
+    /// **Não é para pacote ou caixa de venda** (por exemplo "cavilha, pacote de 100"): isso é
+    /// preço por unidade e embalagem, assunto do orçamento no Marcenaria App, que cadastra a
+    /// cavilha a preço unitário. Por isso a lista de compras arredonda **por ambiente**,
+    /// `ceil(aplicadas / pecas_por_unidade)`: um kit não se divide entre ambientes, e cada
+    /// ambiente leva os seus pares inteiros.
+    ///
+    /// Ausente no JSON vale 1, e 1 não é gravado (arquivos antigos abrem iguais). A validação
+    /// do modelo recusa zero ([`Erro::PecasPorUnidadeZero`](crate::Erro::PecasPorUnidadeZero)).
     #[serde(
         default = "um_por_unidade",
         skip_serializing_if = "ItemFerragem::e_um_por_unidade"

@@ -164,6 +164,17 @@ pub fn exemplo() -> Exemplo {
                 "puxador",
                 RegraFuracao::puxador(),
             ));
+            // Corrediça vendida em par: 2 aplicadas (uma por lado) = 1 unidade de compra.
+            let corredica = tx.inserir(ItemFerragem {
+                unidade: "par".into(),
+                pecas_por_unidade: 2,
+                ..item(
+                    "Corrediça telescópica",
+                    "COR-TEL",
+                    "corredica",
+                    RegraFuracao::corredica_telescopica(),
+                )
+            });
 
             let cozinha = tx.inserir(Ambiente {
                 nome: "Cozinha".into(),
@@ -353,7 +364,14 @@ pub fn exemplo() -> Exemplo {
                 tx.inserir(ferr(aereo, dobradica, vec![lat_a, porta]));
             }
             tx.inserir(ferr(comoda, puxador, vec![frente]));
-            let _ = tampo;
+            // Duas gavetas na cômoda, com corrediças de comprimentos nominais diferentes:
+            // 350 mm (1 par) e 450 mm (2 pares).
+            for nominal in [350.0, 350.0, 450.0, 450.0, 450.0, 450.0] {
+                tx.inserir(FerragemAplicada {
+                    comprimento_nominal: Some(mm(nominal)),
+                    ..ferr(comoda, corredica, vec![frente, tampo])
+                });
+            }
             Ok((mdf18, fita1, cozinha, balcao))
         })
         .expect("montar exemplo");

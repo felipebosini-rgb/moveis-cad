@@ -98,6 +98,18 @@ impl Saidas {
         }
     }
 
+    /// Interseção: ligada nos dois.
+    pub const fn e(self, outra: Saidas) -> Saidas {
+        Saidas {
+            lista: self.lista && outra.lista,
+            orcamento: self.orcamento && outra.orcamento,
+            etiquetas: self.etiquetas && outra.etiquetas,
+            furacao_na_etiqueta: self.furacao_na_etiqueta && outra.furacao_na_etiqueta,
+            dxf: self.dxf && outra.dxf,
+            plano: self.plano && outra.plano,
+        }
+    }
+
     pub const fn e_vazia(self) -> bool {
         !(self.lista
             || self.orcamento
@@ -456,6 +468,12 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
     };
+    // O código externo só é escrito na lista (o orçamento usa os nomes do catálogo; etiqueta e
+    // DXF ainda não usam o código): com a lista desligada não há o que avisar, e aviso não
+    // aceito trava a exportação.
+    if !perfil.identificacao.saidas.lista {
+        return;
+    }
     // Código em branco vale como ausente: a lista também cai no nome do catálogo.
     let sem_codigo = |codigos: &BTreeMap<String, String>| {
         codigos.get(sistema).is_none_or(|c| c.trim().is_empty())
@@ -484,6 +502,10 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 ),
             ));
         }
+    }
+    // A ferragem só leva o código na lista, e só quando o perfil inclui as ferragens nela.
+    if !perfil.lista.incluir_ferragens {
+        return;
     }
     let itens: BTreeSet<Id<ItemFerragem>> = ferragens_do_projeto(projeto, perfil)
         .iter()
@@ -626,11 +648,18 @@ fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             candidatas.push(("largura de corte", p.largura_corte));
         }
         // Com a medida enviada = corte, a coluna é a mesma de corte (não repete o aviso).
+        // O rótulo segue a medida que a coluna escreve: com `medida_enviada = corte` a coluna
+        // "Comprimento" leva o valor de corte, não o final.
+        let (rot_comp, rot_larg) = if corte {
+            ("comprimento de corte", "largura de corte")
+        } else {
+            ("comprimento final", "largura final")
+        };
         if tem(CampoColuna::Comprimento) && !(corte && comp_corte) {
-            candidatas.push(("comprimento final", comp_env));
+            candidatas.push((rot_comp, comp_env));
         }
         if tem(CampoColuna::Largura) && !(corte && larg_corte) {
-            candidatas.push(("largura final", larg_env));
+            candidatas.push((rot_larg, larg_env));
         }
         if tem(CampoColuna::Espessura) {
             candidatas.push(("espessura", p.espessura));

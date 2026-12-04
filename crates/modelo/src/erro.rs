@@ -159,6 +159,8 @@ pub enum Erro {
     },
     /// Contador de números de móvel zerado (o primeiro número é 1).
     ContadorDeMoveisZerado,
+    /// Item de ferragem com `pecas_por_unidade` igual a zero (o mínimo é 1).
+    PecasPorUnidadeZero { objeto: IdQualquer },
     /// Versão do formato diferente da que este programa entende.
     VersaoDeFormato { encontrada: u32, esperada: u32 },
     /// Ao aplicar um registro, o estado atual de um objeto não era o "antes" do registro.
@@ -352,6 +354,10 @@ impl fmt::Display for Erro {
             Erro::ContadorDeMoveisZerado => write!(
                 f,
                 "dados do projeto: o contador de números de móvel precisa ser pelo menos 1"
+            ),
+            Erro::PecasPorUnidadeZero { objeto } => write!(
+                f,
+                "{objeto}: o número de peças por unidade do item de ferragem precisa ser pelo menos 1"
             ),
             Erro::VersaoDeFormato {
                 encontrada,

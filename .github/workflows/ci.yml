@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Economia de disco: o runner ubuntu-latest tem ~14 GB livres e o workspace (Slint, wgpu) estourou isso em debug
+  # (medido: 10,7 GB de target após clippy + `test --no-run`; com as três variáveis abaixo, 2,9 GB).
+  CARGO_INCREMENTAL: 0
+  # Sem símbolos de depuração (os backtraces seguem com nomes de função, só sem arquivo:linha).
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  verificar:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal --component rustfmt --component clippy
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      # O `crates/app` (Slint) precisa destas bibliotecas de sistema no Linux (as mesmas do job de GPU do wasm.yml).
+      - name: Instalar dependências de sistema
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config
+
+      # `target` fica com chave exata e sem `restore-keys`: com `restore-keys` o cache herda o target do anterior e só cresce
+      # (o restaurado chegou a 1,1 GB compactado). Assim ele tem o tamanho de um build, e o cargo recompila o que mudou.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-1.97-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+      - name: Formatação
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Testes
+        run: cargo test --workspace --locked
+
+      # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows. O `runner` do cargo coloca `RUST_MIN_STACK` apenas na execução dos binários de teste: uma variável de ambiente do passo valeria também para o `rustc` e o `cargo` (poderia contaminar `target/.rustc_info.json`). Sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
+      - name: Testes com pilha reduzida
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
+        run: cargo test --workspace --locked --lib --bins --tests

@@ -485,6 +485,145 @@ fn duas_frentes_sobre_o_mesmo_vao() {
     );
 }
 
+/// Frente de uma receita sobre o vão 1 (o do gaveteiro do exemplo da especificação).
+fn frente_sobre_o_gaveteiro(
+    r: &mut Receita,
+    tipo: TipoFrente,
+    sobreposicao: Sobreposicao,
+    puxador: bool,
+) {
+    r.frentes.push(Frente {
+        no: r.proximo_no,
+        cobre: vec![1],
+        tipo,
+        sobreposicao,
+        dobradica: match sobreposicao {
+            Sobreposicao::Total => Some(id(DOBRADICA)),
+            Sobreposicao::Meia => Some(id(DOBRADICA_MEIA)),
+            Sobreposicao::Embutida => Some(id(DOBRADICA_EMBUTIDA)),
+        },
+        puxador: puxador.then(|| id(PUXADOR)),
+    });
+    r.proximo_no += 1;
+}
+
+/// Caixas das frentes de gaveta e das portas do móvel.
+fn caixas_de_frente(p: &Projeto) -> Vec<(Papel, chapas::geometria::Aabb)> {
+    p.chapas_do_movel(id(MOVEL))
+        .filter(|(_, c)| matches!(c.papel, Papel::Porta | Papel::FrenteGaveta))
+        .map(|(_, c)| (c.papel.clone(), caixa_envolvente(c).expect("caixa")))
+        .collect()
+}
+
+/// Vão aberto (`Aberto`, sem peça) e porta sobre o mesmo gaveteiro. O vão aberto não é frente
+/// (conflitos.rs: não entra nas contas), então quem cobre exatamente o vão do gaveteiro é a
+/// porta: ela não vira peça, empresta a sobreposição às frentes de gaveta, e nada se
+/// atravessa. Antes, o motor deixava o vão aberto ficar com o empréstimo e gerava a porta por
+/// cima das frentes de gaveta (a mesma caixa, `FrenteGaveta atravessa Porta`).
+#[test]
+fn vao_aberto_e_porta_sobre_o_mesmo_gaveteiro() {
+    let mut r = exemplo_especificacao();
+    frente_sobre_o_gaveteiro(&mut r, TipoFrente::Aberto, Sobreposicao::Total, false);
+    frente_sobre_o_gaveteiro(
+        &mut r,
+        TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        Sobreposicao::Meia,
+        false,
+    );
+    let (p, pend, _) = gerar_proj(r.clone(), vec![]);
+    assert!(pend.is_empty(), "{pend:?}");
+    let frentes = caixas_de_frente(&p);
+    // Só as duas portas do par do vão 2 (nó 5); nenhuma porta sobre o gaveteiro.
+    assert_eq!(
+        frentes.iter().filter(|(k, _)| *k == Papel::Porta).count(),
+        2,
+        "{frentes:?}"
+    );
+    assert_eq!(
+        frentes
+            .iter()
+            .filter(|(k, _)| *k == Papel::FrenteGaveta)
+            .count(),
+        3
+    );
+    for (i, (_, a)) in frentes.iter().enumerate() {
+        for (_, b) in &frentes[i + 1..] {
+            assert!(!a.se_atravessam(b), "{a:?} {b:?}");
+        }
+    }
+    // A sobreposição emprestada é a da porta (meia), não a do vão aberto (total): as frentes
+    // de gaveta saem como se só a porta existisse.
+    let mut so_a_porta = exemplo_especificacao();
+    frente_sobre_o_gaveteiro(
+        &mut so_a_porta,
+        TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        Sobreposicao::Meia,
+        false,
+    );
+    let (p2, pend2, _) = gerar_proj(so_a_porta, vec![]);
+    assert!(pend2.is_empty(), "{pend2:?}");
+    assert_eq!(caixas_de_frente(&p2), caixas_de_frente(&p));
+    let achados = verificar(&p);
+    assert_eq!(
+        conta(&achados, Codigo::ChapasSeAtravessam),
+        0,
+        "{}",
+        texto(&achados)
+    );
+    assert_eq!(
+        conta(&achados, Codigo::ReceitaComConflito),
+        0,
+        "{}",
+        texto(&achados)
+    );
+}
+
+/// Duas portas sobre o mesmo gaveteiro: a primeira empresta a sobreposição, a segunda é o
+/// conflito de "duas frentes sobre o mesmo vão" (pendência e CH024) e não vira peça.
+#[test]
+fn duas_portas_sobre_o_mesmo_gaveteiro() {
+    let mut r = exemplo_especificacao();
+    for _ in 0..2 {
+        frente_sobre_o_gaveteiro(
+            &mut r,
+            TipoFrente::Porta {
+                lado: LadoPorta::Esquerda,
+            },
+            Sobreposicao::Total,
+            false,
+        );
+    }
+    let (p, pend, _) = gerar_proj(r, vec![]);
+    assert!(
+        tem_pendencia(&pend, CodigoPendencia::ReceitaEmConflito),
+        "{pend:?}"
+    );
+    let frentes = caixas_de_frente(&p);
+    // Só as duas portas do par do vão 2 (nó 5); nenhuma porta sobre o gaveteiro.
+    assert_eq!(
+        frentes.iter().filter(|(k, _)| *k == Papel::Porta).count(),
+        2,
+        "{frentes:?}"
+    );
+    let achados = verificar(&p);
+    assert_eq!(
+        conta(&achados, Codigo::ReceitaComConflito),
+        1,
+        "{}",
+        texto(&achados)
+    );
+    assert_eq!(
+        conta(&achados, Codigo::ChapasSeAtravessam),
+        0,
+        "{}",
+        texto(&achados)
+    );
+}
+
 // ---------- achado 10: puxador do gaveteiro ----------
 
 /// Gaveteiro com puxador: cada frente de gaveta tem os furos dele (antes: o gaveteiro não

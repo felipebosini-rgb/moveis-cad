@@ -18,6 +18,7 @@ use modelo::{Projeto, Recurso, Registro, Uuid};
 use crate::ambiente::{Identidade, Relogio, RelogioSistema};
 use crate::conteiner_zip::ConteinerZip;
 use crate::data::DataHora;
+use crate::disco;
 use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
@@ -315,7 +316,7 @@ impl Documento {
             Err(e) => return Err(Erro::io(Operacao::Ler, &caminho, e)),
         };
         if bytes.is_empty() {
-            remover(&caminho)?;
+            remover(self.cfg.relogio.as_ref(), &caminho)?;
             return Ok(SituacaoRecuperacao::Nenhuma);
         }
         let lida = recuperacao::ler(&bytes);
@@ -324,7 +325,12 @@ impl Documento {
             .as_ref()
             .is_some_and(|c| c.id_projeto == self.id_projeto && c.id_gravacao == self.id_gravacao);
         if !confere {
-            let movido_para = mover_de_lado(&caminho, "antiga", self.cfg.agora())?;
+            let movido_para = mover_de_lado(
+                self.cfg.relogio.as_ref(),
+                &caminho,
+                "antiga",
+                self.cfg.agora(),
+            )?;
             return Ok(SituacaoRecuperacao::DeOutraGravacao {
                 id_projeto: lida.cabecalho.as_ref().map(|c| c.id_projeto),
                 id_gravacao: lida.cabecalho.and_then(|c| c.id_gravacao),
@@ -337,7 +343,7 @@ impl Documento {
                 None | Some(recuperacao::ProblemaRecuperacao::UltimaLinhaCortada)
             );
         if nada {
-            remover(&caminho)?;
+            remover(self.cfg.relogio.as_ref(), &caminho)?;
             return Ok(SituacaoRecuperacao::Nenhuma);
         }
         let passos = lida.registros.len();
@@ -545,7 +551,12 @@ impl Documento {
                 && let Some(c) = self.caminho_recuperacao()
                 && c.exists()
             {
-                mover_de_lado(&c, "nao-aplicada", self.cfg.agora())?;
+                mover_de_lado(
+                    self.cfg.relogio.as_ref(),
+                    &c,
+                    "nao-aplicada",
+                    self.cfg.agora(),
+                )?;
             }
             self.iniciar_diario(&aplicados)
         })();
@@ -573,7 +584,12 @@ impl Documento {
         let pendente = self.pendente.take().ok_or(Erro::SemRecuperacao)?;
         if let Some(c) = self.caminho_recuperacao()
             && c.exists()
-            && let Err(e) = mover_de_lado(&c, "descartada", self.cfg.agora())
+            && let Err(e) = mover_de_lado(
+                self.cfg.relogio.as_ref(),
+                &c,
+                "descartada",
+                self.cfg.agora(),
+            )
         {
             self.pendente = Some(pendente);
             return Err(e);
@@ -660,7 +676,7 @@ impl Documento {
         if let Some(antiga) = recuperacao_antiga
             && Some(&antiga) != self.caminho_recuperacao().as_ref()
         {
-            let _ = fs::remove_file(antiga);
+            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &antiga);
         }
         resultado.map(|()| aviso.into_iter().collect())
     }
@@ -693,7 +709,7 @@ impl Documento {
         let nome = destino.file_name().unwrap_or_default().to_string_lossy();
         let temporario = pasta.join(format!(".{nome}.{}.tmp", Uuid::new_v4().simple()));
         let limpar = |e: Erro| {
-            let _ = fs::remove_file(&temporario);
+            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &temporario);
             e
         };
 
@@ -720,7 +736,7 @@ impl Documento {
             .map_err(falhou(PassoGravacao::ConferirTemporario))?;
 
         // 4. Cópia de segurança do atual.
-        copiar_bak(destino)
+        copiar_bak(self.cfg.relogio.as_ref(), destino)
             .and_then(|()| self.injetar(PassoGravacao::CopiarBak, destino))
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::CopiarBak))?;
@@ -731,12 +747,12 @@ impl Documento {
         // anterior continua intacto e o erro é deste passo.
         self.injetar(PassoGravacao::Trocar, destino)
             .and_then(|()| {
-                fs::rename(&temporario, destino)
+                disco::renomear(self.cfg.relogio.as_ref(), &temporario, destino)
                     .map_err(|e| Erro::io(Operacao::Renomear, &temporario, e))
             })
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::Trocar))?;
-        sincronizar_pasta(destino);
+        disco::sincronizar_pasta(destino);
 
         // O definitivo é o novo (e, em "salvar como", o documento passa a editar lá).
         self.caminho = Some(destino.to_owned());
@@ -836,7 +852,7 @@ impl Documento {
                 let vazio = d.passos() == 0;
                 drop(d);
                 if vazio && !guardar {
-                    remover(&caminho).and(r)
+                    remover(self.cfg.relogio.as_ref(), &caminho).and(r)
                 } else {
                     r
                 }
@@ -854,7 +870,13 @@ impl Documento {
     pub fn fechar_descartando(mut self) -> Result<(), Erro> {
         self.diario = None;
         let resultado = match self.caminho_recuperacao() {
-            Some(c) if c.exists() => mover_de_lado(&c, "descartada", self.cfg.agora()).map(|_| ()),
+            Some(c) if c.exists() => mover_de_lado(
+                self.cfg.relogio.as_ref(),
+                &c,
+                "descartada",
+                self.cfg.agora(),
+            )
+            .map(|_| ()),
             _ => Ok(()),
         };
         if let Some(t) = self.trava.take() {
@@ -902,44 +924,27 @@ fn ler_pacote(caminho: &Path, cfg: &Configuracao) -> Result<Pacote, Erro> {
     Ok(Pacote::de_entradas(entradas, &cfg.limites)?)
 }
 
-/// Copia o definitivo atual (se existir) para `<arquivo>.bak` e sincroniza a cópia.
-fn copiar_bak(destino: &Path) -> Result<(), Erro> {
+/// Copia o definitivo atual (se existir) para `<arquivo>.bak`: para um temporário na mesma
+/// pasta, sincronizado, e só então `rename` por cima do `.bak` (um disco cheio no meio da
+/// cópia deixa o `.bak` anterior intacto, nunca um `.bak` parcial).
+fn copiar_bak(relogio: &dyn Relogio, destino: &Path) -> Result<(), Erro> {
     if !destino.exists() {
         return Ok(());
     }
     let bak = com_sufixo(destino, ".bak");
-    fs::copy(destino, &bak).map_err(|e| Erro::io(Operacao::Copiar, &bak, e))?;
-    File::open(&bak)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| Erro::io(Operacao::Sincronizar, &bak, e))
+    let temporario = com_sufixo(destino, &format!(".bak.{}.tmp", Uuid::new_v4().simple()));
+    let copiar = || -> Result<(), Erro> {
+        fs::copy(destino, &temporario).map_err(|e| Erro::io(Operacao::Copiar, &temporario, e))?;
+        disco::sincronizar_arquivo(&temporario)
+            .map_err(|e| Erro::io(Operacao::Sincronizar, &temporario, e))?;
+        disco::renomear(relogio, &temporario, &bak)
+            .map_err(|e| Erro::io(Operacao::Renomear, &temporario, e))
+    };
+    copiar().inspect_err(|_| disco::remover_sem_erro(relogio, &temporario))
 }
 
-/// Sincroniza a pasta do arquivo, para o `rename` sobreviver a queda de energia. Só no
-/// Unix: no Windows a biblioteca padrão não abre pasta como arquivo, e o NTFS registra a
-/// troca no próprio diário. Melhor esforço: o `rename` já aconteceu, e uma falha aqui não
-/// desfaz a gravação.
-pub(crate) fn sincronizar_pasta(arquivo: &Path) {
-    #[cfg(unix)]
-    if let Some(pasta) = arquivo.parent() {
-        let pasta = if pasta.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            pasta
-        };
-        if let Ok(p) = File::open(pasta) {
-            let _ = p.sync_all();
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = arquivo;
-}
-
-fn remover(caminho: &Path) -> Result<(), Erro> {
-    match fs::remove_file(caminho) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Erro::io(Operacao::Remover, caminho, e)),
-    }
+fn remover(relogio: &dyn Relogio, caminho: &Path) -> Result<(), Erro> {
+    disco::remover(relogio, caminho).map_err(|e| Erro::io(Operacao::Remover, caminho, e))
 }
 
 /// Se os dois caminhos são o mesmo arquivo (pela pasta canônica e pelo nome; o arquivo pode

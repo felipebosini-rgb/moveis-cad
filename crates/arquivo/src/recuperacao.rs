@@ -22,10 +22,10 @@
 //! inválido, sequência fora de ordem) para a leitura ali, e valem os passos anteriores.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use modelo::{Projeto, Registro, Uuid};
 use serde::de::DeserializeOwned;
@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::ambiente::Relogio;
 use crate::crc32::crc32;
 use crate::data::DataHora;
+use crate::disco;
 use crate::erro::{Erro, Operacao};
 use crate::trava::com_sufixo;
 
@@ -237,6 +238,7 @@ pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<Vec<PathBuf>, Err
 /// Renomeia o arquivo para um nome livre `<arquivo>.<rotulo>-<data>` (com `-2`, `-3`... se
 /// já existir). Devolve o caminho novo.
 pub(crate) fn mover_de_lado(
+    relogio: &dyn Relogio,
     caminho: &Path,
     rotulo: &str,
     agora: DataHora,
@@ -252,7 +254,7 @@ pub(crate) fn mover_de_lado(
         if destino.exists() {
             continue;
         }
-        return fs::rename(caminho, &destino)
+        return disco::renomear(relogio, caminho, &destino)
             .map(|()| destino)
             .map_err(|e| Erro::io(Operacao::Renomear, caminho, e));
     }
@@ -272,7 +274,8 @@ pub(crate) struct Diario {
     seq: u64,
     relogio: Arc<dyn Relogio>,
     intervalo: Duration,
-    ultima_sincronizacao: SystemTime,
+    /// Instante monotônico ([`Relogio::instante`]) da última sincronização.
+    ultima_sincronizacao: Duration,
     pendente: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) sincronizacoes: u64,
@@ -304,18 +307,23 @@ impl Diario {
             f.write_all(&conteudo)?;
             f.sync_all()?;
             drop(f);
-            fs::rename(&temporario, caminho)
+            disco::renomear(relogio.as_ref(), &temporario, caminho)
         })();
         if let Err(e) = resultado {
-            let _ = fs::remove_file(&temporario);
+            disco::remover_sem_erro(relogio.as_ref(), &temporario);
             return Err(Erro::io(Operacao::Criar, caminho, e));
         }
-        crate::documento::sincronizar_pasta(caminho);
-        let arquivo = OpenOptions::new()
-            .append(true)
-            .open(caminho)
-            .map_err(|e| Erro::io(Operacao::Criar, caminho, e))?;
-        let agora = relogio.agora();
+        disco::sincronizar_pasta(caminho);
+        // Aberto com acesso de escrita (e a posição levada ao fim), não só com `append`:
+        // no Windows `FlushFileBuffers` (o `sync_data`) exige o direito de escrita no
+        // handle. Só esta sessão escreve neste arquivo.
+        let abrir = || -> io::Result<File> {
+            let mut f = OpenOptions::new().write(true).open(caminho)?;
+            f.seek(SeekFrom::End(0))?;
+            Ok(f)
+        };
+        let arquivo = abrir().map_err(|e| Erro::io(Operacao::Criar, caminho, e))?;
+        let agora = relogio.instante();
         Ok(Diario {
             caminho: caminho.to_owned(),
             arquivo,
@@ -354,11 +362,11 @@ impl Diario {
 
     /// Sincroniza se há escrita pendente e o intervalo já passou desde a última vez.
     pub(crate) fn sincronizar_se_vencido(&mut self) -> Result<(), Erro> {
-        let agora = self.relogio.agora();
-        // Relógio que andou para trás conta como vencido.
+        let agora = self.relogio.instante();
+        // Instante que andou para trás (só relógio falso) conta como vencido.
         let passou = agora
-            .duration_since(self.ultima_sincronizacao)
-            .map_or(true, |d| d >= self.intervalo);
+            .checked_sub(self.ultima_sincronizacao)
+            .is_none_or(|d| d >= self.intervalo);
         if self.pendente && passou {
             self.sincronizar()?;
         }
@@ -374,7 +382,7 @@ impl Diario {
             .sync_data()
             .map_err(|e| Erro::io(Operacao::Sincronizar, &self.caminho, e))?;
         self.pendente = false;
-        self.ultima_sincronizacao = self.relogio.agora();
+        self.ultima_sincronizacao = self.relogio.instante();
         self.sincronizacoes += 1;
         Ok(())
     }
@@ -389,7 +397,7 @@ impl Drop for Diario {
 #[cfg(test)]
 mod testes {
     use std::sync::Mutex;
-    use std::time::UNIX_EPOCH;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
@@ -538,15 +546,70 @@ mod testes {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Relógio cuja hora de parede e cujo instante monotônico andam separados.
+    #[derive(Debug)]
+    struct Separado {
+        parede: Mutex<SystemTime>,
+        monotonico: Mutex<Duration>,
+    }
+
+    impl Relogio for Separado {
+        fn agora(&self) -> SystemTime {
+            *self.parede.lock().unwrap()
+        }
+        fn instante(&self) -> Duration {
+            *self.monotonico.lock().unwrap()
+        }
+    }
+
+    #[test]
+    fn intervalo_de_sincronizacao_segue_o_relogio_monotonico_e_nao_o_de_parede() {
+        let relogio = Arc::new(Separado {
+            parede: Mutex::new(UNIX_EPOCH + Duration::from_secs(1000)),
+            monotonico: Mutex::new(Duration::from_secs(50)),
+        });
+        let dir = pasta();
+        let caminho = dir.join("x.recuperacao");
+        let mut d = Diario::criar(
+            &caminho,
+            &cabecalho(),
+            &[],
+            relogio.clone(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        // A hora de parede salta uma hora (alguém acertou o relógio): nada a sincronizar
+        // ainda, porque o tempo real não passou.
+        *relogio.parede.lock().unwrap() += Duration::from_secs(3600);
+        d.registrar(&registro(1)).unwrap();
+        assert_eq!(d.sincronizacoes, 0);
+        // A hora de parede volta uma hora, mas o tempo real passou: sincroniza.
+        *relogio.parede.lock().unwrap() -= Duration::from_secs(7200);
+        *relogio.monotonico.lock().unwrap() += Duration::from_secs(3);
+        d.registrar(&registro(2)).unwrap();
+        assert_eq!(d.sincronizacoes, 1);
+        drop(d);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn instante_do_sistema_nunca_anda_para_tras() {
+        let r = crate::RelogioSistema;
+        let a = r.instante();
+        let b = r.instante();
+        assert!(b >= a);
+    }
+
     #[test]
     fn mover_de_lado_nao_sobrescreve() {
         let dir = pasta();
         let c = dir.join("a.recuperacao");
         let agora = DataHora::de_segundos(1_796_391_910);
         fs::write(&c, "1").unwrap();
-        let d1 = mover_de_lado(&c, "antiga", agora).unwrap();
+        let relogio = Falso(Mutex::new(UNIX_EPOCH));
+        let d1 = mover_de_lado(&relogio, &c, "antiga", agora).unwrap();
         fs::write(&c, "2").unwrap();
-        let d2 = mover_de_lado(&c, "antiga", agora).unwrap();
+        let d2 = mover_de_lado(&relogio, &c, "antiga", agora).unwrap();
         assert_ne!(d1, d2);
         assert_eq!(fs::read_to_string(&d1).unwrap(), "1");
         assert_eq!(fs::read_to_string(&d2).unwrap(), "2");

@@ -22,6 +22,19 @@ fn rodar(programa: &str, args: &[&str]) -> Option<Output> {
     }
 }
 
+/// Se há um Python 3 que funciona (no Windows `python3` pode ser só um atalho da Microsoft
+/// Store que não roda nada); senão, mensagem e `false`.
+fn python_funciona() -> bool {
+    match rodar("python3", &["-I", "-c", "import zipfile"]) {
+        Some(s) if s.status.success() => true,
+        Some(_) => {
+            eprintln!("PULADO: python3 existe mas não roda (atalho sem instalação?)");
+            false
+        }
+        None => false,
+    }
+}
+
 fn texto(v: &[u8]) -> String {
     String::from_utf8_lossy(v).into_owned()
 }
@@ -78,13 +91,14 @@ fn unzip_do_sistema_abre_o_exemplo_da_versao_1() {
 
 #[test]
 fn python_abre_o_arquivo_gravado() {
+    if !python_funciona() {
+        return;
+    }
     let pasta = PastaTemp::nova("python");
     let caminho = gravar(&pasta);
     let arq = caminho.to_str().unwrap();
     // `-I`: Python isolado, sem pegar módulo da pasta atual.
-    let Some(l) = rodar("python3", &["-I", "-m", "zipfile", "-l", arq]) else {
-        return;
-    };
+    let l = rodar("python3", &["-I", "-m", "zipfile", "-l", arq]).unwrap();
     assert!(l.status.success(), "{}", texto(&l.stderr));
     let lista = texto(&l.stdout);
     for nome in [

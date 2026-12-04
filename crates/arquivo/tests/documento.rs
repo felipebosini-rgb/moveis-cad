@@ -110,6 +110,31 @@ fn salvar_de_novo_guarda_bak_e_novo_id_de_gravacao() {
     doc.fechar().unwrap();
 }
 
+#[test]
+fn bak_e_gravado_por_temporario_e_substitui_o_anterior_inteiro() {
+    let pasta = PastaTemp::nova("bak-atomico");
+    let relogio = RelogioFalso::novo();
+    let mut p = Projeto::novo("Primeira");
+    let mut doc = criar(&pasta, &relogio, &p);
+    let caminho = pasta.caminho("obra.axarq");
+    // Um .bak velho, de outra época.
+    fs::write(pasta.caminho("obra.axarq.bak"), b"bak velho e longo demais").unwrap();
+    doc.registrar(&renomear(&mut p, "Segunda")).unwrap();
+    let antes = fs::read(&caminho).unwrap();
+    doc.salvar(&p).unwrap();
+    assert_eq!(
+        fs::read(pasta.caminho("obra.axarq.bak")).unwrap(),
+        antes,
+        "o .bak é exatamente o definitivo anterior"
+    );
+    assert!(
+        !pasta.listar().iter().any(|n| n.ends_with(".tmp")),
+        "{:?}",
+        pasta.listar()
+    );
+    doc.fechar().unwrap();
+}
+
 fn ler_manifesto(caminho: &std::path::Path) -> Manifesto {
     let bytes = fs::read(caminho).unwrap();
     let entradas = ConteinerDeTeste

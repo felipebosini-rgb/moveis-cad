@@ -94,6 +94,7 @@ mod conteiner_zip;
 pub mod conversao;
 mod crc32;
 mod data;
+mod disco;
 mod documento;
 mod erro;
 mod pacote;

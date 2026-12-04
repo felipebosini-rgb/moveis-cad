@@ -2,15 +2,35 @@
 //! de quem abre (usuário, máquina, processo).
 
 use std::fmt;
-use std::time::SystemTime;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Relógio de parede. O padrão é [`RelogioSistema`]; os testes usam um relógio falso.
+/// O relógio e a espera do programa. O padrão é [`RelogioSistema`]; os testes usam um
+/// relógio falso.
 ///
-/// Serve à trava (hora de abertura, sinal de vida, abandono), ao manifesto (datas) e ao
-/// intervalo de sincronização do arquivo de recuperação. Se o relógio andar para trás, os
-/// intervalos contam como zero (nada é tido por abandonado por causa disso).
+/// - [`agora`](Self::agora): relógio de parede. Serve ao manifesto (datas), à trava (hora de
+///   abertura, sinal de vida) e a escolher nomes. Se andar para trás, os intervalos contam
+///   como zero (nada é tido por abandonado por causa disso).
+/// - [`instante`](Self::instante): relógio **monotônico**, que nunca anda para trás nem muda
+///   com o ajuste da hora. Serve ao intervalo de sincronização do arquivo de recuperação.
+/// - [`dormir`](Self::dormir): a espera entre as novas tentativas de renomear e apagar
+///   arquivos (antivírus e indexadores seguram arquivos por instantes no Windows).
 pub trait Relogio: Send + Sync + fmt::Debug {
     fn agora(&self) -> SystemTime;
+
+    /// Tempo desde uma origem qualquer, que só anda para frente. O padrão deriva de
+    /// [`agora`](Self::agora) (suficiente para os relógios falsos dos testes);
+    /// [`RelogioSistema`] usa o relógio monotônico do sistema.
+    fn instante(&self) -> Duration {
+        self.agora()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Espera `duracao`. O padrão dorme de verdade; os testes trocam por algo que só registra.
+    fn dormir(&self, duracao: Duration) {
+        std::thread::sleep(duracao);
+    }
 }
 
 /// O relógio do sistema operacional.
@@ -20,6 +40,11 @@ pub struct RelogioSistema;
 impl Relogio for RelogioSistema {
     fn agora(&self) -> SystemTime {
         SystemTime::now()
+    }
+
+    fn instante(&self) -> Duration {
+        static ORIGEM: OnceLock<Instant> = OnceLock::new();
+        ORIGEM.get_or_init(Instant::now).elapsed()
     }
 }
 

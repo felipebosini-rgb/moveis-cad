@@ -17,8 +17,8 @@
 //! # Precisão
 //!
 //! A cena fica em `f64`; os vértices sobem para a GPU como `f32` relativos a uma origem
-//! perto da câmera ([`crate::montagem`]). Quando a câmera se afasta da origem mais que
-//! [`crate::montagem::DISTANCIA_MAXIMA_ORIGEM`], a malha é refeita com origem nova.
+//! perto do **alvo** da câmera ([`crate::montagem`]). Quando o alvo se afasta da origem mais
+//! que `max(5 m, 0,5 · distância olho-alvo)`, a malha é refeita com origem nova.
 
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use crate::camera::CameraVista;
 use crate::cena::CenaVista;
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
     origem_precisa_mudar,
 };
 
@@ -434,8 +434,8 @@ impl Renderizador {
         })
     }
 
-    /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use a posição da
-    /// câmera); o renderizador a refaz sozinho se a câmera se afastar demais.
+    /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
+    /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
         self.cena = Some(cena);
         self.reenviar(origem);
@@ -529,8 +529,8 @@ impl Renderizador {
         altura: u32,
     ) -> wgpu::Texture {
         self.garantir_alvos(largura, altura);
-        if self.cena.is_some() && origem_precisa_mudar(self.origem, camera.olho) {
-            self.reenviar(camera.olho);
+        if self.cena.is_some() && origem_precisa_mudar(self.origem, camera) {
+            self.reenviar(origem_para(camera));
         }
         let (largura, altura) = (largura.max(1), altura.max(1));
         let aspecto = f64::from(largura) / f64::from(altura);

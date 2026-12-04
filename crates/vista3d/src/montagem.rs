@@ -88,13 +88,25 @@ pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3) -> Vec<VerticeLinha> {
     v
 }
 
-/// Distância (mm) da câmera à origem da malha a partir da qual a malha é refeita com uma
-/// origem nova. Em `f32` com valores até alguns metros o erro fica abaixo de 0,001 mm.
+/// Distância mínima (mm) do alvo à origem da malha a partir da qual a malha pode ser refeita.
+/// O limite real é `max(DISTANCIA_MAXIMA_ORIGEM, 0,5 · distância olho-alvo)`: a precisão em
+/// `f32` que importa é **relativa à distância de visão**, e com a câmera a 30 m do alvo a
+/// órbita desloca o olho vários metros a cada poucos graus (refazer a malha a cada passo
+/// travaria com decorações grandes). Com valores até alguns metros o erro fica abaixo de
+/// 0,001 mm.
 pub const DISTANCIA_MAXIMA_ORIGEM: f64 = 5_000.0;
 
-/// Se a origem atual já está longe demais do olho para a precisão em `f32`.
-pub fn origem_precisa_mudar(origem: V3, olho: V3) -> bool {
-    distancia(origem, olho) > DISTANCIA_MAXIMA_ORIGEM
+/// A origem preferida para uma câmera: o **alvo** (o que se olha), não o olho: o olho anda
+/// muito mais que o alvo ao orbitar.
+pub fn origem_para(camera: &crate::CameraVista) -> V3 {
+    camera.alvo
+}
+
+/// Se a origem atual já está longe demais do alvo para a precisão em `f32`: mais que
+/// `max(5 m, 0,5 · distância olho-alvo)`.
+pub fn origem_precisa_mudar(origem: V3, camera: &crate::CameraVista) -> bool {
+    let limite = DISTANCIA_MAXIMA_ORIGEM.max(0.5 * distancia(camera.olho, camera.alvo));
+    distancia(origem, camera.alvo) > limite
 }
 
 #[cfg(test)]
@@ -164,9 +176,44 @@ mod testes {
         assert_eq!(v[1].cor, [1, 2, 3, 4]);
     }
 
+    fn camera_a(distancia_olho_alvo: f64, alvo: V3) -> crate::CameraVista {
+        crate::CameraVista {
+            olho: [alvo[0], alvo[1] - distancia_olho_alvo, alvo[2]],
+            alvo,
+            ..crate::CameraVista::default()
+        }
+    }
+
     #[test]
-    fn origem_muda_quando_a_camera_se_afasta() {
-        assert!(!origem_precisa_mudar([0.0; 3], [1000.0, 0.0, 0.0]));
-        assert!(origem_precisa_mudar([0.0; 3], [6000.0, 0.0, 0.0]));
+    fn origem_muda_quando_o_alvo_se_afasta() {
+        assert_eq!(
+            origem_para(&camera_a(1000.0, [7.0, 8.0, 9.0])),
+            [7.0, 8.0, 9.0]
+        );
+        assert!(!origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(1000.0, [4000.0, 0.0, 0.0])
+        ));
+        assert!(origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(1000.0, [6000.0, 0.0, 0.0])
+        ));
+    }
+
+    #[test]
+    fn limiar_cresce_com_a_distancia_de_visao() {
+        // Olho a 40 m do alvo: o limite é 20 m. Um alvo a 15 m da origem não refaz; a 25 m sim.
+        assert!(!origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(40_000.0, [15_000.0, 0.0, 0.0])
+        ));
+        assert!(origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(40_000.0, [25_000.0, 0.0, 0.0])
+        ));
+        // E o olho andar muito (órbita) com o alvo parado nunca muda a origem.
+        let mut c = camera_a(40_000.0, [0.0; 3]);
+        c.olho = [30_000.0, 0.0, 10_000.0];
+        assert!(!origem_precisa_mudar([0.0; 3], &c));
     }
 }

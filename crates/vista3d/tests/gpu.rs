@@ -85,7 +85,7 @@ fn imagem_de_id_tem_o_id_do_objeto_no_pixel_certo() {
     let (device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena.clone(), camera.olho);
+    r.definir_cena(cena.clone(), camera.alvo);
     let (w, h) = (200, 100);
     r.desenhar(&camera, &OpcoesDesenho::default(), w, h);
 
@@ -113,7 +113,7 @@ fn pixel_do_centro_e_o_id_do_objeto_quando_a_camera_olha_para_ele() {
     camera.alvo = [0.0, 0.0, 0.0];
     camera.olho = [0.0, -4000.0, 0.0];
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena, camera.olho);
+    r.definir_cena(cena, camera.alvo);
     r.desenhar(&camera, &OpcoesDesenho::default(), 160, 120);
     assert_eq!(r.ler_id_em(80, 60), 1);
     assert_eq!(r.ler_id_em(0, 0), 0);
@@ -160,7 +160,7 @@ fn objeto_de_tras_nao_aparece_na_imagem_de_id() {
         longe: 20_000.0,
     };
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(Arc::new(c), camera.olho);
+    r.definir_cena(Arc::new(c), camera.alvo);
     r.desenhar(&camera, &OpcoesDesenho::default(), 100, 100);
     assert_eq!(r.ler_id_em(50, 50), 2);
 }
@@ -170,7 +170,7 @@ fn todos_os_modos_desenham_e_o_contorno_aparece_so_na_selecao() {
     let (device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena, camera.olho);
+    r.definir_cena(cena, camera.alvo);
     let (w, h) = (200, 100);
 
     let mut sem_selecao = None;
@@ -237,7 +237,7 @@ fn quadro_pode_mudar_de_tamanho_e_a_imagem_de_id_acompanha() {
     let (device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena, camera.olho);
+    r.definir_cena(cena, camera.alvo);
     r.desenhar(&camera, &OpcoesDesenho::default(), 64, 64);
     assert_eq!(r.tamanho(), Some((64, 64)));
     r.desenhar(&camera, &OpcoesDesenho::default(), 333, 77);
@@ -276,8 +276,25 @@ fn camera_longe_da_origem_refaz_a_malha_e_continua_acertando() {
     // Origem inicial longe da câmera: o renderizador refaz a malha no primeiro quadro.
     r.definir_cena(Arc::new(c), [0.0; 3]);
     r.desenhar(&camera, &OpcoesDesenho::default(), 100, 100);
-    assert_eq!(r.origem(), camera.olho);
+    assert_eq!(r.origem(), camera.alvo);
     assert_eq!(r.ler_id_em(50, 50), 1);
+}
+
+#[test]
+fn orbitar_com_o_alvo_parado_nao_refaz_a_malha() {
+    let (device, queue) = precisa_de_gpu!();
+    let (cena, mut camera) = cena_de_teste();
+    camera.alvo = [0.0, 0.0, 0.0];
+    camera.olho = [0.0, -30_000.0, 0.0];
+    camera.longe = 100_000.0;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    r.desenhar(&camera, &OpcoesDesenho::default(), 64, 64);
+    assert_eq!(r.origem(), [0.0; 3]);
+    // O olho dá a volta (30 m de raio): o alvo não saiu do lugar, a origem também não.
+    camera.olho = [21_000.0, -21_000.0, 8_000.0];
+    r.desenhar(&camera, &OpcoesDesenho::default(), 64, 64);
+    assert_eq!(r.origem(), [0.0; 3]);
 }
 
 #[test]
@@ -310,7 +327,7 @@ fn contorno_funciona_com_mais_de_mil_objetos() {
         longe: 20_000.0,
     };
     let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(Arc::new(c), camera.olho);
+    r.definir_cena(Arc::new(c), camera.alvo);
     r.desenhar(
         &camera,
         &OpcoesDesenho {

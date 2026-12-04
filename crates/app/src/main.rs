@@ -501,7 +501,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();
     if versao != *versao_da_cena {
-        render.definir_cena(sessao.cena(), camera.olho);
+        render.definir_cena(sessao.cena(), camera.alvo);
         *versao_da_cena = versao;
     }
     let selecionados = sessao.ids_destacados();

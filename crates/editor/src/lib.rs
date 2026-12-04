@@ -34,4 +34,4 @@ pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
-pub use sessao::{ErroImportar, Ferramenta, Sessao};
+pub use sessao::{ArquivosDoRecurso, ErroImportar, Ferramenta, Sessao};

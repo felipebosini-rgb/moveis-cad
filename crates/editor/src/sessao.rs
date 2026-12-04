@@ -10,14 +10,15 @@
 //! seleção e fita não. As chamadas a `Historico::desfazer/refazer` ficam **todas** em
 //! [`Sessao::passo_do_historico`], para adaptar a um futuro retorno diferente num lugar só.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use importador::recursos::Recursos;
+use importador::recursos::{ErroRecurso, Recursos};
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
 use modelo::{Ambiente, Historico, Id, ObjetoMalha, Projeto, Recurso, Transformacao};
 use vista3d::matematica::{Caixa3, somar as add_ou};
-use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto};
+use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto, caixa_da_decoracao};
 
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
@@ -64,12 +65,26 @@ const FOLGA_DA_IMPORTACAO: f64 = 500.0;
 /// Impressão digital provisória do conteúdo (FNV-1a de 64 bits, duas vezes, em hexadecimal).
 /// **Pendência:** o algoritmo definitivo do hash de recursos é do pacote `arquivo`; quando ele
 /// chegar, a importação passa a usá-lo.
-fn hash_provisorio(bytes: &[u8]) -> String {
+///
+/// Cobre o arquivo principal **e** todos os externos lidos (nome e bytes, em ordem de nome,
+/// com o tamanho de cada parte na frente para que as fronteiras não se confundam): dois `.obj`
+/// iguais com `.mtl` diferentes têm hashes diferentes.
+fn hash_provisorio(principal: &[u8], externos: &BTreeMap<String, Vec<u8>>) -> String {
     let fnv = |semente: u64| {
         let mut h = semente;
-        for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        let mut mistura = |bytes: &[u8]| {
+            for b in bytes {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mistura(&(principal.len() as u64).to_le_bytes());
+        mistura(principal);
+        for (nome, bytes) in externos {
+            mistura(&(nome.len() as u64).to_le_bytes());
+            mistura(nome.as_bytes());
+            mistura(&(bytes.len() as u64).to_le_bytes());
+            mistura(bytes);
         }
         h
     };
@@ -80,11 +95,38 @@ fn hash_provisorio(bytes: &[u8]) -> String {
     )
 }
 
+/// Adaptador de [`Recursos`] que registra o nome e os bytes de cada arquivo externo que o
+/// importador consegue ler.
+struct Registrador<'a> {
+    interno: &'a dyn Recursos,
+    lidos: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl Recursos for Registrador<'_> {
+    fn ler(&self, nome: &str, max_bytes: usize) -> Result<Vec<u8>, ErroRecurso> {
+        let bytes = self.interno.ler(nome, max_bytes)?;
+        self.lidos
+            .borrow_mut()
+            .insert(nome.to_string(), bytes.clone());
+        Ok(bytes)
+    }
+}
+
+/// Os bytes de um recurso importado: o arquivo principal e os externos que ele pediu
+/// (`.bin`, `.mtl`, texturas), por nome. É o que o pacote `arquivo` precisa para gravar o
+/// projeto sem perder a decoração.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArquivosDoRecurso {
+    pub principal: Vec<u8>,
+    pub externos: BTreeMap<String, Vec<u8>>,
+}
+
 /// A sessão de edição.
 pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
     importadas: BTreeMap<Id<Recurso>, importador::Cena>,
+    arquivos: BTreeMap<String, ArquivosDoRecurso>,
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
@@ -106,6 +148,7 @@ impl Sessao {
             projeto,
             historico: Historico::default(),
             importadas: BTreeMap::new(),
+            arquivos: BTreeMap::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
@@ -184,6 +227,14 @@ impl Sessao {
     /// As cenas importadas por recurso (o projeto só guarda o recurso).
     pub fn cenas_importadas(&self) -> &BTreeMap<Id<Recurso>, importador::Cena> {
         &self.importadas
+    }
+
+    /// Os bytes (principal e externos) de cada recurso importado, por hash do recurso, para o
+    /// pacote `arquivo` gravar depois. **Nunca encolhe** na sessão: desfazer uma importação
+    /// não os apaga (o refazer precisa deles). Pendência: podar o que nenhum recurso do
+    /// projeto usa ao salvar.
+    pub fn arquivos_dos_recursos(&self) -> &BTreeMap<String, ArquivosDoRecurso> {
+        &self.arquivos
     }
 
     /// A cena para desenhar e para os cliques (refeita só quando o projeto muda).
@@ -547,9 +598,10 @@ impl Sessao {
     /// põe no projeto (por transação, desfazível) um recurso e um objeto de malha ao lado da
     /// obra existente. `recursos` dá os arquivos externos que o formato peça (`.bin`, `.mtl`).
     ///
-    /// **Pendência:** o `modelo` só guarda o *recurso* (hash, extensão, nome), não os bytes; os
-    /// bytes e a cena lida ficam só na sessão até o pacote `arquivo` gravá-los. Enquanto isso o
-    /// hash é provisório ([`hash_provisorio`]).
+    /// O hash do recurso cobre o arquivo principal e todos os externos lidos; a sessão guarda
+    /// os bytes de todos eles ([`Sessao::arquivos_dos_recursos`]) para o pacote `arquivo`
+    /// gravar. **Pendência:** o `modelo` só guarda o *recurso* (hash, extensão, nome) e o hash
+    /// é provisório ([`hash_provisorio`]) até o pacote `arquivo` definir o definitivo.
     pub fn importar_decoracao(
         &mut self,
         bytes: &[u8],
@@ -582,8 +634,13 @@ impl Sessao {
                 extensao: extensao.map(str::to_string),
             })
         })?;
-        let cena = ler_bytes(formato, bytes, recursos, &Opcoes::default())
+        let registrador = Registrador {
+            interno: recursos,
+            lidos: RefCell::new(BTreeMap::new()),
+        };
+        let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
             .map_err(ErroImportar::Arquivo)?;
+        let externos = registrador.lidos.into_inner();
         let extensao_recurso = match formato {
             Formato::Glb => "glb",
             Formato::Gltf => "gltf",
@@ -592,7 +649,7 @@ impl Sessao {
             Formato::TresDs => "3ds",
             _ => "bin",
         };
-        let hash = hash_provisorio(bytes);
+        let hash = hash_provisorio(bytes, &externos);
         let nome = caminho
             .file_stem()
             .and_then(|n| n.to_str())
@@ -600,12 +657,20 @@ impl Sessao {
             .unwrap_or("Decoração")
             .to_string();
 
-        // Ao lado da obra existente.
-        let caixa = self.cena().caixa();
-        let posicao = if caixa.e_vazia() {
+        // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
+        // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
+        let obra = self.cena().caixa();
+        let modelo = caixa_da_decoracao(&cena);
+        let posicao = if modelo.e_vazia() {
             Transformacao::identidade()
+        } else if obra.e_vazia() {
+            Transformacao::translacao(0.0, 0.0, -modelo.min[2])
         } else {
-            Transformacao::translacao(caixa.max[0] + FOLGA_DA_IMPORTACAO, caixa.min[1], 0.0)
+            Transformacao::translacao(
+                obra.max[0] + FOLGA_DA_IMPORTACAO - modelo.min[0],
+                obra.min[1] - modelo.min[1],
+                -modelo.min[2],
+            )
         };
 
         let recurso_existente = self
@@ -655,11 +720,17 @@ impl Sessao {
             .map_err(ErroImportar::Projeto)?;
         let (malha, recurso) = resultado;
         self.historico.registrar(registro);
-        self.importadas.insert(recurso, cena);
+        // Mesmo hash = mesmo conteúdo (principal e externos): a cena lida é a mesma, e a que já
+        // está na sessão (talvez a que o refazer vai reinserir) fica como está.
+        self.importadas.entry(recurso).or_insert(cena);
+        self.arquivos
+            .entry(hash)
+            .or_insert_with(|| ArquivosDoRecurso {
+                principal: bytes.to_vec(),
+                externos,
+            });
         self.invalidar_cena();
-        self.selecao.limpar();
-        self.selecao
-            .combinar([Item::Decoracao(malha)], ModoSelecao::Somar);
+        self.selecao.selecionar_so(Item::Decoracao(malha));
         self.mensagem = format!("Importado: {nome_arquivo}");
         Ok(malha)
     }

@@ -336,6 +336,13 @@ fn matriz_de_unidade_e_eixo(importada: &CenaImportada) -> Mat4 {
     ]
 }
 
+/// Caixa do modelo importado, em mm com Z para cima, **sem** a posição do objeto (como ele
+/// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
+/// lado da obra. Vazia se o modelo não tem triângulos.
+pub fn caixa_da_decoracao(importada: &CenaImportada) -> Caixa3 {
+    malha_da_decoracao(importada, &Transformacao::identidade()).caixa()
+}
+
 fn malha_da_decoracao(importada: &CenaImportada, posicao: &Transformacao) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
     let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();

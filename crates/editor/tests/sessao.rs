@@ -5,7 +5,7 @@ use editor::{
     AcaoCamera, Botoes, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
-use importador::recursos::SemRecursos;
+use importador::recursos::{RecursosEmMemoria, SemRecursos};
 use modelo::Projeto;
 use vista3d::ReferenciaObjeto;
 
@@ -332,4 +332,150 @@ fn desfazer_sem_historico_nao_faz_nada() {
     let mut s = sessao();
     assert!(s.desfazer().is_none());
     assert!(s.refazer().is_none());
+}
+
+/// Um triângulo com `usemtl mat` e um `.mtl` externo.
+const OBJ_COM_MTL: &str =
+    "mtllib m.mtl\no tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nusemtl mat\nf 1 2 3\n";
+
+fn mtl(r: u8, g: u8, b: u8) -> Vec<u8> {
+    format!("newmtl mat\nKd {r} {g} {b}\n").into_bytes()
+}
+
+/// A cor do primeiro triângulo da decoração `d`.
+fn cor_da_decoracao(s: &mut Sessao, d: modelo::Id<modelo::ObjetoMalha>) -> [u8; 3] {
+    let cena = s.cena();
+    let o = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
+        .expect("decoração na cena");
+    let c = o.malha.cores[0];
+    [c[0], c[1], c[2]]
+}
+
+#[test]
+fn dois_obj_iguais_com_mtl_diferente_sao_dois_recursos_e_desfazer_nao_troca_a_cor() {
+    let mut s = Sessao::nova();
+    let vermelho = RecursosEmMemoria::novo().com("m.mtl", mtl(1, 0, 0));
+    let azul = RecursosEmMemoria::novo().com("m.mtl", mtl(0, 0, 1));
+    let a = s
+        .importar_decoracao(OBJ_COM_MTL.as_bytes(), "a/tri.obj", &vermelho)
+        .unwrap();
+    assert_eq!(cor_da_decoracao(&mut s, a), [255, 0, 0]);
+    let b = s
+        .importar_decoracao(OBJ_COM_MTL.as_bytes(), "b/tri.obj", &azul)
+        .unwrap();
+    assert_eq!(s.projeto().recursos().len(), 2, "o .mtl entra no hash");
+    assert_eq!(s.cenas_importadas().len(), 2);
+    assert_eq!(cor_da_decoracao(&mut s, a), [255, 0, 0]);
+    assert_eq!(cor_da_decoracao(&mut s, b), [0, 0, 255]);
+    assert!(s.projeto().validar().is_ok());
+
+    // Desfazer a segunda não mexe na primeira.
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto().recursos().len(), 1);
+    assert_eq!(cor_da_decoracao(&mut s, a), [255, 0, 0]);
+    // Refazer traz a azul de volta, e a vermelha continua vermelha.
+    s.refazer().unwrap();
+    assert_eq!(cor_da_decoracao(&mut s, a), [255, 0, 0]);
+    assert_eq!(cor_da_decoracao(&mut s, b), [0, 0, 255]);
+}
+
+#[test]
+fn mesmo_obj_e_mesmo_mtl_reusam_o_recurso() {
+    let mut s = Sessao::nova();
+    let r = RecursosEmMemoria::novo().com("m.mtl", mtl(1, 0, 0));
+    s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "tri.obj", &r)
+        .unwrap();
+    s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "tri.obj", &r)
+        .unwrap();
+    assert_eq!(s.projeto().malhas().len(), 2);
+    assert_eq!(s.projeto().recursos().len(), 1);
+}
+
+#[test]
+fn a_sessao_guarda_os_bytes_do_principal_e_dos_externos_de_cada_recurso() {
+    let mut s = Sessao::nova();
+    let vermelho = RecursosEmMemoria::novo().com("m.mtl", mtl(1, 0, 0));
+    let azul = RecursosEmMemoria::novo().com("m.mtl", mtl(0, 0, 1));
+    s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "tri.obj", &vermelho)
+        .unwrap();
+    s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "tri.obj", &azul)
+        .unwrap();
+    let arquivos = s.arquivos_dos_recursos();
+    assert_eq!(arquivos.len(), 2);
+    for (hash, a) in arquivos {
+        assert!(s.projeto().recursos().iter().any(|(_, r)| &r.hash == hash));
+        assert_eq!(a.principal, OBJ_COM_MTL.as_bytes());
+        assert_eq!(a.externos.len(), 1);
+    }
+    let mtls: Vec<&Vec<u8>> = arquivos.values().map(|a| &a.externos["m.mtl"]).collect();
+    assert!(mtls.contains(&&mtl(1, 0, 0)) && mtls.contains(&&mtl(0, 0, 1)));
+    // Desfazer não apaga os bytes (o refazer precisa deles, e salvar não pode perder nada).
+    s.desfazer().unwrap();
+    assert_eq!(s.arquivos_dos_recursos().len(), 2);
+}
+
+/// Cubo de 100 mm centrado na origem (como muitos glTF).
+const CUBO_CENTRADO_OBJ: &str = "o cubo\n\
+v -50 -50 -50\nv 50 -50 -50\nv 50 50 -50\nv -50 50 -50\n\
+v -50 -50 50\nv 50 -50 50\nv 50 50 50\nv -50 50 50\n\
+f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+
+#[test]
+fn decoracao_importada_assenta_no_piso_e_fica_ao_lado_da_obra() {
+    let mut s = sessao();
+    let obra = s.cena().caixa();
+    let d = s
+        .importar_decoracao(CUBO_CENTRADO_OBJ.as_bytes(), "centrado.obj", &SemRecursos)
+        .unwrap();
+    let cena = s.cena();
+    let o = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
+        .unwrap();
+    let c = o.caixa;
+    assert!(c.min[2].abs() < 1e-6, "z mínimo = 0, mas é {}", c.min[2]);
+    assert!(
+        (c.min[0] - (obra.max[0] + 500.0)).abs() < 1e-6,
+        "ao lado da obra em X: {} contra {}",
+        c.min[0],
+        obra.max[0]
+    );
+    assert!((c.min[1] - obra.min[1]).abs() < 1e-6);
+    // Não invade a obra.
+    assert!(c.min[0] > obra.max[0]);
+}
+
+#[test]
+fn decoracao_em_projeto_vazio_tambem_assenta_no_piso() {
+    let mut s = Sessao::nova();
+    let d = s
+        .importar_decoracao(CUBO_CENTRADO_OBJ.as_bytes(), "centrado.obj", &SemRecursos)
+        .unwrap();
+    let cena = s.cena();
+    let o = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
+        .unwrap();
+    assert!(o.caixa.min[2].abs() < 1e-6);
+}
+
+#[test]
+fn importar_sai_do_contexto_do_movel() {
+    let mut s = sessao();
+    let (id, movel, _) = uma_chapa(&mut s);
+    s.duplo_clique(id);
+    assert_eq!(s.selecao().contexto(), Contexto::Movel(movel));
+    let d = s
+        .importar_decoracao(CUBO_OBJ.as_bytes(), "cubo.obj", &SemRecursos)
+        .unwrap();
+    assert_eq!(s.selecao().contexto(), Contexto::Raiz);
+    assert!(s.selecao().contem(Item::Decoracao(d)));
+    // Esc agora limpa a seleção (e não troca a decoração pelo móvel antigo).
+    s.tecla_esc();
+    assert!(s.selecao().e_vazia());
 }

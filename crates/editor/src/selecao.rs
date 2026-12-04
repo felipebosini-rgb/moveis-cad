@@ -101,6 +101,15 @@ impl Selecao {
         self.itens.clear();
     }
 
+    /// Seleciona só `item` e volta ao nível raiz (sai do contexto do móvel). É o que acontece
+    /// depois de importar uma decoração: um Esc em seguida limpa a seleção em vez de
+    /// trocá-la pelo móvel em que se estava.
+    pub fn selecionar_so(&mut self, item: Item) {
+        self.contexto = Contexto::Raiz;
+        self.itens.clear();
+        self.itens.insert(item);
+    }
+
     /// O item que um clique no objeto seleciona, no contexto atual.
     fn item_do_clique(&self, alvo: ReferenciaObjeto) -> Item {
         match (self.contexto, alvo) {

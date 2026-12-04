@@ -25,6 +25,7 @@ pub mod montagem;
 pub use camera::{CameraVista, Raio, projetar_com};
 pub use cena::{
     ANGULO_ARESTA_GRAUS, CenaVista, CenasImportadas, MalhaMundo, ObjetoVista, ReferenciaObjeto,
+    caixa_da_decoracao,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
 pub use matematica::{Caixa3, Mat4, V3};

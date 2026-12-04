@@ -479,3 +479,29 @@ fn importar_sai_do_contexto_do_movel() {
     s.tecla_esc();
     assert!(s.selecao().e_vazia());
 }
+
+#[test]
+fn eixo_y_para_cima_do_obj_vira_z_para_cima_com_objeto_assimetrico() {
+    // Caixa 100 (X) × 200 (Y) × 300 (Z) no OBJ, que é Y para cima: no mundo, a altura (Z)
+    // vale 200 e a profundidade (Y) vale 300.
+    let obj = "o caixa\n\
+v 0 0 0\nv 100 0 0\nv 100 200 0\nv 0 200 0\n\
+v 0 0 300\nv 100 0 300\nv 100 200 300\nv 0 200 300\n\
+f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+    let mut s = Sessao::nova();
+    let d = s
+        .importar_decoracao(obj.as_bytes(), "caixa.obj", &SemRecursos)
+        .unwrap();
+    let cena = s.cena();
+    let o = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
+        .unwrap();
+    let c = o.caixa;
+    let tam = |i: usize| c.max[i] - c.min[i];
+    assert!((tam(0) - 100.0).abs() < 1e-6, "X: {c:?}");
+    assert!((tam(1) - 300.0).abs() < 1e-6, "Y: {c:?}");
+    assert!((tam(2) - 200.0).abs() < 1e-6, "Z (altura): {c:?}");
+    assert!(c.min[2].abs() < 1e-6, "assentada no piso");
+}

@@ -287,3 +287,37 @@ fn dentro_usa_os_vertices_reais_e_nao_os_cantos_da_caixa_do_mundo() {
         s.selecao().itens().collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn cena_compoe_movel_girado_com_chapa_girada() {
+    let mut c = cenario();
+    let cena = c.sessao.cena();
+    let o = cena
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { chapa, .. } if chapa == c.fina))
+        .unwrap();
+    let proximo = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+    let (seno, cosseno) = 40f64.to_radians().sin_cos();
+    // Chapa de pé: (x, y, z) local vai para (x, -z, y) no móvel; o móvel gira 40° em Z.
+    // Ponta do comprimento (1000, 0, 0): (1000, 0, 0) no móvel.
+    let ponta = [1000.0 * cosseno, 1000.0 * seno, 0.0];
+    // Topo da largura (0, 600, 0): (0, 0, 600) no móvel (a rotação em Z não mexe em Z).
+    let topo = [0.0, 0.0, 600.0];
+    // Face de trás da espessura (0, 0, 18): (0, -18, 0) no móvel, depois girado.
+    let tras = [18.0 * seno, -18.0 * cosseno, 0.0];
+    for esperado in [ponta, topo, tras] {
+        assert!(
+            o.malha.posicoes.iter().any(|p| proximo(*p, esperado)),
+            "falta o vértice {esperado:?} em {:?}",
+            o.malha.posicoes
+        );
+    }
+    // E bate com aplicar uma transformação depois da outra, pela ordem móvel ∘ chapa.
+    let projeto = c.sessao.projeto();
+    let chapa = projeto.obter(c.fina).unwrap();
+    let movel = projeto.obter(c.movel).unwrap();
+    let local = [1000.0, 600.0, 18.0];
+    let esperado = movel.posicao.aplicar(chapa.posicao.aplicar(local));
+    assert!(o.malha.posicoes.iter().any(|p| proximo(*p, esperado)));
+}

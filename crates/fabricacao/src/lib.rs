@@ -10,8 +10,10 @@
 //! - [`verificacao`]: as travas `FB001`..`FB012` e as `CH` do pacote `chapas` num relatório só.
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
+//! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
 
+pub mod dxf;
 pub mod exportar;
 pub mod lista;
 pub mod peca;
@@ -22,6 +24,7 @@ pub mod verificacao;
 #[cfg(test)]
 mod testes_comuns;
 
+pub use dxf::{DxfDaPeca, SaidaDxf, dxf_da_peca, gerar_dxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
 };
@@ -32,8 +35,9 @@ pub use peca::{
     usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    ErroPerfil, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
-    perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
+    ErroPerfil, MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista,
+    VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
+    validar_nome_de_camada,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};

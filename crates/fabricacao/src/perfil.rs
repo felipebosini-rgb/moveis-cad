@@ -366,6 +366,38 @@ pub struct ConfigUsinagem {
     pub rasgo: FerramentaRasgo,
     /// Faces que a máquina usina; o resto vira operação de bancada.
     pub faces_usinadas: Vec<Face>,
+    /// Quando a máquina usina a peça em relação à coladeira de bordas: antes da fita (nesting
+    /// e a maioria dos CNC: a peça entra na máquina na medida de corte) ou depois (a peça já
+    /// tem a fita colada e entra na medida final). Ausente no JSON vale `antes_da_fita`.
+    #[serde(default)]
+    pub momento: MomentoDaUsinagem,
+    /// Em torno de que eixo a máquina vira a peça para usinar o verso (ver
+    /// [`crate::dxf`]): `largura` (padrão) vira como a página de um livro, em torno do eixo
+    /// da largura, e o comprimento se espelha; `comprimento` vira em torno do eixo do
+    /// comprimento, e a largura se espelha. Ausente no JSON vale `largura`.
+    #[serde(default = "virar_em_torno_da_largura")]
+    pub virar_em_torno_de: LadoDaPeca,
+}
+
+fn virar_em_torno_da_largura() -> LadoDaPeca {
+    LadoDaPeca::Largura
+}
+
+/// Momento em que a máquina usina a peça, em relação à colagem da fita de borda.
+///
+/// A profundidade de uma usinagem de borda é medida a partir da **face acabada** (com a
+/// fita). Antes da fita a peça é menor pela fita descontada, então a posição vai para
+/// coordenadas de corte e a profundidade desconta a fita daquela borda (o furo termina no
+/// mesmo ponto da peça pronta). Depois da fita vale tudo como no projeto: medida final,
+/// coordenadas finais e profundidade do projeto.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentoDaUsinagem {
+    /// Padrão: nesting e CNC de painel usinam a peça recém-cortada, sem fita.
+    #[default]
+    AntesDaFita,
+    /// Seccionadora, coladeira e só então a furadeira: a peça já vem com fita.
+    DepoisDaFita,
 }
 
 /// Versão do DXF escrito.
@@ -612,6 +644,12 @@ impl Perfil {
             if let Err(mensagem) = validar_modelo_de_camada(modelo, u.versao_dxf) {
                 erros.push(erro(&format!("usinagem.camadas.{campo}"), mensagem));
             }
+        }
+        if u.versao_dxf == VersaoDxf::R2000 && self.identificacao.saidas.dxf {
+            erros.push(erro(
+                "usinagem.versao_dxf",
+                "R2000 ainda não suportado: use R12 (o escritor de DXF só grava R12)",
+            ));
         }
         if u.brocas.iter().any(|b| *b <= Medida::ZERO) {
             erros.push(erro(
@@ -964,6 +1002,8 @@ fn usinagem_de_fabrica() -> ConfigUsinagem {
         aceita_furo_de_borda: false,
         rasgo: FerramentaRasgo::Fresa,
         faces_usinadas: vec![Face::Principal, Face::Verso],
+        momento: MomentoDaUsinagem::AntesDaFita,
+        virar_em_torno_de: LadoDaPeca::Largura,
     }
 }
 
@@ -1417,6 +1457,11 @@ mod testes {
             ["usinagem.camadas.furo_face", "usinagem.camadas.contorno"]
         );
         p.usinagem.versao_dxf = VersaoDxf::R2000;
+        // O escritor só grava R12: com o DXF ligado, R2000 é recusado com mensagem clara.
+        let erros = p.validar();
+        assert_eq!(campos(&erros), ["usinagem.versao_dxf"]);
+        assert!(erros[0].mensagem.contains("R2000 ainda não suportado"));
+        p.identificacao.saidas.dxf = false;
         assert!(p.validar().is_empty());
     }
 
@@ -1428,11 +1473,16 @@ mod testes {
         let lista = json["lista"].as_object_mut().unwrap();
         lista.remove("incluir_ferragens");
         lista.remove("textos");
+        let usinagem = json["usinagem"].as_object_mut().unwrap();
+        usinagem.remove("momento");
+        usinagem.remove("virar_em_torno_de");
         let lido: Perfil = serde_json::from_value(json).unwrap();
         assert_eq!(lido, p);
         assert!(lido.lista.incluir_ferragens);
         assert_eq!(lido.medidas.sobra_em, SobraEm::Sempre);
         assert_eq!(lido.lista.textos, TextosDaLista::default());
+        assert_eq!(lido.usinagem.momento, MomentoDaUsinagem::AntesDaFita);
+        assert_eq!(lido.usinagem.virar_em_torno_de, LadoDaPeca::Largura);
     }
 
     #[test]

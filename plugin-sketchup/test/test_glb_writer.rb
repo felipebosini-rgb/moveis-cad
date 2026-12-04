@@ -153,25 +153,25 @@ class TestGlbWriter < Minitest::Test
     scene = triangle_scene(node_extras: { 'kind' => 'component', 'persistent_id' => 7 })
     scene.asset_extras = { 'scope' => 'model' }
     json, = parse_glb(GlbWriter.new(scene).to_bytes)
-    asset = json['asset']['extras']['furniture_cad']
+    asset = json['asset']['extras']['axiordos_arq']
     assert_equal 1, asset['schema_version']
     assert_equal 'model', asset['scope']
-    assert_equal({ 'kind' => 'component', 'persistent_id' => 7 }, json['nodes'][0]['extras']['furniture_cad'])
+    assert_equal({ 'kind' => 'component', 'persistent_id' => 7 }, json['nodes'][0]['extras']['axiordos_arq'])
   end
 
   def test_extras_vazios_sao_omitidos
     json, = parse_glb(GlbWriter.new(triangle_scene).to_bytes)
     refute json['nodes'][0].key?('extras')
     refute json['meshes'][0]['primitives'][0].key?('extras')
-    assert_equal 1, json['asset']['extras']['furniture_cad']['schema_version']
+    assert_equal 1, json['asset']['extras']['axiordos_arq']['schema_version']
   end
 
   def test_extras_de_primitiva_e_material
     mats = [Material.new(name: 'A', extras: { 'name' => 'A', 'display_name' => 'A!' })]
     scene = triangle_scene(materials: mats, primitive_extras: { 'back_material' => 'B' })
     json, = parse_glb(GlbWriter.new(scene).to_bytes)
-    assert_equal({ 'back_material' => 'B' }, json['meshes'][0]['primitives'][0]['extras']['furniture_cad'])
-    assert_equal 'A!', json['materials'][0]['extras']['furniture_cad']['display_name']
+    assert_equal({ 'back_material' => 'B' }, json['meshes'][0]['primitives'][0]['extras']['axiordos_arq'])
+    assert_equal 'A!', json['materials'][0]['extras']['axiordos_arq']['display_name']
   end
 
   def test_matriz_identidade_omitida_e_translacao_gravada
@@ -302,7 +302,7 @@ class TestGlbWriter < Minitest::Test
     scene = triangle_scene(name: ruim, node_extras: { 'definition_name' => ruim, ruim => binario })
     json, = parse_glb(GlbWriter.new(scene).to_bytes)
     assert_equal "Madeira \uFFFD\uFFFDcarvalho", json['nodes'][0]['name']
-    extras = json['nodes'][0]['extras']['furniture_cad']
+    extras = json['nodes'][0]['extras']['axiordos_arq']
     assert_equal "Madeira \uFFFD\uFFFDcarvalho", extras['definition_name']
     assert_equal "Bin\uFFFDrio", extras["Madeira \uFFFD\uFFFDcarvalho"]
   end

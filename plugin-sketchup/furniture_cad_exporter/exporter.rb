@@ -18,7 +18,7 @@ module FurnitureCad
     # Não usa a interface do SketchUp. Devolve o resumo:
     # { nodes:, meshes:, triangles:, materials:, textures:, warnings: [...] }.
     def self.export(model, path)
-      tmp_dir = Dir.mktmpdir('furniture_cad', temp_base)
+      tmp_dir = Dir.mktmpdir('axiordos_arq', temp_base)
       begin
         scene = SceneReader.new(model, tmp_dir: tmp_dir).read
         raise NothingToExport, Strings.t(:nothing_to_export) if SceneReader.nothing_to_export?(scene)

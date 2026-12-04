@@ -28,8 +28,8 @@ class TestEndToEnd < Minitest::Test
 
     assert_equal({ nodes: 14, meshes: 6, triangles: 72, materials: 2, textures: 1, warnings: [] }, summary)
     json, bin = parse_glb(File.binread(@path))
-    assert_equal 1, json['asset']['extras']['furniture_cad']['schema_version']
-    assert_equal 'model', json['asset']['extras']['furniture_cad']['scope']
+    assert_equal 1, json['asset']['extras']['axiordos_arq']['schema_version']
+    assert_equal 'model', json['asset']['extras']['axiordos_arq']['scope']
     assert_equal 14, json['nodes'].size
     assert_equal 3, json['scenes'][0]['nodes'].size
     assert_equal 'image/png', json['images'][0]['mimeType']
@@ -138,6 +138,6 @@ class TestEndToEnd < Minitest::Test
     summary = Exporter.export(modelo, @path)
     assert_equal 6, summary[:nodes]
     json, = parse_glb(File.binread(@path))
-    assert_equal 'selection', json['asset']['extras']['furniture_cad']['scope']
+    assert_equal 'selection', json['asset']['extras']['axiordos_arq']['scope']
   end
 end

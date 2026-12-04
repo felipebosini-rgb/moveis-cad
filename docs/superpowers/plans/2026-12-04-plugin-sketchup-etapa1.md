@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Diretório do plugin: `plugin-sketchup/`. Todos os caminhos abaixo são relativos a ele.
-- Namespace Ruby: `FurnitureCad::SketchupExporter`. Chave dos extras: constante única `EXTRAS_KEY = 'furniture_cad'`. `SCHEMA_VERSION = 1`. Nome visível provisório em constante única `PRODUCT_NAME = 'CAD de Móveis'`.
+- Namespace Ruby: `FurnitureCad::SketchupExporter`. Chave dos extras: constante única `EXTRAS_KEY = 'axiordos_arq'`. `SCHEMA_VERSION = 1`. Nome visível provisório em constante única `PRODUCT_NAME = 'CAD de Móveis'`.
 - Sem dependências em tempo de execução além da stdlib e da API do SketchUp. Sem sintaxe exclusiva do Ruby 3 (sem pattern matching, sem `it`, sem endless methods, sem `Hash#except` obrigatório).
 - O plugin nunca altera o modelo: nenhuma chamada a `start_operation`, `entities.add_*`, `erase!`, `material=`, etc. Texturas são gravadas só em diretório temporário (`Dir.mktmpdir`), removido ao final.
 - Saída: um único `.glb`, glTF 2.0, texturas embutidas (PNG ou JPEG), metros, Y para cima, sem `extensionsRequired`. Deve passar no `gltf-validator` sem erros.
@@ -25,12 +25,12 @@
 
 ### Contrato dos extras (schema_version 1)
 
-Tudo sob `extras.furniture_cad`:
+Tudo sob `extras.axiordos_arq`:
 
-- `asset.extras.furniture_cad`: `schema_version` (1), `exporter_version` (string), `sketchup_version` (string), `model_units` (`"in"|"ft"|"mm"|"cm"|"m"`), `model_name` (string), `scope` (`"model"|"selection"`).
-- nó (`nodes[i].extras.furniture_cad`): `kind` (`"group"|"component"|"loose_geometry"`), `definition_name`, `instance_name`, `persistent_id` (inteiro), `tag` (nome da etiqueta), `bbox_mm` (`[x, y, z]`, tamanho da caixa envolvente local da definição nos eixos locais do SketchUp, em mm), `dynamic_attributes` (objeto com os pares escalares do dicionário `dynamic_attributes` da instância, mesclados sobre os da definição; omitido se vazio).
-- material (`materials[i].extras.furniture_cad`): `name` (nome interno), `display_name`, `texture_size_mm` (`[largura, altura]`, só com textura), `colorized` (bool, só com textura).
-- primitiva (`meshes[i].primitives[j].extras.furniture_cad`): `back_material` (nome do material do verso, quando existe e é diferente do da frente; senão omitido).
+- `asset.extras.axiordos_arq`: `schema_version` (1), `exporter_version` (string), `sketchup_version` (string), `model_units` (`"in"|"ft"|"mm"|"cm"|"m"`), `model_name` (string), `scope` (`"model"|"selection"`).
+- nó (`nodes[i].extras.axiordos_arq`): `kind` (`"group"|"component"|"loose_geometry"`), `definition_name`, `instance_name`, `persistent_id` (inteiro), `tag` (nome da etiqueta), `bbox_mm` (`[x, y, z]`, tamanho da caixa envolvente local da definição nos eixos locais do SketchUp, em mm), `dynamic_attributes` (objeto com os pares escalares do dicionário `dynamic_attributes` da instância, mesclados sobre os da definição; omitido se vazio).
+- material (`materials[i].extras.axiordos_arq`): `name` (nome interno), `display_name`, `texture_size_mm` (`[largura, altura]`, só com textura), `colorized` (bool, só com textura).
+- primitiva (`meshes[i].primitives[j].extras.axiordos_arq`): `back_material` (nome do material do verso, quando existe e é diferente do da frente; senão omitido).
 
 Etapas 2 e 3 (chapas, furos, rasgos, sentido do veio) acrescentam chaves sem quebrar estas; por isso nada fora desta lista entra agora.
 
@@ -116,7 +116,7 @@ Decisões do escritor: índices sempre `UNSIGNED_INT` (5125); cada accessor em s
   - material com textura PNG de 1x1 (bytes fixos no teste): `images[0].mimeType == 'image/png'`, bytes recuperados do BIN idênticos; `baseColorFactor == [1,1,1,1]`.
   - material com alfa 0.5 → `alphaMode == 'BLEND'`.
   - nome `"Armário “João” 🪚"` em nó e material: JSON reparseado devolve o mesmo texto; chunk JSON com `bytesize % 4 == 0`.
-  - extras: `asset.extras.furniture_cad.schema_version == 1`; nó com extras vazios não tem a chave `extras`.
+  - extras: `asset.extras.axiordos_arq.schema_version == 1`; nó com extras vazios não tem a chave `extras`.
   - nó com matriz identidade não tem `matrix`; com translação tem os 16 valores.
   - `write(path)`: arquivo final existe, `path + '.tmp'` não existe; se `to_bytes` levantar exceção, um arquivo pré-existente em `path` fica intacto.
 - [ ] **Step 5: Rodar, ver falhar, implementar `glb_writer.rb`, rodar até passar.**
@@ -194,7 +194,7 @@ Decisões:
 - `rake validate`: gera `dist/exemplo.glb` a partir de um modelo de dublês (armário simples: duas laterais, base, tampo, uma porta com textura, uma cópia espelhada) e roda `node tools/validate_glb.mjs dist/exemplo.glb`. O script usa `gltf-validator` (instalar com `npm install --no-save gltf-validator` dentro de `tools/`), imprime erros e avisos e sai com 1 se `issues.numErrors > 0`.
 - `README.md` em português: o que é, como instalar o `.rbz` (Extensões > Gerenciador de Extensões > Instalar extensão), como usar, o que é exportado e o que não é, como rodar testes, e uma lista "o que conferir no SketchUp de verdade" (ver abaixo).
 
-- [ ] **Step 1: Teste de ponta a ponta** em `test/test_end_to_end.rb`: `export(modelo_dublê, caminho)` grava um GLB reparseável cujo JSON tem `asset.extras.furniture_cad.schema_version == 1`, o número de nós esperado e o resumo com contagens corretas; modelo vazio levanta `NothingToExport` e não cria arquivo; o diretório temporário de texturas não existe mais depois da chamada.
+- [ ] **Step 1: Teste de ponta a ponta** em `test/test_end_to_end.rb`: `export(modelo_dublê, caminho)` grava um GLB reparseável cujo JSON tem `asset.extras.axiordos_arq.schema_version == 1`, o número de nós esperado e o resumo com contagens corretas; modelo vazio levanta `NothingToExport` e não cria arquivo; o diretório temporário de texturas não existe mais depois da chamada.
 - [ ] **Step 2: Rodar, ver falhar, implementar `export`, `strings.rb`, `main.rb`, o carregador e o ícone.** `main.rb` e o carregador devem poder ser carregados sob um teste que define dublês mínimos de `UI`, `SketchupExtension`, `Sketchup.register_extension` e `file_loaded?`, só para pegar erro de sintaxe e de nome (`test/test_loads.rb`).
 - [ ] **Step 3: `rake package`** e conferir com `unzip -l` que a estrutura do `.rbz` está certa.
 - [ ] **Step 4: `rake validate`**: zero erros do validador. Corrigir o que aparecer no escritor, com teste novo na Task 1 para cada erro.

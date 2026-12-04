@@ -4,7 +4,7 @@ module FurnitureCad
   module SketchupExporter
     # Cena neutra: objetos Ruby simples, sem nenhuma dependência do SketchUp.
     # Tudo aqui já está em metros, Y para cima. Os hashes `extras` guardam o
-    # conteúdo que vai sob `extras.furniture_cad` (o escritor cuida do invólucro).
+    # conteúdo que vai sob `extras.axiordos_arq` (o escritor cuida do invólucro).
 
     Scene = Struct.new(:nodes, :root_indices, :meshes, :materials, :textures,
                        :asset_extras, :warnings, keyword_init: true) do

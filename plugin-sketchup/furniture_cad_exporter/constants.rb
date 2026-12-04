@@ -3,7 +3,7 @@
 module FurnitureCad
   module SketchupExporter
     # Chave única sob a qual ficam todos os nossos dados em `extras`.
-    EXTRAS_KEY = 'furniture_cad'
+    EXTRAS_KEY = 'axiordos_arq'
     SCHEMA_VERSION = 1
     # Nome visível provisório do produto.
     PRODUCT_NAME = 'Axiordos Arq'

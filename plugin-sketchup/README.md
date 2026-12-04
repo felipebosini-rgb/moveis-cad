@@ -3,7 +3,7 @@
 Extensão Ruby para o SketchUp desktop com um botão que grava o modelo aberto
 (ou só a seleção) em **um único arquivo `.glb`** (glTF 2.0) com malhas,
 materiais, texturas, hierarquia de grupos e componentes, e os nossos dados
-extras em `extras.furniture_cad`. O arquivo é lido depois por um programa em
+extras em `extras.axiordos_arq`. O arquivo é lido depois por um programa em
 Rust. Esta etapa cuida da aparência e da estrutura; chapas, furos, rasgos e
 sentido do veio ficam para as etapas 2 e 3.
 
@@ -36,13 +36,13 @@ Menu **Extensões > Exportar para o Axiordos Arq** ou o botão da barra
 - Grupos e componentes como nós, com matriz de transformação preservada (espelhamento e escala não uniforme incluídos). Cópias da mesma definição compartilham a malha.
 - Materiais: cor (convertida de sRGB para linear), transparência e textura embutida (PNG ou JPEG). Formatos que o glTF não aceita (bmp, tif, tga) viram PNG.
 - Material herdado: face sem pintura dentro de componente pintado por fora recebe a cor do componente, em qualquer nível de aninhamento.
-- Material do verso: só o nome, e só quando é diferente da frente, em `extras.furniture_cad.back_material` da primitiva. O verso também herda o material do componente. Ele não entra na lista de materiais nem tem textura gravada.
+- Material do verso: só o nome, e só quando é diferente da frente, em `extras.axiordos_arq.back_material` da primitiva. O verso também herda o material do componente. Ele não entra na lista de materiais nem tem textura gravada.
 - Matriz que o glTF não aceita como `matrix` de nó (cisalhamento, por exemplo escala não uniforme aplicada depois de uma rotação): a transformação é embutida nos vértices de uma malha própria daquela instância, o nó fica sem matriz e a mesma transformação acumulada vale para toda a subárvore. Essas malhas não são compartilhadas entre cópias. Espelhamento e escala não uniforme "limpa" continuam como `matrix`.
 - Etiquetas: uma entidade só é exportada se a etiqueta e todas as pastas de etiquetas acima dela estão visíveis. O campo `tag` dos extras é o `layer.name` (a etiqueta padrão sai com o nome que o SketchUp der a ela).
 - Comprimentos de atributos dinâmicos (`Length`) saem como números em **polegadas**, sem conversão.
 - Só o que está visível: entidades ocultas ou em etiqueta (layer) desligada ficam de fora.
 - Faces soltas no nível de topo viram um nó "Geometria solta" (`kind: "loose_geometry"`).
-- Dados extras (`extras.furniture_cad`): ver o contrato abaixo.
+- Dados extras (`extras.axiordos_arq`): ver o contrato abaixo.
 
 ### Não é exportado
 
@@ -59,7 +59,14 @@ Texturas que o SketchUp não conseguir gravar saem só com a cor, com um aviso n
 
 ### Contrato dos extras (`schema_version` 1)
 
-Tudo sob `extras.furniture_cad` (constante `EXTRAS_KEY`):
+Tudo sob `extras.axiordos_arq` (constante `EXTRAS_KEY`):
+
+Regras para quem lê o arquivo:
+
+- Nó sem `matrix` vale como identidade.
+- Nó espelhado mantém a `matrix` com determinante negativo. Quem lê deve inverter a ordem dos vértices dos triângulos quando o determinante da matriz acumulada for negativo, como manda o glTF.
+- Nó cuja transformação original era cisalhada sai sem `matrix`, com a transformação já aplicada aos vértices (e o sentido dos triângulos já corrigido).
+
 
 | Onde | Chaves |
 | --- | --- |

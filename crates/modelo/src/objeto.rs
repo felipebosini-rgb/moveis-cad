@@ -11,6 +11,7 @@ use crate::apresentacao::{Cena, Desenho2D, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
+use crate::construcao::{Comodo, Forro, Nivel, Piso};
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
@@ -231,9 +232,13 @@ macro_rules! tabelas {
 }
 
 tabelas! {
+    Niveis, niveis, Nivel, "nível";
     Ambientes, ambientes, Ambiente, "ambiente";
     Paredes, paredes, Parede, "parede";
     Aberturas, aberturas, Abertura, "abertura";
+    Comodos, comodos, Comodo, "cômodo";
+    Pisos, pisos, Piso, "piso";
+    Forros, forros, Forro, "forro";
     Moveis, moveis, Movel, "móvel";
     Chapas, chapas, Chapa, "chapa";
     Ferragens, ferragens, FerragemAplicada, "ferragem";

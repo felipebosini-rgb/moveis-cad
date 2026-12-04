@@ -265,7 +265,8 @@ impl Tx<'_> {
 
     /// Remove o ambiente com tudo o que é dele: móveis (em cascata), paredes e as aberturas
     /// delas, objetos de malha e desenhos 2D do ambiente. As cenas que mostravam o ambiente
-    /// passam a mostrar o projeto inteiro (`ambiente = None`) em vez de serem apagadas.
+    /// passam a mostrar o projeto inteiro (`ambiente = None`) e os cômodos que apontavam
+    /// para ele ficam sem ambiente, em vez de serem apagados.
     pub fn remover_ambiente_em_cascata(&mut self, ambiente: Id<Ambiente>) -> Result<(), Erro> {
         self.existente(ambiente)?;
         let moveis: Vec<Id<Movel>> =
@@ -303,6 +304,12 @@ impl Tx<'_> {
             c.ambiente == Some(ambiente)
         });
         for id in cenas {
+            self.alterar(id, |c| c.ambiente = None)?;
+        }
+        let comodos = ids_onde(self.projeto.comodos().iter(), |c| {
+            c.ambiente == Some(ambiente)
+        });
+        for id in comodos {
             self.alterar(id, |c| c.ambiente = None)?;
         }
         self.remover(ambiente)?;

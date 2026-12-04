@@ -57,6 +57,7 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod construcao;
 mod erro;
 mod geometria;
 mod historico;
@@ -85,8 +86,12 @@ pub use catalogo::{
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
+pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
 pub use erro::{Erro, TipoEsperado};
-pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
+pub use geometria::{
+    DefeitoPoligono, PontoPlanta, TOLERANCIA_POLIGONO, TOLERANCIA_ROTACAO, Transformacao,
+    area_poligono, perimetro_poligono, poligono_simples,
+};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};

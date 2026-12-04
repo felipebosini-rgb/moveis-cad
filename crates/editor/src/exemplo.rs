@@ -57,6 +57,7 @@ pub fn projeto_de_exemplo() -> Projeto {
                     nome: "Cozinha".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
+                    nivel: None,
                     etiquetas: vec![],
                 });
                 Ok((mdf, fundo, frente, ambiente))

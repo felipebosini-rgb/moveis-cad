@@ -78,6 +78,42 @@ pub enum Erro {
         campo: String,
         valor: f64,
     },
+    /// Medida de obra (decimal, em mm) que precisa ser maior que zero (pé-direito, altura do
+    /// forro).
+    NumeroNaoPositivo {
+        objeto: IdQualquer,
+        campo: String,
+        valor: f64,
+    },
+    /// Contorno de polígono com menos de 3 pontos.
+    ContornoComPoucosPontos {
+        objeto: IdQualquer,
+        campo: String,
+        quantidade: usize,
+    },
+    /// Contorno com uma aresta de comprimento zero (dois pontos consecutivos iguais, contando
+    /// do último ao primeiro). `aresta` é o índice do ponto de partida dela.
+    ContornoComArestaZero {
+        objeto: IdQualquer,
+        campo: String,
+        aresta: usize,
+    },
+    /// Contorno que não é polígono simples: as arestas `a` e `b` (índices dos pontos de
+    /// partida) se cruzam, se tocam ou se sobrepõem.
+    ContornoComArestasQueSeTocam {
+        objeto: IdQualquer,
+        campo: String,
+        a: usize,
+        b: usize,
+    },
+    /// Contorno sem área (pontos alinhados).
+    ContornoSemArea { objeto: IdQualquer, campo: String },
+    /// Forro mais alto que o pé-direito efetivo do cômodo.
+    ForroAcimaDoPeDireito {
+        objeto: IdQualquer,
+        altura: f64,
+        pe_direito: f64,
+    },
     /// Lista que precisa ter pelo menos um elemento (tabela de quantidade, profundidades do
     /// tambor).
     TabelaVazia { objeto: IdQualquer, campo: String },
@@ -169,6 +205,11 @@ impl Erro {
             | Erro::NumeroInvalido { campo, .. }
             | Erro::MedidaNaoPositiva { campo, .. }
             | Erro::NumeroNegativo { campo, .. }
+            | Erro::NumeroNaoPositivo { campo, .. }
+            | Erro::ContornoComPoucosPontos { campo, .. }
+            | Erro::ContornoComArestaZero { campo, .. }
+            | Erro::ContornoComArestasQueSeTocam { campo, .. }
+            | Erro::ContornoSemArea { campo, .. }
             | Erro::TabelaVazia { campo, .. }
             | Erro::FaixasForaDeOrdem { campo, .. }
             | Erro::UltimaFaixaFechada { campo, .. }
@@ -244,6 +285,50 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "{objeto}: o campo {campo} não pode ser negativo ({valor} mm)"
+            ),
+            Erro::NumeroNaoPositivo {
+                objeto,
+                campo,
+                valor,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa ser maior que zero ({valor} mm)"
+            ),
+            Erro::ContornoComPoucosPontos {
+                objeto,
+                campo,
+                quantidade,
+            } => write!(
+                f,
+                "{objeto}: o contorno {campo} precisa de pelo menos 3 pontos (tem {quantidade})"
+            ),
+            Erro::ContornoComArestaZero {
+                objeto,
+                campo,
+                aresta,
+            } => write!(
+                f,
+                "{objeto}: no contorno {campo}, a aresta que sai do ponto {aresta} tem comprimento zero"
+            ),
+            Erro::ContornoComArestasQueSeTocam {
+                objeto,
+                campo,
+                a,
+                b,
+            } => write!(
+                f,
+                "{objeto}: o contorno {campo} não é um polígono simples: as arestas dos pontos {a} e {b} se cruzam, se tocam ou se sobrepõem"
+            ),
+            Erro::ContornoSemArea { objeto, campo } => {
+                write!(f, "{objeto}: o contorno {campo} não tem área")
+            }
+            Erro::ForroAcimaDoPeDireito {
+                objeto,
+                altura,
+                pe_direito,
+            } => write!(
+                f,
+                "{objeto}: a altura do forro ({altura} mm) passa do pé-direito do cômodo ({pe_direito} mm)"
             ),
             Erro::TabelaVazia { objeto, campo } => {
                 write!(f, "{objeto}: a tabela {campo} não pode ficar vazia")

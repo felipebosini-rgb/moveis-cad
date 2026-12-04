@@ -900,6 +900,26 @@ mod testes {
     }
 
     #[test]
+    fn fb007_so_avisa_do_que_a_lista_escreve() {
+        let mut c = cena();
+        ferragem_na_peca(&mut c);
+        let mut p = perfil();
+        p.identificacao.sistema_codigo_externo = Some("forn".into());
+        p.lista.fita_como = FitaComo::Codigo;
+        let tudo = com_codigo(&rodar(&c, &p), "FB007").len();
+        assert!(tudo >= 2, "material e ferragem avisam com a lista ligada");
+        // Lista sem as ferragens: só material (e fita); a ferragem não leva código.
+        p.lista.incluir_ferragens = false;
+        let r = rodar(&c, &p);
+        assert!(!com_codigo(&r, "FB007").is_empty());
+        assert!(com_codigo(&r, "FB007").iter().all(|v| v.ferragem.is_none()));
+        // Lista desligada: o código externo não é escrito em lugar nenhum, nada a avisar.
+        p.lista.incluir_ferragens = true;
+        p.identificacao.saidas.lista = false;
+        assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
+    }
+
+    #[test]
     fn fb007_confere_tambem_as_ferragens() {
         let mut c = cena();
         ferragem_na_peca(&mut c);

@@ -482,6 +482,18 @@ mod testes {
     }
 
     #[test]
+    fn prefixo_de_nome_reservado_conta_no_limite_da_pasta() {
+        // Obra "CON" + perfil e data longos: o `_` do prefixo não pode estourar o limite.
+        let longo = "x".repeat(200);
+        let nome = nome_da_pasta("CON", &longo, &longo);
+        assert!(nome.chars().count() <= TAMANHO_MAXIMO_DA_PASTA, "{nome}");
+        assert!(nome.starts_with("_CON-"), "{nome}");
+        // O próprio saneamento limitado também conta o `_`.
+        let s = sanear_nome_ate("CON", 3);
+        assert!(s.chars().count() <= 3, "{s}");
+    }
+
+    #[test]
     fn grava_sem_sobrescrever() {
         let raiz = pasta_de_teste("grava");
         let mut arquivos = BTreeMap::new();

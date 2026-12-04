@@ -2,14 +2,14 @@ Resumo da exportação
 Obra: Casa dos Silva
 Data: 2026-12-04
 Perfil: Lista OpenCutList (formato versão 1)
-SHA-256 do perfil: 189f486f67bfa3ac8e37f1dee1fe1551cf64ad53c2b44957fb90a325213bff32
+SHA-256 do perfil: 11a808bd5622581e2a2e8a503ebb4f1ec985b8f2cc8448872b6dcd1fca8e2631
 Versão do motor: 1
 
 Contagens
 Peças: 10
-Linhas da lista: 12
-Linhas do orçamento: 12
-Ferragens: 7 unidade(s) em 3 linha(s)
+Linhas da lista: 14
+Linhas do orçamento: 14
+Ferragens: 3 par, 7 un em 5 linha(s)
 
 Erros: 0
 
@@ -22,5 +22,5 @@ Informações: 0
 Saídas bloqueadas: nenhuma
 
 SHA-256 dos arquivos
-9ab6f5e644fd49710ff92081d57d2fe55c34e0534f5e3f5a28be50c5cd17951a  lista.csv
-4406467be9c28bd2f0b550e4770b8ddd0d7d69077578deaae0a0f2e5eb0a8c68  orcamento.csv
+e608dbe7831f46d5455832c8e374ad17935a8661d061f636cb672f02e2c5bc0e  lista.csv
+2ee559e61401ccc7899048ca8c2a26747c2308ab62a2b9c68db932e8761de884  orcamento.csv

@@ -29,8 +29,8 @@ fn ferragens_na_lista_do_fornecedor_sao_campo_do_perfil() {
     let e = comum::exemplo();
     let ligada = exportar(&e.projeto, &perfil(), DATA, &BTreeSet::new()).expect("exporta");
     let lista = texto(&ligada.arquivos["lista.csv"]);
-    // Padrão: as três ferragens do exemplo (minifix, dobradiça, puxador) saem na lista.
-    assert_eq!(linhas_com(&lista, ";Ferragem;").len(), 3, "{lista}");
+    // Padrão: as cinco linhas de ferragem do exemplo (minifix, dobradiça, puxador e duas corrediças de comprimentos diferentes) saem na lista.
+    assert_eq!(linhas_com(&lista, ";Ferragem;").len(), 5, "{lista}");
 
     let mut p = perfil();
     p.lista.incluir_ferragens = false;
@@ -40,7 +40,7 @@ fn ferragens_na_lista_do_fornecedor_sao_campo_do_perfil() {
     assert!(!lista.contains("Minifix"));
     // As peças continuam: só as linhas de ferragem saem.
     let antes = texto(&ligada.arquivos["lista.csv"]);
-    assert_eq!(lista.lines().count() + 3, antes.lines().count());
+    assert_eq!(lista.lines().count() + 5, antes.lines().count());
     // O resumo conta as linhas da lista sem as ferragens.
     let resumo = texto(&desligada.arquivos["resumo.txt"]);
     let resumo_ligado = texto(&ligada.arquivos["resumo.txt"]);
@@ -50,14 +50,14 @@ fn ferragens_na_lista_do_fornecedor_sao_campo_do_perfil() {
             .and_then(|n| n.parse().ok())
             .expect("linhas da lista")
     };
-    assert_eq!(n(&resumo) + 3, n(&resumo_ligado));
+    assert_eq!(n(&resumo) + 5, n(&resumo_ligado));
     // O orçamento é o contrato com o Marcenaria App: sempre leva as ferragens, igual nos dois.
     assert_eq!(
         desligada.arquivos["orcamento.csv"],
         ligada.arquivos["orcamento.csv"]
     );
     let orc = texto(&desligada.arquivos["orcamento.csv"]);
-    assert_eq!(linhas_com(&orc, ";Ferragem;").len(), 3, "{orc}");
+    assert_eq!(linhas_com(&orc, ";Ferragem;").len(), 5, "{orc}");
 }
 
 #[test]
@@ -85,20 +85,35 @@ fn textos_da_lista_sao_do_perfil_e_o_orcamento_mantem_o_contrato() {
     assert!(linhas_com(&lista, ";Tampo;")[0].contains(";2;"));
     assert!(linhas_com(&lista, ";Fundo;")[0].contains(";0;"));
     // Linhas de ferragem com o tipo do perfil.
-    assert_eq!(linhas_com(&lista, ";FER;").len(), 3, "{lista}");
+    assert_eq!(linhas_com(&lista, ";FER;").len(), 5, "{lista}");
     assert!(!lista.contains(";Ferragem;") && !lista.contains(";X;") && !lista.contains(";Chapa;"));
     // O padrão continua escrevendo o que o leitor do Marcenaria App conhece.
     let lista_padrao = texto(&padrao.arquivos["lista.csv"]);
     assert!(linhas_com(&lista_padrao, ";Porta;")[0].contains(";Comprimento;"));
-    assert_eq!(linhas_com(&lista_padrao, ";Ferragem;").len(), 3);
+    assert_eq!(linhas_com(&lista_padrao, ";Ferragem;").len(), 5);
     // O orçamento não muda com os textos do perfil.
     assert_eq!(
         x.arquivos["orcamento.csv"],
         padrao.arquivos["orcamento.csv"]
     );
     let orc = texto(&x.arquivos["orcamento.csv"]);
-    assert_eq!(linhas_com(&orc, ";Ferragem;").len(), 3);
+    assert_eq!(linhas_com(&orc, ";Ferragem;").len(), 5);
     assert!(orc.contains(";Comprimento;") && orc.contains(";Chapa;"));
+}
+
+#[test]
+fn numero_do_grupo_so_o_primeiro_e_campo_do_perfil() {
+    let e = comum::exemplo();
+    let todos = exportar(&e.projeto, &perfil(), DATA, &BTreeSet::new()).expect("exporta");
+    assert!(texto(&todos.arquivos["lista.csv"]).contains("A-01-04 A-01-05;Prateleira;2;"));
+    let mut p = perfil();
+    p.lista.numero_do_grupo = fabricacao::NumeroDoGrupo::Primeiro;
+    let x = exportar(&e.projeto, &p, DATA, &BTreeSet::new()).expect("exporta");
+    let lista = texto(&x.arquivos["lista.csv"]);
+    assert!(lista.contains("A-01-04;Prateleira;2;"), "{lista}");
+    assert!(!lista.contains("A-01-05"), "{lista}");
+    // O orçamento ignora o campo e continua escrevendo todos os números.
+    assert_eq!(x.arquivos["orcamento.csv"], todos.arquivos["orcamento.csv"]);
 }
 
 fn chapa_id(n: u128) -> Id<Chapa> {

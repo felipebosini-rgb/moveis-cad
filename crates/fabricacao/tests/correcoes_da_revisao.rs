@@ -79,6 +79,49 @@ fn fb009_nao_trava_lista_nem_orcamento() {
 }
 
 #[test]
+fn fornecedor_padrao_com_fb009_nao_gera_dxf_e_geradas_diz_o_que_saiu() {
+    let mut e = comum::exemplo();
+    com_ferragem_nao_conferida(&mut e);
+    // "Fornecedor padrão (OpenCutList + DXF genérico)": lista, orçamento, etiquetas, DXF, plano.
+    let padrao = perfis_de_fabrica().remove(2);
+    assert!(padrao.identificacao.saidas.dxf);
+    let x = exportar(&e.projeto, &padrao, DATA, &BTreeSet::new())
+        .unwrap_or_else(|erro| panic!("FB009 travou a exportação: {erro:?}"));
+    // FB009 bloqueia a usinagem: nenhum DXF sai, mesmo com o DXF ligado no perfil.
+    assert!(
+        x.arquivos.keys().all(|k| !k.starts_with("dxf/")),
+        "{:?}",
+        x.arquivos.keys().collect::<Vec<_>>()
+    );
+    assert!(!x.geradas.dxf);
+    // O que não depende de usinagem saiu e está em `geradas`.
+    assert!(x.geradas.lista && x.geradas.orcamento);
+    assert!(x.arquivos.contains_key("lista.csv") && x.arquivos.contains_key("orcamento.csv"));
+    // O resumo só chama de bloqueada a saída ligada (o DXF; nunca uma desligada).
+    let resumo = texto(&x.arquivos["resumo.txt"]);
+    let linha = resumo
+        .lines()
+        .find(|l| l.starts_with("Saídas bloqueadas"))
+        .expect("linha");
+    assert!(linha.to_lowercase().contains("dxf"), "{linha}");
+}
+
+#[test]
+fn saida_desligada_nao_aparece_como_bloqueada_no_resumo() {
+    let mut e = comum::exemplo();
+    com_ferragem_nao_conferida(&mut e);
+    // Perfil 1 ("Lista OpenCutList") não liga o DXF: FB009 não bloqueia nada que o perfil use.
+    let x = exportar(&e.projeto, &perfil(), DATA, &BTreeSet::new()).expect("exporta");
+    let resumo = texto(&x.arquivos["resumo.txt"]);
+    let linha = resumo
+        .lines()
+        .find(|l| l.starts_with("Saídas bloqueadas"))
+        .expect("linha");
+    assert!(!linha.to_lowercase().contains("dxf"), "{linha}");
+    assert!(x.geradas.lista && x.geradas.orcamento && !x.geradas.dxf);
+}
+
+#[test]
 fn fb004_e_fb005_tambem_so_bloqueiam_a_usinagem() {
     let e = comum::exemplo();
     let mut p = perfil();

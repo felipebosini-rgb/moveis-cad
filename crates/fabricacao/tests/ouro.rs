@@ -20,7 +20,7 @@ const DATA: &str = "2026-12-04";
 /// Este arquivo é copiado para marcenaria-app/tools/fixtures/axiordos-orcamento.csv e lido por
 /// tools/teste-contrato-axiordos.js; se mudar, atualize lá também.
 const SHA256_DO_ORCAMENTO: &str =
-    "4406467be9c28bd2f0b550e4770b8ddd0d7d69077578deaae0a0f2e5eb0a8c68";
+    "2ee559e61401ccc7899048ca8c2a26747c2308ab62a2b9c68db932e8761de884";
 
 fn perfil_opencutlist() -> Perfil {
     let p = perfis_de_fabrica().remove(0);
@@ -116,8 +116,8 @@ fn lista_segue_o_perfil() {
     let lista = &e.arquivos["lista.csv"];
     assert_ne!(&lista[..3], &[0xEF, 0xBB, 0xBF], "sem BOM");
     let l = linhas(lista);
-    // cabeçalho + 10 peças (sem agrupar) + 3 ferragens + linha vazia depois do último CRLF
-    assert_eq!(l.len(), 1 + 10 + 3 + 1);
+    // cabeçalho + 10 peças (sem agrupar) + 5 ferragens + linha vazia depois do último CRLF
+    assert_eq!(l.len(), 1 + 10 + 5 + 1);
     assert!(l[0].starts_with("Número\tNome\tQuantidade\t"));
     let base: Vec<&str> = l
         .iter()

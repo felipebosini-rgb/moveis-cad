@@ -179,6 +179,7 @@ fn numerar_moveis_sem_numero_e_deterministico() {
             tx.inserir_com_id(
                 id(500),
                 Ambiente {
+                    nivel: None,
                     nome: "Quarto".into(),
                     pe_direito: 2600.0,
                     ordem: 0,

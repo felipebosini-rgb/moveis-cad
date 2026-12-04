@@ -1967,6 +1967,7 @@ mod sondas {
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
+                    nivel: None,
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
@@ -2091,6 +2092,7 @@ mod sondas {
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
+                    nivel: None,
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {

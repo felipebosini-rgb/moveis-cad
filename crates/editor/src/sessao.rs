@@ -1012,6 +1012,7 @@ impl Sessao {
                         nome: "Ambiente 1".into(),
                         pe_direito: 2700.0,
                         ordem: 0,
+                        nivel: None,
                         etiquetas: vec![],
                     }),
                 };

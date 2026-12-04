@@ -113,7 +113,7 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq`) e nunca é regravado.
+//! `tests/dados/` (`exemplo-v1.axarq`, `exemplo-v2.axarq`) e nunca é regravado.
 //!
 //! # Recursos
 //!

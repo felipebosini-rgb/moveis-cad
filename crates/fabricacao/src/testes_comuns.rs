@@ -109,6 +109,7 @@ pub fn cena() -> Cena {
                 conferido_em: None,
             });
             let ambiente = tx.inserir(Ambiente {
+                nivel: None,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 0,

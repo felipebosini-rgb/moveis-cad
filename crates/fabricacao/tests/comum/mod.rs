@@ -180,12 +180,14 @@ pub fn exemplo() -> Exemplo {
             });
 
             let cozinha = tx.inserir(Ambiente {
+                nivel: None,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 0,
                 etiquetas: vec![],
             });
             let quarto = tx.inserir(Ambiente {
+                nivel: None,
                 nome: "Quarto".into(),
                 pe_direito: 2600.0,
                 ordem: 1,

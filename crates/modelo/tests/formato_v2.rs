@@ -1,8 +1,8 @@
-//! Os arquivos de exemplo da versão 1 do formato (projeto e registro) continuam abrindo, são
+//! Os arquivos de exemplo da versão 2 do formato (projeto e registro) continuam abrindo, são
 //! iguais ao esperado e cobrem toda variante gravável de todo enum.
 //!
 //! Para regravar os arquivos (só ao criar uma versão nova do formato, nunca para "consertar"
-//! este teste): `GRAVAR_EXEMPLO=1 cargo test -p modelo --test formato_v1 -- --ignored`.
+//! este teste): `GRAVAR_EXEMPLO=1 cargo test -p modelo --test formato_v2 -- --ignored`.
 
 mod comum;
 
@@ -21,15 +21,15 @@ fn caminho(nome: &str) -> PathBuf {
 }
 
 fn ler(nome: &str) -> String {
-    std::fs::read_to_string(caminho(nome)).expect("arquivo de exemplo v1")
+    std::fs::read_to_string(caminho(nome)).expect("arquivo de exemplo v2")
 }
 
 #[test]
-fn exemplo_v1_abre_e_e_igual_ao_esperado() {
-    let texto = ler("projeto-v1.json");
-    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v1 abre");
+fn exemplo_v2_abre_e_e_igual_ao_esperado() {
+    let texto = ler("projeto-v2.json");
+    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v2 abre");
     assert_eq!(lido, exemplo_completo());
-    assert_eq!(lido.meta().versao_formato, 1);
+    assert_eq!(lido.meta().versao_formato, 2);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
@@ -38,16 +38,16 @@ fn exemplo_v1_abre_e_e_igual_ao_esperado() {
 }
 
 #[test]
-fn registro_v1_abre_e_e_igual_ao_esperado() {
-    let texto = ler("registro-v1.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v1 abre");
+fn registro_v2_abre_e_e_igual_ao_esperado() {
+    let texto = ler("registro-v2.json");
+    let lido: Registro = serde_json::from_str(&texto).expect("o registro v2 abre");
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
-    let mut p: Projeto = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+    let mut p: Projeto = serde_json::from_str(&ler("projeto-v2.json")).unwrap();
     p.aplicar(&lido).unwrap();
     assert_ne!(p, exemplo_completo());
     p.aplicar(&lido.inverso()).unwrap();
@@ -56,20 +56,31 @@ fn registro_v1_abre_e_e_igual_ao_esperado() {
 
 #[test]
 fn versao_diferente_e_recusada() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
-    v["meta"]["versao_formato"] = serde_json::json!(2);
+    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v2.json")).unwrap();
+    v["meta"]["versao_formato"] = serde_json::json!(1);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 2 diferente da que este programa abre (1)"),
+        erro.starts_with("versão do formato 1 diferente da que este programa abre (2)"),
         "{erro}"
     );
 }
 
+/// O exemplo da versão 1 continua guardado (quem o abre é a conversão do pacote `arquivo`),
+/// mas o modelo, que só lê a versão atual, o recusa: faltam as tabelas novas.
+#[test]
+fn exemplo_v1_antigo_e_recusado_pelo_modelo() {
+    let texto = std::fs::read_to_string(caminho("projeto-v1.json")).expect("exemplo v1 guardado");
+    let erro = serde_json::from_str::<Projeto>(&texto)
+        .unwrap_err()
+        .to_string();
+    assert!(erro.starts_with("missing field"), "{erro}");
+}
+
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v2.json")).unwrap();
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -170,8 +181,8 @@ fn conferir<T: Serialize + std::fmt::Debug>(
 }
 
 #[test]
-fn exemplo_v1_tem_todas_as_variantes() {
-    let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+fn exemplo_v2_tem_todas_as_variantes() {
+    let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v2.json")).unwrap();
     let a = assinaturas(&projeto);
     let m = Medida::ZERO;
     let ch = || Chave::nova(0, Papel::Base, 0);
@@ -556,6 +567,21 @@ fn exemplo_v1_tem_todas_as_variantes() {
     conferir(
         &a,
         &mut falta,
+        &[
+            "paredes.fase",
+            "aberturas.fase",
+            "pisos.fase",
+            "forros.fase",
+        ],
+        variantes![Fase:
+            Fase::Existente => Fase::Existente,
+            Fase::Demolir => Fase::Demolir,
+            Fase::Construir => Fase::Construir,
+        ],
+    );
+    conferir(
+        &a,
+        &mut falta,
         &["aberturas.tipo"],
         variantes![TipoAbertura:
             TipoAbertura::Porta => TipoAbertura::Porta,
@@ -622,7 +648,7 @@ fn exemplo_v1_tem_todas_as_variantes() {
     );
 
     // O registro de exemplo: uma alteração de cada tabela e dos dados gerais.
-    let registro: serde_json::Value = serde_json::from_str(&ler("registro-v1.json")).unwrap();
+    let registro: serde_json::Value = serde_json::from_str(&ler("registro-v2.json")).unwrap();
     let r = assinaturas(&registro);
     conferir(
         &r,
@@ -630,9 +656,13 @@ fn exemplo_v1_tem_todas_as_variantes() {
         &["alteracoes"],
         variantes![NomeTabela:
             NomeTabela::Meta => NomeTabela::Meta,
+            NomeTabela::Niveis => NomeTabela::Niveis,
             NomeTabela::Ambientes => NomeTabela::Ambientes,
             NomeTabela::Paredes => NomeTabela::Paredes,
             NomeTabela::Aberturas => NomeTabela::Aberturas,
+            NomeTabela::Comodos => NomeTabela::Comodos,
+            NomeTabela::Pisos => NomeTabela::Pisos,
+            NomeTabela::Forros => NomeTabela::Forros,
             NomeTabela::Moveis => NomeTabela::Moveis,
             NomeTabela::Chapas => NomeTabela::Chapas,
             NomeTabela::Ferragens => NomeTabela::Ferragens,
@@ -652,7 +682,7 @@ fn exemplo_v1_tem_todas_as_variantes() {
 
     assert!(
         falta.is_empty(),
-        "variantes que faltam no exemplo v1:\n{}",
+        "variantes que faltam no exemplo v2:\n{}",
         falta.join("\n")
     );
 }
@@ -673,14 +703,14 @@ fn conferidor_acusa_variante_que_falta() {
 
 #[test]
 #[ignore = "regrava os arquivos de exemplo; usar só ao criar versão nova do formato"]
-fn gravar_exemplo_v1() {
+fn gravar_exemplo_v2() {
     if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
         return;
     }
     let mut texto = serde_json::to_string_pretty(&exemplo_completo()).unwrap();
     texto.push('\n');
-    std::fs::write(caminho("projeto-v1.json"), texto).unwrap();
+    std::fs::write(caminho("projeto-v2.json"), texto).unwrap();
     let mut texto = serde_json::to_string_pretty(&registro_completo()).unwrap();
     texto.push('\n');
-    std::fs::write(caminho("registro-v1.json"), texto).unwrap();
+    std::fs::write(caminho("registro-v2.json"), texto).unwrap();
 }

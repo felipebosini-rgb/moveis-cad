@@ -559,6 +559,7 @@ impl Cenario {
                     nome: "Cozinha".into(),
                     pe_direito: 2600.0,
                     ordem: 1,
+                    nivel: None,
                     etiquetas: vec![],
                 },
             )?;

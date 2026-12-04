@@ -1,0 +1,27 @@
+name: wasm
+
+# Os núcleos (modelo, chapas, importador, vista3d, editor) não podem depender de nada do
+# sistema: este fluxo confere que eles compilam para o navegador.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  nucleos-em-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala o Rust estável com o alvo wasm32
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Confere os núcleos no alvo wasm32
+        run: cargo check --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor

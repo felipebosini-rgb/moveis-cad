@@ -7,3 +7,5 @@ publish = false
 description = "Importador de modelos 3D do Axiordos Arq: sugere quais peças são chapas (painéis de MDF) a partir de malhas de triângulos."
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

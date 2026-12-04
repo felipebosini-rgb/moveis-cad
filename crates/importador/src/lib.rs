@@ -4,10 +4,13 @@
 //! malhas de triângulos. Este pacote sugere ao usuário quais peças são chapas
 //! (painéis de MDF), já com as medidas.
 //!
-//! Por enquanto só existe a função pura de medição, em [`candidatas`]. Leitura
-//! de arquivos e interface ficam para etapas posteriores.
+//! Hoje o pacote tem duas partes: a função pura de medição, em [`candidatas`], e a
+//! leitura de arquivos glTF binários (`.glb`), em [`gltf`], que devolve a cena com a
+//! medição de chapa por nó. Outros formatos (OBJ, Collada...), buffers externos e
+//! interface ficam para etapas posteriores.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod candidatas;
+pub mod gltf;

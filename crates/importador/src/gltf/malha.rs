@@ -1,0 +1,221 @@
+//! Das primitivas do glTF aos triângulos de cada malha.
+
+use super::acessor::{Componente, Dados, Leitor};
+use super::erro::ErroGltf;
+use super::json::PrimitivaJson;
+use super::{Limites, Malha};
+use crate::candidatas::Triangulo;
+
+/// Modo de desenho da primitiva que vira triângulos.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Modo {
+    Triangulos,
+    Faixa,
+    Leque,
+}
+
+/// Lê todas as malhas do arquivo (uma vez cada), respeitando o limite de triângulos.
+pub(super) fn ler_malhas(dados: &Dados<'_>, limites: &Limites) -> Result<Vec<Malha>, ErroGltf> {
+    let mut lidos = 0usize;
+    let mut malhas = Vec::with_capacity(dados.raiz.meshes.len());
+    for (m, malha) in dados.raiz.meshes.iter().enumerate() {
+        let mut triangulos = Vec::new();
+        for (p, primitiva) in malha.primitives.iter().enumerate() {
+            let onde = format!("primitiva {p} da malha {m}");
+            ler_primitiva(
+                dados,
+                primitiva,
+                &onde,
+                limites,
+                &mut lidos,
+                &mut triangulos,
+            )?;
+        }
+        malhas.push(Malha {
+            nome: malha.name.clone(),
+            triangulos,
+            extras: malha.extras.clone(),
+        });
+    }
+    Ok(malhas)
+}
+
+fn ler_primitiva(
+    dados: &Dados<'_>,
+    primitiva: &PrimitivaJson,
+    onde: &str,
+    limites: &Limites,
+    lidos: &mut usize,
+    saida: &mut Vec<Triangulo>,
+) -> Result<(), ErroGltf> {
+    let modo = match primitiva.mode.unwrap_or(4) {
+        0..=3 => return Ok(()), // pontos e linhas não viram triângulos
+        4 => Modo::Triangulos,
+        5 => Modo::Faixa,
+        6 => Modo::Leque,
+        outro => {
+            return Err(ErroGltf::DadoInvalido {
+                onde: onde.to_string(),
+                motivo: format!("o modo de desenho {outro} não existe"),
+            });
+        }
+    };
+    let Some(&indice_posicao) = primitiva.attributes.get("POSITION") else {
+        return Ok(()); // sem posições não há o que desenhar
+    };
+
+    let posicoes = Leitor::abrir(dados, indice_posicao)?;
+    if posicoes.tipo != Componente::F32 || posicoes.componentes != 3 {
+        return Err(acessor_invalido(
+            indice_posicao,
+            "POSITION deve ser FLOAT VEC3",
+        ));
+    }
+    // UVs só servem para o veio da textura: só entram quando o material da primitiva
+    // tem textura de cor base, do `TEXCOORD_n` pedido por ela, e sem transformação que
+    // mude a direção de U.
+    let textura = primitiva
+        .material
+        .and_then(|m| dados.raiz.materials.get(m))
+        .and_then(|m| m.pbr_metallic_roughness.as_ref())
+        .and_then(|p| p.base_color_texture.as_ref())
+        .filter(|t| t.uvs_sao_confiaveis());
+    let uvs = match textura.and_then(|t| {
+        primitiva
+            .attributes
+            .get(&format!("TEXCOORD_{}", t.tex_coord))
+    }) {
+        Some(&indice) => Some(abrir_uvs(dados, indice, posicoes.contagem)?),
+        None => None,
+    };
+    let indices = match primitiva.indices {
+        Some(indice) => {
+            let leitor = Leitor::abrir(dados, indice)?;
+            let tipo_valido = matches!(
+                leitor.tipo,
+                Componente::U8 | Componente::U16 | Componente::U32
+            );
+            if leitor.normalizado {
+                return Err(acessor_invalido(
+                    indice,
+                    "índices não podem ser normalizados",
+                ));
+            }
+            if leitor.componentes != 1 || !tipo_valido {
+                return Err(acessor_invalido(
+                    indice,
+                    "os índices devem ser SCALAR de u8, u16 ou u32",
+                ));
+            }
+            Some(leitor)
+        }
+        None => None,
+    };
+
+    let vertices = indices.as_ref().map_or(posicoes.contagem, |i| i.contagem);
+    let quantos = match modo {
+        Modo::Triangulos => vertices / 3,
+        Modo::Faixa | Modo::Leque => vertices.saturating_sub(2),
+    };
+    // Confere o limite antes de gerar qualquer triângulo: a contagem pode ser enorme
+    // (acessores esparsos sem bufferView não têm bytes que a limitem).
+    let total = lidos.saturating_add(quantos);
+    if total > limites.max_triangulos_lidos {
+        return Err(ErroGltf::LimiteExcedido {
+            limite: "o número de triângulos lidos",
+            valor: total as u64,
+            maximo: limites.max_triangulos_lidos as u64,
+        });
+    }
+    *lidos = total;
+
+    let vertice = |k: usize| -> Result<usize, ErroGltf> {
+        let indice = match &indices {
+            Some(leitor) => leitor.ler(k)?[0] as usize,
+            None => k,
+        };
+        if indice >= posicoes.contagem {
+            return Err(ErroGltf::IndiceForaDoIntervalo {
+                o_que: "vértice",
+                indice,
+                total: posicoes.contagem,
+            });
+        }
+        Ok(indice)
+    };
+    let ponto = |v: usize| -> Result<[f64; 3], ErroGltf> {
+        let p = posicoes.ler(v)?;
+        Ok([p[0], p[1], p[2]])
+    };
+
+    for i in 0..quantos {
+        // Posição (na lista de vértices) dos três cantos do triângulo `i`.
+        let cantos = match modo {
+            Modo::Triangulos => [3 * i, 3 * i + 1, 3 * i + 2],
+            // Na faixa, os triângulos ímpares invertem os dois últimos vértices
+            // para manter o sentido.
+            Modo::Faixa if i % 2 == 0 => [i, i + 1, i + 2],
+            Modo::Faixa => [i, i + 2, i + 1],
+            Modo::Leque => [0, i + 1, i + 2],
+        };
+        let v = [
+            vertice(cantos[0])?,
+            vertice(cantos[1])?,
+            vertice(cantos[2])?,
+        ];
+        let uvs_do_triangulo = match &uvs {
+            Some(leitor) => {
+                let uv = |k: usize| -> Result<[f64; 2], ErroGltf> {
+                    let e = leitor.ler(v[k])?;
+                    Ok([e[0], e[1]])
+                };
+                Some([uv(0)?, uv(1)?, uv(2)?])
+            }
+            None => None,
+        };
+        saida.push(Triangulo {
+            posicoes: [ponto(v[0])?, ponto(v[1])?, ponto(v[2])?],
+            uvs: uvs_do_triangulo,
+            material: primitiva.material,
+        });
+    }
+    Ok(())
+}
+
+fn acessor_invalido(acessor: usize, motivo: &str) -> ErroGltf {
+    ErroGltf::AcessorInvalido {
+        acessor,
+        motivo: motivo.to_string(),
+    }
+}
+
+/// Abre `TEXCOORD_0`: FLOAT VEC2, ou u8/u16 normalizado VEC2, com um elemento por vértice.
+fn abrir_uvs<'a>(
+    dados: &Dados<'a>,
+    indice: usize,
+    vertices: usize,
+) -> Result<Leitor<'a>, ErroGltf> {
+    let leitor = Leitor::abrir(dados, indice)?;
+    let formato_valido = leitor.componentes == 2
+        && match leitor.tipo {
+            Componente::F32 => true,
+            Componente::U8 | Componente::U16 => leitor.normalizado,
+            _ => false,
+        };
+    if !formato_valido {
+        return Err(acessor_invalido(
+            indice,
+            "as coordenadas de textura devem ser FLOAT VEC2 ou u8/u16 VEC2 normalizado",
+        ));
+    }
+    if leitor.contagem != vertices {
+        return Err(acessor_invalido(
+            indice,
+            &format!(
+                "as coordenadas de textura têm {} elementos, mas POSITION tem {vertices}",
+                leitor.contagem
+            ),
+        ));
+    }
+    Ok(leitor)
+}

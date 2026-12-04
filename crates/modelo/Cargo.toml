@@ -13,3 +13,8 @@ serde.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 proptest.workspace = true
+
+# No navegador (wasm32-unknown-unknown) o uuid precisa de uma fonte de aleatoriedade.
+# Só vale para esse alvo; no sistema nativo nada muda.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+uuid = { workspace = true, features = ["js"] }

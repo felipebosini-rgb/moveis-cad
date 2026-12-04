@@ -1,0 +1,219 @@
+//! Montagem dos vértices que vão para a GPU, sem tocar na GPU (por isso é testável sempre).
+//!
+//! Tudo é convertido de `f64` do mundo para `f32` **relativo a uma origem** (ver
+//! [`crate::matematica::relativo_f32`]). Os triângulos saem sem índice (três vértices por
+//! triângulo, com a normal da face), o que dá sombreado por face e um id por vértice.
+
+use crate::cena::CenaVista;
+use crate::matematica::{V3, distancia, relativo_f32};
+
+/// Vértice de triângulo: posição relativa, normal da face, cor RGBA (sRGB, 0..255) e id.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertice {
+    pub posicao: [f32; 3],
+    pub normal: [f32; 3],
+    pub cor: [u8; 4],
+    pub id: u32,
+}
+
+/// Vértice de linha: posição relativa e cor RGBA.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct VerticeLinha {
+    pub posicao: [f32; 3],
+    pub cor: [u8; 4],
+}
+
+/// Cor padrão das arestas da cena.
+pub const COR_ARESTA: [u8; 4] = [38, 38, 46, 255];
+
+/// Uma linha de anotação (medida, guia) em coordenadas do mundo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Linha3d {
+    pub a: V3,
+    pub b: V3,
+    pub cor: [u8; 4],
+}
+
+/// Triângulos da cena, relativos a `origem`.
+pub fn montar_vertices(cena: &CenaVista, origem: V3) -> Vec<Vertice> {
+    let total: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
+    let mut v = Vec::with_capacity(total * 3);
+    for o in &cena.objetos {
+        for (i, t) in o.malha.triangulos.iter().enumerate() {
+            let n = o.malha.normal_do_triangulo(i);
+            let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
+            for k in t {
+                v.push(Vertice {
+                    posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
+                    normal,
+                    cor: o.malha.cores[i],
+                    id: o.id,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`.
+pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
+    let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
+    let mut v = Vec::with_capacity(total * 2);
+    for o in &cena.objetos {
+        for a in &o.malha.arestas {
+            for k in a {
+                v.push(VerticeLinha {
+                    posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
+                    cor: COR_ARESTA,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// Linhas de anotação como pares de vértices, relativas a `origem`.
+pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3) -> Vec<VerticeLinha> {
+    let mut v = Vec::with_capacity(linhas.len() * 2);
+    for l in linhas {
+        for p in [l.a, l.b] {
+            v.push(VerticeLinha {
+                posicao: relativo_f32(p, origem),
+                cor: l.cor,
+            });
+        }
+    }
+    v
+}
+
+/// Distância mínima (mm) do alvo à origem da malha a partir da qual a malha pode ser refeita.
+/// O limite real é `max(DISTANCIA_MAXIMA_ORIGEM, 0,5 · distância olho-alvo)`: a precisão em
+/// `f32` que importa é **relativa à distância de visão**, e com a câmera a 30 m do alvo a
+/// órbita desloca o olho vários metros a cada poucos graus (refazer a malha a cada passo
+/// travaria com decorações grandes). Com valores até alguns metros o erro fica abaixo de
+/// 0,001 mm.
+pub const DISTANCIA_MAXIMA_ORIGEM: f64 = 5_000.0;
+
+/// A origem preferida para uma câmera: o **alvo** (o que se olha), não o olho: o olho anda
+/// muito mais que o alvo ao orbitar.
+pub fn origem_para(camera: &crate::CameraVista) -> V3 {
+    camera.alvo
+}
+
+/// Se a origem atual já está longe demais do alvo para a precisão em `f32`: mais que
+/// `max(5 m, 0,5 · distância olho-alvo)`.
+pub fn origem_precisa_mudar(origem: V3, camera: &crate::CameraVista) -> bool {
+    let limite = DISTANCIA_MAXIMA_ORIGEM.max(0.5 * distancia(camera.olho, camera.alvo));
+    distancia(origem, camera.alvo) > limite
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::cena::{MalhaMundo, ReferenciaObjeto};
+    use modelo::{Id, Transformacao};
+
+    fn cena_com_caixa(deslocamento: V3) -> CenaVista {
+        let t = Transformacao::translacao(deslocamento[0], deslocamento[1], deslocamento[2]);
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "caixa".into(),
+            MalhaMundo::caixa_orientada(&t, 100.0, 50.0, 18.0, [10, 20, 30, 255]),
+        );
+        c
+    }
+
+    #[test]
+    fn vertices_e_arestas_tem_as_contagens_certas() {
+        let c = cena_com_caixa([0.0; 3]);
+        assert_eq!(montar_vertices(&c, [0.0; 3]).len(), 36);
+        assert_eq!(montar_arestas(&c, [0.0; 3]).len(), 24);
+        let v = montar_vertices(&c, [0.0; 3]);
+        assert!(v.iter().all(|x| x.id == 1 && x.cor == [10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn vertices_longe_da_origem_ficam_precisos_quando_relativos() {
+        let longe = [40_000_000.0, 25_000_000.0, 0.0];
+        let c = cena_com_caixa(longe);
+        let v = montar_vertices(&c, longe);
+        let max = v
+            .iter()
+            .flat_map(|x| x.posicao)
+            .fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(max <= 100.0 + 1e-3);
+        // Medida exata: a diferença entre dois vértices de x = 0 e x = 100.
+        let xs: Vec<f32> = v.iter().map(|x| x.posicao[0]).collect();
+        let (mn, mx) = xs
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert_eq!(mx - mn, 100.0);
+    }
+
+    #[test]
+    fn normais_sao_unitarias() {
+        let c = cena_com_caixa([0.0; 3]);
+        for v in montar_vertices(&c, [0.0; 3]) {
+            let n = v.normal;
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn anotacoes_viram_pares() {
+        let l = Linha3d {
+            a: [0.0; 3],
+            b: [10.0, 0.0, 0.0],
+            cor: [1, 2, 3, 4],
+        };
+        let v = montar_anotacoes(&[l, l], [1.0, 0.0, 0.0]);
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[0].posicao, [-1.0, 0.0, 0.0]);
+        assert_eq!(v[1].cor, [1, 2, 3, 4]);
+    }
+
+    fn camera_a(distancia_olho_alvo: f64, alvo: V3) -> crate::CameraVista {
+        crate::CameraVista {
+            olho: [alvo[0], alvo[1] - distancia_olho_alvo, alvo[2]],
+            alvo,
+            ..crate::CameraVista::default()
+        }
+    }
+
+    #[test]
+    fn origem_muda_quando_o_alvo_se_afasta() {
+        assert_eq!(
+            origem_para(&camera_a(1000.0, [7.0, 8.0, 9.0])),
+            [7.0, 8.0, 9.0]
+        );
+        assert!(!origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(1000.0, [4000.0, 0.0, 0.0])
+        ));
+        assert!(origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(1000.0, [6000.0, 0.0, 0.0])
+        ));
+    }
+
+    #[test]
+    fn limiar_cresce_com_a_distancia_de_visao() {
+        // Olho a 40 m do alvo: o limite é 20 m. Um alvo a 15 m da origem não refaz; a 25 m sim.
+        assert!(!origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(40_000.0, [15_000.0, 0.0, 0.0])
+        ));
+        assert!(origem_precisa_mudar(
+            [0.0; 3],
+            &camera_a(40_000.0, [25_000.0, 0.0, 0.0])
+        ));
+        // E o olho andar muito (órbita) com o alvo parado nunca muda a origem.
+        let mut c = camera_a(40_000.0, [0.0; 3]);
+        c.olho = [30_000.0, 0.0, 10_000.0];
+        assert!(!origem_precisa_mudar([0.0; 3], &c));
+    }
+}

@@ -127,6 +127,16 @@ Regra comum de UV (igual à do .glb): um triângulo só leva `uvs` quando o mate
 5. `triangular` com os testes de área citados acima (testes de unidade no próprio arquivo).
 6. `erro.rs`, `Formato::detectar`, `ler_bytes`, `ler_arquivo`, esqueletos dos leitores, testes de detecção e de `ler_arquivo` com o `tests/dados/exemplo.glb`.
 
+### Notas da Tarefa 1 (feita; para quem consome)
+
+- Assinaturas das "Interfaces comuns" mantidas. `ErroCena` é `#[non_exhaustive]` e `ProblemaHierarquia` mora em `cena` (`gltf` reexporta os dois nomes como antes).
+- `montar` descarta nós não alcançáveis a partir de `raizes` (erro só se formarem ciclo), corta `avisos` em 100 (o 100º vira "... e mais N avisos que não foram listados.") e dá `ValorNaoFinito` se `mm_por_unidade` não é finito (positividade é com o leitor).
+- `ErroObj`, `ErroCollada` e `Erro3ds` já têm `Cena(ErroCena)`, `Recurso { nome, erro }` (Display: `Não foi possível ler o arquivo externo "nome". <frase do ErroRecurso>`), `From<ErroCena>` e a variante provisória `NaoImplementado` (apague-a ao implementar). `ErroGltf` NÃO ganhou `Recurso`/`UriInvalida`: são da Tarefa 3; o esqueleto `ler_gltf` devolve `RecursoNaoSuportado`, e `ler_glb_com_recursos` ainda só chama `ler_glb`.
+- `ErroRecurso` tem frases completas ("O arquivo não foi encontrado."). `RecursosEmMemoria` normaliza os nomes como `RecursosDaPasta` (`\`, `.`, `..`).
+- `triangular` tem `MAX_VERTICES` e fica em `mod triangular` com `#[allow(dead_code)]` em `src/lib.rs`: **a Tarefa 4 ou 6 que usar primeiro remove esse `allow`** (se a Tarefa 4/6 não puder mexer em `lib.rs`, o `allow` fica e a revisão remove).
+- `cena::medir_nos(nos, malhas, mm_por_unidade, opcoes)` é `pub(crate)`; o glTF a chama com 1000.
+- `ler_arquivo`: arquivo maior que `tamanho_max_bytes` dá `ErroImportacao::Es("o arquivo tem N bytes, ...")` (não há variante de limite em `ErroImportacao`).
+
 ## Tarefa 2: corpos soltos (worktree; só `src/candidatas/corpos.rs` e `tests/corpos.rs`)
 
 Separar por **topologia de arestas**, não por proximidade de vértices (painéis encostados têm vértices e arestas coincidentes e mesmo assim são corpos diferentes).

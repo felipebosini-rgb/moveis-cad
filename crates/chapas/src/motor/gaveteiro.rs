@@ -1,8 +1,9 @@
 //! Gaveteiro: frentes de gaveta e caixa de cada gaveta.
 //!
 //! - **Frentes**: ocupam a mesma caixa que uma frente sobre o vão ocuparia (sobreposição
-//!   total, ou a da frente que cobre o vão e empresta sobreposição e puxador); de cima para
-//!   baixo, com `entre_gavetas` entre elas e a sobra na última proporcional.
+//!   total, ou a da frente que cobre o vão e empresta sobreposição e puxador; frente `Aberto`
+//!   não empresta); de cima para baixo, com `entre_gavetas` entre elas e a sobra na última
+//!   proporcional.
 //! - **Caixa da gaveta** (propostas do programador, a conferir com a marcenaria):
 //!   - largura externa = vão − 2 × folga lateral da corrediça (12,7 por lado);
 //!   - comprimento = comprimento nominal da corrediça (o maior que cabe na profundidade

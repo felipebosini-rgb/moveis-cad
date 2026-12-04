@@ -487,7 +487,8 @@ fn registrar_limpa_refazer_e_vazio_e_ignorado() {
     h.registrar(renomear(&mut p, "1"));
     h.registrar(renomear(&mut p, "2"));
     assert_eq!(h.proximo_desfazer(), Some("renomear"));
-    assert_eq!(h.desfazer(&mut p).unwrap().as_deref(), Some("renomear"));
+    let desfeito = h.desfazer(&mut p).unwrap().expect("havia o que desfazer");
+    assert_eq!(desfeito.nome, "renomear");
     assert_eq!(p.meta().nome, "1");
     assert!(h.pode_refazer());
     assert_eq!(h.proximo_refazer(), Some("renomear"));
@@ -498,6 +499,38 @@ fn registrar_limpa_refazer_e_vazio_e_ignorado() {
     assert_eq!(h.refazer(&mut p).unwrap(), None);
     h.limpar();
     assert!(!h.pode_desfazer());
+}
+
+/// O registro devolvido por `desfazer` e `refazer` é o efetivamente aplicado: reaplicá-lo
+/// numa cópia do projeto de antes dá o projeto de depois (é o que a recuperação grava).
+#[test]
+fn desfazer_e_refazer_devolvem_o_registro_aplicado() {
+    let mut p = Projeto::novo("0");
+    let mut h = Historico::default();
+    h.registrar(renomear(&mut p, "1"));
+    h.registrar(renomear(&mut p, "2"));
+
+    let antes_de_desfazer = p.clone();
+    let desfeito = h.desfazer(&mut p).unwrap().expect("desfaz");
+    assert_eq!(desfeito.nome, "renomear");
+    assert!(!desfeito.e_vazio());
+    let mut replay = antes_de_desfazer;
+    replay.aplicar(&desfeito).unwrap();
+    assert_eq!(replay, p);
+    assert_eq!(p.meta().nome, "1");
+
+    let antes_de_refazer = p.clone();
+    let refeito = h.refazer(&mut p).unwrap().expect("refaz");
+    assert_eq!(refeito.nome, "renomear");
+    let mut replay = antes_de_refazer;
+    replay.aplicar(&refeito).unwrap();
+    assert_eq!(replay, p);
+    assert_eq!(p.meta().nome, "2");
+
+    // Nada a desfazer ou refazer: nenhum registro.
+    assert_eq!(h.refazer(&mut p).unwrap(), None);
+    h.limpar();
+    assert_eq!(h.desfazer(&mut p).unwrap(), None);
 }
 
 #[test]
@@ -637,7 +670,8 @@ fn grupo_aberto_conta_como_passo_e_desfazer_encerra() {
     h.registrar_no_grupo(r).unwrap();
     assert_eq!(h.passos_desfazer(), 1);
     assert_eq!(h.proximo_desfazer(), Some("arrastar"));
-    assert_eq!(h.desfazer(&mut p).unwrap().as_deref(), Some("arrastar"));
+    let desfeito = h.desfazer(&mut p).unwrap().expect("desfaz o arrasto");
+    assert_eq!(desfeito.nome, "arrastar");
     assert_eq!(h.grupo_aberto(), None);
     assert_eq!(p, exemplo());
 }

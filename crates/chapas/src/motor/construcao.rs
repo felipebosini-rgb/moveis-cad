@@ -63,7 +63,8 @@ pub(crate) struct Construcao<'a> {
     pub vaos: BTreeMap<u32, VaoGeo>,
     pub intencoes: Vec<Intencao>,
     pub pendencias: Vec<Pendencia>,
-    /// Vão com gaveteiro → índice da frente que empresta sobreposição e puxador a ele.
+    /// Vão com gaveteiro → índice da frente que empresta sobreposição e puxador a ele (a
+    /// primeira que cobre exatamente o vão; frente `Aberto` não empresta).
     pub emprestimos: BTreeMap<u32, usize>,
     /// Vãos cobertos por frente embutida: o interior deles recua a espessura da frente.
     pub embutidas: BTreeSet<u32>,
@@ -297,9 +298,12 @@ pub(crate) fn construir<'a>(
             .enumerate()
             .filter(|(_, f)| !ignorados.contains(&Ignorado::Frente(f.no)))
     };
+    // Frente `Aberto` não gera peça e não empresta sobreposição nem puxador (como em
+    // `conflitos`): quem empresta é a primeira frente que não seja `Aberto`.
     let mut emprestimos = BTreeMap::new();
     for (i, f) in frentes_validas() {
-        if let [no] = f.cobre.as_slice()
+        if f.tipo != modelo::TipoFrente::Aberto
+            && let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
             emprestimos.entry(*no).or_insert(i);

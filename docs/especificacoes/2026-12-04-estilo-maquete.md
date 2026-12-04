@@ -1,6 +1,6 @@
 # Estilo Maquete
 
-Situação: proposta. Falta a aprovação do Felipe.
+Aprovado pelo Felipe em 4 de dezembro de 2026 (PR #9).
 
 Origem: as telas de design do Axiordos Arq (https://claude.ai/artifact/BhvzvGvpwiZJYpQsDaKSUR), nas miniaturas da biblioteca e dos projetos e na tela de render. O Felipe gostou desse visual e pediu que ele virasse um modo de ver os projetos.
 

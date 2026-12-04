@@ -34,13 +34,16 @@
 //!
 //! # Abrir
 //!
-//! Nada é extraído para o disco e tudo respeita [`Limites`] (tamanho por entrada, total e
-//! quantidade de entradas). Os tamanhos do cabeçalho do ZIP não são confiáveis: vale o que
-//! de fato sai da descompressão (proteção contra bomba de descompressão). O CRC de cada
-//! entrada é conferido ao ler. São recusados, com erro tipado ([`ErroPacote`]): arquivo que
-//! não é ZIP, truncado ou com byte trocado, nomes perigosos (`..`, absolutos, barra
-//! invertida), nomes repetidos, entradas sobrepostas, diretórios, links simbólicos, entradas
-//! cifradas e métodos de compressão que o formato não usa.
+//! Nada é extraído para o disco e tudo respeita [`Limites`]: tamanho do **arquivo** (conferido
+//! antes de o diretório central ser carregado, [`ErroPacote::ArquivoGrande`]), tamanho por
+//! entrada, total, total só dos JSON ([`ErroPacote::JsonGrande`]) e quantidade de entradas. Os
+//! tamanhos do cabeçalho do ZIP não são confiáveis: vale o que de fato sai da descompressão
+//! (proteção contra bomba de descompressão). O CRC de cada entrada é conferido ao ler. São
+//! recusados, com erro tipado ([`ErroPacote`]): arquivo que não é ZIP, truncado ou com byte
+//! trocado, nomes perigosos (`..`, absolutos, barra invertida), nomes repetidos, entradas
+//! sobrepostas, links simbólicos, entradas cifradas e métodos de compressão que o formato
+//! não usa. **Entradas de diretório e tudo sob `__MACOSX/` são ignorados**: um `.axarq`
+//! recompactado pelo Windows ou pelo macOS continua abrindo.
 //!
 //! # Gravar sem risco
 //!
@@ -50,6 +53,27 @@
 //! antes da troca deixa o arquivo anterior intacto ([`PassoGravacao`],
 //! [`Documento::salvar_como`]); falha ao iniciar a recuperação nova, depois da troca, não é
 //! erro: vem como [`Aviso::RecuperacaoSemProtecao`].
+//!
+//! **Conferência do definitivo.** Antes de o `.bak` tocar em qualquer coisa e de novo logo
+//! antes do `rename`, o manifesto do arquivo que está no lugar é lido e o `id_gravacao` tem
+//! de ser o da gravação que este documento abriu ou gravou por último; senão a gravação é
+//! recusada com [`Erro::ArquivoMudouPorFora`] (nada do que chegou por fora é substituído).
+//! Arquivo apagado por fora é recriado, com [`Aviso::ArquivoRecriado`]. **A trava só vale
+//! onde todos os editores enxergam os mesmos bloqueios e a mesma pasta (pasta compartilhada
+//! de rede, mesma máquina). Em pasta sincronizada (OneDrive e parecidos) a trava não
+//! funciona entre máquinas; ali a proteção é só esta conferência**, que pega a troca que já
+//! chegou à máquina mas não a que ainda não sincronizou.
+//!
+//! **Janela do `rename`.** Entre a última conferência e o `rename` há uma janela de
+//! microssegundos: a biblioteca padrão não tem "trocar se o arquivo ainda for este". Uma
+//! sincronização ou outra gravação que chegar exatamente nesse intervalo é substituída. Se o
+//! `rename` devolve erro mas o definitivo já é a gravação nova (servidor de rede que fez a
+//! troca e perdeu a resposta), a gravação vale.
+//!
+//! **Novas tentativas.** `rename`, remoção e abertura de arquivo que falham por motivo que
+//! costuma passar (acesso negado no Windows, violação de compartilhamento ou de bloqueio,
+//! erro momentâneo da rede: códigos 32, 33, 59, 64, 121, 170, 303 e 1224 do Windows) são repetidos por até
+//! [`Configuracao::tempo_de_novas_tentativas`] (padrão 3 s; zero desliga).
 //!
 //! # Recuperação (salvamento automático)
 //!
@@ -69,9 +93,19 @@
 //!
 //! Um arquivo de trava ao lado do projeto avisa que outra pessoa está com ele aberto
 //! ([`Abertura::Travado`], [`Documento::assumir_trava`], [`Documento::abrir_somente_leitura`]).
-//! São dois arquivos: `.trava` (JSON legível, nunca mantido aberto) e `.trava.viva`, com
-//! bloqueio exclusivo do sistema enquanto a sessão vive. O estado do dono é [`Vida`]; a
-//! idade do sinal de vida é medida pelo relógio do servidor de arquivos ([`IdadeDoSinal`]).
+//! Cada sessão tem o seu **arquivo de vida** (`<arquivo>.trava.viva.<id_sessao>`), criado e
+//! bloqueado (bloqueio exclusivo do sistema) **antes** de escrever o `.trava`, que guarda o
+//! `id_sessao` e é o que o outro lado lê (JSON legível, nunca mantido aberto). O estado do
+//! dono é [`Vida`]: `Viva`, `Morta` ou `Desconhecida` (arquivo de vida inexistente ou erro).
+//! Só `Morta` **na mesma máquina** é assumida sozinha; o resto, o usuário decide. O dono
+//! renova a trava a cada minuto no próprio arquivo (data de modificação, com a hora do
+//! servidor de arquivos, [`IdadeDoSinal`]), conferindo o `id_sessao`: quem perdeu a trava
+//! descobre ([`Erro::TravaPerdida`]) e não a recoloca por cima da de quem assumiu. Quem fica
+//! com a recuperação pendente também precisa renovar ([`RecuperacaoPendente::renovar_trava`]).
+//! A abertura apaga, de passagem, o que sobrou de quedas (`.trava.<hex>.{tmp,antiga,sonda}`,
+//! arquivos de vida de sessões que se foram há mais de um dia, temporários e pasta
+//! `.recursos/` sem projeto). Detalhes, inclusive a janela que resta na tomada, no módulo
+//! `trava`.
 //!
 //! # Versão do formato
 //!
@@ -86,9 +120,14 @@
 //! hexadecimal minúsculo ([`hash_sha256`]). [`Documento::adicionar_recurso`] calcula o hash e
 //! devolve o `modelo::Recurso` para o chamador inserir na tabela `recursos` por transação; o
 //! mesmo conteúdo é um recurso só. Ao abrir, o hash do conteúdo precisa bater com o nome
-//! ([`ErroPacote::RecursoCorrompido`]); recurso que a tabela cita e falta no arquivo não
-//! impede abrir ([`Aviso::RecursosAusentes`]); recurso que nenhuma linha cita é ignorado e
-//! não é regravado. Um recurso adicionado e ainda não gravado também é guardado em
+//! ([`ErroPacote::RecursoCorrompido`]); recurso cujo conteúdo não confere, ou que não se lê
+//! até o fim (erro de CRC no ZIP), **não impede abrir**: vem como
+//! [`Aviso::RecursosCorrompidos`] (distinto de ausente), não é carregado e não é regravado.
+//! Recurso que a tabela cita e falta no arquivo também não impede abrir
+//! ([`Aviso::RecursosAusentes`]); recurso que nenhuma linha cita é ignorado e não é
+//! regravado. Só o JSON (manifesto, projeto, desenhos) corrompido continua sendo erro.
+//! [`Documento::adicionar_recurso`] recusa o que faria o pacote passar do limite total
+//! ([`Erro::RecursoPassaDoTotal`]), em vez de aceitar e deixar nenhuma gravação mais caber. Um recurso adicionado e ainda não gravado também é guardado em
 //! `<recuperação>.recursos/`, e [`RecuperacaoPendente::aplicar`] o traz de volta depois de uma
 //! queda (hash conferido). Limitação: todos os recursos ficam em memória enquanto o projeto está
 //! aberto, e a gravação regrava todos (sem cópia crua do arquivo anterior).
@@ -102,6 +141,32 @@
 //! **Dependências do ZIP:** `zip` só com deflate em Rust puro (`zlib-rs`) e `sha2` sem
 //! recursos extras. O pacote em si não tem `unsafe` (`forbid`); as bibliotecas de
 //! compressão e de SHA-256 podem ter.
+//!
+//! # Limitações conhecidas
+//!
+//! - **Sessão de rede caída (SMB).** Depois de suspensão do computador ou queda da rede, o
+//!   bloqueio de vida segurado por uma sessão pode já ter sido perdido no servidor sem que o
+//!   programa saiba; outra máquina vê o dono como morto. A sessão antiga só descobre na
+//!   próxima conferência ou renovação ([`Erro::TravaPerdida`]); até lá, o que ela salvar pode
+//!   pisar no trabalho de quem assumiu (a conferência do `id_gravacao` do definitivo pega
+//!   a maior parte). O herdeiro de uma recuperação na rede também pode falhar ao trocar um
+//!   arquivo de recuperação que a sessão antiga ainda segura aberto, até ela perceber a perda.
+//! - **NAS que aceita qualquer bloqueio** faz um dono vivo parecer morto, e **`COMPUTERNAME`
+//!   repetido** (clones de máquina, servidor de terminal) faz outra máquina parecer a mesma:
+//!   nos dois casos a tomada automática pode acontecer sobre trava de dono vivo. Servidor de
+//!   terminal (vários usuários na mesma máquina) é tratado como mesma máquina de propósito,
+//!   e a prova de vida é o bloqueio de cada sessão.
+//! - **Cópia do `.bak` no Windows.** `fs::copy` preserva a data de modificação da origem; o
+//!   temporário do `.bak` nasce "velho" para a limpeza de 24 h. Só atrapalha se a queda
+//!   acontece no meio da cópia e a limpeza roda logo em seguida em outra sessão.
+//! - **Nome da recuperação na pasta própria.** O nome depende do caminho canônico, calculado
+//!   uma vez ao abrir ou ao "salvar como". No Windows o caminho é comparado em minúsculas
+//!   (`to_lowercase`), que em casos raros difere da regra do NTFS (maiúsculas de alguns
+//!   alfabetos): dois nomes que o NTFS trata como iguais podem dar arquivos de recuperação
+//!   diferentes.
+//! - Janela do `rename` e da tomada da trava: ver "Gravar sem risco" e o módulo `trava`.
+//! - Nada disto foi verificado em Windows, SMB, NAS ou OneDrive reais (só a compilação para
+//!   o alvo Windows e a simulação em Linux).
 #![forbid(unsafe_code)]
 
 mod ambiente;

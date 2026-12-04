@@ -1,0 +1,43 @@
+# frozen_string_literal: true
+
+require 'rake/testtask'
+require 'fileutils'
+
+ROOT = __dir__
+require File.join(ROOT, 'furniture_cad_exporter', 'constants')
+VERSION = FurnitureCad::SketchupExporter::EXPORTER_VERSION
+DIST = File.join(ROOT, 'dist')
+
+Rake::TestTask.new(:test) do |t|
+  t.libs << 'test'
+  t.pattern = 'test/test_*.rb'
+  t.warning = false
+end
+
+desc 'Gera dist/furniture_cad_exporter-<versão>.rbz'
+task :package do
+  FileUtils.mkdir_p(DIST)
+  rbz = File.join(DIST, "furniture_cad_exporter-#{VERSION}.rbz")
+  FileUtils.rm_f(rbz)
+  # O carregador e a pasta do código ficam na raiz do zip; testes, ferramentas
+  # e dist/ não entram.
+  Dir.chdir(ROOT) do
+    sh 'zip', '-q', '-r', '-X', '-D', rbz, 'furniture_cad_exporter.rb', 'furniture_cad_exporter',
+       '-x', '*.DS_Store'
+  end
+  puts rbz
+end
+
+desc 'Gera dist/exemplo.glb com dublês e roda o gltf-validator'
+task :validate do
+  FileUtils.mkdir_p(DIST)
+  sample = File.join(DIST, 'exemplo.glb')
+  $LOAD_PATH.unshift(File.join(ROOT, 'test', 'fakes'))
+  require 'sample_cabinet'
+  require File.join(ROOT, 'furniture_cad_exporter', 'exporter')
+  summary = FurnitureCad::SketchupExporter.export(Fakes.sample_cabinet_model, sample)
+  puts "exemplo.glb gerado: #{summary.inspect}"
+  sh 'node', File.join(ROOT, 'tools', 'validate_glb.mjs'), sample
+end
+
+task default: :test

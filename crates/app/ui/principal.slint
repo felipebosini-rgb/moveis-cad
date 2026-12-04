@@ -35,7 +35,7 @@ export struct EstruturaUi {
 }
 
 export component Janela inherits Window {
-    title: "Axiordos Arq";
+    title: root.titulo-janela;
     preferred-width: 1440px;
     preferred-height: 900px;
     min-width: 1360px;
@@ -74,6 +74,20 @@ export component Janela inherits Window {
     in property <length> caixa-altura;
     in property <string> texto-planta: "Planta 2D em breve";
     in property <string> nome-projeto;
+    // arquivo do projeto: cabeçalho, título da janela e menu
+    in property <string> estado-arquivo;
+    in property <string> titulo-janela: "Axiordos Arq";
+    in property <bool> pode-salvar;
+    in property <bool> somente-leitura;
+    in property <string> faixa-aviso;
+    // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
+    in property <bool> dlg-visivel;
+    in property <string> dlg-titulo;
+    in property <string> dlg-texto;
+    in property <string> dlg-detalhe;
+    in property <[string]> dlg-botoes;
+    in property <int> dlg-principal;
+    in property <length> dlg-altura: 380px;
     in property <string> camera-legenda;
     in property <string> selecao-legenda;
     // Bandejas da direita.
@@ -105,6 +119,13 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    callback novo();
+    callback abrir();
+    callback salvar();
+    callback salvar-como();
+    callback fechar-projeto();
+    callback dialogo-botao(int);
+    callback fechar-faixa();
     callback desfazer();
     callback refazer();
     callback escolher-esquema(int);
@@ -188,12 +209,29 @@ export component Janela inherits Window {
                     spacing: 2px;
                     MenuCab {
                         titulo: "Arquivo";
-                        ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; habilitado: false; }
-                        ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; habilitado: false; }
-                        ItemMenu { texto: "Salvar"; atalho: "Ctrl+S"; habilitado: false; }
+                        ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; ativado => { root.novo(); } }
+                        ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; ativado => { root.abrir(); } }
+                        ItemMenu {
+                            texto: "Salvar";
+                            atalho: "Ctrl+S";
+                            habilitado: root.pode-salvar;
+                            ativado => { root.salvar(); }
+                        }
+                        ItemMenu {
+                            texto: "Salvar como…";
+                            atalho: "Ctrl+Shift+S";
+                            ativado => { root.salvar-como(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Fechar projeto";
+                            atalho: "Ctrl+W";
+                            ativado => { root.fechar-projeto(); }
+                        }
                         SeparadorMenu {}
                         ItemMenu {
                             texto: "Importar decoração… (glb, gltf, obj, dae, 3ds)";
+                            habilitado: !root.somente-leitura;
                             ativado => { root.importar(); }
                         }
                         SeparadorMenu {}
@@ -469,7 +507,7 @@ export component Janela inherits Window {
                 Aba { num: "02"; texto: "3D"; ativa: root.aba-ativa == 1; clicado => { root.escolher-aba(1); } }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: root.nome-projeto + " · sem arquivo";
+                    text: root.estado-arquivo;
                     font-family: Paleta.mono;
                     font-size: 13px;
                     color: Paleta.texto-suave;
@@ -487,6 +525,47 @@ export component Janela inherits Window {
                             ativo: root.dividida;
                             clicado => { root.alternar-divisao(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- faixa de aviso discreta (arquivo): some quando não há o que dizer
+        if root.faixa-aviso != "": Rectangle {
+            height: 36px;
+            background: Paleta.ambar-fundo;
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Paleta.ambar-borda;
+                opacity: 0.4;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 12px;
+                Text {
+                    text: root.faixa-aviso;
+                    font-size: 13px;
+                    color: Paleta.ambar-texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    Text {
+                        text: "×";
+                        font-size: 18px;
+                        color: Paleta.ambar-texto;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    accessible-role: button;
+                    accessible-label: "Dispensar aviso";
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.fechar-faixa(); }
                     }
                 }
             }
@@ -1177,6 +1256,56 @@ export component Janela inherits Window {
             color: Paleta.papel;
             horizontal-alignment: center;
             vertical-alignment: center;
+        }
+    }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros
+    if root.dlg-visivel: Dialogo {
+        largura: 560px;
+        altura: root.dlg-altura;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Text {
+                text: root.dlg-titulo;
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.dlg-texto;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            if root.dlg-detalhe != "": Rectangle {
+                border-radius: 6px;
+                background: Paleta.campo;
+                height: detalhe.preferred-height + 20px;
+                detalhe := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: root.dlg-detalhe;
+                    font-family: Paleta.mono;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                for rotulo[i] in root.dlg-botoes: Botao {
+                    texto: rotulo;
+                    ativo: i == root.dlg-principal;
+                    clicado => { root.dialogo-botao(i); }
+                }
+            }
+    
         }
     }
 

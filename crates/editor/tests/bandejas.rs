@@ -230,10 +230,145 @@ mod agrupamento {
         assert!(portas.iter().all(|l| l.quantidade == 1));
         let materiais: Vec<_> = portas.iter().map(|l| l.material.as_str()).collect();
         assert!(materiais.contains(&"MDF Branco") && materiais.contains(&"MDF Madeirado"));
+        // N2: mesmo nome e corte em materiais diferentes, o rótulo traz o material.
+        let rotulos: Vec<_> = portas.iter().map(|l| l.rotulo()).collect();
+        assert!(
+            rotulos.contains(&"Porta · MDF Branco".to_string()),
+            "{rotulos:?}"
+        );
+        assert!(
+            rotulos.contains(&"Porta · MDF Madeirado".to_string()),
+            "{rotulos:?}"
+        );
 
         let fundo = linhas.iter().find(|l| l.nome == "Fundo").unwrap();
         assert_eq!(fundo.quantidade, 2);
         assert_eq!((fundo.comprimento_mm, fundo.largura_mm), (700.0, 396.0));
         assert_eq!(fundo.rotulo(), "Fundo 6 mm");
+    }
+
+    /// Monta um móvel com as chapas dadas e devolve as linhas da tabela.
+    fn linhas_de(
+        materiais: &[(&str, bool)],
+        chapas: &[(usize, Papel, i32, i32, Veio)],
+    ) -> Vec<editor::bandejas::LinhaChapa> {
+        let mut p = Projeto::novo("Teste");
+        let movel = p
+            .transacao("Montar", |tx| {
+                let ids: Vec<_> = materiais
+                    .iter()
+                    .map(|(nome, veio)| {
+                        let mut m = material(nome, 18);
+                        if let TipoMaterial::Chapa { tem_veio, .. } = &mut m.tipo {
+                            *tem_veio = *veio;
+                        }
+                        tx.inserir(m)
+                    })
+                    .collect();
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Armário".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                });
+                for (m, papel, c, l, veio) in chapas {
+                    let mut ch = chapa(movel, ids[*m], papel.clone(), *c, *l, 18);
+                    ch.veio = *veio;
+                    tx.inserir(ch);
+                }
+                Ok(movel)
+            })
+            .unwrap()
+            .0;
+        let mut s = Selecao::default();
+        s.selecionar_so(Item::Movel(movel));
+        chapas_do_selecionado(&p, &s)
+    }
+
+    #[test]
+    fn veio_indiferente_gira_o_corte_e_soma() {
+        let linhas = linhas_de(
+            &[("MDF Branco", false)],
+            &[
+                (0, Papel::PrateleiraFixa, 396, 700, Veio::Indiferente),
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Indiferente),
+            ],
+        );
+        assert_eq!(linhas.len(), 1, "{linhas:#?}");
+        assert_eq!(linhas[0].quantidade, 2);
+        assert_eq!(
+            (linhas[0].comprimento_mm, linhas[0].largura_mm),
+            (700.0, 396.0)
+        );
+    }
+
+    #[test]
+    fn veio_definido_nao_gira_o_corte_e_o_comprimento_e_o_lado_do_veio() {
+        let linhas = linhas_de(
+            &[("MDF Madeirado", true)],
+            &[
+                // Veio no comprimento: 396 x 700 fica 396 x 700 (girar trocaria o veio).
+                (0, Papel::PrateleiraFixa, 396, 700, Veio::Comprimento),
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Comprimento),
+                // Veio na largura: é a mesma peça de 700 x 396 com o veio nos 700.
+                (0, Papel::PrateleiraFixa, 396, 700, Veio::Largura),
+            ],
+        );
+        assert_eq!(linhas.len(), 2, "{linhas:#?}");
+        assert!(linhas.iter().all(|l| l.com_veio));
+        let por_corte = |c: f64, l: f64| {
+            linhas
+                .iter()
+                .find(|x| (x.comprimento_mm, x.largura_mm) == (c, l))
+                .map(|x| x.quantidade)
+        };
+        assert_eq!(por_corte(396.0, 700.0), Some(1), "{linhas:#?}");
+        assert_eq!(por_corte(700.0, 396.0), Some(2), "{linhas:#?}");
+    }
+
+    #[test]
+    fn veio_definido_e_indiferente_no_mesmo_corte_tem_rotulos_diferentes() {
+        let linhas = linhas_de(
+            &[("MDF Madeirado", true)],
+            &[
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Comprimento),
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Indiferente),
+            ],
+        );
+        let mut rotulos: Vec<_> = linhas.iter().map(|l| l.rotulo()).collect();
+        rotulos.sort();
+        assert_eq!(
+            rotulos,
+            ["Prateleira fixa", "Prateleira fixa · com veio"],
+            "{linhas:#?}"
+        );
+    }
+
+    #[test]
+    fn rotulo_so_traz_o_material_quando_o_corte_se_repete_em_outro_material() {
+        let linhas = linhas_de(
+            &[("MDF Branco", false), ("MDF Madeirado", false)],
+            &[
+                (0, Papel::Porta, 700, 396, Veio::Indiferente),
+                (1, Papel::Porta, 700, 396, Veio::Indiferente),
+                // Corte diferente: não precisa do material.
+                (1, Papel::Porta, 600, 396, Veio::Indiferente),
+            ],
+        );
+        let mut rotulos: Vec<_> = linhas.iter().map(|l| l.rotulo()).collect();
+        rotulos.sort();
+        assert_eq!(
+            rotulos,
+            ["Porta", "Porta · MDF Branco", "Porta · MDF Madeirado"]
+        );
     }
 }

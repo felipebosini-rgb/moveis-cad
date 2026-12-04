@@ -655,10 +655,26 @@ mod testes {
                         "índice {indice} sem legenda"
                     );
                 } else {
-                    // Número dentro do retângulo, ou (sem índice) só na legenda, com a posição.
-                    let so_legenda = !pagina.contains(&p.numero);
-                    assert!(!so_legenda);
+                    // Sem índice desenhado: o número está dentro do retângulo, ou a peça vem
+                    // na legenda pelo número, com a posição.
+                    assert!(
+                        numero_desenhado
+                            || legenda
+                                .iter()
+                                .any(|l| l.starts_with(&format!("{} (", p.numero))),
+                        "peça {} sem número desenhado nem linha de legenda",
+                        p.numero
+                    );
                 }
+                // Todo número de peça aparece em algum texto do PDF.
+                assert!(
+                    doc.paginas
+                        .iter()
+                        .flat_map(textos)
+                        .any(|t| t.contains(&p.numero)),
+                    "número {} fora do PDF",
+                    p.numero
+                );
             }
             // Todo índice na legenda foi desenhado.
             for l in &legenda {

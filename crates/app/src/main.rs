@@ -103,6 +103,9 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_ferramenta(match s.ferramenta() {
         Ferramenta::Selecionar => 0,
         Ferramenta::FitaMetrica => 1,
+        Ferramenta::Orbitar => 2,
+        Ferramenta::Panoramica => 3,
+        Ferramenta::Zoom => 4,
     });
     app.set_paralela(s.camera().projecao == TipoProjecao::Paralela);
     app.set_modo_vista(indice_do_modo(s.modo_vista()));

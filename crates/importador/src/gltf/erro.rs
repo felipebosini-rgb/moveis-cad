@@ -1,15 +1,8 @@
 //! Erros da leitura de arquivos glTF/GLB.
 
+use crate::cena::{ErroCena, ProblemaHierarquia};
+use crate::recursos::ErroRecurso;
 use std::fmt;
-
-/// Qual problema foi achado na hierarquia de nós.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProblemaHierarquia {
-    /// O nó é descendente de si mesmo.
-    Ciclo,
-    /// O nó aparece como filho de mais de um pai (ou como filho e como raiz da cena).
-    DoisPais,
-}
 
 /// Motivo pelo qual um arquivo glTF/GLB não pôde ser lido.
 ///
@@ -51,10 +44,26 @@ pub enum ErroGltf {
         /// Índice do buffer.
         buffer: usize,
     },
-    /// O buffer usa o bloco BIN do GLB, mas ele não existe (ou o buffer não pode usá-lo).
+    /// O buffer usa o bloco BIN do GLB, mas ele não existe (ou o buffer não pode usá-lo,
+    /// como no `.gltf`, que não tem bloco BIN).
     BufferSemDados {
         /// Índice do buffer.
         buffer: usize,
+    },
+    /// Um arquivo externo (o `.bin` de um buffer) não pôde ser lido.
+    Recurso {
+        /// Nome do arquivo, como está escrito (já decodificado) no arquivo do modelo.
+        nome: String,
+        /// O que deu errado.
+        erro: ErroRecurso,
+    },
+    /// A `uri` de um buffer é inválida ou usa algo que não é suportado (esquema de rede,
+    /// `file:`, `data:` sem base64, base64 ou `%XX` inválidos...).
+    UriInvalida {
+        /// Índice do buffer.
+        buffer: usize,
+        /// O que há de errado.
+        motivo: String,
     },
     /// A hierarquia de nós tem ciclo ou nó com dois pais.
     HierarquiaInvalida {
@@ -106,11 +115,11 @@ impl fmt::Display for ErroGltf {
                 "Versão {versao} do formato glTF não é suportada; só a versão 2 pode ser lida."
             ),
             Self::TamanhoInconsistente(detalhe) => {
-                write!(f, "Arquivo .glb incompleto ou corrompido: {detalhe}.")
+                write!(f, "Arquivo incompleto ou corrompido: {detalhe}.")
             }
             Self::JsonInvalido(mensagem) => write!(
                 f,
-                "A descrição da cena (JSON) do arquivo .glb é inválida: {mensagem}."
+                "A descrição da cena (JSON) do arquivo é inválida: {mensagem}."
             ),
             Self::IndiceForaDoIntervalo {
                 o_que,
@@ -134,8 +143,19 @@ impl fmt::Display for ErroGltf {
             ),
             Self::BufferSemDados { buffer } => write!(
                 f,
-                "O buffer {buffer} deveria estar no bloco binário do .glb, mas ele não existe."
+                "O buffer {buffer} não tem endereço (uri) e deveria estar no bloco binário de um \
+                 .glb, mas esse bloco não existe."
             ),
+            Self::Recurso { nome, erro } => write!(
+                f,
+                "Não foi possível ler o arquivo externo \"{nome}\". {erro}"
+            ),
+            Self::UriInvalida { buffer, motivo } => {
+                write!(
+                    f,
+                    "O endereço (uri) do buffer {buffer} é inválido: {motivo}."
+                )
+            }
             Self::HierarquiaInvalida { no, problema } => match problema {
                 ProblemaHierarquia::Ciclo => write!(
                     f,
@@ -148,7 +168,7 @@ impl fmt::Display for ErroGltf {
             },
             Self::ValorNaoFinito { onde } => write!(
                 f,
-                "Valor numérico fora do limite (infinito ou indefinido) em {onde}."
+                "Valor numérico inválido (infinito ou indefinido): {onde}."
             ),
             Self::DadoInvalido { onde, motivo } => {
                 write!(f, "Dado inválido em {onde}: {motivo}.")
@@ -170,4 +190,40 @@ impl fmt::Display for ErroGltf {
     }
 }
 
-impl std::error::Error for ErroGltf {}
+impl std::error::Error for ErroGltf {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Recurso { erro, .. } => Some(erro),
+            _ => None,
+        }
+    }
+}
+
+impl From<ErroCena> for ErroGltf {
+    fn from(erro: ErroCena) -> Self {
+        match erro {
+            ErroCena::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            } => Self::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            },
+            ErroCena::ValorNaoFinito { onde } => Self::ValorNaoFinito { onde },
+            ErroCena::HierarquiaInvalida { no, problema } => {
+                Self::HierarquiaInvalida { no, problema }
+            }
+            ErroCena::IndiceForaDoIntervalo {
+                o_que,
+                indice,
+                total,
+            } => Self::IndiceForaDoIntervalo {
+                o_que,
+                indice,
+                total,
+            },
+        }
+    }
+}

@@ -1,13 +1,10 @@
 //! Hierarquia de nós: validação, percurso (sem recursão), matrizes e medição.
 
-use super::erro::{ErroGltf, ProblemaHierarquia};
+use super::No;
+use super::erro::ErroGltf;
 use super::json::{NoJson, Raiz};
-use super::matriz::{IDENTIDADE, de_trs, finita, multiplicar};
-use super::{Limites, Malha, No};
-use crate::candidatas::{Tolerancias, medir, transformar};
-
-/// O glTF é sempre em metros; a medição é em milímetros.
-const MM_POR_METRO: f64 = 1000.0;
+use crate::cena::ProblemaHierarquia;
+use crate::cena::matriz::{IDENTIDADE, de_trs, finita, multiplicar};
 
 /// Estado de um nó no percurso.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -277,7 +274,7 @@ fn entrar(
     }
     let posicao = nos.len();
     nos.push(No {
-        indice_gltf: gltf,
+        indice_origem: gltf,
         nome: json.name.clone(),
         pai,
         filhos: Vec::new(),
@@ -286,6 +283,7 @@ fn entrar(
         malha: json.mesh,
         extras: json.extras.clone(),
         candidata: None,
+        corpos: Vec::new(),
     });
     match pai {
         Some(p) => {
@@ -300,38 +298,5 @@ fn entrar(
         posicao,
         proximo_filho: 0,
     });
-    Ok(())
-}
-
-/// Mede cada nó com malha (a malha levada ao espaço global, em mm), conferindo antes o
-/// limite de triângulos somados.
-pub(super) fn medir_nos(
-    nos: &mut [No],
-    malhas: &[Malha],
-    tolerancias: &Tolerancias,
-    limites: &Limites,
-) -> Result<(), ErroGltf> {
-    let mut total = 0usize;
-    for no in nos.iter() {
-        let quantos = no
-            .malha
-            .and_then(|m| malhas.get(m))
-            .map_or(0, |m| m.triangulos.len());
-        total = total.saturating_add(quantos);
-        if total > limites.max_triangulos_medidos {
-            return Err(ErroGltf::LimiteExcedido {
-                limite: "o número de triângulos somados nas medições",
-                valor: total as u64,
-                maximo: limites.max_triangulos_medidos as u64,
-            });
-        }
-    }
-    for no in nos.iter_mut() {
-        let Some(malha) = no.malha.and_then(|m| malhas.get(m)) else {
-            continue;
-        };
-        let em_mm = transformar(&malha.triangulos, &no.matriz_global, MM_POR_METRO);
-        no.candidata = medir(&em_mm, tolerancias);
-    }
     Ok(())
 }

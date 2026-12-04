@@ -1,15 +1,25 @@
-//! Leitura de arquivos glTF 2.0 binários (`.glb`).
+//! Leitura de arquivos glTF 2.0: binários (`.glb`) e em JSON com pasta (`.gltf`).
 //!
-//! [`ler_glb`] recebe os bytes de um arquivo e devolve uma [`Cena`]: a árvore de
-//! nós (com as matrizes local e global), as malhas de triângulos, os materiais e,
-//! para cada nó com malha, a medição de chapa ([`Candidata`]) feita por
-//! [`crate::candidatas::medir`].
+//! [`ler_glb`] (`.glb` sem arquivos externos), [`ler_glb_com_recursos`] (`.glb` com
+//! buffers externos) e [`ler_gltf`] (`.gltf`) recebem os bytes de um arquivo e devolvem
+//! uma [`Cena`] (o tipo comum a todos os formatos, veja [`crate::cena`]): a árvore de
+//! nós (com as matrizes local e global), as malhas de triângulos, os materiais, as
+//! texturas e, para cada nó com malha, a medição de chapa
+//! ([`crate::candidatas::Candidata`]) feita por [`crate::candidatas::medir`]: no nó,
+//! quando a malha é um corpo só; em [`crate::cena::No::corpos`], quando tem mais de um
+//! corpo solto. Quem tem só o caminho do arquivo usa [`crate::ler_arquivo`], que
+//! detecta o formato e escolhe a função certa.
 //!
 //! # O que é lido
 //!
 //! - Contêiner GLB (magic `glTF`, versão 2, bloco JSON e bloco BIN opcional).
-//! - Buffer 0 sem `uri` (o bloco BIN). Buffers com `uri` dão erro
-//!   ([`ErroGltf::BufferExternoNaoSuportado`]): ficam para uma etapa posterior.
+//! - Contêiner `.gltf`: JSON puro (com BOM opcional), por [`ler_gltf`].
+//! - Buffer 0 sem `uri` num `.glb` (o bloco BIN). Buffers com `uri` são resolvidos por
+//!   [`ler_gltf`] e [`ler_glb_com_recursos`]: `data:` com base64 ou caminho relativo
+//!   (com `%XX` decodificado) lido por [`crate::recursos::Recursos`]. [`ler_glb`], que
+//!   não tem de onde ler, dá [`ErroGltf::BufferExternoNaoSuportado`].
+//! - Buffer sem `uri` no `.gltf` dá [`ErroGltf::BufferSemDados`]; buffer externo menor
+//!   que o `byteLength` dá erro e maior é aceito (só o `byteLength` é usado).
 //! - Acessores com `byteOffset`, `byteStride`, `normalized` e acessores esparsos
 //!   (inclusive sem `bufferView`, que parte de zeros).
 //! - Primitivas de triângulos (modo 4), faixa (5) e leque (6). Pontos e linhas
@@ -31,9 +41,10 @@
 //!
 //! # Unidades e convenções
 //!
-//! O glTF é sempre em metros. As matrizes ([`No::matriz_local`], [`No::matriz_global`])
-//! e os triângulos das malhas ficam nas unidades do arquivo, em ordem coluna-maior.
-//! A medição da candidata é feita em milímetros, depois de aplicar a matriz global.
+//! O glTF é sempre em metros ([`Cena::mm_por_unidade`] vale 1000 e o eixo para cima é
+//! Y). As matrizes ([`No::matriz_local`], [`No::matriz_global`]) e os triângulos das
+//! malhas ficam nas unidades do arquivo, em ordem coluna-maior. A medição da candidata
+//! é feita em milímetros, depois de aplicar a matriz global.
 //!
 //! # Segurança contra arquivos corrompidos
 //!
@@ -59,151 +70,22 @@
 //!   são feitas por nó (cada um com a sua matriz global).
 
 mod acessor;
+mod buffers;
 mod cena;
 mod erro;
 mod glb;
 mod json;
 mod malha;
-mod matriz;
+mod uri;
 
-pub use erro::{ErroGltf, ProblemaHierarquia};
+pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierarquia};
+pub use erro::ErroGltf;
 
-use crate::candidatas::{Candidata, Tolerancias, Triangulo};
-use serde_json::Value;
+use crate::cena::{Eixo, Formato, Textura};
+use crate::recursos::Recursos;
 
-/// Opções da leitura.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Opcoes {
-    /// Tolerâncias usadas na medição de cada nó com malha.
-    pub tolerancias: Tolerancias,
-    /// Limites de segurança.
-    pub limites: Limites,
-}
-
-/// Limites de segurança contra arquivos grandes demais (ou maliciosos).
-///
-/// Passar de qualquer um deles dá [`ErroGltf::LimiteExcedido`]. Os padrões são
-/// generosos para modelos de móveis.
-///
-/// # Memória
-///
-/// O teto aproximado de memória da leitura é
-/// `size_of::<Triangulo>() × max_triangulos_lidos × 2`: cada triângulo lido ocupa 144
-/// bytes e o vetor pode chegar a ocupar o dobro ao crescer (com os padrões, cerca de
-/// 1,1 GB no pior caso). Quem lê arquivo **não confiável** (baixado, enviado por
-/// terceiros) deve apertar os limites conforme a máquina. Além disso, os acessores que
-/// não têm `bufferView` (valem zero) são cobrados de um orçamento igual ao tamanho do
-/// arquivo em bytes, e os elementos de acessores esparsos verificados são limitados por
-/// `max_triangulos_lidos`: assim um arquivo minúsculo não consegue pedir memória ou
-/// tempo desproporcionais.
-///
-/// A struct é `#[non_exhaustive]`: use `Limites::default()` e mude os campos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limites {
-    /// Tamanho máximo do arquivo, em bytes. Padrão: 1 GiB.
-    pub tamanho_max_bytes: usize,
-    /// Número máximo de nós no arquivo. Padrão: 100 mil.
-    pub max_nos: usize,
-    /// Máximo de triângulos lidos, somando todas as malhas do arquivo (cada malha
-    /// conta uma vez). Padrão: 4 milhões. O mesmo valor limita o total de elementos
-    /// de acessores esparsos verificados na leitura (contados a cada acessor aberto).
-    pub max_triangulos_lidos: usize,
-    /// Máximo de triângulos somados em todas as medições, isto é, a soma, por nó com
-    /// malha, dos triângulos da malha (uma malha usada por 10 nós conta 10 vezes).
-    /// Padrão: 20 milhões.
-    pub max_triangulos_medidos: usize,
-}
-
-impl Default for Limites {
-    fn default() -> Self {
-        Self {
-            tamanho_max_bytes: 1 << 30,
-            max_nos: 100_000,
-            max_triangulos_lidos: 4_000_000,
-            max_triangulos_medidos: 20_000_000,
-        }
-    }
-}
-
-/// Resultado da leitura de um arquivo: a cena padrão com as medições.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cena {
-    /// Nós alcançáveis a partir da cena padrão, em pré-ordem.
-    pub nos: Vec<No>,
-    /// Índices (em `nos`) das raízes da cena, na ordem do arquivo.
-    pub raizes: Vec<usize>,
-    /// Todas as malhas do arquivo, na ordem do arquivo (mesmo índice do glTF).
-    pub malhas: Vec<Malha>,
-    /// Todos os materiais do arquivo, na ordem do arquivo (mesmo índice do glTF).
-    pub materiais: Vec<Material>,
-    /// Programa que gerou o arquivo (`asset.generator`).
-    pub gerador: Option<String>,
-    /// Dados extras do arquivo (`asset.extras`).
-    pub extras: Option<Value>,
-}
-
-/// Um nó da cena.
-#[derive(Debug, Clone, PartialEq)]
-pub struct No {
-    /// Índice do nó no arquivo glTF (`nodes[indice_gltf]`).
-    pub indice_gltf: usize,
-    /// Nome do nó.
-    pub nome: Option<String>,
-    /// Índice (em [`Cena::nos`]) do pai; `None` nas raízes.
-    pub pai: Option<usize>,
-    /// Índices (em [`Cena::nos`]) dos filhos, na ordem do arquivo.
-    pub filhos: Vec<usize>,
-    /// Transformação local, 4x4 em ordem coluna-maior, em unidades do arquivo.
-    pub matriz_local: [f64; 16],
-    /// Produto das matrizes locais desde a raiz (4x4, coluna-maior, em metros).
-    pub matriz_global: [f64; 16],
-    /// Índice (em [`Cena::malhas`]) da malha do nó.
-    pub malha: Option<usize>,
-    /// Dados extras do nó (`extras`).
-    pub extras: Option<Value>,
-    /// Medição de chapa da malha do nó já na posição global, em milímetros.
-    /// `None` se o nó não tem malha ou se a malha não é uma candidata a chapa.
-    pub candidata: Option<Candidata>,
-}
-
-/// Uma malha de triângulos, no espaço local do nó, nas unidades do arquivo.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Malha {
-    /// Nome da malha.
-    pub nome: Option<String>,
-    /// Triângulos de todas as primitivas de triângulos da malha.
-    ///
-    /// Ficam em espaço local e nas unidades do arquivo (metros no glTF): são
-    /// diferentes dos de [`crate::candidatas::Triangulo`] "já no espaço de destino, em
-    /// milímetros" e só viram isso depois de [`crate::candidatas::transformar`] com a
-    /// matriz global do nó e `mm_por_unidade = 1000`.
-    ///
-    /// Cada triângulo traz `material` (índice em [`Cena::materiais`]) quando a
-    /// primitiva tem material. `uvs` só vêm quando o material da primitiva tem
-    /// textura de cor base: são então as coordenadas do `TEXCOORD_n` pedido pela
-    /// textura (`texCoord`, padrão 0), se a primitiva o tiver, e a textura não tem
-    /// `KHR_texture_transform` que mude a direção de U (rotação, escala negativa ou
-    /// diferente entre os eixos, `texCoord` sobrescrito). Sem material, com material
-    /// liso ou nesses casos, `uvs` é `None`, e o veio não é deduzido (em vez de
-    /// ser deduzido errado).
-    pub triangulos: Vec<Triangulo>,
-    /// Dados extras da malha (`extras`).
-    pub extras: Option<Value>,
-}
-
-/// Um material.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Material {
-    /// Nome do material.
-    pub nome: Option<String>,
-    /// Cor base (RGBA, 0 a 1); `[1, 1, 1, 1]` se o arquivo não informa.
-    pub cor_base: [f64; 4],
-    /// Índice (no arquivo glTF) da textura de cor base.
-    pub textura_cor_base: Option<usize>,
-    /// Dados extras do material (`extras`).
-    pub extras: Option<Value>,
-}
+/// O glTF é sempre em metros; a medição é em milímetros.
+const MM_POR_METRO: f64 = 1000.0;
 
 /// Lê um arquivo `.glb` (glTF 2.0 binário) a partir dos seus bytes.
 ///
@@ -213,7 +95,23 @@ pub struct Material {
 /// (veja o teto aproximado na documentação de [`Limites`]); quem lê arquivo não
 /// confiável deve apertar os limites.
 pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
-    let limites = &opcoes.limites;
+    ler_glb_interno(bytes, None, opcoes)
+}
+
+/// O que as duas portas de entrada têm em comum: o arquivo principal já foi aberto.
+struct Entrada<'a> {
+    formato: Formato,
+    /// O texto JSON (sem BOM nem NUL de preenchimento).
+    json: &'a [u8],
+    /// O bloco BIN do `.glb`, se houver.
+    bin: Option<&'a [u8]>,
+    /// Tamanho do arquivo principal inteiro, em bytes.
+    tamanho_principal: usize,
+    /// De onde vêm os buffers com `uri`; `None` recusa buffer externo (`ler_glb`).
+    recursos: Option<&'a dyn Recursos>,
+}
+
+fn conferir_tamanho(bytes: &[u8], limites: &Limites) -> Result<(), ErroGltf> {
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroGltf::LimiteExcedido {
             limite: "o tamanho do arquivo, em bytes,",
@@ -221,19 +119,44 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
             maximo: limites.tamanho_max_bytes as u64,
         });
     }
+    Ok(())
+}
+
+fn ler_glb_interno(
+    bytes: &[u8],
+    recursos: Option<&dyn Recursos>,
+    opcoes: &Opcoes,
+) -> Result<Cena, ErroGltf> {
+    conferir_tamanho(bytes, &opcoes.limites)?;
     let glb = glb::separar(bytes)?;
     // Alguns exportadores preenchem o bloco JSON com NUL (e não com espaços).
     let mut texto = glb.json;
     while let [resto @ .., 0] = texto {
         texto = resto;
     }
+    ler_cena(
+        Entrada {
+            formato: Formato::Glb,
+            json: texto,
+            bin: glb.bin,
+            tamanho_principal: bytes.len(),
+            recursos,
+        },
+        opcoes,
+    )
+}
+
+fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+    let limites = &opcoes.limites;
     let raiz: json::Raiz =
-        serde_json::from_slice(texto).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
+        serde_json::from_slice(entrada.json).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
 
     if let Some(extensao) = raiz.extensions_required.first() {
         return Err(ErroGltf::ExtensaoObrigatoriaNaoSuportada(extensao.clone()));
     }
-    if let Some(buffer) = raiz.buffers.iter().position(|b| b.uri.is_some()) {
+    if entrada.recursos.is_none()
+        && let Some(buffer) = raiz.buffers.iter().position(|b| b.uri.is_some())
+    {
         return Err(ErroGltf::BufferExternoNaoSuportado { buffer });
     }
     if raiz.nodes.len() > limites.max_nos {
@@ -245,31 +168,93 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
     }
     validar_indices(&raiz)?;
 
+    // Buffers com `uri` (data: ou arquivo externo); os demais são o bloco BIN (só o
+    // buffer 0 do `.glb`) ou ficam sem dados.
+    let externos = match entrada.recursos {
+        Some(recursos) => buffers::carregar(
+            &raiz.buffers,
+            recursos,
+            entrada.tamanho_principal,
+            limites.tamanho_max_bytes,
+        )?,
+        None => vec![None; raiz.buffers.len()],
+    };
+    let buffers = externos
+        .iter()
+        .enumerate()
+        .map(|(i, externo)| match externo {
+            Some(bytes) => Some(bytes.as_slice()),
+            None if i == 0 && raiz.buffers[0].uri.is_none() => entrada.bin,
+            None => None,
+        })
+        .collect();
+
     let dados = acessor::Dados {
         raiz: &raiz,
-        bin: glb.bin,
+        buffers,
         limite_esparso: limites.max_triangulos_lidos,
         usado_esparso: std::cell::Cell::new(0),
-        limite_zeros: bytes.len(),
+        limite_zeros: entrada.tamanho_principal,
         usado_zeros: std::cell::Cell::new(0),
     };
     let malhas = malha::ler_malhas(&dados, limites)?;
     let (mut nos, raizes) = cena::percorrer(&raiz)?;
-    cena::medir_nos(&mut nos, &malhas, &opcoes.tolerancias, limites)?;
+    crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes)?;
 
     let materiais = raiz.materials.iter().map(material_de).collect();
+    let texturas = raiz.textures.iter().map(|t| textura_de(t, &raiz)).collect();
     let (gerador, extras) = match raiz.asset {
         Some(asset) => (asset.generator, asset.extras),
         None => (None, None),
     };
     Ok(Cena {
+        formato: entrada.formato,
         nos,
         raizes,
         malhas,
         materiais,
+        texturas,
+        mm_por_unidade: MM_POR_METRO,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Y,
+        avisos: Vec::new(),
         gerador,
         extras,
     })
+}
+
+/// Lê um arquivo `.gltf` (glTF 2.0 em JSON) a partir dos seus bytes, pedindo os buffers
+/// e imagens externos a `recursos`.
+///
+/// O JSON pode começar com BOM UTF-8. Cada buffer tem uma `uri`: `data:` com base64 ou
+/// caminho relativo (com `%XX` decodificado), pedido a `recursos`; esquemas como
+/// `http:` e `file:` dão [`ErroGltf::UriInvalida`]. A soma do tamanho do arquivo com
+/// os arquivos externos não passa de [`Limites::tamanho_max_bytes`]. Um buffer sem
+/// `uri` dá [`ErroGltf::BufferSemDados`] (o `.gltf` não tem bloco BIN).
+pub fn ler_gltf(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+    conferir_tamanho(bytes, &opcoes.limites)?;
+    let texto = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    ler_cena(
+        Entrada {
+            formato: Formato::Gltf,
+            json: texto,
+            bin: None,
+            tamanho_principal: bytes.len(),
+            recursos: Some(recursos),
+        },
+        opcoes,
+    )
+}
+
+/// Lê um arquivo `.glb` como [`ler_glb`], mas resolvendo buffers com `uri` (`data:` ou
+/// arquivo externo, como em [`ler_gltf`]) por `recursos`. O buffer 0 sem `uri` continua
+/// sendo o bloco BIN do `.glb`.
+pub fn ler_glb_com_recursos(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+) -> Result<Cena, ErroGltf> {
+    ler_glb_interno(bytes, Some(recursos), opcoes)
 }
 
 /// Confere os índices que não são de nós: malhas -> materiais e materiais -> texturas.
@@ -298,6 +283,26 @@ fn validar_indices(raiz: &json::Raiz) -> Result<(), ErroGltf> {
         }
     }
     cena::validar_indices(raiz)
+}
+
+/// A textura do glTF: o nome é o da textura ou, na falta, o da imagem; o arquivo é a
+/// `uri` da imagem, se não for um `data:` (imagem embutida) nem faltar.
+fn textura_de(textura: &json::TexturaJson, raiz: &json::Raiz) -> Textura {
+    let imagem = textura.source.and_then(|i| raiz.images.get(i));
+    Textura {
+        nome: textura
+            .name
+            .clone()
+            .or_else(|| imagem.and_then(|i| i.name.clone())),
+        arquivo: imagem
+            .and_then(|i| i.uri.as_deref())
+            .filter(|uri| {
+                !uri.trim_start()
+                    .get(..5)
+                    .is_some_and(|c| c.eq_ignore_ascii_case("data:"))
+            })
+            .map(str::to_string),
+    }
 }
 
 fn material_de(material: &json::MaterialJson) -> Material {

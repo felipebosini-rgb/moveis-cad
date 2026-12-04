@@ -1,0 +1,856 @@
+//! O renderizador wgpu: desenha a cena numa textura e produz a imagem de id.
+//!
+//! Nunca abre janela nem usa `Surface`: quem chama passa o `Device` e a `Queue` (o Slint cria
+//! os dele; os testes criam um dispositivo sem janela) e recebe uma [`wgpu::Texture`] pronta
+//! para ser mostrada.
+//!
+//! # O que é desenhado em cada quadro
+//!
+//! 1. **Passe de id**: cada triângulo escreve o id do seu objeto numa textura `R32Uint`
+//!    (com profundidade). É a base da seleção por clique e, depois, das máscaras do render
+//!    por IA. Ler de volta: [`Renderizador::ler_id_em`] e [`Renderizador::ler_imagem_id`].
+//! 2. **Passe de cor**: faces sombreadas (ou translúcidas, no raio X), arestas e linhas de
+//!    anotação. Nos modos opacos a profundidade do passe de id é reaproveitada.
+//! 3. **Passe de contorno**: lê a imagem de id e desenha um contorno ao redor dos objetos
+//!    selecionados (a cor do objeto não muda).
+//!
+//! # Precisão
+//!
+//! A cena fica em `f64`; os vértices sobem para a GPU como `f32` relativos a uma origem
+//! perto da câmera ([`crate::montagem`]). Quando a câmera se afasta da origem mais que
+//! [`crate::montagem::DISTANCIA_MAXIMA_ORIGEM`], a malha é refeita com origem nova.
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable, cast_slice};
+use wgpu::util::DeviceExt as _;
+
+use crate::camera::CameraVista;
+use crate::cena::CenaVista;
+use crate::matematica::{V3, normalizar, para_f32};
+use crate::montagem::{
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
+    origem_precisa_mudar,
+};
+
+/// Formato da textura de cor (a que o Slint mostra).
+pub const FORMATO_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Formato da imagem de id: um `u32` por pixel.
+pub const FORMATO_ID: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Como a cena é desenhada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModoVista {
+    /// Faces sombreadas.
+    Sombreado,
+    /// Faces sombreadas com as arestas por cima.
+    #[default]
+    SombreadoComArestas,
+    /// Faces translúcidas e arestas visíveis através delas.
+    RaioX,
+    /// Só as arestas (com as faces ocultas desenhadas na cor do fundo).
+    SoArestas,
+}
+
+impl ModoVista {
+    fn codigo(self) -> u32 {
+        match self {
+            ModoVista::Sombreado => 0,
+            ModoVista::SombreadoComArestas => 1,
+            ModoVista::RaioX => 2,
+            ModoVista::SoArestas => 3,
+        }
+    }
+}
+
+/// Opções de um quadro.
+#[derive(Clone, Copy, Debug)]
+pub struct OpcoesDesenho<'a> {
+    pub modo: ModoVista,
+    /// Ids (da cena) dos objetos com contorno de seleção.
+    pub selecionados: &'a [u32],
+    /// Linhas de anotação (medidas, guias), sempre visíveis por cima da cena.
+    pub anotacoes: &'a [Linha3d],
+    /// Cor do fundo (sRGB).
+    pub fundo: [u8; 3],
+}
+
+impl Default for OpcoesDesenho<'_> {
+    fn default() -> Self {
+        OpcoesDesenho {
+            modo: ModoVista::default(),
+            selecionados: &[],
+            anotacoes: &[],
+            fundo: [236, 238, 242],
+        }
+    }
+}
+
+/// A imagem de id lida de volta: `dados[y * largura + x]` é o id do objeto naquele pixel
+/// (0 = nada).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagemId {
+    pub largura: u32,
+    pub altura: u32,
+    pub dados: Vec<u32>,
+}
+
+impl ImagemId {
+    pub fn id_em(&self, x: u32, y: u32) -> u32 {
+        if x < self.largura && y < self.altura {
+            self.dados[(y * self.largura + x) as usize]
+        } else {
+            0
+        }
+    }
+}
+
+/// Imagem RGBA8 lida de volta (a textura de cor, em sRGB).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagemCor {
+    pub largura: u32,
+    pub altura: u32,
+    /// RGBA, linha por linha, de cima para baixo.
+    pub dados: Vec<u8>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globais {
+    vp: [f32; 16],
+    olho: [f32; 4],
+    para_olho: [f32; 4],
+    luz: [f32; 4],
+    fundo: [f32; 4],
+    cor_contorno: [f32; 4],
+    modo: [u32; 4],
+}
+
+struct Alvos {
+    largura: u32,
+    altura: u32,
+    cor: wgpu::Texture,
+    id: wgpu::Texture,
+    profundidade: wgpu::Texture,
+}
+
+struct Geometria {
+    triangulos: Option<(wgpu::Buffer, u32)>,
+    arestas: Option<(wgpu::Buffer, u32)>,
+}
+
+/// Desenha a cena. Ver o [módulo](self).
+pub struct Renderizador {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    globais: wgpu::Buffer,
+    grupo_globais: wgpu::BindGroup,
+    layout_contorno: wgpu::BindGroupLayout,
+    pipeline_id: wgpu::RenderPipeline,
+    pipeline_faces: wgpu::RenderPipeline,
+    pipeline_faces_translucidas: wgpu::RenderPipeline,
+    pipeline_linhas: wgpu::RenderPipeline,
+    pipeline_linhas_sobrepostas: wgpu::RenderPipeline,
+    pipeline_contorno: wgpu::RenderPipeline,
+    marcas: wgpu::Buffer,
+    marcas_capacidade: usize,
+    geometria: Geometria,
+    cena: Option<Arc<CenaVista>>,
+    origem: V3,
+    alvos: Option<Alvos>,
+}
+
+fn srgb_para_linear(c: u8) -> f64 {
+    let c = f64::from(c) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32]
+}
+
+fn atributos_linha() -> [wgpu::VertexAttribute; 2] {
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4]
+}
+
+impl Renderizador {
+    /// Cria o renderizador sobre um dispositivo já existente.
+    pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let device = device.clone();
+        let queue = queue.clone();
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("vista3d"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shader.wgsl"
+            ))),
+        });
+
+        let layout_globais = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globais"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let layout_contorno = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("contorno"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout_basico = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("basico"),
+            bind_group_layouts: &[Some(&layout_globais)],
+            immediate_size: 0,
+        });
+        let layout_com_contorno = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("com contorno"),
+            bind_group_layouts: &[Some(&layout_globais), Some(&layout_contorno)],
+            immediate_size: 0,
+        });
+
+        let globais = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globais"),
+            size: std::mem::size_of::<Globais>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let grupo_globais = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globais"),
+            layout: &layout_globais,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globais.as_entire_binding(),
+            }],
+        });
+
+        let atrib_v = atributos_vertice();
+        let atrib_l = atributos_linha();
+        let buffer_v = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertice>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &atrib_v,
+        };
+        let buffer_l = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<VerticeLinha>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &atrib_l,
+        };
+
+        let profundidade = |escreve: bool, compara: wgpu::CompareFunction| {
+            Some(wgpu::DepthStencilState {
+                format: FORMATO_PROFUNDIDADE,
+                depth_write_enabled: Some(escreve),
+                depth_compare: Some(compara),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            })
+        };
+        let alfa = Some(wgpu::BlendState::ALPHA_BLENDING);
+
+        let pipeline_id = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("id"),
+            layout: Some(&layout_basico),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_malha"),
+                buffers: &[Some(buffer_v.clone())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_id"),
+                compilation_options: Default::default(),
+                targets: &[Some(FORMATO_ID.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: profundidade(true, wgpu::CompareFunction::Less),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let faces = |nome: &'static str,
+                     compara: wgpu::CompareFunction,
+                     mistura: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&layout_basico),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_malha"),
+                    buffers: &[Some(buffer_v.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_cor"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FORMATO_COR,
+                        blend: mistura,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                // Passe de cor: profundidade só para leitura.
+                depth_stencil: profundidade(false, compara),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline_faces = faces("faces", wgpu::CompareFunction::LessEqual, None);
+        let pipeline_faces_translucidas =
+            faces("faces translucidas", wgpu::CompareFunction::Always, alfa);
+
+        let linhas = |nome: &'static str, compara: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&layout_basico),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_linha"),
+                    buffers: &[Some(buffer_l.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_linha"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FORMATO_COR,
+                        blend: alfa,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth_stencil: profundidade(false, compara),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline_linhas = linhas("linhas", wgpu::CompareFunction::LessEqual);
+        let pipeline_linhas_sobrepostas =
+            linhas("linhas sobrepostas", wgpu::CompareFunction::Always);
+
+        let pipeline_contorno = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("contorno"),
+            layout: Some(&layout_com_contorno),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_tela"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_contorno"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMATO_COR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let marcas = Self::criar_marcas(&device, 2);
+
+        Renderizador {
+            device,
+            queue,
+            globais,
+            grupo_globais,
+            layout_contorno,
+            pipeline_id,
+            pipeline_faces,
+            pipeline_faces_translucidas,
+            pipeline_linhas,
+            pipeline_linhas_sobrepostas,
+            pipeline_contorno,
+            marcas,
+            marcas_capacidade: 2,
+            geometria: Geometria {
+                triangulos: None,
+                arestas: None,
+            },
+            cena: None,
+            origem: [0.0; 3],
+            alvos: None,
+        }
+    }
+
+    fn criar_marcas(device: &wgpu::Device, n: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("marcas"),
+            size: (n * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use a posição da
+    /// câmera); o renderizador a refaz sozinho se a câmera se afastar demais.
+    pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
+        self.cena = Some(cena);
+        self.reenviar(origem);
+    }
+
+    /// A origem (em `f64`) a que os vértices na GPU são relativos.
+    pub fn origem(&self) -> V3 {
+        self.origem
+    }
+
+    fn reenviar(&mut self, origem: V3) {
+        self.origem = origem;
+        let Some(cena) = self.cena.as_ref() else {
+            return;
+        };
+        let v = montar_vertices(cena, origem);
+        let a = montar_arestas(cena, origem);
+        let buffer = |nome: &str, dados: &[u8], n: usize| {
+            (n > 0).then(|| {
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(nome),
+                        contents: dados,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+            })
+        };
+        self.geometria = Geometria {
+            triangulos: buffer("triangulos", cast_slice(&v), v.len()).map(|b| (b, v.len() as u32)),
+            arestas: buffer("arestas", cast_slice(&a), a.len()).map(|b| (b, a.len() as u32)),
+        };
+    }
+
+    fn garantir_alvos(&mut self, largura: u32, altura: u32) {
+        let (largura, altura) = (largura.max(1), altura.max(1));
+        if let Some(a) = &self.alvos
+            && a.largura == largura
+            && a.altura == altura
+        {
+            return;
+        }
+        let textura = |nome: &str, formato, uso| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(nome),
+                size: wgpu::Extent3d {
+                    width: largura,
+                    height: altura,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: formato,
+                usage: uso,
+                view_formats: &[],
+            })
+        };
+        self.alvos = Some(Alvos {
+            largura,
+            altura,
+            cor: textura(
+                "cor",
+                FORMATO_COR,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            ),
+            id: textura(
+                "id",
+                FORMATO_ID,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            ),
+            profundidade: textura(
+                "profundidade",
+                FORMATO_PROFUNDIDADE,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ),
+        });
+    }
+
+    /// Desenha um quadro `largura × altura` e devolve a textura de cor (a mesma a cada
+    /// chamada com o mesmo tamanho). A imagem de id do mesmo quadro fica disponível em
+    /// [`ler_id_em`](Self::ler_id_em) e [`ler_imagem_id`](Self::ler_imagem_id).
+    pub fn desenhar(
+        &mut self,
+        camera: &CameraVista,
+        opcoes: &OpcoesDesenho<'_>,
+        largura: u32,
+        altura: u32,
+    ) -> wgpu::Texture {
+        self.garantir_alvos(largura, altura);
+        if self.cena.is_some() && origem_precisa_mudar(self.origem, camera.olho) {
+            self.reenviar(camera.olho);
+        }
+        let (largura, altura) = (largura.max(1), altura.max(1));
+        let aspecto = f64::from(largura) / f64::from(altura);
+
+        // Uniformes.
+        let vp = camera.matriz_visao_projecao_relativa(self.origem, aspecto);
+        let olho_rel = [
+            (camera.olho[0] - self.origem[0]) as f32,
+            (camera.olho[1] - self.origem[1]) as f32,
+            (camera.olho[2] - self.origem[2]) as f32,
+        ];
+        let frente = camera.direcao_de_visao();
+        let perspectiva = matches!(camera.projecao, modelo::Projecao::Perspectiva { .. });
+        let luz = normalizar([-0.45, -0.6, 0.8]);
+        let cor = |c: [u8; 3]| {
+            [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+                1.0,
+            ]
+        };
+        let g = Globais {
+            vp: para_f32(&vp),
+            olho: [
+                olho_rel[0],
+                olho_rel[1],
+                olho_rel[2],
+                if perspectiva { 1.0 } else { 0.0 },
+            ],
+            para_olho: [-frente[0] as f32, -frente[1] as f32, -frente[2] as f32, 0.0],
+            luz: [luz[0] as f32, luz[1] as f32, luz[2] as f32, 0.0],
+            fundo: cor(opcoes.fundo),
+            cor_contorno: cor([255, 138, 0]),
+            modo: [opcoes.modo.codigo(), 0, 0, 0],
+        };
+        self.queue
+            .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
+
+        // Marcas de seleção, uma por id.
+        let n_ids = self.cena.as_ref().map_or(0, |c| c.objetos.len()) + 1;
+        if n_ids > self.marcas_capacidade {
+            self.marcas = Self::criar_marcas(&self.device, n_ids);
+            self.marcas_capacidade = n_ids;
+        }
+        let mut marcas = vec![0u32; n_ids];
+        for id in opcoes.selecionados {
+            if let Some(m) = marcas.get_mut(*id as usize)
+                && *id != 0
+            {
+                *m = 1;
+            }
+        }
+        self.queue
+            .write_buffer(&self.marcas, 0, cast_slice(&marcas));
+
+        let anotacoes = montar_anotacoes(opcoes.anotacoes, self.origem);
+        let buffer_anotacoes = (!anotacoes.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("anotacoes"),
+                    contents: cast_slice(&anotacoes),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+
+        let Some(alvos) = self.alvos.as_ref() else {
+            unreachable!("os alvos foram criados acima");
+        };
+        let vista_cor = alvos
+            .cor
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let vista_id = alvos
+            .id
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let vista_prof = alvos
+            .profundidade
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("quadro"),
+            });
+
+        // 1. Imagem de id.
+        {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("id"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_id,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &vista_prof,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some((buf, n)) = &self.geometria.triangulos {
+                p.set_pipeline(&self.pipeline_id);
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_vertex_buffer(0, buf.slice(..));
+                p.draw(0..*n, 0..1);
+            }
+        }
+
+        // 2. Cor.
+        {
+            let fundo = wgpu::Color {
+                r: srgb_para_linear(opcoes.fundo[0]),
+                g: srgb_para_linear(opcoes.fundo[1]),
+                b: srgb_para_linear(opcoes.fundo[2]),
+                a: 1.0,
+            };
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cor"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_cor,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(fundo),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &vista_prof,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            let raio_x = opcoes.modo == ModoVista::RaioX;
+            if let Some((buf, n)) = &self.geometria.triangulos {
+                p.set_pipeline(if raio_x {
+                    &self.pipeline_faces_translucidas
+                } else {
+                    &self.pipeline_faces
+                });
+                p.set_vertex_buffer(0, buf.slice(..));
+                p.draw(0..*n, 0..1);
+            }
+            if opcoes.modo != ModoVista::Sombreado
+                && let Some((buf, n)) = &self.geometria.arestas
+            {
+                p.set_pipeline(if raio_x {
+                    &self.pipeline_linhas_sobrepostas
+                } else {
+                    &self.pipeline_linhas
+                });
+                p.set_vertex_buffer(0, buf.slice(..));
+                p.draw(0..*n, 0..1);
+            }
+            if let Some(buf) = &buffer_anotacoes {
+                p.set_pipeline(&self.pipeline_linhas_sobrepostas);
+                p.set_vertex_buffer(0, buf.slice(..));
+                p.draw(0..anotacoes.len() as u32, 0..1);
+            }
+        }
+
+        // 3. Contorno da seleção.
+        if !opcoes.selecionados.is_empty() {
+            let grupo = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("contorno"),
+                layout: &self.layout_contorno,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&vista_id),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.marcas.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("contorno"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_cor,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&self.pipeline_contorno);
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_bind_group(1, &grupo, &[]);
+            p.draw(0..3, 0..1);
+        }
+
+        self.queue.submit(Some(enc.finish()));
+        alvos.cor.clone()
+    }
+
+    /// Tamanho do último quadro desenhado.
+    pub fn tamanho(&self) -> Option<(u32, u32)> {
+        self.alvos.as_ref().map(|a| (a.largura, a.altura))
+    }
+
+    /// O id do objeto no pixel `(x, y)` do último quadro (0 = nada; pixel fora = 0).
+    pub fn ler_id_em(&self, x: u32, y: u32) -> u32 {
+        let Some(a) = &self.alvos else { return 0 };
+        if x >= a.largura || y >= a.altura {
+            return 0;
+        }
+        let bytes = self.ler_regiao(&a.id, 4, x, y, 1, 1);
+        bytes
+            .get(0..4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// A imagem de id inteira do último quadro.
+    pub fn ler_imagem_id(&self) -> Option<ImagemId> {
+        let a = self.alvos.as_ref()?;
+        let bytes = self.ler_regiao(&a.id, 4, 0, 0, a.largura, a.altura);
+        let dados = bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        Some(ImagemId {
+            largura: a.largura,
+            altura: a.altura,
+            dados,
+        })
+    }
+
+    /// A imagem de cor (sRGB) do último quadro, para captura de tela e testes.
+    pub fn ler_imagem_cor(&self) -> Option<ImagemCor> {
+        let a = self.alvos.as_ref()?;
+        let dados = self.ler_regiao(&a.cor, 4, 0, 0, a.largura, a.altura);
+        Some(ImagemCor {
+            largura: a.largura,
+            altura: a.altura,
+            dados,
+        })
+    }
+
+    /// Copia uma região de uma textura para a CPU (bloqueia até terminar). Devolve as linhas
+    /// seguidas, sem o preenchimento de alinhamento.
+    fn ler_regiao(
+        &self,
+        textura: &wgpu::Texture,
+        bytes_por_pixel: u32,
+        x: u32,
+        y: u32,
+        largura: u32,
+        altura: u32,
+    ) -> Vec<u8> {
+        let linha = largura * bytes_por_pixel;
+        let alinhada =
+            linha.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leitura"),
+            size: u64::from(alinhada) * u64::from(altura),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("leitura"),
+            });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: textura,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(alinhada),
+                    rows_per_image: Some(altura),
+                },
+            },
+            wgpu::Extent3d {
+                width: largura,
+                height: altura,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(enc.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let mut saida = Vec::with_capacity((linha * altura) as usize);
+        let mapeado = matches!(rx.recv(), Ok(Ok(())));
+        if mapeado && let Ok(vista) = buffer.slice(..).get_mapped_range() {
+            for l in 0..altura as usize {
+                let ini = l * alinhada as usize;
+                saida.extend_from_slice(&vista[ini..ini + linha as usize]);
+            }
+            drop(vista);
+            buffer.unmap();
+        } else {
+            saida.resize((linha * altura) as usize, 0);
+        }
+        saida
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "vista3d"
+description = "Vista 3D do Axiordos Arq: desenha a cena com wgpu numa textura (sem janela) e gera a imagem de id para seleção."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+importador.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true

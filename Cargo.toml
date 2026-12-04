@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/modelo", "crates/chapas", "crates/importador"]
+members = [
+    "crates/modelo",
+    "crates/chapas",
+    "crates/importador",
+    "crates/vista3d",
+    "crates/editor",
+    "crates/app",
+]
 resolver = "3"
 
 [workspace.package]
@@ -14,3 +21,17 @@ uuid = { version = "1", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
+chapas = { path = "crates/chapas" }
+importador = { path = "crates/importador" }
+vista3d = { path = "crates/vista3d" }
+editor = { path = "crates/editor" }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+rfd = "0.18"
+
+# ATENÇÃO: wgpu e slint SÓ SOBEM JUNTOS. O Slint 1.19 expõe o wgpu 30 (feature
+# `unstable-wgpu-30`) e o `vista3d` desenha com o mesmo wgpu 30 que o Slint cria; versões
+# diferentes não conversam (tipos diferentes de Device/Texture). Ao subir um, suba o outro.
+wgpu = "30"
+slint = { version = "1.19", features = ["unstable-wgpu-30"] }
+slint-build = "1.19"

@@ -6,6 +6,7 @@
 //!
 //!   --quadros N          quadros medidos por qualidade (padrão 10)
 //!   --qualidade Q        navegacao, final ou ambas (padrão ambas)
+//!   --ev EV              exposição manual em EV (padrão: a das opções)
 //!   --hora H             hora local decimal do sol (padrão 15,5)
 //!   --ceu C              procedural (padrão), hdr (o HDR embutido) ou arquivo.hdr
 //!   --largura L --altura A   tamanho do quadro (padrão 1920 1080)
@@ -31,6 +32,7 @@ struct Args {
     quadros: u32,
     qualidade: String,
     hora: f64,
+    ev: Option<f32>,
     ceu: String,
     largura: u32,
     altura: u32,
@@ -43,6 +45,7 @@ fn ler_args() -> Args {
         quadros: 10,
         qualidade: "ambas".into(),
         hora: 15.5,
+        ev: None,
         ceu: "procedural".into(),
         largura: 1920,
         altura: 1080,
@@ -56,6 +59,7 @@ fn ler_args() -> Args {
             "--quadros" => a.quadros = v().parse().unwrap_or(10).max(1),
             "--qualidade" => a.qualidade = v(),
             "--hora" => a.hora = v().replace(',', ".").parse().unwrap_or(15.5),
+            "--ev" => a.ev = v().replace(',', ".").parse().ok(),
             "--ceu" => a.ceu = v(),
             "--largura" => a.largura = v().parse().unwrap_or(1920),
             "--altura" => a.altura = v().parse().unwrap_or(1080),
@@ -133,6 +137,9 @@ fn main() {
     for (nome, qualidade) in qualidades {
         let mut opcoes: OpcoesRealista = opcoes_da_cozinha(args.hora, qualidade);
         opcoes.ceu = ceu.clone();
+        if let Some(ev) = args.ev {
+            opcoes.exposicao_ev = ev;
+        }
         if !matches!(ceu, Ceu::Procedural { .. }) {
             // O HDR embutido tem o sol a 36° do norte e 10° de altura.
             opcoes.sol.origem = vista3d::OrigemDoSol::Manual {

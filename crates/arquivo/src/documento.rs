@@ -40,9 +40,10 @@ use crate::disco;
 use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
-    self, Cabecalho, Diario, DonoDoDiario, ProblemaRecuperacao, SituacaoRecuperacao,
-    caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo, caminho_da_vida_sem_arquivo,
-    guardar_recurso, ler_recurso_guardado, mover_de_lado, pasta_dos_recursos, remover_diario,
+    self, Cabecalho, Criacao, Decisao, Diario, DonoDoDiario, Motivo, ProblemaRecuperacao,
+    SituacaoRecuperacao, caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo,
+    caminho_da_vida_sem_arquivo, guardar_recurso, ler_recurso_guardado, mover_de_lado,
+    pasta_dos_recursos, remover_diario,
 };
 use crate::recursos::{conferir_linha, hash_sha256, nome_do_recurso, recurso_de_bytes};
 use crate::trava::{
@@ -219,12 +220,6 @@ enum Posse {
 enum Substituicao {
     Feita,
     NaoMexeu(Motivo),
-}
-
-#[derive(Debug)]
-enum Motivo {
-    TravaPerdida,
-    DiarioAlheio,
 }
 
 /// Recuperação encontrada ao abrir, à espera de aplicar ou descartar.
@@ -1206,12 +1201,10 @@ impl Documento {
             return Ok(Substituicao::Feita);
         };
         self.injetar_diario(&caminho)?;
-        let rotulo = match (self.posse_do_diario(&caminho)?, guardar) {
-            (Posse::SemDireito, _) => return Ok(Substituicao::NaoMexeu(Motivo::TravaPerdida)),
-            (Posse::Alheia, Guardar::SeAlheio(r)) | (Posse::Nossa, Guardar::Original(r)) => Some(r),
-            (Posse::Alheia, _) => return Ok(Substituicao::NaoMexeu(Motivo::DiarioAlheio)),
-            _ => None,
-        };
+        // Primeira conferência: evita escrever um temporário grande sem direito algum.
+        if let Err(motivo) = decidir_substituicao(self.posse_do_diario(&caminho)?, guardar) {
+            return Ok(Substituicao::NaoMexeu(motivo));
+        }
         let cabecalho = Cabecalho::novo(
             self.id_projeto,
             self.id_gravacao,
@@ -1219,14 +1212,26 @@ impl Documento {
             self.cfg.agora(),
             self.sem_arquivo.as_ref().map(|s| s.base.clone()),
         );
-        let (diario, _) = Diario::criar(
+        // A conferência que vale é a segunda, depois de o temporário estar escrito e
+        // imediatamente antes de trocar (ver `Diario::criar_conferindo`).
+        let decidir = || -> Result<Decisao, Erro> {
+            Ok(decidir_substituicao(
+                self.posse_do_diario(&caminho)?,
+                guardar,
+            ))
+        };
+        let diario = match Diario::criar_conferindo(
             &caminho,
             &cabecalho,
             passos,
             Arc::clone(&self.cfg.relogio),
             self.cfg.intervalo_sincronizacao,
-            rotulo.map(|r| (r, self.cfg.agora())),
-        )?;
+            self.cfg.agora(),
+            &decidir,
+        )? {
+            Criacao::Feita(diario) => diario,
+            Criacao::Recusada(motivo) => return Ok(Substituicao::NaoMexeu(motivo)),
+        };
         self.diario = Some(diario);
         self.herdado_de = None;
         Ok(Substituicao::Feita)
@@ -1390,15 +1395,15 @@ impl Documento {
             Obtencao::Obtida(t, a) => (t, a),
             Obtencao::Alheia(a) => return Err(Erro::DestinoTravado(Box::new(a))),
         };
-        // O que é nosso no lugar de partida, conferido antes de largar a trava de lá.
-        let diario_antigo = self
-            .caminho_recuperacao()
-            .filter(|c| matches!(self.posse_do_diario(c), Ok(Posse::Nossa)));
         // Se falhar, a trava nova é solta no `Drop`; o documento continua como estava.
         let id_gravacao = self.gravar_definitivo(destino, projeto, &trava)?;
 
-        // O definitivo é o novo e o documento passa a editar lá.
+        // O definitivo é o novo. A recuperação e a pasta `.recursos/` do lugar de partida
+        // saem agora, ainda com a trava antiga na mão e com a posse conferida de novo: a
+        // gravação acima levou tempo, e uma sessão que assumiu a origem nesse intervalo é
+        // dona do que está lá.
         self.diario = None;
+        avisos.extend(self.largar_recuperacao_antiga(destino));
         if let Some(antiga) = self.trava.replace(trava) {
             antiga.soltar();
         }
@@ -1417,17 +1422,33 @@ impl Documento {
         });
         self.reproteger_recursos_soltos(projeto);
         avisos.extend(self.tomar_avisos());
-        // Só agora a antiga some: o trabalho já está no definitivo e a nova protege o resto.
-        if let Some(antigo) = diario_antigo
-            && Some(&antigo) != self.caminho_recuperacao().as_ref()
-        {
-            disco::remover_sem_erro(self.cfg.relogio.as_ref(), &antigo);
-            let _ = fs::remove_dir_all(recuperacao::pasta_dos_recursos(&antigo));
-        }
         if let Some(sem) = sem_arquivo {
             soltar_sem_arquivo(self.cfg.relogio.as_ref(), &self.id_projeto, sem);
         }
         Ok(avisos)
+    }
+
+    /// Apaga a recuperação (e a pasta de recursos dela) do lugar de partida de um "salvar
+    /// como", se ainda forem desta sessão: a posse é conferida aqui, com a trava de partida
+    /// ainda na mão, imediatamente antes de apagar. O trabalho já está no definitivo novo.
+    /// Falha ao apagar vira aviso (o arquivo é nosso e fica de sobra).
+    fn largar_recuperacao_antiga(&self, destino: &Path) -> Option<Aviso> {
+        let antigo = self.caminho_recuperacao()?;
+        let novo = caminho_da_recuperacao(destino, self.cfg.pasta_recuperacao.as_deref());
+        if antigo == novo {
+            return None;
+        }
+        match self.posse_do_diario(&antigo) {
+            Ok(Posse::Nossa | Posse::Livre) => remover_diario(self.cfg.relogio.as_ref(), &antigo)
+                .err()
+                .map(|e| Aviso::RecuperacaoAntigaNaoGuardada {
+                    caminho: antigo,
+                    motivo: e.to_string(),
+                }),
+            // De outra sessão, sem direito (a trava de partida passou para outra) ou erro de
+            // leitura: não se apaga o que não se sabe ser nosso.
+            Ok(Posse::Alheia | Posse::SemDireito) | Err(_) => None,
+        }
     }
 
     /// Os passos 1 a 5 da gravação. Ver [`salvar_como`](Self::salvar_como). Devolve o
@@ -1654,6 +1675,17 @@ impl Documento {
     #[inline(always)]
     fn injetar_diario(&self, _caminho: &Path) -> Result<(), Erro> {
         Ok(())
+    }
+}
+
+/// O que fazer com o arquivo de recuperação que está em disco, dada a posse dele e o pedido:
+/// o rótulo com que guardá-lo de lado (`Some`), substituí-lo direto (`None`) ou recusar.
+fn decidir_substituicao(posse: Posse, guardar: Guardar) -> Decisao {
+    match (posse, guardar) {
+        (Posse::SemDireito, _) => Err(Motivo::TravaPerdida),
+        (Posse::Alheia, Guardar::SeAlheio(r)) | (Posse::Nossa, Guardar::Original(r)) => Ok(Some(r)),
+        (Posse::Alheia, _) => Err(Motivo::DiarioAlheio),
+        _ => Ok(None),
     }
 }
 

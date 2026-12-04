@@ -323,3 +323,59 @@ fn falha_ao_guardar_a_recuperacao_antiga_vira_aviso_e_nao_impede_abrir() {
         outra => panic!("{outra:?}"),
     }
 }
+
+/// RA: "salvar como" demorado. Enquanto a Ana grava em outro caminho, a Bia assume a trava
+/// do caminho de origem, aplica a recuperação herdada e continua editando. No fim do
+/// "salvar como", a Ana não pode apagar a recuperação nem a pasta `.recursos/`, que agora são
+/// da Bia. (O gancho só existe dentro do pacote: por isso o teste fica aqui.)
+#[test]
+fn ra_salvar_como_lento_nao_apaga_a_recuperacao_de_quem_assumiu_a_origem() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+    let rec = caminho_da_recuperacao(&caminho, None);
+    let pasta_recursos_bia = pasta_dos_recursos(&rec);
+
+    let bia_slot: std::rc::Rc<std::cell::RefCell<Option<Aberto>>> = Default::default();
+    let guardar = bia_slot.clone();
+    let caminho_bia = caminho.clone();
+    doc.gancho = Some((
+        PassoGravacao::Trocar,
+        Gancho(std::cell::RefCell::new(Some(Box::new(move || {
+            let mut bia = cfg();
+            bia.identidade.usuario = "bia".into();
+            bia.identidade.maquina = "balcao".into();
+            let Abertura::Travado(t) = Documento::abrir(&caminho_bia, bia.clone()).unwrap() else {
+                panic!("deveria estar travado")
+            };
+            let Abertura::Recuperacao(pend) =
+                Documento::assumir_trava(&caminho_bia, &t, bia).unwrap()
+            else {
+                panic!("a Bia deveria herdar a recuperação da Ana")
+            };
+            let mut aberto = pend.aplicar().unwrap();
+            let mut pb = aberto.projeto.clone();
+            aberto
+                .documento
+                .registrar(&renomear(&mut pb, "Da Bia, nao salvo"))
+                .unwrap();
+            // Um recurso novo da Bia, ainda não gravado: vai para `.recursos/`.
+            aberto
+                .documento
+                .adicionar_recurso(b"textura da bia".to_vec(), "png", "bia.png")
+                .unwrap();
+            *guardar.borrow_mut() = Some(aberto);
+        })))),
+    ));
+
+    doc.salvar_como(&dir.0.join("copia.axarq"), &p).unwrap();
+    let bia = bia_slot.borrow_mut().take().expect("a Bia assumiu");
+    assert_eq!(bia.documento.protecao(), &Protecao::Ativa);
+    assert!(
+        rec.exists() && pasta_recursos_bia.exists(),
+        "a recuperação da Bia (sessão viva, com trava) foi apagada pela Ana: {:?}",
+        nomes(&dir.0)
+    );
+}

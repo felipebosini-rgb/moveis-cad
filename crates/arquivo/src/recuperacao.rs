@@ -421,14 +421,14 @@ pub(crate) fn ler_recurso_guardado(diario: &Path, nome: &str, limite: u64) -> Op
     fs::read(caminho).ok()
 }
 
-/// Apaga o arquivo de recuperação e a pasta de recursos dele (melhor esforço na pasta).
+/// Apaga o arquivo de recuperação e a pasta de recursos dele.
 pub(crate) fn remover_diario(relogio: &dyn Relogio, caminho: &Path) -> io::Result<()> {
     disco::remover(relogio, caminho)?;
     let recursos = pasta_dos_recursos(caminho);
-    if recursos.is_dir() {
-        let _ = fs::remove_dir_all(recursos);
+    match fs::remove_dir_all(&recursos) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// O arquivo de recuperação aberto para escrita.
@@ -447,22 +447,73 @@ pub(crate) struct Diario {
     pub(crate) sincronizacoes: u64,
 }
 
+/// Por que a troca do arquivo de recuperação foi recusada na última conferência.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Motivo {
+    /// A trava não é mais desta sessão.
+    TravaPerdida,
+    /// O arquivo que está no lugar é de outra sessão.
+    DiarioAlheio,
+}
+
+/// A decisão tomada **imediatamente antes** de trocar o arquivo: `Ok(rotulo)` autoriza (com
+/// `Some(rotulo)` o arquivo que está no lugar é guardado de lado antes), `Err` recusa.
+pub(crate) type Decisao = Result<Option<&'static str>, Motivo>;
+
+/// O que [`Diario::criar_conferindo`] fez.
+pub(crate) enum Criacao {
+    Feita(Diario),
+    /// A conferência de posse recusou a troca: nada foi mexido e o temporário foi apagado.
+    Recusada(Motivo),
+}
+
 impl Diario {
-    /// Cria (ou substitui) o arquivo com o cabeçalho e os passos dados, de forma atômica
-    /// (temporário sincronizado + `rename`), e o deixa aberto para acrescentar.
-    ///
-    /// Com `guardar` (rótulo e data), o arquivo que já existe é guardado de lado
-    /// ([`mover_de_lado`]) **depois** de o novo estar inteiro em temporário e **antes** do
-    /// `rename`; se o `rename` falhar, o original volta ao lugar. Assim nenhuma falha deixa
-    /// o projeto sem o original nem sem o novo. Devolve também para onde o original foi.
+    /// Como [`criar_conferindo`](Self::criar_conferindo) com uma decisão fixa: com `guardar`
+    /// (rótulo e data), o arquivo que já existe é guardado de lado.
+    #[cfg(test)]
     pub(crate) fn criar(
         caminho: &Path,
         cabecalho: &Cabecalho,
         passos: &[Registro],
         relogio: Arc<dyn Relogio>,
         intervalo: Duration,
-        guardar: Option<(&str, DataHora)>,
-    ) -> Result<(Diario, Option<PathBuf>), Erro> {
+        guardar: Option<&'static str>,
+    ) -> Result<Diario, Erro> {
+        match Self::criar_conferindo(
+            caminho,
+            cabecalho,
+            passos,
+            relogio,
+            intervalo,
+            DataHora::de_segundos(0),
+            &|| Ok(Ok(guardar)),
+        )? {
+            Criacao::Feita(d) => Ok(d),
+            Criacao::Recusada(m) => unreachable!("{m:?}"),
+        }
+    }
+
+    /// Cria (ou substitui) o arquivo com o cabeçalho e os passos dados, de forma atômica
+    /// (temporário sincronizado + `rename`), e o deixa aberto para acrescentar.
+    ///
+    /// Escrever o temporário leva tempo (e a sessão pode perder a trava nesse intervalo):
+    /// por isso `decidir` só é chamada **depois** de o temporário estar inteiro e
+    /// imediatamente antes de mexer no que está no lugar. Recusando, nada é tocado e o
+    /// temporário some ([`Criacao::Recusada`]).
+    ///
+    /// Autorizada com um rótulo, o arquivo que existe é guardado de lado (`agora` no nome,
+    /// [`mover_de_lado`]) **depois** de o novo estar inteiro em temporário e **antes** do
+    /// `rename`; se o `rename` falhar, o original volta ao lugar. Assim nenhuma falha deixa
+    /// o projeto sem o original nem sem o novo.
+    pub(crate) fn criar_conferindo(
+        caminho: &Path,
+        cabecalho: &Cabecalho,
+        passos: &[Registro],
+        relogio: Arc<dyn Relogio>,
+        intervalo: Duration,
+        agora: DataHora,
+        decidir: &dyn Fn() -> Result<Decisao, Erro>,
+    ) -> Result<Criacao, Erro> {
         let temporario = com_sufixo(caminho, &format!(".{}.tmp", Uuid::new_v4().simple()));
         let escrever = || -> io::Result<()> {
             let mut conteudo = codificar(cabecalho)?;
@@ -483,8 +534,20 @@ impl Diario {
             disco::remover_sem_erro(relogio.as_ref(), &temporario);
             return Err(Erro::io(Operacao::Criar, caminho, e));
         }
+        // A posse, conferida de novo agora: a escrita acima levou tempo.
+        let rotulo = match decidir() {
+            Ok(Ok(rotulo)) => rotulo,
+            Ok(Err(motivo)) => {
+                disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                return Ok(Criacao::Recusada(motivo));
+            }
+            Err(e) => {
+                disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                return Err(e);
+            }
+        };
         let mut guardado = None;
-        if let Some((rotulo, agora)) = guardar
+        if let Some(rotulo) = rotulo
             && caminho.exists()
         {
             match mover_de_lado(relogio.as_ref(), caminho, rotulo, agora) {
@@ -529,7 +592,7 @@ impl Diario {
             pendente: false,
             sincronizacoes: 0,
         };
-        Ok((diario, guardado))
+        Ok(Criacao::Feita(diario))
     }
 
     /// Acrescenta um passo e sincroniza se o intervalo venceu.
@@ -698,8 +761,7 @@ mod testes {
             Duration::from_secs(2),
             None,
         )
-        .unwrap()
-        .0;
+        .unwrap();
         let avancar = |ms| *relogio.0.lock().unwrap() += Duration::from_millis(ms);
 
         d.registrar(&registro(1)).unwrap();
@@ -768,8 +830,7 @@ mod testes {
             Duration::from_secs(2),
             None,
         )
-        .unwrap()
-        .0;
+        .unwrap();
         // A hora de parede salta uma hora (alguém acertou o relógio): nada a sincronizar
         // ainda, porque o tempo real não passou.
         *relogio.parede.lock().unwrap() += Duration::from_secs(3600);
@@ -790,6 +851,49 @@ mod testes {
         let a = r.instante();
         let b = r.instante();
         assert!(b >= a);
+    }
+
+    #[test]
+    fn troca_recusada_na_conferencia_depois_do_temporario_nao_mexe_em_nada() {
+        let relogio = Arc::new(Falso(Mutex::new(UNIX_EPOCH + Duration::from_secs(1000))));
+        let dir = pasta();
+        let caminho = dir.join("x.recuperacao");
+        fs::write(&caminho, "do outro").unwrap();
+        // A conferência de posse roda depois de o temporário estar escrito: a sessão que
+        // assumiu nesse intervalo é dona do arquivo e nada é trocado nem guardado de lado.
+        for motivo in [Motivo::TravaPerdida, Motivo::DiarioAlheio] {
+            let r = Diario::criar_conferindo(
+                &caminho,
+                &cabecalho(),
+                &[registro(1)],
+                relogio.clone(),
+                Duration::from_secs(2),
+                DataHora::de_segundos(0),
+                &|| Ok(Err(motivo)),
+            )
+            .unwrap();
+            assert!(matches!(r, Criacao::Recusada(m) if m == motivo));
+            assert_eq!(fs::read_to_string(&caminho).unwrap(), "do outro");
+            let nomes: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+            assert_eq!(
+                nomes.len(),
+                1,
+                "sem temporário nem arquivo guardado de lado"
+            );
+        }
+        // Erro ao conferir: propaga e também não deixa nada.
+        let erro = Diario::criar_conferindo(
+            &caminho,
+            &cabecalho(),
+            &[],
+            relogio.clone(),
+            Duration::from_secs(2),
+            DataHora::de_segundos(0),
+            &|| Err(Erro::TravaMudou),
+        );
+        assert!(matches!(erro, Err(Erro::TravaMudou)));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

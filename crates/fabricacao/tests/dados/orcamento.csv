@@ -2,7 +2,7 @@
 A-01-01;Lateral esquerda;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
 A-01-02;Lateral direita;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
 A-01-03;Base;1;563;559;18;564;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;Fita Branca 1;Fita Branca 045;;Balcão;
-A-01-04;Prateleira;2;564;539;18;564;540;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
+A-01-04 A-01-05;Prateleira;2;564;539;18;564;540;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
 A-01-06;Fundo;1;700;540;15;700;540;MDF Branco 15;Chapa;Cozinha;;;;;;Balcão;
 A-02-01;Lateral;1;400;299;18;400;300;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Aéreo;
 A-02-02;Porta;1;598;398;18;600;400;MDF Carvalho 18;Chapa;Cozinha;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Comprimento;Aéreo;

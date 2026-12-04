@@ -10,6 +10,8 @@ Linhas da lista: 12
 Linhas do orçamento: 12
 Ferragens: 7 unidade(s) em 3 linha(s)
 
+Erros: 0
+
 Avisos aceitos: 0
 
 Avisos não aceitos: 0
@@ -19,5 +21,5 @@ Informações: 0
 Saídas bloqueadas: nenhuma
 
 SHA-256 dos arquivos
-9067ee881b32581ad5d2654263835984a3b56e780c35fc6bfa747a2b398c7541  lista.csv
-f9c3ff14570dec4f87ce21826dca06b72bdc72ee5941ed16f78c6cade59635a3  orcamento.csv
+9ab6f5e644fd49710ff92081d57d2fe55c34e0534f5e3f5a28be50c5cd17951a  lista.csv
+4406467be9c28bd2f0b550e4770b8ddd0d7d69077578deaae0a0f2e5eb0a8c68  orcamento.csv

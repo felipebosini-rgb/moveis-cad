@@ -208,14 +208,17 @@ fn numerar_moveis_sem_numero_e_deterministico() {
     let (total_b, _) = b
         .transacao("numerar", |tx| Ok(tx.numerar_moveis_sem_numero()))
         .unwrap();
-    // O balcão do exemplo base não está no exemplo vazio: só os 4 móveis do teste.
-    assert_eq!((total_a, total_b), (4, 4));
-    let numeros =
-        |p: &Projeto| -> Vec<u32> { [902u128, 903, 901, 900].map(|n| numero(p, id(n))).to_vec() };
-    // Quarto (ordem 0) antes da cozinha; Alfa antes de Zeta; empate de nome pelo identificador.
-    assert_eq!(numeros(&a), vec![1, 2, 3, 4]);
+    // Os 4 móveis do teste e o balcão do exemplo base (que também nasce sem número).
+    assert_eq!((total_a, total_b), (5, 5));
+    let numeros = |p: &Projeto| -> Vec<u32> {
+        [902u128, 903, 901, BALCAO, 900]
+            .map(|n| numero(p, id(n)))
+            .to_vec()
+    };
+    // Quarto (ordem 0) antes da cozinha; Alfa < Balcão < Zeta; empate de nome pelo identificador.
+    assert_eq!(numeros(&a), vec![1, 2, 3, 4, 5]);
     assert_eq!(numeros(&a), numeros(&b));
-    assert_eq!(a.meta().proximo_numero_movel, 5);
+    assert_eq!(a.meta().proximo_numero_movel, 6);
     // Quem já tem número não muda e uma segunda chamada não faz nada.
     let (de_novo, _) = a
         .transacao("de novo", |tx| Ok(tx.numerar_moveis_sem_numero()))

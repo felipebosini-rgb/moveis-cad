@@ -34,7 +34,8 @@ use vista3d::{CameraVista, CenaVista, Linha3d, ObjetoVista, Raio};
 
 use crate::medida::{ErroMedida, formatar_mm, ler_medida};
 
-/// Tolerância padrão de atração, em pixels.
+/// Tolerância padrão de atração, em pixels **lógicos** (a sessão multiplica pela escala da
+/// tela para chegar aos pixels físicos da imagem).
 pub const TOLERANCIA_PADRAO_PX: f64 = 12.0;
 
 /// Eixo coordenado do mundo.

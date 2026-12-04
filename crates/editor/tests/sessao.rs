@@ -505,3 +505,47 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
     assert!((tam(2) - 200.0).abs() < 1e-6, "Z (altura): {c:?}");
     assert!(c.min[2].abs() < 1e-6, "assentada no piso");
 }
+
+#[test]
+fn orbita_e_tolerancia_da_fita_seguem_a_escala_de_tela() {
+    // Orbitar: o mesmo arrasto em pixels físicos gira metade em 200%.
+    let giro = |escala: f64| {
+        let mut s = sessao();
+        s.definir_escala(escala);
+        let antes = s.camera().azimute;
+        s.arrastar_camera(Botoes::MEIO, Modificadores::NENHUM, 50.0, 0.0);
+        (s.camera().azimute - antes).abs()
+    };
+    let (g1, g2) = (giro(1.0), giro(2.0));
+    assert!(g1 > 1.0);
+    assert!((g1 / g2 - 2.0).abs() < 1e-9, "{g1} contra {g2}");
+
+    // Fita: 18 px físicos de um canto atraem em 200% (tolerância de 12 px lógicos = 24 físicos)
+    // e não em 100%.
+    let atrai = |escala: f64| {
+        let mut s = sessao();
+        s.definir_escala(escala);
+        s.definir_viewport(1000.0, 700.0);
+        s.definir_vista(VistaPronta::Topo);
+        s.definir_projecao(TipoProjecao::Paralela);
+        s.enquadrar_tudo();
+        let cena = s.cena();
+        // O vértice mais à esquerda (e, entre eles, o de y menor e o mais alto).
+        let canto = cena
+            .objetos
+            .iter()
+            .flat_map(|o| o.malha.posicoes.iter().copied())
+            .min_by(|a, b| {
+                a[0].total_cmp(&b[0])
+                    .then(a[1].total_cmp(&b[1]))
+                    .then(b[2].total_cmp(&a[2]))
+            })
+            .expect("há vértice");
+        let (x, y, _) = s.camera_vista().projetar(canto, 1000.0, 700.0).unwrap();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        // Para fora da obra (esquerda do canto): só esse vértice está perto.
+        s.fita_mover(x - 18.0, y).map(|snap| snap.tipo)
+    };
+    assert_ne!(atrai(1.0), Some(editor::TipoSnap::PontoFinal));
+    assert_eq!(atrai(2.0), Some(editor::TipoSnap::PontoFinal));
+}

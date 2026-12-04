@@ -5,6 +5,9 @@
 //! mostra como `Image`. Tudo o que decide o que acontece (câmera, seleção, fita, abas)
 //! mora no pacote `editor`; aqui só se traduzem eventos e se espelha o estado na tela.
 
+// No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod configuracao_disco;
 
 use std::cell::RefCell;
@@ -23,7 +26,7 @@ slint::include_modules!();
 
 /// Tempo máximo entre dois cliques para valer como duplo clique.
 const DUPLO_CLIQUE: Duration = Duration::from_millis(400);
-/// Distância (px) a partir da qual um arrasto com o botão esquerdo vira caixa de seleção.
+/// Distância (px lógicos) a partir da qual um arrasto com o botão esquerdo vira caixa de seleção.
 const LIMIAR_DE_ARRASTO: f64 = 4.0;
 /// Pixels de rolagem do Slint por passo de roda (uma "marca" da roda vale 60 px no Slint).
 const PIXELS_POR_PASSO: f64 = 60.0;
@@ -139,7 +142,15 @@ fn id_sob_o_cursor(e: &Estado, pos: (f64, f64)) -> u32 {
     }
 }
 
+/// Passa a escala da tela (pixels físicos por pixel lógico) à sessão.
+fn atualizar_escala(app: &Janela, e: &mut Estado) {
+    e.sessao
+        .definir_escala(f64::from(app.window().scale_factor()));
+}
+
 fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modificadores) {
+    atualizar_escala(app, e);
+    let k = e.sessao.escala();
     let (dx, dy) = (pos.0 - e.cursor.0, pos.1 - e.cursor.1);
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
@@ -160,7 +171,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         if selecionando {
             let d = ((pos.0 - e.pressionado_em.0).powi(2) + (pos.1 - e.pressionado_em.1).powi(2))
                 .sqrt();
-            if e.caixa_inicio.is_some() || d > LIMIAR_DE_ARRASTO {
+            if e.caixa_inicio.is_some() || d > LIMIAR_DE_ARRASTO * k {
                 let inicio = *e.caixa_inicio.get_or_insert(e.pressionado_em);
                 definir_caixa(app, Some(inicio), pos);
             }
@@ -211,10 +222,14 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         } else {
             let id = id_sob_o_cursor(e, pos);
             let agora = Instant::now();
-            let duplo = e.ultimo_clique.is_some_and(|(t, p)| {
-                agora.duration_since(t) < DUPLO_CLIQUE
-                    && ((p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2)).sqrt() < 6.0
-            });
+            // Duplo clique só vale com a ferramenta de seleção: com a fita, dois cliques
+            // rápidos (por exemplo, encadeando medidas) são dois pontos.
+            let k = e.sessao.escala();
+            let duplo = e.sessao.ferramenta() == Ferramenta::Selecionar
+                && e.ultimo_clique.is_some_and(|(t, p)| {
+                    agora.duration_since(t) < DUPLO_CLIQUE
+                        && ((p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2)).sqrt() < 6.0 * k
+                });
             if duplo {
                 e.ultimo_clique = None;
                 e.sessao.duplo_clique(id);
@@ -258,13 +273,17 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     redesenhar(app, e);
 }
 
-/// Abre o diálogo de arquivo e importa o modelo escolhido como decoração.
-fn importar_decoracao(app: &Janela, e: &mut Estado) {
-    let escolhido = rfd::FileDialog::new()
+/// Abre o diálogo de arquivo. **Não pode ser chamado com o estado emprestado**: no Linux o
+/// diálogo bloqueia enquanto a janela continua a repintar, e o repintar pede o estado.
+fn escolher_modelo() -> Option<PathBuf> {
+    rfd::FileDialog::new()
         .set_title("Importar decoração")
         .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds"])
-        .pick_file();
-    let Some(caminho) = escolhido else { return };
+        .pick_file()
+}
+
+/// Importa o modelo do arquivo `caminho` como decoração.
+fn importar_decoracao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     let nome = caminho
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -437,9 +456,18 @@ fn main() {
         e.sessao.abas_mut().alternar_divisao();
         redesenhar(&app, e);
     });
-    ligar!(on_importar, |app, e| {
-        importar_decoracao(&app, e);
-    });
+    // O diálogo de arquivo roda SEM o estado emprestado (ver `escolher_modelo`).
+    {
+        let estado = Rc::clone(&estado);
+        let fraco = app.as_weak();
+        app.on_importar(move || {
+            let Some(app) = fraco.upgrade() else { return };
+            let Some(caminho) = escolher_modelo() else {
+                return;
+            };
+            importar_decoracao(&app, &mut estado.borrow_mut(), caminho);
+        });
+    }
     ligar!(on_desfazer, |app, e| {
         e.sessao.desfazer();
         redesenhar(&app, e);
@@ -497,6 +525,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     if !*sujo && render.tamanho() == Some((largura, altura)) {
         return;
     }
+    sessao.definir_escala(f64::from(app.window().scale_factor()));
     sessao.definir_viewport(f64::from(largura), f64::from(altura));
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();

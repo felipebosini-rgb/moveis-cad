@@ -136,6 +136,7 @@ pub struct Sessao {
     abas: AreaDeVistas,
     modo_vista: ModoVista,
     viewport: (f64, f64),
+    escala: f64,
     cena: Option<Arc<CenaVista>>,
     versao_cena: u64,
     mensagem: String,
@@ -158,6 +159,7 @@ impl Sessao {
             abas: AreaDeVistas::default(),
             modo_vista: ModoVista::default(),
             viewport: (1000.0, 700.0),
+            escala: 1.0,
             cena: None,
             versao_cena: 0,
             mensagem: String::new(),
@@ -267,6 +269,20 @@ impl Sessao {
         self.viewport
     }
 
+    /// Fator de escala da tela (1,0 = 100%; 2,0 = 200%): quantos pixels físicos tem um pixel
+    /// lógico. A vista e os eventos de mouse vêm em pixels **físicos**; a tolerância da fita e
+    /// a velocidade da órbita são definidas em pixels **lógicos** e por isso multiplicam ou
+    /// dividem por esse fator. Valor inválido (zero, negativo, infinito) é ignorado.
+    pub fn definir_escala(&mut self, escala: f64) {
+        if escala.is_finite() && escala > 0.0 {
+            self.escala = escala;
+        }
+    }
+
+    pub fn escala(&self) -> f64 {
+        self.escala
+    }
+
     fn aspecto(&self) -> f64 {
         self.viewport.0 / self.viewport.1
     }
@@ -330,7 +346,7 @@ impl Sessao {
     ) -> AcaoCamera {
         let acao = self.esquema().acao_de_arrasto(botoes, mods);
         match acao {
-            AcaoCamera::Orbitar => self.camera.orbitar(dx, dy),
+            AcaoCamera::Orbitar => self.camera.orbitar(dx / self.escala, dy / self.escala),
             AcaoCamera::Deslocar => {
                 let altura = self.viewport.1;
                 self.camera.deslocar(dx, dy, altura);
@@ -506,7 +522,7 @@ impl Sessao {
             camera: &camera,
             largura: self.viewport.0,
             altura: self.viewport.1,
-            tolerancia_px: TOLERANCIA_PADRAO_PX,
+            tolerancia_px: TOLERANCIA_PADRAO_PX * self.escala,
             origem_eixos: self.fita.ponto_inicial(),
         };
         let snap = achar_snap(&ctx, (x, y));

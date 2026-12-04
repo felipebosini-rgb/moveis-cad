@@ -28,6 +28,7 @@ fabricacao = { path = "crates/fabricacao" }
 importador = { path = "crates/importador" }
 vista3d = { path = "crates/vista3d" }
 editor = { path = "crates/editor" }
+arquivo = { path = "crates/arquivo" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"

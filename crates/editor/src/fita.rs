@@ -16,7 +16,9 @@
 //! 5. **Face**: onde o raio sob o cursor bate na primeira face;
 //! 6. **Piso**: sem nada, o plano Z = 0 (para poder medir no vazio).
 //!
-//! Pontos e arestas **escondidos atrás** da primeira face sob o cursor são ignorados.
+//! Pontos e arestas **escondidos** são ignorados: cada candidato leva um teste de oclusão (um
+//! raio do olho até ele contra a geometria, com tolerância pequena e relativa), em ordem de
+//! prioridade, de modo que só os candidatos que concorrem pagam o custo.
 //! Objetos cuja caixa projetada não chega perto do cursor são descartados antes de olhar
 //! vértice por vértice. Limitação: numa malha importada muito grande, o custo é linear no
 //! número de vértices dos objetos sob o cursor.
@@ -256,6 +258,44 @@ fn caixa_perto_do_cursor(proj: &Projetor, o: &ObjetoVista, cursor: (f64, f64), t
     })
 }
 
+/// Se há geometria entre o olho e o ponto `p` (na projeção paralela, entre o plano próximo e
+/// `p`, ao longo da direção de visão). A tolerância é pequena e relativa: 0,01 mm mais
+/// 1e-7 da distância, só para a face que contém o próprio ponto não o esconder.
+fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
+    let camera = ctx.camera;
+    let (origem, direcao, dist) = match camera.projecao {
+        modelo::Projecao::Perspectiva { .. } => {
+            let v = subtrair(p, camera.olho);
+            let d = dot(v, v).sqrt();
+            if d < 1e-9 {
+                return false;
+            }
+            (camera.olho, escalar(v, 1.0 / d), d)
+        }
+        modelo::Projecao::Ortogonal { .. } => {
+            let frente = camera.direcao_de_visao();
+            let d = dot(subtrair(p, camera.olho), frente) - camera.perto;
+            if d <= 0.0 {
+                return false;
+            }
+            (subtrair(p, escalar(frente, d)), frente, d)
+        }
+    };
+    let folga = 0.01 + 1e-7 * dist;
+    let limite = dist - folga;
+    let raio = Raio { origem, direcao };
+    ctx.cena.objetos.iter().any(|o| {
+        let (min, max) = (
+            subtrair(o.caixa.min, [folga; 3]),
+            somar(o.caixa.max, [folga; 3]),
+        );
+        raio_caixa(&raio, min, max).is_some_and(|t| t < limite)
+            && (0..o.malha.triangulos.len()).any(|i| {
+                raio_triangulo(&raio, &o.malha.vertices_do_triangulo(i)).is_some_and(|t| t < limite)
+            })
+    })
+}
+
 /// Acha o ponto atraído sob o cursor (`cursor` em pixels, origem no canto superior esquerdo).
 pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     let raio = ctx
@@ -283,26 +323,10 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             }
         }
     }
-    // Quanto de profundidade vale a pena perdoar para pontos "na mesma superfície".
-    let margem = acerto.map_or(f64::INFINITY, |(_, p)| {
-        let d = profundidade(p);
-        let vizinho = ctx
-            .camera
-            .raio_do_pixel(cursor.0 + 1.0, cursor.1, ctx.largura, ctx.altura);
-        let mm_por_px = vizinho.map_or(1.0, |v| {
-            let k = d / dot(v.direcao, frente).max(1e-9);
-            let k0 = d / dot(raio.direcao, frente).max(1e-9);
-            distancia(
-                somar(v.origem, escalar(v.direcao, k)),
-                somar(raio.origem, escalar(raio.direcao, k0)),
-            )
-        });
-        mm_por_px * tol * 2.0 + 1.0
-    });
-    let limite_profundidade = acerto.map_or(f64::INFINITY, |(_, p)| profundidade(p) + margem);
-
-    // (candidato, profundidade): na mesma posição da tela vence o mais perto da câmera.
-    let mut candidatos: Vec<(Snap, f64)> = Vec::new();
+    // (candidato, profundidade, precisa de teste de oclusão). Na mesma posição da tela vence o
+    // mais perto da câmera. O teste de oclusão (raio do olho até o candidato) só roda nos
+    // candidatos que concorrem, do melhor para o pior (ver abaixo).
+    let mut candidatos: Vec<(Snap, f64, bool)> = Vec::new();
     let mut oferecer = |ponto: V3, tipo: TipoSnap, px: (f64, f64)| {
         let d = dist2(px, cursor);
         if d <= tol {
@@ -313,6 +337,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
                     distancia_px: d,
                 },
                 profundidade(ponto),
+                true,
             ));
         }
     };
@@ -324,9 +349,6 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
         }
         let m = &o.malha;
         for p in &m.posicoes {
-            if profundidade(*p) > limite_profundidade {
-                continue;
-            }
             if let Some(px) = proj.px(*p) {
                 oferecer(*p, TipoSnap::PontoFinal, px);
             }
@@ -334,15 +356,11 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
         for a in &m.arestas {
             let (pa, pb) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
             let meio = lerp(pa, pb, 0.5);
-            if profundidade(meio) <= limite_profundidade
-                && let Some(px) = proj.px(meio)
-            {
+            if let Some(px) = proj.px(meio) {
                 oferecer(meio, TipoSnap::PontoMedio, px);
             }
             let (q, _) = raio_segmento(&raio, pa, pb);
-            if profundidade(q) <= limite_profundidade
-                && let Some(px) = proj.px(q)
-            {
+            if let Some(px) = proj.px(q) {
                 oferecer(q, TipoSnap::Aresta, px);
             }
         }
@@ -354,7 +372,18 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             if let Some(q) = raio_reta(&raio, origem, eixo.direcao())
                 && let Some(px) = proj.px(q)
             {
-                oferecer(q, TipoSnap::Eixo(eixo), px);
+                let d = dist2(px, cursor);
+                if d <= tol {
+                    candidatos.push((
+                        Snap {
+                            ponto: q,
+                            tipo: TipoSnap::Eixo(eixo),
+                            distancia_px: d,
+                        },
+                        profundidade(q),
+                        false,
+                    ));
+                }
             }
         }
     }
@@ -368,6 +397,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
                 distancia_px: 0.0,
             },
             0.0,
+            false,
         ));
     } else if raio.direcao[2].abs() > 1e-9 {
         let t = -raio.origem[2] / raio.direcao[2];
@@ -379,24 +409,27 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
                     distancia_px: 0.0,
                 },
                 0.0,
+                false,
             ));
         }
     }
 
+    candidatos.sort_by(|(a, pa, _), (b, pb, _)| {
+        a.tipo
+            .prioridade()
+            .cmp(&b.tipo.prioridade())
+            // Centésimos de pixel: abaixo disso é empate e vale a profundidade.
+            .then(
+                ((a.distancia_px * 100.0).round() as i64)
+                    .cmp(&((b.distancia_px * 100.0).round() as i64)),
+            )
+            .then(pa.total_cmp(pb))
+    });
+    // O melhor que não está escondido atrás de geometria.
     candidatos
         .into_iter()
-        .min_by(|(a, pa), (b, pb)| {
-            a.tipo
-                .prioridade()
-                .cmp(&b.tipo.prioridade())
-                // Centésimos de pixel: abaixo disso é empate e vale a profundidade.
-                .then(
-                    ((a.distancia_px * 100.0).round() as i64)
-                        .cmp(&((b.distancia_px * 100.0).round() as i64)),
-                )
-                .then(pa.total_cmp(pb))
-        })
-        .map(|(s, _)| s)
+        .find(|(s, _, verificar)| !*verificar || !escondido(ctx, s.ponto))
+        .map(|(s, _, _)| s)
 }
 
 // ---------------------------------------------------------------- comando
@@ -788,6 +821,84 @@ mod testes {
         let s = achar_snap(&ctx(&c, &cam, None), p).unwrap();
         assert_eq!(s.tipo, TipoSnap::Face);
         assert!((s.ponto[2] - 518.0).abs() < 1e-6);
+    }
+
+    /// A porta 600 x 18 x 700 do relatório da revisão: vista de quina, o canto de trás
+    /// (0, 18, 0) cai a 3 ou 4 px do canto da frente (0, 0, 0).
+    fn porta_e_camera_da_revisao() -> (CenaVista, CameraVista) {
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "porta".into(),
+            MalhaMundo::caixa_orientada(&Transformacao::identidade(), 600.0, 18.0, 700.0, [0; 4]),
+        );
+        let cam = CameraVista {
+            olho: [1900.0, -2300.0, 1900.0],
+            alvo: [300.0, 9.0, 350.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 45.0,
+            },
+            perto: 10.0,
+            longe: 50_000.0,
+        };
+        (c, cam)
+    }
+
+    #[test]
+    fn canto_de_tras_de_chapa_fina_nao_atrai() {
+        let (c, cam) = porta_e_camera_da_revisao();
+        let escondido = [0.0, 18.0, 0.0];
+        let visivel = [0.0, 0.0, 0.0];
+        let (pe, pv) = (px_de(&cam, escondido), px_de(&cam, visivel));
+        assert!(dist2(pe, pv) < 6.0, "os dois cantos ficam colados na tela");
+        let mut contexto = ctx(&c, &cam, None);
+        contexto.largura = 1000.0;
+        contexto.altura = 800.0;
+        // Cursor exatamente sobre o canto escondido: tem de atrair o visível, não o de trás.
+        let s = achar_snap(&contexto, pe).unwrap();
+        assert_eq!(s.tipo, TipoSnap::PontoFinal);
+        assert!(
+            distancia(s.ponto, visivel) < 1e-6,
+            "atraiu {:?} (o de trás é {:?})",
+            s.ponto,
+            escondido
+        );
+    }
+
+    #[test]
+    fn vertice_visivel_de_objeto_do_fundo_ao_lado_da_silhueta_atrai() {
+        // Vista de cima: placa a 500 mm de altura e, bem abaixo, uma caixa cujo canto
+        // aparece 4 px para fora da borda da placa. O cursor está sobre a placa.
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "placa".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(0.0, 0.0, 500.0),
+                600.0,
+                400.0,
+                18.0,
+                [0; 4],
+            ),
+        );
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "fundo".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(150.0, -8.0, 0.0),
+                100.0,
+                100.0,
+                18.0,
+                [0; 4],
+            ),
+        );
+        let cam = camera_de_cima();
+        let canto_fundo = [150.0, -8.0, 18.0];
+        let cursor = px_de(&cam, [150.0, 4.0, 518.0]);
+        let s = achar_snap(&ctx(&c, &cam, None), cursor).unwrap();
+        assert_eq!(s.tipo, TipoSnap::PontoFinal);
+        assert!(distancia(s.ponto, canto_fundo) < 1e-6, "{:?}", s.ponto);
     }
 
     #[test]

@@ -15,3 +15,4 @@
 pub mod candidatas;
 pub mod cena;
 pub mod gltf;
+pub mod recursos;

@@ -257,16 +257,16 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb005(perfil, pecas, &mut v);
         fb006(perfil, pecas, &mut v);
     }
-    // O DXF só existe se o perfil o liga: o FB013 e o FB014 inteiro são dele. Só com etiquetas
-    // com furos no croqui, o FB014 vale para os furos (furo fora do contorno não se desenha).
+    // O FB013 é do DXF. O FB014 (só furos: o círculo inteiro tem de caber no contorno de corte)
+    // roda com o DXF ligado ou com etiquetas com furos no croqui (furo fora não se desenha).
     let furos_na_etiqueta = perfil.identificacao.saidas.etiquetas
         && perfil.etiquetas.campos.furos
         && perfil.etiquetas.campos.croqui;
     if perfil.identificacao.saidas.dxf {
         fb013(perfil, pecas, &mut v);
-        fb014(perfil, pecas, false, &mut v);
-    } else if furos_na_etiqueta {
-        fb014(perfil, pecas, true, &mut v);
+    }
+    if perfil.identificacao.saidas.dxf || furos_na_etiqueta {
+        fb014(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -522,11 +522,10 @@ fn fb013(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 /// bloqueia só a usinagem; o escritor nem o desenha. Rasgo, rebaixo e recorte não entram: o
 /// plano os recorta pelo contorno (e, se somem inteiros, é o `FB013`).
 /// `so_furos`: o DXF está desligado e só as etiquetas usam a furação; só os furos contam.
-fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], so_furos: bool, v: &mut Vec<Verificacao>) {
+fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     for p in pecas {
         let fora: Vec<String> = planejar(perfil, p)
             .into_iter()
-            .filter(|i| !so_furos || matches!(i.usinagem, modelo::Usinagem::Furo { .. }))
             .filter_map(|i| match i.destino {
                 Destino::Desenha(d) => d.fora_do_contorno,
                 Destino::Omite(_) => None,
@@ -1434,10 +1433,18 @@ mod testes {
         // Ø35 com o centro a 20 mm da borda de corte: cabe.
         let c = cena_com(true, vec![Cena::furo(21.0, 100.0, 35.0, 13.0)]);
         assert!(com_codigo(&rodar(&c, &perfil_dxf()), "FB014").is_empty());
-        // Sem DXF ligado, nada a avisar.
+        // Sem DXF e sem furos no croqui da etiqueta, nada a avisar; só com etiquetas, vale.
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
         let mut sem_dxf = perfil_dxf();
         sem_dxf.identificacao.saidas.dxf = false;
-        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut sem_nada = sem_dxf.clone();
+        sem_nada.identificacao.saidas.etiquetas = false;
+        assert!(com_codigo(&rodar(&c, &sem_nada), "FB014").is_empty());
+        sem_dxf.identificacao.saidas.etiquetas = true;
+        sem_dxf.etiquetas.campos.furos = true;
+        sem_dxf.etiquetas.campos.croqui = true;
+        assert_eq!(com_codigo(&rodar(&c, &sem_dxf), "FB014").len(), 1);
+        sem_dxf.etiquetas.campos.croqui = false;
         assert!(com_codigo(&rodar(&c, &sem_dxf), "FB014").is_empty());
     }
 

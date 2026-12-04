@@ -100,12 +100,14 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: [
             ("marcenaria_app".to_owned(), format!("MA-{codigo}")),
             ("erp".to_owned(), format!("ERP-{codigo}")),
         ]
         .into(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -324,6 +326,7 @@ pub fn movel() -> Movel {
         ajustes: ajustes(),
         encostado_em: Some(id(PAREDE)),
         etiquetas: vec![id(ETIQUETA)],
+        numero: 0,
     }
 }
 

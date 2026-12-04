@@ -149,6 +149,18 @@ pub enum Erro {
         movel: Id<Movel>,
         parede: Id<Parede>,
     },
+    /// Dois móveis com o mesmo número fixo.
+    NumeroDeMovelRepetido { movel: Id<Movel>, numero: u32 },
+    /// Móvel com número igual ou maior que o contador `proximo_numero_movel`.
+    NumeroDeMovelForaDoContador {
+        movel: Id<Movel>,
+        numero: u32,
+        proximo: u32,
+    },
+    /// Contador de números de móvel zerado (o primeiro número é 1).
+    ContadorDeMoveisZerado,
+    /// Item de ferragem com `pecas_por_unidade` igual a zero (o mínimo é 1).
+    PecasPorUnidadeZero { objeto: IdQualquer },
     /// Versão do formato diferente da que este programa entende.
     VersaoDeFormato { encontrada: u32, esperada: u32 },
     /// Ao aplicar um registro, o estado atual de um objeto não era o "antes" do registro.
@@ -327,6 +339,25 @@ impl fmt::Display for Erro {
             Erro::ParedeDeOutroAmbiente { movel, parede } => write!(
                 f,
                 "móvel {movel}: a parede {parede} em que ele encosta é de outro ambiente"
+            ),
+            Erro::NumeroDeMovelRepetido { movel, numero } => {
+                write!(f, "móvel {movel}: o número {numero} já é de outro móvel")
+            }
+            Erro::NumeroDeMovelForaDoContador {
+                movel,
+                numero,
+                proximo,
+            } => write!(
+                f,
+                "móvel {movel}: o número {numero} não é menor que o contador de números de móvel ({proximo})"
+            ),
+            Erro::ContadorDeMoveisZerado => write!(
+                f,
+                "dados do projeto: o contador de números de móvel precisa ser pelo menos 1"
+            ),
+            Erro::PecasPorUnidadeZero { objeto } => write!(
+                f,
+                "{objeto}: o número de peças por unidade do item de ferragem precisa ser pelo menos 1"
             ),
             Erro::VersaoDeFormato {
                 encontrada,

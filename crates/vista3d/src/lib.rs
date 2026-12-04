@@ -26,8 +26,9 @@ pub mod montagem;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
-    ANGULO_ARESTA_GRAUS, CenaVista, CenasImportadas, MalhaMundo, ObjetoVista, ReferenciaObjeto,
-    caixa_da_decoracao,
+    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, IdAparencia, MalhaMundo,
+    ObjetoVista, RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto,
+    VeioAparencia, caixa_da_decoracao,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};

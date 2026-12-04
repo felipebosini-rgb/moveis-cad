@@ -10,13 +10,19 @@
 //! Cada objeto recebe um **id numérico** (`u32`, a partir de 1; 0 é "nada") que é a cor do
 //! pixel na imagem de id. [`ReferenciaObjeto`] diz de que objeto do projeto ele veio.
 //!
-//! Limitação consciente: a cor é simples (cor do material ou cor base do material importado);
-//! texturas não são aplicadas, e o sombreado é por face.
+//! Cada triângulo tem uma **cor** (usada pelos modos de modelagem e pelo Maquete) e, opcional,
+//! um **índice de aparência** ([`IdAparencia`]) numa tabela da cena ([`CenaVista::aparencias`]).
+//! A aparência é o material metal-rugosidade (o modelo PBR do glTF) que o modo Realista usa. Quem
+//! não preenche aparências continua funcionando: o índice 0 quer dizer "só a cor".
+//!
+//! Limitação consciente: texturas não são aplicadas (os campos de textura e veio da
+//! [`Aparencia`] estão previstos para o modo Realista dos próximos PRs), e o sombreado é por
+//! face.
 
 use std::collections::{BTreeMap, HashMap};
 
 use importador::Cena as CenaImportada;
-use modelo::{Chapa, Id, Movel, ObjetoMalha, Projeto, Recurso, Transformacao};
+use modelo::{Chapa, Id, Material, Movel, ObjetoMalha, Projeto, Recurso, Transformacao};
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
@@ -32,6 +38,81 @@ pub enum ReferenciaObjeto {
     Decoracao { malha: Id<ObjetoMalha> },
 }
 
+/// Índice na tabela de aparências da cena: `0` = "sem aparência" (vale só a cor do triângulo);
+/// `n > 0` = `CenaVista::aparencias[n - 1]`.
+pub type IdAparencia = u32;
+
+/// Rugosidade padrão das chapas (MDF e laminado melamínico semifosco).
+pub const RUGOSIDADE_PADRAO_CHAPA: f32 = 0.55;
+/// Rugosidade padrão de decorações importadas e de triângulos sem aparência.
+pub const RUGOSIDADE_PADRAO_DECORACAO: f32 = 0.6;
+
+/// Direção e escala do veio de uma madeira (reservado ao PR 2 do modo Realista).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VeioAparencia {
+    /// Ângulo do veio no plano da chapa, em graus.
+    pub direcao_graus: f32,
+    /// Distância, em milímetros, entre repetições da textura ao longo do veio.
+    pub escala_mm: f32,
+}
+
+/// Aparência de superfície: material **metal-rugosidade** (o modelo PBR do glTF).
+///
+/// No PR 1 do modo Realista só têm efeito `cor_base`, `rugosidade`, `metalico`, `emissao` e
+/// `intensidade_emissao`. Os campos `textura_cor`, `veio`, `transparencia` e `reflexo` já
+/// existem (e já vão para a tabela de materiais da GPU), mas o desenho ainda os ignora: entram
+/// no PR 2.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aparencia {
+    pub nome: String,
+    /// Cor base RGBA em sRGB. O alfa é a opacidade (ainda ignorada).
+    pub cor_base: [u8; 4],
+    /// 0 = espelho perfeito, 1 = totalmente fosco.
+    pub rugosidade: f32,
+    /// 0 = dielétrico (madeira, tinta, plástico), 1 = metal.
+    pub metalico: f32,
+    /// Cor da emissão, linear (0 a 1 por canal).
+    pub emissao: [f32; 3],
+    /// Luminância da emissão em cd/m² (nits); 0 = não emite.
+    pub intensidade_emissao: f32,
+    /// Índice numa tabela de texturas da cena (PR 2).
+    pub textura_cor: Option<u32>,
+    /// Veio da madeira (PR 2).
+    pub veio: Option<VeioAparencia>,
+    /// 0 = opaco, 1 = totalmente transparente (vidro, PR 2).
+    pub transparencia: f32,
+    /// 0 = só o reflexo do ambiente, 1 = espelho (PR 2).
+    pub reflexo: f32,
+}
+
+impl Aparencia {
+    /// Aparência opaca de dielétrico ou metal, sem emissão.
+    pub fn opaca(nome: &str, cor_base: [u8; 3], rugosidade: f32, metalico: f32) -> Self {
+        Aparencia {
+            nome: nome.to_string(),
+            cor_base: [cor_base[0], cor_base[1], cor_base[2], 255],
+            rugosidade: rugosidade.clamp(0.0, 1.0),
+            metalico: metalico.clamp(0.0, 1.0),
+            emissao: [0.0; 3],
+            intensidade_emissao: 0.0,
+            textura_cor: None,
+            veio: None,
+            transparencia: 0.0,
+            reflexo: 0.0,
+        }
+    }
+
+    /// A aparência "só cor" de um triângulo sem aparência própria.
+    pub fn da_cor(cor: [u8; 4]) -> Self {
+        Aparencia::opaca(
+            "cor",
+            [cor[0], cor[1], cor[2]],
+            RUGOSIDADE_PADRAO_DECORACAO,
+            0.0,
+        )
+    }
+}
+
 /// Malha em coordenadas do mundo: vértices soldados, triângulos, cor por triângulo e arestas.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MalhaMundo {
@@ -39,6 +120,9 @@ pub struct MalhaMundo {
     pub triangulos: Vec<[u32; 3]>,
     /// Cor RGBA (sRGB) de cada triângulo.
     pub cores: Vec<[u8; 4]>,
+    /// Aparência de cada triângulo ([`IdAparencia`]). Pode ficar **vazio** (ou mais curto que
+    /// `triangulos`): triângulo sem entrada vale 0, "só a cor".
+    pub aparencias: Vec<IdAparencia>,
     /// Arestas de contorno e de quina, por índice de vértice.
     pub arestas: Vec<[u32; 2]>,
 }
@@ -90,10 +174,22 @@ impl MalhaMundo {
         ];
         MalhaMundo {
             cores: vec![cor; triangulos.len()],
+            aparencias: Vec::new(),
             posicoes,
             triangulos,
             arestas,
         }
+    }
+
+    /// A mesma malha com todos os triângulos na aparência `id`.
+    pub fn com_aparencia(mut self, id: IdAparencia) -> Self {
+        self.aparencias = vec![id; self.triangulos.len()];
+        self
+    }
+
+    /// A aparência do triângulo `i` (0 se a malha não guarda aparências).
+    pub fn aparencia_do_triangulo(&self, i: usize) -> IdAparencia {
+        self.aparencias.get(i).copied().unwrap_or(0)
     }
 
     /// Solda os vértices de uma "sopa" de triângulos (tolerância de 1/1000 mm) e acha as
@@ -103,10 +199,18 @@ impl MalhaMundo {
     /// O sentido do enrolamento dos triângulos não importa para as arestas (a comparação usa
     /// o valor absoluto do cosseno); uma dobra de mais de 150° passa por "plana".
     pub fn de_sopa(sopa: impl IntoIterator<Item = ([V3; 3], [u8; 4])>) -> Self {
+        Self::de_sopa_com_aparencia(sopa.into_iter().map(|(t, c)| (t, c, 0)))
+    }
+
+    /// Como [`de_sopa`](Self::de_sopa), com a aparência de cada triângulo. Se nenhum triângulo
+    /// tem aparência (tudo 0), a malha não guarda a lista.
+    pub fn de_sopa_com_aparencia(
+        sopa: impl IntoIterator<Item = ([V3; 3], [u8; 4], IdAparencia)>,
+    ) -> Self {
         let mut m = MalhaMundo::default();
         let mut indice: HashMap<[i64; 3], u32> = HashMap::new();
         let mut normais: Vec<V3> = Vec::new();
-        for (tri, cor) in sopa {
+        for (tri, cor, aparencia) in sopa {
             if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
                 continue;
             }
@@ -131,7 +235,11 @@ impl MalhaMundo {
             }
             m.triangulos.push(ids);
             m.cores.push(cor);
+            m.aparencias.push(aparencia);
             normais.push(normalizar(n));
+        }
+        if m.aparencias.iter().all(|a| *a == 0) {
+            m.aparencias.clear();
         }
         m.arestas = arestas_de(&m.triangulos, &normais);
         m
@@ -197,6 +305,8 @@ pub struct ObjetoVista {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CenaVista {
     pub objetos: Vec<ObjetoVista>,
+    /// Tabela de aparências: o [`IdAparencia`] `n` (a partir de 1) é `aparencias[n - 1]`.
+    pub aparencias: Vec<Aparencia>,
 }
 
 impl CenaVista {
@@ -224,6 +334,18 @@ impl CenaVista {
         id
     }
 
+    /// Acrescenta uma aparência à tabela e devolve o índice dela (a partir de 1).
+    pub fn adicionar_aparencia(&mut self, aparencia: Aparencia) -> IdAparencia {
+        self.aparencias.push(aparencia);
+        self.aparencias.len() as IdAparencia
+    }
+
+    /// A aparência de um índice (0 e índices inexistentes dão `None`).
+    pub fn aparencia(&self, id: IdAparencia) -> Option<&Aparencia> {
+        id.checked_sub(1)
+            .and_then(|i| self.aparencias.get(i as usize))
+    }
+
     /// O objeto de um id (0 e ids inexistentes dão `None`).
     pub fn objeto(&self, id: u32) -> Option<&ObjetoVista> {
         id.checked_sub(1).and_then(|i| self.objetos.get(i as usize))
@@ -248,19 +370,35 @@ impl CenaVista {
     /// importada esteja em `importadas`.
     pub fn montar(projeto: &Projeto, importadas: &CenasImportadas) -> Self {
         let mut cena = CenaVista::vazia();
+        // Uma aparência por material do catálogo (e uma para "sem material").
+        let mut por_material: HashMap<Option<Id<Material>>, IdAparencia> = HashMap::new();
         for (id_chapa, chapa) in projeto.chapas().iter() {
             let Some(movel) = projeto.obter(chapa.movel) else {
                 continue;
             };
             let t = movel.posicao.compor(&chapa.posicao);
             let cor = cor_da_chapa(projeto, chapa);
+            let aparencia = *por_material
+                .entry(projeto.obter(chapa.material).map(|_| chapa.material))
+                .or_insert_with(|| {
+                    let nome = projeto
+                        .obter(chapa.material)
+                        .map_or("Chapa sem material", |m| m.nome.as_str());
+                    cena.adicionar_aparencia(Aparencia::opaca(
+                        nome,
+                        [cor[0], cor[1], cor[2]],
+                        RUGOSIDADE_PADRAO_CHAPA,
+                        0.0,
+                    ))
+                });
             let malha = MalhaMundo::caixa_orientada(
                 &t,
                 chapa.comprimento.mm(),
                 chapa.largura.mm(),
                 chapa.espessura.mm(),
                 cor,
-            );
+            )
+            .com_aparencia(aparencia);
             cena.adicionar(
                 ReferenciaObjeto::Chapa {
                     chapa: id_chapa,
@@ -270,11 +408,26 @@ impl CenaVista {
                 malha,
             );
         }
+        let mut por_cor: HashMap<(Id<Recurso>, Option<usize>), IdAparencia> = HashMap::new();
         for (id_malha, objeto) in projeto.malhas().iter() {
             let Some(importada) = importadas.get(&objeto.recurso) else {
                 continue;
             };
-            let malha = malha_da_decoracao(importada, &objeto.posicao);
+            let recurso = objeto.recurso;
+            let malha = malha_da_decoracao(importada, &objeto.posicao, &mut |material, cor| {
+                *por_cor.entry((recurso, material)).or_insert_with(|| {
+                    let nome = material
+                        .and_then(|i| importada.materiais.get(i))
+                        .and_then(|m| m.nome.as_deref())
+                        .unwrap_or("Decoração");
+                    cena.adicionar_aparencia(Aparencia::opaca(
+                        nome,
+                        [cor[0], cor[1], cor[2]],
+                        RUGOSIDADE_PADRAO_DECORACAO,
+                        0.0,
+                    ))
+                })
+            });
             if malha.triangulos.is_empty() {
                 continue;
             }
@@ -340,12 +493,18 @@ fn matriz_de_unidade_e_eixo(importada: &CenaImportada) -> Mat4 {
 /// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
 /// lado da obra. Vazia se o modelo não tem triângulos.
 pub fn caixa_da_decoracao(importada: &CenaImportada) -> Caixa3 {
-    malha_da_decoracao(importada, &Transformacao::identidade()).caixa()
+    malha_da_decoracao(importada, &Transformacao::identidade(), &mut |_, _| 0).caixa()
 }
 
-fn malha_da_decoracao(importada: &CenaImportada, posicao: &Transformacao) -> MalhaMundo {
+/// A malha de uma decoração em coordenadas do mundo. `aparencia_de(material, cor)` dá o
+/// [`IdAparencia`] de um material do arquivo importado (`None` = triângulo sem material).
+fn malha_da_decoracao(
+    importada: &CenaImportada,
+    posicao: &Transformacao,
+    aparencia_de: &mut dyn FnMut(Option<usize>, [u8; 4]) -> IdAparencia,
+) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
-    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
     for no in &importada.nos {
         let Some(i) = no.malha else { continue };
         let Some(malha) = importada.malhas.get(i) else {
@@ -365,10 +524,10 @@ fn malha_da_decoracao(importada: &CenaImportada, posicao: &Transformacao) -> Mal
             for (k, p) in tri.posicoes.iter().enumerate() {
                 v[k] = posicao.aplicar(transformar_ponto(&m, *p));
             }
-            sopa.push((v, cor));
+            sopa.push((v, cor, aparencia_de(tri.material, cor)));
         }
     }
-    MalhaMundo::de_sopa(sopa)
+    MalhaMundo::de_sopa_com_aparencia(sopa)
 }
 
 const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
@@ -451,6 +610,122 @@ mod testes {
         assert!(cena.objeto(1).is_some());
         assert!(cena.objeto(2).is_none());
         assert_eq!(cena.id_de(r), Some(1));
+    }
+
+    #[test]
+    fn malha_sem_aparencias_vale_zero_e_com_aparencia_marca_todos_os_triangulos() {
+        let m = MalhaMundo::caixa_orientada(&Transformacao::identidade(), 1.0, 1.0, 1.0, [0; 4]);
+        assert!(m.aparencias.is_empty());
+        assert_eq!(m.aparencia_do_triangulo(5), 0);
+        let m = m.com_aparencia(3);
+        assert_eq!(m.aparencias, vec![3; 12]);
+        assert_eq!(m.aparencia_do_triangulo(11), 3);
+        assert_eq!(m.aparencia_do_triangulo(12), 0);
+    }
+
+    #[test]
+    fn tabela_de_aparencias_comeca_em_um_e_zero_e_nada() {
+        let mut cena = CenaVista::vazia();
+        assert!(cena.aparencia(0).is_none());
+        let a = cena.adicionar_aparencia(Aparencia::opaca("inox", [180, 180, 185], 0.3, 1.0));
+        let b = cena.adicionar_aparencia(Aparencia::opaca("mdf", [240, 240, 235], 0.55, 0.0));
+        assert_eq!((a, b), (1, 2));
+        assert_eq!(cena.aparencia(1).map(|x| x.metalico), Some(1.0));
+        assert_eq!(cena.aparencia(2).map(|x| x.nome.as_str()), Some("mdf"));
+        assert!(cena.aparencia(3).is_none());
+    }
+
+    #[test]
+    fn aparencia_opaca_limita_rugosidade_e_metalico() {
+        let a = Aparencia::opaca("x", [1, 2, 3], 1.7, -0.5);
+        assert_eq!((a.rugosidade, a.metalico), (1.0, 0.0));
+        assert_eq!(a.cor_base, [1, 2, 3, 255]);
+        assert!(a.textura_cor.is_none() && a.veio.is_none());
+    }
+
+    #[test]
+    fn sopa_guarda_a_aparencia_por_triangulo_e_descarta_a_lista_quando_tudo_e_zero() {
+        let tri_a = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let tri_b = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let m = MalhaMundo::de_sopa_com_aparencia([(tri_a, [1; 4], 2), (tri_b, [1; 4], 0)]);
+        assert_eq!(m.aparencias, vec![2, 0]);
+        let m = MalhaMundo::de_sopa_com_aparencia([(tri_a, [1; 4], 0), (tri_b, [1; 4], 0)]);
+        assert!(m.aparencias.is_empty());
+    }
+
+    fn projeto_de_duas_chapas() -> Projeto {
+        use modelo::{Ambiente, Fitas, Medida, Movel, Origem, Papel, Projeto, TipoMaterial, Veio};
+        let mm = |v: i32| Medida::de_decimos(v * 10);
+        let mut projeto = Projeto::novo("Teste");
+        projeto
+            .transacao("Montar", |tx| {
+                let material = tx.inserir(Material {
+                    nome: "MDF".into(),
+                    codigo: "MDF".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: mm(18),
+                        comprimento: mm(2750),
+                        largura: mm(1850),
+                        tem_veio: false,
+                        refilo: mm(0),
+                    },
+                    cor: Some([200, 160, 110]),
+                    textura: None,
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Móvel".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                });
+                for _ in 0..2 {
+                    tx.inserir(Chapa {
+                        movel,
+                        nome: None,
+                        origem: Origem::Manual,
+                        papel: Papel::Outro("Teste".into()),
+                        comprimento: mm(800),
+                        largura: mm(500),
+                        espessura: mm(18),
+                        material,
+                        veio: Veio::Indiferente,
+                        fitas: Fitas::default(),
+                        usinagens: vec![],
+                        posicao: Transformacao::identidade(),
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(())
+            })
+            .expect("montar");
+        projeto
+    }
+
+    #[test]
+    fn chapas_do_mesmo_material_dividem_uma_aparencia_com_a_cor_e_a_rugosidade_do_mdf() {
+        let cena = CenaVista::montar(&projeto_de_duas_chapas(), &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 2);
+        assert_eq!(cena.aparencias.len(), 1);
+        let a = &cena.aparencias[0];
+        assert_eq!(a.nome, "MDF");
+        assert_eq!(a.cor_base, [200, 160, 110, 255]);
+        assert_eq!((a.rugosidade, a.metalico), (RUGOSIDADE_PADRAO_CHAPA, 0.0));
+        for o in &cena.objetos {
+            assert_eq!(o.malha.aparencias, vec![1; 12]);
+            // A cor por triângulo continua a mesma de antes (os outros modos não mudam).
+            assert!(o.malha.cores.iter().all(|c| *c == [200, 160, 110, 255]));
+        }
     }
 
     #[test]

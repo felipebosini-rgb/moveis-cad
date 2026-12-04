@@ -19,6 +19,7 @@ fn entradas_antigas() -> Vec<Entrada> {
         projeto: projeto_completo(),
         miniatura: None,
         recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
     };
     let atuais = pacote.para_entradas().unwrap();
     let mut projeto: Value = serde_json::from_slice(&atuais[1].bytes).unwrap();

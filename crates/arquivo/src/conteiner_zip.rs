@@ -12,14 +12,19 @@
 //!
 //! # Leitura
 //!
-//! Nada é extraído para o disco. Antes de ler qualquer dado, o arquivo precisa começar com a
-//! assinatura de ZIP (senão não é um projeto), não pode ter nomes repetidos nem entradas
-//! sobrepostas, e a quantidade de entradas respeita [`Limites::max_entradas`]. Cada entrada
-//! é conferida (nome em UTF-8, nada de diretório, link simbólico ou criptografia, só
-//! "stored" e deflate, cabeçalho local igual ao do diretório central) e lida por
-//! [`Limites::ler_entrada`]: os tamanhos do cabeçalho não são confiáveis, o que vale é o
-//! que de fato sai da descompressão. O CRC-32 de cada entrada é conferido ao ler até o fim;
-//! byte trocado vira [`ErroPacote::ConteinerInvalido`].
+//! Nada é extraído para o disco. Antes de ler qualquer dado, o tamanho do arquivo é conferido
+//! ([`Limites::max_arquivo`]: um arquivo enorme nem tem o diretório central carregado), ele
+//! precisa começar com a assinatura de ZIP (senão não é um projeto), não pode ter nomes
+//! repetidos nem entradas sobrepostas, e a quantidade de entradas respeita
+//! [`Limites::max_entradas`]. Cada entrada é conferida (nome em UTF-8, nada de link simbólico
+//! ou criptografia, só "stored" e deflate, cabeçalho local igual ao do diretório central) e
+//! lida por [`Limites::ler_entrada`]: os tamanhos do cabeçalho não são confiáveis, o que vale
+//! é o que de fato sai da descompressão. **Entradas de diretório e tudo sob `__MACOSX/` são
+//! ignoradas** (um `.axarq` recompactado pelo Windows ou pelo macOS continua abrindo). O CRC-32
+//! de cada entrada é conferido ao ler até o fim; byte trocado vira
+//! [`ErroPacote::ConteinerInvalido`], e na leitura tolerante ([`Conteiner::ler_tolerante`])
+//! isso, numa entrada `recursos/*`, só anota o recurso como corrompido e segue para a
+//! próxima.
 
 use std::io::{self, Read, SeekFrom, Write};
 
@@ -29,7 +34,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipReadOptions, ZipWriter};
 
 use crate::erro::{ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto};
-use crate::pacote::{Conteiner, Destino, Entrada, Limites, Origem};
+use crate::pacote::{
+    Conteiner, Destino, Entrada, EntradasLidas, Limites, NOME_MANIFESTO, Origem, PASTA_RECURSOS,
+};
 
 /// Extensões que já são comprimidas: gravadas sem compressão.
 const JA_COMPRIMIDAS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "glb"];
@@ -113,82 +120,174 @@ impl Conteiner for ConteinerZip {
     }
 
     fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
-        // Só um ZIP que começa no byte zero: sem prefixo (executável, polígloto).
-        let mut inicio = Vec::with_capacity(4);
-        origem
-            .seek(SeekFrom::Start(0))
-            .and_then(|_| origem.take(4).read_to_end(&mut inicio))
-            .map_err(|e| do_io(e, None))?;
-        if !ASSINATURAS.iter().any(|a| inicio == a[..]) {
-            return Err(ErroPacote::NaoEProjeto(MotivoNaoProjeto::NaoEZip));
-        }
-
-        let config = Config {
-            archive_offset: ArchiveOffset::Known(0),
-        };
-        let mut arquivo = ZipArchive::with_config(config, origem).map_err(do_zip)?;
-        if arquivo.len() > limites.max_entradas {
-            return Err(ErroPacote::EntradasDemais {
-                limite: limites.max_entradas,
-            });
-        }
-        if arquivo.has_duplicate_names() {
-            return Err(invalido("o arquivo tem entradas com o mesmo nome"));
-        }
-        if arquivo.has_overlapping_entries().map_err(do_zip)? {
-            return Err(invalido("o arquivo tem entradas que se sobrepõem"));
-        }
-
-        let mut total = 0u64;
-        let mut entradas = Vec::with_capacity(arquivo.len());
-        for i in 0..arquivo.len() {
-            let (nome, tamanho_declarado) = {
-                let meta = arquivo.by_index_data(i).map_err(do_zip)?;
-                let nome = std::str::from_utf8(meta.name_raw())
-                    .map_err(|_| {
-                        invalido(format!("nome de entrada que não é UTF-8 (posição {i})"))
-                    })?
-                    .to_owned();
-                let nao_suportada = |motivo| ErroPacote::EntradaNaoSuportada {
-                    nome: nome.clone(),
-                    motivo,
-                };
-                if meta.is_dir() {
-                    return Err(nao_suportada(MotivoEntradaNaoSuportada::Diretorio));
-                }
-                if meta.is_symlink() {
-                    return Err(nao_suportada(MotivoEntradaNaoSuportada::LinkSimbolico));
-                }
-                if meta.encrypted() {
-                    return Err(nao_suportada(MotivoEntradaNaoSuportada::Cifrada));
-                }
-                let metodo = meta.compression();
-                if !matches!(
-                    metodo,
-                    CompressionMethod::Stored | CompressionMethod::Deflated
-                ) {
-                    return Err(nao_suportada(MotivoEntradaNaoSuportada::Compressao {
-                        metodo: format!("{metodo:?}"),
-                    }));
-                }
-                (nome, meta.size())
-            };
-            // Atalho: o tamanho declarado já passa do limite. Não é a defesa (o declarado
-            // pode mentir para menos); a defesa é `ler_entrada`, que conta o que sai.
-            let limite = limites.limite_da_entrada(&nome);
-            if tamanho_declarado > limite {
-                return Err(ErroPacote::EntradaGrande { nome, limite });
-            }
-            let opcoes = ZipReadOptions::new().enforce_header_consistency(true);
-            let mut leitor = arquivo.by_index_with_options(i, opcoes).map_err(do_zip)?;
-            let bytes = limites
-                .ler_entrada(&nome, &mut leitor, &mut total)
-                .map_err(|e| match e {
-                    ErroPacote::Leitura(e) => do_io(e, Some(&nome)),
-                    outro => outro,
-                })?;
-            entradas.push(Entrada { nome, bytes });
-        }
-        Ok(entradas)
+        ler_entradas(origem, limites, false).map(|lidas| lidas.entradas)
     }
+
+    fn ler_tolerante(
+        &self,
+        origem: &mut dyn Origem,
+        limites: &Limites,
+    ) -> Result<EntradasLidas, ErroPacote> {
+        ler_entradas(origem, limites, true)
+    }
+
+    fn ler_manifesto(
+        &self,
+        origem: &mut dyn Origem,
+        limites: &Limites,
+    ) -> Result<Vec<u8>, ErroPacote> {
+        let mut arquivo = abrir_arquivo(origem, limites)?;
+        let indice = arquivo
+            .index_for_name(NOME_MANIFESTO)
+            .ok_or(ErroPacote::NaoEProjeto(MotivoNaoProjeto::ManifestoAusente))?;
+        let opcoes = ZipReadOptions::new().enforce_header_consistency(true);
+        let mut leitor = arquivo
+            .by_index_with_options(indice, opcoes)
+            .map_err(do_zip)?;
+        let mut total = 0u64;
+        limites
+            .ler_entrada(NOME_MANIFESTO, &mut leitor, &mut total)
+            .map_err(|e| match e {
+                ErroPacote::Leitura(e) => do_io(e, Some(NOME_MANIFESTO)),
+                outro => outro,
+            })
+    }
+}
+
+/// Confere o arquivo antes de ler qualquer dado: tamanho, assinatura de ZIP no byte zero,
+/// quantidade de entradas, nomes repetidos e entradas sobrepostas.
+fn abrir_arquivo<'a>(
+    origem: &'a mut dyn Origem,
+    limites: &Limites,
+) -> Result<ZipArchive<&'a mut dyn Origem>, ErroPacote> {
+    // O tamanho do arquivo primeiro: o diretório central de um arquivo enorme não vale ser
+    // carregado.
+    let tamanho = origem.seek(SeekFrom::End(0)).map_err(|e| do_io(e, None))?;
+    if tamanho > limites.max_arquivo() {
+        return Err(ErroPacote::ArquivoGrande {
+            tamanho,
+            limite: limites.max_arquivo(),
+        });
+    }
+    // Só um ZIP que começa no byte zero: sem prefixo (executável, polígloto).
+    let mut inicio = Vec::with_capacity(4);
+    origem
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| origem.take(4).read_to_end(&mut inicio))
+        .map_err(|e| do_io(e, None))?;
+    if !ASSINATURAS.iter().any(|a| inicio == a[..]) {
+        return Err(ErroPacote::NaoEProjeto(MotivoNaoProjeto::NaoEZip));
+    }
+
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(0),
+    };
+    let mut arquivo = ZipArchive::with_config(config, origem).map_err(do_zip)?;
+    if arquivo.len() > limites.max_entradas {
+        return Err(ErroPacote::EntradasDemais {
+            limite: limites.max_entradas,
+        });
+    }
+    if arquivo.has_duplicate_names() {
+        return Err(invalido("o arquivo tem entradas com o mesmo nome"));
+    }
+    if arquivo.has_overlapping_entries().map_err(do_zip)? {
+        return Err(invalido("o arquivo tem entradas que se sobrepõem"));
+    }
+    Ok(arquivo)
+}
+
+/// Prefixo das entradas que o macOS acrescenta ao compactar (metadados `._nome`): ignoradas.
+const PASTA_MACOS: &str = "__MACOSX/";
+
+/// Lê as entradas do ZIP. Entradas de diretório e tudo sob `__MACOSX/` (um `.axarq`
+/// recompactado pelo Windows ou pelo macOS) são ignoradas; link simbólico, entrada cifrada e
+/// compressão que o formato não usa continuam recusados. Com `tolerante`, uma entrada
+/// `recursos/*` que não se lê até o fim (CRC, deflate) é anotada e a leitura segue na próxima
+/// entrada: cada entrada tem a sua posição e o seu leitor, e um erro numa não estraga a
+/// seguinte.
+fn ler_entradas(
+    origem: &mut dyn Origem,
+    limites: &Limites,
+    tolerante: bool,
+) -> Result<EntradasLidas, ErroPacote> {
+    let mut arquivo = abrir_arquivo(origem, limites)?;
+    let mut total = 0u64;
+    let mut total_json = 0u64;
+    let mut lidas = EntradasLidas {
+        entradas: Vec::with_capacity(arquivo.len()),
+        recursos_corrompidos: Vec::new(),
+    };
+    for i in 0..arquivo.len() {
+        let (nome, tamanho_declarado) = {
+            let meta = arquivo.by_index_data(i).map_err(do_zip)?;
+            let nome = std::str::from_utf8(meta.name_raw())
+                .map_err(|_| invalido(format!("nome de entrada que não é UTF-8 (posição {i})")))?
+                .to_owned();
+            if meta.is_dir() || nome.starts_with(PASTA_MACOS) {
+                continue;
+            }
+            let nao_suportada = |motivo| ErroPacote::EntradaNaoSuportada {
+                nome: nome.clone(),
+                motivo,
+            };
+            if meta.is_symlink() {
+                return Err(nao_suportada(MotivoEntradaNaoSuportada::LinkSimbolico));
+            }
+            if meta.encrypted() {
+                return Err(nao_suportada(MotivoEntradaNaoSuportada::Cifrada));
+            }
+            let metodo = meta.compression();
+            if !matches!(
+                metodo,
+                CompressionMethod::Stored | CompressionMethod::Deflated
+            ) {
+                return Err(nao_suportada(MotivoEntradaNaoSuportada::Compressao {
+                    metodo: format!("{metodo:?}"),
+                }));
+            }
+            (nome, meta.size())
+        };
+        // Atalho: o tamanho declarado já passa do limite. Não é a defesa (o declarado pode
+        // mentir para menos); a defesa é `ler_entrada`, que conta o que sai.
+        let limite = limites.limite_da_entrada(&nome);
+        if tamanho_declarado > limite {
+            return Err(ErroPacote::EntradaGrande { nome, limite });
+        }
+        let opcoes = ZipReadOptions::new().enforce_header_consistency(true);
+        let lido = arquivo
+            .by_index_with_options(i, opcoes)
+            .map_err(do_zip)
+            .and_then(|mut leitor| {
+                limites
+                    .ler_entrada(&nome, &mut leitor, &mut total)
+                    .map_err(|e| match e {
+                        ErroPacote::Leitura(e) => do_io(e, Some(&nome)),
+                        outro => outro,
+                    })
+            });
+        match lido {
+            Ok(bytes) => {
+                // O teto da soma dos JSON vale já na leitura: não se junta tudo na memória
+                // para só então descobrir que passou.
+                if Limites::e_json(&nome) {
+                    total_json = total_json.saturating_add(bytes.len() as u64);
+                    if total_json > limites.max_total_json {
+                        return Err(ErroPacote::JsonGrande {
+                            limite: limites.max_total_json,
+                        });
+                    }
+                }
+                lidas.entradas.push(Entrada { nome, bytes });
+            }
+            // Só dado estragado (CRC, deflate, fim inesperado) é perdoado, e só em recurso.
+            Err(ErroPacote::ConteinerInvalido { .. })
+                if tolerante && nome.starts_with(PASTA_RECURSOS) =>
+            {
+                lidas.recursos_corrompidos.push(nome);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(lidas)
 }

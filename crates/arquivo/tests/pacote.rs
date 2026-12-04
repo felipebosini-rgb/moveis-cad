@@ -15,6 +15,7 @@ fn pacote(projeto: Projeto) -> Pacote {
         projeto,
         miniatura: None,
         recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
     }
 }
 
@@ -370,9 +371,32 @@ fn limites_de_tamanho() {
         Err(ErroPacote::EntradasDemais { .. })
     ));
 
+    // Achado 19: teto próprio para a soma dos JSON (os recursos não contam).
+    let soma_json: u64 = entradas
+        .iter()
+        .filter(|e| Limites::e_json(&e.nome))
+        .map(|e| e.bytes.len() as u64)
+        .sum();
+    assert!(soma_json > 0);
+    let limites = Limites {
+        max_total_json: soma_json - 1,
+        ..Limites::default()
+    };
+    assert!(matches!(
+        Pacote::de_entradas(entradas.clone(), &limites),
+        Err(ErroPacote::JsonGrande { limite }) if limite == soma_json - 1
+    ));
+    let limites = Limites {
+        max_total_json: soma_json,
+        ..Limites::default()
+    };
+    assert_eq!(Pacote::de_entradas(entradas.clone(), &limites).unwrap(), p);
+    assert_eq!(Limites::default().max_total_json, 256 << 20);
+
     let exatos = Limites {
         max_entrada: maior,
         max_entrada_json: maior,
+        max_total_json: total,
         max_total: total,
         max_entradas: entradas.len(),
     };
@@ -495,4 +519,48 @@ fn f64_volta_exato() {
     for (x, y) in a.camera.alvo.iter().zip(&b.camera.alvo) {
         assert_eq!(x.to_bits(), y.to_bits());
     }
+}
+
+/// Achado 9: recurso cujo conteúdo não tem o hash do nome não é erro; vai para a lista de
+/// corrompidos, não entra em `recursos` e não conta como ausente. JSON ruim continua erro.
+#[test]
+fn recurso_com_hash_errado_vira_corrompido_e_nao_ausente() {
+    let p = pacote(projeto_completo());
+    let mut base = p.clone();
+    let nome_a = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png";
+    // O hash do conteúdo `test` é 9f86d0...; já o `test2` fica com o nome do outro.
+    base.recursos.insert(
+        "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.glb".into(),
+        b"test2".to_vec(),
+    );
+    base.recursos.insert(nome_a.into(), b"test".to_vec());
+    let entradas = base.para_entradas().unwrap();
+    let ok = abrir(entradas.clone()).unwrap();
+    assert!(ok.recursos_corrompidos.is_empty());
+    assert!(ok.recursos_ausentes().is_empty());
+
+    let mut ruins = entradas.clone();
+    trocar(&mut ruins, &format!("recursos/{nome_a}"), b"tesx".to_vec());
+    let aberto = abrir(ruins).unwrap();
+    assert_eq!(aberto.recursos_corrompidos, [nome_a]);
+    assert!(!aberto.recursos.contains_key(nome_a));
+    assert!(
+        !aberto.recursos_ausentes().iter().any(|n| n == nome_a),
+        "corrompido não é ausente"
+    );
+    assert_eq!(aberto.projeto, p.projeto);
+
+    // Desenho e manifesto estragados continuam fatais.
+    let mut ruins = entradas.clone();
+    let desenho = ruins
+        .iter()
+        .find(|e| e.nome.starts_with("desenhos/"))
+        .unwrap()
+        .nome
+        .clone();
+    trocar(&mut ruins, &desenho, b"{ nao e json".to_vec());
+    assert!(abrir(ruins).is_err());
+    let mut ruins = entradas;
+    trocar(&mut ruins, "manifesto.json", b"{ nao e json".to_vec());
+    assert!(abrir(ruins).is_err());
 }

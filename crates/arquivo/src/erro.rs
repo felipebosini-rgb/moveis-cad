@@ -5,6 +5,8 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use modelo::Uuid;
+
 use crate::trava::{DadosTrava, TravaAlheia};
 
 /// Operação de disco que falhou.
@@ -79,6 +81,13 @@ pub enum ErroPacote {
     EntradaGrande { nome: String, limite: u64 },
     /// A soma das entradas passa do tamanho máximo.
     PacoteGrande { limite: u64 },
+    /// A soma das entradas JSON (`manifesto.json`, `projeto.json`, `desenhos/*.json`) passa do
+    /// máximo ([`Limites::max_total_json`](crate::Limites::max_total_json)).
+    JsonGrande { limite: u64 },
+    /// O arquivo em si passa do tamanho máximo que vale a pena abrir
+    /// ([`Limites::max_arquivo`](crate::Limites::max_arquivo)); nem o diretório central foi
+    /// carregado.
+    ArquivoGrande { tamanho: u64, limite: u64 },
     /// Entradas demais.
     EntradasDemais { limite: usize },
     /// Nome de entrada perigoso ou mal formado (`..`, absoluto, barra invertida, vazio).
@@ -105,7 +114,8 @@ pub enum ErroPacote {
     /// Linha da tabela `recursos` que não dá um nome de recurso válido (hash ou extensão mal
     /// formados), ou extensão inválida ao adicionar um recurso.
     RecursoInvalido { recurso: String, motivo: String },
-    /// O conteúdo de `recursos/<nome>` não tem o hash que o nome diz.
+    /// O conteúdo de `recursos/<nome>` não tem o hash que o nome diz. Ao abrir um projeto isto
+    /// **não** é erro: vira [`Aviso::RecursosCorrompidos`](crate::Aviso::RecursosCorrompidos).
     RecursoCorrompido {
         nome: String,
         hash_calculado: String,
@@ -146,6 +156,12 @@ impl fmt::Display for ErroPacote {
             }
             ErroPacote::PacoteGrande { limite } => {
                 write!(f, "o conteúdo do arquivo passa de {limite} bytes")
+            }
+            ErroPacote::JsonGrande { limite } => {
+                write!(f, "a soma das entradas JSON passa de {limite} bytes")
+            }
+            ErroPacote::ArquivoGrande { tamanho, limite } => {
+                write!(f, "o arquivo tem {tamanho} bytes e o máximo é {limite}")
             }
             ErroPacote::EntradasDemais { limite } => {
                 write!(f, "o arquivo tem mais de {limite} entradas")
@@ -253,6 +269,27 @@ pub enum Erro {
     DestinoTravado(Box<TravaAlheia>),
     /// Ao assumir a trava, ela já não era a mesma que foi mostrada ao usuário.
     TravaMudou,
+    /// O arquivo do projeto mudou por fora desde que foi aberto (ou gravado por último): outro
+    /// computador, ou a sincronização de uma pasta (OneDrive, Google Drive), o substituiu por
+    /// uma gravação diferente (`encontrada`) da que este documento conhece (`esperada`), ou o
+    /// que está lá não é legível (`encontrada` vazia). Nada foi substituído e o temporário foi
+    /// apagado; a interface pode oferecer "salvar como" em outro caminho. Vem dentro de
+    /// [`Erro::Gravacao`] (passo [`PassoGravacao::Trocar`]).
+    ArquivoMudouPorFora {
+        caminho: PathBuf,
+        esperada: Option<Uuid>,
+        encontrada: Option<Uuid>,
+    },
+    /// Adicionar o recurso faria o projeto passar do limite total do pacote
+    /// ([`Limites::max_total`](crate::Limites::max_total)): a gravação seguinte falharia.
+    /// Nada foi adicionado.
+    RecursoPassaDoTotal {
+        /// O que já estava (recursos presentes, mais a folga do JSON), em bytes.
+        presente: u64,
+        /// O recurso que se queria adicionar, em bytes.
+        novo: u64,
+        limite: u64,
+    },
     /// Documento aberto só para leitura não grava no mesmo caminho nem trava.
     SomenteLeitura,
     /// Projeto ainda sem caminho: use "salvar como".
@@ -321,6 +358,30 @@ impl fmt::Display for Erro {
             }
             Erro::DestinoTravado(_) => f.write_str("o destino está aberto por outra sessão"),
             Erro::TravaMudou => f.write_str("a trava mudou desde que foi consultada"),
+            Erro::ArquivoMudouPorFora {
+                caminho,
+                encontrada,
+                ..
+            } => {
+                write!(
+                    f,
+                    "o arquivo {} mudou por fora desde que foi aberto",
+                    caminho.display()
+                )?;
+                match encontrada {
+                    Some(id) => write!(f, " (agora é a gravação {id})"),
+                    None => f.write_str(" (e o que está lá não é legível)"),
+                }
+            }
+            Erro::RecursoPassaDoTotal {
+                presente,
+                novo,
+                limite,
+            } => write!(
+                f,
+                "o recurso ({novo} bytes) faria o projeto passar de {limite} bytes \
+                 (já há {presente})"
+            ),
             Erro::SomenteLeitura => f.write_str("o projeto está aberto só para leitura"),
             Erro::SemCaminho => f.write_str("o projeto ainda não tem arquivo"),
             Erro::RecuperacaoInterrompida => {

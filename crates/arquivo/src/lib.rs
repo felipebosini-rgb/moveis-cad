@@ -129,8 +129,9 @@ pub use erro::{
     Erro, ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto, Operacao, PassoGravacao,
 };
 pub use pacote::{
-    Conteiner, Destino, Entrada, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO, NOME_MINIATURA,
-    NOME_PROJETO, Origem, PASTA_DESENHOS, PASTA_RECURSOS, Pacote, montar_entradas, validar_nome,
+    Conteiner, Destino, Entrada, EntradasLidas, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO,
+    NOME_MINIATURA, NOME_PROJETO, Origem, PASTA_DESENHOS, PASTA_RECURSOS, Pacote, montar_entradas,
+    validar_nome,
 };
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ListagemSemArquivo, ProblemaRecuperacao, SituacaoRecuperacao,

@@ -161,32 +161,70 @@ fn recurso_novo_vai_para_o_arquivo_e_o_mesmo_conteudo_e_um_so() {
     );
 }
 
+/// Achado 9: recurso cujo conteúdo não confere com o hash não impede abrir o projeto: avisa
+/// (com aviso próprio, distinto de "ausente"), não carrega os bytes estragados e não os regrava.
 #[test]
-fn hash_que_nao_confere_e_erro_tipado() {
+fn hash_que_nao_confere_abre_com_aviso_de_recurso_corrompido() {
     let pasta = PastaTemp::nova("hash-errado");
     let relogio = RelogioFalso::novo();
-    let (caminho, _, r) = projeto_gravado(&pasta, &relogio);
-    let nome = format!("recursos/{}", nome_do_recurso(&r));
+    let (caminho, p, r) = projeto_gravado(&pasta, &relogio);
+    let nome = nome_do_recurso(&r);
     reescrever(&caminho, |mut es| {
-        let e = es.iter_mut().find(|e| e.nome == nome).unwrap();
+        let e = es
+            .iter_mut()
+            .find(|e| e.nome == format!("recursos/{nome}"))
+            .unwrap();
         e.bytes = b"tesx".to_vec();
         es
     });
-    let Err(erro) = Documento::abrir(&caminho, cfg_zip(&relogio)) else {
-        panic!("deveria recusar")
-    };
-    match erro {
-        Erro::Pacote(ErroPacote::RecursoCorrompido {
-            nome,
-            hash_calculado,
-        }) => {
-            assert_eq!(nome, nome_do_recurso(&r));
-            assert_eq!(hash_calculado, hash_sha256(b"tesx"));
-        }
-        outro => panic!("{outro:?}"),
-    }
-    // A trava não ficou presa pela abertura que falhou.
+    let a = abrir(&caminho, &relogio);
+    assert_eq!(a.projeto, p, "o projeto abre inteiro");
+    assert_eq!(
+        a.avisos,
+        vec![Aviso::RecursosCorrompidos {
+            nomes: vec![nome.clone()]
+        }],
+        "corrompido não é o mesmo aviso de ausente"
+    );
+    assert!(
+        a.documento.recursos().is_empty(),
+        "os bytes estragados não são carregados"
+    );
+    let mut doc = a.documento;
+    doc.salvar(&a.projeto).unwrap();
+    doc.fechar().unwrap();
+    assert!(
+        !nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.starts_with("recursos/")),
+        "o recurso estragado não é regravado"
+    );
+    // A trava não ficou presa.
     assert!(!pasta.listar().contains(&"obra.axarq.trava".to_owned()));
+}
+
+/// Só o recurso estragado é rebaixado a aviso; o JSON (manifesto, projeto, desenhos) continua
+/// sendo erro fatal.
+#[test]
+fn json_corrompido_continua_impedindo_abrir() {
+    for alvo in ["manifesto.json", "projeto.json"] {
+        let pasta = PastaTemp::nova("json-ruim");
+        let relogio = RelogioFalso::novo();
+        let (caminho, _, _) = projeto_gravado(&pasta, &relogio);
+        reescrever(&caminho, |mut es| {
+            let e = es.iter_mut().find(|e| e.nome == alvo).unwrap();
+            e.bytes = b"{ nao e json".to_vec();
+            es
+        });
+        let Err(erro) = Documento::abrir(&caminho, cfg_zip(&relogio)) else {
+            panic!("{alvo}: deveria recusar")
+        };
+        assert!(
+            !matches!(erro, Erro::Pacote(ErroPacote::RecursoCorrompido { .. })),
+            "{alvo}: {erro:?}"
+        );
+        assert!(!pasta.listar().contains(&"obra.axarq.trava".to_owned()));
+    }
 }
 
 #[test]
@@ -291,6 +329,7 @@ fn linha_da_tabela_com_hash_mal_formado_e_erro() {
             projeto: p.clone(),
             miniatura: None,
             recursos: Default::default(),
+            recursos_corrompidos: Vec::new(),
         };
         let entradas = pacote.para_entradas().unwrap();
         assert!(

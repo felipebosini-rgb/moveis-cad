@@ -204,6 +204,30 @@ pub enum Protecao {
     TravaPerdida,
 }
 
+/// O que se confere no definitivo que já está no lugar antes de trocá-lo.
+#[derive(Clone, Copy, Debug)]
+enum Conferencia {
+    /// "Salvar": o que está lá tem de ser a gravação que o documento abriu ou gravou por
+    /// último (`None`: o documento não conhece nenhuma, e nenhum arquivo é aceito).
+    Esperada(Option<Uuid>),
+    /// "Salvar como": o destino é escolha do usuário; o que existir é substituído.
+    Nenhuma,
+}
+
+/// Se havia um definitivo no lugar na hora da troca.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presenca {
+    Presente,
+    Ausente,
+}
+
+/// O que `gravar_definitivo` gravou.
+struct Gravada {
+    id_gravacao: Uuid,
+    /// O definitivo tinha sido apagado por fora e a gravação o recriou.
+    aviso: Option<Aviso>,
+}
+
 /// Como tratar o arquivo de recuperação que já existe ao substituí-lo.
 #[derive(Clone, Copy, Debug)]
 enum Guardar {
@@ -360,6 +384,14 @@ impl RecuperacaoPendente {
         &self.avisos
     }
 
+    /// Atualiza o sinal de vida da trava enquanto o usuário decide entre
+    /// [`aplicar`](Self::aplicar) e [`descartar`](Self::descartar): a janela de decisão pode
+    /// durar mais que o limite de abandono, e sem renovar a trava pareceria abandonada. Como
+    /// [`Documento::renovar_trava`]; o programa chama a cada minuto, também aqui.
+    pub fn renovar_trava(&mut self) -> Result<(), Erro> {
+        self.documento.renovar_trava()
+    }
+
     /// Aplica a recuperação ao projeto, passo a passo, por [`Projeto::aplicar`] (com a
     /// validação normal). Se um passo não aplica, para ali:
     /// [`FalhaAoRecuperar::PassoNaoAplicou`] traz o documento com os passos anteriores
@@ -435,7 +467,9 @@ impl RecuperacaoPendente {
             .recursos()
             .iter()
             .map(|(_, r)| nome_do_recurso(r))
-            .filter(|n| !documento.recursos.contains_key(n))
+            .filter(|n| {
+                !documento.recursos.contains_key(n) && !documento.recursos_corrompidos.contains(n)
+            })
             .collect();
         if !ausentes.is_empty() {
             avisos.push(Aviso::RecursosAusentes { nomes: ausentes });
@@ -506,6 +540,9 @@ pub struct Documento {
     id_gravacao: Option<Uuid>,
     miniatura: Option<Vec<u8>>,
     recursos: BTreeMap<String, Vec<u8>>,
+    /// Recursos que a tabela cita e que estavam corrompidos no arquivo aberto (não carregados,
+    /// não regravados; ver [`Aviso::RecursosCorrompidos`]).
+    recursos_corrompidos: Vec<String>,
     sem_arquivo: Option<SemArquivo>,
     /// Os registros aplicados desde a base (a gravação, ou o projeto de partida): se o
     /// arquivo de recuperação falhar, o próximo `registrar` o recria inteiro a partir deles.
@@ -525,6 +562,9 @@ pub struct Documento {
     /// Faz toda criação do arquivo de recuperação falhar (só nos testes do pacote).
     #[cfg(test)]
     pub(crate) falhar_diario: bool,
+    /// O `rename` da troca dá certo, mas devolve erro (só nos testes do pacote).
+    #[cfg(test)]
+    pub(crate) erro_apos_trocar: bool,
 }
 
 impl Documento {
@@ -540,6 +580,7 @@ impl Documento {
             id_gravacao: None,
             miniatura: None,
             recursos: BTreeMap::new(),
+            recursos_corrompidos: Vec::new(),
             sem_arquivo: None,
             registros: Vec::new(),
             diario: None,
@@ -553,6 +594,8 @@ impl Documento {
             gancho: None,
             #[cfg(test)]
             falhar_diario: false,
+            #[cfg(test)]
+            erro_apos_trocar: false,
         }
     }
 
@@ -635,6 +678,7 @@ impl Documento {
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
+        doc.recursos_corrompidos = pacote.recursos_corrompidos;
         Ok(Aberto {
             documento: doc,
             projeto: pacote.projeto,
@@ -737,6 +781,7 @@ impl Documento {
         doc.id_gravacao = Some(pacote.manifesto.id_gravacao);
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
+        doc.recursos_corrompidos = pacote.recursos_corrompidos;
         let projeto = pacote.projeto;
         doc.limpar_temporarios_orfaos();
         let achado = doc.examinar_recuperacao()?;
@@ -1006,10 +1051,35 @@ impl Documento {
         let recurso = recurso_de_bytes(&bytes, extensao, nome_original)?;
         let nome = nome_do_recurso(&recurso);
         if !self.recursos.contains_key(&nome) {
+            self.conferir_total(bytes.len() as u64)?;
             self.recursos.insert(nome.clone(), bytes);
             self.proteger_recurso(&nome);
         }
         Ok(recurso)
+    }
+
+    /// Confere que um recurso novo de `novo` bytes ainda cabe no limite total do pacote
+    /// ([`Limites::max_total`]): os recursos que já estão na memória, mais o novo, mais a
+    /// miniatura e uma folga para o JSON do projeto (1/8 do limite, no máximo
+    /// [`Limites::max_total_json`]). Sem isto, recursos aceitos um a um passariam do limite e
+    /// nenhuma gravação mais caberia no arquivo. A folga é uma estimativa: o projeto pode
+    /// crescer além dela, e então a gravação falha com [`ErroPacote::PacoteGrande`] como antes.
+    fn conferir_total(&self, novo: u64) -> Result<(), Erro> {
+        let limites = &self.cfg.limites;
+        let recursos: u64 = self.recursos.values().map(|b| b.len() as u64).sum();
+        let miniatura = self.miniatura.as_ref().map_or(0, |m| m.len() as u64);
+        let folga_do_json = (limites.max_total / 8).min(limites.max_total_json);
+        let presente = recursos
+            .saturating_add(miniatura)
+            .saturating_add(folga_do_json);
+        if presente.saturating_add(novo) > limites.max_total {
+            return Err(Erro::RecursoPassaDoTotal {
+                presente,
+                novo,
+                limite: limites.max_total,
+            });
+        }
+        Ok(())
     }
 
     /// Guarda os bytes de um recurso ainda não gravado na pasta de recursos da recuperação
@@ -1368,18 +1438,27 @@ impl Documento {
         }
         let caminho = self.caminho.clone().ok_or(Erro::SemCaminho)?;
         let resultado = match &self.trava {
-            Some(t) => self.gravar_definitivo(&caminho, projeto, t),
+            // O definitivo que está no lugar tem de ser o que este documento abriu ou gravou
+            // por último.
+            Some(t) => self.gravar_definitivo(
+                &caminho,
+                projeto,
+                t,
+                Conferencia::Esperada(self.id_gravacao),
+            ),
             None => Err(Erro::Gravacao {
                 passo: PassoGravacao::ConferirTrava,
                 causa: Box::new(Erro::TravaPerdida { dono: None }),
             }),
         };
         match resultado {
-            Ok(id_gravacao) => {
-                self.id_gravacao = Some(id_gravacao);
+            Ok(gravada) => {
+                self.id_gravacao = Some(gravada.id_gravacao);
                 self.alterado = false;
                 self.diario = None;
-                Ok(self.recomecar_apos_gravar(projeto))
+                let mut avisos: Vec<Aviso> = gravada.aviso.into_iter().collect();
+                avisos.extend(self.recomecar_apos_gravar(projeto));
+                Ok(avisos)
             }
             Err(e) => {
                 if let Erro::Gravacao { causa, .. } = &e
@@ -1425,7 +1504,10 @@ impl Documento {
                 Obtencao::Alheia(a) => return Err(Erro::DestinoTravado(Box::new(a))),
             };
         // Se falhar, a trava nova é solta no `Drop`; o documento continua como estava.
-        let id_gravacao = self.gravar_definitivo(destino, projeto, &trava)?;
+        // (O destino é escolha do usuário: se já existe um arquivo lá, é substituído.)
+        let id_gravacao = self
+            .gravar_definitivo(destino, projeto, &trava, Conferencia::Nenhuma)?
+            .id_gravacao;
 
         // O definitivo é o novo. A recuperação e a pasta `.recursos/` do lugar de partida
         // saem agora, ainda com a trava antiga na mão e com a posse conferida de novo: a
@@ -1487,7 +1569,8 @@ impl Documento {
         destino: &Path,
         projeto: &Projeto,
         trava: &Trava,
-    ) -> Result<Uuid, Erro> {
+        conferencia: Conferencia,
+    ) -> Result<Gravada, Erro> {
         let falhou = |passo: PassoGravacao| {
             move |causa: Erro| Erro::Gravacao {
                 passo,
@@ -1541,7 +1624,13 @@ impl Documento {
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::ConferirTemporario))?;
 
-        // 4. Cópia de segurança do atual, com a trava conferida de novo: a escrita e a
+        // 4. Antes de a cópia de segurança tocar em qualquer coisa: o definitivo que está no
+        // lugar é o que abrimos? (Se mudou por fora, nem o `.bak` é substituído.)
+        self.conferir_definitivo(destino, conferencia)
+            .map_err(limpar)
+            .map_err(falhou(PassoGravacao::Trocar))?;
+
+        // Cópia de segurança do atual, com a trava conferida de novo: a escrita e a
         // conferência acima levam tempo, e outra sessão pode ter assumido nesse intervalo.
         trava
             .conferir()
@@ -1555,16 +1644,111 @@ impl Documento {
         // estiver com o definitivo aberto sem compartilhar exclusão (antivírus, indexador,
         // cliente do OneDrive): por isso o `rename` é repetido algumas vezes (ver `disco`); se
         // ainda falhar, o definitivo anterior continua intacto e o erro é deste passo.
+        let mut presenca = Presenca::Presente;
         self.injetar(PassoGravacao::Trocar, destino)
             .and_then(|()| trava.conferir())
             .and_then(|()| {
-                disco::renomear(relogio, &temporario, destino)
-                    .map_err(|e| Erro::io(Operacao::Renomear, &temporario, e))
+                // A conferência do definitivo vem imediatamente antes do `rename`. Resta uma
+                // janela de microssegundos entre ela e a troca (não há "trocar se o arquivo
+                // ainda for este" no sistema de arquivos): uma sincronização que gravar
+                // exatamente aí é substituída.
+                presenca = self.conferir_definitivo(destino, conferencia)?;
+                self.trocar(&temporario, destino, manifesto.id_gravacao)
             })
             .map_err(limpar)
             .map_err(falhou(PassoGravacao::Trocar))?;
         disco::sincronizar_pasta(destino);
-        Ok(manifesto.id_gravacao)
+        let aviso = (presenca == Presenca::Ausente
+            && matches!(conferencia, Conferencia::Esperada(Some(_))))
+        .then(|| Aviso::ArquivoRecriado {
+            caminho: destino.to_owned(),
+        });
+        Ok(Gravada {
+            id_gravacao: manifesto.id_gravacao,
+            aviso,
+        })
+    }
+
+    /// A troca atômica: `rename` do temporário por cima do definitivo. Se o `rename` devolve
+    /// erro, confere se mesmo assim o definitivo já é a gravação nova (acontece em pasta de
+    /// rede: o servidor fez a troca e a resposta se perdeu); nesse caso a troca valeu.
+    fn trocar(&self, temporario: &Path, destino: &Path, id_gravacao: Uuid) -> Result<(), Erro> {
+        let resultado = disco::renomear(self.cfg.espera(), temporario, destino);
+        #[cfg(test)]
+        let resultado = match resultado {
+            Ok(()) if self.erro_apos_trocar => Err(std::io::Error::other("resposta perdida")),
+            outro => outro,
+        };
+        match resultado {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if matches!(self.id_do_definitivo(destino), Ok(Some(id)) if id == id_gravacao) {
+                    Ok(())
+                } else {
+                    Err(Erro::io(Operacao::Renomear, temporario, e))
+                }
+            }
+        }
+    }
+
+    /// A gravação (`id_gravacao`) do arquivo que está em `caminho`, lida só do manifesto.
+    /// `Ok(None)`: o arquivo existe mas não é legível (ou não é projeto). `Err`: o arquivo não
+    /// pôde ser lido por erro de disco (não é "mudou por fora"). `Err(NotFound)` à parte:
+    /// ver [`conferir_definitivo`](Self::conferir_definitivo).
+    fn id_do_definitivo(&self, caminho: &Path) -> Result<Option<Uuid>, Erro> {
+        let arquivo = disco::com_tentativas(self.cfg.espera(), || File::open(caminho))
+            .map_err(|e| Erro::io(Operacao::Ler, caminho, e))?;
+        let bytes = match self
+            .cfg
+            .conteiner
+            .ler_manifesto(&mut BufReader::new(arquivo), &self.cfg.limites)
+        {
+            Ok(b) => b,
+            // Erro de disco na leitura: não é o arquivo que mudou.
+            Err(e @ ErroPacote::Leitura(_)) => return Err(e.into()),
+            // Não é ZIP, manifesto ausente ou estragado...: ilegível.
+            Err(_) => return Ok(None),
+        };
+        Ok(serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("id_gravacao")
+                    .and_then(|id| id.as_str().map(str::to_owned))
+            })
+            .and_then(|id| Uuid::parse_str(&id).ok()))
+    }
+
+    /// Antes de trocar o definitivo: ele ainda é a gravação que este documento conhece? Só
+    /// lê o manifesto. Ausente é permitido (primeira gravação, ou apagado por fora: o chamador
+    /// decide o aviso); outra gravação, ou um arquivo ilegível, é
+    /// [`Erro::ArquivoMudouPorFora`].
+    fn conferir_definitivo(
+        &self,
+        destino: &Path,
+        conferencia: Conferencia,
+    ) -> Result<Presenca, Erro> {
+        let Conferencia::Esperada(esperada) = conferencia else {
+            return Ok(if destino.exists() {
+                Presenca::Presente
+            } else {
+                Presenca::Ausente
+            });
+        };
+        let encontrada = match self.id_do_definitivo(destino) {
+            Ok(id) => id,
+            Err(Erro::Io { erro, .. }) if erro.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Presenca::Ausente);
+            }
+            Err(e) => return Err(e),
+        };
+        if encontrada.is_some() && encontrada == esperada {
+            return Ok(Presenca::Presente);
+        }
+        Err(Erro::ArquivoMudouPorFora {
+            caminho: destino.to_owned(),
+            esperada,
+            encontrada,
+        })
     }
 
     fn escrever_temporario(
@@ -1734,21 +1918,26 @@ fn soltar_sem_arquivo(espera: Espera<'_>, id_projeto: &Uuid, sem: SemArquivo) {
 
 /// Avisos de uma abertura que deu certo, vindos do conteúdo do pacote.
 fn avisos_do_pacote(pacote: &Pacote) -> Vec<Aviso> {
-    let nomes = pacote.recursos_ausentes();
-    if nomes.is_empty() {
-        Vec::new()
-    } else {
-        vec![Aviso::RecursosAusentes { nomes }]
+    let mut avisos = Vec::new();
+    let ausentes = pacote.recursos_ausentes();
+    if !ausentes.is_empty() {
+        avisos.push(Aviso::RecursosAusentes { nomes: ausentes });
     }
+    if !pacote.recursos_corrompidos.is_empty() {
+        avisos.push(Aviso::RecursosCorrompidos {
+            nomes: pacote.recursos_corrompidos.clone(),
+        });
+    }
+    avisos
 }
 
 /// Lê e abre o pacote de um arquivo.
 fn ler_pacote(caminho: &Path, cfg: &Configuracao) -> Result<Pacote, Erro> {
     let arquivo = File::open(caminho).map_err(|e| Erro::io(Operacao::Ler, caminho, e))?;
-    let entradas = cfg
+    let lidas = cfg
         .conteiner
-        .ler(&mut BufReader::new(arquivo), &cfg.limites)?;
-    Ok(Pacote::de_entradas(entradas, &cfg.limites)?)
+        .ler_tolerante(&mut BufReader::new(arquivo), &cfg.limites)?;
+    Ok(Pacote::de_entradas_lidas(lidas, &cfg.limites)?)
 }
 
 /// Copia o definitivo atual (se existir) para `<arquivo>.bak`: para um temporário na mesma

@@ -58,6 +58,12 @@ pub struct Limites {
     /// uma árvore `serde_json::Value` que ocupa várias vezes o tamanho do texto, enquanto
     /// um recurso (textura, malha) fica como bytes. Vale o menor dos dois.
     pub max_entrada_json: u64,
+    /// Soma máxima de todas as entradas JSON (`manifesto.json`, `projeto.json`,
+    /// `desenhos/*.json`), em bytes, descompactadas. Cada uma vira uma árvore
+    /// `serde_json::Value` na memória, e muitas entradas JSON no limite individual somariam
+    /// mais que a memória de uma máquina: este é o teto da soma, conferido antes de interpretar
+    /// qualquer JSON.
+    pub max_total_json: u64,
     /// Soma máxima de todas as entradas, em bytes.
     pub max_total: u64,
     /// Quantidade máxima de entradas.
@@ -65,11 +71,13 @@ pub struct Limites {
 }
 
 impl Default for Limites {
-    /// 256 MiB por entrada, 64 MiB por entrada JSON, 1 GiB no total, 10 000 entradas.
+    /// 256 MiB por entrada, 64 MiB por entrada JSON e 256 MiB no total de JSON, 1 GiB no
+    /// total, 10 000 entradas.
     fn default() -> Self {
         Limites {
             max_entrada: 256 << 20,
             max_entrada_json: 64 << 20,
+            max_total_json: 256 << 20,
             max_total: 1 << 30,
             max_entradas: 10_000,
         }
@@ -77,10 +85,26 @@ impl Default for Limites {
 }
 
 impl Limites {
+    /// O maior tamanho que o **arquivo** do pacote pode ter para valer a pena abri-lo: o total
+    /// de entradas, mais a folga da compressão que não comprime (1/16), mais 4 MiB e 1 KiB por
+    /// entrada permitida (cabeçalhos e diretório central do ZIP). Um arquivo maior que isto
+    /// nem tem o diretório central carregado ([`ErroPacote::ArquivoGrande`]).
+    pub fn max_arquivo(&self) -> u64 {
+        self.max_total
+            .saturating_add(self.max_total / 16)
+            .saturating_add(4 << 20)
+            .saturating_add((self.max_entradas as u64).saturating_mul(1024))
+    }
+
+    /// Se a entrada de nome `nome` é JSON do pacote (conta para [`max_total_json`](Self::max_total_json)).
+    pub fn e_json(nome: &str) -> bool {
+        !nome.starts_with(PASTA_RECURSOS) && nome.ends_with(".json")
+    }
+
     /// O limite de tamanho da entrada de nome `nome`: o das entradas JSON para o que não é
     /// recurso e termina em `.json`, o geral para o resto.
     pub fn limite_da_entrada(&self, nome: &str) -> u64 {
-        if !nome.starts_with(PASTA_RECURSOS) && nome.ends_with(".json") {
+        if Self::e_json(nome) {
             self.max_entrada_json.min(self.max_entrada)
         } else {
             self.max_entrada
@@ -161,9 +185,53 @@ impl<T: Write + Seek + ?Sized> Destino for T {}
 /// tamanhos sem carregar mais que o limite) e respeitar [`Limites::max_entradas`]. Erros do
 /// formato do contêiner viram [`ErroPacote::ConteinerInvalido`]. Nada é extraído para o
 /// disco.
+///
+/// Os dois métodos com implementação padrão têm uso próprio:
+/// [`ler_tolerante`](Self::ler_tolerante) para abrir um projeto de que só um recurso está
+/// estragado, e [`ler_manifesto`](Self::ler_manifesto) para saber qual gravação está num
+/// arquivo sem ler o resto.
 pub trait Conteiner: Send + Sync + std::fmt::Debug {
     fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()>;
     fn ler(&self, origem: &mut dyn Origem, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote>;
+
+    /// Como [`ler`](Self::ler), mas uma entrada `recursos/*` que não se lê até o fim (CRC que
+    /// não bate, deflate estragado) não impede a leitura: o contêiner segue para a próxima e
+    /// anota o nome em [`EntradasLidas::recursos_corrompidos`]. Qualquer outro erro continua
+    /// fatal. O padrão chama `ler` (um contêiner que não sabe seguir adiante não anota nada e
+    /// falha inteiro).
+    fn ler_tolerante(
+        &self,
+        origem: &mut dyn Origem,
+        limites: &Limites,
+    ) -> Result<EntradasLidas, ErroPacote> {
+        Ok(EntradasLidas {
+            entradas: self.ler(origem, limites)?,
+            recursos_corrompidos: Vec::new(),
+        })
+    }
+
+    /// Lê só os bytes de `manifesto.json`. O padrão lê tudo e escolhe a entrada; o ZIP lê só
+    /// ela.
+    fn ler_manifesto(
+        &self,
+        origem: &mut dyn Origem,
+        limites: &Limites,
+    ) -> Result<Vec<u8>, ErroPacote> {
+        self.ler(origem, limites)?
+            .into_iter()
+            .find(|e| e.nome == NOME_MANIFESTO)
+            .map(|e| e.bytes)
+            .ok_or(ErroPacote::NaoEProjeto(MotivoNaoProjeto::ManifestoAusente))
+    }
+}
+
+/// O que [`Conteiner::ler_tolerante`] leu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntradasLidas {
+    pub entradas: Vec<Entrada>,
+    /// Nomes (`recursos/<hash>.<ext>`) das entradas de recurso que não puderam ser lidas até o
+    /// fim; não estão em `entradas`.
+    pub recursos_corrompidos: Vec<String>,
 }
 
 /// O `manifesto.json`.
@@ -199,6 +267,11 @@ pub struct Pacote {
     ///
     /// Limitação conhecida: ficam todos em memória (limitados por [`Limites::max_total`]).
     pub recursos: BTreeMap<String, Vec<u8>>,
+    /// Recursos que a tabela cita e cujo conteúdo está **corrompido** no arquivo (o hash não
+    /// bate com o nome, ou a leitura da entrada falhou: CRC, deflate). `<hash>.<ext>`, na ordem
+    /// da tabela. Não estão em `recursos` (não são carregados nem regravados) e não contam como
+    /// ausentes ([`recursos_ausentes`](Self::recursos_ausentes)).
+    pub recursos_corrompidos: Vec<String>,
 }
 
 impl Pacote {
@@ -216,6 +289,29 @@ impl Pacote {
     /// ([`CONVERSOES`]) até [`modelo::VERSAO_FORMATO`].
     pub fn de_entradas(entradas: Vec<Entrada>, limites: &Limites) -> Result<Self, ErroPacote> {
         Self::de_entradas_com_conversoes(entradas, limites, modelo::VERSAO_FORMATO, CONVERSOES)
+    }
+
+    /// Como [`de_entradas`](Self::de_entradas), com o que [`Conteiner::ler_tolerante`] leu: os
+    /// recursos que o contêiner não conseguiu ler entram em
+    /// [`recursos_corrompidos`](Self::recursos_corrompidos).
+    pub fn de_entradas_lidas(lidas: EntradasLidas, limites: &Limites) -> Result<Self, ErroPacote> {
+        let EntradasLidas {
+            entradas,
+            recursos_corrompidos,
+        } = lidas;
+        let mut pacote = Self::de_entradas(entradas, limites)?;
+        for nome in recursos_corrompidos {
+            let curto = nome.strip_prefix(PASTA_RECURSOS).unwrap_or(&nome);
+            let citado = pacote
+                .projeto
+                .recursos()
+                .iter()
+                .any(|(_, r)| nome_do_recurso(r) == curto);
+            if citado && !pacote.recursos_corrompidos.iter().any(|n| n == curto) {
+                pacote.recursos_corrompidos.push(curto.to_owned());
+            }
+        }
+        Ok(pacote)
     }
 
     /// Como [`de_entradas`](Self::de_entradas), com a versão de destino e a lista de
@@ -314,54 +410,66 @@ impl Pacote {
             serde_json::from_value(projeto).map_err(|e| ErroPacote::ProjetoInvalido {
                 detalhe: e.to_string(),
             })?;
-        let recursos = conferir_recursos(&projeto, recursos_brutos)?;
+        let (recursos, recursos_corrompidos) = conferir_recursos(&projeto, recursos_brutos)?;
         Ok(Pacote {
             manifesto,
             projeto,
             miniatura,
             recursos,
+            recursos_corrompidos,
         })
     }
 
     /// Os recursos que a tabela `recursos` cita e que não estão no pacote (`<hash>.<ext>`,
-    /// na ordem da tabela). O projeto abre assim mesmo; a interface mostra o aviso.
+    /// na ordem da tabela), fora os corrompidos ([`recursos_corrompidos`](Self::recursos_corrompidos)).
+    /// O projeto abre assim mesmo; a interface mostra o aviso.
     pub fn recursos_ausentes(&self) -> Vec<String> {
         self.projeto
             .recursos()
             .iter()
             .map(|(_, r)| nome_do_recurso(r))
-            .filter(|nome| !self.recursos.contains_key(nome))
+            .filter(|nome| {
+                !self.recursos.contains_key(nome) && !self.recursos_corrompidos.contains(nome)
+            })
             .collect()
     }
 }
 
+/// Os recursos que conferem (por nome) e os nomes dos corrompidos.
+type RecursosConferidos = (BTreeMap<String, Vec<u8>>, Vec<String>);
+
 /// Fica só com os recursos que a tabela cita e confere o hash do conteúdo contra o nome.
-/// Recurso que nenhuma linha cita é ignorado. Linha mal formada ou conteúdo com hash errado
-/// é erro.
+/// Recurso que nenhuma linha cita é ignorado. Linha mal formada é erro; conteúdo com hash
+/// errado não é carregado e vai para a lista de corrompidos (na ordem da tabela).
 fn conferir_recursos(
     projeto: &Projeto,
-    brutos: Vec<(String, Vec<u8>)>,
-) -> Result<BTreeMap<String, Vec<u8>>, ErroPacote> {
+    mut brutos: Vec<(String, Vec<u8>)>,
+) -> Result<RecursosConferidos, ErroPacote> {
     let mut citados = HashMap::new();
+    let mut ordem = Vec::new();
     for (_, linha) in projeto.recursos().iter() {
         conferir_linha(linha)?;
-        citados.insert(nome_do_recurso(linha), linha.hash.as_str());
+        let nome = nome_do_recurso(linha);
+        ordem.push(nome.clone());
+        citados.insert(nome, linha.hash.as_str());
     }
     let mut recursos = BTreeMap::new();
-    for (nome, bytes) in brutos {
+    let mut corrompidos = HashSet::new();
+    for (nome, bytes) in brutos.drain(..) {
         let Some(hash) = citados.get(&nome) else {
             continue;
         };
-        let calculado = hash_sha256(&bytes);
-        if calculado != *hash {
-            return Err(ErroPacote::RecursoCorrompido {
-                nome,
-                hash_calculado: calculado,
-            });
+        if hash_sha256(&bytes) == **hash {
+            recursos.insert(nome, bytes);
+        } else {
+            corrompidos.insert(nome);
         }
-        recursos.insert(nome, bytes);
     }
-    Ok(recursos)
+    let corrompidos = ordem
+        .into_iter()
+        .filter(|n| corrompidos.contains(n))
+        .collect();
+    Ok((recursos, corrompidos))
 }
 
 /// As entradas do pacote, na ordem fixa do formato, sem precisar de um [`Pacote`] (que é
@@ -434,6 +542,7 @@ fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroP
     }
     let mut vistos = HashSet::new();
     let mut total = 0u64;
+    let mut total_json = 0u64;
     for e in entradas {
         validar_nome(&e.nome)?;
         if !vistos.insert(e.nome.as_str()) {
@@ -454,6 +563,14 @@ fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroP
             return Err(ErroPacote::PacoteGrande {
                 limite: limites.max_total,
             });
+        }
+        if Limites::e_json(&e.nome) {
+            total_json = total_json.saturating_add(tamanho);
+            if total_json > limites.max_total_json {
+                return Err(ErroPacote::JsonGrande {
+                    limite: limites.max_total_json,
+                });
+            }
         }
     }
     Ok(())

@@ -43,6 +43,7 @@ fn esperado() -> Pacote {
         projeto: projeto_completo(),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
+        recursos_corrompidos: Vec::new(),
     }
 }
 

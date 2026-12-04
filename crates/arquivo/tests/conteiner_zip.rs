@@ -122,6 +122,7 @@ fn saida_e_deterministica_e_sem_campos_variaveis() {
         projeto: projeto_completo(),
         miniatura: Some(PNG.to_vec()),
         recursos: Default::default(),
+        recursos_corrompidos: Vec::new(),
     };
     assert_eq!(
         escrever(&p.para_entradas().unwrap()),
@@ -393,21 +394,8 @@ fn cabecalho_local_diferente_do_central_e_recusado() {
 }
 
 #[test]
-fn diretorio_e_link_simbolico_sao_recusados() {
+fn link_simbolico_e_recusado() {
     let opcoes = SimpleFileOptions::default();
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.add_directory("recursos/", opcoes).unwrap();
-    let bytes = zip.finish().unwrap().into_inner();
-    let erro = ler(&bytes, &Limites::default()).unwrap_err();
-    assert!(
-        matches!(
-            &erro,
-            ErroPacote::EntradaNaoSuportada { nome, motivo: MotivoEntradaNaoSuportada::Diretorio }
-                if nome == "recursos/"
-        ),
-        "{erro:?}"
-    );
-
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.add_symlink("atalho", "/etc/passwd", opcoes).unwrap();
     let bytes = zip.finish().unwrap().into_inner();
@@ -420,6 +408,134 @@ fn diretorio_e_link_simbolico_sao_recusados() {
         ),
         "{erro:?}"
     );
+}
+
+/// Um `.axarq` recompactado pelo Windows (entradas de diretório) ou pelo macOS (`__MACOSX/`)
+/// continua abrindo: diretórios e tudo sob `__MACOSX/` são ignorados.
+#[test]
+fn diretorios_e_macosx_sao_ignorados_e_o_resto_le() {
+    let opcoes = SimpleFileOptions::default();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.add_directory("desenhos/", opcoes).unwrap();
+    zip.start_file("manifesto.json", opcoes).unwrap();
+    std::io::Write::write_all(&mut zip, b"{}").unwrap();
+    zip.add_directory("recursos/", opcoes).unwrap();
+    zip.add_directory("__MACOSX/", opcoes).unwrap();
+    zip.start_file("__MACOSX/._manifesto.json", opcoes).unwrap();
+    std::io::Write::write_all(&mut zip, b"lixo do macos").unwrap();
+    zip.start_file("recursos/x.png", opcoes).unwrap();
+    std::io::Write::write_all(&mut zip, b"png").unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let lidas = ler(&bytes, &Limites::default()).unwrap();
+    assert_eq!(
+        lidas,
+        vec![
+            entrada("manifesto.json", b"{}"),
+            entrada("recursos/x.png", b"png")
+        ]
+    );
+}
+
+#[test]
+fn arquivo_maior_que_o_limite_nem_abre_o_diretorio_central() {
+    let limites = Limites {
+        max_total: 0,
+        max_entradas: 0,
+        ..Limites::default()
+    };
+    assert_eq!(limites.max_arquivo(), 4 << 20);
+    let erro = ler(&vec![0u8; (4 << 20) + 1], &limites).unwrap_err();
+    assert!(
+        matches!(erro, ErroPacote::ArquivoGrande { tamanho, limite } if tamanho == (4 << 20) + 1 && limite == 4 << 20),
+        "{erro:?}"
+    );
+    // No limite exato passa pela conferência (e então falha por não ser ZIP).
+    let erro = ler(&vec![0u8; 4 << 20], &limites).unwrap_err();
+    assert!(matches!(erro, ErroPacote::NaoEProjeto(_)), "{erro:?}");
+    // O padrão: o total de 1 GiB, mais a folga.
+    assert_eq!(
+        Limites::default().max_arquivo(),
+        (1 << 30) + (1 << 26) + (4 << 20) + 10_000 * 1024
+    );
+}
+
+/// Zip com dois recursos armazenados; devolve os bytes e a posição do conteúdo do primeiro.
+fn zip_com_dois_recursos() -> (Vec<u8>, usize) {
+    let entradas = [
+        entrada("manifesto.json", b"{\"a\": 1}"),
+        entrada("projeto.json", b"{\"b\": 2}"),
+        entrada("recursos/a.png", b"conteudo-do-recurso-um"),
+        entrada("recursos/b.png", b"conteudo-do-recurso-dois"),
+    ];
+    let bytes = escrever(&entradas);
+    let pos = achar(&bytes, b"conteudo-do-recurso-um")[0];
+    (bytes, pos)
+}
+
+/// Achado 9: depois de um erro de CRC numa entrada de recurso, o contêiner segue para a
+/// próxima entrada (a leitura estrita continua falhando).
+#[test]
+fn crc_errado_num_recurso_na_leitura_tolerante_anota_e_segue_na_proxima_entrada() {
+    let (mut bytes, pos) = zip_com_dois_recursos();
+    bytes[pos + 3] ^= 0x01;
+    assert!(matches!(
+        ler(&bytes, &Limites::default()),
+        Err(ErroPacote::ConteinerInvalido { .. })
+    ));
+    let lidas = ConteinerZip
+        .ler_tolerante(&mut Cursor::new(&bytes), &Limites::default())
+        .unwrap();
+    assert_eq!(lidas.recursos_corrompidos, ["recursos/a.png"]);
+    assert_eq!(
+        lidas.entradas,
+        vec![
+            entrada("manifesto.json", b"{\"a\": 1}"),
+            entrada("projeto.json", b"{\"b\": 2}"),
+            entrada("recursos/b.png", b"conteudo-do-recurso-dois"),
+        ],
+        "a entrada seguinte à estragada foi lida inteira"
+    );
+}
+
+#[test]
+fn crc_errado_em_json_continua_fatal_mesmo_na_leitura_tolerante() {
+    let entradas = [
+        entrada("manifesto.json", b"{\"a\": 1}"),
+        entrada("projeto.json", b"{\"b\": 22}"),
+    ];
+    let mut bytes = escrever(&entradas);
+    // Dentro do conteúdo do `projeto.json` (deflate: o dado fica depois do cabeçalho local).
+    let (local, _) = cabecalhos(&bytes, "projeto.json");
+    let dado = local + 30 + "projeto.json".len();
+    bytes[dado + 1] ^= 0x55;
+    let erro = ConteinerZip
+        .ler_tolerante(&mut Cursor::new(&bytes), &Limites::default())
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroPacote::ConteinerInvalido { .. }),
+        "{erro:?}"
+    );
+}
+
+#[test]
+fn ler_manifesto_le_so_a_entrada_do_manifesto() {
+    let (mut bytes, pos) = zip_com_dois_recursos();
+    bytes[pos] ^= 0x01; // um recurso estragado não atrapalha
+    let lido = ConteinerZip
+        .ler_manifesto(&mut Cursor::new(&bytes), &Limites::default())
+        .unwrap();
+    assert_eq!(lido, b"{\"a\": 1}");
+    // Sem manifesto: erro tipado.
+    let sem = escrever(&[entrada("projeto.json", b"{}")]);
+    assert!(matches!(
+        ConteinerZip.ler_manifesto(&mut Cursor::new(&sem), &Limites::default()),
+        Err(ErroPacote::NaoEProjeto(MotivoNaoProjeto::ManifestoAusente))
+    ));
+    // Nem ZIP.
+    assert!(matches!(
+        ConteinerZip.ler_manifesto(&mut Cursor::new(b"nada"), &Limites::default()),
+        Err(ErroPacote::NaoEProjeto(MotivoNaoProjeto::NaoEZip))
+    ));
 }
 
 #[test]
@@ -480,4 +596,30 @@ fn configuracao_padrao_usa_o_zip_e_o_documento_grava_zip_de_verdade() {
     assert_eq!(&bytes[..4], b"PK\x03\x04");
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
     assert_eq!(a.projeto, p);
+}
+
+/// Achado 19: o teto da soma dos JSON vale já na leitura do ZIP.
+#[test]
+fn soma_dos_json_passa_do_limite_ja_na_leitura() {
+    let bytes = escrever(&[
+        entrada("manifesto.json", b"{\"a\": 1}"),
+        entrada("projeto.json", b"{\"b\": 22}"),
+        entrada("recursos/a.png", &[7u8; 5000]),
+    ]);
+    let juntos = 8 + 9;
+    let limites = Limites {
+        max_total_json: juntos - 1,
+        ..Limites::default()
+    };
+    let erro = ler(&bytes, &limites).unwrap_err();
+    assert!(
+        matches!(erro, ErroPacote::JsonGrande { limite } if limite == juntos - 1),
+        "{erro:?}"
+    );
+    // No limite exato passa (e o recurso, de 5000 bytes, não conta como JSON).
+    let limites = Limites {
+        max_total_json: juntos,
+        ..Limites::default()
+    };
+    assert_eq!(ler(&bytes, &limites).unwrap().len(), 3);
 }

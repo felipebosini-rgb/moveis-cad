@@ -1,5 +1,8 @@
 //! Testes que precisam de GPU. Sem adaptador (o CI não tem placa), cada teste avisa e passa.
 //! Com adaptador de software (lavapipe/llvmpipe) eles rodam de verdade.
+//!
+//! Com a variável de ambiente `AXIORDOS_EXIGIR_GPU=1`, a falta de adaptador é **falha** (o CI
+//! que instala o lavapipe a usa, para os testes não passarem em branco).
 
 use std::sync::Arc;
 
@@ -28,11 +31,20 @@ fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     .ok()
 }
 
+/// Se a falta de adaptador deve falhar o teste (`AXIORDOS_EXIGIR_GPU` diferente de vazio e
+/// de `0`).
+fn exigir_gpu() -> bool {
+    std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 macro_rules! precisa_de_gpu {
     () => {
         match dispositivo() {
             Some(d) => d,
             None => {
+                if exigir_gpu() {
+                    panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+                }
                 eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
                 return;
             }

@@ -25,3 +25,27 @@ jobs:
           key: wasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
         run: cargo check --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor
+
+  # Os testes de GPU do vista3d pulam (com aviso) quando não há adaptador. Aqui o lavapipe
+  # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.
+  vista3d-gpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala o Rust estável
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Instala o lavapipe e o que o build pede
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libfontconfig1-dev pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: gpu-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Testes de GPU (falta de adaptador é falha)
+        run: AXIORDOS_EXIGIR_GPU=1 cargo test -p vista3d

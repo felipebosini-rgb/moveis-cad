@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+#[allow(unused_imports)]
 pub use importador::cena::{Cena, Formato, Limites, Opcoes};
 pub use importador::collada::{ErroCollada, ler_collada};
 use importador::recursos::SemRecursos;
@@ -206,4 +207,50 @@ pub fn limites(ajuste: impl FnOnce(&mut Limites)) -> Limites {
     let mut l = Limites::default();
     ajuste(&mut l);
     l
+}
+
+/// Uma `geometry` de id `g` com as posições dadas (xyz seguidos) e as primitivas dadas
+/// (texto XML). O `vertices` tem id `g-vert`, e `entrada_vertex()` o referencia.
+pub fn geometria_livre(posicoes: &[f64], primitivas: &str) -> String {
+    format!(
+        "<geometry id=\"g\" name=\"G\"><mesh>{}\
+         <vertices id=\"g-vert\"><input semantic=\"POSITION\" source=\"#g-pos\"/></vertices>\
+         {primitivas}</mesh></geometry>",
+        fonte("g-pos", posicoes, 3, &["X", "Y", "Z"])
+    )
+}
+
+/// `input` VERTEX com offset 0 para a geometria de `geometria_livre`.
+pub fn entrada_vertex() -> &'static str {
+    "<input semantic=\"VERTEX\" source=\"#g-vert\" offset=\"0\"/>"
+}
+
+/// Documento com a geometria dada (de id `g`) instanciada por um nó.
+pub fn documento_geometria(geometria: &str) -> String {
+    documento(
+        ASSET_MM,
+        &format!(
+            "<library_geometries>{geometria}</library_geometries>{}",
+            cena_com("<node id=\"n\"><instance_geometry url=\"#g\"/></node>")
+        ),
+    )
+}
+
+/// Soma das áreas dos triângulos de uma malha.
+pub fn area_total(cena: &Cena, malha: usize) -> f64 {
+    cena.malhas[malha]
+        .triangulos
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.posicoes;
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+        })
+        .sum()
 }

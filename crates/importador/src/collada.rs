@@ -26,8 +26,11 @@
 //! - Referências (`url`, `source`, `target`) só podem ser locais (`#id`); as externas
 //!   dão erro claro. Nada é lido fora do arquivo.
 
+mod avisos;
 mod cena;
 mod erro;
+mod geometria;
+mod materiais;
 mod xml;
 
 pub use erro::ErroCollada;
@@ -68,20 +71,20 @@ pub fn ler_collada(
     let asset = Asset::ler(raiz, opcoes)?;
     let indice = xml::Indice::construir(&doc);
     let visual = escolher_cena(raiz, &indice)?;
-    let mut construtor = cena::Construtor::novo(opcoes);
-    construtor.construir(visual, &indice)?;
+    let mut construtor = cena::Construtor::novo(&indice, opcoes);
+    construtor.construir(visual)?;
 
     let bruta = CenaBruta {
         formato: Formato::Collada,
         nos: construtor.nos,
         raizes: construtor.raizes,
-        malhas: Vec::new(),
-        materiais: Vec::new(),
-        texturas: Vec::new(),
+        malhas: construtor.malhas,
+        materiais: construtor.materiais.materiais,
+        texturas: construtor.materiais.texturas,
         mm_por_unidade: asset.mm_por_unidade,
         unidade_informada: asset.unidade_informada,
         eixo_para_cima: asset.eixo_para_cima,
-        avisos: Vec::new(),
+        avisos: construtor.avisos.finalizar(),
         gerador: asset.gerador,
         extras: None,
     };

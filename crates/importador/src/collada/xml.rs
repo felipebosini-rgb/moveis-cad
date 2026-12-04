@@ -6,8 +6,6 @@
 //! recursivo: a `roxmltree` guarda o documento numa lista plana, e os percursos usam
 //! os iteradores dela.
 
-#![allow(dead_code)] // provisório: os auxiliares de números entram nas próximas etapas
-
 use super::erro::ErroCollada;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::borrow::Cow;
@@ -144,6 +142,7 @@ pub(super) fn texto<'a>(no: Node<'a, '_>) -> Cow<'a, str> {
 
 /// O texto de um elemento que guarda uma referência a arquivo (`init_from`): o texto
 /// do próprio elemento ou, no Collada 1.5, o do filho `ref`. Sem espaços nas pontas.
+#[allow(dead_code)] // provisório: usado pelos materiais (próxima etapa)
 pub(super) fn texto_de_referencia(no: Node<'_, '_>) -> String {
     match filho(no, "ref") {
         Some(r) => texto(r).trim().to_string(),

@@ -398,10 +398,10 @@ impl Documento {
     /// (de uma transação, de um desfazer ou de um refazer), na ordem em que foram aplicados.
     /// Escreve na hora; sincroniza com o disco no máximo a cada intervalo configurado.
     ///
-    /// Atenção: hoje [`modelo::Historico::desfazer`] e `refazer` devolvem só o nome do
-    /// passo, não o registro aplicado; até o `modelo` devolver o registro, quem usa o
-    /// histórico precisa obter o registro de outro jeito (por exemplo aplicando o inverso com
-    /// [`Projeto::aplicar`], que devolve o registro feito).
+    /// Para desfazer e refazer, entregue o registro que [`modelo::Historico::desfazer`] e
+    /// [`modelo::Historico::refazer`] devolvem (o efetivamente aplicado, não o passo
+    /// guardado no histórico); para uma transação, o registro que `Projeto::transacao`
+    /// devolve.
     ///
     /// Só leitura: só marca como alterado. Com recuperação pendente:
     /// [`Erro::RecuperacaoPendente`]. Se uma escrita falhar, as seguintes devolvem

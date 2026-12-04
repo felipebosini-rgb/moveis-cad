@@ -57,12 +57,15 @@
 //! - A tolerância linear vale em mm: converta com [`transformar`] antes de medir.
 
 mod conexo;
+mod corpos;
 mod espessura;
 mod grade;
 mod preparo;
 mod retangulo;
 mod veio;
 mod vetor;
+
+pub use corpos::separar_corpos;
 
 use conexo::corpo_unico;
 use espessura::{

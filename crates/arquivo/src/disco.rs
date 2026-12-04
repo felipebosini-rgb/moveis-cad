@@ -1,7 +1,7 @@
 //! Operações de disco que o pacote repete em vários pontos: nova tentativa em `rename` e
 //! remoção, sincronização com o disco e nomes de temporários.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -139,7 +139,7 @@ pub(crate) fn sincronizar_pasta(arquivo: &Path) {
         } else {
             pasta
         };
-        if let Ok(p) = File::open(pasta) {
+        if let Ok(p) = fs::File::open(pasta) {
             let _ = p.sync_all();
         }
     }

@@ -2,3 +2,7 @@
 # o exemplo do formato tem de continuar byte a byte igual ao que foi gravado.
 crates/arquivo/tests/dados/** -text
 *.axarq binary
+# Os resultados gravados do motor são comparados byte a byte (e têm impressão digital):
+# no Windows o Git não pode trocar \n por \r\n neles.
+crates/chapas/tests/dados/** -text
+crates/modelo/tests/dados/** -text

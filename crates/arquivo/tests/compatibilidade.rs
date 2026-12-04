@@ -10,15 +10,16 @@ use std::process::{Command, Output};
 use arquivo::*;
 use comum::*;
 
-/// Roda o programa; `None` (e mensagem) se ele não existir.
+/// Roda o programa; `None` (e mensagem) se ele não existir ou não puder ser iniciado (no
+/// Windows o atalho `python3` da Microsoft Store falha ao iniciar com um erro que não é
+/// "não encontrado").
 fn rodar(programa: &str, args: &[&str]) -> Option<Output> {
     match Command::new(programa).args(args).output() {
         Ok(saida) => Some(saida),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("PULADO: {programa} não existe nesta máquina");
+        Err(e) => {
+            eprintln!("PULADO: {programa} não existe ou não inicia nesta máquina ({e})");
             None
         }
-        Err(e) => panic!("{programa}: {e}"),
     }
 }
 

@@ -89,7 +89,7 @@ pub use erro::{Erro, TipoEsperado};
 pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
-pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};
+pub use malha::{DicasChapa, Eixo, ObjetoMalha, ParteDaMalha, Recurso};
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};

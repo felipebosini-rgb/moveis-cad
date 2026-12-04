@@ -431,6 +431,17 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
         l.largura_maxima_porta,
     )?;
     opcional_nao_negativa(o, &c("limites.medida_minima_peca"), l.medida_minima_peca)?;
+    positiva(
+        o,
+        &c("limites.espessura_minima_chapa"),
+        l.espessura_minima_chapa,
+    )?;
+    if l.espessura_maxima_chapa < l.espessura_minima_chapa {
+        return Err(Erro::MaximoMenorQueMinimo {
+            objeto: o,
+            campo: c("limites.espessura_maxima_chapa"),
+        });
+    }
     nao_negativa(
         o,
         &c("puxador.distancia_da_borda"),
@@ -797,6 +808,14 @@ impl Validador<'_> {
             referencia(d, o, "ambiente", m.ambiente)?;
             referencia(d, o, "recurso", m.recurso)?;
             transformacao(o, "posicao", &m.posicao)?;
+            if let Some(u) = m.mm_por_unidade
+                && !(u.is_finite() && u > 0.0)
+            {
+                return Err(Erro::NumeroInvalido {
+                    objeto: o,
+                    campo: "mm_por_unidade".to_owned(),
+                });
+            }
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;

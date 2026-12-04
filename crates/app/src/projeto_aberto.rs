@@ -1976,6 +1976,8 @@ mod sondas {
                     posicao: modelo::Transformacao::identidade(),
                     dicas: None,
                     etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
                 });
                 Ok(())
             })
@@ -2100,6 +2102,8 @@ mod sondas {
                     posicao: modelo::Transformacao::identidade(),
                     dicas: None,
                     etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
                 });
                 Ok(())
             })

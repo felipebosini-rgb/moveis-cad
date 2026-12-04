@@ -1022,6 +1022,8 @@ impl Sessao {
                     posicao,
                     dicas: None,
                     etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
                 });
                 Ok((malha, recurso))
             })

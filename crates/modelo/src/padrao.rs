@@ -214,6 +214,24 @@ pub struct Limites {
     /// Menor medida que o fornecedor de corte corta. `None` enquanto o fornecedor não for
     /// consultado (pendência do Felipe).
     pub medida_minima_peca: Option<Medida>,
+    /// Espessura mínima de uma peça que vira chapa na importação de um modelo 3D; o que for
+    /// mais fino entra como decoração (proposta do programador: 3 mm). Maior que zero. Ausente
+    /// no JSON (projeto antigo) vale o padrão.
+    #[serde(default = "espessura_minima_chapa_padrao")]
+    pub espessura_minima_chapa: Medida,
+    /// Espessura máxima de uma peça que vira chapa na importação; o que for mais grosso (um
+    /// cubo, um bloco) entra como decoração (proposta do programador: 40 mm). Não menor que a
+    /// mínima. Ausente no JSON (projeto antigo) vale o padrão.
+    #[serde(default = "espessura_maxima_chapa_padrao")]
+    pub espessura_maxima_chapa: Medida,
+}
+
+fn espessura_minima_chapa_padrao() -> Medida {
+    Medida::de_decimos(30)
+}
+
+fn espessura_maxima_chapa_padrao() -> Medida {
+    Medida::de_decimos(400)
 }
 
 impl Default for Limites {
@@ -233,6 +251,8 @@ impl Default for Limites {
             ],
             largura_maxima_porta: Medida::de_decimos(6000),
             medida_minima_peca: None,
+            espessura_minima_chapa: espessura_minima_chapa_padrao(),
+            espessura_maxima_chapa: espessura_maxima_chapa_padrao(),
         }
     }
 }
@@ -346,6 +366,32 @@ impl Default for ConstrucaoGaveta {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn limites_de_espessura_tem_padrao_de_3_a_40_mm() {
+        let l = Limites::default();
+        assert_eq!(l.espessura_minima_chapa, Medida::de_decimos(30));
+        assert_eq!(l.espessura_maxima_chapa, Medida::de_decimos(400));
+    }
+
+    #[test]
+    fn limites_de_espessura_ida_e_volta_e_projeto_antigo() {
+        let mut l = Limites::default();
+        l.espessura_minima_chapa = Medida::de_decimos(60);
+        l.espessura_maxima_chapa = Medida::de_decimos(300);
+        let texto = serde_json::to_string(&l).unwrap();
+        assert!(texto.contains("\"espessura_minima_chapa\":6.0"), "{texto}");
+        let volta: Limites = serde_json::from_str(&texto).unwrap();
+        assert_eq!(volta, l);
+
+        // Um projeto gravado antes dos campos existirem abre com os padrões.
+        let mut v = serde_json::to_value(Limites::default()).unwrap();
+        let objeto = v.as_object_mut().unwrap();
+        objeto.remove("espessura_minima_chapa");
+        objeto.remove("espessura_maxima_chapa");
+        let antigo: Limites = serde_json::from_value(v).unwrap();
+        assert_eq!(antigo, Limites::default());
+    }
 
     #[test]
     fn vao_maximo_por_espessura() {

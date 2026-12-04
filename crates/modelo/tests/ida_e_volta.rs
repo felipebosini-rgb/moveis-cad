@@ -57,6 +57,7 @@ fn tipos_do_projeto() {
     ida_e_volta(&nicho());
     ida_e_volta(&dobradica_aplicada());
     ida_e_volta(&objeto_malha());
+    ida_e_volta(&objeto_malha_importado());
     ida_e_volta(&cena());
     ida_e_volta(&etiqueta());
     ida_e_volta(&aviso());
@@ -498,4 +499,36 @@ proptest! {
         prop_assert_eq!(&lido, &p);
         prop_assert_eq!(serde_json::to_string(&lido).unwrap(), texto);
     }
+}
+
+/// O objeto de malha com as partes ocultas e a unidade escolhida na importação.
+fn objeto_malha_importado() -> ObjetoMalha {
+    let mut m = objeto_malha();
+    m.partes_ocultas = vec![
+        ParteDaMalha { no: 3, corpo: None },
+        ParteDaMalha {
+            no: 5,
+            corpo: Some(2),
+        },
+    ];
+    m.mm_por_unidade = Some(25.4);
+    m
+}
+
+#[test]
+fn partes_ocultas_e_unidade_do_objeto_de_malha() {
+    let m = objeto_malha_importado();
+    let json = serde_json::to_value(&m).unwrap();
+    assert_eq!(json["mm_por_unidade"], 25.4);
+    assert_eq!(json["partes_ocultas"][1]["corpo"], 2);
+    assert!(json["partes_ocultas"][0]["corpo"].is_null());
+
+    // Sem partes ocultas nem unidade, o JSON fica como era antes dos campos existirem, e um
+    // JSON sem eles abre com os valores vazios.
+    let simples = serde_json::to_value(objeto_malha()).unwrap();
+    assert!(simples.get("partes_ocultas").is_none());
+    assert!(simples.get("mm_por_unidade").is_none());
+    let lido: ObjetoMalha = serde_json::from_value(simples).unwrap();
+    assert!(lido.partes_ocultas.is_empty());
+    assert_eq!(lido.mm_por_unidade, None);
 }

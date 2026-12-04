@@ -9,6 +9,10 @@
 //! "consertar" este teste: `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v1 --
 //! --ignored`. O `.axarq` nunca é sobrescrito: se já existe, o teste de gravar recusa (para
 //! uma versão nova, grave `exemplo-v2.axarq`).
+//!
+//! Exceção já feita: campos **acrescentados** à versão 1 com valor padrão ao ler (hoje os
+//! limites de espessura de chapa em `padrao.limites`) entram nas entradas soltas regravadas; o
+//! `.axarq` antigo, sem eles, segue abrindo igual ao esperado (é a prova de que não quebrou).
 
 mod comum;
 

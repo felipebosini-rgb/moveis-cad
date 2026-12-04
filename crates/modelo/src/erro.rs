@@ -89,6 +89,9 @@ pub enum Erro {
     UltimaFaixaFechada { objeto: IdQualquer, campo: String },
     /// Faixa de comprimentos da corrediça com o mínimo maior que o máximo.
     ComprimentosIncoerentes { objeto: IdQualquer, campo: String },
+    /// Limite máximo menor que o mínimo (por exemplo, a espessura máxima de chapa abaixo da
+    /// mínima).
+    MaximoMenorQueMinimo { objeto: IdQualquer, campo: String },
     /// Matriz de rotação que não é rotação (não ortonormal ou com determinante diferente de
     /// +1, além de [`TOLERANCIA_ROTACAO`](crate::TOLERANCIA_ROTACAO)).
     RotacaoInvalida { objeto: IdQualquer, campo: String },
@@ -173,6 +176,7 @@ impl Erro {
             | Erro::FaixasForaDeOrdem { campo, .. }
             | Erro::UltimaFaixaFechada { campo, .. }
             | Erro::ComprimentosIncoerentes { campo, .. }
+            | Erro::MaximoMenorQueMinimo { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
             | Erro::UsinagemForaDaFerragem { campo, .. } => {
@@ -259,6 +263,10 @@ impl fmt::Display for Erro {
             Erro::ComprimentosIncoerentes { objeto, campo } => write!(
                 f,
                 "{objeto}: em {campo}, o comprimento mínimo é maior que o máximo"
+            ),
+            Erro::MaximoMenorQueMinimo { objeto, campo } => write!(
+                f,
+                "{objeto}: o campo {campo} (limite máximo) é menor que o limite mínimo"
             ),
             Erro::RotacaoInvalida { objeto, campo } => write!(
                 f,

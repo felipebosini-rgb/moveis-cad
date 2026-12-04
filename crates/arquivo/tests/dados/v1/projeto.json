@@ -1395,6 +1395,8 @@
           "largura_travessa": 80.0,
           "limites": {
             "distancia_minima_furo_borda": 8.0,
+            "espessura_maxima_chapa": 40.0,
+            "espessura_minima_chapa": 3.0,
             "largura_maxima_porta": 600.0,
             "medida_minima_peca": null,
             "sobra_minima_furo_borda": 3.0,
@@ -2160,6 +2162,8 @@
           "largura_travessa": 80.0,
           "limites": {
             "distancia_minima_furo_borda": 8.0,
+            "espessura_maxima_chapa": 40.0,
+            "espessura_minima_chapa": 3.0,
             "largura_maxima_porta": 600.0,
             "medida_minima_peca": 50.0,
             "sobra_minima_furo_borda": 3.0,
@@ -2304,6 +2308,8 @@
           "largura_travessa": 80.0,
           "limites": {
             "distancia_minima_furo_borda": 8.0,
+            "espessura_maxima_chapa": 40.0,
+            "espessura_minima_chapa": 3.0,
             "largura_maxima_porta": 600.0,
             "medida_minima_peca": null,
             "sobra_minima_furo_borda": 3.0,

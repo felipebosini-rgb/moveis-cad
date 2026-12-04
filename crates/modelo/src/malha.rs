@@ -41,6 +41,18 @@ pub struct DicasChapa {
     pub eixo_espessura: Eixo,
 }
 
+/// Uma parte da cena importada: um nó com malha ou um corpo solto dele. Os índices são os da
+/// cena lida do recurso (`Cena::nos` e `No::corpos` do pacote `importador`), então só valem
+/// para a mesma unidade ([`ObjetoMalha::mm_por_unidade`]) com que a cena foi lida.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ParteDaMalha {
+    /// Índice do nó em `Cena::nos`.
+    pub no: usize,
+    /// Índice do corpo solto em `No::corpos`; `None` = a malha inteira do nó (todos os
+    /// corpos, se houver mais de um).
+    pub corpo: Option<usize>,
+}
+
 /// Modelo importado (glTF, OBJ, Collada, 3DS ou plugin do SketchUp), guardado como recurso.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObjetoMalha {
@@ -51,4 +63,15 @@ pub struct ObjetoMalha {
     pub posicao: Transformacao,
     pub dicas: Option<DicasChapa>,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Partes do modelo que **não** aparecem nem entram na seleção: as que viraram chapa na
+    /// importação (a decoração é só o resto). Vazio = o modelo inteiro. Ausente no JSON vale
+    /// vazio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partes_ocultas: Vec<ParteDaMalha>,
+    /// Quantos milímetros vale uma unidade do arquivo, quando a pessoa escolheu a unidade
+    /// (OBJ e 3DS não dizem a unidade; glTF e Collada dizem e não entram aqui). `None` = a
+    /// do arquivo (para OBJ e 3DS, milímetro). Precisa ser finito e maior que zero. Ausente
+    /// no JSON vale `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mm_por_unidade: Option<f64>,
 }

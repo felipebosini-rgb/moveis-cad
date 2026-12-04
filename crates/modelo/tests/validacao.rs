@@ -19,6 +19,7 @@ fn campo_do_erro(e: &Erro) -> Option<&str> {
         | Erro::FaixasForaDeOrdem { campo, .. }
         | Erro::UltimaFaixaFechada { campo, .. }
         | Erro::ComprimentosIncoerentes { campo, .. }
+        | Erro::MaximoMenorQueMinimo { campo, .. }
         | Erro::RotacaoInvalida { campo, .. }
         | Erro::UsinagemExtraNaoManual { campo, .. }
         | Erro::UsinagemForaDaFerragem { campo, .. } => Some(campo),
@@ -1426,4 +1427,64 @@ fn remover_ambiente_e_parede_referenciados_e_recusado() {
         tx.remover(id::<ItemFerragem>(PARAFUSO)).map(drop)
     });
     assert!(!p.itens_ferragem().contem(id(PARAFUSO)));
+}
+
+#[test]
+fn limites_de_espessura_de_chapa_do_padrao() {
+    // Mínimo precisa ser maior que zero.
+    for valor in [Medida::ZERO, mm(-1.0)] {
+        let e =
+            recusa(|tx| alterar_receita(tx, |r| r.padrao.limites.espessura_minima_chapa = valor));
+        assert!(
+            matches!(&e, Erro::MedidaNaoPositiva { campo, .. }
+                if campo == "receita.padrao.limites.espessura_minima_chapa"),
+            "{e}"
+        );
+    }
+    // Máximo não pode ser menor que o mínimo.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            r.padrao.limites.espessura_minima_chapa = mm(10.0);
+            r.padrao.limites.espessura_maxima_chapa = mm(9.9);
+        })
+    });
+    assert!(
+        matches!(&e, Erro::MaximoMenorQueMinimo { campo, .. }
+            if campo == "receita.padrao.limites.espessura_maxima_chapa"),
+        "{e}"
+    );
+    // Máximo igual ao mínimo vale (só uma espessura aceita).
+    aceita(|tx| {
+        alterar_receita(tx, |r| {
+            r.padrao.limites.espessura_minima_chapa = mm(18.0);
+            r.padrao.limites.espessura_maxima_chapa = mm(18.0);
+        })
+    });
+}
+
+#[test]
+fn unidade_do_objeto_de_malha_precisa_ser_finita_e_positiva() {
+    let malha = || {
+        exemplo()
+            .malhas()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem malha")
+    };
+    for ruim in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let e = recusa(|tx| {
+            tx.alterar(malha(), |m| m.mm_por_unidade = Some(ruim))
+                .map(drop)
+        });
+        numero_invalido(&e, "mm_por_unidade");
+    }
+    let p = aceita(|tx| {
+        tx.alterar(malha(), |m| m.mm_por_unidade = Some(25.4))
+            .map(drop)
+    });
+    assert_eq!(
+        p.malhas().iter().next().unwrap().1.mm_por_unidade,
+        Some(25.4)
+    );
 }

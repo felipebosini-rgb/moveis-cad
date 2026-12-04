@@ -1,8 +1,22 @@
 [package]
 name = "app"
+description = "Axiordos Arq: o programa. Único pacote que conhece Slint e o sistema operacional."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "axiordos-arq"
+path = "src/main.rs"
 
 [dependencies]
+editor.workspace = true
+vista3d.workspace = true
+importador.workspace = true
+slint.workspace = true
+rfd.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

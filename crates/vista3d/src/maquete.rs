@@ -70,8 +70,8 @@ impl VarianteMaquete {
 /// Fatores de tom, na ordem: mais iluminada, meio, contra a luz, por baixo.
 pub const TONS: [f32; 4] = [1.00, 0.94, 0.88, 0.84];
 /// Direção PARA a luz do modo Maquete (não precisa estar normalizada), presa à cena. É uma luz
-/// própria do Maquete: os outros modos usam a deles. Decisão provisória (do Felipe, a
-/// confirmar): com ela a frente fica no degrau 1,00, o topo no 0,94, os lados no 0,88 e a
+/// própria do Maquete: os outros modos usam a deles. Decisão do Felipe
+/// (4/12/2026): com ela a frente fica no degrau 1,00, o topo no 0,94, os lados no 0,88 e a
 /// face por baixo no 0,84, como na tabela "Cores de referência" da especificação. Para
 /// trocar a luz, basta mudar esta constante; os limites abaixo continuam valendo.
 pub const LUZ_MAQUETE: [f64; 3] = [-0.15, -0.85, 0.50];

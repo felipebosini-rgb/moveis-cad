@@ -37,7 +37,7 @@ Hoje o `fs_cor` (`crates/vista3d/src/shader.wgsl`) calcula o brilho de forma con
 | Por baixo | `n.z < -0,5` (vence as outras) | 0,84 |
 
 - Faces paralelas recebem sempre o mesmo tom. Por isso uma caixa mostra no máximo três tons ao mesmo tempo.
-- O Maquete usa uma luz própria, presa à cena e não à câmera: `normalize([-0.15, -0.85, 0.50])` (constante `LUZ_MAQUETE` em `maquete.rs`). Assim, girar a vista não faz os tons piscarem, e a frente (−Y) fica no degrau 1,00, o topo no 0,94, os lados no 0,88 e a face por baixo no 0,84, como na tabela "Cores de referência" da tela de design. Os outros quatro modos continuam com a luz de antes (`[-0.45, -0.6, 0.8]`). **Decisão provisória, a confirmar com o Felipe**: a primeira versão da especificação mantinha a luz de hoje, o que deixava o topo no degrau mais claro e a frente 0,003 abaixo do limite.
+- O Maquete usa uma luz própria, presa à cena e não à câmera: `normalize([-0.15, -0.85, 0.50])` (constante `LUZ_MAQUETE` em `maquete.rs`). Assim, girar a vista não faz os tons piscarem, e a frente (−Y) fica no degrau 1,00, o topo no 0,94, os lados no 0,88 e a face por baixo no 0,84, como na tabela "Cores de referência" da tela de design. Os outros quatro modos continuam com a luz de antes (`[-0.45, -0.6, 0.8]`). **Decisão do Felipe (4/12/2026): a frente é a face mais clara.** A primeira versão da especificação mantinha a luz de hoje, o que deixava o topo no degrau mais claro e a frente 0,003 abaixo do limite.
 - Os fatores ficam perto de 1, para a cor do material continuar reconhecível. O MDF branco fica branco, e não cinza.
 
 ### 2. Traço

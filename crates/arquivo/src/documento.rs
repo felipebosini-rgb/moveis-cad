@@ -739,6 +739,9 @@ impl Documento {
         let projeto = pacote.projeto;
         doc.limpar_temporarios_orfaos();
         let achado = doc.examinar_recuperacao()?;
+        if !matches!(doc.tem_direito(), Ok(true)) {
+            doc.perdeu_a_trava();
+        }
         let avisos = doc.tomar_avisos();
         Ok(match achado {
             Achado::Pendente(pendente) => {
@@ -850,8 +853,26 @@ impl Documento {
         }
     }
 
+    /// Confere a trava imediatamente antes de mexer no arquivo de recuperação encontrado ao
+    /// abrir: ler o projeto e o arquivo leva tempo, e a trava pode ter passado para outra
+    /// sessão nesse intervalo (o que está lá é dela, e não se toca). Sem direito: um aviso,
+    /// e [`abrir_com_trava`](Self::abrir_com_trava) marca a proteção como perdida.
+    fn ainda_tem_direito(&mut self, caminho: &Path) -> bool {
+        if matches!(self.tem_direito(), Ok(true)) {
+            return true;
+        }
+        self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
+            caminho: caminho.to_owned(),
+            motivo: "a trava do projeto passou para outra sessão".to_owned(),
+        });
+        false
+    }
+
     /// Guarda o arquivo de lado; falhando, o aviso diz e a abertura segue.
     fn guardar_ou_avisar(&mut self, caminho: &Path, rotulo: &str) -> Option<PathBuf> {
+        if !self.ainda_tem_direito(caminho) {
+            return None;
+        }
         match mover_de_lado(self.cfg.relogio.as_ref(), caminho, rotulo, self.cfg.agora()) {
             Ok(destino) => Some(destino),
             Err(e) => {
@@ -865,6 +886,9 @@ impl Documento {
     }
 
     fn apagar_ou_avisar(&mut self, caminho: &Path) {
+        if !self.ainda_tem_direito(caminho) {
+            return;
+        }
         if let Err(e) = remover_diario(self.cfg.relogio.as_ref(), caminho) {
             self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
                 caminho: caminho.to_owned(),

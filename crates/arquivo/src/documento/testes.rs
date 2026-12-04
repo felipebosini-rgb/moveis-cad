@@ -379,3 +379,57 @@ fn ra_salvar_como_lento_nao_apaga_a_recuperacao_de_quem_assumiu_a_origem() {
         nomes(&dir.0)
     );
 }
+
+/// Ler o projeto leva tempo: se a trava passou para outra sessão antes de o documento mexer
+/// no arquivo de recuperação encontrado, o arquivo é de quem assumiu e não é tocado.
+#[test]
+fn recuperacao_encontrada_ao_abrir_nao_e_mexida_se_a_trava_ja_passou_para_outra_sessao() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let p = Projeto::novo("Original");
+    criar(&dir, &p).fechar().unwrap();
+    let c = cfg();
+    // A Ana obtém a trava, mas ainda não leu nada (é o que `abrir` faz em seguida).
+    let Obtencao::Obtida(trava_ana, _) = Trava::obter(
+        &caminho_da_trava(&caminho),
+        Uuid::new_v4(),
+        &c.identidade,
+        &c.relogio,
+        c.limite_abandono,
+    )
+    .unwrap() else {
+        panic!("a Ana deveria obter a trava")
+    };
+    // A Bia assume antes de a Ana terminar de abrir e deixa um arquivo de recuperação seu.
+    let mut bia = cfg();
+    bia.identidade.usuario = "bia".into();
+    bia.identidade.maquina = "balcao".into();
+    let Abertura::Travado(t) = Documento::abrir(&caminho, bia.clone()).unwrap() else {
+        panic!("deveria estar travado")
+    };
+    let _bia = Documento::assumir_trava(&caminho, &t, bia).unwrap();
+    let rec = caminho_da_recuperacao(&caminho, None);
+    fs::write(&rec, "da bia\n").unwrap();
+
+    match Documento::abrir_com_trava(&caminho, c, trava_ana, Vec::new()).unwrap() {
+        Abertura::Aberto(a) => {
+            assert_eq!(a.documento.protecao(), &Protecao::TravaPerdida);
+            assert!(
+                a.avisos
+                    .iter()
+                    .any(|v| matches!(v, Aviso::RecuperacaoAntigaNaoGuardada { .. })),
+                "{:?}",
+                a.avisos
+            );
+        }
+        outra => panic!("{outra:?}"),
+    }
+    assert_eq!(fs::read_to_string(&rec).unwrap(), "da bia\n");
+    assert_eq!(
+        nomes(&dir.0)
+            .iter()
+            .filter(|n| n.contains("antiga-"))
+            .count(),
+        0
+    );
+}

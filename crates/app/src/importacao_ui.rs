@@ -13,6 +13,9 @@ use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao}
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::{CameraVista, CenaVista, Linha3d};
 
+/// O que o detalhe diz de uma peça que não cabe na chapa inteira provisória (2750 × 1850 mm).
+const AVISO_MAIOR_QUE_A_CHAPA: &str = "Maior que a chapa provisória (2750 × 1850 mm): a verificação vai acusar. Pode marcar assim mesmo.";
+
 /// Passo de zoom por "marca" da roda (1,0 = sem mudança).
 const ZOOM_POR_PASSO: f64 = 1.12;
 /// Limites do zoom em relação ao enquadramento inicial.
@@ -59,9 +62,14 @@ pub struct DetalheTela {
     pub cor: Option<[u8; 3]>,
     pub veio: String,
     pub pode_girar_veio: bool,
+    /// Há veio a girar em alguma peça marcada do mesmo material do modelo (o botão "Girar veio
+    /// de todas as peças deste material" fica habilitado).
+    pub pode_girar_veio_do_material: bool,
     pub marcada: bool,
     pub travada: bool,
     pub motivo: String,
+    /// Aviso da peça que continua marcável: maior que a chapa inteira provisória. Vazio = nada.
+    pub aviso: String,
 }
 
 /// O que a prévia pede a quem tem a GPU depois de um movimento do mouse.
@@ -313,9 +321,17 @@ impl TelaDeImportacao {
                 veio.to_owned()
             },
             pode_girar_veio: s.veio != Veio::Indiferente,
+            pode_girar_veio_do_material: self
+                .importacao
+                .pode_girar_veio_do_material(s.indice_do_material),
             marcada: s.marcada,
             travada: s.travada,
             motivo: s.motivo.clone().unwrap_or_default(),
+            aviso: if !s.travada && s.maior_que_a_chapa_provisoria() {
+                AVISO_MAIOR_QUE_A_CHAPA.to_owned()
+            } else {
+                String::new()
+            },
         })
     }
 
@@ -381,6 +397,17 @@ impl TelaDeImportacao {
             return false;
         };
         let girou = self.importacao.girar_veio(alvo);
+        self.refazer_anotacoes();
+        girou
+    }
+
+    /// Gira o veio de todas as peças marcadas do material da peça selecionada (pela identidade
+    /// do material no modelo, não pelo nome). Devolve quantas girou.
+    pub fn girar_veio_do_material(&mut self) -> usize {
+        let Some(material) = self.sugestao_selecionada().map(|s| s.indice_do_material) else {
+            return 0;
+        };
+        let girou = self.importacao.girar_veio_do_material(material);
         self.refazer_anotacoes();
         girou
     }
@@ -931,6 +958,111 @@ mod testes {
         assert_eq!(tela.indice_da_unidade(), Some(2));
         assert!(tela.definir_unidade(0).is_err());
         assert_eq!(tela.indice_da_unidade(), Some(2));
+    }
+
+    /// D4: "Girar veio de todas as peças deste material" gira as marcadas do material da peça
+    /// selecionada (pela identidade do material), e fica desabilitado quando não há veio.
+    #[test]
+    fn girar_o_veio_do_material_gira_as_marcadas_e_desabilita_sem_veio() {
+        let (_, mut tela) = tela(&[
+            ("A", 600.0, 400.0, 18.0),
+            ("B", 500.0, 300.0, 18.0),
+            ("Bloco", 300.0, 300.0, 300.0),
+        ]);
+        let d = tela.detalhe().unwrap();
+        assert_eq!(d.nome, "A");
+        assert!(d.pode_girar_veio_do_material);
+        let veio_antes = d.veio.clone();
+        assert_eq!(
+            tela.girar_veio_do_material(),
+            2,
+            "A e B; o bloco está travado"
+        );
+        let girados: Vec<bool> = tela
+            .importacao()
+            .sugestoes()
+            .iter()
+            .map(|s| s.veio_girado)
+            .collect();
+        assert_eq!(girados, [true, true, false]);
+        assert_ne!(tela.detalhe().unwrap().veio, veio_antes);
+        // Desmarcada, a peça não gira junto.
+        let b = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "B")
+            .unwrap();
+        assert!(tela.marcar(b, false));
+        assert_eq!(tela.girar_veio_do_material(), 1);
+
+        // Sem veio (glTF sem textura): o botão fica desabilitado e não gira nada.
+        let (_, mut sem_veio) = tela_gltf();
+        sem_veio.selecionar(1);
+        let d = sem_veio.detalhe().unwrap();
+        assert!(!d.pode_girar_veio && !d.pode_girar_veio_do_material);
+        assert_eq!(sem_veio.girar_veio_do_material(), 0);
+    }
+
+    /// M1: a peça maior que a chapa inteira provisória (2750 × 1850, considerando o veio) mostra
+    /// o aviso no detalhe e continua marcável.
+    #[test]
+    fn peca_maior_que_a_chapa_provisoria_avisa_e_continua_marcavel() {
+        let (_, mut tela) = tela(&[
+            ("Tampo", 3000.0, 600.0, 30.0),
+            ("Painel", 600.0, 400.0, 18.0),
+            ("Tira", 2000.0, 300.0, 18.0),
+        ]);
+        let linha = |tela: &TelaDeImportacao, nome: &str| {
+            tela.linhas_tela()
+                .iter()
+                .position(|l| l.nome == nome)
+                .unwrap()
+        };
+        let tampo = linha(&tela, "Tampo");
+        tela.selecionar(tampo);
+        let d = tela.detalhe().unwrap();
+        assert!(
+            d.aviso.contains("Maior que a chapa provisória"),
+            "{}",
+            d.aviso
+        );
+        assert!(d.marcada && !d.travada, "continua marcável");
+        assert!(tela.marcar(tampo, false) && tela.marcar(tampo, true));
+        let painel = linha(&tela, "Painel");
+        tela.selecionar(painel);
+        assert!(tela.detalhe().unwrap().aviso.is_empty());
+        // O veio conta: 2000 × 300 cabe com o veio no comprimento, mas não com o veio na
+        // largura (a peça teria de girar).
+        let tira = linha(&tela, "Tira");
+        tela.selecionar(tira);
+        assert!(tela.detalhe().unwrap().aviso.is_empty());
+        assert!(tela.girar_veio());
+        assert!(!tela.detalhe().unwrap().aviso.is_empty());
+    }
+
+    /// M3 e R2 vivem no Slint, que os testes não abrem: fixa-se aqui, pelo texto, o que não pode
+    /// regredir em silêncio.
+    #[test]
+    fn contratos_da_interface_no_slint() {
+        let tela = include_str!("../ui/importacao.slint");
+        // M3: Enter não confirma a importação; só o botão "Importar". Esc cancela.
+        assert!(!tela.contains("Key.Return"), "Enter não pode confirmar");
+        assert!(tela.contains("Key.Escape"));
+        // M2: em "Decoração" as caixas de marcar ficam esmaecidas.
+        assert!(tela.contains("esmaecida: ImportacaoUi.entrar-como == 0;"));
+        // R2: os diálogos genéricos (salvar alterações, trava perdida...) vêm DEPOIS da tela de
+        // importação no principal.slint, para ficarem por cima dela.
+        let principal = include_str!("../ui/principal.slint");
+        let importacao = principal
+            .find("if ImportacaoUi.aberta: TelaImportacao")
+            .expect("a tela de importação está no principal");
+        let dialogo = principal
+            .find("if root.dlg-visivel: Dialogo")
+            .expect("o diálogo genérico está no principal");
+        assert!(
+            importacao < dialogo,
+            "o diálogo genérico precisa ser declarado depois (por cima) da tela de importação"
+        );
     }
 
     #[test]

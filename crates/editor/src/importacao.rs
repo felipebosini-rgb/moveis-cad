@@ -134,6 +134,29 @@ pub struct IdentidadeDaParte {
     menor_triangulo: usize,
 }
 
+impl Sugestao {
+    /// A peça não cabe na chapa inteira do material provisório (2750 × 1850 mm, sem refilo),
+    /// pela mesma conta da conferência de chapas (`CH001`): com veio, a peça não gira (veio no
+    /// comprimento: o comprimento vai no comprimento da chapa; veio na largura: ao contrário);
+    /// sem veio, vale qualquer das duas orientações. A sugestão continua marcável: a tela só
+    /// avisa, e a conferência vai acusar a pendência.
+    pub fn maior_que_a_chapa_provisoria(&self) -> bool {
+        let (pc, pl) = (decimos(self.comprimento_mm), decimos(self.largura_mm));
+        let (uc, ul) = (
+            COMPRIMENTO_DA_CHAPA_PROVISORIA_MM * 10,
+            LARGURA_DA_CHAPA_PROVISORIA_MM * 10,
+        );
+        let direto = pc <= uc && pl <= ul;
+        let girado = pc <= ul && pl <= uc;
+        let cabe = match self.veio {
+            Veio::Indiferente => direto || girado,
+            Veio::Comprimento => direto,
+            Veio::Largura => girado,
+        };
+        !cabe
+    }
+}
+
 /// O que a pessoa mudou numa sugestão (guardado pela identidade do corpo, para sobreviver à
 /// troca de unidade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -499,6 +522,14 @@ impl Importacao {
             .map(|s| s.alvo)
             .collect();
         alvos.into_iter().filter(|a| self.girar_veio(*a)).count()
+    }
+
+    /// Se há veio a girar em alguma sugestão **marcada** do material (mesma conta de
+    /// [`Importacao::girar_veio_do_material`], sem girar).
+    pub fn pode_girar_veio_do_material(&self, material: Option<usize>) -> bool {
+        self.sugestoes.iter().any(|s| {
+            s.marcada && s.indice_do_material == material && s.veio_do_modelo != Veio::Indiferente
+        })
     }
 
     fn reaplicar_escolhas(&mut self) {

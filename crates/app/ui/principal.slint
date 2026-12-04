@@ -1268,7 +1268,14 @@ export component Janela inherits Window {
         }
     }
 
-    // ---- arquivo: travado, recuperação, salvar alterações, erros
+    // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
+    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. Os diálogos genéricos logo abaixo
+    // (salvar alterações ao fechar a janela, trava perdida, recuperação, erros) têm de aparecer
+    // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
+    // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
+    if ImportacaoUi.aberta: TelaImportacao { }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
     if root.dlg-visivel: Dialogo {
         largura: 560px;
         altura: root.dlg-altura;
@@ -1317,9 +1324,6 @@ export component Janela inherits Window {
     
         }
     }
-
-    // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
-    if ImportacaoUi.aberta: TelaImportacao { }
 
     // ---- primeira abertura: qual programa a pessoa usava?
     if root.mostrar-escolha: Dialogo {

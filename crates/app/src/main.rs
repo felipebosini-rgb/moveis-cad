@@ -686,6 +686,8 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
             }
             ui.set_det_veio(d.veio.into());
             ui.set_det_pode_girar(d.pode_girar_veio);
+            ui.set_det_pode_girar_material(d.pode_girar_veio_do_material);
+            ui.set_det_aviso(d.aviso.into());
             ui.set_det_travada(d.travada);
             ui.set_det_motivo(d.motivo.into());
         }
@@ -774,6 +776,11 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     ligar_imp!(on_girar_veio, |app, e| {
         mudar_importacao(&app, e, |t| {
             t.girar_veio();
+        });
+    });
+    ligar_imp!(on_girar_veio_do_material, |app, e| {
+        mudar_importacao(&app, e, |t| {
+            t.girar_veio_do_material();
         });
     });
     ligar_imp!(on_escolher_unidade, |app, e, i| {

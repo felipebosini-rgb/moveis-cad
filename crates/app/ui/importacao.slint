@@ -44,8 +44,12 @@ export global ImportacaoUi {
     in property <bool> det-tem-cor: false;
     in property <string> det-veio;
     in property <bool> det-pode-girar: false;
+    // Há veio a girar em alguma peça marcada do mesmo material do modelo.
+    in property <bool> det-pode-girar-material: false;
     in property <bool> det-travada: false;
     in property <string> det-motivo;
+    // Aviso da peça (maior que a chapa inteira provisória); vazio = nenhum.
+    in property <string> det-aviso;
     // 0 = decoração, 1 = chapas livres.
     in property <int> entrar-como: 0;
     in property <int> marcadas: 0;
@@ -55,6 +59,7 @@ export global ImportacaoUi {
     callback selecionar(int);
     callback marcar(int, bool);
     callback girar-veio();
+    callback girar-veio-do-material();
     callback escolher-unidade(int);
     callback escolher-como(int);
     callback cancelar();
@@ -69,9 +74,12 @@ export global ImportacaoUi {
 component Caixinha inherits Rectangle {
     in property <bool> marcada;
     in property <bool> travada;
+    // Em "Decoração" nada vira chapa: a caixa fica esmaecida e não responde.
+    in property <bool> esmaecida;
     callback alternar();
     width: 18px;
     height: 18px;
+    opacity: root.esmaecida ? 0.4 : 1.0;
     border-radius: 3px;
     border-width: 1.5px;
     border-color: root.travada ? Paleta.borda : (root.marcada ? Paleta.petroleo : Paleta.borda-forte);
@@ -101,8 +109,8 @@ component Caixinha inherits Rectangle {
         y: -8px;
         width: parent.width + 12px;
         height: parent.height + 16px;
-        enabled: !root.travada;
-        mouse-cursor: root.travada ? MouseCursor.not-allowed : MouseCursor.pointer;
+        enabled: !root.travada && !root.esmaecida;
+        mouse-cursor: (root.travada || root.esmaecida) ? MouseCursor.not-allowed : MouseCursor.pointer;
         clicked => { root.alternar(); }
     }
 }
@@ -133,6 +141,7 @@ component ItemDaArvore inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 marcada: root.linha.marcada;
                 travada: root.linha.travada;
+                esmaecida: ImportacaoUi.entrar-como == 0;
                 alternar => { ImportacaoUi.marcar(root.indice, !root.linha.marcada); }
             }
         }
@@ -231,10 +240,8 @@ export component TelaImportacao inherits Dialogo {
                 ImportacaoUi.cancelar();
                 return accept;
             }
-            if (ev.text == Key.Return) {
-                ImportacaoUi.confirmar();
-                return accept;
-            }
+            // Enter não confirma: importar só pelo botão "Importar" (um Enter dado por hábito, depois
+            // de clicar numa unidade, não pode importar sem revisar).
             reject
         }
         VerticalLayout {
@@ -470,6 +477,13 @@ export component TelaImportacao inherits Dialogo {
                             padding: 8px;
                             spacing: 6px;
                             RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
+                            if ImportacaoUi.entrar-como == 0: Text {
+                                text: "Em \"Decoração\" nada vira chapa. Escolha \"Chapas livres\" abaixo para marcar peças.";
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
                             ArvoreRolavel { }
                         }
                     }
@@ -479,7 +493,7 @@ export component TelaImportacao inherits Dialogo {
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: Paleta.borda;
-                        height: 196px;
+                        height: 290px;
                         if !ImportacaoUi.tem-detalhe: Text {
                             x: 12px;
                             width: parent.width - 24px;
@@ -547,6 +561,33 @@ export component TelaImportacao inherits Dialogo {
                                     altura: 34px;
                                     habilitado: ImportacaoUi.det-pode-girar;
                                     clicado => { ImportacaoUi.girar-veio(); }
+                                }
+                            }
+                            if !ImportacaoUi.det-travada: HorizontalLayout {
+                                height: 34px;
+                                alignment: end;
+                                Botao {
+                                    texto: "Girar veio de todas as peças deste material";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.det-pode-girar-material;
+                                    clicado => { ImportacaoUi.girar-veio-do-material(); }
+                                }
+                            }
+                            if !ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "": Rectangle {
+                                border-radius: 6px;
+                                background: Paleta.ambar-fundo;
+                                border-width: 1px;
+                                border-color: Paleta.ambar-borda;
+                                height: aviso-da-peca.preferred-height + 16px;
+                                aviso-da-peca := Text {
+                                    x: 10px;
+                                    y: 8px;
+                                    width: parent.width - 20px;
+                                    text: ImportacaoUi.det-aviso;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.ambar-texto;
+                                    wrap: word-wrap;
                                 }
                             }
                             if ImportacaoUi.det-travada: Rectangle {

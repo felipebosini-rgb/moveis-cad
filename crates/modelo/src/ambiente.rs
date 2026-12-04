@@ -1,0 +1,78 @@
+//! Ambiente, parede e abertura. Medidas em milímetros decimais (`f64`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::apresentacao::Etiqueta;
+use crate::geometria::PontoPlanta;
+use crate::id::Id;
+use crate::receita::LadoPorta;
+
+/// Ambiente da obra (cozinha, quarto...). O nome é também o rótulo que sistemas externos de
+/// orçamento (por exemplo o Marcenaria App) usam para ratear o custo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ambiente {
+    pub nome: String,
+    /// Pé-direito em mm (não negativo).
+    pub pe_direito: f64,
+    /// Ordem de exibição.
+    pub ordem: u32,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// De que lado do eixo fica a espessura da parede, olhando do início para o fim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoReferencia {
+    /// O eixo é a face esquerda; a parede cresce para a direita.
+    Esquerdo,
+    /// O eixo passa no meio da espessura.
+    Centro,
+    /// O eixo é a face direita; a parede cresce para a esquerda.
+    Direito,
+}
+
+/// Parede de um ambiente: eixo de dois pontos na planta. Espessura e altura não negativas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parede {
+    pub ambiente: Id<Ambiente>,
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    pub espessura: f64,
+    pub altura: f64,
+    pub lado_referencia: LadoReferencia,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Tipo de abertura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoAbertura {
+    Porta,
+    Janela,
+    Vao,
+}
+
+/// Sentido de abertura de uma porta ou janela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SentidoAbertura {
+    /// Lado das dobradiças, olhando do lado de referência da parede.
+    pub dobradica: LadoPorta,
+    /// Se abre para o lado de referência da parede.
+    pub abre_para_referencia: bool,
+}
+
+/// Porta, janela ou vão numa parede. Posição e medidas não negativas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Abertura {
+    pub parede: Id<Parede>,
+    pub tipo: TipoAbertura,
+    /// Distância, ao longo do eixo, do início da parede até o começo da abertura.
+    pub posicao: f64,
+    pub largura: f64,
+    pub altura: f64,
+    /// Altura do chão até a base da abertura (zero em porta).
+    pub peitoril: f64,
+    /// `None` em vão sem folha.
+    pub sentido: Option<SentidoAbertura>,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}

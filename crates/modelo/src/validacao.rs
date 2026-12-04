@@ -1,0 +1,934 @@
+//! Regras de validação que toda transação e toda leitura de arquivo conferem.
+//!
+//! O que é validado aqui é a **integridade do modelo**: referências que existem, tipos de
+//! material certos, medidas não negativas (inclusive as de obra, em `f64`), números finitos,
+//! matrizes de rotação de verdade, nós da receita e profundidade da árvore de vãos, chaves
+//! geradas únicas e só em móvel com receita, usinagem de ferragem só nas chapas que a
+//! ferragem une, usinagem extra só manual, regras de furação e padrão construtivo coerentes
+//! (passos e diâmetros positivos, tabelas de quantidade não vazias, em ordem e com a última
+//! faixa aberta), recursos sem conteúdo repetido. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
+//! furo que sai da peça, ferragem sem as duas chapas, ajuste órfão...) fica para as
+//! verificações do pacote `chapas`, que avisam sem impedir a edição.
+//!
+//! A validação percorre o projeto inteiro a cada transação, em ordem determinística, e
+//! devolve o primeiro problema encontrado.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::ajuste::{Alvo, Mudanca, Valor};
+use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
+use crate::chapa::Chapa;
+use crate::chave::{Chave, ChaveFerragem};
+use crate::erro::{Erro, TipoEsperado};
+use crate::geometria::Transformacao;
+use crate::id::Id;
+use crate::medida::Medida;
+use crate::movel::Movel;
+use crate::objeto::{IdQualquer, Objeto};
+use crate::padrao::{Fundo, PadraoConstrutivo};
+use crate::projeto::{Dados, VERSAO_FORMATO};
+use crate::receita::{
+    Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
+};
+use crate::usinagem::{OrigemUsinagem, Usinagem};
+
+type R = Result<(), Erro>;
+
+pub(crate) fn validar(d: &Dados) -> R {
+    if d.meta.versao_formato != VERSAO_FORMATO {
+        return Err(Erro::VersaoDeFormato {
+            encontrada: d.meta.versao_formato,
+            esperada: VERSAO_FORMATO,
+        });
+    }
+    let v = Validador { d };
+    v.ambientes()?;
+    v.paredes()?;
+    v.aberturas()?;
+    v.moveis()?;
+    v.chapas()?;
+    v.ferragens()?;
+    v.malhas()?;
+    v.materiais()?;
+    v.itens_ferragem()?;
+    v.recursos()?;
+    v.desenhos()?;
+    v.cenas()?;
+    v.avisos()?;
+    Ok(())
+}
+
+struct Validador<'a> {
+    d: &'a Dados,
+}
+
+fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
+    if T::tabela(d).contem(alvo) {
+        Ok(())
+    } else {
+        Err(Erro::ReferenciaInexistente {
+            objeto,
+            campo: campo.to_owned(),
+            alvo: IdQualquer::de(alvo),
+        })
+    }
+}
+
+fn referencias<T>(d: &Dados, objeto: IdQualquer, campo: &str, ids: &[Id<T>]) -> R
+where
+    T: Objeto,
+{
+    for (i, id) in ids.iter().enumerate() {
+        referencia(d, objeto, "", *id).map_err(|e| e.prefixar_campo(&format!("{campo}[{i}]")))?;
+    }
+    Ok(())
+}
+
+fn material(
+    d: &Dados,
+    objeto: IdQualquer,
+    campo: &str,
+    id: Id<Material>,
+    esperado: TipoEsperado,
+) -> R {
+    let Some(m) = d.materiais.obter(id) else {
+        return referencia(d, objeto, campo, id);
+    };
+    let certo = match esperado {
+        TipoEsperado::Chapa => m.e_chapa(),
+        TipoEsperado::Fita => m.e_fita(),
+    };
+    if certo {
+        Ok(())
+    } else {
+        Err(Erro::TipoDeMaterialErrado {
+            objeto,
+            campo: campo.to_owned(),
+            material: id,
+            esperado,
+        })
+    }
+}
+
+fn fita_opcional(d: &Dados, objeto: IdQualquer, campo: &str, id: Option<Id<Material>>) -> R {
+    id.map_or(Ok(()), |id| {
+        material(d, objeto, campo, id, TipoEsperado::Fita)
+    })
+}
+
+fn nao_negativa(objeto: IdQualquer, campo: &str, valor: Medida) -> R {
+    if valor.e_negativa() {
+        Err(Erro::MedidaNegativa {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn finito(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    if valor.is_finite() {
+        Ok(())
+    } else {
+        Err(Erro::NumeroInvalido {
+            objeto,
+            campo: campo.to_owned(),
+        })
+    }
+}
+
+/// Medida de obra (`f64`, mm): finita e não negativa.
+fn obra(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    finito(objeto, campo, valor)?;
+    if valor < 0.0 {
+        Err(Erro::NumeroNegativo {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
+fn positiva(objeto: IdQualquer, campo: &str, valor: Medida) -> R {
+    if valor > Medida::ZERO {
+        Ok(())
+    } else {
+        Err(Erro::MedidaNaoPositiva {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    }
+}
+
+fn opcional_nao_negativa(objeto: IdQualquer, campo: &str, valor: Option<Medida>) -> R {
+    valor.map_or(Ok(()), |v| nao_negativa(objeto, campo, v))
+}
+
+fn finitos(objeto: IdQualquer, campo: &str, valores: &[f64]) -> R {
+    if valores.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(Erro::NumeroInvalido {
+            objeto,
+            campo: campo.to_owned(),
+        })
+    }
+}
+
+fn transformacao(objeto: IdQualquer, campo: &str, t: &Transformacao) -> R {
+    if !t.e_finita() {
+        Err(Erro::NumeroInvalido {
+            objeto,
+            campo: campo.to_owned(),
+        })
+    } else if !t.e_rotacao() {
+        Err(Erro::RotacaoInvalida {
+            objeto,
+            campo: format!("{campo}.rotacao"),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// Valida a usinagem; `chapa` é a chapa onde ela está (para conferir que a ferragem de origem
+/// une essa chapa), ou `None` na usinagem extra de um ajuste.
+fn usinagem(d: &Dados, objeto: IdQualquer, u: &Usinagem, chapa: Option<Id<Chapa>>) -> R {
+    let origem = match u {
+        Usinagem::Furo {
+            diametro,
+            profundidade,
+            origem,
+            ..
+        } => {
+            nao_negativa(objeto, "diametro", *diametro)?;
+            nao_negativa(objeto, "profundidade", *profundidade)?;
+            origem
+        }
+        Usinagem::Rasgo {
+            largura,
+            profundidade,
+            origem,
+            ..
+        } => {
+            nao_negativa(objeto, "largura", *largura)?;
+            nao_negativa(objeto, "profundidade", *profundidade)?;
+            origem
+        }
+        Usinagem::Rebaixo {
+            profundidade,
+            origem,
+            ..
+        } => {
+            nao_negativa(objeto, "profundidade", *profundidade)?;
+            origem
+        }
+        Usinagem::Recorte { origem, .. } => origem,
+    };
+    match origem {
+        OrigemUsinagem::Ferragem(f) => {
+            referencia(d, objeto, "origem", *f)?;
+            let une = d
+                .ferragens
+                .obter(*f)
+                .is_none_or(|fer| chapa.is_none_or(|c| fer.chapas.contains(&c)));
+            if une {
+                Ok(())
+            } else {
+                Err(Erro::UsinagemForaDaFerragem {
+                    objeto,
+                    campo: "origem".to_owned(),
+                    ferragem: *f,
+                })
+            }
+        }
+        OrigemUsinagem::Receita | OrigemUsinagem::Manual => Ok(()),
+    }
+}
+
+/// Tabela de quantidade: não vazia, limites estritamente crescentes e não negativos, só a
+/// última faixa aberta.
+fn tabela_quantidade(objeto: IdQualquer, campo: &str, t: &TabelaQuantidade) -> R {
+    let Some(ultima) = t.0.last() else {
+        return Err(Erro::TabelaVazia {
+            objeto,
+            campo: campo.to_owned(),
+        });
+    };
+    let mut anterior: Option<Medida> = None;
+    for (i, faixa) in t.0.iter().enumerate() {
+        let campo_ate = format!("{campo}[{i}].ate");
+        let fora_de_ordem = || Erro::FaixasForaDeOrdem {
+            objeto,
+            campo: campo_ate.clone(),
+        };
+        if i > 0 && anterior.is_none() {
+            // A faixa anterior era aberta: esta nunca seria usada.
+            return Err(fora_de_ordem());
+        }
+        if let Some(ate) = faixa.ate {
+            nao_negativa(objeto, &campo_ate, ate)?;
+            if anterior.is_some_and(|a| ate <= a) {
+                return Err(fora_de_ordem());
+            }
+        }
+        anterior = faixa.ate;
+    }
+    if ultima.ate.is_some() {
+        return Err(Erro::UltimaFaixaFechada {
+            objeto,
+            campo: campo.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Regra de furação de um item de ferragem. Campos com o prefixo `regra.`.
+fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
+    let c = |nome: &str| format!("regra.{nome}");
+    match r {
+        RegraFuracao::Minifix(m) => {
+            positiva(o, &c("diametro_tambor"), m.diametro_tambor)?;
+            nao_negativa(o, &c("distancia_centro_borda"), m.distancia_centro_borda)?;
+            if m.profundidade_tambor.is_empty() {
+                return Err(Erro::TabelaVazia {
+                    objeto: o,
+                    campo: c("profundidade_tambor"),
+                });
+            }
+            let mut anterior: Option<Medida> = None;
+            for (i, p) in m.profundidade_tambor.iter().enumerate() {
+                let campo = c(&format!("profundidade_tambor[{i}]"));
+                nao_negativa(o, &format!("{campo}.espessura_minima"), p.espessura_minima)?;
+                nao_negativa(o, &format!("{campo}.profundidade"), p.profundidade)?;
+                if anterior.is_some_and(|a| p.espessura_minima <= a) {
+                    return Err(Erro::FaixasForaDeOrdem {
+                        objeto: o,
+                        campo: format!("{campo}.espessura_minima"),
+                    });
+                }
+                anterior = Some(p.espessura_minima);
+            }
+            positiva(o, &c("diametro_haste"), m.diametro_haste)?;
+            nao_negativa(o, &c("profundidade_haste"), m.profundidade_haste)?;
+            positiva(o, &c("diametro_pino"), m.diametro_pino)?;
+            nao_negativa(o, &c("profundidade_pino"), m.profundidade_pino)?;
+            tabela_quantidade(o, &c("quantidade"), &m.quantidade)?;
+            nao_negativa(o, &c("distancia_extremas"), m.distancia_extremas)
+        }
+        RegraFuracao::Cavilha(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("comprimento"), m.comprimento)?;
+            nao_negativa(o, &c("profundidade_borda"), m.profundidade_borda)?;
+            nao_negativa(o, &c("profundidade_face"), m.profundidade_face)?;
+            nao_negativa(o, &c("distancia_do_minifix"), m.distancia_do_minifix)
+        }
+        RegraFuracao::ParafusoMontagem(m) => {
+            positiva(o, &c("diametro_passante"), m.diametro_passante)?;
+            positiva(o, &c("diametro_guia"), m.diametro_guia)?;
+            nao_negativa(o, &c("profundidade_guia"), m.profundidade_guia)
+        }
+        RegraFuracao::DobradicaCaneco(m) => {
+            positiva(o, &c("diametro_caneco"), m.diametro_caneco)?;
+            nao_negativa(o, &c("profundidade_caneco"), m.profundidade_caneco)?;
+            nao_negativa(o, &c("distancia_caneco_borda"), m.distancia_caneco_borda)?;
+            positiva(o, &c("diametro_furo_calco"), m.diametro_furo_calco)?;
+            nao_negativa(o, &c("profundidade_furo_calco"), m.profundidade_furo_calco)?;
+            nao_negativa(o, &c("distancia_calco_borda"), m.distancia_calco_borda)?;
+            nao_negativa(
+                o,
+                &c("distancia_entre_furos_calco"),
+                m.distancia_entre_furos_calco,
+            )?;
+            tabela_quantidade(o, &c("quantidade"), &m.quantidade)?;
+            nao_negativa(o, &c("distancia_extremas"), m.distancia_extremas)
+        }
+        RegraFuracao::CorredicaTelescopica(m) => {
+            nao_negativa(o, &c("folga_lateral"), m.folga_lateral)?;
+            positiva(o, &c("diametro_furo"), m.diametro_furo)?;
+            nao_negativa(o, &c("profundidade_furo"), m.profundidade_furo)?;
+            nao_negativa(o, &c("distancia_linha_furos"), m.distancia_linha_furos)?;
+            nao_negativa(o, &c("altura_linha_furos"), m.altura_linha_furos)?;
+            positiva(o, &c("passo"), m.passo)?;
+            positiva(o, &c("distancia_entre_furos"), m.distancia_entre_furos)?;
+            positiva(o, &c("comprimento_minimo"), m.comprimento_minimo)?;
+            positiva(o, &c("comprimento_maximo"), m.comprimento_maximo)?;
+            positiva(o, &c("incremento"), m.incremento)?;
+            if m.comprimento_minimo > m.comprimento_maximo {
+                return Err(Erro::ComprimentosIncoerentes {
+                    objeto: o,
+                    campo: c("comprimento_maximo"),
+                });
+            }
+            nao_negativa(o, &c("folga_traseira"), m.folga_traseira)
+        }
+        RegraFuracao::SuportePrateleira(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("profundidade"), m.profundidade)?;
+            nao_negativa(o, &c("distancia_frente"), m.distancia_frente)?;
+            nao_negativa(o, &c("distancia_fundo"), m.distancia_fundo)?;
+            positiva(o, &c("passo"), m.passo)?;
+            nao_negativa(o, &c("queda"), m.queda)
+        }
+        RegraFuracao::Puxador(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("entre_furos"), m.entre_furos)
+        }
+    }
+}
+
+/// Padrão construtivo inteiro: nenhuma medida negativa. Campos com o prefixo `padrao.`.
+fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
+    let c = |nome: &str| format!("padrao.{nome}");
+    if let Fundo::Rasgo {
+        recuo,
+        profundidade,
+        folga_largura,
+        folga_profundidade,
+    } = p.fundo
+    {
+        nao_negativa(o, &c("fundo.recuo"), recuo)?;
+        nao_negativa(o, &c("fundo.profundidade"), profundidade)?;
+        nao_negativa(o, &c("fundo.folga_largura"), folga_largura)?;
+        nao_negativa(o, &c("fundo.folga_profundidade"), folga_profundidade)?;
+    }
+    nao_negativa(o, &c("folgas.entre_portas"), p.folgas.entre_portas)?;
+    nao_negativa(o, &c("folgas.borda_externa"), p.folgas.borda_externa)?;
+    nao_negativa(o, &c("folgas.entre_gavetas"), p.folgas.entre_gavetas)?;
+    nao_negativa(o, &c("recuo_prateleira"), p.recuo_prateleira)?;
+    base(o, &c("base"), &p.base)?;
+    nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
+    opcional_nao_negativa(
+        o,
+        &c("fita.desconta_a_partir_de"),
+        p.fita.desconta_a_partir_de,
+    )?;
+    let l = &p.limites;
+    nao_negativa(
+        o,
+        &c("limites.distancia_minima_furo_borda"),
+        l.distancia_minima_furo_borda,
+    )?;
+    nao_negativa(
+        o,
+        &c("limites.sobra_minima_furo_borda"),
+        l.sobra_minima_furo_borda,
+    )?;
+    for (i, v) in l.vao_maximo_prateleira.iter().enumerate() {
+        let campo = c(&format!("limites.vao_maximo_prateleira[{i}]"));
+        nao_negativa(o, &format!("{campo}.espessura"), v.espessura)?;
+        nao_negativa(o, &format!("{campo}.vao_maximo"), v.vao_maximo)?;
+    }
+    nao_negativa(
+        o,
+        &c("limites.largura_maxima_porta"),
+        l.largura_maxima_porta,
+    )?;
+    opcional_nao_negativa(o, &c("limites.medida_minima_peca"), l.medida_minima_peca)?;
+    nao_negativa(
+        o,
+        &c("puxador.distancia_da_borda"),
+        p.puxador.distancia_da_borda,
+    )?;
+    opcional_nao_negativa(
+        o,
+        &c("puxador.altura_maxima_porta"),
+        p.puxador.altura_maxima_porta,
+    )?;
+    nao_negativa(o, &c("prateleira.lateral"), p.prateleira.lateral)?;
+    nao_negativa(o, &c("prateleira.fundo"), p.prateleira.fundo)?;
+    let g = &p.gaveta;
+    nao_negativa(o, &c("gaveta.recuo_baixo"), g.recuo_baixo)?;
+    nao_negativa(o, &c("gaveta.recuo_cima"), g.recuo_cima)?;
+    nao_negativa(o, &c("gaveta.folga_vao"), g.folga_vao)?;
+    nao_negativa(o, &c("gaveta.altura_minima"), g.altura_minima)
+}
+
+/// Se a árvore de vãos passa de [`PROFUNDIDADE_MAXIMA_VAOS`] níveis (`nivel` é o nível de
+/// `v`, a raiz é 1). Para de descer ao passar do limite.
+fn vaos_fundos_demais(v: &Vao, nivel: usize) -> bool {
+    if nivel > PROFUNDIDADE_MAXIMA_VAOS {
+        return true;
+    }
+    match &v.conteudo {
+        Conteudo::Livre(_) => false,
+        Conteudo::Dividido { partes, .. } => {
+            partes.iter().any(|p| vaos_fundos_demais(&p.vao, nivel + 1))
+        }
+    }
+}
+
+fn tamanho(objeto: IdQualquer, campo: &str, t: &Tamanho) -> R {
+    match t {
+        Tamanho::Fixo(m) => nao_negativa(objeto, campo, *m),
+        Tamanho::Proporcao(_) => Ok(()),
+    }
+}
+
+impl Validador<'_> {
+    fn ambientes(&self) -> R {
+        for (id, a) in self.d.ambientes.iter() {
+            let o = IdQualquer::de(id);
+            obra(o, "pe_direito", a.pe_direito)?;
+            referencias(self.d, o, "etiquetas", &a.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn paredes(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.paredes.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "ambiente", p.ambiente)?;
+            finitos(o, "inicio", &[p.inicio.x, p.inicio.y])?;
+            finitos(o, "fim", &[p.fim.x, p.fim.y])?;
+            obra(o, "espessura", p.espessura)?;
+            obra(o, "altura", p.altura)?;
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn aberturas(&self) -> R {
+        let d = self.d;
+        for (id, a) in d.aberturas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "parede", a.parede)?;
+            obra(o, "posicao", a.posicao)?;
+            obra(o, "largura", a.largura)?;
+            obra(o, "altura", a.altura)?;
+            obra(o, "peitoril", a.peitoril)?;
+            referencias(d, o, "etiquetas", &a.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn moveis(&self) -> R {
+        let d = self.d;
+        for (id, m) in d.moveis.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "ambiente", m.ambiente)?;
+            transformacao(o, "posicao", &m.posicao)?;
+            if let Some(parede) = m.encostado_em {
+                referencia(d, o, "encostado_em", parede)?;
+                if d.paredes
+                    .obter(parede)
+                    .is_some_and(|p| p.ambiente != m.ambiente)
+                {
+                    return Err(Erro::ParedeDeOutroAmbiente { movel: id, parede });
+                }
+            }
+            referencias(d, o, "etiquetas", &m.etiquetas)?;
+            if let Some(receita) = &m.receita {
+                self.receita(id, receita)
+                    .map_err(|e| e.prefixar_campo("receita"))?;
+            }
+            for (i, ajuste) in m.ajustes.iter().enumerate() {
+                self.ajuste(id, i, &ajuste.alvo, &ajuste.mudanca)
+                    .map_err(|e| e.prefixar_campo(&format!("ajustes[{i}]")))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn receita(&self, movel: Id<Movel>, r: &Receita) -> R {
+        let d = self.d;
+        let o = IdQualquer::de(movel);
+        let c = &r.caixa;
+        nao_negativa(o, "caixa.largura", c.largura)?;
+        nao_negativa(o, "caixa.altura", c.altura)?;
+        nao_negativa(o, "caixa.profundidade", c.profundidade)?;
+        material(
+            d,
+            o,
+            "caixa.material_caixa",
+            c.material_caixa,
+            TipoEsperado::Chapa,
+        )?;
+        material(
+            d,
+            o,
+            "caixa.material_fundo",
+            c.material_fundo,
+            TipoEsperado::Chapa,
+        )?;
+        material(
+            d,
+            o,
+            "caixa.material_frente",
+            c.material_frente,
+            TipoEsperado::Chapa,
+        )?;
+        fita_opcional(d, o, "caixa.material_fita_caixa", c.material_fita_caixa)?;
+        fita_opcional(d, o, "caixa.material_fita_frente", c.material_fita_frente)?;
+        if let Tampo::Travessas { largura } = c.tampo {
+            nao_negativa(o, "caixa.tampo.largura", largura)?;
+        }
+        base(o, "caixa.base", &c.base)?;
+
+        // Profundidade antes de qualquer outra descida pela árvore.
+        if vaos_fundos_demais(&r.interior, 1) {
+            return Err(Erro::VaosProfundosDemais {
+                movel,
+                maximo: PROFUNDIDADE_MAXIMA_VAOS,
+            });
+        }
+
+        // Nós: únicos e menores que o contador.
+        let mut vistos = HashSet::new();
+        for no in r.nos() {
+            if !vistos.insert(no) {
+                return Err(Erro::NoRepetido { movel, no });
+            }
+            if no >= r.proximo_no {
+                return Err(Erro::NoForaDoContador {
+                    movel,
+                    no,
+                    proximo_no: r.proximo_no,
+                });
+            }
+        }
+        self.vao(o, &r.interior)
+            .map_err(|e| e.prefixar_campo("interior"))?;
+
+        let vaos: BTreeSet<u32> = r.nos_de_vao().into_iter().collect();
+        for (i, f) in r.frentes.iter().enumerate() {
+            if let Some(no) = f.cobre.iter().find(|n| !vaos.contains(n)) {
+                return Err(Erro::NoDeVaoInexistente {
+                    movel,
+                    frente: f.no,
+                    no: *no,
+                });
+            }
+            let campo = |nome: &str| format!("frentes[{i}].{nome}");
+            if let Some(item) = f.dobradica {
+                referencia(d, o, &campo("dobradica"), item)?;
+            }
+            if let Some(item) = f.puxador {
+                referencia(d, o, &campo("puxador"), item)?;
+            }
+        }
+
+        let p = &r.padrao;
+        for (nome, item) in [
+            ("padrao.itens.minifix", p.itens.minifix),
+            ("padrao.itens.cavilha", p.itens.cavilha),
+            ("padrao.itens.parafuso", p.itens.parafuso),
+            (
+                "padrao.itens.suporte_prateleira",
+                p.itens.suporte_prateleira,
+            ),
+        ] {
+            if let Some(item) = item {
+                referencia(d, o, nome, item)?;
+            }
+        }
+        padrao(o, p)
+    }
+
+    fn vao(&self, o: IdQualquer, v: &Vao) -> R {
+        match &v.conteudo {
+            Conteudo::Livre(itens) => {
+                for (i, item) in itens.iter().enumerate() {
+                    self.item(o, item)
+                        .map_err(|e| e.prefixar_campo(&format!("itens[{i}]")))?;
+                }
+            }
+            Conteudo::Dividido { partes, .. } => {
+                for (i, parte) in partes.iter().enumerate() {
+                    let prefixo = format!("partes[{i}]");
+                    tamanho(o, "tamanho", &parte.tamanho)
+                        .map_err(|e| e.prefixar_campo(&prefixo))?;
+                    self.vao(o, &parte.vao)
+                        .map_err(|e| e.prefixar_campo(&format!("{prefixo}.vao")))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn item(&self, o: IdQualquer, item: &Item) -> R {
+        match item {
+            Item::PrateleiraFixa { altura, .. } => tamanho(o, "altura", altura),
+            Item::PrateleirasRegulaveis { recuo, .. } => nao_negativa(o, "recuo", *recuo),
+            Item::Gaveteiro {
+                frentes,
+                corredica,
+                puxador,
+                ..
+            } => {
+                for (i, t) in frentes.iter().enumerate() {
+                    tamanho(o, &format!("frentes[{i}]"), t)?;
+                }
+                referencia(self.d, o, "corredica", *corredica)?;
+                if let Some(item) = puxador {
+                    referencia(self.d, o, "puxador", *item)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn ajuste(&self, movel: Id<Movel>, indice: usize, alvo: &Alvo, mudanca: &Mudanca) -> R {
+        let d = self.d;
+        let o = IdQualquer::de(movel);
+        let incompativel = |nome: &'static str, alvo: &'static str| {
+            Err(Erro::AjusteIncompativel {
+                movel,
+                indice,
+                mudanca: nome,
+                alvo,
+            })
+        };
+        match (alvo, mudanca) {
+            (_, Mudanca::Deslocar { .. } | Mudanca::Suprimir | Mudanca::Nota(_)) => Ok(()),
+            (Alvo::Chapa(_), Mudanca::Material(m)) => {
+                material(d, o, "mudanca", *m, TipoEsperado::Chapa)
+            }
+            (Alvo::Chapa(_), Mudanca::Veio(_)) => Ok(()),
+            (Alvo::Chapa(_), Mudanca::Fita { fita, .. }) => {
+                fita_opcional(d, o, "mudanca.fita", *fita)
+            }
+            (Alvo::Chapa(_), Mudanca::Medida { valor, .. }) => match valor {
+                Valor::Fixar(m) => nao_negativa(o, "mudanca.valor", *m),
+                Valor::Somar(_) => Ok(()),
+            },
+            (Alvo::Chapa(_), Mudanca::UsinagemExtra(u)) => {
+                if u.origem() != OrigemUsinagem::Manual {
+                    return Err(Erro::UsinagemExtraNaoManual {
+                        objeto: o,
+                        campo: "mudanca.origem".to_owned(),
+                    });
+                }
+                usinagem(d, o, u, None).map_err(|e| e.prefixar_campo("mudanca"))
+            }
+            (Alvo::Ferragem(_), Mudanca::TrocarItem(item)) => referencia(d, o, "mudanca", *item),
+            (Alvo::Ferragem(_), Mudanca::Reposicionar(_)) => Ok(()),
+            (Alvo::Ferragem(_), Mudanca::Material(_)) => incompativel("material", "ferragem"),
+            (Alvo::Ferragem(_), Mudanca::Veio(_)) => incompativel("veio", "ferragem"),
+            (Alvo::Ferragem(_), Mudanca::Fita { .. }) => incompativel("fita", "ferragem"),
+            (Alvo::Ferragem(_), Mudanca::Medida { .. }) => incompativel("medida", "ferragem"),
+            (Alvo::Ferragem(_), Mudanca::UsinagemExtra(_)) => {
+                incompativel("usinagem extra", "ferragem")
+            }
+            (Alvo::Chapa(_), Mudanca::TrocarItem(_)) => incompativel("trocar item", "chapa"),
+            (Alvo::Chapa(_), Mudanca::Reposicionar(_)) => incompativel("reposicionar", "chapa"),
+        }
+    }
+
+    fn chapas(&self) -> R {
+        let d = self.d;
+        let mut chaves: HashSet<(Id<Movel>, &Chave)> = HashSet::new();
+        for (id, c) in d.chapas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "movel", c.movel)?;
+            gerada_em_movel_com_receita(d, o, c.chave().is_some(), c.movel)?;
+            if let Some(chave) = c.chave()
+                && !chaves.insert((c.movel, chave))
+            {
+                return Err(Erro::ChaveRepetida {
+                    movel: c.movel,
+                    objeto: o,
+                    chave: Alvo::Chapa(chave.clone()),
+                });
+            }
+            nao_negativa(o, "comprimento", c.comprimento)?;
+            nao_negativa(o, "largura", c.largura)?;
+            nao_negativa(o, "espessura", c.espessura)?;
+            material(d, o, "material", c.material, TipoEsperado::Chapa)?;
+            for (borda, fita) in c.fitas.iter() {
+                let campo = match borda {
+                    crate::usinagem::Borda::C1 => "fitas.c1",
+                    crate::usinagem::Borda::C2 => "fitas.c2",
+                    crate::usinagem::Borda::L1 => "fitas.l1",
+                    crate::usinagem::Borda::L2 => "fitas.l2",
+                };
+                fita_opcional(d, o, campo, fita)?;
+            }
+            for (i, u) in c.usinagens.iter().enumerate() {
+                usinagem(d, o, u, Some(id))
+                    .map_err(|e| e.prefixar_campo(&format!("usinagens[{i}]")))?;
+            }
+            transformacao(o, "posicao", &c.posicao)?;
+            referencias(d, o, "etiquetas", &c.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn ferragens(&self) -> R {
+        let d = self.d;
+        let mut chaves: HashSet<(Id<Movel>, &ChaveFerragem)> = HashSet::new();
+        for (id, f) in d.ferragens.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "movel", f.movel)?;
+            gerada_em_movel_com_receita(d, o, f.chave().is_some(), f.movel)?;
+            referencia(d, o, "item", f.item)?;
+            if let Some(chave) = f.chave()
+                && !chaves.insert((f.movel, chave))
+            {
+                return Err(Erro::ChaveRepetida {
+                    movel: f.movel,
+                    objeto: o,
+                    chave: Alvo::Ferragem(chave.clone()),
+                });
+            }
+            referencias(d, o, "chapas", &f.chapas)?;
+            if let Some(a) = f.afastamento {
+                nao_negativa(o, "afastamento", a)?;
+            }
+            if let Some(c) = f.comprimento_nominal {
+                nao_negativa(o, "comprimento_nominal", c)?;
+            }
+            referencias(d, o, "etiquetas", &f.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn malhas(&self) -> R {
+        let d = self.d;
+        for (id, m) in d.malhas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "ambiente", m.ambiente)?;
+            referencia(d, o, "recurso", m.recurso)?;
+            transformacao(o, "posicao", &m.posicao)?;
+            if let Some(dicas) = &m.dicas {
+                obra(o, "dicas.comprimento", dicas.comprimento)?;
+                obra(o, "dicas.largura", dicas.largura)?;
+                obra(o, "dicas.espessura", dicas.espessura)?;
+            }
+            referencias(d, o, "etiquetas", &m.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn materiais(&self) -> R {
+        let d = self.d;
+        for (id, m) in d.materiais.iter() {
+            let o = IdQualquer::de(id);
+            match &m.tipo {
+                TipoMaterial::Chapa {
+                    espessura,
+                    comprimento,
+                    largura,
+                    refilo,
+                    ..
+                } => {
+                    nao_negativa(o, "tipo.espessura", *espessura)?;
+                    nao_negativa(o, "tipo.comprimento", *comprimento)?;
+                    nao_negativa(o, "tipo.largura", *largura)?;
+                    nao_negativa(o, "tipo.refilo", *refilo)?;
+                }
+                TipoMaterial::Fita {
+                    largura, espessura, ..
+                } => {
+                    nao_negativa(o, "tipo.largura", *largura)?;
+                    nao_negativa(o, "tipo.espessura", *espessura)?;
+                }
+                TipoMaterial::Outro => {}
+            }
+            if let Some(textura) = m.textura {
+                referencia(d, o, "textura", textura)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn itens_ferragem(&self) -> R {
+        for (id, item) in self.d.itens_ferragem.iter() {
+            regra(IdQualquer::de(id), &item.regra)?;
+        }
+        Ok(())
+    }
+
+    fn recursos(&self) -> R {
+        let mut vistos: HashMap<&str, Id<crate::malha::Recurso>> = HashMap::new();
+        for (id, r) in self.d.recursos.iter() {
+            if let Some(primeiro) = vistos.insert(r.hash.as_str(), id) {
+                return Err(Erro::RecursoRepetido {
+                    objeto: IdQualquer::de(id),
+                    igual_a: primeiro,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn desenhos(&self) -> R {
+        let d = self.d;
+        for (id, desenho) in d.desenhos.iter() {
+            if let crate::apresentacao::DonoDesenho::Ambiente { ambiente } = desenho.dono {
+                referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cenas(&self) -> R {
+        let d = self.d;
+        for (id, c) in d.cenas.iter() {
+            let o = IdQualquer::de(id);
+            if let Some(ambiente) = c.ambiente {
+                referencia(d, o, "ambiente", ambiente)?;
+            }
+            referencias(d, o, "etiquetas_visiveis", &c.etiquetas_visiveis)?;
+            let cam = &c.camera;
+            finitos(o, "camera.posicao", &cam.posicao)?;
+            finitos(o, "camera.alvo", &cam.alvo)?;
+            finitos(o, "camera.cima", &cam.cima)?;
+            let projecao = match cam.projecao {
+                crate::apresentacao::Projecao::Perspectiva { campo_de_visao } => campo_de_visao,
+                crate::apresentacao::Projecao::Ortogonal { altura } => altura,
+            };
+            finito(o, "camera.projecao", projecao)?;
+        }
+        Ok(())
+    }
+
+    fn avisos(&self) -> R {
+        let d = self.d;
+        for (id, a) in d.avisos_aceitos.iter() {
+            let o = IdQualquer::de(id);
+            for (i, r) in a.objetos.iter().enumerate() {
+                let campo = format!("objetos[{i}]");
+                match *r {
+                    crate::aviso::RefObjeto::Chapa(c) => referencia(d, o, &campo, c)?,
+                    crate::aviso::RefObjeto::Ferragem(f) => referencia(d, o, &campo, f)?,
+                    crate::aviso::RefObjeto::Movel(m) => referencia(d, o, &campo, m)?,
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Chapa ou ferragem com chave (gerada pela receita) só em móvel que tem receita.
+fn gerada_em_movel_com_receita(d: &Dados, o: IdQualquer, gerada: bool, movel: Id<Movel>) -> R {
+    if gerada && d.moveis.obter(movel).is_some_and(|m| m.receita.is_none()) {
+        Err(Erro::GeradaEmMovelLivre { objeto: o, movel })
+    } else {
+        Ok(())
+    }
+}
+
+fn base(o: IdQualquer, campo: &str, b: &Base) -> R {
+    match *b {
+        Base::Pes {
+            altura,
+            recuo_rodape,
+        } => {
+            nao_negativa(o, &format!("{campo}.altura"), altura)?;
+            nao_negativa(o, &format!("{campo}.recuo_rodape"), recuo_rodape)
+        }
+        Base::Rodape { altura, recuo } => {
+            nao_negativa(o, &format!("{campo}.altura"), altura)?;
+            nao_negativa(o, &format!("{campo}.recuo"), recuo)
+        }
+        Base::Chao | Base::Suspenso => Ok(()),
+    }
+}

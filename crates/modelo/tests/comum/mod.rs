@@ -1,0 +1,626 @@
+//! Projeto de exemplo com pelo menos um objeto em cada tabela, com identificadores fixos.
+#![allow(dead_code)]
+
+pub mod completo;
+
+use std::collections::BTreeMap;
+
+use modelo::*;
+
+/// Códigos externos de exemplo: um sistema só.
+pub fn codigos(sistema: &str, codigo: &str) -> BTreeMap<String, String> {
+    [(sistema.to_owned(), codigo.to_owned())].into()
+}
+
+/// Identificador determinístico.
+pub fn id<T>(n: u128) -> Id<T> {
+    Id::de_uuid(Uuid::from_u128(n))
+}
+
+/// Medida em mm (aceita decimais).
+pub fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).expect("medida de teste")
+}
+
+pub const ETIQUETA: u128 = 1;
+pub const TEXTURA: u128 = 2;
+pub const MALHA_GLB: u128 = 3;
+pub const MDF15: u128 = 10;
+pub const MDF6: u128 = 11;
+pub const FITA: u128 = 12;
+pub const COLA: u128 = 13;
+pub const MDF18: u128 = 14;
+pub const MINIFIX: u128 = 20;
+pub const CAVILHA: u128 = 21;
+pub const PARAFUSO: u128 = 22;
+pub const DOBRADICA: u128 = 23;
+pub const CORREDICA: u128 = 24;
+pub const SUPORTE: u128 = 25;
+pub const PUXADOR: u128 = 26;
+pub const COZINHA: u128 = 30;
+pub const PAREDE: u128 = 31;
+pub const JANELA: u128 = 32;
+pub const BALCAO: u128 = 40;
+pub const LATERAL: u128 = 41;
+pub const PORTA: u128 = 42;
+pub const NICHO: u128 = 43;
+pub const DOBRADICA_APLICADA: u128 = 50;
+pub const OBJ_MALHA: u128 = 60;
+pub const PLANTA: u128 = 70;
+pub const FOLHA: u128 = 71;
+pub const CENA: u128 = 80;
+pub const AVISO: u128 = 90;
+
+pub fn etiqueta() -> Etiqueta {
+    Etiqueta {
+        nome: "Marcenaria".into(),
+        cor: [200, 120, 40],
+        visivel: true,
+    }
+}
+
+pub fn material_chapa(nome: &str, codigo: &str, espessura: f64) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 3,
+        codigos_externos: codigos("marcenaria_app", &format!("MA-{codigo}")),
+        tipo: TipoMaterial::Chapa {
+            espessura: mm(espessura),
+            comprimento: mm(2750.0),
+            largura: mm(1850.0),
+            tem_veio: false,
+            refilo: mm(10.0),
+        },
+        cor: Some([250, 250, 250]),
+        textura: None,
+    }
+}
+
+pub fn fita() -> Material {
+    Material {
+        nome: "Fita branca 22 x 1".into(),
+        codigo: "FT-BR-22".into(),
+        revisao: 1,
+        codigos_externos: BTreeMap::new(),
+        tipo: TipoMaterial::Fita {
+            largura: mm(22.0),
+            espessura: mm(1.0),
+            combina_com: Some("MDF-BR-15".into()),
+        },
+        cor: Some([250, 250, 250]),
+        textura: None,
+    }
+}
+
+pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 2,
+        tipo: nome.to_lowercase(),
+        unidade: "un".into(),
+        codigos_externos: [
+            ("marcenaria_app".to_owned(), format!("MA-{codigo}")),
+            ("erp".to_owned(), format!("ERP-{codigo}")),
+        ]
+        .into(),
+        regra,
+    }
+}
+
+pub fn ambiente() -> Ambiente {
+    Ambiente {
+        nome: "Cozinha".into(),
+        pe_direito: 2600.0,
+        ordem: 1,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn parede() -> Parede {
+    Parede {
+        ambiente: id(COZINHA),
+        inicio: PontoPlanta::novo(0.0, 0.0),
+        fim: PontoPlanta::novo(3200.5, 0.0),
+        espessura: 150.0,
+        altura: 2600.0,
+        lado_referencia: LadoReferencia::Esquerdo,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn janela() -> Abertura {
+    Abertura {
+        parede: id(PAREDE),
+        tipo: TipoAbertura::Janela,
+        posicao: 1200.0,
+        largura: 1000.0,
+        altura: 1100.0,
+        peitoril: 1100.0,
+        sentido: Some(SentidoAbertura {
+            dobradica: LadoPorta::Direita,
+            abre_para_referencia: true,
+        }),
+        etiquetas: vec![],
+    }
+}
+
+pub fn receita() -> Receita {
+    let padrao = PadraoConstrutivo {
+        itens: ItensPadrao {
+            minifix: Some(id(MINIFIX)),
+            cavilha: Some(id(CAVILHA)),
+            parafuso: Some(id(PARAFUSO)),
+            suporte_prateleira: Some(id(SUPORTE)),
+        },
+        ..PadraoConstrutivo::default()
+    };
+    Receita {
+        motor: 1,
+        caixa: Caixa {
+            largura: mm(1200.0),
+            altura: mm(720.0),
+            profundidade: mm(560.0),
+            material_caixa: id(MDF15),
+            material_fundo: id(MDF6),
+            material_frente: id(MDF18),
+            material_fita_caixa: Some(id(FITA)),
+            material_fita_frente: Some(id(FITA)),
+            tampo: Tampo::Travessas { largura: mm(80.0) },
+            base: Base::Pes {
+                altura: mm(100.0),
+                recuo_rodape: mm(50.0),
+            },
+            lateral_a_vista: [false, true],
+        },
+        interior: Vao {
+            no: 0,
+            conteudo: Conteudo::Dividido {
+                sentido: Sentido::Vertical,
+                partes: vec![
+                    Parte::nova(
+                        Tamanho::Fixo(mm(400.0)),
+                        Vao {
+                            no: 1,
+                            conteudo: Conteudo::Livre(vec![Item::Gaveteiro {
+                                no: 3,
+                                frentes: vec![
+                                    Tamanho::Fixo(mm(140.0)),
+                                    Tamanho::Fixo(mm(140.0)),
+                                    Tamanho::Proporcao(1),
+                                ],
+                                corredica: id(CORREDICA),
+                                puxador: Some(id(PUXADOR)),
+                            }]),
+                        },
+                    ),
+                    Parte::nova(
+                        Tamanho::Proporcao(1),
+                        Vao {
+                            no: 2,
+                            conteudo: Conteudo::Livre(vec![
+                                Item::PrateleirasRegulaveis {
+                                    no: 4,
+                                    quantidade: 1,
+                                    recuo: mm(20.0),
+                                },
+                                Item::PrateleiraFixa {
+                                    no: 6,
+                                    altura: Tamanho::Fixo(mm(300.5)),
+                                },
+                            ]),
+                        },
+                    ),
+                ],
+            },
+        },
+        frentes: vec![Frente {
+            no: 5,
+            cobre: vec![2],
+            tipo: TipoFrente::ParDePortas,
+            sobreposicao: Sobreposicao::Total,
+            dobradica: Some(id(DOBRADICA)),
+            puxador: Some(id(PUXADOR)),
+        }],
+        padrao,
+        proximo_no: 7,
+    }
+}
+
+pub fn chave_porta() -> Chave {
+    Chave::nova(5, Papel::Porta, 0)
+}
+
+/// A primeira dobradiça da porta: une a lateral esquerda (calço) à porta (caneco).
+pub fn chave_dobradica() -> ChaveFerragem {
+    ChaveFerragem::juncao(
+        TipoFerragem::Dobradica,
+        Chave::nova(0, Papel::LateralEsquerda, 0),
+        chave_porta(),
+        0,
+    )
+}
+
+pub fn ajustes() -> Vec<Ajuste> {
+    let porta = || Alvo::Chapa(chave_porta());
+    let ferragem = || Alvo::Ferragem(chave_dobradica());
+    vec![
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Material(id(MDF18)),
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Veio(Veio::Comprimento),
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Fita {
+                borda: Borda::C1,
+                fita: Some(id(FITA)),
+            },
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Medida {
+                campo: Campo::Comprimento,
+                valor: Valor::Somar(mm(20.0)),
+            },
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Medida {
+                campo: Campo::Largura,
+                valor: Valor::Fixar(mm(396.5)),
+            },
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Deslocar {
+                dx: mm(-1.5),
+                dy: mm(0.0),
+                dz: mm(2.0),
+            },
+        },
+        Ajuste {
+            alvo: Alvo::Chapa(Chave::nova(4, Papel::PrateleiraRegulavel, 2)),
+            mudanca: Mudanca::Suprimir,
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::UsinagemExtra(Usinagem::Furo {
+                face: Face::Principal,
+                x: mm(50.0),
+                y: mm(50.0),
+                diametro: mm(5.0),
+                profundidade: mm(18.0),
+                passante: true,
+                escareado: false,
+                origem: OrigemUsinagem::Manual,
+            }),
+        },
+        Ajuste {
+            alvo: ferragem(),
+            mudanca: Mudanca::TrocarItem(id(DOBRADICA)),
+        },
+        Ajuste {
+            alvo: ferragem(),
+            mudanca: Mudanca::Reposicionar(mm(150.0)),
+        },
+        Ajuste {
+            alvo: porta(),
+            mudanca: Mudanca::Nota("cliente pediu porta mais alta".into()),
+        },
+    ]
+}
+
+pub fn movel() -> Movel {
+    Movel {
+        ambiente: id(COZINHA),
+        nome: "Balcão pia".into(),
+        posicao: Transformacao::rotacao_z(90.0).com_translacao(500.0, 75.0, 0.0),
+        receita: Some(receita()),
+        ajustes: ajustes(),
+        encostado_em: Some(id(PAREDE)),
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn lateral() -> Chapa {
+    Chapa {
+        movel: id(BALCAO),
+        nome: None,
+        origem: Origem::Gerada {
+            chave: Chave::nova(0, Papel::LateralEsquerda, 0),
+        },
+        papel: Papel::LateralEsquerda,
+        comprimento: mm(720.0),
+        largura: mm(560.0),
+        espessura: mm(15.0),
+        material: id(MDF15),
+        veio: Veio::Indiferente,
+        fitas: Fitas {
+            c1: None,
+            c2: Some(id(FITA)),
+            l1: None,
+            l2: None,
+        },
+        usinagens: vec![
+            Usinagem::Furo {
+                face: Face::Principal,
+                x: mm(100.0),
+                y: mm(523.0),
+                diametro: mm(5.0),
+                profundidade: mm(12.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Ferragem(id(DOBRADICA_APLICADA)),
+            },
+            Usinagem::Rasgo {
+                face: Face::Principal,
+                de: Ponto2::novo(mm(0.0), mm(18.0)),
+                ate: Ponto2::novo(mm(720.0), mm(18.0)),
+                largura: mm(6.5),
+                profundidade: mm(8.0),
+                origem: OrigemUsinagem::Receita,
+            },
+            Usinagem::Furo {
+                face: Face::L1,
+                x: mm(50.0),
+                y: mm(7.5),
+                diametro: mm(8.0),
+                profundidade: mm(20.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Manual,
+            },
+        ],
+        posicao: Transformacao::rotacao_z(0.0),
+        etiquetas: vec![],
+    }
+}
+
+pub fn porta() -> Chapa {
+    Chapa {
+        movel: id(BALCAO),
+        nome: Some("Porta esquerda".into()),
+        origem: Origem::Gerada {
+            chave: chave_porta(),
+        },
+        papel: Papel::Porta,
+        comprimento: mm(716.5),
+        largura: mm(396.5),
+        espessura: mm(18.0),
+        material: id(MDF18),
+        veio: Veio::Comprimento,
+        fitas: Fitas::todas(Some(id(FITA))),
+        usinagens: vec![Usinagem::Rebaixo {
+            face: Face::Verso,
+            contorno: vec![
+                Ponto2::novo(mm(10.0), mm(10.0)),
+                Ponto2::novo(mm(60.0), mm(10.0)),
+                Ponto2::novo(mm(60.0), mm(40.0)),
+            ],
+            profundidade: mm(3.0),
+            origem: OrigemUsinagem::Manual,
+        }],
+        posicao: Transformacao::translacao(0.0, -18.0, 101.5),
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn nicho() -> Chapa {
+    Chapa {
+        movel: id(BALCAO),
+        nome: Some("Nicho".into()),
+        origem: Origem::Manual,
+        papel: Papel::Outro("Nicho".into()),
+        comprimento: mm(300.0),
+        largura: mm(300.0),
+        espessura: mm(15.0),
+        material: id(MDF15),
+        veio: Veio::Largura,
+        fitas: Fitas::default(),
+        usinagens: vec![Usinagem::Recorte {
+            contorno: vec![
+                Ponto2::novo(mm(100.0), mm(100.0)),
+                Ponto2::novo(mm(200.0), mm(100.0)),
+                Ponto2::novo(mm(200.0), mm(200.0)),
+                Ponto2::novo(mm(100.0), mm(200.0)),
+            ],
+            origem: OrigemUsinagem::Manual,
+        }],
+        posicao: Transformacao::translacao(1300.0, 0.0, 0.0),
+        etiquetas: vec![],
+    }
+}
+
+pub fn dobradica_aplicada() -> FerragemAplicada {
+    FerragemAplicada {
+        movel: id(BALCAO),
+        item: id(DOBRADICA),
+        origem: Origem::Gerada {
+            chave: chave_dobradica(),
+        },
+        chapas: vec![id(LATERAL), id(PORTA)],
+        posicao: mm(100.0),
+        afastamento: Some(mm(22.5)),
+        comprimento_nominal: None,
+        etiquetas: vec![],
+    }
+}
+
+pub fn objeto_malha() -> ObjetoMalha {
+    ObjetoMalha {
+        ambiente: id(COZINHA),
+        recurso: id(MALHA_GLB),
+        nome: "Geladeira".into(),
+        posicao: Transformacao::translacao(2000.0, 300.0, 0.0),
+        dicas: Some(DicasChapa {
+            comprimento: 700.0,
+            largura: 600.0,
+            espessura: 18.0,
+            material: Some("MDF Branco".into()),
+            eixo_espessura: Eixo::Z,
+        }),
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn cena() -> Cena {
+    Cena {
+        nome: "Vista da pia".into(),
+        camera: Camera {
+            posicao: [1500.0, -2500.0, 1600.0],
+            alvo: [1500.0, 0.0, 900.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 50.0,
+            },
+        },
+        ambiente: Some(id(COZINHA)),
+        etiquetas_visiveis: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn aviso() -> AvisoAceito {
+    AvisoAceito {
+        codigo: "FURO_PERTO_DA_BORDA".into(),
+        objetos: vec![
+            RefObjeto::Chapa(id(LATERAL)),
+            RefObjeto::Ferragem(id(DOBRADICA_APLICADA)),
+            RefObjeto::Movel(id(BALCAO)),
+        ],
+        impressao: u64::MAX - 5,
+    }
+}
+
+/// O projeto de exemplo, montado por uma transação.
+pub fn exemplo() -> Projeto {
+    let mut p = Projeto::novo("Apartamento 101");
+    p.transacao("montar exemplo", |tx| {
+        tx.alterar_meta(|m| {
+            m.cliente = Some("Cliente de exemplo".into());
+            m.codigos_externos = codigos("marcenaria_app", "PRJ-0001");
+        });
+        tx.inserir_com_id(id(ETIQUETA), etiqueta())?;
+        tx.inserir_com_id(
+            id(TEXTURA),
+            Recurso {
+                hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+                extensao: "png".into(),
+                nome_original: "carvalho.png".into(),
+            },
+        )?;
+        tx.inserir_com_id(
+            id(MALHA_GLB),
+            Recurso {
+                hash: "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752".into(),
+                extensao: "glb".into(),
+                nome_original: "geladeira.skp".into(),
+            },
+        )?;
+        tx.inserir_com_id(
+            id(MDF15),
+            material_chapa("MDF Branco 15", "MDF-BR-15", 15.0),
+        )?;
+        tx.inserir_com_id(id(MDF6), material_chapa("MDF Branco 6", "MDF-BR-6", 6.0))?;
+        tx.inserir_com_id(id(FITA), fita())?;
+        tx.inserir_com_id(
+            id(COLA),
+            Material {
+                nome: "Cola PVA".into(),
+                codigo: "COLA".into(),
+                revisao: 1,
+                codigos_externos: BTreeMap::new(),
+                tipo: TipoMaterial::Outro,
+                cor: None,
+                textura: None,
+            },
+        )?;
+        let mut mdf18 = material_chapa("MDF Carvalho 18", "MDF-CV-18", 18.0);
+        mdf18.textura = Some(id(TEXTURA));
+        if let TipoMaterial::Chapa { tem_veio, .. } = &mut mdf18.tipo {
+            *tem_veio = true;
+        }
+        tx.inserir_com_id(id(MDF18), mdf18)?;
+        tx.inserir_com_id(
+            id(MINIFIX),
+            item("Minifix 15", "MFX15", RegraFuracao::minifix()),
+        )?;
+        tx.inserir_com_id(
+            id(CAVILHA),
+            item("Cavilha 8x30", "CAV830", RegraFuracao::cavilha()),
+        )?;
+        tx.inserir_com_id(
+            id(PARAFUSO),
+            item(
+                "Parafuso de montagem",
+                "PM",
+                RegraFuracao::parafuso_montagem(),
+            ),
+        )?;
+        tx.inserir_com_id(
+            id(DOBRADICA),
+            item("Dobradiça 35", "DOB35", RegraFuracao::dobradica_caneco()),
+        )?;
+        tx.inserir_com_id(
+            id(CORREDICA),
+            item(
+                "Corrediça 450",
+                "COR450",
+                RegraFuracao::corredica_telescopica(),
+            ),
+        )?;
+        tx.inserir_com_id(
+            id(SUPORTE),
+            item(
+                "Suporte de prateleira",
+                "SUP5",
+                RegraFuracao::suporte_prateleira(),
+            ),
+        )?;
+        tx.inserir_com_id(
+            id(PUXADOR),
+            item("Puxador 128", "PX128", RegraFuracao::puxador()),
+        )?;
+        tx.inserir_com_id(id(COZINHA), ambiente())?;
+        tx.inserir_com_id(id(PAREDE), parede())?;
+        tx.inserir_com_id(id(JANELA), janela())?;
+        tx.inserir_com_id(id(BALCAO), movel())?;
+        tx.inserir_com_id(id(LATERAL), lateral())?;
+        tx.inserir_com_id(id(PORTA), porta())?;
+        tx.inserir_com_id(id(NICHO), nicho())?;
+        tx.inserir_com_id(id(DOBRADICA_APLICADA), dobradica_aplicada())?;
+        tx.inserir_com_id(id(OBJ_MALHA), objeto_malha())?;
+        tx.inserir_com_id(
+            id(PLANTA),
+            Desenho2D {
+                dono: DonoDesenho::Ambiente {
+                    ambiente: id(COZINHA),
+                },
+                nome: "Planta da cozinha".into(),
+                conteudo: String::new(),
+            },
+        )?;
+        tx.inserir_com_id(
+            id(FOLHA),
+            Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "Folha A3".into(),
+                conteudo: "{\"reservado\":true}".into(),
+            },
+        )?;
+        tx.inserir_com_id(id(CENA), cena())?;
+        tx.inserir_com_id(id(AVISO), aviso())?;
+        Ok(())
+    })
+    .expect("o exemplo é válido");
+    p
+}
+
+/// Serialização compacta (para comparar estados byte a byte).
+pub fn json(p: &Projeto) -> String {
+    serde_json::to_string(p).expect("serializa")
+}

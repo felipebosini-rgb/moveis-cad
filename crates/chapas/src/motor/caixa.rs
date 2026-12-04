@@ -1,0 +1,223 @@
+//! A caixa: laterais inteiras, base e tampo (ou travessas) entre elas, fundo e rodapé.
+//!
+//! - Laterais: altura da caixa × profundidade das peças da caixa, do chão da caixa (`zb`) ao
+//!   topo.
+//! - Base: entre as laterais, embaixo. Tampo inteiro ou travessas (frontal e traseira, com a
+//!   largura da receita) entre as laterais, em cima; sem tampo, nada.
+//! - Fundo em rasgo: centrado no rasgo (largura = espessura do fundo + folga, a `recuo` da
+//!   traseira), cresce para entrar no rasgo das laterais, da base e do tampo (ou da travessa
+//!   traseira) a profundidade do rasgo menos a `folga_profundidade` do rasgo (padrão). Sem tampo, o fundo vai
+//!   até o topo das laterais. Fundo sobreposto: atrás de tudo, do tamanho da caixa, e as peças
+//!   da caixa ficam mais rasas na espessura do fundo.
+//! - Rodapé: com pés, rodapé de encaixe a `recuo_rodape` (dos pés) da frente; com rodapé
+//!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes,
+//!   fita das frentes nas bordas de `padrao.fita.rodape`.
+//! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
+//!   fica fora do MVP e não é gerado.
+
+use modelo::{Base, Chave, Fundo, Medida, Papel, Tampo};
+
+use crate::geometria::{Aabb, Eixo};
+use crate::medidas::{arredondar, mm};
+use crate::motor::construcao::{Construcao, Fita};
+use crate::motor::intencao::Intencao;
+use crate::motor::interior::{Limite, VaoGeo};
+use crate::motor::orientacoes as ori;
+use crate::pendencia::CodigoPendencia;
+
+impl Construcao<'_> {
+    /// Gera as peças da caixa e devolve o vão interno da raiz (ou `None` se a caixa não tiver
+    /// vão interno).
+    pub(crate) fn caixa(&mut self) -> Option<VaoGeo> {
+        let r = self.receita;
+        let cx = &r.caixa;
+        let pd = &r.padrao;
+        let m = self.m;
+        let raiz = r.interior.no;
+        let k = |papel: Papel| Chave::nova(raiz, papel, 0);
+        let fita = cx.material_fita_caixa;
+        let (z0, z1) = (m.zb, m.zb + m.a);
+        let (l, e, pc) = (m.l, m.e, m.pc);
+        let mat = cx.material_caixa;
+        let fita_lateral = |vista: bool| {
+            Fita::Regra(
+                if vista {
+                    pd.fita.lateral_a_vista
+                } else {
+                    pd.fita.caixa
+                },
+                fita,
+            )
+        };
+        let y_caixa = (mm(0), pc);
+
+        let le = self.nova_peca(
+            k(Papel::LateralEsquerda),
+            mat,
+            Aabb::de_faixas((mm(0), e), y_caixa, (z0, z1)),
+            ori::LATERAL_ESQUERDA,
+            fita_lateral(cx.lateral_a_vista[0]),
+            Eixo::Z,
+        );
+        let ld = self.nova_peca(
+            k(Papel::LateralDireita),
+            mat,
+            Aabb::de_faixas((l - e, l), y_caixa, (z0, z1)),
+            ori::LATERAL_DIREITA,
+            fita_lateral(cx.lateral_a_vista[1]),
+            Eixo::Z,
+        );
+        let laterais: Vec<Chave> = [
+            (le, k(Papel::LateralEsquerda)),
+            (ld, k(Papel::LateralDireita)),
+        ]
+        .into_iter()
+        .filter(|(ok, _)| *ok)
+        .map(|(_, c)| c)
+        .collect();
+
+        let entre = (e, l - e);
+        let deitada = |s: &mut Self, papel: Papel, y: (_, _), z: (_, _)| {
+            let chave = k(papel);
+            let ok = s.nova_peca(
+                chave.clone(),
+                mat,
+                Aabb::de_faixas(entre, y, z),
+                ori::DEITADA,
+                Fita::Regra(pd.fita.caixa, fita),
+                Eixo::X,
+            );
+            if ok {
+                for a in &laterais {
+                    s.intencoes.push(Intencao::Juncao {
+                        a: a.clone(),
+                        b: chave.clone(),
+                    });
+                }
+            }
+            ok.then_some(chave)
+        };
+        let base = deitada(self, Papel::Base, y_caixa, (z0, z0 + e));
+        let mut cima = Vec::new();
+        let topo_interno = match cx.tampo {
+            Tampo::Inteiro => {
+                cima.extend(deitada(self, Papel::Tampo, y_caixa, (z1 - e, z1)));
+                z1 - e
+            }
+            Tampo::Travessas { largura } => {
+                let lt = crate::medidas::arredondar(largura);
+                cima.extend(deitada(
+                    self,
+                    Papel::TravessaFrontal,
+                    (mm(0), lt),
+                    (z1 - e, z1),
+                ));
+                cima.extend(deitada(
+                    self,
+                    Papel::TravessaTraseira,
+                    (pc - lt, pc),
+                    (z1 - e, z1),
+                ));
+                z1 - e
+            }
+            Tampo::Nenhum => z1,
+        };
+
+        self.fundo(z0, z1);
+        self.rodape();
+
+        let externo = |chapas: Vec<Chave>, referencia| Limite {
+            chapas,
+            externo: true,
+            referencia,
+        };
+        let lateral = |ok: bool, papel: Papel| if ok { vec![k(papel)] } else { vec![] };
+        Some(VaoGeo {
+            no: raiz,
+            x: (e, l - e),
+            y: (mm(0), m.yf),
+            z: (z0 + e, topo_interno),
+            esq: externo(lateral(le, Papel::LateralEsquerda), mm(0)),
+            dir: externo(lateral(ld, Papel::LateralDireita), l),
+            baixo: externo(base.into_iter().collect(), z0),
+            cima: externo(cima, z1),
+        })
+    }
+
+    fn fundo(&mut self, z0: Medida, z1: Medida) {
+        let r = self.receita;
+        let m = self.m;
+        let chave = Chave::nova(r.interior.no, Papel::Fundo, 0);
+        let mat = r.caixa.material_fundo;
+        let (l, e) = (m.l, m.e);
+        let caixa = match r.padrao.fundo {
+            Fundo::Rasgo {
+                profundidade,
+                folga_profundidade,
+                ..
+            } => {
+                let entra = (arredondar(profundidade) - arredondar(folga_profundidade)).max(mm(0));
+                let y = (m.yf, m.yf + m.ef);
+                let topo = match r.caixa.tampo {
+                    Tampo::Inteiro => z1 - e + entra,
+                    Tampo::Travessas { largura } => {
+                        let lt = crate::medidas::arredondar(largura);
+                        if m.pc - lt <= y.0 && y.1 <= m.pc {
+                            z1 - e + entra
+                        } else {
+                            self.pendencia(
+                                CodigoPendencia::ReceitaAdaptada,
+                                Some(chave.clone()),
+                                "a travessa traseira é estreita demais para receber o rasgo do \
+                                 fundo; o fundo para embaixo dela"
+                                    .into(),
+                            );
+                            z1 - e
+                        }
+                    }
+                    Tampo::Nenhum => z1,
+                };
+                Aabb::de_faixas((e - entra, l - e + entra), y, (z0 + e - entra, topo))
+            }
+            Fundo::Sobreposto => Aabb::de_faixas((mm(0), l), (m.p - m.ef, m.p), (z0, z1)),
+        };
+        if m.yf <= mm(0) {
+            self.pendencia(
+                CodigoPendencia::MedidaImpossivel,
+                Some(chave),
+                "a caixa é rasa demais para o fundo".into(),
+            );
+            return;
+        }
+        self.nova_peca(
+            chave,
+            mat,
+            caixa,
+            ori::PAINEL_FRONTAL,
+            Fita::Nenhuma,
+            Eixo::Z,
+        );
+    }
+
+    fn rodape(&mut self) {
+        let r = self.receita;
+        let m = self.m;
+        let recuo = match r.caixa.base {
+            Base::Pes { recuo_rodape, .. } => arredondar(recuo_rodape),
+            Base::Rodape { recuo, .. } => arredondar(recuo),
+            Base::Chao | Base::Suspenso => return,
+        };
+        if m.zb <= mm(0) {
+            return;
+        }
+        let chave = Chave::nova(r.interior.no, Papel::Rodape, 0);
+        self.nova_peca(
+            chave,
+            r.caixa.material_frente,
+            Aabb::de_faixas((mm(0), m.l), (recuo, recuo + m.efr), (mm(0), m.zb)),
+            ori::PAINEL_FRONTAL,
+            Fita::Painel(r.padrao.fita.rodape, r.caixa.material_fita_frente),
+            Eixo::X,
+        );
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "modelo"
+description = "Modelo do projeto: tipos, tabelas, transação, desfazer e validação."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+uuid.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true

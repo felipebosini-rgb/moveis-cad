@@ -1,0 +1,956 @@
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB012`, mais as `CH` do
+//! pacote `chapas`, num relatório só.
+//!
+//! | Código | O que confere | Nível |
+//! | --- | --- | --- |
+//! | FB001 | Peça menor que a mínima ou maior que a máxima do perfil | Erro |
+//! | FB002 | Peça maior que a chapa inteira menos o refilo | Erro |
+//! | FB003 | Espessura que o fornecedor não trabalha | Erro |
+//! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro |
+//! | FB005 | Profundidade maior que a máxima da máquina | Erro |
+//! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
+//! | FB007 | Material ou fita sem código externo para o sistema do perfil | Aviso |
+//! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
+//! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
+//! | FB010 | Móvel gerado por versão anterior do motor e não recalculado | Erro |
+//! | FB011 | Medida enviada com mais precisão que as casas decimais do perfil | Aviso |
+//! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
+//!
+//! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
+//! saídas, menos `FB009`, que bloqueia só as de usinagem (DXF e a furação marcada na
+//! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
+//!
+//! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
+//! a broca e a face da máquina não importam). Quando a medida enviada é a final, `FB001`
+//! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho usam o lado
+//! maior e o lado menor, sem considerar giro e sem veio (o veio é assunto de `CH001`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chapas::VERSAO_MOTOR;
+use modelo::{
+    Borda, Chapa, Face, Id, ItemFerragem, Material, Medida, Movel, OrigemUsinagem, Projeto,
+    RefObjeto, TipoMaterial, Usinagem,
+};
+
+use crate::peca::PecaFabricacao;
+use crate::perfil::{MedidaEnviada, Perfil, TamanhoPeca};
+
+/// Gravidade de uma verificação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Nivel {
+    /// Não pode ser aceito: bloqueia as saídas de [`Verificacao::bloqueia`].
+    Erro,
+    /// Pede ciência do usuário e fica registrado no resumo.
+    Aviso,
+    /// Só informa.
+    Informacao,
+}
+
+/// Conjunto de saídas, usado para dizer o que uma verificação bloqueia.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Saidas {
+    pub lista: bool,
+    pub orcamento: bool,
+    /// Etiquetas (texto, medidas, croqui).
+    pub etiquetas: bool,
+    /// Furação marcada na etiqueta (saída de usinagem; a etiqueta sem furos não depende dela).
+    pub furacao_na_etiqueta: bool,
+    pub dxf: bool,
+    pub plano: bool,
+}
+
+impl Saidas {
+    pub const NENHUMA: Saidas = Saidas {
+        lista: false,
+        orcamento: false,
+        etiquetas: false,
+        furacao_na_etiqueta: false,
+        dxf: false,
+        plano: false,
+    };
+
+    pub const TODAS: Saidas = Saidas {
+        lista: true,
+        orcamento: true,
+        etiquetas: true,
+        furacao_na_etiqueta: true,
+        dxf: true,
+        plano: true,
+    };
+
+    /// Só as saídas de usinagem: DXF e furação na etiqueta.
+    pub const SO_USINAGEM: Saidas = Saidas {
+        furacao_na_etiqueta: true,
+        dxf: true,
+        ..Saidas::NENHUMA
+    };
+
+    /// União: bloqueada em qualquer um dos dois.
+    pub const fn une(self, outra: Saidas) -> Saidas {
+        Saidas {
+            lista: self.lista || outra.lista,
+            orcamento: self.orcamento || outra.orcamento,
+            etiquetas: self.etiquetas || outra.etiquetas,
+            furacao_na_etiqueta: self.furacao_na_etiqueta || outra.furacao_na_etiqueta,
+            dxf: self.dxf || outra.dxf,
+            plano: self.plano || outra.plano,
+        }
+    }
+
+    pub const fn e_vazia(self) -> bool {
+        !(self.lista
+            || self.orcamento
+            || self.etiquetas
+            || self.furacao_na_etiqueta
+            || self.dxf
+            || self.plano)
+    }
+}
+
+/// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verificacao {
+    /// `FB001`..`FB012`, ou `CH001`.. para as do pacote `chapas`.
+    pub codigo: &'static str,
+    pub nivel: Nivel,
+    /// Diz o que está errado e o que fazer, com as medidas no texto.
+    pub mensagem: String,
+    /// Saídas que este achado bloqueia: todas para erro (menos `FB009`), nenhuma para aviso.
+    pub bloqueia: Saidas,
+    /// Chapa (peça) envolvida, para a interface selecionar ao clicar.
+    pub chapa: Option<Id<Chapa>>,
+    pub movel: Option<Id<Movel>>,
+    /// Item de ferragem do catálogo envolvido.
+    pub ferragem: Option<Id<ItemFerragem>>,
+    /// Número da peça (`A-03-12`), quando há uma peça.
+    pub numero_peca: Option<String>,
+    /// Só para as `CH`: o usuário já deu ciência neste aviso.
+    pub aceito: bool,
+}
+
+impl Verificacao {
+    fn nova(codigo: &'static str, nivel: Nivel, mensagem: String) -> Self {
+        Verificacao {
+            codigo,
+            nivel,
+            mensagem,
+            bloqueia: if nivel == Nivel::Erro {
+                Saidas::TODAS
+            } else {
+                Saidas::NENHUMA
+            },
+            chapa: None,
+            movel: None,
+            ferragem: None,
+            numero_peca: None,
+            aceito: false,
+        }
+    }
+
+    fn da_peca(mut self, peca: &PecaFabricacao) -> Self {
+        self.chapa = Some(peca.chapa);
+        self.movel = Some(peca.movel);
+        self.numero_peca = Some(peca.numero.clone());
+        self
+    }
+
+    fn bloqueando(mut self, saidas: Saidas) -> Self {
+        self.bloqueia = saidas;
+        self
+    }
+}
+
+/// O que o conjunto de verificações bloqueia: a união do `bloqueia` de cada erro.
+pub fn saidas_bloqueadas(verificacoes: &[Verificacao]) -> Saidas {
+    verificacoes
+        .iter()
+        .filter(|v| v.nivel == Nivel::Erro)
+        .fold(Saidas::NENHUMA, |acc, v| acc.une(v.bloqueia))
+}
+
+/// Roda as verificações `CH` do pacote `chapas` e as converte para o relatório de fabricação:
+/// erro bloqueia todas as saídas.
+pub fn verificar_chapas(projeto: &Projeto) -> Vec<Verificacao> {
+    chapas::verificar(projeto)
+        .into_iter()
+        .map(|a| {
+            let nivel = match a.nivel {
+                chapas::verificacao::Nivel::Erro => Nivel::Erro,
+                chapas::verificacao::Nivel::Aviso => Nivel::Aviso,
+                chapas::verificacao::Nivel::Informacao => Nivel::Informacao,
+            };
+            let chapa = a.objetos.iter().find_map(|o| match o {
+                RefObjeto::Chapa(id) => Some(*id),
+                _ => None,
+            });
+            let mut v = Verificacao::nova(a.codigo.as_str(), nivel, a.mensagem);
+            v.chapa = chapa;
+            v.movel = a.movel;
+            v.aceito = a.aceito;
+            v
+        })
+        .collect()
+}
+
+fn mm(m: Medida) -> String {
+    format!("{} mm", m.mm())
+}
+
+fn lados(a: Medida, b: Medida) -> (Medida, Medida) {
+    (a.max(b), a.min(b))
+}
+
+fn nome_borda(borda: Borda) -> &'static str {
+    match borda {
+        Borda::C1 => "C1",
+        Borda::C2 => "C2",
+        Borda::L1 => "L1",
+        Borda::L2 => "L2",
+    }
+}
+
+fn nome_face(face: Face) -> &'static str {
+    match face {
+        Face::Principal => "principal",
+        Face::Verso => "verso",
+        Face::C1 => "borda C1",
+        Face::C2 => "borda C2",
+        Face::L1 => "borda L1",
+        Face::L2 => "borda L2",
+    }
+}
+
+/// Medidas (comprimento, largura) que o perfil envia para a peça.
+fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) {
+    match perfil.medidas.medida_enviada {
+        MedidaEnviada::Final => (peca.comprimento_final, peca.largura_final),
+        MedidaEnviada::Corte => (peca.comprimento_corte, peca.largura_corte),
+    }
+}
+
+/// Roda as verificações `FB001`..`FB012` do perfil sobre as peças e o projeto. A saída é
+/// determinística: por código e, dentro do código, na ordem das peças.
+pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
+    let mut v = Vec::new();
+    fb001(perfil, pecas, &mut v);
+    fb002(projeto, pecas, &mut v);
+    fb003(perfil, pecas, &mut v);
+    let usina = perfil.identificacao.saidas.dxf || perfil.identificacao.saidas.etiquetas;
+    if usina {
+        fb004(perfil, pecas, &mut v);
+        fb005(perfil, pecas, &mut v);
+        fb006(perfil, pecas, &mut v);
+    }
+    fb007(projeto, perfil, pecas, &mut v);
+    fb008(pecas, &mut v);
+    fb009(projeto, pecas, &mut v);
+    fb010(projeto, &mut v);
+    fb011(perfil, pecas, &mut v);
+    fb012(pecas, &mut v);
+    v
+}
+
+fn fb001(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let m = &perfil.medidas;
+    for p in pecas {
+        let (c, l) = medidas_enviadas(p, perfil);
+        let (maior, menor) = lados(c, l);
+        let fora = |limite: TamanhoPeca| limite.lados_ordenados();
+        if let Some(min) = m.peca_minima {
+            let (lmaior, lmenor) = fora(min);
+            if maior < lmaior || menor < lmenor {
+                v.push(
+                    Verificacao::nova(
+                        "FB001",
+                        Nivel::Erro,
+                        format!(
+                            "A peça {} ({}) mede {} x {}, menor que a mínima do perfil ({} x {}). Aumente a peça ou use outro perfil.",
+                            p.numero, p.nome, mm(c), mm(l), mm(lmaior), mm(lmenor)
+                        ),
+                    )
+                    .da_peca(p),
+                );
+            }
+        }
+        if let Some(max) = m.peca_maxima {
+            let (lmaior, lmenor) = fora(max);
+            if maior > lmaior || menor > lmenor {
+                v.push(
+                    Verificacao::nova(
+                        "FB001",
+                        Nivel::Erro,
+                        format!(
+                            "A peça {} ({}) mede {} x {}, maior que a máxima do perfil ({} x {}). Divida a peça ou use outro perfil.",
+                            p.numero, p.nome, mm(c), mm(l), mm(lmaior), mm(lmenor)
+                        ),
+                    )
+                    .da_peca(p),
+                );
+            }
+        }
+    }
+}
+
+fn fb002(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let Some(TipoMaterial::Chapa {
+            comprimento,
+            largura,
+            refilo,
+            ..
+        }) = projeto.materiais().obter(p.material).map(|m| &m.tipo)
+        else {
+            continue;
+        };
+        let util_c = *comprimento - *refilo - *refilo;
+        let util_l = *largura - *refilo - *refilo;
+        let (u_maior, u_menor) = lados(util_c, util_l);
+        let (maior, menor) = lados(p.comprimento_corte, p.largura_corte);
+        if maior > u_maior || menor > u_menor {
+            v.push(
+                Verificacao::nova(
+                    "FB002",
+                    Nivel::Erro,
+                    format!(
+                        "A peça {} ({}) mede {} x {} de corte e não cabe na chapa inteira de {} x {} (área útil {} x {}, descontado o refilo de {}). Divida a peça.",
+                        p.numero, p.nome, mm(p.comprimento_corte), mm(p.largura_corte),
+                        mm(*comprimento), mm(*largura), mm(u_maior), mm(u_menor), mm(*refilo)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+fn fb003(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let aceitas = &perfil.medidas.espessuras_aceitas;
+    if aceitas.is_empty() {
+        return;
+    }
+    for p in pecas {
+        if !aceitas.contains(&p.espessura) {
+            let lista: Vec<String> = aceitas.iter().map(|e| mm(*e)).collect();
+            v.push(
+                Verificacao::nova(
+                    "FB003",
+                    Nivel::Erro,
+                    format!(
+                        "A peça {} ({}) tem {} de espessura e o perfil só trabalha com {}. Troque o material ou use outro perfil.",
+                        p.numero, p.nome, mm(p.espessura), lista.join(", ")
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+fn fb004(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let brocas = &perfil.usinagem.brocas;
+    if brocas.is_empty() {
+        return;
+    }
+    for p in pecas {
+        let fora: BTreeSet<Medida> = p
+            .usinagens
+            .iter()
+            .filter_map(|u| match u {
+                Usinagem::Furo { diametro, .. } if !brocas.contains(diametro) => Some(*diametro),
+                _ => None,
+            })
+            .collect();
+        if fora.is_empty() {
+            continue;
+        }
+        let lista: Vec<String> = fora.iter().map(|d| mm(*d)).collect();
+        let brocas_txt: Vec<String> = brocas.iter().map(|d| mm(*d)).collect();
+        v.push(
+            Verificacao::nova(
+                "FB004",
+                Nivel::Erro,
+                format!(
+                    "A peça {} ({}) tem furo de {}, que não é broca do perfil (brocas: {}). Troque a ferragem ou o perfil.",
+                    p.numero, p.nome, lista.join(", "), brocas_txt.join(", ")
+                ),
+            )
+            .da_peca(p),
+        );
+    }
+}
+
+fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let Some(maxima) = perfil.usinagem.profundidade_maxima else {
+        return;
+    };
+    for p in pecas {
+        let maior = p
+            .usinagens
+            .iter()
+            .filter_map(|u| match u {
+                Usinagem::Furo {
+                    passante: false,
+                    profundidade,
+                    ..
+                }
+                | Usinagem::Rasgo { profundidade, .. }
+                | Usinagem::Rebaixo { profundidade, .. } => Some(*profundidade),
+                _ => None,
+            })
+            .max();
+        if let Some(prof) = maior
+            && prof > maxima
+        {
+            v.push(
+                Verificacao::nova(
+                    "FB005",
+                    Nivel::Erro,
+                    format!(
+                        "A peça {} ({}) tem usinagem de {} de profundidade; a máquina do perfil vai até {}.",
+                        p.numero, p.nome, mm(prof), mm(maxima)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let u = &perfil.usinagem;
+    for p in pecas {
+        let mut faces: BTreeSet<Face> = BTreeSet::new();
+        let mut operacoes = 0usize;
+        for op in &p.usinagens {
+            let Some(face) = op.face() else { continue };
+            let borda_recusada = matches!(op, Usinagem::Furo { .. })
+                && face.borda().is_some()
+                && !u.aceita_furo_de_borda;
+            if !u.faces_usinadas.contains(&face) || borda_recusada {
+                faces.insert(face);
+                operacoes += 1;
+            }
+        }
+        if operacoes == 0 {
+            continue;
+        }
+        let nomes: Vec<&str> = faces.iter().map(|f| nome_face(*f)).collect();
+        v.push(
+            Verificacao::nova(
+                "FB006",
+                Nivel::Aviso,
+                format!(
+                    "A peça {} ({}) tem {} usinagem(ns) em face que a máquina do perfil não faz ({}): vira operação de bancada, só na etiqueta.",
+                    p.numero, p.nome, operacoes, nomes.join(", ")
+                ),
+            )
+            .da_peca(p),
+        );
+    }
+}
+
+fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
+        return;
+    };
+    let mut usados: BTreeSet<Id<Material>> = BTreeSet::new();
+    for p in pecas {
+        usados.insert(p.material);
+        usados.extend(p.fitas.iter().map(|(_, f)| f.material));
+    }
+    for id in usados {
+        let Some(m) = projeto.materiais().obter(id) else {
+            continue;
+        };
+        if !m.codigos_externos.contains_key(sistema) {
+            let tipo = if m.e_fita() { "A fita" } else { "O material" };
+            v.push(Verificacao::nova(
+                "FB007",
+                Nivel::Aviso,
+                format!(
+                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    m.nome
+                ),
+            ));
+        }
+    }
+}
+
+fn fb008(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let estreitas: Vec<String> = p
+            .fitas
+            .iter()
+            .filter(|(_, f)| f.largura < p.espessura)
+            .map(|(b, f)| format!("{} ({})", nome_borda(b), mm(f.largura)))
+            .collect();
+        if !estreitas.is_empty() {
+            v.push(
+                Verificacao::nova(
+                    "FB008",
+                    Nivel::Erro,
+                    format!(
+                        "A peça {} ({}) tem {} de espessura e a fita nas bordas {} é mais estreita. Use fita da largura da chapa ou mais larga.",
+                        p.numero, p.nome, mm(p.espessura), estreitas.join(", ")
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    // item -> números das peças (sem repetir) que ele fura
+    let mut por_item: BTreeMap<Id<ItemFerragem>, Vec<&str>> = BTreeMap::new();
+    for p in pecas {
+        for u in &p.usinagens {
+            let OrigemUsinagem::Ferragem(id) = u.origem() else {
+                continue;
+            };
+            let Some(aplicada) = projeto.ferragens().obter(id) else {
+                continue;
+            };
+            let Some(item) = projeto.itens_ferragem().obter(aplicada.item) else {
+                continue;
+            };
+            if item.conferido_em.is_none() {
+                let numeros = por_item.entry(aplicada.item).or_default();
+                if !numeros.contains(&p.numero.as_str()) {
+                    numeros.push(p.numero.as_str());
+                }
+            }
+        }
+    }
+    for (id, numeros) in por_item {
+        let Some(item) = projeto.itens_ferragem().obter(id) else {
+            continue;
+        };
+        let mostrar: Vec<&str> = numeros.iter().take(4).copied().collect();
+        let resto = numeros.len().saturating_sub(mostrar.len());
+        let mut pecas_txt = mostrar.join(", ");
+        if resto > 0 {
+            pecas_txt.push_str(&format!(" e mais {resto}"));
+        }
+        let mut achado = Verificacao::nova(
+            "FB009",
+            Nivel::Erro,
+            format!(
+                "A regra de furação de \"{}\" não foi conferida com a ficha técnica e fura {} peça(s) ({pecas_txt}). Confira no cadastro da ferragem; enquanto isso o DXF e a furação na etiqueta ficam bloqueados (lista e orçamento saem).",
+                item.nome,
+                numeros.len()
+            ),
+        )
+        .bloqueando(Saidas::SO_USINAGEM);
+        achado.ferragem = Some(id);
+        v.push(achado);
+    }
+}
+
+fn fb010(projeto: &Projeto, v: &mut Vec<Verificacao>) {
+    for (id, movel) in projeto.moveis().iter() {
+        let Some(receita) = &movel.receita else {
+            continue;
+        };
+        if receita.motor != VERSAO_MOTOR {
+            let mut achado = Verificacao::nova(
+                "FB010",
+                Nivel::Erro,
+                format!(
+                    "O móvel \"{}\" foi gerado pela versão {} do motor e a atual é a {}. Recalcule o móvel antes de exportar.",
+                    movel.nome, receita.motor, VERSAO_MOTOR
+                ),
+            );
+            achado.movel = Some(id);
+            v.push(achado);
+        }
+    }
+}
+
+fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let (c, l) = medidas_enviadas(p, perfil);
+        let (rc, rl) = (perfil.arredondar(c), perfil.arredondar(l));
+        if rc != c || rl != l {
+            v.push(
+                Verificacao::nova(
+                    "FB011",
+                    Nivel::Aviso,
+                    format!(
+                        "A peça {} ({}) mede {} x {}, com mais casas que as {} do perfil: sai {} x {}.",
+                        p.numero, p.nome, mm(c), mm(l), perfil.medidas.casas_decimais, mm(rc), mm(rl)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let mut vistos: BTreeSet<Id<Movel>> = BTreeSet::new();
+    for p in pecas {
+        if p.numero_movel == 0 && vistos.insert(p.movel) {
+            let mut achado = Verificacao::nova(
+                "FB012",
+                Nivel::Erro,
+                format!(
+                    "O móvel \"{}\" ainda não tem número fixo e o número das peças ({}) não vale. Numere os móveis antes de exportar.",
+                    p.nome_movel, p.numero
+                ),
+            );
+            achado.movel = Some(p.movel);
+            v.push(achado);
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use modelo::{Conferencia, FerragemAplicada, Fitas, Origem};
+
+    use super::*;
+    use crate::peca::pecas_do_projeto;
+    use crate::perfil::perfis_de_fabrica;
+    use crate::testes_comuns::{Cena, cena, mm as med};
+
+    fn perfil() -> Perfil {
+        perfis_de_fabrica().remove(2)
+    }
+
+    fn rodar(c: &Cena, p: &Perfil) -> Vec<Verificacao> {
+        let pecas = pecas_do_projeto(&c.projeto, p);
+        verificar(&c.projeto, p, &pecas)
+    }
+
+    fn com_codigo<'a>(v: &'a [Verificacao], codigo: &str) -> Vec<&'a Verificacao> {
+        v.iter().filter(|x| x.codigo == codigo).collect()
+    }
+
+    fn peca_simples(c: &mut Cena, comp: f64, larg: f64, esp: f64) -> Id<Chapa> {
+        let chapa = c.chapa(1, comp, larg, esp, Fitas::default());
+        c.inserir(chapa)
+    }
+
+    fn lim(c: f64, l: f64) -> Option<TamanhoPeca> {
+        Some(TamanhoPeca {
+            comprimento: med(c),
+            largura: med(l),
+        })
+    }
+
+    #[test]
+    fn projeto_limpo_nao_dispara_nada() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        assert_eq!(rodar(&c, &perfil()), vec![]);
+    }
+
+    #[test]
+    fn fb001_minima_e_maxima() {
+        let mut c = cena();
+        peca_simples(&mut c, 80.0, 40.0, 18.0);
+        let mut p = perfil();
+        assert!(com_codigo(&rodar(&c, &p), "FB001").is_empty());
+        p.medidas.peca_minima = lim(100.0, 50.0);
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB001").len(), 1);
+        assert_eq!(r[0].nivel, Nivel::Erro);
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+        // Peça girada (40 x 80) vale o mesmo; uma que cabe não dispara.
+        p.medidas.peca_minima = lim(80.0, 40.0);
+        assert!(com_codigo(&rodar(&c, &p), "FB001").is_empty());
+        p.medidas.peca_minima = None;
+        p.medidas.peca_maxima = lim(70.0, 50.0);
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB001").len(), 1);
+        p.medidas.peca_maxima = lim(90.0, 50.0);
+        assert!(com_codigo(&rodar(&c, &p), "FB001").is_empty());
+    }
+
+    #[test]
+    fn fb002_peca_maior_que_a_chapa_util() {
+        let mut c = cena();
+        let id = peca_simples(&mut c, 2730.0, 500.0, 18.0);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB002").is_empty());
+        c.alterar_chapa(id, |ch| ch.comprimento = med(2731.0));
+        let r = rodar(&c, &perfil());
+        assert_eq!(com_codigo(&r, "FB002").len(), 1);
+        assert_eq!(com_codigo(&r, "FB002")[0].chapa, Some(id));
+    }
+
+    #[test]
+    fn fb003_espessura_nao_aceita() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        let mut p = perfil();
+        p.medidas.espessuras_aceitas = vec![med(18.0), med(15.0)];
+        assert!(com_codigo(&rodar(&c, &p), "FB003").is_empty());
+        p.medidas.espessuras_aceitas = vec![med(15.0)];
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB003").len(), 1);
+    }
+
+    #[test]
+    fn fb004_broca_fora_do_perfil() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![
+            Cena::furo(100.0, 100.0, 5.0, 10.0),
+            Cena::furo(200.0, 100.0, 8.0, 10.0),
+        ];
+        c.inserir(chapa);
+        let mut p = perfil();
+        p.usinagem.brocas = vec![med(8.0), med(35.0)];
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB004").len(), 1);
+        assert!(com_codigo(&r, "FB004")[0].mensagem.contains("5 mm"));
+        p.usinagem.brocas = vec![med(5.0), med(8.0)];
+        assert!(com_codigo(&rodar(&c, &p), "FB004").is_empty());
+        // Brocas vazias = qualquer diâmetro.
+        p.usinagem.brocas = vec![];
+        assert!(com_codigo(&rodar(&c, &p), "FB004").is_empty());
+        // Sem saída de usinagem ligada, a broca não importa.
+        p.usinagem.brocas = vec![med(35.0)];
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.etiquetas = false;
+        assert!(com_codigo(&rodar(&c, &p), "FB004").is_empty());
+    }
+
+    #[test]
+    fn fb005_profundidade_maxima() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![Cena::furo(100.0, 100.0, 8.0, 15.0)];
+        c.inserir(chapa);
+        let mut p = perfil();
+        p.usinagem.profundidade_maxima = Some(med(15.0));
+        assert!(com_codigo(&rodar(&c, &p), "FB005").is_empty());
+        p.usinagem.profundidade_maxima = Some(med(12.0));
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB005").len(), 1);
+        p.usinagem.profundidade_maxima = None;
+        assert!(com_codigo(&rodar(&c, &p), "FB005").is_empty());
+    }
+
+    #[test]
+    fn fb006_face_que_a_maquina_nao_usina() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![Usinagem::Furo {
+            face: Face::C1,
+            x: med(100.0),
+            y: med(9.0),
+            diametro: med(8.0),
+            profundidade: med(20.0),
+            passante: false,
+            escareado: false,
+            origem: OrigemUsinagem::Manual,
+        }];
+        c.inserir(chapa);
+        let mut p = perfil();
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB006").len(), 1);
+        assert_eq!(com_codigo(&r, "FB006")[0].nivel, Nivel::Aviso);
+        // Aviso nunca bloqueia.
+        assert_eq!(saidas_bloqueadas(&r), Saidas::NENHUMA);
+        // A máquina usina a borda, mas não faz furo horizontal: ainda avisa.
+        p.usinagem.faces_usinadas.push(Face::C1);
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB006").len(), 1);
+        p.usinagem.aceita_furo_de_borda = true;
+        assert!(com_codigo(&rodar(&c, &p), "FB006").is_empty());
+    }
+
+    #[test]
+    fn fb006_furo_de_face_nao_dispara() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![Cena::furo(100.0, 100.0, 8.0, 10.0)];
+        c.inserir(chapa);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB006").is_empty());
+    }
+
+    #[test]
+    fn fb007_codigo_externo() {
+        let mut c = cena();
+        let chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::todas(Some(c.fita1)));
+        c.inserir(chapa);
+        let mut p = perfil();
+        assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
+        p.identificacao.sistema_codigo_externo = Some("forn".into());
+        let r = rodar(&c, &p);
+        // Um para o material e um para a fita.
+        assert_eq!(com_codigo(&r, "FB007").len(), 2);
+        assert_eq!(saidas_bloqueadas(&r), Saidas::NENHUMA);
+        let (mdf, fita) = (c.mdf18, c.fita1);
+        c.projeto
+            .transacao("codigos", |tx| {
+                for id in [mdf, fita] {
+                    tx.alterar(id, |m: &mut Material| {
+                        m.codigos_externos.insert("forn".into(), "X1".into());
+                    })?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
+    }
+
+    #[test]
+    fn fb008_fita_mais_estreita_que_a_chapa() {
+        let mut c = cena();
+        let chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::todas(Some(c.fita_estreita)));
+        let id = c.inserir(chapa);
+        let r = rodar(&c, &perfil());
+        assert_eq!(com_codigo(&r, "FB008").len(), 1);
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+        let larga = c.fita1;
+        c.alterar_chapa(id, |ch| ch.fitas = Fitas::todas(Some(larga)));
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB008").is_empty());
+    }
+
+    fn ferragem_na_peca(c: &mut Cena) -> (Id<Chapa>, Id<FerragemAplicada>) {
+        let a = c.inserir(c.chapa(1, 700.0, 500.0, 18.0, Fitas::default()));
+        let b = c.inserir(c.chapa(2, 700.0, 500.0, 18.0, Fitas::default()));
+        let ferragem = c.inserir(FerragemAplicada {
+            movel: c.movel,
+            item: c.item,
+            origem: Origem::Manual,
+            chapas: vec![a, b],
+            posicao: Medida::ZERO,
+            afastamento: None,
+            comprimento_nominal: None,
+            etiquetas: vec![],
+        });
+        c.alterar_chapa(a, |ch| {
+            ch.usinagens = vec![Usinagem::Furo {
+                face: Face::Principal,
+                x: med(100.0),
+                y: med(100.0),
+                diametro: med(15.0),
+                profundidade: med(12.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Ferragem(ferragem),
+            }];
+        });
+        (a, ferragem)
+    }
+
+    #[test]
+    fn fb009_ferragem_nao_conferida_bloqueia_so_usinagem() {
+        let mut c = cena();
+        ferragem_na_peca(&mut c);
+        let r = rodar(&c, &perfil());
+        let fb9 = com_codigo(&r, "FB009");
+        assert_eq!(fb9.len(), 1);
+        assert_eq!(fb9[0].ferragem, Some(c.item));
+        assert_eq!(fb9[0].nivel, Nivel::Erro);
+        let b = saidas_bloqueadas(&r);
+        assert_eq!(b, Saidas::SO_USINAGEM);
+        assert!(b.dxf && b.furacao_na_etiqueta);
+        assert!(!b.lista && !b.orcamento && !b.etiquetas && !b.plano);
+        // Conferida: não dispara.
+        let item = c.item;
+        c.projeto
+            .transacao("conferir", |tx| {
+                tx.alterar(item, |i: &mut ItemFerragem| {
+                    i.conferido_em = Some(Conferencia {
+                        data: "2026-12-04".into(),
+                        por: "Felipe".into(),
+                    });
+                })
+            })
+            .unwrap();
+        let r = rodar(&c, &perfil());
+        assert!(com_codigo(&r, "FB009").is_empty());
+        assert!(saidas_bloqueadas(&r).e_vazia());
+    }
+
+    #[test]
+    fn fb010_motor_antigo() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB010").is_empty());
+        let movel = c.movel;
+        c.projeto
+            .transacao("motor", |tx| {
+                tx.alterar(movel, |m: &mut Movel| {
+                    if let Some(r) = m.receita.as_mut() {
+                        r.motor = VERSAO_MOTOR + 1;
+                    }
+                })
+            })
+            .unwrap();
+        let r = rodar(&c, &perfil());
+        assert_eq!(com_codigo(&r, "FB010").len(), 1);
+        assert_eq!(com_codigo(&r, "FB010")[0].movel, Some(movel));
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+    }
+
+    #[test]
+    fn fb011_arredondamento() {
+        let mut c = cena();
+        let id = peca_simples(&mut c, 700.0, 500.0, 18.0);
+        let p = perfil();
+        assert!(com_codigo(&rodar(&c, &p), "FB011").is_empty());
+        c.alterar_chapa(id, |ch| ch.comprimento = Medida::de_um(700_050));
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB011").len(), 1);
+        assert_eq!(com_codigo(&r, "FB011")[0].nivel, Nivel::Aviso);
+        let mut tres = perfil();
+        tres.medidas.casas_decimais = 3;
+        assert!(com_codigo(&rodar(&c, &tres), "FB011").is_empty());
+    }
+
+    #[test]
+    fn fb012_movel_sem_numero() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB012").is_empty());
+        let movel = c.movel;
+        c.projeto
+            .transacao("zerar", |tx| {
+                tx.alterar(movel, |m: &mut Movel| m.numero = 0)
+            })
+            .unwrap();
+        let r = rodar(&c, &perfil());
+        assert_eq!(com_codigo(&r, "FB012").len(), 1);
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+    }
+
+    #[test]
+    fn saidas_bloqueadas_une_so_os_erros() {
+        let aviso = Verificacao::nova("FB006", Nivel::Aviso, String::new());
+        let usinagem =
+            Verificacao::nova("FB009", Nivel::Erro, String::new()).bloqueando(Saidas::SO_USINAGEM);
+        assert_eq!(saidas_bloqueadas(&[]), Saidas::NENHUMA);
+        assert_eq!(
+            saidas_bloqueadas(std::slice::from_ref(&aviso)),
+            Saidas::NENHUMA
+        );
+        assert_eq!(
+            saidas_bloqueadas(&[aviso.clone(), usinagem.clone()]),
+            Saidas::SO_USINAGEM
+        );
+        let geral = Verificacao::nova("FB001", Nivel::Erro, String::new());
+        assert_eq!(saidas_bloqueadas(&[usinagem, geral]), Saidas::TODAS);
+        // Informação com `bloqueia` marcado não conta: só erro bloqueia.
+        let info =
+            Verificacao::nova("CH099", Nivel::Informacao, String::new()).bloqueando(Saidas::TODAS);
+        assert_eq!(saidas_bloqueadas(&[info]), Saidas::NENHUMA);
+    }
+
+    #[test]
+    fn verificacoes_ch_viram_o_mesmo_relatorio() {
+        assert!(verificar_chapas(&Projeto::novo("vazio")).is_empty());
+        let mut c = cena();
+        // 3000 mm não cabe na chapa inteira de 2750 mm.
+        let id = peca_simples(&mut c, 3000.0, 500.0, 18.0);
+        let r = verificar_chapas(&c.projeto);
+        let ch001 = com_codigo(&r, "CH001");
+        assert!(!ch001.is_empty(), "{r:?}");
+        assert_eq!(ch001[0].nivel, Nivel::Erro);
+        assert_eq!(ch001[0].bloqueia, Saidas::TODAS);
+        assert_eq!(ch001[0].chapa, Some(id));
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+    }
+}

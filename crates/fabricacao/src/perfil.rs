@@ -19,14 +19,47 @@ use serde::{Deserialize, Serialize};
 pub const VERSAO_FORMATO_PERFIL: u32 = 1;
 
 /// Variáveis aceitas nos modelos de nome de camada (entre chaves).
-pub const VARIAVEIS_DE_CAMADA: [&str; 6] = [
+///
+/// Nem toda variável vale em toda operação (ver [`variaveis_da_camada`]): `{diametro}` não
+/// existe no contorno, `{largura}` só no rasgo e `{altura}` só no furo de borda.
+pub const VARIAVEIS_DE_CAMADA: [&str; 7] = [
     "diametro",
     "profundidade",
     "face",
     "largura",
     "ferramenta",
     "passante",
+    "altura",
 ];
+
+/// Variáveis que a operação de cada modelo de camada ([`Camadas`]) sabe preencher. Usar outra
+/// é erro de validação do perfil: sairia texto vazio no nome da camada, em silêncio.
+///
+/// - `furo_face`: diâmetro, profundidade, face, ferramenta, passante;
+/// - `furo_escareado` (de face ou de borda): o mesmo; sem `altura`, que só o furo de borda tem;
+/// - `furo_borda`: o mesmo mais `altura`;
+/// - `rasgo`: profundidade, face, largura, ferramenta;
+/// - `rebaixo`: profundidade, face, ferramenta;
+/// - `recorte` e `contorno`: profundidade (a espessura da peça), face, ferramenta, passante
+///   (sempre `PASSANTE`: cortam a espessura inteira).
+pub fn variaveis_da_camada(campo: &str) -> &'static [&'static str] {
+    match campo {
+        "furo_face" | "furo_escareado" => {
+            &["diametro", "profundidade", "face", "ferramenta", "passante"]
+        }
+        "furo_borda" => &[
+            "diametro",
+            "profundidade",
+            "face",
+            "ferramenta",
+            "passante",
+            "altura",
+        ],
+        "rasgo" => &["profundidade", "face", "largura", "ferramenta"],
+        "rebaixo" => &["profundidade", "face", "ferramenta"],
+        _ => &["profundidade", "face", "ferramenta", "passante"],
+    }
+}
 
 /// Caracteres que um nome de camada DXF não pode ter.
 const PROIBIDOS_EM_CAMADA: [char; 13] = [
@@ -44,7 +77,7 @@ pub const TAMANHO_MAXIMO_CAMADA_R12: usize = 31;
 /// na hora de escrever ([`renderizar_camada_para`]).
 fn tamanho_maximo_da_variavel(nome: &str) -> usize {
     match nome {
-        "diametro" | "profundidade" | "largura" => 7,
+        "diametro" | "profundidade" | "largura" | "altura" => 7,
         "face" => 9,
         "passante" => 8,
         _ => 8,
@@ -102,6 +135,10 @@ pub struct ConfigMedidas {
     /// Em que dimensões a sobra vale (ver [`SobraEm`]). Padrão: `sempre`.
     #[serde(default)]
     pub sobra_em: SobraEm,
+    /// Em que borda a sobra sai de verdade na máquina (ver [`SobraSaiEm`]). Só muda o quadro
+    /// do DXF antes da fita. Padrão: `bordas_l2_c2`.
+    #[serde(default)]
+    pub sobra_sai_em: SobraSaiEm,
     /// Casas decimais (em mm) das medidas escritas, de 0 a 3.
     pub casas_decimais: u8,
     pub separador_decimal: SeparadorDecimal,
@@ -140,6 +177,23 @@ impl SobraEm {
             SobraEm::SoBordasComFita => Medida::ZERO,
         }
     }
+}
+
+/// Em que borda a sobra para esquadrejar sai de verdade (é o que decide onde a peça pronta
+/// fica dentro do contorno de corte do DXF). A sobra de cada dimensão é a diferença entre a
+/// medida de corte e a final menos a fita descontada; aqui só se diz de que lado ela está.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SobraSaiEm {
+    /// Padrão: toda a sobra do lado oposto à origem (L2 e C2); as posições contam de L1/C1 e
+    /// não mudam.
+    #[default]
+    BordasL2C2,
+    /// Na borda com fita, que a pré-fresa da coladeira apara: L1/C1 se só ela tem fita,
+    /// L2/C2 se só ela tem, metade em cada se as duas têm. Dimensão sem fita: L2/C2.
+    BordasComFita,
+    /// Metade da sobra de cada lado (L1 e L2, C1 e C2), com ou sem fita.
+    Dividida,
 }
 
 /// Qual medida o fornecedor recebe.
@@ -377,6 +431,28 @@ pub struct ConfigUsinagem {
     /// comprimento, e a largura se espelha. Ausente no JSON vale `largura`.
     #[serde(default = "virar_em_torno_da_largura")]
     pub virar_em_torno_de: LadoDaPeca,
+    /// Um arquivo de DXF por peça ou por grupo da lista (ver [`ArquivoPor`]). Ausente no JSON
+    /// vale `peca`.
+    #[serde(default)]
+    pub arquivo_por: ArquivoPor,
+    /// O arquivo do verso leva o contorno da peça. Desligado, só leva as usinagens do verso
+    /// (para CAM que corta tudo o que está na camada de contorno e cortaria a peça já solta
+    /// uma segunda vez). Ausente no JSON vale `true`.
+    #[serde(default = "verdadeiro")]
+    pub contorno_no_verso: bool,
+}
+
+/// Quantos arquivos de DXF a exportação grava.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArquivoPor {
+    /// Padrão: um arquivo para cada número de peça (`A-01-04.dxf` e `A-01-05.dxf`, mesmo
+    /// iguais), para quem bipa o código de barras da etiqueta achar o programa.
+    #[default]
+    Peca,
+    /// Um arquivo por grupo de peças iguais da lista (`lista.agrupar_iguais`), com o número da
+    /// primeira; o resumo diz a quais outras peças ele vale.
+    Grupo,
 }
 
 fn virar_em_torno_da_largura() -> LadoDaPeca {
@@ -651,8 +727,24 @@ impl Perfil {
             ("recorte", &u.camadas.recorte),
             ("contorno", &u.camadas.contorno),
         ] {
-            if let Err(mensagem) = validar_modelo_de_camada(modelo, u.versao_dxf) {
-                erros.push(erro(&format!("usinagem.camadas.{campo}"), mensagem));
+            let caminho = format!("usinagem.camadas.{campo}");
+            match validar_modelo_de_camada(modelo, u.versao_dxf) {
+                Err(mensagem) => erros.push(erro(&caminho, mensagem)),
+                Ok(()) => {
+                    // Só variável que a operação sabe preencher (senão sairia texto vazio).
+                    let aceitas = variaveis_da_camada(campo);
+                    for v in variaveis_do_modelo(modelo).unwrap_or_default() {
+                        if !aceitas.contains(&v.as_str()) {
+                            erros.push(erro(
+                                &caminho,
+                                format!(
+                                    "a variável {{{v}}} não existe nessa operação (valem: {})",
+                                    aceitas.join(", ")
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
         if u.versao_dxf == VersaoDxf::R2000 && self.identificacao.saidas.dxf {
@@ -847,6 +939,8 @@ pub struct Variaveis {
     pub largura: Option<Medida>,
     pub ferramenta: Option<String>,
     pub passante: Option<bool>,
+    /// Altura do eixo do furo de borda, contada do verso.
+    pub altura: Option<Medida>,
 }
 
 /// Medida em mm para nome de camada: sem zeros à direita e com `_` no lugar da vírgula
@@ -918,6 +1012,7 @@ fn valor_da_variavel(nome: &str, v: &Variaveis) -> String {
         "diametro" => v.diametro.map(medida_em_camada).unwrap_or_default(),
         "profundidade" => v.profundidade.map(medida_em_camada).unwrap_or_default(),
         "largura" => v.largura.map(medida_em_camada).unwrap_or_default(),
+        "altura" => v.altura.map(medida_em_camada).unwrap_or_default(),
         "face" => v
             .face
             .map(|f| nome_da_face(f).to_owned())
@@ -969,6 +1064,7 @@ fn medidas_de_fabrica() -> ConfigMedidas {
         desconto_fita: DescontoFita::UsarPadraoEmpresa,
         sobra_esquadrejar: Medida::ZERO,
         sobra_em: SobraEm::Sempre,
+        sobra_sai_em: SobraSaiEm::BordasL2C2,
         casas_decimais: 1,
         separador_decimal: SeparadorDecimal::Virgula,
         escrever_unidade: false,
@@ -1015,6 +1111,8 @@ fn usinagem_de_fabrica() -> ConfigUsinagem {
         faces_usinadas: vec![Face::Principal, Face::Verso],
         momento: MomentoDaUsinagem::AntesDaFita,
         virar_em_torno_de: LadoDaPeca::Largura,
+        arquivo_por: ArquivoPor::Peca,
+        contorno_no_verso: true,
     }
 }
 

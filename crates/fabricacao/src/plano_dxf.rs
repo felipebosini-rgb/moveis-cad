@@ -18,7 +18,7 @@ use modelo::{Face, Medida, Ponto2, Usinagem};
 
 use crate::peca::PecaFabricacao;
 use crate::perfil::{
-    Camadas, ConfigUsinagem, FerramentaRasgo, MomentoDaUsinagem, Perfil, Variaveis,
+    Camadas, ConfigUsinagem, FerramentaRasgo, MomentoDaUsinagem, Perfil, SobraSaiEm, Variaveis,
 };
 use crate::verificacao::nome_face;
 
@@ -43,26 +43,63 @@ pub(crate) struct Quadro {
     /// Soma às coordenadas finais (com fita) para chegar ao quadro (`antes_da_fita`).
     pub desl: P,
     pub final_: P,
+    /// Espessura da peça: é a profundidade do contorno e do recorte (cortam passante).
+    pub espessura: i64,
+}
+
+/// Quanto da sobra de uma dimensão fica na borda de origem (L1 ou C1), conforme
+/// `medidas.sobra_sai_em`. `sobra` é a da dimensão; `fita_origem` e `fita_oposta` dizem se as
+/// bordas de origem e oposta têm fita. O resto da sobra fica na borda oposta (L2 ou C2).
+pub(crate) fn sobra_na_origem(
+    modo: SobraSaiEm,
+    sobra: i64,
+    fita_origem: bool,
+    fita_oposta: bool,
+) -> i64 {
+    match modo {
+        SobraSaiEm::BordasL2C2 => 0,
+        SobraSaiEm::Dividida => sobra / 2,
+        SobraSaiEm::BordasComFita => match (fita_origem, fita_oposta) {
+            (true, true) => sobra / 2,
+            (true, false) => sobra,
+            _ => 0,
+        },
+    }
 }
 
 pub(crate) fn quadro(perfil: &Perfil, peca: &PecaFabricacao) -> Quadro {
-    use modelo::Borda::{C1, L1};
-    let (dl1, dc1) = (um(peca.fitas.descontada(L1)), um(peca.fitas.descontada(C1)));
+    use modelo::Borda::{C1, C2, L1, L2};
+    let f = &peca.fitas;
+    let (dl1, dc1) = (um(f.descontada(L1)), um(f.descontada(C1)));
     let final_ = (um(peca.comprimento_final), um(peca.largura_final));
+    let espessura = um(peca.espessura);
     match perfil.usinagem.momento {
-        MomentoDaUsinagem::AntesDaFita => Quadro {
-            comp: um(peca.comprimento_corte),
-            larg: um(peca.largura_corte),
-            soma: (0, 0),
-            desl: (-dl1, -dc1),
-            final_,
-        },
+        MomentoDaUsinagem::AntesDaFita => {
+            let (comp, larg) = (um(peca.comprimento_corte), um(peca.largura_corte));
+            // Sobra de cada dimensão = corte - (final - fita descontada nas duas bordas).
+            let sobra_c = comp - final_.0 + dl1 + um(f.descontada(L2));
+            let sobra_l = larg - final_.1 + dc1 + um(f.descontada(C2));
+            let modo = perfil.medidas.sobra_sai_em;
+            let s0 = (
+                sobra_na_origem(modo, sobra_c, f.obter(L1).is_some(), f.obter(L2).is_some()),
+                sobra_na_origem(modo, sobra_l, f.obter(C1).is_some(), f.obter(C2).is_some()),
+            );
+            Quadro {
+                comp,
+                larg,
+                soma: s0,
+                desl: (s0.0 - dl1, s0.1 - dc1),
+                final_,
+                espessura,
+            }
+        }
         MomentoDaUsinagem::DepoisDaFita => Quadro {
             comp: final_.0,
             larg: final_.1,
             soma: (dl1, dc1),
             desl: (0, 0),
             final_,
+            espessura,
         },
     }
 }
@@ -198,7 +235,10 @@ pub(crate) struct Item<'a> {
 /// Retângulo do rasgo de fresa: largura `largura` centrada no eixo `de`..`ate`, pontas retas.
 pub(crate) fn retangulo_do_rasgo(de: P, ate: P, largura: i64) -> Vec<P> {
     let (dx, dy) = ((ate.0 - de.0) as f64, (ate.1 - de.1) as f64);
-    let comprimento = dx.hypot(dy);
+    // Raiz da soma de quadrados exata (i128): `sqrt` é arredondada corretamente (IEEE 754),
+    // então o resultado é o mesmo em qualquer máquina, ao contrário de `hypot` da libm.
+    let (ix, iy) = (i128::from(ate.0 - de.0), i128::from(ate.1 - de.1));
+    let comprimento = ((ix * ix + iy * iy) as f64).sqrt();
     let metade = largura as f64 / 2.0;
     let (nx, ny) = (-dy / comprimento * metade, dx / comprimento * metade);
     let (nx, ny) = (nx.round() as i64, ny.round() as i64);
@@ -208,6 +248,20 @@ pub(crate) fn retangulo_do_rasgo(de: P, ate: P, largura: i64) -> Vec<P> {
         (ate.0 - nx, ate.1 - ny),
         (de.0 - nx, de.1 - ny),
     ]
+}
+
+/// Variáveis do contorno e do recorte: cortam a espessura inteira (profundidade = espessura,
+/// passante), com fresa.
+pub(crate) fn variaveis_de_corte(q: &Quadro, face: Face) -> Variaveis {
+    Variaveis {
+        profundidade: Some(Medida::de_um(
+            i32::try_from(q.espessura).unwrap_or(i32::MAX),
+        )),
+        face: Some(face),
+        passante: Some(true),
+        ferramenta: Some("FRESA".to_owned()),
+        ..Variaveis::default()
+    }
 }
 
 /// A decisão do DXF para cada usinagem da peça, na ordem em que estão na peça.
@@ -365,6 +419,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                     face: Some(*face),
                     passante: Some(*passante),
                     ferramenta: Some("BROCA".to_owned()),
+                    altura: Some(*y),
                     ..Variaveis::default()
                 },
                 fora_do_contorno: fora,
@@ -481,11 +536,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 verso: false,
                 forma: Forma::Poligono(pontos),
                 camada: TipoDeCamada::Recorte,
-                variaveis: Variaveis {
-                    face: Some(Face::Principal),
-                    ferramenta: Some("FRESA".to_owned()),
-                    ..Variaveis::default()
-                },
+                variaveis: variaveis_de_corte(q, Face::Principal),
                 fora_do_contorno: fora,
             })
         }

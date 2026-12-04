@@ -154,7 +154,8 @@ fn estrutura_r12_e_numeros_com_ponto() {
     }
     let c = &d.de_tipo("CIRCLE")[0];
     assert!(perto(c.num(40), 4.0));
-    assert!(texto.contains("37.0\r\n"), "furo em x = 37 - 1 de fita... ");
+    // x = 37 menos 1 de fita em L1; y = 37 (sem fita em C1).
+    assert_eq!(centro(c), (36.0, 37.0));
 }
 
 #[test]

@@ -2,12 +2,14 @@
 //!
 //! # Arquivos
 //!
-//! Para cada peça **diferente** sai `dxf/<número>.dxf` (a face principal vista de cima) e, se
-//! alguma usinagem do verso vai à máquina, `dxf/<número>_verso.dxf`. Peças iguais seguem o
-//! mesmo agrupamento da lista (`lista.agrupar_iguais` do perfil; com o agrupamento ligado,
-//! peças de mesmo móvel, material, medidas, fitas, veio e usinagens saem num arquivo só): o
-//! arquivo leva o **número da primeira peça do grupo** e o `resumo.txt` diz a quais outras
-//! peças ele vale. Toda peça tem o arquivo principal, mesmo sem usinagem (só o contorno).
+//! Com `usinagem.arquivo_por = peca` (padrão) sai `dxf/<número>.dxf` (a face principal vista de
+//! cima) para **cada número de peça** e, se alguma usinagem do verso vai à máquina,
+//! `dxf/<número>_verso.dxf`: quem bipa o código de barras da etiqueta acha o programa, mesmo
+//! com a lista agrupando peças iguais. Com `arquivo_por = grupo` o arquivo segue o agrupamento
+//! da lista (`lista.agrupar_iguais`; peças de mesmo móvel, material, medidas, fitas, veio e
+//! usinagens saem num arquivo só, com o **número da primeira peça do grupo**) e o `resumo.txt`
+//! diz a quais outras peças ele vale. Toda peça tem o arquivo principal, mesmo sem usinagem
+//! (só o contorno). Com `usinagem.contorno_no_verso = false` o verso não leva contorno.
 //!
 //! # Formato
 //!
@@ -63,7 +65,7 @@
 //! Rasgo e rebaixo só existem nas faces principal e verso; os de borda não são desenhados.
 //!
 //! O nome da camada vem do modelo do perfil com as variáveis `{diametro}`, `{profundidade}`,
-//! `{face}`, `{largura}` (do rasgo), `{ferramenta}` (`BROCA`, `SERRA` ou `FRESA`) e
+//! `{face}`, `{largura}` (do rasgo), `{altura}` (do eixo do furo de borda), `{ferramenta}` (`BROCA`, `SERRA` ou `FRESA`) e
 //! `{passante}`. Em R12 o nome tem de ser válido (maiúsculas, até 31 caracteres): um nome
 //! inválido para aquele valor é erro, nunca camada gravada errada. O furo escareado (de face
 //! ou de borda) é o mesmo desenho do furo comum, só que na camada `camadas.furo_escareado`
@@ -109,10 +111,12 @@ use crate::exportar::sanear_nome;
 use crate::lista::{FIM_DE_LINHA, agrupar};
 use crate::peca::PecaFabricacao;
 use crate::perfil::{
-    Canto, ConfigUsinagem, LadoDaPeca, Perfil, UnidadeDxf, Variaveis, VersaoDxf,
+    ArquivoPor, Canto, ConfigUsinagem, LadoDaPeca, Perfil, UnidadeDxf, Variaveis, VersaoDxf,
     renderizar_camada_para,
 };
-use crate::plano_dxf::{Desenhada, Destino, Forma, P, Quadro, planejar, quadro};
+use crate::plano_dxf::{
+    Desenhada, Destino, Forma, P, Quadro, planejar, quadro, variaveis_de_corte,
+};
 
 /// Os arquivos de uma peça.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,8 +276,16 @@ fn escrever(
     );
     e.par(9, "$EXTMIN");
     e.ponto(10, (0, 0), 0);
+    // O Z máximo é o da linha mais alta (furo de borda); sem linha, 0.
+    let z_max = entidades
+        .iter()
+        .filter_map(|e| match e {
+            Entidade::Linha { a, b, .. } => Some(a.2.max(b.2)),
+            _ => None,
+        })
+        .fold(0, i64::max);
     e.par(9, "$EXTMAX");
-    e.ponto(10, tamanho, 0);
+    e.ponto(10, tamanho, z_max);
     e.par(0, "ENDSEC");
     e.par(0, "SECTION");
     e.par(2, "TABLES");
@@ -377,10 +389,10 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
         (&princ, Face::Principal, &mut camadas_p, &mut ents_p),
         (&verso, Face::Verso, &mut camadas_v, &mut ents_v),
     ] {
-        let v = Variaveis {
-            face: Some(face),
-            ..Variaveis::default()
-        };
+        if face == Face::Verso && !cfg.contorno_no_verso {
+            continue;
+        }
+        let v = variaveis_de_corte(&d.q, face);
         ents.push(Entidade::Polilinha {
             camada: camada(cfg, &cfg.camadas.contorno, &v, COR_CONTORNO, camadas)?,
             pontos: retangulo.iter().map(|p| d.saida(*p)).collect(),
@@ -428,8 +440,9 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
     }
     let unidade = cfg.unidade;
     let principal = escrever(unidade, princ.tamanho_de_saida(), &camadas_p, &ents_p);
-    // Só o contorno no verso = nada a usinar lá.
-    let verso_bytes = (ents_v.len() > 1)
+    // Sem usinagem no verso (só o contorno, se ele for escrito) = nada a usinar lá.
+    let so_contorno = usize::from(cfg.contorno_no_verso);
+    let verso_bytes = (ents_v.len() > so_contorno)
         .then(|| escrever(unidade, verso.tamanho_de_saida(), &camadas_v, &ents_v));
     Ok(DxfDaPeca {
         principal,
@@ -480,7 +493,10 @@ fn entidade(
 pub(crate) fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<SaidaDxf, String> {
     let mut arquivos = BTreeMap::new();
     let mut linhas = Vec::new();
-    for grupo in agrupar(pecas, perfil.lista.agrupar_iguais) {
+    // `arquivo_por = peca` (padrão): um arquivo para cada número de peça, mesmo com a lista
+    // agrupada; `grupo`: um por grupo da lista.
+    let por_grupo = perfil.usinagem.arquivo_por == ArquivoPor::Grupo && perfil.lista.agrupar_iguais;
+    for grupo in agrupar(pecas, por_grupo) {
         let numero = grupo.primeira.numero.as_str();
         let d = dxf_da_peca(perfil, grupo.primeira)
             .map_err(|e| format!("peça {numero} ({}): {e}", grupo.primeira.nome))?;

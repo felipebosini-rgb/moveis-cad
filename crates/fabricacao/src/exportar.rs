@@ -58,6 +58,9 @@ pub struct Exportacao {
     /// para dizer "exportação parcial" quando é menor que as ligadas. O `resumo.txt` não conta
     /// como saída (sai sempre).
     pub geradas: Saidas,
+    /// Por que o DXF não saiu, se estava livre mas o escritor recusou (por exemplo, nome de
+    /// camada inválido para um valor da peça). Só o DXF cai: lista e orçamento saem.
+    pub erro_dxf: Option<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -65,8 +68,8 @@ pub struct Exportacao {
 pub enum ErroExportacao {
     /// O perfil não passa na validação.
     PerfilInvalido(Vec<ErroPerfil>),
-    /// O escritor de DXF não conseguiu gravar (por exemplo, nome de camada inválido para um
-    /// valor da peça): a mensagem diz qual.
+    /// O escritor de DXF não conseguiu gravar. [`exportar`] não devolve mais este erro: o DXF
+    /// cai sozinho e a causa vai em [`Exportacao::erro_dxf`] e no `resumo.txt`.
     Dxf(String),
     /// Erros que bloqueiam e/ou avisos sem ciente.
     Bloqueada {
@@ -188,7 +191,7 @@ pub fn exportar(
     // Erro de usinagem (FB004, FB005, FB009, FB014) bloqueia só as saídas de usinagem: o que sobra
     // ligado e livre ainda sai. Só recusa tudo quando nenhuma saída ligada fica livre.
     let bloqueadas = saidas_bloqueadas(&verificacoes);
-    let livres = livres(ligadas, bloqueadas);
+    let mut livres = livres(ligadas, bloqueadas);
     if (!erros.is_empty() && livres.e_vazia()) || !avisos_pendentes.is_empty() {
         return Err(ErroExportacao::Bloqueada {
             erros,
@@ -218,13 +221,29 @@ pub fn exportar(
     // sem conferência. Lugar dos outros PRs: etiquetas.pdf, plano.pdf. Depois de gerar, a
     // saída entra em `geradas` (já é `livres`).
     let mut resumo_dxf = None;
+    let mut erro_dxf = None;
+    let mut bloqueadas_no_resumo = bloqueadas.e(ligadas);
     if livres.dxf {
-        let saida = gerar_dxf(perfil, &pecas).map_err(ErroExportacao::Dxf)?;
-        resumo_dxf = Some(ResumoDxf {
-            arquivos: saida.arquivos.len(),
-            linhas: saida.linhas,
-        });
-        arquivos.extend(saida.arquivos);
+        match gerar_dxf(perfil, &pecas) {
+            Ok(saida) => {
+                resumo_dxf = Some(ResumoDxf {
+                    arquivos: saida.arquivos.len(),
+                    linhas: saida.linhas,
+                });
+                arquivos.extend(saida.arquivos);
+            }
+            // Um nome de camada inválido para algum valor só tira o DXF: a lista e as outras
+            // saídas continuam, e o erro fica visível no resumo e em `Exportacao::erro_dxf`.
+            Err(mensagem) => {
+                resumo_dxf = Some(ResumoDxf {
+                    arquivos: 0,
+                    linhas: vec![format!("ERRO: o DXF não foi gerado: {mensagem}")],
+                });
+                livres.dxf = false;
+                bloqueadas_no_resumo.dxf = true;
+                erro_dxf = Some(mensagem);
+            }
+        }
     }
 
     let resumo = escrever_resumo(&DadosDoResumo {
@@ -237,7 +256,7 @@ pub fn exportar(
         ferragens_linhas: ferragens.len(),
         ferragens_por_unidade: &ferragens_por_unidade(&ferragens),
         verificacoes: &verificacoes,
-        saidas_bloqueadas: bloqueadas.e(ligadas),
+        saidas_bloqueadas: bloqueadas_no_resumo,
         dxf: resumo_dxf.as_ref(),
         arquivos: &arquivos,
     });
@@ -246,6 +265,7 @@ pub fn exportar(
         arquivos,
         verificacoes,
         geradas: livres,
+        erro_dxf,
     })
 }
 
@@ -486,6 +506,7 @@ mod testes {
             arquivos: BTreeMap::new(),
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
+            erro_dxf: None,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -519,6 +540,7 @@ mod testes {
             arquivos,
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
+            erro_dxf: None,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -554,6 +576,7 @@ mod testes {
                 arquivos,
                 verificacoes: vec![],
                 geradas: Saidas::NENHUMA,
+                erro_dxf: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

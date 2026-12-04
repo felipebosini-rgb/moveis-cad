@@ -105,6 +105,7 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         unidade: "un".into(),
         codigos_externos: Default::default(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -357,6 +358,7 @@ impl Cenario {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             },
         );
 

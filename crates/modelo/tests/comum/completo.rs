@@ -175,6 +175,7 @@ pub fn aereo() -> Movel {
         ajustes,
         encostado_em: Some(id(PAREDE_CENTRO)),
         etiquetas: vec![],
+        numero: 0,
     }
 }
 
@@ -217,6 +218,7 @@ pub fn torre() -> Movel {
         ajustes: vec![],
         encostado_em: None,
         etiquetas: vec![id(ETIQUETA)],
+        numero: 0,
     }
 }
 
@@ -231,6 +233,7 @@ pub fn movel_livre() -> Movel {
         ajustes: vec![],
         encostado_em: Some(id(PAREDE_DIREITA)),
         etiquetas: vec![],
+        numero: 0,
     }
 }
 

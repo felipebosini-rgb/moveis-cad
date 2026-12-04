@@ -68,6 +68,7 @@ pub fn item(nome: &str, regra: RegraFuracao) -> ItemFerragem {
         unidade: "un".into(),
         codigos_externos: Default::default(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -262,6 +263,7 @@ pub fn projeto_com(receita: Option<Receita>) -> Projeto {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             },
         )?;
         Ok(())

@@ -82,6 +82,39 @@ pub struct ItemFerragem {
     /// [`Meta::codigos_externos`](crate::Meta::codigos_externos).
     pub codigos_externos: BTreeMap<String, String>,
     pub regra: RegraFuracao,
+    /// Quando e por quem a regra de furação foi conferida com a ficha técnica do fabricante.
+    /// `None` = não conferida: a exportação de usinagem (DXF, furação na etiqueta) é bloqueada
+    /// pela verificação `FB009` do pacote `fabricacao`. **Mudar qualquer medida da regra apaga
+    /// a conferência** (ver [`ItemFerragem::sem_conferencia_se_regra_mudou`]; a transação faz
+    /// isso sozinha). Ausente no JSON vale `None`, e `None` não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conferido_em: Option<Conferencia>,
+}
+
+/// Conferência da regra de furação de um item de ferragem com a ficha técnica.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Conferencia {
+    /// Data da conferência, no formato `AAAA-MM-DD`.
+    pub data: String,
+    /// Quem conferiu (nome livre).
+    pub por: String,
+}
+
+impl ItemFerragem {
+    /// Apaga a conferência se a regra de furação é diferente da de `anterior` e a conferência
+    /// não foi renovada (continua igual à de `anterior`): quem muda uma medida precisa
+    /// conferir de novo. Devolve se apagou. Conferência nova, posta junto com a regra
+    /// nova, é respeitada. A transação chama esta função para todo item alterado.
+    pub fn sem_conferencia_se_regra_mudou(&mut self, anterior: &ItemFerragem) -> bool {
+        if self.conferido_em.is_some()
+            && self.conferido_em == anterior.conferido_em
+            && self.regra != anterior.regra
+        {
+            self.conferido_em = None;
+            return true;
+        }
+        false
+    }
 }
 
 /// Uma faixa de uma tabela de quantidade: até `ate` (inclusive), `quantidade`; `ate = None`

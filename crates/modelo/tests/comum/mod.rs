@@ -106,6 +106,7 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         ]
         .into(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -324,6 +325,7 @@ pub fn movel() -> Movel {
         ajustes: ajustes(),
         encostado_em: Some(id(PAREDE)),
         etiquetas: vec![id(ETIQUETA)],
+        numero: 0,
     }
 }
 

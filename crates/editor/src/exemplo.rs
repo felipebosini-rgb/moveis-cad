@@ -80,7 +80,7 @@ pub fn projeto_de_exemplo() -> Projeto {
     for (nome, receita, x, z) in moveis {
         let (movel, _): (Id<Movel>, _) = projeto
             .transacao(&format!("Inserir {nome}"), |tx| {
-                Ok(tx.inserir(Movel {
+                Ok(tx.inserir_movel(Movel {
                     ambiente,
                     nome: nome.into(),
                     posicao: Transformacao::translacao(x, 0.0, z),
@@ -88,6 +88,7 @@ pub fn projeto_de_exemplo() -> Projeto {
                     ajustes: vec![],
                     encostado_em: None,
                     etiquetas: vec![],
+                    numero: 0,
                 }))
             })
             .expect("inserir móvel");

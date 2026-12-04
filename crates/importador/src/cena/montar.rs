@@ -1,0 +1,325 @@
+//! Montagem da [`Cena`] a partir de uma [`CenaBruta`]: conferências, pré-ordem,
+//! matrizes globais e medição.
+
+use super::matriz::{finita, multiplicar};
+use super::{Cena, CenaBruta, ErroCena, No, Opcoes, ProblemaHierarquia, medir_nos};
+
+/// Máximo de avisos que a cena guarda (o excedente vira uma frase só).
+const MAX_AVISOS: usize = 100;
+
+/// Estado de um nó no percurso.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visita {
+    /// Ainda não visitado.
+    Nova,
+    /// Está no caminho da raiz até o nó atual (se for alcançado de novo, é um ciclo).
+    NoCaminho,
+    /// Já visitado, com toda a subárvore.
+    Concluida,
+}
+
+/// Um passo do percurso iterativo: o nó (na ordem de entrada), a posição dele em
+/// `nos` e o próximo filho a visitar.
+struct Passo {
+    bruto: usize,
+    posicao: usize,
+    proximo_filho: usize,
+}
+
+fn indice_fora(o_que: &'static str, indice: usize, total: usize) -> ErroCena {
+    ErroCena::IndiceForaDoIntervalo {
+        o_que,
+        indice,
+        total,
+    }
+}
+
+/// Monta a cena: confere limites, índices e hierarquia (ciclo, dois pais; sem
+/// recursão), põe os nós em pré-ordem, calcula as matrizes globais e mede cada nó com
+/// malha (e cada corpo solto, se a malha tem mais de um).
+///
+/// - Só entram em [`Cena::nos`] os nós alcançáveis a partir de [`CenaBruta::raizes`]
+///   (como o glTF faz com nós fora da cena); os demais são descartados, a não ser que
+///   formem um ciclo, o que dá erro.
+/// - [`No::indice_origem`] é a posição do nó em [`CenaBruta::nos`].
+/// - Passar de `max_nos` ou de `max_triangulos_medidos` dá
+///   [`ErroCena::LimiteExcedido`]; índice de nó, malha, material ou textura fora do
+///   intervalo dá [`ErroCena::IndiceForaDoIntervalo`]; matriz ou unidade não finita dá
+///   [`ErroCena::ValorNaoFinito`]; ciclo, nó com dois pais ou raiz que é filha de outro
+///   nó dá [`ErroCena::HierarquiaInvalida`].
+/// - Os avisos passam de 100? Os últimos viram uma frase só ("e mais N avisos").
+pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
+    let CenaBruta {
+        formato,
+        nos: nos_brutos,
+        raizes: raizes_brutas,
+        malhas,
+        materiais,
+        texturas,
+        mm_por_unidade,
+        unidade_informada,
+        eixo_para_cima,
+        mut avisos,
+        gerador,
+        extras,
+    } = bruta;
+
+    if nos_brutos.len() > opcoes.limites.max_nos {
+        return Err(ErroCena::LimiteExcedido {
+            limite: "o número de nós",
+            valor: nos_brutos.len() as u64,
+            maximo: opcoes.limites.max_nos as u64,
+        });
+    }
+    if !mm_por_unidade.is_finite() {
+        return Err(ErroCena::ValorNaoFinito {
+            onde: "a unidade do arquivo (milímetros por unidade)".to_string(),
+        });
+    }
+
+    // Índices de nós, malhas, materiais e texturas.
+    let total_nos = nos_brutos.len();
+    if let Some(&r) = raizes_brutas.iter().find(|&&r| r >= total_nos) {
+        return Err(indice_fora("nó", r, total_nos));
+    }
+    for no in &nos_brutos {
+        if let Some(&f) = no.filhos.iter().find(|&&f| f >= total_nos) {
+            return Err(indice_fora("nó", f, total_nos));
+        }
+        if let Some(m) = no.malha.filter(|&m| m >= malhas.len()) {
+            return Err(indice_fora("malha", m, malhas.len()));
+        }
+    }
+    let materiais_total = materiais.len();
+    let material_ruim = malhas
+        .iter()
+        .flat_map(|m| &m.triangulos)
+        .filter_map(|t| t.material)
+        .find(|&m| m >= materiais_total);
+    if let Some(m) = material_ruim {
+        return Err(indice_fora("material", m, materiais_total));
+    }
+    if let Some(t) = materiais
+        .iter()
+        .filter_map(|m| m.textura_cor_base)
+        .find(|&t| t >= texturas.len())
+    {
+        return Err(indice_fora("textura", t, texturas.len()));
+    }
+
+    // Hierarquia: um nó só pode ser filho de um pai (e uma vez só).
+    let mut pai_bruto: Vec<Option<usize>> = vec![None; total_nos];
+    for (pai, no) in nos_brutos.iter().enumerate() {
+        for &filho in &no.filhos {
+            let marca = pai_bruto
+                .get_mut(filho)
+                .ok_or_else(|| indice_fora("nó", filho, total_nos))?;
+            if marca.is_some() {
+                return Err(ErroCena::HierarquiaInvalida {
+                    no: filho,
+                    problema: ProblemaHierarquia::DoisPais,
+                });
+            }
+            *marca = Some(pai);
+        }
+    }
+
+    // Percurso em pré-ordem, sem recursão.
+    let mut visita = vec![Visita::Nova; total_nos];
+    let mut nos: Vec<No> = Vec::with_capacity(total_nos);
+    let mut raizes: Vec<usize> = Vec::with_capacity(raizes_brutas.len());
+    let mut pilha: Vec<Passo> = Vec::new();
+    for &inicial in &raizes_brutas {
+        entrar(
+            &nos_brutos,
+            inicial,
+            None,
+            &mut visita,
+            &mut nos,
+            &mut raizes,
+            &mut pilha,
+        )?;
+        while let Some(topo) = pilha.last_mut() {
+            let filho = nos_brutos
+                .get(topo.bruto)
+                .and_then(|n| n.filhos.get(topo.proximo_filho))
+                .copied();
+            match filho {
+                Some(filho) => {
+                    topo.proximo_filho += 1;
+                    let pai = topo.posicao;
+                    entrar(
+                        &nos_brutos,
+                        filho,
+                        Some(pai),
+                        &mut visita,
+                        &mut nos,
+                        &mut raizes,
+                        &mut pilha,
+                    )?;
+                }
+                None => {
+                    if let Some(v) = visita.get_mut(topo.bruto) {
+                        *v = Visita::Concluida;
+                    }
+                    pilha.pop();
+                }
+            }
+        }
+    }
+    // Raiz que é filha de outro nó: o pai (e a transformação dele) seria ignorado em
+    // silêncio e a medida sairia errada. (Ciclos já deram erro acima.)
+    if let Some(&r) = raizes_brutas
+        .iter()
+        .find(|&&r| pai_bruto.get(r).copied().flatten().is_some())
+    {
+        return Err(ErroCena::HierarquiaInvalida {
+            no: r,
+            problema: ProblemaHierarquia::DoisPais,
+        });
+    }
+    // Nós fora das raízes são descartados, mas um ciclo entre eles é um erro.
+    if let Some(no) = achar_ciclo_isolado(&pai_bruto, &visita) {
+        return Err(ErroCena::HierarquiaInvalida {
+            no,
+            problema: ProblemaHierarquia::Ciclo,
+        });
+    }
+
+    medir_nos(&mut nos, &malhas, mm_por_unidade, opcoes)?;
+
+    if avisos.len() > MAX_AVISOS {
+        let omitidos = avisos.len() - (MAX_AVISOS - 1);
+        avisos.truncate(MAX_AVISOS - 1);
+        avisos.push(format!(
+            "... e mais {omitidos} avisos que não foram listados."
+        ));
+    }
+
+    Ok(Cena {
+        formato,
+        nos,
+        raizes,
+        malhas,
+        materiais,
+        texturas,
+        mm_por_unidade,
+        unidade_informada,
+        eixo_para_cima,
+        avisos,
+        gerador,
+        extras,
+    })
+}
+
+/// Marca `bruto` como visitado, cria o `No` e o põe no topo da pilha.
+fn entrar(
+    brutos: &[super::NoBruto],
+    bruto: usize,
+    pai: Option<usize>,
+    visita: &mut [Visita],
+    nos: &mut Vec<No>,
+    raizes: &mut Vec<usize>,
+    pilha: &mut Vec<Passo>,
+) -> Result<(), ErroCena> {
+    let estado = visita
+        .get_mut(bruto)
+        .ok_or_else(|| indice_fora("nó", bruto, brutos.len()))?;
+    match *estado {
+        Visita::Nova => {}
+        Visita::NoCaminho => {
+            return Err(ErroCena::HierarquiaInvalida {
+                no: bruto,
+                problema: ProblemaHierarquia::Ciclo,
+            });
+        }
+        Visita::Concluida => {
+            return Err(ErroCena::HierarquiaInvalida {
+                no: bruto,
+                problema: ProblemaHierarquia::DoisPais,
+            });
+        }
+    }
+    *estado = Visita::NoCaminho;
+    let origem = brutos
+        .get(bruto)
+        .ok_or_else(|| indice_fora("nó", bruto, brutos.len()))?;
+    if !finita(&origem.matriz_local) {
+        return Err(ErroCena::ValorNaoFinito {
+            onde: format!("a matriz local do nó {bruto}"),
+        });
+    }
+    let global = match pai.and_then(|p| nos.get(p)) {
+        Some(pai) => multiplicar(&pai.matriz_global, &origem.matriz_local),
+        None => origem.matriz_local,
+    };
+    if !finita(&global) {
+        return Err(ErroCena::ValorNaoFinito {
+            onde: format!("a matriz global do nó {bruto} (as escalas acumuladas estouram)"),
+        });
+    }
+    let posicao = nos.len();
+    nos.push(No {
+        indice_origem: bruto,
+        nome: origem.nome.clone(),
+        pai,
+        filhos: Vec::new(),
+        matriz_local: origem.matriz_local,
+        matriz_global: global,
+        malha: origem.malha,
+        extras: origem.extras.clone(),
+        candidata: None,
+        corpos: Vec::new(),
+    });
+    match pai {
+        Some(p) => {
+            if let Some(pai) = nos.get_mut(p) {
+                pai.filhos.push(posicao);
+            }
+        }
+        None => raizes.push(posicao),
+    }
+    pilha.push(Passo {
+        bruto,
+        posicao,
+        proximo_filho: 0,
+    });
+    Ok(())
+}
+
+/// Procura, entre os nós que o percurso não visitou, um que esteja num ciclo (cada nó
+/// tem no máximo um pai, então basta subir pelos pais). Custo linear.
+fn achar_ciclo_isolado(pai: &[Option<usize>], visita: &[Visita]) -> Option<usize> {
+    // 0: não visto; 1: no caminho atual; 2: já resolvido.
+    let mut marca = vec![0u8; pai.len()];
+    let mut caminho: Vec<usize> = Vec::new();
+    for inicio in 0..pai.len() {
+        if visita.get(inicio) != Some(&Visita::Nova) || marca[inicio] != 0 {
+            continue;
+        }
+        caminho.clear();
+        let mut atual = Some(inicio);
+        let mut achado = None;
+        while let Some(n) = atual {
+            match marca[n] {
+                0 => {
+                    marca[n] = 1;
+                    caminho.push(n);
+                    atual = pai[n];
+                }
+                1 => {
+                    achado = Some(n);
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if achado.is_some() {
+            return achado;
+        }
+        for &n in &caminho {
+            marca[n] = 2;
+        }
+    }
+    None
+}

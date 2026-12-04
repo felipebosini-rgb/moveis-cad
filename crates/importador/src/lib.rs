@@ -13,4 +13,5 @@
 #![warn(missing_docs)]
 
 pub mod candidatas;
+pub mod cena;
 pub mod gltf;

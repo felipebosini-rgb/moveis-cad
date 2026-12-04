@@ -1,15 +1,7 @@
 //! Erros da leitura de arquivos glTF/GLB.
 
+use crate::cena::{ErroCena, ProblemaHierarquia};
 use std::fmt;
-
-/// Qual problema foi achado na hierarquia de nós.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProblemaHierarquia {
-    /// O nó é descendente de si mesmo.
-    Ciclo,
-    /// O nó aparece como filho de mais de um pai (ou como filho e como raiz da cena).
-    DoisPais,
-}
 
 /// Motivo pelo qual um arquivo glTF/GLB não pôde ser lido.
 ///
@@ -171,3 +163,32 @@ impl fmt::Display for ErroGltf {
 }
 
 impl std::error::Error for ErroGltf {}
+
+impl From<ErroCena> for ErroGltf {
+    fn from(erro: ErroCena) -> Self {
+        match erro {
+            ErroCena::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            } => Self::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            },
+            ErroCena::ValorNaoFinito { onde } => Self::ValorNaoFinito { onde },
+            ErroCena::HierarquiaInvalida { no, problema } => {
+                Self::HierarquiaInvalida { no, problema }
+            }
+            ErroCena::IndiceForaDoIntervalo {
+                o_que,
+                indice,
+                total,
+            } => Self::IndiceForaDoIntervalo {
+                o_que,
+                indice,
+                total,
+            },
+        }
+    }
+}

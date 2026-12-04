@@ -1,7 +1,7 @@
 //! Matrizes 4x4 em ordem coluna-maior (como no glTF): `m[coluna * 4 + linha]`.
 
 /// Matriz identidade.
-pub(super) const IDENTIDADE: [f64; 16] = [
+pub(crate) const IDENTIDADE: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, //
     0.0, 1.0, 0.0, 0.0, //
     0.0, 0.0, 1.0, 0.0, //
@@ -9,7 +9,7 @@ pub(super) const IDENTIDADE: [f64; 16] = [
 ];
 
 /// Produto `a · b` (aplica `b` primeiro, depois `a`).
-pub(super) fn multiplicar(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+pub(crate) fn multiplicar(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     let mut c = [0.0; 16];
     for coluna in 0..4 {
         for linha in 0..4 {
@@ -24,7 +24,7 @@ pub(super) fn multiplicar(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 }
 
 /// Todos os elementos são finitos.
-pub(super) fn finita(m: &[f64; 16]) -> bool {
+pub(crate) fn finita(m: &[f64; 16]) -> bool {
     m.iter().all(|v| v.is_finite())
 }
 
@@ -32,7 +32,7 @@ pub(super) fn finita(m: &[f64; 16]) -> bool {
 ///
 /// A rotação é normalizada. Devolve `None` se o quaternion é nulo ou não finito
 /// (não existe rotação que ele represente).
-pub(super) fn de_trs(t: [f64; 3], r: [f64; 4], s: [f64; 3]) -> Option<[f64; 16]> {
+pub(crate) fn de_trs(t: [f64; 3], r: [f64; 4], s: [f64; 3]) -> Option<[f64; 16]> {
     // Divide pelo maior módulo antes de somar os quadrados: evita estouro com
     // componentes muito grandes (ou perda de precisão com muito pequenas).
     let maior = r.iter().fold(0.0f64, |m, v| m.max(v.abs()));

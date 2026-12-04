@@ -200,6 +200,7 @@ mod agrupamento {
                     ajustes: vec![],
                     encostado_em: None,
                     etiquetas: vec![],
+                    numero: 0,
                 });
                 // Duas laterais (esquerda e direita) iguais: uma linha "Lateral" com 2.
                 tx.inserir(chapa(movel, mdf, Papel::LateralEsquerda, 720, 560, 18));

@@ -1,0 +1,327 @@
+//! Tipos do resultado da verificação: [`Achado`], [`Codigo`], [`Nivel`] e o [`Contexto`] com o
+//! que não está no projeto.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use modelo::{AvisoAceito, Chave, Id, Movel, Projeto, RefObjeto};
+
+/// Gravidade de um achado.
+///
+/// - [`Nivel::Erro`] impede a exportação para o corte e nunca pode ser aceito.
+/// - [`Nivel::Aviso`] pede confirmação ("ciente") do usuário.
+/// - [`Nivel::Informacao`] só aparece na lista.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Nivel {
+    Erro,
+    Aviso,
+    Informacao,
+}
+
+impl Nivel {
+    /// Nome do nível, sem acento, estável.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Nivel::Erro => "erro",
+            Nivel::Aviso => "aviso",
+            Nivel::Informacao => "informacao",
+        }
+    }
+}
+
+/// Código fixo de uma verificação. **Os códigos nunca são reaproveitados**: uma verificação
+/// que sair do programa deixa o seu código aposentado, e uma nova ganha o próximo número.
+///
+/// A ordem das variantes é a ordem da tabela "Verificações de fabricação" da especificação e
+/// também a ordem usada para ordenar a saída.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Codigo {
+    /// `CH001` (erro): peça maior que a chapa inteira, contando veio e refilo.
+    PecaMaiorQueChapa,
+    /// `CH002` (erro): furo, rasgo, rebaixo ou recorte que sai da peça, ou furo não passante
+    /// que atravessa a espessura.
+    UsinagemForaDaPeca,
+    /// `CH003` (erro): duas usinagens que se sobrepõem na mesma peça.
+    UsinagensSobrepostas,
+    /// `CH004` (erro): furo de borda em chapa fina demais para o diâmetro.
+    FuroDeBordaEmChapaFina,
+    /// `CH005` (erro): ferragem sem as chapas que ela une, ou com regra que não serve à
+    /// espessura.
+    FerragemNaoServe,
+    /// `CH006` (erro): rasgo mais estreito que o fundo que entra nele.
+    RasgoMaisEstreitoQueFundo,
+    /// `CH007` (erro): dobradiça que não serve à sobreposição da porta.
+    DobradicaNaoServeASobreposicao,
+    /// `CH008` (erro): corrediça mais comprida que a profundidade interna.
+    CorredicaMaisCompridaQueAProfundidade,
+    /// `CH009` (erro): peça com medida zero, negativa ou menor que o mínimo do fornecedor.
+    MedidaDaPeca,
+    /// `CH010` (aviso): furo a menos da distância mínima da borda da peça.
+    FuroPertoDaBorda,
+    /// `CH011` (aviso): prateleira com vão livre acima do limite do material.
+    PrateleiraComVaoGrande,
+    /// `CH012` (aviso): porta com menos dobradiças que a tabela pede para a altura.
+    PortaComPoucasDobradicas,
+    /// `CH013` (aviso): porta mais larga que o limite.
+    PortaLarga,
+    /// `CH014` (aviso): frentes vizinhas com veio em sentidos diferentes.
+    FrentesComVeioDiferente,
+    /// `CH015` (aviso): borda à vista sem fita.
+    BordaAVistaSemFita,
+    /// `CH016` (aviso): chapas do mesmo móvel que se atravessam.
+    ChapasSeAtravessam,
+    /// `CH017` (aviso): ajuste manual órfão.
+    AjusteOrfao,
+    /// `CH018` (informação): material ou ferragem com revisão antiga em relação ao catálogo.
+    RevisaoAntigaNoCatalogo,
+    /// `CH019` (informação): móvel gerado por versão anterior do motor.
+    MovelDeMotorAntigo,
+}
+
+impl Codigo {
+    /// Todos os códigos, na ordem da tabela.
+    pub const TODOS: [Codigo; 19] = [
+        Codigo::PecaMaiorQueChapa,
+        Codigo::UsinagemForaDaPeca,
+        Codigo::UsinagensSobrepostas,
+        Codigo::FuroDeBordaEmChapaFina,
+        Codigo::FerragemNaoServe,
+        Codigo::RasgoMaisEstreitoQueFundo,
+        Codigo::DobradicaNaoServeASobreposicao,
+        Codigo::CorredicaMaisCompridaQueAProfundidade,
+        Codigo::MedidaDaPeca,
+        Codigo::FuroPertoDaBorda,
+        Codigo::PrateleiraComVaoGrande,
+        Codigo::PortaComPoucasDobradicas,
+        Codigo::PortaLarga,
+        Codigo::FrentesComVeioDiferente,
+        Codigo::BordaAVistaSemFita,
+        Codigo::ChapasSeAtravessam,
+        Codigo::AjusteOrfao,
+        Codigo::RevisaoAntigaNoCatalogo,
+        Codigo::MovelDeMotorAntigo,
+    ];
+
+    /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Codigo::PecaMaiorQueChapa => "CH001",
+            Codigo::UsinagemForaDaPeca => "CH002",
+            Codigo::UsinagensSobrepostas => "CH003",
+            Codigo::FuroDeBordaEmChapaFina => "CH004",
+            Codigo::FerragemNaoServe => "CH005",
+            Codigo::RasgoMaisEstreitoQueFundo => "CH006",
+            Codigo::DobradicaNaoServeASobreposicao => "CH007",
+            Codigo::CorredicaMaisCompridaQueAProfundidade => "CH008",
+            Codigo::MedidaDaPeca => "CH009",
+            Codigo::FuroPertoDaBorda => "CH010",
+            Codigo::PrateleiraComVaoGrande => "CH011",
+            Codigo::PortaComPoucasDobradicas => "CH012",
+            Codigo::PortaLarga => "CH013",
+            Codigo::FrentesComVeioDiferente => "CH014",
+            Codigo::BordaAVistaSemFita => "CH015",
+            Codigo::ChapasSeAtravessam => "CH016",
+            Codigo::AjusteOrfao => "CH017",
+            Codigo::RevisaoAntigaNoCatalogo => "CH018",
+            Codigo::MovelDeMotorAntigo => "CH019",
+        }
+    }
+
+    /// O código a partir do texto, se existir.
+    pub fn de_texto(texto: &str) -> Option<Codigo> {
+        Codigo::TODOS.into_iter().find(|c| c.as_str() == texto)
+    }
+
+    /// O nível fixo da verificação.
+    pub const fn nivel(self) -> Nivel {
+        match self {
+            Codigo::PecaMaiorQueChapa
+            | Codigo::UsinagemForaDaPeca
+            | Codigo::UsinagensSobrepostas
+            | Codigo::FuroDeBordaEmChapaFina
+            | Codigo::FerragemNaoServe
+            | Codigo::RasgoMaisEstreitoQueFundo
+            | Codigo::DobradicaNaoServeASobreposicao
+            | Codigo::CorredicaMaisCompridaQueAProfundidade
+            | Codigo::MedidaDaPeca => Nivel::Erro,
+            Codigo::FuroPertoDaBorda
+            | Codigo::PrateleiraComVaoGrande
+            | Codigo::PortaComPoucasDobradicas
+            | Codigo::PortaLarga
+            | Codigo::FrentesComVeioDiferente
+            | Codigo::BordaAVistaSemFita
+            | Codigo::ChapasSeAtravessam
+            | Codigo::AjusteOrfao => Nivel::Aviso,
+            Codigo::RevisaoAntigaNoCatalogo | Codigo::MovelDeMotorAntigo => Nivel::Informacao,
+        }
+    }
+
+    /// Título curto da verificação, para legenda e filtro na lista.
+    pub const fn titulo(self) -> &'static str {
+        match self {
+            Codigo::PecaMaiorQueChapa => "Peça maior que a chapa",
+            Codigo::UsinagemForaDaPeca => "Usinagem fora da peça",
+            Codigo::UsinagensSobrepostas => "Usinagens sobrepostas",
+            Codigo::FuroDeBordaEmChapaFina => "Furo de borda em chapa fina",
+            Codigo::FerragemNaoServe => "Ferragem sem chapas ou com regra que não serve",
+            Codigo::RasgoMaisEstreitoQueFundo => "Rasgo mais estreito que o fundo",
+            Codigo::DobradicaNaoServeASobreposicao => "Dobradiça não serve à sobreposição",
+            Codigo::CorredicaMaisCompridaQueAProfundidade => "Corrediça mais comprida que o vão",
+            Codigo::MedidaDaPeca => "Medida da peça inválida",
+            Codigo::FuroPertoDaBorda => "Furo perto da borda",
+            Codigo::PrateleiraComVaoGrande => "Prateleira com vão grande",
+            Codigo::PortaComPoucasDobradicas => "Porta com poucas dobradiças",
+            Codigo::PortaLarga => "Porta larga",
+            Codigo::FrentesComVeioDiferente => "Frentes com veio diferente",
+            Codigo::BordaAVistaSemFita => "Borda à vista sem fita",
+            Codigo::ChapasSeAtravessam => "Chapas que se atravessam",
+            Codigo::AjusteOrfao => "Ajuste manual órfão",
+            Codigo::RevisaoAntigaNoCatalogo => "Revisão antiga no catálogo",
+            Codigo::MovelDeMotorAntigo => "Móvel de versão anterior do motor",
+        }
+    }
+}
+
+impl fmt::Display for Codigo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Um achado da verificação.
+///
+/// A mensagem diz o que está errado e o que fazer, com as medidas no texto. `objetos` são as
+/// peças envolvidas, para a interface selecionar ao clicar. A [`impressao`](Self::impressao)
+/// identifica o estado dessas peças: se uma delas mudar, a impressão muda e um aviso aceito
+/// volta (ver [`aviso_aceito_de`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Achado {
+    pub codigo: Codigo,
+    pub nivel: Nivel,
+    /// O móvel a que o achado pertence; `None` para achados do projeto como um todo.
+    pub movel: Option<Id<Movel>>,
+    /// Peças envolvidas, em ordem determinística e sem repetição.
+    pub objetos: Vec<RefObjeto>,
+    pub mensagem: String,
+    /// Impressão digital (FNV-1a de 64 bits) do código e do conteúdo serializado das peças
+    /// envolvidas.
+    pub impressao: u64,
+    /// `true` se o projeto tem um [`AvisoAceito`] que bate com este achado. Só avisos podem
+    /// ser aceitos: erro e informação saem sempre com `false`.
+    pub aceito: bool,
+}
+
+/// Se o projeto pode ser exportado para o corte: nenhum achado de nível [`Nivel::Erro`].
+pub fn pode_exportar(achados: &[Achado]) -> bool {
+    achados.iter().all(|a| a.nivel != Nivel::Erro)
+}
+
+/// Os avisos que o usuário ainda não marcou como "ciente".
+pub fn pendentes_de_ciencia(achados: &[Achado]) -> Vec<&Achado> {
+    achados
+        .iter()
+        .filter(|a| a.nivel == Nivel::Aviso && !a.aceito)
+        .collect()
+}
+
+/// O [`AvisoAceito`] que registra o "ciente" do usuário para este achado, a ser gravado numa
+/// transação. `None` se o achado não é um aviso: erro nunca é aceitável e informação não pede
+/// ciência.
+pub fn aviso_aceito_de(achado: &Achado) -> Option<AvisoAceito> {
+    if achado.nivel != Nivel::Aviso {
+        return None;
+    }
+    Some(AvisoAceito {
+        codigo: achado.codigo.as_str().to_owned(),
+        objetos: achado.objetos.clone(),
+        impressao: achado.impressao,
+    })
+}
+
+/// Chaves que a receita de um móvel gera antes dos ajustes manuais.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChavesPrevistas {
+    /// Chaves das chapas geradas.
+    pub chapas: BTreeSet<Chave>,
+    /// Chaves das ferragens geradas.
+    pub ferragens: BTreeSet<Chave>,
+}
+
+/// O que a verificação de ajuste órfão precisa do motor de geração: dado um móvel com receita,
+/// as chaves de chapa e de ferragem que a receita gera **antes** dos ajustes (uma chapa
+/// suprimida por ajuste continua na previsão).
+///
+/// O motor implementa este traço; nos testes usa-se uma implementação falsa.
+pub trait PrevisaoDeChaves {
+    /// As chaves previstas, ou `None` se não for possível prever (então o móvel não é
+    /// avaliado). Recebe o projeto porque a geração consulta o catálogo gravado nele
+    /// (materiais e itens de ferragem). Só é chamada para móvel com receita.
+    fn prever(&self, projeto: &Projeto, movel: &Movel) -> Option<ChavesPrevistas>;
+}
+
+/// A revisão atual de cada item no catálogo da empresa, para a informação de revisão antiga.
+pub trait RevisoesDoCatalogo {
+    /// Revisão atual do material com este código, se ele existir no catálogo.
+    fn revisao_do_material(&self, codigo: &str) -> Option<u32>;
+    /// Revisão atual da ferragem com este código, se ela existir no catálogo.
+    fn revisao_da_ferragem(&self, codigo: &str) -> Option<u32>;
+}
+
+/// O que a verificação usa e que não está no projeto.
+#[derive(Clone, Copy)]
+pub struct Contexto<'a> {
+    /// Previsão das chaves geradas. Sem ela, o ajuste órfão não é avaliado.
+    pub previsao: Option<&'a dyn PrevisaoDeChaves>,
+    /// Revisões do catálogo. Sem ele, a informação de revisão antiga não é avaliada.
+    pub catalogo: Option<&'a dyn RevisoesDoCatalogo>,
+    /// Versão atual do motor, para a informação de móvel gerado por versão anterior.
+    pub versao_motor: u32,
+}
+
+impl Default for Contexto<'_> {
+    fn default() -> Self {
+        Contexto {
+            previsao: None,
+            catalogo: None,
+            versao_motor: crate::VERSAO_MOTOR,
+        }
+    }
+}
+
+impl<'a> Contexto<'a> {
+    /// Contexto sem previsão nem catálogo, com a versão atual do motor.
+    pub fn novo() -> Self {
+        Self::default()
+    }
+
+    /// Acrescenta a previsão de chaves.
+    #[must_use]
+    pub fn com_previsao(mut self, previsao: &'a dyn PrevisaoDeChaves) -> Self {
+        self.previsao = Some(previsao);
+        self
+    }
+
+    /// Acrescenta as revisões do catálogo.
+    #[must_use]
+    pub fn com_catalogo(mut self, catalogo: &'a dyn RevisoesDoCatalogo) -> Self {
+        self.catalogo = Some(catalogo);
+        self
+    }
+
+    /// Troca a versão atual do motor.
+    #[must_use]
+    pub fn com_versao_motor(mut self, versao: u32) -> Self {
+        self.versao_motor = versao;
+        self
+    }
+}
+
+impl fmt::Debug for Contexto<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contexto")
+            .field("previsao", &self.previsao.is_some())
+            .field("catalogo", &self.catalogo.is_some())
+            .field("versao_motor", &self.versao_motor)
+            .finish()
+    }
+}

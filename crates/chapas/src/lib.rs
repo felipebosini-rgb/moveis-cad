@@ -1,12 +1,56 @@
 //! Núcleo de chapas e ferragens.
 //!
 //! Especificação: `docs/especificacoes/2026-12-04-nucleo-de-chapas.md`. Funções puras, sem
-//! leitura de disco e sem interface: `gerar` (receita e catálogo do projeto entram; chapas,
-//! ferragens e usinagens saem), `aplicar_ferragem` (móvel livre) e `verificar` (projeto
+//! leitura de disco e sem interface: [`gerar`] (receita e catálogo do projeto entram; chapas,
+//! ferragens e usinagens saem), [`aplicar_ferragem`] (móvel livre) e `verificar` (projeto
 //! entra, lista de achados sai). Os tipos gravados moram no pacote [`modelo`].
+//!
+//! # Mapa do pacote
+//!
+//! - [`motor`]: o motor de caixa ([`gerar`], [`chaves_previstas`]), na ordem fixa do cálculo.
+//! - [`regras`]: os modelos de regra de furação. Cada um "enxerga a junção" (as duas chapas
+//!   posicionadas no espaço) e devolve as usinagens; a mesma função serve ao motor e ao móvel
+//!   livre. Também o desvio de colisão ([`regras::colisao`]).
+//! - [`geometria`]: chapa posicionada no móvel com rotações de 90° exatas, caixa envolvente,
+//!   faces e bordas no espaço. Útil para as verificações.
+//! - [`aplicacao`]: o resultado aplicado ao projeto por transação ([`recalcular_movel`]) e a
+//!   simulação ([`comparar_movel`]).
+//! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
+//! - [`pontos_de_partida`]: balcão, aéreo e torre.
+//!
+//! # Geometria do móvel
+//!
+//! Origem no canto frontal inferior esquerdo, no chão. X = largura (esquerda → direita),
+//! Y = profundidade (frente → fundo), Z = para cima. A caixa começa em `z` = altura da base
+//! (pés ou rodapé); `Caixa::altura` não inclui a base e `Caixa::profundidade` não inclui a
+//! porta (frentes sobrepostas ficam em `y` negativo). A orientação de cada papel está em
+//! [`motor::orientacoes`].
 #![forbid(unsafe_code)]
 
+pub mod aplicacao;
+pub mod catalogo;
+pub mod geometria;
+pub mod ids;
+pub mod livre;
+pub mod medidas;
+pub mod motor;
+pub mod pendencia;
+pub mod pontos_de_partida;
+pub mod regras;
 pub mod verificacao;
+
+pub use aplicacao::{
+    Diferenca, ErroAplicacao, ResumoGeracao, comparar_movel, recalcular_movel,
+    usinagens_da_ferragem,
+};
+pub use catalogo::{Catalogo, CatalogoMapa};
+pub use ids::{FonteIds, IdsAleatorios, IdsSequenciais};
+pub use livre::{AplicacaoFerragem, aplicar_ferragem, aplicar_ferragem_no_projeto};
+pub use motor::{
+    ChapaGerada, ChavesPrevistas, Entrada, ErroGeracao, FerragemGerada, Geracao, chave_ferragem,
+    chaves_previstas, gerar,
+};
+pub use pendencia::{CodigoPendencia, Pendencia};
 
 /// Versão do motor de caixa. Sobe sempre que uma mudança no programa puder alterar as
 /// chapas, ferragens ou usinagens geradas para uma mesma receita. É gravada em

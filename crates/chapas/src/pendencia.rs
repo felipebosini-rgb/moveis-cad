@@ -1,0 +1,69 @@
+//! Pendência: o que o motor não conseguiu resolver. Não é pânico nem erro: o motor gera o
+//! que der e relata.
+
+use std::fmt;
+
+use modelo::Chave;
+use serde::{Deserialize, Serialize};
+
+/// Tipo da pendência (código fixo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodigoPendencia {
+    /// Divisão, item ou peça com medida zero ou negativa (receita impossível).
+    MedidaImpossivel,
+    /// Item de catálogo ou material que a receita, o padrão ou um ajuste cita e não existe.
+    ItemAusente,
+    /// Item de catálogo com regra de furação de outro modelo.
+    RegraErrada,
+    /// A regra não serve à geometria (por exemplo, espessura sem profundidade de tambor).
+    RegraNaoServe,
+    /// As chapas de uma junção não se encostam.
+    SemContato,
+    /// Ferragem que colide com outra e não achou lugar deslizando pelo passo de 32 mm.
+    ColisaoSemSolucao,
+    /// Nenhum comprimento de corrediça cabe na profundidade interna.
+    CorredicaNaoCabe,
+    /// Frente que cita vão inexistente ou cobre um gaveteiro junto com outros vãos.
+    FrenteInvalida,
+    /// Dobradiça cadastrada para outra sobreposição de porta.
+    DobradicaSobreposicao,
+    /// Ajuste que não pôde ser aplicado (combinação inválida, material errado, medida
+    /// negativa).
+    AjusteIgnorado,
+    /// Parte da receita que o motor do MVP ainda não constrói.
+    NaoImplementado,
+}
+
+/// Uma pendência relatada pelo motor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pendencia {
+    pub codigo: CodigoPendencia,
+    /// A chapa ou ferragem envolvida, quando há uma.
+    pub chave: Option<Chave>,
+    /// Frase em português que diz o que aconteceu.
+    pub mensagem: String,
+}
+
+impl Pendencia {
+    pub fn nova(
+        codigo: CodigoPendencia,
+        chave: Option<Chave>,
+        mensagem: impl Into<String>,
+    ) -> Self {
+        Pendencia {
+            codigo,
+            chave,
+            mensagem: mensagem.into(),
+        }
+    }
+}
+
+impl fmt::Display for Pendencia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.chave {
+            Some(c) => write!(f, "{c}: {}", self.mensagem),
+            None => f.write_str(&self.mensagem),
+        }
+    }
+}

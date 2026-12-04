@@ -1,0 +1,193 @@
+//! Regras de furação: cada modelo de regra é uma função que "enxerga a junção".
+//!
+//! A regra recebe as chapas já posicionadas no espaço do móvel ([`ChapaNoEspaco`]), a
+//! posição da ferragem ao longo da junção e o afastamento, e devolve as usinagens de cada
+//! chapa. A área ou linha de contato é calculada pela geometria (caixas alinhadas aos eixos).
+//! **A mesma função serve ao motor de caixa e ao móvel livre** ([`calcular`]). Os números
+//! vêm do item de catálogo ([`RegraFuracao`]): regra é dado, não código.
+//!
+//! # Chapas, posição e afastamento por modelo
+//!
+//! A ordem das chapas é a de [`FerragemAplicada::chapas`](modelo::FerragemAplicada): a
+//! primeira recebe o furo de face, a segunda chega a ela.
+//!
+//! | Modelo | Chapas | `posicao` (ao longo de) | `afastamento` (`None` = valor da regra) |
+//! | --- | --- | --- | --- |
+//! | Minifix, cavilha, parafuso | [lateral, peça que chega pela borda] | a linha de contato, desde o começo da área de contato (menor coordenada) | minifix: centro do tambor até a borda de contato (34) |
+//! | Dobradiça de caneco | [lateral, porta] | a altura da porta, desde a ponta de menor coordenada | centro do caneco até a borda da porta (22,5) |
+//! | Corrediça telescópica | [lateral da caixa, lateral da gaveta] | o comprimento da lateral da gaveta, desde a frente: primeiro furo (37) | altura da linha de furos desde a borda de baixo da lateral da gaveta (22,5, proposta) |
+//! | Suporte de prateleira | [lateral, prateleira] | a profundidade, desde a frente da lateral: a coluna de furos | não usa |
+//! | Puxador | [frente] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
+
+mod caixa;
+pub mod colisao;
+mod corredica;
+mod dobradica;
+pub mod juncao;
+mod puxador;
+mod suporte;
+
+use std::fmt;
+
+use modelo::{Medida, OrigemUsinagem, RegraFuracao, Usinagem};
+
+use crate::geometria::{ChapaNoEspaco, Eixo};
+use crate::medidas::{dmm, mm};
+
+pub use juncao::{JuncaoBordaFace, juncao_borda_face};
+
+/// Passo do Sistema 32: o deslize do desvio de colisão.
+pub const PASSO_SISTEMA_32: Medida = mm(32);
+
+/// Altura da linha de furos da corrediça acima da borda de baixo da lateral da gaveta
+/// (proposta do programador: 22,5 mm, o meio de uma corrediça de 45 mm).
+pub const ALTURA_LINHA_CORREDICA: Medida = dmm(225);
+
+/// Os furos da corrediça ficam a cada 4 passos (128 mm) a partir do primeiro (proposta do
+/// programador; a ficha técnica de cada corrediça pode pedir outro espaçamento).
+pub const PASSOS_ENTRE_FUROS_CORREDICA: i32 = 4;
+
+/// O furo do suporte fica 3 mm abaixo da face de baixo da prateleira (proposta do
+/// programador: o pino de 5 mm encosta na prateleira).
+pub const QUEDA_SUPORTE: Medida = mm(3);
+
+/// Resultado de uma regra: as usinagens de cada chapa (índice na lista de chapas recebida) e
+/// o eixo do móvel ao longo do qual corre a `posicao` (para o ajuste "deslocar").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Calculo {
+    pub usinagens: Vec<(usize, Usinagem)>,
+    pub eixo: Eixo,
+}
+
+/// Por que a regra não pôde ser aplicada.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroRegra {
+    /// A regra pede outra quantidade de chapas.
+    QuantidadeDeChapas { esperada: usize, recebida: usize },
+    /// As chapas não se encostam.
+    SemContato,
+    /// As chapas se encostam face com face; a regra pede borda com face.
+    ContatoFaceFace,
+    /// As chapas se encostam borda com borda; a regra pede borda com face.
+    ContatoBordaBorda,
+    /// A primeira chapa chega pela borda à face da segunda: a ordem está trocada.
+    PapeisTrocados,
+    /// A posição das chapas não serve a este modelo de regra.
+    GeometriaInvalida(&'static str),
+    /// A regra não tem profundidade de tambor para esta espessura.
+    EspessuraNaoServe { espessura: Medida },
+    /// O furo principal cai fora da peça.
+    ForaDaPeca,
+    /// Nenhum furo coube.
+    SemFuros,
+}
+
+impl fmt::Display for ErroRegra {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroRegra::QuantidadeDeChapas { esperada, recebida } => {
+                write!(f, "a regra une {esperada} chapa(s), mas recebeu {recebida}")
+            }
+            ErroRegra::SemContato => f.write_str("as chapas não se encostam"),
+            ErroRegra::ContatoFaceFace => {
+                f.write_str("as chapas se encostam face com face; a regra pede borda com face")
+            }
+            ErroRegra::ContatoBordaBorda => {
+                f.write_str("as chapas se encostam borda com borda; a regra pede borda com face")
+            }
+            ErroRegra::PapeisTrocados => f.write_str(
+                "a primeira chapa chega pela borda à face da segunda; troque a ordem das chapas",
+            ),
+            ErroRegra::GeometriaInvalida(m) => f.write_str(m),
+            ErroRegra::EspessuraNaoServe { espessura } => {
+                write!(f, "a regra não serve à espessura de {espessura}")
+            }
+            ErroRegra::ForaDaPeca => f.write_str("o furo principal cai fora da peça"),
+            ErroRegra::SemFuros => f.write_str("nenhum furo coube na peça"),
+        }
+    }
+}
+
+impl std::error::Error for ErroRegra {}
+
+/// Nome do modelo de regra (o mesmo do JSON).
+pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
+    match regra {
+        RegraFuracao::Minifix(_) => "minifix",
+        RegraFuracao::Cavilha(_) => "cavilha",
+        RegraFuracao::ParafusoMontagem(_) => "parafuso_montagem",
+        RegraFuracao::DobradicaCaneco(_) => "dobradica_caneco",
+        RegraFuracao::CorredicaTelescopica(_) => "corredica_telescopica",
+        RegraFuracao::SuportePrateleira(_) => "suporte_prateleira",
+        RegraFuracao::Puxador(_) => "puxador",
+    }
+}
+
+/// Quantas chapas o modelo de regra une.
+pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
+    match regra {
+        RegraFuracao::Puxador(_) => 1,
+        _ => 2,
+    }
+}
+
+/// Aplica a regra às chapas. `faixa` limita, no suporte de prateleira, a altura em que os
+/// furos podem cair (o vão); `None` usa a lateral inteira. `origem` vai em cada usinagem.
+pub fn calcular(
+    regra: &RegraFuracao,
+    pecas: &[ChapaNoEspaco],
+    posicao: Medida,
+    afastamento: Option<Medida>,
+    faixa: Option<(Medida, Medida)>,
+    origem: OrigemUsinagem,
+) -> Result<Calculo, ErroRegra> {
+    let esperada = chapas_do_modelo(regra);
+    if pecas.len() != esperada {
+        return Err(ErroRegra::QuantidadeDeChapas {
+            esperada,
+            recebida: pecas.len(),
+        });
+    }
+    let duas = || match pecas {
+        [a, b] => Ok((a, b)),
+        _ => Err(ErroRegra::QuantidadeDeChapas {
+            esperada: 2,
+            recebida: pecas.len(),
+        }),
+    };
+    match regra {
+        RegraFuracao::Minifix(r) => {
+            let (a, b) = duas()?;
+            caixa::minifix(r, a, b, posicao, afastamento, origem)
+        }
+        RegraFuracao::Cavilha(r) => {
+            let (a, b) = duas()?;
+            caixa::cavilha(r, a, b, posicao, origem)
+        }
+        RegraFuracao::ParafusoMontagem(r) => {
+            let (a, b) = duas()?;
+            caixa::parafuso(r, a, b, posicao, origem)
+        }
+        RegraFuracao::DobradicaCaneco(r) => {
+            let (a, b) = duas()?;
+            dobradica::dobradica(r, a, b, posicao, afastamento, origem)
+        }
+        RegraFuracao::CorredicaTelescopica(r) => {
+            let (a, b) = duas()?;
+            corredica::corredica(r, a, b, posicao, afastamento, origem)
+        }
+        RegraFuracao::SuportePrateleira(r) => {
+            let (a, b) = duas()?;
+            suporte::suporte(r, a, b, posicao, faixa, origem)
+        }
+        RegraFuracao::Puxador(r) => match pecas {
+            [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
+            _ => Err(ErroRegra::QuantidadeDeChapas {
+                esperada: 1,
+                recebida: pecas.len(),
+            }),
+        },
+    }
+}
+
+pub use corredica::comprimento_nominal;

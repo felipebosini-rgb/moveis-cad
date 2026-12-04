@@ -1199,4 +1199,259 @@ mod testes {
         assert_eq!(ch001[0].chapa, Some(id));
         assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
     }
+
+    // ---- FB005, FB013 e FB014: a regra do DXF (`planejar`) vista pelas travas ----
+
+    use crate::perfil::MomentoDaUsinagem;
+    use modelo::Ponto2;
+
+    /// Perfil com DXF ligado, máquina que usina as seis faces, faz furo de borda e corta
+    /// antes da fita; sem profundidade máxima.
+    fn perfil_dxf() -> Perfil {
+        let mut p = perfil();
+        p.identificacao.saidas.dxf = true;
+        p.usinagem.faces_usinadas = vec![
+            Face::Principal,
+            Face::Verso,
+            Face::C1,
+            Face::C2,
+            Face::L1,
+            Face::L2,
+        ];
+        p.usinagem.aceita_furo_de_borda = true;
+        p.usinagem.momento = MomentoDaUsinagem::AntesDaFita;
+        p.usinagem.profundidade_maxima = None;
+        p
+    }
+
+    fn furo_de_borda(face: Face, ao_longo: f64, altura: f64, prof: f64) -> Usinagem {
+        Usinagem::Furo {
+            face,
+            x: med(ao_longo),
+            y: med(altura),
+            diametro: med(8.0),
+            profundidade: med(prof),
+            passante: false,
+            escareado: false,
+            origem: OrigemUsinagem::Manual,
+        }
+    }
+
+    fn rasgo(face: Face, de: (f64, f64), ate: (f64, f64)) -> Usinagem {
+        Usinagem::Rasgo {
+            face,
+            de: Ponto2::novo(med(de.0), med(de.1)),
+            ate: Ponto2::novo(med(ate.0), med(ate.1)),
+            largura: med(6.0),
+            profundidade: med(8.0),
+            origem: OrigemUsinagem::Manual,
+        }
+    }
+
+    fn recorte(pontos: &[(f64, f64)]) -> Usinagem {
+        Usinagem::Recorte {
+            contorno: pontos
+                .iter()
+                .map(|(x, y)| Ponto2::novo(med(*x), med(*y)))
+                .collect(),
+            origem: OrigemUsinagem::Manual,
+        }
+    }
+
+    /// Chapa de 700 x 500 x 18 com as usinagens; `com_fita` = fita de 1 mm nas quatro bordas.
+    fn cena_com(com_fita: bool, usinagens: Vec<Usinagem>) -> Cena {
+        let mut c = cena();
+        let fitas = if com_fita {
+            Fitas::todas(Some(c.fita1))
+        } else {
+            Fitas::default()
+        };
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, fitas);
+        chapa.usinagens = usinagens;
+        c.inserir(chapa);
+        c
+    }
+
+    #[test]
+    fn fb005_usa_a_profundidade_que_vai_ao_dxf_com_a_sobra_em_l2() {
+        // Furo de 30 mm na borda L2, sem fita. A máquina vai até 30: o projeto cabe, mas o DXF
+        // leva 30 + 3 de sobra = 33 e a máquina não faz.
+        let c = cena_com(false, vec![furo_de_borda(Face::L2, 100.0, 9.0, 30.0)]);
+        let mut p = perfil_dxf();
+        p.usinagem.profundidade_maxima = Some(med(30.0));
+        assert!(com_codigo(&rodar(&c, &p), "FB005").is_empty());
+        p.medidas.sobra_esquadrejar = med(3.0);
+        let r = rodar(&c, &p);
+        let fb005 = com_codigo(&r, "FB005");
+        assert_eq!(fb005.len(), 1, "{r:?}");
+        assert_eq!(fb005[0].nivel, Nivel::Erro);
+        assert_eq!(fb005[0].bloqueia, Saidas::SO_USINAGEM);
+        // Na L1 a sobra não entra: 30 cabe.
+        let c = cena_com(false, vec![furo_de_borda(Face::L1, 100.0, 9.0, 30.0)]);
+        assert!(com_codigo(&rodar(&c, &p), "FB005").is_empty());
+    }
+
+    #[test]
+    fn fb005_nao_conta_o_que_vai_para_a_bancada() {
+        // Furo de borda que a máquina não faz vai para a bancada: a profundidade dele não é do DXF.
+        let c = cena_com(false, vec![furo_de_borda(Face::L1, 100.0, 9.0, 40.0)]);
+        let mut p = perfil_dxf();
+        p.usinagem.profundidade_maxima = Some(med(30.0));
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB005").len(), 1);
+        p.usinagem.aceita_furo_de_borda = false;
+        assert!(com_codigo(&rodar(&c, &p), "FB005").is_empty());
+    }
+
+    #[test]
+    fn fb013_rasgo_e_rebaixo_de_borda_com_a_face_usinada_avisam_e_nao_sao_bancada() {
+        // Caso r5 da revisão: rasgo na face C1 com a C1 usinada. O DXF não o leva e a
+        // mensagem não pode dizer que a face não é usinada.
+        let c = cena_com(
+            false,
+            vec![
+                rasgo(Face::C1, (10.0, 9.0), (600.0, 9.0)),
+                Usinagem::Rebaixo {
+                    face: Face::L2,
+                    contorno: vec![
+                        Ponto2::novo(med(0.0), med(0.0)),
+                        Ponto2::novo(med(50.0), med(0.0)),
+                        Ponto2::novo(med(50.0), med(20.0)),
+                    ],
+                    profundidade: med(5.0),
+                    origem: OrigemUsinagem::Manual,
+                },
+            ],
+        );
+        let r = rodar(&c, &perfil_dxf());
+        assert!(com_codigo(&r, "FB006").is_empty(), "{r:?}");
+        let fb013 = com_codigo(&r, "FB013");
+        assert_eq!(fb013.len(), 1, "{r:?}");
+        assert_eq!(fb013[0].nivel, Nivel::Aviso);
+        assert!(
+            fb013[0].mensagem.contains("rasgo na"),
+            "{}",
+            fb013[0].mensagem
+        );
+        assert!(
+            fb013[0].mensagem.contains("rebaixo na"),
+            "{}",
+            fb013[0].mensagem
+        );
+        assert!(
+            !fb013[0].mensagem.contains("não usina"),
+            "{}",
+            fb013[0].mensagem
+        );
+        // Aviso nunca bloqueia, mas pede ciência (não aceito).
+        assert_eq!(saidas_bloqueadas(&r), Saidas::NENHUMA);
+        assert!(!fb013[0].aceito);
+        // Sem DXF ligado não há o que avisar.
+        let mut sem_dxf = perfil_dxf();
+        sem_dxf.identificacao.saidas.dxf = false;
+        assert!(com_codigo(&rodar(&c, &sem_dxf), "FB013").is_empty());
+    }
+
+    #[test]
+    fn fb013_recorte_sem_a_face_principal_usinada_e_furo_que_nao_alcanca_e_geometria_degenerada() {
+        let c = cena_com(
+            true,
+            vec![
+                recorte(&[(500.0, 300.0), (600.0, 300.0), (600.0, 400.0)]),
+                // Fita de 1 mm na C1 e profundidade de 0,5 mm: o fundo fica fora da peça cortada.
+                furo_de_borda(Face::C1, 100.0, 9.0, 0.5),
+                rasgo(Face::Principal, (100.0, 100.0), (100.0, 100.0)),
+            ],
+        );
+        let mut p = perfil_dxf();
+        p.usinagem.faces_usinadas = vec![Face::C1, Face::Verso];
+        let r = rodar(&c, &p);
+        let fb013 = com_codigo(&r, "FB013");
+        assert_eq!(fb013.len(), 1, "{r:?}");
+        let m = &fb013[0].mensagem;
+        assert!(m.contains("2 usinagem"), "{m}");
+        assert!(m.contains("recorte"), "{m}");
+        assert!(m.contains("não alcança"), "{m}");
+        // O rasgo sem comprimento vai para a bancada porque a face principal não é usinada.
+        assert_eq!(com_codigo(&r, "FB006").len(), 1);
+        // Com a face principal usinada, o rasgo degenerado é do FB013.
+        let r = rodar(&c, &perfil_dxf());
+        let m = &com_codigo(&r, "FB013")[0].mensagem;
+        assert!(m.contains("rasgo sem comprimento"), "{m}");
+        assert!(!m.contains("recorte"), "{m}");
+    }
+
+    #[test]
+    fn fb014_geometria_fora_do_contorno_de_corte_e_erro_so_de_usinagem() {
+        // Fita de 1 mm nas quatro bordas: corte 698 x 498. Em coordenadas finais o recorte
+        // chega a 700 x 500, que passa 1 mm do contorno de corte (caso r1 da revisão).
+        let c = cena_com(
+            true,
+            vec![recorte(&[(500.0, 300.0), (700.0, 300.0), (700.0, 500.0)])],
+        );
+        let r = rodar(&c, &perfil_dxf());
+        let fb014 = com_codigo(&r, "FB014");
+        assert_eq!(fb014.len(), 1, "{r:?}");
+        assert_eq!(fb014[0].nivel, Nivel::Erro);
+        assert_eq!(fb014[0].bloqueia, Saidas::SO_USINAGEM);
+        assert!(
+            fb014[0].mensagem.contains("recorte"),
+            "{}",
+            fb014[0].mensagem
+        );
+        assert_eq!(saidas_bloqueadas(&r), Saidas::SO_USINAGEM);
+        // Depois da fita o contorno é o final (700 x 500): o mesmo recorte cabe.
+        let mut depois = perfil_dxf();
+        depois.usinagem.momento = MomentoDaUsinagem::DepoisDaFita;
+        assert!(com_codigo(&rodar(&c, &depois), "FB014").is_empty());
+        // Sem DXF ligado, nada a avisar.
+        let mut sem_dxf = perfil_dxf();
+        sem_dxf.identificacao.saidas.dxf = false;
+        assert!(com_codigo(&rodar(&c, &sem_dxf), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb014_rasgo_rebaixo_e_furo_de_face_fora_do_contorno() {
+        let casos: Vec<(&str, Usinagem)> = vec![
+            // Rasgo passante de ponta a ponta do projeto: sai 1 mm do contorno de corte.
+            (
+                "rasgo",
+                rasgo(Face::Principal, (0.0, 100.0), (700.0, 100.0)),
+            ),
+            (
+                "rebaixo",
+                Usinagem::Rebaixo {
+                    face: Face::Principal,
+                    contorno: vec![
+                        Ponto2::novo(med(650.0), med(100.0)),
+                        Ponto2::novo(med(700.0), med(100.0)),
+                        Ponto2::novo(med(700.0), med(200.0)),
+                    ],
+                    profundidade: med(5.0),
+                    origem: OrigemUsinagem::Manual,
+                },
+            ),
+            // Furo de face a 0,5 mm da borda final (L1 tem fita de 1 mm): fica no vão da fita.
+            ("furo", Cena::furo(0.5, 100.0, 8.0, 10.0)),
+        ];
+        for (nome, us) in casos {
+            let c = cena_com(true, vec![us]);
+            let r = rodar(&c, &perfil_dxf());
+            let fb014 = com_codigo(&r, "FB014");
+            assert_eq!(fb014.len(), 1, "{nome}: {r:?}");
+            assert!(
+                fb014[0].mensagem.contains(nome),
+                "{nome}: {}",
+                fb014[0].mensagem
+            );
+        }
+        // Dentro do contorno: nada.
+        let c = cena_com(
+            true,
+            vec![
+                rasgo(Face::Principal, (10.0, 100.0), (690.0, 100.0)),
+                Cena::furo(100.0, 100.0, 8.0, 10.0),
+            ],
+        );
+        assert!(com_codigo(&rodar(&c, &perfil_dxf()), "FB014").is_empty());
+    }
 }

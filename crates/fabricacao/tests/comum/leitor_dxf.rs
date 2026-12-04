@@ -115,7 +115,7 @@ impl Registro {
             );
         }
         for (c, v) in &self.pares {
-            if matches!(*c, 10..=39 | 40) {
+            if matches!(*c, 10..=40) {
                 assert!(
                     numero_r12(v),
                     "{}: número fora do formato: {c} {v:?}",

@@ -1488,6 +1488,10 @@ mod testes {
         let usinagem = json["usinagem"].as_object_mut().unwrap();
         usinagem.remove("momento");
         usinagem.remove("virar_em_torno_de");
+        usinagem["camadas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("furo_escareado");
         let lido: Perfil = serde_json::from_value(json).unwrap();
         assert_eq!(lido, p);
         assert!(lido.lista.incluir_ferragens);
@@ -1495,6 +1499,10 @@ mod testes {
         assert_eq!(lido.lista.textos, TextosDaLista::default());
         assert_eq!(lido.usinagem.momento, MomentoDaUsinagem::AntesDaFita);
         assert_eq!(lido.usinagem.virar_em_torno_de, LadoDaPeca::Largura);
+        assert_eq!(
+            lido.usinagem.camadas.furo_escareado,
+            "ESCAREADO_D{diametro}_P{profundidade}"
+        );
     }
 
     #[test]

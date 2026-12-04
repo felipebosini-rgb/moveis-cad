@@ -1099,3 +1099,55 @@ fn furo_de_borda_com_canto_e_eixo_diferentes_do_padrao() {
         );
     }
 }
+
+#[test]
+fn furo_escareado_vai_na_camada_propria_do_perfil_de_face_e_de_borda() {
+    // O DXF não tem como marcar o escareado de outro jeito: camada própria (caso r3).
+    let escareado = |face, x, y| match furo(face, x, y, 8.0, 12.0) {
+        Usinagem::Furo {
+            face,
+            x,
+            y,
+            diametro,
+            profundidade,
+            passante,
+            origem,
+            ..
+        } => Usinagem::Furo {
+            face,
+            x,
+            y,
+            diametro,
+            profundidade,
+            passante,
+            escareado: true,
+            origem,
+        },
+        outra => outra,
+    };
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![
+            furo(Face::Principal, 100.0, 50.0, 8.0, 12.0),
+            escareado(Face::Principal, 200.0, 50.0),
+            escareado(Face::C2, 250.0, 9.0),
+        ],
+    );
+    let d = principal(&perfil(), &pc);
+    assert_eq!(d.da_camada("FURO_D8_P12").len(), 1);
+    // Padrão de fábrica.
+    assert_eq!(d.da_camada("ESCAREADO_D8_P12").len(), 2);
+    // O perfil escolhe o nome.
+    let mut p = perfil();
+    p.usinagem.camadas.furo_escareado = "ESC_{diametro}".into();
+    assert!(p.validar().is_empty(), "{:?}", p.validar());
+    let d = principal(&p, &pc);
+    assert_eq!(d.da_camada("ESC_8").len(), 2);
+    assert_eq!(d.da_camada("FURO_D8_P12").len(), 1);
+    // Variável desconhecida no modelo novo é erro de perfil, como nos outros.
+    p.usinagem.camadas.furo_escareado = "ESC_{nada}".into();
+    assert!(!p.validar().is_empty());
+}

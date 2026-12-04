@@ -301,7 +301,8 @@ impl ProjetoAberto {
     }
 
     /// Diz à sessão quanto o documento retém de cada recurso, para o teto das importações
-    /// descontar o que ele guarda e o projeto não cita (importações desfeitas).
+    /// descontar o que ele guarda e o projeto não cita (importações desfeitas, que saem quando o
+    /// projeto é salvo).
     fn informar_retidos(&mut self) {
         let retidos: BTreeMap<String, u64> = self
             .entregues
@@ -675,6 +676,12 @@ impl ProjetoAberto {
         };
         // O que está na fila já está no arquivo gravado.
         let _ = self.sessao.tomar_registros();
+        // O documento soltou da memória os recursos que o projeto gravado não cita (importações
+        // desfeitas): esquece-os aqui também. Um refazer que os cite de novo os entrega outra
+        // vez, a partir da sessão (que guarda todos), e o teto das importações deixa de contá-los.
+        self.entregues
+            .retain(|nome, _| d.recursos().contains_key(nome));
+        self.informar_retidos();
         if destino.is_some() {
             // O documento tem uma trava nova: uma perda futura dela precisa ser avisada, e o que
             // a thread de trabalho disse sobre o arquivo anterior já não vale.
@@ -742,7 +749,8 @@ impl Drop for ProjetoAberto {
 
 /// Dá ao documento o conteúdo dos recursos importados que a tabela `recursos` do projeto cita
 /// e que ele ainda não tem (antes dos registros que os citam). As importações desfeitas não são
-/// entregues: voltam quando o refazer as citar de novo. A chave é a da tabela (`<hash>.<ext>`),
+/// entregues: voltam quando o refazer as citar de novo (e, depois de salvar, quando o documento
+/// as soltou, `gravar` as esquece de `entregues` para serem entregues outra vez). A chave é a da tabela (`<hash>.<ext>`),
 /// a mesma com que o documento guarda o que abriu do arquivo.
 ///
 /// Um recurso que o arquivo recusa (grande demais, estourou o total, hash que não confere) não
@@ -2039,7 +2047,7 @@ mod sondas {
         }
         assert!(p.sessao.projeto().recursos().is_empty());
         // g2 não cabe: o documento retém g0 e g1 (40 MiB) e o teto da sessão é de 48 MiB. A
-        // recusa é já na importação, e a mensagem diz o que liberar.
+        // recusa é já na importação, e a mensagem diz o que fazer.
         let erro = p
             .sessao
             .importar_decoracao(&obj_grande(2, 20), "g2.obj", &SemRecursos)
@@ -2048,7 +2056,7 @@ mod sondas {
         assert!(
             texto.contains("g2.obj")
                 && texto.contains("importadas e desfeitas")
-                && texto.contains("salva, fecha e abre"),
+                && texto.contains("salve o projeto para liberar"),
             "{texto}"
         );
         assert!(!p.sessao.tem_registros_pendentes() || p.drenar().is_empty());
@@ -2056,13 +2064,7 @@ mod sondas {
         p.salvar_como(&pasta.arquivo("a.axarq")).unwrap();
         assert!(p.tomar_problemas_ao_salvar().is_empty());
         assert!(!p.alterado());
-        // A saída dita funciona: fechar, abrir de novo e importar outra vez.
-        p.encerrar(false).unwrap();
-        let Aberta::Pronta(mut p, _) =
-            ProjetoAberto::abrir(&pasta.arquivo("a.axarq"), &cfg).unwrap()
-        else {
-            panic!()
-        };
+        // A saída dita funciona **sem fechar**: salvar soltou o desfeito, e a importação cabe.
         p.sessao
             .importar_decoracao(&obj_grande(2, 20), "g2.obj", &SemRecursos)
             .unwrap();
@@ -2070,6 +2072,127 @@ mod sondas {
         p.salvar().unwrap();
         assert!(p.tomar_problemas_ao_salvar().is_empty());
         assert_eq!(p.sessao.projeto().recursos().len(), 1);
+        p.encerrar(false).unwrap();
+        let Aberta::Pronta(p, _) = ProjetoAberto::abrir(&pasta.arquivo("a.axarq"), &cfg).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(p.sessao.projeto().recursos().len(), 1);
+        assert_eq!(p.sessao.cenas_importadas().len(), 1);
+    }
+
+    // ---- P1: salvar solta do documento o que o projeto gravado não cita.
+    #[test]
+    fn p1_importar_desfazer_salvar_libera_o_total_na_memoria_do_documento() {
+        let pasta = Pasta::nova();
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &pasta.cfg());
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        assert!(p.drenar().is_empty());
+        let nome_do_recurso = {
+            let (_, r) = p.sessao.projeto().recursos().iter().next().unwrap();
+            format!("{}.{}", r.hash, r.extensao)
+        };
+        assert!(p.entregues.contains_key(&nome_do_recurso));
+        p.sessao.desfazer().unwrap();
+        assert!(p.drenar().is_empty());
+        // Desfeito, mas retido pelo documento (e contado no total) até salvar.
+        assert!(p.entregues.contains_key(&nome_do_recurso));
+        assert!(
+            travar(&p.documento)
+                .as_ref()
+                .unwrap()
+                .recursos()
+                .contains_key(&nome_do_recurso)
+        );
+
+        p.salvar_como(&pasta.arquivo("a.axarq")).unwrap();
+        assert!(p.entregues.is_empty(), "{:?}", p.entregues);
+        assert!(travar(&p.documento).as_ref().unwrap().recursos().is_empty());
+        // A sessão guarda os bytes (um refazer precisa deles), mas já não há o que descontar.
+        assert_eq!(p.sessao.arquivos_dos_recursos().len(), 1);
+    }
+
+    #[test]
+    fn p1_importar_desfazer_salvar_refazer_salvar_reabrir_a_decoracao_esta_la() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("a.axarq");
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        assert!(p.drenar().is_empty());
+        p.sessao.desfazer().unwrap();
+        assert!(p.drenar().is_empty());
+        p.salvar_como(&destino).unwrap();
+        assert!(p.sessao.projeto().malhas().is_empty());
+
+        // Refazer depois de salvar: o projeto cita o recurso de novo e o documento o recebe de
+        // novo, a partir da sessão.
+        assert!(p.sessao.refazer().is_some());
+        assert!(p.drenar().is_empty());
+        assert_eq!(p.entregues.len(), 1);
+        p.salvar().unwrap();
+        assert!(p.tomar_problemas_ao_salvar().is_empty());
+        assert!(!p.alterado());
+        p.encerrar(false).unwrap();
+
+        let Aberta::Pronta(mut p, avisos) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
+            panic!()
+        };
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(p.sessao.projeto().malhas().len(), 1);
+        assert_eq!(p.sessao.projeto().recursos().len(), 1);
+        assert_eq!(p.sessao.cenas_importadas().len(), 1);
+        assert_eq!(p.sessao.cena().objetos.len(), 1, "a decoração é desenhada");
+    }
+
+    #[test]
+    fn p1_refazer_e_salvar_sem_drenar_entre_os_passos_tambem_leva_a_decoracao() {
+        // O mesmo caminho, mas salvando direto depois do refazer (sem o tique que drena).
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("b.axarq");
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        p.sessao
+            .importar_decoracao(obj(1).as_bytes(), "b.obj", &SemRecursos)
+            .unwrap();
+        p.sessao.desfazer().unwrap();
+        p.salvar_como(&destino).unwrap();
+        p.sessao.refazer().unwrap();
+        p.salvar().unwrap();
+        p.encerrar(false).unwrap();
+        let Aberta::Pronta(p, _) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
+            panic!()
+        };
+        assert_eq!(p.sessao.projeto().malhas().len(), 1);
+        assert_eq!(p.sessao.cenas_importadas().len(), 1);
+    }
+
+    // ---- P2: reimportar depois de desfazer não conta os bytes duas vezes no teto.
+    #[test]
+    fn p2_reimportar_o_mesmo_modelo_depois_de_desfazer_cabe_no_teto() {
+        let pasta = Pasta::nova();
+        let mut cfg = pasta.cfg();
+        cfg.limites.max_total = 64 << 20;
+        cfg.limites.max_entrada = 32 << 20;
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        // 30 MiB: duas cópias (60 MiB mais a folga do JSON) passariam dos 64 MiB; uma só cabe.
+        let modelo = obj_grande(0, 30);
+        p.sessao
+            .importar_decoracao(&modelo, "g.obj", &SemRecursos)
+            .unwrap();
+        assert!(p.drenar().is_empty());
+        p.sessao.desfazer().unwrap();
+        assert!(p.drenar().is_empty());
+        p.sessao
+            .importar_decoracao(&modelo, "g.obj", &SemRecursos)
+            .expect("o documento já retém estes bytes: não soma de novo");
+        assert!(p.drenar().is_empty());
+        p.salvar_como(&pasta.arquivo("a.axarq")).unwrap();
+        assert!(p.tomar_problemas_ao_salvar().is_empty());
     }
 
     #[test]

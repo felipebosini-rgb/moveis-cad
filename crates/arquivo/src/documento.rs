@@ -1062,7 +1062,9 @@ impl Documento {
     }
     /// Recursos em memória, pelo nome (`<hash>.<ext>`): os lidos do arquivo (com o hash
     /// conferido, só os que a tabela cita) e os adicionados nesta sessão. São gravados de
-    /// volta na gravação, os que a tabela `recursos` do projeto cita.
+    /// volta na gravação, os que a tabela `recursos` do projeto cita; **os que ela não cita
+    /// são soltos da memória quando a gravação dá certo** (importação desfeita, por exemplo):
+    /// quem precisar deles de novo os entrega com [`adicionar_recurso`](Self::adicionar_recurso).
     pub fn recursos(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.recursos
     }
@@ -1167,9 +1169,15 @@ impl Documento {
         carregados
     }
 
-    /// Recursos em memória que o projeto não cita (ainda não entram no arquivo): voltam à
-    /// pasta de recursos da recuperação depois de uma gravação, que a esvazia.
-    fn reproteger_recursos_soltos(&mut self, projeto: &Projeto) {
+    /// Depois de uma gravação: solta da memória os recursos que o projeto gravado **não cita**
+    /// (por exemplo, o de uma importação desfeita). Eles não entraram no arquivo, e deixá-los
+    /// na memória os contaria para sempre no limite total do pacote
+    /// ([`conferir_total`](Self::conferir_total)); também **não** voltam à pasta de recursos da
+    /// recuperação (a gravação a esvazia). Quem os quiser de novo, por exemplo num refazer, os
+    /// entrega outra vez com [`adicionar_recurso`](Self::adicionar_recurso): o recurso é
+    /// identificado pelo conteúdo, então o hash e o nome são os mesmos. Devolve os nomes
+    /// soltos (quem guarda os bytes por conta própria compara com [`recursos`](Self::recursos)).
+    fn soltar_recursos_sem_uso(&mut self, projeto: &Projeto) -> Vec<String> {
         let citados: std::collections::HashSet<String> = projeto
             .recursos()
             .iter()
@@ -1181,9 +1189,10 @@ impl Documento {
             .filter(|n| !citados.contains(*n))
             .cloned()
             .collect();
-        for nome in soltos {
-            self.proteger_recurso(&nome);
+        for nome in &soltos {
+            self.recursos.remove(nome);
         }
+        soltos
     }
 
     /// Registra no arquivo de recuperação um registro **efetivamente aplicado** ao projeto
@@ -1474,7 +1483,7 @@ impl Documento {
             Ok(()) => Vec::new(),
             Err(_) => self.aviso_de_protecao().into_iter().collect(),
         };
-        self.reproteger_recursos_soltos(projeto);
+        self.soltar_recursos_sem_uso(projeto);
         avisos.extend(self.tomar_avisos());
         avisos
     }
@@ -1593,7 +1602,7 @@ impl Documento {
             Ok(()) => None,
             Err(_) => self.aviso_de_protecao(),
         });
-        self.reproteger_recursos_soltos(projeto);
+        self.soltar_recursos_sem_uso(projeto);
         avisos.extend(self.tomar_avisos());
         if let Some(sem) = sem_arquivo {
             soltar_sem_arquivo(self.cfg.espera(), &self.id_projeto, sem);

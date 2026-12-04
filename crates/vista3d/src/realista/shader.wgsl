@@ -1,0 +1,570 @@
+// Shaders do modo Realista. Mundo relativo à origem da malha (ver `montagem.rs`), unidades em
+// milímetros; radiância em cd/m², iluminância em lux; a exposição é aplicada na saída do
+// sombreamento (o buffer HDR guarda valores perto de 0..10).
+
+const PI: f32 = 3.14159265;
+// Nits por unidade guardada nas texturas f16 do ambiente (ver `ibl::ESCALA_AMBIENTE`).
+const ESCALA_AMBIENTE: f32 = 4096.0;
+// Ângulo sólido do disco do sol (raio de 0,2666 graus), em esterradianos.
+const ANGULO_SOLIDO_SOL: f32 = 6.8e-5;
+
+struct GR {
+    // Mundo relativo -> recorte (com o deslocamento subpixel do quadro, se houver).
+    vp: mat4x4<f32>,
+    // Recorte -> mundo relativo (do `vp` acima), para o céu.
+    vp_inv: mat4x4<f32>,
+    // Recorte (sem deslocamento) -> espaço da câmera, para o GTAO.
+    proj_inv: mat4x4<f32>,
+    cascata: array<mat4x4<f32>, 4>,
+    // Fim de cada cascata, em profundidade de visão (mm).
+    divisoes: vec4<f32>,
+    // Lado do texel de cada cascata (mm).
+    texel_sombra: vec4<f32>,
+    // xyz: posição do olho (relativa); w: 1 perspectiva, 0 paralela.
+    olho: vec4<f32>,
+    // xyz: direção do ponto da cena para o olho (projeção paralela).
+    para_olho: vec4<f32>,
+    // xyz: direção de visão.
+    frente: vec4<f32>,
+    // xyz: direção PARA o sol; w: 1 = há luz direta do sol neste quadro.
+    sol_dir: vec4<f32>,
+    // rgb: iluminância do sol (lux, plano perpendicular); w: cosseno do raio do disco.
+    sol_cor: vec4<f32>,
+    // Harmônicos esféricos do céu (cd/m², já com a convolução do cosseno / pi).
+    sh: array<vec4<f32>, 9>,
+    // x: fator de exposição; y: intensidade do céu; z: número de cascatas; w: último nível do cubo.
+    p0: vec4<f32>,
+    // x: largura; y: altura; z: 1/largura; w: 1/altura.
+    p1: vec4<f32>,
+    // x: raio do GTAO (mm); y: intensidade; z: fatias; w: passos.
+    p2: vec4<f32>,
+    // x: peso do quadro no acúmulo; y: raio do PCF; z: FXAA (1/0); w: GTAO ligado (1/0).
+    p3: vec4<f32>,
+    // x: proj[0][0]; y: proj[1][1]; z: tamanho do mapa de sombra (texels); w: giro do céu (voltas).
+    p4: vec4<f32>,
+    // x: cosseno do raio do disco do sol; y: 1 = desenha o disco (céu procedural).
+    p5: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: GR;
+// Matriz da cascata que está sendo desenhada (deslocamento dinâmico), só no passe de sombra.
+@group(0) @binding(1) var<uniform> cascata_atual: mat4x4<f32>;
+
+// ---- Recursos do grupo 1 (cada passe usa o seu subconjunto) ----
+@group(1) @binding(0) var sombras: texture_depth_2d_array;
+@group(1) @binding(1) var cmp: sampler_comparison;
+@group(1) @binding(2) var oclusao: texture_2d<f32>;
+@group(1) @binding(3) var tabela_brdf: texture_2d<f32>;
+@group(1) @binding(4) var cubo: texture_cube<f32>;
+@group(1) @binding(5) var amostrador: sampler;
+@group(1) @binding(6) var materiais: texture_2d<f32>;
+@group(1) @binding(7) var equirret: texture_2d<f32>;
+@group(1) @binding(8) var amostrador_eq: sampler;
+@group(1) @binding(9) var profundidade: texture_depth_2d;
+@group(1) @binding(10) var hdr: texture_2d<f32>;
+@group(1) @binding(11) var acumulado: texture_2d<f32>;
+
+// ---- Vértices da malha ----
+
+struct EntradaMalha {
+    @location(0) posicao: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) cor: vec4<f32>,
+    @location(4) aparencia: u32,
+};
+
+struct SaidaMalha {
+    @builtin(position) @invariant posicao: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) cor: vec4<f32>,
+    @location(2) @interpolate(flat) aparencia: u32,
+    @location(3) rel: vec3<f32>,
+};
+
+@vertex
+fn vs_pre(@location(0) posicao: vec3<f32>) -> @builtin(position) @invariant vec4<f32> {
+    return g.vp * vec4<f32>(posicao, 1.0);
+}
+
+@vertex
+fn vs_sombra(@location(0) posicao: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return cascata_atual * vec4<f32>(posicao, 1.0);
+}
+
+@vertex
+fn vs_principal(e: EntradaMalha) -> SaidaMalha {
+    var s: SaidaMalha;
+    s.posicao = g.vp * vec4<f32>(e.posicao, 1.0);
+    s.normal = e.normal;
+    s.cor = e.cor;
+    s.aparencia = e.aparencia;
+    s.rel = e.posicao;
+    return s;
+}
+
+// ---- Utilidades ----
+
+fn srgb_para_linear(c: vec3<f32>) -> vec3<f32> {
+    let baixo = c / 12.92;
+    let alto = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(alto, baixo, c <= vec3<f32>(0.04045));
+}
+
+fn linear_para_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let baixo = x * 12.92;
+    let alto = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(alto, baixo, x <= vec3<f32>(0.0031308));
+}
+
+// Ruído de gradiente intercalado: fixo por pixel (não depende de quadro nem de relógio).
+fn ruido_ign(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// ---- Sombras do sol ----
+
+fn sombra_na_cascata(i: i32, p: vec3<f32>) -> f32 {
+    let c = g.cascata[i] * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || c.z > 1.0) {
+        return 1.0;
+    }
+    let passo = 1.0 / g.p4.z;
+    let r = i32(g.p3.y);
+    var soma = 0.0;
+    var n = 0.0;
+    for (var dy = -r; dy <= r; dy = dy + 1) {
+        for (var dx = -r; dx <= r; dx = dx + 1) {
+            let o = vec2<f32>(f32(dx), f32(dy)) * passo;
+            soma = soma + textureSampleCompareLevel(sombras, cmp, uv + o, i, c.z);
+            n = n + 1.0;
+        }
+    }
+    return soma / n;
+}
+
+fn sombra_do_sol(pos: vec3<f32>, n: vec3<f32>, n_l: f32) -> f32 {
+    let profundidade_visao = dot(pos - g.olho.xyz, g.frente.xyz);
+    let total = i32(g.p0.z);
+    var i = 0;
+    for (var k = 0; k < total - 1; k = k + 1) {
+        if (profundidade_visao > g.divisoes[k]) {
+            i = k + 1;
+        }
+    }
+    let l = g.sol_dir.xyz;
+    let desloca = desloca_receptor(g.texel_sombra[i], n, l, n_l);
+    var s = sombra_na_cascata(i, pos + desloca);
+    // Mistura com a cascata seguinte nos últimos 8% da cascata.
+    if (i < total - 1) {
+        let fim = g.divisoes[i];
+        let inicio = select(0.0, g.divisoes[i - 1], i > 0);
+        let t = clamp((profundidade_visao - (fim - 0.08 * (fim - inicio))) / (0.08 * (fim - inicio)), 0.0, 1.0);
+        if (t > 0.0) {
+            let desloca2 = desloca_receptor(g.texel_sombra[i + 1], n, l, n_l);
+            s = mix(s, sombra_na_cascata(i + 1, pos + desloca2), t);
+        }
+    }
+    return s;
+}
+
+// Viés do receptor: desloca o ponto ao longo da normal e em direção ao sol, em múltiplos do texel.
+fn desloca_receptor(texel: f32, n: vec3<f32>, l: vec3<f32>, n_l: f32) -> vec3<f32> {
+    return n * texel * (1.0 + 1.5 * (1.0 - clamp(n_l, 0.0, 1.0))) + l * texel;
+}
+
+// ---- Materiais ----
+
+struct Material {
+    base: vec3<f32>,
+    rugosidade: f32,
+    metalico: f32,
+    emissao: vec3<f32>,
+};
+
+fn carrega_material(id: u32, cor_vertice: vec3<f32>) -> Material {
+    var m: Material;
+    if (id == 0u) {
+        m.base = srgb_para_linear(cor_vertice);
+        m.rugosidade = 0.6;
+        m.metalico = 0.0;
+        m.emissao = vec3<f32>(0.0);
+        return m;
+    }
+    let k = id - 1u;
+    let x = i32((k % 256u) * 4u);
+    let y = i32(k / 256u);
+    let t0 = textureLoad(materiais, vec2<i32>(x, y), 0);
+    let t1 = textureLoad(materiais, vec2<i32>(x + 1, y), 0);
+    let t2 = textureLoad(materiais, vec2<i32>(x + 2, y), 0);
+    m.base = t0.rgb;
+    m.rugosidade = t1.x;
+    m.metalico = t1.y;
+    m.emissao = t2.rgb;
+    return m;
+}
+
+// ---- BRDF ----
+
+fn d_ggx(n_h: f32, alfa: f32) -> f32 {
+    let a2 = alfa * alfa;
+    let d = n_h * n_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+fn v_smith_correlacionada(n_v: f32, n_l: f32, alfa: f32) -> f32 {
+    let a2 = alfa * alfa;
+    let gv = n_l * sqrt(n_v * n_v * (1.0 - a2) + a2);
+    let gl = n_v * sqrt(n_l * n_l * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+fn f_schlick(f0: vec3<f32>, v_h: f32) -> vec3<f32> {
+    let f = pow(1.0 - v_h, 5.0);
+    return f0 + (vec3<f32>(1.0) - f0) * f;
+}
+
+fn irradiancia_sh(n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    var r = g.sh[0].rgb * 0.282095;
+    r = r + g.sh[1].rgb * (0.488603 * y);
+    r = r + g.sh[2].rgb * (0.488603 * z);
+    r = r + g.sh[3].rgb * (0.488603 * x);
+    r = r + g.sh[4].rgb * (1.092548 * x * y);
+    r = r + g.sh[5].rgb * (1.092548 * y * z);
+    r = r + g.sh[6].rgb * (0.315392 * (3.0 * z * z - 1.0));
+    r = r + g.sh[7].rgb * (1.092548 * x * z);
+    r = r + g.sh[8].rgb * (0.546274 * (x * x - y * y));
+    return max(r, vec3<f32>(0.0));
+}
+
+fn ao_multibounce(ao: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let a = 2.0404 * albedo - vec3<f32>(0.3324);
+    let b = -4.7951 * albedo + vec3<f32>(0.6417);
+    let c = 2.7552 * albedo + vec3<f32>(0.6903);
+    return max(vec3<f32>(ao), ((vec3<f32>(ao) * a + b) * ao + c) * ao);
+}
+
+fn oclusao_especular(n_v: f32, ao: f32, rugosidade: f32) -> f32 {
+    return clamp(pow(n_v + ao, exp2(-16.0 * rugosidade - 1.0)) - 1.0 + ao, 0.0, 1.0);
+}
+
+@fragment
+fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
+    let mat = carrega_material(s.aparencia, s.cor.rgb);
+    var n = normalize(s.normal);
+    var v = g.para_olho.xyz;
+    if (g.olho.w > 0.5) {
+        v = normalize(g.olho.xyz - s.rel);
+    }
+    // Duas faces: a normal sempre olha para a câmera.
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let n_v = max(dot(n, v), 1e-4);
+    let rug = clamp(mat.rugosidade, 0.045, 1.0);
+    let alfa = rug * rug;
+    let f0 = mix(vec3<f32>(0.04), mat.base, mat.metalico);
+    let difusa = mat.base * (1.0 - mat.metalico);
+
+    var luz = vec3<f32>(0.0);
+
+    // Luz direta do sol (com sombra).
+    if (g.sol_dir.w > 0.5) {
+        let l = g.sol_dir.xyz;
+        let n_l = dot(n, l);
+        if (n_l > 0.0) {
+            let sombra = sombra_do_sol(s.rel, n, n_l);
+            if (sombra > 0.0) {
+                let h = normalize(l + v);
+                let n_h = clamp(dot(n, h), 0.0, 1.0);
+                let v_h = clamp(dot(v, h), 0.0, 1.0);
+                let especular = d_ggx(n_h, alfa) * v_smith_correlacionada(n_v, n_l, alfa) * f_schlick(f0, v_h);
+                luz = luz + (difusa / PI + especular) * g.sol_cor.rgb * (n_l * sombra);
+            }
+        }
+    }
+
+    // Luz de ambiente do céu: difusa (harmônicos esféricos) e especular (cubemap pré-filtrada).
+    var ao = 1.0;
+    if (g.p3.w > 0.5) {
+        ao = textureLoad(oclusao, vec2<i32>(s.posicao.xy), 0).r;
+    }
+    let ceu = g.p0.y;
+    luz = luz + difusa * irradiancia_sh(n) * ceu * ao_multibounce(ao, difusa);
+    let r = reflect(-v, n);
+    let pref = textureSampleLevel(cubo, amostrador, r, rug * g.p0.w).rgb * ESCALA_AMBIENTE;
+    let brdf = textureSampleLevel(tabela_brdf, amostrador, vec2<f32>(n_v, rug), 0.0).rg;
+    luz = luz + pref * (f0 * brdf.x + vec3<f32>(brdf.y)) * (ceu * oclusao_especular(n_v, ao, rug));
+
+    luz = luz + mat.emissao;
+    // Exposição aplicada aqui; o limite evita o infinito do f16.
+    let saida = min(luz * g.p0.x, vec3<f32>(1000.0));
+    return vec4<f32>(saida, 1.0);
+}
+
+// ---- Tela cheia ----
+
+struct SaidaTela {
+    @builtin(position) posicao: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_tela(@builtin(vertex_index) i: u32) -> SaidaTela {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    var s: SaidaTela;
+    s.posicao = vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
+    s.ndc = vec2<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0);
+    return s;
+}
+
+// Mesma tela cheia, mas no plano distante (o céu só aparece onde não há geometria).
+@vertex
+fn vs_ceu(@builtin(vertex_index) i: u32) -> SaidaTela {
+    var s = vs_tela(i);
+    s.posicao.z = 1.0;
+    return s;
+}
+
+@fragment
+fn fs_ceu(e: SaidaTela) -> @location(0) vec4<f32> {
+    let a = g.vp_inv * vec4<f32>(e.ndc, 0.0, 1.0);
+    let b = g.vp_inv * vec4<f32>(e.ndc, 1.0, 1.0);
+    let d = normalize(b.xyz / b.w - a.xyz / a.w);
+    let u = fract(0.5 + atan2(d.x, d.y) / (2.0 * PI) - g.p4.w);
+    let v = 0.5 - asin(clamp(d.z, -1.0, 1.0)) / PI;
+    var cor = textureSampleLevel(equirret, amostrador_eq, vec2<f32>(u, v), 0.0).rgb * ESCALA_AMBIENTE * g.p0.x;
+    // Disco do sol (só no céu procedural; o HDR já traz o dele).
+    if (g.sol_dir.w > 0.5 && g.p5.y > 0.5) {
+        let c = dot(d, g.sol_dir.xyz);
+        let corte = g.p5.x;
+        if (c > corte) {
+            let t = smoothstep(corte, corte + (1.0 - corte) * 0.35, c);
+            let tinta = g.sol_cor.rgb / max(max(g.sol_cor.r, g.sol_cor.g), max(g.sol_cor.b, 1.0));
+            cor = mix(cor, 40.0 * tinta, t);
+        }
+    }
+    return vec4<f32>(min(cor, vec3<f32>(1000.0)), 1.0);
+}
+
+// ---- GTAO (oclusão de ambiente na tela, Jimenez et al. 2016) ----
+
+fn pos_vista(px: vec2<i32>) -> vec3<f32> {
+    let dim = vec2<i32>(textureDimensions(profundidade));
+    let c = clamp(px, vec2<i32>(0), dim - vec2<i32>(1));
+    let d = textureLoad(profundidade, c, 0);
+    let ndc = vec2<f32>((f32(c.x) + 0.5) * g.p1.z * 2.0 - 1.0, 1.0 - (f32(c.y) + 0.5) * g.p1.w * 2.0);
+    let h = g.proj_inv * vec4<f32>(ndc, d, 1.0);
+    return h.xyz / h.w;
+}
+
+fn profundidade_em(px: vec2<i32>) -> f32 {
+    let dim = vec2<i32>(textureDimensions(profundidade));
+    return textureLoad(profundidade, clamp(px, vec2<i32>(0), dim - vec2<i32>(1)), 0);
+}
+
+@fragment
+fn fs_ao(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(p.xy);
+    if (profundidade_em(px) >= 1.0) {
+        return vec4<f32>(1.0);
+    }
+    let pc = pos_vista(px);
+    let pl = pos_vista(px + vec2<i32>(-1, 0));
+    let pr = pos_vista(px + vec2<i32>(1, 0));
+    let pu = pos_vista(px + vec2<i32>(0, -1));
+    let pd = pos_vista(px + vec2<i32>(0, 1));
+    // Diferença para o vizinho mais próximo em profundidade (não atravessa bordas de objetos).
+    let h = select(pr - pc, pc - pl, abs(pl.z - pc.z) < abs(pr.z - pc.z));
+    let vb = select(pd - pc, pc - pu, abs(pu.z - pc.z) < abs(pd.z - pc.z));
+    var nv = normalize(cross(vb, h));
+    var vista = vec3<f32>(0.0, 0.0, 1.0);
+    if (g.olho.w > 0.5) {
+        vista = normalize(-pc);
+    }
+    if (dot(nv, vista) < 0.0) {
+        nv = -nv;
+    }
+
+    let raio_mm = g.p2.x;
+    let fatias = i32(g.p2.z);
+    let passos = i32(g.p2.w);
+    // Raio na tela, em pixels: o do mundo projetado na profundidade do pixel.
+    var escala_px = g.p4.y * 0.5 * g.p1.y;
+    if (g.olho.w > 0.5) {
+        escala_px = escala_px / max(-pc.z, 1.0);
+    }
+    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * g.p1.y);
+
+    let ruido1 = ruido_ign(p.xy);
+    let ruido2 = ruido_ign(p.xy + vec2<f32>(37.0, 17.0));
+    var visibilidade = 0.0;
+    for (var f = 0; f < fatias; f = f + 1) {
+        let ang = (f32(f) + ruido1) / f32(fatias) * PI;
+        let dir2 = vec2<f32>(cos(ang), sin(ang));
+        let dirv = vec3<f32>(dir2, 0.0);
+        let ortogonal = dirv - dot(dirv, vista) * vista;
+        let eixo = normalize(cross(dirv, vista));
+        let n_proj = nv - eixo * dot(nv, eixo);
+        let comp = length(n_proj);
+        if (comp < 1e-4) {
+            visibilidade = visibilidade + 0.0;
+            continue;
+        }
+        let sinal = select(-1.0, 1.0, dot(ortogonal, n_proj) >= 0.0);
+        let cos_n = clamp(dot(n_proj, vista) / comp, 0.0, 1.0);
+        let nn = sinal * acos(cos_n);
+        var hc_mais = -sin(nn);
+        var hc_menos = sin(nn);
+        for (var lado = 0; lado < 2; lado = lado + 1) {
+            let sg = select(-1.0, 1.0, lado == 0);
+            var hc = select(hc_menos, hc_mais, lado == 0);
+            let inicial = hc;
+            for (var i = 0; i < passos; i = i + 1) {
+                let t = (f32(i) + ruido2) / f32(passos);
+                let desloc = max(t * t * raio_px, 1.5 + f32(i) * 0.5);
+                let alvo = px + vec2<i32>(round(vec2<f32>(dir2.x, -dir2.y) * (sg * desloc)));
+                if (profundidade_em(alvo) >= 1.0) {
+                    continue;
+                }
+                let delta = pos_vista(alvo) - pc;
+                let comprimento = length(delta);
+                if (comprimento < 1e-3) {
+                    continue;
+                }
+                let shc = dot(delta, vista) / comprimento;
+                let peso = clamp((raio_mm - comprimento) / (0.4 * raio_mm), 0.0, 1.0);
+                hc = max(hc, mix(inicial, shc, peso));
+            }
+            if (lado == 0) {
+                hc_mais = hc;
+            } else {
+                hc_menos = hc;
+            }
+        }
+        let h2 = nn + min(acos(clamp(hc_mais, -1.0, 1.0)) - nn, PI * 0.5);
+        let h1 = nn + max(-acos(clamp(hc_menos, -1.0, 1.0)) - nn, -PI * 0.5);
+        let arco1 = (cos_n + 2.0 * h1 * sin(nn) - cos(2.0 * h1 - nn)) * 0.25;
+        let arco2 = (cos_n + 2.0 * h2 * sin(nn) - cos(2.0 * h2 - nn)) * 0.25;
+        visibilidade = visibilidade + comp * (arco1 + arco2);
+    }
+    visibilidade = clamp(visibilidade / f32(fatias), 0.0, 1.0);
+    return vec4<f32>(pow(visibilidade, g.p2.y), 0.0, 0.0, 1.0);
+}
+
+// Desfoque bilateral (depende da profundidade) em 9 pontos, em uma direção por vez.
+fn desfoque(px: vec2<i32>, passo: vec2<i32>) -> f32 {
+    let dc = profundidade_em(px);
+    if (dc >= 1.0) {
+        return 1.0;
+    }
+    let zc = pos_vista(px).z;
+    var soma = 0.0;
+    var pesos = 0.0;
+    let dim = vec2<i32>(textureDimensions(oclusao));
+    for (var i = -4; i <= 4; i = i + 1) {
+        let q = clamp(px + passo * i, vec2<i32>(0), dim - vec2<i32>(1));
+        if (profundidade_em(q) >= 1.0) {
+            continue;
+        }
+        let z = pos_vista(q).z;
+        let gauss = exp(-f32(i * i) / 18.0);
+        let dz = abs(z - zc) / max(abs(zc), 1.0);
+        let w = gauss * exp(-dz * 300.0);
+        soma = soma + textureLoad(oclusao, q, 0).r * w;
+        pesos = pesos + w;
+    }
+    return select(textureLoad(oclusao, px, 0).r, soma / pesos, pesos > 0.0);
+}
+
+@fragment
+fn fs_desfoque_h(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(desfoque(vec2<i32>(p.xy), vec2<i32>(1, 0)), 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_desfoque_v(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(desfoque(vec2<i32>(p.xy), vec2<i32>(0, 1)), 0.0, 0.0, 1.0);
+}
+
+// ---- Curva de tom AgX (espelho de `tom.rs`) ----
+
+fn agx(cor: vec3<f32>) -> vec3<f32> {
+    // Matrizes em WGSL são por coluna: as de `tom.rs` estão por linha, então aqui as colunas são
+    // as linhas transpostas.
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+        vec3<f32>(0.0784336, 0.87846864, 0.0784336),
+        vec3<f32>(0.07922375, 0.07916613, 0.87914297),
+    );
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.196879, -0.05289685, -0.05297163),
+        vec3<f32>(-0.09802088, 1.1519031, -0.09804345),
+        vec3<f32>(-0.09902974, -0.09896118, 1.1510737),
+    );
+    let v = inset * max(cor, vec3<f32>(0.0));
+    let ev_min = -12.47393;
+    let ev_max = 4.026069;
+    let x = clamp(log2(max(v, vec3<f32>(1e-10))), vec3<f32>(ev_min), vec3<f32>(ev_max));
+    let t = (x - vec3<f32>(ev_min)) / (ev_max - ev_min);
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let c = 15.5 * t4 * t2 - 40.14 * t4 * t + 31.96 * t4 - 6.868 * t2 * t + 0.4298 * t2 + 0.1191 * t - vec3<f32>(0.00232);
+    let o = outset * c;
+    return min(pow(max(o, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(1.0));
+}
+
+// Curva de tom + codificação sRGB, somada (com o peso do quadro) ao buffer acumulado.
+@fragment
+fn fs_tom(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    var c = textureLoad(hdr, vec2<i32>(p.xy), 0).rgb;
+    // Proteção contra NaN e infinito.
+    c = select(vec3<f32>(0.0), c, c == c);
+    let exibicao = linear_para_srgb(agx(c));
+    return vec4<f32>(exibicao * g.p3.x, g.p3.x);
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+// Passe final: FXAA (opcional) sobre a imagem já em sRGB e um dither fixo de 1/255.
+@fragment
+fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(p.xy);
+    var cor = textureLoad(acumulado, px, 0).rgb;
+    if (g.p3.z > 0.5) {
+        let uv = p.xy * g.p1.zw;
+        let o = g.p1.zw;
+        let nw = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(-1.0, -1.0) * o, 0.0).rgb;
+        let ne = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(1.0, -1.0) * o, 0.0).rgb;
+        let sw = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(-1.0, 1.0) * o, 0.0).rgb;
+        let se = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(1.0, 1.0) * o, 0.0).rgb;
+        let lnw = luma(nw);
+        let lne = luma(ne);
+        let lsw = luma(sw);
+        let lse = luma(se);
+        let lm = luma(cor);
+        let lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
+        let lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+        if (lmax - lmin >= max(0.0312, lmax * 0.125)) {
+            var dir = vec2<f32>(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+            let reducao = max((lnw + lne + lsw + lse) * 0.25 * 0.125, 1.0 / 128.0);
+            let rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reducao);
+            dir = clamp(dir * rcp, vec2<f32>(-8.0), vec2<f32>(8.0)) * o;
+            let a = 0.5 * (textureSampleLevel(acumulado, amostrador, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb
+                + textureSampleLevel(acumulado, amostrador, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+            let b = a * 0.5 + 0.25 * (textureSampleLevel(acumulado, amostrador, uv + dir * -0.5, 0.0).rgb
+                + textureSampleLevel(acumulado, amostrador, uv + dir * 0.5, 0.0).rgb);
+            let lb = luma(b);
+            cor = select(b, a, lb < lmin || lb > lmax);
+        }
+    }
+    let ruido = (ruido_ign(p.xy) - 0.5) / 255.0;
+    return vec4<f32>(clamp(cor + vec3<f32>(ruido), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}

@@ -61,6 +61,39 @@ impl ImagemHdr {
     }
 }
 
+impl ImagemHdr {
+    /// A imagem com a largura reduzida (por média de blocos inteiros) até caber em
+    /// `largura_maxima`, para virar textura. Devolve a própria imagem se já cabe.
+    pub fn reduzida_para(&self, largura_maxima: usize) -> std::borrow::Cow<'_, ImagemHdr> {
+        let fator = self.largura.div_ceil(largura_maxima.max(1));
+        if fator <= 1 || self.pixels.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let (l, a) = ((self.largura / fator).max(1), (self.altura / fator).max(1));
+        let mut pixels = Vec::with_capacity(l * a);
+        for y in 0..a {
+            for x in 0..l {
+                let mut soma = [0.0f32; 3];
+                for dy in 0..fator {
+                    for dx in 0..fator {
+                        let p = self.pixel(x * fator + dx, y * fator + dy);
+                        for c in 0..3 {
+                            soma[c] += p[c];
+                        }
+                    }
+                }
+                let k = 1.0 / (fator * fator) as f32;
+                pixels.push([soma[0] * k, soma[1] * k, soma[2] * k]);
+            }
+        }
+        std::borrow::Cow::Owned(ImagemHdr {
+            largura: l,
+            altura: a,
+            pixels,
+        })
+    }
+}
+
 /// Por que um arquivo `.hdr` foi recusado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErroHdr {
@@ -379,6 +412,19 @@ mod testes {
         assert!(maximo > 1.0, "um céu HDR tem valores acima de 1: {maximo}");
         let media: f32 = i.pixels.iter().map(|p| p[1]).sum::<f32>() / i.pixels.len() as f32;
         assert!(media > 0.01 && media < 100.0, "{media}");
+    }
+
+    #[test]
+    fn reducao_faz_a_media_dos_blocos() {
+        let i = ImagemHdr {
+            largura: 4,
+            altura: 2,
+            pixels: vec![[0.0; 3], [2.0; 3], [4.0; 3], [4.0; 3], [2.0; 3], [2.0; 3], [0.0; 3], [8.0; 3]],
+        };
+        let r = i.reduzida_para(2);
+        assert_eq!((r.largura, r.altura), (2, 1));
+        assert_eq!(r.pixels, vec![[1.5; 3], [4.0; 3]]);
+        assert_eq!(i.reduzida_para(4).largura, 4);
     }
 
     #[test]

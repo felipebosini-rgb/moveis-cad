@@ -1,0 +1,179 @@
+//! Memória de GPU do modo Realista: a conta, sem GPU.
+//!
+//! [`memoria_estimada`] soma o que o [`super::render::RenderRealista`] cria (texturas e buffers),
+//! com as mesmas fórmulas; um teste de GPU confere que a soma bate com o que foi alocado de
+//! verdade. É a **memória dos recursos**: o driver ainda acrescenta preenchimento e estruturas
+//! internas (algo como 10 a 25 %, não medido aqui).
+
+use super::ceu::Ceu;
+use super::ibl::LADO_TABELA_BRDF;
+use super::materiais::dimensoes_da_textura;
+use super::opcoes::OpcoesRealista;
+
+/// Bytes por texel: `Rgba16Float`.
+pub const BYTES_RGBA16F: u64 = 8;
+/// Bytes por texel: `Rgba32Float`.
+pub const BYTES_RGBA32F: u64 = 16;
+/// Bytes por texel: `Depth32Float`.
+pub const BYTES_PROFUNDIDADE: u64 = 4;
+/// Bytes por texel: `R16Float`.
+pub const BYTES_R16F: u64 = 2;
+/// Bytes por texel: `Rg16Float`.
+pub const BYTES_RG16F: u64 = 4;
+/// Bytes por vértice: o do passe de cor (32, compartilhado com o passe de id) mais o índice de
+/// aparência (4).
+pub const BYTES_POR_VERTICE: u64 = 36;
+/// Largura da equirretangular do céu procedural.
+pub const EQUIRRET_PROCEDURAL: (u32, u32) = (512, 256);
+/// Largura máxima da equirretangular de um HDR (o limite de textura do Slint).
+pub const EQUIRRET_LARGURA_MAXIMA: u32 = 2048;
+
+/// Bytes de uma textura 2D com `camadas` e `niveis` de mip.
+pub fn bytes_de_textura(largura: u32, altura: u32, camadas: u32, niveis: u32, bytes_por_texel: u64) -> u64 {
+    (0..niveis.max(1))
+        .map(|n| {
+            u64::from((largura >> n).max(1)) * u64::from((altura >> n).max(1)) * u64::from(camadas)
+        })
+        .sum::<u64>()
+        * bytes_por_texel
+}
+
+/// Quantos níveis tem a cubemap do céu para um lado dado: do lado até 2 × 2.
+pub fn niveis_do_cubo(resolucao: u32) -> u32 {
+    resolucao.max(2).ilog2().max(1)
+}
+
+/// Dimensões da equirretangular de fundo para um céu.
+pub fn dimensoes_da_equirretangular(ceu: &Ceu) -> (u32, u32) {
+    let hdr = |l: usize, a: usize| {
+        let fator = l.div_ceil(EQUIRRET_LARGURA_MAXIMA as usize).max(1);
+        (((l / fator).max(1)) as u32, ((a / fator).max(1)) as u32)
+    };
+    match ceu {
+        Ceu::Procedural { .. } => EQUIRRET_PROCEDURAL,
+        Ceu::HdrEmbutido => {
+            let h = super::ceu::hdr_embutido();
+            hdr(h.largura, h.altura)
+        }
+        Ceu::Hdr(h) => hdr(h.largura, h.altura),
+    }
+}
+
+/// Memória de GPU do Realista, por grupo, em bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoriaRealista {
+    /// HDR, acúmulo, profundidade e as duas texturas do GTAO.
+    pub alvos: u64,
+    /// Mapas de sombra das cascatas.
+    pub sombra: u64,
+    /// Cubemap pré-filtrada e equirretangular do céu.
+    pub ceu: u64,
+    /// Tabela BRDF.
+    pub tabela_brdf: u64,
+    /// Tabela de materiais.
+    pub materiais: u64,
+    /// Vértices (cor e aparência).
+    pub geometria: u64,
+    /// Uniformes (globais e matrizes das cascatas).
+    pub uniformes: u64,
+}
+
+impl MemoriaRealista {
+    pub fn total(&self) -> u64 {
+        self.alvos + self.sombra + self.ceu + self.tabela_brdf + self.materiais + self.geometria + self.uniformes
+    }
+
+    pub fn total_mib(&self) -> f64 {
+        self.total() as f64 / (1024.0 * 1024.0)
+    }
+}
+
+/// Bytes dos alvos de tela de `largura × altura`.
+pub fn bytes_dos_alvos(largura: u32, altura: u32) -> u64 {
+    let px = u64::from(largura.max(1)) * u64::from(altura.max(1));
+    px * (2 * BYTES_RGBA16F + BYTES_PROFUNDIDADE + 2 * BYTES_R16F)
+}
+
+/// Bytes dos uniformes (o struct de globais e 4 matrizes alinhadas em 256).
+pub const BYTES_UNIFORMES: u64 = 800 + 4 * 256;
+
+/// A memória de GPU que o modo Realista usa para um quadro `largura × altura`, com as `opcoes`,
+/// `triangulos` triângulos na cena e `aparencias` aparências. É função pura: serve para o
+/// programa avisar antes de alocar e para a bancada imprimir.
+pub fn memoria_estimada(
+    largura: u32,
+    altura: u32,
+    opcoes: &OpcoesRealista,
+    triangulos: usize,
+    aparencias: usize,
+) -> MemoriaRealista {
+    let q = opcoes.qualidade.validada(2048);
+    let (eq_l, eq_a) = dimensoes_da_equirretangular(&opcoes.ceu);
+    let niveis = niveis_do_cubo(q.resolucao_ceu);
+    let (ml, ma) = dimensoes_da_textura(aparencias);
+    MemoriaRealista {
+        alvos: bytes_dos_alvos(largura, altura),
+        sombra: bytes_de_textura(q.tamanho_sombra, q.tamanho_sombra, q.cascatas, 1, BYTES_PROFUNDIDADE),
+        ceu: bytes_de_textura(q.resolucao_ceu, q.resolucao_ceu, 6, niveis, BYTES_RGBA16F)
+            + bytes_de_textura(eq_l, eq_a, 1, 1, BYTES_RGBA16F),
+        tabela_brdf: bytes_de_textura(LADO_TABELA_BRDF as u32, LADO_TABELA_BRDF as u32, 1, 1, BYTES_RG16F),
+        materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F),
+        geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE,
+        uniformes: BYTES_UNIFORMES,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::realista::opcoes::QualidadeRealista;
+
+    #[test]
+    fn a_cadeia_de_mips_soma_como_esperado() {
+        // 4 x 4 com 3 níveis: 16 + 4 + 1 texels.
+        assert_eq!(bytes_de_textura(4, 4, 1, 3, 8), (16 + 4 + 1) * 8);
+        // Camadas multiplicam.
+        assert_eq!(bytes_de_textura(8, 8, 6, 1, 8), 64 * 6 * 8);
+        assert_eq!(niveis_do_cubo(64), 6);
+        assert_eq!(niveis_do_cubo(32), 5);
+        assert_eq!(niveis_do_cubo(2), 1);
+    }
+
+    #[test]
+    fn a_imagem_final_a_1080p_cabe_com_folga_em_um_gigabyte() {
+        let o = OpcoesRealista::default().para_imagem_final();
+        let m = memoria_estimada(1920, 1080, &o, 200_000, 200);
+        // Alvos de 1080p: 24 bytes por pixel = 47,5 MiB.
+        assert_eq!(m.alvos, 1920 * 1080 * 24);
+        // 4 mapas de 2048: 64 MiB.
+        assert_eq!(m.sombra, 4 * 2048 * 2048 * 4);
+        assert!(m.total_mib() > 100.0 && m.total_mib() < 400.0, "{}", m.total_mib());
+        assert_eq!(m.total(), m.alvos + m.sombra + m.ceu + m.tabela_brdf + m.materiais + m.geometria + m.uniformes);
+    }
+
+    #[test]
+    fn a_navegacao_gasta_menos_que_a_final() {
+        let mut n = OpcoesRealista::default();
+        n.qualidade = QualidadeRealista::navegacao();
+        let f = OpcoesRealista::default().para_imagem_final();
+        let (mn, mf) = (
+            memoria_estimada(1280, 720, &n, 1000, 10),
+            memoria_estimada(1920, 1080, &f, 1000, 10),
+        );
+        assert!(mn.total() < mf.total());
+        // A estimativa cresce com a cena.
+        assert!(memoria_estimada(1280, 720, &n, 100_000, 10).geometria > mn.geometria);
+    }
+
+    #[test]
+    fn hdr_grande_e_reduzido_para_2048() {
+        let h = crate::realista::hdr::ImagemHdr {
+            largura: 8192,
+            altura: 4096,
+            pixels: vec![],
+        };
+        let c = Ceu::Hdr(std::sync::Arc::new(h));
+        assert_eq!(dimensoes_da_equirretangular(&c), (2048, 1024));
+        assert_eq!(dimensoes_da_equirretangular(&Ceu::HdrEmbutido), (1024, 512));
+    }
+}

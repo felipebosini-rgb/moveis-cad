@@ -720,7 +720,7 @@ pub fn texto_salvo_ha(passou: Duration) -> String {
 pub fn texto_ha(passou: Duration) -> String {
     let s = passou.as_secs();
     match s {
-        0..=59 => "agora há pouco".into(),
+        0..=59 => "há menos de 1 min".into(),
         60..=3599 => format!("há {} min", s / 60),
         3600..=86_399 => format!("há {} h", s / 3600),
         _ => format!("há {} dias", s / 86_400),
@@ -827,6 +827,26 @@ pub fn texto_do_dono(alheia: &TravaAlheia) -> String {
 /// vida recente e bloqueio vivo). Dono morto, desconhecido ou provavelmente abandonado pode.
 pub fn pode_assumir(alheia: &TravaAlheia) -> bool {
     alheia.vida != Vida::Viva || alheia.provavelmente_abandonada
+}
+
+/// A próxima recuperação de projeto que **nunca foi gravado** (achada ao iniciar o programa), ou
+/// `None`. As vazias (o programa caiu antes de qualquer alteração) são limpas no caminho, sem
+/// perguntar nada à pessoa.
+pub fn proxima_recuperacao_sem_arquivo(cfg: &Configuracao) -> Option<RecuperacaoPendente> {
+    let pasta = cfg.pasta_de_recuperacao_sem_arquivo();
+    let lista = arquivo::listar_recuperacoes_sem_arquivo(&pasta).ok()?;
+    for caminho in lista.disponiveis {
+        let Ok(pendente) = Documento::abrir_recuperacao_sem_arquivo(&caminho, cfg.clone()) else {
+            continue;
+        };
+        if pendente.passos() > 0 {
+            return Some(pendente);
+        }
+        if let Ok((mut vazio, _)) = ProjetoAberto::recuperar(pendente, cfg) {
+            let _ = vazio.encerrar(false);
+        }
+    }
+    None
 }
 
 /// Quando o arquivo de recuperação foi escrito pela última vez (a data do arquivo), para o
@@ -1063,6 +1083,42 @@ mod testes {
         let (mut final_, _) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
         assert_eq!(vermelho_das_decoracoes(&mut final_), vec![0, 255]);
         final_.encerrar(false).unwrap();
+    }
+
+    #[test]
+    fn projeto_nunca_salvo_que_caiu_e_oferecido_e_o_vazio_e_limpo_sem_perguntar() {
+        let pasta = Pasta::nova();
+        // Queda sem nenhuma alteração: nada a oferecer, e o arquivo some.
+        let vazio = novo(&pasta);
+        drop(vazio);
+        assert!(proxima_recuperacao_sem_arquivo(&pasta.cfg()).is_none());
+        let listagem = arquivo::listar_recuperacoes_sem_arquivo(
+            &pasta.cfg().pasta_de_recuperacao_sem_arquivo(),
+        )
+        .unwrap();
+        assert!(listagem.disponiveis.is_empty(), "{listagem:?}");
+
+        // Queda depois de importar uma decoração: oferece, e recuperar traz tudo de volta.
+        let mut p = novo(&pasta);
+        importar_com_mtl(&mut p, "colorida.obj", true);
+        assert!(p.drenar().is_empty());
+        drop(p);
+        let pendente = proxima_recuperacao_sem_arquivo(&pasta.cfg()).expect("devia oferecer");
+        assert_eq!(pendente.passos(), 1);
+        assert!(pendente.documento().caminho().is_none());
+        let (mut r, textos) = ProjetoAberto::recuperar(pendente, &pasta.cfg()).unwrap();
+        assert!(textos.is_empty(), "{textos:?}");
+        assert!(r.alterado());
+        assert_eq!(r.nome(), "Obra");
+        assert_eq!(vermelho_das_decoracoes(&mut r), vec![255]);
+        // Salvar o recuperado leva a decoração.
+        let destino = pasta.arquivo("recuperado.axarq");
+        r.salvar_como(&destino).unwrap();
+        r.encerrar(false).unwrap();
+        let (mut reaberto, _) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
+        assert_eq!(vermelho_das_decoracoes(&mut reaberto), vec![255]);
+        reaberto.encerrar(false).unwrap();
+        assert!(proxima_recuperacao_sem_arquivo(&pasta.cfg()).is_none());
     }
 
     #[test]

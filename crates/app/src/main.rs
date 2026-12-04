@@ -568,10 +568,6 @@ fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
     let primeira_abertura = configuracao.e_primeira_abertura();
-    let cfg_arquivo = arquivo::Configuracao::padrao();
-    let (mut projeto, aviso_inicial) = ProjetoAberto::novo(projeto_de_exemplo(), &cfg_arquivo);
-    projeto.sessao.definir_configuracao(configuracao);
-
     slint::BackendSelector::new()
         .require_wgpu_30(WGPUConfiguration::Automatic(WGPUSettings::default()))
         .select()
@@ -579,6 +575,12 @@ fn main() {
             eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");
             std::process::exit(1);
         });
+
+    // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
+    // não deixa arquivos para trás.
+    let cfg_arquivo = arquivo::Configuracao::padrao();
+    let (mut projeto, aviso_inicial) = ProjetoAberto::novo(projeto_de_exemplo(), &cfg_arquivo);
+    projeto.sessao.definir_configuracao(configuracao);
 
     let app = Janela::new().expect("Não foi possível criar a janela");
     let estado: Compartilhado = Rc::new(RefCell::new(Estado {

@@ -633,12 +633,6 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
     }
 }
 
-fn nome_da_recuperacao(p: &RecuperacaoPendente) -> String {
-    p.documento()
-        .caminho()
-        .map_or_else(|| "Projeto sem título".to_string(), nome_do)
-}
-
 // ------------------------------------------------------------------------------------------
 // Recuperação de projetos que nunca foram gravados.
 // ------------------------------------------------------------------------------------------
@@ -649,19 +643,9 @@ pub fn iniciar_recuperacoes(app: &Janela, e: &mut Estado) {
     if e.dialogo.is_some() {
         return;
     }
-    let pasta = e.cfg.pasta_de_recuperacao_sem_arquivo();
-    let Ok(lista) = arquivo::listar_recuperacoes_sem_arquivo(&pasta) else {
-        return;
-    };
-    for caminho in lista.disponiveis {
-        match arquivo::Documento::abrir_recuperacao_sem_arquivo(&caminho, e.cfg.clone()) {
-            Ok(pendente) => {
-                let d = dialogo_recuperar(pendente, false, true, None);
-                abrir_dialogo(app, e, d);
-                return;
-            }
-            Err(_) => continue,
-        }
+    if let Some(pendente) = crate::projeto_aberto::proxima_recuperacao_sem_arquivo(&e.cfg) {
+        let d = dialogo_recuperar(pendente, false, true, None);
+        abrir_dialogo(app, e, d);
     }
 }
 
@@ -720,7 +704,21 @@ pub fn espelhar(app: &Janela, e: &Estado) {
 // Diálogos: textos e botões.
 // ------------------------------------------------------------------------------------------
 
-pub fn abrir_dialogo(app: &Janela, e: &mut Estado, d: DialogoAtivo) {
+/// Altura do cartão para o texto: o diálogo tem 560 px de largura (cerca de 66 caracteres por
+/// linha no corpo, 40 no título) e o resto é título, botões e margens.
+fn altura_para(titulo: &str, texto: &str, detalhe: &str) -> f32 {
+    let linhas = |t: &str, por_linha: usize| t.chars().count().div_ceil(por_linha).max(1) as f32;
+    let mut h = 48.0 + 12.0 + 44.0 + 12.0 + 8.0;
+    h += 30.0 * linhas(titulo, 40);
+    h += 19.0 * linhas(texto, 62) + 12.0;
+    if !detalhe.is_empty() {
+        h += 16.0 * linhas(detalhe, 66) + 20.0 + 12.0;
+    }
+    h
+}
+
+pub fn abrir_dialogo(app: &Janela, e: &mut Estado, mut d: DialogoAtivo) {
+    d.altura = altura_para(&d.titulo, &d.texto, &d.detalhe);
     app.set_dlg_titulo(d.titulo.as_str().into());
     app.set_dlg_texto(d.texto.as_str().into());
     app.set_dlg_detalhe(d.detalhe.as_str().into());
@@ -743,7 +741,7 @@ fn dialogo_mensagem(titulo: &str, texto: &str, detalhe: &str) -> DialogoAtivo {
         detalhe: detalhe.into(),
         botoes: vec![("Entendi", Acao::Entendi)],
         principal: 0,
-        altura: 280.0,
+        altura: 0.0,
         tipo: Tipo::Mensagem,
     }
 }
@@ -768,7 +766,7 @@ pub fn dialogo_salvar_alteracoes(p: &ProjetoAberto, depois: Depois) -> DialogoAt
             ("Cancelar", Acao::Cancelar),
         ],
         principal: 0,
-        altura: 300.0,
+        altura: 0.0,
         tipo: Tipo::SalvarAlteracoes { depois },
     }
 }
@@ -815,7 +813,7 @@ fn dialogo_travado(
         detalhe,
         botoes,
         principal: 0,
-        altura: 360.0,
+        altura: 0.0,
         tipo: Tipo::Travado {
             caminho: caminho.to_path_buf(),
             alheia,
@@ -842,7 +840,7 @@ fn dialogo_confirmar_assumir(
             ("Cancelar", Acao::Cancelar),
         ],
         principal: 1,
-        altura: 300.0,
+        altura: 0.0,
         tipo: Tipo::ConfirmarAssumir {
             caminho,
             alheia,
@@ -857,7 +855,10 @@ fn dialogo_recuperar(
     ao_iniciar: bool,
     erro: Option<String>,
 ) -> DialogoAtivo {
-    let nome = nome_da_recuperacao(&pendente);
+    let quem = match pendente.documento().caminho() {
+        Some(c) => format!("O projeto «{}»", nome_do(c)),
+        None => "Um projeto que ainda não tinha sido salvo".to_string(),
+    };
     let passos = pendente.passos();
     let quando = data_da_recuperacao(&pendente).map_or_else(String::new, |d| {
         let agora = arquivo::DataHora::de_system_time(std::time::SystemTime::now());
@@ -873,7 +874,7 @@ fn dialogo_recuperar(
         ""
     };
     let texto = format!(
-        "«{nome}» tem {} que não {} salv{} na última vez (o programa pode ter fechado de repente).{quando}{incompleto} Recuperar traz essas alterações de volta; Descartar abre o projeto como foi salvo e guarda as alterações de lado, sem apagá-las.",
+        "{quem} tem {} que não {} salv{} na última vez (o programa pode ter fechado de repente).{quando}{incompleto} Recuperar traz essas alterações de volta; Descartar abre o projeto como foi salvo e guarda as alterações de lado, sem apagá-las.",
         if passos == 1 {
             "1 alteração".to_string()
         } else {
@@ -892,7 +893,7 @@ fn dialogo_recuperar(
             ("Cancelar", Acao::Cancelar),
         ],
         principal: 0,
-        altura: 400.0,
+        altura: 0.0,
         tipo: Tipo::Recuperar {
             pendente: Box::new(pendente),
             descartar,
@@ -914,7 +915,7 @@ fn dialogo_mudou_por_fora(p: &ProjetoAberto, depois: Option<Depois>) -> DialogoA
             ("Cancelar", Acao::Cancelar),
         ],
         principal: 0,
-        altura: 340.0,
+        altura: 0.0,
         tipo: Tipo::ErroAoSalvar { depois },
     }
 }
@@ -937,7 +938,7 @@ fn dialogo_trava_perdida(
             ("Cancelar", Acao::Cancelar),
         ],
         principal: 0,
-        altura: 320.0,
+        altura: 0.0,
         tipo: Tipo::ErroAoSalvar { depois },
     }
 }
@@ -945,6 +946,15 @@ fn dialogo_trava_perdida(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_cartao_cresce_com_o_texto_e_com_o_detalhe() {
+        let curto = altura_para("Título", "Texto curto.", "");
+        let longo = altura_para("Título", &"palavra ".repeat(80), "");
+        let com_detalhe = altura_para("Título", "Texto curto.", "detalhe");
+        assert!(curto < longo && curto < com_detalhe);
+        assert!(curto > 150.0 && longo < 600.0);
+    }
 
     #[test]
     fn caminho_sem_extensao_ganha_axarq() {

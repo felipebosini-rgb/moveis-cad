@@ -1055,6 +1055,23 @@ mod testes {
     }
 
     #[test]
+    fn medida_digitada_com_milhar_e_recusada_e_nao_estraga_a_medida() {
+        let mut f = Fita::default();
+        f.ativar();
+        f.mover(Some(snap_em([0.0; 3])));
+        f.clicar();
+        f.mover(Some(snap_em([100.0, 0.0, 0.0])));
+        f.definir_texto("1.200");
+        assert_eq!(
+            f.confirmar_digitado(),
+            Err(ErroFita::Medida(ErroMedida::Ambigua))
+        );
+        assert_eq!(f.ponto_inicial(), Some([0.0; 3]));
+        f.definir_texto("1200");
+        assert!((f.confirmar_digitado().unwrap().distancia - 1200.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn raio_segmento_acha_o_ponto_mais_perto() {
         let r = Raio {
             origem: [5.0, 3.0, 10.0],

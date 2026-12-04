@@ -1,8 +1,14 @@
 //! Medida digitada na barra de status: `"1200"`, `"1200mm"`, `"1,2m"`, `"120 cm"` → mm.
 //!
 //! Regras: espaços em volta e entre o número e a unidade são ignorados; a unidade é `mm`,
-//! `cm` ou `m` (maiúsculas valem); sem unidade vale mm; **a vírgula e o ponto são sempre
-//! separador decimal** (`1.200` é 1,2 mm, não 1200). O valor precisa ser positivo e finito.
+//! `cm` ou `m` (maiúsculas valem); sem unidade vale mm; a vírgula e o ponto são separador
+//! decimal (`1,2m`, `1.2m`, `0.5`, `12.5`). O valor precisa ser positivo e finito.
+//!
+//! **Ambiguidade do ponto.** Em português do Brasil o ponto também é separador de milhar, e
+//! `1.200` pode ser 1200 ou 1,2. O padrão de milhar `\d{1,3}(\.\d{3})+`, **sem unidade ou
+//! com `mm`** (`1.200`, `2.750`, `1.200mm`), é **recusado** ([`ErroMedida::Ambigua`]) em vez de
+//! adivinhado: um erro silencioso de 1000 vezes é pior que pedir de novo. Com `cm` ou `m` (ou
+//! com vírgula) o ponto continua decimal.
 
 use std::fmt;
 
@@ -14,6 +20,9 @@ pub enum ErroMedida {
     Invalida,
     /// Zero ou negativa.
     NaoPositiva,
+    /// Padrão de milhar com ponto (`1.200`, `2.750`) sem unidade ou com `mm`: pode ser 1200
+    /// ou 1,2, e não se adivinha.
+    Ambigua,
 }
 
 impl fmt::Display for ErroMedida {
@@ -25,6 +34,10 @@ impl fmt::Display for ErroMedida {
                 "Medida não entendida. Use número com mm, cm ou m (1200, 1200mm, 1,2m)."
             ),
             ErroMedida::NaoPositiva => write!(f, "A medida precisa ser maior que zero."),
+            ErroMedida::Ambigua => write!(
+                f,
+                "Medida ambígua (o ponto pode ser milhar ou decimal): use 1200 ou 1,2m."
+            ),
         }
     }
 }
@@ -46,7 +59,11 @@ pub fn ler_medida(texto: &str) -> Result<f64, ErroMedida> {
     } else {
         (t.as_str(), 1.0)
     };
-    let numero = numero.trim().replace(',', ".");
+    let numero = numero.trim();
+    if fator == 1.0 && e_padrao_de_milhar(numero) {
+        return Err(ErroMedida::Ambigua);
+    }
+    let numero = numero.replace(',', ".");
     if numero.is_empty() || numero.matches('.').count() > 1 {
         return Err(ErroMedida::Invalida);
     }
@@ -66,6 +83,22 @@ pub fn ler_medida(texto: &str) -> Result<f64, ErroMedida> {
         return Err(ErroMedida::NaoPositiva);
     }
     Ok(mm)
+}
+
+/// Se o texto tem a forma `\d{1,3}(\.\d{3})+` (ponto como separador de milhar).
+fn e_padrao_de_milhar(numero: &str) -> bool {
+    let mut grupos = numero.split('.');
+    let primeiro = grupos.next().unwrap_or("");
+    let ok_primeiro =
+        (1..=3).contains(&primeiro.len()) && primeiro.bytes().all(|b| b.is_ascii_digit());
+    let mut n_depois = 0;
+    for g in grupos {
+        if g.len() != 3 || !g.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        n_depois += 1;
+    }
+    ok_primeiro && n_depois > 0
 }
 
 /// Texto de uma medida em mm para a barra de status: vírgula decimal, até 1 casa, sem zeros
@@ -103,8 +136,41 @@ mod testes {
     }
 
     #[test]
-    fn ponto_e_sempre_decimal() {
-        assert_eq!(ler_medida("1.200"), Ok(1.2));
+    fn padrao_de_milhar_e_recusado_como_ambiguo() {
+        for t in [
+            "1.200",
+            "2.750",
+            "1.200mm",
+            "1.200 mm",
+            "12.345",
+            "123.456",
+            "1.234.567",
+        ] {
+            assert_eq!(ler_medida(t), Err(ErroMedida::Ambigua), "{t}");
+        }
+        let msg = ErroMedida::Ambigua.to_string();
+        assert!(
+            msg.contains("ambígua") && msg.contains("use 1200 ou 1,2m"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn decimais_com_ponto_ou_virgula_continuam_validos() {
+        assert_eq!(ler_medida("1.2m"), Ok(1200.0));
+        assert_eq!(ler_medida("1,2m"), Ok(1200.0));
+        assert_eq!(ler_medida("1,5"), Ok(1.5));
+        assert_eq!(ler_medida("0.5"), Ok(0.5));
+        assert_eq!(ler_medida("12.5"), Ok(12.5));
+        assert_eq!(ler_medida("1.20"), Ok(1.2));
+        assert_eq!(ler_medida("1.2000"), Ok(1.2));
+        assert_eq!(
+            ler_medida("1.200m"),
+            Ok(1200.0),
+            "com unidade m o ponto é decimal"
+        );
+        assert_eq!(ler_medida("2.750cm"), Ok(27.5));
+        assert_eq!(ler_medida("1,200"), Ok(1.2));
     }
 
     #[test]

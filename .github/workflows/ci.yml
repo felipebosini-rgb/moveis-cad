@@ -54,3 +54,10 @@ jobs:
 
       - name: Testes
         run: cargo test --workspace
+
+      # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows; sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
+      - name: Testes com pilha reduzida
+        if: runner.os == 'Linux'
+        env:
+          RUST_MIN_STACK: "524288"
+        run: cargo test --workspace --lib --bins --tests

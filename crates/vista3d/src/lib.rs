@@ -23,6 +23,7 @@ pub mod gpu;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
+pub mod realista;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{

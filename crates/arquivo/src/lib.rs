@@ -104,7 +104,7 @@ mod trava;
 pub use ambiente::{Identidade, Relogio, RelogioSistema};
 pub use conteiner_zip::ConteinerZip;
 pub use crc32::crc32;
-pub use data::DataHora;
+pub use data::{DataHora, ErroData};
 pub use documento::{Aberto, Abertura, Configuracao, Documento, EXTENSAO};
 pub use erro::{
     Erro, ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto, Operacao, PassoGravacao,

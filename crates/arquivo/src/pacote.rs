@@ -53,6 +53,11 @@ pub struct Entrada {
 pub struct Limites {
     /// Tamanho máximo de uma entrada, em bytes (descompactada).
     pub max_entrada: u64,
+    /// Tamanho máximo de uma entrada JSON (`manifesto.json`, `projeto.json`,
+    /// `desenhos/*.json`), em bytes, descompactada. Menor que `max_entrada`: o JSON vira
+    /// uma árvore `serde_json::Value` que ocupa várias vezes o tamanho do texto, enquanto
+    /// um recurso (textura, malha) fica como bytes. Vale o menor dos dois.
+    pub max_entrada_json: u64,
     /// Soma máxima de todas as entradas, em bytes.
     pub max_total: u64,
     /// Quantidade máxima de entradas.
@@ -60,10 +65,11 @@ pub struct Limites {
 }
 
 impl Default for Limites {
-    /// 256 MiB por entrada, 1 GiB no total, 10 000 entradas.
+    /// 256 MiB por entrada, 64 MiB por entrada JSON, 1 GiB no total, 10 000 entradas.
     fn default() -> Self {
         Limites {
             max_entrada: 256 << 20,
+            max_entrada_json: 64 << 20,
             max_total: 1 << 30,
             max_entradas: 10_000,
         }
@@ -71,6 +77,16 @@ impl Default for Limites {
 }
 
 impl Limites {
+    /// O limite de tamanho da entrada de nome `nome`: o das entradas JSON para o que não é
+    /// recurso e termina em `.json`, o geral para o resto.
+    pub fn limite_da_entrada(&self, nome: &str) -> u64 {
+        if !nome.starts_with(PASTA_RECURSOS) && nome.ends_with(".json") {
+            self.max_entrada_json.min(self.max_entrada)
+        } else {
+            self.max_entrada
+        }
+    }
+
     /// Lê uma entrada do contêiner respeitando os limites: confere o nome, nunca lê mais
     /// que o limite por entrada nem que o que resta do total (mesmo que o contêiner declare
     /// um tamanho menor, ou minta), e soma o lido em `total`.
@@ -84,17 +100,18 @@ impl Limites {
     ) -> Result<Vec<u8>, ErroPacote> {
         validar_nome(nome)?;
         let resta = self.max_total.saturating_sub(*total);
-        let teto = self.max_entrada.min(resta);
+        let limite = self.limite_da_entrada(nome);
+        let teto = limite.min(resta);
         let mut bytes = Vec::new();
         leitor
             .take(teto.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(ErroPacote::Leitura)?;
         let lido = bytes.len() as u64;
-        if lido > self.max_entrada {
+        if lido > limite {
             return Err(ErroPacote::EntradaGrande {
                 nome: nome.to_owned(),
-                limite: self.max_entrada,
+                limite,
             });
         }
         if lido > resta {
@@ -425,10 +442,11 @@ fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroP
             });
         }
         let tamanho = e.bytes.len() as u64;
-        if tamanho > limites.max_entrada {
+        let limite = limites.limite_da_entrada(&e.nome);
+        if tamanho > limite {
             return Err(ErroPacote::EntradaGrande {
                 nome: e.nome.clone(),
-                limite: limites.max_entrada,
+                limite,
             });
         }
         total = total.saturating_add(tamanho);

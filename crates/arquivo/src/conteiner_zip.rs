@@ -175,11 +175,9 @@ impl Conteiner for ConteinerZip {
             };
             // Atalho: o tamanho declarado já passa do limite. Não é a defesa (o declarado
             // pode mentir para menos); a defesa é `ler_entrada`, que conta o que sai.
-            if tamanho_declarado > limites.max_entrada {
-                return Err(ErroPacote::EntradaGrande {
-                    nome,
-                    limite: limites.max_entrada,
-                });
+            let limite = limites.limite_da_entrada(&nome);
+            if tamanho_declarado > limite {
+                return Err(ErroPacote::EntradaGrande { nome, limite });
             }
             let opcoes = ZipReadOptions::new().enforce_header_consistency(true);
             let mut leitor = arquivo.by_index_with_options(i, opcoes).map_err(do_zip)?;

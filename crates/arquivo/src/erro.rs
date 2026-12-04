@@ -189,7 +189,14 @@ impl fmt::Display for ErroPacote {
     }
 }
 
-impl std::error::Error for ErroPacote {}
+impl std::error::Error for ErroPacote {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ErroPacote::Leitura(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Passo da gravação sem risco, na ordem em que acontecem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -358,4 +365,14 @@ impl fmt::Display for Erro {
     }
 }
 
-impl std::error::Error for Erro {}
+impl std::error::Error for Erro {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Erro::Io { erro, .. } => Some(erro),
+            Erro::Pacote(e) => Some(e),
+            Erro::Gravacao { causa, .. } => Some(&**causa),
+            Erro::RegistroNaoAplicou { erro, .. } => Some(&**erro),
+            _ => None,
+        }
+    }
+}

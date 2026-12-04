@@ -439,3 +439,32 @@ fn permissao_negada_na_pasta() {
     doc.salvar(&p).unwrap();
     doc.fechar().unwrap();
 }
+
+#[test]
+fn erro_expoe_a_causa_por_source() {
+    use std::error::Error as _;
+    let io = io::Error::other("disco cheio");
+    let e = Erro::Io {
+        operacao: Operacao::Gravar,
+        caminho: "x".into(),
+        erro: io,
+    };
+    assert_eq!(e.source().unwrap().to_string(), "disco cheio");
+    let grav = Erro::Gravacao {
+        passo: PassoGravacao::Trocar,
+        causa: Box::new(e),
+    };
+    let causa = grav.source().expect("a gravação aponta a causa");
+    assert!(causa.to_string().contains("disco cheio"));
+    // A cadeia chega até o erro de E/S original.
+    assert_eq!(
+        causa.source().expect("e o erro de E/S").to_string(),
+        "disco cheio"
+    );
+    let pacote = Erro::Pacote(ErroPacote::Leitura(io::Error::other("lendo")));
+    assert_eq!(
+        pacote.source().unwrap().source().unwrap().to_string(),
+        "lendo"
+    );
+    assert!(Erro::SemCaminho.source().is_none());
+}

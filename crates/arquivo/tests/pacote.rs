@@ -372,10 +372,53 @@ fn limites_de_tamanho() {
 
     let exatos = Limites {
         max_entrada: maior,
+        max_entrada_json: maior,
         max_total: total,
         max_entradas: entradas.len(),
     };
     assert_eq!(Pacote::de_entradas(entradas, &exatos).unwrap(), p);
+}
+
+#[test]
+fn entrada_json_tem_limite_proprio_menor_que_o_dos_recursos() {
+    // Padrão: 64 MiB para JSON, 256 MiB para o resto.
+    let padrao = Limites::default();
+    assert_eq!(padrao.max_entrada_json, 64 << 20);
+    assert!(padrao.max_entrada_json < padrao.max_entrada);
+    assert_eq!(padrao.limite_da_entrada("projeto.json"), 64 << 20);
+    assert_eq!(padrao.limite_da_entrada("desenhos/x.json"), 64 << 20);
+    assert_eq!(padrao.limite_da_entrada("miniatura.png"), 256 << 20);
+    // Um recurso de nome `.json` é recurso: vale o limite dos recursos.
+    assert_eq!(padrao.limite_da_entrada("recursos/abc.json"), 256 << 20);
+
+    let limites = Limites {
+        max_entrada: 1000,
+        max_entrada_json: 100,
+        ..Limites::default()
+    };
+    let mut total = 0;
+    let grande = vec![b' '; 500];
+    let erro = limites
+        .ler_entrada("projeto.json", &mut &grande[..], &mut total)
+        .unwrap_err();
+    assert!(
+        matches!(&erro, ErroPacote::EntradaGrande { nome, limite } if nome == "projeto.json" && *limite == 100),
+        "{erro:?}"
+    );
+    // O mesmo tamanho cabe numa entrada que não é JSON.
+    let bytes = limites
+        .ler_entrada("miniatura.png", &mut &grande[..], &mut total)
+        .unwrap();
+    assert_eq!(bytes.len(), 500);
+    // E o `Pacote` também confere.
+    let entradas = vec![Entrada {
+        nome: "manifesto.json".into(),
+        bytes: grande,
+    }];
+    assert!(matches!(
+        Pacote::de_entradas(entradas, &limites),
+        Err(ErroPacote::EntradaGrande { limite: 100, .. })
+    ));
 }
 
 #[test]

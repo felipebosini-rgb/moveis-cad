@@ -1,4 +1,5 @@
-﻿# Etapa 16 (DIMASSOC): confere no AutoCAD 2020 (accoreconsole) as cotas associativas gravadas
+﻿# NOTA: os caminhos deste script (bin\..., testes\...) são do projeto de origem (CAD-Consultoria), não deste repositório.
+# Etapa 16 (DIMASSOC): confere no AutoCAD 2020 (accoreconsole) as cotas associativas gravadas
 # pelo programa.
 #  1. bin\exemplos\cad22-ida-volta.dxf (o cad22 lido e gravado pelo programa): AUDIT; salva pelo
 #     AutoCAD em testes\dxf\autocad-2020-cad22-salvo-autocad-r2018.dxf (referência que o teste

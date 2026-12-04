@@ -1,4 +1,5 @@
-﻿# Abre no AutoCAD (accoreconsole) cada DXF gravado pelo programa em bin\exemplos\cad*-*.dxf,
+﻿# NOTA: os caminhos deste script (bin\..., testes\...) são do projeto de origem (CAD-Consultoria), não deste repositório.
+# Abre no AutoCAD (accoreconsole) cada DXF gravado pelo programa em bin\exemplos\cad*-*.dxf,
 # roda AUDIT sem corrigir, salva de novo pelo AutoCAD e reabre o salvo com outro AUDIT.
 # Uso: powershell -File testes\dxf\auditar-autocad.ps1 [-Acad "C:\Program Files\Autodesk\AutoCAD 2020\accoreconsole.exe"]
 # Antes: rodar os testes (bin\testes.exe), que gravam os arquivos em bin\exemplos.

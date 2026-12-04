@@ -103,8 +103,9 @@
 //! descobre ([`Erro::TravaPerdida`]) e não a recoloca por cima da de quem assumiu. Quem fica
 //! com a recuperação pendente também precisa renovar ([`RecuperacaoPendente::renovar_trava`]).
 //! A abertura apaga, de passagem, o que sobrou de quedas (`.trava.<hex>.{tmp,antiga,sonda}`,
-//! arquivos de vida de sessões que se foram há mais de um dia, temporários e pasta
-//! `.recursos/` sem projeto). Detalhes, inclusive a janela que resta na tomada, no módulo
+//! arquivos de vida de sessões que se foram há mais de um dia, temporários de gravação e de
+//! recuperação e os temporários antigos dentro da pasta `<recuperação>.recursos/`; essa pasta
+//! em si não é apagada na abertura). Detalhes, inclusive a janela que resta na tomada, no módulo
 //! `trava`.
 //!
 //! # Versão do formato

@@ -25,6 +25,9 @@ pub const DISTANCIA_MAXIMA: f64 = 10_000_000.0;
 pub const GRAUS_POR_PIXEL: f64 = 0.4;
 /// Fator de distância por passo de roda (0,85 = 15% mais perto a cada passo).
 pub const FATOR_POR_PASSO: f64 = 0.85;
+/// Distância base (mm) usada para andar para a frente, passo a passo, quando a câmera já está
+/// na [`DISTANCIA_MINIMA`] e a roda continua aproximando.
+pub const PASSO_DE_PASSAGEM: f64 = 500.0;
 
 /// Perspectiva ou paralela.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,10 +161,21 @@ impl Camera {
 
     /// Aproxima (`passos` > 0) ou afasta (`passos` < 0). Com `cursor_ndc` (x e y de −1 a 1,
     /// y para cima) o ponto do plano do alvo sob o cursor fica parado na tela.
+    ///
+    /// **Não trava no alvo.** Quando a distância já está em [`DISTANCIA_MINIMA`] e a roda pede
+    /// mais, o alvo anda para a frente ao longo da direção de visão (como atravessar o plano
+    /// do alvo): `PASSO_DE_PASSAGEM` por passo, e a distância fica no mínimo.
     pub fn aproximar(&mut self, passos: f64, cursor_ndc: Option<(f64, f64)>, aspecto: f64) {
         let antiga = self.distancia;
-        let nova =
-            (antiga * FATOR_POR_PASSO.powf(passos)).clamp(DISTANCIA_MINIMA, DISTANCIA_MAXIMA);
+        let desejada = antiga * FATOR_POR_PASSO.powf(passos);
+        let nova = desejada.clamp(DISTANCIA_MINIMA, DISTANCIA_MAXIMA);
+        // Quanto do pedido sobrou depois de chegar ao mínimo: atravessa o plano do alvo.
+        let passagem = if passos > 0.0 && desejada < DISTANCIA_MINIMA {
+            let pedido = antiga.max(PASSO_DE_PASSAGEM) * (1.0 - FATOR_POR_PASSO.powf(passos));
+            (pedido - (antiga - nova)).max(0.0)
+        } else {
+            0.0
+        };
         let fator = nova / antiga;
         if let Some((nx, ny)) = cursor_ndc {
             let (_, direita, cima) = self.direcoes();
@@ -174,6 +188,10 @@ impl Camera {
                 ),
             );
             self.alvo = somar(self.alvo, escalar(subtrair(p, self.alvo), 1.0 - fator));
+        }
+        if passagem > 0.0 {
+            let (frente, _, _) = self.direcoes();
+            self.alvo = somar(self.alvo, escalar(frente, passagem));
         }
         self.distancia = nova;
     }
@@ -382,6 +400,35 @@ mod testes {
         assert_eq!(c.distancia, DISTANCIA_MINIMA);
         c.aproximar(-10_000.0, None, 1.0);
         assert_eq!(c.distancia, DISTANCIA_MAXIMA);
+    }
+
+    #[test]
+    fn aproximar_no_minimo_atravessa_o_plano_do_alvo_em_vez_de_travar() {
+        for proj in [TipoProjecao::Perspectiva, TipoProjecao::Paralela] {
+            for cursor in [None, Some((0.3, -0.2))] {
+                let mut c = Camera::default();
+                c.projecao = proj;
+                c.distancia = DISTANCIA_MINIMA;
+                let (frente, _, _) = c.direcoes();
+                let (olho, alvo) = (c.posicao(), c.alvo);
+                c.aproximar(3.0, cursor, 1.5);
+                assert_eq!(c.distancia, DISTANCIA_MINIMA, "{proj:?}");
+                let andou = subtrair(c.alvo, alvo);
+                assert!(
+                    vista3d::matematica::dot(andou, frente) > 10.0,
+                    "{proj:?} {cursor:?}: o alvo devia andar para a frente ({andou:?})"
+                );
+                // O olho foi junto, para a frente.
+                assert!(vista3d::matematica::dot(subtrair(c.posicao(), olho), frente) > 10.0);
+            }
+        }
+        // Afastar não mexe no alvo.
+        let mut c = Camera::default();
+        c.distancia = DISTANCIA_MINIMA;
+        let alvo = c.alvo;
+        c.aproximar(-3.0, None, 1.0);
+        assert_eq!(c.alvo, alvo);
+        assert!(c.distancia > DISTANCIA_MINIMA);
     }
 
     #[test]

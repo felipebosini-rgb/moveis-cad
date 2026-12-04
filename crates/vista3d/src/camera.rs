@@ -17,7 +17,9 @@ pub struct CameraVista {
     pub alvo: V3,
     pub cima: V3,
     pub projecao: Projecao,
-    /// Plano próximo (distância ao longo da direção de visão, positiva).
+    /// Plano próximo (distância ao longo da direção de visão). Positivo na perspectiva; na
+    /// projeção paralela pode ser negativo (o plano fica atrás do olho, para não cortar o que
+    /// está perto).
     pub perto: f64,
     /// Plano distante.
     pub longe: f64,

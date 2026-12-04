@@ -46,7 +46,7 @@ use crate::etiquetas::gerar_etiquetas;
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
-use crate::plano_corte::planejar;
+use crate::plano_corte::{ErroPlano, Plano, planejar};
 use crate::plano_pdf::gerar_plano_pdf;
 use crate::resumo::{
     DadosDoResumo, FurosNaEtiqueta, ResumoDxf, ResumoEtiquetas, ResumoPlano, escrever_resumo,
@@ -319,22 +319,20 @@ pub fn exportar(
     let mut resumo_plano = None;
     let mut erro_plano = None;
     if livres.plano {
-        match planejar(projeto, perfil, &pecas) {
-            Ok(plano) => {
-                arquivos.insert(
-                    "plano.pdf".to_owned(),
-                    gerar_plano_pdf(&projeto.meta().nome, &perfil.identificacao.nome, &plano),
-                );
-                resumo_plano = Some(resumo_do_plano(&plano));
+        match saida_do_plano(
+            planejar(projeto, perfil, &pecas),
+            &projeto.meta().nome,
+            &perfil.identificacao.nome,
+        ) {
+            Ok((pdf, resumo)) => {
+                arquivos.insert("plano.pdf".to_owned(), pdf);
+                resumo_plano = Some(resumo);
             }
-            Err(e) => {
-                resumo_plano = Some(ResumoPlano {
-                    chapas: 0,
-                    linhas: vec![format!("ERRO: o plano de corte não foi gerado: {e}")],
-                });
+            Err((resumo, mensagem)) => {
+                resumo_plano = Some(resumo);
                 livres.plano = false;
                 bloqueadas_no_resumo.plano = true;
-                erro_plano = Some(e.to_string());
+                erro_plano = Some(mensagem);
             }
         }
     }
@@ -556,6 +554,28 @@ pub fn gravar_pasta(
     }
 }
 
+/// Transforma o resultado do plano de corte no `plano.pdf` e no resumo, ou (erro) no resumo com
+/// a mensagem do erro: um erro do plano derruba só o plano.
+fn saida_do_plano(
+    resultado: Result<Plano, ErroPlano>,
+    obra: &str,
+    perfil: &str,
+) -> Result<(Vec<u8>, ResumoPlano), (ResumoPlano, String)> {
+    match resultado {
+        Ok(plano) => Ok((
+            gerar_plano_pdf(obra, perfil, &plano),
+            resumo_do_plano(&plano),
+        )),
+        Err(e) => Err((
+            ResumoPlano {
+                chapas: 0,
+                linhas: vec![format!("ERRO: o plano de corte não foi gerado: {e}")],
+            },
+            e.to_string(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -736,5 +756,35 @@ mod testes {
         p.lista.colunas.clear();
         let r = exportar(&c.projeto, &p, "2026-12-04", &BTreeSet::new());
         assert!(matches!(r, Err(ErroExportacao::PerfilInvalido(_))), "{r:?}");
+    }
+    #[test]
+    fn erro_do_plano_vira_resumo_com_a_mensagem_e_sem_pdf() {
+        let erro = ErroPlano::NaoCabe {
+            numero: "A-01-02".to_owned(),
+        };
+        let Err((resumo, mensagem)) = saida_do_plano(Err(erro.clone()), "Obra", "Plano") else {
+            panic!("devia ser erro");
+        };
+        assert_eq!(mensagem, erro.to_string());
+        assert!(mensagem.contains("A-01-02"), "{mensagem}");
+        assert_eq!(resumo.chapas, 0);
+        assert_eq!(resumo.linhas.len(), 1);
+        assert!(
+            resumo.linhas[0].starts_with("ERRO: o plano de corte não foi gerado: "),
+            "{:?}",
+            resumo.linhas
+        );
+        // Plano que saiu: PDF e resumo.
+        let mut c = cena();
+        let ch = c.chapa(1, 600.0, 400.0, 18.0, modelo::Fitas::default());
+        c.inserir(ch);
+        let perfil = perfis_de_fabrica().remove(2);
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let plano = planejar(&c.projeto, &perfil, &pecas);
+        let Ok((pdf, resumo)) = saida_do_plano(plano, "Obra", "Plano") else {
+            panic!("devia sair o plano");
+        };
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(resumo.chapas >= 1);
     }
 }

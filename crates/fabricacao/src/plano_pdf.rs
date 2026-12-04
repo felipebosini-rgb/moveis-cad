@@ -618,7 +618,9 @@ mod testes {
         let mut r: Vec<(Vec<String>, Vec<String>)> = Vec::new();
         for p in &doc.paginas {
             let t = textos(p);
-            if t.iter().any(|x| x.starts_with("Chapa ")) {
+            if t.iter()
+                .any(|x| x.starts_with("Chapa ") && x.contains(" - aproveitamento"))
+            {
                 r.push((t, Vec::new()));
             } else if t.iter().any(|x| x.starts_with("Legenda da chapa")) {
                 r.last_mut()
@@ -639,8 +641,8 @@ mod testes {
             let legenda: Vec<&String> = pagina.iter().chain(continuacao).collect();
             for (k, p) in chapa.pecas.iter().enumerate() {
                 let indice = (k + 1).to_string();
-                let numero_desenhado = pagina.iter().any(|t| *t == p.numero);
-                let indice_desenhado = pagina.iter().any(|t| *t == indice);
+                let numero_desenhado = pagina.contains(&p.numero);
+                let indice_desenhado = pagina.contains(&indice);
                 assert!(
                     numero_desenhado || indice_desenhado,
                     "peça {} sem identificação",
@@ -654,7 +656,7 @@ mod testes {
                     );
                 } else {
                     // Número dentro do retângulo, ou (sem índice) só na legenda, com a posição.
-                    let so_legenda = !pagina.iter().any(|t| *t == p.numero);
+                    let so_legenda = !pagina.contains(&p.numero);
                     assert!(!so_legenda);
                 }
             }
@@ -699,9 +701,11 @@ mod testes {
         // Retângulos: chapa + área útil + peças, em cada página de chapa.
         let (chapa, pagina) = (
             &plano.chapas[0],
-            doc.paginas
-                .iter()
-                .find(|p| textos(p).iter().any(|t| t.starts_with("Chapa "))),
+            doc.paginas.iter().find(|p| {
+                textos(p)
+                    .iter()
+                    .any(|t| t.starts_with("Chapa ") && t.contains(" - aproveitamento"))
+            }),
         );
         assert_eq!(retangulos(pagina.expect("página")), 2 + chapa.pecas.len());
     }
@@ -726,7 +730,13 @@ mod testes {
                 .any(|t| t.starts_with("(continua na página seguinte)"))
         );
         // Todas as 120 linhas da legenda estão no PDF.
-        let linhas = todos.iter().filter(|t| t.contains(" = ")).count();
+        let linhas = todos
+            .iter()
+            .filter(|t| {
+                t.split_once(" = ")
+                    .is_some_and(|(i, _)| i.parse::<usize>().is_ok())
+            })
+            .count();
         assert_eq!(linhas, 120);
         // O rodapé conta as páginas de continuação.
         let n = doc.paginas.len();
@@ -751,7 +761,7 @@ mod testes {
             let legenda: Vec<&String> = pagina.iter().chain(continuacao).collect();
             for (k, p) in chapa.pecas.iter().enumerate() {
                 let indice = (k + 1).to_string();
-                let desenhado = pagina.iter().any(|t| *t == indice);
+                let desenhado = pagina.contains(&indice);
                 let na_legenda_pelo_indice = legenda
                     .iter()
                     .any(|l| l.starts_with(&format!("{indice} = {} (", p.numero)));
@@ -816,12 +826,16 @@ mod testes {
         let largura = (LARGURA_MM - 2.0 * MARGEM) * PT;
         for pagina in &doc.paginas {
             for t in textos(pagina) {
-                // Nenhum texto dos cabeçalhos passa da largura útil (corpo a 12 pt é o maior).
+                // Nenhum cabeçalho passa da largura útil (título a 12 pt ou mais estreito, o resto a 9 pt).
+                let (fonte, tam) = if t.starts_with("Plano de corte") {
+                    (Fonte::Negrito, 12.0)
+                } else if t.starts_with("Material:") || t.starts_with("Perfil:") {
+                    (Fonte::Normal, 9.0)
+                } else {
+                    continue;
+                };
                 assert!(
-                    largura_do_texto(Fonte::Negrito, 14.0, &t) <= largura + 1e-6
-                        || !(t.starts_with("Plano de corte")
-                            || t.starts_with("Material:")
-                            || t.starts_with("Perfil:")),
+                    largura_do_texto(fonte, tam, &t) <= largura + 1e-6,
                     "{} ...",
                     &t[..20]
                 );
@@ -835,7 +849,7 @@ mod testes {
     fn resumo_acima_de_24_materiais_continua_em_outra_pagina() {
         let linhas: Vec<ResumoDoMaterial> = (0..30)
             .map(|i| ResumoDoMaterial {
-                material: modelo::Id::nova(),
+                material: modelo::Id::novo(),
                 nome_material: format!("Material {i}"),
                 espessura: med(18.0),
                 comprimento: med(2750.0),

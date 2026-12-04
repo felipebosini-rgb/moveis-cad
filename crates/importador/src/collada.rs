@@ -1,76 +1,176 @@
 //! Leitura de arquivos Collada (`.dae`).
 //!
-//! **Esqueleto:** o tipo de erro e a assinatura de [`ler_collada`] já existem para a entrada
-//! única ([`crate::ler_bytes`]) despachar para este formato; a leitura em si ainda não
-//! foi implementada e devolve [`ErroCollada::NaoImplementado`].
+//! [`ler_collada`] recebe os bytes de um arquivo e devolve uma [`Cena`] (o tipo comum a
+//! todos os formatos, veja [`crate::cena`]): a árvore de nós, as malhas de triângulos,
+//! os materiais, as texturas e, para cada nó com malha, a medição de chapa (e a dos
+//! corpos soltos quando a malha tem mais de um).
+//!
+//! # O que é lido
+//!
+//! - XML em UTF-8 (BOM aceito), com a `roxmltree`. Os elementos são casados pelo nome
+//!   local: o namespace é ignorado. A raiz tem de ser `COLLADA`.
+//! - `asset`: `unit@meter` (mm por unidade = metros × 1000), `up_axis` e
+//!   `contributor/authoring_tool` (o gerador).
+//! - A cena: `scene/instance_visual_scene` (ou, na falta, a primeira `visual_scene`),
+//!   com os nós, as transformações (`matrix`, `translate`, `rotate`, `scale`, compostas
+//!   na ordem em que aparecem) e as instâncias.
+//!
+//! # Segurança contra arquivos corrompidos ou maliciosos
+//!
+//! - DTD (e portanto entidades próprias, "bomba de entidades") é recusado.
+//! - O analisador aceita no máximo 4 milhões de nós de XML, e os elementos podem
+//!   aninhar até 256 níveis.
+//! - Nenhum percurso do XML ou da cena é recursivo: a `roxmltree` guarda o documento
+//!   numa lista plana e a cena é percorrida com pilha explícita (também limitada a 256
+//!   níveis).
+//! - Referências (`url`, `source`, `target`) só podem ser locais (`#id`); as externas
+//!   dão erro claro. Nada é lido fora do arquivo.
 
-use crate::cena::{Cena, ErroCena, Opcoes};
-use crate::recursos::{ErroRecurso, Recursos};
-use std::fmt;
+mod cena;
+mod erro;
+mod xml;
 
-/// Motivo pelo qual um arquivo Collada (`.dae`) não pôde ser lido.
+pub use erro::ErroCollada;
+
+use crate::cena::{Cena, CenaBruta, Eixo, Formato, Opcoes, montar};
+use crate::recursos::Recursos;
+use roxmltree::Node;
+
+/// Lê um arquivo Collada (`.dae`) a partir dos seus bytes.
 ///
-/// Todas as mensagens (`Display`) são escritas para o usuário final, em português.
+/// As texturas só são registradas pelo nome ([`crate::cena::Textura::arquivo`]): não são
+/// lidas, e por isso `recursos` não é usado pelo Collada (o parâmetro existe para a
+/// entrada única tratar todos os formatos do mesmo jeito).
 ///
-/// O enum é `#[non_exhaustive]`: novas variantes surgem com a implementação da leitura.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum ErroCollada {
-    /// A cena lida não pôde ser montada (limite, hierarquia, índice ou valor inválido).
-    Cena(ErroCena),
-    /// Um arquivo externo (textura, materiais...) não pôde ser lido.
-    Recurso {
-        /// Nome do arquivo, como está escrito no arquivo do modelo.
-        nome: String,
-        /// O que deu errado.
-        erro: ErroRecurso,
-    },
-    /// A leitura deste formato ainda não foi implementada (provisório).
-    NaoImplementado,
-}
-
-impl fmt::Display for ErroCollada {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cena(erro) => erro.fmt(f),
-            Self::Recurso { nome, erro } => {
-                write!(
-                    f,
-                    "Não foi possível ler o arquivo externo \"{nome}\". {erro}"
-                )
-            }
-            Self::NaoImplementado => write!(
-                f,
-                "A leitura de arquivos Collada (`.dae`) ainda não foi implementada."
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ErroCollada {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Cena(erro) => Some(erro),
-            Self::Recurso { erro, .. } => Some(erro),
-            Self::NaoImplementado => None,
-        }
-    }
-}
-
-impl From<ErroCena> for ErroCollada {
-    fn from(erro: ErroCena) -> Self {
-        Self::Cena(erro)
-    }
-}
-
-/// Lê um arquivo Collada (`.dae`) a partir dos seus bytes, pedindo os arquivos externos a
-/// `recursos`.
-///
-/// Esqueleto: ainda devolve [`ErroCollada::NaoImplementado`].
+/// Para bytes corrompidos o resultado é um [`ErroCollada`], não um pânico.
 pub fn ler_collada(
-    _bytes: &[u8],
+    bytes: &[u8],
     _recursos: &dyn Recursos,
-    _opcoes: &Opcoes,
+    opcoes: &Opcoes,
 ) -> Result<Cena, ErroCollada> {
-    Err(ErroCollada::NaoImplementado)
+    let limites = &opcoes.limites;
+    if bytes.len() > limites.tamanho_max_bytes {
+        return Err(ErroCollada::limite(
+            "o tamanho do arquivo, em bytes,",
+            bytes.len() as u64,
+            limites.tamanho_max_bytes as u64,
+        ));
+    }
+    let texto = xml::decodificar(bytes)?;
+    let doc = xml::analisar(texto)?;
+    let raiz = doc.root_element();
+    if xml::nome_local(raiz) != "COLLADA" {
+        return Err(ErroCollada::RaizInvalida {
+            encontrada: xml::nome_local(raiz).to_string(),
+        });
+    }
+
+    let asset = Asset::ler(raiz, opcoes)?;
+    let indice = xml::Indice::construir(&doc);
+    let visual = escolher_cena(raiz, &indice)?;
+    let mut construtor = cena::Construtor::novo(opcoes);
+    construtor.construir(visual, &indice)?;
+
+    let bruta = CenaBruta {
+        formato: Formato::Collada,
+        nos: construtor.nos,
+        raizes: construtor.raizes,
+        malhas: Vec::new(),
+        materiais: Vec::new(),
+        texturas: Vec::new(),
+        mm_por_unidade: asset.mm_por_unidade,
+        unidade_informada: asset.unidade_informada,
+        eixo_para_cima: asset.eixo_para_cima,
+        avisos: Vec::new(),
+        gerador: asset.gerador,
+        extras: None,
+    };
+    Ok(montar(bruta, opcoes)?)
+}
+
+/// O que o `asset` informa.
+struct Asset {
+    mm_por_unidade: f64,
+    unidade_informada: bool,
+    eixo_para_cima: Eixo,
+    gerador: Option<String>,
+}
+
+impl Asset {
+    fn ler(raiz: Node<'_, '_>, opcoes: &Opcoes) -> Result<Self, ErroCollada> {
+        let asset = xml::filho(raiz, "asset");
+        let unidade = asset.and_then(|a| xml::filho(a, "unit"));
+        let (mm_por_unidade, unidade_informada) = match unidade {
+            Some(unidade) => {
+                let metros = match unidade.attribute("meter") {
+                    None => 1.0,
+                    Some(texto) => texto.trim().parse::<f64>().map_err(|_| {
+                        ErroCollada::dado(
+                            "asset/unit",
+                            format!("meter=\"{texto}\" não é um número"),
+                        )
+                    })?,
+                };
+                if !(metros.is_finite() && metros > 0.0) {
+                    return Err(ErroCollada::dado(
+                        "asset/unit",
+                        "meter precisa ser um número finito maior que zero",
+                    ));
+                }
+                (metros * 1000.0, true)
+            }
+            None => (opcoes.mm_por_unidade_padrao, false),
+        };
+        if !(mm_por_unidade.is_finite() && mm_por_unidade > 0.0) {
+            return Err(ErroCollada::dado(
+                "a unidade padrão das opções",
+                "precisa ser um número finito maior que zero",
+            ));
+        }
+        let eixo_para_cima = match asset.and_then(|a| xml::filho(a, "up_axis")) {
+            None => Eixo::Y,
+            Some(eixo) => match xml::texto(eixo).trim() {
+                "X_UP" => Eixo::X,
+                "Y_UP" => Eixo::Y,
+                "Z_UP" => Eixo::Z,
+                outro => {
+                    return Err(ErroCollada::dado(
+                        "asset/up_axis",
+                        format!("\"{outro}\" não é X_UP, Y_UP nem Z_UP"),
+                    ));
+                }
+            },
+        };
+        let gerador = asset
+            .into_iter()
+            .flat_map(|a| xml::filhos(a, "contributor"))
+            .filter_map(|c| xml::filho(c, "authoring_tool"))
+            .map(|f| xml::texto(f).trim().to_string())
+            .find(|t| !t.is_empty());
+        Ok(Self {
+            mm_por_unidade,
+            unidade_informada,
+            eixo_para_cima,
+            gerador,
+        })
+    }
+}
+
+/// A `visual_scene` da cena: a de `scene/instance_visual_scene` ou, na falta, a primeira.
+fn escolher_cena<'a, 'i: 'a>(
+    raiz: Node<'a, 'i>,
+    indice: &xml::Indice<'a, 'i>,
+) -> Result<Node<'a, 'i>, ErroCollada> {
+    let instancia = xml::caminho(raiz, &["scene", "instance_visual_scene"]);
+    if let Some(instancia) = instancia {
+        let url = instancia.attribute("url").ok_or_else(|| {
+            ErroCollada::dado("scene/instance_visual_scene", "falta o atributo url")
+        })?;
+        return xml::resolver(&indice.cenas, url, "scene/instance_visual_scene");
+    }
+    indice
+        .cenas_em_ordem
+        .first()
+        .copied()
+        .ok_or_else(|| ErroCollada::dado("o arquivo", "não há nenhuma cena visual (visual_scene)"))
 }

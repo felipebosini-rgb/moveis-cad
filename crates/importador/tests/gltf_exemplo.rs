@@ -46,7 +46,7 @@ fn estrutura_da_cena() {
 
     // Nós em pré-ordem: o índice em `nos` coincide com o do arquivo neste exemplo.
     for (i, no) in cena.nos.iter().enumerate() {
-        assert_eq!(no.indice_gltf, i);
+        assert_eq!(no.indice_origem, i);
     }
     assert_eq!(cena.nos[0].filhos, vec![1, 2, 3, 4, 5]);
     assert_eq!(cena.nos[6].filhos, vec![7, 8, 9, 10, 11]);

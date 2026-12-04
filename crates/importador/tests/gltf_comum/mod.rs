@@ -214,6 +214,16 @@ impl Doc {
         }
     }
 
+    /// Bytes do `.gltf` (JSON) com o buffer 0 apontando para `uri`, e os bytes do `.bin`
+    /// que a `uri` deve entregar.
+    pub fn gltf(&mut self, uri: &str) -> (Vec<u8>, Vec<u8>) {
+        self.raiz["buffers"] = json!([{"byteLength": self.bin.len(), "uri": uri}]);
+        (
+            serde_json::to_vec(&self.raiz).expect("serializar JSON de teste"),
+            self.bin.clone(),
+        )
+    }
+
     pub fn ler(&mut self) -> Result<Cena, ErroGltf> {
         let bytes = self.glb();
         ler_glb(&bytes, &Opcoes::default())

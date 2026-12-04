@@ -109,8 +109,8 @@ fn pai_com_escala_2_dobra_as_medidas() {
     doc.raizes(&[pai]);
     let cena = doc.ler_ok();
     assert_eq!(cena.raizes, vec![0]);
-    assert_eq!(cena.nos[0].indice_gltf, pai);
-    assert_eq!(cena.nos[1].indice_gltf, filho);
+    assert_eq!(cena.nos[0].indice_origem, pai);
+    assert_eq!(cena.nos[1].indice_origem, filho);
     assert_eq!(cena.nos[1].pai, Some(0));
     assert!(cena.nos[0].candidata.is_none());
     assert_medidas(
@@ -566,7 +566,7 @@ fn no_fora_da_cena_padrao_nao_aparece() {
     let cena = doc.ler_ok();
     assert_eq!(cena.nos.len(), 1);
     assert_eq!(cena.nos[0].nome.as_deref(), Some("outra cena"));
-    assert_eq!(cena.nos[0].indice_gltf, outro);
+    assert_eq!(cena.nos[0].indice_origem, outro);
     // As malhas vêm todas, independentemente da cena.
     assert_eq!(cena.malhas.len(), 1);
 }
@@ -943,4 +943,63 @@ fn json_com_preenchimento_de_bytes_nul_no_fim_e_tolerado() {
     let total = novo.len() as u32;
     novo[8..12].copy_from_slice(&total.to_le_bytes());
     assert_eq!(ler_glb(&novo, &Opcoes::default()).unwrap(), esperado);
+}
+
+// ---------------------------------------------------------------------------
+// Campos comuns a todos os formatos (formato, unidade, eixo, texturas, corpos)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn glb_preenche_os_campos_comuns() {
+    use importador::cena::{Eixo, Formato};
+    let cena = doc_com_um_no(json!({})).ler_ok();
+    assert_eq!(cena.formato, Formato::Glb);
+    assert_eq!(cena.mm_por_unidade, 1000.0);
+    assert!(cena.unidade_informada);
+    assert_eq!(cena.eixo_para_cima, Eixo::Y);
+    assert!(cena.avisos.is_empty());
+    assert!(cena.texturas.is_empty());
+    // Malha de um corpo só: `corpos` fica vazio.
+    assert!(cena.nos[0].corpos.is_empty());
+    assert!(cena.nos[0].candidata.is_some());
+}
+
+#[test]
+fn texturas_vem_do_nome_da_textura_ou_da_imagem() {
+    let mut doc = doc_com_um_no(json!({}));
+    doc.raiz["images"] = json!([
+        {"name": "imagem zero", "uri": "madeira/carvalho.png"},
+        {"uri": "data:image/png;base64,AAAA"},
+        {"name": "embutida", "bufferView": 0, "mimeType": "image/png"},
+    ]);
+    doc.raiz["textures"] = json!([
+        {"name": "textura zero", "source": 0},
+        {"source": 0},
+        {"source": 1},
+        {"source": 2},
+        {},
+        {"source": 99},
+    ]);
+    let cena = doc.ler_ok();
+    let t = &cena.texturas;
+    assert_eq!(t.len(), 6);
+    assert_eq!(t[0].nome.as_deref(), Some("textura zero"));
+    assert_eq!(t[0].arquivo.as_deref(), Some("madeira/carvalho.png"));
+    assert_eq!(t[1].nome.as_deref(), Some("imagem zero"));
+    assert_eq!(t[1].arquivo.as_deref(), Some("madeira/carvalho.png"));
+    // `data:` não é um arquivo.
+    assert_eq!(t[2].nome, None);
+    assert_eq!(t[2].arquivo, None);
+    // Imagem embutida em bufferView.
+    assert_eq!(t[3].nome.as_deref(), Some("embutida"));
+    assert_eq!(t[3].arquivo, None);
+    // Sem `source` ou com `source` inexistente: sem arquivo.
+    assert_eq!(
+        (t[4].nome.as_deref(), t[4].arquivo.as_deref()),
+        (None, None)
+    );
+    assert_eq!(
+        (t[5].nome.as_deref(), t[5].arquivo.as_deref()),
+        (None, None)
+    );
 }

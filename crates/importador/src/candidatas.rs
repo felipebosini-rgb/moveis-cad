@@ -39,7 +39,11 @@
 //!   lexicograficamente menor (compara x, depois y, depois z).
 //! - Depois de medir o retângulo envolvente: se a espessura passa da largura mais a
 //!   tolerância linear, não é chapa (`None`). A malha também precisa ser um corpo só
-//!   (vértices a menos da tolerância linear são o mesmo vértice).
+//!   (vértices a menos da tolerância linear são o mesmo vértice) e sem contato com
+//!   outra peça: depois de soldar os vértices e remover as faces duplicadas, nenhuma
+//!   aresta pode ser usada por mais de 2 triângulos (as lascas não entram na conta).
+//!   Sem isso, duas chapas coplanares encostadas virariam uma de comprimento somado e
+//!   duas laterais face a face, uma de espessura dobrada.
 //! - Em empate de lados (quadrado) ou de retângulos de mesma área (círculo
 //!   poligonal), vale o eixo canônico lexicograficamente menor.
 //! - Canonização de sinal: a primeira componente cujo módulo está no máximo (dentro
@@ -57,14 +61,18 @@
 //! - A tolerância linear vale em mm: converta com [`transformar`] antes de medir.
 
 mod conexo;
+mod corpos;
 mod espessura;
 mod grade;
 mod preparo;
 mod retangulo;
+mod solda;
 mod veio;
 mod vetor;
 
-use conexo::corpo_unico;
+pub use corpos::separar_corpos;
+
+use conexo::{arestas_com_no_maximo_dois_triangulos, corpo_unico};
 use espessura::{
     Analise, Classe, analisar, base_do_plano, direcao_serve_geometricamente, direcoes_candidatas,
 };
@@ -274,7 +282,8 @@ fn escolher_direcao(mut validas: Vec<Analise>, tol: &Tol) -> Option<Analise> {
 /// Mede a malha e decide se é uma candidata a chapa. Ver a documentação do módulo.
 ///
 /// Devolve `None` quando a malha não é uma peça plana (nem com rebaixos), é uma
-/// montagem ou tem vários corpos, está vazia, tem posições não finitas ou as
+/// montagem, tem vários corpos ou arestas com mais de dois triângulos (peças
+/// fundidas), está vazia, tem posições não finitas ou as
 /// tolerâncias são inválidas.
 pub fn medir(triangulos: &[Triangulo], tol: &Tolerancias) -> Option<Candidata> {
     let tol = Tol::nova(tol)?;
@@ -321,8 +330,9 @@ pub fn medir(triangulos: &[Triangulo], tol: &Tolerancias) -> Option<Candidata> {
     if espessura > largura + tol.linear {
         return None;
     }
-    // Uma chapa é um corpo só.
-    if !corpo_unico(&uteis, &tol) {
+    // Uma chapa é um corpo só, e sem contato com outra peça: nenhuma aresta com mais
+    // de dois triângulos.
+    if !corpo_unico(&uteis, &tol) || !arestas_com_no_maximo_dois_triangulos(&uteis, &tol) {
         return None;
     }
 

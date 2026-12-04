@@ -18,8 +18,8 @@ pub(super) struct Raiz {
     pub nodes: Vec<NoJson>,
     pub meshes: Vec<MalhaJson>,
     pub materials: Vec<MaterialJson>,
-    /// Só a quantidade importa (para conferir o índice da textura).
-    pub textures: Vec<IgnoredAny>,
+    pub textures: Vec<TexturaJson>,
+    pub images: Vec<ImagemJson>,
     pub accessors: Vec<AcessorJson>,
     pub buffer_views: Vec<VisaoJson>,
     pub buffers: Vec<BufferJson>,
@@ -37,6 +37,21 @@ pub(super) struct Asset {
 #[serde(default)]
 pub(super) struct CenaJson {
     pub nodes: Vec<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct TexturaJson {
+    pub name: Option<String>,
+    /// Índice da imagem em `images`.
+    pub source: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ImagemJson {
+    pub name: Option<String>,
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

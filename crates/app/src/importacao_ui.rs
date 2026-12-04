@@ -207,8 +207,15 @@ impl TelaDeImportacao {
         format!("{pecas} · {nos}")
     }
 
-    pub fn avisos(&self) -> &[String] {
-        self.importacao.avisos()
+    /// Os avisos do importador e, depois de uma troca de unidade, os das escolhas que não se
+    /// puderam manter.
+    pub fn avisos(&self) -> Vec<String> {
+        self.importacao
+            .avisos()
+            .iter()
+            .chain(self.importacao.avisos_das_escolhas())
+            .cloned()
+            .collect()
     }
 
     /// Os nomes das unidades, na ordem de [`UNIDADES`].
@@ -374,14 +381,30 @@ impl TelaDeImportacao {
         let Some((_, mm)) = UNIDADES.get(indice) else {
             return Err(ErroImportar::UnidadeInvalida);
         };
+        // O índice de um corpo muda com a unidade: a seleção acompanha o corpo pela identidade
+        // dele (o menor triângulo), e não pela posição.
         let parte = self
             .selecionada
             .and_then(|i| self.linhas.get(i))
             .map(|l| l.parte);
+        let identidade = parte
+            .filter(|p| p.corpo.is_some())
+            .and_then(|p| self.importacao.identidade_da_parte(p));
         self.importacao.definir_unidade(*mm)?;
         self.refazer_previa();
+        let parte = match identidade {
+            Some(id) => self.importacao.parte_da_identidade(id).or(parte),
+            None => parte,
+        };
         self.selecionada = parte
             .and_then(|p| self.linhas.iter().position(|l| l.parte == p))
+            .or_else(|| {
+                // O corpo sumiu: a linha do nó dele.
+                let no = parte?.no;
+                self.linhas
+                    .iter()
+                    .position(|l| l.parte == ParteDaMalha { no, corpo: None })
+            })
             .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
         self.refazer_anotacoes();
         // O tamanho mudou: o enquadramento vale de novo.
@@ -938,6 +961,74 @@ mod testes {
         assert_eq!(linha.nome, "Lateral");
         assert!(!linha.marcada);
         assert!(tela.definir_unidade(9).is_err());
+    }
+
+    /// D2: o corpo selecionado e as escolhas dele continuam os mesmos depois de trocar a unidade
+    /// (o detalhe da árvore não pula para outra peça).
+    #[test]
+    fn trocar_a_unidade_mantem_a_selecao_e_as_escolhas_no_mesmo_corpo() {
+        // Um objeto só: A, um cisco de 0,02 (corpo só em cm), B e C (60 de largura).
+        let mut texto = "o Armario\nusemtl Madeira\nmtllib m.mtl\n".to_owned();
+        let (mut vertices, mut uvs) = (0, 0);
+        for (x0, c, l, e) in [
+            (0.0, 100.0, 50.0, 3.5),
+            (150.0, 0.02, 0.02, 0.02),
+            (200.0, 100.0, 50.0, 3.5),
+            (400.0, 100.0, 60.0, 3.5),
+        ] {
+            for z in [0.0, e] {
+                for (dx, dy) in [(0.0, 0.0), (c, 0.0), (c, l), (0.0, l)] {
+                    texto += &format!("v {} {} {}\n", x0 + dx, dy, z);
+                }
+            }
+            texto += "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n";
+            for f in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [3, 7, 6, 2],
+                [0, 4, 7, 3],
+                [1, 2, 6, 5],
+            ] {
+                let vs: Vec<String> = f
+                    .iter()
+                    .map(|&i| format!("{}/{}", vertices + i + 1, uvs + i % 4 + 1))
+                    .collect();
+                texto += &format!("f {}\n", vs.join(" "));
+            }
+            vertices += 8;
+            uvs += 4;
+        }
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(texto.as_bytes(), "armario.obj", &fonte())
+            .unwrap();
+        let mut tela = TelaDeImportacao::nova(importacao);
+        let linha_de_c = |tela: &TelaDeImportacao, largura: &str| {
+            tela.linhas_tela()
+                .iter()
+                .position(|l| l.detalhe.contains(&format!("× {largura} ×")))
+                .unwrap_or_else(|| panic!("sem linha com largura {largura}"))
+        };
+        let c = linha_de_c(&tela, "60");
+        tela.selecionar(c);
+        assert!(tela.marcar(c, false));
+        assert!(tela.girar_veio());
+
+        tela.definir_unidade(1).unwrap();
+        let c = linha_de_c(&tela, "600");
+        assert_eq!(tela.selecionada(), Some(c), "a seleção seguiu o corpo C");
+        let linha = &tela.linhas_tela()[c];
+        assert!(!linha.marcada);
+        assert!(tela.detalhe().unwrap().veio.contains("girado"));
+        // Nenhuma outra peça foi mexida.
+        let mexidas = tela
+            .linhas_tela()
+            .iter()
+            .filter(|l| l.tem_sugestao && !l.travada && !l.marcada)
+            .count();
+        assert_eq!(mexidas, 1);
+        assert!(tela.avisos().iter().all(|a| !a.contains("juntou")));
     }
 
     #[test]

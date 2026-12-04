@@ -25,7 +25,7 @@
 //! mantendo as escolhas da pessoa por parte do modelo. glTF e Collada dizem a unidade: só se
 //! mostra.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use importador::candidatas::Candidata;
 use importador::cena::No;
@@ -123,8 +123,19 @@ pub struct Sugestao {
     candidata: Candidata,
 }
 
-/// O que a pessoa mudou numa sugestão (guardado por parte do modelo, para sobreviver à troca
-/// de unidade).
+/// A identidade estável de um corpo do modelo: o nó e o **menor índice de triângulo** do corpo
+/// dentro do malha do nó. O índice do corpo em [`No::corpos`] não serve: a separação em corpos
+/// depende da unidade (a solda de 0,03 mm vem depois da escala), e um corpo a mais ou a menos
+/// desloca os índices dos seguintes. Os triângulos, ao contrário, são os mesmos em qualquer
+/// leitura do mesmo arquivo. Um nó de um corpo só vale como o corpo que tem o triângulo 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IdentidadeDaParte {
+    no: usize,
+    menor_triangulo: usize,
+}
+
+/// O que a pessoa mudou numa sugestão (guardado pela identidade do corpo, para sobreviver à
+/// troca de unidade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Escolha {
     /// `Some` só se a pessoa marcou ou desmarcou.
@@ -180,7 +191,9 @@ pub struct Importacao {
     cena: Cena,
     limites: LimitesDeEspessura,
     sugestoes: Vec<Sugestao>,
-    escolhas: BTreeMap<ParteDaMalha, Escolha>,
+    escolhas: BTreeMap<IdentidadeDaParte, Escolha>,
+    /// Avisos da última troca de unidade sobre escolhas que não puderam ser mantidas.
+    avisos_das_escolhas: Vec<String>,
 }
 
 impl Importacao {
@@ -200,6 +213,7 @@ impl Importacao {
             limites,
             sugestoes,
             escolhas: BTreeMap::new(),
+            avisos_das_escolhas: Vec::new(),
         }
     }
 
@@ -243,6 +257,41 @@ impl Importacao {
     /// Os avisos do importador, em português (para a faixa recolhível).
     pub fn avisos(&self) -> &[String] {
         &self.cena.avisos
+    }
+
+    /// Avisos da última troca de unidade: escolhas da pessoa (marcar, girar o veio) que não se
+    /// puderam manter porque um corpo novo juntou peças com escolhas diferentes (o corpo
+    /// voltou ao padrão).
+    pub fn avisos_das_escolhas(&self) -> &[String] {
+        &self.avisos_das_escolhas
+    }
+
+    /// A identidade estável da parte (ver [`IdentidadeDaParte`]), para achá-la de novo depois
+    /// de trocar a unidade.
+    pub fn identidade_da_parte(&self, parte: ParteDaMalha) -> Option<IdentidadeDaParte> {
+        identidade_do_alvo(&self.cena, parte)
+    }
+
+    /// A parte que hoje tem a identidade dada: o corpo que contém o triângulo, ou o nó quando
+    /// ele já não se divide em corpos. `None` se o nó ou o triângulo não existem mais.
+    pub fn parte_da_identidade(&self, id: IdentidadeDaParte) -> Option<ParteDaMalha> {
+        let no = self.cena.nos.get(id.no)?;
+        let malha = no.malha.and_then(|m| self.cena.malhas.get(m))?;
+        if no.corpos.len() >= 2 {
+            let c = no
+                .corpos
+                .iter()
+                .position(|c| c.triangulos.binary_search(&id.menor_triangulo).is_ok())?;
+            Some(ParteDaMalha {
+                no: id.no,
+                corpo: Some(c),
+            })
+        } else {
+            (id.menor_triangulo < malha.triangulos.len()).then_some(ParteDaMalha {
+                no: id.no,
+                corpo: None,
+            })
+        }
     }
 
     /// Limites de espessura da empresa usados nas sugestões.
@@ -344,7 +393,10 @@ impl Importacao {
     }
 
     /// Troca a unidade e **relê** o arquivo (OBJ e 3DS). As escolhas da pessoa (marcar, girar
-    /// o veio) ficam por parte do modelo, quando a parte ainda tem sugestão.
+    /// o veio) acompanham o **corpo** (pela [`IdentidadeDaParte`]), e não o índice dele, que
+    /// muda com a unidade. Se um corpo da leitura nova juntar triângulos de corpos antigos com
+    /// escolhas diferentes, ele volta ao padrão e a troca deixa um aviso em
+    /// [`Importacao::avisos_das_escolhas`].
     pub fn definir_unidade(&mut self, mm_por_unidade: f64) -> Result<(), ErroImportar> {
         if !(mm_por_unidade.is_finite() && mm_por_unidade > 0.0) {
             return Err(ErroImportar::UnidadeInvalida);
@@ -365,7 +417,8 @@ impl Importacao {
         };
         let cena = ler_bytes(self.formato, &self.arquivos.principal, &fonte, &opcoes)
             .map_err(ErroImportar::Arquivo)?;
-        self.cena = cena;
+        let antiga = std::mem::replace(&mut self.cena, cena);
+        self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
         self.sugestoes = criar_sugestoes(&self.cena, self.limites);
         self.reaplicar_escolhas();
         Ok(())
@@ -403,7 +456,9 @@ impl Importacao {
             return false;
         }
         s.marcada = marcada;
-        self.escolhas.entry(alvo).or_default().marcada = Some(marcada);
+        if let Some(id) = identidade_do_alvo(&self.cena, alvo) {
+            self.escolhas.entry(id).or_default().marcada = Some(marcada);
+        }
         true
     }
 
@@ -418,7 +473,9 @@ impl Importacao {
         }
         s.veio_girado = !s.veio_girado;
         s.veio = veio_efetivo(s.veio_do_modelo, s.veio_girado);
-        self.escolhas.entry(alvo).or_default().veio_girado = s.veio_girado;
+        if let Some(id) = identidade_do_alvo(&self.cena, alvo) {
+            self.escolhas.entry(id).or_default().veio_girado = s.veio_girado;
+        }
         true
     }
 
@@ -437,7 +494,9 @@ impl Importacao {
 
     fn reaplicar_escolhas(&mut self) {
         for s in &mut self.sugestoes {
-            let Some(e) = self.escolhas.get(&s.alvo) else {
+            let Some(e) =
+                identidade_do_alvo(&self.cena, s.alvo).and_then(|id| self.escolhas.get(&id))
+            else {
                 continue;
             };
             if let Some(m) = e.marcada {
@@ -448,6 +507,79 @@ impl Importacao {
                 s.veio = veio_efetivo(s.veio_do_modelo, true);
             }
         }
+    }
+
+    /// Leva as escolhas da leitura `antiga` para a leitura atual (`self.cena`): cada corpo novo
+    /// herda a escolha dos corpos antigos de que veio (os triângulos são os mesmos nas duas
+    /// leituras). Se ele juntou corpos com escolhas diferentes, volta ao padrão. Devolve os
+    /// avisos desses casos.
+    fn migrar_escolhas(&mut self, antiga: &Cena) -> Vec<String> {
+        if self.escolhas.is_empty() {
+            return Vec::new();
+        }
+        // Triângulo → corpo antigo, por nó.
+        let mut dono: Vec<Vec<Option<IdentidadeDaParte>>> = vec![Vec::new(); antiga.nos.len()];
+        for (i, no) in antiga.nos.iter().enumerate() {
+            let Some(malha) = no.malha.and_then(|m| antiga.malhas.get(m)) else {
+                continue;
+            };
+            dono[i] = vec![None; malha.triangulos.len()];
+            for (id, triangulos) in corpos_do_no(no, malha.triangulos.len(), i) {
+                for t in triangulos {
+                    if let Some(d) = dono[i].get_mut(t) {
+                        *d = Some(id);
+                    }
+                }
+            }
+        }
+        let mut novas = BTreeMap::new();
+        let mut avisos = Vec::new();
+        for (i, no) in self.cena.nos.iter().enumerate() {
+            let Some(malha) = no.malha.and_then(|m| self.cena.malhas.get(m)) else {
+                continue;
+            };
+            for (id, triangulos) in corpos_do_no(no, malha.triangulos.len(), i) {
+                let antigos: BTreeSet<IdentidadeDaParte> = triangulos
+                    .iter()
+                    .filter_map(|&t| dono.get(i)?.get(t).copied().flatten())
+                    .collect();
+                // Corpo antigo sem escolha vale o padrão.
+                let escolhas: BTreeSet<(Option<bool>, bool)> = antigos
+                    .iter()
+                    .map(|a| {
+                        let e = self.escolhas.get(a).copied().unwrap_or_default();
+                        (e.marcada, e.veio_girado)
+                    })
+                    .collect();
+                match escolhas.len() {
+                    0 => {}
+                    1 => {
+                        if let Some(e) = antigos.iter().find_map(|a| self.escolhas.get(a)) {
+                            novas.insert(id, *e);
+                        }
+                    }
+                    _ => {
+                        let nome =
+                            nome_do_no(&self.cena, i).unwrap_or_else(|| format!("Nó {}", i + 1));
+                        let parte = if no.corpos.len() >= 2 {
+                            let c = no
+                                .corpos
+                                .iter()
+                                .position(|c| c.triangulos.first() == Some(&id.menor_triangulo))
+                                .map_or(String::new(), |c| format!(" · corpo {}", c + 1));
+                            format!("{nome}{c}")
+                        } else {
+                            nome
+                        };
+                        avisos.push(format!(
+                            "Ao trocar a unidade, «{parte}» juntou peças que tinham escolhas diferentes (marcar ou veio girado) e voltou ao padrão. Confira."
+                        ));
+                    }
+                }
+            }
+        }
+        self.escolhas = novas;
+        avisos
     }
 
     // ------------------------------------------------------------ o que entra
@@ -550,6 +682,45 @@ fn nome_do_no(cena: &Cena, indice: usize) -> Option<String> {
             .and_then(|m| cena.malhas.get(m))
             .and_then(|m| limpo(&m.nome))
     })
+}
+
+/// A identidade da parte numa leitura: ver [`IdentidadeDaParte`]. `None` se a parte não existe.
+fn identidade_do_alvo(cena: &Cena, alvo: ParteDaMalha) -> Option<IdentidadeDaParte> {
+    let no = cena.nos.get(alvo.no)?;
+    let menor_triangulo = match alvo.corpo {
+        Some(c) => *no.corpos.get(c)?.triangulos.first()?,
+        None => 0,
+    };
+    Some(IdentidadeDaParte {
+        no: alvo.no,
+        menor_triangulo,
+    })
+}
+
+/// Os corpos de um nó com malha (`triangulos` triângulos), cada um com a identidade e os
+/// triângulos: os corpos soltos, ou a malha inteira quando é um corpo só.
+fn corpos_do_no(no: &No, triangulos: usize, indice: usize) -> Vec<(IdentidadeDaParte, Vec<usize>)> {
+    if no.corpos.len() >= 2 {
+        no.corpos
+            .iter()
+            .filter_map(|c| {
+                let menor_triangulo = *c.triangulos.first()?;
+                let id = IdentidadeDaParte {
+                    no: indice,
+                    menor_triangulo,
+                };
+                Some((id, c.triangulos.clone()))
+            })
+            .collect()
+    } else if triangulos > 0 {
+        let id = IdentidadeDaParte {
+            no: indice,
+            menor_triangulo: 0,
+        };
+        vec![(id, (0..triangulos).collect())]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Um número de milímetros em texto, com vírgula e sem zeros à direita: "18", "18,5".
@@ -1068,5 +1239,109 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             assert!(a[2] < 0.0 || a[2] > e, "{a:?}");
             assert!(a[2] > -1.0 && a[2] < e + 1.0, "{a:?}");
         }
+    }
+
+    // ---- D2: o corpo novo que junta corpos com escolhas diferentes volta ao padrão
+
+    /// Um OBJ com três caixas soltas (A, B, C) num objeto só: três corpos num nó.
+    fn tres_caixas_obj() -> String {
+        let mut texto = "o Armario\n".to_owned();
+        let mut vertices = 0;
+        for x0 in [0.0, 200.0, 400.0] {
+            for z in [0.0, 18.0] {
+                for (dx, dy) in [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)] {
+                    texto += &format!("v {} {} {}\n", x0 + dx, dy, z);
+                }
+            }
+            for f in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [3, 7, 6, 2],
+                [0, 4, 7, 3],
+                [1, 2, 6, 5],
+            ] {
+                let vs: Vec<String> = f.iter().map(|&i| (vertices + i + 1).to_string()).collect();
+                texto += &format!("f {}\n", vs.join(" "));
+            }
+            vertices += 8;
+        }
+        texto
+    }
+
+    fn importacao_de_tres_caixas() -> Importacao {
+        use importador::recursos::SemRecursos;
+        let texto = tres_caixas_obj();
+        let cena = ler_bytes(
+            Formato::Obj,
+            texto.as_bytes(),
+            &SemRecursos,
+            &Opcoes::default(),
+        )
+        .unwrap();
+        let arquivos = ArquivosDoRecurso {
+            nome_arquivo: "t.obj".into(),
+            extensao_do_formato: "obj".into(),
+            principal: texto.into_bytes(),
+            externos: BTreeMap::new(),
+        };
+        let limites = LimitesDeEspessura {
+            minima: Medida::de_decimos(30),
+            maxima: Medida::de_decimos(400),
+        };
+        Importacao::nova(arquivos, "t".into(), Formato::Obj, cena, limites)
+    }
+
+    #[test]
+    fn corpo_que_junta_corpos_com_escolhas_diferentes_volta_ao_padrao_e_avisa() {
+        let mut i = importacao_de_tres_caixas();
+        assert_eq!(i.cena.nos[0].corpos.len(), 3);
+        let corpo = |c| ParteDaMalha {
+            no: 0,
+            corpo: Some(c),
+        };
+        // A e C desmarcadas (sem textura não há veio: só a marcação conta).
+        assert!(i.marcar(corpo(0), false));
+        assert!(i.marcar(corpo(2), false));
+
+        // Uma leitura "nova" em que A e B viraram um corpo só (C continua).
+        let antiga = i.cena.clone();
+        let mut nova = antiga.clone();
+        let mut juntos = nova.nos[0].corpos[0].triangulos.clone();
+        juntos.extend(nova.nos[0].corpos[1].triangulos.iter().copied());
+        juntos.sort_unstable();
+        nova.nos[0].corpos[0].triangulos = juntos;
+        nova.nos[0].corpos.remove(1);
+        i.cena = nova;
+        let avisos = i.migrar_escolhas(&antiga);
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].contains("Armario") && avisos[0].contains("corpo 1"));
+        // O corpo juntado (menor triângulo 0) não tem escolha; C (que não se juntou) mantém.
+        assert_eq!(i.escolhas.len(), 1);
+        let (id, e) = i.escolhas.iter().next().unwrap();
+        assert_eq!(id.menor_triangulo, i.cena.nos[0].corpos[1].triangulos[0]);
+        assert_eq!(e.marcada, Some(false));
+    }
+
+    #[test]
+    fn corpo_que_junta_corpos_com_a_mesma_escolha_a_herda() {
+        let mut i = importacao_de_tres_caixas();
+        let corpo = |c| ParteDaMalha {
+            no: 0,
+            corpo: Some(c),
+        };
+        assert!(i.marcar(corpo(0), false));
+        assert!(i.marcar(corpo(1), false));
+        let antiga = i.cena.clone();
+        let mut nova = antiga.clone();
+        let mut juntos = nova.nos[0].corpos[0].triangulos.clone();
+        juntos.extend(nova.nos[0].corpos[1].triangulos.iter().copied());
+        juntos.sort_unstable();
+        nova.nos[0].corpos[0].triangulos = juntos;
+        nova.nos[0].corpos.remove(1);
+        i.cena = nova;
+        assert!(i.migrar_escolhas(&antiga).is_empty());
+        assert_eq!(i.escolhas.len(), 1);
+        assert_eq!(i.escolhas.values().next().unwrap().marcada, Some(false));
     }
 }

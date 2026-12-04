@@ -573,6 +573,74 @@ fn trocar_a_unidade_mantem_as_escolhas_por_parte() {
     assert_eq!(i.sugestoes()[1].veio, Veio::Largura);
 }
 
+/// D2: os corpos soltos dependem da unidade (a solda de 0,03 mm vem depois da escala). Trocar
+/// a unidade muda os índices dos corpos, mas as escolhas da pessoa acompanham o corpo.
+/// Um objeto só com A, um "cisco" de 0,02 unidade (some na solda quando a unidade é mm, e é um
+/// corpo em cm), B e C (a de 60 de largura, para ser reconhecida).
+fn armario_com_cisco() -> Obj {
+    Obj::novo()
+        .objeto("Armario")
+        .caixa([0.0, 0.0, 0.0], 100.0, 50.0, 3.5)
+        .caixa([150.0, 0.0, 0.0], 0.02, 0.02, 0.02)
+        .caixa([200.0, 0.0, 0.0], 100.0, 50.0, 3.5)
+        .caixa([400.0, 0.0, 0.0], 100.0, 60.0, 3.5)
+}
+
+/// A sugestão cuja largura (em mm) é `largura`.
+fn sugestao_de_largura(i: &Importacao, largura: f64) -> &editor::Sugestao {
+    i.sugestoes()
+        .iter()
+        .find(|s| (s.largura_mm - largura).abs() < 1e-9)
+        .unwrap_or_else(|| panic!("sem sugestão de largura {largura}"))
+}
+
+#[test]
+fn trocar_a_unidade_mantem_as_escolhas_no_corpo_certo_mesmo_com_indices_deslocados() {
+    let mut s = Sessao::nova();
+    let mut i = preparar(&mut s, &armario_com_cisco());
+    assert_eq!(
+        i.cena().nos[0].corpos.len(),
+        3,
+        "em mm o cisco some na solda"
+    );
+    let c_em_mm = sugestao_de_largura(&i, 60.0).alvo;
+    assert!(i.marcar(c_em_mm, false));
+    assert!(i.girar_veio(c_em_mm));
+
+    i.definir_unidade(10.0).unwrap();
+    assert_eq!(i.cena().nos[0].corpos.len(), 4, "em cm o cisco é um corpo");
+    let c = sugestao_de_largura(&i, 600.0);
+    assert!(
+        !c.marcada && c.veio_girado,
+        "C continua desmarcada e girada: {c:?}"
+    );
+    let outras: Vec<_> = i
+        .sugestoes()
+        .iter()
+        .filter(|g| g.alvo != c.alvo && !g.travada && (!g.marcada || g.veio_girado))
+        .map(|g| g.alvo)
+        .collect();
+    assert!(outras.is_empty(), "as escolhas foram parar em {outras:?}");
+    assert!(i.avisos_das_escolhas().is_empty());
+
+    // E de volta a mm: o cisco some de novo, e C continua sendo C.
+    i.definir_unidade(1.0).unwrap();
+    let c = sugestao_de_largura(&i, 60.0);
+    assert!(!c.marcada && c.veio_girado);
+    assert_eq!(i.marcadas(), 2);
+}
+
+#[test]
+fn a_identidade_da_parte_acha_o_corpo_depois_de_trocar_a_unidade() {
+    let mut s = Sessao::nova();
+    let mut i = preparar(&mut s, &armario_com_cisco());
+    let c = sugestao_de_largura(&i, 60.0).alvo;
+    let id = i.identidade_da_parte(c).unwrap();
+    assert_eq!(c, corpo(0, 2));
+    i.definir_unidade(10.0).unwrap();
+    assert_eq!(i.parte_da_identidade(id), Some(corpo(0, 3)));
+}
+
 #[test]
 fn gltf_diz_a_unidade_e_nao_se_troca() {
     let mut s = Sessao::nova();

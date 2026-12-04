@@ -42,7 +42,7 @@ pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
 pub use importacao::{
-    ComoEntra, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
+    ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
     ResultadoDaImportacao, Sugestao, UNIDADES,
 };
 pub use medida::{ErroMedida, ler_medida};

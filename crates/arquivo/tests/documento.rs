@@ -54,7 +54,11 @@ fn projeto_completo_com_miniatura_ida_e_volta() {
     // arquivo foi embora.
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ]
     );
     assert_eq!(rec.listar().len(), 1, "{:?}", rec.listar());
     doc.fechar().unwrap();
@@ -188,7 +192,7 @@ fn salvar_como_muda_trava_e_recuperacao_de_lugar() {
             "copia.axarq",
             "copia.axarq.recuperacao",
             "copia.axarq.trava",
-            "copia.axarq.trava.viva",
+            "copia.axarq.trava.viva.<id>",
             "obra.axarq"
         ]
     );

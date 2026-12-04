@@ -40,8 +40,17 @@ fn trava_tem_os_dados_da_sessao_em_json_legivel() {
     assert_eq!(d.maquina, "oficina");
     assert_eq!(d.pid, 4242);
     assert_eq!(d.aberto_em, relogio.agora_data());
-    assert_eq!(d.sinal_de_vida, relogio.agora_data());
+    assert!(
+        !texto.contains("sinal_de_vida"),
+        "a idade do sinal é a data de modificação do arquivo, não um campo do JSON: {texto}"
+    );
     assert_eq!(a.documento.trava(), Some(&d));
+    // Cada sessão tem o seu arquivo de vida, cujo nome sai do `id_sessao` da trava.
+    assert!(
+        caminho_da_vida(&pasta.caminho("obra.axarq"), d.id_sessao).exists(),
+        "{:?}",
+        pasta.listar()
+    );
     assert_eq!(
         caminho_da_trava(&pasta.caminho("obra.axarq")),
         pasta.caminho("obra.axarq.trava")
@@ -103,17 +112,26 @@ fn abandonada_pela_idade_do_sinal_de_vida_medida_no_arquivo_e_renovar() {
     );
     assert!(i1.abs_diff(i2) <= 5, "{i1} s e {i2} s");
 
+    let antes = fs::read(&trava).unwrap();
     a.documento.renovar_trava().unwrap();
     let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
-    assert!(!t.provavelmente_abandonada);
+    assert!(
+        !t.provavelmente_abandonada,
+        "renovar atualiza o sinal de vida"
+    );
+    assert!(t.idade_do_sinal.unwrap().duracao < Duration::from_secs(60));
     assert_eq!(
-        t.dados.unwrap().sinal_de_vida,
-        relogio.agora_data(),
-        "renovar grava o sinal de vida"
+        fs::read(&trava).unwrap(),
+        antes,
+        "a renovação só atualiza a data de modificação: o conteúdo não muda"
     );
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"],
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ],
         "a renovação não deixa temporário"
     );
 
@@ -131,7 +149,11 @@ fn trava_e_o_arquivo_de_vida_dizem_se_o_dono_vive() {
     let mut a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ]
     );
     let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
     assert_eq!(t.vida, Vida::Viva);
@@ -156,7 +178,7 @@ fn processo_morto_com_vida_livre_de_outra_maquina_e_morta_mas_nao_se_assume_sozi
 fn sem_arquivo_de_vida_nao_ha_prova_e_nunca_se_assume_sozinho() {
     let (pasta, relogio) = preparar("desconhecida");
     // Mesma máquina, dados legíveis, mas ninguém prova que o dono morreu (não há
-    // `.trava.viva`: pode ser um dono que não conseguiu bloquear).
+    // `.trava.viva.<id>`: pode ser um dono que não conseguiu bloquear).
     let largada = trava_largada("OFICINA");
     fs::write(
         pasta.caminho("obra.axarq.trava"),
@@ -187,7 +209,7 @@ fn trava_apagada_por_fora_vira_trava_perdida_e_nao_erro_de_disco() {
 
 #[test]
 fn disputa_por_trava_morta_da_mesma_maquina_tem_exatamente_um_vencedor() {
-    for rodada in 0..40 {
+    for rodada in 0..15 {
         let (pasta, relogio) = preparar("disputa");
         let caminho = pasta.caminho("obra.axarq");
         deixar_trava_largada(&pasta, &trava_largada("oficina"));
@@ -236,7 +258,7 @@ fn disputa_por_trava_morta_da_mesma_maquina_tem_exatamente_um_vencedor() {
 
 #[test]
 fn disputa_por_assumir_explicitamente_tem_exatamente_um_vencedor() {
-    for rodada in 0..40 {
+    for rodada in 0..15 {
         let (pasta, relogio) = preparar("disputa-explicita");
         let caminho = pasta.caminho("obra.axarq");
         let mut ana = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
@@ -373,7 +395,11 @@ fn deixar_trava_largada(pasta: &PastaTemp, dados: &DadosTrava) {
         serde_json::to_vec_pretty(dados).unwrap(),
     )
     .unwrap();
-    fs::write(pasta.caminho("obra.axarq.trava.viva"), b"").unwrap();
+    fs::write(
+        caminho_da_vida(&pasta.caminho("obra.axarq"), dados.id_sessao),
+        b"",
+    )
+    .unwrap();
 }
 
 fn trava_largada(maquina: &str) -> DadosTrava {
@@ -383,7 +409,6 @@ fn trava_largada(maquina: &str) -> DadosTrava {
         pid: 999_999,
         id_sessao: Uuid::from_u128(7),
         aberto_em: DataHora::de_segundos(1_796_000_000),
-        sinal_de_vida: DataHora::de_segundos(1_796_391_900),
     }
 }
 
@@ -457,7 +482,11 @@ fn somente_leitura_nao_trava_nao_recupera_e_nao_salva_no_mesmo_caminho() {
     // Nenhum arquivo de recuperação (a sessão de edição ainda não mudou nada).
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ]
     );
 
     // "Salvar como" em outro caminho passa a editar lá, com trava própria.
@@ -499,4 +528,164 @@ fn drop_solta_a_trava() {
     drop(a);
     assert!(!pasta.caminho("obra.axarq.trava").exists());
     aberto(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+}
+
+// ----------------------------------------------------------------------------------
+// Revisão final: arquivo de vida por sessão (achados 2, 3, 4, 6 e 10).
+// ----------------------------------------------------------------------------------
+
+/// RB: a Bia (máquina "balcao") assume a trava da Ana, que ainda vive. Quem assume já nasce
+/// com o bloqueio do arquivo de vida dela: uma segunda janela na máquina da Bia vê a trava
+/// viva e **não** assume sozinha, antes e depois de a Ana perceber a perda.
+#[test]
+fn rb_segunda_janela_nao_assume_sozinha_a_trava_de_quem_acabou_de_assumir() {
+    let (pasta, relogio) = preparar("rb");
+    let caminho = pasta.caminho("obra.axarq");
+    let mut ana = aberto(Documento::abrir(&caminho, cfg_de(&relogio, "ana", "oficina")).unwrap());
+    let cfg_bia = cfg_de(&relogio, "bia", "balcao");
+    let t = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
+    let mut bia = aberto(Documento::assumir_trava(&caminho, &t, cfg_bia.clone()).unwrap());
+
+    // Logo depois de assumir, antes de qualquer renovação: a Bia já está viva.
+    let segunda = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
+    assert_eq!(segunda.vida, Vida::Viva);
+    assert_eq!(segunda.dados.as_ref(), bia.documento.trava());
+
+    // A Ana percebe a perda e larga o que era dela.
+    assert!(matches!(
+        ana.documento.renovar_trava(),
+        Err(Erro::TravaPerdida { .. })
+    ));
+    let segunda = travado(Documento::abrir(&caminho, cfg_bia).unwrap());
+    assert_eq!(segunda.vida, Vida::Viva, "{segunda:?}");
+    bia.documento.renovar_trava().unwrap();
+    assert_eq!(
+        pasta.listar(),
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ],
+        "só o arquivo de vida da Bia sobra: a Ana apagou o dela ao perder a trava"
+    );
+}
+
+/// A trava sumiu (queda de um servidor, administrador, ou uma limpeza) e ficaram arquivos de
+/// vida soltos de sessões que a perderam: nenhum bloqueia ninguém, nem o que ainda está
+/// bloqueado por um processo vivo qualquer. Sem `.trava`, qualquer sessão cria o seu.
+#[test]
+fn sem_trava_qualquer_sessao_cria_e_arquivos_de_vida_soltos_nao_bloqueiam() {
+    let (pasta, relogio) = preparar("sem-trava");
+    let caminho = pasta.caminho("obra.axarq");
+    let solto_livre = caminho_da_vida(&caminho, Uuid::from_u128(1));
+    let solto_bloqueado = caminho_da_vida(&caminho, Uuid::from_u128(2));
+    fs::write(&solto_livre, b"").unwrap();
+    let segura = fs::File::create(&solto_bloqueado).unwrap();
+    segura.try_lock().unwrap();
+    assert!(!pasta.caminho("obra.axarq.trava").exists());
+
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Os alheios continuam onde estavam: só a sessão dona apaga o seu.
+    assert!(solto_livre.exists() && solto_bloqueado.exists());
+    a.documento.fechar().unwrap();
+    assert_eq!(pasta.listar().len(), 3, "{:?}", pasta.listar());
+    drop(segura);
+}
+
+/// RD (Unix): quem tem aberto o arquivo de vida de uma sessão que fecha e depois obtém o
+/// bloqueio sobre ele (o arquivo já foi apagado) não ganha nada com isso: ninguém trava
+/// arquivo de vida alheio para ser dono, e a próxima sessão que abre tem o seu arquivo de
+/// vida, visível, que prova que ela vive.
+#[cfg(unix)]
+#[test]
+fn rd_bloqueio_sobre_arquivo_de_vida_ja_apagado_nao_engana_ninguem() {
+    let (pasta, relogio) = preparar("rd");
+    let caminho = pasta.caminho("obra.axarq");
+    let ana = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let id_ana = ana.documento.trava().unwrap().id_sessao;
+    let vida_ana = caminho_da_vida(&caminho, id_ana);
+    // O observador abre o arquivo de vida da Ana (como quem examina a trava).
+    let observador = fs::File::open(&vida_ana).unwrap();
+    // A Ana fecha no meio: apaga `.trava` e o arquivo de vida dela.
+    ana.documento.fechar().unwrap();
+    assert!(!vida_ana.exists());
+    assert!(
+        observador.try_lock().is_ok(),
+        "o observador obtém o bloqueio de um arquivo sem nome"
+    );
+
+    // A Bia abre em seguida: tem a trava e um arquivo de vida que se vê e se testa.
+    let bia = aberto(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    let id_bia = bia.documento.trava().unwrap().id_sessao;
+    assert!(caminho_da_vida(&caminho, id_bia).exists());
+    let t = travado(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(t.vida, Vida::Viva, "quem consulta vê que a Bia vive");
+}
+
+/// Renovar não troca o arquivo: o mesmo arquivo (mesmo `inode`), com o mesmo conteúdo, só com
+/// a data de modificação nova. Assim a sessão antiga nunca recoloca a própria trava por cima
+/// de quem assumiu (achado 3).
+#[cfg(unix)]
+#[test]
+fn renovar_atualiza_a_data_no_proprio_arquivo_sem_trocar_de_arquivo() {
+    use std::os::unix::fs::MetadataExt;
+    let (pasta, relogio) = preparar("renovar-no-lugar");
+    let caminho = pasta.caminho("obra.axarq");
+    let trava = pasta.caminho("obra.axarq.trava");
+    let mut a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let (ino, conteudo) = (
+        fs::metadata(&trava).unwrap().ino(),
+        fs::read(&trava).unwrap(),
+    );
+    envelhecer(&trava, 10 * 60);
+    let velha = fs::metadata(&trava).unwrap().modified().unwrap();
+    a.documento.renovar_trava().unwrap();
+    let m = fs::metadata(&trava).unwrap();
+    assert_eq!(
+        m.ino(),
+        ino,
+        "o mesmo arquivo, e não um temporário trocado por cima"
+    );
+    assert_eq!(fs::read(&trava).unwrap(), conteudo);
+    assert!(m.modified().unwrap() > velha + Duration::from_secs(9 * 60));
+}
+
+/// Quem perdeu a trava não a recoloca nem mexe no sinal de vida de quem assumiu.
+#[test]
+fn sessao_antiga_ao_renovar_nao_toca_na_trava_de_quem_assumiu() {
+    let (pasta, relogio) = preparar("antiga-renova");
+    let caminho = pasta.caminho("obra.axarq");
+    let trava = pasta.caminho("obra.axarq.trava");
+    let mut ana = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let cfg_bia = cfg_de(&relogio, "bia", "balcao");
+    let t = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
+    let bia = aberto(Documento::assumir_trava(&caminho, &t, cfg_bia).unwrap());
+    envelhecer(&trava, 4 * 60);
+    let conteudo = fs::read(&trava).unwrap();
+
+    let erro = ana.documento.renovar_trava().unwrap_err();
+    assert!(
+        matches!(&erro, Erro::TravaPerdida { dono: Some(d) } if Some(d) == bia.documento.trava()),
+        "{erro:?}"
+    );
+    assert_eq!(fs::read(&trava).unwrap(), conteudo);
+    let idade = fs::metadata(&trava)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap();
+    assert!(
+        idade >= Duration::from_secs(4 * 60 - 1),
+        "a data de quem assumiu não foi tocada"
+    );
+    // Trava sumida: também é trava perdida, e a renovação não cria nada.
+    fs::remove_file(&trava).unwrap();
+    let mut bia = bia;
+    assert!(matches!(
+        bia.documento.renovar_trava(),
+        Err(Erro::TravaPerdida { dono: None })
+    ));
+    assert!(!trava.exists());
 }

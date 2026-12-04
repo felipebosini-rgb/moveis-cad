@@ -131,13 +131,33 @@ impl PastaTemp {
     }
 }
 
+/// Nomes dos arquivos da pasta, em ordem. O arquivo de vida de uma sessão
+/// (`<arquivo>.trava.viva.<id_sessao>`) aparece como `<arquivo>.trava.viva.<id>`: o
+/// identificador muda a cada execução.
 pub fn listar(pasta: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(pasta)
         .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|e| normalizar_vida(&e.unwrap().file_name().to_string_lossy()))
         .collect();
     v.sort();
     v
+}
+
+/// `obra.axarq.trava.viva.<uuid>` vira `obra.axarq.trava.viva.<id>`.
+pub fn normalizar_vida(nome: &str) -> String {
+    match nome.rsplit_once(".trava.viva.") {
+        Some((base, id)) if id.len() == 36 && Uuid::parse_str(id).is_ok() => {
+            format!("{base}.trava.viva.<id>")
+        }
+        _ => nome.to_owned(),
+    }
+}
+
+/// O arquivo de vida da sessão de `id` ao lado de `projeto`.
+pub fn caminho_da_vida(projeto: &Path, id: Uuid) -> PathBuf {
+    let mut nome = projeto.file_name().unwrap().to_os_string();
+    nome.push(format!(".trava.viva.{}", id.hyphenated()));
+    projeto.with_file_name(nome)
 }
 
 impl Drop for PastaTemp {

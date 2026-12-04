@@ -100,10 +100,20 @@ fn renomear(p: &mut Projeto, nome: &str) -> Registro {
     .1
 }
 
+/// Nomes dos arquivos da pasta; o arquivo de vida de uma sessão
+/// (`<arquivo>.trava.viva.<uuid>`) aparece como `<arquivo>.trava.viva.<id>`.
 fn nomes(pasta: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(pasta)
         .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|e| {
+            let nome = e.unwrap().file_name().to_string_lossy().into_owned();
+            match nome.rsplit_once(".trava.viva.") {
+                Some((base, id)) if Uuid::parse_str(id).is_ok() => {
+                    format!("{base}.trava.viva.<id>")
+                }
+                _ => nome,
+            }
+        })
         .collect();
     v.sort();
     v
@@ -217,7 +227,7 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
             "obra.axarq",
             "obra.axarq.recuperacao",
             "obra.axarq.trava",
-            "obra.axarq.trava.viva"
+            "obra.axarq.trava.viva.<id>"
         ]
     );
 
@@ -239,7 +249,7 @@ fn salvar_como_com_falha_nao_muda_de_caminho_e_solta_a_trava_nova() {
         [
             "copia.axarq",
             "copia.axarq.trava",
-            "copia.axarq.trava.viva",
+            "copia.axarq.trava.viva.<id>",
             "obra.axarq"
         ]
     );
@@ -390,14 +400,9 @@ fn recuperacao_encontrada_ao_abrir_nao_e_mexida_se_a_trava_ja_passou_para_outra_
     criar(&dir, &p).fechar().unwrap();
     let c = cfg();
     // A Ana obtém a trava, mas ainda não leu nada (é o que `abrir` faz em seguida).
-    let Obtencao::Obtida(trava_ana, _) = Trava::obter(
-        &caminho_da_trava(&caminho),
-        Uuid::new_v4(),
-        &c.identidade,
-        &c.relogio,
-        c.limite_abandono,
-    )
-    .unwrap() else {
+    let Obtencao::Obtida(trava_ana, _) =
+        Trava::obter(&caminho_da_trava(&caminho), Uuid::new_v4(), &c).unwrap()
+    else {
         panic!("a Ana deveria obter a trava")
     };
     // A Bia assume antes de a Ana terminar de abrir e deixa um arquivo de recuperação seu.

@@ -48,10 +48,10 @@ use modelo::{Projeto, Registro, Uuid};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::ambiente::Relogio;
+use crate::ambiente::{Relogio, RelogioSistema};
 use crate::crc32::crc32;
 use crate::data::DataHora;
-use crate::disco;
+use crate::disco::{self, Espera};
 use crate::erro::{Erro, Operacao};
 use crate::recursos::hash_sha256;
 use crate::trava::{Aviso, Vida, com_sufixo, consultar_vida};
@@ -270,6 +270,24 @@ pub(crate) fn caminho_da_vida_sem_arquivo(diario: &Path) -> PathBuf {
     com_sufixo(diario, ".viva")
 }
 
+/// Se `nome` é o de um arquivo de vida de recuperação de projeto sem arquivo:
+/// `<uuid>.recuperacao.viva`.
+pub(crate) fn e_vida_sem_arquivo(nome: &str) -> bool {
+    nome.strip_suffix(".recuperacao.viva")
+        .is_some_and(|id| id.len() == 36 && Uuid::parse_str(id).is_ok())
+}
+
+/// Limpa, na pasta das recuperações de projetos sem arquivo, o que uma queda largou há mais
+/// de um dia: temporários de recuperação e arquivos de vida mortos (bloqueio obtido).
+pub(crate) fn limpar_pasta_sem_arquivo(
+    espera: Espera<'_>,
+    pasta: &Path,
+    agora: std::time::SystemTime,
+) {
+    disco::limpar_velhos(espera, pasta, disco::e_temporario_sem_arquivo, agora);
+    crate::trava::limpar_vidas_mortas(espera, pasta, e_vida_sem_arquivo, agora);
+}
+
 /// Pasta dos bytes dos recursos ainda não gravados de uma recuperação.
 pub(crate) fn pasta_dos_recursos(diario: &Path) -> PathBuf {
     com_sufixo(diario, ".recursos")
@@ -284,6 +302,7 @@ pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<ListagemSemArquiv
         Err(e) => return Err(Erro::io(Operacao::Ler, pasta, e)),
     };
     let mut lista = ListagemSemArquivo::default();
+    let espera = Espera::nova(&RelogioSistema, Duration::from_secs(3));
     for entrada in entradas {
         let entrada = entrada.map_err(|e| Erro::io(Operacao::Ler, pasta, e))?;
         let nome = entrada.file_name();
@@ -295,7 +314,7 @@ pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<ListagemSemArquiv
             continue;
         }
         let caminho = entrada.path();
-        match consultar_vida(&caminho_da_vida_sem_arquivo(&caminho))? {
+        match consultar_vida(espera, &caminho_da_vida_sem_arquivo(&caminho))? {
             Some(Vida::Viva) => lista.em_uso.push(caminho),
             Some(Vida::Desconhecida) => {
                 lista.avisos.push(Aviso::BloqueioNaoSuportado {
@@ -315,7 +334,7 @@ pub fn listar_recuperacoes_sem_arquivo(pasta: &Path) -> Result<ListagemSemArquiv
 /// Renomeia o arquivo para um nome livre `<arquivo>.<rotulo>-<data>` (com `-2`, `-3`... se
 /// já existir). Devolve o caminho novo.
 pub(crate) fn mover_de_lado(
-    relogio: &dyn Relogio,
+    espera: Espera<'_>,
     caminho: &Path,
     rotulo: &str,
     agora: DataHora,
@@ -331,12 +350,12 @@ pub(crate) fn mover_de_lado(
         if destino.exists() {
             continue;
         }
-        disco::renomear(relogio, caminho, &destino)
+        disco::renomear(espera, caminho, &destino)
             .map_err(|e| Erro::io(Operacao::Renomear, caminho, e))?;
         // Os recursos acompanham o arquivo (melhor esforço: o arquivo já está guardado).
         let recursos = pasta_dos_recursos(caminho);
         if recursos.is_dir() {
-            let _ = disco::renomear(relogio, &recursos, &pasta_dos_recursos(&destino));
+            let _ = disco::renomear(espera, &recursos, &pasta_dos_recursos(&destino));
         }
         return Ok(destino);
     }
@@ -383,7 +402,7 @@ pub(crate) fn ler_dono(caminho: &Path, limite: u64) -> io::Result<DonoDoDiario> 
 /// Guarda os bytes de um recurso na pasta de recursos da recuperação `diario` (temporário
 /// sincronizado + `rename`; o nome é o hash, então se já existe não há o que fazer).
 pub(crate) fn guardar_recurso(
-    relogio: &dyn Relogio,
+    espera: Espera<'_>,
     diario: &Path,
     nome: &str,
     bytes: &[u8],
@@ -402,9 +421,9 @@ pub(crate) fn guardar_recurso(
             .open(&temporario)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        disco::renomear(relogio, &temporario, &destino)
+        disco::renomear(espera, &temporario, &destino)
     };
-    escrever().inspect_err(|_| disco::remover_sem_erro(relogio, &temporario))?;
+    escrever().inspect_err(|_| disco::remover_sem_erro(espera, &temporario))?;
     disco::sincronizar_pasta(&destino);
     Ok(())
 }
@@ -422,8 +441,8 @@ pub(crate) fn ler_recurso_guardado(diario: &Path, nome: &str, limite: u64) -> Op
 }
 
 /// Apaga o arquivo de recuperação e a pasta de recursos dele.
-pub(crate) fn remover_diario(relogio: &dyn Relogio, caminho: &Path) -> io::Result<()> {
-    disco::remover(relogio, caminho)?;
+pub(crate) fn remover_diario(espera: Espera<'_>, caminho: &Path) -> io::Result<()> {
+    disco::remover(espera, caminho)?;
     let recursos = pasta_dos_recursos(caminho);
     match fs::remove_dir_all(&recursos) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -460,6 +479,15 @@ pub(crate) enum Motivo {
 /// `Some(rotulo)` o arquivo que está no lugar é guardado de lado antes), `Err` recusa.
 pub(crate) type Decisao = Result<Option<&'static str>, Motivo>;
 
+/// O que o [`Diario`] precisa do ambiente: relógio, intervalo entre sincronizações e
+/// orçamento de novas tentativas.
+#[derive(Clone, Debug)]
+pub(crate) struct Ajustes {
+    pub relogio: Arc<dyn Relogio>,
+    pub intervalo: Duration,
+    pub orcamento: Duration,
+}
+
 /// O que [`Diario::criar_conferindo`] fez.
 pub(crate) enum Criacao {
     Feita(Diario),
@@ -479,12 +507,16 @@ impl Diario {
         intervalo: Duration,
         guardar: Option<&'static str>,
     ) -> Result<Diario, Erro> {
+        let ajustes = Ajustes {
+            relogio,
+            intervalo,
+            orcamento: Duration::from_secs(3),
+        };
         match Self::criar_conferindo(
             caminho,
             cabecalho,
             passos,
-            relogio,
-            intervalo,
+            ajustes,
             DataHora::de_segundos(0),
             &|| Ok(Ok(guardar)),
         )? {
@@ -509,11 +541,16 @@ impl Diario {
         caminho: &Path,
         cabecalho: &Cabecalho,
         passos: &[Registro],
-        relogio: Arc<dyn Relogio>,
-        intervalo: Duration,
+        ajustes: Ajustes,
         agora: DataHora,
         decidir: &dyn Fn() -> Result<Decisao, Erro>,
     ) -> Result<Criacao, Erro> {
+        let Ajustes {
+            relogio,
+            intervalo,
+            orcamento,
+        } = ajustes;
+        let espera = Espera::nova(relogio.as_ref(), orcamento);
         let temporario = com_sufixo(caminho, &format!(".{}.tmp", Uuid::new_v4().simple()));
         let escrever = || -> io::Result<()> {
             let mut conteudo = codificar(cabecalho)?;
@@ -531,18 +568,18 @@ impl Diario {
             f.sync_all()
         };
         if let Err(e) = escrever() {
-            disco::remover_sem_erro(relogio.as_ref(), &temporario);
+            disco::remover_sem_erro(espera, &temporario);
             return Err(Erro::io(Operacao::Criar, caminho, e));
         }
         // A posse, conferida de novo agora: a escrita acima levou tempo.
         let rotulo = match decidir() {
             Ok(Ok(rotulo)) => rotulo,
             Ok(Err(motivo)) => {
-                disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                disco::remover_sem_erro(espera, &temporario);
                 return Ok(Criacao::Recusada(motivo));
             }
             Err(e) => {
-                disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                disco::remover_sem_erro(espera, &temporario);
                 return Err(e);
             }
         };
@@ -550,25 +587,24 @@ impl Diario {
         if let Some(rotulo) = rotulo
             && caminho.exists()
         {
-            match mover_de_lado(relogio.as_ref(), caminho, rotulo, agora) {
+            match mover_de_lado(espera, caminho, rotulo, agora) {
                 Ok(destino) => guardado = Some(destino),
                 Err(e) => {
-                    disco::remover_sem_erro(relogio.as_ref(), &temporario);
+                    disco::remover_sem_erro(espera, &temporario);
                     return Err(e);
                 }
             }
         }
-        if let Err(e) = disco::renomear(relogio.as_ref(), &temporario, caminho) {
+        if let Err(e) = disco::renomear(espera, &temporario, caminho) {
             // Desfaz: o original volta ao lugar e o temporário some.
             if let Some(g) = &guardado {
-                let _ = disco::renomear(relogio.as_ref(), g, caminho);
+                let _ = disco::renomear(espera, g, caminho);
                 let recursos = pasta_dos_recursos(g);
                 if recursos.is_dir() {
-                    let _ =
-                        disco::renomear(relogio.as_ref(), &recursos, &pasta_dos_recursos(caminho));
+                    let _ = disco::renomear(espera, &recursos, &pasta_dos_recursos(caminho));
                 }
             }
-            disco::remover_sem_erro(relogio.as_ref(), &temporario);
+            disco::remover_sem_erro(espera, &temporario);
             return Err(Erro::io(Operacao::Criar, caminho, e));
         }
         disco::sincronizar_pasta(caminho);
@@ -672,6 +708,14 @@ mod testes {
             DataHora::de_segundos(0),
             None,
         )
+    }
+
+    fn ajustes(relogio: &Arc<Falso>) -> Ajustes {
+        Ajustes {
+            relogio: relogio.clone(),
+            intervalo: Duration::from_secs(2),
+            orcamento: Duration::from_secs(3),
+        }
     }
 
     fn pasta() -> PathBuf {
@@ -866,8 +910,7 @@ mod testes {
                 &caminho,
                 &cabecalho(),
                 &[registro(1)],
-                relogio.clone(),
-                Duration::from_secs(2),
+                ajustes(&relogio),
                 DataHora::de_segundos(0),
                 &|| Ok(Err(motivo)),
             )
@@ -886,8 +929,7 @@ mod testes {
             &caminho,
             &cabecalho(),
             &[],
-            relogio.clone(),
-            Duration::from_secs(2),
+            ajustes(&relogio),
             DataHora::de_segundos(0),
             &|| Err(Erro::TravaMudou),
         );
@@ -903,9 +945,10 @@ mod testes {
         let agora = DataHora::de_segundos(1_796_391_910);
         fs::write(&c, "1").unwrap();
         let relogio = Falso(Mutex::new(UNIX_EPOCH));
-        let d1 = mover_de_lado(&relogio, &c, "antiga", agora).unwrap();
+        let espera = Espera::nova(&relogio, Duration::from_secs(3));
+        let d1 = mover_de_lado(espera, &c, "antiga", agora).unwrap();
         fs::write(&c, "2").unwrap();
-        let d2 = mover_de_lado(&relogio, &c, "antiga", agora).unwrap();
+        let d2 = mover_de_lado(espera, &c, "antiga", agora).unwrap();
         assert_ne!(d1, d2);
         assert_eq!(fs::read_to_string(&d1).unwrap(), "1");
         assert_eq!(fs::read_to_string(&d2).unwrap(), "2");

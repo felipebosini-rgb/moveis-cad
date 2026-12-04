@@ -36,11 +36,11 @@ use modelo::{Projeto, Recurso, Registro, Uuid};
 use crate::ambiente::{Identidade, Relogio, RelogioSistema};
 use crate::conteiner_zip::ConteinerZip;
 use crate::data::DataHora;
-use crate::disco;
+use crate::disco::{self, Espera};
 use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
-    self, Cabecalho, Criacao, Decisao, Diario, DonoDoDiario, Motivo, ProblemaRecuperacao,
+    self, Ajustes, Cabecalho, Criacao, Decisao, Diario, DonoDoDiario, Motivo, ProblemaRecuperacao,
     SituacaoRecuperacao, caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo,
     caminho_da_vida_sem_arquivo, guardar_recurso, ler_recurso_guardado, mover_de_lado,
     pasta_dos_recursos, remover_diario,
@@ -48,6 +48,7 @@ use crate::recuperacao::{
 use crate::recursos::{conferir_linha, hash_sha256, nome_do_recurso, recurso_de_bytes};
 use crate::trava::{
     Aviso, Bloqueio, Obtencao, Trava, TravaAlheia, bloquear_viva, caminho_da_trava, com_sufixo,
+    e_vida_de_trava, limpar_vidas_mortas,
 };
 
 /// Extensão do arquivo de projeto, sem ponto. **Provisória**: a escolha final está com o
@@ -79,6 +80,11 @@ pub struct Configuracao {
     /// Sinal de vida mais velho que isto marca a trava como provavelmente abandonada
     /// (padrão 5 min).
     pub limite_abandono: Duration,
+    /// Por quanto tempo, no total, repetir `rename`, remoção e abertura de arquivo quando
+    /// falham por motivo que costuma passar (antivírus, indexador ou cliente de sincronização
+    /// com o arquivo aberto; falha passageira da pasta de rede). As esperas começam em 100 ms
+    /// e dobram até 1 s. Padrão 3 s; zero desliga as novas tentativas.
+    pub tempo_de_novas_tentativas: Duration,
 }
 
 impl Default for Configuracao {
@@ -107,6 +113,7 @@ impl Configuracao {
             pasta_recuperacao: None,
             intervalo_sincronizacao: Duration::from_secs(2),
             limite_abandono: Duration::from_secs(5 * 60),
+            tempo_de_novas_tentativas: Duration::from_secs(3),
         }
     }
 
@@ -125,6 +132,11 @@ impl Configuracao {
 
     fn agora(&self) -> DataHora {
         DataHora::de_system_time(self.relogio.agora())
+    }
+
+    /// O relógio e o orçamento de novas tentativas, para as operações de disco.
+    pub(crate) fn espera(&self) -> Espera<'_> {
+        Espera::nova(self.relogio.as_ref(), self.tempo_de_novas_tentativas)
     }
 }
 
@@ -556,10 +568,11 @@ impl Documento {
         let agora = cfg.agora();
         let pasta = cfg.pasta_de_recuperacao_sem_arquivo();
         fs::create_dir_all(&pasta).map_err(|e| Erro::io(Operacao::Criar, &pasta, e))?;
+        recuperacao::limpar_pasta_sem_arquivo(cfg.espera(), &pasta, cfg.relogio.agora());
         let mut doc = Documento::vazio(cfg, Uuid::new_v4(), agora);
         let diario = caminho_da_recuperacao_sem_arquivo(&pasta, doc.id_projeto);
         let vida = caminho_da_vida_sem_arquivo(&diario);
-        let bloqueio = match bloquear_viva(&vida)? {
+        let bloqueio = match bloquear_viva(doc.cfg.espera(), &vida)? {
             Bloqueio::Obtido { arquivo, .. } => Some(arquivo),
             Bloqueio::Ocupado => return Err(Erro::RecuperacaoEmUso { caminho: diario }),
             Bloqueio::Indisponivel => {
@@ -579,13 +592,7 @@ impl Documento {
 
     /// Abre para edição: obtém a trava, lê o arquivo e procura recuperação.
     pub fn abrir(caminho: &Path, cfg: Configuracao) -> Result<Abertura, Erro> {
-        let obtencao = Trava::obter(
-            &caminho_da_trava(caminho),
-            Uuid::new_v4(),
-            &cfg.identidade,
-            &cfg.relogio,
-            cfg.limite_abandono,
-        )?;
+        let obtencao = Trava::obter(&caminho_da_trava(caminho), Uuid::new_v4(), &cfg)?;
         Self::depois_da_trava(caminho, cfg, obtencao)
     }
 
@@ -612,14 +619,7 @@ impl Documento {
         mostrada: &TravaAlheia,
         cfg: Configuracao,
     ) -> Result<Abertura, Erro> {
-        let obtencao = Trava::assumir(
-            &caminho_da_trava(caminho),
-            mostrada,
-            Uuid::new_v4(),
-            &cfg.identidade,
-            &cfg.relogio,
-            cfg.limite_abandono,
-        )?;
+        let obtencao = Trava::assumir(&caminho_da_trava(caminho), mostrada, Uuid::new_v4(), &cfg)?;
         Self::depois_da_trava(caminho, cfg, obtencao)
     }
 
@@ -656,7 +656,7 @@ impl Documento {
             motivo: motivo.to_owned(),
         };
         let vida = caminho_da_vida_sem_arquivo(arquivo_recuperacao);
-        let (bloqueio, nova, aviso) = match bloquear_viva(&vida)? {
+        let (bloqueio, nova, aviso) = match bloquear_viva(cfg.espera(), &vida)? {
             Bloqueio::Obtido { arquivo, nova } => (Some(arquivo), nova, None),
             Bloqueio::Ocupado => {
                 return Err(Erro::RecuperacaoEmUso {
@@ -671,6 +671,7 @@ impl Documento {
                 }),
             ),
         };
+        let (relogio, orcamento) = (Arc::clone(&cfg.relogio), cfg.tempo_de_novas_tentativas);
         let abrir = || -> Result<RecuperacaoPendente, Erro> {
             let bytes = fs::read(arquivo_recuperacao)
                 .map_err(|e| Erro::io(Operacao::Ler, arquivo_recuperacao, e))?;
@@ -713,7 +714,7 @@ impl Documento {
         // Se não deu para abrir, o arquivo de vida criado por esta tentativa não fica.
         abrir().inspect_err(|_| {
             if nova {
-                disco::remover_sem_erro(cfg_relogio_padrao().as_ref(), &vida);
+                disco::remover_sem_erro(Espera::nova(relogio.as_ref(), orcamento), &vida);
             }
         })
     }
@@ -830,27 +831,38 @@ impl Documento {
         }))
     }
 
-    /// Apaga os temporários largados por uma queda no meio de uma gravação (mais de um dia
-    /// de idade), ao lado do projeto e na pasta de recuperação configurada. A trava já é
-    /// nossa; o temporário de uma gravação em curso em outra sessão (de "salvar como" para
-    /// este caminho) é recente e fica.
+    /// Apaga o que uma queda largou (mais de um dia de idade): temporários de gravação, de
+    /// cópia de segurança, de recuperação e da trava (`.tmp`, `.antiga`, `.sonda`) ao lado do
+    /// projeto e na pasta de recuperação configurada, temporários dentro de `.recursos/` e
+    /// arquivos de vida de sessões mortas (mais de um dia **e** bloqueio obtido; ver
+    /// [`trava`](crate::trava)). A trava já é nossa; o que é de uma gravação em curso em outra
+    /// sessão (de "salvar como" para este caminho) é recente e fica, e a vida de uma sessão
+    /// viva tem o bloqueio ocupado e fica.
     fn limpar_temporarios_orfaos(&self) {
         let (Some(caminho), Some(recuperacao)) = (&self.caminho, self.caminho_recuperacao()) else {
             return;
         };
-        let relogio = self.cfg.relogio.as_ref();
-        let agora = relogio.agora();
+        let espera = self.cfg.espera();
+        let agora = self.cfg.relogio.agora();
         let pasta_de = |c: &Path| c.parent().map(Path::to_owned).unwrap_or_else(|| ".".into());
         let nome_de = |c: &Path| c.file_name().map(|n| n.to_string_lossy().into_owned());
         if let Some(nome) = nome_de(caminho) {
-            disco::limpar_temporarios_orfaos(relogio, &pasta_de(caminho), &nome, agora);
+            let pasta = pasta_de(caminho);
+            disco::limpar_temporarios_orfaos(espera, &pasta, &nome, agora);
+            limpar_vidas_mortas(espera, &pasta, |n| e_vida_de_trava(&nome, n), agora);
         }
         if let Some(nome) = nome_de(&recuperacao)
             && let Some(base) = nome.strip_suffix(recuperacao::SUFIXO_RECUPERACAO)
             && pasta_de(&recuperacao) != pasta_de(caminho)
         {
-            disco::limpar_temporarios_orfaos(relogio, &pasta_de(&recuperacao), base, agora);
+            disco::limpar_temporarios_orfaos(espera, &pasta_de(&recuperacao), base, agora);
         }
+        disco::limpar_velhos(
+            espera,
+            &pasta_dos_recursos(&recuperacao),
+            disco::e_temporario_de_recurso,
+            agora,
+        );
     }
 
     /// Confere a trava imediatamente antes de mexer no arquivo de recuperação encontrado ao
@@ -873,7 +885,7 @@ impl Documento {
         if !self.ainda_tem_direito(caminho) {
             return None;
         }
-        match mover_de_lado(self.cfg.relogio.as_ref(), caminho, rotulo, self.cfg.agora()) {
+        match mover_de_lado(self.cfg.espera(), caminho, rotulo, self.cfg.agora()) {
             Ok(destino) => Some(destino),
             Err(e) => {
                 self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
@@ -889,7 +901,7 @@ impl Documento {
         if !self.ainda_tem_direito(caminho) {
             return;
         }
-        if let Err(e) = remover_diario(self.cfg.relogio.as_ref(), caminho) {
+        if let Err(e) = remover_diario(self.cfg.espera(), caminho) {
             self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
                 caminho: caminho.to_owned(),
                 motivo: e.to_string(),
@@ -1015,7 +1027,7 @@ impl Documento {
         else {
             return;
         };
-        if let Err(e) = guardar_recurso(self.cfg.relogio.as_ref(), &diario, nome, bytes) {
+        if let Err(e) = guardar_recurso(self.cfg.espera(), &diario, nome, bytes) {
             self.avisos.push(Aviso::RecuperacaoSemProtecao {
                 motivo: format!("não foi possível guardar o recurso {nome}: {e}"),
             });
@@ -1248,8 +1260,11 @@ impl Documento {
             &caminho,
             &cabecalho,
             passos,
-            Arc::clone(&self.cfg.relogio),
-            self.cfg.intervalo_sincronizacao,
+            Ajustes {
+                relogio: Arc::clone(&self.cfg.relogio),
+                intervalo: self.cfg.intervalo_sincronizacao,
+                orcamento: self.cfg.tempo_de_novas_tentativas,
+            },
             self.cfg.agora(),
             &decidir,
         )? {
@@ -1306,12 +1321,7 @@ impl Documento {
         match self.posse_do_diario(&caminho)? {
             Posse::Livre => {}
             Posse::Nossa => {
-                mover_de_lado(
-                    self.cfg.relogio.as_ref(),
-                    &caminho,
-                    rotulo,
-                    self.cfg.agora(),
-                )?;
+                mover_de_lado(self.cfg.espera(), &caminho, rotulo, self.cfg.agora())?;
                 self.herdado_de = None;
             }
             Posse::SemDireito => self.protecao = Protecao::TravaPerdida,
@@ -1409,16 +1419,11 @@ impl Documento {
         {
             return self.salvar(projeto);
         }
-        let (trava, mut avisos) = match Trava::obter(
-            &caminho_da_trava(destino),
-            self.id_sessao,
-            &self.cfg.identidade,
-            &self.cfg.relogio,
-            self.cfg.limite_abandono,
-        )? {
-            Obtencao::Obtida(t, a) => (t, a),
-            Obtencao::Alheia(a) => return Err(Erro::DestinoTravado(Box::new(a))),
-        };
+        let (trava, mut avisos) =
+            match Trava::obter(&caminho_da_trava(destino), self.id_sessao, &self.cfg)? {
+                Obtencao::Obtida(t, a) => (t, a),
+                Obtencao::Alheia(a) => return Err(Erro::DestinoTravado(Box::new(a))),
+            };
         // Se falhar, a trava nova é solta no `Drop`; o documento continua como estava.
         let id_gravacao = self.gravar_definitivo(destino, projeto, &trava)?;
 
@@ -1447,7 +1452,7 @@ impl Documento {
         self.reproteger_recursos_soltos(projeto);
         avisos.extend(self.tomar_avisos());
         if let Some(sem) = sem_arquivo {
-            soltar_sem_arquivo(self.cfg.relogio.as_ref(), &self.id_projeto, sem);
+            soltar_sem_arquivo(self.cfg.espera(), &self.id_projeto, sem);
         }
         Ok(avisos)
     }
@@ -1463,7 +1468,7 @@ impl Documento {
             return None;
         }
         match self.posse_do_diario(&antigo) {
-            Ok(Posse::Nossa | Posse::Livre) => remover_diario(self.cfg.relogio.as_ref(), &antigo)
+            Ok(Posse::Nossa | Posse::Livre) => remover_diario(self.cfg.espera(), &antigo)
                 .err()
                 .map(|e| Aviso::RecuperacaoAntigaNaoGuardada {
                     caminho: antigo,
@@ -1489,7 +1494,7 @@ impl Documento {
                 causa: Box::new(causa),
             }
         };
-        let relogio = self.cfg.relogio.as_ref();
+        let relogio = self.cfg.espera();
 
         // 1. A trava ainda é nossa.
         trava
@@ -1624,7 +1629,7 @@ impl Documento {
         let nada_a_guardar = self.registros.is_empty() && !self.alterado;
         let apagou = match self.caminho_recuperacao() {
             Some(c) if nada_a_guardar => match self.posse_do_diario(&c) {
-                Ok(Posse::Nossa) => remover_diario(self.cfg.relogio.as_ref(), &c)
+                Ok(Posse::Nossa) => remover_diario(self.cfg.espera(), &c)
                     .map_err(|e| Erro::io(Operacao::Remover, &c, e)),
                 // Sem arquivo, só a pasta de recursos soltos que esta sessão guardou.
                 Ok(Posse::Livre) => {
@@ -1654,7 +1659,7 @@ impl Documento {
             t.soltar();
         }
         if let Some(sem) = self.sem_arquivo.take() {
-            soltar_sem_arquivo(self.cfg.relogio.as_ref(), &self.id_projeto, sem);
+            soltar_sem_arquivo(self.cfg.espera(), &self.id_projeto, sem);
         }
     }
 
@@ -1720,15 +1725,11 @@ fn guardada(situacao: Option<SituacaoRecuperacao>) -> Achado {
 
 /// Solta o bloqueio de um projeto sem arquivo, apagando o arquivo de vida enquanto o
 /// bloqueio ainda é nosso.
-fn soltar_sem_arquivo(relogio: &dyn Relogio, id_projeto: &Uuid, sem: SemArquivo) {
+fn soltar_sem_arquivo(espera: Espera<'_>, id_projeto: &Uuid, sem: SemArquivo) {
     if sem.bloqueio.is_some() {
         let diario = caminho_da_recuperacao_sem_arquivo(&sem.pasta, *id_projeto);
-        disco::remover_sem_erro(relogio, &caminho_da_vida_sem_arquivo(&diario));
+        disco::remover_sem_erro(espera, &caminho_da_vida_sem_arquivo(&diario));
     }
-}
-
-fn cfg_relogio_padrao() -> Arc<dyn Relogio> {
-    Arc::new(RelogioSistema)
 }
 
 /// Avisos de uma abertura que deu certo, vindos do conteúdo do pacote.
@@ -1753,7 +1754,7 @@ fn ler_pacote(caminho: &Path, cfg: &Configuracao) -> Result<Pacote, Erro> {
 /// Copia o definitivo atual (se existir) para `<arquivo>.bak`: para um temporário na mesma
 /// pasta, sincronizado, e só então `rename` por cima do `.bak` (um disco cheio no meio da
 /// cópia deixa o `.bak` anterior intacto, nunca um `.bak` parcial).
-fn copiar_bak(relogio: &dyn Relogio, destino: &Path) -> Result<(), Erro> {
+fn copiar_bak(relogio: Espera<'_>, destino: &Path) -> Result<(), Erro> {
     if !destino.exists() {
         return Ok(());
     }

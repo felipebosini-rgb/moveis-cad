@@ -477,7 +477,11 @@ fn pasta_de_recuperacao_configuravel_e_nome_com_o_caminho() {
     assert!(meio.bytes().all(|b| b.is_ascii_hexdigit()), "{nome}");
     assert_eq!(
         pasta.listar(),
-        ["obra.axarq", "obra.axarq.trava", "obra.axarq.trava.viva"]
+        [
+            "obra.axarq",
+            "obra.axarq.trava",
+            "obra.axarq.trava.viva.<id>"
+        ]
     );
     assert_eq!(outra.listar(), std::slice::from_ref(&nome));
     queda_documento(doc);

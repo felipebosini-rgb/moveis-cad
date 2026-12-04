@@ -18,7 +18,7 @@
 //! mesmos bytes. Ao abrir, a ordem das entradas não importa e entradas desconhecidas são
 //! ignoradas (como os campos desconhecidos do JSON).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Seek, Write};
 
 use modelo::{Projeto, Uuid};
@@ -28,6 +28,7 @@ use serde_json::{Map, Value};
 use crate::conversao::{self, CONVERSOES, Conversao, DadosJson};
 use crate::data::DataHora;
 use crate::erro::{ErroPacote, MotivoNaoProjeto};
+use crate::recursos::{conferir_linha, hash_sha256, nome_do_recurso};
 
 /// Nome do formato, gravado no manifesto.
 pub const NOME_FORMATO: &str = "axiordos-arq-projeto";
@@ -175,10 +176,11 @@ pub struct Pacote {
     pub projeto: Projeto,
     /// Bytes de `miniatura.png`.
     pub miniatura: Option<Vec<u8>>,
-    /// Conteúdo dos recursos, pelo nome dentro de `recursos/` (`<hash>.<ext>`).
+    /// Conteúdo dos recursos, pelo nome dentro de `recursos/` (`<hash>.<ext>`). Ao abrir, só
+    /// entram os que a tabela `recursos` do projeto cita, com o hash (SHA-256) conferido; ao
+    /// gravar, só são gravados os que a tabela cita (ver [`crate::recursos`]).
     ///
-    /// Etapa 1: os bytes passam de ida e volta sem conferência. A etapa 2 confere o hash
-    /// (SHA-256) contra o nome e contra a tabela `recursos` do projeto.
+    /// Limitação conhecida: ficam todos em memória (limitados por [`Limites::max_total`]).
     pub recursos: BTreeMap<String, Vec<u8>>,
 }
 
@@ -239,7 +241,7 @@ impl Pacote {
 
         let mut desenhos = Map::new();
         let mut miniatura = None;
-        let mut recursos = BTreeMap::new();
+        let mut recursos_brutos = Vec::new();
         for (nome, bytes) in por_nome {
             if let Some(resto) = nome.strip_prefix(PASTA_DESENHOS) {
                 let id =
@@ -252,7 +254,7 @@ impl Pacote {
                 let valor = ler_json(&nome, &bytes)?;
                 desenhos.insert(id.to_owned(), valor);
             } else if let Some(resto) = nome.strip_prefix(PASTA_RECURSOS) {
-                recursos.insert(resto.to_owned(), bytes);
+                recursos_brutos.push((resto.to_owned(), bytes));
             } else if nome == NOME_MINIATURA {
                 miniatura = Some(bytes);
             }
@@ -295,6 +297,7 @@ impl Pacote {
             serde_json::from_value(projeto).map_err(|e| ErroPacote::ProjetoInvalido {
                 detalhe: e.to_string(),
             })?;
+        let recursos = conferir_recursos(&projeto, recursos_brutos)?;
         Ok(Pacote {
             manifesto,
             projeto,
@@ -302,6 +305,46 @@ impl Pacote {
             recursos,
         })
     }
+
+    /// Os recursos que a tabela `recursos` cita e que não estão no pacote (`<hash>.<ext>`,
+    /// na ordem da tabela). O projeto abre assim mesmo; a interface mostra o aviso.
+    pub fn recursos_ausentes(&self) -> Vec<String> {
+        self.projeto
+            .recursos()
+            .iter()
+            .map(|(_, r)| nome_do_recurso(r))
+            .filter(|nome| !self.recursos.contains_key(nome))
+            .collect()
+    }
+}
+
+/// Fica só com os recursos que a tabela cita e confere o hash do conteúdo contra o nome.
+/// Recurso que nenhuma linha cita é ignorado. Linha mal formada ou conteúdo com hash errado
+/// é erro.
+fn conferir_recursos(
+    projeto: &Projeto,
+    brutos: Vec<(String, Vec<u8>)>,
+) -> Result<BTreeMap<String, Vec<u8>>, ErroPacote> {
+    let mut citados = HashMap::new();
+    for (_, linha) in projeto.recursos().iter() {
+        conferir_linha(linha)?;
+        citados.insert(nome_do_recurso(linha), linha.hash.as_str());
+    }
+    let mut recursos = BTreeMap::new();
+    for (nome, bytes) in brutos {
+        let Some(hash) = citados.get(&nome) else {
+            continue;
+        };
+        let calculado = hash_sha256(&bytes);
+        if calculado != *hash {
+            return Err(ErroPacote::RecursoCorrompido {
+                nome,
+                hash_calculado: calculado,
+            });
+        }
+        recursos.insert(nome, bytes);
+    }
+    Ok(recursos)
 }
 
 /// As entradas do pacote, na ordem fixa do formato, sem precisar de um [`Pacote`] (que é
@@ -312,6 +355,11 @@ pub fn montar_entradas(
     miniatura: Option<&[u8]>,
     recursos: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<Entrada>, ErroPacote> {
+    let citados: HashSet<String> = projeto
+        .recursos()
+        .iter()
+        .map(|(_, r)| nome_do_recurso(r))
+        .collect();
     let mut entradas = vec![Entrada {
         nome: NOME_MANIFESTO.into(),
         bytes: para_json(NOME_MANIFESTO, manifesto)?,
@@ -347,7 +395,8 @@ pub fn montar_entradas(
             bytes: m.to_vec(),
         });
     }
-    for (nome, bytes) in recursos {
+    // Só os recursos que a tabela cita: o que nenhuma linha cita não é regravado.
+    for (nome, bytes) in recursos.iter().filter(|(nome, _)| citados.contains(*nome)) {
         let nome = format!("{PASTA_RECURSOS}{nome}");
         validar_nome(&nome)?;
         entradas.push(Entrada {

@@ -11,6 +11,10 @@ use comum::*;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+/// Os recursos do projeto de exemplo: o conteúdo é `test` e `test2`.
+const HASH_PNG: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png";
+const HASH_GLB: &str = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.glb";
+
 const PNG: &[u8] = &[
     0x89, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
 ];
@@ -35,8 +39,8 @@ fn ler(bytes: &[u8], limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
 /// Entradas de um pacote de verdade, com miniatura e dois recursos.
 fn entradas_do_pacote() -> Vec<Entrada> {
     let mut recursos = std::collections::BTreeMap::new();
-    recursos.insert("aa.png".to_owned(), PNG.to_vec());
-    recursos.insert("bb.glb".to_owned(), b"glTF-de-mentira".to_vec());
+    recursos.insert(HASH_PNG.to_owned(), b"test".to_vec());
+    recursos.insert(HASH_GLB.to_owned(), b"test2".to_vec());
     montar_entradas(&manifesto_fixo(), &projeto_completo(), Some(PNG), &recursos).unwrap()
 }
 
@@ -238,7 +242,11 @@ fn dados_da_entrada(bytes: &[u8], nome: &str) -> (usize, usize) {
 #[test]
 fn byte_trocado_no_meio_da_entrada_e_pego_pelo_crc() {
     let bytes = escrever(&entradas_do_pacote());
-    for nome in ["miniatura.png", "projeto.json", "recursos/bb.glb"] {
+    for nome in [
+        "miniatura.png",
+        "projeto.json",
+        &format!("recursos/{HASH_GLB}"),
+    ] {
         let (inicio, tamanho) = dados_da_entrada(&bytes, nome);
         assert!(tamanho > 4, "{nome}");
         let mut estragado = bytes.clone();

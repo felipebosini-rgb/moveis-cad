@@ -102,6 +102,14 @@ pub enum ErroPacote {
         nome: String,
         motivo: MotivoEntradaNaoSuportada,
     },
+    /// Linha da tabela `recursos` que não dá um nome de recurso válido (hash ou extensão mal
+    /// formados), ou extensão inválida ao adicionar um recurso.
+    RecursoInvalido { recurso: String, motivo: String },
+    /// O conteúdo de `recursos/<nome>` não tem o hash que o nome diz.
+    RecursoCorrompido {
+        nome: String,
+        hash_calculado: String,
+    },
     /// Erro de leitura dentro do contêiner.
     Leitura(io::Error),
 }
@@ -166,6 +174,16 @@ impl fmt::Display for ErroPacote {
                     }
                 }
             }
+            ErroPacote::RecursoInvalido { recurso, motivo } => {
+                write!(f, "recurso inválido ({recurso}): {motivo}")
+            }
+            ErroPacote::RecursoCorrompido {
+                nome,
+                hash_calculado,
+            } => write!(
+                f,
+                "o recurso {nome:?} está corrompido: o conteúdo tem o hash {hash_calculado}"
+            ),
             ErroPacote::Leitura(e) => write!(f, "erro de leitura: {e}"),
         }
     }

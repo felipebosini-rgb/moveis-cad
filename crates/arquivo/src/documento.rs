@@ -13,17 +13,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use modelo::{Projeto, Registro, Uuid};
+use modelo::{Projeto, Recurso, Registro, Uuid};
 
 use crate::ambiente::{Identidade, Relogio, RelogioSistema};
 use crate::conteiner_zip::ConteinerZip;
 use crate::data::DataHora;
-use crate::erro::{Erro, Operacao, PassoGravacao};
+use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
     self, Cabecalho, Diario, SituacaoRecuperacao, caminho_da_recuperacao,
     caminho_da_recuperacao_sem_arquivo, mover_de_lado,
 };
+use crate::recursos::{nome_do_recurso, recurso_de_bytes};
 use crate::trava::{Aviso, Obtencao, Trava, TravaAlheia, caminho_da_trava, com_sufixo};
 
 /// Extensão do arquivo de projeto, sem ponto. **Provisória**: a escolha final está com o
@@ -215,6 +216,7 @@ impl Documento {
     /// no mesmo caminho ("salvar como" em outro caminho funciona e passa a editar lá).
     pub fn abrir_somente_leitura(caminho: &Path, cfg: Configuracao) -> Result<Aberto, Erro> {
         let pacote = ler_pacote(caminho, &cfg)?;
+        let avisos = avisos_do_pacote(&pacote);
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.caminho = Some(caminho.to_owned());
@@ -226,7 +228,7 @@ impl Documento {
             documento: doc,
             projeto: pacote.projeto,
             recuperacao: SituacaoRecuperacao::Nenhuma,
-            avisos: Vec::new(),
+            avisos,
         })
     }
 
@@ -282,6 +284,8 @@ impl Documento {
     ) -> Result<Aberto, Erro> {
         // Lido depois de travar: ninguém grava no meio. Se falhar, a trava é solta no `Drop`.
         let pacote = ler_pacote(caminho, &cfg)?;
+        let mut avisos = avisos;
+        avisos.extend(avisos_do_pacote(&pacote));
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.caminho = Some(caminho.to_owned());
@@ -403,9 +407,41 @@ impl Documento {
     pub fn definir_miniatura(&mut self, png: Option<Vec<u8>>) {
         self.miniatura = png;
     }
-    /// Recursos lidos do arquivo, carregados de volta na gravação (etapa 2: hash).
+    /// Recursos em memória, pelo nome (`<hash>.<ext>`): os lidos do arquivo (com o hash
+    /// conferido, só os que a tabela cita) e os adicionados nesta sessão. São gravados de
+    /// volta na gravação, os que a tabela `recursos` do projeto cita.
     pub fn recursos(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.recursos
+    }
+
+    /// Adiciona um recurso novo (textura, malha) a partir do conteúdo: calcula o SHA-256 e
+    /// devolve o [`Recurso`] pronto, que o chamador insere na tabela `recursos` por
+    /// transação (e entrega o registro a [`registrar`](Self::registrar)). Só entra na
+    /// gravação depois que uma linha da tabela o cita. O mesmo conteúdo duas vezes é um
+    /// recurso só (use [`procurar_recurso`](crate::procurar_recurso) antes de inserir uma
+    /// linha nova).
+    ///
+    /// Atenção: os bytes de um recurso adicionado ainda não gravado não vão para o arquivo
+    /// de recuperação (só o registro da linha da tabela vai).
+    pub fn adicionar_recurso(
+        &mut self,
+        bytes: Vec<u8>,
+        extensao: &str,
+        nome_original: &str,
+    ) -> Result<Recurso, Erro> {
+        let limite = self.cfg.limites.max_entrada;
+        if bytes.len() as u64 > limite {
+            return Err(ErroPacote::EntradaGrande {
+                nome: nome_original.to_owned(),
+                limite,
+            }
+            .into());
+        }
+        let recurso = recurso_de_bytes(&bytes, extensao, nome_original)?;
+        self.recursos
+            .entry(nome_do_recurso(&recurso))
+            .or_insert(bytes);
+        Ok(recurso)
     }
 
     /// Registra no arquivo de recuperação um registro **efetivamente aplicado** ao projeto
@@ -844,6 +880,16 @@ impl Documento {
     #[inline(always)]
     fn injetar(&self, _passo: PassoGravacao, _caminho: &Path) -> Result<(), Erro> {
         Ok(())
+    }
+}
+
+/// Avisos de uma abertura que deu certo, vindos do conteúdo do pacote.
+fn avisos_do_pacote(pacote: &Pacote) -> Vec<Aviso> {
+    let nomes = pacote.recursos_ausentes();
+    if nomes.is_empty() {
+        Vec::new()
+    } else {
+        vec![Aviso::RecursosAusentes { nomes }]
     }
 }
 

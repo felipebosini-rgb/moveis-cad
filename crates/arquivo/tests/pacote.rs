@@ -47,9 +47,17 @@ fn projeto_vazio_ida_e_volta() {
 fn projeto_completo_ida_e_volta_com_desenhos_separados() {
     let mut p = pacote(projeto_completo());
     p.miniatura = Some(vec![0x89, b'P', b'N', b'G', 0, 1, 2]);
-    p.recursos
+    // O projeto de exemplo cita dois recursos (conteúdo `test` e `test2`).
+    p.recursos.insert(
+        "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.glb".into(),
+        b"test2".to_vec(),
+    );
+    // Um recurso que nenhuma linha da tabela cita não é gravado.
+    let mut com_orfao = p.clone();
+    com_orfao
+        .recursos
         .insert("abc123.glb".into(), b"glTF falso".to_vec());
-    let entradas = p.para_entradas().unwrap();
+    let entradas = com_orfao.para_entradas().unwrap();
     assert_eq!(
         nomes(&entradas),
         [
@@ -58,7 +66,7 @@ fn projeto_completo_ida_e_volta_com_desenhos_separados() {
             "desenhos/00000000-0000-0000-0000-000000000046.json",
             "desenhos/00000000-0000-0000-0000-000000000047.json",
             "miniatura.png",
-            "recursos/abc123.glb",
+            "recursos/60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.glb",
         ]
     );
     // projeto.json não leva os desenhos; cada desenho é o JSON do objeto.

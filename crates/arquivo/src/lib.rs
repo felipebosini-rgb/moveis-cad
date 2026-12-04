@@ -34,6 +34,7 @@ mod documento;
 mod erro;
 mod pacote;
 mod recuperacao;
+mod recursos;
 mod trava;
 
 pub use ambiente::{Identidade, Relogio, RelogioSistema};
@@ -51,5 +52,8 @@ pub use pacote::{
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ProblemaRecuperacao, SituacaoRecuperacao, VERSAO_RECUPERACAO,
     caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo, listar_recuperacoes_sem_arquivo,
+};
+pub use recursos::{
+    MAX_EXTENSAO, TAMANHO_HASH, hash_sha256, nome_do_recurso, procurar_recurso, recurso_de_bytes,
 };
 pub use trava::{Aviso, DadosTrava, TravaAlheia, caminho_da_trava};

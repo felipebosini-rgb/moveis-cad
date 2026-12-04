@@ -67,6 +67,10 @@ pub enum Aviso {
     /// A trava era de um processo desta mesma máquina que não existe mais (o bloqueio do
     /// sistema estava livre): foi assumida sem perguntar.
     TravaAbandonadaAssumida { anterior: DadosTrava },
+    /// O projeto abriu, mas a tabela de recursos cita estes (`<hash>.<extensao>`) e eles não
+    /// estão no arquivo (por exemplo uma textura que se perdeu). O resto do projeto está
+    /// inteiro.
+    RecursosAusentes { nomes: Vec<String> },
 }
 
 /// Caminho do arquivo de trava de um projeto: `<arquivo>.trava`.

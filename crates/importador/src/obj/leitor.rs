@@ -83,14 +83,21 @@ fn texto_da_linha(bytes: &[u8]) -> String {
     String::from_utf8_lossy(aparar(bytes)).into_owned()
 }
 
-/// O texto antes de um comentário `#` no fim da linha.
+/// O texto antes de um comentário `#` no fim da linha. O `#` só começa comentário no
+/// começo do texto ou depois de espaço em branco: grudado em outro caractere (como em
+/// `1.#INF00`, o infinito do MSVC) ele faz parte do token.
 fn sem_comentario(bytes: &[u8]) -> &[u8] {
-    let fim = bytes.iter().position(|&b| b == b'#').unwrap_or(bytes.len());
+    let fim = bytes
+        .iter()
+        .enumerate()
+        .position(|(i, &b)| b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
+        .unwrap_or(bytes.len());
     &bytes[..fim]
 }
 
+/// O nome que sobra depois de cortar o comentário do fim da linha.
 fn nome_ou_nenhum(bytes: &[u8]) -> Option<String> {
-    let nome = texto_da_linha(bytes);
+    let nome = texto_da_linha(sem_comentario(bytes));
     (!nome.is_empty()).then_some(nome)
 }
 
@@ -451,7 +458,7 @@ impl Leitor<'_> {
     /// `mtllib a.mtl [b.mtl ...]`. O resto da linha também é tentado como um nome só
     /// (nomes com espaço); se ele existe, vale só ele.
     fn mtllib(&mut self, resto: &[u8]) -> Result<(), ErroObj> {
-        let texto = texto_da_linha(resto);
+        let texto = texto_da_linha(sem_comentario(resto));
         let nomes: Vec<&str> = texto.split_whitespace().collect();
         if nomes.len() > 1 && self.carregar_mtl(&texto, false)? {
             return Ok(());

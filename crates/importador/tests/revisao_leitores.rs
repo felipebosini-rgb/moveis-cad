@@ -1,0 +1,133 @@
+//! Regressões da revisão dos leitores de OBJ, 3DS e Collada. Cada módulo cobre os itens
+//! da revisão que dizem respeito ao formato (o número do item vem no nome do teste).
+
+mod collada_comum;
+mod tres_ds_comum;
+
+mod obj {
+    use importador::cena::{Cena, Opcoes};
+    use importador::obj::{ErroObj, ler_obj};
+    use importador::recursos::{RecursosEmMemoria, SemRecursos};
+
+    /// Caixa `c x l x e` (8 vértices e 6 quadriláteros).
+    fn caixa(c: f64, l: f64, e: f64) -> String {
+        let v = [
+            [0.0, 0.0, 0.0],
+            [c, 0.0, 0.0],
+            [c, l, 0.0],
+            [0.0, l, 0.0],
+            [0.0, 0.0, e],
+            [c, 0.0, e],
+            [c, l, e],
+            [0.0, l, e],
+        ];
+        let mut t = String::new();
+        for p in v {
+            t += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+        }
+        for f in [
+            [1, 4, 3, 2],
+            [5, 6, 7, 8],
+            [1, 2, 6, 5],
+            [4, 8, 7, 3],
+            [1, 5, 8, 4],
+            [2, 3, 7, 6],
+        ] {
+            t += &format!("f {} {} {} {}\n", f[0], f[1], f[2], f[3]);
+        }
+        t
+    }
+
+    fn ler(texto: &str, recursos: &RecursosEmMemoria) -> Result<Cena, ErroObj> {
+        ler_obj(texto.as_bytes(), recursos, &Opcoes::default())
+    }
+
+    fn ler_sem_recursos(texto: &str) -> Result<Cena, ErroObj> {
+        ler_obj(texto.as_bytes(), &SemRecursos, &Opcoes::default())
+    }
+
+    fn mtl_madeira() -> RecursosEmMemoria {
+        RecursosEmMemoria::novo().com(
+            "cozinha.mtl",
+            b"newmtl MDF\nKd 1 0 0\nmap_Kd madeira.jpg\n".to_vec(),
+        )
+    }
+
+    // -- item 1 ------------------------------------------------------------------
+
+    #[test]
+    fn item1_cerquilha_grudada_em_numero_do_msvc_e_erro_com_a_linha() {
+        for numero in ["1.#INF00", "-1.#IND00", "1.#QNAN0"] {
+            let texto = format!("v 0 0 0\nv 1 0 0\nv 0 1 {numero}\nf 1 2 3\n");
+            match ler_sem_recursos(&texto) {
+                Err(ErroObj::NumeroInvalido { linha, texto }) => {
+                    assert_eq!(linha, 3, "{numero}");
+                    assert_eq!(texto, numero);
+                }
+                outro => panic!("{numero}: {:?}", outro.map(|_| ())),
+            }
+        }
+        // Também em `vt`.
+        match ler_sem_recursos("vt 0.5 1.#IND00\n") {
+            Err(ErroObj::NumeroInvalido { linha: 1, .. }) => {}
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn item1_cerquilha_depois_de_espaco_ainda_e_comentario() {
+        let texto = "v 0 0 0 # origem\nv 1 0 0\t#x\nv 0 1 0 #\nf 1 2 3 # triângulo\n";
+        let cena = ler_sem_recursos(texto).unwrap();
+        assert_eq!(cena.malhas[0].triangulos.len(), 1);
+    }
+
+    // -- item 7 ------------------------------------------------------------------
+
+    #[test]
+    fn item7_comentario_terminado_em_barra_nao_engole_a_linha_seguinte() {
+        let texto = format!(
+            "# Exportado de C:\\Projetos\\Cozinha\\\nmtllib cozinha.mtl\no Lateral\nusemtl MDF\n{}",
+            caixa(600.0, 400.0, 18.0)
+        );
+        let cena = ler(&texto, &mtl_madeira()).unwrap();
+        assert_eq!(cena.texturas.len(), 1, "o mtllib da 2ª linha tem de valer");
+        assert_eq!(cena.materiais[0].cor_base, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            cena.gerador.as_deref(),
+            Some("Exportado de C:\\Projetos\\Cozinha\\")
+        );
+    }
+
+    #[test]
+    fn item7_continuacao_de_linha_de_dados_continua_valendo() {
+        let texto = "v 0 0 0\nv 600 0 0\nv 600 400 \\\n 0\nf 1 2 3\n";
+        let cena = ler_sem_recursos(texto).unwrap();
+        assert_eq!(cena.malhas[0].triangulos.len(), 1);
+    }
+
+    // -- item 8 ------------------------------------------------------------------
+
+    #[test]
+    fn item8_comentario_no_fim_de_mtllib_usemtl_o_e_g_nao_entra_no_nome() {
+        let texto = format!(
+            "mtllib cozinha.mtl # materiais\nusemtl MDF # branco\no Lateral # peça\ng Esq # grupo\n{}",
+            caixa(600.0, 400.0, 18.0)
+        );
+        let cena = ler(&texto, &mtl_madeira()).unwrap();
+        assert_eq!(cena.materiais[0].nome.as_deref(), Some("MDF"));
+        assert_eq!(cena.texturas.len(), 1, "o mtl deveria ter sido achado");
+        assert_eq!(cena.nos[0].nome.as_deref(), Some("Lateral/Esq"));
+        assert!(
+            cena.avisos.iter().all(|a| !a.contains("não foi encontrado")),
+            "{:?}",
+            cena.avisos
+        );
+    }
+
+    #[test]
+    fn item8_cerquilha_grudada_no_nome_continua_parte_dele() {
+        let texto = format!("usemtl MDF#2\n{}", caixa(600.0, 400.0, 18.0));
+        let cena = ler_sem_recursos(&texto).unwrap();
+        assert_eq!(cena.materiais[0].nome.as_deref(), Some("MDF#2"));
+    }
+}

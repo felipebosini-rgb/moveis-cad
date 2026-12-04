@@ -11,7 +11,8 @@ pub(super) type Linha<'a> = (usize, Cow<'a, [u8]>);
 /// - O fim de linha pode ser LF, CRLF ou CR sozinho.
 /// - Uma linha que termina em `\` (com espaços ou tabs depois, no máximo) continua na
 ///   seguinte: a barra some e as duas partes são unidas por um espaço. A linha lógica
-///   leva o número da primeira linha física.
+///   leva o número da primeira linha física. Linha de comentário (que começa com `#`)
+///   nunca continua: o `\` no fim dela faz parte do texto (`# Exportado de C:\Obra\`).
 /// - O BOM UTF-8 do começo é descartado.
 ///
 /// Não aloca para linhas sem continuação e gasta tempo linear nos bytes.
@@ -48,6 +49,14 @@ impl<'a> Linhas<'a> {
     }
 }
 
+/// A linha é um comentário (o primeiro caractere que não é espaço ou tab é `#`).
+fn e_comentario(linha: &[u8]) -> bool {
+    linha
+        .iter()
+        .find(|&&b| b != b' ' && b != b'\t')
+        .is_some_and(|&b| b == b'#')
+}
+
 /// Se a linha termina em `\` (seguida só de espaços ou tabs), devolve o que vem antes.
 fn sem_continuacao(linha: &[u8]) -> Option<&[u8]> {
     let fim = linha
@@ -66,6 +75,9 @@ impl<'a> Iterator for Linhas<'a> {
         }
         let numero = self.proxima;
         let primeira = self.fisica();
+        if e_comentario(primeira) {
+            return Some((numero, Cow::Borrowed(primeira)));
+        }
         let Some(inicio) = sem_continuacao(primeira) else {
             return Some((numero, Cow::Borrowed(primeira)));
         };
@@ -152,6 +164,19 @@ mod testes {
         assert_eq!(linhas(b"a\\"), vec![(1, "a".into())]);
         assert_eq!(linhas(b"a\\\n"), vec![(1, "a".into())]);
         assert_eq!(linhas(b"\\\n\\\n"), vec![(1, " ".into())]);
+    }
+
+    #[test]
+    fn comentario_nao_continua() {
+        assert_eq!(
+            linhas(b"# C:\\Obra\\\nv 1\n  #x \\\nv 2"),
+            vec![
+                (1, "# C:\\Obra\\".into()),
+                (2, "v 1".into()),
+                (3, "  #x \\".into()),
+                (4, "v 2".into())
+            ]
+        );
     }
 
     #[test]

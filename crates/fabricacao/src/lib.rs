@@ -7,7 +7,7 @@
 //! - [`perfil`]: o perfil de saída (JSON versionado), validação e nomes de camada.
 //! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
 //!   corte, número) e as ferragens por ambiente.
-//! - [`verificacao`]: as travas `FB001`..`FB014` e as `CH` do pacote `chapas` num relatório só.
+//! - [`verificacao`]: as travas `FB001`..`FB015` e as `CH` do pacote `chapas` num relatório só.
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).

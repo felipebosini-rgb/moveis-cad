@@ -23,8 +23,9 @@
 //!
 //! Tudo é inteiro em micrômetros e determinístico: mesmas entradas, mesmo plano. Não reaproveita a
 //! sobra acima das peças mais baixas de uma faixa: é uma heurística simples, não um otimizador.
-//! A peça que não cabe na área útil já é o erro `FB002` das travas; aqui só se defende com
-//! [`ErroPlano::NaoCabe`].
+//! A peça que não cabe na área útil (com o veio) já é o erro `FB002` das travas; as duas usam a
+//! mesma regra, [`orientacoes_que_cabem`]; aqui só se defende com [`ErroPlano::NaoCabe`]. Medida
+//! de corte zero ou negativa é o `FB001`; aqui, [`ErroPlano::MedidaInvalida`].
 //!
 //! Coordenadas: origem no canto inferior esquerdo da **área útil** (dentro do refilo), `x` ao
 //! longo do comprimento da chapa e `y` ao longo da largura.
@@ -102,6 +103,8 @@ pub enum ErroPlano {
     NaoCabe { numero: String },
     /// O material da peça não é uma chapa do cadastro.
     SemChapa { numero: String },
+    /// A medida de corte da peça é zero ou negativa (o `FB001` pega antes).
+    MedidaInvalida { numero: String },
 }
 
 impl fmt::Display for ErroPlano {
@@ -109,7 +112,11 @@ impl fmt::Display for ErroPlano {
         match self {
             ErroPlano::NaoCabe { numero } => write!(
                 f,
-                "a peça {numero} não cabe na área útil da chapa inteira (ver FB002)"
+                "a peça {numero} não cabe na área útil da chapa inteira, com o veio e o refilo do cadastro (ver FB002)"
+            ),
+            ErroPlano::MedidaInvalida { numero } => write!(
+                f,
+                "a peça {numero} tem medida de corte zero ou negativa (ver FB001)"
             ),
             ErroPlano::SemChapa { numero } => {
                 write!(f, "o material da peça {numero} não é uma chapa do cadastro")
@@ -170,24 +177,70 @@ struct Aberta {
     pecas: Vec<(usize, i64, i64, Candidata)>,
 }
 
-/// Candidatas de um item no quadro das faixas (`transposto` troca x e y), as que cabem na área
-/// útil, a preferida primeiro (lado maior ao longo da faixa).
-fn candidatas(item: &Item, transposto: bool, larg_q: i64, alt_q: i64) -> Vec<Candidata> {
-    let mut v = Vec::with_capacity(2);
-    let mut empurra = |w: i64, h: i64, girada: bool| {
-        let (w, h) = if transposto { (h, w) } else { (w, h) };
-        if w <= larg_q && h <= alt_q {
-            v.push(Candidata { w, h, girada });
-        }
-    };
-    match item.orientacao {
-        Orientacao::Fixa { girada: false } => empurra(item.comprimento, item.largura, false),
-        Orientacao::Fixa { girada: true } => empurra(item.largura, item.comprimento, true),
-        Orientacao::Livre => {
-            empurra(item.comprimento, item.largura, false);
-            empurra(item.largura, item.comprimento, true);
-        }
+/// Orientação permitida pela chapa e pelo veio da peça: com veio na chapa, `Comprimento` não gira
+/// e `Largura` fica girada (é o que alinha o veio); sem veio na chapa ou `Indiferente`, livre.
+pub(crate) fn orientacao_do_veio(tem_veio: bool, veio: Veio) -> Orientacao {
+    match (tem_veio, veio) {
+        (true, Veio::Comprimento) => Orientacao::Fixa { girada: false },
+        (true, Veio::Largura) => Orientacao::Fixa { girada: true },
+        _ => Orientacao::Livre,
     }
+}
+
+/// Orientações (`girada`) em que a peça cabe na área útil (a não girada primeiro). **Única regra de "cabe"** do `FB002` e
+/// do [`planejar`]: veio da chapa e da peça, medida de corte (já com sobra e desconto do
+/// perfil) e área útil (chapa menos o refilo nas duas bordas). Vazio = não cabe.
+pub(crate) fn orientacoes_que_cabem(
+    tem_veio: bool,
+    veio: Veio,
+    corte_c: i64,
+    corte_l: i64,
+    util_c: i64,
+    util_l: i64,
+) -> Vec<bool> {
+    girados_que_cabem(
+        orientacao_do_veio(tem_veio, veio),
+        corte_c,
+        corte_l,
+        util_c,
+        util_l,
+    )
+}
+
+fn girados_que_cabem(o: Orientacao, c: i64, l: i64, util_c: i64, util_l: i64) -> Vec<bool> {
+    let cabe = |girada: bool| {
+        let (w, h) = if girada { (l, c) } else { (c, l) };
+        w <= util_c && h <= util_l
+    };
+    let mut v: Vec<bool> = match o {
+        Orientacao::Fixa { girada } => vec![girada],
+        Orientacao::Livre => vec![false, true],
+    };
+    v.retain(|&g| cabe(g));
+    v
+}
+
+/// Candidatas de um item no quadro das faixas (`transposto` troca x e y), as que cabem na área
+/// útil (ver [`orientacoes_que_cabem`]), a preferida primeiro (lado maior ao longo da faixa).
+fn candidatas(item: &Item, transposto: bool, util_c: i64, util_l: i64) -> Vec<Candidata> {
+    let mut v: Vec<Candidata> = girados_que_cabem(
+        item.orientacao,
+        item.comprimento,
+        item.largura,
+        util_c,
+        util_l,
+    )
+    .into_iter()
+    .map(|girada| {
+        let (w, h) = if girada {
+            (item.largura, item.comprimento)
+        } else {
+            (item.comprimento, item.largura)
+        };
+        let (w, h) = if transposto { (h, w) } else { (w, h) };
+        Candidata { w, h, girada }
+    })
+    .collect();
     if v.len() == 2 && v[1].w - v[1].h > v[0].w - v[0].h {
         v.swap(0, 1);
     }
@@ -210,7 +263,7 @@ fn passada(
     };
     let mut todas: Vec<(usize, Vec<Candidata>)> = Vec::with_capacity(itens.len());
     for (i, item) in itens.iter().enumerate() {
-        let c = candidatas(item, transposto, larg_q, alt_q);
+        let c = candidatas(item, transposto, util_c, util_l);
         if c.is_empty() {
             return Err(i);
         }
@@ -343,6 +396,14 @@ pub fn planejar(
     pecas: &[PecaFabricacao],
 ) -> Result<Plano, ErroPlano> {
     let serra = i64::from(perfil.plano.espessura_serra.um());
+    if let Some(p) = pecas
+        .iter()
+        .find(|p| p.comprimento_corte.um() <= 0 || p.largura_corte.um() <= 0)
+    {
+        return Err(ErroPlano::MedidaInvalida {
+            numero: p.numero.clone(),
+        });
+    }
     // Grupos por (material, espessura), na ordem em que aparecem.
     let mut grupos: Vec<(Id<Material>, i32, Vec<usize>)> = Vec::new();
     for (i, p) in pecas.iter().enumerate() {
@@ -381,11 +442,7 @@ pub fn planejar(
             .iter()
             .map(|&i| {
                 let p = &pecas[i];
-                let orientacao = match (*tem_veio, p.veio) {
-                    (true, Veio::Comprimento) => Orientacao::Fixa { girada: false },
-                    (true, Veio::Largura) => Orientacao::Fixa { girada: true },
-                    _ => Orientacao::Livre,
-                };
+                let orientacao = orientacao_do_veio(*tem_veio, p.veio);
                 Item {
                     comprimento: i64::from(p.comprimento_corte.um()),
                     largura: i64::from(p.largura_corte.um()),
@@ -492,6 +549,70 @@ mod testes {
             || b.y + b.h + serra <= a.y
     }
 
+    /// Guilhotina com serra: o conjunto se separa por um corte reto de ponta a ponta (largura da
+    /// serra) que não toca peça nenhuma, recursivamente, até uma peça por região.
+    /// (Verificador independente trazido da revisão do PR 4.)
+    fn guilhotina(r: &[Colocada], serra: i64) -> bool {
+        if r.len() <= 1 {
+            return true;
+        }
+        for a in r {
+            let c = a.x + a.w;
+            let (esq, dir): (Vec<Colocada>, Vec<Colocada>) = r.iter().partition(|p| p.x + p.w <= c);
+            if esq.is_empty() || dir.is_empty() {
+                continue;
+            }
+            if dir.iter().all(|p| p.x >= c + serra) {
+                return guilhotina(&esq, serra) && guilhotina(&dir, serra);
+            }
+        }
+        for a in r {
+            let c = a.y + a.h;
+            let (baixo, cima): (Vec<Colocada>, Vec<Colocada>) =
+                r.iter().partition(|p| p.y + p.h <= c);
+            if baixo.is_empty() || cima.is_empty() {
+                continue;
+            }
+            if cima.iter().all(|p| p.y >= c + serra) {
+                return guilhotina(&baixo, serra) && guilhotina(&cima, serra);
+            }
+        }
+        false
+    }
+
+    /// Conta independente de "cabe" (sem usar `orientacoes_que_cabem`).
+    fn cabe(it: &Item, uc: i64, ul: i64) -> bool {
+        let em_pe = it.comprimento <= uc && it.largura <= ul;
+        let girada = it.largura <= uc && it.comprimento <= ul;
+        match it.orientacao {
+            Orientacao::Fixa { girada: false } => em_pe,
+            Orientacao::Fixa { girada: true } => girada,
+            Orientacao::Livre => em_pe || girada,
+        }
+    }
+
+    #[test]
+    fn verificador_de_guilhotina_detecta_catavento() {
+        let c = |x, y, w, h| Colocada {
+            item: 0,
+            x,
+            y,
+            w,
+            h,
+            girada: false,
+        };
+        let catavento = [
+            c(0, 0, 2, 1),
+            c(2, 0, 1, 2),
+            c(1, 2, 2, 1),
+            c(0, 1, 1, 2),
+            c(1, 1, 1, 1),
+        ];
+        assert!(!guilhotina(&catavento, 0));
+        assert!(guilhotina(&[c(0, 0, 1, 1), c(1, 0, 1, 1)], 0));
+        assert!(!guilhotina(&[c(0, 0, 1, 1), c(1, 0, 1, 1)], 1));
+    }
+
     fn conferir(
         util_c: i64,
         util_l: i64,
@@ -522,6 +643,7 @@ mod testes {
                     prop_assert!(separadas(a, b, serra), "{a:?} encosta em {b:?}");
                 }
             }
+            prop_assert!(guilhotina(chapa, serra), "não é guilhotina: {chapa:?}");
         }
         prop_assert!(vistos.iter().all(|&n| n == 1), "peça faltando ou repetida");
         Ok(())
@@ -536,39 +658,67 @@ mod testes {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1500))]
+
+        /// Área útil e serra aleatórias (em µm), peças de 1 µm até maiores que a chapa: `Err(i)`
+        /// se e só se alguma peça não cabe nas orientações permitidas; senão o plano é válido.
         #[test]
         fn plano_respeita_as_regras(
-            serra in 0i64..8,
-            partes in proptest::collection::vec((50i64..1200, 50i64..1200, orientacao()), 0..40),
+            util_c in 300_000i64..3_100_000,
+            util_l in 300_000i64..2_200_000,
+            serra in 0i64..=20_000,
+            partes in proptest::collection::vec(
+                (1i64..3_200_000, 1i64..2_300_000, orientacao()), 0..60),
         ) {
-            let (util_c, util_l) = (2730 * MM, 1830 * MM);
-            let itens: Vec<Item> = partes.iter().map(|&(c, l, o)| item(c, l, o)).collect();
-            let plano = empacotar(util_c, util_l, serra * MM, &itens).expect("cabe");
-            conferir(util_c, util_l, serra * MM, &itens, &plano)?;
-            // Determinismo.
-            prop_assert_eq!(&plano, &empacotar(util_c, util_l, serra * MM, &itens).expect("cabe"));
-            // Aproveitamento = área das peças / área útil, por chapa.
-            for chapa in &plano {
-                let area: i128 = chapa.iter().map(|c| i128::from(c.w) * i128::from(c.h)).sum();
-                let esperado: i128 = chapa
-                    .iter()
-                    .map(|c| {
-                        let it = &itens[c.item];
-                        i128::from(it.comprimento) * i128::from(it.largura)
-                    })
-                    .sum();
-                prop_assert_eq!(area, esperado);
+            let itens: Vec<Item> = partes
+                .iter()
+                .map(|&(c, l, o)| Item { comprimento: c, largura: l, orientacao: o })
+                .collect();
+            let r = empacotar(util_c, util_l, serra, &itens);
+            let todos_cabem = itens.iter().all(|it| cabe(it, util_c, util_l));
+            match &r {
+                Err(i) => {
+                    prop_assert!(!todos_cabem);
+                    prop_assert!(!cabe(&itens[*i], util_c, util_l));
+                }
+                Ok(plano) => {
+                    prop_assert!(todos_cabem);
+                    conferir(util_c, util_l, serra, &itens, plano)?;
+                    // Aproveitamento = área das peças / área útil, por chapa.
+                    for chapa in plano {
+                        let area: i128 =
+                            chapa.iter().map(|c| i128::from(c.w) * i128::from(c.h)).sum();
+                        let esperado: i128 = chapa
+                            .iter()
+                            .map(|c| {
+                                let it = &itens[c.item];
+                                i128::from(it.comprimento) * i128::from(it.largura)
+                            })
+                            .sum();
+                        prop_assert_eq!(area, esperado);
+                    }
+                }
             }
+            // Determinismo.
+            prop_assert_eq!(&r, &empacotar(util_c, util_l, serra, &itens));
         }
 
+        /// Muitas peças pequenas (que quase sempre cabem): a guilhotina com muitas faixas.
         #[test]
-        fn chapa_pequena_com_pecas_grandes_tambem_respeita(
-            partes in proptest::collection::vec((100i64..600, 100i64..600, orientacao()), 1..25),
+        fn muitas_pecas_pequenas_respeitam_as_regras(
+            util_c in 300_000i64..3_100_000,
+            util_l in 300_000i64..2_200_000,
+            serra in 0i64..=20_000,
+            partes in proptest::collection::vec(
+                (1i64..900_000, 1i64..900_000, orientacao()), 0..120),
         ) {
-            let (util_c, util_l) = (1000 * MM, 700 * MM);
-            let itens: Vec<Item> = partes.iter().map(|&(c, l, o)| item(c, l, o)).collect();
-            let plano = empacotar(util_c, util_l, 4 * MM, &itens).expect("cabe");
-            conferir(util_c, util_l, 4 * MM, &itens, &plano)?;
+            let itens: Vec<Item> = partes
+                .iter()
+                .map(|&(c, l, o)| Item { comprimento: c, largura: l, orientacao: o })
+                .collect();
+            if let Ok(plano) = empacotar(util_c, util_l, serra, &itens) {
+                conferir(util_c, util_l, serra, &itens, &plano)?;
+            }
         }
     }
 
@@ -716,6 +866,130 @@ mod testes {
             assert!((plano.aproveitamento_total - esperado).abs() < 1e-9);
             // Determinístico.
             assert_eq!(plano, planejar(&c.projeto, &perfil, &pecas).expect("plano"));
+        }
+
+        /// A peça (uma só, material com ou sem veio, refilo e sobra do perfil aleatórios) dispara
+        /// o `FB002` se e só se o `planejar` devolve `NaoCabe`: as duas usam a mesma regra.
+        fn fb002_e_nao_cabe(
+            c_final: f64,
+            l_final: f64,
+            tem_veio: bool,
+            veio: Veio,
+            refilo: f64,
+            sobra: f64,
+        ) -> (bool, bool) {
+            let mut c = cena();
+            let mut m = chapa_mat("Carvalho", 18.0);
+            if let TipoMaterial::Chapa {
+                tem_veio: tv,
+                refilo: r,
+                ..
+            } = &mut m.tipo
+            {
+                *tv = tem_veio;
+                *r = med(refilo);
+            }
+            let mat = c.inserir(m);
+            let mut ch = c.chapa(1, c_final, l_final, 18.0, Fitas::default());
+            ch.material = mat;
+            ch.veio = veio;
+            c.inserir(ch);
+            let mut perfil = perfis_de_fabrica().remove(2);
+            perfil.medidas.sobra_esquadrejar = med(sobra);
+            let pecas = pecas_do_projeto(&c.projeto, &perfil);
+            let fb002 = crate::verificacao::verificar(&c.projeto, &perfil, &pecas)
+                .iter()
+                .any(|v| v.codigo == "FB002");
+            let nao_cabe = matches!(
+                planejar(&c.projeto, &perfil, &pecas),
+                Err(ErroPlano::NaoCabe { .. })
+            );
+            (fb002, nao_cabe)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(400))]
+            #[test]
+            fn fb002_presente_se_e_so_se_o_plano_diz_nao_cabe(
+                c_final in 1u32..3000,
+                l_final in 1u32..2100,
+                tem_veio in any::<bool>(),
+                veio in prop_oneof![
+                    Just(Veio::Comprimento), Just(Veio::Largura), Just(Veio::Indiferente)],
+                refilo in 0u32..40,
+                sobra in 0u32..6,
+            ) {
+                let (fb002, nao_cabe) = fb002_e_nao_cabe(
+                    f64::from(c_final), f64::from(l_final), tem_veio, veio,
+                    f64::from(refilo), f64::from(sobra));
+                prop_assert_eq!(fb002, nao_cabe);
+            }
+        }
+
+        #[test]
+        fn fb002_considera_o_veio_e_a_sobra_do_perfil() {
+            // Os dois casos da revisão: com veio na largura a peça de 1900 x 300 (sem ou com
+            // sobra) não cabe em pé na chapa de 2750 x 1850 e não pode girar.
+            assert_eq!(
+                fb002_e_nao_cabe(1900.0, 300.0, true, Veio::Largura, 10.0, 0.0),
+                (true, true)
+            );
+            assert_eq!(
+                fb002_e_nao_cabe(1829.0, 300.0, true, Veio::Largura, 10.0, 2.0),
+                (true, true)
+            );
+            // Sem veio (ou veio indiferente) a mesma peça gira e cabe.
+            assert_eq!(
+                fb002_e_nao_cabe(1900.0, 300.0, false, Veio::Largura, 10.0, 0.0),
+                (false, false)
+            );
+            assert_eq!(
+                fb002_e_nao_cabe(1900.0, 300.0, true, Veio::Indiferente, 10.0, 0.0),
+                (false, false)
+            );
+        }
+
+        #[test]
+        fn orientacoes_que_cabem_respeita_veio_e_area_util() {
+            let (uc, ul) = (2730 * MM, 1830 * MM);
+            let o = |v, c, l| orientacoes_que_cabem(true, v, c * MM, l * MM, uc, ul);
+            assert_eq!(o(Veio::Comprimento, 2000, 300), vec![false]);
+            assert_eq!(o(Veio::Largura, 2000, 300), Vec::<bool>::new());
+            assert_eq!(o(Veio::Largura, 300, 2000), vec![true]);
+            assert_eq!(o(Veio::Indiferente, 2000, 300), vec![false]);
+            assert_eq!(o(Veio::Indiferente, 1500, 300), vec![false, true]);
+            assert_eq!(
+                orientacoes_que_cabem(false, Veio::Largura, 1500 * MM, 300 * MM, uc, ul),
+                vec![false, true]
+            );
+        }
+
+        #[test]
+        fn medida_de_corte_negativa_e_erro_no_plano_e_no_fb001() {
+            let mut c = cena();
+            let fitas = Fitas {
+                c1: None,
+                c2: None,
+                l1: Some(c.fita1),
+                l2: Some(c.fita1),
+            };
+            // Final 1 x 300 com fita de 1 mm que desconta nos dois lados: corte de -1 mm.
+            let ch = c.chapa(1, 1.0, 300.0, 18.0, fitas);
+            c.inserir(ch);
+            let ch = c.chapa(2, 500.0, 300.0, 18.0, Fitas::default());
+            c.inserir(ch);
+            let perfil = perfis_de_fabrica().remove(2);
+            let pecas = pecas_do_projeto(&c.projeto, &perfil);
+            assert!(pecas[0].largura_corte.um() <= 0 || pecas[0].comprimento_corte.um() <= 0);
+            let v = crate::verificacao::verificar(&c.projeto, &perfil, &pecas);
+            let fb001: Vec<_> = v.iter().filter(|x| x.codigo == "FB001").collect();
+            assert_eq!(fb001.len(), 1, "{v:?}");
+            assert_eq!(fb001[0].nivel, crate::verificacao::Nivel::Erro);
+            assert!(fb001[0].bloqueia.plano);
+            assert!(matches!(
+                planejar(&c.projeto, &perfil, &pecas),
+                Err(ErroPlano::MedidaInvalida { numero }) if numero == pecas[0].numero
+            ));
         }
 
         #[test]

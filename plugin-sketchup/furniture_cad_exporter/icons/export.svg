@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- Caixa 3D com seta para fora: exportar -->
+  <path d="M3 8 L11 4 L19 8 L19 16 L11 20 L3 16 Z" fill="#e8eef5" stroke="#2f5d8a" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M3 8 L11 12 L19 8 M11 12 L11 20" fill="none" stroke="#2f5d8a" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M15 4 L22 4 L22 11 M22 4 L14 12" fill="none" stroke="#d9531e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

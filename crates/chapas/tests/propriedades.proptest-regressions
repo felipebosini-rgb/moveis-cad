@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 521c434730e81c4b007022391b4f46aca00daa9c1e2d7037e7f58e60981f200a # shrinks to g = ReceitaGen { largura: 3521, altura: 3000, profundidade: 2800, caixa18: false, tampo: 0, base: 0, divisao: Some((true, [Fixo(286,3 mm), Proporcao(1), Proporcao(1)])), itens: [Nada, Nada, Nada], frente: 0, sobreposicao: 0, por_parte: Some([(0, 0), (3, 2), (0, 0)]) }

@@ -1,0 +1,78 @@
+//! Intenções de ferragem: o que a construção pede ao passo das ferragens (quais chapas unir
+//! e com qual item). As posições só são decididas depois dos ajustes de chapa, pela geometria
+//! final.
+
+use modelo::{Chave, Id, ItemFerragem, Medida, Sobreposicao};
+
+/// De que lado ficam as dobradiças de uma porta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LadoDobradica {
+    Esquerda,
+    Direita,
+    /// Basculante: dobradiças em cima.
+    Cima,
+}
+
+/// Onde o puxador vai na frente.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AlvoPuxador {
+    /// Centralizado (frente de gaveta).
+    Centro,
+    /// No canto oposto ao das dobradiças; embaixo no móvel suspenso (aéreo), em cima nos
+    /// outros (proposta do programador).
+    Porta {
+        dobradica: LadoDobradica,
+        em_baixo: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Intencao {
+    /// Junção da caixa conforme `PadraoConstrutivo::juncao`: `b` chega pela borda à face de `a`.
+    Juncao { a: Chave, b: Chave },
+    Dobradica {
+        lateral: Chave,
+        porta: Chave,
+        item: Id<ItemFerragem>,
+        sobreposicao: Sobreposicao,
+    },
+    Corredica {
+        lateral: Chave,
+        gaveta: Chave,
+        item: Id<ItemFerragem>,
+        /// Comprimento nominal escolhido pelo gaveteiro (o da lateral da gaveta).
+        comprimento: Medida,
+        /// Profundidade interna em que o gaveteiro escolheu a corrediça (da frente da caixa,
+        /// ou de trás da frente embutida, até a face do fundo): a troca de item recalcula o
+        /// comprimento nominal sobre ela.
+        profundidade: Medida,
+    },
+    Suporte {
+        lateral: Chave,
+        prateleira: Chave,
+        item: Id<ItemFerragem>,
+        /// Coluna do fundo (senão, da frente).
+        fundo: bool,
+        /// Altura do vão: os furos não saem dela.
+        faixa: (Medida, Medida),
+    },
+    Puxador {
+        frente: Chave,
+        item: Id<ItemFerragem>,
+        alvo: AlvoPuxador,
+    },
+}
+
+impl Intencao {
+    /// Prioridade no desvio de colisão (menor = mais forte): junção da caixa, dobradiça,
+    /// corrediça, suporte de prateleira, puxador.
+    pub(crate) const fn prioridade(&self) -> u8 {
+        match self {
+            Intencao::Juncao { .. } => 0,
+            Intencao::Dobradica { .. } => 1,
+            Intencao::Corredica { .. } => 2,
+            Intencao::Suporte { .. } => 3,
+            Intencao::Puxador { .. } => 4,
+        }
+    }
+}

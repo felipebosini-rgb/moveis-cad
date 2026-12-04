@@ -1,0 +1,274 @@
+# Núcleo de chapas e ferragens
+
+Aprovado pelo Felipe em 4 de dezembro de 2026. Documento de origem:
+https://claude.ai/artifact/3THXyDgGL8cVZiixAJYBao
+
+Um único motor de caixa gera balcão, aéreo e torre a partir de uma receita, aplica as ferragens por regras gravadas no catálogo e confere tudo antes de sair para o corte. Este documento define o pacote `chapas` e completa a especificação do modelo do projeto. As três escolhas que eram do Felipe foram feitas por card em 4 de dezembro de 2026.
+
+## Decisões
+
+Três escolhas eram do Felipe e foram feitas por card.
+
+| Tema | Escolha | Situação |
+| --- | --- | --- |
+| Como os armários paramétricos são construídos | Caixa única configurável | Felipe, por card |
+| Junção padrão das caixas | Minifix + cavilha | Felipe, por card |
+| Fixação padrão do fundo | Encaixado em rasgo | Felipe, por card |
+
+Decisões técnicas da direção do projeto (o Felipe pode reverter):
+
+- **Regra de furação é dado, não código.** Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas dela. Trocar de marca é trocar números na planilha.
+- **Padrão construtivo da empresa.** Folgas, recuos, junção e tipo de fundo ficam num cadastro único. O projeto guarda uma cópia, como já faz com materiais.
+- **Medida de chapa em número inteiro.** As medidas de chapa e de usinagem são inteiros em micrômetros. Posição e rotação no espaço continuam decimais.
+- **Arredondamento na geração.** A receita já gera cada medida em múltiplo de 0,1 mm e joga a sobra da divisão num vão definido. Isto muda um ponto da especificação aprovada, que arredondava só na saída. O motivo está na seção Medidas.
+- **Verificação em três níveis.** Erro impede a exportação para o corte, aviso pede confirmação, informação só aparece na lista.
+- **Nada recalcula sozinho.** Quando uma versão nova do programa mudaria as chapas de um móvel, ele mostra a diferença e o usuário decide.
+- **Materiais por planilha Excel** com três abas (chapas, fitas, ferragens), importada inteira ou recusada com a lista de erros por linha.
+
+## Caminhos considerados
+
+A caixa única configurável é a recomendada, porque balcão, aéreo e torre são a mesma caixa com medidas, base e frentes diferentes.
+
+| Caminho | Como funciona | Ganho | Custo |
+| --- | --- | --- | --- |
+| Caixa única configurável (recomendado) | Um motor monta a caixa, divide o vão interno em quantas partes o usuário quiser e põe prateleiras, gavetas e portas em cada parte. Balcão, aéreo e torre são pontos de partida prontos | Qualquer combinação sai sem programação nova. O editor de receitas do futuro só grava o que este motor já entende | Mais trabalho de projeto no começo |
+| Três receitas separadas | Cada tipo de armário é um programa próprio com sua lista de parâmetros | Primeiro armário na tela mais cedo | Cada modelo novo exige programador. Repete o limite das bibliotecas fechadas do Promob |
+| Receitas em arquivo editável | O usuário escreve o armário num arquivo com fórmulas | Liberdade total desde o MVP | Exige linguagem de fórmulas, editor e mensagens de erro para leigo. Atrasa o MVP |
+
+Descartado sem ir a card: o móvel só de chapas soltas, como no SketchUp com OpenCutList. Mudar a largura viraria retrabalho manual, e a especificação do modelo já prevê o móvel livre para as peças fora do padrão.
+
+## Motor de caixa
+
+A receita descreve o armário em três partes: a caixa, o interior e as frentes. O motor transforma essa descrição em chapas, ferragens e usinagens, sempre na mesma ordem.
+
+- **Caixa.** Largura, altura, profundidade, materiais, tipo de tampo (inteiro, travessas ou sem tampo), tipo de base (pés, rodapé recuado ou direto no chão) e quais laterais ficam à vista.
+- **Interior.** O vão interno é uma árvore. Cada vão fica livre ou é dividido na vertical ou na horizontal, e cada parte tem tamanho fixo em milímetros ou uma proporção da sobra. Um vão livre recebe prateleiras fixas, prateleiras reguláveis ou um gaveteiro.
+- **Frentes.** Cada frente cobre um ou mais vãos: porta de abrir à esquerda ou à direita, par de portas, basculante, frente fixa ou vão aberto. As frentes de gaveta vêm do gaveteiro.
+
+Os três pontos de partida do MVP são a mesma receita com valores diferentes:
+
+| Ponto de partida | Tampo | Base | Medidas iniciais (L × A × P, mm) |
+| --- | --- | --- | --- |
+| Balcão | Travessas, porque recebe tampo de pedra ou de MDF por cima | Pés com rodapé de encaixe | 800 × 720 × 560 |
+| Aéreo | Inteiro | Sem base, preso na parede | 800 × 700 × 350 |
+| Torre | Inteiro | Pés com rodapé de encaixe | 600 × 2100 × 560 |
+
+Exemplo de um balcão de 1200 mm com gaveteiro de 400 mm à esquerda e duas portas à direita:
+
+```
+Caixa: balcão 1200 × 720 × 560, MDF branco 15 mm, fundo 6 mm
+Interior (dividido na vertical):
+  nó 1: fixo 400 mm     -> gaveteiro com 3 gavetas (frentes 140, 140, sobra)
+  nó 2: sobra           -> 1 prateleira regulável
+Frentes:
+  nó 2: par de portas, sobreposição total, 2 dobradiças por porta
+```
+
+**Ordem do cálculo.** A ordem é fixa, para que o mesmo armário gere sempre as mesmas peças:
+
+1. A receita gera as chapas da caixa, do interior e das frentes, cada uma com sua chave estável.
+2. Os ajustes manuais de chapa são reaplicados (material, medida, fita, chapa suprimida).
+3. As ferragens são colocadas pelas regras: junções da caixa, dobradiças, corrediças, suportes de prateleira.
+4. Os ajustes manuais de ferragem são reaplicados (posição, troca de item, remoção).
+5. Cada ferragem gera as suas usinagens nas chapas que une.
+6. As usinagens manuais do usuário são acrescentadas.
+7. As verificações de fabricação rodam sobre o resultado.
+
+**Chave estável.** Cada nó do interior e cada frente recebe um número que nunca é reaproveitado dentro do móvel. A chave de uma chapa é o nó, o papel e o índice, por exemplo `nó 2 / prateleira regulável / 1`. Inserir uma divisão nova não muda a chave das peças vizinhas, e os ajustes delas continuam valendo. As ferragens geradas têm chave pelo mesmo critério.
+
+**Móvel livre.** No móvel sem receita o usuário aplica a ferragem entre duas chapas, e o programa calcula a área de contato pela geometria e usa as mesmas regras de furação.
+
+## Receita, Ajuste e Papel
+
+Estes três tipos completam o que a especificação do modelo deixou em aberto. O esboço abaixo é o ponto de partida dos programadores.
+
+```rust
+/// Medida de chapa: inteiro em micrômetros. Ver a seção Medidas.
+pub struct Medida(i32);
+
+pub struct Receita {
+    pub motor: u32,                  // versão do motor que gerou as chapas gravadas
+    pub caixa: Caixa,
+    pub interior: Vao,
+    pub frentes: Vec<Frente>,
+    pub padrao: PadraoConstrutivo,   // cópia do padrão da empresa no momento da criação
+    pub proximo_no: u32,             // contador; número de nó nunca é reaproveitado
+}
+
+pub struct Caixa {
+    pub largura: Medida,
+    pub altura: Medida,              // sem os pés ou o rodapé
+    pub profundidade: Medida,        // sem a porta
+    pub material_caixa: Id<Material>,
+    pub material_fundo: Id<Material>,
+    pub material_frente: Id<Material>,
+    pub tampo: Tampo,                // Inteiro | Travessas { largura } | Nenhum
+    pub base: Base,                  // Pes { altura } | Rodape { altura, recuo } | Chao | Suspenso
+    pub lateral_a_vista: [bool; 2],  // esquerda, direita: define fita e tamponamento
+}
+
+pub struct Vao { pub no: u32, pub conteudo: Conteudo }
+
+pub enum Conteudo {
+    Livre(Vec<Item>),
+    Dividido { sentido: Sentido, partes: Vec<(Tamanho, Vao)> },  // Vertical | Horizontal
+}
+
+pub enum Tamanho { Fixo(Medida), Proporcao(u16) }
+
+pub enum Item {
+    PrateleiraFixa { no: u32, altura: Tamanho },
+    PrateleirasRegulaveis { no: u32, quantidade: u8, recuo: Medida },
+    Gaveteiro { no: u32, frentes: Vec<Tamanho>, corredica: Id<ItemFerragem> },
+}
+
+pub struct Frente {
+    pub no: u32,
+    pub cobre: Vec<u32>,             // nós de vão cobertos por esta frente
+    pub tipo: TipoFrente,            // Porta { lado } | ParDePortas | Basculante | Fixa | Aberto
+    pub sobreposicao: Sobreposicao,  // Total | Meia | Embutida
+    pub dobradica: Option<Id<ItemFerragem>>,
+    pub puxador: Option<Id<ItemFerragem>>,
+}
+
+/// Chave estável de uma chapa ou ferragem gerada.
+pub struct Chave { pub no: u32, pub papel: Papel, pub indice: u16 }
+
+pub struct Ajuste { pub alvo: Alvo, pub mudanca: Mudanca }
+
+pub enum Alvo { Chapa(Chave), Ferragem(Chave) }
+
+pub enum Mudanca {
+    Material(Id<Material>),
+    Veio(Veio),
+    Fita { borda: Borda, fita: Option<Id<Material>> },
+    Medida { campo: Campo, valor: Valor },   // Campo: Comprimento | Largura; Valor: Somar(Medida) | Fixar(Medida)
+    Deslocar { dx: Medida, dy: Medida, dz: Medida },
+    Suprimir,                                // a chapa ou ferragem deixa de ser gerada
+    UsinagemExtra(Usinagem),
+    TrocarItem(Id<ItemFerragem>),            // só ferragem
+    Reposicionar(Medida),                    // só ferragem: posição ao longo da junção
+    Nota(String),
+}
+
+pub enum Papel {
+    LateralEsquerda, LateralDireita, Base, Tampo, TravessaFrontal, TravessaTraseira,
+    Fundo, Divisoria, PrateleiraFixa, PrateleiraRegulavel,
+    Porta, FrenteGaveta, FrenteFixa,
+    LateralGaveta, ContrafrenteGaveta, TraseiraGaveta, FundoGaveta,
+    Rodape, Tamponamento, Fechamento,
+    Outro(String),                           // chapa manual com nome dado pelo usuário
+}
+```
+
+- **O papel decide o comportamento padrão da chapa:** quais bordas levam fita, o sentido do veio, quais regras de furação se aplicam e o nome que sai na etiqueta e na lista de corte.
+- **Ajuste de medida guarda a intenção.** "Somar 20 mm" continua valendo quando o armário muda de largura, e "fixar em 500 mm" trava a medida. O usuário escolhe entre os dois ao editar.
+- **Ajuste órfão.** Quando a chave do alvo deixa de existir, o ajuste fica guardado, aparece na lista de verificações e volta a valer se a peça reaparecer.
+- **Acréscimos à especificação do modelo.** `Face` passa a incluir as quatro bordas, para os furos horizontais de cavilha e minifix. Toda `Usinagem` ganha `origem` (ferragem, receita ou manual), e `Furo` ganha a marca de passante. A chapa gerada troca a chave de texto pela `Chave` acima.
+
+## Regras de furação
+
+Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas que variam por marca. O programa traz oito modelos de regra no MVP, todos apoiados no Sistema 32 (linha de furos a 37 mm da borda, passo de 32 mm).
+
+Os valores iniciais abaixo são os de uso corrente no mercado, escritos de memória nesta thread. Cada um precisa ser conferido com a ficha técnica do fabricante no cadastro da ferragem, antes do primeiro corte real.
+
+| Modelo de regra | Onde fura | Valores iniciais (mm) | Quantidade e posição |
+| --- | --- | --- | --- |
+| Minifix 15 | Tambor na face interna da base, do tampo ou da prateleira fixa. Haste pela borda da mesma chapa. Pino na face da lateral | Tambor Ø15, centro a 34 da borda, profundidade conforme a espessura. Haste Ø8. Pino Ø5 × 11 no eixo da chapa que chega | 2 por junção até 400 de profundidade, 3 acima disso. Primeiro e último a 50 das bordas |
+| Cavilha 8 × 30 | Borda de uma chapa e face da outra | Ø8, 20 de profundidade na borda e 11 na face | 1 ao lado de cada minifix, a 32 dele |
+| Parafuso de montagem | Passante na face da lateral, guia na borda da outra chapa | Passante Ø7 com escareado. Guia Ø5 × 40 | Mesmas posições do minifix |
+| Dobradiça de caneco 35 | Caneco na face interna da porta. Calço na lateral | Caneco Ø35 × 12,5, centro a 22,5 da borda da porta. Calço em 2 furos Ø5 × 12 a 37 da borda da lateral, separados por 32 | 2 até 900 de altura da porta, 3 até 1600, 4 até 2000, 5 acima. Extremas a 100 das pontas, as demais distribuídas por igual |
+| Corrediça telescópica | Lateral da caixa e lateral da gaveta | Folga de 12,7 por lado. Furos Ø5 × 12 na linha de 37 da frente, no passo de 32 | Comprimento nominal: o maior de 250 a 600 (de 50 em 50) que cabe na profundidade interna menos 10 |
+| Suporte de prateleira | Duas linhas de furos em cada lateral do vão | Ø5 × 10, a 37 da frente e a 37 do fundo, passo 32 | 3 furos acima e 3 abaixo da posição de cada prateleira |
+| Puxador | Passante na porta ou na frente de gaveta | Ø5, entre-furos do cadastro (96, 128, 160, 192) | Posição pelo padrão construtivo: centralizado na gaveta, canto oposto à dobradiça na porta |
+| Rasgo de fundo | Laterais, base e tampo | Largura do fundo mais 0,5. Profundidade 8. Recuo de 18 da traseira | Contínuo. Gerado pela receita, sem ferragem |
+
+- **A regra enxerga a junção, não a peça.** Ela recebe as duas chapas, a área de contato e o padrão construtivo, e devolve as usinagens de cada uma. A mesma regra serve ao armário de receita e ao móvel livre.
+- **Desvio de colisão.** Quando duas ferragens caem no mesmo lugar, a regra de menor prioridade desliza pelo passo de 32 mm. Ordem de prioridade: junção da caixa, dobradiça, corrediça, suporte de prateleira. O que não tiver solução vira erro de verificação.
+- **Dobradiça conforme a sobreposição.** Porta de sobreposição total, meia ou embutida muda o calço e a posição dele. O cadastro da dobradiça diz para qual sobreposição ela serve, e a verificação acusa a troca errada.
+- **Furo de ferragem não se edita solto.** O usuário move ou troca a ferragem, e os furos acompanham. Isso já estava na especificação do modelo.
+- **Regra nova sem versão nova do programa** só quando ela couber num dos modelos. Um modelo novo (por exemplo, corrediça oculta ou pistão) é programação, e a lista de modelos cresce depois do MVP.
+
+## Padrão construtivo e cadastro de materiais
+
+O padrão construtivo é o jeito de montar da empresa, cadastrado uma vez e copiado para cada móvel. Mudar o padrão não altera móvel antigo, e cada valor pode ser trocado num móvel só.
+
+| Item do padrão | Valor inicial | Origem |
+| --- | --- | --- |
+| Junção da caixa | Minifix + cavilha | Felipe, por card |
+| Fundo | Encaixado em rasgo, recuo de 18 mm, 8 mm de profundidade | Felipe, por card (medidas: proposta) |
+| Montagem da caixa | Laterais inteiras, base e tampo entre elas | Proposta |
+| Folga entre portas e nas bordas | 3 mm entre portas, 1,5 mm em cada borda externa | Proposta |
+| Folga das gavetas | 3 mm entre frentes | Proposta |
+| Recuo da prateleira | 20 mm da frente | Proposta |
+| Base | Pés de 100 mm com rodapé de encaixe | Proposta |
+| Fita por papel | Frentes nas 4 bordas, caixa só na borda da frente, lateral à vista em 3 bordas | Proposta |
+| Fita desconta da medida de corte | Sim, para fita de 1 mm ou mais | Proposta |
+
+As linhas marcadas como proposta são valores de fábrica do programa. O Felipe ajusta no cadastro quando for usar, sem precisar decidir agora.
+
+**Cadastro por planilha.** O catálogo da empresa entra por um arquivo Excel com três abas. O código é a chave: importar de novo atualiza o item e sobe a revisão dele.
+
+| Aba | Colunas |
+| --- | --- |
+| Chapas | código, nome, espessura (mm), comprimento e largura da chapa inteira (mm), tem veio (sim/não), refilo (mm), cor ou arquivo de textura, código no Marcenaria App |
+| Fitas | código, nome, largura (mm), espessura (mm), cor ou arquivo de textura, código da chapa com que combina, código no Marcenaria App |
+| Ferragens | código, nome, tipo, unidade, modelo de regra, medidas da regra que diferem do valor inicial, código no Marcenaria App |
+
+- **Importação inteira ou nada.** Uma linha com erro recusa a planilha toda e mostra a lista de erros por linha e coluna.
+- **Prévia antes de gravar.** O programa mostra o que entra, o que muda e o que some, e o usuário confirma.
+- **Projeto antigo não muda.** Ele guarda a cópia do item com a revisão, como a especificação do modelo já define.
+- **Modelo de planilha pronto.** O programa gera a planilha em branco com os cabeçalhos certos e uma linha de exemplo em cada aba.
+- **Preço fica de fora.** A coluna de código no Marcenaria App é o que casa cada item com o preço das notas de compra.
+
+## Verificações de fabricação
+
+O programa confere o projeto a cada alteração e mostra os achados numa lista que leva até a peça. Erro impede a exportação para o corte. Aviso pede confirmação. É aqui que o produto passa do SketchUp, que não confere nada, e do Promob, que confere só o que vem da biblioteca dele.
+
+| Verificação | Nível |
+| --- | --- |
+| Peça maior que a chapa inteira do material, contando o veio e o refilo | Erro |
+| Furo ou rasgo que sai da peça, ou furo não passante que atravessa a espessura | Erro |
+| Duas usinagens que se sobrepõem na mesma peça | Erro |
+| Furo de borda em chapa fina demais para o diâmetro | Erro |
+| Ferragem sem as duas chapas que ela une, ou com regra que não serve à espessura | Erro |
+| Rasgo mais estreito que o fundo que entra nele | Erro |
+| Dobradiça que não serve à sobreposição da porta | Erro |
+| Corrediça mais comprida que a profundidade interna | Erro |
+| Peça com medida zero, negativa ou menor que o mínimo que o fornecedor corta | Erro |
+| Furo a menos de 8 mm da borda da peça | Aviso |
+| Prateleira com vão livre acima do limite do material (proposta: 900 mm em 15 mm, 1000 mm em 18 mm) | Aviso |
+| Porta com menos dobradiças que a tabela pede para a altura | Aviso |
+| Porta mais larga que 600 mm | Aviso |
+| Frentes vizinhas com veio em sentidos diferentes | Aviso |
+| Borda à vista sem fita | Aviso |
+| Chapas do mesmo móvel que se atravessam | Aviso |
+| Ajuste manual órfão | Aviso |
+| Material ou ferragem do projeto com revisão antiga em relação ao catálogo | Informação |
+| Móvel gerado por versão anterior do motor | Informação |
+
+- **Cada achado tem código fixo, nível, as peças envolvidas e uma frase que diz o que fazer.** A interface seleciona a peça ao clicar no achado.
+- **Aviso aceito fica registrado.** O usuário marca "ciente" e o aviso não volta enquanto a peça não mudar.
+- **Os limites são do padrão construtivo.** Distância mínima da borda, vão máximo de prateleira e peça mínima são valores editáveis. A peça mínima depende do fornecedor de corte, que ainda não foi consultado.
+- **A conferência roda só sobre o que mudou,** usando o registro de alterações da transação.
+
+## Medidas
+
+A medida de chapa e de usinagem é um número inteiro em micrômetros (milésimos de milímetro). No arquivo ela continua escrita em milímetros com casas decimais, para o Marcenaria App ler sem conversão.
+
+- **Por que inteiro.** Duas peças de 716,5 mm são iguais de verdade, e a lista de corte agrupa peças iguais sem tolerância. Com número decimal, 716,4999999 e 716,5 viram duas linhas na lista.
+- **Por que arredondar na geração.** Um vão de 800 mm dividido em 3 dá 266,666... mm. Arredondar só na saída daria três peças de 266,7 mm que somam 800,1 mm. A receita gera duas partes de 266,7 mm e a última de 266,6 mm, e a soma fecha em 800,0 mm.
+- **Para onde vai a sobra.** Para a última parte da divisão. O usuário pode fixar a medida de qualquer parte e a sobra vai para as outras.
+- **O que continua decimal.** Posição e rotação do móvel no ambiente, paredes, planta e geometria importada. A conversão acontece num só lugar, quando a chapa é posicionada no espaço.
+- **Medida final e medida de corte.** A chapa guarda a medida final, com fita. A medida de corte é calculada na saída, descontando a fita conforme o padrão construtivo. A lista mostra as duas.
+- **Convenção da chapa.** Origem no canto inferior esquerdo da face principal, X ao longo do comprimento, Y ao longo da largura. As bordas se chamam C1 e C2 (ao longo do comprimento) e L1 e L2 (ao longo da largura), como no OpenCutList.
+
+**Pacote `chapas`.** Três funções puras, sem leitura de disco e sem interface: `gerar` (receita e catálogo do projeto entram, chapas, ferragens e usinagens saem), `aplicar_ferragem` (para o móvel livre) e `verificar` (projeto entra, lista de achados sai). Cada ponto de partida tem um teste com o resultado esperado gravado, e testes automáticos conferem em milhares de combinações que as partes somam o vão, que nenhum furo sai da peça e que o mesmo arquivo gera sempre o mesmo resultado.
+
+## Fica para as próximas etapas
+
+- **Fabricação e orçamento:** lista de corte no formato OpenCutList, etiquetas, DXF por peça com camadas de furação e plano de corte simples, tudo a partir das chapas definidas aqui.
+- **Depois do MVP:** editor de receitas sobre o mesmo motor, corrediça oculta, pistão, porta de correr, canto em L, peças curvas e mais modelos de regra.
+- **Vista 3D e interface:** como o usuário divide o vão, arrasta a dobradiça e vê a lista de verificações.
+- **Conferir com ficha técnica:** as medidas das regras de furação, no cadastro de cada ferragem.
+- **Pendências do Felipe:** quais marcas de ferragem usa, o tamanho mínimo de peça e o formato que o fornecedor de corte aceita, e o nome do produto.

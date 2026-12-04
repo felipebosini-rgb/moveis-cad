@@ -1,0 +1,39 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+LAYOUTCREATEVIEWPORT 0
+-LAYER N MODELO,FOLHA,JANELA
+
+CLAYER MODELO
+RECTANG 0,0 2000,1000
+CIRCLE 1000,500 300
+LINE 0,0 2000,1000
+
+TEXT 100,100 50 0 MODELO
+(setvar "CTAB" "Layout1")
+CLAYER FOLHA
+RECTANG 0,0 287,200
+TEXT 10,185 5 0 FOLHA UM
+CLAYER JANELA
+-VPORTS 10,10 140,170
+-VPORTS 150,10 280,170
+(setvar "CTAB" "Layout2")
+CLAYER FOLHA
+LINE 0,0 100,50
+
+TEXT 10,60 5 0 FOLHA DOIS
+(setvar "CTAB" "Layout1")
+MSPACE
+(setvar "CVPORT" 2)
+ZOOM C 1000,500 1/20XP
+(setvar "CVPORT" 3)
+ZOOM C 1500,750 1/5XP
+PSPACE
+(foreach v (list "CTAB" "CVPORT") (print (list v (getvar v))))
+(setq ss (ssget "X" (list (cons 0 "VIEWPORT")))) 
+(setq i 0)
+(repeat (sslength ss) (print (entget (ssname ss i))) (setq i (1+ i)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad14-r2018.dxf"
+SAVEAS DXF V 2000 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad14-r2000.dxf"
+QUIT Y

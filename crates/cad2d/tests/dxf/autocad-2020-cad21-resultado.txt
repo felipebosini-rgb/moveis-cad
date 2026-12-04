@@ -1,0 +1,36 @@
+info;textbox_TTF0;0.327422,0;8.253752,10
+TTF0_canto_vazio_da_caixa;C;-0.172578,-0.5;0.827422,0.5;;;pixel=0.007491
+TTF0_atravessa_haste;C;2.290587,3;6.290587,4;0 ;TTF0 ;pixel=0.013109
+TTF0_lado_da_caixa_vazio;C;-0.172578,3;0.827422,4;;;pixel=0.007491
+TTF0_vao_dentro;C;0.827422,3;1.827422,4;;;pixel=0.007491
+TTF0_barra;C;1.327422,8;2.327422,10.5;0 ;TTF0 ;pixel=0.013109
+info;textbox_TTF1;0.327422,0;33.854025,10
+TTF1_canto_vazio_da_caixa;C;99.827422,-0.5;100.827422,0.5;;;pixel=0.007491
+TTF1_meio_vertical;C;116.090723,2;118.090723,4;;;pixel=0.011236
+TTF1_faixa_meio;C;101.327422,3;132.854025,4;1 ;TTF1 ;pixel=0.069003
+TTF1_faixa_baixo_vazio;C;116.090723,-1;118.090723,1;;;pixel=0.011236
+info;textbox_TTF2;0.450205,-2.939973;6.834925,7.407913
+TTF2_canto_vazio_da_caixa;C;199.950205,-3.439973;200.950205,-2.439973;;;pixel=0.007491
+TTF2_perna;C;199.950205,-2.6;207.334925,-1;2 ;TTF2 ;pixel=0.020571
+TTF2_perna_fora;C;199.950205,-5.5;207.334925,-4.5;;;pixel=0.019447
+info;mtext_TTF;7.92633;10
+TTFM_atravessa_haste;C;301.585266,3;306.341064,4;3 ;TTFM ;pixel=0.014524
+TTFM_lado_vazio;C;299.5,3;300.6,4;;;pixel=0.007678
+info;textbox_SHX0;0,0;6.666667,10
+SHX0_canto_vazio_da_caixa;C;-0.5,99.5;0.5,100.5;;;pixel=0.007491
+SHX0_atravessa_haste;C;1.333333,103;5.333333,104;4 ;SHX0 ;pixel=0.013109
+SHX0_lado_da_caixa_vazio;C;-0.5,103;0.5,104;;;pixel=0.007491
+SHX0_vao_dentro;C;0.5,103;1.5,104;;;pixel=0.007491
+SHX0_barra;C;1,108;2,110.5;4 ;SHX0 ;pixel=0.013109
+info;textbox_SHX1;0,0;36.666667,10
+SHX1_canto_vazio_da_caixa;C;99.5,99.5;100.5,100.5;;;pixel=0.007491
+SHX1_meio_vertical;C;117.333333,102;119.333333,104;;;pixel=0.011236
+SHX1_faixa_meio;C;101,103;135.666667,104;5 ;SHX1 ;pixel=0.075664
+SHX1_faixa_baixo_vazio;C;117.333333,99;119.333333,101;;;pixel=0.011236
+info;textbox_SHX2;0,-3.333333;6.666667,6.666667
+SHX2_canto_vazio_da_caixa;C;199.5,96.166667;200.5,97.166667;;;pixel=0.007491
+SHX2_perna;C;199.5,97.4;207.166667,99;6 ;SHX2 ;pixel=0.021099
+SHX2_perna_fora;C;199.5,94.5;207.166667,95.5;;;pixel=0.019975
+info;mtext_SHX;6.666667;10
+SHXM_atravessa_haste;C;301.333333,103;305.333333,104;7 ;SHXM ;pixel=0.013109
+SHXM_lado_vazio;C;299.5,103;300.6,104;;;pixel=0.007678

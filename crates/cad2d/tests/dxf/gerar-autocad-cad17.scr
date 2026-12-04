@@ -1,0 +1,69 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+LAYOUTCREATEVIEWPORT 0
+-LAYER N MODELO,CONGELA,FOLHA,JANELA,CONTORNO
+
+CLAYER MODELO
+RECTANG 0,0 2000,1000
+CIRCLE 1000,500 300
+LINE 0,0 2000,1000
+
+TEXT 1100,600 50 0 MODELO
+CLAYER CONGELA
+LINE 0,1000 2000,0
+
+CIRCLE 1000,500 100
+LINE 1500,200 1700,200
+
+(command "-BLOCK" "B1" "0,0" (entlast) "")
+CLAYER 0
+LINE 300,800 500,800
+
+(command "-BLOCK" "B2" "0,0" (entlast) "")
+CLAYER MODELO
+-INSERT B1 0,0 1 1 0
+CLAYER CONGELA
+-INSERT B2 0,0 1 1 0
+CLAYER MODELO
+(setvar "CTAB" "Layout1")
+CLAYER FOLHA
+RECTANG 0,0 420,297
+ZOOM E
+CLAYER JANELA
+-VPORTS 10,150 140,280
+-VPORTS 150,150 280,280
+CLAYER CONTORNO
+PLINE 10,10 140,10 A 140,140 L 10,140 C
+(command "-VPORTS" "O" (entlast))
+CIRCLE 290,75 65
+(command "-VPORTS" "O" (entlast))
+CLAYER JANELA
+-VPORTS 300,150 410,280
+-VPORTS 365,10 415,140
+MSPACE
+(setvar "CVPORT" 2)
+ZOOM C 1000,500 1/20XP
+(command "VPLAYER" "F" "CONGELA" "C" "")
+(setvar "CVPORT" 3)
+ZOOM C 1000,500 1/20XP
+(setvar "CVPORT" 4)
+ZOOM C 1000,500 1/10XP
+(setvar "CVPORT" 5)
+ZOOM C 1000,500 1/10XP
+(setvar "CVPORT" 6)
+ZOOM C 1000,500 1/20XP
+(command "DVIEW" "" "TW" "30" "")
+(setvar "CVPORT" 7)
+ZOOM C 1000,500 1/40XP
+(command "DVIEW" "" "TW" "-45" "")
+ZOOM C 1300,700 1/40XP
+(foreach v (list 2 3 4 5 6 7)(setvar "CVPORT" v) (print (list "MEDIDA" v (getvar "VIEWTWIST") (getvar "VIEWCTR") (getvar "VIEWSIZE") (getvar "TARGET") (mapcar (function (lambda (p) (list p (trans (trans p 0 2) 2 3)))) (list (list 1000.0 500.0 0.0) (list 1300.0 500.0 0.0) (list 1000.0 800.0 0.0) (list 1100.0 600.0 0.0) (list 0.0 0.0 0.0))))))
+PSPACE
+(setq ss (ssget "X" (list (cons 0 "VIEWPORT"))))
+(setq i 0)
+(repeat (sslength ss) (print (entget (ssname ss i))) (setq i (1+ i)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad17-r2018.dxf"
+SAVEAS DXF V 2000 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad17-r2000.dxf"
+QUIT Y

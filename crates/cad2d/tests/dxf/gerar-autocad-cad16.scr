@@ -1,0 +1,82 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+DIMTXT 2.5
+DIMASZ 2.5
+DIMEXO 0.625
+DIMEXE 1.25
+DIMGAP 0.625
+DIMTAD 0
+DIMJUST 0
+DIMTIH 1
+DIMTOH 1
+DIMSCALE 1
+DIMDEC 2
+DIMZIN 0
+DIMDSEP .
+DIMRND 0
+DIMLFAC 1
+DIMTOL 0
+DIMLIM 0
+DIMALT 0
+DIMTMOVE 0
+DIMASSOC 2
+-DIMSTYLE S COTA-16
+-DIMSTYLE R COTA-16
+(setq l1 (progn (command "_.LINE" "0,0" "100,0" "") (entlast)))
+(setq c1 (progn (command "_.DIMLINEAR" "" (list l1 '(50.0 0.0 0.0)) "50,30") (entlast)))
+(setq l2 (progn (command "_.LINE" "200,0" "300,0" "") (entlast)))
+(setq c2 (progn (command "_.DIMLINEAR" "" (list l2 '(250.0 0.0 0.0)) "250,30") (entlast)))
+(setq l3 (progn (command "_.LINE" "400,0" "480,60" "") (entlast)))
+(setq c3 (progn (command "_.DIMALIGNED" "" (list l3 '(440.0 30.0 0.0)) "420,60") (entlast)))
+(setq l4 (progn (command "_.LINE" "600,0" "700,0" "") (entlast)))
+(setq c4 (progn (command "_.DIMLINEAR" "600,0" "700,0" "650,30") (entlast)))
+(setq l5 (progn (command "_.LINE" "800,0" "900,0" "") (entlast)))
+(setq c5 (progn (command "_.DIMLINEAR" "" (list l5 '(850.0 0.0 0.0)) "850,30") (entlast)))
+(setq c6 (progn (command "_.DIMLINEAR" "0,-300" "100,-260" "_R" "30" "40,-220") (entlast)))
+DIMJUST 1
+(setq c7 (progn (command "_.DIMLINEAR" "200,-300" "300,-300" "250,-270") (entlast)))
+DIMJUST 2
+(setq c8 (progn (command "_.DIMLINEAR" "400,-300" "500,-300" "450,-270") (entlast)))
+DIMJUST 0
+DIMTAD 2
+(setq c9 (progn (command "_.DIMLINEAR" "600,-300" "700,-300" "650,-270") (entlast)))
+DIMTAD 0
+(setq c10 (progn (command "_.DIMLINEAR" "800,-300" "805,-300" "802,-270") (entlast)))
+(setq c11 (progn (command "_.DIMLINEAR" "1000,-300" "1004,-300" "1002,-270") (entlast)))
+(setq e0 (progn (command "_.DIMLINEAR" "2000,-300" "2005,-300" "2002,-270") (entlast)))
+(setq e1 (progn (command "_.DIMLINEAR" "2100,-300" "2105,-300" "2102,-270") (entlast)))
+(setq e2 (progn (command "_.DIMLINEAR" "2200,-300" "2205,-300" "2202,-270") (entlast)))
+(setq e3 (progn (command "_.DIMLINEAR" "2300,-300" "2305,-300" "2302,-270") (entlast)))
+(setq e4 (progn (command "_.DIMLINEAR" "2400,-300" "2405,-300" "2402,-270") (entlast)))
+(setq e5 (progn (command "_.DIMLINEAR" "2500,-300" "2505,-300" "2502,-270") (entlast)))
+(setq e6 (progn (command "_.DIMLINEAR" "2600,-300" "2605,-300" "2602,-270") (entlast)))
+(setq e7 (progn (command "_.DIMLINEAR" "2700,-300" "2705,-300" "2702,-270") (entlast)))
+(setq e8 (progn (command "_.DIMLINEAR" "2800,-300" "2805,-300" "2802,-270") (entlast)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad16-antes-r2018.dxf"
+ZOOM E
+(entmod (subst (cons 11 '(120.0 10.0 0.0)) (assoc 11 (entget l1)) (entget l1)))
+(command "_.MOVE" l2 "" "0,0" "10,20")
+(entmod (subst (cons 10 '(390.0 -10.0 0.0)) (assoc 10 (entget l3)) (entget l3)))
+(command "_.STRETCH" "_C" "695,-5" "705,5" "" "0,0" "20,10")
+(command "_.MOVE" l5 "" "0,0" "-10,-5")
+(command "_.STRETCH" "_C" "95,-265" "105,-255" "" "0,0" "10,-20")
+(command "_.STRETCH" "_C" "295,-305" "305,-295" "" "0,0" "20,0")
+(command "_.STRETCH" "_C" "495,-305" "505,-295" "" "0,0" "-20,0")
+(setq p10 (cdr (assoc 10 (entget c9))))
+(command "_.STRETCH" "_C" (list (- (car p10) 3) (- (cadr p10) 3)) (list (+ (car p10) 3) (+ (cadr p10) 3)) "" "0,0" "0,15")
+(command "_.DIMTEDIT" c10 "812,-260")
+(command "_.DIMTEDIT" c11 "1002,-262")
+(command "_.DIMTEDIT" e0 "2012,-260")
+(command "_.DIMTEDIT" e1 "2115,-260")
+(command "_.DIMTEDIT" e2 "2220,-260")
+(command "_.DIMTEDIT" e3 "2330,-260")
+(command "_.DIMTEDIT" e4 "2408,-260")
+(command "_.DIMTEDIT" e5 "2502.5,-260")
+(command "_.DIMTEDIT" e6 "2593,-260")
+(command "_.DIMTEDIT" e7 "2685,-260")
+(command "_.DIMTEDIT" e8 "2770,-260")
+(foreach c (list c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11) (print (list (cdr (assoc 70 (entget c))) (cdr (assoc 10 (entget c))) (cdr (assoc 11 (entget c))) (cdr (assoc 13 (entget c))) (cdr (assoc 14 (entget c))) (cdr (assoc 42 (entget c))))))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad16-depois-r2018.dxf"
+QUIT Y

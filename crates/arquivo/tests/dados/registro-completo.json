@@ -10,7 +10,8 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 2
+        "versao_formato": 2,
+        "proximo_numero_movel": 4
       },
       "depois": {
         "nome": "Apartamento 101",
@@ -19,7 +20,8 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 2
+        "versao_formato": 2,
+        "proximo_numero_movel": 4
       }
     },
     {
@@ -240,7 +242,8 @@
         "encostado_em": null,
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "numero": 2
       },
       "depois": {
         "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -384,7 +387,8 @@
         "encostado_em": null,
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "numero": 2
       }
     },
     {

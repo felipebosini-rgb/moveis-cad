@@ -693,7 +693,12 @@
         "erp": "ERP-COR450",
         "marcenaria_app": "MA-COR450"
       },
+      "conferido_em": {
+        "data": "2026-12-04",
+        "por": "Maria"
+      },
       "nome": "Corrediça 450",
+      "pecas_por_unidade": 2,
       "regra": {
         "altura_linha_furos": 22.5,
         "comprimento_maximo": 600.0,
@@ -972,6 +977,7 @@
       "marcenaria_app": "PRJ-0001"
     },
     "nome": "Apartamento 101",
+    "proximo_numero_movel": 4,
     "versao_formato": 2
   },
   "moveis": {
@@ -1935,6 +1941,7 @@
       "encostado_em": "00000000-0000-0000-0000-000000000064",
       "etiquetas": [],
       "nome": "Aéreo",
+      "numero": 1,
       "posicao": {
         "rotacao": [
           [
@@ -2198,6 +2205,7 @@
         "00000000-0000-0000-0000-000000000001"
       ],
       "nome": "Torre",
+      "numero": 2,
       "posicao": {
         "rotacao": [
           [
@@ -2340,6 +2348,7 @@
       "encostado_em": "00000000-0000-0000-0000-000000000065",
       "etiquetas": [],
       "nome": "Painel livre",
+      "numero": 3,
       "posicao": {
         "rotacao": [
           [

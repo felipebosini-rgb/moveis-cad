@@ -637,16 +637,14 @@ impl<'a> Leitor<'a> {
         a: usize,
         b: usize,
     ) -> Result<(), ErroDxf> {
-        let nome_final = self.doc.garantir_camada(nome).nome.clone();
-        if let Some(k) = (a..b).find(|&k| self.pares[k].codigo == 5) {
-            self.camada_por_handle
-                .insert(maiusculas(self.pares[k].valor), nome_final.clone());
-        }
+        // Monta a camada à parte e só a põe no documento no fim: um valor ilegível (modo de
+        // recuperação) não deixa uma camada pela metade.
         let mut camada = self
             .doc
-            .camada(&nome_final)
+            .camada(nome)
             .cloned()
             .unwrap_or_else(|| Camada::nova(nome));
+        let nome_final = camada.nome.clone();
         camada.congelada = flags & 1 != 0;
         camada.travada = flags & 4 != 0;
         for k in a..b {
@@ -663,8 +661,13 @@ impl<'a> Leitor<'a> {
                 _ => {}
             }
         }
-        if let Some(c) = self.doc.camada_mut(&nome_final) {
-            *c = camada;
+        if let Some(k) = (a..b).find(|&k| self.pares[k].codigo == 5) {
+            self.camada_por_handle
+                .insert(maiusculas(self.pares[k].valor), nome_final.clone());
+        }
+        match self.doc.camada_mut(&nome_final) {
+            Some(c) => *c = camada,
+            None => self.doc.camadas.push(camada),
         }
         Ok(())
     }

@@ -2,15 +2,17 @@
 //!
 //! - Lê DXF de R12 a 2018 (`AC1009` a `AC1032`) em texto; DXF binário é recusado.
 //! - Grava sempre R2000 (`AC1015`) em ANSI_1252; caractere fora do 1252 vira `\U+XXXX`.
-//! - Entidades lidas e gravadas: LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, INSERT (com ATTRIB),
+//! - Entidades lidas e gravadas: LINE, LWPOLYLINE (e a POLYLINE 2D antiga, com VERTEX e SEQEND,
+//!   lida como polilinha leve), CIRCLE, ARC, TEXT, INSERT (com ATTRIB),
 //!   ATTDEF, MTEXT, HATCH (gravada sem associação; dados de ajuste de spline descartados),
 //!   DIMENSION, POINT, SOLID e VIEWPORT, mais as **guardadas** (ELLIPSE, SPLINE, 3DFACE, RAY,
 //!   XLINE e TRACE): o tipo e os grupos ficam como vieram, sem handles, dono, reatores e
 //!   dicionários, e são gravados com handle e dono novos ([`Forma2D::Guardada`]).
 //! - Não lidas, só contadas e avisadas (`Leitura::avisos`): as que não existem no R2000 ou que
 //!   dependem de outros objetos (MLEADER, IMAGE, 3DSOLID e outros sólidos ACIS, REGION, BODY,
-//!   LEADER, MLINE, TOLERANCE, WIPEOUT, OLE2FRAME, SHAPE, MESH, LIGHT, entidades de PDF e de
-//!   outras referências externas, proxies), a POLYLINE antiga com VERTEX e SEQEND, a VIEWPORT
+//!   LEADER, MLINE, TOLERANCE, WIPEOUT, OLE2FRAME, SHAPE, MESH, LIGHT, TABLE, HELIX, camadas de
+//!   fundo (UNDERLAY), entidades de PDF e de outras referências externas, proxies), a POLYLINE
+//!   3D, a malha e a com vértices de ajuste de curva ou de spline, a VIEWPORT
 //!   fora do espaço do papel e o espaço do papel dentro de bloco comum.
 //! - Feito a partir da referência pública do formato DXF e de arquivos gravados pelo AutoCAD
 //!   2020; nenhum código de terceiros.
@@ -90,6 +92,8 @@ pub enum ErroDxf {
     BordaDeHachuraDesconhecida { linha: usize, tipo: i32 },
     /// Número `NaN` ou infinito no documento: não cabe no DXF.
     NumeroNaoFinito,
+    /// O arquivo já existe e a gravação não foi autorizada a sobrescrever (`Sobrescrever::Nao`).
+    ArquivoExiste { caminho: String },
     /// Erro ao ler ou gravar o arquivo (só nas funções de caminho).
     Arquivo { caminho: String, motivo: String },
 }
@@ -134,6 +138,9 @@ impl fmt::Display for ErroDxf {
             ErroDxf::NumeroNaoFinito => {
                 f.write_str("Número inválido para gravar no DXF (NaN ou infinito).")
             }
+            ErroDxf::ArquivoExiste { caminho } => {
+                write!(f, "{caminho}: o arquivo já existe; não foi sobrescrito.")
+            }
             ErroDxf::Arquivo { caminho, motivo } => write!(f, "{caminho}: {motivo}"),
         }
     }
@@ -160,13 +167,36 @@ pub fn ler_dxf_de_arquivo_com(caminho: &Path, opcoes: &OpcoesLeitura) -> Result<
     ler_dxf_com(&bytes, opcoes)
 }
 
-/// Grava o documento em DXF R2000 no caminho dado: escreve num temporário na mesma pasta
-/// (`<caminho>.gravando`) e troca no fim, então uma falha no meio deixa o arquivo que já
-/// existia como estava. Devolve os avisos da gravação.
-pub fn gravar_dxf_em_arquivo(
+/// Se a gravação em arquivo pode trocar um arquivo que já existe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sobrescrever {
+    /// Recusa (`ErroDxf::ArquivoExiste`) se o caminho já existe.
+    Nao,
+    /// Troca o arquivo que existe.
+    Sim,
+}
+
+/// Grava o documento em DXF R2000 no caminho dado, **recusando um arquivo que já existe**
+/// (`ErroDxf::ArquivoExiste`, sem tocar nele) a menos que `sobrescrever` seja
+/// [`Sobrescrever::Sim`]. A gravação é atômica no caso simples: escreve num temporário na mesma
+/// pasta (`<caminho>.gravando`) e troca no fim (`rename`), então uma falha no meio deixa o
+/// arquivo que já existia como estava. Devolve os avisos da gravação.
+///
+/// O conceito de "arquivo aberto" (gravar por cima do arquivo que o editor tem aberto é o
+/// "salvar" normal; por cima de outro é o "salvar como" que precisa de confirmação) é do
+/// editor: ele passa `Sim` para o primeiro caso e `Nao`, ou `Sim` depois da confirmação do
+/// usuário, para o segundo. Entre a conferência e a troca outro programa pode criar o arquivo;
+/// o `rename` então o troca (a janela é de microssegundos).
+pub fn gravar_dxf_arquivo(
     documento: &Documento2D,
     caminho: &Path,
+    sobrescrever: Sobrescrever,
 ) -> Result<Vec<String>, ErroDxf> {
+    if sobrescrever == Sobrescrever::Nao && caminho.exists() {
+        return Err(ErroDxf::ArquivoExiste {
+            caminho: caminho.display().to_string(),
+        });
+    }
     let gravacao = gravar_dxf(documento)?;
     let mut temporario = caminho.as_os_str().to_owned();
     temporario.push(".gravando");
@@ -178,6 +208,15 @@ pub fn gravar_dxf_em_arquivo(
         return Err(erro_de_arquivo(caminho, &e));
     }
     Ok(gravacao.avisos)
+}
+
+/// Grava o documento em DXF R2000 no caminho dado, trocando o arquivo se ele existe (o mesmo
+/// que [`gravar_dxf_arquivo`] com [`Sobrescrever::Sim`]).
+pub fn gravar_dxf_em_arquivo(
+    documento: &Documento2D,
+    caminho: &Path,
+) -> Result<Vec<String>, ErroDxf> {
+    gravar_dxf_arquivo(documento, caminho, Sobrescrever::Sim)
 }
 
 /// Lê `entrada` e grava `saida` em R2000. Os avisos (leitura e gravação) vão para

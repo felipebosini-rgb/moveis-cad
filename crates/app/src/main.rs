@@ -28,7 +28,7 @@ use editor::{
     TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
 
 slint::include_modules!();
@@ -73,6 +73,10 @@ struct Estado {
     versao_da_previa: u64,
     /// A prévia precisa de um quadro novo.
     previa_suja: bool,
+    /// O modelo das linhas da árvore da tela de importação. Fica o mesmo enquanto a tela está
+    /// aberta: só as linhas que mudaram são atualizadas (trocar o modelo inteiro instancia de
+    /// novo todas as linhas da árvore, que não é virtualizada).
+    linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -595,6 +599,17 @@ fn mudar_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImpo
     app.window().request_redraw();
 }
 
+/// Aplica `f` à tela de importação aberta quando só a **câmera** da prévia muda (roda do mouse,
+/// reenquadrar): nada do que a tela espelha (árvore, detalhe, tamanho) muda, então só a prévia
+/// é redesenhada.
+fn mudar_camera_da_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImportacao)) {
+    if let Some(tela) = e.importacao.as_mut() {
+        f(tela);
+    }
+    e.previa_suja = true;
+    app.window().request_redraw();
+}
+
 /// Fecha a tela de importação sem pôr nada no projeto.
 fn cancelar_importacao(app: &Janela, e: &mut Estado) {
     fechar_importacao(app, e);
@@ -602,6 +617,7 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
     e.importacao = None;
+    e.linhas_importacao = None;
     e.versao_da_previa = 0;
     espelhar_importacao(app, e, "");
     // O teclado volta para a vista 3D (a tela tinha o foco).
@@ -627,6 +643,16 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
     }
 }
 
+/// A lista da interface já tem exatamente estes textos (para não trocar o modelo, e com ele
+/// recriar os itens, quando nada mudou).
+fn mesma_lista(modelo: &ModelRc<SharedString>, textos: &[SharedString]) -> bool {
+    modelo.row_count() == textos.len()
+        && textos
+            .iter()
+            .enumerate()
+            .all(|(i, t)| modelo.row_data(i).as_ref() == Some(t))
+}
+
 /// Espelha a tela de importação (ou o fato de não haver nenhuma) na interface. `erro` é o
 /// texto de uma recusa da confirmação, vazio quando não há.
 fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
@@ -637,6 +663,7 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         ui.set_previa_textura(slint::Image::default());
         ui.set_linhas(ModelRc::default());
         ui.set_avisos(ModelRc::default());
+        e.linhas_importacao = None;
         return;
     };
     ui.set_aberta(true);
@@ -658,17 +685,36 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
             so_grupo: l.so_grupo,
         })
         .collect();
-    ui.set_linhas(ModelRc::new(VecModel::from(linhas)));
+    match &e.linhas_importacao {
+        // Mesma quantidade de linhas: atualiza só as que mudaram (marcar, selecionar).
+        Some(modelo) if modelo.row_count() == linhas.len() => {
+            for (i, linha) in linhas.into_iter().enumerate() {
+                if modelo.row_data(i).as_ref() != Some(&linha) {
+                    modelo.set_row_data(i, linha);
+                }
+            }
+        }
+        // Tela nova ou estrutura nova (outra unidade): um modelo novo.
+        _ => {
+            let modelo = Rc::new(VecModel::from(linhas));
+            ui.set_linhas(ModelRc::from(Rc::clone(&modelo)));
+            e.linhas_importacao = Some(modelo);
+        }
+    }
     ui.set_linha_selecionada(tela.selecionada().map_or(-1, |i| i as i32));
     ui.set_pedidos_de_rolagem(tela.pedidos_de_rolagem());
     let avisos: Vec<SharedString> = tela.avisos().iter().map(|a| a.as_str().into()).collect();
-    ui.set_avisos(ModelRc::new(VecModel::from(avisos)));
+    if !mesma_lista(&ui.get_avisos(), &avisos) {
+        ui.set_avisos(ModelRc::new(VecModel::from(avisos)));
+    }
     ui.set_pode_trocar_unidade(tela.importacao().pode_trocar_unidade());
     let unidades: Vec<SharedString> = TelaDeImportacao::nomes_das_unidades()
         .into_iter()
         .map(Into::into)
         .collect();
-    ui.set_unidades(ModelRc::new(VecModel::from(unidades)));
+    if !mesma_lista(&ui.get_unidades(), &unidades) {
+        ui.set_unidades(ModelRc::new(VecModel::from(unidades)));
+    }
     ui.set_unidade(tela.indice_da_unidade().map_or(-1, |i| i as i32));
     ui.set_unidade_texto(tela.texto_da_unidade_informada().into());
     ui.set_tamanho_total(tela.importacao().tamanho_total_texto().into());
@@ -737,7 +783,7 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
         &camera,
         &OpcoesDesenho {
             modo: ModoVista::SombreadoComArestas,
-            selecionados: &selecionados,
+            selecionados,
             anotacoes: tela.anotacoes(),
             fundo: FUNDO_MAQUETE,
         },
@@ -809,11 +855,11 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         confirmar_importacao(&app, e);
     });
     ligar_imp!(on_reenquadrar, |app, e| {
-        mudar_importacao(&app, e, TelaDeImportacao::reenquadrar);
+        mudar_camera_da_importacao(&app, e, TelaDeImportacao::reenquadrar);
     });
     ligar_imp!(on_roda, |app, e, delta| {
         let passos = (f64::from(delta) / PIXELS_POR_PASSO).clamp(-5.0, 5.0);
-        mudar_importacao(&app, e, |t| t.rolar(passos));
+        mudar_camera_da_importacao(&app, e, |t| t.rolar(passos));
     });
     ligar_imp!(on_ponteiro, |app, e, _botao, tipo, x, y| {
         let (x, y) = (f64::from(x), f64::from(y));
@@ -887,6 +933,7 @@ fn main() {
         render_previa: None,
         versao_da_previa: 0,
         previa_suja: false,
+        linhas_importacao: None,
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),

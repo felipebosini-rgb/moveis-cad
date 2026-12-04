@@ -669,6 +669,37 @@ fn gltf_diz_a_unidade_e_nao_se_troca() {
     assert_eq!(i.sugestoes()[0].veio, Veio::Indiferente);
 }
 
+/// R1: o tamanho total (que a tela pede a cada evento) é calculado uma vez por leitura, e não
+/// refaz a malha do modelo a cada chamada.
+#[test]
+fn o_tamanho_total_e_calculado_uma_vez_por_leitura() {
+    let mut obj = Obj::novo();
+    for k in 0..300 {
+        obj = obj.objeto(&format!("P{k}")).caixa(
+            [f64::from(k) * 700.0, 0.0, 0.0],
+            600.0,
+            400.0,
+            18.0,
+        );
+    }
+    let mut s = Sessao::nova();
+    let mut i = preparar(&mut s, &obj);
+    let t0 = std::time::Instant::now();
+    for _ in 0..1000 {
+        std::hint::black_box(i.tamanho_total_texto());
+    }
+    let mil_chamadas = t0.elapsed();
+    println!("R1 (debug): 300 nós, 1000 chamadas de tamanho_total_texto: {mil_chamadas:?}");
+    assert!(
+        mil_chamadas.as_millis() < 100,
+        "1000 chamadas levaram {mil_chamadas:?}: o tamanho está sendo refeito a cada chamada"
+    );
+    assert_eq!(i.tamanho_total_texto(), "209,90 m × 0,02 m × 0,40 m");
+    // Trocar a unidade refaz o cálculo (uma vez).
+    i.definir_unidade(10.0).unwrap();
+    assert_eq!(i.tamanho_total_texto(), "2099,00 m × 0,18 m × 4,00 m");
+}
+
 // ---------------------------------------------------------------- unidade: quem pode trocar
 
 /// Um Collada com um painel de 0,6 × 0,4 × 0,018 (metros), com o `asset` dado.

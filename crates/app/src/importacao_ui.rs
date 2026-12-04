@@ -98,7 +98,14 @@ pub struct TelaDeImportacao {
     /// Muda a cada vez que a cena da prévia é refeita (troca de unidade).
     versao_da_cena: u64,
     linhas: Vec<LinhaDaArvore>,
+    /// Para cada nó da cena, os ids da prévia das partes dele (com o corpo de cada uma).
+    ids_por_no: Vec<Vec<(Option<usize>, u32)>>,
+    /// Para cada nó da cena, a linha da árvore dele (`corpo: None`).
+    linha_do_no: Vec<Option<usize>>,
     selecionada: Option<usize>,
+    /// Os ids da prévia a destacar para a linha selecionada: calculados quando a seleção ou a
+    /// cena mudam, e não a cada quadro.
+    destacados: Vec<u32>,
     como: ComoEntra,
     azimute: f64,
     elevacao: f64,
@@ -117,7 +124,10 @@ impl TelaDeImportacao {
             partes: Vec::new(),
             versao_da_cena: 0,
             linhas: Vec::new(),
+            ids_por_no: Vec::new(),
+            linha_do_no: Vec::new(),
             selecionada: None,
+            destacados: Vec::new(),
             como: ComoEntra::Decoracao,
             azimute: AZIMUTE_ISOMETRICO,
             elevacao: elevacao_isometrica(),
@@ -133,6 +143,7 @@ impl TelaDeImportacao {
             .iter()
             .position(|l| l.sugestao.is_some())
             .or_else(|| tela.linhas.iter().position(|l| l.tem_malha));
+        tela.recalcular_destacados();
         tela.refazer_anotacoes();
         tela
     }
@@ -143,6 +154,22 @@ impl TelaDeImportacao {
         self.partes = previa.partes;
         self.versao_da_cena += 1;
         self.linhas = self.importacao.linhas();
+        // Índices por nó, para o destaque não varrer tudo a cada seleção.
+        let nos = self.importacao.cena().nos.len();
+        self.ids_por_no = vec![Vec::new(); nos];
+        for (i, p) in self.partes.iter().enumerate() {
+            if let Some(ids) = self.ids_por_no.get_mut(p.no) {
+                ids.push((p.corpo, i as u32 + 1));
+            }
+        }
+        self.linha_do_no = vec![None; nos];
+        for (i, l) in self.linhas.iter().enumerate() {
+            if l.parte.corpo.is_none()
+                && let Some(linha) = self.linha_do_no.get_mut(l.parte.no)
+            {
+                *linha = Some(i);
+            }
+        }
     }
 
     fn refazer_anotacoes(&mut self) {
@@ -346,6 +373,7 @@ impl TelaDeImportacao {
     pub fn selecionar(&mut self, linha: usize) {
         if linha < self.linhas.len() {
             self.selecionada = Some(linha);
+            self.recalcular_destacados();
         }
     }
 
@@ -357,6 +385,7 @@ impl TelaDeImportacao {
         };
         self.selecionada = Some(i);
         self.pedidos_de_rolagem += 1;
+        self.recalcular_destacados();
         true
     }
 
@@ -443,6 +472,7 @@ impl TelaDeImportacao {
                     .position(|l| l.parte == ParteDaMalha { no, corpo: None })
             })
             .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
+        self.recalcular_destacados();
         self.refazer_anotacoes();
         // O tamanho mudou: o enquadramento vale de novo.
         self.zoom = 1.0;
@@ -457,46 +487,51 @@ impl TelaDeImportacao {
     // ------------------------------------------------------------ prévia 3D
 
     /// Os ids da cena da prévia que devem ficar destacados: os da linha selecionada e, se é
-    /// um nó, os dos nós de baixo dele.
-    pub fn ids_destacados(&self) -> Vec<u32> {
+    /// um nó, os dos nós de baixo dele. Já calculados (ver [`Self::recalcular_destacados`]):
+    /// chamar a cada quadro não custa nada.
+    pub fn ids_destacados(&self) -> &[u32] {
+        &self.destacados
+    }
+
+    /// Refaz os ids destacados para a seleção e a cena de agora. Custa o tamanho da subárvore
+    /// selecionada, e só roda quando a seleção ou a cena mudam.
+    fn recalcular_destacados(&mut self) {
+        self.destacados = self.calcular_destacados();
+    }
+
+    fn calcular_destacados(&self) -> Vec<u32> {
         let Some(linha) = self.selecionada.and_then(|i| self.linhas.get(i)) else {
             return Vec::new();
         };
-        let mut nos = vec![linha.parte.no];
-        if linha.parte.corpo.is_none() {
-            // Desce pelos filhos (os nós vêm em pré-ordem; `filhos` são índices de nó).
-            let mut i = 0;
-            while i < nos.len() {
-                let no = nos[i];
-                if let Some(l) = self
-                    .linhas
-                    .iter()
-                    .find(|l| l.parte == (ParteDaMalha { no, corpo: None }))
-                {
-                    nos.extend(l.filhos.iter().copied());
-                }
-                i += 1;
-            }
-        }
-        let mut ids: Vec<u32> = if linha.parte.corpo.is_some() {
-            self.ids_da_parte(linha.parte)
-        } else {
-            nos.iter()
-                .flat_map(|&no| self.ids_da_parte(ParteDaMalha { no, corpo: None }))
+        let ids_do_no = |no: usize| self.ids_por_no.get(no).map_or(&[][..], Vec::as_slice);
+        let mut ids: Vec<u32> = if let Some(c) = linha.parte.corpo {
+            ids_do_no(linha.parte.no)
+                .iter()
+                .filter(|(corpo, _)| *corpo == Some(c))
+                .map(|(_, id)| *id)
                 .collect()
+        } else {
+            // Desce pelos filhos (`filhos` são índices de nó), uma vez por nó.
+            let mut visitado = vec![false; self.linha_do_no.len()];
+            let mut pilha = vec![linha.parte.no];
+            let mut ids = Vec::new();
+            while let Some(no) = pilha.pop() {
+                let Some(visto) = visitado.get_mut(no) else {
+                    continue;
+                };
+                if std::mem::replace(visto, true) {
+                    continue;
+                }
+                ids.extend(ids_do_no(no).iter().map(|(_, id)| *id));
+                if let Some(l) = self.linha_do_no.get(no).copied().flatten() {
+                    pilha.extend(self.linhas[l].filhos.iter().copied());
+                }
+            }
+            ids
         };
         ids.sort_unstable();
         ids.dedup();
         ids
-    }
-
-    fn ids_da_parte(&self, parte: ParteDaMalha) -> Vec<u32> {
-        self.partes
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.no == parte.no && (parte.corpo.is_none() || p.corpo == parte.corpo))
-            .map(|(i, _)| i as u32 + 1)
-            .collect()
     }
 
     /// A câmera da prévia (ortogonal) para uma imagem de proporção `aspecto`: o enquadramento
@@ -893,8 +928,8 @@ mod testes {
             tela.selecionar(linha);
             let mut nomes: Vec<String> = tela
                 .ids_destacados()
-                .into_iter()
-                .map(|id| nome_do_id(tela, id))
+                .iter()
+                .map(|&id| nome_do_id(tela, id))
                 .collect();
             nomes.sort();
             nomes
@@ -1062,6 +1097,59 @@ mod testes {
         assert!(
             importacao < dialogo,
             "o diálogo genérico precisa ser declarado depois (por cima) da tela de importação"
+        );
+    }
+
+    /// R1: um modelo com muitos nós. Destacar a raiz e pedir os ids a cada quadro da prévia não
+    /// pode custar nós² (a conta era refeita a cada quadro, inclusive a cada movimento do mouse).
+    #[test]
+    fn destacar_a_raiz_de_um_modelo_grande_e_calculado_uma_vez_e_nao_por_quadro() {
+        use std::time::Instant;
+        let n = 2000;
+        let filhos: Vec<String> = (1..=n).map(|k| k.to_string()).collect();
+        let mut nos = vec![format!(
+            r#"{{"name":"Raiz","children":[{}]}}"#,
+            filhos.join(",")
+        )];
+        for k in 0..n {
+            nos.push(format!(
+                r#"{{"name":"P{k}","mesh":0,"translation":[{},0,0]}}"#,
+                f64::from(k) * 0.7
+            ));
+        }
+        let mut sessao = Sessao::nova();
+        let bytes = glb(&format!("[{}]", nos.join(",")), "[0]");
+        let importacao = sessao
+            .preparar_importacao(&bytes, "grande.glb", &RecursosEmMemoria::novo())
+            .unwrap();
+        let mut tela = TelaDeImportacao::nova(importacao);
+        let raiz = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Raiz")
+            .unwrap();
+        let t0 = Instant::now();
+        tela.selecionar(raiz);
+        let selecionar = t0.elapsed();
+        assert_eq!(tela.ids_destacados().len(), n as usize);
+        // Os ids de uma peça só continuam certos depois de voltar da raiz.
+        tela.selecionar(raiz + 1);
+        assert_eq!(tela.ids_destacados().len(), 1);
+        tela.selecionar(raiz);
+        // 1000 "quadros": é só ler o que já está calculado.
+        let t1 = Instant::now();
+        let mut total = 0;
+        for _ in 0..1000 {
+            total += std::hint::black_box(tela.ids_destacados()).len();
+        }
+        let quadros = t1.elapsed();
+        assert_eq!(total, 1000 * n as usize);
+        println!(
+            "R1 (debug): {n} filhos: selecionar a raiz {selecionar:?}; 1000 quadros {quadros:?}"
+        );
+        assert!(
+            quadros.as_millis() < 100,
+            "1000 quadros levaram {quadros:?}: o destaque está sendo refeito por quadro"
         );
     }
 

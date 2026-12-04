@@ -10,7 +10,7 @@ use modelo::{
     Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
     ParteDaMalha, Recurso, Transformacao,
 };
-use vista3d::{ChaveCena, caixa_da_decoracao};
+use vista3d::ChaveCena;
 
 use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
 use crate::importacao::{
@@ -213,7 +213,7 @@ impl Sessao {
         // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
         // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
         let obra = self.cena().caixa();
-        let modelo_caixa = caixa_da_decoracao(cena);
+        let modelo_caixa = importacao.caixa_do_modelo();
         let posicao = if modelo_caixa.e_vazia() {
             Transformacao::identidade()
         } else if obra.e_vazia() {

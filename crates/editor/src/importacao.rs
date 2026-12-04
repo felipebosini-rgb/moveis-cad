@@ -34,7 +34,7 @@ use importador::{Cena, Formato, Opcoes, ler_bytes};
 use modelo::{Id, Material, Medida, ParteDaMalha, TipoMaterial, Transformacao, Tx, Veio};
 use vista3d::matematica::{V3, cruz, dot, escalar, normalizar, subtrair};
 use vista3d::{
-    CenaVista, Linha3d, ReferenciaObjeto, caixa_da_decoracao, partes_da_importada,
+    Caixa3, CenaVista, Linha3d, ReferenciaObjeto, caixa_da_decoracao, partes_da_importada,
     rotacao_do_eixo_para_cima,
 };
 
@@ -213,6 +213,10 @@ pub struct Importacao {
     formato: Formato,
     cena: Cena,
     limites: LimitesDeEspessura,
+    /// A caixa do modelo no mundo, calculada uma vez por leitura (em `nova` e a cada troca de
+    /// unidade): refazê-la custa uma malha inteira (soldagem e arestas), e a tela a consulta a
+    /// cada evento.
+    caixa: Caixa3,
     sugestoes: Vec<Sugestao>,
     escolhas: BTreeMap<IdentidadeDaParte, Escolha>,
     /// Avisos da última troca de unidade sobre escolhas que não puderam ser mantidas.
@@ -228,12 +232,14 @@ impl Importacao {
         limites: LimitesDeEspessura,
     ) -> Self {
         let sugestoes = criar_sugestoes(&cena, limites);
+        let caixa = caixa_da_decoracao(&cena);
         Importacao {
             arquivos,
             nome,
             formato,
             cena,
             limites,
+            caixa,
             sugestoes,
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
@@ -342,6 +348,13 @@ impl Importacao {
     pub fn linhas(&self) -> Vec<LinhaDaArvore> {
         let mut profundidades = vec![0usize; self.cena.nos.len()];
         let mut linhas = Vec::new();
+        // Parte → índice da sugestão, de uma vez (procurar linha a linha seria quadrático).
+        let indices: BTreeMap<ParteDaMalha, usize> = self
+            .sugestoes
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (s.alvo, k))
+            .collect();
         for (i, no) in self.cena.nos.iter().enumerate() {
             // Os nós vêm em pré-ordem: o pai já tem a profundidade.
             let profundidade = no.pai.map_or(0, |p| profundidades[p] + 1);
@@ -356,7 +369,7 @@ impl Importacao {
                 filhos: no.filhos.clone(),
                 tem_malha: malha.is_some(),
                 triangulos: malha.map_or(0, |m| m.triangulos.len()),
-                sugestao: self.indice_da_sugestao(parte),
+                sugestao: indices.get(&parte).copied(),
             });
             if com_corpos {
                 for (c, corpo) in no.corpos.iter().enumerate() {
@@ -371,16 +384,12 @@ impl Importacao {
                         filhos: Vec::new(),
                         tem_malha: true,
                         triangulos: corpo.triangulos.len(),
-                        sugestao: self.indice_da_sugestao(parte),
+                        sugestao: indices.get(&parte).copied(),
                     });
                 }
             }
         }
         linhas
-    }
-
-    fn indice_da_sugestao(&self, alvo: ParteDaMalha) -> Option<usize> {
-        self.sugestoes.iter().position(|s| s.alvo == alvo)
     }
 
     // ------------------------------------------------------------ unidade e tamanho
@@ -451,6 +460,7 @@ impl Importacao {
             .map_err(ErroImportar::Arquivo)?;
         let antiga = std::mem::replace(&mut self.cena, cena);
         self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
+        self.caixa = caixa_da_decoracao(&self.cena);
         self.sugestoes = criar_sugestoes(&self.cena, self.limites);
         self.reaplicar_escolhas();
         Ok(())
@@ -459,8 +469,13 @@ impl Importacao {
     /// Largura (x), profundidade (y) e altura (z) da caixa do modelo no mundo, em mm. `None`
     /// se o modelo não tem triângulos.
     pub fn tamanho_total_mm(&self) -> Option<[f64; 3]> {
-        let caixa = caixa_da_decoracao(&self.cena);
-        (!caixa.e_vazia()).then(|| subtrair(caixa.max, caixa.min))
+        (!self.caixa.e_vazia()).then(|| subtrair(self.caixa.max, self.caixa.min))
+    }
+
+    /// A caixa do modelo no mundo (mm, Z para cima, posição identidade), guardada desde a
+    /// leitura: serve para assentar a decoração e para o tamanho total, sem refazer a malha.
+    pub fn caixa_do_modelo(&self) -> Caixa3 {
+        self.caixa
     }
 
     /// O tamanho total em texto: "2,40 m × 0,60 m × 0,90 m" (largura × profundidade ×

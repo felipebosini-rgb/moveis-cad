@@ -333,6 +333,11 @@ impl Sessao {
         self
     }
 
+    /// Troca a configuração do usuário (por exemplo, ao abrir outro projeto na mesma janela).
+    pub fn definir_configuracao(&mut self, configuracao: Configuracao) {
+        self.configuracao = configuracao;
+    }
+
     /// Troca o esquema de mouse e devolve a configuração para o programa gravar.
     pub fn escolher_esquema(&mut self, esquema: EsquemaMouse) -> &Configuracao {
         self.configuracao.escolher_esquema(esquema);

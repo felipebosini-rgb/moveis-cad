@@ -58,9 +58,11 @@ pub struct LinhaChapa {
     pub largura_mm: f64,
     /// Nome do material das chapas da linha.
     pub material: String,
-    /// A chapa tem veio definido (o comprimento da linha é o lado do veio). Com veio definido,
-    /// uma chapa de veio na largura entra com as medidas trocadas, para o veio ser sempre o do
-    /// comprimento.
+    /// A chapa tem veio definido. **Convenção:** com veio, o comprimento da linha é sempre o
+    /// lado do veio (a primeira medida de "C × L"), mesmo quando é o menor; uma chapa de veio
+    /// na largura entra com as medidas trocadas e soma com a mesma peça de veio no comprimento.
+    /// Sem veio (indiferente), o comprimento é o maior lado. O rótulo só traz "com veio" quando
+    /// existe a mesma linha sem veio.
     pub com_veio: bool,
     /// Outra linha tem o mesmo nome e corte em material diferente: o rótulo traz o material.
     pub mostrar_material: bool,

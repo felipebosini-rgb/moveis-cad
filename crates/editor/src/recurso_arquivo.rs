@@ -100,6 +100,19 @@ pub fn empacotar(
     saida
 }
 
+/// O tamanho de [`empacotar`] sem montar o pacote (para medir sem copiar os bytes).
+pub fn tamanho_empacotado(
+    nome_principal: &str,
+    principal: &[u8],
+    externos: &BTreeMap<String, Vec<u8>>,
+) -> u64 {
+    // Assinatura, quantidade de partes e, por parte: tamanho do nome, nome, tamanho do
+    // conteúdo e conteúdo.
+    let parte = |nome: &str, bytes: &[u8]| (4 + nome.len() + 8 + bytes.len()) as u64;
+    let externos: u64 = externos.iter().map(|(n, b)| parte(n, b)).sum();
+    (ASSINATURA.len() + 4) as u64 + parte(nome_principal, principal) + externos
+}
+
 /// O que um pacote contém: o nome e o conteúdo do principal e os externos por nome.
 pub type Desempacotado = (String, Vec<u8>, BTreeMap<String, Vec<u8>>);
 
@@ -187,6 +200,16 @@ mod testes {
             hash_sha256(&a),
             hash_sha256(&empacotar("casa.gltf", b"{}", &outros))
         );
+    }
+
+    #[test]
+    fn tamanho_empacotado_e_o_do_pacote() {
+        for fora in [BTreeMap::new(), externos()] {
+            assert_eq!(
+                tamanho_empacotado("casa.gltf", b"{}", &fora),
+                empacotar("casa.gltf", b"{}", &fora).len() as u64
+            );
+        }
     }
 
     #[test]

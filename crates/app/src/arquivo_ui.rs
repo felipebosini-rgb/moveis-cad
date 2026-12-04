@@ -17,7 +17,8 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::projeto_aberto::{
     Aberta, ErroAoSalvar, Evento, FalhaRecuperacao, ProjetoAberto, data_da_recuperacao,
-    pode_assumir, texto_da_data, texto_de_quem, texto_do_aviso, texto_do_dono, texto_ha,
+    pode_assumir, quantos, recuperacoes_sem_arquivo_esperando, texto_da_data, texto_de_quem,
+    texto_do_aviso, texto_do_dono, texto_ha,
 };
 use crate::{Estado, Janela};
 
@@ -350,6 +351,8 @@ pub fn substituir(
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
     novo.sessao
         .definir_modo_vista(e.projeto.sessao.modo_vista());
+    // Uma perda de trava guardada era do projeto que está saindo.
+    e.trava_perdida_pendente = None;
     let mut antigo = std::mem::replace(&mut e.projeto, novo);
     if let Err(erro) = antigo.encerrar(descartar) {
         textos.push(format!(
@@ -433,10 +436,10 @@ fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
-            e.projeto.sessao.definir_mensagem("Projeto salvo.");
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
+            e.projeto.sessao.definir_mensagem("Projeto salvo.");
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -455,12 +458,12 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
-            e.projeto
-                .sessao
-                .definir_mensagem(format!("Projeto salvo em {}.", destino.display()));
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Projeto salvo em {}.", destino.display()));
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -500,16 +503,36 @@ fn decoracoes_que_ficaram_de_fora(app: &Janela, e: &mut Estado) -> bool {
     }
     let d = dialogo_mensagem(
         "O projeto foi salvo sem uma decoração",
-        &format!(
-            "{}. O resto do projeto foi gravado, mas essa decoração ficou de fora e o projeto continua com alterações não salvas. Desfaça a importação ou use Salvar como… em um lugar que aceite.",
-            problemas.join(" · ")
-        ),
+        &texto_das_decoracoes_de_fora(&problemas),
         "",
     );
-    e.faixa = problemas.join(" ");
+    let resumo = format!(
+        "Projeto salvo sem {}.",
+        quantos(problemas.len(), "decoração", "decorações")
+    );
+    e.projeto.sessao.definir_mensagem(resumo);
+    if !e.faixa.is_empty() {
+        e.faixa.push(' ');
+    }
+    e.faixa.push_str(&problemas.join(" "));
     crate::redesenhar(app, e);
     abrir_dialogo(app, e, d);
     true
+}
+
+/// O texto do diálogo "salvo sem uma decoração". A saída que funciona é salvar, fechar e abrir
+/// o projeto de novo (o arquivo solta o que reteve) e importar a decoração outra vez; "Salvar
+/// como" em outro lugar não ajuda, porque o limite não é do lugar.
+fn texto_das_decoracoes_de_fora(problemas: &[String]) -> String {
+    format!(
+        "{}. O resto do projeto foi gravado, mas {} ficou de fora e o projeto continua com alterações não salvas. Para levá-la ao arquivo: salve o projeto, feche-o, abra-o de novo e importe a decoração outra vez.",
+        problemas.join(" · "),
+        if problemas.len() == 1 {
+            "essa decoração"
+        } else {
+            "essas decorações"
+        }
+    )
 }
 
 fn mostrar_erro_ao_salvar(
@@ -705,7 +728,21 @@ pub fn iniciar_recuperacoes(app: &Janela, e: &mut Estado) {
     // Com um projeto alterado na janela (o que acabou de ser recuperado, por exemplo), recuperar
     // o próximo o fecharia sem perguntar e a recuperação dele ficaria no disco, para ser
     // oferecida de novo sem fim. A cadeia para aqui: as que sobram vêm na próxima abertura.
-    if e.dialogo.is_some() || e.projeto.alterado() {
+    if e.dialogo.is_some() {
+        return;
+    }
+    if e.projeto.alterado() {
+        let esperando = recuperacoes_sem_arquivo_esperando(&e.cfg);
+        if esperando > 0 {
+            if !e.faixa.is_empty() {
+                e.faixa.push(' ');
+            }
+            e.faixa.push_str(&format!(
+                "Há mais {} de projetos que não foram salvos esperando; {} na próxima abertura do programa.",
+                quantos(esperando, "recuperação", "recuperações"),
+                if esperando == 1 { "ela será oferecida" } else { "elas serão oferecidas" }
+            ));
+        }
         return;
     }
     if let Some(pendente) = crate::projeto_aberto::proxima_recuperacao_sem_arquivo(&e.cfg) {
@@ -723,6 +760,10 @@ pub fn tique(app: &Janela, e: &mut Estado) {
     let mut eventos = e.projeto.drenar();
     eventos.extend(e.projeto.tomar_eventos());
     tratar_eventos(app, e, eventos);
+    if !e.projeto.trava_perdida() {
+        // A perda guardada era do arquivo anterior (um "salvar como" deu trava nova).
+        e.trava_perdida_pendente = None;
+    }
     if e.dialogo.is_none()
         && let Some(dono) = e.trava_perdida_pendente.take()
     {
@@ -1043,6 +1084,24 @@ mod testes {
         assert_eq!(
             com_extensao(PathBuf::from("/tmp/obra.outra")),
             PathBuf::from("/tmp/obra.outra")
+        );
+    }
+
+    #[test]
+    fn o_dialogo_de_decoracao_de_fora_diz_a_saida_que_funciona_e_nao_manda_salvar_como() {
+        let um = texto_das_decoracoes_de_fora(&["a decoração g2.obj não foi guardada".to_string()]);
+        assert!(
+            um.contains("salve o projeto, feche-o, abra-o de novo e importe"),
+            "{um}"
+        );
+        assert!(
+            um.contains("essa decoração") && !um.contains("Salvar como"),
+            "{um}"
+        );
+        let dois = texto_das_decoracoes_de_fora(&["a".into(), "b".into()]);
+        assert!(
+            dois.contains("essas decorações") && !dois.contains("Salvar como"),
+            "{dois}"
         );
     }
 

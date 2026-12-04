@@ -28,7 +28,9 @@ use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
-use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, hash_sha256};
+use crate::recurso_arquivo::{
+    EXTENSAO_PACOTE, desempacotar, empacotar, hash_sha256, tamanho_empacotado,
+};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
     selecionar_por_caixa,
@@ -83,6 +85,9 @@ pub enum ErroImportar {
         tamanho: u64,
         presente: u64,
         limite: u64,
+        /// Quanto de `presente` é de decorações importadas e desfeitas que o arquivo ainda
+        /// retém (só saem ao salvar, fechar e abrir o projeto de novo).
+        retidas_sem_uso: u64,
     },
 }
 
@@ -124,13 +129,24 @@ impl std::fmt::Display for ErroImportar {
                 tamanho,
                 presente,
                 limite,
-            } => write!(
-                f,
-                "{nome} ({}) não cabe no arquivo do projeto: as decorações que ele já tem somam {} e o limite é {}.",
-                mib(*tamanho),
-                mib(*presente),
-                mib(*limite)
-            ),
+                retidas_sem_uso,
+            } => {
+                write!(
+                    f,
+                    "{nome} ({}) não cabe no arquivo do projeto: as decorações que ele já tem somam {} e o limite é {}.",
+                    mib(*tamanho),
+                    mib(*presente),
+                    mib(*limite)
+                )?;
+                if *retidas_sem_uso > 0 {
+                    write!(
+                        f,
+                        " {} são de decorações importadas e desfeitas, que só saem da memória do arquivo quando você salva, fecha e abre o projeto de novo.",
+                        mib(*retidas_sem_uso)
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -200,6 +216,15 @@ impl ArquivosDoRecurso {
         }
     }
 
+    /// O tamanho de [`conteudo_no_arquivo`](Self::conteudo_no_arquivo), sem montá-lo.
+    pub fn tamanho_no_arquivo(&self) -> u64 {
+        if self.externos.is_empty() {
+            self.principal.len() as u64
+        } else {
+            tamanho_empacotado(&self.nome_arquivo, &self.principal, &self.externos)
+        }
+    }
+
     /// O conteúdo do recurso no pacote `arquivo` (o hash do recurso é o SHA-256 dele).
     pub fn conteudo_no_arquivo(&self) -> Cow<'_, [u8]> {
         if self.externos.is_empty() {
@@ -265,6 +290,8 @@ pub struct Sessao {
     versao_salva: u64,
     somente_leitura: bool,
     limites_de_decoracao: Option<LimitesDeDecoracao>,
+    /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
+    retidos_no_arquivo: BTreeMap<String, u64>,
 }
 
 impl Sessao {
@@ -294,6 +321,7 @@ impl Sessao {
             versao_salva: 0,
             somente_leitura: false,
             limites_de_decoracao: None,
+            retidos_no_arquivo: BTreeMap::new(),
         };
         s.enquadrar_tudo();
         s
@@ -1019,9 +1047,15 @@ impl Sessao {
         self.limites_de_decoracao = limites;
     }
 
+    /// Diz à sessão quanto o arquivo retém de cada recurso (por hash): o `Documento` guarda na
+    /// memória tudo o que recebeu, inclusive importações desfeitas, e conta isso no total.
+    pub fn definir_retidos_no_arquivo(&mut self, retidos: BTreeMap<String, u64>) {
+        self.retidos_no_arquivo = retidos;
+    }
+
     /// O conteúdo gravado de uma decoração nova (`tamanho` bytes) cabe no arquivo? A soma conta
-    /// só as decorações que a tabela `recursos` do projeto cita agora (as importações desfeitas
-    /// não pesam).
+    /// as decorações que a tabela `recursos` do projeto cita agora e as que o arquivo retém
+    /// ([`Sessao::definir_retidos_no_arquivo`]), cada hash uma vez.
     fn conferir_limites_de_decoracao(&self, nome: &str, tamanho: u64) -> Result<(), ErroImportar> {
         let Some(limites) = self.limites_de_decoracao else {
             return Ok(());
@@ -1033,19 +1067,38 @@ impl Sessao {
                 limite: limites.por_decoracao,
             });
         }
-        let presente: u64 = self
+        let citados: std::collections::BTreeSet<&str> = self
             .projeto
             .recursos()
             .iter()
-            .filter_map(|(_, r)| self.arquivos.get(&r.hash))
-            .map(|a| a.conteudo_no_arquivo().len() as u64)
+            .map(|(_, r)| r.hash.as_str())
+            .collect();
+        let tamanho_de = |hash: &str| {
+            self.retidos_no_arquivo
+                .get(hash)
+                .copied()
+                .or_else(|| {
+                    self.arquivos
+                        .get(hash)
+                        .map(ArquivosDoRecurso::tamanho_no_arquivo)
+                })
+                .unwrap_or(0)
+        };
+        let em_uso: u64 = citados.iter().map(|h| tamanho_de(h)).sum();
+        let retidas_sem_uso: u64 = self
+            .retidos_no_arquivo
+            .iter()
+            .filter(|(h, _)| !citados.contains(h.as_str()))
+            .map(|(_, n)| *n)
             .sum();
+        let presente = em_uso.saturating_add(retidas_sem_uso);
         if presente.saturating_add(tamanho) > limites.total {
             return Err(ErroImportar::DecoracoesPassamDoTotal {
                 nome: nome.to_string(),
                 tamanho,
                 presente,
                 limite: limites.total,
+                retidas_sem_uso,
             });
         }
         Ok(())

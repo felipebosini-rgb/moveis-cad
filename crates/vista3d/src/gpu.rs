@@ -35,12 +35,12 @@ use crate::maquete::{
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
 };
 use crate::matematica::{V3, normalizar, para_f32};
-use crate::realista::render::{ContextoRealista, RenderRealista};
-use crate::realista::{MemoriaRealista, OpcoesRealista};
 use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
     origem_precisa_mudar,
 };
+use crate::realista::render::{ContextoRealista, RenderRealista};
+use crate::realista::{MemoriaRealista, OpcoesRealista};
 
 /// Formato da textura de cor (a que o Slint mostra). `Unorm` e não `UnormSrgb`: o shader
 /// grava os valores já codificados em sRGB, e o Slint mostra a textura sem converter (com
@@ -789,7 +789,11 @@ impl Renderizador {
         if em_realista {
             let padrao = OpcoesRealista::default();
             let o = opcoes.realista.unwrap_or(&padrao);
-            let caixa = self.cena.as_ref().map(|c| c.caixa()).unwrap_or(crate::matematica::Caixa3::VAZIA);
+            let caixa = self
+                .cena
+                .as_ref()
+                .map(|c| c.caixa())
+                .unwrap_or(crate::matematica::Caixa3::VAZIA);
             let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
             if let Some(r) = self.realista.as_mut() {
                 r.desenhar(&ContextoRealista {

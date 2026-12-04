@@ -69,23 +69,25 @@ fn ler_args() -> Args {
 
 fn main() {
     let args = ler_args();
-    let instancia = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instancia =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let preferencia = match args.adaptador.as_str() {
         "alto" => wgpu::PowerPreference::HighPerformance,
         "baixo" => wgpu::PowerPreference::LowPower,
         _ => wgpu::PowerPreference::None,
     };
-    let adaptador = match pollster::block_on(instancia.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: preferencia,
-        force_fallback_adapter: args.adaptador == "software",
-        ..Default::default()
-    })) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("Sem adaptador wgpu: {e}");
-            std::process::exit(1);
-        }
-    };
+    let adaptador =
+        match pollster::block_on(instancia.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: preferencia,
+            force_fallback_adapter: args.adaptador == "software",
+            ..Default::default()
+        })) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("Sem adaptador wgpu: {e}");
+                std::process::exit(1);
+            }
+        };
     let info = adaptador.get_info();
     println!(
         "Adaptador: {} | tipo {:?} | backend {:?} | driver {} {}",
@@ -175,7 +177,13 @@ fn main() {
             "{} quadros parados: média {media:8.1} ms | mínimo {min:8.1} ms | máximo {max:8.1} ms",
             tempos.len()
         );
-        let estimada = memoria_estimada(args.largura, args.altura, &opcoes, triangulos, cena.aparencias.len());
+        let estimada = memoria_estimada(
+            args.largura,
+            args.altura,
+            &opcoes,
+            triangulos,
+            cena.aparencias.len(),
+        );
         let alocada = r.memoria_realista().unwrap_or_default();
         println!(
             "memória de GPU (recursos do Realista): estimada {:.1} MiB | alocada {:.1} MiB",
@@ -195,13 +203,23 @@ fn main() {
             std::fs::create_dir_all(pasta).expect("criar a pasta");
             let nome_arquivo = format!(
                 "{pasta}/cozinha-{}-{}-{:02}h{:02}.png",
-                if nome == "navegação" { "navegacao" } else { "final" },
+                if nome == "navegação" {
+                    "navegacao"
+                } else {
+                    "final"
+                },
                 args.ceu.rsplit('/').next().unwrap_or("ceu"),
                 args.hora.floor() as i32,
                 (args.hora.fract() * 60.0).round() as i32
             );
-            image::save_buffer(&nome_arquivo, &img.dados, img.largura, img.altura, image::ColorType::Rgba8)
-                .expect("gravar o PNG");
+            image::save_buffer(
+                &nome_arquivo,
+                &img.dados,
+                img.largura,
+                img.altura,
+                image::ColorType::Rgba8,
+            )
+            .expect("gravar o PNG");
             println!("PNG: {nome_arquivo}");
         }
     }

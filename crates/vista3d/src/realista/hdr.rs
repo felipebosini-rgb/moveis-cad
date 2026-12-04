@@ -35,7 +35,10 @@ impl ImagemHdr {
     pub fn pixel(&self, x: usize, y: usize) -> [f32; 3] {
         let x = x.min(self.largura.saturating_sub(1));
         let y = y.min(self.altura.saturating_sub(1));
-        self.pixels.get(y * self.largura + x).copied().unwrap_or([0.0; 3])
+        self.pixels
+            .get(y * self.largura + x)
+            .copied()
+            .unwrap_or([0.0; 3])
     }
 
     /// Amostra bilinear com repetição na horizontal (a imagem é equirretangular) e pinça na
@@ -50,7 +53,10 @@ impl ImagemHdr {
         let (tx, ty) = (fx - x0, fy - fy.floor());
         let ix = |x: f32| (x as i64).rem_euclid(self.largura as i64) as usize;
         let (xa, xb) = (ix(x0), ix(x0 + 1.0));
-        let (ya, yb) = (fy.floor() as usize, (fy.floor() as usize + 1).min(self.altura - 1));
+        let (ya, yb) = (
+            fy.floor() as usize,
+            (fy.floor() as usize + 1).min(self.altura - 1),
+        );
         let mut r = [0.0; 3];
         for (c, saida) in r.iter_mut().enumerate() {
             let topo = self.pixel(xa, ya)[c] * (1.0 - tx) + self.pixel(xb, ya)[c] * tx;
@@ -206,7 +212,11 @@ fn rgbe_para_float(p: [u8; 4]) -> [f32; 3] {
     }
     // Potência de dois exata (o expoente vai de -135 a 119).
     let f = 2.0f32.powi(i32::from(p[3]) - 136);
-    [f32::from(p[0]) * f, f32::from(p[1]) * f, f32::from(p[2]) * f]
+    [
+        f32::from(p[0]) * f,
+        f32::from(p[1]) * f,
+        f32::from(p[2]) * f,
+    ]
 }
 
 fn pegar<'a>(dados: &mut &'a [u8], n: usize) -> Result<&'a [u8], ErroHdr> {
@@ -310,8 +320,16 @@ mod testes {
         assert!((p[0] - 1.0).abs() < 1e-6 && (p[1] - 0.5).abs() < 1e-6 && p[2] == 0.0);
         assert_eq!(rgbe_para_float([200, 200, 200, 0]), [0.0; 3]);
         // Expoentes grandes e pequenos não estouram.
-        assert!(rgbe_para_float([255, 255, 255, 255]).iter().all(|v| v.is_finite()));
-        assert!(rgbe_para_float([255, 255, 255, 1]).iter().all(|v| *v >= 0.0));
+        assert!(
+            rgbe_para_float([255, 255, 255, 255])
+                .iter()
+                .all(|v| v.is_finite())
+        );
+        assert!(
+            rgbe_para_float([255, 255, 255, 1])
+                .iter()
+                .all(|v| *v >= 0.0)
+        );
         // Termina em 1,0 com e = 136 e mantissa 1.
         assert_eq!(rgbe_para_float([1, 1, 1, 136]), [1.0; 3]);
     }
@@ -357,17 +375,35 @@ mod testes {
     fn recusa_arquivos_ruins_sem_panico() {
         assert_eq!(ler_hdr(b""), Err(ErroHdr::AssinaturaInvalida));
         assert_eq!(ler_hdr(b"PNG..."), Err(ErroHdr::AssinaturaInvalida));
-        assert_eq!(ler_hdr(b"#?RADIANCE\nFORMAT=32-bit"), Err(ErroHdr::CabecalhoInvalido));
+        assert_eq!(
+            ler_hdr(b"#?RADIANCE\nFORMAT=32-bit"),
+            Err(ErroHdr::CabecalhoInvalido)
+        );
         let mut f = b"#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 1\n".to_vec();
         f.extend_from_slice(&[0; 4]);
         assert_eq!(ler_hdr(&f), Err(ErroHdr::FormatoNaoSuportado));
-        assert_eq!(ler_hdr(&cabecalho("+X 1 +Y 1")), Err(ErroHdr::OrientacaoNaoSuportada));
+        assert_eq!(
+            ler_hdr(&cabecalho("+X 1 +Y 1")),
+            Err(ErroHdr::OrientacaoNaoSuportada)
+        );
         assert_eq!(ler_hdr(&cabecalho("-Y 0 +X 5")), Err(ErroHdr::Vazia));
-        assert_eq!(ler_hdr(&cabecalho("-Y 99999999 +X 99999999")), Err(ErroHdr::GrandeDemais));
-        assert_eq!(ler_hdr(&cabecalho("-Y 5000 +X 5000")), Err(ErroHdr::GrandeDemais));
-        assert_eq!(ler_hdr(&cabecalho("-Y abc +X 5")), Err(ErroHdr::CabecalhoInvalido));
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y 99999999 +X 99999999")),
+            Err(ErroHdr::GrandeDemais)
+        );
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y 5000 +X 5000")),
+            Err(ErroHdr::GrandeDemais)
+        );
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y abc +X 5")),
+            Err(ErroHdr::CabecalhoInvalido)
+        );
         // Dimensão enorme e nenhum dado: falha cedo, sem alocar a imagem.
-        assert_eq!(ler_hdr(&cabecalho("-Y 4096 +X 4096")), Err(ErroHdr::DadosInvalidos));
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y 4096 +X 4096")),
+            Err(ErroHdr::DadosInvalidos)
+        );
         // Corrida que passa do fim da linha.
         let mut f = cabecalho("-Y 1 +X 8");
         f.extend_from_slice(&[2, 2, 0, 8, 128 + 100, 7]);
@@ -407,7 +443,11 @@ mod testes {
     fn o_ceu_embutido_carrega_com_1024_por_512_e_tem_sol() {
         let i = ler_hdr(HDR_EMBUTIDO).expect("o HDR embutido precisa ser válido");
         assert_eq!((i.largura, i.altura), (1024, 512));
-        assert!(i.pixels.iter().all(|p| p.iter().all(|c| c.is_finite() && *c >= 0.0)));
+        assert!(
+            i.pixels
+                .iter()
+                .all(|p| p.iter().all(|c| c.is_finite() && *c >= 0.0))
+        );
         let maximo = i.pixels.iter().flat_map(|p| *p).fold(0.0f32, f32::max);
         assert!(maximo > 1.0, "um céu HDR tem valores acima de 1: {maximo}");
         let media: f32 = i.pixels.iter().map(|p| p[1]).sum::<f32>() / i.pixels.len() as f32;
@@ -419,7 +459,9 @@ mod testes {
         let i = ImagemHdr {
             largura: 4,
             altura: 2,
-            pixels: vec![[0.0; 3], [2.0; 3], [4.0; 3], [4.0; 3], [2.0; 3], [2.0; 3], [0.0; 3], [8.0; 3]],
+            pixels: vec![
+                [0.0; 3], [2.0; 3], [4.0; 3], [4.0; 3], [2.0; 3], [2.0; 3], [0.0; 3], [8.0; 3],
+            ],
         };
         let r = i.reduzida_para(2);
         assert_eq!((r.largura, r.altura), (2, 1));

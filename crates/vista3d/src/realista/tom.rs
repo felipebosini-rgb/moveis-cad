@@ -25,12 +25,12 @@ pub fn fator_de_exposicao(ev: f32) -> f32 {
 /// Matriz "inset" do AgX (primárias sRGB), linha por linha.
 pub const AGX_INSET: [[f32; 3]; 3] = [
     [0.842_479_06, 0.078_433_6, 0.079_223_745],
-    [0.042_328_242, 0.878_468_64, 0.079_166_126],
-    [0.042_375_654, 0.078_433_6, 0.879_142_97],
+    [0.042_328_242, 0.878_468_64, 0.079_166_13],
+    [0.042_375_654, 0.078_433_6, 0.879_143],
 ];
 /// Matriz "outset" (a inversa da "inset").
 pub const AGX_OUTSET: [[f32; 3]; 3] = [
-    [1.196_879, -0.098_020_88, -0.099_029_744],
+    [1.196_879, -0.098_020_88, -0.099_029_74],
     [-0.052_896_85, 1.151_903_1, -0.098_961_18],
     [-0.052_971_635, -0.098_043_45, 1.151_073_7],
 ];
@@ -49,7 +49,8 @@ fn mat_vec(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 fn contraste_agx(x: f32) -> f32 {
     let x2 = x * x;
     let x4 = x2 * x2;
-    15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+    15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+        - 0.00232
 }
 
 /// Radiância (já exposta, linear, 1,0 = branco da cena) → valor de exibição **linear** do sRGB
@@ -74,7 +75,11 @@ pub fn agx(rgb: [f32; 3]) -> [f32; 3] {
 /// Codificação sRGB (linear → sRGB) de um canal.
 pub fn codificar_srgb(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
-    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+    if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 #[cfg(test)]
@@ -92,13 +97,11 @@ mod testes {
     }
 
     #[test]
+    #[allow(clippy::needless_range_loop)]
     fn outset_e_a_inversa_do_inset() {
-        for i in 0..3 {
+        for (i, linha) in AGX_OUTSET.iter().enumerate() {
             for j in 0..3 {
-                let mut s = 0.0;
-                for k in 0..3 {
-                    s += AGX_OUTSET[i][k] * AGX_INSET[k][j];
-                }
+                let s: f32 = (0..3).map(|k| linha[k] * AGX_INSET[k][j]).sum();
                 let esperado = if i == j { 1.0 } else { 0.0 };
                 assert!((s - esperado).abs() < 2e-4, "{i}{j}: {s}");
             }
@@ -110,7 +113,10 @@ mod testes {
         // Cinza continua cinza.
         for x in [0.01f32, 0.18, 0.5, 1.0, 4.0] {
             let c = agx([x; 3]);
-            assert!((c[0] - c[1]).abs() < 2e-3 && (c[1] - c[2]).abs() < 2e-3, "{x}: {c:?}");
+            assert!(
+                (c[0] - c[1]).abs() < 2e-3 && (c[1] - c[2]).abs() < 2e-3,
+                "{x}: {c:?}"
+            );
         }
         // Monótono e dentro de 0..1.
         let mut anterior = -1.0;

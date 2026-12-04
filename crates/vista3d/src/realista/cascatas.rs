@@ -19,7 +19,9 @@
 //! proporcional ao texel), ver `shader.wgsl`.
 
 use crate::camera::CameraVista;
-use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, escalar, inversa, normalizar, somar, subtrair};
+use crate::matematica::{
+    Caixa3, Mat4, V3, cruz, dot, escalar, inversa, normalizar, somar, subtrair,
+};
 
 /// Número máximo de cascatas (o tamanho dos arrays do shader).
 pub const CASCATAS_MAXIMAS: usize = 4;
@@ -110,20 +112,26 @@ pub fn calcular(
     let d_perto = if camera.perto > 0.0 {
         camera.perto.max(MENOR_PERTO_MM)
     } else {
-        camera.perto.max((d_min / DEGRAU_DO_ALCANCE_MM).floor() * DEGRAU_DO_ALCANCE_MM)
+        camera
+            .perto
+            .max((d_min / DEGRAU_DO_ALCANCE_MM).floor() * DEGRAU_DO_ALCANCE_MM)
     };
     let mut d_longe = camera
         .longe
         .min(degrau(d_max))
         .min(d_perto.max(0.0) + cfg.distancia_maxima_mm);
-    if !(d_longe > d_perto + 1.0) {
+    if d_longe <= d_perto + 1.0 || d_longe.is_nan() {
         d_longe = d_perto + 1.0;
     }
     let fins = divisoes(d_perto, d_longe, cfg.quantidade, cfg.lambda);
 
     // Base da luz: `fwd` é a direção em que a luz anda (do sol para a cena).
     let fwd = normalizar(escalar(para_o_sol, -1.0));
-    let referencia = if fwd[2].abs() < 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+    let referencia = if fwd[2].abs() < 0.99 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let direita = normalizar(cruz(fwd, referencia));
     let cima = cruz(direita, fwd);
     // Extensão da cena ao longo da luz.
@@ -211,7 +219,9 @@ mod testes {
             olho,
             alvo,
             cima: [0.0, 0.0, 1.0],
-            projecao: Projecao::Perspectiva { campo_de_visao: 52.0 },
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 52.0,
+            },
             perto: 100.0,
             longe: 30_000.0,
         }
@@ -273,11 +283,15 @@ mod testes {
                         ];
                         let d = dot(subtrair(p, cam.olho), frente);
                         let r = recortar(&vp, p);
-                        let visivel = r[3] > 0.0 && (r[0] / r[3]).abs() <= 1.0 && (r[1] / r[3]).abs() <= 1.0;
+                        let visivel =
+                            r[3] > 0.0 && (r[0] / r[3]).abs() <= 1.0 && (r[1] / r[3]).abs() <= 1.0;
                         if visivel && d >= inicio && d <= casc.fim_mm {
                             let rel = subtrair(p, o);
                             let q = transformar_ponto(&casc.matriz, rel);
-                            assert!(q[0].abs() <= 1.0 + 1e-6 && q[1].abs() <= 1.0 + 1e-6, "{p:?} {q:?}");
+                            assert!(
+                                q[0].abs() <= 1.0 + 1e-6 && q[1].abs() <= 1.0 + 1e-6,
+                                "{p:?} {q:?}"
+                            );
                             assert!((0.0..=1.0).contains(&q[2]), "z {q:?}");
                             testados += 1;
                         }
@@ -304,7 +318,10 @@ mod testes {
             let b = calcular(&cam_b, 16.0 / 9.0, o, sol(), &cena(), &cfg(4)).expect("b");
             for (ca, cb) in a.iter().zip(&b) {
                 // Passos pequenos não mudam as divisões (o alcance só salta de 0,5 em 0,5 m).
-                assert_eq!(ca.raio_mm, cb.raio_mm, "o texel não pode mudar por um passo pequeno");
+                assert_eq!(
+                    ca.raio_mm, cb.raio_mm,
+                    "o texel não pode mudar por um passo pequeno"
+                );
                 // Um ponto fixo do mundo cai na mesma fração de texel nas duas matrizes.
                 let ponto = [1234.5, 987.6, 543.2];
                 let fase = |c: &Cascata| {
@@ -326,8 +343,24 @@ mod testes {
         let o = [0.0; 3];
         let mut c = cfg(3);
         c.distancia_maxima_mm = 5000.0;
-        let a = calcular(&camera([2000.0, -3000.0, 1500.0], [2000.0, 0.0, 1000.0]), 1.5, o, sol(), &cena(), &c).expect("a");
-        let b = calcular(&camera([2000.0, -3000.0, 1500.0], [4000.0, 1000.0, 1000.0]), 1.5, o, sol(), &cena(), &c).expect("b");
+        let a = calcular(
+            &camera([2000.0, -3000.0, 1500.0], [2000.0, 0.0, 1000.0]),
+            1.5,
+            o,
+            sol(),
+            &cena(),
+            &c,
+        )
+        .expect("a");
+        let b = calcular(
+            &camera([2000.0, -3000.0, 1500.0], [4000.0, 1000.0, 1000.0]),
+            1.5,
+            o,
+            sol(),
+            &cena(),
+            &c,
+        )
+        .expect("b");
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.fim_mm, y.fim_mm);
             assert_eq!(x.raio_mm, y.raio_mm);

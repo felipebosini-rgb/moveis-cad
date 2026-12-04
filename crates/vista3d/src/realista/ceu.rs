@@ -259,7 +259,11 @@ mod testes {
 
     fn ceu(altura: f64, azimute: f64) -> CeuPreetham {
         let sol = direcao_do_azimute(azimute, altura, 0.0);
-        CeuPreetham::novo(sol, TURBIDEZ_PADRAO, iluminancia_do_sol(altura, TURBIDEZ_PADRAO))
+        CeuPreetham::novo(
+            sol,
+            TURBIDEZ_PADRAO,
+            iluminancia_do_sol(altura, TURBIDEZ_PADRAO),
+        )
     }
 
     #[test]
@@ -267,8 +271,17 @@ mod testes {
         let meio_dia = ceu(65.0, 0.0);
         let tarde = ceu(5.0, 270.0);
         let z = |c: &CeuPreetham| luminancia(c.radiancia([0.0, 0.0, 1.0]));
-        assert!(z(&meio_dia) > 3000.0 && z(&meio_dia) < 40_000.0, "{}", z(&meio_dia));
-        assert!(z(&meio_dia) > 2.0 * z(&tarde), "{} {}", z(&meio_dia), z(&tarde));
+        assert!(
+            z(&meio_dia) > 3000.0 && z(&meio_dia) < 40_000.0,
+            "{}",
+            z(&meio_dia)
+        );
+        assert!(
+            z(&meio_dia) > 2.0 * z(&tarde),
+            "{} {}",
+            z(&meio_dia),
+            z(&tarde)
+        );
     }
 
     #[test]
@@ -284,7 +297,12 @@ mod testes {
     #[test]
     fn a_noite_o_ceu_fica_escuro_e_sem_valores_ruins() {
         let c = ceu(-30.0, 0.0);
-        for d in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.2], [0.0, 1.0, -0.5], [0.0, 0.0, -1.0]] {
+        for d in [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.2],
+            [0.0, 1.0, -0.5],
+            [0.0, 0.0, -1.0],
+        ] {
             let r = c.radiancia(normalizar(d));
             assert!(r.iter().all(|v| v.is_finite() && *v >= 0.0), "{r:?}");
             assert!(luminancia(r) < 5.0, "{r:?}");
@@ -295,7 +313,10 @@ mod testes {
             for z in [-1.0, -0.2, -0.01, 0.0, 0.01, 0.5, 1.0] {
                 let xy = (1.0f64 - z * z).max(0.0).sqrt();
                 let r = c.radiancia([xy, 0.0, z]);
-                assert!(r.iter().all(|v| v.is_finite() && *v >= 0.0), "{alt} {z} {r:?}");
+                assert!(
+                    r.iter().all(|v| v.is_finite() && *v >= 0.0),
+                    "{alt} {z} {r:?}"
+                );
             }
         }
     }
@@ -306,7 +327,10 @@ mod testes {
         let acima = c.radiancia(normalizar([1.0, 0.0, 0.001]));
         let abaixo = c.radiancia(normalizar([1.0, 0.0, -0.001]));
         for k in 0..3 {
-            assert!((acima[k] - abaixo[k]).abs() < 0.05 * acima[k].max(1.0), "{acima:?} {abaixo:?}");
+            assert!(
+                (acima[k] - abaixo[k]).abs() < 0.05 * acima[k].max(1.0),
+                "{acima:?} {abaixo:?}"
+            );
         }
         let chao = c.radiancia([0.0, 0.0, -1.0]);
         assert!(luminancia(chao) < luminancia(acima));

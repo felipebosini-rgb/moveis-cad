@@ -26,7 +26,11 @@ pub const CAPACIDADE: usize = MATERIAIS_POR_LINHA * LINHAS_MAXIMAS;
 /// sRGB (0..255) → linear.
 pub fn srgb_para_linear(v: u8) -> f32 {
     let c = f32::from(v) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Dimensões `(largura, altura)` em texels da textura de materiais para `n` aparências.
@@ -55,7 +59,12 @@ pub fn texels_da_tabela(cena: &CenaVista) -> Vec<f32> {
             a.transparencia.clamp(0.0, 1.0),
         ];
         let lum = a.intensidade_emissao.max(0.0);
-        let t2 = [a.emissao[0].max(0.0) * lum, a.emissao[1].max(0.0) * lum, a.emissao[2].max(0.0) * lum, 0.0];
+        let t2 = [
+            a.emissao[0].max(0.0) * lum,
+            a.emissao[1].max(0.0) * lum,
+            a.emissao[2].max(0.0) * lum,
+            0.0,
+        ];
         let t3 = [
             a.textura_cor.map_or(0.0, |t| t as f32 + 1.0),
             a.veio.map_or(0.0, |v| v.direcao_graus),
@@ -77,7 +86,11 @@ pub fn aparencia_por_vertice(cena: &CenaVista) -> Vec<u32> {
     for o in &cena.objetos {
         for i in 0..o.malha.triangulos.len() {
             let id = o.malha.aparencia_do_triangulo(i);
-            let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) { id } else { 0 };
+            let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
+                id
+            } else {
+                0
+            };
             v.extend_from_slice(&[id; 3]);
         }
     }
@@ -95,13 +108,17 @@ mod testes {
         let mut inox = Aparencia::opaca("inox", [200, 200, 205], 0.3, 1.0);
         inox.emissao = [1.0, 0.5, 0.0];
         inox.intensidade_emissao = 100.0;
-        inox.veio = Some(VeioAparencia { direcao_graus: 90.0, escala_mm: 300.0 });
+        inox.veio = Some(VeioAparencia {
+            direcao_graus: 90.0,
+            escala_mm: 300.0,
+        });
         inox.textura_cor = Some(4);
         let a = c.adicionar_aparencia(inox);
         c.adicionar(
             ReferenciaObjeto::Decoracao { malha: Id::novo() },
             "a".into(),
-            MalhaMundo::caixa_orientada(&Transformacao::identidade(), 1.0, 1.0, 1.0, [1; 4]).com_aparencia(a),
+            MalhaMundo::caixa_orientada(&Transformacao::identidade(), 1.0, 1.0, 1.0, [1; 4])
+                .com_aparencia(a),
         );
         c.adicionar(
             ReferenciaObjeto::Decoracao { malha: Id::novo() },
@@ -136,7 +153,10 @@ mod testes {
         assert!(v[..36].iter().all(|i| *i == 1));
         assert!(v[36..].iter().all(|i| *i == 0));
         // Mesma contagem que a montagem de vértices.
-        assert_eq!(v.len(), crate::montagem::montar_vertices(&c, [0.0; 3]).len());
+        assert_eq!(
+            v.len(),
+            crate::montagem::montar_vertices(&c, [0.0; 3]).len()
+        );
     }
 
     #[test]
@@ -147,7 +167,10 @@ mod testes {
         assert_eq!(dimensoes_da_textura(0), (1024, 1));
         assert_eq!(dimensoes_da_textura(256), (1024, 1));
         assert_eq!(dimensoes_da_textura(257), (1024, 2));
-        assert_eq!(dimensoes_da_textura(usize::MAX), (1024, LINHAS_MAXIMAS as u32));
+        assert_eq!(
+            dimensoes_da_textura(usize::MAX),
+            (1024, LINHAS_MAXIMAS as u32)
+        );
     }
 
     #[test]

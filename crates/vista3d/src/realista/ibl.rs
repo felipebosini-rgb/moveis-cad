@@ -71,9 +71,17 @@ pub fn direcao_do_texel(face: usize, i: usize, j: usize, n: usize) -> V3 {
 pub fn face_e_coordenadas(d: V3) -> (usize, f64, f64) {
     let (ax, ay, az) = (d[0].abs(), d[1].abs(), d[2].abs());
     let (face, sc, tc, ma) = if ax >= ay && ax >= az {
-        if d[0] > 0.0 { (0, -d[2], -d[1], ax) } else { (1, d[2], -d[1], ax) }
+        if d[0] > 0.0 {
+            (0, -d[2], -d[1], ax)
+        } else {
+            (1, d[2], -d[1], ax)
+        }
     } else if ay >= az {
-        if d[1] > 0.0 { (2, d[0], d[2], ay) } else { (3, d[0], -d[2], ay) }
+        if d[1] > 0.0 {
+            (2, d[0], d[2], ay)
+        } else {
+            (3, d[0], -d[2], ay)
+        }
     } else if d[2] > 0.0 {
         (4, d[0], -d[1], az)
     } else {
@@ -180,7 +188,10 @@ fn amostra_bilinear_face(nivel: &(usize, Vec<Rgb>), face: usize, s: f64, t: f64)
 fn amostra_trilinear(mips: &[(usize, Vec<Rgb>)], d: V3, lod: f32) -> Rgb {
     let (face, s, t) = face_e_coordenadas(d);
     let lod = lod.clamp(0.0, (mips.len() - 1) as f32);
-    let (a, b) = (lod.floor() as usize, (lod.floor() as usize + 1).min(mips.len() - 1));
+    let (a, b) = (
+        lod.floor() as usize,
+        (lod.floor() as usize + 1).min(mips.len() - 1),
+    );
     let f = lod - lod.floor();
     let ra = amostra_bilinear_face(&mips[a], face, s, t);
     if f <= 0.0 || a == b {
@@ -196,7 +207,10 @@ fn amostra_trilinear(mips: &[(usize, Vec<Rgb>)], d: V3, lod: f32) -> Rgb {
 
 /// Sequência de Hammersley (determinística, sem semente): o ponto `i` de `n`.
 pub fn hammersley(i: u32, n: u32) -> (f32, f32) {
-    (i as f32 / n as f32, i.reverse_bits() as f32 * 2.328_306_4e-10)
+    (
+        i as f32 / n as f32,
+        i.reverse_bits() as f32 * 2.328_306_4e-10,
+    )
 }
 
 /// Direção da meia-vetor `H` (no espaço tangente, +Z = normal) amostrada pela GGX.
@@ -230,7 +244,11 @@ pub fn prefiltrar(fonte: &[Rgb], n: usize, niveis: usize) -> CuboPrefiltrado {
                     let normal = normalizar3(direcao_do_texel(face, i, j, lado));
                     let nf = [normal[0] as f32, normal[1] as f32, normal[2] as f32];
                     // Base ortonormal em torno da normal.
-                    let ajuda = if nf[2].abs() < 0.999 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+                    let ajuda = if nf[2].abs() < 0.999 {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [1.0, 0.0, 0.0]
+                    };
                     let tx = normalizar_f32(cruz_f32(ajuda, nf));
                     let ty = cruz_f32(nf, tx);
                     let mut soma = [0.0f32; 3];
@@ -256,8 +274,13 @@ pub fn prefiltrar(fonte: &[Rgb], n: usize, niveis: usize) -> CuboPrefiltrado {
                         // pdf = D · N·H / (4 · V·H) = D / 4 quando V = N.
                         let pdf = (d_ggx(n_h, alfa) * 0.25).max(1e-6);
                         let angulo_amostra = 1.0 / (AMOSTRAS_PREFILTRO as f32 * pdf);
-                        let lod = (0.5 * (angulo_amostra / angulo_solido_texel).log2() + 1.0).max(0.0);
-                        let c = amostra_trilinear(&mips, [f64::from(l[0]), f64::from(l[1]), f64::from(l[2])], lod);
+                        let lod =
+                            (0.5 * (angulo_amostra / angulo_solido_texel).log2() + 1.0).max(0.0);
+                        let c = amostra_trilinear(
+                            &mips,
+                            [f64::from(l[0]), f64::from(l[1]), f64::from(l[2])],
+                            lod,
+                        );
                         for q in 0..3 {
                             soma[q] += c[q] * n_l;
                         }
@@ -373,7 +396,11 @@ pub fn integrar_brdf(n_v: f32, rugosidade: f32) -> [f32; 2] {
     for i in 0..AMOSTRAS_TABELA_BRDF {
         let h = amostra_ggx(hammersley(i, AMOSTRAS_TABELA_BRDF), alfa);
         let v_h = dot_f32(v, h);
-        let l = [2.0 * v_h * h[0] - v[0], 2.0 * v_h * h[1] - v[1], 2.0 * v_h * h[2] - v[2]];
+        let l = [
+            2.0 * v_h * h[0] - v[0],
+            2.0 * v_h * h[1] - v[1],
+            2.0 * v_h * h[2] - v[2],
+        ];
         let (n_l, n_h) = (l[2], h[2]);
         if n_l > 0.0 && v_h > 0.0 {
             let g = g1(n_l) * g1(n_v);
@@ -455,8 +482,8 @@ pub fn bytes_rgba16f(pixels: &[Rgb], escala: f32) -> Vec<u8> {
     let um = f32_para_f16(1.0);
     let mut v = Vec::with_capacity(pixels.len() * 8);
     for p in pixels {
-        for c in 0..3 {
-            v.extend_from_slice(&f32_para_f16(p[c] / escala).to_le_bytes());
+        for canal in p {
+            v.extend_from_slice(&f32_para_f16(canal / escala).to_le_bytes());
         }
         v.extend_from_slice(&um.to_le_bytes());
     }
@@ -475,7 +502,10 @@ mod testes {
                 let d = direcao_do_texel(face, i, j, n);
                 let (f, s, t) = face_e_coordenadas(d);
                 assert_eq!(f, face);
-                assert!((s * n as f64 - (i as f64 + 0.5)).abs() < 1e-9, "{face} {i} {j} {s}");
+                assert!(
+                    (s * n as f64 - (i as f64 + 0.5)).abs() < 1e-9,
+                    "{face} {i} {j} {s}"
+                );
                 assert!((t * n as f64 - (j as f64 + 0.5)).abs() < 1e-9);
             }
         }
@@ -512,9 +542,17 @@ mod testes {
         let n = 16;
         let fonte = vec![[2.0f32, 3.0, 4.0]; 6 * n * n];
         let sh = projetar_sh(&fonte, n);
-        for d in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.6, 0.0, 0.8], [1.0, 0.0, 0.0]] {
+        for d in [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.6, 0.0, 0.8],
+            [1.0, 0.0, 0.0],
+        ] {
             let r = avaliar_sh(&sh, d);
-            assert!((r[0] - 2.0).abs() < 0.02 && (r[1] - 3.0).abs() < 0.03 && (r[2] - 4.0).abs() < 0.04, "{r:?}");
+            assert!(
+                (r[0] - 2.0).abs() < 0.02 && (r[1] - 3.0).abs() < 0.03 && (r[2] - 4.0).abs() < 0.04,
+                "{r:?}"
+            );
         }
     }
 
@@ -599,6 +637,9 @@ mod testes {
     fn construir_fonte_limita_o_brilho_e_media_as_subamostras() {
         let f = construir_fonte(4, 2, &|_| [1e9, 10.0, -5.0]);
         assert_eq!(f.len(), 6 * 16);
-        assert!(f.iter().all(|p| p[0] == BRILHO_MAXIMO_AMBIENTE && p[1] == 10.0 && p[2] == 0.0));
+        assert!(
+            f.iter()
+                .all(|p| p[0] == BRILHO_MAXIMO_AMBIENTE && p[1] == 10.0 && p[2] == 0.0)
+        );
     }
 }

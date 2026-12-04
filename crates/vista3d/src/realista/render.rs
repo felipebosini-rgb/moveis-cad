@@ -34,8 +34,8 @@ use crate::cena::CenaVista;
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
-use super::hdr::ImagemHdr;
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
+use super::hdr::ImagemHdr;
 use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
@@ -43,7 +43,8 @@ use super::ibl::{
 use super::materiais::{aparencia_por_vertice, dimensoes_da_textura, texels_da_tabela};
 use super::memoria::{
     BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F, BYTES_UNIFORMES,
-    MemoriaRealista, bytes_de_textura, bytes_dos_alvos, dimensoes_da_equirretangular, niveis_do_cubo,
+    MemoriaRealista, bytes_de_textura, bytes_dos_alvos, dimensoes_da_equirretangular,
+    niveis_do_cubo,
 };
 use super::opcoes::{OpcoesRealista, QualidadeRealista};
 use super::sol::iluminancia_do_sol;
@@ -220,37 +221,42 @@ impl RenderRealista {
         let queue = queue.clone();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("realista"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!("shader.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shader.wgsl"
+            ))),
         });
 
-        let entrada_uniforme = |binding: u32, dinamico: bool, visibilidade| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: visibilidade,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: dinamico,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let textura = |binding: u32,
-                       sample_type: wgpu::TextureSampleType,
-                       view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let amostrador = |binding: u32, tipo: wgpu::SamplerBindingType| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(tipo),
-            count: None,
-        };
+        let entrada_uniforme =
+            |binding: u32, dinamico: bool, visibilidade| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: visibilidade,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: dinamico,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+        let textura =
+            |binding: u32,
+             sample_type: wgpu::TextureSampleType,
+             view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type,
+                    view_dimension,
+                    multisampled: false,
+                },
+                count: None,
+            };
+        let amostrador =
+            |binding: u32, tipo: wgpu::SamplerBindingType| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(tipo),
+                count: None,
+            };
         let flt = wgpu::TextureSampleType::Float { filterable: true };
         let nao_flt = wgpu::TextureSampleType::Float { filterable: false };
         let d2 = wgpu::TextureViewDimension::D2;
@@ -270,7 +276,11 @@ impl RenderRealista {
         let layout_cena = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista cena"),
             entries: &[
-                textura(0, wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2Array),
+                textura(
+                    0,
+                    wgpu::TextureSampleType::Depth,
+                    wgpu::TextureViewDimension::D2Array,
+                ),
                 amostrador(1, wgpu::SamplerBindingType::Comparison),
                 textura(2, nao_flt, d2),
                 textura(3, flt, d2),
@@ -287,7 +297,10 @@ impl RenderRealista {
         });
         let layout_desfoque = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista desfoque"),
-            entries: &[textura(2, nao_flt, d2), textura(9, wgpu::TextureSampleType::Depth, d2)],
+            entries: &[
+                textura(2, nao_flt, d2),
+                textura(9, wgpu::TextureSampleType::Depth, d2),
+            ],
         });
         let layout_tom = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista tom"),
@@ -295,11 +308,15 @@ impl RenderRealista {
         });
         let layout_final = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista final"),
-            entries: &[textura(11, flt, d2), amostrador(5, wgpu::SamplerBindingType::Filtering)],
+            entries: &[
+                textura(11, flt, d2),
+                amostrador(5, wgpu::SamplerBindingType::Filtering),
+            ],
         });
 
         let pl = |nome: &str, grupos: &[&wgpu::BindGroupLayout]| {
-            let grupos: Vec<Option<&wgpu::BindGroupLayout>> = grupos.iter().map(|g| Some(*g)).collect();
+            let grupos: Vec<Option<&wgpu::BindGroupLayout>> =
+                grupos.iter().map(|g| Some(*g)).collect();
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(nome),
                 bind_group_layouts: &grupos,
@@ -408,7 +425,14 @@ impl RenderRealista {
                 cache: None,
             })
         };
-        let pipeline_ao = tela("realista gtao", &pl_ao, "vs_tela", "fs_ao", alvo(FORMATO_AO, None), None);
+        let pipeline_ao = tela(
+            "realista gtao",
+            &pl_ao,
+            "vs_tela",
+            "fs_ao",
+            alvo(FORMATO_AO, None),
+            None,
+        );
         let pipeline_desfoque_h = tela(
             "realista desfoque h",
             &pl_desfoque,
@@ -605,11 +629,12 @@ impl RenderRealista {
         use wgpu::util::DeviceExt as _;
         let por_vertice = aparencia_por_vertice(cena);
         let aparencias = (!por_vertice.is_empty()).then(|| {
-            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("aparencias por vertice"),
-                contents: cast_slice(&por_vertice),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("aparencias por vertice"),
+                    contents: cast_slice(&por_vertice),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
         });
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         let materiais = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -652,7 +677,13 @@ impl RenderRealista {
     /// A memória que os recursos do Realista ocupam agora (soma do que foi alocado).
     pub fn memoria_alocada(&self) -> MemoriaRealista {
         let mut m = MemoriaRealista {
-            tabela_brdf: bytes_de_textura(LADO_TABELA_BRDF as u32, LADO_TABELA_BRDF as u32, 1, 1, BYTES_RG16F),
+            tabela_brdf: bytes_de_textura(
+                LADO_TABELA_BRDF as u32,
+                LADO_TABELA_BRDF as u32,
+                1,
+                1,
+                BYTES_RG16F,
+            ),
             uniformes: BYTES_UNIFORMES,
             ..Default::default()
         };
@@ -693,7 +724,8 @@ impl RenderRealista {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: formato,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         };
@@ -751,13 +783,22 @@ impl RenderRealista {
         });
     }
 
-    fn chave_do_ceu(opcoes: &OpcoesRealista, sol: V3, lux: [f32; 3], q: &QualidadeRealista) -> ChaveCeu {
+    fn chave_do_ceu(
+        opcoes: &OpcoesRealista,
+        sol: V3,
+        lux: [f32; 3],
+        q: &QualidadeRealista,
+    ) -> ChaveCeu {
         let bits = |x: f64| x as f32;
         match &opcoes.ceu {
             Ceu::Procedural { turbidez } => ChaveCeu {
                 tipo: 0,
                 turbidez: turbidez.to_bits(),
-                sol: [bits(sol[0]).to_bits(), bits(sol[1]).to_bits(), bits(sol[2]).to_bits()],
+                sol: [
+                    bits(sol[0]).to_bits(),
+                    bits(sol[1]).to_bits(),
+                    bits(sol[2]).to_bits(),
+                ],
                 lux: [lux[0].to_bits(), lux[1].to_bits(), lux[2].to_bits()],
                 ponteiro: 0,
                 resolucao: q.resolucao_ceu,
@@ -783,7 +824,13 @@ impl RenderRealista {
 
     /// Refaz o céu (CPU → GPU) se a chave mudou. A rotação do HDR não entra na chave: ela vale
     /// no shader (e a cubemap do HDR é refeita quando ela muda, ver abaixo).
-    fn garantir_ceu(&mut self, opcoes: &OpcoesRealista, q: &QualidadeRealista, sol: V3, lux: [f32; 3]) {
+    fn garantir_ceu(
+        &mut self,
+        opcoes: &OpcoesRealista,
+        q: &QualidadeRealista,
+        sol: V3,
+        lux: [f32; 3],
+    ) {
         let mut chave = Self::chave_do_ceu(opcoes, sol, lux, q);
         // O HDR guarda a rotação dentro da cubemap (IBL), então ela faz parte da chave.
         if chave.tipo != 0 {
@@ -798,7 +845,10 @@ impl RenderRealista {
             Ceu::Procedural { turbidez } => {
                 let preetham = CeuPreetham::novo(sol, *turbidez, lux);
                 let fonte = ibl::construir_fonte(res, 2, &|d| preetham.radiancia(d));
-                let (l, a) = (super::memoria::EQUIRRET_PROCEDURAL.0 as usize, super::memoria::EQUIRRET_PROCEDURAL.1 as usize);
+                let (l, a) = (
+                    super::memoria::EQUIRRET_PROCEDURAL.0 as usize,
+                    super::memoria::EQUIRRET_PROCEDURAL.1 as usize,
+                );
                 let mut px = Vec::with_capacity(l * a);
                 for y in 0..a {
                     let el = (0.5 - (y as f64 + 0.5) / a as f64) * std::f64::consts::PI;
@@ -817,7 +867,8 @@ impl RenderRealista {
                 };
                 let rot = opcoes.rotacao_ceu_graus;
                 let fonte = ibl::construir_fonte(res, 2, &|d| ceu::radiancia_hdr(imagem, d, rot));
-                let reduzida = imagem.reduzida_para(super::memoria::EQUIRRET_LARGURA_MAXIMA as usize);
+                let reduzida =
+                    imagem.reduzida_para(super::memoria::EQUIRRET_LARGURA_MAXIMA as usize);
                 let px: Vec<[f32; 3]> = reduzida
                     .pixels
                     .iter()
@@ -855,7 +906,10 @@ impl RenderRealista {
             let lado = (q.resolucao_ceu >> nivel).max(1);
             let por_face = (lado * lado) as usize;
             for face in 0..6usize {
-                let bytes = bytes_rgba16f(&dados[face * por_face..(face + 1) * por_face], ESCALA_AMBIENTE);
+                let bytes = bytes_rgba16f(
+                    &dados[face * por_face..(face + 1) * por_face],
+                    ESCALA_AMBIENTE,
+                );
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &cubo,
@@ -1003,10 +1057,19 @@ impl RenderRealista {
             Ceu::Procedural { .. } => 0.0,
             _ => (o.rotacao_ceu_graus / 360.0) as f32,
         };
-        g.p4 = [projecao[0] as f32, projecao[5] as f32, q.tamanho_sombra as f32, giro];
+        g.p4 = [
+            projecao[0] as f32,
+            projecao[5] as f32,
+            q.tamanho_sombra as f32,
+            giro,
+        ];
         g.p5 = [
             COS_RAIO_DO_SOL,
-            if matches!(o.ceu, Ceu::Procedural { .. }) { 1.0 } else { 0.0 },
+            if matches!(o.ceu, Ceu::Procedural { .. }) {
+                1.0
+            } else {
+                0.0
+            },
             0.0,
             0.0,
         ];
@@ -1031,7 +1094,11 @@ impl RenderRealista {
         let lux_cru = iluminancia_do_sol(altura_sol, turbidez);
         self.garantir_ceu(c.opcoes, &q, direcao_sol, lux_cru);
         let intensidade = c.opcoes.sol.intensidade.max(0.0);
-        let lux = [lux_cru[0] * intensidade, lux_cru[1] * intensidade, lux_cru[2] * intensidade];
+        let lux = [
+            lux_cru[0] * intensidade,
+            lux_cru[1] * intensidade,
+            lux_cru[2] * intensidade,
+        ];
         let aspecto = f64::from(largura) / f64::from(altura);
         let cascatas: Vec<Cascata> = if c.opcoes.sol.sol_visivel() && c.geometria.is_some() {
             cascatas::calcular(
@@ -1064,7 +1131,8 @@ impl RenderRealista {
         }
 
         let n_amostras = q.amostras_antisserrilhado;
-        let (Some(alvos), Some(sombra), Some(ceu)) = (self.alvos.as_ref(), self.sombra.as_ref(), self.ceu.as_ref())
+        let (Some(alvos), Some(sombra), Some(ceu)) =
+            (self.alvos.as_ref(), self.sombra.as_ref(), self.ceu.as_ref())
         else {
             return;
         };
@@ -1269,54 +1337,65 @@ impl RenderRealista {
 
         // Parte do quadro que se repete por amostra do acúmulo: profundidade (com deslocamento),
         // sombreamento, céu e curva de tom somada ao acumulado.
-        let amostra = |enc: &mut wgpu::CommandEncoder, primeira: bool, refazer_profundidade: bool| {
-            if refazer_profundidade {
-                passe_profundidade(enc, "profundidade", &v_prof, &self.pipeline_pre, &self.grupo_globais, &[]);
-            }
-            {
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("sombreamento"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &v_hdr,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &v_prof,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                p.set_bind_group(0, &self.grupo_globais, &[]);
-                p.set_bind_group(1, &g_cena, &[]);
-                p.set_pipeline(&self.pipeline_principal);
-                desenhar_malha(&mut p, true);
-                p.set_pipeline(&self.pipeline_ceu);
-                p.draw(0..3, 0..1);
-            }
-            passe_tela(
-                enc,
-                "tom",
-                &v_acum,
-                if primeira { limpa } else { wgpu::LoadOp::Load },
-                &self.pipeline_tom,
-                &g_tom,
-            );
-        };
+        let amostra =
+            |enc: &mut wgpu::CommandEncoder, primeira: bool, refazer_profundidade: bool| {
+                if refazer_profundidade {
+                    passe_profundidade(
+                        enc,
+                        "profundidade",
+                        &v_prof,
+                        &self.pipeline_pre,
+                        &self.grupo_globais,
+                        &[],
+                    );
+                }
+                {
+                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("sombreamento"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &v_hdr,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &v_prof,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    p.set_bind_group(0, &self.grupo_globais, &[]);
+                    p.set_bind_group(1, &g_cena, &[]);
+                    p.set_pipeline(&self.pipeline_principal);
+                    desenhar_malha(&mut p, true);
+                    p.set_pipeline(&self.pipeline_ceu);
+                    p.draw(0..3, 0..1);
+                }
+                passe_tela(
+                    enc,
+                    "tom",
+                    &v_acum,
+                    if primeira { limpa } else { wgpu::LoadOp::Load },
+                    &self.pipeline_tom,
+                    &g_tom,
+                );
+            };
 
         // --- Envio 1: sombras, profundidade sem deslocamento, GTAO e (sem acúmulo) o quadro todo.
         let g0 = self.globais(c, &q, &cascatas, sol, (0.0, 0.0), 1.0 / n_amostras as f32);
-        self.queue.write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("realista 1"),
-        });
+        self.queue
+            .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("realista 1"),
+            });
         if com_sombra {
             for (i, vista) in sombra.vistas.iter().enumerate().take(cascatas.len()) {
                 passe_profundidade(
@@ -1330,11 +1409,32 @@ impl RenderRealista {
             }
         }
         if c.opcoes.oclusao_ambiente {
-            passe_profundidade(&mut enc, "profundidade ao", &v_prof, &self.pipeline_pre, &self.grupo_globais, &[]);
+            passe_profundidade(
+                &mut enc,
+                "profundidade ao",
+                &v_prof,
+                &self.pipeline_pre,
+                &self.grupo_globais,
+                &[],
+            );
             passe_tela(&mut enc, "gtao", &v_ao_a, limpa, &self.pipeline_ao, &g_ao);
-            passe_tela(&mut enc, "desfoque h", &v_ao_b, limpa, &self.pipeline_desfoque_h, &g_desfoque_h);
+            passe_tela(
+                &mut enc,
+                "desfoque h",
+                &v_ao_b,
+                limpa,
+                &self.pipeline_desfoque_h,
+                &g_desfoque_h,
+            );
             // O desfoque vertical termina no `ao_a`, que é o que o sombreamento lê.
-            passe_tela(&mut enc, "desfoque v", &v_ao_a, limpa, &self.pipeline_desfoque_v, &g_desfoque_v);
+            passe_tela(
+                &mut enc,
+                "desfoque v",
+                &v_ao_a,
+                limpa,
+                &self.pipeline_desfoque_v,
+                &g_desfoque_v,
+            );
         }
         if n_amostras == 1 {
             // Sem acúmulo o deslocamento é zero: a profundidade do GTAO serve ao sombreamento.
@@ -1356,18 +1456,24 @@ impl RenderRealista {
         for k in 0..n_amostras {
             let d = deslocamento_subpixel(k, n_amostras);
             let g = self.globais(c, &q, &cascatas, sol, d, 1.0 / n_amostras as f32);
-            self.queue.write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
-            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("realista amostra"),
-            });
+            self.queue
+                .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("realista amostra"),
+                });
             amostra(&mut enc, k == 0, true);
             self.queue.submit(Some(enc.finish()));
         }
         // --- Envio final: FXAA/dither e gravação na textura de cor.
-        self.queue.write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("realista final"),
-        });
+        self.queue
+            .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("realista final"),
+            });
         passe_tela(
             &mut enc,
             "final",

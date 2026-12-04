@@ -709,7 +709,8 @@ fn main() {
         redesenhar(&app, e);
     });
     ligar!(on_ajustar_norte, |app, e, delta| {
-        e.realista.sol.norte_graus = (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        e.realista.sol.norte_graus =
+            (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
         redesenhar(&app, e);
     });
     ligar!(on_escolher_aba, |app, e, i| {

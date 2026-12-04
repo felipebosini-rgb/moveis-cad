@@ -39,6 +39,7 @@ pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;
 pub use realista::{
-    Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista, memoria_estimada,
+    Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,
+    memoria_estimada,
 };
 pub use wgpu;

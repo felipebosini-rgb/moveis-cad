@@ -4,8 +4,8 @@
 //! valores abaixo são os que o programa usa; mudá-los muda a imagem, não o desempenho do
 //! restante do programa.
 
-use super::ceu::Ceu;
 use super::cascatas::CASCATAS_MAXIMAS;
+use super::ceu::Ceu;
 use super::sol::OpcoesSol;
 
 /// Maior número de amostras do antisserrilhado por acúmulo.
@@ -171,13 +171,20 @@ mod testes {
         }
         .validada(2048);
         assert_eq!(q.tamanho_sombra, 2048);
-        assert_eq!((q.cascatas, q.raio_pcf, q.amostras_antisserrilhado), (1, 3, 1));
+        assert_eq!(
+            (q.cascatas, q.raio_pcf, q.amostras_antisserrilhado),
+            (1, 3, 1)
+        );
         assert_eq!((q.ao_fatias, q.ao_passos, q.resolucao_ceu), (1, 16, 16));
         // Dispositivo com limite menor.
         let q = QualidadeRealista::imagem_final().validada(1024);
         assert_eq!(q.tamanho_sombra, 1024);
         // Não potência de dois vira a seguinte.
-        let q = QualidadeRealista { tamanho_sombra: 1500, ..QualidadeRealista::navegacao() }.validada(2048);
+        let q = QualidadeRealista {
+            tamanho_sombra: 1500,
+            ..QualidadeRealista::navegacao()
+        }
+        .validada(2048);
         assert_eq!(q.tamanho_sombra, 2048);
     }
 }

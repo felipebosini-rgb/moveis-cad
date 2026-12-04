@@ -29,7 +29,13 @@ pub const EQUIRRET_PROCEDURAL: (u32, u32) = (512, 256);
 pub const EQUIRRET_LARGURA_MAXIMA: u32 = 2048;
 
 /// Bytes de uma textura 2D com `camadas` e `niveis` de mip.
-pub fn bytes_de_textura(largura: u32, altura: u32, camadas: u32, niveis: u32, bytes_por_texel: u64) -> u64 {
+pub fn bytes_de_textura(
+    largura: u32,
+    altura: u32,
+    camadas: u32,
+    niveis: u32,
+    bytes_por_texel: u64,
+) -> u64 {
     (0..niveis.max(1))
         .map(|n| {
             u64::from((largura >> n).max(1)) * u64::from((altura >> n).max(1)) * u64::from(camadas)
@@ -80,7 +86,13 @@ pub struct MemoriaRealista {
 
 impl MemoriaRealista {
     pub fn total(&self) -> u64 {
-        self.alvos + self.sombra + self.ceu + self.tabela_brdf + self.materiais + self.geometria + self.uniformes
+        self.alvos
+            + self.sombra
+            + self.ceu
+            + self.tabela_brdf
+            + self.materiais
+            + self.geometria
+            + self.uniformes
     }
 
     pub fn total_mib(&self) -> f64 {
@@ -113,10 +125,22 @@ pub fn memoria_estimada(
     let (ml, ma) = dimensoes_da_textura(aparencias);
     MemoriaRealista {
         alvos: bytes_dos_alvos(largura, altura),
-        sombra: bytes_de_textura(q.tamanho_sombra, q.tamanho_sombra, q.cascatas, 1, BYTES_PROFUNDIDADE),
+        sombra: bytes_de_textura(
+            q.tamanho_sombra,
+            q.tamanho_sombra,
+            q.cascatas,
+            1,
+            BYTES_PROFUNDIDADE,
+        ),
         ceu: bytes_de_textura(q.resolucao_ceu, q.resolucao_ceu, 6, niveis, BYTES_RGBA16F)
             + bytes_de_textura(eq_l, eq_a, 1, 1, BYTES_RGBA16F),
-        tabela_brdf: bytes_de_textura(LADO_TABELA_BRDF as u32, LADO_TABELA_BRDF as u32, 1, 1, BYTES_RG16F),
+        tabela_brdf: bytes_de_textura(
+            LADO_TABELA_BRDF as u32,
+            LADO_TABELA_BRDF as u32,
+            1,
+            1,
+            BYTES_RG16F,
+        ),
         materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F),
         geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE,
         uniformes: BYTES_UNIFORMES,
@@ -147,14 +171,23 @@ mod testes {
         assert_eq!(m.alvos, 1920 * 1080 * 24);
         // 4 mapas de 2048: 64 MiB.
         assert_eq!(m.sombra, 4 * 2048 * 2048 * 4);
-        assert!(m.total_mib() > 100.0 && m.total_mib() < 400.0, "{}", m.total_mib());
-        assert_eq!(m.total(), m.alvos + m.sombra + m.ceu + m.tabela_brdf + m.materiais + m.geometria + m.uniformes);
+        assert!(
+            m.total_mib() > 100.0 && m.total_mib() < 400.0,
+            "{}",
+            m.total_mib()
+        );
+        assert_eq!(
+            m.total(),
+            m.alvos + m.sombra + m.ceu + m.tabela_brdf + m.materiais + m.geometria + m.uniformes
+        );
     }
 
     #[test]
     fn a_navegacao_gasta_menos_que_a_final() {
-        let mut n = OpcoesRealista::default();
-        n.qualidade = QualidadeRealista::navegacao();
+        let n = OpcoesRealista {
+            qualidade: QualidadeRealista::navegacao(),
+            ..OpcoesRealista::default()
+        };
         let f = OpcoesRealista::default().para_imagem_final();
         let (mn, mf) = (
             memoria_estimada(1280, 720, &n, 1000, 10),

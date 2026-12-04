@@ -3,9 +3,10 @@
 //!
 //! - Modelo sem arquivos externos (um `.glb`, um `.obj` sem `.mtl`): o recurso é o próprio
 //!   arquivo, com a extensão dele.
-//! - Modelo com externos (`.gltf` + `.bin` + texturas, `.obj` + `.mtl` + texturas): o recurso
-//!   é um **pacote** (extensão [`EXTENSAO_PACOTE`]) que leva o principal e os externos, cada
-//!   um com o seu nome. A reabertura desfaz o pacote e refaz a cena.
+//! - Modelo com externos (`.gltf` + `.bin`, `.obj` + `.mtl`): o recurso é um **pacote**
+//!   (extensão [`EXTENSAO_PACOTE`]) que leva o principal e os externos, cada um com o seu
+//!   nome. A reabertura desfaz o pacote e refaz a cena. (Texturas ainda não entram: o
+//!   importador não lê imagens.)
 //!
 //! O hash do recurso é o SHA-256 do conteúdo gravado (o mesmo que `arquivo::hash_sha256`
 //! calcula: o programa confere os dois num teste), então dois modelos iguais com externos
@@ -13,7 +14,8 @@
 //!
 //! # Formato do pacote (versão 1)
 //!
-//! `AXMOD1\0\0`, a quantidade de partes (`u32`, pelo menos 1) e, para cada parte: tamanho do
+//! `AXMOD1\0\0`, a quantidade de partes (`u32`; este programa só grava pacotes com pelo menos
+//! 2, o principal e um externo, e recusa o de uma parte só) e, para cada parte: tamanho do
 //! nome (`u32`), o nome em UTF-8, tamanho do conteúdo (`u64`) e o conteúdo. Tudo em
 //! little-endian. A primeira parte é o arquivo principal; as outras seguem em ordem de nome,
 //! de modo que o mesmo conteúdo dá sempre os mesmos bytes (e o mesmo hash).
@@ -53,6 +55,10 @@ pub enum ErroPacoteModelo {
     Invalido,
     /// Duas partes com o mesmo nome.
     NomeRepetido(String),
+    /// Só o arquivo principal, sem nenhum externo: este programa grava esse modelo como o
+    /// próprio arquivo, nunca como pacote. Recusar mantém o nome do recurso (hash e extensão)
+    /// igual ao do conteúdo que a sessão regrava.
+    SemExternos,
 }
 
 impl fmt::Display for ErroPacoteModelo {
@@ -62,6 +68,7 @@ impl fmt::Display for ErroPacoteModelo {
             Self::Truncado => f.write_str("o pacote de modelo 3D está incompleto"),
             Self::Invalido => f.write_str("o pacote de modelo 3D está estragado"),
             Self::NomeRepetido(n) => write!(f, "o pacote de modelo 3D repete o arquivo {n}"),
+            Self::SemExternos => f.write_str("o pacote de modelo 3D não traz arquivos externos"),
         }
     }
 }
@@ -134,6 +141,9 @@ pub fn desempacotar(bytes: &[u8]) -> Result<Desempacotado, ErroPacoteModelo> {
         return Err(ErroPacoteModelo::Truncado);
     }
     let (nome, conteudo) = principal.ok_or(ErroPacoteModelo::Invalido)?;
+    if externos.is_empty() {
+        return Err(ErroPacoteModelo::SemExternos);
+    }
     Ok((nome, conteudo, externos))
 }
 
@@ -176,6 +186,15 @@ mod testes {
         assert_ne!(
             hash_sha256(&a),
             hash_sha256(&empacotar("casa.gltf", b"{}", &outros))
+        );
+    }
+
+    #[test]
+    fn pacote_sem_externos_e_recusado() {
+        let so_o_principal = empacotar("a.obj", b"v 0 0 0", &BTreeMap::new());
+        assert_eq!(
+            desempacotar(&so_o_principal),
+            Err(ErroPacoteModelo::SemExternos)
         );
     }
 

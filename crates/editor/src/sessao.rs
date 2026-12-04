@@ -69,6 +69,36 @@ pub enum ErroImportar {
     Projeto(modelo::Erro),
     /// O projeto está aberto só para leitura.
     SomenteLeitura,
+    /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
+    /// projeto aceita por recurso.
+    DecoracaoGrande {
+        nome: String,
+        tamanho: u64,
+        limite: u64,
+    },
+    /// Somada às decorações que o projeto já tem, a nova passaria do que o arquivo do projeto
+    /// aceita no total.
+    DecoracoesPassamDoTotal {
+        nome: String,
+        tamanho: u64,
+        presente: u64,
+        limite: u64,
+    },
+}
+
+/// O que o arquivo do projeto aceita guardar de decorações. O programa os define a partir dos
+/// limites do pacote `arquivo` (o editor não o conhece); sem eles a sessão não recusa nada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitesDeDecoracao {
+    /// Tamanho máximo do conteúdo gravado de uma decoração (modelo e externos), em bytes.
+    pub por_decoracao: u64,
+    /// Soma máxima do conteúdo gravado de todas as decorações que o projeto cita, em bytes.
+    pub total: u64,
+}
+
+/// Bytes em MiB com uma casa, para as mensagens ("256,0 MiB").
+fn mib(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)).replace('.', ",")
 }
 
 impl std::fmt::Display for ErroImportar {
@@ -79,6 +109,28 @@ impl std::fmt::Display for ErroImportar {
             ErroImportar::SomenteLeitura => {
                 f.write_str("O projeto está aberto só para leitura: não dá para importar.")
             }
+            ErroImportar::DecoracaoGrande {
+                nome,
+                tamanho,
+                limite,
+            } => write!(
+                f,
+                "{nome} tem {} com os arquivos que ele usa; o arquivo do projeto aceita até {} por decoração.",
+                mib(*tamanho),
+                mib(*limite)
+            ),
+            ErroImportar::DecoracoesPassamDoTotal {
+                nome,
+                tamanho,
+                presente,
+                limite,
+            } => write!(
+                f,
+                "{nome} ({}) não cabe no arquivo do projeto: as decorações que ele já tem somam {} e o limite é {}.",
+                mib(*tamanho),
+                mib(*presente),
+                mib(*limite)
+            ),
         }
     }
 }
@@ -117,8 +169,10 @@ impl Recursos for Registrador<'_> {
     }
 }
 
-/// Os bytes de um recurso importado: o arquivo principal e os externos que ele pediu
-/// (`.bin`, `.mtl`, texturas), por nome. É o que o pacote `arquivo` precisa para gravar o
+/// Os bytes de um recurso importado: o arquivo principal e os externos que o importador leu
+/// (`.bin` do glTF, `.mtl` do OBJ), por nome. **As texturas não entram**: o importador ainda
+/// não lê imagens (não as pede a [`Recursos`]), então elas não são gravadas no projeto; quando a
+/// vista passar a usá-las, o importador as pedirá e elas entrarão aqui sem mudar o formato. É o que o pacote `arquivo` precisa para gravar o
 /// projeto sem perder a decoração.
 ///
 /// O pacote `arquivo` guarda **um** conteúdo por recurso: [`conteudo_no_arquivo`](Self::conteudo_no_arquivo)
@@ -165,7 +219,8 @@ impl ArquivosDoRecurso {
 pub enum AvisoAoAbrir {
     /// O conteúdo de uma decoração está no arquivo, mas não se deixou ler (modelo estragado ou
     /// de um formato que este programa não lê). O resto do projeto abre; a decoração não
-    /// aparece e **não é regravada**.
+    /// aparece na cena, mas o arquivo continua com os bytes dela e a tabela do projeto a cita:
+    /// ela **é regravada como está**, sem perda.
     DecoracaoIlegivel { nome: String, motivo: String },
 }
 
@@ -209,6 +264,7 @@ pub struct Sessao {
     versao_do_projeto: u64,
     versao_salva: u64,
     somente_leitura: bool,
+    limites_de_decoracao: Option<LimitesDeDecoracao>,
 }
 
 impl Sessao {
@@ -237,6 +293,7 @@ impl Sessao {
             versao_do_projeto: 0,
             versao_salva: 0,
             somente_leitura: false,
+            limites_de_decoracao: None,
         };
         s.enquadrar_tudo();
         s
@@ -866,7 +923,10 @@ impl Sessao {
             externos,
         };
         let extensao_recurso = arquivos.extensao_no_arquivo().to_string();
-        let hash = hash_sha256(&arquivos.conteudo_no_arquivo());
+        let conteudo = arquivos.conteudo_no_arquivo();
+        let hash = hash_sha256(&conteudo);
+        let tamanho_no_arquivo = conteudo.len() as u64;
+        drop(conteudo);
         let nome = caminho
             .file_stem()
             .and_then(|n| n.to_str())
@@ -903,6 +963,9 @@ impl Sessao {
             .min_by_key(|(_, a)| a.ordem)
             .map(|(id, _)| id);
         let nome_original = nome_arquivo.to_string();
+        if recurso_existente.is_none() {
+            self.conferir_limites_de_decoracao(&arquivos.nome_arquivo, tamanho_no_arquivo)?;
+        }
 
         let (resultado, registro) = self
             .projeto
@@ -949,6 +1012,44 @@ impl Sessao {
     }
 
     // ------------------------------------------------------------ arquivo
+
+    /// Define o que o arquivo do projeto aceita de decorações; importar o que passar disso é
+    /// recusado com uma mensagem que diz quanto é o limite. `None` não recusa nada.
+    pub fn definir_limites_de_decoracao(&mut self, limites: Option<LimitesDeDecoracao>) {
+        self.limites_de_decoracao = limites;
+    }
+
+    /// O conteúdo gravado de uma decoração nova (`tamanho` bytes) cabe no arquivo? A soma conta
+    /// só as decorações que a tabela `recursos` do projeto cita agora (as importações desfeitas
+    /// não pesam).
+    fn conferir_limites_de_decoracao(&self, nome: &str, tamanho: u64) -> Result<(), ErroImportar> {
+        let Some(limites) = self.limites_de_decoracao else {
+            return Ok(());
+        };
+        if tamanho > limites.por_decoracao {
+            return Err(ErroImportar::DecoracaoGrande {
+                nome: nome.to_string(),
+                tamanho,
+                limite: limites.por_decoracao,
+            });
+        }
+        let presente: u64 = self
+            .projeto
+            .recursos()
+            .iter()
+            .filter_map(|(_, r)| self.arquivos.get(&r.hash))
+            .map(|a| a.conteudo_no_arquivo().len() as u64)
+            .sum();
+        if presente.saturating_add(tamanho) > limites.total {
+            return Err(ErroImportar::DecoracoesPassamDoTotal {
+                nome: nome.to_string(),
+                tamanho,
+                presente,
+                limite: limites.total,
+            });
+        }
+        Ok(())
+    }
 
     /// Anota um registro **efetivamente aplicado** ao projeto (transação, desfazer ou refazer)
     /// para o programa entregá-lo ao pacote `arquivo` e marca o projeto como alterado.

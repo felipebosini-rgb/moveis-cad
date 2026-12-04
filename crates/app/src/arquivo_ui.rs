@@ -152,7 +152,7 @@ async fn escolher_destino(nome: String, pasta: Option<PathBuf>) -> Option<PathBu
         let mut d = rfd::AsyncFileDialog::new()
             .set_title("Salvar projeto como")
             .add_filter("Projeto Axiordos Arq", &[EXTENSAO])
-            .set_file_name(format!("{nome}.{EXTENSAO}"));
+            .set_file_name(format!("{}.{EXTENSAO}", nome_de_arquivo(&nome)));
         if let Some(p) = pasta {
             d = d.set_directory(p);
         }
@@ -161,12 +161,37 @@ async fn escolher_destino(nome: String, pasta: Option<PathBuf>) -> Option<PathBu
     escolhido.map(com_extensao)
 }
 
-/// Acrescenta `.axarq` se a pessoa não escreveu extensão nenhuma.
-fn com_extensao(mut caminho: PathBuf) -> PathBuf {
-    if caminho.extension().is_none() {
-        caminho.set_extension(EXTENSAO);
+/// O nome do projeto como nome de arquivo: sem os caracteres que o Windows não aceita e sem
+/// ponto, espaço ou traço no fim (o Windows os apaga).
+fn nome_de_arquivo(nome: &str) -> String {
+    let limpo: String = nome
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let limpo = limpo.trim_end_matches(['.', ' ']).trim_start();
+    if limpo.is_empty() {
+        "Projeto".to_string()
+    } else {
+        limpo.to_string()
     }
-    caminho
+}
+
+/// Acrescenta `.axarq` se a pessoa não escreveu extensão nenhuma (inclusive quando o nome
+/// termina em ponto, como "obra.").
+fn com_extensao(caminho: PathBuf) -> PathBuf {
+    let nome = caminho
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let sem_ponto_no_fim = nome.trim_end_matches('.');
+    if caminho.extension().is_some() && sem_ponto_no_fim == nome {
+        return caminho;
+    }
+    caminho.with_file_name(format!("{sem_ponto_no_fim}.{EXTENSAO}"))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -175,6 +200,11 @@ fn com_extensao(mut caminho: PathBuf) -> PathBuf {
 
 /// Novo, Fechar e Sair: perguntam sobre as alterações não salvas e seguem.
 pub fn pedir(ctx: &Ctx, depois: Depois) {
+    // Com um diálogo de arquivo do sistema aberto (que não bloqueia a janela em todos os
+    // sistemas), trocar o projeto faria o que a pessoa está escolhendo cair no projeto errado.
+    if ctx.ocupado.get() {
+        return;
+    }
     ctx.com(|app, e| {
         if e.dialogo.is_none() {
             iniciar(app, e, depois);
@@ -261,6 +291,9 @@ pub fn pedir_salvar_como(ctx: &Ctx, depois: Option<Depois>) {
 
 /// O botão X da janela: `true` se pode fechar já.
 pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
+    if ctx.ocupado.get() {
+        return false;
+    }
     ctx.com(|app, e| {
         if e.dialogo.is_some() {
             return false;
@@ -401,6 +434,9 @@ fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
                 .collect::<Vec<_>>()
                 .join(" ");
             e.projeto.sessao.definir_mensagem("Projeto salvo.");
+            if decoracoes_que_ficaram_de_fora(app, e) {
+                return;
+            }
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -422,6 +458,9 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
             e.projeto
                 .sessao
                 .definir_mensagem(format!("Projeto salvo em {}.", destino.display()));
+            if decoracoes_que_ficaram_de_fora(app, e) {
+                return;
+            }
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -449,6 +488,28 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
             abrir_dialogo(app, e, d);
         }
     }
+}
+
+/// O arquivo foi gravado, mas recusou alguma decoração: diz qual (e por quê) num diálogo, em vez
+/// de seguir para o que viria depois (fechar, abrir outro projeto), porque o projeto continua
+/// com alterações que não estão no arquivo. Devolve `true` se havia o que dizer.
+fn decoracoes_que_ficaram_de_fora(app: &Janela, e: &mut Estado) -> bool {
+    let problemas = e.projeto.tomar_problemas_ao_salvar();
+    if problemas.is_empty() {
+        return false;
+    }
+    let d = dialogo_mensagem(
+        "O projeto foi salvo sem uma decoração",
+        &format!(
+            "{}. O resto do projeto foi gravado, mas essa decoração ficou de fora e o projeto continua com alterações não salvas. Desfaça a importação ou use Salvar como… em um lugar que aceite.",
+            problemas.join(" · ")
+        ),
+        "",
+    );
+    e.faixa = problemas.join(" ");
+    crate::redesenhar(app, e);
+    abrir_dialogo(app, e, d);
+    true
 }
 
 fn mostrar_erro_ao_salvar(
@@ -638,9 +699,13 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
 // ------------------------------------------------------------------------------------------
 
 /// Procura, na pasta própria, o trabalho de projetos que nunca foram gravados e que uma queda
-/// deixou para trás; oferece o primeiro. Roda ao iniciar e depois de cada decisão.
+/// deixou para trás; oferece o primeiro. Roda ao iniciar e depois de cada decisão (para quando
+/// uma recuperação foi aplicada: ver abaixo).
 pub fn iniciar_recuperacoes(app: &Janela, e: &mut Estado) {
-    if e.dialogo.is_some() {
+    // Com um projeto alterado na janela (o que acabou de ser recuperado, por exemplo), recuperar
+    // o próximo o fecharia sem perguntar e a recuperação dele ficaria no disco, para ser
+    // oferecida de novo sem fim. A cadeia para aqui: as que sobram vêm na próxima abertura.
+    if e.dialogo.is_some() || e.projeto.alterado() {
         return;
     }
     if let Some(pendente) = crate::projeto_aberto::proxima_recuperacao_sem_arquivo(&e.cfg) {
@@ -658,6 +723,12 @@ pub fn tique(app: &Janela, e: &mut Estado) {
     let mut eventos = e.projeto.drenar();
     eventos.extend(e.projeto.tomar_eventos());
     tratar_eventos(app, e, eventos);
+    if e.dialogo.is_none()
+        && let Some(dono) = e.trava_perdida_pendente.take()
+    {
+        let d = dialogo_trava_perdida(&e.projeto, dono, None);
+        abrir_dialogo(app, e, d);
+    }
     // A recuperação pendente também precisa manter a trava viva enquanto a pessoa decide.
     if e.renovada_em.elapsed() >= crate::projeto_aberto::INTERVALO_TRAVA {
         e.renovada_em = Instant::now();
@@ -677,10 +748,13 @@ pub fn tratar_eventos(app: &Janela, e: &mut Estado, eventos: Vec<Evento>) {
     for evento in eventos {
         match evento {
             Evento::TravaPerdida { dono } => {
+                let dono = dono.as_ref().map(texto_de_quem);
                 if e.dialogo.is_none() {
-                    let dono = dono.as_ref().map(texto_de_quem);
                     let d = dialogo_trava_perdida(&e.projeto, dono, None);
                     abrir_dialogo(app, e, d);
+                } else {
+                    // Há outro diálogo na tela: o aviso vem quando ele fechar.
+                    e.trava_perdida_pendente = Some(dono);
                 }
             }
             Evento::Aviso(a) => e.faixa = texto_do_aviso(&a),
@@ -970,5 +1044,25 @@ mod testes {
             com_extensao(PathBuf::from("/tmp/obra.outra")),
             PathBuf::from("/tmp/obra.outra")
         );
+    }
+
+    #[test]
+    fn nome_de_arquivo_tira_o_que_o_windows_recusa() {
+        assert_eq!(
+            nome_de_arquivo("Cozinha: Ana/Pedro?"),
+            "Cozinha_ Ana_Pedro_"
+        );
+        assert_eq!(nome_de_arquivo("obra."), "obra");
+        assert_eq!(nome_de_arquivo("  . "), "Projeto");
+        assert_eq!(nome_de_arquivo("Sem título"), "Sem título");
+    }
+
+    #[test]
+    fn com_extensao_acrescenta_axarq_so_quando_falta() {
+        let c = |t: &str| com_extensao(PathBuf::from(t));
+        assert_eq!(c("/p/obra"), PathBuf::from("/p/obra.axarq"));
+        assert_eq!(c("/p/obra."), PathBuf::from("/p/obra.axarq"));
+        assert_eq!(c("/p/obra.axarq"), PathBuf::from("/p/obra.axarq"));
+        assert_eq!(c("/p/obra.v2"), PathBuf::from("/p/obra.v2"));
     }
 }

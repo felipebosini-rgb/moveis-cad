@@ -42,5 +42,6 @@ pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
-    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, PIXELS_POR_PASSO_DE_ZOOM, Sessao,
+    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,
+    PIXELS_POR_PASSO_DE_ZOOM, Sessao,
 };

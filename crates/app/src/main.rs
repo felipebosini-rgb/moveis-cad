@@ -61,6 +61,8 @@ struct Estado {
     faixa: String,
     /// Quando a trava da recuperação pendente foi renovada pela última vez.
     renovada_em: Instant,
+    /// A trava foi perdida enquanto outro diálogo estava aberto: o aviso espera ele fechar.
+    trava_perdida_pendente: Option<Option<String>>,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -606,6 +608,7 @@ fn main() {
         dialogo: None,
         faixa: aviso_inicial.unwrap_or_default(),
         renovada_em: Instant::now(),
+        trava_perdida_pendente: None,
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),

@@ -22,6 +22,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ use arquivo::{
     Aberto, Abertura, Aviso, Configuracao, DadosTrava, DataHora, Documento, Erro, FalhaAoRecuperar,
     RecuperacaoPendente, SituacaoRecuperacao, TravaAlheia, Vida,
 };
-use editor::Sessao;
+use editor::{LimitesDeDecoracao, Sessao};
 use modelo::Projeto;
 
 /// Intervalo entre as sincronizações da recuperação (o pacote `arquivo` só sincroniza de fato
@@ -38,6 +39,25 @@ use modelo::Projeto;
 pub const INTERVALO_SINCRONIZACAO: Duration = Duration::from_secs(2);
 /// Intervalo entre as renovações da trava.
 pub const INTERVALO_TRAVA: Duration = Duration::from_secs(60);
+
+/// Folga que o limite total de decorações deixa para a miniatura do projeto (o pacote `arquivo`
+/// a soma ao total, além de uma parte do JSON).
+const FOLGA_DA_MINIATURA: u64 = 8 << 20;
+
+/// O que o arquivo do projeto aceita de decorações, a partir dos limites do pacote `arquivo`
+/// (o editor não o conhece): o mesmo teto por recurso e o total sem a folga do JSON e da
+/// miniatura, que o pacote já reserva ao conferir o total.
+pub fn limites_de_decoracao(cfg: &Configuracao) -> LimitesDeDecoracao {
+    let l = &cfg.limites;
+    let folga_do_json = (l.max_total / 8).min(l.max_total_json);
+    LimitesDeDecoracao {
+        por_decoracao: l.max_entrada,
+        total: l
+            .max_total
+            .saturating_sub(folga_do_json)
+            .saturating_sub(FOLGA_DA_MINIATURA),
+    }
+}
 
 /// O documento compartilhado com a thread de trabalho. `None`: já foi fechado.
 type Compartilhado = Arc<Mutex<Option<Documento>>>;
@@ -75,16 +95,17 @@ impl Vigia {
     fn iniciar(
         doc: Compartilhado,
         eventos: Arc<Mutex<Vec<Evento>>>,
+        perda_avisada: Arc<AtomicBool>,
         sincronizar_cada: Duration,
         renovar_cada: Duration,
     ) -> Self {
         let parar = Arc::new((Mutex::new(false), Condvar::new()));
         let parar_no_fio = Arc::clone(&parar);
+        let eventos_do_erro = Arc::clone(&eventos);
         let fio = std::thread::Builder::new()
             .name("axarq-vigia".into())
             .spawn(move || {
                 let mut proxima_renovacao = Instant::now() + renovar_cada;
-                let mut perda_avisada = false;
                 loop {
                     {
                         let (parado, aviso) = &*parar_no_fio;
@@ -113,7 +134,7 @@ impl Vigia {
                         match r {
                             Ok(()) => {}
                             Err(Erro::TravaPerdida { dono }) => {
-                                if !std::mem::replace(&mut perda_avisada, true) {
+                                if !perda_avisada.swap(true, Ordering::SeqCst) {
                                     novos.push(Evento::TravaPerdida { dono });
                                 }
                             }
@@ -129,6 +150,16 @@ impl Vigia {
                             .extend(novos);
                     }
                 }
+            })
+            .map_err(|e| {
+                // Sem a thread não há salvamento automático nem renovação da trava: em cerca de
+                // 5 minutos outra sessão veria o projeto como abandonado.
+                eventos_do_erro
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Evento::Erro(format!(
+                        "o salvamento automático e a renovação da trava não puderam começar: {e}"
+                    )));
             })
             .ok();
         Vigia { parar, fio }
@@ -165,8 +196,17 @@ pub struct ProjetoAberto {
     documento: Compartilhado,
     vigia: Option<Vigia>,
     eventos: Arc<Mutex<Vec<Evento>>>,
-    /// Nomes (`<hash>.<ext>`) dos recursos já entregues ao documento.
+    /// Nomes (`<hash>.<ext>`, como na tabela `recursos` do projeto) dos recursos que o documento
+    /// já tem.
     entregues: HashSet<String>,
+    /// Decorações (por hash) cuja falha ao entregar ao arquivo já foi dita: não repete a cada
+    /// tique.
+    falhas_avisadas: HashSet<String>,
+    /// A thread de trabalho já avisou a perda da trava (ou `drenar` descobriu): volta a `false`
+    /// quando um "salvar como" dá ao documento uma trava nova, para a próxima perda ser dita.
+    perda_avisada: Arc<AtomicBool>,
+    /// O que não foi para o arquivo na última gravação (decorações que o arquivo recusou).
+    problemas_ao_salvar: Vec<String>,
     cfg: Configuracao,
     caminho: Option<PathBuf>,
     somente_leitura: bool,
@@ -226,6 +266,9 @@ impl ProjetoAberto {
             vigia: None,
             eventos: Arc::new(Mutex::new(Vec::new())),
             entregues,
+            falhas_avisadas: HashSet::new(),
+            perda_avisada: Arc::new(AtomicBool::new(false)),
+            problemas_ao_salvar: Vec::new(),
             cfg: cfg.clone(),
             caminho,
             somente_leitura,
@@ -236,6 +279,8 @@ impl ProjetoAberto {
             renovar_cada: INTERVALO_TRAVA,
         };
         p.sessao.definir_somente_leitura(somente_leitura);
+        p.sessao
+            .definir_limites_de_decoracao(Some(limites_de_decoracao(cfg)));
         p.iniciar_vigia();
         p
     }
@@ -245,6 +290,7 @@ impl ProjetoAberto {
             self.vigia = Some(Vigia::iniciar(
                 Arc::clone(&self.documento),
                 Arc::clone(&self.eventos),
+                Arc::clone(&self.perda_avisada),
                 self.sincronizar_cada,
                 self.renovar_cada,
             ));
@@ -272,7 +318,10 @@ impl ProjetoAberto {
     /// Ajusta o intervalo da thread de trabalho (só os testes usam intervalos curtos).
     #[cfg(test)]
     fn com_intervalos(mut self, sincronizar: Duration, renovar: Duration) -> Self {
-        self.vigia = None;
+        // Espera a thread antiga acabar: sem isso ela ainda segura o documento um instante.
+        if let Some(v) = self.vigia.take() {
+            v.parar_e_esperar();
+        }
         self.sincronizar_cada = sincronizar;
         self.renovar_cada = renovar;
         self.iniciar_vigia();
@@ -487,14 +536,30 @@ impl ProjetoAberto {
             let _ = self.sessao.tomar_registros();
             return Vec::new();
         };
+        self.entregar_a(d)
+    }
+
+    /// Entrega a fila da sessão ao documento `d` (recursos novos antes dos registros).
+    fn entregar_a(&mut self, d: &mut Documento) -> Vec<Evento> {
         let mut eventos = Vec::new();
-        if let Err(e) = entregar_recursos(&self.sessao, d, &mut self.entregues) {
-            eventos.push(Evento::Erro(e));
+        for (hash, texto) in entregar_recursos(&self.sessao, d, &mut self.entregues) {
+            if self.falhas_avisadas.insert(hash) {
+                eventos.push(Evento::Erro(texto));
+            }
         }
         for registro in self.sessao.tomar_registros() {
             match d.registrar(&registro) {
                 Ok(()) => {}
-                Err(Erro::RecuperacaoInterrompida) => {}
+                // A trava passou para outra sessão e a thread de trabalho ainda não viu (ou
+                // já viu e a recuperação continuou parada): a pessoa precisa saber, porque
+                // o que ela faz agora não está protegido.
+                Err(Erro::RecuperacaoInterrompida) => {
+                    self.perda_avisada.store(true, Ordering::SeqCst);
+                    if !self.trava_perdida {
+                        self.trava_perdida = true;
+                        eventos.push(Evento::TravaPerdida { dono: None });
+                    }
+                }
                 Err(e) => eventos.push(Evento::Erro(e.to_string())),
             }
         }
@@ -556,16 +621,32 @@ impl ProjetoAberto {
             *guarda = Some(Documento::novo(self.sessao.projeto(), self.cfg.clone())?);
         }
         let d = guarda.as_mut().expect("documento criado acima");
-        entregar_recursos(&self.sessao, d, &mut self.entregues).map_err(ErroAoSalvar::Decoracao)?;
+        // Uma decoração que o arquivo recusa não impede de gravar o resto: a gravação segue e a
+        // interface diz qual ficou de fora (e o projeto continua "alterado").
+        let falhas = entregar_recursos(&self.sessao, d, &mut self.entregues);
         let avisos = match destino {
             Some(destino) => d.salvar_como(destino, self.sessao.projeto())?,
             None => d.salvar(self.sessao.projeto())?,
         };
         // O que está na fila já está no arquivo gravado.
         let _ = self.sessao.tomar_registros();
-        self.sessao.marcar_como_salvo();
-        self.salvo_em = Some(Instant::now());
+        if destino.is_some() {
+            // O documento tem uma trava nova: uma perda futura dela precisa ser avisada.
+            self.perda_avisada.store(false, Ordering::SeqCst);
+        }
+        self.problemas_ao_salvar = falhas.into_iter().map(|(_, texto)| texto).collect();
+        if self.problemas_ao_salvar.is_empty() {
+            self.sessao.marcar_como_salvo();
+            self.salvo_em = Some(Instant::now());
+        }
         Ok(avisos)
+    }
+
+    /// As decorações que a última gravação não conseguiu levar para o arquivo (o resto foi
+    /// gravado), com o motivo. Vazio quando tudo foi. Enquanto houver, o projeto continua
+    /// "alterado".
+    pub fn tomar_problemas_ao_salvar(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.problemas_ao_salvar)
     }
 
     // ---------------------------------------------------------------- fechar
@@ -581,7 +662,19 @@ impl ProjetoAberto {
         if let Some(v) = self.vigia.take() {
             v.parar_e_esperar();
         }
-        let documento = travar(&self.documento).take();
+        let documento = {
+            let compartilhado = Arc::clone(&self.documento);
+            let mut guarda = travar(&compartilhado);
+            if !descartar
+                && self.sessao.tem_registros_pendentes()
+                && let Some(d) = guarda.as_mut()
+            {
+                // O que ainda estava na fila entra na recuperação antes de fechar (aqui pode
+                // esperar: a thread de trabalho já parou).
+                let _ = self.entregar_a(d);
+            }
+            guarda.take()
+        };
         match documento {
             Some(d) if descartar => d.fechar_descartando(),
             Some(d) => d.fechar(),
@@ -600,42 +693,57 @@ impl Drop for ProjetoAberto {
     }
 }
 
-/// Dá ao documento o conteúdo dos recursos importados que ele ainda não conhece (antes dos
-/// registros que os citam). Confere que o hash que o documento calcula é o que a sessão pôs na
-/// tabela.
+/// Dá ao documento o conteúdo dos recursos importados que a tabela `recursos` do projeto cita
+/// e que ele ainda não tem (antes dos registros que os citam). As importações desfeitas não são
+/// entregues: voltam quando o refazer as citar de novo. A chave é a da tabela (`<hash>.<ext>`),
+/// a mesma com que o documento guarda o que abriu do arquivo.
+///
+/// Um recurso que o arquivo recusa (grande demais, estourou o total, hash que não confere) não
+/// para os outros: volta na lista, com o hash e o texto que diz qual decoração é e por quê.
 fn entregar_recursos(
     sessao: &Sessao,
     d: &mut Documento,
     entregues: &mut HashSet<String>,
-) -> Result<(), String> {
-    for (hash, a) in sessao.arquivos_dos_recursos() {
-        let nome = format!("{hash}.{}", a.extensao_no_arquivo());
+) -> Vec<(String, String)> {
+    let mut falhas = Vec::new();
+    for (_, linha) in sessao.projeto().recursos().iter() {
+        let nome = format!("{}.{}", linha.hash, linha.extensao);
         if entregues.contains(&nome) {
             continue;
         }
-        let recurso = d
-            .adicionar_recurso(
-                a.conteudo_no_arquivo().into_owned(),
-                a.extensao_no_arquivo(),
-                &a.nome_arquivo,
-            )
-            .map_err(|e| {
+        // Sem os bytes na sessão: o arquivo não tinha o recurso (o pacote já avisou).
+        let Some(a) = sessao.arquivos_dos_recursos().get(&linha.hash) else {
+            continue;
+        };
+        match d.adicionar_recurso(
+            a.conteudo_no_arquivo().into_owned(),
+            &linha.extensao,
+            &a.nome_arquivo,
+        ) {
+            Ok(recurso) if recurso.hash == linha.hash => {
+                entregues.insert(nome);
+            }
+            Ok(recurso) => {
+                // Defeito do programa (os dois SHA-256 divergem), não do usuário: não grava uma
+                // decoração que a reabertura não acharia.
+                falhas.push((
+                    linha.hash.clone(),
+                    format!(
+                        "a decoração {} ficou com dois hashes diferentes ({} e {})",
+                        a.nome_arquivo, linha.hash, recurso.hash
+                    ),
+                ));
+            }
+            Err(e) => falhas.push((
+                linha.hash.clone(),
                 format!(
-                    "não foi possível guardar a decoração {}: {e}",
+                    "a decoração {} não foi guardada no arquivo: {e}",
                     a.nome_arquivo
-                )
-            })?;
-        if &recurso.hash != hash {
-            // Defeito do programa (os dois SHA-256 divergem), não do usuário: não grava uma
-            // decoração que a reabertura não acharia.
-            return Err(format!(
-                "a decoração {} ficou com dois hashes diferentes ({hash} e {})",
-                a.nome_arquivo, recurso.hash
-            ));
+                ),
+            )),
         }
-        entregues.insert(nome);
     }
-    Ok(())
+    falhas
 }
 
 /// Por que salvar não deu certo.
@@ -643,8 +751,6 @@ fn entregar_recursos(
 pub enum ErroAoSalvar {
     /// O pacote `arquivo` recusou ou falhou (nada do arquivo anterior foi substituído).
     Arquivo(Erro),
-    /// O conteúdo de uma decoração importada não pôde ser entregue ao arquivo.
-    Decoracao(String),
 }
 
 impl From<Erro> for ErroAoSalvar {
@@ -660,7 +766,6 @@ impl std::fmt::Display for ErroAoSalvar {
                 f.write_str("O projeto está aberto só para leitura. Use Salvar como…")
             }
             ErroAoSalvar::Arquivo(e) => e.fmt(f),
-            ErroAoSalvar::Decoracao(m) => f.write_str(m),
         }
     }
 }
@@ -710,7 +815,7 @@ impl ErroAoSalvar {
 pub fn texto_salvo_ha(passou: Duration) -> String {
     let s = passou.as_secs();
     match s {
-        0..=59 => "salvo agora há pouco".into(),
+        0..=59 => "salvo agora".into(),
         60..=3599 => format!("salvo há {} min", s / 60),
         _ => format!("salvo há {} h", s / 3600),
     }
@@ -1012,10 +1117,7 @@ mod testes {
             "Obra · alterações não salvas · sem arquivo"
         );
         p.salvar_como(&destino).unwrap();
-        assert_eq!(
-            p.cabecalho(Instant::now()),
-            "obra.axarq · salvo agora há pouco"
-        );
+        assert_eq!(p.cabecalho(Instant::now()), "obra.axarq · salvo agora");
         assert_eq!(p.titulo_da_janela(), "obra.axarq - Axiordos Arq");
         p.sessao.desfazer().unwrap();
         assert!(p.alterado(), "desfazer depois de salvar altera o projeto");
@@ -1340,10 +1442,7 @@ mod testes {
 
     #[test]
     fn textos_do_tempo_e_da_data() {
-        assert_eq!(
-            texto_salvo_ha(Duration::from_secs(5)),
-            "salvo agora há pouco"
-        );
+        assert_eq!(texto_salvo_ha(Duration::from_secs(5)), "salvo agora");
         assert_eq!(texto_salvo_ha(Duration::from_secs(125)), "salvo há 2 min");
         assert_eq!(texto_salvo_ha(Duration::from_secs(7300)), "salvo há 2 h");
         assert_eq!(texto_ha(Duration::from_secs(90_000)), "há 1 dias");
@@ -1375,6 +1474,511 @@ mod testes {
         for a in avisos {
             let t = texto_do_aviso(&a);
             assert!(!t.is_empty() && !t.contains("Aviso do arquivo:"), "{t}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod sondas {
+    use super::*;
+    use importador::recursos::{RecursosEmMemoria, SemRecursos};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct Pasta(PathBuf);
+    impl Pasta {
+        fn nova() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "axarq-sonda-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Pasta(p)
+        }
+        fn arquivo(&self, nome: &str) -> PathBuf {
+            self.0.join(nome)
+        }
+        fn cfg(&self) -> Configuracao {
+            let mut c = Configuracao::padrao();
+            c.pasta_recuperacao = Some(self.0.join("recuperacao"));
+            c
+        }
+    }
+    impl Drop for Pasta {
+        fn drop(&mut self) {
+            if std::env::var_os("SONDA_MANTER").is_none() {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn obj(k: u32) -> String {
+        format!("o tri\nv 0 0 0\nv {} 0 0\nv 0 100 0\nf 1 2 3\n", 100 + k)
+    }
+    const OBJ_COM_MTL: &str =
+        "mtllib m.mtl\no tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nusemtl mat\nf 1 2 3\n";
+    fn mtl(k: u32) -> Vec<u8> {
+        format!("newmtl mat\nKd {} 0 1\n", (k % 10) as f64 / 10.0).into_bytes()
+    }
+
+    // ---- S1 (revisão do .axarq, O1): uma decoração que o arquivo recusa não trava as gravações.
+    fn limite_pequeno(pasta: &Pasta) -> Configuracao {
+        let mut cfg = pasta.cfg();
+        cfg.limites.max_entrada = 8_000; // o OBJ simples (~50 B) cabe; o pacote com o .mtl grande não.
+        cfg
+    }
+
+    #[test]
+    fn s1_importar_o_que_passa_do_limite_do_arquivo_e_recusado_com_mensagem_clara() {
+        let pasta = Pasta::nova();
+        let cfg = limite_pequeno(&pasta);
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        let fonte = RecursosEmMemoria::novo().com("m.mtl", vec![b'#'; 20_000]);
+        let erro = p
+            .sessao
+            .importar_decoracao(OBJ_COM_MTL.as_bytes(), "grande.obj", &fonte)
+            .unwrap_err();
+        let texto = erro.to_string();
+        assert!(
+            texto.contains("grande.obj") && texto.contains("aceita até"),
+            "{texto}"
+        );
+        assert!(p.sessao.mensagem().contains("grande.obj"));
+        // O projeto continua igual e grava normalmente.
+        assert_eq!(p.sessao.projeto().recursos().len(), 1);
+        assert!(p.drenar().is_empty());
+        p.salvar_como(&pasta.arquivo("a.axarq")).unwrap();
+        assert!(p.tomar_problemas_ao_salvar().is_empty());
+    }
+
+    #[test]
+    fn s1_o_total_das_decoracoes_citadas_tambem_tem_teto_e_o_desfeito_nao_pesa() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        let tamanho = |p: &ProjetoAberto| {
+            p.sessao
+                .arquivos_dos_recursos()
+                .values()
+                .map(|a| a.conteudo_no_arquivo().len() as u64)
+                .sum::<u64>()
+        };
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        let um = tamanho(&p);
+        // Cabe uma e meia: a segunda não.
+        p.sessao
+            .definir_limites_de_decoracao(Some(editor::LimitesDeDecoracao {
+                por_decoracao: 1000,
+                total: um + um / 2,
+            }));
+        let erro = p
+            .sessao
+            .importar_decoracao(obj(1).as_bytes(), "b.obj", &SemRecursos)
+            .unwrap_err();
+        assert!(erro.to_string().contains("não cabe"), "{erro}");
+        // Desfeita a primeira, a segunda cabe (o que foi desfeito não pesa).
+        p.sessao.desfazer().unwrap();
+        p.sessao
+            .importar_decoracao(obj(1).as_bytes(), "b.obj", &SemRecursos)
+            .unwrap();
+    }
+
+    #[test]
+    fn s1_recurso_que_o_arquivo_recusa_nao_impede_de_salvar_o_resto_e_e_dito() {
+        let pasta = Pasta::nova();
+        let cfg = limite_pequeno(&pasta);
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        // Sem o teto da sessão (como um arquivo antigo ou outro programa): o arquivo recusa.
+        p.sessao.definir_limites_de_decoracao(None);
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        let fonte = RecursosEmMemoria::novo().com("m.mtl", vec![b'#'; 20_000]);
+        p.sessao
+            .importar_decoracao(OBJ_COM_MTL.as_bytes(), "grande.obj", &fonte)
+            .unwrap();
+        let eventos = p.drenar();
+        let textos: Vec<_> = eventos
+            .iter()
+            .filter_map(|e| match e {
+                Evento::Erro(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(textos.len(), 1, "{eventos:?}");
+        assert!(textos[0].contains("grande.obj"), "{textos:?}");
+        // Não repete a cada tique.
+        p.sessao
+            .importar_decoracao(obj(2).as_bytes(), "c.obj", &SemRecursos)
+            .unwrap();
+        assert!(p.drenar().is_empty());
+        // Salvar grava o resto, diz qual ficou de fora e o projeto continua alterado.
+        p.salvar_como(&pasta.arquivo("a.axarq")).unwrap();
+        let problemas = p.tomar_problemas_ao_salvar();
+        assert_eq!(problemas.len(), 1, "{problemas:?}");
+        assert!(problemas[0].contains("grande.obj"), "{problemas:?}");
+        assert!(p.alterado());
+        // Desfazer a importação grande e salvar de novo: sem problema, e o projeto fica salvo.
+        // (A ordem: a grande foi a segunda importação; desfaz c.obj antes.)
+        p.sessao.desfazer().unwrap();
+        p.sessao.desfazer().unwrap();
+        p.salvar().unwrap();
+        assert!(p.tomar_problemas_ao_salvar().is_empty());
+        assert!(!p.alterado());
+        assert_eq!(p.sessao.projeto().recursos().len(), 1);
+    }
+
+    // ---- S2: segunda perda de trava (depois de salvar como) não é avisada pela thread.
+    #[test]
+    fn s2_segunda_perda_de_trava_nao_avisada() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let a = pasta.arquivo("a.axarq");
+        let b = pasta.arquivo("b.axarq");
+        let (p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        let mut p = p.com_intervalos(Duration::from_millis(20), Duration::from_millis(40));
+        p.salvar_como(&a).unwrap();
+        let esperar = |p: &mut ProjetoAberto| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(4) {
+                if p.tomar_eventos()
+                    .iter()
+                    .any(|e| matches!(e, Evento::TravaPerdida { .. }))
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let Aberta::Travada(t) = ProjetoAberto::abrir(&a, &cfg).unwrap() else {
+            panic!()
+        };
+        let Aberta::Pronta(outro, _) = ProjetoAberto::assumir(&a, &t, &cfg).unwrap() else {
+            panic!()
+        };
+        assert!(esperar(&mut p), "primeira perda avisada");
+        p.salvar_como(&b).unwrap();
+        assert!(!p.trava_perdida());
+        let Aberta::Travada(t2) = ProjetoAberto::abrir(&b, &cfg).unwrap() else {
+            panic!()
+        };
+        let Aberta::Pronta(outro2, _) = ProjetoAberto::assumir(&b, &t2, &cfg).unwrap() else {
+            panic!()
+        };
+        let avisou = esperar(&mut p);
+        eprintln!(
+            "segunda perda avisada pela thread: {avisou}; trava_perdida()={}",
+            p.trava_perdida()
+        );
+        // E o trabalho feito agora não vai para a recuperação, sem aviso:
+        p.sessao
+            .importar_decoracao(obj(1).as_bytes(), "x.obj", &SemRecursos)
+            .unwrap();
+        eprintln!("drenar depois da perda: {:?}", p.drenar());
+        drop((outro, outro2));
+        assert!(avisou, "SONDA: segunda perda de trava não avisada");
+    }
+
+    // ---- S3: sequência aleatória; queda; recuperar dá exatamente o projeto de antes da queda.
+    struct Lcg(u64);
+    impl Lcg {
+        fn n(&mut self, m: u32) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) % u64::from(m)) as u32
+        }
+    }
+
+    fn reabrir(caminho: Option<&Path>, cfg: &Configuracao) -> ProjetoAberto {
+        match caminho {
+            Some(c) => match ProjetoAberto::abrir(c, cfg).unwrap() {
+                Aberta::Pronta(p, t) => {
+                    assert!(t.is_empty(), "{t:?}");
+                    *p
+                }
+                Aberta::Recuperacao(r) => {
+                    let (p, t) = ProjetoAberto::recuperar(*r, cfg).unwrap();
+                    assert!(t.is_empty(), "{t:?}");
+                    p
+                }
+                Aberta::Travada(_) => panic!("travada"),
+            },
+            None => {
+                let r = proxima_recuperacao_sem_arquivo(cfg).expect("recuperação sem arquivo");
+                let (p, t) = ProjetoAberto::recuperar(r, cfg).unwrap();
+                assert!(t.is_empty(), "{t:?}");
+                p
+            }
+        }
+    }
+
+    fn conferir_cena(p: &mut ProjetoAberto) {
+        // Cada recurso citado tem cena e bytes na sessão.
+        for (id, r) in p.sessao.projeto().recursos().iter() {
+            assert!(
+                p.sessao.arquivos_dos_recursos().contains_key(&r.hash),
+                "bytes de {}",
+                r.nome_original
+            );
+            assert!(
+                p.sessao.cenas_importadas().contains_key(&id),
+                "cena de {}",
+                r.nome_original
+            );
+        }
+    }
+
+    fn rodar(semente: u64, passos: usize, intervalo: Option<Duration>) {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("obra.axarq");
+        let mut rng = Lcg(semente);
+        let (p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        let mut p = match intervalo {
+            Some(i) => p.com_intervalos(i, i * 3),
+            None => p,
+        };
+        let mut salvo: Option<Projeto> = None; // o que está no arquivo
+        let mut log = Vec::new();
+        for _ in 0..passos {
+            let op = rng.n(9);
+            log.push(op);
+            match op {
+                0 | 1 => {
+                    let k = rng.n(4);
+                    let _ = p.sessao.importar_decoracao(
+                        obj(k).as_bytes(),
+                        &format!("s{k}.obj"),
+                        &SemRecursos,
+                    );
+                }
+                2 => {
+                    let k = rng.n(3);
+                    let fonte = RecursosEmMemoria::novo().com("m.mtl", mtl(k));
+                    let _ = p.sessao.importar_decoracao(
+                        OBJ_COM_MTL.as_bytes(),
+                        &format!("c{k}.obj"),
+                        &fonte,
+                    );
+                }
+                3 => {
+                    p.sessao.desfazer();
+                }
+                4 => {
+                    p.sessao.refazer();
+                }
+                5 => {
+                    let ev = p.drenar();
+                    assert!(ev.is_empty(), "{ev:?}");
+                }
+                6 => {
+                    let r = if p.caminho().is_some() {
+                        p.salvar()
+                    } else {
+                        p.salvar_como(&destino)
+                    };
+                    r.unwrap_or_else(|e| panic!("salvar: {e} ({log:?})"));
+                    salvo = Some(p.sessao.projeto().clone());
+                    assert!(!p.alterado());
+                }
+                7 | 8 => {
+                    // Queda (com a fila entregue: o que o tique entregaria).
+                    while p.sessao.tem_registros_pendentes() {
+                        let ev = p.drenar();
+                        assert!(ev.is_empty(), "{ev:?}");
+                    }
+                    let antes = p.sessao.projeto().clone();
+                    let alterado = p.alterado();
+                    let caminho = p.caminho().map(Path::to_path_buf);
+                    drop(p);
+                    if caminho.is_none() && !alterado {
+                        // Nada a recuperar: começa de novo.
+                        let (n, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+                        p = n;
+                        if antes != *p.sessao.projeto() {
+                            // Projeto novo inalterado = vazio.
+                        }
+                        continue;
+                    }
+                    p = reabrir(caminho.as_deref(), &cfg);
+                    if let Some(i) = intervalo {
+                        p = p.com_intervalos(i, i * 3);
+                    }
+                    assert!(
+                        *p.sessao.projeto() == antes,
+                        "SONDA: recuperação diferente do projeto antes da queda (semente {semente}, {log:?})"
+                    );
+                    conferir_cena(&mut p);
+                    if caminho.is_some() && !alterado {
+                        assert!(!p.alterado());
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        // Fim: salva, reabre do arquivo e confere.
+        let ev = p.drenar();
+        assert!(ev.is_empty(), "{ev:?}");
+        if p.caminho().is_some() {
+            p.salvar().unwrap();
+        } else {
+            p.salvar_como(&destino).unwrap();
+        }
+        let final_ = p.sessao.projeto().clone();
+        p.encerrar(false).unwrap();
+        let mut r = reabrir(Some(&destino), &cfg);
+        assert!(*r.sessao.projeto() == final_, "reaberto difere ({log:?})");
+        assert!(!r.alterado());
+        conferir_cena(&mut r);
+        r.encerrar(false).unwrap();
+        let _ = salvo;
+    }
+
+    #[test]
+    fn s3_sequencias_aleatorias_com_quedas() {
+        for semente in 0..60 {
+            rodar(semente, 40, None);
+        }
+    }
+
+    #[test]
+    fn s3b_sequencias_com_thread_rapida() {
+        for semente in 100..120 {
+            rodar(semente, 40, Some(Duration::from_millis(1)));
+        }
+    }
+
+    // ---- S4: queda SEM drenar a fila (o que acontece em até 250 ms).
+    #[test]
+    fn s4_encerrar_sem_drenar_perde_registros_da_recuperacao() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("obra.axarq");
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        p.salvar_como(&destino).unwrap();
+        p.sessao
+            .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        p.drenar();
+        p.sessao
+            .importar_decoracao(obj(1).as_bytes(), "b.obj", &SemRecursos)
+            .unwrap();
+        let antes = p.sessao.projeto().clone();
+        // encerrar(false) sem drenar (como o fim de main.rs ou o substituir).
+        p.encerrar(false).unwrap();
+        let r = reabrir(Some(&destino), &cfg);
+        eprintln!(
+            "malhas antes: {}, recuperadas: {}",
+            antes.malhas().len(),
+            r.sessao.projeto().malhas().len()
+        );
+        assert!(
+            *r.sessao.projeto() == antes,
+            "SONDA: encerrar(false) não entrega a fila"
+        );
+    }
+
+    // ---- S5: pacote .axmod de uma parte só (feito por outro programa) torna o projeto impossível de salvar.
+    #[test]
+    fn s5_axmod_de_uma_parte_so() {
+        use editor::recurso_arquivo::empacotar;
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("obra.axarq");
+        let pacote = empacotar(
+            "x.obj",
+            obj(0).as_bytes(),
+            &std::collections::BTreeMap::new(),
+        );
+        let mut projeto = Projeto::novo("Obra");
+        let mut doc = Documento::novo(&projeto, cfg.clone()).unwrap();
+        let rec = doc.adicionar_recurso(pacote, "axmod", "x.obj").unwrap();
+        let (_, _registro) = projeto
+            .transacao("Importar", |tx| {
+                let recurso = tx.inserir(rec.clone());
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                tx.inserir(modelo::ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "x".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                });
+                Ok(())
+            })
+            .unwrap();
+        doc.salvar_como(&destino, &projeto).unwrap();
+        doc.fechar().unwrap();
+        let Aberta::Pronta(mut p, textos) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
+            panic!()
+        };
+        eprintln!(
+            "textos ao abrir: {textos:?}; cenas: {}",
+            p.sessao.cenas_importadas().len()
+        );
+        // O pacote de uma parte só vira decoração ilegível (dita ao abrir) e é regravado como está.
+        assert!(textos.iter().any(|t| t.contains("x.obj")), "{textos:?}");
+        p.sessao
+            .importar_decoracao(obj(1).as_bytes(), "y.obj", &SemRecursos)
+            .unwrap();
+        eprintln!("drenar: {:?}", p.drenar());
+        let r = p.salvar();
+        eprintln!("salvar: {:?}", r.as_ref().err().map(|e| e.to_string()));
+        assert!(
+            r.is_ok(),
+            "SONDA: arquivo com .axmod de uma parte não salva mais"
+        );
+    }
+
+    // ---- S6: grava e reabre; os recursos voltam bit a bit; nova gravação não muda os recursos.
+    #[test]
+    fn s6_bit_a_bit() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let a = pasta.arquivo("a.axarq");
+        let b = pasta.arquivo("b.axarq");
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
+        let tex: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+        let mtl = b"newmtl mat\nKd 1 1 1\nmap_Kd tex/t.png\n".to_vec();
+        let fonte = RecursosEmMemoria::novo()
+            .com("m.mtl", mtl.clone())
+            .com("tex/t.png", tex.clone());
+        p.sessao
+            .importar_decoracao(OBJ_COM_MTL.as_bytes(), "c.obj", &fonte)
+            .unwrap();
+        let antes: Vec<_> = p.sessao.arquivos_dos_recursos().values().cloned().collect();
+        eprintln!(
+            "externos lidos: {:?}",
+            antes[0].externos.keys().collect::<Vec<_>>()
+        );
+        p.salvar_como(&a).unwrap();
+        p.encerrar(false).unwrap();
+        let Aberta::Pronta(mut r, t) = ProjetoAberto::abrir(&a, &cfg).unwrap() else {
+            panic!()
+        };
+        assert!(t.is_empty(), "{t:?}");
+        let depois: Vec<_> = r.sessao.arquivos_dos_recursos().values().cloned().collect();
+        assert_eq!(antes, depois);
+        r.salvar_como(&b).unwrap();
+        r.encerrar(false).unwrap();
+        if std::env::var_os("SONDA_MANTER").is_some() {
+            eprintln!("PASTA {}", pasta.0.display());
         }
     }
 }

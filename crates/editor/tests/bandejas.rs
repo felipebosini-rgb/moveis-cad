@@ -312,25 +312,45 @@ mod agrupamento {
     }
 
     #[test]
-    fn veio_definido_nao_gira_o_corte_nem_mistura_com_o_girado() {
+    fn veio_definido_nao_gira_o_corte_e_o_comprimento_e_o_lado_do_veio() {
         let linhas = linhas_de(
             &[("MDF Madeirado", true)],
             &[
                 // Veio no comprimento: 396 x 700 fica 396 x 700 (girar trocaria o veio).
                 (0, Papel::PrateleiraFixa, 396, 700, Veio::Comprimento),
                 (0, Papel::PrateleiraFixa, 700, 396, Veio::Comprimento),
+                // Veio na largura: é a mesma peça de 700 x 396 com o veio nos 700.
                 (0, Papel::PrateleiraFixa, 396, 700, Veio::Largura),
             ],
         );
-        assert_eq!(linhas.len(), 3, "{linhas:#?}");
-        assert!(linhas.iter().all(|l| l.quantidade == 1));
-        let cortes: Vec<_> = linhas
-            .iter()
-            .map(|l| (l.comprimento_mm, l.largura_mm))
-            .collect();
-        assert!(cortes.contains(&(396.0, 700.0)), "{cortes:?}");
-        assert!(cortes.contains(&(700.0, 396.0)), "{cortes:?}");
-        assert_eq!(cortes.iter().filter(|c| **c == (396.0, 700.0)).count(), 2);
+        assert_eq!(linhas.len(), 2, "{linhas:#?}");
+        assert!(linhas.iter().all(|l| l.com_veio));
+        let por_corte = |c: f64, l: f64| {
+            linhas
+                .iter()
+                .find(|x| (x.comprimento_mm, x.largura_mm) == (c, l))
+                .map(|x| x.quantidade)
+        };
+        assert_eq!(por_corte(396.0, 700.0), Some(1), "{linhas:#?}");
+        assert_eq!(por_corte(700.0, 396.0), Some(2), "{linhas:#?}");
+    }
+
+    #[test]
+    fn veio_definido_e_indiferente_no_mesmo_corte_tem_rotulos_diferentes() {
+        let linhas = linhas_de(
+            &[("MDF Madeirado", true)],
+            &[
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Comprimento),
+                (0, Papel::PrateleiraFixa, 700, 396, Veio::Indiferente),
+            ],
+        );
+        let mut rotulos: Vec<_> = linhas.iter().map(|l| l.rotulo()).collect();
+        rotulos.sort();
+        assert_eq!(
+            rotulos,
+            ["Prateleira fixa", "Prateleira fixa · com veio"],
+            "{linhas:#?}"
+        );
     }
 
     #[test]

@@ -264,3 +264,38 @@ fn recurso_ausente_no_arquivo_nao_gera_aviso_do_editor() {
     assert!(avisos.is_empty());
     assert_eq!(s2.cenas_importadas().len(), 0);
 }
+
+#[test]
+fn importar_o_que_passa_dos_limites_e_recusado_sem_mexer_no_projeto() {
+    use editor::LimitesDeDecoracao;
+    let mut s = Sessao::nova();
+    let um = {
+        s.importar_decoracao(OBJ_SIMPLES.as_bytes(), "a.obj", &SemRecursos)
+            .unwrap();
+        s.arquivos_dos_recursos()
+            .values()
+            .map(|a| a.conteudo_no_arquivo().len() as u64)
+            .sum::<u64>()
+    };
+    let _ = s.tomar_registros();
+    // Um modelo com .mtl vira pacote e passa do teto por decoração.
+    s.definir_limites_de_decoracao(Some(LimitesDeDecoracao {
+        por_decoracao: um + 10,
+        total: 10_000,
+    }));
+    let versao = s.alterado();
+    let erro = s
+        .importar_decoracao(OBJ_COM_MTL.as_bytes(), "c.obj", &fonte_vermelha())
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroImportar::DecoracaoGrande { .. }),
+        "{erro}"
+    );
+    assert!(erro.to_string().contains("c.obj"), "{erro}");
+    assert!(s.mensagem().contains("c.obj"));
+    // Nada mudou: sem registro novo, o recurso não entrou, o estado de alterado é o mesmo.
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.alterado(), versao);
+    assert_eq!(s.projeto().recursos().len(), 1);
+    assert_eq!(s.arquivos_dos_recursos().len(), 1);
+}

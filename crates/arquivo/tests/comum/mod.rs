@@ -1,0 +1,225 @@
+//! Apoio dos testes: contêiner trivial só para teste, relógio falso, pasta temporária e
+//! projetos de exemplo.
+#![allow(dead_code)]
+
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use arquivo::*;
+use modelo::{Desenho2D, DonoDesenho, Projeto, Registro, Uuid, VERSAO_FORMATO};
+
+/// Contêiner trivial, só para os testes da etapa 1 (a etapa 2 troca pelo ZIP):
+///
+/// ```text
+/// "CONTEINER-DE-TESTE\n" | u32 quantidade | (u32 tamanho do nome, nome, u64 tamanho, bytes)*
+/// ```
+///
+/// Os números são little-endian. A leitura passa pelos limites de [`Limites::ler_entrada`].
+#[derive(Debug, Default)]
+pub struct ConteinerDeTeste;
+
+const MAGICO: &[u8] = b"CONTEINER-DE-TESTE\n";
+
+impl Conteiner for ConteinerDeTeste {
+    fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Write) -> io::Result<()> {
+        destino.write_all(MAGICO)?;
+        destino.write_all(&u32::try_from(entradas.len()).unwrap().to_le_bytes())?;
+        for e in entradas {
+            destino.write_all(&u32::try_from(e.nome.len()).unwrap().to_le_bytes())?;
+            destino.write_all(e.nome.as_bytes())?;
+            destino.write_all(&(e.bytes.len() as u64).to_le_bytes())?;
+            destino.write_all(&e.bytes)?;
+        }
+        Ok(())
+    }
+
+    fn ler(&self, origem: &mut dyn Read, limites: &Limites) -> Result<Vec<Entrada>, ErroPacote> {
+        let invalido = |detalhe: &str| ErroPacote::ConteinerInvalido {
+            detalhe: detalhe.to_owned(),
+        };
+        let mut magico = vec![0; MAGICO.len()];
+        origem
+            .read_exact(&mut magico)
+            .map_err(|_| invalido("curto"))?;
+        if magico != MAGICO {
+            return Err(invalido("não é o contêiner de teste"));
+        }
+        let mut n4 = [0u8; 4];
+        origem.read_exact(&mut n4).map_err(|_| invalido("curto"))?;
+        let quantidade = u32::from_le_bytes(n4) as usize;
+        if quantidade > limites.max_entradas {
+            return Err(ErroPacote::EntradasDemais {
+                limite: limites.max_entradas,
+            });
+        }
+        let mut total = 0u64;
+        let mut entradas = Vec::new();
+        for _ in 0..quantidade {
+            origem.read_exact(&mut n4).map_err(|_| invalido("curto"))?;
+            let tamanho_nome = u32::from_le_bytes(n4) as usize;
+            if tamanho_nome > 4096 {
+                return Err(invalido("nome longo"));
+            }
+            let mut nome = vec![0; tamanho_nome];
+            origem
+                .read_exact(&mut nome)
+                .map_err(|_| invalido("curto"))?;
+            let nome = String::from_utf8(nome).map_err(|_| invalido("nome"))?;
+            let mut n8 = [0u8; 8];
+            origem.read_exact(&mut n8).map_err(|_| invalido("curto"))?;
+            let tamanho = u64::from_le_bytes(n8);
+            let bytes = limites.ler_entrada(&nome, &mut origem.take(tamanho), &mut total)?;
+            if bytes.len() as u64 != tamanho {
+                return Err(invalido("entrada cortada"));
+            }
+            entradas.push(Entrada { nome, bytes });
+        }
+        Ok(entradas)
+    }
+}
+
+/// Relógio falso, que só anda quando o teste manda.
+#[derive(Debug, Clone)]
+pub struct RelogioFalso(Arc<Mutex<SystemTime>>);
+
+impl RelogioFalso {
+    /// Começa em 2026-12-04T13:45:10Z.
+    pub fn novo() -> Self {
+        RelogioFalso(Arc::new(Mutex::new(
+            UNIX_EPOCH + Duration::from_secs(1_796_391_910),
+        )))
+    }
+    pub fn avancar(&self, d: Duration) {
+        let mut t = self.0.lock().unwrap();
+        *t += d;
+    }
+    pub fn agora_data(&self) -> DataHora {
+        DataHora::de_system_time(self.agora())
+    }
+}
+
+impl Relogio for RelogioFalso {
+    fn agora(&self) -> SystemTime {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Pasta temporária apagada no fim do teste.
+pub struct PastaTemp(pub PathBuf);
+
+impl PastaTemp {
+    pub fn nova(nome: &str) -> Self {
+        static CONTADOR: AtomicU64 = AtomicU64::new(0);
+        let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+        let caminho = std::env::temp_dir().join(format!(
+            "arquivo-teste-{}-{}-{nome}-{n}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&caminho).unwrap();
+        PastaTemp(caminho)
+    }
+    pub fn caminho(&self, nome: &str) -> PathBuf {
+        self.0.join(nome)
+    }
+    /// Nomes dos arquivos da pasta, em ordem.
+    pub fn listar(&self) -> Vec<String> {
+        listar(&self.0)
+    }
+}
+
+pub fn listar(pasta: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(pasta)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+impl Drop for PastaTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn identidade(usuario: &str, maquina: &str) -> Identidade {
+    Identidade {
+        usuario: usuario.into(),
+        maquina: maquina.into(),
+        pid: 4242,
+    }
+}
+
+/// Configuração de teste: contêiner de teste, relógio falso, identidade "ana@oficina".
+pub fn configuracao(relogio: &RelogioFalso) -> Configuracao {
+    let mut c = Configuracao::nova(Arc::new(ConteinerDeTeste));
+    c.relogio = Arc::new(relogio.clone());
+    c.identidade = identidade("ana", "oficina");
+    c.versao_programa = "0.1.0-teste".into();
+    c
+}
+
+pub fn dados(nome: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/dados")
+        .join(nome)
+}
+
+/// O projeto de exemplo do `modelo` (todas as tabelas com conteúdo, inclusive desenhos).
+pub fn projeto_completo() -> Projeto {
+    let texto = std::fs::read_to_string(dados("projeto-completo.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// O registro de exemplo do `modelo`, que se aplica ao projeto completo.
+pub fn registro_completo() -> Registro {
+    let texto = std::fs::read_to_string(dados("registro-completo.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// Muda o nome do projeto; devolve o registro.
+pub fn renomear(p: &mut Projeto, nome: &str) -> Registro {
+    p.transacao("renomear", |tx| {
+        tx.alterar_meta(|m| m.nome = nome.into());
+        Ok(())
+    })
+    .unwrap()
+    .1
+}
+
+/// Insere um desenho 2D; devolve o registro.
+pub fn novo_desenho(p: &mut Projeto, nome: &str) -> Registro {
+    p.transacao("novo desenho", |tx| {
+        tx.inserir(Desenho2D {
+            dono: DonoDesenho::Projeto,
+            nome: nome.into(),
+            conteudo: format!("conteúdo de {nome}"),
+        });
+        Ok(())
+    })
+    .unwrap()
+    .1
+}
+
+pub fn manifesto_fixo() -> Manifesto {
+    Manifesto {
+        formato: NOME_FORMATO.into(),
+        versao_formato: VERSAO_FORMATO,
+        versao_programa: "0.1.0".into(),
+        criado_em: DataHora::de_segundos(1_796_000_000),
+        gravado_em: DataHora::de_segundos(1_796_391_910),
+        id_projeto: Uuid::from_u128(0xA1),
+        id_gravacao: Uuid::from_u128(0xB2),
+    }
+}
+
+/// Grava o pacote com o contêiner de teste e devolve os bytes.
+pub fn em_bytes(entradas: &[Entrada]) -> Vec<u8> {
+    let mut v = Vec::new();
+    ConteinerDeTeste.escrever(entradas, &mut v).unwrap();
+    v
+}

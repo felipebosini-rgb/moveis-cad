@@ -1,0 +1,310 @@
+//! Trava de edição: duas sessões, abandono, assumir, mesma máquina com processo morto, só
+//! leitura.
+
+mod comum;
+
+use std::fs;
+use std::time::Duration;
+
+use arquivo::*;
+use comum::*;
+use modelo::{Projeto, Uuid};
+
+fn aberto(a: Abertura) -> Aberto {
+    match a {
+        Abertura::Aberto(a) => *a,
+        Abertura::Travado(t) => panic!("travado: {t:?}"),
+    }
+}
+
+fn travado(a: Abertura) -> TravaAlheia {
+    match a {
+        Abertura::Travado(t) => t,
+        Abertura::Aberto(a) => panic!("abriu: {:?}", a.documento),
+    }
+}
+
+/// `obra.axarq` gravado e fechado, com o projeto "Original".
+fn preparar(nome: &str) -> (PastaTemp, RelogioFalso) {
+    let pasta = PastaTemp::nova(nome);
+    let relogio = RelogioFalso::novo();
+    let p = Projeto::novo("Original");
+    let mut doc = Documento::novo(&p, configuracao(&relogio), &pasta.0).unwrap();
+    doc.salvar_como(&pasta.caminho("obra.axarq"), &p).unwrap();
+    doc.fechar().unwrap();
+    (pasta, relogio)
+}
+
+fn cfg_de(relogio: &RelogioFalso, usuario: &str, maquina: &str) -> Configuracao {
+    let mut c = configuracao(relogio);
+    c.identidade = identidade(usuario, maquina);
+    c
+}
+
+#[test]
+fn trava_tem_os_dados_da_sessao_em_json_legivel() {
+    let (pasta, relogio) = preparar("dados");
+    let a = aberto(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
+    let texto = fs::read_to_string(pasta.caminho("obra.axarq.trava")).unwrap();
+    let d: DadosTrava = serde_json::from_str(&texto).unwrap();
+    assert!(texto.contains("\n  \"usuario\": \"ana\""), "{texto}");
+    assert_eq!(d.usuario, "ana");
+    assert_eq!(d.maquina, "oficina");
+    assert_eq!(d.pid, 4242);
+    assert_eq!(d.aberto_em, relogio.agora_data());
+    assert_eq!(d.sinal_de_vida, relogio.agora_data());
+    assert_eq!(a.documento.trava(), Some(&d));
+    assert_eq!(
+        caminho_da_trava(&pasta.caminho("obra.axarq")),
+        pasta.caminho("obra.axarq.trava")
+    );
+}
+
+#[test]
+fn duas_sessoes_no_mesmo_arquivo() {
+    let (pasta, relogio) = preparar("duas");
+    let caminho = pasta.caminho("obra.axarq");
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let dados_a = a.documento.trava().unwrap().clone();
+
+    // Outra máquina.
+    let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    assert_eq!(t.dados.as_ref(), Some(&dados_a));
+    assert!(!t.provavelmente_abandonada);
+    assert_eq!(t.caminho, pasta.caminho("obra.axarq.trava"));
+
+    // Mesma máquina, com a sessão viva (o bloqueio do sistema está seguro): não assume.
+    let t = travado(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(t.dados.as_ref(), Some(&dados_a));
+
+    // A trava continua a mesma.
+    let texto = fs::read_to_string(pasta.caminho("obra.axarq.trava")).unwrap();
+    assert_eq!(serde_json::from_str::<DadosTrava>(&texto).unwrap(), dados_a);
+    a.documento.fechar().unwrap();
+    assert_eq!(pasta.listar(), ["obra.axarq"]);
+}
+
+#[test]
+fn abandonada_pelo_sinal_de_vida_e_renovar() {
+    let (pasta, relogio) = preparar("abandonada");
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+
+    relogio.avancar(Duration::from_secs(5 * 60));
+    let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    assert!(!t.provavelmente_abandonada, "no limite ainda não");
+
+    relogio.avancar(Duration::from_secs(1));
+    let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    assert!(t.provavelmente_abandonada);
+
+    a.documento.renovar_trava().unwrap();
+    let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    assert!(!t.provavelmente_abandonada);
+    assert_eq!(
+        t.dados.unwrap().sinal_de_vida,
+        relogio.agora_data(),
+        "renovar grava o sinal de vida"
+    );
+
+    // Limite configurável.
+    let mut cfg = cfg_de(&relogio, "bia", "balcao");
+    cfg.limite_abandono = Duration::from_secs(10);
+    relogio.avancar(Duration::from_secs(11));
+    assert!(travado(Documento::abrir(&caminho, cfg).unwrap()).provavelmente_abandonada);
+}
+
+#[test]
+fn assumida_por_outro_antes_de_salvar() {
+    let (pasta, relogio) = preparar("assumida");
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let mut p = a.projeto.clone();
+    a.documento.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+
+    let cfg_bia = cfg_de(&relogio, "bia", "balcao");
+    let t = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
+    let b = Documento::assumir_trava(&caminho, &t, cfg_bia).unwrap();
+    let dados_b = b.documento.trava().unwrap().clone();
+    assert_eq!(dados_b.usuario, "bia");
+
+    // A Ana tenta salvar: recusado no passo 1, com os dados de quem assumiu.
+    let erro = a.documento.salvar(&p).unwrap_err();
+    match &erro {
+        Erro::Gravacao {
+            passo: PassoGravacao::ConferirTrava,
+            causa,
+        } => assert!(
+            matches!(&**causa, Erro::TravaPerdida { dono: Some(d) } if *d == dados_b),
+            "{causa:?}"
+        ),
+        outro => panic!("{outro:?}"),
+    }
+    assert!(matches!(
+        a.documento.renovar_trava(),
+        Err(Erro::TravaPerdida { .. })
+    ));
+    assert!(matches!(
+        a.documento.registrar(&renomear(&mut p, "Mais da Ana")),
+        Err(Erro::RecuperacaoInterrompida)
+    ));
+    // O arquivo não mudou; fechar a sessão da Ana não apaga a trava da Bia.
+    a.documento.fechar().unwrap();
+    let texto = fs::read_to_string(pasta.caminho("obra.axarq.trava")).unwrap();
+    assert_eq!(serde_json::from_str::<DadosTrava>(&texto).unwrap(), dados_b);
+    let lido = Documento::abrir_somente_leitura(&caminho, configuracao(&relogio)).unwrap();
+    assert_eq!(lido.projeto.meta().nome, "Original");
+
+    // A Bia recebe o trabalho não salvo da Ana como recuperação, aplica e salva.
+    assert_eq!(
+        b.recuperacao,
+        SituacaoRecuperacao::Disponivel {
+            passos: 1,
+            problema: None
+        }
+    );
+    let mut bia = b.documento;
+    let mut pb = b.projeto;
+    assert!(matches!(bia.salvar(&pb), Err(Erro::RecuperacaoPendente)));
+    assert_eq!(bia.aplicar_recuperacao(&mut pb).unwrap(), 1);
+    assert_eq!(pb.meta().nome, "Da Ana");
+    bia.salvar(&pb).unwrap();
+    bia.fechar().unwrap();
+}
+
+#[test]
+fn assumir_recusa_trava_que_mudou() {
+    let (pasta, relogio) = preparar("mudou");
+    let caminho = pasta.caminho("obra.axarq");
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let t = travado(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+    // A Ana fecha e reabre: a trava é outra sessão.
+    a.documento.fechar().unwrap();
+    let a2 = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let erro =
+        Documento::assumir_trava(&caminho, &t, cfg_de(&relogio, "bia", "balcao")).unwrap_err();
+    assert!(matches!(erro, Erro::TravaMudou), "{erro:?}");
+    assert_eq!(a2.documento.trava().unwrap().usuario, "ana");
+}
+
+fn trava_largada(maquina: &str) -> DadosTrava {
+    DadosTrava {
+        usuario: "ana".into(),
+        maquina: maquina.into(),
+        pid: 999_999,
+        id_sessao: Uuid::from_u128(7),
+        aberto_em: DataHora::de_segundos(1_796_000_000),
+        sinal_de_vida: DataHora::de_segundos(1_796_391_900),
+    }
+}
+
+#[test]
+fn mesma_maquina_com_processo_morto_assume_com_aviso() {
+    let (pasta, relogio) = preparar("morto");
+    let caminho = pasta.caminho("obra.axarq");
+    // Trava escrita por um processo que caiu: ninguém segura o bloqueio do sistema.
+    let largada = trava_largada("OFICINA");
+    fs::write(
+        pasta.caminho("obra.axarq.trava"),
+        serde_json::to_vec_pretty(&largada).unwrap(),
+    )
+    .unwrap();
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(
+        a.avisos,
+        [Aviso::TravaAbandonadaAssumida { anterior: largada }]
+    );
+    assert_ne!(a.documento.trava().unwrap().id_sessao, Uuid::from_u128(7));
+}
+
+#[test]
+fn outra_maquina_com_bloqueio_livre_nao_assume_sozinho() {
+    let (pasta, relogio) = preparar("outra-maquina");
+    let caminho = pasta.caminho("obra.axarq");
+    let largada = trava_largada("balcao");
+    fs::write(
+        pasta.caminho("obra.axarq.trava"),
+        serde_json::to_vec_pretty(&largada).unwrap(),
+    )
+    .unwrap();
+    let t = travado(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(t.dados, Some(largada));
+    assert!(!t.provavelmente_abandonada);
+    // Assumir explícito funciona.
+    let a = Documento::assumir_trava(&caminho, &t, configuracao(&relogio)).unwrap();
+    assert!(a.avisos.is_empty());
+}
+
+#[test]
+fn trava_vazia_ou_ilegivel() {
+    let (pasta, relogio) = preparar("vazia");
+    let caminho = pasta.caminho("obra.axarq");
+    fs::write(pasta.caminho("obra.axarq.trava"), b"").unwrap();
+    // Sem dados não dá para saber a máquina: nunca assume sozinho.
+    let t = travado(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(t.dados, None);
+    let a = Documento::assumir_trava(&caminho, &t, configuracao(&relogio)).unwrap();
+    assert_eq!(a.documento.trava().unwrap().usuario, "ana");
+}
+
+#[test]
+fn somente_leitura_nao_trava_nao_recupera_e_nao_salva_no_mesmo_caminho() {
+    let (pasta, relogio) = preparar("leitura");
+    let caminho = pasta.caminho("obra.axarq");
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let antes = fs::read(pasta.caminho("obra.axarq.trava")).unwrap();
+
+    let mut l =
+        Documento::abrir_somente_leitura(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap();
+    assert!(l.documento.somente_leitura());
+    assert_eq!(l.documento.trava(), None);
+    assert_eq!(l.documento.caminho_recuperacao(), None);
+    let mut p = l.projeto.clone();
+    l.documento.registrar(&renomear(&mut p, "Mexido")).unwrap();
+    assert!(l.documento.alterado());
+    assert!(matches!(l.documento.salvar(&p), Err(Erro::SomenteLeitura)));
+    assert!(matches!(
+        l.documento.salvar_como(&caminho, &p),
+        Err(Erro::SomenteLeitura)
+    ));
+    assert_eq!(fs::read(pasta.caminho("obra.axarq.trava")).unwrap(), antes);
+    // Nenhum arquivo de recuperação (a sessão de edição ainda não mudou nada).
+    assert_eq!(pasta.listar(), ["obra.axarq", "obra.axarq.trava"]);
+
+    // "Salvar como" em outro caminho passa a editar lá, com trava própria.
+    l.documento
+        .salvar_como(&pasta.caminho("copia.axarq"), &p)
+        .unwrap();
+    assert!(!l.documento.somente_leitura());
+    assert_eq!(l.documento.trava().unwrap().usuario, "bia");
+    assert!(pasta.caminho("copia.axarq.trava").exists());
+    drop(a);
+}
+
+#[test]
+fn salvar_como_sobre_arquivo_aberto_por_outro() {
+    let (pasta, relogio) = preparar("destino");
+    let caminho = pasta.caminho("obra.axarq");
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let p = Projeto::novo("Outro");
+    let mut b = Documento::novo(&p, cfg_de(&relogio, "bia", "balcao"), &pasta.0).unwrap();
+    match b.salvar_como(&caminho, &p) {
+        Err(Erro::DestinoTravado(t)) => {
+            assert_eq!(t.dados.as_ref(), a.documento.trava())
+        }
+        outro => panic!("{outro:?}"),
+    }
+    let lido = Documento::abrir_somente_leitura(&caminho, configuracao(&relogio)).unwrap();
+    assert_eq!(lido.projeto.meta().nome, "Original");
+}
+
+#[test]
+fn drop_solta_a_trava() {
+    let (pasta, relogio) = preparar("drop");
+    let caminho = pasta.caminho("obra.axarq");
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert!(pasta.caminho("obra.axarq.trava").exists());
+    drop(a);
+    assert!(!pasta.caminho("obra.axarq.trava").exists());
+    aberto(Documento::abrir(&caminho, cfg_de(&relogio, "bia", "balcao")).unwrap());
+}

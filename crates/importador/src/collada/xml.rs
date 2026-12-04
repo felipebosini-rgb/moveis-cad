@@ -19,8 +19,11 @@ const NOS_XML_MAX: u32 = 4_000_000;
 
 /// Devolve o texto do arquivo: sem BOM UTF-8 e sem espaços antes do primeiro `<`.
 ///
-/// UTF-16 (com ou sem BOM) e qualquer outro texto que não seja UTF-8 válido dão erro.
-pub(super) fn decodificar(bytes: &[u8]) -> Result<&str, ErroCollada> {
+/// Se a declaração XML pede `ISO-8859-1`, `latin1` ou `windows-1252` (sem diferenciar
+/// maiúsculas), cada byte vale o caractere Latin-1 de mesmo código (o windows-1252 é
+/// tratado como Latin-1). UTF-16 (com ou sem BOM) e qualquer outro texto que não seja
+/// UTF-8 válido dão erro.
+pub(super) fn decodificar(bytes: &[u8]) -> Result<Cow<'_, str>, ErroCollada> {
     let utf16 = bytes.starts_with(&[0xFF, 0xFE])
         || bytes.starts_with(&[0xFE, 0xFF])
         || bytes.starts_with(&[b'<', 0])
@@ -31,13 +34,48 @@ pub(super) fn decodificar(bytes: &[u8]) -> Result<&str, ErroCollada> {
         ));
     }
     let sem_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if codificacao_latin1(sem_bom) {
+        let texto: String = sem_bom.iter().map(|&b| char::from(b)).collect();
+        return Ok(Cow::Owned(texto.trim_start().to_string()));
+    }
     let texto = std::str::from_utf8(sem_bom).map_err(|e| {
         ErroCollada::CodificacaoNaoSuportada(format!(
             "há um byte que não é UTF-8 válido na posição {}",
             e.valid_up_to()
         ))
     })?;
-    Ok(texto.trim_start())
+    Ok(Cow::Borrowed(texto.trim_start()))
+}
+
+/// A declaração XML (`<?xml ... encoding="..."?>`) pede Latin-1 ou windows-1252.
+fn codificacao_latin1(bytes: &[u8]) -> bool {
+    const LIMITE: usize = 256;
+    let inicio = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let bytes = &bytes[inicio..];
+    if !bytes.starts_with(b"<?xml") {
+        return false;
+    }
+    let cabecalho = &bytes[..bytes.len().min(LIMITE)];
+    let fim = cabecalho
+        .windows(2)
+        .position(|j| j == b"?>")
+        .unwrap_or(cabecalho.len());
+    let declaracao = String::from_utf8_lossy(&cabecalho[..fim]).to_ascii_lowercase();
+    let Some(depois) = declaracao.split("encoding").nth(1) else {
+        return false;
+    };
+    let depois = depois.trim_start().strip_prefix('=').map(str::trim_start);
+    let Some(depois) = depois else {
+        return false;
+    };
+    let Some(aspas) = depois.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+        return false;
+    };
+    let valor = depois[1..].split(aspas).next().unwrap_or_default();
+    matches!(valor.trim(), "iso-8859-1" | "latin1" | "windows-1252")
 }
 
 /// Analisa o XML sem DTD (portanto, sem entidades próprias) e com limite de nós, e

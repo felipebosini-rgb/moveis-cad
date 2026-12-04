@@ -7,11 +7,15 @@
 //!
 //! # O que é lido
 //!
-//! - XML em UTF-8 (BOM aceito), com a `roxmltree`. Os elementos são casados pelo nome
+//! - XML em UTF-8 (BOM aceito) ou em Latin-1 (a declaração `encoding` pede
+//!   `ISO-8859-1`, `latin1` ou `windows-1252`, sem diferenciar maiúsculas: o texto é
+//!   decodificado byte a byte, e o windows-1252 é tratado como Latin-1); qualquer outra
+//!   codificação dá erro. Usa a `roxmltree`. Os elementos são casados pelo nome
 //!   local: o namespace é ignorado. A raiz tem de ser `COLLADA`.
 //! - `asset`: `unit@meter` (mm por unidade = metros × 1000), `up_axis` e
-//!   `contributor/authoring_tool` (o gerador). Sem `unit`, a unidade vem de
-//!   [`Opcoes::mm_por_unidade_padrao`] e [`Cena::unidade_informada`] fica falsa.
+//!   `contributor/authoring_tool` (o gerador). Sem `unit`, vale 1 metro, como manda a
+//!   especificação do Collada (1000 mm por unidade): [`Opcoes::mm_por_unidade_padrao`]
+//!   não é usada, e [`Cena::unidade_informada`] fica falsa.
 //! - Geometria: `library_geometries/geometry/mesh` com `triangles`, `polylist`,
 //!   `polygons`, `tristrips` e `trifans` (`lines` e `linestrips` são ignoradas);
 //!   polígonos de mais de três lados são triangulados. `convex_mesh`, `spline` e `brep`
@@ -83,7 +87,7 @@ pub fn ler_collada(
         ));
     }
     let texto = xml::decodificar(bytes)?;
-    let doc = xml::analisar(texto)?;
+    let doc = xml::analisar(&texto)?;
     let raiz = doc.root_element();
     if xml::nome_local(raiz) != "COLLADA" {
         return Err(ErroCollada::RaizInvalida {
@@ -91,7 +95,7 @@ pub fn ler_collada(
         });
     }
 
-    let asset = Asset::ler(raiz, opcoes)?;
+    let asset = Asset::ler(raiz)?;
     let indice = xml::Indice::construir(&doc);
     let visual = escolher_cena(raiz, &indice)?;
     let mut construtor = cena::Construtor::novo(&indice, opcoes);
@@ -123,7 +127,7 @@ struct Asset {
 }
 
 impl Asset {
-    fn ler(raiz: Node<'_, '_>, opcoes: &Opcoes) -> Result<Self, ErroCollada> {
+    fn ler(raiz: Node<'_, '_>) -> Result<Self, ErroCollada> {
         let asset = xml::filho(raiz, "asset");
         let unidade = asset.and_then(|a| xml::filho(a, "unit"));
         let (mm_por_unidade, unidade_informada) = match unidade {
@@ -145,12 +149,13 @@ impl Asset {
                 }
                 (metros * 1000.0, true)
             }
-            None => (opcoes.mm_por_unidade_padrao, false),
+            // Sem `asset/unit`, a especificação do Collada diz que vale 1 metro.
+            None => (1000.0, false),
         };
         if !(mm_por_unidade.is_finite() && mm_por_unidade > 0.0) {
             return Err(ErroCollada::dado(
-                "a unidade padrão das opções",
-                "precisa ser um número finito maior que zero",
+                "asset/unit",
+                "meter é grande demais para uma unidade válida",
             ));
         }
         let eixo_para_cima = match asset.and_then(|a| xml::filho(a, "up_axis")) {

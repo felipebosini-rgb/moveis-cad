@@ -425,3 +425,478 @@ mod tres_ds {
         assert!(matches!(ler(&bytes), Err(Erro3ds::IndiceInvalido { .. })));
     }
 }
+
+mod collada {
+    use super::collada_comum::*;
+    use importador::cena::ErroCena;
+    use std::time::{Duration, Instant};
+
+    fn avisos_com(cena: &Cena, trecho: &str) -> Vec<String> {
+        cena.avisos
+            .iter()
+            .filter(|a| a.contains(trecho))
+            .cloned()
+            .collect()
+    }
+
+    fn com_max_nos(maximo: usize) -> Opcoes {
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_nos = maximo;
+        opcoes
+    }
+
+    fn limite_de(erro: Result<Cena, ErroCollada>) -> (&'static str, u64, u64) {
+        match erro {
+            Err(ErroCollada::Cena(ErroCena::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            })) => (limite, valor, maximo),
+            outro => panic!("esperava LimiteExcedido: {:?}", outro.map(|c| c.nos.len())),
+        }
+    }
+
+    const EFEITO_COR: &str = "<library_effects><effect id=\"fx\"><profile_COMMON>\
+        <technique sid=\"c\"><lambert><diffuse><color>1 0 0 1</color></diffuse></lambert>\
+        </technique></profile_COMMON></effect></library_effects>\
+        <library_materials><material id=\"mat\"><instance_effect url=\"#fx\"/></material>\
+        </library_materials>";
+
+    // -- item 2 ------------------------------------------------------------------
+
+    /// Documento com `n` primitivas, cada uma com um símbolo de material diferente, todas
+    /// ligadas por `instance_material`.
+    fn muitos_simbolos(n: usize) -> String {
+        let mut prims = String::new();
+        let mut ligacoes = String::new();
+        for i in 0..n {
+            prims.push_str(&format!(
+                "<triangles material=\"m{i}\" count=\"1\">{}<p>0 1 2</p></triangles>",
+                entrada_vertex()
+            ));
+            ligacoes.push_str(&format!(
+                "<instance_material symbol=\"m{i}\" target=\"#mat\"/>"
+            ));
+        }
+        let geo = geometria_livre(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], &prims);
+        let no = format!(
+            "<node id=\"n\"><instance_geometry url=\"#g\"><bind_material><technique_common>\
+             {ligacoes}</technique_common></bind_material></instance_geometry></node>"
+        );
+        documento(
+            ASSET_MM,
+            &format!(
+                "{EFEITO_COR}<library_geometries>{geo}</library_geometries>{}",
+                cena_com(&no)
+            ),
+        )
+    }
+
+    #[test]
+    fn item2_oitenta_mil_simbolos_de_material_em_tempo_linear() {
+        let n = 80_000;
+        let xml = muitos_simbolos(n);
+        let inicio = Instant::now();
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_nos = 200_000;
+        let cena = ler_com(&xml, &opcoes).unwrap();
+        let tempo = inicio.elapsed();
+        assert_eq!(cena.malhas[0].triangulos.len(), n);
+        // Um único material (todos os símbolos apontam para `mat`).
+        assert_eq!(cena.materiais.len(), 1);
+        assert!(tempo < Duration::from_secs(2), "levou {tempo:?}");
+    }
+
+    // -- item 3 -----------------------------------------------------------------
+
+    #[test]
+    fn item3_float_array_grande_nao_e_relido_por_cada_fonte() {
+        let numeros = 2_000_000usize;
+        let fontes = 2000usize;
+        let arranjo = "0 ".repeat(numeros);
+        let mut src = format!(
+            "<source id=\"base\"><float_array id=\"A\" count=\"{numeros}\">{arranjo}</float_array>\
+             <technique_common><accessor source=\"#A\" count=\"3\" stride=\"3\"/>\
+             </technique_common></source>"
+        );
+        let mut prims = String::new();
+        for i in 0..fontes {
+            src.push_str(&format!(
+                "<source id=\"s{i}\"><technique_common>\
+                 <accessor source=\"#A\" count=\"3\" stride=\"2\"/></technique_common></source>"
+            ));
+            prims.push_str(&format!(
+                "<triangles count=\"1\"><input semantic=\"VERTEX\" source=\"#v\" offset=\"0\"/>\
+                 <input semantic=\"TEXCOORD\" source=\"#s{i}\" offset=\"0\"/>\
+                 <p>0 1 2</p></triangles>"
+            ));
+        }
+        let geo = format!(
+            "<geometry id=\"g\"><mesh>{src}<vertices id=\"v\">\
+             <input semantic=\"POSITION\" source=\"#base\"/></vertices>{prims}</mesh></geometry>"
+        );
+        let xml = documento_geometria(&geo);
+        let inicio = Instant::now();
+        let cena = ler_ok(&xml);
+        let tempo = inicio.elapsed();
+        assert_eq!(cena.malhas[0].triangulos.len(), fontes);
+        assert!(tempo < Duration::from_secs(2), "levou {tempo:?}");
+    }
+
+    #[test]
+    fn item3_count_do_float_array_e_conferido_mesmo_com_cache() {
+        let geo = "<geometry id=\"g\"><mesh>\
+            <source id=\"base\"><float_array id=\"A\" count=\"9\">0 0 0 1 0 0 0 1 0 0</float_array>\
+            <technique_common><accessor source=\"#A\" count=\"3\" stride=\"3\"/>\
+            </technique_common></source>\
+            <vertices id=\"v\"><input semantic=\"POSITION\" source=\"#base\"/></vertices>\
+            <triangles count=\"1\"><input semantic=\"VERTEX\" source=\"#v\" offset=\"0\"/>\
+            <p>0 1 2</p></triangles></mesh></geometry>";
+        match ler(&documento_geometria(geo)) {
+            Err(ErroCollada::DadoInvalido { motivo, .. }) => {
+                assert!(motivo.contains("float_array"), "{motivo}")
+            }
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+    }
+
+    // -- item 5 ------------------------------------------------------------------
+
+    #[test]
+    fn item5_numero_de_materiais_e_limitado_por_max_nos() {
+        // Símbolos sem ligação viram um material cada.
+        let mut prims = String::new();
+        for i in 0..4 {
+            prims.push_str(&format!(
+                "<triangles material=\"s{i}\" count=\"1\">{}<p>0 1 2</p></triangles>",
+                entrada_vertex()
+            ));
+        }
+        let geo = geometria_livre(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], &prims);
+        let xml = documento_geometria(&geo);
+        let erro = ler_com(&xml, &com_max_nos(3));
+        assert_eq!(limite_de(erro), ("o número de materiais", 4, 3));
+        let cena = ler_com(&xml, &com_max_nos(4)).unwrap();
+        assert_eq!(cena.materiais.len(), 4);
+    }
+
+    // -- item 6 ------------------------------------------------------------------
+
+    #[test]
+    fn item6_sem_unit_vale_um_metro_e_nao_e_informada() {
+        let xml = documento(
+            "<up_axis>Y_UP</up_axis>",
+            &format!(
+                "<library_geometries>{}</library_geometries>{}",
+                geometria(
+                    "p",
+                    &[([0.0; 3], [0.6, 0.4, 0.018])],
+                    Primitiva::Triangulos,
+                    None
+                ),
+                cena_com("<node id=\"n\"><instance_geometry url=\"#p\"/></node>")
+            ),
+        );
+        // A unidade padrão das opções (10 mm) não vale para o Collada.
+        let opcoes = Opcoes {
+            mm_por_unidade_padrao: 10.0,
+            ..Opcoes::default()
+        };
+        let cena = ler_com(&xml, &opcoes).unwrap();
+        assert_eq!(cena.mm_por_unidade, 1000.0);
+        assert!(!cena.unidade_informada);
+        let c = cena.nos[0].candidata.as_ref().unwrap();
+        assert!(quase(c.comprimento_mm, 600.0), "{}", c.comprimento_mm);
+        assert!(quase(c.espessura_mm, 18.0), "{}", c.espessura_mm);
+    }
+
+    // -- item 9 ------------------------------------------------------------------
+
+    /// Geometria `g` com dois TEXCOORD (set 0: U ao longo de Y; set 1: U ao longo de X),
+    /// material de símbolo `M`.
+    fn geometria_dois_sets() -> String {
+        let pos = [0.0, 0.0, 0.0, 600.0, 0.0, 0.0, 600.0, 400.0, 0.0];
+        let uv0 = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let uv1 = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0];
+        format!(
+            "<geometry id=\"g\"><mesh>{}{}{}\
+             <vertices id=\"g-vert\"><input semantic=\"POSITION\" source=\"#g-pos\"/></vertices>\
+             <triangles material=\"M\" count=\"1\">\
+             <input semantic=\"VERTEX\" source=\"#g-vert\" offset=\"0\"/>\
+             <input semantic=\"TEXCOORD\" source=\"#uv0\" offset=\"0\" set=\"0\"/>\
+             <input semantic=\"TEXCOORD\" source=\"#uv1\" offset=\"0\" set=\"1\"/>\
+             <p>0 1 2</p></triangles></mesh></geometry>",
+            fonte("g-pos", &pos, 3, &["X", "Y", "Z"]),
+            fonte("uv0", &uv0, 2, &["S", "T"]),
+            fonte("uv1", &uv1, 2, &["S", "T"]),
+        )
+    }
+
+    /// Documento com a geometria dos dois sets, uma textura que pede `UV2` e a ligação
+    /// `ligacao` dentro do `instance_material`.
+    fn documento_dois_sets(ligacao: &str) -> String {
+        let libs = "<library_images><image id=\"img\"><init_from>madeira.jpg</init_from></image>\
+            </library_images>\
+            <library_effects><effect id=\"fx\"><profile_COMMON>\
+            <newparam sid=\"surf\"><surface type=\"2D\"><init_from>img</init_from></surface>\
+            </newparam>\
+            <newparam sid=\"samp\"><sampler2D><source>surf</source></sampler2D></newparam>\
+            <technique sid=\"common\"><lambert><diffuse>\
+            <texture texture=\"samp\" texcoord=\"UV2\"/></diffuse></lambert></technique>\
+            </profile_COMMON></effect></library_effects>\
+            <library_materials><material id=\"mat\"><instance_effect url=\"#fx\"/></material>\
+            </library_materials>";
+        let no = format!(
+            "<node id=\"n\"><instance_geometry url=\"#g\"><bind_material><technique_common>\
+             <instance_material symbol=\"M\" target=\"#mat\">{ligacao}</instance_material>\
+             </technique_common></bind_material></instance_geometry></node>"
+        );
+        documento(
+            ASSET_MM,
+            &format!(
+                "{libs}<library_geometries>{}</library_geometries>{}",
+                geometria_dois_sets(),
+                cena_com(&no)
+            ),
+        )
+    }
+
+    #[test]
+    fn item9_textura_usa_o_set_dado_por_bind_vertex_input() {
+        let xml = documento_dois_sets(
+            "<bind_vertex_input semantic=\"UV2\" input_semantic=\"TEXCOORD\" input_set=\"1\"/>",
+        );
+        let cena = ler_ok(&xml);
+        assert_eq!(
+            cena.malhas[0].triangulos[0].uvs,
+            Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+            "devia usar o set 1"
+        );
+        // E o set 0, se é o que a ligação pede.
+        let xml = documento_dois_sets(
+            "<bind_vertex_input semantic=\"UV2\" input_semantic=\"TEXCOORD\" input_set=\"0\"/>",
+        );
+        let cena = ler_ok(&xml);
+        assert_eq!(
+            cena.malhas[0].triangulos[0].uvs,
+            Some([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+        );
+    }
+
+    #[test]
+    fn item9_varios_texcoord_sem_resolucao_ficam_sem_uvs_com_aviso_agregado() {
+        for ligacao in [
+            "",
+            // Semântica diferente da que a textura pede, ou não é TEXCOORD.
+            "<bind_vertex_input semantic=\"OUTRO\" input_semantic=\"TEXCOORD\" input_set=\"1\"/>",
+            "<bind_vertex_input semantic=\"UV2\" input_semantic=\"COLOR\" input_set=\"1\"/>",
+        ] {
+            let cena = ler_ok(&documento_dois_sets(ligacao));
+            assert_eq!(cena.malhas[0].triangulos[0].uvs, None, "{ligacao}");
+            let avisos = avisos_com(&cena, "TEXCOORD");
+            assert_eq!(avisos.len(), 1, "{ligacao}: {:?}", cena.avisos);
+        }
+    }
+
+    // -- item 12 -----------------------------------------------------------------
+
+    #[test]
+    fn item12_poligono_com_menos_de_tres_vertices_e_pulado_com_aviso_agregado() {
+        let pos = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let geo = geometria_livre(
+            &pos,
+            &format!(
+                "<polylist count=\"4\">{}<vcount>3 2 0 1</vcount><p>0 1 2 0 1 2</p></polylist>\
+                 <polygons count=\"1\">{}<p>0 1</p><p>0 1 2</p></polygons>",
+                entrada_vertex(),
+                entrada_vertex()
+            ),
+        );
+        let cena = ler_ok(&documento_geometria(&geo));
+        assert_eq!(cena.malhas[0].triangulos.len(), 2);
+        let avisos = avisos_com(&cena, "menos de 3 vértices");
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+        assert!(avisos[0].contains('4'), "{}", avisos[0]);
+    }
+
+    #[test]
+    fn item12_indice_de_vertice_fora_do_intervalo_continua_erro() {
+        let geo = geometria_livre(
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            &format!(
+                "<polygons count=\"1\">{}<p>0 9</p></polygons>",
+                entrada_vertex()
+            ),
+        );
+        // Com menos de 3 vértices o polígono é pulado: o índice nem é lido.
+        assert!(ler(&documento_geometria(&geo)).is_ok());
+        let geo = geometria_livre(
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            &format!(
+                "<polygons count=\"1\">{}<p>0 1 9</p></polygons>",
+                entrada_vertex()
+            ),
+        );
+        assert!(matches!(
+            ler(&documento_geometria(&geo)),
+            Err(ErroCollada::IndiceForaDoIntervalo { indice: 9, .. })
+        ));
+    }
+
+    // -- item 13 -----------------------------------------------------------------
+
+    fn xml_latin1(codificacao: &str) -> Vec<u8> {
+        let mut bytes = format!(
+            "<?xml version=\"1.0\" encoding=\"{codificacao}\"?><COLLADA><asset>\
+             <unit meter=\"0.001\"/></asset><library_visual_scenes><visual_scene id=\"s\">\
+             <node name=\"Prateleira A"
+        )
+        .into_bytes();
+        bytes.extend([0xE7, 0xE3, 0xFA]); // "çãú" em Latin-1
+        bytes.extend(b"o\"/></visual_scene></library_visual_scenes></COLLADA>");
+        bytes
+    }
+
+    fn ler_bytes(bytes: &[u8]) -> Result<Cena, ErroCollada> {
+        importador::collada::ler_collada(
+            bytes,
+            &importador::recursos::SemRecursos,
+            &Opcoes::default(),
+        )
+    }
+
+    #[test]
+    fn item13_latin1_declarado_e_decodificado_byte_a_byte() {
+        for nome in [
+            "ISO-8859-1",
+            "iso-8859-1",
+            "latin1",
+            "Latin1",
+            "windows-1252",
+            "Windows-1252",
+        ] {
+            let cena = ler_bytes(&xml_latin1(nome)).unwrap_or_else(|e| panic!("{nome}: {e}"));
+            assert_eq!(
+                cena.nos[0].nome.as_deref(),
+                Some("Prateleira Açãúo"),
+                "{nome}"
+            );
+        }
+    }
+
+    #[test]
+    fn item13_outras_codificacoes_continuam_erro_claro() {
+        for nome in ["ISO-8859-15", "Shift_JIS", "UTF-16"] {
+            match ler_bytes(&xml_latin1(nome)) {
+                Err(ErroCollada::CodificacaoNaoSuportada(_)) => {}
+                outro => panic!("{nome}: {:?}", outro.map(|_| ())),
+            }
+        }
+    }
+
+    // -- item 14 -----------------------------------------------------------------
+
+    #[test]
+    fn item14_param_sem_nome_e_param_fora_de_ordem_respeitam_a_posicao() {
+        // Posições: stride 4 com [pular, X, Y, Z]. UVs: stride 3 com [T, S, pular].
+        let pos = "<source id=\"g-pos\"><float_array id=\"pa\" count=\"12\">\
+            9 0 0 0  9 600 0 0  9 600 400 0</float_array><technique_common>\
+            <accessor source=\"#pa\" count=\"3\" stride=\"4\"><param type=\"float\"/>\
+            <param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/>\
+            <param name=\"Z\" type=\"float\"/></accessor></technique_common></source>";
+        let uv = "<source id=\"g-uv\"><float_array id=\"ua\" count=\"9\">\
+            0.25 0.75 7  0.5 0.75 7  0.5 1 7</float_array><technique_common>\
+            <accessor source=\"#ua\" count=\"3\" stride=\"3\"><param name=\"T\" type=\"float\"/>\
+            <param name=\"S\" type=\"float\"/><param type=\"float\"/></accessor>\
+            </technique_common></source>";
+        let geo = format!(
+            "<geometry id=\"g\"><mesh>{pos}{uv}\
+             <vertices id=\"g-vert\"><input semantic=\"POSITION\" source=\"#g-pos\"/></vertices>\
+             <triangles material=\"M\" count=\"1\">{}\
+             <input semantic=\"TEXCOORD\" source=\"#g-uv\" offset=\"0\"/>\
+             <p>0 1 2</p></triangles></mesh></geometry>",
+            entrada_vertex()
+        );
+        let libs = "<library_images><image id=\"img\"><init_from>a.jpg</init_from></image>\
+            </library_images><library_effects><effect id=\"fx\"><profile_COMMON>\
+            <technique sid=\"c\"><lambert><diffuse><texture texture=\"img\" texcoord=\"UV\"/>\
+            </diffuse></lambert></technique></profile_COMMON></effect></library_effects>\
+            <library_materials><material id=\"mat\"><instance_effect url=\"#fx\"/></material>\
+            </library_materials>";
+        let no = "<node id=\"n\"><instance_geometry url=\"#g\"><bind_material>\
+            <technique_common><instance_material symbol=\"M\" target=\"#mat\"/>\
+            </technique_common></bind_material></instance_geometry></node>";
+        let xml = documento(
+            ASSET_MM,
+            &format!(
+                "{libs}<library_geometries>{geo}</library_geometries>{}",
+                cena_com(no)
+            ),
+        );
+        let cena = ler_ok(&xml);
+        let t = &cena.malhas[0].triangulos[0];
+        assert_eq!(
+            t.posicoes,
+            [[0.0, 0.0, 0.0], [600.0, 0.0, 0.0], [600.0, 400.0, 0.0]]
+        );
+        // (T, S) no arquivo: o UV lido é (S, T).
+        assert_eq!(t.uvs, Some([[0.75, 0.25], [0.75, 0.5], [1.0, 0.5]]));
+    }
+
+    #[test]
+    fn item14_efeito_compartilhado_e_lido_uma_vez() {
+        // Dois materiais com o mesmo efeito, que cita uma imagem inexistente: o aviso da
+        // imagem aparece uma vez só (o efeito não é relido por material).
+        let libs = "<library_effects><effect id=\"fx\"><profile_COMMON><technique sid=\"c\">\
+            <lambert><diffuse><texture texture=\"nada\" texcoord=\"UV\"/></diffuse></lambert>\
+            </technique></profile_COMMON></effect></library_effects>\
+            <library_materials>\
+            <material id=\"m1\"><instance_effect url=\"#fx\"/></material>\
+            <material id=\"m2\"><instance_effect url=\"#fx\"/></material></library_materials>";
+        let prims = format!(
+            "<triangles material=\"a\" count=\"1\">{0}<p>0 1 2</p></triangles>\
+             <triangles material=\"b\" count=\"1\">{0}<p>0 1 2</p></triangles>",
+            entrada_vertex()
+        );
+        let geo = geometria_livre(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], &prims);
+        let no = "<node id=\"n\"><instance_geometry url=\"#g\"><bind_material>\
+            <technique_common><instance_material symbol=\"a\" target=\"#m1\"/>\
+            <instance_material symbol=\"b\" target=\"#m2\"/></technique_common>\
+            </bind_material></instance_geometry></node>";
+        let xml = documento(
+            ASSET_MM,
+            &format!(
+                "{libs}<library_geometries>{geo}</library_geometries>{}",
+                cena_com(no)
+            ),
+        );
+        let cena = ler_ok(&xml);
+        assert_eq!(cena.materiais.len(), 2);
+        let avisos = avisos_com(&cena, "não foi encontrada");
+        assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
+    }
+
+    // -- item 15 -----------------------------------------------------------------
+
+    #[test]
+    fn item15_teto_de_trabalho_de_triangulacao_e_de_200_milhoes() {
+        // 24 polígonos de 3000 vértices iguais (degenerados, então baratos): 24 x 3000² =
+        // 216 milhões, acima de 200 milhões e abaixo dos 2 bilhões de antes.
+        let vcount = vec!["3000"; 24].join(" ");
+        let p = "0 ".repeat(3000 * 24);
+        let geo = geometria_livre(
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            &format!(
+                "<polylist count=\"24\">{}<vcount>{vcount}</vcount><p>{p}</p></polylist>",
+                entrada_vertex()
+            ),
+        );
+        match ler(&documento_geometria(&geo)) {
+            Err(ErroCollada::Cena(ErroCena::LimiteExcedido { limite, maximo, .. })) => {
+                assert_eq!(limite, "o trabalho de triangulação dos polígonos");
+                assert_eq!(maximo, 200_000_000);
+            }
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+    }
+}

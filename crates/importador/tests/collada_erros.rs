@@ -160,13 +160,9 @@ fn eixo_padrao_e_y_e_aceita_x() {
 }
 
 #[test]
-fn sem_unit_usa_a_unidade_padrao_das_opcoes_e_nao_e_informada() {
-    let opcoes = Opcoes {
-        mm_por_unidade_padrao: 10.0,
-        ..Opcoes::default()
-    };
-    let cena = ler_com(&cena_vazia(""), &opcoes).unwrap();
-    assert!(quase(cena.mm_por_unidade, 10.0));
+fn sem_unit_vale_um_metro_e_nao_e_informada() {
+    let cena = ler_ok(&cena_vazia(""));
+    assert!(quase(cena.mm_por_unidade, 1000.0));
     assert!(!cena.unidade_informada);
 }
 

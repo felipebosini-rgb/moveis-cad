@@ -3,7 +3,9 @@
 //!
 //! Todas as primitivas viram triângulos. Polígonos de mais de três lados passam por
 //! [`crate::triangular::triangular`]; os que não podem ser triangulados são pulados e
-//! contados num aviso. `lines` e `linestrips` são ignoradas.
+//! contados num aviso, assim como os polígonos (e tiras e leques) com menos de três
+//! vértices, que são pulados. `lines` e `linestrips` são ignoradas. Índice de vértice
+//! fora do intervalo continua sendo erro.
 //!
 //! # Decisões
 //!
@@ -26,7 +28,7 @@ const OFFSET_MAX: usize = 1024;
 
 /// Teto do trabalho de triangulação de polígonos (soma dos quadrados do número de
 /// lados), para que um arquivo malicioso não gaste tempo demais.
-const TRABALHO_POLIGONOS_MAX: u64 = 2_000_000_000;
+const TRABALHO_POLIGONOS_MAX: u64 = 200_000_000;
 
 /// Os tipos de geometria que não são malhas de triângulos.
 const GEOMETRIAS_NAO_LIDAS: [&str; 3] = ["convex_mesh", "spline", "brep"];
@@ -44,6 +46,15 @@ pub(super) struct GeometriaLida {
     /// Símbolos de material das primitivas, na ordem da primeira aparição.
     pub simbolos: Vec<String>,
     pub triangulos: Vec<TrianguloLido>,
+}
+
+/// O que foi pulado na leitura de uma geometria (para os avisos).
+#[derive(Default)]
+struct Pulados {
+    /// Polígonos degenerados ou que se cruzam.
+    invalidas: usize,
+    /// Polígonos, tiras e leques com menos de três vértices.
+    curtas: usize,
 }
 
 /// Contadores dos limites que valem para todas as geometrias do arquivo.
@@ -207,7 +218,7 @@ fn ler_mesh<'a, 'i: 'a>(
         simbolos: Vec::new(),
         triangulos: Vec::new(),
     };
-    let mut invalidas = 0usize;
+    let mut pulados = Pulados::default();
     for primitiva in mesh.children().filter(|n| n.is_element()) {
         let tipo = nome_local(primitiva);
         if !matches!(
@@ -222,8 +233,18 @@ fn ler_mesh<'a, 'i: 'a>(
             tipo,
             &mut lida,
             orcamento,
-            &mut invalidas,
+            &mut pulados,
         )?;
+    }
+    let Pulados { invalidas, curtas } = pulados;
+    if curtas > 0 {
+        avisos.adicionar(format!(
+            "{curtas} {} com menos de 3 vértices {} ignorado{} na geometria \"{}\".",
+            plural(curtas, "polígono", "polígonos"),
+            plural(curtas, "foi", "foram"),
+            if curtas == 1 { "" } else { "s" },
+            lida.nome.as_deref().unwrap_or("sem nome"),
+        ));
     }
     if invalidas > 0 {
         avisos.adicionar(format!(
@@ -435,13 +456,11 @@ impl Leitor<'_> {
         lados: usize,
         saida: &mut Vec<TrianguloLido>,
         orcamento: &mut Orcamento,
-        invalidas: &mut usize,
+        pulados: &mut Pulados,
     ) -> Result<(), ErroCollada> {
         if lados < 3 {
-            return Err(ErroCollada::dado(
-                &self.onde,
-                "há um polígono com menos de 3 vértices",
-            ));
+            pulados.curtas += 1;
+            return Ok(());
         }
         if lados == 3 {
             return self.triangulo(p, [inicio, inicio + 1, inicio + 2], saida, orcamento);
@@ -457,7 +476,7 @@ impl Leitor<'_> {
                     self.empurrar(&vertices[a], &vertices[b], &vertices[c], saida, orcamento)?;
                 }
             }
-            Err(_) => *invalidas += 1,
+            Err(_) => pulados.invalidas += 1,
         }
         Ok(())
     }
@@ -484,7 +503,7 @@ fn ler_primitiva<'a, 'i: 'a>(
     tipo: &str,
     lida: &mut GeometriaLida,
     orcamento: &mut Orcamento,
-    invalidas: &mut usize,
+    pulados: &mut Pulados,
 ) -> Result<(), ErroCollada> {
     let onde = format!("{} ({tipo})", malha.onde);
     let entradas = ler_entradas(primitiva, &onde)?;
@@ -593,7 +612,7 @@ fn ler_primitiva<'a, 'i: 'a>(
             let mut inicio = 0usize;
             for n in lados {
                 let n = n as usize;
-                leitor.poligono(&p, inicio, n, saida, orcamento, invalidas)?;
+                leitor.poligono(&p, inicio, n, saida, orcamento, pulados)?;
                 inicio += n;
             }
         }
@@ -606,7 +625,7 @@ fn ler_primitiva<'a, 'i: 'a>(
             }
             for p in filhos(primitiva, "p") {
                 let p = ler_p(p, passo, &onde)?;
-                leitor.poligono(&p, 0, p.len() / passo, saida, orcamento, invalidas)?;
+                leitor.poligono(&p, 0, p.len() / passo, saida, orcamento, pulados)?;
             }
         }
         _ => {
@@ -616,10 +635,8 @@ fn ler_primitiva<'a, 'i: 'a>(
                 let p = ler_p(p, passo, &onde)?;
                 let n = p.len() / passo;
                 if n < 3 {
-                    return Err(ErroCollada::dado(
-                        &onde,
-                        "há uma tira ou leque com menos de 3 vértices",
-                    ));
+                    pulados.curtas += 1;
+                    continue;
                 }
                 for i in 0..n - 2 {
                     let k = if leque {

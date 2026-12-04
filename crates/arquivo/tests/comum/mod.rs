@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arquivo::*;
-use modelo::{Desenho2D, DonoDesenho, Projeto, Registro, Uuid, VERSAO_FORMATO};
+use modelo::{
+    Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Projeto, Registro, Texto, Uuid,
+    VERSAO_FORMATO,
+};
 
 /// Contêiner trivial, só para os testes (os de ZIP real usam `ConteinerZip`):
 ///
@@ -195,6 +198,13 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
+/// O projeto de exemplo da versão 1 do formato, como o JSON gravado na época (não abre
+/// direto no modelo: passa pela conversão do pacote).
+pub fn projeto_completo_v1_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v1.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
 /// O registro de exemplo do `modelo`, que se aplica ao projeto completo.
 pub fn registro_completo() -> Registro {
     let texto = std::fs::read_to_string(dados("registro-completo.json")).unwrap();
@@ -217,7 +227,14 @@ pub fn novo_desenho(p: &mut Projeto, nome: &str) -> Registro {
         tx.inserir(Desenho2D {
             dono: DonoDesenho::Projeto,
             nome: nome.into(),
-            conteudo: format!("conteúdo de {nome}"),
+            documento: {
+                let mut d = Documento2D::novo();
+                d.modelo.push(Entidade2D::nova(Forma2D::Texto(Texto {
+                    valor: format!("conteúdo de {nome}"),
+                    ..Texto::default()
+                })));
+                d
+            },
         });
         Ok(())
     })

@@ -30,8 +30,48 @@ pub struct Conversao {
     pub converter: fn(&mut DadosJson) -> Result<(), String>,
 }
 
-/// As conversões reais, uma por versão antiga. Hoje vazia: a versão 1 é a primeira.
-pub const CONVERSOES: &[Conversao] = &[];
+/// As conversões reais, uma por versão antiga.
+///
+/// - 1 → 2: o desenho 2D troca o texto opaco `conteudo` pelo `documento` do CAD 2D
+///   ([`de_1_para_2`]).
+pub const CONVERSOES: &[Conversao] = &[Conversao {
+    de: 1,
+    converter: de_1_para_2,
+}];
+
+/// 1 → 2: em cada desenho 2D, `conteudo` (texto opaco reservado) vira `documento`.
+///
+/// - `conteudo` vazio: `documento` é um documento vazio (`{}`: todo campo do documento tem
+///   valor padrão ao ler).
+/// - `conteudo` com texto (o exemplo da versão 1 tem `{"reservado":true}`): `documento` é um
+///   documento vazio com o texto antigo guardado em `legado_v1`, sem perder dado.
+///
+/// Também põe a versão 2 em `meta.versao_formato` do projeto (o manifesto é atualizado pela
+/// cadeia).
+pub fn de_1_para_2(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("o projeto não tem meta")?;
+    meta.insert("versao_formato".into(), Value::from(2));
+    for (id, desenho) in &mut dados.desenhos {
+        let objeto = desenho
+            .as_object_mut()
+            .ok_or_else(|| format!("o desenho {id} não é um objeto"))?;
+        let conteudo = match objeto.remove("conteudo") {
+            Some(Value::String(texto)) => texto,
+            Some(_) => return Err(format!("o conteudo do desenho {id} não é texto")),
+            None => return Err(format!("o desenho {id} não tem conteudo")),
+        };
+        let mut documento = Map::new();
+        if !conteudo.is_empty() {
+            documento.insert("legado_v1".into(), Value::String(conteudo));
+        }
+        objeto.insert("documento".into(), Value::Object(documento));
+    }
+    Ok(())
+}
 
 /// Aplica as conversões de `de` até `ate`, uma versão por vez. A ordem da lista não importa;
 /// vale a primeira conversão de cada versão.

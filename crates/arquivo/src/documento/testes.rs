@@ -633,7 +633,7 @@ fn a_chave_crua_do_id_da_gravacao_e_a_do_manifesto() {
     for conversao in crate::conversao::CONVERSOES {
         let mut dados = crate::conversao::DadosJson {
             manifesto: json.clone(),
-            projeto: serde_json::json!({}),
+            projeto: serde_json::json!({"meta": {"nome": "obra", "versao_formato": 1}}),
             desenhos: serde_json::Map::new(),
         };
         (conversao.converter)(&mut dados).unwrap_or_else(|e| {

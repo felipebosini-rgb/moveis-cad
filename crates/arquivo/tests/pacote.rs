@@ -96,7 +96,7 @@ fn manifesto_tem_os_campos_combinados() {
         m,
         serde_json::json!({
             "formato": "axiordos-arq-projeto",
-            "versao_formato": 1,
+            "versao_formato": 2,
             "versao_programa": "0.1.0",
             "criado_em": "2026-11-30T00:53:20Z",
             "gravado_em": "2026-12-04T13:45:10Z",
@@ -185,12 +185,12 @@ fn versao_mais_nova_e_recusada_com_as_duas_versoes() {
         }
         outro => panic!("{outro:?}"),
     }
-    assert!(erro.to_string().contains("versão 2"), "{erro}");
+    assert!(erro.to_string().contains("versão 3"), "{erro}");
 }
 
 #[test]
 fn versao_sem_conversao_e_recusada() {
-    // Hoje a lista de conversões é vazia: a versão 0 não tem caminho até a 1.
+    // A lista de conversões só começa na versão 1: a versão 0 não tem caminho até a 2.
     let mut entradas = pacote(Projeto::novo("x")).para_entradas().unwrap();
     let mut m: serde_json::Value =
         serde_json::from_str(texto(&entradas, "manifesto.json")).unwrap();

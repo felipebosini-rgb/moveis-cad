@@ -113,7 +113,9 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq`) e nunca é regravado.
+//! `tests/dados/` (`exemplo-v1.axarq`, `exemplo-v2.axarq`) e nunca é regravado. A conversão 1 → 2
+//! troca o `conteudo` (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto
+//! antigo em `legado_v1`.
 //!
 //! # Recursos
 //!

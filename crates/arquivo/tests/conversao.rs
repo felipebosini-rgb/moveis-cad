@@ -1,5 +1,5 @@
 //! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira:
-//! a lista real hoje é vazia.
+//! a lista real (1 → 2) é testada em `formato_v1.rs`.
 
 mod comum;
 
@@ -37,8 +37,15 @@ fn entradas_antigas() -> Vec<Entrada> {
         }
     }
     projeto["desenhos"] = Value::Object(desenhos);
+    // O manifesto de mentira diz versão 1 (a cadeia de mentira vai de 1 a 3; o `meta` do
+    // projeto fica na versão atual, que é a que o modelo exige no fim).
+    let mut manifesto: Value = serde_json::from_slice(&atuais[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(1);
     vec![
-        atuais[0].clone(),
+        Entrada {
+            nome: "manifesto.json".into(),
+            bytes: serde_json::to_vec_pretty(&manifesto).unwrap(),
+        },
         Entrada {
             nome: "projeto.json".into(),
             bytes: serde_json::to_vec_pretty(&projeto).unwrap(),
@@ -89,9 +96,10 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_hoje_e_vazia() {
-    assert!(CONVERSOES.is_empty());
-    assert_eq!(VERSAO_FORMATO, 1);
+fn lista_real_so_tem_a_conversao_de_1_para_2() {
+    assert_eq!(CONVERSOES.len(), 1);
+    assert_eq!(CONVERSOES[0].de, 1);
+    assert_eq!(VERSAO_FORMATO, 2);
 }
 
 #[test]

@@ -94,6 +94,24 @@ pub fn radiancia_hdr(imagem: &ImagemHdr, d: V3, rotacao_graus: f64) -> [f32; 3] 
     ]
 }
 
+/// Quantos texels de largura (e de altura) tem a equirretangular reduzida de onde a fonte do IBL é
+/// amostrada, por texel de lado de uma face do cubo: o equador do cubo tem `4 × lado` texels, então
+/// a cópia reduzida tem cerca de um pixel por texel do cubo.
+pub const PIXELS_FONTE_POR_LADO_DO_CUBO: usize = 4;
+
+/// A fonte (cubo `n × n × 6` de radiância em cd/m²) da luz de ambiente de um HDR de arquivo.
+///
+/// Amostrar o HDR original (2K, 4K) direto deixaria cada texel do cubo com 4 pontos de uma região
+/// de dezenas de colunas: um detalhe claro pequeno (o disco do sol, uma lâmpada) entra ou sai da
+/// conta conforme a rotação, e o especular cintila ao girar o céu. Por isso a imagem é antes
+/// **reduzida por média de blocos** até ter ~[`PIXELS_FONTE_POR_LADO_DO_CUBO`] × `n` de maior lado,
+/// o que conserva a energia de cada pixel claro (a média de um bloco de pixels de 1000 e de
+/// 999 zeros vale o mesmo no bloco vizinho, e a amostragem bilinear deixa de pular pixels).
+pub fn fonte_ibl_hdr(imagem: &ImagemHdr, n: usize, rotacao_graus: f64) -> Vec<[f32; 3]> {
+    let reduzida = imagem.reduzida_para(PIXELS_FONTE_POR_LADO_DO_CUBO * n.max(1));
+    super::ibl::construir_fonte(n, 2, &|d| radiancia_hdr(&reduzida, d, rotacao_graus))
+}
+
 /// Coeficientes de Perez de uma grandeza (A, B, C, D, E).
 type Perez = [f64; 5];
 
@@ -356,5 +374,61 @@ mod testes {
         let r = radiancia_hdr(h, [0.0, 0.0, 1.0], 0.0);
         assert!(r.iter().all(|v| v.is_finite() && *v >= 0.0));
         assert!(r[1] > 0.0);
+    }
+
+    /// HDR 2048 x 1024 de fundo escuro com 6 pontos de um pixel e brilho alto (como o disco de um
+    /// sol ou uma lâmpada muito pequena).
+    fn ceu_com_pontos_claros() -> ImagemHdr {
+        let (l, a) = (2048usize, 1024usize);
+        let mut pixels = vec![[0.1f32; 3]; l * a];
+        for (x, y) in [
+            (100, 300),
+            (555, 410),
+            (1000, 200),
+            (1500, 640),
+            (1777, 120),
+            (2000, 500),
+        ] {
+            pixels[y * l + x] = [5.0; 3];
+        }
+        ImagemHdr {
+            largura: l,
+            altura: a,
+            pixels,
+        }
+    }
+
+    /// Variação relativa (máximo contra mínimo) do brilho do texel mais claro da fonte ao girar o
+    /// HDR em passos pequenos: é o que faz o reflexo de um objeto liso cintilar.
+    fn variacao_do_pico(fonte: impl Fn(f64) -> Vec<[f32; 3]>) -> f64 {
+        let picos: Vec<f64> = (0..24)
+            .map(|k| {
+                fonte(f64::from(k) * 0.37)
+                    .iter()
+                    .map(|p| f64::from(p[1]))
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let max = picos.iter().copied().fold(f64::MIN, f64::max);
+        let min = picos.iter().copied().fold(f64::MAX, f64::min);
+        (max - min) / max
+    }
+
+    #[test]
+    fn a_fonte_do_ibl_nao_cintila_ao_girar_um_hdr_grande() {
+        let imagem = ceu_com_pontos_claros();
+        let n = 32;
+        // Amostrar o HDR original (4 pontos por texel do cubo) pula os pontos claros ou os conta
+        // de mais conforme a rotação; a cópia reduzida conserva a energia deles.
+        let direta = variacao_do_pico(|rot| {
+            crate::realista::ibl::construir_fonte(n, 2, &|d| radiancia_hdr(&imagem, d, rot))
+        });
+        let reduzida = variacao_do_pico(|rot| fonte_ibl_hdr(&imagem, n, rot));
+        eprintln!("variação do pico da fonte: direta {direta:.4}, reduzida {reduzida:.4}");
+        assert!(reduzida < 0.1, "a fonte reduzida cintila: {reduzida}");
+        assert!(
+            reduzida * 3.0 < direta,
+            "a redução deveria estabilizar bem mais: direta {direta}, reduzida {reduzida}"
+        );
     }
 }

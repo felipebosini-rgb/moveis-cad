@@ -867,7 +867,9 @@ impl RenderRealista {
                     _ => ceu::hdr_embutido(),
                 };
                 let rot = opcoes.rotacao_ceu_graus;
-                let fonte = ibl::construir_fonte(res, 2, &|d| ceu::radiancia_hdr(imagem, d, rot));
+                // A luz de ambiente sai de uma cópia reduzida (sem cintilar ao girar o céu) e o
+                // fundo, de outra, com o maior lado dentro do limite de textura.
+                let fonte = ceu::fonte_ibl_hdr(imagem, res, rot);
                 let reduzida =
                     imagem.reduzida_para(super::memoria::EQUIRRET_LADO_MAXIMO as usize);
                 let px: Vec<[f32; 3]> = reduzida

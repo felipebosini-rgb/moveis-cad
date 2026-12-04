@@ -13,8 +13,14 @@ struct Globais {
     // x: modo (0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4 Maquete).
     modo: vec4<u32>,
     // Modo Maquete (ver `maquete.rs`).
-    // x: raio da silhueta em pixels; y: fator do traço (cor da face escurecida).
+    // x: raio da silhueta em pixels do lado do objeto; y: fator do traço (cor da face
+    // escurecida); z: raio da silhueta do lado do fundo.
     maquete: vec4<f32>,
+    // Limites dos degraus de tom, de `maquete.rs`: x mais iluminada (difusa >=), y contra a luz
+    // (difusa <), z por baixo (n.z <).
+    limites: vec4<f32>,
+    // xyz: direção PARA a luz do Maquete (própria, diferente de `luz`).
+    luz_maquete: vec4<f32>,
     // Fatores de tom: mais iluminada, meio, contra a luz, por baixo.
     tons: vec4<f32>,
     // rgb: cor única das faces; w = 1 liga (Branca, Esboço), 0 usa a cor do material.
@@ -84,17 +90,18 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (dot(n, para_olho) < 0.0) {
         n = -n;
     }
-    let difusa = max(dot(n, normalize(g.luz.xyz)), 0.0);
     if (g.modo.x == 4u) {
-        // Maquete: a cor da face (ou a cor única da variante) vezes o fator do degrau. Os
-        // limites são os de `maquete.rs`. A conta é em sRGB, sem passar pelo linear.
+        // Maquete: a cor da face (ou a cor única da variante) vezes o fator do degrau. A luz e
+        // os limites vêm do uniforme (constantes de `maquete.rs`). A conta é em sRGB, sem
+        // passar pelo linear.
+        let difusa_m = max(dot(n, normalize(g.luz_maquete.xyz)), 0.0);
         var degrau = g.tons.z;
-        if (difusa >= 0.55) {
+        if (difusa_m >= g.limites.x) {
             degrau = g.tons.x;
-        } else if (difusa >= 0.20) {
+        } else if (difusa_m >= g.limites.y) {
             degrau = g.tons.y;
         }
-        if (n.z < -0.5) {
+        if (n.z < g.limites.z) {
             degrau = g.tons.w;
         }
         var cor = s.cor.rgb;
@@ -103,6 +110,7 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(clamp(cor * degrau, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
+    let difusa = max(dot(n, normalize(g.luz.xyz)), 0.0);
     let ceu = 0.5 + 0.5 * n.z;
     let brilho = 0.30 + 0.20 * ceu + 0.50 * difusa;
     let base = srgb_para_linear(s.cor.rgb);
@@ -220,19 +228,28 @@ fn grupo_em(c: vec2<i32>) -> i32 {
 fn fs_silhueta(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let c = vec2<i32>(p.xy);
     let eu = grupo_em(c);
-    let raio = g.maquete.x;
-    let r = i32(ceil(raio));
+    // Raio assimétrico: o vizinho de grupo menor (o fundo é o 0) fica do lado de fora, e o
+    // traço se espalha com `maquete.x` do lado do grupo maior e `maquete.z` do menor. Assim o
+    // Esboço (2 e 1) tem 3 px e as outras variantes (1 e 1) têm 2 px, sem decidir por pixel
+    // qual lado "é" o objeto.
+    let raio_dentro = g.maquete.x;
+    let raio_fora = g.maquete.z;
+    let r = i32(ceil(max(raio_dentro, raio_fora)));
     var diferente = false;
     for (var dy = -r; dy <= r; dy = dy + 1) {
         for (var dx = -r; dx <= r; dx = dx + 1) {
             if (dx == 0 && dy == 0) {
                 continue;
             }
-            if (sqrt(f32(dx * dx + dy * dy)) > raio + 0.001) {
+            let outro = grupo_em(c + vec2<i32>(dx, dy));
+            if (outro < 0 || outro == eu) {
                 continue;
             }
-            let outro = grupo_em(c + vec2<i32>(dx, dy));
-            if (outro >= 0 && outro != eu) {
+            var raio = raio_fora;
+            if (outro < eu) {
+                raio = raio_dentro;
+            }
+            if (sqrt(f32(dx * dx + dy * dy)) <= raio + 0.001) {
                 diferente = true;
             }
         }

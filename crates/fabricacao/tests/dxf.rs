@@ -8,12 +8,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use comum::leitor_dxf::{Dxf, ler};
+use fabricacao::para_testes::{dxf_da_peca, gerar_dxf};
 use fabricacao::perfil::{
     Canto, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, validar_nome_de_camada,
 };
 use fabricacao::{
-    ErroExportacao, FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, dxf_da_peca, exportar,
-    gerar_dxf, perfis_de_fabrica, sha256_hex, usinagem_em_coordenadas_de_corte,
+    ErroExportacao, FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, perfis_de_fabrica,
+    sha256_hex, usinagem_em_coordenadas_de_corte,
 };
 use modelo::{Borda, Face, Id, Material, Medida, OrigemUsinagem, Ponto2, Usinagem, Uuid, Veio};
 
@@ -749,4 +750,352 @@ fn ouro_do_exemplo_e_da_peca_completa() {
     let d = dxf_da_peca(&p, &pc).expect("dxf");
     conferir_com_o_ouro("sintetica.dxf", &d.principal);
     conferir_com_o_ouro("sintetica_verso.dxf", &d.verso.expect("verso"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Testes de VALOR, com as coordenadas esperadas calculadas à mão (nunca pela função testada).
+// ---------------------------------------------------------------------------------------------
+
+fn extremos(l: &comum::leitor_dxf::Entidade) -> ((f64, f64, f64), (f64, f64, f64)) {
+    (
+        (l.num(10), l.num(20), l.num(30)),
+        (l.num(11), l.num(21), l.num(31)),
+    )
+}
+
+/// Fitas de 2 mm em L1 e de 1 mm em C1; L2 e C2 sem fita: corte 598 x 399.
+fn fitas_l1_2_c1_1() -> FitasDaPeca {
+    let mut f = so_em(Borda::L1, 2.0);
+    f.c1 = Some(fita(1.0));
+    f
+}
+
+fn depois_da_fita() -> Perfil {
+    let mut p = perfil();
+    p.usinagem.momento = MomentoDaUsinagem::DepoisDaFita;
+    p
+}
+
+#[test]
+fn depois_da_fita_o_furo_de_face_volta_para_a_posicao_do_projeto() {
+    // Projeto (medida final): furo em (37, 41); corte = (35, 40) porque L1 tem 2 mm e C1 1 mm.
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        fitas_l1_2_c1_1(),
+        0.0,
+        vec![
+            furo(Face::Principal, 37.0, 41.0, 8.0, 12.0),
+            furo(Face::Verso, 100.0, 50.0, 5.0, 10.0),
+        ],
+    );
+    // A conta do teste: o motor guardou (35, 40) e o DXF depois da fita soma (2, 1) de volta.
+    assert_eq!(
+        pc.usinagens[0],
+        furo(Face::Principal, 35.0, 40.0, 8.0, 12.0)
+    );
+    let d = principal(&depois_da_fita(), &pc);
+    assert_eq!(d.caixa("CONTORNO"), (0.0, 0.0, 600.0, 400.0));
+    assert_eq!(circulos(&d), [(37.0, 41.0)]);
+    // Antes da fita o mesmo furo fica em (35, 40) numa peça de 598 x 399.
+    let a = principal(&perfil(), &pc);
+    assert_eq!(a.caixa("CONTORNO"), (0.0, 0.0, 598.0, 399.0));
+    assert_eq!(circulos(&a), [(35.0, 40.0)]);
+    // Verso depois da fita, virando em torno da largura: x' = 600 - 100 = 500, y = 50.
+    assert_eq!(circulos(&verso(&depois_da_fita(), &pc)), [(500.0, 50.0)]);
+    // Verso antes da fita: (100, 50) final = (98, 49) de corte; x' = 598 - 98 = 500, y = 49.
+    assert_eq!(circulos(&verso(&perfil(), &pc)), [(500.0, 49.0)]);
+}
+
+#[test]
+fn depois_da_fita_furo_de_borda_nas_quatro_bordas() {
+    // Furos de 8 x 12 mm; ao longo da borda: x = 250 (C1, C2) e y = 100 (L1, L2), medida final.
+    let casos = [
+        (Face::C1, 250.0, ((250.0, 0.0), (250.0, 12.0))),
+        (Face::C2, 250.0, ((250.0, 400.0), (250.0, 388.0))),
+        (Face::L1, 100.0, ((0.0, 100.0), (12.0, 100.0))),
+        (Face::L2, 100.0, ((600.0, 100.0), (588.0, 100.0))),
+    ];
+    for (face, ao_longo, ((x0, y0), (x1, y1))) in casos {
+        let pc = peca(
+            "A-01-01",
+            (600.0, 400.0),
+            fitas_l1_2_c1_1(),
+            0.0,
+            vec![furo(face, ao_longo, 9.0, 8.0, 12.0)],
+        );
+        let d = principal(&depois_da_fita(), &pc);
+        let l = d.de_tipo("LINE");
+        assert_eq!(l.len(), 1, "{face:?}");
+        assert_eq!(l[0].camada, "FURO_BORDA_D8_P12", "{face:?}");
+        assert_eq!(
+            extremos(l[0]),
+            ((x0, y0, 9.0), (x1, y1, 9.0)),
+            "{face:?} depois da fita"
+        );
+    }
+    // Antes da fita (corte 598 x 399), o mesmo projeto: o ponto ao longo da borda perde a fita
+    // de L1 (C1, C2) ou a de C1 (L1, L2) e o fundo cai onde a peça pronta o põe.
+    let casos = [
+        // C1: fita de 1 mm desconta da profundidade (12 - 1 = 11): fundo em y = 11.
+        (
+            Face::C1,
+            250.0,
+            "FURO_BORDA_D8_P11",
+            ((248.0, 0.0), (248.0, 11.0)),
+        ),
+        // C2 sem fita: o fundo fica a 12 da face acabada (y final 388 = y de corte 387) e o
+        // contorno vai até y = 399: a linha tem 12.
+        (
+            Face::C2,
+            250.0,
+            "FURO_BORDA_D8_P12",
+            ((248.0, 399.0), (248.0, 387.0)),
+        ),
+        // L1: fita de 2 mm: P10, fundo em x = 10.
+        (
+            Face::L1,
+            100.0,
+            "FURO_BORDA_D8_P10",
+            ((0.0, 99.0), (10.0, 99.0)),
+        ),
+        // L2 sem fita: fundo em x final 588 = x de corte 586; o contorno vai até x = 598.
+        (
+            Face::L2,
+            100.0,
+            "FURO_BORDA_D8_P12",
+            ((598.0, 99.0), (586.0, 99.0)),
+        ),
+    ];
+    for (face, ao_longo, camada, ((x0, y0), (x1, y1))) in casos {
+        let pc = peca(
+            "A-01-01",
+            (600.0, 400.0),
+            fitas_l1_2_c1_1(),
+            0.0,
+            vec![furo(face, ao_longo, 9.0, 8.0, 12.0)],
+        );
+        let d = principal(&perfil(), &pc);
+        let l = d.de_tipo("LINE");
+        assert_eq!(l[0].camada, camada, "{face:?}");
+        assert_eq!(
+            extremos(l[0]),
+            ((x0, y0, 9.0), (x1, y1, 9.0)),
+            "{face:?} antes da fita"
+        );
+    }
+}
+
+#[test]
+fn rasgo_rebaixo_e_recorte_seguem_a_fita_nos_dois_momentos() {
+    let projeto = vec![
+        Usinagem::Rasgo {
+            face: Face::Principal,
+            de: Ponto2::novo(mm(10.0), mm(100.0)),
+            ate: Ponto2::novo(mm(590.0), mm(100.0)),
+            largura: mm(6.0),
+            profundidade: mm(8.0),
+            origem: OrigemUsinagem::Receita,
+        },
+        Usinagem::Rebaixo {
+            face: Face::Principal,
+            contorno: vec![
+                Ponto2::novo(mm(10.0), mm(10.0)),
+                Ponto2::novo(mm(60.0), mm(10.0)),
+                Ponto2::novo(mm(60.0), mm(40.0)),
+                Ponto2::novo(mm(10.0), mm(40.0)),
+            ],
+            profundidade: mm(5.0),
+            origem: OrigemUsinagem::Manual,
+        },
+        Usinagem::Recorte {
+            contorno: vec![
+                Ponto2::novo(mm(500.0), mm(300.0)),
+                Ponto2::novo(mm(590.0), mm(300.0)),
+                Ponto2::novo(mm(590.0), mm(390.0)),
+            ],
+            origem: OrigemUsinagem::Manual,
+        },
+    ];
+    let pc = peca("A-01-01", (600.0, 400.0), fitas_l1_2_c1_1(), 0.0, projeto);
+    // Depois da fita: tudo nas coordenadas do projeto.
+    let d = principal(&depois_da_fita(), &pc);
+    assert_eq!(
+        d.da_camada("RASGO_L6_P8")[0].vertices,
+        [(10.0, 103.0), (590.0, 103.0), (590.0, 97.0), (10.0, 97.0)]
+    );
+    assert_eq!(
+        d.da_camada("REBAIXO_P5")[0].vertices,
+        [(10.0, 10.0), (60.0, 10.0), (60.0, 40.0), (10.0, 40.0)]
+    );
+    assert_eq!(
+        d.da_camada("RECORTE")[0].vertices,
+        [(500.0, 300.0), (590.0, 300.0), (590.0, 390.0)]
+    );
+    // Antes da fita: menos 2 em x e menos 1 em y.
+    let a = principal(&perfil(), &pc);
+    assert_eq!(
+        a.da_camada("RASGO_L6_P8")[0].vertices,
+        [(8.0, 102.0), (588.0, 102.0), (588.0, 96.0), (8.0, 96.0)]
+    );
+    assert_eq!(
+        a.da_camada("REBAIXO_P5")[0].vertices,
+        [(8.0, 9.0), (58.0, 9.0), (58.0, 39.0), (8.0, 39.0)]
+    );
+    assert_eq!(
+        a.da_camada("RECORTE")[0].vertices,
+        [(498.0, 299.0), (588.0, 299.0), (588.0, 389.0)]
+    );
+}
+
+const CANTOS: [Canto; 4] = [
+    Canto::InferiorEsquerdo,
+    Canto::InferiorDireito,
+    Canto::SuperiorEsquerdo,
+    Canto::SuperiorDireito,
+];
+
+#[test]
+fn origem_e_eixo_nos_oito_casos_com_valores_escritos_a_mao() {
+    // Peça 600 x 400 sem fita, furo na face principal em (100, 50).
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![furo(Face::Principal, 100.0, 50.0, 8.0, 12.0)],
+    );
+    // (canto, eixo X ao longo do comprimento, eixo X ao longo da largura)
+    let tabela = [
+        (CANTOS[0], (100.0, 50.0), (50.0, 100.0)),
+        (CANTOS[1], (500.0, 50.0), (50.0, 500.0)),
+        (CANTOS[2], (100.0, 350.0), (350.0, 100.0)),
+        (CANTOS[3], (500.0, 350.0), (350.0, 500.0)),
+    ];
+    for (canto, comp, larg) in tabela {
+        for (eixo, esperado) in [(LadoDaPeca::Comprimento, comp), (LadoDaPeca::Largura, larg)] {
+            let mut p = perfil();
+            p.usinagem.origem.canto = canto;
+            p.usinagem.origem.eixo_x = eixo;
+            assert_eq!(
+                circulos(&principal(&p, &pc)),
+                [esperado],
+                "{canto:?} {eixo:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn verso_nas_dezesseis_combinacoes_com_valores_escritos_a_mao() {
+    // Furo assimétrico no verso em (100, 50) numa peça 600 x 400 sem fita.
+    //
+    // Virando em torno da LARGURA o comprimento se espelha: (500, 50).
+    // Virando em torno do COMPRIMENTO a largura se espelha: (100, 350).
+    // Depois, a origem do perfil sobre esse ponto (distâncias a partir do canto).
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![furo(Face::Verso, 100.0, 50.0, 5.0, 10.0)],
+    );
+    use LadoDaPeca::{Comprimento as C, Largura as L};
+    // (virar em torno de, canto, eixo X, esperado)
+    let tabela = [
+        (L, CANTOS[0], C, (500.0, 50.0)),
+        (L, CANTOS[0], L, (50.0, 500.0)),
+        (L, CANTOS[1], C, (100.0, 50.0)),
+        (L, CANTOS[1], L, (50.0, 100.0)),
+        (L, CANTOS[2], C, (500.0, 350.0)),
+        (L, CANTOS[2], L, (350.0, 500.0)),
+        (L, CANTOS[3], C, (100.0, 350.0)),
+        (L, CANTOS[3], L, (350.0, 100.0)),
+        (C, CANTOS[0], C, (100.0, 350.0)),
+        (C, CANTOS[0], L, (350.0, 100.0)),
+        (C, CANTOS[1], C, (500.0, 350.0)),
+        (C, CANTOS[1], L, (350.0, 500.0)),
+        (C, CANTOS[2], C, (100.0, 50.0)),
+        (C, CANTOS[2], L, (50.0, 100.0)),
+        (C, CANTOS[3], C, (500.0, 50.0)),
+        (C, CANTOS[3], L, (50.0, 500.0)),
+    ];
+    assert_eq!(tabela.len(), 16);
+    for (virar, canto, eixo, esperado) in tabela {
+        let mut p = perfil();
+        p.usinagem.virar_em_torno_de = virar;
+        p.usinagem.origem.canto = canto;
+        p.usinagem.origem.eixo_x = eixo;
+        assert_eq!(
+            circulos(&verso(&p, &pc)),
+            [esperado],
+            "virar {virar:?}, {canto:?}, eixo {eixo:?}"
+        );
+    }
+}
+
+#[test]
+fn furo_de_borda_com_canto_e_eixo_diferentes_do_padrao() {
+    // Origem no canto superior direito; furos de 8 x 12 mm, sem fita, ao longo da borda em
+    // x = 250 (C1, C2) e y = 100 (L1, L2). No quadro do corte (600 x 400) a linha vai da borda
+    // até o fundo; depois x' = 600 - x e y' = 400 - y.
+    let casos = [
+        (
+            Face::C1,
+            LadoDaPeca::Comprimento,
+            ((350.0, 400.0), (350.0, 388.0)),
+        ),
+        (
+            Face::C2,
+            LadoDaPeca::Comprimento,
+            ((350.0, 0.0), (350.0, 12.0)),
+        ),
+        (
+            Face::L1,
+            LadoDaPeca::Comprimento,
+            ((600.0, 300.0), (588.0, 300.0)),
+        ),
+        (
+            Face::L2,
+            LadoDaPeca::Comprimento,
+            ((0.0, 300.0), (12.0, 300.0)),
+        ),
+        // Com o eixo X ao longo da largura, X e Y trocam.
+        (
+            Face::C1,
+            LadoDaPeca::Largura,
+            ((400.0, 350.0), (388.0, 350.0)),
+        ),
+        (Face::C2, LadoDaPeca::Largura, ((0.0, 350.0), (12.0, 350.0))),
+        (
+            Face::L1,
+            LadoDaPeca::Largura,
+            ((300.0, 600.0), (300.0, 588.0)),
+        ),
+        (Face::L2, LadoDaPeca::Largura, ((300.0, 0.0), (300.0, 12.0))),
+    ];
+    for (face, eixo, ((x0, y0), (x1, y1))) in casos {
+        let ao_longo = if matches!(face, Face::C1 | Face::C2) {
+            250.0
+        } else {
+            100.0
+        };
+        let pc = peca(
+            "A-01-01",
+            (600.0, 400.0),
+            FitasDaPeca::default(),
+            0.0,
+            vec![furo(face, ao_longo, 9.0, 8.0, 12.0)],
+        );
+        let mut p = perfil();
+        p.usinagem.origem.canto = Canto::SuperiorDireito;
+        p.usinagem.origem.eixo_x = eixo;
+        let d = principal(&p, &pc);
+        let l = d.de_tipo("LINE");
+        assert_eq!(
+            extremos(l[0]),
+            ((x0, y0, 9.0), (x1, y1, 9.0)),
+            "{face:?} {eixo:?}"
+        );
+    }
 }

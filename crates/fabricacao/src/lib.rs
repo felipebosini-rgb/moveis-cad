@@ -7,7 +7,7 @@
 //! - [`perfil`]: o perfil de saída (JSON versionado), validação e nomes de camada.
 //! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
 //!   corte, número) e as ferragens por ambiente.
-//! - [`verificacao`]: as travas `FB001`..`FB012` e as `CH` do pacote `chapas` num relatório só.
+//! - [`verificacao`]: as travas `FB001`..`FB014` e as `CH` do pacote `chapas` num relatório só.
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
@@ -18,13 +18,14 @@ pub mod exportar;
 pub mod lista;
 pub mod peca;
 pub mod perfil;
+pub(crate) mod plano_dxf;
 pub mod resumo;
 pub mod verificacao;
 
 #[cfg(test)]
 mod testes_comuns;
 
-pub use dxf::{DxfDaPeca, SaidaDxf, dxf_da_peca, gerar_dxf};
+pub use dxf::{DxfDaPeca, SaidaDxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
 };
@@ -41,3 +42,23 @@ pub use perfil::{
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
+
+/// **Só para testes.** O escritor de DXF sem as travas: nada aqui confere `FB004`, `FB005`,
+/// `FB009`, `FB013` ou `FB014`. O código de produção usa [`exportar`], que as roda antes de
+/// gerar qualquer arquivo. Escondido da documentação de propósito.
+#[doc(hidden)]
+pub mod para_testes {
+    use crate::dxf::{DxfDaPeca, SaidaDxf};
+    use crate::peca::PecaFabricacao;
+    use crate::perfil::Perfil;
+
+    /// DXF de uma peça, sem travas. Só para testes.
+    pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, String> {
+        crate::dxf::dxf_da_peca(perfil, peca)
+    }
+
+    /// Os `dxf/...` de uma lista de peças, sem travas. Só para testes.
+    pub fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<SaidaDxf, String> {
+        crate::dxf::gerar_dxf(perfil, pecas)
+    }
+}

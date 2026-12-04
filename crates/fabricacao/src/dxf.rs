@@ -65,8 +65,9 @@
 //! O nome da camada vem do modelo do perfil com as variáveis `{diametro}`, `{profundidade}`,
 //! `{face}`, `{largura}` (do rasgo), `{ferramenta}` (`BROCA`, `SERRA` ou `FRESA`) e
 //! `{passante}`. Em R12 o nome tem de ser válido (maiúsculas, até 31 caracteres): um nome
-//! inválido para aquele valor é erro, nunca camada gravada errada. Escareado não tem
-//! representação própria.
+//! inválido para aquele valor é erro, nunca camada gravada errada. O furo escareado (de face
+//! ou de borda) é o mesmo desenho do furo comum, só que na camada `camadas.furo_escareado`
+//! do perfil (o DXF não tem como dizer "escareado" de outro jeito).
 //!
 //! # Momento da usinagem
 //!
@@ -84,22 +85,34 @@
 //!
 //! # O que não vai ao DXF
 //!
-//! Operação em face que o perfil não usina (`faces_usinadas`) e furo de borda que a máquina
-//! não faz (`aceita_furo_de_borda = false`) ficam de fora e o `resumo.txt` lista a peça: "furo
-//! de bancada" para o furo de borda recusado, "usinagem de bancada" para o resto.
+//! Quem decide é [`crate::plano_dxf::planejar`], a mesma função que as verificações leem, então
+//! nada some sem aviso que peça ciência **antes** de exportar:
+//!
+//! - face que o perfil não usina (`faces_usinadas`) e furo de borda que a máquina não faz
+//!   (`aceita_furo_de_borda = false`): operação de bancada, `FB006`; o `resumo.txt` lista a
+//!   peça ("furo de bancada" para o furo de borda, "usinagem de bancada" para o resto);
+//! - rasgo e rebaixo em borda, recorte quando a face principal não é usinada, furo de borda
+//!   que não alcança a peça cortada e geometria degenerada: `FB013`;
+//! - geometria que sai do contorno de corte (recorte, rasgo, rebaixo, furo de face, furo de
+//!   borda fora da extensão da borda): `FB014`, erro que bloqueia a usinagem. Se mesmo assim
+//!   o escritor for chamado, ele **não desenha** essa geometria e registra a observação.
+//!
+//! `gerar_dxf` e `dxf_da_peca` não são públicos: não rodam as travas, só `exportar` as roda.
+//! Os testes de integração os chamam por `fabricacao::para_testes`, módulo oculto.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use modelo::{Face, Ponto2, Usinagem};
+use modelo::Face;
 
 use crate::exportar::sanear_nome;
 use crate::lista::{FIM_DE_LINHA, agrupar};
 use crate::peca::PecaFabricacao;
 use crate::perfil::{
-    Canto, ConfigUsinagem, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, Perfil, UnidadeDxf,
-    Variaveis, VersaoDxf, renderizar_camada_para,
+    Canto, ConfigUsinagem, LadoDaPeca, Perfil, UnidadeDxf, Variaveis, VersaoDxf,
+    renderizar_camada_para,
 };
+use crate::plano_dxf::{Desenhada, Destino, Forma, P, Quadro, planejar, quadro};
 
 /// Os arquivos de uma peça.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,8 +134,6 @@ pub struct SaidaDxf {
     pub linhas: Vec<String>,
 }
 
-type P = (i64, i64);
-
 enum Entidade {
     Polilinha {
         camada: String,
@@ -140,43 +151,7 @@ enum Entidade {
     },
 }
 
-/// Medidas e deslocamentos do quadro em que a peça é desenhada (ver o módulo).
-struct Quadro {
-    /// Tamanho do retângulo do DXF, em micrômetros.
-    comp: i64,
-    larg: i64,
-    /// Soma às coordenadas de corte para chegar ao quadro (`depois_da_fita`).
-    soma: P,
-    /// Soma às coordenadas finais (com fita) para chegar ao quadro (`antes_da_fita`).
-    desl: P,
-    final_: P,
-}
-
-fn um(m: modelo::Medida) -> i64 {
-    i64::from(m.um())
-}
-
-fn quadro(perfil: &Perfil, peca: &PecaFabricacao) -> Quadro {
-    use modelo::Borda::{C1, L1};
-    let (dl1, dc1) = (um(peca.fitas.descontada(L1)), um(peca.fitas.descontada(C1)));
-    let final_ = (um(peca.comprimento_final), um(peca.largura_final));
-    match perfil.usinagem.momento {
-        MomentoDaUsinagem::AntesDaFita => Quadro {
-            comp: um(peca.comprimento_corte),
-            larg: um(peca.largura_corte),
-            soma: (0, 0),
-            desl: (-dl1, -dc1),
-            final_,
-        },
-        MomentoDaUsinagem::DepoisDaFita => Quadro {
-            comp: final_.0,
-            larg: final_.1,
-            soma: (dl1, dc1),
-            desl: (0, 0),
-            final_,
-        },
-    }
-}
+const COR_CONTORNO: u32 = 7;
 
 /// O que a peça precisa para virar um arquivo.
 struct Desenho<'a> {
@@ -367,51 +342,18 @@ fn escrever(
     e.texto.into_bytes()
 }
 
-const COR_CONTORNO: u32 = 7;
-const COR_FURO: u32 = 1;
-const COR_FURO_BORDA: u32 = 5;
-const COR_RASGO: u32 = 3;
-const COR_REBAIXO: u32 = 4;
-const COR_RECORTE: u32 = 6;
-
-#[derive(Default)]
-struct Contagem {
-    furo_de_borda_bancada: usize,
-    outras_bancada: usize,
-}
-
-/// Retângulo do rasgo de fresa: largura `largura` centrada no eixo `de`..`ate`, pontas retas.
-fn retangulo_do_rasgo(de: P, ate: P, largura: i64) -> Vec<P> {
-    let (dx, dy) = ((ate.0 - de.0) as f64, (ate.1 - de.1) as f64);
-    let comprimento = dx.hypot(dy);
-    let metade = largura as f64 / 2.0;
-    let (nx, ny) = (-dy / comprimento * metade, dx / comprimento * metade);
-    let (nx, ny) = (nx.round() as i64, ny.round() as i64);
-    vec![
-        (de.0 + nx, de.1 + ny),
-        (ate.0 + nx, ate.1 + ny),
-        (ate.0 - nx, ate.1 - ny),
-        (de.0 - nx, de.1 - ny),
-    ]
-}
-
 /// Gera o DXF principal (e o do verso, se houver) de uma peça. Erro: versão que o escritor não
 /// grava ou nome de camada inválido para algum valor da peça.
-pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, String> {
+///
+/// Só desenha o que [`planejar`] manda desenhar e que cabe no contorno de corte; o que fica de
+/// fora vira observação (e, antes de exportar, as verificações `FB006`, `FB013` e `FB014`).
+pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, String> {
     let cfg = &perfil.usinagem;
     if cfg.versao_dxf != VersaoDxf::R12 {
         return Err("R2000 ainda não suportado: use R12".to_owned());
     }
     let q = quadro(perfil, peca);
     let (comp, larg) = (q.comp, q.larg);
-    let mut camadas_p: BTreeMap<String, u32> = BTreeMap::new();
-    let mut camadas_v: BTreeMap<String, u32> = BTreeMap::new();
-    let mut ents_p: Vec<Entidade> = Vec::new();
-    let mut ents_v: Vec<Entidade> = Vec::new();
-    let mut obs: Vec<String> = Vec::new();
-    let mut conta = Contagem::default();
-    let usina = |f: Face| cfg.faces_usinadas.contains(&f);
-
     let princ = Desenho {
         cfg,
         q: quadro(perfil, peca),
@@ -422,261 +364,66 @@ pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, 
         q: quadro(perfil, peca),
         verso: true,
     };
+    let mut camadas_p: BTreeMap<String, u32> = BTreeMap::new();
+    let mut camadas_v: BTreeMap<String, u32> = BTreeMap::new();
+    let mut ents_p: Vec<Entidade> = Vec::new();
+    let mut ents_v: Vec<Entidade> = Vec::new();
+    let mut obs: Vec<String> = Vec::new();
+    let mut furos_de_bancada = 0usize;
+    let mut outras_de_bancada = 0usize;
+
     let retangulo = [(0, 0), (comp, 0), (comp, larg), (0, larg)];
-    let contorno = |d: &Desenho<'_>,
-                    face: Face,
-                    camadas: &mut BTreeMap<String, u32>|
-     -> Result<Entidade, String> {
+    for (d, face, camadas, ents) in [
+        (&princ, Face::Principal, &mut camadas_p, &mut ents_p),
+        (&verso, Face::Verso, &mut camadas_v, &mut ents_v),
+    ] {
         let v = Variaveis {
             face: Some(face),
             ..Variaveis::default()
         };
-        Ok(Entidade::Polilinha {
+        ents.push(Entidade::Polilinha {
             camada: camada(cfg, &cfg.camadas.contorno, &v, COR_CONTORNO, camadas)?,
             pontos: retangulo.iter().map(|p| d.saida(*p)).collect(),
-        })
-    };
-    ents_p.push(contorno(&princ, Face::Principal, &mut camadas_p)?);
-    ents_v.push(contorno(&verso, Face::Verso, &mut camadas_v)?);
-    let dentro = |p: P| p.0 >= 0 && p.0 <= comp && p.1 >= 0 && p.1 <= larg;
+        });
+    }
 
-    for u in &peca.usinagens {
-        match u {
-            Usinagem::Furo {
-                face,
-                x,
-                y,
-                diametro,
-                profundidade,
-                passante,
-                ..
-            } if face.borda().is_none() => {
-                if !usina(*face) {
-                    conta.outras_bancada += 1;
-                    continue;
-                }
-                let d = if *face == Face::Verso { &verso } else { &princ };
-                let (camadas, ents) = if *face == Face::Verso {
-                    (&mut camadas_v, &mut ents_v)
+    for item in planejar(perfil, peca) {
+        match item.destino {
+            Destino::Omite(motivo) => {
+                let furo_de_borda = matches!(
+                    item.usinagem,
+                    modelo::Usinagem::Furo { face, .. } if face.borda().is_some()
+                );
+                if motivo.e_de_bancada() && furo_de_borda {
+                    furos_de_bancada += 1;
+                } else if motivo.e_de_bancada() {
+                    outras_de_bancada += 1;
                 } else {
-                    (&mut camadas_p, &mut ents_p)
-                };
-                let p = (um(*x) + q.soma.0, um(*y) + q.soma.1);
-                if !dentro(p) {
-                    obs.push(format!(
-                        "furo de {} mm na face {:?} fora do contorno da peça (x {}, y {})",
-                        numero(UnidadeDxf::Milimetro, um(*diametro), 1),
-                        face,
-                        numero(UnidadeDxf::Milimetro, p.0, 1),
-                        numero(UnidadeDxf::Milimetro, p.1, 1)
-                    ));
+                    obs.push(format!("{}: fora do DXF", motivo.texto()));
                 }
-                let v = Variaveis {
-                    diametro: Some(*diametro),
-                    profundidade: Some(*profundidade),
-                    face: Some(*face),
-                    passante: Some(*passante),
-                    ferramenta: Some("BROCA".to_owned()),
-                    ..Variaveis::default()
-                };
-                ents.push(Entidade::Circulo {
-                    camada: camada(cfg, &cfg.camadas.furo_face, &v, COR_FURO, camadas)?,
-                    centro: d.saida(p),
-                    diametro: um(*diametro),
-                });
             }
-            Usinagem::Furo {
-                face,
-                x,
-                y,
-                diametro,
-                profundidade,
-                passante,
-                ..
-            } => {
-                if !(usina(*face) && cfg.aceita_furo_de_borda) {
-                    conta.furo_de_borda_bancada += 1;
+            Destino::Desenha(desenhada) => {
+                if let Some(fora) = &desenhada.fora_do_contorno {
+                    obs.push(format!("{fora}: fora do DXF"));
                     continue;
                 }
-                let prof = um(*profundidade);
-                let ao_longo = um(*x);
-                // Linha da borda do contorno até o fundo do furo, no quadro da peça; o fundo
-                // fica onde a peça pronta o põe (`final - p`, ou `p` em L1 e C1), então a
-                // profundidade no DXF é a distância da borda do DXF até ele.
-                let (inicio, fim, extensao, ao_longo_p, prof_dxf) = match face {
-                    Face::C1 | Face::C2 => {
-                        let xp = ao_longo + q.soma.0;
-                        let (y0, yf) = if *face == Face::C1 {
-                            (0, prof + q.desl.1)
-                        } else {
-                            (larg, q.final_.1 - prof + q.desl.1)
-                        };
-                        ((xp, y0), (xp, yf), comp, xp, (yf - y0).abs())
-                    }
-                    _ => {
-                        let yp = ao_longo + q.soma.1;
-                        let (x0, xf) = if *face == Face::L1 {
-                            (0, prof + q.desl.0)
-                        } else {
-                            (comp, q.final_.0 - prof + q.desl.0)
-                        };
-                        ((x0, yp), (xf, yp), larg, yp, (xf - x0).abs())
-                    }
-                };
-                // Fundo além da borda do DXF (para fora da peça) = não alcança a peça.
-                let alcanca = match face {
-                    Face::C1 => fim.1 > 0,
-                    Face::C2 => fim.1 < larg,
-                    Face::L1 => fim.0 > 0,
-                    _ => fim.0 < comp,
-                };
-                if !alcanca {
-                    obs.push(format!(
-                        "furo de borda {face:?} não alcança a peça no DXF (a fita descontada é maior que a profundidade): fora do DXF"
-                    ));
-                    continue;
-                }
-                if ao_longo_p < 0 || ao_longo_p > extensao {
-                    obs.push(format!(
-                        "furo de borda {face:?} fora do contorno da peça: desenhado mesmo assim"
-                    ));
-                }
-                let v = Variaveis {
-                    diametro: Some(*diametro),
-                    profundidade: Some(modelo::Medida::de_um(
-                        i32::try_from(prof_dxf).unwrap_or(i32::MAX),
-                    )),
-                    face: Some(*face),
-                    passante: Some(*passante),
-                    ferramenta: Some("BROCA".to_owned()),
-                    ..Variaveis::default()
-                };
-                let z = um(*y);
-                let (a, b) = (princ.saida(inicio), princ.saida(fim));
-                ents_p.push(Entidade::Linha {
-                    camada: camada(
-                        cfg,
-                        &cfg.camadas.furo_borda,
-                        &v,
-                        COR_FURO_BORDA,
-                        &mut camadas_p,
-                    )?,
-                    a: (a.0, a.1, z),
-                    b: (b.0, b.1, z),
-                });
-            }
-            Usinagem::Rasgo {
-                face,
-                de,
-                ate,
-                largura,
-                profundidade,
-                ..
-            } => {
-                if face.borda().is_some() || !usina(*face) {
-                    conta.outras_bancada += 1;
-                    continue;
-                }
-                let (d, camadas, ents) = if *face == Face::Verso {
+                let (d, camadas, ents) = if desenhada.verso {
                     (&verso, &mut camadas_v, &mut ents_v)
                 } else {
                     (&princ, &mut camadas_p, &mut ents_p)
                 };
-                let pt = |p: &Ponto2| (um(p.x) + q.soma.0, um(p.y) + q.soma.1);
-                let (de, ate) = (pt(de), pt(ate));
-                if de == ate {
-                    obs.push("rasgo sem comprimento: fora do DXF".to_owned());
-                    continue;
-                }
-                let ferramenta = match cfg.rasgo {
-                    FerramentaRasgo::Serra => "SERRA",
-                    FerramentaRasgo::Fresa => "FRESA",
-                };
-                let v = Variaveis {
-                    profundidade: Some(*profundidade),
-                    face: Some(*face),
-                    largura: Some(*largura),
-                    ferramenta: Some(ferramenta.to_owned()),
-                    ..Variaveis::default()
-                };
-                let nome = camada(cfg, &cfg.camadas.rasgo, &v, COR_RASGO, camadas)?;
-                ents.push(match cfg.rasgo {
-                    FerramentaRasgo::Serra => {
-                        let (a, b) = (d.saida(de), d.saida(ate));
-                        Entidade::Linha {
-                            camada: nome,
-                            a: (a.0, a.1, 0),
-                            b: (b.0, b.1, 0),
-                        }
-                    }
-                    FerramentaRasgo::Fresa => Entidade::Polilinha {
-                        camada: nome,
-                        pontos: retangulo_do_rasgo(de, ate, um(*largura))
-                            .into_iter()
-                            .map(|p| d.saida(p))
-                            .collect(),
-                    },
-                });
-            }
-            Usinagem::Rebaixo {
-                face,
-                contorno,
-                profundidade,
-                ..
-            } => {
-                if face.borda().is_some() || !usina(*face) || contorno.len() < 3 {
-                    conta.outras_bancada += 1;
-                    continue;
-                }
-                let (d, camadas, ents) = if *face == Face::Verso {
-                    (&verso, &mut camadas_v, &mut ents_v)
-                } else {
-                    (&princ, &mut camadas_p, &mut ents_p)
-                };
-                let v = Variaveis {
-                    profundidade: Some(*profundidade),
-                    face: Some(*face),
-                    ferramenta: Some("FRESA".to_owned()),
-                    ..Variaveis::default()
-                };
-                ents.push(Entidade::Polilinha {
-                    camada: camada(cfg, &cfg.camadas.rebaixo, &v, COR_REBAIXO, camadas)?,
-                    pontos: contorno
-                        .iter()
-                        .map(|p| d.saida((um(p.x) + q.soma.0, um(p.y) + q.soma.1)))
-                        .collect(),
-                });
-            }
-            Usinagem::Recorte { contorno, .. } => {
-                if !usina(Face::Principal) || contorno.len() < 3 {
-                    conta.outras_bancada += 1;
-                    continue;
-                }
-                let v = Variaveis {
-                    face: Some(Face::Principal),
-                    ferramenta: Some("FRESA".to_owned()),
-                    ..Variaveis::default()
-                };
-                ents_p.push(Entidade::Polilinha {
-                    camada: camada(cfg, &cfg.camadas.recorte, &v, COR_RECORTE, &mut camadas_p)?,
-                    pontos: contorno
-                        .iter()
-                        .map(|p| princ.saida((um(p.x) + q.soma.0, um(p.y) + q.soma.1)))
-                        .collect(),
-                });
+                ents.push(entidade(cfg, d, &desenhada, camadas)?);
             }
         }
     }
-    if conta.furo_de_borda_bancada > 0 {
+    if furos_de_bancada > 0 {
         obs.push(format!(
-            "furo de bancada: {} furo(s) de borda fora do DXF (a máquina do perfil não faz furo de borda)",
-            conta.furo_de_borda_bancada
+            "furo de bancada: {furos_de_bancada} furo(s) de borda fora do DXF (a máquina do perfil não faz furo de borda ou não usina a borda)"
         ));
     }
-    if conta.outras_bancada > 0 {
+    if outras_de_bancada > 0 {
         obs.push(format!(
-            "usinagem de bancada: {} usinagem(ns) fora do DXF (face que a máquina do perfil não usina)",
-            conta.outras_bancada
+            "usinagem de bancada: {outras_de_bancada} usinagem(ns) fora do DXF (face que a máquina do perfil não usina)"
         ));
     }
     let unidade = cfg.unidade;
@@ -691,8 +438,46 @@ pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, 
     })
 }
 
+/// A entidade R12 de uma usinagem decidida por [`planejar`].
+fn entidade(
+    cfg: &ConfigUsinagem,
+    d: &Desenho<'_>,
+    u: &Desenhada,
+    camadas: &mut BTreeMap<String, u32>,
+) -> Result<Entidade, String> {
+    let nome = camada(
+        cfg,
+        u.camada.modelo(&cfg.camadas),
+        &u.variaveis,
+        u.camada.cor(),
+        camadas,
+    )?;
+    Ok(match &u.forma {
+        Forma::Circulo { centro, diametro } => Entidade::Circulo {
+            camada: nome,
+            centro: d.saida(*centro),
+            diametro: *diametro,
+        },
+        Forma::Linha { a, b, z } => {
+            let (a, b) = (d.saida(*a), d.saida(*b));
+            Entidade::Linha {
+                camada: nome,
+                a: (a.0, a.1, *z),
+                b: (b.0, b.1, *z),
+            }
+        }
+        Forma::Poligono(pontos) => Entidade::Polilinha {
+            camada: nome,
+            pontos: pontos.iter().map(|p| d.saida(*p)).collect(),
+        },
+    })
+}
+
 /// Gera os `dxf/...` de todas as peças: um arquivo por peça diferente (ver o módulo).
-pub fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<SaidaDxf, String> {
+///
+/// Não confere as travas (`FB004`, `FB005`, `FB009`, `FB013`, `FB014`...): só [`crate::exportar`]
+/// as roda antes, por isso a função não é pública.
+pub(crate) fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<SaidaDxf, String> {
     let mut arquivos = BTreeMap::new();
     let mut linhas = Vec::new();
     for grupo in agrupar(pecas, perfil.lista.agrupar_iguais) {
@@ -734,14 +519,5 @@ mod testes {
         assert_eq!(numero(UnidadeDxf::Centimetro, 25_000, 1), "2.5");
         assert_eq!(numero(UnidadeDxf::Polegada, 25_400, 1), "1.0");
         assert_eq!(numero(UnidadeDxf::Polegada, 12_700, 1), "0.5");
-    }
-
-    #[test]
-    fn retangulo_de_rasgo_horizontal() {
-        let r = retangulo_do_rasgo((0, 10_000), (50_000, 10_000), 6_000);
-        assert_eq!(
-            r,
-            vec![(0, 13_000), (50_000, 13_000), (50_000, 7_000), (0, 7_000)]
-        );
     }
 }

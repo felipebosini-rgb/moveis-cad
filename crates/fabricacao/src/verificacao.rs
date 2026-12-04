@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB012`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB014`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -7,7 +7,7 @@
 //! | FB002 | Peça maior que a chapa inteira menos o refilo | Erro |
 //! | FB003 | Espessura que o fornecedor não trabalha | Erro |
 //! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
-//! | FB005 | Profundidade maior que a máxima da máquina | Erro só de usinagem |
+//! | FB005 | Profundidade (a que vai ao DXF, já com o desconto da fita) maior que a máxima da máquina | Erro só de usinagem |
 //! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
 //! | FB007 | Material, ferragem ou (se o perfil escreve a fita por código) fita sem código externo para o sistema do perfil | Aviso |
 //! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
@@ -15,13 +15,15 @@
 //! | FB010 | Móvel gerado por versão do motor diferente da deste programa (anterior: recalcular; mais nova: atualizar o programa) | Erro |
 //! | FB011 | Medida escrita na lista (corte, final, espessura) com mais precisão que as casas do perfil | Aviso |
 //! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
+//! | FB013 | Usinagem que o DXF não leva e que não é de bancada (rasgo ou rebaixo de borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada, geometria degenerada) | Aviso |
+//! | FB014 | Usinagem fora do contorno de corte (recorte, rasgo, rebaixo, furo): no nesting furaria a peça vizinha | Erro só de usinagem |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
-//! saídas, menos `FB004`, `FB005` e `FB009`, que bloqueiam só as de usinagem (DXF e a furação marcada na
+//! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). Quando a medida enviada é a final, `FB001`
+//! a broca e a face da máquina não importam). `FB013` e `FB014` só valem com o DXF ligado. Quando a medida enviada é a final, `FB001`
 //! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho usam o lado
 //! maior e o lado menor, sem considerar giro e sem veio (o veio é assunto de `CH001`).
 
@@ -35,6 +37,7 @@ use modelo::{
 
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
 use crate::perfil::{CampoColuna, FitaComo, MedidaEnviada, Perfil, TamanhoPeca};
+use crate::plano_dxf::{Destino, planejar};
 
 /// Gravidade de uma verificação.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -123,12 +126,12 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB012`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB014`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
     pub mensagem: String,
-    /// Saídas que este achado bloqueia: todas para erro (menos `FB004`, `FB005` e `FB009`, que são de usinagem), nenhuma para aviso.
+    /// Saídas que este achado bloqueia: todas para erro (menos `FB004`, `FB005`, `FB009` e `FB014`, que são de usinagem), nenhuma para aviso.
     pub bloqueia: Saidas,
     /// Chapa (peça) envolvida, para a interface selecionar ao clicar.
     pub chapa: Option<Id<Chapa>>,
@@ -222,7 +225,7 @@ fn nome_borda(borda: Borda) -> &'static str {
     }
 }
 
-fn nome_face(face: Face) -> &'static str {
+pub(crate) fn nome_face(face: Face) -> &'static str {
     match face {
         Face::Principal => "principal",
         Face::Verso => "verso",
@@ -241,7 +244,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB012` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB014` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -253,6 +256,11 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb004(perfil, pecas, &mut v);
         fb005(perfil, pecas, &mut v);
         fb006(perfil, pecas, &mut v);
+    }
+    // O DXF só existe se o perfil o liga.
+    if perfil.identificacao.saidas.dxf {
+        fb013(perfil, pecas, &mut v);
+        fb014(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -398,17 +406,14 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
         return;
     };
     for p in pecas {
-        let maior = p
-            .usinagens
-            .iter()
-            .filter_map(|u| match u {
-                Usinagem::Furo {
-                    passante: false,
-                    profundidade,
-                    ..
+        // A profundidade que vai ao DXF (com o desconto da fita nas bordas, ver
+        // `crate::dxf`), a mesma que o escritor usa; a que vai para a bancada não conta.
+        let maior = planejar(perfil, p)
+            .into_iter()
+            .filter_map(|i| match i.destino {
+                Destino::Desenha(d) if d.variaveis.passante != Some(true) => {
+                    d.variaveis.profundidade
                 }
-                | Usinagem::Rasgo { profundidade, .. }
-                | Usinagem::Rebaixo { profundidade, .. } => Some(*profundidade),
                 _ => None,
             })
             .max();
@@ -420,7 +425,7 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                     "FB005",
                     Nivel::Erro,
                     format!(
-                        "A peça {} ({}) tem usinagem de {} de profundidade; a máquina do perfil vai até {}.",
+                        "A peça {} ({}) tem usinagem de {} de profundidade no DXF; a máquina do perfil vai até {}.",
                         p.numero, p.nome, mm(prof), mm(maxima)
                     ),
                 )
@@ -432,19 +437,20 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 }
 
 fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
-    let u = &perfil.usinagem;
     for p in pecas {
         let mut faces: BTreeSet<Face> = BTreeSet::new();
         let mut operacoes = 0usize;
-        for op in &p.usinagens {
-            let Some(face) = op.face() else { continue };
-            let borda_recusada = matches!(op, Usinagem::Furo { .. })
-                && face.borda().is_some()
-                && !u.aceita_furo_de_borda;
-            if !u.faces_usinadas.contains(&face) || borda_recusada {
-                faces.insert(face);
-                operacoes += 1;
+        for item in planejar(perfil, p) {
+            let Destino::Omite(motivo) = item.destino else {
+                continue;
+            };
+            if !motivo.e_de_bancada() {
+                continue;
             }
+            if let Some(face) = item.usinagem.face() {
+                faces.insert(face);
+            }
+            operacoes += 1;
         }
         if operacoes == 0 {
             continue;
@@ -460,6 +466,65 @@ fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 ),
             )
             .da_peca(p),
+        );
+    }
+}
+
+/// Usinagem que o DXF não leva e que não é de bancada (isso é do `FB006`): rasgo e rebaixo em
+/// borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada,
+/// geometria degenerada. Mesma regra do escritor ([`planejar`]); o aviso pede ciência antes
+/// de exportar, e sem ela `exportar` não gera nada.
+fn fb013(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let motivos: Vec<String> = planejar(perfil, p)
+            .into_iter()
+            .filter_map(|i| match i.destino {
+                Destino::Omite(m) if !m.e_de_bancada() => Some(m.texto()),
+                _ => None,
+            })
+            .collect();
+        if motivos.is_empty() {
+            continue;
+        }
+        v.push(
+            Verificacao::nova(
+                "FB013",
+                Nivel::Aviso,
+                format!(
+                    "A peça {} ({}) tem {} usinagem(ns) que o DXF não leva: {}. Faça na bancada ou ajuste o projeto ou o perfil; sem ciência a exportação não sai.",
+                    p.numero, p.nome, motivos.len(), motivos.join("; ")
+                ),
+            )
+            .da_peca(p),
+        );
+    }
+}
+
+/// Geometria que sai do contorno de corte: no nesting ela furaria a peça vizinha. Erro que
+/// bloqueia só a usinagem; o escritor nem a desenha.
+fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let fora: Vec<String> = planejar(perfil, p)
+            .into_iter()
+            .filter_map(|i| match i.destino {
+                Destino::Desenha(d) => d.fora_do_contorno,
+                Destino::Omite(_) => None,
+            })
+            .collect();
+        if fora.is_empty() {
+            continue;
+        }
+        v.push(
+            Verificacao::nova(
+                "FB014",
+                Nivel::Erro,
+                format!(
+                    "A peça {} ({}) tem usinagem fora do contorno de corte: {}. Corrija a posição no projeto (as medidas de corte descontam a fita).",
+                    p.numero, p.nome, fora.join("; ")
+                ),
+            )
+            .da_peca(p)
+            .bloqueando(Saidas::SO_USINAGEM),
         );
     }
 }

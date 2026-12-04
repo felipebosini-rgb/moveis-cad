@@ -447,11 +447,20 @@ pub enum LadoDaPeca {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Camadas {
     pub furo_face: String,
+    /// Furo escareado (de face ou de borda): o DXF não tem como marcar o escareado de outro
+    /// jeito, então ele vai numa camada própria. Perfil gravado antes deste campo existir usa
+    /// o modelo de fábrica.
+    #[serde(default = "camada_furo_escareado_de_fabrica")]
+    pub furo_escareado: String,
     pub furo_borda: String,
     pub rasgo: String,
     pub rebaixo: String,
     pub recorte: String,
     pub contorno: String,
+}
+
+fn camada_furo_escareado_de_fabrica() -> String {
+    "ESCAREADO_D{diametro}_P{profundidade}".to_owned()
 }
 
 /// Ferramenta do rasgo: linha de centro (serra) ou retângulo (fresa).
@@ -635,6 +644,7 @@ impl Perfil {
         let u = &self.usinagem;
         for (campo, modelo) in [
             ("furo_face", &u.camadas.furo_face),
+            ("furo_escareado", &u.camadas.furo_escareado),
             ("furo_borda", &u.camadas.furo_borda),
             ("rasgo", &u.camadas.rasgo),
             ("rebaixo", &u.camadas.rebaixo),
@@ -991,6 +1001,7 @@ fn usinagem_de_fabrica() -> ConfigUsinagem {
         },
         camadas: Camadas {
             furo_face: "FURO_D{diametro}_P{profundidade}".to_owned(),
+            furo_escareado: camada_furo_escareado_de_fabrica(),
             furo_borda: "FURO_BORDA_D{diametro}_P{profundidade}".to_owned(),
             rasgo: "RASGO_L{largura}_P{profundidade}".to_owned(),
             rebaixo: "REBAIXO_P{profundidade}".to_owned(),
@@ -1412,6 +1423,7 @@ mod testes {
         };
         for modelo in [
             &c.furo_face,
+            &c.furo_escareado,
             &c.furo_borda,
             &c.rasgo,
             &c.rebaixo,

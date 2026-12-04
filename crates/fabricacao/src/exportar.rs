@@ -6,7 +6,7 @@
 //! ([`ErroExportacao::Bloqueada`]) quando:
 //!
 //! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga **e** nenhuma saída
-//!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`) bloqueia só o DXF e a
+//!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`, `FB014`) bloqueia só o DXF e a
 //!    furação na etiqueta: lista e orçamento saem, e o `resumo.txt` registra os erros e as
 //!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`)
 //!    bloqueia tudo. Erro que só bloqueia saídas desligadas não impede nada;
@@ -185,7 +185,7 @@ pub fn exportar(
         .filter(|v| v.nivel == Nivel::Aviso && !v.aceito)
         .cloned()
         .collect();
-    // Erro de usinagem (FB004, FB005, FB009) bloqueia só as saídas de usinagem: o que sobra
+    // Erro de usinagem (FB004, FB005, FB009, FB014) bloqueia só as saídas de usinagem: o que sobra
     // ligado e livre ainda sai. Só recusa tudo quando nenhuma saída ligada fica livre.
     let bloqueadas = saidas_bloqueadas(&verificacoes);
     let livres = livres(ligadas, bloqueadas);

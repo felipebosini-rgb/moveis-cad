@@ -73,6 +73,67 @@ impl Dxf {
     }
 }
 
+/// Número como o escritor grava: `-?d+.d+`, sem expoente nem vírgula.
+fn numero_r12(texto: &str) -> bool {
+    let t = texto.strip_prefix('-').unwrap_or(texto);
+    match t.split_once('.') {
+        Some((i, f)) => {
+            !i.is_empty()
+                && !f.is_empty()
+                && i.bytes().all(|b| b.is_ascii_digit())
+                && f.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// Um registro do arquivo: o valor do código 0 e os pares até o próximo código 0.
+struct Registro {
+    tipo: String,
+    pares: Vec<(i32, String)>,
+}
+
+impl Registro {
+    fn tem(&self, codigo: i32) -> bool {
+        self.pares.iter().any(|(c, _)| *c == codigo)
+    }
+
+    fn valor(&self, codigo: i32) -> Option<&str> {
+        self.pares
+            .iter()
+            .find(|(c, _)| *c == codigo)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn exige(&self, codigos: &[i32]) {
+        for c in codigos {
+            assert!(
+                self.tem(*c),
+                "{} sem o código {c}: {:?}",
+                self.tipo,
+                self.pares
+            );
+        }
+        for (c, v) in &self.pares {
+            if matches!(*c, 10..=39 | 40) {
+                assert!(
+                    numero_r12(v),
+                    "{}: número fora do formato: {c} {v:?}",
+                    self.tipo
+                );
+            }
+        }
+    }
+}
+
+/// Lê um DXF R12 **conferindo a estrutura** (qualquer violação é pânico):
+///
+/// - seções na ordem HEADER, TABLES, ENTITIES, cada uma aberta e fechada;
+/// - tabela LAYER com o código 70 igual ao número de entradas, sem nome repetido;
+/// - POLYLINE com `66 = 1`, VERTEX só dentro de POLYLINE e SEQEND fechando cada uma;
+/// - LINE, CIRCLE e VERTEX com 10/20/30 (LINE também 11/21/31, CIRCLE também 40);
+/// - toda entidade (e vértice, e SEQEND) numa camada que existe na tabela;
+/// - números em `-?d+.d+`.
 pub fn ler(bytes: &[u8]) -> Dxf {
     let texto = std::str::from_utf8(bytes).expect("DXF ASCII/UTF-8");
     assert!(texto.ends_with("\r\n"), "fim de linha CRLF");
@@ -81,18 +142,31 @@ pub fn ler(bytes: &[u8]) -> Dxf {
     assert_eq!(linhas.last(), Some(&""));
     let linhas = &linhas[..linhas.len() - 1];
     assert_eq!(linhas.len() % 2, 0, "pares código/valor");
-    let pares: Vec<(i32, String)> = linhas
-        .chunks(2)
-        .map(|c| {
-            (
-                c[0].trim()
-                    .parse()
-                    .unwrap_or_else(|_| panic!("código {:?}", c[0])),
-                c[1].to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(pares.last(), Some(&(0, "EOF".to_owned())));
+    let mut registros: Vec<Registro> = Vec::new();
+    for c in linhas.chunks(2) {
+        let codigo: i32 = c[0]
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("código {:?}", c[0]));
+        assert_eq!(c[0], format!("{codigo:>3}"), "código alinhado em 3 colunas");
+        if codigo == 0 {
+            registros.push(Registro {
+                tipo: c[1].to_owned(),
+                pares: Vec::new(),
+            });
+        } else {
+            registros
+                .last_mut()
+                .expect("o arquivo começa com o código 0")
+                .pares
+                .push((codigo, c[1].to_owned()));
+        }
+    }
+    let ultimo = registros.last().expect("registros");
+    assert!(
+        ultimo.tipo == "EOF" && ultimo.pares.is_empty(),
+        "termina em EOF"
+    );
 
     let mut d = Dxf {
         versao: String::new(),
@@ -101,88 +175,155 @@ pub fn ler(bytes: &[u8]) -> Dxf {
         extmin: (0.0, 0.0),
         extmax: (0.0, 0.0),
     };
-    let mut secao = String::new();
-    let mut variavel = String::new();
-    let mut ponto: Vec<(i32, f64)> = Vec::new();
-    let mut espera_nome_de_camada = false;
-    let mut i = 0;
-    while i < pares.len() {
-        let (c, v) = (&pares[i].0, &pares[i].1);
-        match (secao.as_str(), *c, v.as_str()) {
-            (_, 0, "SECTION") => {
-                secao = pares[i + 1].1.clone();
-                assert_eq!(pares[i + 1].0, 2);
-                i += 1;
-            }
-            (_, 0, "ENDSEC") => secao.clear(),
-            ("HEADER", 9, _) => {
-                variavel = v.clone();
-                ponto.clear();
-            }
-            ("HEADER", _, _) => match variavel.as_str() {
-                "$ACADVER" => d.versao = v.clone(),
-                "$EXTMIN" | "$EXTMAX" if matches!(*c, 10 | 20 | 30) => {
-                    ponto.push((*c, v.parse().expect("número")));
-                    if ponto.len() == 3 {
-                        let p = (ponto[0].1, ponto[1].1);
-                        if variavel == "$EXTMIN" {
-                            d.extmin = p;
-                        } else {
-                            d.extmax = p;
-                        }
-                    }
+    let mut secoes: Vec<String> = Vec::new();
+    let mut secao: Option<String> = None;
+    let mut tabela: Option<String> = None;
+    let mut contagem_da_tabela_layer: Option<usize> = None;
+    let mut polilinha_aberta: Option<String> = None;
+    let mut camadas_usadas: Vec<String> = Vec::new();
+    for r in &registros[..registros.len() - 1] {
+        match r.tipo.as_str() {
+            "SECTION" => {
+                assert!(secao.is_none(), "SECTION dentro de outra seção");
+                let nome = r.valor(2).expect("nome da seção").to_owned();
+                if nome == "HEADER" {
+                    ler_header(r, &mut d);
                 }
-                _ => {}
-            },
-            ("TABLES", 0, "LAYER") => espera_nome_de_camada = true,
-            ("TABLES", 2, _) if espera_nome_de_camada => {
-                d.camadas.push(v.clone());
-                espera_nome_de_camada = false;
+                secoes.push(nome.clone());
+                secao = Some(nome);
             }
-            ("ENTITIES", 0, "POLYLINE" | "LINE" | "CIRCLE") => d.entidades.push(Entidade {
-                tipo: v.clone(),
-                camada: String::new(),
-                pares: Vec::new(),
-                vertices: Vec::new(),
-                fechada: false,
-            }),
-            ("ENTITIES", 0, "VERTEX") => {
-                // Os próximos pares (até o próximo código 0) são do vértice.
-                let (mut x, mut y) = (0.0, 0.0);
-                let mut j = i + 1;
-                while pares[j].0 != 0 {
-                    match pares[j].0 {
-                        10 => x = pares[j].1.parse().expect("x"),
-                        20 => y = pares[j].1.parse().expect("y"),
-                        _ => {}
-                    }
-                    j += 1;
+            "ENDSEC" => {
+                assert!(secao.take().is_some(), "ENDSEC sem SECTION");
+                assert!(polilinha_aberta.is_none(), "POLYLINE sem SEQEND");
+                assert!(tabela.is_none(), "TABLE sem ENDTAB");
+            }
+            "TABLE" => {
+                assert_eq!(secao.as_deref(), Some("TABLES"), "TABLE fora de TABLES");
+                assert!(tabela.is_none(), "TABLE dentro de TABLE");
+                let nome = r.valor(2).expect("nome da tabela").to_owned();
+                if nome == "LAYER" {
+                    let n: usize = r
+                        .valor(70)
+                        .expect("70 da tabela LAYER")
+                        .parse()
+                        .expect("70");
+                    contagem_da_tabela_layer = Some(n);
                 }
+                tabela = Some(nome);
+            }
+            "ENDTAB" => {
+                let nome = tabela.take().expect("ENDTAB sem TABLE");
+                if nome == "LAYER" {
+                    assert_eq!(
+                        contagem_da_tabela_layer,
+                        Some(d.camadas.len()),
+                        "o 70 da tabela LAYER difere do número de entradas"
+                    );
+                }
+            }
+            "LTYPE" => assert_eq!(tabela.as_deref(), Some("LTYPE")),
+            "LAYER" => {
+                assert_eq!(
+                    tabela.as_deref(),
+                    Some("LAYER"),
+                    "LAYER fora da tabela LAYER"
+                );
+                let nome = r.valor(2).expect("nome da camada").to_owned();
+                assert!(!d.camadas.contains(&nome), "camada repetida: {nome}");
+                assert!(r.tem(62) && r.tem(6), "camada sem cor ou tipo de linha");
+                d.camadas.push(nome);
+            }
+            tipo @ ("POLYLINE" | "LINE" | "CIRCLE") => {
+                assert_eq!(
+                    secao.as_deref(),
+                    Some("ENTITIES"),
+                    "{tipo} fora de ENTITIES"
+                );
+                assert!(
+                    polilinha_aberta.is_none(),
+                    "{tipo} dentro de POLYLINE sem SEQEND"
+                );
+                let camada = r
+                    .valor(8)
+                    .unwrap_or_else(|| panic!("{tipo} sem camada"))
+                    .to_owned();
+                match tipo {
+                    "POLYLINE" => {
+                        assert_eq!(r.valor(66), Some("1"), "POLYLINE sem 66 = 1");
+                        r.exige(&[10, 20, 30, 70]);
+                        polilinha_aberta = Some(camada.clone());
+                    }
+                    "LINE" => r.exige(&[10, 20, 30, 11, 21, 31]),
+                    _ => r.exige(&[10, 20, 30, 40]),
+                }
+                camadas_usadas.push(camada.clone());
+                d.entidades.push(Entidade {
+                    tipo: tipo.to_owned(),
+                    camada,
+                    pares: r.pares.iter().filter(|(c, _)| *c != 8).cloned().collect(),
+                    vertices: Vec::new(),
+                    fechada: tipo == "POLYLINE"
+                        && r.valor(70).expect("70").trim().parse::<i32>().expect("70") & 1 == 1,
+                });
+            }
+            "VERTEX" => {
+                let camada = polilinha_aberta
+                    .as_deref()
+                    .expect("VERTEX fora de POLYLINE");
+                assert_eq!(
+                    r.valor(8),
+                    Some(camada),
+                    "VERTEX em outra camada que a POLYLINE"
+                );
+                r.exige(&[10, 20, 30]);
+                let x = r.valor(10).expect("x").parse().expect("x");
+                let y = r.valor(20).expect("y").parse().expect("y");
                 d.entidades
                     .last_mut()
                     .expect("polilinha")
                     .vertices
                     .push((x, y));
-                i = j - 1;
             }
-            ("ENTITIES", 0, "SEQEND") => {
-                let mut j = i + 1;
-                while pares[j].0 != 0 {
-                    j += 1;
-                }
-                i = j - 1;
+            "SEQEND" => {
+                let camada = polilinha_aberta.take().expect("SEQEND sem POLYLINE");
+                assert_eq!(r.valor(8), Some(camada.as_str()), "SEQEND em outra camada");
             }
-            ("ENTITIES", 8, _) => d.entidades.last_mut().expect("entidade").camada = v.clone(),
-            ("ENTITIES", _, _) => {
-                let e = d.entidades.last_mut().expect("entidade");
-                if e.tipo == "POLYLINE" && *c == 70 {
-                    e.fechada = v.trim().parse::<i32>().expect("70") & 1 == 1;
+            outro => panic!("registro desconhecido: {outro}"),
+        }
+    }
+    assert!(secao.is_none(), "seção sem ENDSEC");
+    assert_eq!(secoes, ["HEADER", "TABLES", "ENTITIES"], "ordem das seções");
+    for c in camadas_usadas {
+        assert!(d.camadas.contains(&c), "camada {c} fora da tabela LAYER");
+    }
+    d
+}
+
+/// Variáveis do HEADER: `$ACADVER`, `$INSUNITS`, `$EXTMIN`, `$EXTMAX` (esta com 10/20/30).
+fn ler_header(r: &Registro, d: &mut Dxf) {
+    let mut variavel = String::new();
+    let mut ponto: Vec<(i32, f64)> = Vec::new();
+    for (c, v) in &r.pares {
+        match (*c, variavel.as_str()) {
+            (2, _) => {}
+            (9, _) => {
+                variavel = v.clone();
+                ponto.clear();
+            }
+            (_, "$ACADVER") => d.versao = v.clone(),
+            (10 | 20 | 30, "$EXTMIN" | "$EXTMAX") => {
+                assert!(numero_r12(v), "{variavel}: {v:?}");
+                ponto.push((*c, v.parse().expect("número")));
+                if ponto.len() == 3 {
+                    let p = (ponto[0].1, ponto[1].1);
+                    if variavel == "$EXTMIN" {
+                        d.extmin = p;
+                    } else {
+                        d.extmax = p;
+                    }
                 }
-                e.pares.push((*c, v.clone()));
             }
             _ => {}
         }
-        i += 1;
     }
-    d
 }

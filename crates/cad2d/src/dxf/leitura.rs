@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use modelo::Id;
 
+use super::grupos::{MotivoGrupo, TIPOS_GUARDADOS, valor_valido};
 use super::texto::{cp1252_para_utf8, decodificar_u, utf8_valido_com_acento};
 use super::{Avisos, ErroDxf, Leitura, OpcoesLeitura};
 use crate::documento::{
@@ -151,9 +152,6 @@ enum ListaRef {
     Folha(usize),
 }
 
-/// Tipos que o DXF R2000 aceita e que o programa só guarda (ver [`Forma2D::Guardada`]).
-const TIPOS_GUARDADOS: [&str; 6] = ["ELLIPSE", "SPLINE", "3DFACE", "RAY", "XLINE", "TRACE"];
-
 struct Leitor<'a> {
     pares: Vec<Par<'a>>,
     /// Modo de recuperação (ver [`OpcoesLeitura`]).
@@ -162,6 +160,8 @@ struct Leitor<'a> {
     invalidos_avisados: usize,
     doc: Documento2D,
     utf8: bool,
+    /// Algum texto de arquivo UTF-8 tinha bytes inválidos (lidos como 1252).
+    utf8_invalido: std::cell::Cell<bool>,
     avisos: Avisos,
     ignoradas: HashMap<String, usize>,
     no_papel: usize,
@@ -206,6 +206,7 @@ pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, Erro
         nomes_de_estilo: None,
         doc: Documento2D::novo(),
         utf8: false,
+        utf8_invalido: std::cell::Cell::new(false),
         avisos: Avisos::default(),
         ignoradas: HashMap::new(),
         no_papel: 0,
@@ -308,7 +309,17 @@ impl<'a> Leitor<'a> {
     }
 
     fn texto_de(&self, valor: &[u8]) -> String {
-        let t = if self.utf8 || utf8_valido_com_acento(valor) {
+        let t = if self.utf8 {
+            match std::str::from_utf8(valor) {
+                Ok(t) => t.to_owned(),
+                Err(_) => {
+                    // Arquivo que diz ser UTF-8 e não é: os bytes são lidos como 1252 (como o
+                    // programa original), nunca trocados por U+FFFD; um aviso diz isso.
+                    self.utf8_invalido.set(true);
+                    cp1252_para_utf8(valor)
+                }
+            }
+        } else if utf8_valido_com_acento(valor) {
             para_texto(valor)
         } else {
             cp1252_para_utf8(valor)
@@ -524,6 +535,15 @@ impl<'a> Leitor<'a> {
         self.montar_folhas();
         self.resolver_janelas();
         self.resolver_associacoes();
+        if self.utf8_invalido.get() {
+            self.avisar(
+                "Texto com bytes que não são UTF-8 válido num arquivo UTF-8 (AC1021 ou mais novo): \
+                 lido como ANSI_1252.",
+            );
+        }
+        for nome in crate::documento::blocos_com_referencia_circular(&self.doc) {
+            self.avisar(super::conferencia::aviso_de_bloco_circular(&nome));
+        }
         if !self.ignoradas.is_empty() {
             let mut lista: Vec<String> = self
                 .ignoradas
@@ -969,10 +989,13 @@ impl<'a> Leitor<'a> {
                 }
                 Forma2D::Insercao(ins)
             }
-            t if TIPOS_GUARDADOS.contains(&t) => Forma2D::Guardada {
-                tipo: t.to_owned(),
-                grupos: self.grupos_da_entidade(a0, b0),
-            },
+            t if TIPOS_GUARDADOS.contains(&t) => {
+                self.conferir_valores_da_guardada(a0, b0)?;
+                Forma2D::Guardada {
+                    tipo: t.to_owned(),
+                    grupos: self.grupos_da_entidade(a0, b0),
+                }
+            }
             "POLYLINE" => match self.ler_polilinha_antiga(i, a0, b0)? {
                 Some(forma) => forma,
                 None => {
@@ -1390,6 +1413,35 @@ impl<'a> Leitor<'a> {
     /// Grupos de uma entidade guardada: o que vem depois do bloco comum (`100 AcDbEntity`), sem
     /// os grupos que já são propriedades comuns. Em DXF antigo, sem marcadores de subclasse, são
     /// todos os grupos que não são comuns.
+    /// Os valores que a entidade guardada leva para o arquivo de volta precisam bater com o
+    /// tipo do código (número onde o DXF pede número): a guardada não é interpretada, e um
+    /// valor ruim passaria direto para a gravação. No modo estrito é erro; no de recuperação a
+    /// entidade é pulada (pelo `tolerar` de quem chama).
+    fn conferir_valores_da_guardada(&self, a: usize, b: usize) -> Result<(), ErroDxf> {
+        for k in a..b {
+            let p = &self.pares[k];
+            let valor = para_texto(aparar(p.valor));
+            match valor_valido(p.codigo, &valor) {
+                Ok(()) => {}
+                Err(MotivoGrupo::NaoInteiro) => {
+                    return Err(ErroDxf::InteiroInvalido {
+                        linha: p.linha,
+                        texto: valor,
+                        grupo: p.codigo,
+                    });
+                }
+                Err(_) => {
+                    return Err(ErroDxf::NumeroInvalido {
+                        linha: p.linha,
+                        texto: valor,
+                        grupo: p.codigo,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn grupos_da_entidade(&self, a: usize, b: usize) -> Vec<GrupoDxf> {
         let todos = self.grupos_guardados(a, b);
         // Fase 0: antes de qualquer marcador; 1: dentro de AcDbEntity; 2: nas subclasses.
@@ -1563,7 +1615,7 @@ impl<'a> Leitor<'a> {
     /// por isso é lido em sequência, na ordem da referência do DXF.
     fn ler_hachura(&mut self, a: usize, b: usize) -> Result<Forma2D, ErroDxf> {
         let mut h = Hachura::default();
-        let com_ajuste = self.doc.versao_lida.as_str() >= "AC1024";
+        let com_ajuste = self.doc.versao_lida.to_uppercase().as_str() >= "AC1024";
         let mut cur = Cursor {
             l: self,
             k: a,

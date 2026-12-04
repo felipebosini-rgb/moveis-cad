@@ -3,12 +3,17 @@
 //! ganchos das etapas seguintes (desenho das cotas, blocos de seta). Trabalha numa cópia do
 //! documento, então o documento do chamador nunca muda; cada ajuste vira um aviso.
 
+use std::collections::HashSet;
+
 use modelo::Id;
 
 use super::Avisos;
+use super::grupos::{
+    MotivoGrupo, TIPOS_GUARDADOS, descrever, grupo_valido, variavel_de_cota_valida,
+};
 use crate::documento::{
-    Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, Janela,
-    TipoCota, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
+    Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, GrupoDxf,
+    Janela, TipoCota, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
 };
 
 /// Uma lista de entidades do documento.
@@ -41,6 +46,9 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
         avisos,
         avisou_rgb: false,
     };
+    c.conferir_nomes(d);
+    c.conferir_blocos_circulares(d);
+    c.conferir_variaveis_de_cota(d);
     c.atualizar_cotas(d);
     c.conferir_setas(d);
     c.conferir_estilos_de_texto_das_cotas(d);
@@ -80,7 +88,126 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
     preparar_folhas(d)
 }
 
+/// O nome começa com o prefixo, sem diferença de maiúsculas.
+fn comeca_com_ci(nome: &str, prefixo: &str) -> bool {
+    nome.len() >= prefixo.len()
+        && nome.as_bytes()[..prefixo.len()].eq_ignore_ascii_case(prefixo.as_bytes())
+}
+
 impl Conferencia<'_> {
+    /// Nomes que a leitura descartaria ou fundiria, e com isso perderia dado: bloco com nome
+    /// vazio, reservado (`*Model_Space...`, `*Paper_Space...`) ou repetido é renomeado (o conteúdo
+    /// fica); camada, tipo de linha, estilo de texto e estilo de cota repetidos ou sem nome saem
+    /// (fica o primeiro). Tudo com aviso: nada some calado.
+    fn conferir_nomes(&mut self, d: &mut Documento2D) {
+        let mut todos: HashSet<String> = d.blocos.iter().map(|b| b.nome.to_lowercase()).collect();
+        let mut vistos: HashSet<String> = HashSet::new();
+        for k in 0..d.blocos.len() {
+            let nome = d.blocos[k].nome.clone();
+            let reservado = nome.trim().is_empty()
+                || comeca_com_ci(&nome, "*Model_Space")
+                || comeca_com_ci(&nome, "*Paper_Space");
+            if !reservado && vistos.insert(nome.to_lowercase()) {
+                continue;
+            }
+            let base = if reservado { "Bloco" } else { nome.as_str() };
+            let mut n = 2;
+            let novo = loop {
+                let candidato = format!("{base}_{n}");
+                n += 1;
+                if !todos.contains(&candidato.to_lowercase()) {
+                    break candidato;
+                }
+            };
+            todos.insert(novo.to_lowercase());
+            vistos.insert(novo.to_lowercase());
+            self.avisos.avisar(format!(
+                "Bloco com nome vazio, reservado ou repetido (\"{nome}\") gravado como {novo}."
+            ));
+            d.blocos[k].nome = novo;
+        }
+        self.sem_repetidos(&mut d.camadas, "camada", |x| x.nome.clone(), |_| false);
+        self.sem_repetidos(
+            &mut d.tipos_linha,
+            "tipo de linha",
+            |x| x.nome.clone(),
+            |n| n.eq_ignore_ascii_case("ByBlock") || n.eq_ignore_ascii_case("ByLayer"),
+        );
+        self.sem_repetidos(
+            &mut d.estilos_texto,
+            "estilo de texto",
+            |x| x.nome.clone(),
+            |_| false,
+        );
+        self.sem_repetidos(
+            &mut d.estilos_cota,
+            "estilo de cota",
+            |x| x.nome.clone(),
+            |_| false,
+        );
+    }
+
+    /// Tira da tabela os registros sem nome, de nome reservado (`reservado`) ou repetido.
+    fn sem_repetidos<T>(
+        &mut self,
+        tabela: &mut Vec<T>,
+        o_que: &str,
+        nome: impl Fn(&T) -> String,
+        reservado: impl Fn(&str) -> bool,
+    ) {
+        let mut vistos: HashSet<String> = HashSet::new();
+        let mut k = 0;
+        while k < tabela.len() {
+            let n = nome(&tabela[k]);
+            if n.is_empty() || reservado(&n) || !vistos.insert(n.to_lowercase()) {
+                self.avisos.avisar(format!(
+                    "Registro de {o_que} sem nome, reservado ou repetido (\"{n}\") não gravado."
+                ));
+                tabela.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// Bloco que se insere a si mesmo, direta ou indiretamente: o AutoCAD recusa na auditoria.
+    /// A gravação segue (as medidas cortam a volta), com aviso.
+    fn conferir_blocos_circulares(&mut self, d: &Documento2D) {
+        for nome in crate::documento::blocos_com_referencia_circular(d) {
+            self.avisos.avisar(aviso_de_bloco_circular(&nome));
+        }
+    }
+
+    /// Variáveis dos estilos de cota que não podem ir para o arquivo como estão.
+    fn conferir_variaveis_de_cota(&mut self, d: &mut Documento2D) {
+        for e in &mut d.estilos_cota {
+            let nome = e.nome.clone();
+            e.variaveis
+                .retain(|v| match variavel_de_cota_valida(v.codigo, &v.valor) {
+                    Ok(()) => true,
+                    Err(m) => {
+                        self.avisos.avisar(aviso_de_grupo(
+                            &format!("estilo de cota {nome}"),
+                            v.codigo,
+                            m,
+                        ));
+                        false
+                    }
+                });
+        }
+    }
+
+    /// Tira os grupos crus que não podem ir para o arquivo como estão (ver [`grupo_valido`]).
+    fn limpar_grupos(&mut self, grupos: &mut Vec<GrupoDxf>, onde: &str) {
+        grupos.retain(|g| match grupo_valido(g.codigo, &g.valor) {
+            Ok(()) => true,
+            Err(m) => {
+                self.avisos.avisar(aviso_de_grupo(onde, g.codigo, m));
+                false
+            }
+        });
+    }
+
     /// Cota mudada pela API do documento: o bloco `*D` é refeito antes de gravar. Cota lida e
     /// não mudada não é tocada (a ida e volta continua igual byte a byte).
     fn atualizar_cotas(&mut self, d: &mut Documento2D) {
@@ -237,6 +364,9 @@ impl Conferencia<'_> {
             }
             nomes.push(d.folhas[k].nome.to_lowercase());
             let onde = format!("na folha {}", d.folhas[k].nome);
+            let mut g = std::mem::take(&mut d.folhas[k].grupos);
+            self.limpar_grupos(&mut g, &format!("folha {}", d.folhas[k].nome));
+            d.folhas[k].grupos = g;
             self.conferir_lista(d, Lista::Folha(k), &onde);
         }
     }
@@ -263,6 +393,32 @@ impl Conferencia<'_> {
         while k > 0 {
             k -= 1;
             let id = lista_mut(d, l)[k].id;
+            let tipo_guardada = match &lista_mut(d, l)[k].forma {
+                Forma2D::Guardada { tipo, .. } => Some(tipo.clone()),
+                _ => None,
+            };
+            if let Some(tipo) = tipo_guardada {
+                if !TIPOS_GUARDADOS.contains(&tipo.as_str()) {
+                    self.avisos.avisar(format!(
+                        "Entidade guardada de tipo {tipo} {onde} não gravada: só {} são guardadas.",
+                        TIPOS_GUARDADOS.join(", ")
+                    ));
+                    let lista = lista_mut(d, l);
+                    soltar_ligacoes(lista, id);
+                    lista.remove(k);
+                    continue;
+                }
+                if let Forma2D::Guardada { grupos, .. } = &mut lista_mut(d, l)[k].forma {
+                    let mut g = std::mem::take(grupos);
+                    self.limpar_grupos(&mut g, &format!("entidade {tipo} {onde}"));
+                    *grupos = g;
+                }
+            }
+            if let Forma2D::Janela(j) = &mut lista_mut(d, l)[k].forma {
+                let mut g = std::mem::take(&mut j.grupos);
+                self.limpar_grupos(&mut g, &format!("janela {onde}"));
+                j.grupos = g;
+            }
             if let Forma2D::Cota(c) = &lista_mut(d, l)[k].forma {
                 let estilo = c.estilo.clone();
                 let bloco = c.nome_bloco.clone();
@@ -441,4 +597,18 @@ fn preparar_folhas(d: &mut Documento2D) -> usize {
             .insert(0, Entidade2D::nova(Forma2D::Janela(janela)));
     }
     ativa
+}
+
+pub(super) fn aviso_de_bloco_circular(nome: &str) -> String {
+    format!(
+        "Bloco {nome} se insere a si mesmo (direta ou indiretamente): o AutoCAD recusa esse \
+         desenho; os limites ignoram a volta."
+    )
+}
+
+fn aviso_de_grupo(onde: &str, codigo: i32, motivo: MotivoGrupo) -> String {
+    format!(
+        "Grupo {codigo} de {onde} não gravado: {}.",
+        descrever(motivo)
+    )
 }

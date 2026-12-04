@@ -25,6 +25,7 @@
 
 mod conferencia;
 mod gravacao;
+mod grupos;
 mod leitura;
 pub mod texto;
 

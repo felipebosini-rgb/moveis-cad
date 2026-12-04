@@ -17,10 +17,6 @@ pub use modelo::{
     mesmo_nome,
 };
 
-/// Profundidade máxima de blocos dentro de blocos ao medir o desenho (contra referência
-/// circular).
-const NIVEL_MAXIMO: u32 = 16;
-
 // ---------------------------------------------------------------------------------------
 // Ganchos das etapas seguintes
 // ---------------------------------------------------------------------------------------
@@ -608,64 +604,148 @@ pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
     caixa
 }
 
-struct Medidor<'a> {
+/// Os blocos que o bloco `b` referencia (inserções e blocos de cota), pela posição em
+/// `documento.blocos` do primeiro bloco de cada nome.
+fn referencias_do_bloco<'a>(
     documento: &'a Documento2D,
-    /// Nome do bloco (minúsculas) -> posição em `documento.blocos` (o primeiro de cada nome).
-    blocos: HashMap<String, usize>,
+    indice: &'a HashMap<String, usize>,
+    b: usize,
+    a_partir_de: usize,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    documento.blocos[b]
+        .entidades
+        .iter()
+        .enumerate()
+        .skip(a_partir_de)
+        .filter_map(move |(p, e)| {
+            let nome = match &e.forma {
+                Forma2D::Insercao(i) => &i.nome_bloco,
+                Forma2D::Cota(c) => &c.nome_bloco,
+                _ => return None,
+            };
+            indice.get(&nome.to_lowercase()).map(|&c| (p, c))
+        })
 }
 
-impl Medidor<'_> {
-    fn bloco(&self, nome: &str) -> Option<&Bloco> {
-        self.blocos
-            .get(&nome.to_lowercase())
-            .map(|&i| &self.documento.blocos[i])
+fn indice_de_blocos(documento: &Documento2D) -> HashMap<String, usize> {
+    let mut indice = HashMap::new();
+    for (i, b) in documento.blocos.iter().enumerate() {
+        indice.entry(b.nome.to_lowercase()).or_insert(i);
+    }
+    indice
+}
+
+/// Caixa local de cada bloco (no quadro do próprio bloco, sem o ponto base), calculada uma
+/// vez por bloco, e a marca dos que fazem parte de uma referência circular. A busca em
+/// profundidade é iterativa (sem estouro de pilha com cadeia longa) e a aresta que volta para
+/// um bloco ainda em andamento é ignorada: o custo é O(blocos + entidades), nunca exponencial.
+struct Medidas {
+    indice: HashMap<String, usize>,
+    caixas: Vec<Option<Caixa>>,
+    /// 0 = não visitado, 1 = em andamento, 2 = pronto.
+    estado: Vec<u8>,
+    em_ciclo: Vec<bool>,
+}
+
+impl Medidas {
+    fn calcular(documento: &Documento2D) -> Self {
+        let n = documento.blocos.len();
+        let mut m = Medidas {
+            indice: indice_de_blocos(documento),
+            caixas: vec![None; n],
+            estado: vec![0; n],
+            em_ciclo: vec![false; n],
+        };
+        for raiz in 0..n {
+            if m.estado[raiz] != 0 {
+                continue;
+            }
+            m.estado[raiz] = 1;
+            // Pilha de (bloco, posição da próxima entidade a olhar).
+            let mut pilha: Vec<(usize, usize)> = vec![(raiz, 0)];
+            while let Some(&(b, pos)) = pilha.last() {
+                let proxima = referencias_do_bloco(documento, &m.indice, b, pos).next();
+                match proxima {
+                    Some((p, c)) => {
+                        pilha.last_mut().expect("pilha").1 = p + 1;
+                        match m.estado[c] {
+                            0 => {
+                                m.estado[c] = 1;
+                                pilha.push((c, 0));
+                            }
+                            1 => {
+                                // Volta para um bloco em andamento: ciclo (todos os blocos da
+                                // pilha de `c` até o topo fazem parte dele).
+                                if let Some(base) = pilha.iter().position(|&(x, _)| x == c) {
+                                    for &(x, _) in &pilha[base..] {
+                                        m.em_ciclo[x] = true;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {
+                        let mut caixa = None;
+                        m.somar_entidades(
+                            documento,
+                            &documento.blocos[b].entidades,
+                            &Quadro::identidade(),
+                            &mut caixa,
+                        );
+                        m.caixas[b] = caixa;
+                        m.estado[b] = 2;
+                        pilha.pop();
+                    }
+                }
+            }
+        }
+        m
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn lista(
+    /// Caixa (no quadro local do bloco) do bloco `nome`, se já está pronto. Bloco ainda em
+    /// andamento (referência circular) não conta.
+    fn do_bloco(&self, nome: &str) -> Option<(usize, Option<Caixa>)> {
+        let &i = self.indice.get(&nome.to_lowercase())?;
+        (self.estado[i] == 2).then(|| (i, self.caixas[i]))
+    }
+
+    /// Soma à `caixa` a caixa de cada entidade, levada para fora pela escala, giro e posição.
+    fn somar_entidades(
         &self,
+        documento: &Documento2D,
         entidades: &[Entidade2D],
-        base: Vetor3D,
-        posicao: Vetor3D,
-        escala: Vetor3D,
-        rotacao: f64,
+        quadro: &Quadro,
         caixa: &mut Option<Caixa>,
-        nivel: u32,
     ) {
-        let (s, c) = rotacao.to_radians().sin_cos();
         for e in entidades {
             let mut local: Option<Caixa> = None;
             match &e.forma {
-                Forma2D::Cota(cota)
-                    if nivel < NIVEL_MAXIMO && self.bloco(&cota.nome_bloco).is_some() =>
-                {
+                Forma2D::Cota(cota) if self.do_bloco(&cota.nome_bloco).is_some() => {
                     // O bloco da cota já está nas coordenadas do desenho.
-                    if let Some(b) = self.bloco(&cota.nome_bloco) {
-                        self.lista(
-                            &b.entidades,
-                            b.ponto_base,
-                            b.ponto_base,
-                            Vetor3D::novo(1.0, 1.0, 1.0),
-                            0.0,
-                            &mut local,
-                            nivel + 1,
-                        );
+                    if let Some((i, Some(c))) = self.do_bloco(&cota.nome_bloco) {
+                        let pb = documento.blocos[i].ponto_base;
+                        let dele = Quadro {
+                            base: pb,
+                            posicao: pb,
+                            ..Quadro::identidade()
+                        };
+                        levar(&c, &dele, &mut local);
                     }
                     if local.is_none() {
                         local = envolver_entidade(e);
                     }
                 }
-                Forma2D::Insercao(i) if nivel < NIVEL_MAXIMO => {
-                    if let Some(b) = self.bloco(&i.nome_bloco) {
-                        self.lista(
-                            &b.entidades,
-                            b.ponto_base,
-                            i.posicao,
-                            i.escala,
-                            i.rotacao,
-                            &mut local,
-                            nivel + 1,
-                        );
+                Forma2D::Insercao(i) => {
+                    if let Some((idx, Some(c))) = self.do_bloco(&i.nome_bloco) {
+                        let pb = documento.blocos[idx].ponto_base;
+                        let dele = Quadro {
+                            base: pb,
+                            posicao: i.posicao,
+                            escala: i.escala,
+                            rotacao: i.rotacao,
+                        };
+                        levar(&c, &dele, &mut local);
                     }
                     for a in &i.atributos {
                         envolver_texto(&a.texto, &mut local);
@@ -676,53 +756,98 @@ impl Medidor<'_> {
                 }
                 _ => local = envolver_entidade(e),
             }
-            let Some(local) = local else { continue };
-            // Leva os 4 cantos do retângulo local para fora (escala, giro, posição).
-            for k in 0..4 {
-                let x = if k == 0 || k == 3 {
-                    local.min.x
-                } else {
-                    local.max.x
-                };
-                let y = if k == 0 || k == 1 {
-                    local.min.y
-                } else {
-                    local.max.y
-                };
-                let px = (x - base.x) * escala.x;
-                let py = (y - base.y) * escala.y;
-                somar(
-                    caixa,
-                    Vetor3D::novo(
-                        posicao.x + px * c - py * s,
-                        posicao.y + px * s + py * c,
-                        posicao.z + local.min.z,
-                    ),
-                );
+            if let Some(local) = local {
+                levar(&local, quadro, caixa);
             }
         }
     }
 }
 
-/// Retângulo envolvente do modelo, com os blocos inseridos. `None` se está vazio.
-pub fn limites(documento: &Documento2D) -> Option<Caixa> {
-    let mut blocos = HashMap::new();
-    for (i, b) in documento.blocos.iter().enumerate() {
-        blocos.entry(b.nome.to_lowercase()).or_insert(i);
+/// Como levar o que está num quadro local (o de um bloco) para fora: ponto base do bloco,
+/// posição, escala e giro da inserção.
+#[derive(Clone, Copy)]
+struct Quadro {
+    base: Vetor3D,
+    posicao: Vetor3D,
+    escala: Vetor3D,
+    rotacao: f64,
+}
+
+impl Quadro {
+    fn identidade() -> Self {
+        Quadro {
+            base: Vetor3D::default(),
+            posicao: Vetor3D::default(),
+            escala: Vetor3D::novo(1.0, 1.0, 1.0),
+            rotacao: 0.0,
+        }
     }
-    let medidor = Medidor { documento, blocos };
-    let origem = Vetor3D::default();
+}
+
+/// Leva os 4 cantos de um retângulo local para fora (escala, giro, posição) e soma à `caixa`.
+fn levar(local: &Caixa, quadro: &Quadro, caixa: &mut Option<Caixa>) {
+    let Quadro {
+        base,
+        posicao,
+        escala,
+        rotacao,
+    } = *quadro;
+    let (s, c) = rotacao.to_radians().sin_cos();
+    for k in 0..4 {
+        let x = if k == 0 || k == 3 {
+            local.min.x
+        } else {
+            local.max.x
+        };
+        let y = if k == 0 || k == 1 {
+            local.min.y
+        } else {
+            local.max.y
+        };
+        let px = (x - base.x) * escala.x;
+        let py = (y - base.y) * escala.y;
+        somar(
+            caixa,
+            Vetor3D::novo(
+                posicao.x + px * c - py * s,
+                posicao.y + px * s + py * c,
+                posicao.z + local.min.z,
+            ),
+        );
+    }
+}
+
+/// Retângulo envolvente do modelo, com os blocos inseridos. `None` se está vazio.
+///
+/// A caixa de cada bloco é calculada uma vez só (custo proporcional ao tamanho do documento,
+/// mesmo com blocos em cadeia ou que se inserem a si mesmos; a referência circular é cortada,
+/// veja [`blocos_com_referencia_circular`]). Para inserção girada num ângulo que não é múltiplo
+/// de 90 graus a caixa é a do retângulo do bloco inteiro girado, um pouco maior do que a das
+/// entidades do bloco giradas uma a uma.
+pub fn limites(documento: &Documento2D) -> Option<Caixa> {
+    let medidas = Medidas::calcular(documento);
     let mut caixa = None;
-    medidor.lista(
+    medidas.somar_entidades(
+        documento,
         &documento.modelo,
-        origem,
-        origem,
-        Vetor3D::novo(1.0, 1.0, 1.0),
-        0.0,
+        &Quadro::identidade(),
         &mut caixa,
-        0,
     );
     caixa
+}
+
+/// Nomes dos blocos que se referenciam a si mesmos, direta ou indiretamente (por inserção ou
+/// por bloco de cota), na ordem de `documento.blocos`. O AutoCAD recusa esse arquivo na
+/// auditoria; aqui a medida corta o ciclo.
+pub fn blocos_com_referencia_circular(documento: &Documento2D) -> Vec<String> {
+    let medidas = Medidas::calcular(documento);
+    documento
+        .blocos
+        .iter()
+        .zip(&medidas.em_ciclo)
+        .filter(|&(_, &c)| c)
+        .map(|(b, _)| b.nome.clone())
+        .collect()
 }
 
 #[cfg(test)]

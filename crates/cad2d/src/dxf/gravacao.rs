@@ -12,7 +12,7 @@ use modelo::Id;
 
 use super::conferencia::conferir;
 use super::texto::{numero_dxf, utf8_para_dxf_ansi};
-use super::{Avisos, ErroDxf, Gravacao};
+use super::{Avisos, ErroDxf, Gravacao, Leitura};
 use crate::documento::{
     Atributo, BordaHachura, Cota, DefinicaoAtributo, Documento2D, Entidade2D, Forma2D, Ganchos,
     GanchosPadrao, GrupoDxf, Hachura, Insercao, Janela, LigacaoCota, Propriedades, Texto,
@@ -55,22 +55,60 @@ const PASSADAS_MAXIMAS: usize = 6;
 /// derivados (limites do desenho, vetor de direção do texto, ...) são contas sobre as
 /// coordenadas; com 15 algarismos no arquivo, a conta sobre o que foi lido pode mudar no último
 /// algarismo. Por isso a gravação repete (grava, relê, grava) até os bytes pararem de mudar, o
-/// que em geral leva uma ou duas passadas a mais. Os avisos são os da primeira, que olha o
-/// documento dado.
+/// que em geral leva uma ou duas passadas a mais.
+///
+/// Nenhuma perda é calada: os avisos são os da primeira passada (que olha o documento dado, e
+/// onde a conferência já renomeia ou tira com aviso o que a leitura descartaria) mais os de
+/// todas as passadas seguintes (a releitura e a regravação). Se a releitura ou a regravação
+/// falham, o arquivo é o da última passada boa e um aviso diz isso.
 pub fn gravar_dxf_com(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Gravacao, ErroDxf> {
+    ponto_fixo(documento, ganchos, crate::dxf::ler_dxf)
+}
+
+/// O laço do ponto fixo de [`gravar_dxf_com`], com a função de releitura de fora (para o teste
+/// poder simular uma releitura que perde algo).
+fn ponto_fixo(
+    documento: &Documento2D,
+    ganchos: &dyn Ganchos,
+    reler: impl Fn(&[u8]) -> Result<Leitura, ErroDxf>,
+) -> Result<Gravacao, ErroDxf> {
     let mut atual = gravar_uma_vez(documento, ganchos)?;
+    let mut avisos = Avisos::default();
+    for a in std::mem::take(&mut atual.avisos) {
+        avisos.avisar(a);
+    }
     for _ in 1..PASSADAS_MAXIMAS {
-        let Ok(relido) = crate::dxf::ler_dxf(&atual.bytes) else {
-            break;
+        let relido = match reler(&atual.bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                avisos.avisar(format!(
+                    "A releitura do arquivo gravado falhou ({e}); o arquivo é o da primeira \
+                     gravação, sem a conferência de ponto fixo."
+                ));
+                break;
+            }
         };
-        let Ok(proxima) = gravar_uma_vez(&relido.documento, ganchos) else {
-            break;
+        for a in relido.avisos {
+            avisos.avisar(a);
+        }
+        let proxima = match gravar_uma_vez(&relido.documento, ganchos) {
+            Ok(p) => p,
+            Err(e) => {
+                avisos.avisar(format!(
+                    "A regravação do arquivo relido falhou ({e}); o arquivo é o da gravação anterior."
+                ));
+                break;
+            }
         };
+        for a in proxima.avisos {
+            avisos.avisar(a);
+        }
         if proxima.bytes == atual.bytes {
             break;
         }
         atual.bytes = proxima.bytes;
     }
+    atual.avisos = avisos.para_lista();
     Ok(atual)
 }
 
@@ -1960,4 +1998,38 @@ fn valor_numerico(texto: &str) -> Option<f64> {
         return None;
     }
     t.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::documento::GanchosPadrao;
+
+    #[test]
+    fn avisos_da_releitura_sao_propagados_e_a_falha_vira_aviso() {
+        let d = Documento2D::novo();
+        // Releitura que acusa uma perda: o aviso chega ao resultado.
+        let g = ponto_fixo(&d, &GanchosPadrao, |b| {
+            let mut l = crate::dxf::ler_dxf(b)?;
+            l.avisos.push("perdeu algo".to_owned());
+            Ok(l)
+        })
+        .unwrap();
+        assert!(
+            g.avisos.contains(&"perdeu algo".to_owned()),
+            "{:?}",
+            g.avisos
+        );
+        // Releitura que falha: aviso, e o arquivo é o da primeira passada.
+        let primeira = gravar_uma_vez(&d, &GanchosPadrao).unwrap();
+        let g = ponto_fixo(&d, &GanchosPadrao, |_| Err(ErroDxf::Vazio)).unwrap();
+        assert_eq!(g.bytes, primeira.bytes);
+        assert!(
+            g.avisos
+                .iter()
+                .any(|a| a.contains("A releitura do arquivo gravado falhou")),
+            "{:?}",
+            g.avisos
+        );
+    }
 }

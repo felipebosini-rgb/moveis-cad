@@ -1,0 +1,209 @@
+//! Leitura e gravação de DXF em texto.
+//!
+//! - Lê DXF de R12 a 2018 (`AC1009` a `AC1032`) em texto; DXF binário é recusado.
+//! - Grava sempre R2000 (`AC1015`) em ANSI_1252; caractere fora do 1252 vira `\U+XXXX`.
+//! - Entidades lidas e gravadas: LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, INSERT (com ATTRIB),
+//!   ATTDEF, MTEXT, HATCH (gravada sem associação; dados de ajuste de spline descartados),
+//!   DIMENSION, POINT, SOLID e VIEWPORT, mais as **guardadas** (ELLIPSE, SPLINE, 3DFACE, RAY,
+//!   XLINE e TRACE): o tipo e os grupos ficam como vieram, sem handles, dono, reatores e
+//!   dicionários, e são gravados com handle e dono novos ([`Forma2D::Guardada`]).
+//! - Não lidas, só contadas e avisadas (`Leitura::avisos`): as que não existem no R2000 ou que
+//!   dependem de outros objetos (MLEADER, IMAGE, 3DSOLID e outros sólidos ACIS, REGION, BODY,
+//!   LEADER, MLINE, TOLERANCE, WIPEOUT, OLE2FRAME, SHAPE, MESH, LIGHT, entidades de PDF e de
+//!   outras referências externas, proxies), a POLYLINE antiga com VERTEX e SEQEND, a VIEWPORT
+//!   fora do espaço do papel e o espaço do papel dentro de bloco comum.
+//! - Feito a partir da referência pública do formato DXF e de arquivos gravados pelo AutoCAD
+//!   2020; nenhum código de terceiros.
+//!
+//! As funções trabalham com bytes: [`ler_dxf`] devolve o documento e os avisos;
+//! [`gravar_dxf`] devolve os bytes e os avisos de ajustes (o documento dado não muda).
+//! [`ler_dxf_de_arquivo`], [`gravar_dxf_em_arquivo`] e [`dxf_ida_e_volta`] são utilitários de
+//! caminho. Os pontos de extensão das etapas seguintes (redesenho de cota, bloco de seta,
+//! ligação por posição) são o trait [`Ganchos`](crate::documento::Ganchos).
+
+mod conferencia;
+mod gravacao;
+mod leitura;
+pub mod texto;
+
+use std::fmt;
+use std::path::Path;
+
+use modelo::Documento2D;
+
+pub use gravacao::{gravar_dxf, gravar_dxf_com};
+pub use leitura::ler_dxf;
+pub use texto::{cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi};
+
+/// O documento lido e os avisos da leitura (o que não foi lido, o que foi ajustado).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leitura {
+    pub documento: Documento2D,
+    pub avisos: Vec<String>,
+}
+
+/// Os bytes do DXF R2000 e os avisos da gravação (o que precisou ser ajustado).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gravacao {
+    pub bytes: Vec<u8>,
+    pub avisos: Vec<String>,
+}
+
+/// Por que um DXF não foi lido ou gravado. A mensagem (`Display`) é em português.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErroDxf {
+    /// O arquivo é um DXF binário.
+    Binario,
+    /// O arquivo não tem nenhuma linha.
+    Vazio,
+    /// O arquivo acaba no meio de um par (a última linha não tem valor).
+    Incompleto { linha: usize },
+    /// A linha do código de grupo não é um inteiro.
+    CodigoInvalido { linha: usize, texto: String },
+    /// Número decimal inválido no valor de um grupo.
+    NumeroInvalido {
+        linha: usize,
+        texto: String,
+        grupo: i32,
+    },
+    /// Inteiro inválido no valor de um grupo.
+    InteiroInvalido {
+        linha: usize,
+        texto: String,
+        grupo: i32,
+    },
+    /// `0 SECTION` sem o `2 <nome>` seguinte.
+    SecaoSemNome { linha: usize },
+    /// Borda de hachura de um tipo que o DXF não tem.
+    BordaDeHachuraDesconhecida { linha: usize, tipo: i32 },
+    /// Número `NaN` ou infinito no documento: não cabe no DXF.
+    NumeroNaoFinito,
+    /// Erro ao ler ou gravar o arquivo (só nas funções de caminho).
+    Arquivo { caminho: String, motivo: String },
+}
+
+impl fmt::Display for ErroDxf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroDxf::Binario => {
+                f.write_str("DXF binário não é lido; salve como DXF em texto (ASCII).")
+            }
+            ErroDxf::Vazio => f.write_str("Arquivo DXF vazio."),
+            ErroDxf::Incompleto { linha } => {
+                write!(f, "Arquivo DXF incompleto: a linha {linha} não tem valor.")
+            }
+            ErroDxf::CodigoInvalido { linha, texto } => {
+                write!(
+                    f,
+                    "Linha {linha} do DXF: código de grupo inválido \"{texto}\"."
+                )
+            }
+            ErroDxf::NumeroInvalido {
+                linha,
+                texto,
+                grupo,
+            } => write!(
+                f,
+                "Linha {linha} do DXF: número inválido \"{texto}\" no grupo {grupo}."
+            ),
+            ErroDxf::InteiroInvalido {
+                linha,
+                texto,
+                grupo,
+            } => write!(
+                f,
+                "Linha {linha} do DXF: inteiro inválido \"{texto}\" no grupo {grupo}."
+            ),
+            ErroDxf::SecaoSemNome { linha } => write!(f, "Linha {linha} do DXF: seção sem nome."),
+            ErroDxf::BordaDeHachuraDesconhecida { linha, tipo } => write!(
+                f,
+                "Linha {linha} do DXF: borda de hachura de tipo {tipo} desconhecido."
+            ),
+            ErroDxf::NumeroNaoFinito => {
+                f.write_str("Número inválido para gravar no DXF (NaN ou infinito).")
+            }
+            ErroDxf::Arquivo { caminho, motivo } => write!(f, "{caminho}: {motivo}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroDxf {}
+
+fn erro_de_arquivo(caminho: &Path, e: &std::io::Error) -> ErroDxf {
+    ErroDxf::Arquivo {
+        caminho: caminho.display().to_string(),
+        motivo: e.to_string(),
+    }
+}
+
+/// Lê um arquivo DXF em texto.
+pub fn ler_dxf_de_arquivo(caminho: &Path) -> Result<Leitura, ErroDxf> {
+    let bytes = std::fs::read(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    ler_dxf(&bytes)
+}
+
+/// Grava o documento em DXF R2000 no caminho dado: escreve num temporário na mesma pasta
+/// (`<caminho>.gravando`) e troca no fim, então uma falha no meio deixa o arquivo que já
+/// existia como estava. Devolve os avisos da gravação.
+pub fn gravar_dxf_em_arquivo(
+    documento: &Documento2D,
+    caminho: &Path,
+) -> Result<Vec<String>, ErroDxf> {
+    let gravacao = gravar_dxf(documento)?;
+    let mut temporario = caminho.as_os_str().to_owned();
+    temporario.push(".gravando");
+    let temporario = std::path::PathBuf::from(temporario);
+    let resultado = std::fs::write(&temporario, &gravacao.bytes)
+        .and_then(|()| std::fs::rename(&temporario, caminho));
+    if let Err(e) = resultado {
+        let _ = std::fs::remove_file(&temporario);
+        return Err(erro_de_arquivo(caminho, &e));
+    }
+    Ok(gravacao.avisos)
+}
+
+/// Lê `entrada` e grava `saida` em R2000. Os avisos (leitura e gravação) vão para
+/// `<saida>.avisos.txt`, um por linha; se a leitura ou a gravação falha, o motivo vai para o
+/// mesmo arquivo (`ERRO: ...`) e o resultado é o erro.
+pub fn dxf_ida_e_volta(entrada: &Path, saida: &Path) -> Result<(), ErroDxf> {
+    let mut avisos = Vec::new();
+    let resultado = ler_dxf_de_arquivo(entrada).and_then(|leitura| {
+        avisos.extend(leitura.avisos);
+        let gravacao_avisos = gravar_dxf_em_arquivo(&leitura.documento, saida)?;
+        avisos.extend(gravacao_avisos);
+        Ok(())
+    });
+    if let Err(e) = &resultado {
+        avisos.push(format!("ERRO: {e}"));
+    }
+    let mut destino = saida.as_os_str().to_owned();
+    destino.push(".avisos.txt");
+    let mut texto = avisos.join("\n");
+    if !texto.is_empty() {
+        texto.push('\n');
+    }
+    std::fs::write(std::path::PathBuf::from(destino), texto)
+        .map_err(|e| erro_de_arquivo(saida, &e))?;
+    resultado
+}
+
+/// Lista de avisos sem repetição, na ordem em que apareceram.
+#[derive(Debug, Default)]
+pub(crate) struct Avisos {
+    lista: Vec<String>,
+    vistos: std::collections::HashSet<String>,
+}
+
+impl Avisos {
+    pub(crate) fn avisar(&mut self, texto: impl Into<String>) {
+        let texto = texto.into();
+        if self.vistos.insert(texto.clone()) {
+            self.lista.push(texto);
+        }
+    }
+
+    pub(crate) fn para_lista(self) -> Vec<String> {
+        self.lista
+    }
+}

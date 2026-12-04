@@ -196,6 +196,9 @@ impl Entidade2D {
 /// As formas de entidade que o documento entende.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "forma", rename_all = "snake_case")]
+// A cota e a janela são bem maiores que as outras formas, mas são raras no desenho e ficam
+// em `Vec<Entidade2D>`; a indireção de um `Box` complicaria a construção e a leitura delas.
+#[allow(clippy::large_enum_variant)]
 pub enum Forma2D {
     Linha(Linha),
     Polilinha(Polilinha),

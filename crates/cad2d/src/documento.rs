@@ -1,0 +1,754 @@
+//! O documento do desenho 2D e as operações sobre ele.
+//!
+//! Os tipos de dados vêm do `modelo` (módulo `desenho2d`, reexportados aqui) para que o
+//! `Desenho2D` do projeto use o mesmo tipo sem ciclo de dependência. Este módulo acrescenta a
+//! lógica: limites do desenho, texto simples do MTEXT, ligações de cota, o estilo de cota
+//! padrão e os **ganchos** que as etapas seguintes preenchem ([`Ganchos`]).
+
+use std::collections::HashMap;
+
+use modelo::Id;
+pub use modelo::{
+    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
+    ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
+    ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
+    Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
+    Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
+    mesmo_nome,
+};
+
+/// Profundidade máxima de blocos dentro de blocos ao medir o desenho (contra referência
+/// circular).
+const NIVEL_MAXIMO: u32 = 16;
+
+// ---------------------------------------------------------------------------------------
+// Ganchos das etapas seguintes
+// ---------------------------------------------------------------------------------------
+
+/// Pontos de extensão que dependem de módulos das etapas seguintes do CAD 2D. Os métodos têm
+/// um comportamento padrão da etapa 1 ([`GanchosPadrao`]): nada é redesenhado nem criado.
+///
+/// - **Etapa 2** (`Cad.Cotas` e `Cad.Setas` do programa original): [`redesenhar_cota`],
+///   [`gerar_bloco_cota`] e [`garantir_bloco_de_seta`].
+/// - **Etapa 3** (`Cad.Edicao`): [`ligacao_por_posicao`].
+///
+/// [`redesenhar_cota`]: Ganchos::redesenhar_cota
+/// [`gerar_bloco_cota`]: Ganchos::gerar_bloco_cota
+/// [`garantir_bloco_de_seta`]: Ganchos::garantir_bloco_de_seta
+/// [`ligacao_por_posicao`]: Ganchos::ligacao_por_posicao
+pub trait Ganchos {
+    /// O programa sabe redesenhar o bloco de uma cota que mudou? Padrão da etapa 1: não (a cota
+    /// mudada é gravada com o desenho antigo, com aviso).
+    fn redesenha_cotas(&self) -> bool {
+        false
+    }
+
+    /// Refaz o bloco `*D` da cota (`cota` é a entidade, que está no documento). `false` se
+    /// não sabe redesenhar o tipo. Chamado para a cota marcada como desatualizada, antes de
+    /// gravar.
+    fn redesenhar_cota(&self, _documento: &mut Documento2D, _cota: Id<Entidade2D>) -> bool {
+        false
+    }
+
+    /// Gera o bloco `*D` de uma cota que não tem bloco (só a linear e a alinhada, no programa
+    /// original), e põe o nome dele na cota. `false` se não consegue: a cota não é gravada.
+    fn gerar_bloco_cota(&self, _documento: &mut Documento2D, _cota: Id<Entidade2D>) -> bool {
+        false
+    }
+
+    /// Garante que o bloco de seta `nome` existe no documento, criando o bloco padrão do
+    /// AutoCAD que falta. `false` se não existe e não sabe criar: a seta cai para a cheia,
+    /// com aviso. Padrão da etapa 1: vale o nome vazio (seta cheia) ou um bloco que já existe.
+    fn garantir_bloco_de_seta(&self, documento: &mut Documento2D, nome: &str) -> bool {
+        nome.is_empty() || documento.bloco(nome).is_some()
+    }
+
+    /// O nome do bloco de seta como ele está no documento (o programa original normaliza os
+    /// nomes das setas do AutoCAD). Padrão: o próprio nome.
+    fn nome_da_seta(&self, nome: &str) -> String {
+        nome.to_owned()
+    }
+
+    /// Regra por posição (etapa 11 do programa original): para a ponta `ponta` (0 = origem 13,
+    /// 1 = origem 14) da cota linear ou alinhada `cota`, que está em `lista`, devolve a
+    /// ligação que a regra de edição usa, ou `None` se a ponta não segue nenhuma entidade.
+    /// Usado pelo gravador num documento sem associação, para o AutoCAD levar as cotas como o
+    /// programa leva. Padrão: nenhuma ligação.
+    fn ligacao_por_posicao(
+        &self,
+        _lista: &[Entidade2D],
+        _cota: &Cota,
+        _ponta: usize,
+    ) -> Option<LigacaoCota> {
+        None
+    }
+}
+
+/// O contorno de recorte de uma janela é válido na lista: a entidade está nela e é uma polilinha
+/// ou um círculo (arco não vale).
+pub fn contorno_valido(lista: &[Entidade2D], contorno: Id<Entidade2D>) -> bool {
+    lista
+        .iter()
+        .any(|e| e.id == contorno && matches!(e.forma, Forma2D::Polilinha(_) | Forma2D::Circulo(_)))
+}
+
+/// Os ganchos da etapa 1: não redesenham nem criam nada.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GanchosPadrao;
+
+impl Ganchos for GanchosPadrao {}
+
+// ---------------------------------------------------------------------------------------
+// Códigos de estilo de cota
+// ---------------------------------------------------------------------------------------
+
+/// Variáveis de estilo de cota que o DXF R2000 aceita e que o programa guarda: números e os
+/// textos DIMPOST (3) e DIMAPOST (4). Ficam de fora as referências (340 a 345: estilo de
+/// texto e blocos de seta, que vão à parte, pelo nome) e os códigos de versões novas.
+pub fn codigo_de_estilo_cota(codigo: i32) -> bool {
+    matches!(codigo, 3 | 4 | 40..=48 | 71..=79 | 140..=148 | 170..=179 | 271..=286 | 288 | 289 | 371 | 372)
+}
+
+/// Variáveis de estilo de cota que guardam um bloco de seta (341 a 344), pelo nome.
+pub fn codigo_de_seta(codigo: i32) -> bool {
+    (341..=344).contains(&codigo)
+}
+
+/// Grupo do valor de uma variável de cota no XDATA: 1000 texto (DIMPOST, DIMAPOST), 1040
+/// número real, 1070 inteiro.
+pub fn tipo_xdata_de_cota(codigo: i32) -> i32 {
+    match codigo {
+        3 | 4 => 1000,
+        40..=48 | 140..=148 => 1040,
+        _ => 1070,
+    }
+}
+
+/// Estilo de cota novo do programa (DIMZIN, DIMDEC, DIMDSEP e os valores em mm explícitos).
+pub fn estilo_cota_padrao(nome: &str) -> EstiloCota {
+    EstiloCota::padrao(nome)
+}
+
+/// Fator de escala linear (DIMLFAC, 144) da cota: o do ajuste da cota, senão o do estilo,
+/// senão 1; zero ou negativo vale 1. O grupo 42 do AutoCAD já vem multiplicado por ele.
+pub fn fator_de_escala_linear(documento: &Documento2D, cota: &Cota) -> f64 {
+    let do_ajuste = cota
+        .ajuste(144)
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite());
+    let fator = do_ajuste.unwrap_or_else(|| {
+        documento
+            .estilo_cota(&cota.estilo)
+            .map_or(1.0, |e| e.numero(144, 1.0))
+    });
+    if fator > 0.0 { fator } else { 1.0 }
+}
+
+// ---------------------------------------------------------------------------------------
+// Operações da cota
+// ---------------------------------------------------------------------------------------
+
+/// Operações da [`Cota`] (as do programa original que não são só dados).
+pub trait CotaExt {
+    /// A ponta `ponta` (0 a 3) está ligada à entidade `alvo`?
+    fn ligada_a(&self, ponta: usize, alvo: Id<Entidade2D>) -> bool;
+    /// Solta as pontas ligadas a `alvo` (`None` = todas). Devolve quantas soltou.
+    fn soltar_de(&mut self, alvo: Option<Id<Entidade2D>>) -> usize;
+    /// Muda um ponto da cota pelo grupo do DXF (10, 11, 13, 14, 15 ou 16) e marca o bloco como
+    /// desatualizado. Outro grupo: `false` e nada muda. Ponto igual ao atual: `true`, sem
+    /// marcar.
+    fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool;
+    /// Edições pela API: mudam e marcam o bloco como desatualizado, só se o valor mudou.
+    fn mudar_texto(&mut self, texto: &str);
+    fn mudar_estilo(&mut self, estilo: &str);
+    fn mudar_ajuste(&mut self, codigo: i32, valor: &str);
+    fn tirar_ajuste(&mut self, codigo: i32);
+    /// Liga ou desliga o texto fora da posição padrão (bit 128) e marca, só se mudou.
+    fn mudar_texto_movido(&mut self, valor: bool);
+}
+
+impl CotaExt for Cota {
+    fn ligada_a(&self, ponta: usize, alvo: Id<Entidade2D>) -> bool {
+        self.ligacoes
+            .get(ponta)
+            .is_some_and(|l| l.entidade == Some(alvo))
+    }
+
+    fn soltar_de(&mut self, alvo: Option<Id<Entidade2D>>) -> usize {
+        let mut soltas = 0;
+        for l in &mut self.ligacoes {
+            if l.entidade.is_some() && (alvo.is_none() || l.entidade == alvo) {
+                *l = LigacaoCota::default();
+                soltas += 1;
+            }
+        }
+        soltas
+    }
+
+    fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool {
+        let atual = match grupo {
+            10 => &mut self.ponto_definicao,
+            11 => &mut self.ponto_texto,
+            13 => &mut self.ponto13,
+            14 => &mut self.ponto14,
+            15 => &mut self.ponto15,
+            16 => &mut self.ponto16,
+            _ => return false,
+        };
+        if *atual != ponto {
+            *atual = ponto;
+            self.desatualizada = true;
+        }
+        true
+    }
+
+    fn mudar_texto(&mut self, texto: &str) {
+        if self.texto != texto {
+            self.texto = texto.to_owned();
+            self.desatualizada = true;
+        }
+    }
+
+    fn mudar_estilo(&mut self, estilo: &str) {
+        if self.estilo != estilo {
+            self.estilo = estilo.to_owned();
+            self.desatualizada = true;
+        }
+    }
+
+    fn mudar_ajuste(&mut self, codigo: i32, valor: &str) {
+        if self.ajuste(codigo) != Some(valor) {
+            self.ajustar(codigo, valor);
+            self.desatualizada = true;
+        }
+    }
+
+    fn tirar_ajuste(&mut self, codigo: i32) {
+        if self.ajuste(codigo).is_some() {
+            self.remover_ajuste(codigo);
+            self.desatualizada = true;
+        }
+    }
+
+    fn mudar_texto_movido(&mut self, valor: bool) {
+        if self.texto_movido != valor {
+            self.texto_movido = valor;
+            self.desatualizada = true;
+        }
+    }
+}
+
+/// Solta as pontas das cotas da lista ligadas a `alvo` (antes de tirar a entidade da lista).
+/// Devolve quantas pontas soltou.
+pub fn soltar_ligacoes(lista: &mut [Entidade2D], alvo: Id<Entidade2D>) -> usize {
+    lista
+        .iter_mut()
+        .map(|e| match &mut e.forma {
+            Forma2D::Cota(c) => c.soltar_de(Some(alvo)),
+            _ => 0,
+        })
+        .sum()
+}
+
+// ---------------------------------------------------------------------------------------
+// Texto simples do MTEXT
+// ---------------------------------------------------------------------------------------
+
+/// Operações do [`TextoMultilinha`].
+pub trait TextoMultilinhaExt {
+    /// O texto sem os códigos de formato do MTEXT; linhas separadas por `\n`.
+    fn texto_simples(&self) -> String;
+}
+
+impl TextoMultilinhaExt for TextoMultilinha {
+    fn texto_simples(&self) -> String {
+        texto_simples(&self.valor)
+    }
+}
+
+/// Tira os códigos de formato do MTEXT: `\P`, `\N` e `\X` viram quebra de linha, `\~` espaço,
+/// `\\`, `\{` e `\}` o próprio caractere, `\L \l \O \o \K \k` somem, `\H \F \C...;` somem com
+/// o argumento até o `;`, `\Sa^b;` vira `a/b`, as chaves somem, `%%d`, `%%p` e `%%c` viram
+/// `°`, `±` e `Ø`.
+pub fn texto_simples(valor: &str) -> String {
+    let r: Vec<char> = valor.chars().collect();
+    let mut saida = String::with_capacity(valor.len());
+    let mut i = 0;
+    while i < r.len() {
+        let c = r[i];
+        if c == '\\' && i + 1 < r.len() {
+            let codigo = r[i + 1];
+            i += 2;
+            match codigo {
+                'P' | 'N' | 'X' => saida.push('\n'),
+                '~' => saida.push(' '),
+                '\\' | '{' | '}' => saida.push(codigo),
+                'L' | 'l' | 'O' | 'o' | 'K' | 'k' => {}
+                'A' | 'C' | 'c' | 'F' | 'f' | 'H' | 'h' | 'Q' | 'q' | 'T' | 't' | 'W' | 'w'
+                | 'p' => {
+                    while i < r.len() && r[i] != ';' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                'S' => {
+                    // Fração empilhada: \Sa^b; \Sa/b; \Sa#b; vira a/b.
+                    let mut pilha = String::new();
+                    while i < r.len() && r[i] != ';' {
+                        pilha.push(if r[i] == '^' || r[i] == '#' {
+                            '/'
+                        } else {
+                            r[i]
+                        });
+                        i += 1;
+                    }
+                    i += 1;
+                    saida.push_str(pilha.trim());
+                }
+                outro => {
+                    saida.push('\\');
+                    saida.push(outro);
+                }
+            }
+            continue;
+        }
+        if c == '{' || c == '}' {
+            i += 1;
+            continue;
+        }
+        if c == '%' && i + 2 < r.len() && r[i + 1] == '%' {
+            let especial = match r[i + 2].to_ascii_uppercase() {
+                'D' => Some('°'),
+                'P' => Some('±'),
+                'C' => Some('Ø'),
+                '%' => Some('%'),
+                _ => None,
+            };
+            if let Some(e) = especial {
+                saida.push(e);
+                i += 3;
+                continue;
+            }
+        }
+        saida.push(c);
+        i += 1;
+    }
+    saida
+}
+
+/// As linhas de um texto como o `TStringList.Text` do Pascal: separadas por `\n`, `\r` ou
+/// `\r\n`, sem uma linha vazia a mais depois do último separador.
+fn linhas_do_texto(texto: &str) -> Vec<&str> {
+    let mut linhas = Vec::new();
+    let bytes = texto.as_bytes();
+    let mut inicio = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' || bytes[i] == b'\r' {
+            linhas.push(&texto[inicio..i]);
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+            inicio = i + 1;
+        }
+        i += 1;
+    }
+    if inicio < bytes.len() {
+        linhas.push(&texto[inicio..]);
+    }
+    linhas
+}
+
+// ---------------------------------------------------------------------------------------
+// Limites do desenho
+// ---------------------------------------------------------------------------------------
+
+/// Retângulo envolvente (canto mínimo e máximo).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caixa {
+    pub min: Vetor3D,
+    pub max: Vetor3D,
+}
+
+/// Soma um ponto à caixa (cria a caixa no primeiro ponto).
+fn somar(caixa: &mut Option<Caixa>, p: Vetor3D) {
+    match caixa {
+        None => *caixa = Some(Caixa { min: p, max: p }),
+        Some(c) => {
+            c.min = Vetor3D::novo(c.min.x.min(p.x), c.min.y.min(p.y), c.min.z.min(p.z));
+            c.max = Vetor3D::novo(c.max.x.max(p.x), c.max.y.max(p.y), c.max.z.max(p.z));
+        }
+    }
+}
+
+fn envolver_polilinha(
+    vertices: &[VerticePoli],
+    fechada: bool,
+    elevacao: f64,
+    caixa: &mut Option<Caixa>,
+) {
+    for (i, a) in vertices.iter().enumerate() {
+        somar(caixa, Vetor3D::novo(a.x, a.y, elevacao));
+        // Arco: soma também o ponto mais afastado da corda (aproximação suficiente).
+        if a.bojo != 0.0 {
+            let j = i + 1;
+            let b = if j < vertices.len() {
+                vertices[j]
+            } else if fechada {
+                vertices[0]
+            } else {
+                continue;
+            };
+            let corda = (b.x - a.x).hypot(b.y - a.y);
+            if corda == 0.0 {
+                continue;
+            }
+            let flecha = a.bojo * corda / 2.0;
+            somar(
+                caixa,
+                Vetor3D::novo(
+                    (a.x + b.x) / 2.0 + flecha * (b.y - a.y) / corda,
+                    (a.y + b.y) / 2.0 - flecha * (b.x - a.x) / corda,
+                    elevacao,
+                ),
+            );
+        }
+    }
+}
+
+fn envolver_texto(t: &Texto, caixa: &mut Option<Caixa>) {
+    // Largura estimada: 0,8 da altura por caractere.
+    let largura = 0.8 * t.altura * t.fator_largura * t.valor.chars().count() as f64;
+    let (s, c) = t.rotacao.to_radians().sin_cos();
+    somar(caixa, t.posicao);
+    somar(
+        caixa,
+        Vetor3D::novo(
+            t.posicao.x + largura * c - t.altura * s,
+            t.posicao.y + largura * s + t.altura * c,
+            t.posicao.z,
+        ),
+    );
+}
+
+fn envolver_texto_multilinha(t: &TextoMultilinha, caixa: &mut Option<Caixa>) {
+    let simples = t.texto_simples();
+    let linhas = linhas_do_texto(&simples);
+    let maior = linhas.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let largura = if t.largura_caixa > 0.0 {
+        t.largura_caixa
+    } else {
+        0.8 * t.altura * maior as f64
+    };
+    // Espaçamento entre linhas do AutoCAD: cerca de 5/3 da altura.
+    let altura_total =
+        t.altura * (1.0 + (linhas.len().max(1) as f64 - 1.0) * 5.0 / 3.0 * t.fator_espacamento);
+    let k = t.anexo.clamp(1, 9) as usize - 1;
+    let x0 = -((k % 3) as f64) * largura / 2.0;
+    let y_topo = (k / 3) as f64 * altura_total / 2.0;
+    let (s, c) = t.rotacao.to_radians().sin_cos();
+    for q in 0..4 {
+        let px = if q == 0 || q == 3 { x0 } else { x0 + largura };
+        let py = if q == 0 || q == 1 {
+            y_topo - altura_total
+        } else {
+            y_topo
+        };
+        somar(
+            caixa,
+            Vetor3D::novo(
+                t.posicao.x + px * c - py * s,
+                t.posicao.y + px * s + py * c,
+                t.posicao.z,
+            ),
+        );
+    }
+}
+
+fn envolver_hachura(h: &Hachura, caixa: &mut Option<Caixa>) {
+    let mut ponto = |x: f64, y: f64| somar(caixa, Vetor3D::novo(x, y, h.elevacao));
+    for contorno in &h.contornos {
+        if contorno.e_polilinha() {
+            let mut local = None;
+            envolver_polilinha(&contorno.vertices, contorno.fechado, h.elevacao, &mut local);
+            if let Some(l) = local {
+                ponto(l.min.x, l.min.y);
+                ponto(l.max.x, l.max.y);
+                // Os outros dois cantos não mudam a caixa.
+            }
+            continue;
+        }
+        for borda in &contorno.bordas {
+            match borda {
+                BordaHachura::Linha { inicio, fim } => {
+                    ponto(inicio.x, inicio.y);
+                    ponto(fim.x, fim.y);
+                }
+                BordaHachura::Arco { centro, raio, .. } => {
+                    ponto(centro.x - raio, centro.y - raio);
+                    ponto(centro.x + raio, centro.y + raio);
+                }
+                BordaHachura::Elipse {
+                    centro, eixo_maior, ..
+                } => {
+                    let r = eixo_maior.x.hypot(eixo_maior.y);
+                    ponto(centro.x - r, centro.y - r);
+                    ponto(centro.x + r, centro.y + r);
+                }
+                BordaHachura::Spline { controle, .. } => {
+                    for q in controle {
+                        ponto(q.x, q.y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Retângulo envolvente de uma lista de entidades, sem expandir os blocos inseridos (cada
+/// inserção conta só pelo ponto de inserção). `None` se a lista não tem nada para medir.
+pub fn envolver_lista(entidades: &[Entidade2D]) -> Option<Caixa> {
+    let mut caixa: Option<Caixa> = None;
+    for e in entidades {
+        if let Some(c) = envolver_entidade(e) {
+            somar(&mut caixa, c.min);
+            somar(&mut caixa, c.max);
+        }
+    }
+    caixa
+}
+
+/// Retângulo envolvente (aproximado) de uma entidade, sem os blocos que ela insere. A
+/// inserção só dá a posição; o documento mede o bloco em [`limites`].
+pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
+    let mut caixa = None;
+    let c = &mut caixa;
+    match &entidade.forma {
+        Forma2D::Linha(l) => {
+            somar(c, l.inicio);
+            somar(c, l.fim);
+        }
+        Forma2D::Polilinha(p) => envolver_polilinha(&p.vertices, p.fechada, p.elevacao, c),
+        Forma2D::Circulo(o) => {
+            somar(
+                c,
+                Vetor3D::novo(o.centro.x - o.raio, o.centro.y - o.raio, o.centro.z),
+            );
+            somar(
+                c,
+                Vetor3D::novo(o.centro.x + o.raio, o.centro.y + o.raio, o.centro.z),
+            );
+        }
+        Forma2D::Arco(o) => {
+            somar(
+                c,
+                Vetor3D::novo(o.centro.x - o.raio, o.centro.y - o.raio, o.centro.z),
+            );
+            somar(
+                c,
+                Vetor3D::novo(o.centro.x + o.raio, o.centro.y + o.raio, o.centro.z),
+            );
+        }
+        Forma2D::Texto(t) => envolver_texto(t, c),
+        Forma2D::DefinicaoAtributo(d) => envolver_texto(&d.texto, c),
+        Forma2D::Insercao(i) => somar(c, i.posicao),
+        Forma2D::TextoMultilinha(t) => envolver_texto_multilinha(t, c),
+        Forma2D::Hachura(h) => envolver_hachura(h, c),
+        Forma2D::Ponto(p) => somar(c, p.posicao),
+        Forma2D::Solido(s) => {
+            for canto in s.cantos {
+                somar(c, canto);
+            }
+        }
+        Forma2D::Cota(k) => {
+            // Sem o bloco, só os pontos que existem para o tipo.
+            somar(c, k.ponto_texto);
+            match k.tipo {
+                TipoCota::Linear | TipoCota::Alinhada => {
+                    somar(c, k.ponto_definicao);
+                    somar(c, k.ponto13);
+                    somar(c, k.ponto14);
+                }
+                TipoCota::Diametro | TipoCota::Raio => {
+                    somar(c, k.ponto_definicao);
+                    somar(c, k.ponto15);
+                }
+                TipoCota::Angular2Linhas | TipoCota::Angular3Pontos => {
+                    somar(c, k.ponto_definicao);
+                    somar(c, k.ponto13);
+                    somar(c, k.ponto14);
+                    somar(c, k.ponto15);
+                }
+                TipoCota::Ordenada => {
+                    somar(c, k.ponto13);
+                    somar(c, k.ponto14);
+                }
+            }
+        }
+        Forma2D::Janela(j) => {
+            somar(
+                c,
+                Vetor3D::novo(
+                    j.centro.x - j.largura / 2.0,
+                    j.centro.y - j.altura / 2.0,
+                    j.centro.z,
+                ),
+            );
+            somar(
+                c,
+                Vetor3D::novo(
+                    j.centro.x + j.largura / 2.0,
+                    j.centro.y + j.altura / 2.0,
+                    j.centro.z,
+                ),
+            );
+        }
+        Forma2D::Guardada { .. } => {}
+    }
+    caixa
+}
+
+struct Medidor<'a> {
+    documento: &'a Documento2D,
+    /// Nome do bloco (minúsculas) -> posição em `documento.blocos` (o primeiro de cada nome).
+    blocos: HashMap<String, usize>,
+}
+
+impl Medidor<'_> {
+    fn bloco(&self, nome: &str) -> Option<&Bloco> {
+        self.blocos
+            .get(&nome.to_lowercase())
+            .map(|&i| &self.documento.blocos[i])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lista(
+        &self,
+        entidades: &[Entidade2D],
+        base: Vetor3D,
+        posicao: Vetor3D,
+        escala: Vetor3D,
+        rotacao: f64,
+        caixa: &mut Option<Caixa>,
+        nivel: u32,
+    ) {
+        let (s, c) = rotacao.to_radians().sin_cos();
+        for e in entidades {
+            let mut local: Option<Caixa> = None;
+            match &e.forma {
+                Forma2D::Cota(cota)
+                    if nivel < NIVEL_MAXIMO && self.bloco(&cota.nome_bloco).is_some() =>
+                {
+                    // O bloco da cota já está nas coordenadas do desenho.
+                    if let Some(b) = self.bloco(&cota.nome_bloco) {
+                        self.lista(
+                            &b.entidades,
+                            b.ponto_base,
+                            b.ponto_base,
+                            Vetor3D::novo(1.0, 1.0, 1.0),
+                            0.0,
+                            &mut local,
+                            nivel + 1,
+                        );
+                    }
+                    if local.is_none() {
+                        local = envolver_entidade(e);
+                    }
+                }
+                Forma2D::Insercao(i) if nivel < NIVEL_MAXIMO => {
+                    if let Some(b) = self.bloco(&i.nome_bloco) {
+                        self.lista(
+                            &b.entidades,
+                            b.ponto_base,
+                            i.posicao,
+                            i.escala,
+                            i.rotacao,
+                            &mut local,
+                            nivel + 1,
+                        );
+                    }
+                    for a in &i.atributos {
+                        envolver_texto(&a.texto, &mut local);
+                    }
+                    if local.is_none() {
+                        somar(&mut local, i.posicao);
+                    }
+                }
+                _ => local = envolver_entidade(e),
+            }
+            let Some(local) = local else { continue };
+            // Leva os 4 cantos do retângulo local para fora (escala, giro, posição).
+            for k in 0..4 {
+                let x = if k == 0 || k == 3 {
+                    local.min.x
+                } else {
+                    local.max.x
+                };
+                let y = if k == 0 || k == 1 {
+                    local.min.y
+                } else {
+                    local.max.y
+                };
+                let px = (x - base.x) * escala.x;
+                let py = (y - base.y) * escala.y;
+                somar(
+                    caixa,
+                    Vetor3D::novo(
+                        posicao.x + px * c - py * s,
+                        posicao.y + px * s + py * c,
+                        posicao.z + local.min.z,
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Retângulo envolvente do modelo, com os blocos inseridos. `None` se está vazio.
+pub fn limites(documento: &Documento2D) -> Option<Caixa> {
+    let mut blocos = HashMap::new();
+    for (i, b) in documento.blocos.iter().enumerate() {
+        blocos.entry(b.nome.to_lowercase()).or_insert(i);
+    }
+    let medidor = Medidor { documento, blocos };
+    let origem = Vetor3D::default();
+    let mut caixa = None;
+    medidor.lista(
+        &documento.modelo,
+        origem,
+        origem,
+        Vetor3D::novo(1.0, 1.0, 1.0),
+        0.0,
+        &mut caixa,
+        0,
+    );
+    caixa
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn linhas_do_texto_como_o_pascal() {
+        assert_eq!(linhas_do_texto(""), Vec::<&str>::new());
+        assert_eq!(linhas_do_texto("a\nb\n"), vec!["a", "b"]);
+        assert_eq!(linhas_do_texto("a\r\n\r\nb"), vec!["a", "", "b"]);
+        assert_eq!(linhas_do_texto("\n"), vec![""]);
+    }
+
+    #[test]
+    fn dimlfac_zero_ou_negativo_vale_um() {
+        let mut doc = Documento2D::novo();
+        let mut cota = Cota::default();
+        assert_eq!(fator_de_escala_linear(&doc, &cota), 1.0);
+        doc.estilo_cota_mut("Standard").unwrap().definir(144, "-2");
+        assert_eq!(fator_de_escala_linear(&doc, &cota), 1.0);
+        doc.estilo_cota_mut("Standard").unwrap().definir(144, "2");
+        assert_eq!(fator_de_escala_linear(&doc, &cota), 2.0);
+        cota.ajustar(144, "0.5");
+        assert_eq!(fator_de_escala_linear(&doc, &cota), 0.5);
+        cota.ajustar(144, "0");
+        assert_eq!(fator_de_escala_linear(&doc, &cota), 1.0);
+    }
+}

@@ -1,0 +1,404 @@
+//! Conferência do documento antes de gravar: ajusta o que o AutoCAD recusaria (camada, tipo de
+//! linha, estilo ou bloco que não existe, nome de folha repetido) e refaz o que depende dos
+//! ganchos das etapas seguintes (desenho das cotas, blocos de seta). Trabalha numa cópia do
+//! documento, então o documento do chamador nunca muda; cada ajuste vira um aviso.
+
+use modelo::Id;
+
+use super::Avisos;
+use crate::documento::{
+    Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, Janela,
+    TipoCota, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
+};
+
+/// Uma lista de entidades do documento.
+#[derive(Clone, Copy)]
+enum Lista {
+    Modelo,
+    Bloco(usize),
+    Folha(usize),
+}
+
+fn lista_mut(d: &mut Documento2D, l: Lista) -> &mut Vec<Entidade2D> {
+    match l {
+        Lista::Modelo => &mut d.modelo,
+        Lista::Bloco(k) => &mut d.blocos[k].entidades,
+        Lista::Folha(k) => &mut d.folhas[k].entidades,
+    }
+}
+
+struct Conferencia<'a> {
+    ganchos: &'a dyn Ganchos,
+    avisos: &'a mut Avisos,
+    avisou_rgb: bool,
+}
+
+/// Confere e ajusta o documento (uma cópia). Devolve o índice da folha ativa: se não há folha,
+/// cria a `Layout1` vazia. Folha com entidades e sem a janela 1 ganha uma (só na gravação).
+pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut Avisos) -> usize {
+    let mut c = Conferencia {
+        ganchos,
+        avisos,
+        avisou_rgb: false,
+    };
+    c.atualizar_cotas(d);
+    c.conferir_setas(d);
+    c.conferir_lista(d, Lista::Modelo, "no modelo");
+    c.conferir_folhas(d);
+    // Por índice: a cota sem bloco pode ganhar um bloco novo no fim da lista.
+    let mut k = 0;
+    while k < d.blocos.len() {
+        let onde = format!("no bloco {}", d.blocos[k].nome);
+        c.conferir_lista(d, Lista::Bloco(k), &onde);
+        k += 1;
+    }
+    for k in 0..d.camadas.len() {
+        let tipo = d.camadas[k].tipo_linha.clone();
+        if tipo.is_empty() || d.tipo_linha(&tipo).is_none() {
+            if !tipo.is_empty() {
+                let nome = d.camadas[k].nome.clone();
+                c.avisos.avisar(format!(
+                    "Camada {nome}: tipo de linha {tipo} não existe; usado Continuous."
+                ));
+            }
+            d.camadas[k].tipo_linha = "Continuous".to_owned();
+        }
+        if !(1..=255).contains(&d.camadas[k].cor) {
+            d.camadas[k].cor = 7;
+        }
+    }
+    if d.camada("0").is_none() {
+        d.camadas.insert(0, Camada::nova("0"));
+    }
+    if d.estilo_texto("Standard").is_none() {
+        d.estilos_texto.insert(0, EstiloTexto::novo("Standard"));
+    }
+    if d.tipo_linha("Continuous").is_none() {
+        d.tipos_linha.insert(0, TipoLinha::novo("Continuous"));
+    }
+    preparar_folhas(d)
+}
+
+impl Conferencia<'_> {
+    /// Cota mudada pela API do documento: o bloco `*D` é refeito antes de gravar. Cota lida e
+    /// não mudada não é tocada (a ida e volta continua igual byte a byte).
+    fn atualizar_cotas(&mut self, d: &mut Documento2D) {
+        let mut fila: Vec<(Id<Entidade2D>, TipoCota, String)> = Vec::new();
+        let mut juntar = |lista: &[Entidade2D]| {
+            for e in lista {
+                if let Forma2D::Cota(c) = &e.forma
+                    && c.desatualizada
+                {
+                    fila.push((e.id, c.tipo, c.nome_bloco.clone()));
+                }
+            }
+        };
+        juntar(&d.modelo);
+        for f in &d.folhas {
+            juntar(&f.entidades);
+        }
+        for b in &d.blocos {
+            juntar(&b.entidades);
+        }
+        for (id, tipo, bloco) in fila {
+            if let Some(c) = achar_cota(d, id) {
+                c.desatualizada = false;
+            }
+            if !self.ganchos.redesenha_cotas() {
+                self.avisos.avisar(
+                    "Cota mudou e não foi redesenhada: o programa está sem a rotina de redesenho \
+                     (etapa 2 do CAD 2D); o desenho dela ficou o antigo.",
+                );
+            } else if self.ganchos.redesenhar_cota(d, id) {
+                // refeita
+            } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
+                self.avisos.avisar(
+                    "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho dela \
+                     ficou o antigo.",
+                );
+            } else {
+                self.avisos.avisar(format!(
+                    "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser gerado; \
+                     o desenho dela ficou o antigo."
+                ));
+            }
+        }
+    }
+
+    /// Blocos de seta do estilo e dos ajustes das cotas: cria a seta do AutoCAD que falta (gancho
+    /// da etapa 2); bloco do usuário que não existe sai da lista (fica a seta cheia), com aviso.
+    fn conferir_setas(&mut self, d: &mut Documento2D) {
+        for k in 0..d.estilos_cota.len() {
+            for cod in 341..=344 {
+                let Some(v) = d.estilos_cota[k].valor(cod).map(str::to_owned) else {
+                    continue;
+                };
+                if !self.ganchos.garantir_bloco_de_seta(d, &v) {
+                    let nome = d.estilos_cota[k].nome.clone();
+                    self.avisos.avisar(format!(
+                        "Estilo de cota {nome}: bloco de seta {v} não existe; usada a seta cheia."
+                    ));
+                    d.estilos_cota[k].remover(cod);
+                }
+            }
+        }
+        self.conferir_cotas_de(d, Lista::Modelo);
+        let mut k = 0;
+        while k < d.blocos.len() {
+            self.conferir_cotas_de(d, Lista::Bloco(k));
+            k += 1;
+        }
+    }
+
+    fn conferir_cotas_de(&mut self, d: &mut Documento2D, l: Lista) {
+        for k in 0..lista_mut(d, l).len() {
+            for cod in 341..=344 {
+                let v = match &lista_mut(d, l)[k].forma {
+                    Forma2D::Cota(c) => c.ajuste(cod).map(str::to_owned),
+                    _ => None,
+                };
+                let Some(v) = v else { continue };
+                if !self.ganchos.garantir_bloco_de_seta(d, &v) {
+                    self.avisos.avisar(format!(
+                        "Bloco de seta {v} não existe; a cota ficou com a seta do estilo."
+                    ));
+                    if let Forma2D::Cota(c) = &mut lista_mut(d, l)[k].forma {
+                        c.remover_ajuste(cod);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nomes das folhas: sem repetição, sem vazio e sem "Model" (o AutoCAD recusa). Janela do
+    /// papel só existe numa folha: fora dela não é gravada.
+    fn conferir_folhas(&mut self, d: &mut Documento2D) {
+        self.tirar_janelas(d, Lista::Modelo, "no modelo");
+        for k in 0..d.blocos.len() {
+            let onde = format!("no bloco {}", d.blocos[k].nome);
+            self.tirar_janelas(d, Lista::Bloco(k), &onde);
+        }
+        let mut nomes: Vec<String> = vec!["model".to_owned()];
+        for k in 0..d.folhas.len() {
+            let atual = d.folhas[k].nome.clone();
+            if atual.trim().is_empty() || nomes.contains(&atual.to_lowercase()) {
+                let mut n2 = k + 1;
+                let novo = loop {
+                    let candidato = format!("Layout{n2}");
+                    n2 += 1;
+                    if !nomes.contains(&candidato.to_lowercase()) {
+                        break candidato;
+                    }
+                };
+                self.avisos.avisar(format!(
+                    "Folha com nome vazio ou repetido (\"{atual}\") gravada como {novo}."
+                ));
+                d.folhas[k].nome = novo;
+            }
+            nomes.push(d.folhas[k].nome.to_lowercase());
+            let onde = format!("na folha {}", d.folhas[k].nome);
+            self.conferir_lista(d, Lista::Folha(k), &onde);
+        }
+    }
+
+    fn tirar_janelas(&mut self, d: &mut Documento2D, l: Lista, onde: &str) {
+        let mut q = lista_mut(d, l).len();
+        while q > 0 {
+            q -= 1;
+            if matches!(lista_mut(d, l)[q].forma, Forma2D::Janela(_)) {
+                self.avisos.avisar(format!(
+                    "Janela do papel {onde} não gravada: janela só existe numa folha."
+                ));
+                let lista = lista_mut(d, l);
+                let id = lista[q].id;
+                soltar_ligacoes(lista, id);
+                lista.remove(q);
+            }
+        }
+    }
+
+    /// Ajusta o que o AutoCAD recusaria: camada, tipo de linha, estilo ou bloco inexistente.
+    fn conferir_lista(&mut self, d: &mut Documento2D, l: Lista, onde: &str) {
+        let mut k = lista_mut(d, l).len();
+        while k > 0 {
+            k -= 1;
+            let id = lista_mut(d, l)[k].id;
+            if let Forma2D::Cota(c) = &lista_mut(d, l)[k].forma {
+                let estilo = c.estilo.clone();
+                let bloco = c.nome_bloco.clone();
+                // O Standard só entra no arquivo se uma cota precisa dele: o documento lido de um
+                // DXF sem o Standard é gravado sem ele (o documento novo já nasce com o Standard).
+                if d.estilo_cota(&estilo).is_none() {
+                    if !estilo.eq_ignore_ascii_case("Standard") {
+                        self.avisos.avisar(format!(
+                            "Estilo de cota {estilo} não existe; usado Standard."
+                        ));
+                    }
+                    if let Forma2D::Cota(c) = &mut lista_mut(d, l)[k].forma {
+                        c.estilo = "Standard".to_owned();
+                    }
+                    if d.estilo_cota("Standard").is_none() {
+                        d.estilos_cota.insert(0, EstiloCota::novo("Standard"));
+                    }
+                }
+                if d.bloco(&bloco).is_none() && !self.ganchos.gerar_bloco_cota(d, id) {
+                    self.avisos.avisar(format!(
+                        "Cota sem o bloco do desenho {onde} não gravada (só a linear e a alinhada \
+                         são redesenhadas pelo programa)."
+                    ));
+                    lista_mut(d, l).remove(k);
+                    continue;
+                }
+            }
+            let bloco_da_insercao = match &lista_mut(d, l)[k].forma {
+                Forma2D::Insercao(i) => Some(i.nome_bloco.clone()),
+                _ => None,
+            };
+            if let Some(nome) = bloco_da_insercao
+                && d.bloco(&nome).is_none()
+            {
+                self.avisos.avisar(format!(
+                    "Inserção do bloco {nome} {onde} não gravada: o bloco não existe."
+                ));
+                let lista = lista_mut(d, l);
+                soltar_ligacoes(lista, id);
+                lista.remove(k);
+                continue;
+            }
+            self.conferir_comuns(d, l, k);
+        }
+    }
+
+    fn conferir_comuns(&mut self, d: &mut Documento2D, l: Lista, k: usize) {
+        if lista_mut(d, l)[k].comuns.camada.trim().is_empty() {
+            lista_mut(d, l)[k].comuns.camada = "0".to_owned();
+        }
+        let camada = lista_mut(d, l)[k].comuns.camada.clone();
+        if d.camada(&camada).is_none() {
+            d.garantir_camada(&camada);
+            self.avisos.avisar(format!(
+                "Camada {camada} criada porque era usada e não existia."
+            ));
+        }
+        let tipo = lista_mut(d, l)[k].comuns.tipo_linha.clone();
+        if !tipo.is_empty()
+            && !tipo.eq_ignore_ascii_case("ByBlock")
+            && d.tipo_linha(&tipo).is_none()
+        {
+            self.avisos.avisar(format!(
+                "Tipo de linha {tipo} não existe; a entidade passou a usar o da camada."
+            ));
+            lista_mut(d, l)[k].comuns.tipo_linha.clear();
+        }
+        if lista_mut(d, l)[k].comuns.cor_rgb.is_some() && !self.avisou_rgb {
+            self.avisos.avisar(
+                "Cor RGB gravada como a cor ACI mais próxima (o DXF R2000 não tem cor verdadeira).",
+            );
+            self.avisou_rgb = true;
+        }
+        // Estilo de texto que não existe vira o Standard.
+        let estilo = match &lista_mut(d, l)[k].forma {
+            Forma2D::Texto(t) => Some(t.estilo.clone()),
+            Forma2D::DefinicaoAtributo(a) => Some(a.texto.estilo.clone()),
+            Forma2D::TextoMultilinha(t) => Some(t.estilo.clone()),
+            _ => None,
+        };
+        if let Some(estilo) = estilo
+            && d.estilo_texto(&estilo).is_none()
+        {
+            self.avisos.avisar(format!(
+                "Estilo de texto {estilo} não existe; usado Standard."
+            ));
+            match &mut lista_mut(d, l)[k].forma {
+                Forma2D::Texto(t) => t.estilo = "Standard".to_owned(),
+                Forma2D::DefinicaoAtributo(a) => a.texto.estilo = "Standard".to_owned(),
+                Forma2D::TextoMultilinha(t) => t.estilo = "Standard".to_owned(),
+                _ => {}
+            }
+        }
+        // Atributos de inserção: camada, estilo e tipo de linha.
+        let qtd = match &lista_mut(d, l)[k].forma {
+            Forma2D::Insercao(i) => i.atributos.len(),
+            _ => 0,
+        };
+        for q in 0..qtd {
+            let (camada, estilo, tipo) = match &lista_mut(d, l)[k].forma {
+                Forma2D::Insercao(i) => (
+                    i.atributos[q].comuns.camada.clone(),
+                    i.atributos[q].texto.estilo.clone(),
+                    i.atributos[q].comuns.tipo_linha.clone(),
+                ),
+                _ => continue,
+            };
+            if d.camada(&camada).is_none() {
+                d.garantir_camada(&camada);
+            }
+            let estilo_falta = d.estilo_texto(&estilo).is_none();
+            let tipo_falta = !tipo.is_empty() && d.tipo_linha(&tipo).is_none();
+            if let Forma2D::Insercao(i) = &mut lista_mut(d, l)[k].forma {
+                if estilo_falta {
+                    i.atributos[q].texto.estilo = "Standard".to_owned();
+                }
+                if tipo_falta {
+                    i.atributos[q].comuns.tipo_linha.clear();
+                }
+            }
+        }
+    }
+}
+
+fn achar_cota(d: &mut Documento2D, id: Id<Entidade2D>) -> Option<&mut crate::documento::Cota> {
+    let listas = std::iter::once(&mut d.modelo)
+        .chain(d.folhas.iter_mut().map(|f| &mut f.entidades))
+        .chain(d.blocos.iter_mut().map(|b| &mut b.entidades));
+    for lista in listas {
+        if let Some(e) = lista.iter_mut().find(|e| e.id == id)
+            && let Forma2D::Cota(c) = &mut e.forma
+        {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// Lista de folhas a gravar. Sem folha, cria a `Layout1` vazia. Folha com entidades e sem a
+/// janela 1 ganha uma (sem ela o AutoCAD cria uma com tipo de linha inválido e o AUDIT acusa).
+/// Devolve o índice da folha ativa.
+fn preparar_folhas(d: &mut Documento2D) -> usize {
+    let ativa = if d.folhas.is_empty() {
+        let mut f = Folha::nova("Layout1");
+        f.ordem = 1;
+        d.folhas.push(f);
+        0
+    } else {
+        match d.folha_ativa {
+            Some(a) if a < d.folhas.len() => a,
+            _ => 0,
+        }
+    };
+    for f in &mut d.folhas {
+        if f.entidades.is_empty() || f.janela_da_folha().is_some() {
+            continue;
+        }
+        let (min, max) = match envolver_lista(&f.entidades) {
+            Some(c) => (c.min, c.max),
+            None => (Vetor3D::default(), Vetor3D::novo(297.0, 210.0, 0.0)),
+        };
+        let largura = ((max.x - min.x) * 1.1).max(1.0);
+        let altura = ((max.y - min.y) * 1.1).max(1.0);
+        let centro = Vetor3D::novo((min.x + max.x) / 2.0, (min.y + max.y) / 2.0, 0.0);
+        let janela = Janela {
+            numero: 1,
+            estado: 1,
+            centro,
+            largura,
+            altura,
+            centro_vista: centro,
+            altura_vista: altura,
+            ..Janela::default()
+        };
+        f.entidades
+            .insert(0, Entidade2D::nova(Forma2D::Janela(janela)));
+    }
+    ativa
+}

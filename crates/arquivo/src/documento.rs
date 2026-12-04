@@ -1511,10 +1511,16 @@ impl Documento {
     /// 1. Confere que a trava ainda é desta sessão.
     /// 2. Grava num temporário na mesma pasta e sincroniza com o disco.
     /// 3. Reabre o temporário e confere (entradas iguais, manifesto e projeto lidos iguais).
-    /// 4. Confere a trava de novo e copia o arquivo atual para `<arquivo>.bak` (por
+    /// 4. Confere que o definitivo que está no lugar é a gravação que este documento conhece
+    ///    (`id_gravacao` do manifesto; senão [`Erro::ArquivoMudouPorFora`], e o `.bak` nem é
+    ///    tocado), confere a trava de novo e copia o arquivo atual para `<arquivo>.bak` (por
     ///    temporário e `rename`).
-    /// 5. Confere a trava de novo e troca o temporário pelo definitivo com `rename` (e
-    ///    sincroniza a pasta, no Unix).
+    /// 5. Confere a trava e o definitivo mais uma vez e troca o temporário pelo definitivo com
+    ///    `rename` (e sincroniza a pasta, no Unix). Resta uma janela de microssegundos entre a
+    ///    última conferência e o `rename`. Se o `rename` devolve erro mas o definitivo já é a
+    ///    gravação nova, a gravação vale. "Salvar como" em destino que já existe não confere o
+    ///    definitivo (a escolha do usuário é substituir); a gravação sobre arquivo apagado por
+    ///    fora é feita e vem com [`Aviso::ArquivoRecriado`].
     /// 6. Inicia o arquivo de recuperação novo (só se a trava ainda é nossa).
     ///
     /// Falha em 1 a 5: o definitivo anterior fica intacto e o temporário é apagado. Falha em

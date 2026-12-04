@@ -5,10 +5,12 @@
 //! mesmo conteúdo, qualquer que seja o nome do arquivo de onde veio, é um recurso só. A
 //! tabela `recursos` do projeto guarda o hash, a extensão e o nome original.
 //!
-//! Ao abrir: só vale recurso que a tabela cita; o conteúdo precisa ter o hash do nome
-//! ([`ErroPacote::RecursoCorrompido`] se não tiver); recurso que a tabela cita e falta no
-//! arquivo não impede a abertura ([`Pacote::recursos_ausentes`], [`Aviso::RecursosAusentes`]);
-//! recurso que nenhuma linha cita é ignorado e não é regravado.
+//! Ao abrir: só vale recurso que a tabela cita; o conteúdo precisa ter o hash do nome. Quem
+//! não tem (ou não se lê até o fim) **não impede a abertura**: fica em
+//! [`Pacote::recursos_corrompidos`], não é carregado nem regravado e vira
+//! [`Aviso::RecursosCorrompidos`]. Recurso que a tabela cita e falta no arquivo também não
+//! impede a abertura ([`Pacote::recursos_ausentes`], [`Aviso::RecursosAusentes`]); recurso
+//! que nenhuma linha cita é ignorado e não é regravado. Só o JSON corrompido é erro.
 
 use modelo::{Id, Projeto, Recurso};
 use sha2::{Digest, Sha256};

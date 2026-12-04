@@ -119,15 +119,15 @@
 //! Cada recurso fica em `recursos/<hash>.<ext>`, com `hash` = SHA-256 do conteúdo em
 //! hexadecimal minúsculo ([`hash_sha256`]). [`Documento::adicionar_recurso`] calcula o hash e
 //! devolve o `modelo::Recurso` para o chamador inserir na tabela `recursos` por transação; o
-//! mesmo conteúdo é um recurso só. Ao abrir, o hash do conteúdo precisa bater com o nome
-//! ([`ErroPacote::RecursoCorrompido`]); recurso cujo conteúdo não confere, ou que não se lê
-//! até o fim (erro de CRC no ZIP), **não impede abrir**: vem como
-//! [`Aviso::RecursosCorrompidos`] (distinto de ausente), não é carregado e não é regravado.
-//! Recurso que a tabela cita e falta no arquivo também não impede abrir
-//! ([`Aviso::RecursosAusentes`]); recurso que nenhuma linha cita é ignorado e não é
-//! regravado. Só o JSON (manifesto, projeto, desenhos) corrompido continua sendo erro.
+//! mesmo conteúdo é um recurso só. Ao abrir, o hash do conteúdo é conferido contra o nome.
+//! Recurso cujo conteúdo não confere, ou que não se lê até o fim (erro de CRC no ZIP),
+//! **não impede abrir**: vem como [`Aviso::RecursosCorrompidos`] (distinto de ausente), não é
+//! carregado e não é regravado. Recurso que a tabela cita e falta no arquivo também não
+//! impede abrir ([`Aviso::RecursosAusentes`]); recurso que nenhuma linha cita é ignorado e
+//! não é regravado. Só o JSON (manifesto, projeto, desenhos) corrompido continua sendo erro.
 //! [`Documento::adicionar_recurso`] recusa o que faria o pacote passar do limite total
-//! ([`Erro::RecursoPassaDoTotal`]), em vez de aceitar e deixar nenhuma gravação mais caber. Um recurso adicionado e ainda não gravado também é guardado em
+//! ([`Erro::RecursoPassaDoTotal`]), em vez de aceitar e deixar nenhuma gravação mais caber.
+//! Um recurso adicionado e ainda não gravado também é guardado em
 //! `<recuperação>.recursos/`, e [`RecuperacaoPendente::aplicar`] o traz de volta depois de uma
 //! queda (hash conferido). Limitação: todos os recursos ficam em memória enquanto o projeto está
 //! aberto, e a gravação regrava todos (sem cópia crua do arquivo anterior).

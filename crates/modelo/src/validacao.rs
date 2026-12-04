@@ -647,8 +647,28 @@ impl Validador<'_> {
 
     fn moveis(&self) -> R {
         let d = self.d;
+        let proximo = d.meta.proximo_numero_movel;
+        if proximo == 0 {
+            return Err(Erro::ContadorDeMoveisZerado);
+        }
+        let mut numeros: HashSet<u32> = HashSet::new();
         for (id, m) in d.moveis.iter() {
             let o = IdQualquer::de(id);
+            if m.numero != 0 {
+                if m.numero >= proximo {
+                    return Err(Erro::NumeroDeMovelForaDoContador {
+                        movel: id,
+                        numero: m.numero,
+                        proximo,
+                    });
+                }
+                if !numeros.insert(m.numero) {
+                    return Err(Erro::NumeroDeMovelRepetido {
+                        movel: id,
+                        numero: m.numero,
+                    });
+                }
+            }
             referencia(d, o, "ambiente", m.ambiente)?;
             transformacao(o, "posicao", &m.posicao)?;
             if let Some(parede) = m.encostado_em {
@@ -977,6 +997,11 @@ impl Validador<'_> {
 
     fn itens_ferragem(&self) -> R {
         for (id, item) in self.d.itens_ferragem.iter() {
+            if item.pecas_por_unidade == 0 {
+                return Err(Erro::PecasPorUnidadeZero {
+                    objeto: IdQualquer::de(id),
+                });
+            }
             regra(IdQualquer::de(id), &item.regra)?;
         }
         Ok(())

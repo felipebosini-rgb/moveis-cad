@@ -6,7 +6,8 @@
       "erp": "OBRA-77",
       "marcenaria_app": "PRJ-0001"
     },
-    "versao_formato": 2
+    "versao_formato": 2,
+    "proximo_numero_movel": 4
   },
   "niveis": {
     "00000000-0000-0000-0000-000000000021": {
@@ -1507,7 +1508,8 @@
         }
       ],
       "encostado_em": "00000000-0000-0000-0000-000000000064",
-      "etiquetas": []
+      "etiquetas": [],
+      "numero": 1
     },
     "00000000-0000-0000-0000-000000000078": {
       "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -1651,7 +1653,8 @@
       "encostado_em": null,
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
-      ]
+      ],
+      "numero": 2
     },
     "00000000-0000-0000-0000-000000000082": {
       "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -1683,7 +1686,8 @@
       "receita": null,
       "ajustes": [],
       "encostado_em": "00000000-0000-0000-0000-000000000065",
-      "etiquetas": []
+      "etiquetas": [],
+      "numero": 3
     }
   },
   "chapas": {
@@ -2447,6 +2451,7 @@
       "revisao": 2,
       "tipo": "corrediça 450",
       "unidade": "un",
+      "pecas_por_unidade": 2,
       "codigos_externos": {
         "erp": "ERP-COR450",
         "marcenaria_app": "MA-COR450"
@@ -2464,6 +2469,10 @@
         "comprimento_maximo": 600.0,
         "incremento": 50.0,
         "folga_traseira": 10.0
+      },
+      "conferido_em": {
+        "data": "2026-12-04",
+        "por": "Maria"
       }
     },
     "00000000-0000-0000-0000-000000000019": {

@@ -400,6 +400,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                     }],
                     encostado_em: None,
                     etiquetas: vec![],
+                    numero: 0,
                 }
             },
         )

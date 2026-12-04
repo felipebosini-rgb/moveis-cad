@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::DonoDesenho;
 use crate::aviso::RefObjeto;
+use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
 use crate::erro::Erro;
 use crate::id::Id;
@@ -40,6 +41,7 @@ impl Projeto {
             concluida: false,
         };
         let r = f(&mut tx)?;
+        tx.apagar_conferencias_vencidas();
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
@@ -102,6 +104,50 @@ impl Tx<'_> {
         }
         self.definir(id, Some(valor));
         id
+    }
+
+    /// Insere um móvel e dá a ele o próximo número fixo do projeto
+    /// ([`Meta::proximo_numero_movel`], que só cresce): o número nunca é reaproveitado. Um
+    /// móvel que já traz número (diferente de zero) é inserido como está.
+    pub fn inserir_movel(&mut self, mut movel: Movel) -> Id<Movel> {
+        if movel.numero == 0 {
+            movel.numero = self.tirar_numero_de_movel();
+        }
+        self.inserir(movel)
+    }
+
+    /// Dá número fixo aos móveis que ainda não têm (`numero == 0`: arquivo antigo ou móvel
+    /// inserido por [`Tx::inserir`]), na ordem do ambiente, do nome do móvel e do
+    /// identificador, para o resultado ser o mesmo em qualquer máquina. Devolve quantos
+    /// numerou. Quem já tem número não muda.
+    pub fn numerar_moveis_sem_numero(&mut self) -> usize {
+        let mut sem_numero: Vec<(u32, Id<Ambiente>, String, Id<Movel>)> = self
+            .projeto
+            .moveis()
+            .iter()
+            .filter(|(_, m)| m.numero == 0)
+            .map(|(id, m)| {
+                let ordem = self.projeto.obter(m.ambiente).map_or(u32::MAX, |a| a.ordem);
+                (ordem, m.ambiente, m.nome.clone(), id)
+            })
+            .collect();
+        sem_numero.sort();
+        let total = sem_numero.len();
+        for (_, _, _, id) in sem_numero {
+            let numero = self.tirar_numero_de_movel();
+            // O móvel existe (acabou de ser lido da tabela).
+            let _ = self.alterar(id, |m| m.numero = numero);
+        }
+        total
+    }
+
+    /// Tira o próximo número de móvel do contador do projeto.
+    fn tirar_numero_de_movel(&mut self) -> u32 {
+        self.alterar_meta(|meta| {
+            let numero = meta.proximo_numero_movel.max(1);
+            meta.proximo_numero_movel = numero.saturating_add(1);
+            numero
+        })
     }
 
     /// Insere com um identificador escolhido (geração determinística, testes, colar).
@@ -337,6 +383,24 @@ impl Tx<'_> {
                 antes,
                 depois: None,
             }));
+        }
+    }
+
+    /// Apaga a conferência de todo item de ferragem cuja regra de furação mudou nesta
+    /// transação (ver [`ItemFerragem::sem_conferencia_se_regra_mudou`]).
+    fn apagar_conferencias_vencidas(&mut self) {
+        let antes: Vec<(Id<ItemFerragem>, ItemFerragem)> = self
+            .diario
+            .iter()
+            .filter_map(|a| match a {
+                Alteracao::ItensFerragem(e) => e.antes.clone().map(|antes| (e.id, antes)),
+                _ => None,
+            })
+            .collect();
+        for (id, antes) in antes {
+            if let Some(item) = self.projeto.dados.itens_ferragem.obter_mut(id) {
+                item.sem_conferencia_se_regra_mudou(&antes);
+            }
         }
     }
 

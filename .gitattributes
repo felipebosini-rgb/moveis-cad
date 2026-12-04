@@ -6,3 +6,5 @@ crates/arquivo/tests/dados/** -text
 # no Windows o Git não pode trocar \n por \r\n neles.
 crates/chapas/tests/dados/** -text
 crates/modelo/tests/dados/** -text
+# Arquivos de ouro da fabricação (CSV com CRLF, resumo, DXF): comparados byte a byte.
+crates/fabricacao/tests/dados/** -text

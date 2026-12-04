@@ -122,6 +122,24 @@ O catálogo da empresa fica fora do projeto, e o projeto copia para dentro cada 
 - **Preço não mora no projeto.** O projeto leva código e nome do material. O preço continua vindo das notas de compra
   no Marcenaria App.
 
+### Campos acrescentados depois (compatíveis com arquivos antigos)
+
+Todos têm valor padrão ao abrir e o valor padrão não é gravado, então arquivo antigo abre igual.
+
+- **`Movel::numero`.** Número fixo do móvel no projeto (1, 2, 3...), usado na numeração das peças da fábrica
+  (`C-03-12`: ambiente, móvel, peça). `0` = ainda sem número (arquivo antigo); a transação
+  `numerar_moveis_sem_numero` dá o número. Nunca é reaproveitado, nem quando o móvel é apagado.
+- **`Meta::proximo_numero_movel`.** Contador que dá o número ao móvel novo. Só cresce. Padrão `1`. A validação exige
+  `>= 1` e maior que o número de todo móvel.
+- **`ItemFerragem::conferido_em`.** Quem conferiu as medidas da regra de furação do item e quando (padrão: ninguém). Sem
+  conferência, a verificação `FB009` do pacote `fabricacao` bloqueia só as saídas de usinagem (DXF...), não a lista
+  nem o orçamento. Mudar qualquer medida da regra apaga a conferência.
+- **`ItemFerragem::pecas_por_unidade`.** Quantas ferragens aplicadas formam **um kit indivisível** de compra (2 para a
+  corrediça vendida em "par"; padrão `1`). Não serve para pacote ou caixa de venda (isso é preço unitário e embalagem,
+  assunto do Marcenaria App). A lista de compras arredonda **por ambiente**:
+  `ceil(aplicadas / pecas_por_unidade)`, porque um kit não se divide entre ambientes. Zero é recusado na validação
+  (`PecasPorUnidadeZero`).
+
 ## Desfazer e refazer
 
 Toda alteração do modelo passa por uma transação, que anota o estado de cada objeto antes e depois. Desfazer é aplicar

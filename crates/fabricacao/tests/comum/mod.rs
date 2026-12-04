@@ -1,0 +1,387 @@
+//! Projeto de exemplo dos testes de integração (os testes internos têm a própria cena em
+//! `src/testes_comuns.rs`, que não é visível daqui).
+#![allow(dead_code)]
+
+use modelo::{
+    Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,
+    Movel, Origem, OrigemUsinagem, Papel, Projeto, RegraFuracao, TipoMaterial, Transformacao, Tx,
+    Usinagem, Uuid, Veio,
+};
+
+pub fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).expect("medida de teste")
+}
+
+fn chapa_mat(nome: &str, esp: f64) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: nome.to_uppercase().replace(' ', "-"),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: mm(esp),
+            comprimento: mm(2750.0),
+            largura: mm(1850.0),
+            tem_veio: false,
+            refilo: mm(10.0),
+        },
+        cor: None,
+        textura: None,
+    }
+}
+
+fn fita_mat(nome: &str, esp: f64) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: nome.to_uppercase().replace(' ', "-"),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: mm(22.0),
+            espessura: mm(esp),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+    }
+}
+
+fn item(nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: tipo.into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: Some(Conferencia {
+            data: "2026-01-02".into(),
+            por: "Teste".into(),
+        }),
+    }
+}
+
+pub struct Exemplo {
+    pub projeto: Projeto,
+    pub mdf18: Id<Material>,
+    pub fita1: Id<Material>,
+    pub cozinha: Id<Ambiente>,
+    pub balcao: Id<Movel>,
+}
+
+fn movel(ambiente: Id<Ambiente>, nome: &str) -> Movel {
+    Movel {
+        ambiente,
+        nome: nome.into(),
+        posicao: Transformacao::identidade(),
+        receita: None,
+        ajustes: vec![],
+        encostado_em: None,
+        etiquetas: vec![],
+        numero: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chapa(
+    movel: Id<Movel>,
+    papel: Papel,
+    nome: &str,
+    (comp, larg, esp): (f64, f64, f64),
+    material: Id<Material>,
+    veio: Veio,
+    fitas: Fitas,
+    usinagens: Vec<Usinagem>,
+) -> Chapa {
+    Chapa {
+        movel,
+        nome: Some(nome.into()),
+        origem: Origem::Manual,
+        papel,
+        comprimento: mm(comp),
+        largura: mm(larg),
+        espessura: mm(esp),
+        material,
+        veio,
+        fitas,
+        usinagens,
+        posicao: Transformacao::identidade(),
+        etiquetas: vec![],
+    }
+}
+
+fn furo(x: f64, y: f64, d: f64, p: f64) -> Usinagem {
+    Usinagem::Furo {
+        face: modelo::Face::Principal,
+        x: mm(x),
+        y: mm(y),
+        diametro: mm(d),
+        profundidade: mm(p),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+fn so(
+    c1: Option<Id<Material>>,
+    c2: Option<Id<Material>>,
+    l1: Option<Id<Material>>,
+    l2: Option<Id<Material>>,
+) -> Fitas {
+    Fitas { c1, c2, l1, l2 }
+}
+
+/// Dois ambientes (Cozinha, Quarto), três móveis numerados (1, 2 e 3), fitas em bordas
+/// diferentes, duas prateleiras iguais, ferragens e usinagens.
+pub fn exemplo() -> Exemplo {
+    let mut p = Projeto::novo("Casa dos Silva");
+    let (ids, _) = p
+        .transacao("exemplo", |tx| {
+            let mdf18 = tx.inserir(chapa_mat("MDF Branco 18", 18.0));
+            let mdf15 = tx.inserir(chapa_mat("MDF Branco 15", 15.0));
+            let fita1 = tx.inserir(fita_mat("Fita Branca 1", 1.0));
+            let fita045 = tx.inserir(fita_mat("Fita Branca 045", 0.45));
+            let fita_car = tx.inserir(fita_mat("Fita Carvalho 1", 1.0));
+            let mdf_car = tx.inserir(chapa_mat("MDF Carvalho 18", 18.0));
+            let minifix = tx.inserir(item(
+                "Minifix",
+                "MINIFIX",
+                "minifix",
+                RegraFuracao::minifix(),
+            ));
+            let dobradica = tx.inserir(item(
+                "Dobradiça caneco 35",
+                "DOB-35",
+                "dobradica",
+                RegraFuracao::dobradica_caneco(),
+            ));
+            let puxador = tx.inserir(item(
+                "Puxador barra",
+                "PUX-BARRA",
+                "puxador",
+                RegraFuracao::puxador(),
+            ));
+            // Corrediça vendida em par: 2 aplicadas (uma por lado) = 1 unidade de compra.
+            let corredica = tx.inserir(ItemFerragem {
+                unidade: "par".into(),
+                pecas_por_unidade: 2,
+                ..item(
+                    "Corrediça telescópica",
+                    "COR-TEL",
+                    "corredica",
+                    RegraFuracao::corredica_telescopica(),
+                )
+            });
+
+            let cozinha = tx.inserir(Ambiente {
+                nivel: None,
+                nome: "Cozinha".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let quarto = tx.inserir(Ambiente {
+                nivel: None,
+                nome: "Quarto".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            let balcao = tx.inserir_movel(movel(cozinha, "Balcão"));
+            let aereo = tx.inserir_movel(movel(cozinha, "Aéreo"));
+            let comoda = tx.inserir_movel(movel(quarto, "Cômoda"));
+
+            // Identificadores fixos e chapas afastadas uma da outra: o exemplo é o mesmo em
+            // qualquer execução e não dispara a verificação de chapas que se atravessam.
+            let mut seq = 0u128;
+            let mut ins = |tx: &mut Tx<'_>, mut c: Chapa| -> Id<Chapa> {
+                seq += 1;
+                c.posicao = Transformacao::translacao(seq as f64 * 1000.0, 0.0, 0.0);
+                let id = Id::de_uuid(Uuid::from_u128(seq));
+                tx.inserir_com_id(id, c).expect("inserir chapa");
+                id
+            };
+            let ind = Veio::Indiferente;
+            // Balcão (1)
+            let lat_e = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::LateralEsquerda,
+                    "Lateral esquerda",
+                    (720.0, 560.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, None, None),
+                    vec![furo(37.0, 37.0, 8.0, 12.0)],
+                ),
+            );
+            let _lat_d = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::LateralDireita,
+                    "Lateral direita",
+                    (720.0, 560.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, None, None),
+                    vec![furo(37.0, 523.0, 8.0, 12.0)],
+                ),
+            );
+            let base = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::Base,
+                    "Base",
+                    (564.0, 560.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, Some(fita1), Some(fita045)),
+                    vec![],
+                ),
+            );
+            let _pr1 = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::PrateleiraFixa,
+                    "Prateleira",
+                    (564.0, 540.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, None, None),
+                    vec![furo(50.0, 50.0, 5.0, 10.0)],
+                ),
+            );
+            let _pr2 = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::PrateleiraFixa,
+                    "Prateleira",
+                    (564.0, 540.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, None, None),
+                    vec![furo(50.0, 50.0, 5.0, 10.0)],
+                ),
+            );
+            let _fundo = ins(
+                tx,
+                chapa(
+                    balcao,
+                    Papel::Fundo,
+                    "Fundo",
+                    (700.0, 540.0, 15.0),
+                    mdf15,
+                    ind,
+                    so(None, None, None, None),
+                    vec![],
+                ),
+            );
+            // Aéreo (2)
+            let lat_a = ins(
+                tx,
+                chapa(
+                    aereo,
+                    Papel::LateralEsquerda,
+                    "Lateral",
+                    (400.0, 300.0, 18.0),
+                    mdf18,
+                    ind,
+                    so(Some(fita1), None, None, None),
+                    vec![],
+                ),
+            );
+            let porta = ins(
+                tx,
+                chapa(
+                    aereo,
+                    Papel::Porta,
+                    "Porta",
+                    (600.0, 400.0, 18.0),
+                    mdf_car,
+                    Veio::Comprimento,
+                    so(
+                        Some(fita_car),
+                        Some(fita_car),
+                        Some(fita_car),
+                        Some(fita_car),
+                    ),
+                    vec![furo(100.0, 40.0, 35.0, 12.0)],
+                ),
+            );
+            // Cômoda (3), no Quarto
+            let tampo = ins(
+                tx,
+                chapa(
+                    comoda,
+                    Papel::Tampo,
+                    "Tampo",
+                    (900.0, 450.0, 18.0),
+                    mdf_car,
+                    Veio::Largura,
+                    so(
+                        Some(fita_car),
+                        Some(fita_car),
+                        Some(fita_car),
+                        Some(fita_car),
+                    ),
+                    vec![],
+                ),
+            );
+            let frente = ins(
+                tx,
+                chapa(
+                    comoda,
+                    Papel::FrenteGaveta,
+                    "Frente; gaveta \"grande\"",
+                    (880.0, 200.0, 18.0),
+                    mdf_car,
+                    Veio::Comprimento,
+                    so(Some(fita045), Some(fita045), Some(fita045), Some(fita045)),
+                    vec![],
+                ),
+            );
+
+            let ferr = |movel, item, chapas: Vec<Id<Chapa>>| FerragemAplicada {
+                movel,
+                item,
+                origem: Origem::Manual,
+                chapas,
+                posicao: mm(100.0),
+                afastamento: None,
+                comprimento_nominal: None,
+                etiquetas: vec![],
+            };
+            for _ in 0..4 {
+                tx.inserir(ferr(balcao, minifix, vec![lat_e, base]));
+            }
+            for _ in 0..2 {
+                tx.inserir(ferr(aereo, dobradica, vec![lat_a, porta]));
+            }
+            tx.inserir(ferr(comoda, puxador, vec![frente]));
+            // Duas gavetas na cômoda, com corrediças de comprimentos nominais diferentes:
+            // 350 mm (1 par) e 450 mm (2 pares).
+            for nominal in [350.0, 350.0, 450.0, 450.0, 450.0, 450.0] {
+                tx.inserir(FerragemAplicada {
+                    comprimento_nominal: Some(mm(nominal)),
+                    ..ferr(comoda, corredica, vec![frente, tampo])
+                });
+            }
+            Ok((mdf18, fita1, cozinha, balcao))
+        })
+        .expect("montar exemplo");
+    Exemplo {
+        projeto: p,
+        mdf18: ids.0,
+        fita1: ids.1,
+        cozinha: ids.2,
+        balcao: ids.3,
+    }
+}

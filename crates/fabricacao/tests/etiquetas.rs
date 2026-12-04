@@ -6,12 +6,12 @@ mod comum;
 use std::collections::BTreeSet;
 
 use comum::leitor_pdf::{Lido, ler};
-use fabricacao::para_testes::etiquetas_pdf;
+use fabricacao::para_testes::{etiquetas_pdf, tentar_etiquetas_pdf};
 use fabricacao::perfil::FormatoEtiqueta;
 use fabricacao::{
     FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, pecas_do_projeto, perfis_de_fabrica,
 };
-use modelo::{Face, Id, Material, Medida, OrigemUsinagem, Usinagem, Uuid, Veio};
+use modelo::{Face, Id, Material, Medida, OrigemUsinagem, Ponto2, Usinagem, Uuid, Veio};
 
 const DATA: &str = "2026-12-04";
 
@@ -367,4 +367,698 @@ fn formato_invalido_e_recusado_pela_validacao() {
     };
     assert!(p.validar().iter().any(|e| e.campo == "etiquetas.formato"));
     assert!(exportar(&comum::exemplo().projeto, &p, DATA, &BTreeSet::new()).is_err());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Leitura do desenho: as coordenadas do PDF, conferidas contra o retângulo do croqui. Etiqueta em
+// rolo: a página é a etiqueta (origem embaixo à esquerda, em pontos).
+// ---------------------------------------------------------------------------------------------
+
+const PT: f64 = 72.0 / 25.4;
+
+/// Tabela oficial do Code 128 (ISO/IEC 15417), escrita à parte do código: larguras de
+/// barra/espaço alternadas de cada valor 0..106 (o 106 é a parada, com 7 larguras).
+const TABELA_CODE128: [&str; 107] = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212",
+    "221213", "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221",
+    "223211", "221132", "221231", "213212", "223112", "312131", "311222", "321122", "321221",
+    "312212", "322112", "322211", "212123", "212321", "232121", "111323", "131123", "131321",
+    "112313", "132113", "132311", "211313", "231113", "231311", "112133", "112331", "132131",
+    "113123", "113321", "133121", "313121", "211331", "231131", "213113", "213311", "213131",
+    "311123", "311321", "331121", "312113", "312311", "332111", "314111", "221411", "431111",
+    "111224", "111422", "121124", "121421", "141122", "141221", "112214", "112412", "122114",
+    "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111", "111242",
+    "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141",
+    "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311",
+    "113141", "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+];
+
+#[derive(Clone, Copy, Debug)]
+struct Retangulo {
+    x: f64,
+    y: f64,
+    largura: f64,
+    altura: f64,
+}
+
+#[derive(Debug, Default)]
+struct Desenho {
+    /// Retângulos só de contorno (o croqui; a moldura fica desligada).
+    contornos: Vec<Retangulo>,
+    /// Retângulos cheios (as barras do código).
+    barras: Vec<Retangulo>,
+    /// Linhas `m l S`: (largura do traço, x1, y1, x2, y2).
+    tracos: Vec<(f64, f64, f64, f64, f64)>,
+    /// Círculos: (centro x, centro y, cheio).
+    circulos: Vec<(f64, f64, bool)>,
+    /// Pontas de seta (polígonos cheios).
+    pontas: usize,
+    /// Textos: (x, y, corpo, texto em WinAnsi lido como Latin-1).
+    textos: Vec<(f64, f64, f64, String)>,
+}
+
+fn numeros(s: &str) -> Vec<f64> {
+    s.split_whitespace()
+        .filter_map(|t| t.parse::<f64>().ok())
+        .collect()
+}
+
+fn desenho(bytes: &[u8], pagina: usize) -> Desenho {
+    // Latin-1: o conteúdo guarda WinAnsi, que coincide com Latin-1 de 0xA0 a 0xFF.
+    let conteudo: String = lido(bytes).conteudos[pagina]
+        .iter()
+        .map(|b| char::from(*b))
+        .collect();
+    let mut d = Desenho::default();
+    let mut largura = 0.0;
+    for linha in conteudo.lines() {
+        if let Some(resto) = linha.strip_prefix("BT /") {
+            let (cabeca, corpo) = resto.split_once(" (").expect("texto");
+            let n = numeros(cabeca);
+            let texto = corpo.strip_suffix(") Tj ET").expect("fim do texto");
+            d.textos.push((n[1], n[2], n[0], texto.to_owned()));
+        } else if let Some(v) = linha.strip_suffix(" w") {
+            largura = v.parse().expect("largura do traço");
+        } else if let Some(v) = linha.strip_suffix(" re f") {
+            let n = numeros(v);
+            d.barras.push(Retangulo {
+                x: n[0],
+                y: n[1],
+                largura: n[2],
+                altura: n[3],
+            });
+        } else if let Some(v) = linha.strip_suffix(" re S") {
+            let n = numeros(v);
+            d.contornos.push(Retangulo {
+                x: n[0],
+                y: n[1],
+                largura: n[2],
+                altura: n[3],
+            });
+        } else if let Some(v) = linha.strip_suffix(" l S") {
+            let n = numeros(&v.replace(" m ", " "));
+            d.tracos.push((largura, n[0], n[1], n[2], n[3]));
+        } else if linha.ends_with(" l f") {
+            d.pontas += 1;
+        } else if linha.contains(" c ") {
+            // m (cx + r, cy), 4 curvas; a segunda termina em (cx - r, cy).
+            let n = numeros(&linha.replace(['m', 'c', 'S', 'f'], " "));
+            d.circulos
+                .push(((n[0] + n[12]) / 2.0, n[1], linha.ends_with('f')));
+        }
+    }
+    d
+}
+
+impl Desenho {
+    fn croqui(&self) -> Retangulo {
+        assert_eq!(self.contornos.len(), 1, "{self:?}");
+        self.contornos[0]
+    }
+
+    fn tem_texto(&self, texto: &str) -> bool {
+        self.textos.iter().any(|t| t.3 == texto)
+    }
+
+    fn texto_que_comeca_com(&self, prefixo: &str) -> Option<&(f64, f64, f64, String)> {
+        self.textos.iter().find(|t| t.3.starts_with(prefixo))
+    }
+}
+
+fn perto(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.03
+}
+
+fn rolo(largura: f64, altura: f64) -> Perfil {
+    let mut p = perfil();
+    p.etiquetas.formato = FormatoEtiqueta::Rolo {
+        largura: mm(largura),
+        altura: mm(altura),
+    };
+    assert!(p.validar().is_empty(), "{:?}", p.validar());
+    p
+}
+
+/// Rolo grande, com folga para tudo: 100 x 60 mm.
+fn rolo_grande() -> Perfil {
+    rolo(100.0, 60.0)
+}
+
+/// Ponto da peça (mm de corte) no PDF, dado o retângulo do croqui e a peça.
+fn no_pdf(r: &Retangulo, p: &PecaFabricacao, x: f64, y: f64) -> (f64, f64) {
+    let escala = r.largura / p.comprimento_corte.mm();
+    (r.x + x * escala, r.y + y * escala)
+}
+
+#[test]
+fn croqui_c1_fica_embaixo_e_l1_a_esquerda() {
+    let mut p = peca("A-01-01", "Base");
+    p.fitas.c1 = fita();
+    p.fitas.l1 = fita();
+    let d = desenho(&gerar(&rolo_grande(), &[p], false), 0);
+    let r = d.croqui();
+    let grossos: Vec<_> = d.tracos.iter().filter(|t| t.0 > 1.0).collect();
+    assert_eq!(grossos.len(), 2, "{d:?}");
+    // C1: horizontal, na menor ordenada (embaixo), ao longo de todo o comprimento.
+    let c1 = grossos.iter().find(|t| perto(t.2, t.4)).expect("C1");
+    assert!(perto(c1.2, r.y), "C1 embaixo: {c1:?} {r:?}");
+    assert!(perto(c1.1.min(c1.3), r.x) && perto(c1.1.max(c1.3), r.x + r.largura));
+    // L1: vertical, na menor abscissa (à esquerda).
+    let l1 = grossos.iter().find(|t| perto(t.1, t.3)).expect("L1");
+    assert!(perto(l1.1, r.x), "L1 à esquerda: {l1:?} {r:?}");
+    assert!(perto(l1.2.min(l1.4), r.y) && perto(l1.2.max(l1.4), r.y + r.altura));
+}
+
+#[test]
+fn croqui_c2_fica_em_cima_e_l2_a_direita() {
+    let mut p = peca("A-01-01", "Base");
+    p.fitas.c2 = fita();
+    p.fitas.l2 = fita();
+    let d = desenho(&gerar(&rolo_grande(), &[p], false), 0);
+    let r = d.croqui();
+    let grossos: Vec<_> = d.tracos.iter().filter(|t| t.0 > 1.0).collect();
+    assert_eq!(grossos.len(), 2, "{d:?}");
+    let c2 = grossos.iter().find(|t| perto(t.2, t.4)).expect("C2");
+    assert!(perto(c2.2, r.y + r.altura), "C2 em cima: {c2:?} {r:?}");
+    let l2 = grossos.iter().find(|t| perto(t.1, t.3)).expect("L2");
+    assert!(perto(l2.1, r.x + r.largura), "L2 à direita: {l2:?} {r:?}");
+}
+
+#[test]
+fn seta_do_veio_segue_o_veio_e_fica_no_centro() {
+    let mut p = peca("A-01-01", "Base");
+    p.veio = Veio::Comprimento;
+    let d = desenho(&gerar(&rolo_grande(), std::slice::from_ref(&p), false), 0);
+    let r = d.croqui();
+    assert_eq!(d.tracos.len(), 1, "{d:?}");
+    let (_, x1, y1, x2, y2) = d.tracos[0];
+    assert!(perto(y1, y2), "veio no comprimento: seta horizontal");
+    assert!(x1 != x2);
+    assert!(perto(y1, r.y + r.altura / 2.0));
+    assert!(perto((x1 + x2) / 2.0, r.x + r.largura / 2.0));
+    assert_eq!(d.pontas, 2);
+    p.veio = Veio::Largura;
+    let d = desenho(&gerar(&rolo_grande(), &[p.clone()], false), 0);
+    let (_, x1, y1, x2, y2) = d.tracos[0];
+    assert!(perto(x1, x2), "veio na largura: seta vertical");
+    assert!(y1 != y2);
+    p.veio = Veio::Indiferente;
+    let d = desenho(&gerar(&rolo_grande(), &[p], false), 0);
+    assert!(d.tracos.is_empty() && d.pontas == 0);
+}
+
+#[test]
+fn furo_principal_cheio_e_verso_vazio_nas_posicoes_certas_sem_espelhar_y() {
+    let mut p = peca("A-01-01", "Base");
+    // Principal perto de C1/L1 (embaixo à esquerda); verso no canto oposto.
+    p.usinagens = vec![
+        furo(Face::Principal, 100.0, 50.0),
+        furo(Face::Verso, 600.0, 450.0),
+    ];
+    let d = desenho(&gerar(&rolo_grande(), std::slice::from_ref(&p), true), 0);
+    let r = d.croqui();
+    assert_eq!(d.circulos.len(), 2, "{d:?}");
+    let cheio = d.circulos.iter().find(|c| c.2).expect("principal cheio");
+    let vazio = d.circulos.iter().find(|c| !c.2).expect("verso vazio");
+    let (ex, ey) = no_pdf(&r, &p, 100.0, 50.0);
+    assert!(
+        perto(cheio.0, ex) && perto(cheio.1, ey),
+        "{cheio:?} {ex} {ey}"
+    );
+    let (ex, ey) = no_pdf(&r, &p, 600.0, 450.0);
+    assert!(
+        perto(vazio.0, ex) && perto(vazio.1, ey),
+        "{vazio:?} {ex} {ey}"
+    );
+    // y cresce para cima, como a origem C1/L1 embaixo à esquerda.
+    assert!(cheio.1 < vazio.1 && cheio.0 < vazio.0);
+}
+
+#[test]
+fn furo_de_borda_sai_da_borda_certa() {
+    let mut p = peca("A-01-01", "Base");
+    let mut perfil = rolo_grande();
+    perfil.usinagem.faces_usinadas = vec![
+        Face::Principal,
+        Face::Verso,
+        Face::C1,
+        Face::C2,
+        Face::L1,
+        Face::L2,
+    ];
+    perfil.usinagem.aceita_furo_de_borda = true;
+    p.usinagens = vec![
+        furo(Face::C1, 200.0, 9.0),
+        furo(Face::C2, 300.0, 9.0),
+        furo(Face::L1, 100.0, 9.0),
+        furo(Face::L2, 400.0, 9.0),
+    ];
+    let d = desenho(&gerar(&perfil, std::slice::from_ref(&p), true), 0);
+    let r = d.croqui();
+    assert_eq!(d.tracos.len(), 4, "{d:?}");
+    let existe = |a: (f64, f64), b: (f64, f64)| {
+        d.tracos
+            .iter()
+            .any(|t| perto(t.1, a.0) && perto(t.2, a.1) && perto(t.3, b.0) && perto(t.4, b.1))
+    };
+    let risco = 1.5 * PT;
+    // C1: sai da borda de baixo para cima; C2: da de cima para baixo; L1: da esquerda para a
+    // direita; L2: da direita para a esquerda.
+    let (x, y) = no_pdf(&r, &p, 200.0, 0.0);
+    assert!(existe((x, y), (x, y + risco)), "C1 {d:?}");
+    let (x, y) = no_pdf(&r, &p, 300.0, 560.0);
+    assert!(existe((x, y), (x, y - risco)), "C2 {d:?}");
+    let (x, y) = no_pdf(&r, &p, 0.0, 100.0);
+    assert!(existe((x, y), (x + risco, y)), "L1 {d:?}");
+    let (x, y) = no_pdf(&r, &p, 762.0, 400.0);
+    assert!(existe((x, y), (x - risco, y)), "L2 {d:?}");
+}
+
+/// Decodifica o Code 128 das barras (retângulos cheios) do PDF com a tabela escrita à parte:
+/// devolve o texto, o módulo em pontos e confere início B, verificador e parada.
+fn decodificar_code128(d: &Desenho) -> (String, f64) {
+    let mut b: Vec<Retangulo> = d.barras.clone();
+    b.sort_by(|a, c| a.x.total_cmp(&c.x));
+    // O PDF arredonda a 0,01 pt: o módulo vem da média de todas as barras (largura / nº de
+    // módulos), não da mais fina.
+    let fino = b.iter().map(|r| r.largura).fold(f64::INFINITY, f64::min);
+    let soma_largura: f64 = b.iter().map(|r| r.largura).sum();
+    let soma_modulos: f64 = b.iter().map(|r| (r.largura / fino).round()).sum();
+    let modulo = soma_largura / soma_modulos;
+    let origem = b[0].x;
+    let mut bits: Vec<bool> = Vec::new();
+    for r in &b {
+        let ini = ((r.x - origem) / modulo).round() as usize;
+        let n = (r.largura / modulo).round() as usize;
+        assert!(
+            ((r.x - origem) / modulo - ini as f64).abs() < 0.2,
+            "barra fora da grade: x {} origem {} módulo {} fino {}",
+            r.x,
+            origem,
+            modulo,
+            fino
+        );
+        while bits.len() < ini {
+            bits.push(false);
+        }
+        bits.extend(std::iter::repeat_n(true, n));
+    }
+    // Larguras alternadas (barra primeiro) em símbolos de 6 larguras; a parada tem 7.
+    let mut larguras: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < bits.len() {
+        let v = bits[i];
+        let mut n = 0;
+        while i < bits.len() && bits[i] == v {
+            n += 1;
+            i += 1;
+        }
+        larguras.push(n);
+    }
+    let texto_de = |l: &[usize]| l.iter().map(|n| n.to_string()).collect::<String>();
+    let mut valores = Vec::new();
+    let mut resto = &larguras[..];
+    while resto.len() > 7 {
+        let (s, r) = resto.split_at(6);
+        let t = texto_de(s);
+        valores.push(
+            TABELA_CODE128
+                .iter()
+                .position(|x| *x == t)
+                .expect("símbolo"),
+        );
+        resto = r;
+    }
+    assert_eq!(texto_de(resto), TABELA_CODE128[106], "parada");
+    assert_eq!(valores[0], 104, "início B");
+    let (dados, verificador) = valores[1..].split_at(valores.len() - 2);
+    let soma: usize = 104
+        + dados
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i + 1) * v)
+            .sum::<usize>();
+    assert_eq!(soma % 103, verificador[0], "verificador");
+    let texto = dados.iter().map(|v| char::from(32 + *v as u8)).collect();
+    (texto, modulo)
+}
+
+#[test]
+fn code_128_decodifica_o_numero_com_tabela_independente() {
+    for numero in ["A-01-04", "AB-123-123", "Z-99-100", "A-01-01"] {
+        let d = desenho(&gerar(&rolo_grande(), &[peca(numero, "Base")], false), 0);
+        let (lido, modulo) = decodificar_code128(&d);
+        assert_eq!(lido, numero);
+        // Módulo em pontos inteiros de 203 dpi e no mínimo 0,33 mm.
+        let pontos = modulo / PT * 203.0 / 25.4;
+        assert!(perto(pontos, pontos.round()), "{numero}: {pontos} pontos");
+        assert!(modulo / PT >= 0.33 - 1e-6, "{numero}: {} mm", modulo / PT);
+    }
+    // A4 3x8 padrão também.
+    let d = desenho(&gerar(&perfil(), &[peca("A-01-04", "Base")], false), 0);
+    assert_eq!(decodificar_code128(&d).0, "A-01-04");
+}
+
+/// Peça com número, corte e material longos, para os formatos pequenos.
+fn peca_grande() -> PecaFabricacao {
+    let mut p = peca("AB-123-123", "Prateleira");
+    p.comprimento_corte = mm(2750.0);
+    p.largura_corte = mm(1850.0);
+    p
+}
+
+/// Rolo sem código de barras (o Code 128 não cabe nas menores etiquetas) com margem e casas.
+fn rolo_pequeno(largura: f64, altura: f64, margem: f64, casas: u8) -> Perfil {
+    let mut p = rolo(largura, altura);
+    p.etiquetas.campos.codigo_de_barras = false;
+    p.etiquetas.margem_interna_mm = margem;
+    p.medidas.casas_decimais = casas;
+    p
+}
+
+fn etiqueta_de(perfil: &Perfil, peca: PecaFabricacao, liberada: bool) -> Result<Desenho, String> {
+    tentar_etiquetas_pdf(
+        perfil,
+        "Casa Silva",
+        &[peca],
+        &|_| "MDF 18 Branco".to_owned(),
+        liberada,
+    )
+    .map(|b| desenho(&b, 0))
+}
+
+#[test]
+fn numero_corte_e_material_nunca_levam_reticencias_nos_formatos_no_limite() {
+    for (w, h, margem, casas, corte) in [
+        (30.0, 20.0, 1.0, 1, "Corte: 2750,0 x 1850,0 x 18,0"),
+        (40.0, 25.0, 3.0, 2, "Corte: 2750,00 x 1850,00 x 18,00"),
+        (40.0, 20.0, 3.0, 2, "Corte: 2750,00 x 1850,00 x 18,00"),
+    ] {
+        let d = etiqueta_de(&rolo_pequeno(w, h, margem, casas), peca_grande(), true)
+            .unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
+        for esperado in ["AB-123-123", corte, "MDF 18 Branco"] {
+            let t = d
+                .textos
+                .iter()
+                .find(|t| t.3 == esperado)
+                .unwrap_or_else(|| panic!("{w}x{h}: falta {esperado:?} em {:?}", d.textos));
+            assert!(t.2 >= 5.0 - 1e-9, "{w}x{h}: corpo {} de {esperado:?}", t.2);
+        }
+        assert!(
+            d.textos
+                .iter()
+                .filter(|t| t.3.contains("AB-")
+                    || t.3.starts_with("Corte")
+                    || t.3.starts_with("MDF"))
+                .all(|t| !t.3.contains('\u{85}')),
+            "{w}x{h}: reticências em {:?}",
+            d.textos
+        );
+    }
+}
+
+#[test]
+fn falta_de_altura_omite_primeiro_obra_e_ambiente_depois_final_e_nome() {
+    let textos = |margem: f64| -> Vec<String> {
+        etiqueta_de(&rolo_pequeno(40.0, 20.0, margem, 2), peca_grande(), true)
+            .expect("cabe")
+            .textos
+            .into_iter()
+            .map(|t| t.3)
+            .collect()
+    };
+    let tem = |v: &[String], t: &str| v.iter().any(|x| x == t);
+    // Obra e ambiente saem primeiro: o nome e as medidas finais ficam.
+    let a = textos(3.0);
+    assert!(
+        !tem(&a, "Casa Silva") && !tem(&a, "Cozinha / Balcão"),
+        "{a:?}"
+    );
+    assert!(
+        tem(&a, "Prateleira") && tem(&a, "Final: 764,00 x 562,00"),
+        "{a:?}"
+    );
+    // Depois as medidas finais.
+    let b = textos(4.0);
+    assert!(
+        !tem(&b, "Final: 764,00 x 562,00") && tem(&b, "Prateleira"),
+        "{b:?}"
+    );
+    // Por último o nome; o número, o corte e o material nunca saem.
+    let c = textos(5.0);
+    assert!(!tem(&c, "Prateleira"), "{c:?}");
+    assert!(tem(&c, "AB-123-123") && tem(&c, "MDF 18 Branco"), "{c:?}");
+    assert!(c.iter().any(|t| t.starts_with("Corte: ")), "{c:?}");
+}
+
+#[test]
+fn etiqueta_onde_o_essencial_nao_cabe_da_erro_que_aponta_a_peca() {
+    // 30 x 20 com margem de 5 mm: 20 x 10 mm úteis, o corte não cabe nem no corpo mínimo.
+    let e =
+        etiqueta_de(&rolo_pequeno(30.0, 20.0, 5.0, 2), peca_grande(), true).expect_err("não cabe");
+    assert!(e.contains("AB-123-123") && e.contains("Prateleira"), "{e}");
+    assert!(e.contains("medida de corte") && e.contains("5 pt"), "{e}");
+}
+
+#[test]
+fn exportacao_com_etiqueta_que_nao_cabe_derruba_so_as_etiquetas() {
+    let mut p = rolo(30.0, 20.0);
+    p.identificacao.saidas.etiquetas = true;
+    let x = exportar(&comum::exemplo().projeto, &p, DATA, &BTreeSet::new()).expect("exportar");
+    let erro = x.erro_etiquetas.as_deref().expect("erro das etiquetas");
+    assert!(
+        erro.contains("código de barras") && erro.contains("A-"),
+        "{erro}"
+    );
+    assert!(!x.geradas.etiquetas);
+    assert!(!x.arquivos.contains_key("etiquetas.pdf"));
+    assert!(x.arquivos.contains_key("lista.csv") && x.arquivos.contains_key("orcamento.csv"));
+    let resumo = String::from_utf8(x.arquivos["resumo.txt"].clone()).expect("utf-8");
+    assert!(
+        resumo.contains("ERRO: as etiquetas não foram geradas"),
+        "{resumo}"
+    );
+}
+
+#[test]
+fn modulo_do_codigo_nao_fica_abaixo_do_minimo_e_e_numero_inteiro_de_pontos() {
+    // Número de 17 caracteres: 242 módulos (com a zona quieta); em 64 mm úteis o módulo seria
+    // 0,26 mm (< 0,33).
+    let longo = peca("ABCDEF-123-123-45", "Base");
+    let e = tentar_etiquetas_pdf(
+        &perfil(),
+        "Obra",
+        &[longo.clone()],
+        &|_| "MDF".into(),
+        false,
+    )
+    .expect_err("ilegível");
+    assert!(
+        e.contains("ABCDEF-123-123-45") && e.contains("código de barras"),
+        "{e}"
+    );
+    // Com o mínimo de laser (0,2 mm) cabe: 64 / 242 = 0,264 mm, 2 pontos de 203 dpi = 0,25 mm.
+    let mut laser = perfil();
+    laser.etiquetas.modulo_minimo_mm = 0.2;
+    let d = desenho(
+        &tentar_etiquetas_pdf(&laser, "Obra", &[longo], &|_| "MDF".into(), false).expect("cabe"),
+        0,
+    );
+    let (texto, modulo) = decodificar_code128(&d);
+    assert_eq!(texto, "ABCDEF-123-123-45");
+    assert!(perto(modulo / PT, 2.0 * 25.4 / 203.0), "{} mm", modulo / PT);
+    // Sem `dpi` mais fino que o ponto, 0,1 mm: o módulo mínimo é 1 ponto.
+    let mut p = laser.clone();
+    p.etiquetas.dpi = 600;
+    p.etiquetas.modulo_minimo_mm = 0.1;
+    let d = desenho(
+        &tentar_etiquetas_pdf(
+            &p,
+            "Obra",
+            &[peca("A-01-01", "Base")],
+            &|_| "MDF".into(),
+            false,
+        )
+        .expect("cabe"),
+        0,
+    );
+    let (_, modulo) = decodificar_code128(&d);
+    assert!(perto(
+        modulo / PT * 600.0 / 25.4,
+        (modulo / PT * 600.0 / 25.4).round()
+    ));
+}
+
+#[test]
+fn campos_novos_do_perfil_tem_padrao_e_sao_validados() {
+    let c = perfil().etiquetas;
+    assert_eq!(
+        (c.modulo_minimo_mm, c.dpi, c.margem_interna_mm),
+        (0.33, 203, 3.0)
+    );
+    assert_eq!(
+        (c.deslocamento_x_mm, c.deslocamento_y_mm, c.primeira_posicao),
+        (0.0, 0.0, 1)
+    );
+    // Perfil gravado antes dos campos novos continua valendo, com os padrões.
+    let mut json = serde_json::to_value(perfil()).expect("json");
+    let etiquetas = json["etiquetas"].as_object_mut().expect("etiquetas");
+    for chave in [
+        "modulo_minimo_mm",
+        "dpi",
+        "margem_interna_mm",
+        "deslocamento_x_mm",
+        "deslocamento_y_mm",
+        "primeira_posicao",
+    ] {
+        assert!(etiquetas.remove(chave).is_some(), "{chave}");
+    }
+    let antigo: Perfil = serde_json::from_value(json).expect("ler");
+    assert_eq!(antigo, perfil());
+    let invalido = |campo: &str, mexe: &dyn Fn(&mut Perfil)| {
+        let mut p = perfil();
+        mexe(&mut p);
+        assert!(
+            p.validar()
+                .iter()
+                .any(|e| e.campo == format!("etiquetas.{campo}")),
+            "{campo}: {:?}",
+            p.validar()
+        );
+    };
+    invalido("modulo_minimo_mm", &|p| p.etiquetas.modulo_minimo_mm = 0.05);
+    invalido("dpi", &|p| p.etiquetas.dpi = 10);
+    invalido("margem_interna_mm", &|p| {
+        p.etiquetas.margem_interna_mm = 30.0
+    });
+    invalido("deslocamento_x_mm", &|p| {
+        p.etiquetas.deslocamento_x_mm = 50.0
+    });
+    invalido("deslocamento_y_mm", &|p| {
+        p.etiquetas.deslocamento_y_mm = -50.0
+    });
+    invalido("primeira_posicao", &|p| p.etiquetas.primeira_posicao = 0);
+    invalido("primeira_posicao", &|p| p.etiquetas.primeira_posicao = 25);
+}
+
+#[test]
+fn margem_interna_e_deslocamento_movem_o_conteudo() {
+    let base = |m: f64, dx: f64, dy: f64| {
+        let mut p = rolo_grande();
+        p.etiquetas.margem_interna_mm = m;
+        p.etiquetas.deslocamento_x_mm = dx;
+        p.etiquetas.deslocamento_y_mm = dy;
+        etiqueta_de(&p, peca("A-01-01", "Base"), true).expect("cabe")
+    };
+    let primeiro = |d: &Desenho| (d.textos[0].0, d.textos[0].1);
+    let (x0, y0) = primeiro(&base(3.0, 0.0, 0.0));
+    assert!(perto(x0, 3.0 * PT), "{x0}");
+    let (x1, _) = primeiro(&base(5.0, 0.0, 0.0));
+    assert!(perto(x1, 5.0 * PT), "{x1}");
+    // x para a direita, y para baixo (no PDF, y menor).
+    let (x2, y2) = primeiro(&base(3.0, 2.0, 1.5));
+    assert!(
+        perto(x2, x0 + 2.0 * PT) && perto(y2, y0 - 1.5 * PT),
+        "{x2} {y2}"
+    );
+    let (x3, _) = primeiro(&base(3.0, -1.0, 0.0));
+    assert!(perto(x3, x0 - PT));
+}
+
+#[test]
+fn primeira_posicao_pula_etiquetas_da_folha() {
+    let mut p = perfil();
+    // Terceira posição: primeira linha, terceira coluna (a partir de 140 mm).
+    p.etiquetas.primeira_posicao = 3;
+    let pdf = gerar(&p, &varias(1), false);
+    assert_eq!(lido(&pdf).paginas, 1);
+    let d = desenho(&pdf, 0);
+    assert!(d.textos.iter().all(|t| t.0 >= 140.0 * PT), "{:?}", d.textos);
+    // Última posição da folha: a primeira etiqueta fecha a página 1, a segunda abre a 2.
+    p.etiquetas.primeira_posicao = 24;
+    let pdf = gerar(&p, &varias(2), false);
+    assert_eq!(lido(&pdf).paginas, 2);
+    let (d1, d2) = (desenho(&pdf, 0), desenho(&pdf, 1));
+    assert!(
+        d1.textos
+            .iter()
+            .all(|t| t.0 >= 140.0 * PT && t.1 < 40.0 * PT)
+    );
+    assert!(
+        d2.textos
+            .iter()
+            .all(|t| t.0 < 70.0 * PT && t.1 > 297.0 * PT - 40.0 * PT)
+    );
+    // Posição 1 (padrão): nenhuma etiqueta pulada.
+    let d = desenho(&gerar(&perfil(), &varias(1), false), 0);
+    assert!(d.textos.iter().all(|t| t.0 < 70.0 * PT));
+}
+
+#[test]
+fn bancada_vira_linha_da_etiqueta_e_nunca_se_omite() {
+    let rasgo_no_verso = Usinagem::Rasgo {
+        face: Face::Verso,
+        de: Ponto2::novo(mm(100.0), mm(100.0)),
+        ate: Ponto2::novo(mm(300.0), mm(100.0)),
+        largura: mm(6.0),
+        profundidade: mm(8.0),
+        origem: OrigemUsinagem::Manual,
+    };
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![rasgo_no_verso];
+    // Máquina de um lado só: o rasgo no verso é de bancada.
+    let mut perfil = rolo_pequeno(40.0, 20.0, 5.0, 1);
+    perfil.usinagem.faces_usinadas = vec![Face::Principal];
+    let d = etiqueta_de(&perfil, p.clone(), true).expect("cabe");
+    assert!(d.tem_texto("Bancada: rasgo"), "{:?}", d.textos);
+    // Com a máquina fazendo as duas faces, não há linha de bancada.
+    perfil.usinagem.faces_usinadas = vec![Face::Principal, Face::Verso];
+    let d = etiqueta_de(&perfil, p, true).expect("cabe");
+    assert!(
+        d.texto_que_comeca_com("Bancada").is_none(),
+        "{:?}",
+        d.textos
+    );
+}
+
+#[test]
+fn aviso_de_furacao_bloqueada_sai_mesmo_sem_croqui_e_sem_furos() {
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![furo(Face::Principal, 50.0, 50.0)];
+    let mut perfil = rolo_grande();
+    perfil.etiquetas.campos.croqui = false;
+    let d = etiqueta_de(&perfil, p.clone(), false).expect("cabe");
+    assert!(d.tem_texto("furação não liberada"), "{:?}", d.textos);
+    assert!(d.circulos.is_empty());
+    // Furos desligados no perfil: nada a avisar.
+    perfil.etiquetas.campos.furos = false;
+    let d = etiqueta_de(&perfil, p, false).expect("cabe");
+    assert!(!d.tem_texto("furação não liberada"));
+}
+
+#[test]
+fn furo_fora_do_contorno_nao_e_desenhado_e_a_etiqueta_avisa() {
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![
+        furo(Face::Principal, 100.0, 100.0),
+        furo(Face::Principal, -5.0, 100.0),
+        furo(Face::Verso, 900.0, 100.0),
+    ];
+    let d = etiqueta_de(&rolo_grande(), p, true).expect("cabe");
+    assert_eq!(d.circulos.len(), 1, "só o furo de dentro: {:?}", d.circulos);
+    assert!(d.tem_texto("furo fora do contorno"), "{:?}", d.textos);
+}
+
+#[test]
+fn resumo_so_diz_furacao_nao_liberada_por_verificacao() {
+    let mut p = perfil();
+    p.etiquetas.campos.furos = false;
+    let x = exportar(&comum::exemplo().projeto, &p, DATA, &BTreeSet::new()).expect("exportar");
+    assert!(x.geradas.furacao_na_etiqueta, "furação liberada");
+    let resumo = String::from_utf8(x.arquivos["resumo.txt"].clone()).expect("utf-8");
+    assert!(
+        resumo.contains("- sem furos: desligados no perfil"),
+        "{resumo}"
+    );
+    assert!(!resumo.contains("furação não liberada"), "{resumo}");
 }

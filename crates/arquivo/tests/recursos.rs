@@ -440,7 +440,7 @@ fn recurso_de_projeto_sem_arquivo_sobrevive_a_queda_e_descartar_guarda_a_pasta()
             .map(Vec::as_slice),
         Some(&b"test"[..])
     );
-    drop(b);
+    queda(b);
 }
 
 #[test]

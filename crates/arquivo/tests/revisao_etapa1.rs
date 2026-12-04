@@ -307,3 +307,79 @@ fn r8_data_fora_de_0000_a_9999_e_erro_tipado() {
         Err(ErroData::ForaDoIntervalo { .. })
     ));
 }
+
+fn envelhecer(caminho: &std::path::Path, dias: u64) {
+    let ontem = std::time::SystemTime::now() - std::time::Duration::from_secs(dias * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(caminho)
+        .unwrap()
+        .set_modified(ontem)
+        .unwrap();
+}
+
+/// R9: temporário largado por queda é limpo na abertura seguinte (quando velho).
+#[test]
+fn r9_temporario_de_queda_e_limpo() {
+    let pasta = PastaTemp::nova("r9");
+    let relogio = RelogioFalso::novo();
+    // O relógio do teste é o do sistema para a data de modificação dos arquivos.
+    let mut cfg = configuracao(&relogio);
+    cfg.relogio = Arc::new(RelogioSistema);
+    salvo(&pasta, &relogio, "obra.axarq");
+    let hex_a = "0123456789abcdef0123456789abcdef";
+    let hex_b = "fedcba9876543210fedcba9876543210";
+    // Os três lugares onde a biblioteca cria temporários ao lado do projeto.
+    let velhos = [
+        pasta.caminho(&format!(".obra.axarq.{hex_a}.tmp")),
+        pasta.caminho(&format!("obra.axarq.bak.{hex_a}.tmp")),
+        pasta.caminho(&format!("obra.axarq.recuperacao.{hex_a}.tmp")),
+    ];
+    // O que não é nosso, ou é recente, fica.
+    let fica = [
+        pasta.caminho(&format!(".obra.axarq.{hex_b}.tmp")), // recente: outra gravação em curso
+        pasta.caminho(&format!(".outra.axarq.{hex_a}.tmp")), // de outro projeto
+        pasta.caminho(".obra.axarq.nao-e-hex.tmp"),
+        pasta.caminho("obra.axarq.tmp"),
+    ];
+    for v in &velhos {
+        fs::write(v, b"x").unwrap();
+        envelhecer(v, 2);
+    }
+    for f in &fica {
+        fs::write(f, b"x").unwrap();
+    }
+    envelhecer(&fica[1], 2);
+    envelhecer(&fica[2], 2);
+    envelhecer(&fica[3], 2);
+    let a = aberto(Documento::abrir(&pasta.caminho("obra.axarq"), cfg).unwrap());
+    a.documento.fechar().unwrap();
+    for v in &velhos {
+        assert!(!v.exists(), "{v:?}: {:?}", pasta.listar());
+    }
+    for f in &fica {
+        assert!(f.exists(), "{f:?}");
+    }
+}
+
+/// O mesmo na pasta de recuperação configurada (o temporário do arquivo de recuperação mora
+/// lá).
+#[test]
+fn r9_temporario_na_pasta_de_recuperacao_configurada_e_limpo() {
+    let pasta = PastaTemp::nova("r9-rec");
+    let rec = PastaTemp::nova("r9-rec-pasta");
+    let relogio = RelogioFalso::novo();
+    let mut cfg = configuracao(&relogio);
+    cfg.relogio = Arc::new(RelogioSistema);
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let caminho = pasta.caminho("obra.axarq");
+    criar_arquivo(&caminho, &Projeto::novo("Original"), cfg.clone());
+    let diario = caminho_da_recuperacao(&caminho, Some(&rec.0));
+    let nome = diario.file_name().unwrap().to_string_lossy().into_owned();
+    let velho = rec.caminho(&format!("{nome}.0123456789abcdef0123456789abcdef.tmp"));
+    fs::write(&velho, b"x").unwrap();
+    envelhecer(&velho, 2);
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    a.documento.fechar().unwrap();
+    assert!(!velho.exists(), "{:?}", rec.listar());
+}

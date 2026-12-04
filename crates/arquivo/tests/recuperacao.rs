@@ -240,7 +240,7 @@ fn linha_estragada_sem_nenhum_passo_aproveitavel_ainda_e_oferecida() {
             .iter()
             .any(|n| n.starts_with("obra.axarq.recuperacao.descartada-"))
     );
-    drop(a);
+    queda(a);
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn recuperacao_de_outro_projeto_ou_ilegivel_nunca_e_aplicada() {
         b.recuperacao,
         SituacaoRecuperacao::DeOutraGravacao { .. }
     ));
-    drop(b);
+    queda(b);
 
     // Cabeçalho estragado.
     fs::write(rec(&pasta), b"{\"lixo\":1}\n{\"seq\":1}\n").unwrap();

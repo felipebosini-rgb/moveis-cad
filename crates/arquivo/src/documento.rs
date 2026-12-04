@@ -742,6 +742,7 @@ impl Documento {
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
         let projeto = pacote.projeto;
+        doc.limpar_temporarios_orfaos();
         let achado = doc.examinar_recuperacao()?;
         let avisos = doc.tomar_avisos();
         Ok(match achado {
@@ -829,6 +830,29 @@ impl Documento {
             problema: lida.problema,
             sessao_origem: cabecalho.id_sessao,
         }))
+    }
+
+    /// Apaga os temporários largados por uma queda no meio de uma gravação (mais de um dia
+    /// de idade), ao lado do projeto e na pasta de recuperação configurada. A trava já é
+    /// nossa; o temporário de uma gravação em curso em outra sessão (de "salvar como" para
+    /// este caminho) é recente e fica.
+    fn limpar_temporarios_orfaos(&self) {
+        let (Some(caminho), Some(recuperacao)) = (&self.caminho, self.caminho_recuperacao()) else {
+            return;
+        };
+        let relogio = self.cfg.relogio.as_ref();
+        let agora = relogio.agora();
+        let pasta_de = |c: &Path| c.parent().map(Path::to_owned).unwrap_or_else(|| ".".into());
+        let nome_de = |c: &Path| c.file_name().map(|n| n.to_string_lossy().into_owned());
+        if let Some(nome) = nome_de(caminho) {
+            disco::limpar_temporarios_orfaos(relogio, &pasta_de(caminho), &nome, agora);
+        }
+        if let Some(nome) = nome_de(&recuperacao)
+            && let Some(base) = nome.strip_suffix(recuperacao::SUFIXO_RECUPERACAO)
+            && pasta_de(&recuperacao) != pasta_de(caminho)
+        {
+            disco::limpar_temporarios_orfaos(relogio, &pasta_de(&recuperacao), base, agora);
+        }
     }
 
     /// Guarda o arquivo de lado; falhando, o aviso diz e a abertura segue.

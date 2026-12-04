@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::ambiente::Relogio;
 
@@ -15,6 +15,61 @@ const ESPERAS: [Duration; 4] = [
     Duration::from_millis(300),
     Duration::from_millis(400),
 ];
+
+/// Idade a partir da qual um temporário largado é considerado de uma queda (e não de uma
+/// gravação em andamento em outra sessão).
+pub(crate) const IDADE_DE_TEMPORARIO_ORFAO: Duration = Duration::from_secs(24 * 3600);
+
+/// Se `nome` é nome de temporário que o pacote cria para o arquivo `base`: `.<base>.<hex>.tmp`
+/// (gravação), `<base>.bak.<hex>.tmp` (cópia de segurança) ou `<base>.recuperacao.<hex>.tmp`
+/// (arquivo de recuperação), com `<hex>` de 32 hexadecimais.
+pub(crate) fn e_temporario_de(base: &str, nome: &str) -> bool {
+    let hex = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    [
+        format!(".{base}."),
+        format!("{base}.bak."),
+        format!("{base}.recuperacao."),
+    ]
+    .iter()
+    .any(|prefixo| {
+        nome.strip_prefix(prefixo.as_str())
+            .and_then(|resto| resto.strip_suffix(".tmp"))
+            .is_some_and(hex)
+    })
+}
+
+/// Apaga em `pasta` os temporários de `base` (ver [`e_temporario_de`]) mais velhos que
+/// [`IDADE_DE_TEMPORARIO_ORFAO`] em relação a `agora`: sobras de uma queda no meio de uma
+/// gravação. Melhor esforço: o que não puder ser lido ou apagado fica (e não impede nada).
+/// Devolve quantos apagou.
+pub(crate) fn limpar_temporarios_orfaos(
+    relogio: &dyn Relogio,
+    pasta: &Path,
+    base: &str,
+    agora: SystemTime,
+) -> usize {
+    let Ok(entradas) = fs::read_dir(pasta) else {
+        return 0;
+    };
+    let mut apagados = 0;
+    for entrada in entradas.flatten() {
+        let nome = entrada.file_name();
+        let Some(nome) = nome.to_str() else { continue };
+        if !e_temporario_de(base, nome) {
+            continue;
+        }
+        let velho = fs::symlink_metadata(entrada.path())
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| agora.duration_since(m).ok())
+            .is_some_and(|idade| idade >= IDADE_DE_TEMPORARIO_ORFAO);
+        if velho && remover(relogio, &entrada.path()).is_ok() {
+            apagados += 1;
+        }
+    }
+    apagados
+}
 
 /// Se o erro costuma ser passageiro. No Windows, antivírus, indexador de busca e clientes de
 /// sincronização (OneDrive) abrem arquivos por instantes, sem compartilhar exclusão: o
@@ -113,6 +168,28 @@ pub(crate) fn caminho_canonico(arquivo: &Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod testes {
+    #[test]
+    fn reconhece_so_os_temporarios_do_proprio_arquivo() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        for bom in [
+            format!(".obra.axarq.{hex}.tmp"),
+            format!("obra.axarq.bak.{hex}.tmp"),
+            format!("obra.axarq.recuperacao.{hex}.tmp"),
+        ] {
+            assert!(e_temporario_de("obra.axarq", &bom), "{bom}");
+        }
+        for ruim in [
+            format!(".outra.axarq.{hex}.tmp"),
+            ".obra.axarq.curto.tmp".to_owned(),
+            format!(".obra.axarq.{hex}"),
+            format!(".obra.axarq.{}.tmp", "g".repeat(32)),
+            "obra.axarq.tmp".to_owned(),
+            "obra.axarq".to_owned(),
+        ] {
+            assert!(!e_temporario_de("obra.axarq", &ruim), "{ruim}");
+        }
+    }
+
     use std::cell::RefCell;
     use std::sync::Mutex;
     use std::time::SystemTime;

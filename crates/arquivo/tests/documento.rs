@@ -389,7 +389,7 @@ fn falha_real_ao_copiar_o_bak() {
     assert!(doc.alterado());
     confere_intacto(&pasta, &relogio, "Original");
     // E as alterações continuam protegidas pela recuperação.
-    drop(doc);
+    queda_documento(doc);
     let r =
         pendente(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
     assert!(matches!(
@@ -432,7 +432,7 @@ fn falha_ao_iniciar_a_recuperacao_depois_de_gravar_e_aviso_e_nao_erro() {
     doc.registrar(&renomear(&mut p, "Mais")).unwrap();
     assert_eq!(doc.protecao(), &Protecao::Ativa);
     assert!(!doc.recuperacao_interrompida());
-    drop(doc);
+    queda_documento(doc);
     let r =
         pendente(Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(&relogio)).unwrap());
     assert_eq!(r.passos(), 2, "o registro que falhou não se perdeu");

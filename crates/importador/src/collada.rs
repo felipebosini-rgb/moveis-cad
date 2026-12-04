@@ -10,10 +10,29 @@
 //! - XML em UTF-8 (BOM aceito), com a `roxmltree`. Os elementos são casados pelo nome
 //!   local: o namespace é ignorado. A raiz tem de ser `COLLADA`.
 //! - `asset`: `unit@meter` (mm por unidade = metros × 1000), `up_axis` e
-//!   `contributor/authoring_tool` (o gerador).
+//!   `contributor/authoring_tool` (o gerador). Sem `unit`, a unidade vem de
+//!   [`Opcoes::mm_por_unidade_padrao`] e [`Cena::unidade_informada`] fica falsa.
+//! - Geometria: `library_geometries/geometry/mesh` com `triangles`, `polylist`,
+//!   `polygons`, `tristrips` e `trifans` (`lines` e `linestrips` são ignoradas);
+//!   polígonos de mais de três lados são triangulados. `convex_mesh`, `spline` e `brep`
+//!   são ignorados com aviso. `polygons` com buracos (`ph`) dá erro.
+//! - Materiais: ligados por instância (`instance_geometry/bind_material`), com a cor
+//!   `diffuse` ou a textura (Collada 1.4 e 1.5). A mesma geometria com ligações
+//!   diferentes vira malhas diferentes. Veja `materiais` para a cadeia lida e a regra
+//!   das coordenadas de textura.
 //! - A cena: `scene/instance_visual_scene` (ou, na falta, a primeira `visual_scene`),
-//!   com os nós, as transformações (`matrix`, `translate`, `rotate`, `scale`, compostas
-//!   na ordem em que aparecem) e as instâncias.
+//!   com os nós, as transformações (`matrix` em ordem de linhas, `translate`, `rotate`,
+//!   `scale`, compostas na ordem em que aparecem) e as instâncias (`instance_geometry`,
+//!   `instance_node`). `lookat`, `skew` e `instance_controller` (pele, morfologia) dão
+//!   erro: ignorá-los faria a medição sair errada. Câmeras, luzes, animações e física
+//!   são ignoradas.
+//!
+//! # Memória
+//!
+//! Cada geometria é lida uma vez e guardada para as instâncias, e cada malha criada
+//! copia os triângulos. Por isso o teto de memória em triângulos é o dobro do descrito
+//! em [`Limites`](crate::cena::Limites): `max_triangulos_lidos` vale separadamente para
+//! as geometrias lidas e para as malhas criadas.
 //!
 //! # Segurança contra arquivos corrompidos ou maliciosos
 //!
@@ -25,6 +44,10 @@
 //!   níveis).
 //! - Referências (`url`, `source`, `target`) só podem ser locais (`#id`); as externas
 //!   dão erro claro. Nada é lido fora do arquivo.
+//! - `instance_node` é expandido com detecção de ciclo e com `max_nos` contado durante
+//!   a expansão (uma "bomba" de instâncias dá erro em vez de travar).
+//! - Contagens, `stride`, `offset` e índices são conferidos com aritmética verificada
+//!   antes de qualquer alocação; a triangulação de polígonos tem um teto de trabalho.
 
 mod avisos;
 mod cena;

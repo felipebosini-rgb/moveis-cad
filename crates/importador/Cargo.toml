@@ -1,0 +1,9 @@
+[package]
+name = "importador"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "Importador de modelos 3D do Axiordos Arq: sugere quais peças são chapas (painéis de MDF) a partir de malhas de triângulos."
+
+[dependencies]

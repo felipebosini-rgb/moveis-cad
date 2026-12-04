@@ -1,0 +1,147 @@
+//! Conectividade da malha: uma chapa é um corpo só.
+
+use super::grade::Grade;
+use super::preparo::lado_da_grade;
+use super::vetor::{Vetor3, celula, distancia2, vizinhas_proximas};
+use super::{Tol, Util};
+
+fn achar(pai: &mut [usize], mut x: usize) -> usize {
+    let mut raiz = x;
+    while pai[raiz] != raiz {
+        raiz = pai[raiz];
+    }
+    while pai[x] != raiz {
+        let proximo = pai[x];
+        pai[x] = raiz;
+        x = proximo;
+    }
+    raiz
+}
+
+fn unir(pai: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (achar(pai, a), achar(pai, b));
+    if ra != rb {
+        pai[ra.max(rb)] = ra.min(rb);
+    }
+}
+
+/// `true` se todos os triângulos formam um só corpo: triângulos ligados por vértice
+/// compartilhado, com vértices a menos de `tol.linear` considerados o mesmo
+/// (grade espacial com checagem das células vizinhas + união-busca).
+pub(super) fn corpo_unico(uteis: &[Util<'_>], tol: &Tol) -> bool {
+    let vertices: Vec<Vetor3> = uteis.iter().flat_map(|u| u.tri.posicoes).collect();
+    if vertices.is_empty() {
+        return true;
+    }
+    let mut pai: Vec<usize> = (0..vertices.len()).collect();
+    for i in 0..uteis.len() {
+        unir(&mut pai, 3 * i, 3 * i + 1);
+        unir(&mut pai, 3 * i, 3 * i + 2);
+    }
+
+    let lado = lado_da_grade(tol);
+    let limite2 = tol.linear * tol.linear;
+    let mut grade = Grade::nova(vertices.len());
+    for (i, &v) in vertices.iter().enumerate() {
+        let mut identico = false;
+        'busca: for c in vizinhas_proximas(v, lado, tol.linear) {
+            for j in grade.valores(c) {
+                let d2 = distancia2(v, vertices[j]);
+                if d2 <= limite2 {
+                    unir(&mut pai, i, j);
+                    if d2 == 0.0 {
+                        // Vértice repetido (comum: um vértice é de dezenas de
+                        // triângulos). O representante já cobre as vizinhanças; não
+                        // inserir de novo evita custo quadrático.
+                        identico = true;
+                        break 'busca;
+                    }
+                }
+            }
+        }
+        if !identico {
+            grade.inserir(celula(v, lado), i);
+        }
+    }
+
+    let raiz = achar(&mut pai, 0);
+    (0..vertices.len()).all(|i| achar(&mut pai, i) == raiz)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::candidatas::preparo::preparar;
+    use crate::candidatas::{Tolerancias, Triangulo};
+
+    fn tol() -> Tol {
+        Tol::nova(&Tolerancias::default()).expect("tolerâncias válidas")
+    }
+
+    fn tri(a: Vetor3, b: Vetor3, c: Vetor3) -> Triangulo {
+        Triangulo {
+            posicoes: [a, b, c],
+            uvs: None,
+            material: None,
+        }
+    }
+
+    fn conexa(malha: &[Triangulo]) -> bool {
+        let uteis = preparar(malha, &tol()).expect("malha válida");
+        corpo_unico(&uteis, &tol())
+    }
+
+    #[test]
+    fn triangulos_que_compartilham_vertice_sao_um_corpo() {
+        let m = [
+            tri([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+            tri([10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]),
+            tri([10.0, 10.0, 0.0], [20.0, 10.0, 0.0], [10.0, 20.0, 0.0]),
+        ];
+        assert!(conexa(&m));
+    }
+
+    #[test]
+    fn vertices_dentro_da_tolerancia_sao_fundidos() {
+        let m = [
+            tri([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+            tri([10.02, 0.0, 0.0], [20.0, 0.0, 0.0], [10.0, 10.0, 0.0]),
+        ];
+        assert!(conexa(&m));
+    }
+
+    #[test]
+    fn folga_maior_que_a_tolerancia_separa_os_corpos() {
+        let m = [
+            tri([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+            tri([10.05, 0.0, 0.0], [20.0, 0.0, 0.0], [10.0, 10.0, 0.0]),
+        ];
+        assert!(!conexa(&m));
+    }
+
+    #[test]
+    fn fusao_atravessa_fronteira_de_celula() {
+        // Vértices a 0,02 mm um do outro, em lados opostos de uma fronteira de célula
+        // (o lado da célula é 8 x 0,03 = 0,24 mm).
+        let m = [
+            tri([0.0, 0.0, 0.0], [0.24 - 0.01, 5.0, 0.0], [0.0, 5.0, 3.0]),
+            tri([0.24 + 0.01, 5.0, 0.0], [9.0, 5.0, 0.0], [9.0, 0.0, 3.0]),
+        ];
+        assert!(conexa(&m));
+    }
+
+    #[test]
+    fn vertice_muito_repetido_nao_e_quadratico() {
+        // Leque de 50 mil triângulos em torno de um vértice só.
+        let n = 50_000;
+        let m: Vec<Triangulo> = (0..n)
+            .map(|i| {
+                let (a, b) = (f64::from(i), f64::from(i + 1));
+                tri([0.0, 0.0, 0.0], [a, 1.0, 0.0], [b, 1.0, 0.0])
+            })
+            .collect();
+        let inicio = std::time::Instant::now();
+        assert!(conexa(&m));
+        assert!(inicio.elapsed() < std::time::Duration::from_secs(10));
+    }
+}

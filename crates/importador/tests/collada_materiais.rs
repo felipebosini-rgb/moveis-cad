@@ -266,9 +266,10 @@ fn duas_texturas_da_mesma_imagem_viram_uma_so() {
 }
 
 #[test]
-fn texcoord_de_menor_set_vale_e_pode_vir_dentro_de_vertices() {
+fn texcoord_escolhido_pelo_bind_vertex_input_pode_vir_dentro_de_vertices() {
     // Dois conjuntos: o de set 1 (listado primeiro, valores 0.5) e o de set 0, dentro de
-    // `vertices` (valores diferentes por vértice).
+    // `vertices` (valores diferentes por vértice). A textura pede `UVSET0`, que a
+    // instância liga ao set 0.
     let pos = [0.0, 0.0, 0.0, 600.0, 0.0, 0.0, 600.0, 400.0, 0.0];
     let uv1 = fonte("g-uv1", &[0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 2, &["S", "T"]);
     let uv0 = fonte("g-uv0", &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0], 2, &["S", "T"]);
@@ -291,7 +292,10 @@ fn texcoord_de_menor_set_vale_e_pode_vir_dentro_de_vertices() {
             efeito_textura_14("ef", "img", ""),
             material("mat", "M", "ef")
         ),
-        &format!("<node>{}</node>", instancia(&[("s", "mat")])),
+        "<node><instance_geometry url=\"#g\"><bind_material><technique_common>\
+         <instance_material symbol=\"s\" target=\"#mat\">\
+         <bind_vertex_input semantic=\"UVSET0\" input_semantic=\"TEXCOORD\" input_set=\"0\"/>\
+         </instance_material></technique_common></bind_material></instance_geometry></node>",
     );
     let cena = ler_ok(&xml);
     assert_eq!(

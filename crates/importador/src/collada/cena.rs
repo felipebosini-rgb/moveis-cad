@@ -19,13 +19,16 @@
 
 use super::avisos::Avisos;
 use super::erro::ErroCollada;
-use super::geometria::{GeometriaLida, Orcamento, ler_geometria};
+use super::geometria::{GeometriaLida, Orcamento, TrianguloLido, ler_geometria};
 use super::materiais::Materiais;
 use super::xml::{self, Indice, nome_local, numeros_exatos};
 use crate::cena::matriz::{IDENTIDADE, de_trs, multiplicar};
 use crate::cena::{ErroCena, Malha, NoBruto, Opcoes, ProblemaHierarquia};
 use roxmltree::{Node, NodeId};
 use std::collections::{HashMap, HashSet};
+
+/// Material de um símbolo e o `set` de `TEXCOORD` que a textura dele usa (se a instância diz).
+type MaterialLigado = (usize, Option<u32>);
 
 /// Profundidade máxima da hierarquia de nós da cena (raízes têm profundidade 1).
 const PROFUNDIDADE_MAX_CENA: usize = 256;
@@ -66,7 +69,8 @@ pub(super) struct Construtor<'x, 'a, 'i> {
     preparado_por_xml: HashMap<NodeId, usize>,
     ativos: HashSet<NodeId>,
     geometrias: HashMap<NodeId, Option<GeometriaLida>>,
-    malhas_por_ligacao: HashMap<(NodeId, Vec<usize>), usize>,
+    /// Por geometria e, para cada símbolo, material e `set` do `TEXCOORD` da textura.
+    malhas_por_ligacao: HashMap<(NodeId, Vec<MaterialLigado>), usize>,
     /// Os nós criados, na ordem de criação.
     pub nos: Vec<NoBruto>,
     /// Índices das raízes.
@@ -93,7 +97,7 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
             nos: Vec::new(),
             raizes: Vec::new(),
             malhas: Vec::new(),
-            materiais: Materiais::default(),
+            materiais: Materiais::novo(opcoes.limites.max_nos),
             avisos: Avisos::default(),
         }
     }
@@ -190,26 +194,29 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
         if lida.triangulos.is_empty() {
             return Ok((nome, None));
         }
-        // Material de cada símbolo da geometria, conforme a ligação desta instância.
+        // Material de cada símbolo da geometria, conforme a ligação desta instância (e o
+        // `set` de coordenadas de textura que a ligação diz que a textura usa).
         let simbolos = lida.simbolos.clone();
-        let ligacoes: Vec<(&str, Node<'a, 'i>)> =
-            xml::caminho(instancia, &["bind_material", "technique_common"])
-                .into_iter()
-                .flat_map(|t| xml::filhos(t, "instance_material"))
-                .filter_map(|m| Some((m.attribute("symbol")?, m)))
-                .collect();
-        let mut materiais: Vec<usize> = Vec::with_capacity(simbolos.len());
+        let mut ligacoes: HashMap<&str, Node<'a, 'i>> = HashMap::new();
+        let tecnica = xml::caminho(instancia, &["bind_material", "technique_common"]);
+        for m in tecnica
+            .into_iter()
+            .flat_map(|t| xml::filhos(t, "instance_material"))
+        {
+            if let Some(simbolo) = m.attribute("symbol") {
+                ligacoes.entry(simbolo).or_insert(m);
+            }
+        }
+        let mut materiais: Vec<MaterialLigado> = Vec::with_capacity(simbolos.len());
         for simbolo in &simbolos {
-            let ligacao = ligacoes
-                .iter()
-                .find(|(s, _)| s == simbolo)
-                .map(|(_, no)| *no);
-            materiais.push(self.materiais.ligar(
-                simbolo,
-                ligacao,
-                self.indice,
-                &mut self.avisos,
-            )?);
+            let ligacao = ligacoes.get(simbolo.as_str()).copied();
+            let material = self
+                .materiais
+                .ligar(simbolo, ligacao, self.indice, &mut self.avisos)?;
+            let conjunto = ligacao
+                .zip(self.materiais.texcoord(material))
+                .and_then(|(l, texcoord)| conjunto_de_uv(l, texcoord));
+            materiais.push((material, conjunto));
         }
         let chave = (id, materiais);
         if let Some(&m) = self.malhas_por_ligacao.get(&chave) {
@@ -219,22 +226,29 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
             return Ok((nome, None));
         };
         self.orcamento.malha(lida.triangulos.len())?;
-        let triangulos = lida
-            .triangulos
-            .iter()
-            .map(|t| {
-                let material = t.simbolo.map(|s| chave.1[s]);
-                let uvs = match material {
-                    Some(m) if self.materiais.usa_uv(m) => t.uvs,
-                    _ => None,
-                };
-                crate::candidatas::Triangulo {
-                    posicoes: t.posicoes,
-                    uvs,
-                    material,
+        let mut triangulos = Vec::with_capacity(lida.triangulos.len());
+        let mut ambigua = false;
+        for t in &lida.triangulos {
+            let ligado = t.simbolo.map(|s| chave.1[s]);
+            let material = ligado.map(|(m, _)| m);
+            let uvs = match ligado {
+                Some((m, conjunto)) if self.materiais.usa_uv(m) => {
+                    let (uvs, varios) = escolher_uvs(t, conjunto);
+                    ambigua |= varios;
+                    uvs
                 }
-            })
-            .collect();
+                _ => None,
+            };
+            triangulos.push(crate::candidatas::Triangulo {
+                posicoes: t.posicoes,
+                uvs,
+                material,
+            });
+        }
+        if ambigua {
+            self.avisos
+                .uv_ambigua(nome.as_deref().unwrap_or("sem nome"));
+        }
         self.malhas.push(Malha {
             nome: nome.clone(),
             triangulos,
@@ -343,6 +357,35 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
             }
         }
         Ok(())
+    }
+}
+
+/// O `set` que `instance_material/bind_vertex_input` liga à semântica `texcoord` da
+/// textura (`input_semantic="TEXCOORD"`; `input_set` ausente vale 0).
+fn conjunto_de_uv(ligacao: Node<'_, '_>, texcoord: &str) -> Option<u32> {
+    xml::filhos(ligacao, "bind_vertex_input")
+        .find(|b| {
+            b.attribute("semantic") == Some(texcoord)
+                && b.attribute("input_semantic") == Some("TEXCOORD")
+        })
+        .map(|b| {
+            b.attribute("input_set")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+        })
+}
+
+/// As coordenadas de textura que valem para o triângulo: as do `set` pedido, se ele existe;
+/// senão, as do único `TEXCOORD`. Havendo vários e nenhuma forma de escolher, nenhuma (e
+/// o segundo valor avisa que era ambíguo).
+fn escolher_uvs(triangulo: &TrianguloLido, conjunto: Option<u32>) -> (Option<[[f64; 2]; 3]>, bool) {
+    if let Some(uvs) = conjunto.and_then(|c| triangulo.uvs_do_conjunto(c)) {
+        return (Some(uvs), false);
+    }
+    if triangulo.tem_varios_conjuntos() {
+        (None, true)
+    } else {
+        (triangulo.uvs, false)
     }
 }
 

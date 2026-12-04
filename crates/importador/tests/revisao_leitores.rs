@@ -118,7 +118,9 @@ mod obj {
         assert_eq!(cena.texturas.len(), 1, "o mtl deveria ter sido achado");
         assert_eq!(cena.nos[0].nome.as_deref(), Some("Lateral/Esq"));
         assert!(
-            cena.avisos.iter().all(|a| !a.contains("não foi encontrado")),
+            cena.avisos
+                .iter()
+                .all(|a| !a.contains("não foi encontrado")),
             "{:?}",
             cena.avisos
         );
@@ -135,10 +137,17 @@ mod obj {
 
     #[test]
     fn item12_face_com_menos_de_tres_vertices_e_pulada_com_aviso_agregado() {
-        let texto = format!("{}f 1 2\nf 1\nf\nf 1 2 3\n", "v 0 0 0\nv 600 0 0\nv 600 400 0\n");
+        let texto = format!(
+            "{}f 1 2\nf 1\nf\nf 1 2 3\n",
+            "v 0 0 0\nv 600 0 0\nv 600 400 0\n"
+        );
         let cena = ler_sem_recursos(&texto).unwrap();
         assert_eq!(cena.malhas[0].triangulos.len(), 1);
-        let avisos: Vec<_> = cena.avisos.iter().filter(|a| a.contains("3 vértices")).collect();
+        let avisos: Vec<_> = cena
+            .avisos
+            .iter()
+            .filter(|a| a.contains("3 vértices"))
+            .collect();
         assert_eq!(avisos.len(), 1, "{:?}", cena.avisos);
         assert!(avisos[0].contains('3'), "{}", avisos[0]);
     }
@@ -431,6 +440,12 @@ mod collada {
     use importador::cena::ErroCena;
     use std::time::{Duration, Instant};
 
+    /// 2 s em release; em debug (cerca de 10 vezes mais lento) 20 s, o que ainda
+    /// separa com folga o tempo linear do quadrático de antes (minutos).
+    fn limite_de_tempo() -> Duration {
+        Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 2 })
+    }
+
     fn avisos_com(cena: &Cena, trecho: &str) -> Vec<String> {
         cena.avisos
             .iter()
@@ -504,7 +519,7 @@ mod collada {
         assert_eq!(cena.malhas[0].triangulos.len(), n);
         // Um único material (todos os símbolos apontam para `mat`).
         assert_eq!(cena.materiais.len(), 1);
-        assert!(tempo < Duration::from_secs(2), "levou {tempo:?}");
+        assert!(tempo < limite_de_tempo(), "levou {tempo:?}");
     }
 
     // -- item 3 -----------------------------------------------------------------
@@ -540,7 +555,7 @@ mod collada {
         let cena = ler_ok(&xml);
         let tempo = inicio.elapsed();
         assert_eq!(cena.malhas[0].triangulos.len(), fontes);
-        assert!(tempo < Duration::from_secs(2), "levou {tempo:?}");
+        assert!(tempo < limite_de_tempo(), "levou {tempo:?}");
     }
 
     #[test]

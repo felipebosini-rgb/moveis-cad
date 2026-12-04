@@ -25,6 +25,15 @@
 //! tem rotação, espelhamento ou repetição negativa ou diferente em U e V, a textura é
 //! "U não confiável": os triângulos dela ficam sem `uvs` (e há um aviso), em vez de
 //! deduzir o veio errado.
+//!
+//! O conjunto de coordenadas que a textura usa vem da instância: `texture@texcoord` →
+//! `instance_material/bind_vertex_input` (`semantic` igual, `input_semantic="TEXCOORD"`)
+//! → `input_set` (veja `cena`).
+//!
+//! # Limites
+//!
+//! O número de materiais e o de texturas são limitados por `Limites::max_nos`, conferido
+//! na criação de cada um. Cada efeito é lido uma vez só, por mais materiais que o usem.
 
 use super::avisos::Avisos;
 use super::erro::ErroCollada;
@@ -37,8 +46,8 @@ use std::collections::HashMap;
 const SOMBREADORES: [&str; 4] = ["phong", "lambert", "blinn", "constant"];
 
 /// Os materiais e texturas criados até agora.
-#[derive(Default)]
 pub(super) struct Materiais {
+    max: usize,
     pub materiais: Vec<Material>,
     pub texturas: Vec<Textura>,
     por_simbolo: HashMap<String, usize>,
@@ -46,25 +55,63 @@ pub(super) struct Materiais {
     texturas_por_chave: HashMap<(NodeId, bool), usize>,
     /// Por material: tem textura de cor base cujas coordenadas servem.
     uv_confiavel: Vec<bool>,
+    /// Por material: o `texcoord` da textura (a semântica que a instância liga a um `set`).
+    texcoord: Vec<Option<String>>,
+    por_efeito: HashMap<NodeId, Efeito>,
 }
 
 /// O que se lê de um efeito.
+#[derive(Clone)]
 struct Efeito {
     cor: [f64; 4],
     textura: Option<(usize, bool)>,
+    texcoord: Option<String>,
 }
 
 impl Materiais {
-    fn novo_material(&mut self, material: Material, uv_confiavel: bool) -> usize {
+    /// Materiais e texturas vazios; no máximo `max` de cada.
+    pub(super) fn novo(max: usize) -> Self {
+        Self {
+            max,
+            materiais: Vec::new(),
+            texturas: Vec::new(),
+            por_simbolo: HashMap::new(),
+            por_material_xml: HashMap::new(),
+            texturas_por_chave: HashMap::new(),
+            uv_confiavel: Vec::new(),
+            texcoord: Vec::new(),
+            por_efeito: HashMap::new(),
+        }
+    }
+
+    fn novo_material(
+        &mut self,
+        material: Material,
+        uv_confiavel: bool,
+        texcoord: Option<String>,
+    ) -> Result<usize, ErroCollada> {
+        if self.materiais.len() >= self.max {
+            return Err(ErroCollada::limite(
+                "o número de materiais",
+                self.materiais.len() as u64 + 1,
+                self.max as u64,
+            ));
+        }
         self.materiais.push(material);
         self.uv_confiavel.push(uv_confiavel);
-        self.materiais.len() - 1
+        self.texcoord.push(texcoord);
+        Ok(self.materiais.len() - 1)
+    }
+
+    /// A semântica `texcoord` da textura do material (se tem).
+    pub(super) fn texcoord(&self, material: usize) -> Option<&str> {
+        self.texcoord.get(material).and_then(|t| t.as_deref())
     }
 
     /// Material só com o nome do símbolo (não há ligação para ele).
-    pub(super) fn so_simbolo(&mut self, simbolo: &str) -> usize {
+    pub(super) fn so_simbolo(&mut self, simbolo: &str) -> Result<usize, ErroCollada> {
         if let Some(&i) = self.por_simbolo.get(simbolo) {
-            return i;
+            return Ok(i);
         }
         let indice = self.novo_material(
             Material {
@@ -74,9 +121,10 @@ impl Materiais {
                 extras: None,
             },
             false,
-        );
+            None,
+        )?;
         self.por_simbolo.insert(simbolo.to_string(), indice);
-        indice
+        Ok(indice)
     }
 
     /// O material tem textura de cor base cujas coordenadas servem para deduzir o veio.
@@ -93,7 +141,7 @@ impl Materiais {
         avisos: &mut Avisos,
     ) -> Result<usize, ErroCollada> {
         let Some(instancia) = instancia else {
-            return Ok(self.so_simbolo(simbolo));
+            return self.so_simbolo(simbolo);
         };
         let onde = format!("instance_material do símbolo \"{simbolo}\"");
         let alvo = instancia
@@ -113,7 +161,14 @@ impl Materiais {
             .and_then(|e| e.attribute("url"))
             .ok_or_else(|| ErroCollada::dado(&onde_material, "falta instance_effect com url"))?;
         let efeito = resolver(&indice.efeitos, url, &onde_material)?;
-        let lido = self.ler_efeito(efeito, &nome, indice, avisos)?;
+        let lido = match self.por_efeito.get(&efeito.id()) {
+            Some(lido) => lido.clone(),
+            None => {
+                let lido = self.ler_efeito(efeito, &nome, indice, avisos)?;
+                self.por_efeito.insert(efeito.id(), lido.clone());
+                lido
+            }
+        };
         let (textura, uv_confiavel) = match lido.textura {
             Some((t, confiavel)) => (Some(t), confiavel),
             None => (None, false),
@@ -126,7 +181,8 @@ impl Materiais {
                 extras: None,
             },
             uv_confiavel,
-        );
+            lido.texcoord,
+        )?;
         self.por_material_xml.insert(material.id(), i);
         Ok(i)
     }
@@ -141,6 +197,7 @@ impl Materiais {
         let mut lido = Efeito {
             cor: [1.0; 4],
             textura: None,
+            texcoord: None,
         };
         let onde = xml::descrever(efeito);
         let Some(perfil) = xml::filho(efeito, "profile_COMMON") else {
@@ -172,6 +229,7 @@ impl Materiais {
         } else if let Some(textura) = xml::filho(difusa, "texture") {
             let escopos = [tecnica, perfil, efeito];
             lido.textura = self.ler_textura(textura, &escopos, material, indice, avisos)?;
+            lido.texcoord = textura.attribute("texcoord").map(|t| t.trim().to_string());
         }
         Ok(lido)
     }
@@ -216,6 +274,13 @@ impl Materiais {
         }
         if let Some(&t) = self.texturas_por_chave.get(&chave) {
             return Ok(Some((t, confiavel)));
+        }
+        if self.texturas.len() >= self.max {
+            return Err(ErroCollada::limite(
+                "o número de texturas",
+                self.texturas.len() as u64 + 1,
+                self.max as u64,
+            ));
         }
         self.texturas.push(Textura {
             nome: imagem

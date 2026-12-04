@@ -149,11 +149,7 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
                         OBJETO => {
                             let objeto = malha::ler_objeto(&item, &mut orcamento)?;
                             if !objeto.malhas.is_empty() {
-                                conferir_limite(
-                                    "o número de nós",
-                                    objetos.len(),
-                                    limites.max_nos,
-                                )?;
+                                conferir_limite("o número de nós", objetos.len(), limites.max_nos)?;
                                 objetos.push(objeto);
                             }
                         }

@@ -83,11 +83,7 @@ pub(super) struct Blocos<'a> {
 }
 
 impl<'a> Blocos<'a> {
-    pub fn novo(
-        dados: &'a [u8],
-        base: usize,
-        soltos: &'a Cell<usize>,
-    ) -> Self {
+    pub fn novo(dados: &'a [u8], base: usize, soltos: &'a Cell<usize>) -> Self {
         Self {
             dados,
             cursor: 0,

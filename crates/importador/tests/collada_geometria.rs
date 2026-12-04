@@ -396,11 +396,6 @@ fn polygons_com_buracos_da_erro() {
 #[test]
 fn vcount_invalido_da_erro() {
     let v = entrada_vertex();
-    // Poligono de 2 vértices.
-    let erro = erro_de(&format!(
-        "<polylist count=\"1\">{v}<vcount>2</vcount><p>0 1</p></polylist>"
-    ));
-    assert!(matches!(erro, ErroCollada::DadoInvalido { .. }), "{erro:?}");
     // Soma dos vcount diferente do tamanho do p.
     let erro = erro_de(&format!(
         "<polylist count=\"1\">{v}<vcount>4</vcount><p>0 1 2</p></polylist>"
@@ -417,13 +412,24 @@ fn vcount_invalido_da_erro() {
 }
 
 #[test]
-fn tira_ou_leque_com_menos_de_tres_vertices_da_erro() {
+fn tira_leque_e_poligono_com_menos_de_tres_vertices_sao_pulados() {
     let v = entrada_vertex();
+    let pos = [
+        0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0,
+    ];
     for tipo in ["tristrips", "trifans", "polygons"] {
-        let erro = erro_de(&format!("<{tipo} count=\"1\">{v}<p>0 1</p></{tipo}>"));
+        let xml = documento_geometria(&geometria_livre(
+            &pos,
+            &format!("<{tipo} count=\"1\">{v}<p>0 1</p></{tipo}>"),
+        ));
+        let cena = ler_ok(&xml);
+        assert!(cena.malhas.is_empty(), "{tipo}");
         assert!(
-            matches!(erro, ErroCollada::DadoInvalido { .. }),
-            "{tipo}: {erro:?}"
+            cena.avisos
+                .iter()
+                .any(|a| a.contains("menos de 3 vértices")),
+            "{tipo}: {:?}",
+            cena.avisos
         );
     }
 }

@@ -11,9 +11,16 @@
 //!
 //! - O `count` das primitivas não é conferido: valem os dados do `p` (e do `vcount`).
 //! - O `count` do `float_array` tem de bater com a quantidade de números.
-//! - Só as fontes realmente usadas (posições e coordenadas de textura) são lidas.
-//! - As coordenadas de textura (UV) vêm do `TEXCOORD` de menor `set`, seja ele um
-//!   `input` da primitiva ou do `vertices`.
+//! - Só as fontes realmente usadas (posições e coordenadas de textura) são lidas, e cada
+//!   `float_array` é convertido uma vez só (com o `count` conferido nessa vez), por mais
+//!   fontes que o usem.
+//! - Os números de um elemento do `accessor` vêm da posição dos `param` com nome (`X`,
+//!   `Y`, `Z` e `S`, `T` ou `U`, `V`) dentro do `stride`; um `param` sem nome é um valor
+//!   a pular. Sem `param` com esses nomes, valem os primeiros números do elemento.
+//! - Todos os `TEXCOORD` (de menor `set` para o maior, no `input` da primitiva ou no
+//!   `vertices`) são lidos e guardados no triângulo: qual vale é decidido na instância
+//!   (`bind_vertex_input`), em `cena`. Os símbolos de material são indexados por
+//!   `HashMap` (muitos símbolos não custam tempo quadrático).
 //! - Sem recursão: tudo é laço sobre os dados; a memória é proporcional ao texto.
 
 use super::avisos::{Avisos, plural};
@@ -33,11 +40,38 @@ const TRABALHO_POLIGONOS_MAX: u64 = 200_000_000;
 /// Os tipos de geometria que não são malhas de triângulos.
 const GEOMETRIAS_NAO_LIDAS: [&str; 3] = ["convex_mesh", "spline", "brep"];
 
+/// Coordenadas de textura dos três vértices de um triângulo.
+pub(super) type UvsDoTriangulo = [[f64; 2]; 3];
+
 /// Um triângulo lido, ainda com o material como índice do símbolo da geometria.
 pub(super) struct TrianguloLido {
     pub posicoes: [[f64; 3]; 3],
+    /// Coordenadas de textura do `TEXCOORD` de menor `set` (o `conjunto`).
     pub uvs: Option<[[f64; 2]; 3]>,
+    pub conjunto: u32,
+    /// As dos demais `TEXCOORD` da primitiva, com o `set` de cada um (quase sempre
+    /// ausente: só há mais de um conjunto em arquivos com várias texturas por vértice).
+    pub outros_uvs: Option<Box<[(u32, UvsDoTriangulo)]>>,
     pub simbolo: Option<usize>,
+}
+
+impl TrianguloLido {
+    /// As coordenadas de textura do `TEXCOORD` de `set` dado, se o triângulo as tem.
+    pub(super) fn uvs_do_conjunto(&self, conjunto: u32) -> Option<[[f64; 2]; 3]> {
+        if self.uvs.is_some() && self.conjunto == conjunto {
+            return self.uvs;
+        }
+        self.outros_uvs
+            .iter()
+            .flat_map(|o| o.iter())
+            .find(|(c, _)| *c == conjunto)
+            .map(|(_, uv)| *uv)
+    }
+
+    /// Tem mais de um `TEXCOORD`.
+    pub(super) fn tem_varios_conjuntos(&self) -> bool {
+        self.outros_uvs.is_some()
+    }
 }
 
 /// O resultado da leitura de uma `geometry`.
@@ -178,6 +212,10 @@ struct Malha<'a, 'i> {
     vertices: HashMap<&'a str, Node<'a, 'i>>,
     fontes: Vec<Fonte>,
     cache: HashMap<(&'a str, usize), usize>,
+    /// `float_array` já convertidos, por id (o `count` já foi conferido).
+    valores: HashMap<&'a str, Vec<f64>>,
+    /// Índice dos símbolos de material de `GeometriaLida::simbolos`.
+    indice_simbolos: HashMap<String, usize>,
 }
 
 fn ler_mesh<'a, 'i: 'a>(
@@ -193,6 +231,8 @@ fn ler_mesh<'a, 'i: 'a>(
         vertices: HashMap::new(),
         fontes: Vec::new(),
         cache: HashMap::new(),
+        valores: HashMap::new(),
+        indice_simbolos: HashMap::new(),
     };
     for fonte in filhos(mesh, "source") {
         if let Some(id) = fonte.attribute("id") {
@@ -302,28 +342,35 @@ impl<'a, 'i: 'a> Malha<'a, 'i> {
         let declarado = declarado.trim().parse::<usize>().map_err(|_| {
             ErroCollada::dado(&onde, "o count do float_array não é um inteiro sem sinal")
         })?;
-        let valores = numeros(&xml::texto(arranjo), &onde)?;
-        if valores.len() != declarado {
-            return Err(ErroCollada::dado(
-                &onde,
-                format!(
-                    "o float_array declara {declarado} números, mas tem {}",
-                    valores.len()
-                ),
-            ));
+        if !self.valores.contains_key(id_arranjo) {
+            let lidos = numeros(&xml::texto(arranjo), &onde)?;
+            if lidos.len() != declarado {
+                return Err(ErroCollada::dado(
+                    &onde,
+                    format!(
+                        "o float_array declara {declarado} números, mas tem {}",
+                        lidos.len()
+                    ),
+                ));
+            }
+            self.valores.insert(id_arranjo, lidos);
         }
+        let valores = &self.valores[id_arranjo];
+        let posicoes_param = posicoes_dos_param(acessor, componentes, passo);
+        let maior_posicao = posicoes_param.iter().copied().max().unwrap_or(0);
         let mut dados = Vec::new();
         if quantos > 0 {
             (quantos - 1)
                 .checked_mul(passo)
                 .and_then(|v| v.checked_add(deslocamento))
-                .and_then(|v| v.checked_add(componentes))
+                .and_then(|v| v.checked_add(maior_posicao))
+                .and_then(|v| v.checked_add(1))
                 .filter(|&fim| fim <= valores.len())
                 .ok_or_else(|| ErroCollada::dado(&onde, "o acessor passa do fim do float_array"))?;
             dados.reserve(quantos * componentes);
             for k in 0..quantos {
                 let inicio = deslocamento + k * passo;
-                dados.extend_from_slice(&valores[inicio..inicio + componentes]);
+                dados.extend(posicoes_param.iter().map(|&o| valores[inicio + o]));
             }
         }
         self.fontes.push(Fonte { componentes, dados });
@@ -331,6 +378,31 @@ impl<'a, 'i: 'a> Malha<'a, 'i> {
         self.cache.insert((id, componentes), indice);
         Ok(indice)
     }
+}
+
+/// Em que posição do elemento (dentro do `stride`) está cada um dos `componentes`
+/// números: pela posição dos `param` com nome (`X Y Z`; `S T` ou `U V`). Um `param` sem
+/// nome ocupa uma posição e não é lido. Se os `param` não têm esses nomes (ou passam do
+/// `stride`), valem as primeiras posições.
+fn posicoes_dos_param(acessor: Node<'_, '_>, componentes: usize, passo: usize) -> Vec<usize> {
+    let nomes: Vec<Option<&str>> = filhos(acessor, "param")
+        .map(|p| p.attribute("name"))
+        .collect();
+    let alternativas: &[&[&str]] = match componentes {
+        3 => &[&["X", "Y", "Z"]],
+        2 => &[&["S", "T"], &["U", "V"]],
+        _ => &[],
+    };
+    for alternativa in alternativas {
+        let posicoes: Option<Vec<usize>> = alternativa
+            .iter()
+            .map(|n| nomes.iter().position(|x| *x == Some(*n)))
+            .collect();
+        if let Some(posicoes) = posicoes.filter(|p| p.iter().all(|&o| o < passo)) {
+            return posicoes;
+        }
+    }
+    (0..componentes).collect()
 }
 
 /// Lê os `input` de uma primitiva.
@@ -358,14 +430,20 @@ fn ler_entradas<'a>(primitiva: Node<'a, '_>, onde: &str) -> Result<Vec<Entrada<'
 /// Um vértice de um triângulo.
 struct Vertice {
     posicao: [f64; 3],
+    /// Coordenada de textura do conjunto principal (o de menor `set`).
     uv: Option<[f64; 2]>,
+    /// As dos demais conjuntos, com o `set` (vazio na maioria dos casos).
+    outros: Vec<(u32, [f64; 2])>,
 }
 
 /// Tudo de que uma primitiva precisa para transformar índices em vértices.
 struct Leitor<'f> {
     onde: String,
     posicoes: &'f Fonte,
-    uvs: Option<(&'f Fonte, OrigemUv)>,
+    /// Os `TEXCOORD` da primitiva, do menor `set` para o maior.
+    uvs: Vec<(u32, &'f Fonte, OrigemUv)>,
+    /// O `set` do primeiro dos `uvs`.
+    conjunto_principal: u32,
     passo: usize,
     deslocamento_vertice: usize,
     simbolo: Option<usize>,
@@ -395,22 +473,27 @@ impl Leitor<'_> {
             .posicoes
             .elemento(iv)
             .ok_or_else(|| self.fora(iv as u64, self.posicoes.quantos()))?;
-        let uv = match self.uvs {
-            None => None,
-            Some((fonte, origem)) => {
-                let iu = match origem {
-                    OrigemUv::Offset(o) => self.indice_do_p(p, k, o)?,
-                    OrigemUv::Vertice => iv,
-                };
-                let uv = fonte
-                    .elemento(iu)
-                    .ok_or_else(|| self.fora(iu as u64, fonte.quantos()))?;
-                Some([uv[0], uv[1]])
+        let mut uv = None;
+        let mut outros = Vec::new();
+        for (i, (conjunto, fonte, origem)) in self.uvs.iter().enumerate() {
+            let iu = match origem {
+                OrigemUv::Offset(o) => self.indice_do_p(p, k, *o)?,
+                OrigemUv::Vertice => iv,
+            };
+            let valor = fonte
+                .elemento(iu)
+                .ok_or_else(|| self.fora(iu as u64, fonte.quantos()))?;
+            let valor = [valor[0], valor[1]];
+            if i == 0 {
+                uv = Some(valor);
+            } else {
+                outros.push((*conjunto, valor));
             }
-        };
+        }
         Ok(Vertice {
             posicao: [pos[0], pos[1], pos[2]],
             uv,
+            outros,
         })
     }
 
@@ -427,9 +510,22 @@ impl Leitor<'_> {
             (Some(a), Some(b), Some(c)) => Some([a, b, c]),
             _ => None,
         };
+        let outros_uvs = if a.outros.is_empty() {
+            None
+        } else {
+            let conjuntos = a.outros.iter().zip(&b.outros).zip(&c.outros);
+            Some(
+                conjuntos
+                    .map(|((a, b), c)| (a.0, [a.1, b.1, c.1]))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
         saida.push(TrianguloLido {
             posicoes: [a.posicao, b.posicao, c.posicao],
             uvs,
+            conjunto: self.conjunto_principal,
+            outros_uvs,
             simbolo: self.simbolo,
         });
         Ok(())
@@ -538,8 +634,9 @@ fn ler_primitiva<'a, 'i: 'a>(
         .ok_or_else(|| ErroCollada::dado(&onde, "o vertices não tem input POSITION"))?;
     let fonte_posicoes = malha.fonte(id_local(posicao.fonte, &onde)?, 3)?;
 
-    // Coordenadas de textura: o `TEXCOORD` de menor `set` (empate: o primeiro).
-    let candidatos = entradas
+    // Coordenadas de textura: todos os `TEXCOORD`, do menor `set` para o maior (empate:
+    // a ordem do arquivo). Qual deles vale é decidido na instância.
+    let mut candidatos: Vec<(&Entrada, OrigemUv)> = entradas
         .iter()
         .filter(|e| e.semantica == "TEXCOORD")
         .map(|e| (e, OrigemUv::Offset(e.offset)))
@@ -548,27 +645,35 @@ fn ler_primitiva<'a, 'i: 'a>(
                 .iter()
                 .filter(|e| e.semantica == "TEXCOORD")
                 .map(|e| (e, OrigemUv::Vertice)),
-        );
-    let escolhido = candidatos.min_by_key(|(e, _)| e.conjunto);
-    let uvs = match escolhido {
-        Some((entrada, origem)) => Some((malha.fonte(id_local(entrada.fonte, &onde)?, 2)?, origem)),
-        None => None,
-    };
+        )
+        .collect();
+    candidatos.sort_by_key(|(e, _)| e.conjunto);
+    let mut fontes_uv: Vec<(u32, usize, OrigemUv)> = Vec::with_capacity(candidatos.len());
+    for (entrada, origem) in candidatos {
+        let indice = malha.fonte(id_local(entrada.fonte, &onde)?, 2)?;
+        fontes_uv.push((entrada.conjunto, indice, origem));
+    }
 
-    let simbolo =
-        primitiva
-            .attribute("material")
-            .map(|s| match lida.simbolos.iter().position(|x| x == s) {
-                Some(i) => i,
-                None => {
-                    lida.simbolos.push(s.to_string());
-                    lida.simbolos.len() - 1
-                }
-            });
+    let simbolo = match primitiva.attribute("material") {
+        None => None,
+        Some(s) => Some(match malha.indice_simbolos.get(s) {
+            Some(&i) => i,
+            None => {
+                lida.simbolos.push(s.to_string());
+                let i = lida.simbolos.len() - 1;
+                malha.indice_simbolos.insert(s.to_string(), i);
+                i
+            }
+        }),
+    };
     let leitor = Leitor {
         onde: onde.clone(),
         posicoes: &malha.fontes[fonte_posicoes],
-        uvs: uvs.map(|(i, o)| (&malha.fontes[i], o)),
+        uvs: fontes_uv
+            .iter()
+            .map(|&(c, i, o)| (c, &malha.fontes[i], o))
+            .collect(),
+        conjunto_principal: fontes_uv.first().map_or(0, |u| u.0),
         passo,
         deslocamento_vertice: vertex.offset,
         simbolo,

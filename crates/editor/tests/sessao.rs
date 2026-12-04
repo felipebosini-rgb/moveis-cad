@@ -549,3 +549,18 @@ fn orbita_e_tolerancia_da_fita_seguem_a_escala_de_tela() {
     assert_ne!(atrai(1.0), Some(editor::TipoSnap::PontoFinal));
     assert_eq!(atrai(2.0), Some(editor::TipoSnap::PontoFinal));
 }
+
+#[test]
+fn o_primeiro_tamanho_real_da_vista_reenquadra_uma_vez() {
+    let mut s = sessao();
+    let inicial = s.camera().distancia;
+    // Vista bem mais estreita que a padrão (1000 × 700): a obra precisa de mais distância.
+    s.definir_viewport(300.0, 700.0);
+    let depois = s.camera().distancia;
+    assert!(depois > inicial, "{depois} contra {inicial}");
+    // Depois disso a câmera é da pessoa: mudar o tamanho não reenquadra.
+    s.roda(3.0, (150.0, 350.0));
+    let mexida = s.camera().distancia;
+    s.definir_viewport(1200.0, 700.0);
+    assert_eq!(s.camera().distancia, mexida);
+}

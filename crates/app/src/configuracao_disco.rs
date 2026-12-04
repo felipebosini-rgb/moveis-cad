@@ -64,7 +64,8 @@ pub fn caminho_do_arquivo() -> Option<PathBuf> {
 }
 
 /// Lê a configuração. Arquivo ausente, ilegível ou quebrado dá a primeira abertura (a pessoa
-/// escolhe de novo; nada é apagado).
+/// escolhe de novo). Nada é apagado na leitura, mas um arquivo quebrado é sobrescrito quando a
+/// pessoa escolher o esquema.
 pub fn carregar(caminho: Option<&Path>) -> Configuracao {
     caminho
         .and_then(|c| std::fs::read_to_string(c).ok())

@@ -137,6 +137,9 @@ pub struct Sessao {
     modo_vista: ModoVista,
     viewport: (f64, f64),
     escala: f64,
+    /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
+    /// tamanho real, enquadra de novo.
+    enquadrar_no_primeiro_tamanho: bool,
     cena: Option<Arc<CenaVista>>,
     versao_cena: u64,
     mensagem: String,
@@ -160,6 +163,7 @@ impl Sessao {
             modo_vista: ModoVista::default(),
             viewport: (1000.0, 700.0),
             escala: 1.0,
+            enquadrar_no_primeiro_tamanho: true,
             cena: None,
             versao_cena: 0,
             mensagem: String::new(),
@@ -262,6 +266,11 @@ impl Sessao {
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {
         if largura > 0.0 && altura > 0.0 {
             self.viewport = (largura, altura);
+            if self.enquadrar_no_primeiro_tamanho {
+                // Só a primeira vez: depois a câmera é da pessoa.
+                self.enquadrar_no_primeiro_tamanho = false;
+                self.enquadrar_tudo();
+            }
         }
     }
 

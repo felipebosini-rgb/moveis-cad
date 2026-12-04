@@ -564,3 +564,103 @@ fn o_primeiro_tamanho_real_da_vista_reenquadra_uma_vez() {
     s.definir_viewport(1200.0, 700.0);
     assert_eq!(s.camera().distancia, mexida);
 }
+
+#[test]
+fn ferramentas_de_camera_movem_a_vista_com_o_botao_esquerdo_e_nao_selecionam() {
+    let mut s = sessao();
+    s.definir_viewport(1000.0, 700.0);
+    let (id, ..) = uma_chapa(&mut s);
+
+    // Orbitar: arrastar com o esquerdo muda azimute e elevação.
+    s.definir_ferramenta(Ferramenta::Orbitar);
+    let antes = *s.camera();
+    let acao = s.arrastar_camera(Botoes::ESQUERDO, Modificadores::NENHUM, 30.0, 10.0);
+    assert_eq!(acao, AcaoCamera::Orbitar);
+    assert_ne!(s.camera().azimute, antes.azimute);
+    // Com Shift o mesmo arrasto desloca o alvo.
+    let alvo = s.camera().alvo;
+    let acao = s.arrastar_camera(Botoes::ESQUERDO, Modificadores::SHIFT, 30.0, 10.0);
+    assert_eq!(acao, AcaoCamera::Deslocar);
+    assert_ne!(s.camera().alvo, alvo);
+    // Clique não seleciona.
+    s.clicar(id, Modificadores::NENHUM);
+    assert!(s.selecao().e_vazia());
+
+    // Panorâmica: desloca.
+    s.definir_ferramenta(Ferramenta::Panoramica);
+    let alvo = s.camera().alvo;
+    assert_eq!(
+        s.arrastar_camera(Botoes::ESQUERDO, Modificadores::NENHUM, -20.0, 0.0),
+        AcaoCamera::Deslocar
+    );
+    assert_ne!(s.camera().alvo, alvo);
+
+    // Zoom: para cima aproxima, para baixo afasta.
+    s.definir_ferramenta(Ferramenta::Zoom);
+    let d0 = s.camera().distancia;
+    let acao = s.arrastar_camera(Botoes::ESQUERDO, Modificadores::NENHUM, 0.0, -80.0);
+    assert!(matches!(acao, AcaoCamera::Aproximar { passos, .. } if passos > 0.0));
+    let d1 = s.camera().distancia;
+    assert!(d1 < d0, "aproximou: {d0} -> {d1}");
+    s.arrastar_camera(Botoes::ESQUERDO, Modificadores::NENHUM, 0.0, 160.0);
+    assert!(s.camera().distancia > d1);
+
+    // Sem botão, ou com o meio, as ferramentas não mudam o que o esquema já faz.
+    assert_eq!(
+        s.arrastar_camera(Botoes::NENHUM, Modificadores::NENHUM, 5.0, 5.0),
+        AcaoCamera::Nada
+    );
+    assert_eq!(
+        s.arrastar_camera(Botoes::MEIO, Modificadores::NENHUM, 5.0, 5.0),
+        AcaoCamera::Orbitar
+    );
+
+    // Esc volta para a seleção; a ferramenta Selecionar não arrasta a câmera.
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(
+        s.arrastar_camera(Botoes::ESQUERDO, Modificadores::NENHUM, 30.0, 10.0),
+        AcaoCamera::Nada
+    );
+}
+
+#[test]
+fn trocar_de_ferramenta_de_camera_para_fita_e_de_volta() {
+    let mut s = sessao();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    assert!(s.status().contains("ponto inicial"));
+    s.definir_ferramenta(Ferramenta::Orbitar);
+    assert!(Ferramenta::Orbitar.e_de_camera());
+    assert!(!Ferramenta::FitaMetrica.e_de_camera());
+    assert!(!s.status().contains("ponto inicial"));
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    assert!(s.status().contains("ponto inicial"));
+}
+
+#[test]
+fn mensagem_da_sessao_some_ao_trocar_de_ferramenta_e_a_dica_volta_ao_rodape() {
+    let mut s = sessao();
+    // Uma mensagem (aqui a de "Importado"/"Desfeito") vale só até a próxima troca.
+    s.definir_mensagem("Medida: 560,3 mm");
+    assert_eq!(s.status(), "Medida: 560,3 mm");
+    s.definir_ferramenta(Ferramenta::Orbitar);
+    assert_eq!(s.status(), "", "a mensagem velha não pode ficar no rodapé");
+
+    // Esc que volta de uma ferramenta de câmera para Selecionar.
+    s.definir_mensagem("Desfeito: mover");
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.status(), "");
+
+    // Esc que sai da fita (depois de uma medida, que deixa mensagem).
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.definir_mensagem("Medida: 1.200 mm");
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.status(), "");
+
+    // Esc que só limpa a seleção não apaga a mensagem (a ferramenta não mudou).
+    s.definir_mensagem("Importado: x.glb");
+    s.tecla_esc();
+    assert_eq!(s.status(), "Importado: x.glb");
+}

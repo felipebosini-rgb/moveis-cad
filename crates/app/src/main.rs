@@ -9,18 +9,22 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod configuracao_disco;
+mod formato;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo;
 use editor::{
-    AcaoCamera, Botoes, EsquemaMouse, Ferramenta, Modificadores, Sessao, TipoProjecao, VistaPronta,
+    AcaoCamera, Botoes, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
+    TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
-use vista3d::{ModoVista, OpcoesDesenho, Renderizador};
+use slint::{Color, ModelRc, SharedString, VecModel};
+use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
 
 slint::include_modules!();
 
@@ -44,6 +48,8 @@ struct Estado {
     ultimo_clique: Option<(Instant, (f64, f64))>,
     ultimo_meio: Option<Instant>,
     arquivo_de_configuracao: Option<PathBuf>,
+    /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
+    chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -53,6 +59,15 @@ fn modo_da_tela(i: i32) -> ModoVista {
         0 => ModoVista::Sombreado,
         2 => ModoVista::RaioX,
         3 => ModoVista::SoArestas,
+        4 => ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+        5 => ModoVista::Maquete {
+            variante: VarianteMaquete::Branca,
+        },
+        6 => ModoVista::Maquete {
+            variante: VarianteMaquete::Esboco,
+        },
         _ => ModoVista::SombreadoComArestas,
     }
 }
@@ -63,6 +78,7 @@ fn indice_do_modo(m: ModoVista) -> i32 {
         ModoVista::SombreadoComArestas => 1,
         ModoVista::RaioX => 2,
         ModoVista::SoArestas => 3,
+        ModoVista::Maquete { variante } => 4 + variante as i32,
     }
 }
 
@@ -86,15 +102,189 @@ fn vista_da_tela(i: i32) -> VistaPronta {
     VistaPronta::TODAS[(i.max(0) as usize).min(VistaPronta::TODAS.len() - 1)]
 }
 
+/// Nome da vista pronta em que a câmera está, ou "Livre".
+fn nome_da_vista(s: &Sessao) -> &'static str {
+    let c = s.camera();
+    VistaPronta::TODAS
+        .into_iter()
+        .find(|v| {
+            let (az, el) = v.angulos();
+            let dif_az = (c.azimute - az).rem_euclid(360.0);
+            !(0.01..=359.99).contains(&dif_az) && (c.elevacao - el).abs() < 0.01
+        })
+        .map_or("Livre", |v| match v {
+            VistaPronta::Isometrica => "Iso",
+            outra => outra.nome(),
+        })
+}
+
+/// "1 móvel selecionado", "3 objetos selecionados"; vazio sem seleção.
+fn legenda_da_selecao(s: &Sessao) -> String {
+    let itens: Vec<Item> = s.selecao().itens().collect();
+    let so = |f: fn(&Item) -> bool| itens.iter().all(f);
+    match itens.len() {
+        0 => String::new(),
+        n if so(|i| matches!(i, Item::Movel(_))) => {
+            format!(
+                "{n} {} selecionado{}",
+                if n == 1 { "móvel" } else { "móveis" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
+        n if so(|i| matches!(i, Item::Chapa(_))) => {
+            format!(
+                "{n} chapa{} selecionada{}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
+        n if so(|i| matches!(i, Item::Decoracao(_))) => {
+            format!(
+                "{n} decoraç{} selecionada{}",
+                if n == 1 { "ão" } else { "ões" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
+        n => format!("{n} objetos selecionados"),
+    }
+}
+
+/// Espelha as bandejas da direita (móvel selecionado, chapas, estrutura).
+fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
+    let chave = (
+        e.sessao.versao_da_cena(),
+        e.sessao.selecao().itens().collect::<Vec<_>>(),
+        e.sessao.selecao().contexto(),
+    );
+    if e.chave_das_bandejas.as_ref() == Some(&chave) {
+        return;
+    }
+    let (projeto, selecao) = (e.sessao.projeto(), e.sessao.selecao());
+    let resumo = bandejas::resumo_da_selecao(projeto, selecao);
+    app.set_sel_tipo(match resumo.tipo {
+        TipoSelecao::Nada => 0,
+        TipoSelecao::Movel => 1,
+        TipoSelecao::Chapa => 2,
+        TipoSelecao::Decoracao => 3,
+        TipoSelecao::Varios => 4,
+    });
+    app.set_sel_rotulo(
+        match resumo.tipo {
+            TipoSelecao::Nada | TipoSelecao::Movel => "MÓVEL SELECIONADO",
+            TipoSelecao::Chapa => "CHAPA SELECIONADA",
+            TipoSelecao::Decoracao => "DECORAÇÃO SELECIONADA",
+            TipoSelecao::Varios => "SELEÇÃO",
+        }
+        .into(),
+    );
+    app.set_sel_titulo(resumo.titulo.into());
+    app.set_sel_selo(resumo.selo.into());
+    let rotulos = if resumo.tipo == TipoSelecao::Chapa {
+        ["Comprimento (mm)", "Largura (mm)", "Espessura (mm)"]
+    } else {
+        ["Largura (mm)", "Profundidade (mm)", "Altura (mm)"]
+    };
+    let campos: Vec<CampoUi> = resumo
+        .dimensoes
+        .map(|d| {
+            rotulos
+                .iter()
+                .zip(d)
+                .map(|(r, v)| CampoUi {
+                    rotulo: (*r).into(),
+                    valor: formato::mm(v).into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    app.set_sel_campos(ModelRc::new(VecModel::from(campos)));
+    let materiais: Vec<MaterialUi> = resumo
+        .materiais
+        .iter()
+        .map(|m| MaterialUi {
+            nome: m.nome.as_str().into(),
+            cor: m
+                .cor
+                .map_or(Color::from_rgb_u8(0xee, 0xf4, 0xf3), |[r, g, b]| {
+                    Color::from_rgb_u8(r, g, b)
+                }),
+            tem_cor: m.cor.is_some(),
+            espessura: m.espessura.as_str().into(),
+        })
+        .collect();
+    app.set_sel_materiais(ModelRc::new(VecModel::from(materiais)));
+    app.set_sel_aviso(
+        match resumo.ajustes_manuais {
+            0 => String::new(),
+            1 => "1 ajuste manual preservado.".into(),
+            n => format!("{n} ajustes manuais preservados."),
+        }
+        .into(),
+    );
+    let linhas = bandejas::chapas_do_selecionado(projeto, selecao);
+    let total: usize = linhas.iter().map(|l| l.quantidade).sum();
+    app.set_chapas_total(if linhas.is_empty() {
+        SharedString::new()
+    } else {
+        formato::pecas(total).into()
+    });
+    let chapas: Vec<ChapaUi> = linhas
+        .iter()
+        .map(|l| ChapaUi {
+            nome: l.rotulo().into(),
+            quantidade: l.quantidade.to_string().into(),
+            medida: format!(
+                "{} × {}",
+                formato::mm(l.comprimento_mm),
+                formato::mm(l.largura_mm)
+            )
+            .into(),
+        })
+        .collect();
+    app.set_chapas(ModelRc::new(VecModel::from(chapas)));
+    let estrutura: Vec<EstruturaUi> = bandejas::estrutura(projeto, selecao)
+        .into_iter()
+        .map(|l| EstruturaUi {
+            texto: l.texto.into(),
+            detalhe: l.detalhe.into(),
+            nivel: i32::from(l.nivel),
+            selecionado: l.selecionado,
+        })
+        .collect();
+    app.set_estrutura(ModelRc::new(VecModel::from(estrutura)));
+    e.chave_das_bandejas = Some(chave);
+}
+
 /// Espelha o estado da sessão nas propriedades da janela.
 fn sincronizar(app: &Janela, e: &mut Estado) {
     let s = &e.sessao;
-    app.set_status(s.status().into());
-    app.set_ferramenta(match s.ferramenta() {
-        Ferramenta::Selecionar => 0,
-        Ferramenta::FitaMetrica => 1,
+    let info = formato::info(s.ferramenta(), s.esquema());
+    app.set_ferramenta_id(info.id.into());
+    app.set_ferramenta_nome(info.nome.into());
+    // A dica do rodapé: a mensagem em andamento (a fita fala o que fazer a seguir; uma
+    // importação diz o que aconteceu) ou, sem ela, a dica da ferramenta.
+    let mensagem = s.status();
+    app.set_ferramenta_dica(if mensagem.is_empty() {
+        info.dica.into()
+    } else {
+        mensagem.into()
     });
+    app.set_medida_rotulo(info.medida.into());
     app.set_paralela(s.camera().projecao == TipoProjecao::Paralela);
+    app.set_camera_legenda(
+        format!(
+            "{} · {}",
+            if s.camera().projecao == TipoProjecao::Paralela {
+                "Paralela"
+            } else {
+                "Perspectiva"
+            },
+            nome_da_vista(s)
+        )
+        .into(),
+    );
+    app.set_selecao_legenda(legenda_da_selecao(s).into());
+    app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
@@ -109,6 +299,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     } else {
         app.set_medida_texto("".into());
     }
+    sincronizar_bandejas(app, e);
 }
 
 /// Pede um quadro novo.
@@ -245,6 +436,42 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     }
 }
 
+/// O que uma tecla de atalho da barra de ferramentas pede.
+#[derive(Debug, PartialEq)]
+enum Atalho {
+    Ferramenta(Ferramenta),
+    EnquadrarTudo,
+}
+
+/// Atalhos de uma letra das ferramentas que já existem: Espaço seleciona, T fita métrica,
+/// O orbitar, H panorâmica, Z zoom, Shift+Z zoom extensões. Com uma medida sendo digitada na
+/// fita, as letras são da medida (por exemplo o "m" de "1,2m"), não atalhos.
+fn atalho_de_ferramenta(e: &Estado, texto: &str, ctrl: bool, shift: bool) -> Option<Atalho> {
+    if ctrl {
+        return None;
+    }
+    let digitando = e.sessao.ferramenta() == Ferramenta::FitaMetrica
+        && !e.sessao.fita().texto_digitado().is_empty();
+    if digitando {
+        return None;
+    }
+    atalho_da_letra(texto, shift)
+}
+
+/// A letra (ou o Espaço) de um atalho. Quem decide entre Zoom e Zoom extensões é o Shift, e
+/// não a caixa da letra: com Caps Lock ligado o texto é "Z" sem Shift, e isso é Zoom.
+fn atalho_da_letra(texto: &str, shift: bool) -> Option<Atalho> {
+    Some(match texto {
+        " " => Atalho::Ferramenta(Ferramenta::Selecionar),
+        "t" | "T" => Atalho::Ferramenta(Ferramenta::FitaMetrica),
+        "o" | "O" => Atalho::Ferramenta(Ferramenta::Orbitar),
+        "h" | "H" => Atalho::Ferramenta(Ferramenta::Panoramica),
+        "z" | "Z" if shift => Atalho::EnquadrarTudo,
+        "z" | "Z" => Atalho::Ferramenta(Ferramenta::Zoom),
+        _ => return None,
+    })
+}
+
 fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool) {
     let eh = |alvos: &[&str]| alvos.contains(&texto);
     if ctrl && eh(&["z", "\u{1a}"]) {
@@ -257,6 +484,11 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         e.sessao.refazer();
     } else if eh(&["\u{1b}"]) {
         e.sessao.tecla_esc();
+    } else if let Some(atalho) = atalho_de_ferramenta(e, texto, ctrl, shift) {
+        match atalho {
+            Atalho::Ferramenta(f) => e.sessao.definir_ferramenta(f),
+            Atalho::EnquadrarTudo => e.sessao.enquadrar_tudo(),
+        }
     } else if e.sessao.ferramenta() == Ferramenta::FitaMetrica {
         if eh(&["\u{8}", "\u{7f}"]) {
             e.sessao.fita_apagar();
@@ -340,6 +572,7 @@ fn main() {
         ultimo_clique: None,
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
+        chave_das_bandejas: None,
     }));
 
     app.set_mostrar_escolha(primeira_abertura);
@@ -420,13 +653,12 @@ fn main() {
     ligar!(on_tecla, |app, e, texto, ctrl, shift| {
         ao_digitar(&app, e, texto.as_str(), ctrl, shift);
     });
-    ligar!(on_escolher_ferramenta, |app, e, i| {
-        e.sessao.definir_ferramenta(if i == 1 {
-            Ferramenta::FitaMetrica
-        } else {
-            Ferramenta::Selecionar
-        });
-        redesenhar(&app, e);
+    ligar!(on_escolher_ferramenta, |app, e, id| {
+        // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
+        if let Some(f) = formato::ferramenta_do_id(id.as_str()) {
+            e.sessao.definir_ferramenta(f);
+            redesenhar(&app, e);
+        }
     });
     ligar!(on_escolher_vista, |app, e, i| {
         e.sessao.definir_vista(vista_da_tela(i));
@@ -508,7 +740,8 @@ fn main() {
         if let Some(caminho) = &e.arquivo_de_configuracao
             && let Err(erro) = configuracao_disco::gravar(caminho, &configuracao)
         {
-            app.set_status(format!("Não foi possível gravar a configuração: {erro}").into());
+            e.sessao
+                .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
         }
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);
@@ -559,7 +792,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             modo: sessao.modo_vista(),
             selecionados: &selecionados,
             anotacoes: &anotacoes,
-            ..OpcoesDesenho::default()
+            fundo: FUNDO_MAQUETE,
         },
         largura,
         altura,
@@ -568,4 +801,22 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn caps_lock_nao_troca_o_zoom_pelo_zoom_extensoes() {
+        let zoom = Some(Atalho::Ferramenta(Ferramenta::Zoom));
+        let extensoes = Some(Atalho::EnquadrarTudo);
+        assert_eq!(atalho_da_letra("z", false), zoom);
+        // Caps Lock: letra maiúscula sem Shift.
+        assert_eq!(atalho_da_letra("Z", false), zoom);
+        // Shift+Z (maiúscula com Shift) e Shift+Z com Caps Lock (minúscula com Shift).
+        assert_eq!(atalho_da_letra("Z", true), extensoes);
+        assert_eq!(atalho_da_letra("z", true), extensoes);
+        assert_eq!(atalho_da_letra("q", false), None);
+    }
 }

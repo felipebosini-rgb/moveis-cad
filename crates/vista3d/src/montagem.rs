@@ -4,6 +4,8 @@
 //! [`crate::matematica::relativo_f32`]). Os triângulos saem sem índice (três vértices por
 //! triângulo, com a normal da face), o que dá sombreado por face e um id por vértice.
 
+use std::collections::HashMap;
+
 use crate::cena::CenaVista;
 use crate::matematica::{V3, distancia, relativo_f32};
 
@@ -17,12 +19,16 @@ pub struct Vertice {
     pub id: u32,
 }
 
-/// Vértice de linha: posição relativa e cor RGBA.
+/// Vértice de linha: posição relativa, cor RGBA e a cor da face vizinha.
+///
+/// `cor_face` só serve ao modo Maquete (o traço acompanha a cor da face). Linhas de anotação
+/// levam alfa 0 nela, e o shader as deixa como estão.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct VerticeLinha {
     pub posicao: [f32; 3],
     pub cor: [u8; 4],
+    pub cor_face: [u8; 4],
 }
 
 /// Cor padrão das arestas da cena.
@@ -57,16 +63,31 @@ pub fn montar_vertices(cena: &CenaVista, origem: V3) -> Vec<Vertice> {
     v
 }
 
-/// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`.
+/// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`. Cada
+/// vértice leva a cor da face (o primeiro triângulo que usa a aresta), para o modo Maquete.
 pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
     let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
     let mut v = Vec::with_capacity(total * 2);
     for o in &cena.objetos {
+        let mut cor_da_aresta: HashMap<(u32, u32), [u8; 4]> =
+            HashMap::with_capacity(o.malha.triangulos.len() * 3);
+        for (i, t) in o.malha.triangulos.iter().enumerate() {
+            let cor = o.malha.cores[i];
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                cor_da_aresta.entry((a.min(b), a.max(b))).or_insert(cor);
+            }
+        }
         for a in &o.malha.arestas {
+            let cor = cor_da_aresta
+                .get(&(a[0].min(a[1]), a[0].max(a[1])))
+                .copied()
+                .unwrap_or(COR_ARESTA);
             for k in a {
                 v.push(VerticeLinha {
                     posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
                     cor: COR_ARESTA,
+                    cor_face: [cor[0], cor[1], cor[2], 255],
                 });
             }
         }
@@ -82,6 +103,7 @@ pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3) -> Vec<VerticeLinha> {
             v.push(VerticeLinha {
                 posicao: relativo_f32(p, origem),
                 cor: l.cor,
+                cor_face: [0; 4],
             });
         }
     }
@@ -151,6 +173,24 @@ mod testes {
             .iter()
             .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
         assert_eq!(mx - mn, 100.0);
+    }
+
+    #[test]
+    fn arestas_levam_a_cor_da_face_e_anotacoes_nao() {
+        let c = cena_com_caixa([0.0; 3]);
+        let a = montar_arestas(&c, [0.0; 3]);
+        assert!(a.iter().all(|x| x.cor == COR_ARESTA));
+        assert!(a.iter().all(|x| x.cor_face == [10, 20, 30, 255]));
+        let l = Linha3d {
+            a: [0.0; 3],
+            b: [1.0, 0.0, 0.0],
+            cor: [9, 9, 9, 255],
+        };
+        assert!(
+            montar_anotacoes(&[l], [0.0; 3])
+                .iter()
+                .all(|x| x.cor_face[3] == 0)
+        );
     }
 
     #[test]

@@ -608,3 +608,45 @@ fn caminho_da_recuperacao_nao_muda_no_meio_da_sessao() {
     assert_eq!(doc.caminho_recuperacao().unwrap(), antes);
     doc.fechar().ok();
 }
+
+#[test]
+fn a_chave_crua_do_id_da_gravacao_e_a_do_manifesto() {
+    // `id_do_definitivo` lê `CHAVE_ID_GRAVACAO` do JSON cru do manifesto, sem a cadeia de
+    // conversão: o manifesto atual tem de gravar exatamente essa chave...
+    let id = Uuid::from_u128(0xAB);
+    let manifesto = Manifesto {
+        formato: NOME_FORMATO.to_owned(),
+        versao_formato: modelo::VERSAO_FORMATO,
+        versao_programa: "teste".to_owned(),
+        criado_em: crate::DataHora::de_segundos(1_796_000_000),
+        gravado_em: crate::DataHora::de_segundos(1_796_000_000),
+        id_projeto: Uuid::from_u128(1),
+        id_gravacao: id,
+    };
+    let json = serde_json::to_value(&manifesto).unwrap();
+    assert_eq!(
+        json.get(CHAVE_ID_GRAVACAO).and_then(|v| v.as_str()),
+        Some(id.to_string().as_str()),
+        "o manifesto não grava mais a chave lida por `id_do_definitivo`: {json}"
+    );
+    // ...e nenhuma conversão de versão pode renomeá-la ou apagá-la.
+    for conversao in crate::conversao::CONVERSOES {
+        let mut dados = crate::conversao::DadosJson {
+            manifesto: json.clone(),
+            projeto: serde_json::json!({}),
+            desenhos: serde_json::Map::new(),
+        };
+        (conversao.converter)(&mut dados).unwrap_or_else(|e| {
+            panic!(
+                "a conversão {} falhou com o JSON de exemplo ({e}): ajuste este teste",
+                conversao.de
+            )
+        });
+        assert_eq!(
+            dados.manifesto.get(CHAVE_ID_GRAVACAO),
+            json.get(CHAVE_ID_GRAVACAO),
+            "a conversão {} mexeu em `{CHAVE_ID_GRAVACAO}`: ajuste `id_do_definitivo`",
+            conversao.de
+        );
+    }
+}

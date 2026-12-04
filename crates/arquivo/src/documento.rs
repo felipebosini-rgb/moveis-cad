@@ -55,6 +55,12 @@ use crate::trava::{
 /// dono do produto; trocar aqui troca em todo lugar.
 pub const EXTENSAO: &str = "axarq";
 
+/// A chave do manifesto que [`Documento::id_do_definitivo`] lê **crua**, sem passar pela cadeia
+/// de conversão de versões (só o manifesto, sem ler o projeto). O teste
+/// `a_chave_crua_do_id_da_gravacao_e_a_do_manifesto` quebra se o manifesto ou uma conversão
+/// futura a renomear.
+const CHAVE_ID_GRAVACAO: &str = "id_gravacao";
+
 /// Configuração do pacote `arquivo`. Os testes trocam o relógio, a identidade e o
 /// contêiner.
 #[derive(Clone, Debug)]
@@ -804,7 +810,10 @@ impl Documento {
         let projeto = pacote.projeto;
         doc.limpar_temporarios_orfaos();
         let achado = doc.examinar_recuperacao()?;
-        if !matches!(doc.tem_direito(), Ok(true)) {
+        // Só `Ok(false)` é trava perdida. Um erro de leitura não diz de quem é o `.trava`:
+        // sobe, sem desligar a recuperação nem apagar arquivo de vida (o `Drop` da trava, sem
+        // saber de quem é o `.trava`, também não apaga nada).
+        if !doc.tem_direito()? {
             doc.perdeu_a_trava();
         }
         let avisos = doc.tomar_avisos();
@@ -934,12 +943,14 @@ impl Documento {
     /// sessão nesse intervalo (o que está lá é dela, e não se toca). Sem direito: um aviso,
     /// e [`abrir_com_trava`](Self::abrir_com_trava) marca a proteção como perdida.
     fn ainda_tem_direito(&mut self, caminho: &Path) -> bool {
-        if matches!(self.tem_direito(), Ok(true)) {
-            return true;
-        }
+        let motivo = match self.tem_direito() {
+            Ok(true) => return true,
+            Ok(false) => "a trava do projeto passou para outra sessão".to_owned(),
+            Err(e) => format!("não foi possível conferir a trava do projeto: {e}"),
+        };
         self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
             caminho: caminho.to_owned(),
-            motivo: "a trava do projeto passou para outra sessão".to_owned(),
+            motivo,
         });
         false
     }
@@ -1226,7 +1237,22 @@ impl Documento {
     /// Sincroniza a recuperação com o disco se o intervalo venceu. O programa chama de
     /// tempos em tempos (por exemplo junto com [`renovar_trava`](Self::renovar_trava)), para
     /// a última alteração não ficar sem sincronizar.
+    ///
+    /// Também confere a trava (uma leitura pequena a cada chamada): a sessão que perdeu a
+    /// disputa descobre em segundos, e não só na renovação do minuto. Ao descobrir, volta
+    /// [`Erro::TravaPerdida`] e o salvamento automático para, como em
+    /// [`renovar_trava`](Self::renovar_trava). Um erro de leitura da trava não decide nada: a
+    /// conferência seguinte repete.
     pub fn sincronizar_se_vencido(&mut self) -> Result<(), Erro> {
+        if self.diario.is_none() {
+            return Ok(());
+        }
+        if let Some(t) = &self.trava
+            && let Err(e @ Erro::TravaPerdida { .. }) = t.conferir()
+        {
+            self.perdeu_a_trava();
+            return Err(e);
+        }
         let Some(diario) = &mut self.diario else {
             return Ok(());
         };
@@ -1744,10 +1770,13 @@ impl Documento {
             // Não é ZIP, manifesto ausente ou estragado...: ilegível.
             Err(_) => return Ok(None),
         };
+        // A chave crua do manifesto, sem a cadeia de conversão de versões: ela é a que o
+        // `Manifesto` grava (`CHAVE_ID_GRAVACAO`) e um teste confere isso. Se uma conversão
+        // futura renomear `id_gravacao`, o teste quebra e esta leitura precisa acompanhar.
         Ok(serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|v| {
-                v.get("id_gravacao")
+                v.get(CHAVE_ID_GRAVACAO)
                     .and_then(|id| id.as_str().map(str::to_owned))
             })
             .and_then(|id| Uuid::parse_str(&id).ok()))

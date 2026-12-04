@@ -689,3 +689,35 @@ fn sessao_antiga_ao_renovar_nao_toca_na_trava_de_quem_assumiu() {
     ));
     assert!(!trava.exists());
 }
+
+#[test]
+fn sincronizar_se_vencido_descobre_em_segundos_que_a_trava_passou_para_outra_sessao() {
+    let (pasta, relogio) = preparar("sincronizar-descobre");
+    let caminho = pasta.caminho("obra.axarq");
+    let mut ana = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    let mut p = ana.projeto.clone();
+    ana.documento
+        .registrar(&renomear(&mut p, "Da Ana"))
+        .unwrap();
+    // Com a trava dela, a chamada rotineira (a cada ~2 s) não acusa nada.
+    ana.documento.sincronizar_se_vencido().unwrap();
+    assert_eq!(ana.documento.protecao(), &Protecao::Ativa);
+
+    let cfg_bia = cfg_de(&relogio, "bia", "balcao");
+    let t = travado(Documento::abrir(&caminho, cfg_bia.clone()).unwrap());
+    let _bia = pendente(Documento::assumir_trava(&caminho, &t, cfg_bia).unwrap());
+
+    // Sem esperar a renovação do minuto: a própria sincronização confere a trava.
+    let erro = ana.documento.sincronizar_se_vencido().unwrap_err();
+    assert!(
+        matches!(erro, Erro::TravaPerdida { dono: Some(_) }),
+        "{erro:?}"
+    );
+    assert_eq!(ana.documento.protecao(), &Protecao::TravaPerdida);
+    // O diário parou, como em `TravaPerdida`: novos registros não são mais gravados lá.
+    assert!(matches!(
+        ana.documento.registrar(&renomear(&mut p, "Outro nome")),
+        Err(Erro::RecuperacaoInterrompida)
+    ));
+    ana.documento.sincronizar_se_vencido().unwrap();
+}

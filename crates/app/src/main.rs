@@ -231,7 +231,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     let chapas: Vec<ChapaUi> = linhas
         .iter()
         .map(|l| ChapaUi {
-            nome: l.nome.as_str().into(),
+            nome: l.rotulo().into(),
             quantidade: l.quantidade.to_string().into(),
             medida: format!(
                 "{} × {}",

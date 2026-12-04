@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Chapa, Id, Material, Movel, Projeto, TipoMaterial};
+use modelo::{Chapa, Id, Material, Movel, Papel, Projeto, TipoMaterial};
 
 use crate::selecao::{Contexto, Item, Selecao};
 
@@ -49,10 +49,36 @@ pub struct ResumoSelecao {
 /// Uma linha da tabela "Chapas geradas".
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaChapa {
+    /// Nome-base: "Lateral" reúne a lateral esquerda e a direita.
     pub nome: String,
     pub quantidade: usize,
+    /// Corte, com o comprimento sempre maior ou igual à largura.
     pub comprimento_mm: f64,
     pub largura_mm: f64,
+    /// Nome do material das chapas da linha.
+    pub material: String,
+    pub espessura_mm: f64,
+    /// A espessura é a do corpo do móvel (a mais comum entre as chapas dele).
+    pub espessura_do_corpo: bool,
+}
+
+impl LinhaChapa {
+    /// O nome para a tabela: a espessura vem junto só quando difere da do corpo ("Fundo 6 mm").
+    pub fn rotulo(&self) -> String {
+        if self.espessura_do_corpo {
+            self.nome.clone()
+        } else {
+            format!("{} {} mm", self.nome, texto_mm(self.espessura_mm))
+        }
+    }
+}
+
+fn texto_mm(mm: f64) -> String {
+    if (mm - mm.round()).abs() < 0.05 {
+        format!("{}", mm.round())
+    } else {
+        format!("{mm:.1}").replace('.', ",")
+    }
 }
 
 /// O que é uma linha da estrutura do ambiente.
@@ -230,31 +256,66 @@ fn material_da_chapa(projeto: &Projeto, c: &Chapa) -> Option<LinhaMaterial> {
     })
 }
 
-/// As chapas do móvel da seleção, agrupadas por nome e medida. Vazio sem seleção, ou se a
-/// seleção não é de um móvel só.
+/// As chapas do móvel da seleção, agrupadas por nome-base, material, espessura e corte (a
+/// mesma peça com o mesmo corte soma; peças de material ou espessura diferentes ficam em
+/// linhas separadas). Vazio sem seleção, ou se a seleção não é de um móvel só.
 pub fn chapas_do_selecionado(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaChapa> {
     let Some(movel) = movel_da_selecao(projeto, selecao) else {
         return Vec::new();
     };
-    // Chave: nome e medidas em décimos de mm (a mesma peça com o mesmo corte soma).
-    let mut grupos: BTreeMap<(String, i64, i64), LinhaChapa> = BTreeMap::new();
+    let decimos = |mm: f64| (mm * 10.0).round() as i64;
+    // A espessura do corpo: a que mais chapas têm (em empate, a maior).
+    let mut por_espessura: BTreeMap<i64, usize> = BTreeMap::new();
     for (_, c) in projeto.chapas_do_movel(movel) {
+        *por_espessura.entry(decimos(c.espessura.mm())).or_default() += 1;
+    }
+    let corpo = por_espessura
+        .iter()
+        .max_by_key(|(espessura, n)| (**n, **espessura))
+        .map(|(espessura, _)| *espessura);
+    // Chave: nome-base, material, espessura e corte, em décimos de mm.
+    type Chave = (String, Id<Material>, i64, i64, i64);
+    let mut grupos: BTreeMap<Chave, LinhaChapa> = BTreeMap::new();
+    for (_, c) in projeto.chapas_do_movel(movel) {
+        let nome = nome_base(c);
+        let (maior, menor) = if c.comprimento.mm() >= c.largura.mm() {
+            (c.comprimento.mm(), c.largura.mm())
+        } else {
+            (c.largura.mm(), c.comprimento.mm())
+        };
+        let espessura = decimos(c.espessura.mm());
         let chave = (
-            c.nome_exibido().to_string(),
-            (c.comprimento.mm() * 10.0).round() as i64,
-            (c.largura.mm() * 10.0).round() as i64,
+            nome.clone(),
+            c.material,
+            espessura,
+            decimos(maior),
+            decimos(menor),
         );
         grupos
             .entry(chave)
             .and_modify(|l| l.quantidade += 1)
             .or_insert_with(|| LinhaChapa {
-                nome: c.nome_exibido().to_string(),
+                nome,
                 quantidade: 1,
-                comprimento_mm: c.comprimento.mm(),
-                largura_mm: c.largura.mm(),
+                comprimento_mm: maior,
+                largura_mm: menor,
+                material: projeto
+                    .obter(c.material)
+                    .map(|m| m.nome.clone())
+                    .unwrap_or_default(),
+                espessura_mm: c.espessura.mm(),
+                espessura_do_corpo: corpo == Some(espessura),
             });
     }
     grupos.into_values().collect()
+}
+
+/// O nome da chapa na tabela: as duas laterais (sem nome dado pelo usuário) viram "Lateral".
+fn nome_base(c: &Chapa) -> String {
+    match (&c.nome, &c.papel) {
+        (None, Papel::LateralEsquerda | Papel::LateralDireita) => "Lateral".into(),
+        _ => c.nome_exibido().to_string(),
+    }
 }
 
 /// A árvore "Estrutura do ambiente": cada ambiente (por ordem) com os móveis e as

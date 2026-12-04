@@ -1,0 +1,100 @@
+//! O `.axarq` é um ZIP comum: abre com as ferramentas do sistema (`unzip`) e com o Python,
+//! sem biblioteca especial (o Marcenaria App, em Node, depende disso). Os testes pulam, com
+//! mensagem, quando a ferramenta não existe na máquina.
+
+mod comum;
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use arquivo::*;
+use comum::*;
+
+/// Roda o programa; `None` (e mensagem) se ele não existir.
+fn rodar(programa: &str, args: &[&str]) -> Option<Output> {
+    match Command::new(programa).args(args).output() {
+        Ok(saida) => Some(saida),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("PULADO: {programa} não existe nesta máquina");
+            None
+        }
+        Err(e) => panic!("{programa}: {e}"),
+    }
+}
+
+fn texto(v: &[u8]) -> String {
+    String::from_utf8_lossy(v).into_owned()
+}
+
+/// Um `.axarq` gravado pelo programa (projeto completo, miniatura e recursos).
+fn gravar(pasta: &PastaTemp) -> std::path::PathBuf {
+    let relogio = RelogioFalso::novo();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let p = projeto_completo();
+    let mut doc = Documento::novo(&p, cfg, &pasta.0).unwrap();
+    doc.definir_miniatura(Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]));
+    for (bytes, ext, nome) in [
+        (&b"test"[..], "png", "carvalho.png"),
+        (b"test2", "glb", "geladeira.skp"),
+    ] {
+        doc.adicionar_recurso(bytes.to_vec(), ext, nome).unwrap();
+    }
+    let caminho = pasta.caminho("obra.axarq");
+    doc.salvar_como(&caminho, &p).unwrap();
+    doc.fechar().unwrap();
+    caminho
+}
+
+fn conferir_com_unzip(caminho: &Path) {
+    let arq = caminho.to_str().unwrap();
+    let Some(t) = rodar("unzip", &["-t", arq]) else {
+        return;
+    };
+    assert!(t.status.success(), "unzip -t: {}", texto(&t.stdout));
+    assert!(
+        texto(&t.stdout).contains("No errors detected"),
+        "{}",
+        texto(&t.stdout)
+    );
+    // Ler o manifesto como um programa de fora faria.
+    let m = rodar("unzip", &["-p", arq, "manifesto.json"]).unwrap();
+    assert!(m.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&m.stdout).unwrap();
+    assert_eq!(json["formato"], NOME_FORMATO);
+    assert_eq!(json["versao_formato"], 1);
+}
+
+#[test]
+fn unzip_do_sistema_abre_o_arquivo_gravado() {
+    let pasta = PastaTemp::nova("unzip");
+    conferir_com_unzip(&gravar(&pasta));
+}
+
+#[test]
+fn unzip_do_sistema_abre_o_exemplo_da_versao_1() {
+    conferir_com_unzip(&dados("exemplo-v1.axarq"));
+}
+
+#[test]
+fn python_abre_o_arquivo_gravado() {
+    let pasta = PastaTemp::nova("python");
+    let caminho = gravar(&pasta);
+    let arq = caminho.to_str().unwrap();
+    // `-I`: Python isolado, sem pegar módulo da pasta atual.
+    let Some(l) = rodar("python3", &["-I", "-m", "zipfile", "-l", arq]) else {
+        return;
+    };
+    assert!(l.status.success(), "{}", texto(&l.stderr));
+    let lista = texto(&l.stdout);
+    for nome in [
+        "manifesto.json",
+        "projeto.json",
+        "miniatura.png",
+        "recursos/",
+    ] {
+        assert!(lista.contains(nome), "{nome} não está em:\n{lista}");
+    }
+    let t = rodar("python3", &["-I", "-m", "zipfile", "-t", arq]).unwrap();
+    assert!(t.status.success(), "{}", texto(&t.stderr));
+}

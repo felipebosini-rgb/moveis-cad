@@ -1,11 +1,14 @@
 //! O exemplo da versão 1 do formato continua abrindo e é igual ao esperado.
 //!
-//! Etapa 1: o exemplo são as **entradas** do pacote, soltas em `tests/dados/v1/` (o ZIP vem
-//! na etapa 2, que deve guardar também o `.axarq` de exemplo). Os recursos de exemplo têm o
+//! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v1/`, e o arquivo ZIP real
+//! `tests/dados/exemplo-v1.axarq` (gravado pela etapa 2 e **nunca mais regravado**: é a prova
+//! de que o que o programa gravou na versão 1 continua abrindo). Os recursos de exemplo têm o
 //! conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na tabela `recursos`.
 //!
-//! Para regravar (só ao criar uma versão nova do formato, nunca para "consertar" este
-//! teste): `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v1 -- --ignored`.
+//! As entradas soltas podem ser regravadas só ao criar uma versão nova do formato, nunca para
+//! "consertar" este teste: `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v1 --
+//! --ignored`. O `.axarq` nunca é sobrescrito: se já existe, o teste de gravar recusa (para
+//! uma versão nova, grave `exemplo-v2.axarq`).
 
 mod comum;
 
@@ -128,6 +131,73 @@ fn exemplo_v1_abre_como_documento() {
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.miniatura, esperado().miniatura);
     assert_eq!(relido.recursos, esperado().recursos);
+}
+
+#[test]
+fn exemplo_v1_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
+    let bytes = fs::read(dados("exemplo-v1.axarq")).expect("o exemplo da versão 1 existe");
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    let entradas = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .expect("o ZIP do exemplo v1 abre");
+    let nomes: Vec<&str> = entradas.iter().map(|e| e.nome.as_str()).collect();
+    let esperadas = esperado().para_entradas().unwrap();
+    let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
+    assert_eq!(nomes, nomes_esperados);
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v1 abre");
+    assert_eq!(lido, esperado());
+    assert_eq!(lido.manifesto.versao_formato, 1);
+    assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
+}
+
+#[test]
+fn exemplo_v1_axarq_abre_como_documento_e_regrava() {
+    let pasta = PastaTemp::nova("v1-zip");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("exemplo.axarq");
+    fs::copy(dados("exemplo-v1.axarq"), &caminho).unwrap();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let a = match Documento::abrir(&caminho, cfg.clone()).unwrap() {
+        Abertura::Aberto(a) => *a,
+        Abertura::Travado(t) => panic!("{t:?}"),
+    };
+    assert_eq!(a.projeto, projeto_completo());
+    assert!(a.avisos.is_empty());
+    assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
+    assert_eq!(a.documento.recursos(), &esperado().recursos);
+    // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.
+    let mut doc = a.documento;
+    doc.salvar(&a.projeto).unwrap();
+    doc.fechar().unwrap();
+    let bytes = fs::read(&caminho).unwrap();
+    let relido = Pacote::de_entradas(
+        ConteinerZip
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+            .unwrap(),
+        &Limites::default(),
+    )
+    .unwrap();
+    assert_eq!(relido.projeto, esperado().projeto);
+    assert_eq!(relido.recursos, esperado().recursos);
+    assert_eq!(relido.miniatura, esperado().miniatura);
+}
+
+#[test]
+#[ignore = "só para gravar o exemplo do ZIP ao criar uma versão nova do formato (nunca regrava o da v1)"]
+fn gravar_exemplo_zip() {
+    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
+        return;
+    }
+    let destino = dados("exemplo-v1.axarq");
+    assert!(
+        !destino.exists(),
+        "exemplo-v1.axarq nunca é regravado; para uma versão nova, grave exemplo-v2.axarq"
+    );
+    let mut arquivo = fs::File::create(destino).unwrap();
+    ConteinerZip
+        .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
+        .unwrap();
 }
 
 #[test]

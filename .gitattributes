@@ -1,0 +1,4 @@
+# Os arquivos de exemplo dos testes nunca sofrem troca de fim de linha (nem no Windows):
+# o exemplo do formato tem de continuar byte a byte igual ao que foi gravado.
+crates/arquivo/tests/dados/** -text
+*.axarq binary

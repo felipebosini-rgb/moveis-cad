@@ -8,7 +8,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use chapas::verificacao::{Codigo, DestinoDaPendencia, Nivel, destino_da_pendencia};
-use chapas::{IdsSequenciais, Pendencia, comparar_movel, recalcular_movel, verificar};
+use chapas::{
+    IdsSequenciais, Pendencia, aplicar_ferragem_no_projeto, comparar_movel, recalcular_movel,
+    verificar,
+};
 use comum::rica::{ReceitaRica, aplicar_tabela, montar_rica, receita_rica, resolver_ajustes};
 use comum::*;
 use modelo::*;
@@ -248,4 +251,144 @@ fn ch027_dispara_exatamente_quando_o_recalculo_mudaria_o_projeto() {
         panic!("{e}");
     }
     assert!(iguais * 10 >= casos && mudariam * 10 >= casos);
+}
+
+/// Ordem canônica das usinagens: duas a quatro ferragens manuais aplicadas em qualquer ordem e
+/// com identificadores aleatórios entre pares de chapas que o motor já une (posições
+/// aleatórias). O `CH027` nunca dispara logo depois de aplicar nem depois de recalcular, e
+/// `comparar_movel` fica vazio.
+#[test]
+fn ferragens_manuais_em_qualquer_ordem_nao_dao_ch027() {
+    const CASOS: u32 = 300;
+    let mut runner = TestRunner::new(Config {
+        cases: CASOS,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let aplicadas = RefCell::new((0u32, 0u32));
+    let estrategia = (
+        receita_rica(),
+        proptest::collection::vec((any::<u16>(), 0x8000u128..0xF000, 50u16..600), 2..5),
+    );
+    let resultado = runner.run(&estrategia, |(g, manuais)| {
+        let Some((mut p, _)) = projeto_rico(&g) else {
+            return Ok(());
+        };
+        let pares: Vec<[Id<Chapa>; 2]> = p
+            .ferragens_do_movel(id(MOVEL))
+            .filter(|(_, f)| {
+                f.chave().is_some_and(|k| {
+                    matches!(k.tipo, TipoFerragem::Minifix | TipoFerragem::Cavilha)
+                })
+            })
+            .filter_map(|(_, f)| Some([*f.chapas.first()?, *f.chapas.get(1)?]))
+            .collect();
+        if pares.is_empty() {
+            return Ok(());
+        }
+        let mut n = 0u32;
+        for (qual, ids, posicao) in manuais {
+            let par = pares[usize::from(qual) % pares.len()];
+            if aplicar_ferragem_no_projeto(
+                &mut p,
+                &par,
+                id(CAVILHA),
+                mm(f64::from(posicao)),
+                None,
+                &mut IdsSequenciais::novo(ids),
+            )
+            .is_err()
+            {
+                continue;
+            }
+            n += 1;
+            let a = verificar(&p);
+            prop_assert!(
+                a.iter().all(|x| x.codigo != Codigo::MovelNaoRecalculado),
+                "CH027 logo depois de aplicar a manual {n}"
+            );
+            prop_assert!(
+                comparar_movel(&p, id(MOVEL))
+                    .map_err(|e| TestCaseError::fail(e.to_string()))?
+                    .e_vazio()
+            );
+        }
+        recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(0xF000))
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        prop_assert!(
+            verificar(&p)
+                .iter()
+                .all(|x| x.codigo != Codigo::MovelNaoRecalculado),
+            "CH027 depois de recalcular"
+        );
+        let mut c = aplicadas.borrow_mut();
+        c.0 += 1;
+        c.1 += n;
+        Ok(())
+    });
+    let (casos, n) = aplicadas.into_inner();
+    println!("manuais: {casos} casos, {n} ferragens manuais aplicadas");
+    if let Err(e) = resultado {
+        panic!("{e}");
+    }
+    assert!(
+        casos * 2 >= CASOS && n >= casos * 2,
+        "poucos casos exercitados"
+    );
+}
+
+/// Móvel de outra versão do motor: o `CH020` pela geometria gravada acusa as mesmas junções
+/// que o da versão atual (pela previsão), e o móvel só ganha a informação `CH019` (nunca
+/// `CH023`, `CH026` nem `CH027`).
+#[test]
+fn ch020_pela_geometria_gravada_bate_com_o_da_versao_atual() {
+    const CASOS: u32 = 600;
+    let mut runner = TestRunner::new(Config {
+        cases: CASOS,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let cont = RefCell::new((0u32, 0u32));
+    let resultado = runner.run(&receita_rica(), |g| {
+        let Some((mut p, _)) = projeto_rico(&g) else {
+            return Ok(());
+        };
+        let ch020 = |p: &Projeto| -> Vec<Vec<RefObjeto>> {
+            verificar(p)
+                .into_iter()
+                .filter(|a| a.codigo == Codigo::JuncaoSemFerragem)
+                .map(|a| a.objetos)
+                .collect()
+        };
+        let atual = ch020(&p);
+        p.transacao("motor antigo", |tx| {
+            tx.alterar(id::<Movel>(MOVEL), |m| {
+                if let Some(r) = m.receita.as_mut() {
+                    r.motor = 0;
+                }
+            })
+        })
+        .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        prop_assert_eq!(ch020(&p), atual.clone());
+        let a = verificar(&p);
+        prop_assert!(a.iter().any(|x| x.codigo == Codigo::MovelDeMotorAntigo));
+        for c in [
+            Codigo::FerragemPrevistaAusente,
+            Codigo::ReceitaNaoGerada,
+            Codigo::MovelNaoRecalculado,
+        ] {
+            prop_assert!(a.iter().all(|x| x.codigo != c));
+        }
+        let mut c = cont.borrow_mut();
+        c.0 += 1;
+        if !atual.is_empty() {
+            c.1 += 1;
+        }
+        Ok(())
+    });
+    let (casos, com) = cont.into_inner();
+    println!("CH020 de motor antigo: {casos} casos, {com} com junção sem ferragem");
+    if let Err(e) = resultado {
+        panic!("{e}");
+    }
 }

@@ -367,27 +367,92 @@ fn n4_ajuste_ou_peca_mexida_sem_recalcular() {
     assert_eq!(conta(&verificar(&p), Codigo::MovelNaoRecalculado), 1);
 }
 
-/// Móvel de versão anterior do motor: só a informação `CH019`, sem `CH020`, `CH023`, `CH026`
-/// nem `CH027`, mesmo alterado e com junção sem ferragem.
+/// Móvel de versão anterior do motor, alterado: a informação `CH019`, sem `CH023`, `CH026`
+/// nem `CH027` (que comparam com o motor atual). As peças gravadas continuam conferidas: o
+/// balcão de referência, gravado como versão 0, não tem erro nenhum.
 #[test]
 fn n4_movel_de_motor_antigo_so_tem_a_informacao() {
-    let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
-    let (mut p, _) = gerado(r, vec![]);
-    assert!(conta(&verificar(&p), Codigo::JuncaoSemFerragem) > 0);
+    let (mut p, _) = gerado(balcao(), vec![]);
     mudar_receita(&mut p, |r| {
         r.motor = 0;
         r.caixa.altura = mm(2200.0);
     });
     let a = verificar_com(&p, &Contexto::novo());
-    assert_eq!(conta(&a, Codigo::MovelDeMotorAntigo), 1, "{}", texto(&a));
+    assert_eq!(
+        codigos(&a),
+        vec![Codigo::MovelDeMotorAntigo],
+        "{}",
+        texto(&a)
+    );
+    assert!(pode_exportar(&a));
+}
+
+/// Balcão com travessa de 25 (junções curtas, sem ferragem) gravado como versão 0 do motor:
+/// o `CH020` continua acusando as junções gravadas sem ferragem. Antes saía só o `CH019` e
+/// `pode_exportar` era verdadeiro.
+#[test]
+fn movel_de_motor_antigo_com_juncao_sem_ferragem_e_erro() {
+    let mut r = balcao();
+    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    let (mut p, _) = gerado(r, vec![]);
+    let atual = conta(&verificar(&p), Codigo::JuncaoSemFerragem);
+    assert!(atual > 0);
+    mudar_receita(&mut p, |r| r.motor = 0);
+    let a = verificar(&p);
+    assert!(!pode_exportar(&a), "{}", texto(&a));
+    assert_eq!(conta(&a, Codigo::JuncaoSemFerragem), atual, "{}", texto(&a));
+    assert_eq!(conta(&a, Codigo::MovelDeMotorAntigo), 1);
     for c in [
-        Codigo::JuncaoSemFerragem,
         Codigo::FerragemPrevistaAusente,
         Codigo::ReceitaNaoGerada,
         Codigo::MovelNaoRecalculado,
     ] {
         assert_eq!(conta(&a, c), 0, "{}", texto(&a));
+    }
+}
+
+/// Arquivo gravado por um programa mais novo (versão do motor maior que a atual): `CH019` com
+/// a mensagem própria, e as peças gravadas conferidas do mesmo jeito.
+#[test]
+fn movel_de_motor_mais_novo_tem_a_informacao_propria() {
+    let mut r = balcao();
+    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    let (mut p, _) = gerado(r, vec![]);
+    mudar_receita(&mut p, |r| r.motor = chapas::VERSAO_MOTOR + 1);
+    let a = verificar(&p);
+    let info: Vec<&Achado> = a
+        .iter()
+        .filter(|x| x.codigo == Codigo::MovelDeMotorAntigo)
+        .collect();
+    assert_eq!(info.len(), 1, "{}", texto(&a));
+    assert!(
+        info[0].mensagem.contains("programa mais novo"),
+        "{}",
+        info[0].mensagem
+    );
+    assert!(conta(&a, Codigo::JuncaoSemFerragem) > 0, "{}", texto(&a));
+    assert_eq!(conta(&a, Codigo::MovelNaoRecalculado), 0);
+}
+
+/// Os quatro armários de referência gravados como versão 0: só a informação `CH019`.
+#[test]
+fn referencias_de_motor_antigo_so_tem_a_informacao() {
+    let (m, f) = (materiais_partida(), ferragens_partida());
+    for (nome, r) in [
+        ("balcão", chapas::pontos_de_partida::balcao(&m, &f)),
+        ("aéreo", chapas::pontos_de_partida::aereo(&m, &f)),
+        ("torre", chapas::pontos_de_partida::torre(&m, &f)),
+        ("exemplo", exemplo_especificacao()),
+    ] {
+        let (mut p, _) = gerado(r, vec![]);
+        mudar_receita(&mut p, |r| r.motor = 0);
+        let a = verificar(&p);
+        assert_eq!(
+            codigos(&a),
+            vec![Codigo::MovelDeMotorAntigo],
+            "{nome}: {}",
+            texto(&a)
+        );
     }
 }
 
@@ -568,4 +633,57 @@ fn previsao_que_nao_preve_vira_erro() {
     assert!(!pode_exportar(&a));
     p = projeto_com(None);
     assert_eq!(conta(&verificar_com(&p, &ctx), Codigo::ReceitaNaoGerada), 0);
+}
+
+// ---------- Ordem canônica das usinagens das ferragens manuais ----------
+
+/// Duas cavilhas aplicadas à mão entre a lateral esquerda e a base, a de id maior primeiro:
+/// antes o recálculo refazia as usinagens em ordem de identificador e a aplicação as punha na
+/// ordem do usuário, e a diferença de ordem dava `CH027` falso. Agora a lista gravada é a
+/// mesma nas duas ordens de aplicação, e nem aplicar nem recalcular dão `CH027`.
+#[test]
+fn ferragens_manuais_em_qualquer_ordem_nao_dao_ch027() {
+    let mut gravadas = Vec::new();
+    for (primeira, segunda) in [(0x9100u128, 0x9000u128), (0x9000, 0x9100)] {
+        let (mut p, _) = gerado(balcao(), vec![]);
+        let chapa_de = |p: &Projeto, papel: Papel| {
+            p.chapas_do_movel(id(MOVEL))
+                .find(|(_, c)| c.papel == papel)
+                .map(|(i, _)| i)
+                .expect("chapa")
+        };
+        let (lat, base) = (
+            chapa_de(&p, Papel::LateralEsquerda),
+            chapa_de(&p, Papel::Base),
+        );
+        // A cavilha de id 0x9000 fica sempre em 250 e a de 0x9100 em 300.
+        for ids in [primeira, segunda] {
+            let posicao = if ids == 0x9000 { 250.0 } else { 300.0 };
+            aplicar_ferragem_no_projeto(
+                &mut p,
+                &[lat, base],
+                id(CAVILHA),
+                mm(posicao),
+                None,
+                &mut IdsSequenciais::novo(ids),
+            )
+            .expect("aplica");
+        }
+        assert!(comparar_movel(&p, id(MOVEL)).expect("compara").e_vazio());
+        let a = verificar(&p);
+        assert!(pode_exportar(&a), "{}", texto(&a));
+        assert_eq!(conta(&a, Codigo::MovelNaoRecalculado), 0, "{}", texto(&a));
+        let usinagens = |p: &Projeto| {
+            [lat, base].map(|c| p.obter(c).map(|c| c.usinagens.clone()).expect("chapa"))
+        };
+        let antes = usinagens(&p);
+        recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(0xA000)).expect("recalc");
+        assert_eq!(usinagens(&p), antes, "o recálculo reordenou as usinagens");
+        assert_eq!(conta(&verificar(&p), Codigo::MovelNaoRecalculado), 0);
+        gravadas.push(antes);
+    }
+    assert_eq!(
+        gravadas[0], gravadas[1],
+        "a ordem de aplicação mudou a lista gravada"
+    );
 }

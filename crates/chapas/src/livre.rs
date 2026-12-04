@@ -144,11 +144,18 @@ pub fn aplicar_ferragem_no_projeto(
         posicao,
         afastamento,
     )?;
+    // As usinagens entram na ordem canônica (ver `ordenar_usinagens`), a mesma do recálculo:
+    // a lista gravada não depende da ordem em que as ferragens manuais foram aplicadas.
+    let mut manuais = crate::aplicacao::ferragens_manuais(projeto.vista());
+    manuais.insert(ap.id);
     let ((), registro) = projeto.transacao("Aplicar ferragem", |tx| {
         tx.inserir_com_id(ap.id, ap.ferragem.clone())?;
         for (c, us) in &ap.usinagens {
             let us = us.clone();
-            tx.alterar(*c, |ch| ch.usinagens.extend(us))?;
+            tx.alterar(*c, |ch| {
+                ch.usinagens.extend(us);
+                crate::aplicacao::ordenar_usinagens(&mut ch.usinagens, &manuais);
+            })?;
         }
         Ok(())
     })?;

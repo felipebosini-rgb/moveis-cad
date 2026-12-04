@@ -8,9 +8,14 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - Só avaliam móvel com receita gerado pela versão atual do motor e sem alteração por
-//!   recalcular (ver o módulo `verificacao`: o móvel de versão anterior tem só o `CH019`; o
-//!   alterado e não recalculado, só o `CH027`), e quando a previsão consegue gerar a receita.
+//! - Só avaliam móvel com receita. Na versão atual do motor, só quando a previsão gera a
+//!   receita e o móvel não está alterado e por recalcular (senão o `CH026` ou o `CH027`
+//!   acusam).
+//! - **CH020 em móvel de outra versão do motor** (menor ou maior): o projeto antigo não muda
+//!   sozinho, mas o que está gravado continua sendo conferido. As junções saem só da geometria
+//!   gravada, sem o motor atual: duas chapas geradas estruturais (laterais, base, tampo,
+//!   travessas, divisórias, prateleiras fixas) com contato borda-face. O `CH023` não roda
+//!   nesse móvel (outra versão poderia prever outras ferragens).
 //! - **CH020**: toda junção estrutural prevista (lateral com base, tampo ou travessa;
 //!   divisória; prateleira fixa) entre duas chapas que estão no projeto precisa de ao menos
 //!   uma ferragem de junção (regra de minifix, cavilha ou parafuso de montagem), gerada ou
@@ -26,12 +31,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use modelo::{Alvo, Chapa, Chave, Id, Mudanca, RefObjeto, RegraFuracao};
+use modelo::{Alvo, Chapa, Chave, Id, Mudanca, Papel, RefObjeto, RegraFuracao};
+
+use crate::geometria::ChapaNoEspaco;
+use crate::regras::juncao_borda_face;
 
 use super::achado::Codigo;
 use super::saida::{Ocorrencias, Saida};
 use super::texto::rotulo;
-use super::vista::{Conferencia, Vista};
+use super::vista::{Conferencia, Vista, chapa_com_medidas_validas};
 
 /// Se a regra é de junção da caixa.
 pub(super) const fn e_de_juncao(regra: &RegraFuracao) -> bool {
@@ -41,9 +49,57 @@ pub(super) const fn e_de_juncao(regra: &RegraFuracao) -> bool {
     )
 }
 
+/// Se a peça é estrutural da caixa (recebe ou chega numa junção da caixa).
+fn e_estrutural(papel: &Papel) -> bool {
+    matches!(
+        papel,
+        Papel::LateralEsquerda
+            | Papel::LateralDireita
+            | Papel::Base
+            | Papel::Tampo
+            | Papel::TravessaFrontal
+            | Papel::TravessaTraseira
+            | Papel::Divisoria
+            | Papel::PrateleiraFixa
+    )
+}
+
+/// As junções estruturais entre as chapas gravadas do móvel, só pela geometria gravada: duas
+/// chapas geradas estruturais (ver [`e_estrutural`]) com contato borda-face, a que recebe
+/// primeiro. É o que o `CH020` confere no móvel de outra versão do motor, sem depender do
+/// que o motor atual geraria.
+fn juncoes_gravadas(vista: &Vista<'_>) -> BTreeSet<(Chave, Chave)> {
+    let pecas: Vec<(&Chave, ChapaNoEspaco)> = vista
+        .chapas
+        .iter()
+        .filter(|(_, c)| e_estrutural(&c.papel) && chapa_com_medidas_validas(c))
+        .filter_map(|(_, c)| Some((c.chave()?, ChapaNoEspaco::de_chapa(c).ok()?)))
+        .collect();
+    let mut pares = BTreeSet::new();
+    for (i, (ka, ga)) in pecas.iter().enumerate() {
+        for (kb, gb) in pecas.iter().skip(i + 1) {
+            if juncao_borda_face(ga, gb).is_ok() {
+                pares.insert(((*ka).clone(), (*kb).clone()));
+            } else if juncao_borda_face(gb, ga).is_ok() {
+                pares.insert(((*kb).clone(), (*ka).clone()));
+            }
+        }
+    }
+    pares
+}
+
 pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
-    let Some(previstas) = vista.previsao_atual(conf.versao_motor) else {
+    let Some(receita) = vista.receita else {
         return;
+    };
+    let atual = receita.motor == conf.versao_motor;
+    let previstas = vista.previsao_atual(conf.versao_motor);
+    let juncoes = match (atual, previstas) {
+        (true, Some(p)) => p.juncoes.clone(),
+        // Móvel da versão atual que não foi gerado, ou alterado e não recalculado: o `CH026`
+        // ou o `CH027` acusa.
+        (true, None) => return,
+        (false, _) => juncoes_gravadas(vista),
     };
     let por_chave: BTreeMap<&Chave, (Id<Chapa>, &Chapa)> = vista
         .chapas
@@ -52,7 +108,7 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
         .collect();
 
     let mut sem_ferragem = Ocorrencias::default();
-    for (a, b) in &previstas.juncoes {
+    for (a, b) in &juncoes {
         let (Some((ia, ca)), Some((ib, cb))) = (por_chave.get(a), por_chave.get(b)) else {
             continue;
         };
@@ -88,6 +144,9 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
          ou aplique uma ferragem à mão; sem ferragem a peça não se monta.",
     );
 
+    let Some(previstas) = previstas else {
+        return;
+    };
     let presentes: BTreeSet<_> = vista
         .ferragens
         .iter()

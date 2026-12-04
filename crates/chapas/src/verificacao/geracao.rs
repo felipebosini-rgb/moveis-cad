@@ -13,8 +13,8 @@
 //! [`comparar_movel`](crate::comparar_movel) não vazio): a receita, os ajustes ou as peças
 //! geradas mudaram e ninguém recalculou ("nada recalcula sozinho"). Um erro só, com o móvel
 //! como objeto; nesse móvel não se avaliam `CH020`, `CH023` nem `CH026`, que comparariam o
-//! projeto com uma receita que ele ainda não reflete. Móvel de versão anterior do motor não
-//! entra aqui (só tem a informação `CH019`).
+//! projeto com uma receita que ele ainda não reflete. Móvel de outra versão do motor não
+//! entra aqui (tem a informação `CH019`, e as peças gravadas continuam conferidas).
 //!
 //! # CH026: o que a receita pede e não foi gerado
 //!

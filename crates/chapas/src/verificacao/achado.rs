@@ -76,7 +76,8 @@ pub enum Codigo {
     AjusteOrfao,
     /// `CH018` (informação): material ou ferragem com revisão antiga em relação ao catálogo.
     RevisaoAntigaNoCatalogo,
-    /// `CH019` (informação): móvel gerado por versão anterior do motor.
+    /// `CH019` (informação): móvel gerado por outra versão do motor (anterior, ou mais nova
+    /// que a do programa).
     MovelDeMotorAntigo,
     /// `CH020` (erro): junção estrutural da caixa prevista pela receita sem nenhuma ferragem
     /// de junção gravada.
@@ -225,7 +226,7 @@ impl Codigo {
             Codigo::ChapasSeAtravessam => "Chapas que se atravessam",
             Codigo::AjusteOrfao => "Ajuste manual órfão",
             Codigo::RevisaoAntigaNoCatalogo => "Revisão antiga no catálogo",
-            Codigo::MovelDeMotorAntigo => "Móvel de versão anterior do motor",
+            Codigo::MovelDeMotorAntigo => "Móvel de outra versão do motor",
             Codigo::JuncaoSemFerragem => "Junção sem ferragem",
             Codigo::PortaSemDobradica => "Porta sem dobradiça",
             Codigo::GavetaSemCorredica => "Gaveta sem corrediça",

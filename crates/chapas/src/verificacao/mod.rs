@@ -45,7 +45,7 @@
 //! | `CH016` | Chapas do mesmo móvel que se atravessam | Aviso |
 //! | `CH017` | Ajuste manual órfão | Aviso |
 //! | `CH018` | Material ou ferragem com revisão antiga em relação ao catálogo | Informação |
-//! | `CH019` | Móvel gerado por versão anterior do motor | Informação |
+//! | `CH019` | Móvel gerado por outra versão do motor (anterior ou mais nova) | Informação |
 //! | `CH020` | Junção estrutural da caixa sem nenhuma ferragem de junção | Erro |
 //! | `CH021` | Porta sem dobradiça, ou fora da tabela de dobradiças | Erro |
 //! | `CH022` | Lateral de gaveta sem corrediça | Erro |
@@ -67,8 +67,14 @@
 //!   `CH026` comparam o projeto com a receita.
 //! - Gerado pela versão atual, mas alterado e não recalculado (o recálculo mudaria o
 //!   projeto): só o `CH027`, um erro claro no lugar de vários derivados.
-//! - Gerado por versão anterior do motor: só a informação `CH019` (nada recalcula sozinho),
-//!   sem `CH020`, `CH023`, `CH026` nem `CH027`.
+//! - Gerado por outra versão do motor (anterior, ou mais nova, de um arquivo gravado por um
+//!   programa mais novo): a informação `CH019` (nada recalcula sozinho), e o que está gravado
+//!   continua conferido: as verificações das peças gravadas (`CH001` a `CH016`, `CH021`,
+//!   `CH022`, `CH024`, `CH025`) e o `CH020`, que nesse móvel acha as junções pela geometria
+//!   gravada. `CH023`, `CH026` e `CH027` comparam com o motor atual e não rodam.
+//! - **Decisão pendente do dono do produto:** a regra completa de exportação de móvel de
+//!   versão anterior (exigir ou não o recálculo antes de exportar). Hoje ele exporta se as
+//!   verificações das peças gravadas não acusarem erro.
 //!
 //! # Convenções que as verificações assumem
 //!

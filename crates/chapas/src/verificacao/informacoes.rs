@@ -9,8 +9,9 @@
 //! - Por móvel: um achado com os materiais e as ferragens **que o móvel usa** (chapas, fitas,
 //!   receita, ajustes, ferragens aplicadas) e que estão antigos. Itens do projeto que nenhum
 //!   móvel usa saem num achado do projeto (sem móvel), só em `verificar_com`.
-//! - **CH019**: `receita.motor < versao_motor`. Móvel livre não tem versão de motor.
-//!   Nada é recalculado: a mensagem só informa.
+//! - **CH019**: `receita.motor != versao_motor`, menor (móvel de versão anterior) ou maior
+//!   (arquivo gravado por um programa mais novo, com mensagem própria). Móvel livre não tem
+//!   versão de motor. Nada é recalculado: a mensagem só informa.
 
 use std::collections::BTreeSet;
 
@@ -30,24 +31,30 @@ fn motor_antigo(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>
     let Some(receita) = vista.receita else {
         return;
     };
-    if receita.motor >= conf.versao_motor {
-        return;
-    }
-    let mut ocorrencias = Ocorrencias::default();
-    ocorrencias.adicionar(
-        vec![RefObjeto::Movel(vista.id)],
-        format!(
-            "O móvel «{}» foi gerado pela versão {} do motor e a versão atual é a {}. Nada foi \
-             recalculado",
-            vista.movel.nome, receita.motor, conf.versao_motor
+    let (texto, acao) = match receita.motor.cmp(&conf.versao_motor) {
+        std::cmp::Ordering::Equal => return,
+        std::cmp::Ordering::Less => (
+            format!(
+                "O móvel «{}» foi gerado pela versão {} do motor e a versão atual é a {}. Nada \
+                 foi recalculado",
+                vista.movel.nome, receita.motor, conf.versao_motor
+            ),
+            "Veja a diferença e decida se quer gerar o móvel de novo com o motor atual.",
         ),
-    );
-    ocorrencias.emitir(
-        saida,
-        Codigo::MovelDeMotorAntigo,
-        vista.id,
-        "Veja a diferença e decida se quer gerar o móvel de novo com o motor atual.",
-    );
+        std::cmp::Ordering::Greater => (
+            format!(
+                "O móvel «{}» foi gerado pela versão {} do motor, mais nova que a deste programa \
+                 (versão {}): o arquivo foi gravado por um programa mais novo. Nada foi \
+                 recalculado",
+                vista.movel.nome, receita.motor, conf.versao_motor
+            ),
+            "Abra o projeto no programa mais novo; recalcular aqui geraria o móvel com o motor \
+             antigo.",
+        ),
+    };
+    let mut ocorrencias = Ocorrencias::default();
+    ocorrencias.adicionar(vec![RefObjeto::Movel(vista.id)], texto);
+    ocorrencias.emitir(saida, Codigo::MovelDeMotorAntigo, vista.id, acao);
 }
 
 fn material_antigo(conf: &Conferencia<'_>, id: Id<Material>) -> Option<String> {

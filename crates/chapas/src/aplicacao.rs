@@ -285,6 +285,33 @@ pub fn usinagens_da_ferragem(
     Ok(agrupar(&f.chapas, calc.usinagens))
 }
 
+/// As ferragens manuais do projeto (origem `Manual`), para a ordem canônica das usinagens.
+pub(crate) fn ferragens_manuais(projeto: VistaProjeto<'_>) -> BTreeSet<Id<FerragemAplicada>> {
+    projeto
+        .ferragens()
+        .iter()
+        .filter(|(_, f)| f.origem == Origem::Manual)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// **Ordem canônica das usinagens de uma chapa**, a mesma em todo caminho que as grava
+/// ([`recalcular_movel`] e [`aplicar_ferragem_no_projeto`](crate::aplicar_ferragem_no_projeto)):
+/// primeiro as que não são de ferragem manual, na ordem em que a geração (ou o usuário) as pôs
+/// (rasgo da receita, ferragens geradas por chave, usinagens manuais); depois as das ferragens
+/// manuais, agrupadas por ferragem em ordem de identificador, cada grupo na ordem da regra.
+/// Assim a lista gravada não depende da ordem em que o usuário aplicou as ferragens, e o
+/// recálculo não a muda. A ordenação é estável.
+pub(crate) fn ordenar_usinagens(
+    usinagens: &mut [Usinagem],
+    manuais: &BTreeSet<Id<FerragemAplicada>>,
+) {
+    usinagens.sort_by_key(|u| match u.origem() {
+        OrigemUsinagem::Ferragem(f) if manuais.contains(&f) => Some(f),
+        _ => None,
+    });
+}
+
 fn de_ferragem_em(u: &Usinagem, conjunto: &BTreeSet<Id<FerragemAplicada>>) -> bool {
     matches!(u.origem(), OrigemUsinagem::Ferragem(f) if conjunto.contains(&f))
 }
@@ -446,6 +473,10 @@ pub(crate) fn recalculo_muda(
             }
         }
     }
+    let manuais = ferragens_manuais(projeto.vista());
+    for chapa in finais.values_mut() {
+        ordenar_usinagens(&mut chapa.usinagens, &manuais);
+    }
     finais
         .iter()
         .any(|(id, nova)| projeto.obter(*id) != Some(nova))
@@ -531,6 +562,7 @@ pub fn recalcular_movel(
                 None => tx.inserir_com_id(fg.id, nova)?,
             }
         }
+        let mut tocadas: BTreeSet<Id<Chapa>> = BTreeSet::new();
         for fid in regenerar {
             let Some(f) = tx.obter(fid).cloned() else {
                 continue;
@@ -539,6 +571,7 @@ pub fn recalcular_movel(
             let so_esta: BTreeSet<Id<FerragemAplicada>> = [fid].into_iter().collect();
             for c in &f.chapas {
                 if tx.obter(*c).is_some() {
+                    tocadas.insert(*c);
                     tx.alterar(*c, |ch| {
                         ch.usinagens.retain(|u| !de_ferragem_em(u, &so_esta))
                     })?;
@@ -556,6 +589,12 @@ pub fn recalcular_movel(
                     format!("a ferragem manual {fid} ficou sem usinagens: {e}"),
                 )),
             }
+        }
+        // As chapas geradas voltaram sem as usinagens das manuais, refeitas acima: todas na
+        // ordem canônica (ver `ordenar_usinagens`).
+        let manuais = ferragens_manuais(tx.projeto());
+        for c in tocadas {
+            tx.alterar(c, |ch| ordenar_usinagens(&mut ch.usinagens, &manuais))?;
         }
         tx.alterar(movel, |m| {
             if let Some(r) = &mut m.receita {

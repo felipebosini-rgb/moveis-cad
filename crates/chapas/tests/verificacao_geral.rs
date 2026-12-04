@@ -175,7 +175,15 @@ fn informacao_nao_pede_ciencia() {
     assert_eq!(a.nivel, Nivel::Informacao);
     assert!(aviso_aceito_de(a).is_none());
     assert!(pendentes_de_ciencia(&achados).is_empty());
-    assert!(pode_exportar(&achados));
+    // A informação não bloqueia. O cenário, montado à mão, não tem ferragem nas junções da
+    // caixa, e no móvel de outra versão o CH020 confere as junções gravadas: esses são os
+    // únicos erros.
+    let sem_ch020: Vec<Achado> = achados
+        .iter()
+        .filter(|a| a.codigo != Codigo::JuncaoSemFerragem)
+        .cloned()
+        .collect();
+    assert!(pode_exportar(&sem_ch020), "{achados:#?}");
 }
 
 #[test]
@@ -393,11 +401,10 @@ fn movel_de_motor_antigo_e_informacao() {
     assert_eq!(a.nivel, Nivel::Informacao);
     assert!(a.mensagem.contains("versão 1"), "{}", a.mensagem);
     assert!(a.mensagem.contains("é a 2"), "{}", a.mensagem);
-    // Versão atual menor que a do móvel (projeto de programa mais novo): nada.
-    nao_dispara(
-        &verificar_com(&projeto, &contexto_cenario().com_versao_motor(0)),
-        Codigo::MovelDeMotorAntigo,
-    );
+    // Versão atual menor que a do móvel (arquivo de programa mais novo): informação própria.
+    let achados = verificar_com(&projeto, &contexto_cenario().com_versao_motor(0));
+    let a = dispara(&achados, Codigo::MovelDeMotorAntigo, &[movel()]);
+    assert!(a.mensagem.contains("programa mais novo"), "{}", a.mensagem);
 }
 
 #[test]

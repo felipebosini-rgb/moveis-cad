@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use comum::leitor_dxf::{Dxf, ler};
 use fabricacao::para_testes::{dxf_da_peca, gerar_dxf};
 use fabricacao::perfil::{
-    Canto, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, validar_nome_de_camada,
+    ArquivoPor, Canto, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, SobraSaiEm,
+    validar_nome_de_camada,
 };
 use fabricacao::{
     ErroExportacao, FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, perfis_de_fabrica,
@@ -676,15 +677,13 @@ fn exportacao_gera_um_arquivo_por_peca_diferente_e_entra_no_resumo() {
         .map(String::as_str)
         .filter(|k| k.starts_with("dxf/"))
         .collect();
-    // 10 peças, duas prateleiras iguais num arquivo só (o da primeira).
-    assert_eq!(dxfs.len(), 9, "{dxfs:?}");
-    assert!(dxfs.contains(&"dxf/A-01-04.dxf") && !dxfs.contains(&"dxf/A-01-05.dxf"));
+    // Padrão `arquivo_por = peca`: 10 peças, 10 arquivos (as duas prateleiras iguais têm um
+    // cada, para o código de barras da etiqueta achar o programa).
+    assert_eq!(dxfs.len(), 10, "{dxfs:?}");
+    assert!(dxfs.contains(&"dxf/A-01-04.dxf") && dxfs.contains(&"dxf/A-01-05.dxf"));
     let resumo = String::from_utf8(x.arquivos["resumo.txt"].clone()).expect("resumo");
-    assert!(resumo.contains("DXF: 9 arquivo(s)"), "{resumo}");
-    assert!(
-        resumo.contains("- A-01-04: o arquivo vale também para A-01-05"),
-        "{resumo}"
-    );
+    assert!(resumo.contains("DXF: 10 arquivo(s)"), "{resumo}");
+    assert!(!resumo.contains("o arquivo vale também"), "{resumo}");
     for nome in &dxfs {
         let linha = format!("{}  {nome}", sha256_hex(&x.arquivos[*nome]));
         assert!(resumo.contains(&linha), "{nome} fora do resumo");
@@ -707,6 +706,190 @@ fn exportacao_gera_um_arquivo_por_peca_diferente_e_entra_no_resumo() {
     let lateral = ler(&x.arquivos["dxf/A-01-01.dxf"]);
     assert_eq!(circulos(&lateral), [(37.0, 36.0)]);
     assert_eq!(lateral.caixa("CONTORNO"), (0.0, 0.0, 720.0, 559.0));
+}
+
+#[test]
+fn arquivo_por_grupo_junta_pecas_iguais_da_lista() {
+    let e = comum::exemplo();
+    let mut p = perfis_de_fabrica().remove(2);
+    p.usinagem.arquivo_por = ArquivoPor::Grupo;
+    let x = exportar(&e.projeto, &p, DATA, &BTreeSet::new()).expect("exporta");
+    let dxfs: Vec<&str> = x
+        .arquivos
+        .keys()
+        .map(String::as_str)
+        .filter(|k| k.starts_with("dxf/"))
+        .collect();
+    // 10 peças, duas prateleiras iguais num arquivo só (o da primeira).
+    assert_eq!(dxfs.len(), 9, "{dxfs:?}");
+    assert!(dxfs.contains(&"dxf/A-01-04.dxf") && !dxfs.contains(&"dxf/A-01-05.dxf"));
+    let resumo = String::from_utf8(x.arquivos["resumo.txt"].clone()).expect("resumo");
+    assert!(resumo.contains("DXF: 9 arquivo(s)"), "{resumo}");
+    assert!(
+        resumo.contains("- A-01-04: o arquivo vale também para A-01-05"),
+        "{resumo}"
+    );
+}
+
+#[test]
+fn sobra_sai_em_decide_de_que_lado_a_peca_pronta_fica_no_contorno() {
+    // 600 x 400 final, sobra de 3 mm em cada dimensão, fita só em L1 (2 mm): o contorno do corte
+    // tem 601 x 403 em qualquer modo; muda onde a peça pronta (e o furo) está dentro dele.
+    let furos = vec![
+        furo(Face::Principal, 100.0, 100.0, 8.0, 12.0),
+        furo(Face::L1, 50.0, 9.0, 8.0, 12.0),
+        furo(Face::L2, 60.0, 9.0, 8.0, 12.0),
+    ];
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        so_em(Borda::L1, 2.0),
+        3.0,
+        furos.clone(),
+    );
+    let com = |modo: SobraSaiEm, pc: &PecaFabricacao, comp: f64| {
+        let mut p = perfil();
+        p.usinagem.camadas.furo_borda = "B_{face}_{profundidade}".into();
+        p.medidas.sobra_sai_em = modo;
+        assert!(p.validar().is_empty(), "{:?}", p.validar());
+        let d = principal(&p, pc);
+        assert_eq!(d.caixa("CONTORNO"), (0.0, 0.0, comp, 403.0), "{modo:?}");
+        let mut camadas: Vec<String> = d.de_tipo("LINE").iter().map(|l| l.camada.clone()).collect();
+        camadas.sort();
+        (circulos(&d), camadas)
+    };
+    // Padrão: toda a sobra em L2 e C2 (o furo de face fica onde estaria sem sobra).
+    assert_eq!(perfil().medidas.sobra_sai_em, SobraSaiEm::BordasL2C2);
+    let (c, linhas) = com(SobraSaiEm::BordasL2C2, &pc, 601.0);
+    assert_eq!(c, [(98.0, 100.0)]);
+    // L1: 12 - 2; L2: 12 + 3 (sobra) sem fita.
+    assert_eq!(linhas, ["B_L1_10", "B_L2_15"]);
+    // Com fita: a sobra de L fica em L1 (só ela tem fita); C não tem fita: C2.
+    let (c, linhas) = com(SobraSaiEm::BordasComFita, &pc, 601.0);
+    assert_eq!(c, [(101.0, 100.0)]);
+    assert_eq!(linhas, ["B_L1_13", "B_L2_12"]);
+    // Dividida: metade de cada lado, nas duas dimensões.
+    let (c, linhas) = com(SobraSaiEm::Dividida, &pc, 601.0);
+    assert_eq!(c, [(99.5, 101.5)]);
+    assert_eq!(linhas, ["B_L1_11_5", "B_L2_13_5"]);
+    // Fita nas duas bordas de L: metade em cada uma também em `bordas_com_fita`.
+    let mut f = so_em(Borda::L1, 2.0);
+    f.l2 = Some(fita(2.0));
+    let pc2 = peca("A-01-01", (600.0, 400.0), f, 3.0, furos);
+    // (o contorno tem 599: 600 - 2 - 2 + 3).
+    let (c, _) = com(SobraSaiEm::BordasComFita, &pc2, 599.0);
+    assert_eq!(c, [(99.5, 100.0)]);
+}
+
+#[test]
+fn contorno_no_verso_desligado_deixa_so_as_usinagens_do_verso() {
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![furo(Face::Verso, 100.0, 100.0, 8.0, 12.0)],
+    );
+    let ligado = verso(&perfil(), &pc);
+    assert_eq!(
+        ligado.de_tipo("POLYLINE").len() + ligado.de_tipo("LWPOLYLINE").len(),
+        1
+    );
+    let mut p = perfil();
+    p.usinagem.contorno_no_verso = false;
+    let d = verso(&p, &pc);
+    assert!(
+        !d.camadas.iter().any(|c| c == "CONTORNO"),
+        "{:?}",
+        d.camadas
+    );
+    assert_eq!(d.de_tipo("CIRCLE").len(), 1);
+    // Sem usinagem no verso não há arquivo do verso, com ou sem contorno.
+    let sem = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![],
+    );
+    assert!(dxf_da_peca(&p, &sem).expect("dxf").verso.is_none());
+    assert!(dxf_da_peca(&perfil(), &sem).expect("dxf").verso.is_none());
+    // O principal sempre leva o contorno.
+    assert!(principal(&p, &pc).camadas.iter().any(|c| c == "CONTORNO"));
+}
+
+#[test]
+fn variavel_altura_e_variaveis_que_nao_se_aplicam() {
+    // {altura}: altura do eixo do furo de borda, contada do verso (9 mm aqui).
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        so_em(Borda::C1, 1.0),
+        0.0,
+        vec![furo(Face::C1, 50.0, 9.0, 8.0, 12.0)],
+    );
+    let mut p = perfil();
+    p.usinagem.camadas.furo_borda = "B_{altura}_{diametro}".into();
+    assert!(p.validar().is_empty(), "{:?}", p.validar());
+    assert_eq!(principal(&p, &pc).de_tipo("LINE")[0].camada, "B_9_8");
+    // Contorno e recorte: profundidade = espessura (18) e passante.
+    p.usinagem.camadas.contorno = "C_{profundidade}_{passante}_{ferramenta}".into();
+    p.usinagem.camadas.recorte = "R_{profundidade}_{passante}".into();
+    assert!(p.validar().is_empty(), "{:?}", p.validar());
+    assert!(
+        principal(&p, &pc)
+            .camadas
+            .contains(&"C_18_PASSANTE_FRESA".to_owned())
+    );
+    // Variável que a operação não preenche é erro do perfil, no campo certo.
+    let casos = [
+        ("furo_face", "F_{altura}"),
+        ("furo_escareado", "E_{altura}"),
+        ("rasgo", "R_{diametro}"),
+        ("rebaixo", "R_{largura}"),
+        ("recorte", "R_{diametro}"),
+        ("contorno", "C_{diametro}"),
+        ("contorno", "C_{largura}"),
+        ("contorno", "C_{altura}"),
+    ];
+    for (campo, modelo) in casos {
+        let mut p = perfil();
+        let c = &mut p.usinagem.camadas;
+        match campo {
+            "furo_face" => c.furo_face = modelo.into(),
+            "furo_escareado" => c.furo_escareado = modelo.into(),
+            "rasgo" => c.rasgo = modelo.into(),
+            "rebaixo" => c.rebaixo = modelo.into(),
+            "recorte" => c.recorte = modelo.into(),
+            _ => c.contorno = modelo.into(),
+        }
+        let erros = p.validar();
+        let caminho = format!("usinagem.camadas.{campo}");
+        assert!(
+            erros
+                .iter()
+                .any(|e| e.campo == caminho && e.mensagem.contains("não existe nessa operação")),
+            "{campo} {modelo}: {erros:?}"
+        );
+    }
+}
+
+#[test]
+fn camada_invalida_para_o_valor_falha_so_o_dxf() {
+    // Sem validar o perfil (o `exportar` sempre valida, então este caminho é a última defesa):
+    // o escritor devolve o erro, nunca camada errada gravada. Quem chama (`exportar`) trata como
+    // falha só do DXF: lista e orçamento saem e o resumo diz o motivo.
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![furo(Face::Principal, 37.0, 37.0, 8.0, 12.0)],
+    );
+    let mut p = perfil();
+    p.usinagem.camadas.furo_face = "furo_{diametro}".into();
+    let erro = gerar_dxf(&p, &[pc]).expect_err("minúscula em R12");
+    assert!(erro.contains("A-01-01") && erro.contains("furo_"), "{erro}");
 }
 
 fn conferir_com_o_ouro(nome: &str, bytes: &[u8]) {

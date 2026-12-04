@@ -1265,13 +1265,14 @@ mod testes {
             largura: Some(Medida::de_um(4_125)),
             ferramenta: Some("T3".to_owned()),
             passante: Some(false),
+            altura: Some(Medida::de_mm(9.5).unwrap()),
         };
         assert_eq!(
             renderizar_camada(
-                "V_{ferramenta}_{face}_{passante}_{largura}_{diametro}_{profundidade}",
+                "V_{ferramenta}_{face}_{passante}_{largura}_{diametro}_{profundidade}_{altura}",
                 &v
             ),
-            "V_T3_VERSO_CEGO_4_125_35_13"
+            "V_T3_VERSO_CEGO_4_125_35_13_9_5"
         );
         assert_eq!(renderizar_camada("A{face}B", &Variaveis::default()), "AB");
     }
@@ -1518,6 +1519,7 @@ mod testes {
             face: Some(Face::Principal),
             passante: Some(true),
             ferramenta: Some("T12".to_owned()),
+            altura: Some(mm(999.999)),
         };
         for modelo in [
             &c.furo_face,
@@ -1580,12 +1582,18 @@ mod testes {
         let p = base();
         let mut json: serde_json::Value = serde_json::from_str(&p.para_json()).unwrap();
         json["medidas"].as_object_mut().unwrap().remove("sobra_em");
+        json["medidas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("sobra_sai_em");
         let lista = json["lista"].as_object_mut().unwrap();
         lista.remove("incluir_ferragens");
         lista.remove("textos");
         let usinagem = json["usinagem"].as_object_mut().unwrap();
         usinagem.remove("momento");
         usinagem.remove("virar_em_torno_de");
+        usinagem.remove("arquivo_por");
+        usinagem.remove("contorno_no_verso");
         usinagem["camadas"]
             .as_object_mut()
             .unwrap()
@@ -1597,6 +1605,9 @@ mod testes {
         assert_eq!(lido.lista.textos, TextosDaLista::default());
         assert_eq!(lido.usinagem.momento, MomentoDaUsinagem::AntesDaFita);
         assert_eq!(lido.usinagem.virar_em_torno_de, LadoDaPeca::Largura);
+        assert_eq!(lido.medidas.sobra_sai_em, SobraSaiEm::BordasL2C2);
+        assert_eq!(lido.usinagem.arquivo_por, ArquivoPor::Peca);
+        assert!(lido.usinagem.contorno_no_verso);
         assert_eq!(
             lido.usinagem.camadas.furo_escareado,
             "ESCAREADO_D{diametro}_P{profundidade}"

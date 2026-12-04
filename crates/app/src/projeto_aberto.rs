@@ -1785,7 +1785,10 @@ mod sondas {
                 r.nome_original
             );
             assert!(
-                p.sessao.cenas_importadas().contains_key(&id),
+                p.sessao
+                    .cenas_importadas()
+                    .keys()
+                    .any(|chave| chave.recurso == id),
                 "cena de {}",
                 r.nome_original
             );

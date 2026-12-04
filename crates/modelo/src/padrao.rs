@@ -376,9 +376,11 @@ mod testes {
 
     #[test]
     fn limites_de_espessura_ida_e_volta_e_projeto_antigo() {
-        let mut l = Limites::default();
-        l.espessura_minima_chapa = Medida::de_decimos(60);
-        l.espessura_maxima_chapa = Medida::de_decimos(300);
+        let l = Limites {
+            espessura_minima_chapa: Medida::de_decimos(60),
+            espessura_maxima_chapa: Medida::de_decimos(300),
+            ..Limites::default()
+        };
         let texto = serde_json::to_string(&l).unwrap();
         assert!(texto.contains("\"espessura_minima_chapa\":6.0"), "{texto}");
         let volta: Limites = serde_json::from_str(&texto).unwrap();

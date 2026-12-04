@@ -160,7 +160,8 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `robustez::documento_vai_e_volta_pelo_json` | JSON de `Documento2D` (serde): mesmo documento e mesmos bytes de DXF |
 | `robustez::entidade_guardada_*` | guardadas voltam com os grupos; não levam handle nem dono do arquivo de origem |
 | `robustez::cota_desatualizada_chama_o_gancho_de_redesenho`, `ganchos_padrao_so_aceitam_seta_que_existe`, `cota_sem_bloco_e_de_tipo_qualquer_nao_e_gravada` | pontos de extensão das etapas 2 e 3 |
-| `robustez::documento_qualquer_vai_e_volta`, `texto_qualquer_volta_igual` (proptest) | documentos pequenos quaisquer e textos com acento do 1252 e de fora dele |
+| `robustez::documento_qualquer_vai_e_volta`, `texto_qualquer_volta_igual` (proptest) | documentos pequenos quaisquer (linha, círculo, arco, polilinha, texto, hachura, inserção de bloco, cota linear e guardada) e textos com acento do 1252 e de fora dele; o que volta é comparado campo a campo com o que foi dado (tolerância relativa de 1e-9), sem aviso |
+| `revisao_pr18::*` | regressões da revisão do PR 18 (seção "Revisão do PR 18" abaixo) |
 | `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`, `documento_novo_grava_o_standard`, `arquivo_sem_standard_continua_sem` | o que o Pascal conferia com `Cad.Cotas`, na parte que não depende dele |
 | `folhas_e_janelas::contorno_da_janela_e_um_id_da_mesma_folha` | o contorno da janela é um `Id` da mesma folha |
 | `casos_especificacao::*` | os 20 testes dos casos A1 a A14 da especificação de comportamento (seção abaixo) |
@@ -232,11 +233,13 @@ volta ao consertado.
 
 **A14, o conceito de "arquivo aberto".** O pacote só sabe se o caminho existe: `Sobrescrever::Nao`
 recusa com `ErroDxf::ArquivoExiste` sem tocar no arquivo, `Sobrescrever::Sim` troca. A gravação é
-um temporário (`<caminho>.gravando`) mais `rename`, então uma falha no meio deixa o arquivo antigo
-como estava (o temporário é apagado). Quem sabe qual é o arquivo aberto é o editor: "Salvar" no
-arquivo aberto passa `Sim`; "Salvar como" num caminho que existe e não é o aberto passa `Nao` e,
-se o usuário confirmar, `Sim`. Entre a conferência e a troca há uma janela de microssegundos em que
-outro programa pode criar o arquivo (não tratada).
+um temporário de nome único na mesma pasta (`.<nome>.<processo>.<n>.gravando`, criado só se não
+existe), `sync_all` e então a colocação, então uma falha no meio deixa o arquivo antigo como
+estava (o temporário é apagado) e uma queda de energia não deixa o arquivo vazio. `Sim` usa
+`rename`; `Nao` usa `hard_link`, que falha se o destino existe (sem janela entre conferir e
+criar; em sistema de arquivos sem ligação física volta a `exists` mais `rename`). Quem sabe qual
+é o arquivo aberto é o editor: "Salvar" no arquivo aberto passa `Sim`; "Salvar como" num caminho
+que existe e não é o aberto passa `Nao` e, se o usuário confirmar, `Sim`.
 
 ## Entidades que o leitor não lê
 
@@ -298,3 +301,76 @@ corrigiu; precisam de uma decisão:
   `auditar` e `consertar` são funções livres sobre o `Documento2D` (o desfazer é do modelo).
 - A suíte do `cad2d` leva poucos segundos em debug (o maior arquivo, o cad8 de 2,8 MB, vai e
   volta em menos de 2 s com as threads do teste), então não foi preciso `opt-level` nos testes.
+
+## Revisão do PR 18: o que mudou e o que ficou
+
+Achados da revisão independente do PR 18 e a decisão para cada um (testes em
+`crates/cad2d/tests/revisao_pr18.rs`, salvo onde dito).
+
+| Achado | Decisão |
+|---|---|
+| B1, memória quadrática na HATCH | Cada laço de itens (contornos, vértices, bordas, nós, controles, pontos de ajuste, linhas de padrão, traços, sementes) gasta de um orçamento por entidade igual ao número de pares dela, e o laço que não consome nenhum par é interrompido, com o aviso "Hachura com contagens maiores do que o arquivo traz". `b1_*` |
+| B2, bloco que se insere a si mesmo | A caixa de cada bloco é calculada uma vez (busca em profundidade iterativa, ciclo marcado e cortado); o `NIVEL_MAXIMO` de 16 saiu. A leitura e a gravação avisam "Bloco X se insere a si mesmo". **Efeito**: numa inserção girada num ângulo que não é múltiplo de 90 graus, a caixa é a do retângulo do bloco inteiro girado, um pouco maior que a das entidades giradas uma a uma (o Pascal fazia por entidade). Sem giro, ou em múltiplos de 90, o resultado é o mesmo. `b2_*` |
+| B3, conflito com a main | Mesclada; `Cargo.toml` com `cad2d` e `fabricacao`. A main não mexeu em `VERSAO_FORMATO` (continua 1): não há cadeia nova de conversão. Os exemplos v2 (`projeto-v2.json`, `registro-v2.json`, `projeto-completo.json`, `registro-completo.json`, `v2/projeto.json` e `exemplo-v2.axarq`) foram regravados com `numero` do móvel, `proximo_numero_movel`, `pecas_por_unidade` e `conferido_em`, porque a v2 ainda não foi publicada. `exemplo-v1.axarq` e os exemplos v1 não foram tocados |
+| I1, o ponto fixo apagava dado | A conferência (primeira passada) renomeia bloco vazio, reservado ou repetido (`NOME_2`), tira registro de camada, tipo de linha e estilos repetido ou sem nome (fica o primeiro) e tira guardada de tipo desconhecido, sempre com aviso. O ponto fixo acumula os avisos de todas as passadas e avisa se a releitura ou a regravação falham (o arquivo é o da última passada boa). `i1_*` e o teste de unidade `avisos_da_releitura_sao_propagados_e_a_falha_vira_aviso` |
+| I2, grupos crus sem validação | `dxf/grupos.rs::grupo_valido`: recusa códigos de estrutura (0, 5, 102, 105, 330 a 369, 390 a 399, 480, 481, dados estendidos), quebra de linha, e valor que não bate com o tipo do código (real: 10 a 59, 110 a 149, 210 a 239, 460 a 469; inteiro: 60 a 99, 160 a 179, 270 a 289, 370 a 389, 400 a 409, 420 a 429, 440 a 459). Leitura: erro no modo estrito e entidade pulada no de recuperação (guardadas). Gravação: o grupo é descartado com aviso (guardadas, janelas, folhas e variáveis de estilo de cota). Booleanos (290 a 299) não são conferidos: o caso A2 manda o que não é número ficar como veio. `i2_*` |
+| I3, `pip install --user` no Ubuntu 24.04 | `actions/setup-python@v5` (3.12) e `pip install ezdxf==1.4.5` no `ci.yml` |
+| I4, testes fracos | `contagem_enorme_nao_estoura_a_memoria` agora tem `100 AcDbHatch` e confere o total de itens; o proptest compara o documento lido com o dado, campo a campo, e ganhou hachura, inserção, cota linear e guardada |
+| M1, DIMLFAC minúsculo | Se a divisão estoura, a medida fica como veio, com aviso. Caixa dos limites ignora ponto não finito; a vista inicial cai no padrão, com aviso, se a largura ou o centro estouram. `m1_*` |
+| M2, `gravar_dxf_arquivo` | `sync_all` antes de colocar o arquivo, temporário de nome único e criado só se não existe, `hard_link` no `Nao`. `m2_*` |
+| M4 | `robustez.proptest-regressions` removido (a persistência está desligada) |
+| M5 | Comentário no topo dos dois `.ps1` dizendo que os caminhos são do projeto de origem; o resto não mudou |
+| M8 | Byte inválido em DXF UTF-8 é lido como 1252, com aviso (antes virava U+FFFD calado). `m8_*` |
+| M9 | `versao_lida` comparada em maiúsculas ao decidir os dados de ajuste da spline. `m9_*` |
+
+Não corrigidos:
+
+- **M3, custo do ponto fixo** (até 6 ciclos de gravar e ler por gravação): mantido; a
+  repetição é a verificação. Estabilizar os números derivados na origem fica para depois.
+- **M6, `$LASTSAVEDBY` com o login do Windows nos DXF de referência**: decisão de manter (arquivos
+  gravados pelo AutoCAD do autor); o cabeçalho de referência não foi limpo.
+- **M7, recuperação pendente da v1 na primeira versão com o formato 2**: o mecanismo (pôr de
+  lado o diário de outra `versao_formato`) já existia e não foi alterado. Como só o `Desenho2D`
+  mudou, os registros v1 que não tocam desenho seriam válidos na v2 e poderiam ser convertidos;
+  isso mexe no pacote `arquivo` e fica para quando o formato 2 for publicado (decidir se a
+  interface só explica o caso ou se converte o diário).
+- **M10, precisão de `numero_dxf`**: herdado do Pascal, de propósito; já registrado em
+  "Comportamento herdado, conferir" (item 2).
+- **M11, a auditoria (`auditar`/`consertar`) não cobre nome de bloco ou de camada repetido, bloco
+  recursivo nem guardada inválida**: a conferência da gravação e a leitura já avisam desses
+  casos (I1, I2, B2); incluí-los em `auditar` exige decidir o conserto de cada um (renomear,
+  fundir ou remover) e fica para a etapa 2.
+
+## Capacidade (decidir antes das etapas 2 e 3)
+
+Medições da revisão do PR 18 (I5). Não bloqueia a etapa 1, que só importa e exporta, mas o
+desenho 2D dentro do projeto cresce com as etapas 2 e 3 (edição) e hoje é guardado inteiro.
+
+- O `Desenho2D.documento` vai para o `.axarq` em JSON "pretty" (`para_json` com
+  `to_vec_pretty`, em `pacote.rs`), com limite de 64 MiB por entrada JSON
+  (`Limites::default`, `pacote.rs:78-80`).
+- A validação do projeto inteiro roda a cada transação (`validacao.rs`, que chama
+  `documento_2d` para todos os desenhos).
+- O registro de cada transação guarda o "antes" e o "depois" do objeto inteiro, e vai para o
+  diário de recuperação e para o histórico.
+
+Medidas (sondas s9 e s10):
+
+| Medida | Resultado |
+|---|---|
+| DXF de referência (23,9 MB) em JSON | 55,0 MB (2,30 vezes) |
+| 10 000 LINE | 558 bytes por linha no JSON, 3,94 vezes o DXF |
+| 100 000 linhas: transação que não toca o desenho | 19,8 ms |
+| 100 000 linhas: mover 1 linha | 103 ms |
+| 100 000 linhas: registro da transação (vai para o diário) | 58 MB |
+
+Por essa conta, um desenho passa de 64 MiB de JSON por volta de 120 mil linhas; daí em diante a
+gravação do projeto inteiro falha (`EntradaGrande`), e cada edição de um desenho grande escreve
+dezenas de MB no diário e no histórico.
+
+Opções (nada foi implementado):
+
+- `skip_serializing_if` nos valores padrão de `Propriedades` (reduz o JSON);
+- JSON compacto (sem "pretty") para `desenhos/*.json`;
+- registro por entidade, ou por diferença, para o `Desenho2D`, em vez do documento inteiro;
+- validação incremental (só o que a transação tocou).

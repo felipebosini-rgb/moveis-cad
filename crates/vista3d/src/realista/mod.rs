@@ -1,4 +1,18 @@
-//! O modo **Realista** (em construção).
+//! O modo **Realista**: materiais físicos, sol com hora e sombra em cascata, céu (procedural ou
+//! HDR), luz de ambiente do céu, oclusão de ambiente, exposição em EV e curva de tom AgX.
+//! A especificação é `docs/especificacoes/2026-12-04-render-realista.md`.
+//!
+//! # Partes
+//!
+//! - [`sol`]: posição do sol (NOAA), direção manual, luz do sol em lux.
+//! - [`ceu`], [`hdr`], [`ibl`]: céu de Preetham ou HDR, e a luz de ambiente (CPU).
+//! - [`cascatas`]: matrizes das sombras em cascata, estáveis.
+//! - [`tom`]: exposição e AgX.
+//! - [`materiais`]: a tabela de aparências na GPU.
+//! - [`opcoes`]: [`OpcoesRealista`] e as duas qualidades.
+//! - [`memoria`]: a conta da memória de GPU.
+//! - [`render`]: os passes (wgpu); o [`Renderizador`](crate::Renderizador) o usa no modo
+//!   [`ModoVista::Realista`](crate::ModoVista::Realista).
 
 pub mod cascatas;
 pub mod ceu;
@@ -7,8 +21,12 @@ pub mod ibl;
 pub mod materiais;
 pub mod memoria;
 pub mod opcoes;
+pub mod render;
 pub mod sol;
 pub mod tom;
 
 pub use ceu::Ceu;
-pub use hdr::ImagemHdr;
+pub use hdr::{ErroHdr, ImagemHdr, ler_hdr};
+pub use memoria::{MemoriaRealista, memoria_estimada};
+pub use opcoes::{OpcoesRealista, QualidadeRealista};
+pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

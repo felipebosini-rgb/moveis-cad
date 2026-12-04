@@ -35,6 +35,8 @@ use crate::maquete::{
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
 };
 use crate::matematica::{V3, normalizar, para_f32};
+use crate::realista::render::{ContextoRealista, RenderRealista};
+use crate::realista::{MemoriaRealista, OpcoesRealista};
 use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
     origem_precisa_mudar,
@@ -65,6 +67,9 @@ pub enum ModoVista {
     /// Maquete: cor lisa por face, tons em degraus por lado, traço da cor da face e silhueta
     /// (ver [`crate::maquete`]).
     Maquete { variante: VarianteMaquete },
+    /// Realista: materiais físicos, sol com sombra, céu e luz de ambiente, oclusão de ambiente e
+    /// curva de tom (ver [`crate::realista`]). As opções vêm de [`OpcoesDesenho::realista`].
+    Realista,
 }
 
 impl ModoVista {
@@ -75,6 +80,7 @@ impl ModoVista {
             ModoVista::RaioX => 2,
             ModoVista::SoArestas => 3,
             ModoVista::Maquete { .. } => 4,
+            ModoVista::Realista => 5,
         }
     }
 }
@@ -89,6 +95,9 @@ pub struct OpcoesDesenho<'a> {
     pub anotacoes: &'a [Linha3d],
     /// Cor do fundo (sRGB).
     pub fundo: [u8; 3],
+    /// Opções do modo [`ModoVista::Realista`] (`None` = os padrões de [`OpcoesRealista`]). Os
+    /// demais modos ignoram.
+    pub realista: Option<&'a OpcoesRealista>,
 }
 
 impl Default for OpcoesDesenho<'_> {
@@ -98,6 +107,7 @@ impl Default for OpcoesDesenho<'_> {
             selecionados: &[],
             anotacoes: &[],
             fundo: [236, 238, 242],
+            realista: None,
         }
     }
 }
@@ -184,6 +194,8 @@ pub struct Renderizador {
     cena: Option<Arc<CenaVista>>,
     origem: V3,
     alvos: Option<Alvos>,
+    /// O modo Realista: criado na primeira vez que ele é usado (os outros modos não pagam nada).
+    realista: Option<RenderRealista>,
 }
 
 fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
@@ -462,6 +474,7 @@ impl Renderizador {
             cena: None,
             origem: [0.0; 3],
             alvos: None,
+            realista: None,
         }
     }
 
@@ -487,6 +500,9 @@ impl Renderizador {
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
         self.grupos = grupos_da_cena(&cena);
+        if let Some(r) = self.realista.as_mut() {
+            r.definir_cena(&cena);
+        }
         self.cena = Some(cena);
         self.reenviar(origem);
     }
@@ -579,6 +595,13 @@ impl Renderizador {
         altura: u32,
     ) -> wgpu::Texture {
         self.garantir_alvos(largura, altura);
+        if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
+            let mut r = RenderRealista::novo(&self.device, &self.queue);
+            if let Some(c) = &self.cena {
+                r.definir_cena(c);
+            }
+            self.realista = Some(r);
+        }
         if self.cena.is_some() && origem_precisa_mudar(self.origem, camera) {
             self.reenviar(origem_para(camera));
         }
@@ -608,6 +631,7 @@ impl Renderizador {
             ModoVista::Maquete { variante } => (variante, true),
             _ => (VarianteMaquete::default(), false),
         };
+        let em_realista = opcoes.modo == ModoVista::Realista;
         let paleta = variante.paleta();
         let escala_silhueta = (altura as f32 / 1080.0).max(1.0);
         let cor3 = |c: [u8; 3], w: f32| {
@@ -761,8 +785,25 @@ impl Renderizador {
             }
         }
 
-        // 2. Cor.
-        {
+        // 2. Cor (o Realista tem os passes dele, feitos antes do envio, e escreve na mesma textura).
+        if em_realista {
+            let padrao = OpcoesRealista::default();
+            let o = opcoes.realista.unwrap_or(&padrao);
+            let caixa = self.cena.as_ref().map(|c| c.caixa()).unwrap_or(crate::matematica::Caixa3::VAZIA);
+            let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
+            if let Some(r) = self.realista.as_mut() {
+                r.desenhar(&ContextoRealista {
+                    camera,
+                    largura,
+                    altura,
+                    origem: self.origem,
+                    caixa,
+                    geometria,
+                    destino: &alvos.cor,
+                    opcoes: o,
+                });
+            }
+        } else {
             let fundo = wgpu::Color {
                 r: f64::from(opcoes.fundo[0]) / 255.0,
                 g: f64::from(opcoes.fundo[1]) / 255.0,
@@ -912,6 +953,12 @@ impl Renderizador {
 
         self.queue.submit(Some(enc.finish()));
         alvos.cor.clone()
+    }
+
+    /// A memória de GPU que os recursos do modo Realista ocupam agora (`None` se o modo nunca
+    /// foi usado). Soma texturas e buffers criados; ver [`crate::realista::memoria`].
+    pub fn memoria_realista(&self) -> Option<MemoriaRealista> {
+        self.realista.as_ref().map(RenderRealista::memoria_alocada)
     }
 
     /// Tamanho do último quadro desenhado.

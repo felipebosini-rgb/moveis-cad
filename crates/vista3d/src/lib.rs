@@ -9,6 +9,7 @@
 //!   caixas; decorações importadas viram malhas), com um id numérico por objeto.
 //! - [`montagem`]: vértices para a GPU, **relativos a uma origem perto da câmera** (conversão
 //!   `f64` → `f32` relativa, para nada tremer em obra grande). Código puro, sem GPU.
+//! - [`exemplos`]: cenas de exemplo (a cozinha de teste do render realista).
 //! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
 //!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
@@ -19,6 +20,7 @@
 
 pub mod camera;
 pub mod cena;
+pub mod exemplos;
 pub mod gpu;
 pub mod maquete;
 pub mod matematica;
@@ -36,4 +38,7 @@ pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;
+pub use realista::{
+    Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista, memoria_estimada,
+};
 pub use wgpu;

@@ -147,6 +147,9 @@ fn sombra_na_cascata(i: i32, p: vec3<f32>) -> f32 {
 fn sombra_do_sol(pos: vec3<f32>, n: vec3<f32>, n_l: f32) -> f32 {
     let profundidade_visao = dot(pos - g.olho.xyz, g.frente.xyz);
     let total = i32(g.p0.z);
+    if (total < 1) {
+        return 1.0;
+    }
     var i = 0;
     for (var k = 0; k < total - 1; k = k + 1) {
         if (profundidade_visao > g.divisoes[k]) {
@@ -313,22 +316,24 @@ struct SaidaTela {
     @location(0) ndc: vec2<f32>,
 };
 
-@vertex
-fn vs_tela(@builtin(vertex_index) i: u32) -> SaidaTela {
+fn triangulo_de_tela(i: u32, z: f32) -> SaidaTela {
     let x = f32((i << 1u) & 2u);
     let y = f32(i & 2u);
     var s: SaidaTela;
-    s.posicao = vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
+    s.posicao = vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, z, 1.0);
     s.ndc = vec2<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0);
     return s;
+}
+
+@vertex
+fn vs_tela(@builtin(vertex_index) i: u32) -> SaidaTela {
+    return triangulo_de_tela(i, 0.0);
 }
 
 // Mesma tela cheia, mas no plano distante (o céu só aparece onde não há geometria).
 @vertex
 fn vs_ceu(@builtin(vertex_index) i: u32) -> SaidaTela {
-    var s = vs_tela(i);
-    s.posicao.z = 1.0;
-    return s;
+    return triangulo_de_tela(i, 1.0);
 }
 
 @fragment

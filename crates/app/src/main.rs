@@ -10,7 +10,7 @@
 
 mod configuracao_disco;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -273,13 +273,17 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     redesenhar(app, e);
 }
 
-/// Abre o diálogo de arquivo. **Não pode ser chamado com o estado emprestado**: no Linux o
-/// diálogo bloqueia enquanto a janela continua a repintar, e o repintar pede o estado.
-fn escolher_modelo() -> Option<PathBuf> {
-    rfd::FileDialog::new()
+/// Abre o diálogo de arquivo **sem bloquear** o laço de eventos: o `await` devolve o controle
+/// ao Slint enquanto o diálogo está aberto (no Linux o `rfd` o roda numa thread própria e acorda
+/// o executor ao terminar), então a janela continua a repintar e a responder. Como o estado só é
+/// emprestado depois do `await`, não há empréstimo aberto durante o diálogo.
+async fn escolher_modelo() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .set_title("Importar decoração")
         .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds"])
         .pick_file()
+        .await
+        .map(|arquivo| arquivo.path().to_path_buf())
 }
 
 /// Importa o modelo do arquivo `caminho` como decoração.
@@ -456,16 +460,30 @@ fn main() {
         e.sessao.abas_mut().alternar_divisao();
         redesenhar(&app, e);
     });
-    // O diálogo de arquivo roda SEM o estado emprestado (ver `escolher_modelo`).
+    // O diálogo de arquivo roda no executor do Slint, fora de qualquer empréstimo do estado
+    // (ver `escolher_modelo`). Enquanto ele está aberto, um segundo pedido é ignorado.
     {
         let estado = Rc::clone(&estado);
         let fraco = app.as_weak();
+        let dialogo_aberto = Rc::new(Cell::new(false));
         app.on_importar(move || {
-            let Some(app) = fraco.upgrade() else { return };
-            let Some(caminho) = escolher_modelo() else {
+            if dialogo_aberto.replace(true) {
                 return;
-            };
-            importar_decoracao(&app, &mut estado.borrow_mut(), caminho);
+            }
+            let estado = Rc::clone(&estado);
+            let fraco = fraco.clone();
+            let aberto_no_futuro = Rc::clone(&dialogo_aberto);
+            let lancado = slint::spawn_local(async move {
+                let escolhido = escolher_modelo().await;
+                aberto_no_futuro.set(false);
+                if let (Some(caminho), Some(app)) = (escolhido, fraco.upgrade()) {
+                    importar_decoracao(&app, &mut estado.borrow_mut(), caminho);
+                }
+            });
+            if lancado.is_err() {
+                // Sem laço de eventos não há diálogo: nada a fazer, e o botão volta a valer.
+                dialogo_aberto.set(false);
+            }
         });
     }
     ligar!(on_desfazer, |app, e| {

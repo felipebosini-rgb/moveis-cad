@@ -289,12 +289,20 @@ fn r7_salvar_como_guarda_a_recuperacao_alheia_do_destino() {
         configuracao(&relogio),
     );
     d.documento.salvar_como(&caminho, &outro).unwrap();
-    let guardado = pasta.listar().iter().any(|n| {
-        fs::read(pasta.caminho(n))
-            .map(|c| c == antes)
-            .unwrap_or(false)
-    });
-    assert!(guardado, "{:?}", pasta.listar());
+    // A recuperação alheia ficou de lado, com o conteúdo intacto, no nome `.alheia-<data>`.
+    let de_lado: Vec<String> = pasta
+        .listar()
+        .into_iter()
+        .filter(|n| n.starts_with("obra.axarq.recuperacao.alheia-"))
+        .collect();
+    assert_eq!(de_lado.len(), 1, "{:?}", pasta.listar());
+    assert_eq!(fs::read(pasta.caminho(&de_lado[0])).unwrap(), antes);
+    // E o documento que passou a viver em `obra.axarq` tem a recuperação nova ao lado (não é a
+    // alheia: o conteúdo mudou) e a proteção está ativa.
+    let nova = pasta.caminho("obra.axarq.recuperacao");
+    assert!(nova.exists(), "{:?}", pasta.listar());
+    assert_ne!(fs::read(&nova).unwrap(), antes, "a recuperação é nova");
+    assert_eq!(d.documento.protecao(), &Protecao::Ativa);
 }
 
 /// R8: relógio errado (ano >= 10000) não pode gravar data que ninguém consegue ler.

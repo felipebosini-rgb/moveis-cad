@@ -438,3 +438,109 @@ fn recuperacao_encontrada_ao_abrir_nao_e_mexida_se_a_trava_ja_passou_para_outra_
         0
     );
 }
+
+/// Achado 5, passo 5: o definitivo é trocado por fora (outra máquina, sincronização) depois do
+/// `.bak` e antes da troca. A gravação é recusada com erro tipado e nada do que chegou por
+/// fora é substituído.
+#[test]
+fn definitivo_trocado_por_fora_entre_o_bak_e_a_troca_e_recusado() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+    // O que a outra máquina grava: um projeto de outra gravação.
+    let outra_pasta = pasta();
+    let de_fora = {
+        criar(&outra_pasta, &Projeto::novo("Do PC2"))
+            .fechar()
+            .unwrap();
+        fs::read(outra_pasta.0.join("obra.axarq")).unwrap()
+    };
+    let escrever_por_fora = de_fora.clone();
+    let alvo = caminho.clone();
+    doc.gancho = Some((
+        PassoGravacao::Trocar,
+        Gancho(std::cell::RefCell::new(Some(Box::new(move || {
+            fs::write(&alvo, &escrever_por_fora).unwrap();
+        })))),
+    ));
+    let erro = doc.salvar(&p).unwrap_err();
+    assert_eq!(
+        erro.passo_gravacao(),
+        Some(PassoGravacao::Trocar),
+        "{erro:?}"
+    );
+    assert!(
+        matches!(&erro, Erro::Gravacao { causa, .. } if matches!(**causa, Erro::ArquivoMudouPorFora { .. })),
+        "{erro:?}"
+    );
+    assert_eq!(
+        fs::read(&caminho).unwrap(),
+        de_fora,
+        "o de fora não foi substituído"
+    );
+    assert!(
+        !nomes(&dir.0).iter().any(|n| n.ends_with(".tmp")),
+        "{:?}",
+        nomes(&dir.0)
+    );
+}
+
+/// O `rename` deu certo no servidor mas devolveu erro (resposta perdida em pasta de rede): a
+/// gravação vale, porque o definitivo já é a gravação nova.
+#[test]
+fn rename_que_deu_certo_mas_devolveu_erro_vale_como_gravado() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+    doc.erro_apos_trocar = true;
+    let avisos = doc.salvar(&p).unwrap();
+    assert!(avisos.is_empty(), "{avisos:?}");
+    doc.erro_apos_trocar = false;
+    // O documento seguiu coerente: outra gravação seguida passa na conferência do definitivo.
+    doc.registrar(&renomear(&mut p, "Da Ana de novo")).unwrap();
+    doc.salvar(&p).unwrap();
+    doc.fechar().unwrap();
+    match Documento::abrir(&caminho, cfg()).unwrap() {
+        Abertura::Aberto(a) => assert_eq!(a.projeto.meta().nome, "Da Ana de novo"),
+        outra => panic!("{outra:?}"),
+    }
+}
+
+/// Achado 11: a conferência da trava de `posse_do_diario` isolada: o arquivo de recuperação
+/// em disco é nosso, e mesmo assim, com a trava já na mão de outra sessão, não há direito.
+#[test]
+fn posse_do_diario_confere_a_trava_mesmo_quando_o_diario_e_nosso() {
+    let dir = pasta();
+    let caminho = dir.0.join("obra.axarq");
+    let mut p = Projeto::novo("Original");
+    let mut doc = criar(&dir, &p);
+    doc.registrar(&renomear(&mut p, "Da Ana")).unwrap();
+    let rec = doc.caminho_recuperacao().expect("há recuperação ao lado");
+    assert!(rec.exists());
+    assert_eq!(doc.posse_do_diario(&rec).unwrap(), Posse::Nossa);
+
+    let do_diario_nosso = fs::read(&rec).unwrap();
+    let nosso = doc.id_sessao;
+    let mut bia = cfg();
+    bia.identidade.usuario = "bia".into();
+    bia.identidade.maquina = "balcao".into();
+    let Abertura::Travado(t) = Documento::abrir(&caminho, bia.clone()).unwrap() else {
+        panic!("deveria estar travado")
+    };
+    let _bia = Documento::assumir_trava(&caminho, &t, bia).unwrap();
+    // A Bia mexe no arquivo ao assumir; devolve-se o conteúdo nosso para isolar a conferência
+    // da trava (a do conteúdo diria "Nossa").
+    fs::write(&rec, do_diario_nosso).unwrap();
+    assert!(
+        matches!(
+            recuperacao::ler_dono(&rec, doc.cfg.limites.max_entrada_json).unwrap(),
+            DonoDoDiario::Cabecalho(c) if c.id_sessao == nosso
+        ),
+        "o conteúdo do arquivo ainda diz que é nosso"
+    );
+    assert_eq!(doc.posse_do_diario(&rec).unwrap(), Posse::SemDireito);
+}

@@ -255,6 +255,7 @@ impl Sessao {
         let pedidos: Vec<PedidoDeMaterial> = a_converter
             .iter()
             .map(|(s, _)| PedidoDeMaterial {
+                indice_no_modelo: s.indice_do_material,
                 nome_no_modelo: s.material.clone(),
                 espessura: Medida::de_decimos((s.espessura_mm * 10.0).round() as i32),
                 tem_veio: s.veio != modelo::Veio::Indiferente,

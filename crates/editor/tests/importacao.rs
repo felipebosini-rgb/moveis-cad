@@ -12,6 +12,8 @@ use vista3d::ReferenciaObjeto;
 // ---------------------------------------------------------------- modelos de teste
 
 const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";
+/// O mesmo material sem textura: não há veio a deduzir.
+const MTL_LISO: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\n";
 
 fn fonte() -> RecursosEmMemoria {
     RecursosEmMemoria::novo().com("m.mtl", MTL)
@@ -114,6 +116,22 @@ fn painel_obj() -> Obj {
 /// Monta um `.glb` com uma malha de caixa 600 × 400 × 18 mm (em metros, com o canto na
 /// origem) e os `nos` dados (JSON de cada nó; os que usam a malha põem `"mesh": 0`).
 fn glb(nos: &[Value], raizes: &[usize]) -> Vec<u8> {
+    glb_com_materiais(
+        nos,
+        raizes,
+        &json!([{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}]),
+        &json!([]),
+    )
+}
+
+/// Como [`glb`], com as malhas (JSON de `meshes`, que podem citar `material`) e os materiais
+/// dados.
+fn glb_com_materiais(
+    nos: &[Value],
+    raizes: &[usize],
+    malhas: &Value,
+    materiais: &Value,
+) -> Vec<u8> {
     let (c, l, e) = (0.6f32, 0.4f32, 0.018f32);
     let posicoes: [[f32; 3]; 8] = [
         [0.0, 0.0, 0.0],
@@ -143,7 +161,8 @@ fn glb(nos: &[Value], raizes: &[usize]) -> Vec<u8> {
         "scene": 0,
         "scenes": [{"nodes": raizes}],
         "nodes": nos,
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "meshes": malhas,
+        "materials": materiais,
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3",
              "min": [0.0, 0.0, 0.0], "max": [c, l, e]},
@@ -199,6 +218,16 @@ fn glb_girado() -> Vec<u8> {
 fn preparar(s: &mut Sessao, obj: &Obj) -> Importacao {
     s.preparar_importacao(obj.bytes(), "modelo.obj", &fonte())
         .expect("prepara")
+}
+
+/// Como [`preparar`], com o conteúdo do `.mtl` dado.
+fn preparar_com_mtl(s: &mut Sessao, obj: &Obj, mtl: &str) -> Importacao {
+    s.preparar_importacao(
+        obj.bytes(),
+        "modelo.obj",
+        &RecursosEmMemoria::novo().com("m.mtl", mtl),
+    )
+    .expect("prepara")
 }
 
 fn mm(v: f64) -> Medida {
@@ -605,12 +634,12 @@ fn girar_o_veio_do_material_gira_so_as_marcadas_daquele_material() {
     let mut i = preparar(&mut s, &obj);
     assert!(i.marcar(parte(1), false));
     // Só A está marcada e tem veio; C está travada.
-    assert_eq!(i.girar_veio_do_material(Some("Madeira")), 1);
+    assert_eq!(i.girar_veio_do_material(Some(0)), 1);
     assert!(i.sugestoes()[0].veio_girado);
     assert!(!i.sugestoes()[1].veio_girado, "B está desmarcada");
     assert!(!i.sugestoes()[2].veio_girado, "C está travada");
     // Outro material: ninguém.
-    assert_eq!(i.girar_veio_do_material(Some("Outro")), 0);
+    assert_eq!(i.girar_veio_do_material(Some(7)), 0);
     assert_eq!(i.girar_veio_do_material(None), 0);
 }
 
@@ -889,6 +918,118 @@ fn material_sem_nome_no_modelo_e_sem_veio_vira_provisorio_sem_veio() {
     );
     let (_, m): (Id<Material>, &Material) = s.projeto().materiais().iter().next().unwrap();
     assert_eq!(m.cor, None);
+}
+
+// ---------------------------------------------------------------- materiais provisórios: veio e identidade
+
+/// D1: um provisório já existente, sem veio, não serve a uma chapa com veio (o plano de corte
+/// giraria a peça): cria-se outro, com o nome distinguível, e o terceiro import o reaproveita.
+#[test]
+fn provisorio_sem_veio_nao_e_reaproveitado_para_chapa_com_veio() {
+    let mut s = Sessao::nova();
+    let a = Obj::novo()
+        .objeto("Tampo")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0);
+    let i = preparar_com_mtl(&mut s, &a, MTL_LISO);
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let b = Obj::novo()
+        .objeto("Porta")
+        .caixa([0.0; 3], 700.0, 450.0, 18.0);
+    let i = preparar_com_mtl(&mut s, &b, MTL);
+    assert_eq!(i.sugestoes()[0].veio, Veio::Comprimento);
+    let r = s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let chapa = s.projeto().obter(r.chapas[0]).unwrap();
+    let material = s.projeto().obter(chapa.material).unwrap();
+    assert!(
+        matches!(material.tipo, TipoMaterial::Chapa { tem_veio: true, .. }),
+        "a chapa com veio {:?} ficou no material '{}' sem veio",
+        chapa.veio,
+        material.nome
+    );
+    assert_eq!(material.nome, "Importado · Madeira · 18 mm · com veio");
+    let m = materiais(&s);
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(m.contains(&(
+        "Importado · Madeira · 18 mm".into(),
+        "IMPORTADO-1".into(),
+        mm(18.0),
+        false
+    )));
+    // Uma terceira importação com veio reaproveita o "com veio"; uma sem veio, o primeiro.
+    let i = preparar_com_mtl(&mut s, &b, MTL);
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let i = preparar_com_mtl(&mut s, &a, MTL_LISO);
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    assert_eq!(materiais(&s).len(), 2);
+    s.projeto().validar().unwrap();
+}
+
+/// D1 no sentido contrário: o provisório com veio vem primeiro; a chapa sem veio ganha o
+/// "sem veio" (um material com veio não é o que ela pede).
+#[test]
+fn provisorio_com_veio_nao_e_reaproveitado_para_chapa_sem_veio() {
+    let mut s = Sessao::nova();
+    let b = Obj::novo()
+        .objeto("Porta")
+        .caixa([0.0; 3], 700.0, 450.0, 18.0);
+    let i = preparar_com_mtl(&mut s, &b, MTL);
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let a = Obj::novo()
+        .objeto("Tampo")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0);
+    let i = preparar_com_mtl(&mut s, &a, MTL_LISO);
+    let r = s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let chapa = s.projeto().obter(r.chapas[0]).unwrap();
+    let material = s.projeto().obter(chapa.material).unwrap();
+    assert!(matches!(
+        material.tipo,
+        TipoMaterial::Chapa {
+            tem_veio: false,
+            ..
+        }
+    ));
+    assert_eq!(material.nome, "Importado · Madeira · 18 mm · sem veio");
+    assert_eq!(materiais(&s).len(), 2);
+}
+
+/// M4: dois materiais diferentes do modelo com o mesmo nome (cores diferentes) não se fundem.
+#[test]
+fn materiais_de_mesmo_nome_no_modelo_nao_se_fundem() {
+    let mut s = Sessao::nova();
+    let malha = |material: usize| json!({"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": material}]});
+    let bytes = glb_com_materiais(
+        &[
+            json!({"name": "A", "mesh": 0}),
+            json!({"name": "B", "mesh": 1, "translation": [1.0, 0.0, 0.0]}),
+            json!({"name": "C", "mesh": 0, "translation": [2.0, 0.0, 0.0]}),
+        ],
+        &[0, 1, 2],
+        &json!([malha(0), malha(1)]),
+        &json!([
+            {"name": "Wood", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}},
+            {"name": "Wood", "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}}
+        ]),
+    );
+    let i = s
+        .preparar_importacao(&bytes, "w.glb", &SemRecursos)
+        .unwrap();
+    assert_eq!(i.sugestoes().len(), 3);
+    let r = s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let material = |k: usize| {
+        let id = s.projeto().obter(r.chapas[k]).unwrap().material;
+        s.projeto().obter(id).unwrap()
+    };
+    assert_eq!(material(0).nome, "Importado · Wood · 18 mm");
+    assert_eq!(material(1).nome, "Importado · Wood (2) · 18 mm");
+    assert_eq!(material(0).cor, Some([255, 0, 0]));
+    assert_eq!(material(1).cor, Some([0, 0, 255]));
+    assert_eq!(
+        s.projeto().obter(r.chapas[0]).unwrap().material,
+        s.projeto().obter(r.chapas[2]).unwrap().material,
+        "A e C são do mesmo material do modelo: um só provisório"
+    );
+    assert_eq!(materiais(&s).len(), 2);
+    s.projeto().validar().unwrap();
 }
 
 #[test]

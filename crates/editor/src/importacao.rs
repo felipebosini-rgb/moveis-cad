@@ -102,6 +102,9 @@ pub struct Sugestao {
     pub espessura_mm: f64,
     /// Nome do material do modelo, se a peça tem material.
     pub material: Option<String>,
+    /// Índice do material em [`Cena::materiais`], se a peça tem material: é a identidade do
+    /// material (dois materiais diferentes podem ter o mesmo nome).
+    pub indice_do_material: Option<usize>,
     /// Cor do material do modelo (RGB), se a peça tem material.
     pub cor: Option<[u8; 3]>,
     /// O veio **que vai para a chapa**, já com o giro de 90° se a pessoa girou.
@@ -419,13 +422,14 @@ impl Importacao {
         true
     }
 
-    /// Gira o veio de todas as sugestões **marcadas** do material (`None` = as sem material).
-    /// Devolve quantas girou.
-    pub fn girar_veio_do_material(&mut self, material: Option<&str>) -> usize {
+    /// Gira o veio de todas as sugestões **marcadas** de um material do modelo, pela identidade
+    /// dele ([`Sugestao::indice_do_material`]; `None` = as sem material), e não pelo nome: dois
+    /// materiais podem ter o mesmo nome. Devolve quantas girou.
+    pub fn girar_veio_do_material(&mut self, material: Option<usize>) -> usize {
         let alvos: Vec<ParteDaMalha> = self
             .sugestoes
             .iter()
-            .filter(|s| s.marcada && s.material.as_deref() == material)
+            .filter(|s| s.marcada && s.indice_do_material == material)
             .map(|s| s.alvo)
             .collect();
         alvos.into_iter().filter(|a| self.girar_veio(*a)).count()
@@ -674,6 +678,7 @@ fn nova_sugestao(
         largura_mm,
         espessura_mm,
         material: nome_do_material,
+        indice_do_material: material.map(|(i, _)| i),
         cor,
         veio: veio_do_modelo,
         veio_girado: false,
@@ -751,6 +756,9 @@ fn posicao_da_chapa(cena: &Cena, s: &Sugestao) -> Option<Transformacao> {
 /// O que a chapa pede do material.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PedidoDeMaterial {
+    /// Índice do material em [`Cena::materiais`]: a identidade do material do modelo (o nome
+    /// não identifica: dois materiais podem ter o mesmo nome).
+    pub indice_no_modelo: Option<usize>,
     /// Nome do material no modelo, se há.
     pub nome_no_modelo: Option<String>,
     pub espessura: Medida,
@@ -758,37 +766,74 @@ pub(crate) struct PedidoDeMaterial {
     pub cor: Option<[u8; 3]>,
 }
 
+/// Um grupo de chapas que dividem o mesmo material provisório.
+struct GrupoDeMaterial {
+    indice_no_modelo: Option<usize>,
+    espessura: Medida,
+    tem_veio: bool,
+    cor: Option<[u8; 3]>,
+    /// Nome do material do modelo, já distinguido de outro material de mesmo nome (`"Wood (2)"`).
+    nome_do_material: String,
+}
+
 /// **Decisão em aberto com o Felipe** (programada a opção recomendada, isolada aqui para
 /// trocar fácil): dá um material do projeto a cada chapa importada. A opção programada cria,
-/// para cada par (material do modelo, espessura), **um** material provisório
+/// para cada trio (material do modelo, espessura, com ou sem veio), **um** material provisório
 /// `Importado · <material> · <espessura> mm` (código `IMPORTADO-<n>`, chapa de 2750 × 1850 mm
-/// sem refilo, com veio se alguma chapa do grupo tem veio, com a cor do material do modelo) e
-/// reaproveita um provisório que o projeto já tenha com o mesmo nome e espessura. A pessoa
-/// troca pelo material da empresa depois. Devolve um id por pedido, na mesma ordem.
+/// sem refilo, com a cor do material do modelo) e reaproveita um provisório que o projeto já
+/// tenha com o mesmo nome, a mesma espessura **e o mesmo `tem_veio`**. A pessoa troca pelo
+/// material da empresa depois. Devolve um id por pedido, na mesma ordem.
+///
+/// - O grupo vem da **identidade** do material do modelo (o índice dele na cena), e não do
+///   nome: dois materiais diferentes com o mesmo nome não se fundem (o segundo ganha o sufixo
+///   `" (2)"`, o terceiro `" (3)"`).
+/// - Um provisório de mesmo nome e espessura mas de `tem_veio` diferente **não** serve (uma
+///   chapa com veio num material sem veio deixaria o plano de corte girá-la): cria-se outro,
+///   com o sufixo `" · com veio"` ou `" · sem veio"` no nome.
 pub(crate) fn materiais_provisorios(
     tx: &mut Tx<'_>,
     pedidos: &[PedidoDeMaterial],
 ) -> Vec<Id<Material>> {
-    // Grupos em ordem de aparição.
-    let mut grupos: Vec<(String, Medida, bool, Option<[u8; 3]>)> = Vec::new();
+    // Nome único de cada material do modelo, em ordem de aparição.
+    let mut nomes_por_material: Vec<(Option<usize>, String)> = Vec::new();
     let mut do_pedido: Vec<usize> = Vec::with_capacity(pedidos.len());
+    let mut grupos: Vec<GrupoDeMaterial> = Vec::new();
     for p in pedidos {
-        let nome = format!(
-            "Importado · {} · {} mm",
-            p.nome_no_modelo.as_deref().unwrap_or("Sem material"),
-            texto_mm(p.espessura.mm())
-        );
-        let posicao = grupos
+        let nome_do_material = match nomes_por_material
             .iter()
-            .position(|(n, e, _, _)| *n == nome && *e == p.espessura);
+            .find(|(i, _)| *i == p.indice_no_modelo)
+        {
+            Some((_, n)) => n.clone(),
+            None => {
+                let base = p.nome_no_modelo.as_deref().unwrap_or("Sem material");
+                let mut nome = base.to_owned();
+                let mut k = 2;
+                while nomes_por_material.iter().any(|(_, n)| *n == nome) {
+                    nome = format!("{base} ({k})");
+                    k += 1;
+                }
+                nomes_por_material.push((p.indice_no_modelo, nome.clone()));
+                nome
+            }
+        };
+        let posicao = grupos.iter().position(|g| {
+            g.indice_no_modelo == p.indice_no_modelo
+                && g.espessura == p.espessura
+                && g.tem_veio == p.tem_veio
+        });
         let i = match posicao {
             Some(i) => {
-                grupos[i].2 |= p.tem_veio;
-                grupos[i].3 = grupos[i].3.or(p.cor);
+                grupos[i].cor = grupos[i].cor.or(p.cor);
                 i
             }
             None => {
-                grupos.push((nome, p.espessura, p.tem_veio, p.cor));
+                grupos.push(GrupoDeMaterial {
+                    indice_no_modelo: p.indice_no_modelo,
+                    espessura: p.espessura,
+                    tem_veio: p.tem_veio,
+                    cor: p.cor,
+                    nome_do_material,
+                });
                 grupos.len() - 1
             }
         };
@@ -803,17 +848,44 @@ pub(crate) fn materiais_provisorios(
         .max()
         .map_or(1, |n| n.saturating_add(1));
     let mut ids = Vec::with_capacity(grupos.len());
-    for (nome, espessura, tem_veio, cor) in grupos {
+    for g in grupos {
+        let base = format!(
+            "Importado · {} · {} mm",
+            g.nome_do_material,
+            texto_mm(g.espessura.mm())
+        );
+        let sufixo = if g.tem_veio {
+            " · com veio"
+        } else {
+            " · sem veio"
+        };
+        let com_sufixo = format!("{base}{sufixo}");
+        let (espessura, tem_veio) = (g.espessura, g.tem_veio);
         let existente = tx
             .projeto()
             .materiais()
             .iter()
             .find(|(_, m)| {
-                m.nome == nome
-                    && matches!(&m.tipo, TipoMaterial::Chapa { espessura: e, .. } if *e == espessura)
+                (m.nome == base || m.nome == com_sufixo)
+                    && matches!(
+                        &m.tipo,
+                        TipoMaterial::Chapa { espessura: e, tem_veio: v, .. }
+                            if *e == espessura && *v == tem_veio
+                    )
             })
             .map(|(id, _)| id);
         let id = existente.unwrap_or_else(|| {
+            // O nome base se o projeto ainda não o usa (com outro `tem_veio`); senão o sufixo.
+            let nome_em_uso = |n: &str| tx.projeto().materiais().iter().any(|(_, m)| m.nome == n);
+            let mut nome = base.clone();
+            if nome_em_uso(&nome) {
+                nome = com_sufixo.clone();
+                let mut k = 2;
+                while nome_em_uso(&nome) {
+                    nome = format!("{com_sufixo} ({k})");
+                    k += 1;
+                }
+            }
             let codigo = format!("IMPORTADO-{proximo_codigo}");
             proximo_codigo = proximo_codigo.saturating_add(1);
             tx.inserir(Material {
@@ -828,7 +900,7 @@ pub(crate) fn materiais_provisorios(
                     tem_veio,
                     refilo: Medida::ZERO,
                 },
-                cor,
+                cor: g.cor,
                 textura: None,
             })
         });

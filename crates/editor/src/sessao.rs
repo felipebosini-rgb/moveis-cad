@@ -10,13 +10,14 @@
 //! seleção e fita não. As chamadas a `Historico::desfazer/refazer` ficam **todas** em
 //! [`Sessao::passo_do_historico`], para adaptar a um retorno diferente num lugar só.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use importador::recursos::{ErroRecurso, Recursos};
+use importador::recursos::{ErroRecurso, Recursos, RecursosEmMemoria};
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
-use modelo::{Ambiente, Historico, Id, ObjetoMalha, Projeto, Recurso, Transformacao};
+use modelo::{Ambiente, Historico, Id, ObjetoMalha, Projeto, Recurso, Registro, Transformacao};
 use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto, caixa_da_decoracao};
 
@@ -27,6 +28,7 @@ use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
+use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, hash_sha256};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
     selecionar_por_caixa,
@@ -65,6 +67,8 @@ pub enum ErroImportar {
     Arquivo(ErroImportacao),
     /// O projeto recusou a mudança.
     Projeto(modelo::Erro),
+    /// O projeto está aberto só para leitura.
+    SomenteLeitura,
 }
 
 impl std::fmt::Display for ErroImportar {
@@ -72,6 +76,9 @@ impl std::fmt::Display for ErroImportar {
         match self {
             ErroImportar::Arquivo(e) => e.fmt(f),
             ErroImportar::Projeto(e) => write!(f, "O projeto recusou a importação: {e}"),
+            ErroImportar::SomenteLeitura => {
+                f.write_str("O projeto está aberto só para leitura: não dá para importar.")
+            }
         }
     }
 }
@@ -81,37 +88,16 @@ impl std::error::Error for ErroImportar {}
 /// Folga entre a obra existente e uma decoração importada, em mm.
 const FOLGA_DA_IMPORTACAO: f64 = 500.0;
 
-/// Impressão digital provisória do conteúdo (FNV-1a de 64 bits, duas vezes, em hexadecimal).
-/// **Pendência:** o algoritmo definitivo do hash de recursos é do pacote `arquivo`; quando ele
-/// chegar, a importação passa a usá-lo.
-///
-/// Cobre o arquivo principal **e** todos os externos lidos (nome e bytes, em ordem de nome,
-/// com o tamanho de cada parte na frente para que as fronteiras não se confundam): dois `.obj`
-/// iguais com `.mtl` diferentes têm hashes diferentes.
-fn hash_provisorio(principal: &[u8], externos: &BTreeMap<String, Vec<u8>>) -> String {
-    let fnv = |semente: u64| {
-        let mut h = semente;
-        let mut mistura = |bytes: &[u8]| {
-            for b in bytes {
-                h ^= u64::from(*b);
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        };
-        mistura(&(principal.len() as u64).to_le_bytes());
-        mistura(principal);
-        for (nome, bytes) in externos {
-            mistura(&(nome.len() as u64).to_le_bytes());
-            mistura(nome.as_bytes());
-            mistura(&(bytes.len() as u64).to_le_bytes());
-            mistura(bytes);
-        }
-        h
-    };
-    format!(
-        "provisorio-{:016x}{:016x}",
-        fnv(0xcbf2_9ce4_8422_2325),
-        fnv(0x8422_2325_cbf2_9ce4)
-    )
+/// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
+fn extensao_do_formato(formato: Formato) -> &'static str {
+    match formato {
+        Formato::Glb => "glb",
+        Formato::Gltf => "gltf",
+        Formato::Obj => "obj",
+        Formato::Collada => "dae",
+        Formato::TresDs => "3ds",
+        _ => "bin",
+    }
 }
 
 /// Adaptador de [`Recursos`] que registra o nome e os bytes de cada arquivo externo que o
@@ -134,10 +120,63 @@ impl Recursos for Registrador<'_> {
 /// Os bytes de um recurso importado: o arquivo principal e os externos que ele pediu
 /// (`.bin`, `.mtl`, texturas), por nome. É o que o pacote `arquivo` precisa para gravar o
 /// projeto sem perder a decoração.
+///
+/// O pacote `arquivo` guarda **um** conteúdo por recurso: [`conteudo_no_arquivo`](Self::conteudo_no_arquivo)
+/// é o próprio arquivo principal quando não há externos, e um pacote
+/// ([`crate::recurso_arquivo`]) com tudo quando há. O hash do recurso no projeto é o SHA-256
+/// desse conteúdo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArquivosDoRecurso {
+    /// Nome do arquivo principal, sem pasta (`casa.gltf`).
+    pub nome_arquivo: String,
+    /// Extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal
+    /// (`glb`, `obj`...).
+    pub extensao_do_formato: String,
     pub principal: Vec<u8>,
     pub externos: BTreeMap<String, Vec<u8>>,
+}
+
+impl ArquivosDoRecurso {
+    /// A extensão do recurso no pacote `arquivo`.
+    pub fn extensao_no_arquivo(&self) -> &str {
+        if self.externos.is_empty() {
+            &self.extensao_do_formato
+        } else {
+            EXTENSAO_PACOTE
+        }
+    }
+
+    /// O conteúdo do recurso no pacote `arquivo` (o hash do recurso é o SHA-256 dele).
+    pub fn conteudo_no_arquivo(&self) -> Cow<'_, [u8]> {
+        if self.externos.is_empty() {
+            Cow::Borrowed(&self.principal)
+        } else {
+            Cow::Owned(empacotar(
+                &self.nome_arquivo,
+                &self.principal,
+                &self.externos,
+            ))
+        }
+    }
+}
+
+/// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AvisoAoAbrir {
+    /// O conteúdo de uma decoração está no arquivo, mas não se deixou ler (modelo estragado ou
+    /// de um formato que este programa não lê). O resto do projeto abre; a decoração não
+    /// aparece e **não é regravada**.
+    DecoracaoIlegivel { nome: String, motivo: String },
+}
+
+impl std::fmt::Display for AvisoAoAbrir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AvisoAoAbrir::DecoracaoIlegivel { nome, motivo } => {
+                write!(f, "Não foi possível ler a decoração {nome}: {motivo}")
+            }
+        }
+    }
 }
 
 /// A sessão de edição.
@@ -162,6 +201,14 @@ pub struct Sessao {
     cena: Option<Arc<CenaVista>>,
     versao_cena: u64,
     mensagem: String,
+    /// Registros aplicados ao projeto (transações, desfazer, refazer) que o programa ainda não
+    /// entregou ao arquivo.
+    registros_aplicados: Vec<Registro>,
+    /// Sobe a cada registro aplicado; comparada com `versao_salva` diz se há alteração sem
+    /// gravar.
+    versao_do_projeto: u64,
+    versao_salva: u64,
+    somente_leitura: bool,
 }
 
 impl Sessao {
@@ -186,9 +233,94 @@ impl Sessao {
             cena: None,
             versao_cena: 0,
             mensagem: String::new(),
+            registros_aplicados: Vec::new(),
+            versao_do_projeto: 0,
+            versao_salva: 0,
+            somente_leitura: false,
         };
         s.enquadrar_tudo();
         s
+    }
+
+    /// Sessão sobre um projeto lido de um arquivo: `recursos` são os conteúdos do pacote
+    /// `arquivo` (nome `<hash>.<extensao>` → bytes). As decorações importadas voltam à cena;
+    /// as que o arquivo não tem (o pacote já avisa) ficam de fora, e as que não se deixam ler
+    /// vêm nos avisos.
+    pub fn de_arquivo(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+    ) -> (Self, Vec<AvisoAoAbrir>) {
+        let mut s = Self::com_projeto(projeto);
+        let mut avisos = Vec::new();
+        let linhas: Vec<(Id<Recurso>, Recurso)> = s
+            .projeto
+            .recursos()
+            .iter()
+            .map(|(id, r)| (id, r.clone()))
+            .collect();
+        for (id, recurso) in linhas {
+            let nome_no_arquivo = format!("{}.{}", recurso.hash, recurso.extensao);
+            let Some(bytes) = recursos.get(&nome_no_arquivo) else {
+                continue;
+            };
+            match s.ler_recurso_do_arquivo(&recurso, bytes) {
+                Ok((cena, arquivos)) => {
+                    s.importadas.insert(id, cena);
+                    s.arquivos.insert(recurso.hash.clone(), arquivos);
+                }
+                Err(motivo) => avisos.push(AvisoAoAbrir::DecoracaoIlegivel {
+                    nome: recurso.nome_original.clone(),
+                    motivo,
+                }),
+            }
+        }
+        s.invalidar_cena();
+        s.enquadrar_tudo();
+        (s, avisos)
+    }
+
+    fn ler_recurso_do_arquivo(
+        &self,
+        recurso: &Recurso,
+        bytes: &[u8],
+    ) -> Result<(importador::Cena, ArquivosDoRecurso), String> {
+        let (nome_arquivo, principal, externos) = if recurso.extensao == EXTENSAO_PACOTE {
+            desempacotar(bytes).map_err(|e| e.to_string())?
+        } else {
+            let nome = std::path::Path::new(&recurso.nome_original)
+                .file_name()
+                .map_or_else(
+                    || recurso.nome_original.clone(),
+                    |n| n.to_string_lossy().into(),
+                );
+            (nome, bytes.to_vec(), BTreeMap::new())
+        };
+        let extensao = std::path::Path::new(&nome_arquivo)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_owned);
+        let formato = Formato::detectar(extensao.as_deref(), &principal)
+            .ok_or_else(|| ErroImportacao::FormatoDesconhecido { extensao }.to_string())?;
+        let mut fonte = RecursosEmMemoria::novo();
+        for (nome, conteudo) in &externos {
+            fonte = fonte.com(nome, conteudo.clone());
+        }
+        let cena = ler_bytes(formato, &principal, &fonte, &Opcoes::default())
+            .map_err(|e| e.to_string())?;
+        let extensao_do_formato = if recurso.extensao == EXTENSAO_PACOTE {
+            extensao_do_formato(formato).to_owned()
+        } else {
+            recurso.extensao.clone()
+        };
+        Ok((
+            cena,
+            ArquivosDoRecurso {
+                nome_arquivo,
+                extensao_do_formato,
+                principal,
+                externos,
+            },
+        ))
     }
 
     /// Sessão com o projeto vazio.
@@ -666,10 +798,11 @@ impl Sessao {
     /// põe no projeto (por transação, desfazível) um recurso e um objeto de malha ao lado da
     /// obra existente. `recursos` dá os arquivos externos que o formato peça (`.bin`, `.mtl`).
     ///
-    /// O hash do recurso cobre o arquivo principal e todos os externos lidos; a sessão guarda
-    /// os bytes de todos eles ([`Sessao::arquivos_dos_recursos`]) para o pacote `arquivo`
-    /// gravar. **Pendência:** o `modelo` só guarda o *recurso* (hash, extensão, nome) e o hash
-    /// é provisório ([`hash_provisorio`]) até o pacote `arquivo` definir o definitivo.
+    /// O hash do recurso é o SHA-256 do conteúdo que o pacote `arquivo` guarda
+    /// ([`ArquivosDoRecurso::conteudo_no_arquivo`]: o arquivo principal, ou um pacote com ele e
+    /// os externos lidos); a sessão guarda os bytes de todos
+    /// ([`Sessao::arquivos_dos_recursos`]) para o programa entregá-los ao pacote `arquivo`.
+    /// O `modelo` só guarda o *recurso* (hash, extensão, nome).
     pub fn importar_decoracao(
         &mut self,
         bytes: &[u8],
@@ -695,6 +828,9 @@ impl Sessao {
         nome_arquivo: &str,
         recursos: &dyn Recursos,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
         let caminho = std::path::Path::new(nome_arquivo);
         let extensao = caminho.extension().and_then(|e| e.to_str());
         let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
@@ -709,15 +845,17 @@ impl Sessao {
         let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
             .map_err(ErroImportar::Arquivo)?;
         let externos = registrador.lidos.into_inner();
-        let extensao_recurso = match formato {
-            Formato::Glb => "glb",
-            Formato::Gltf => "gltf",
-            Formato::Obj => "obj",
-            Formato::Collada => "dae",
-            Formato::TresDs => "3ds",
-            _ => "bin",
+        let arquivos = ArquivosDoRecurso {
+            nome_arquivo: caminho.file_name().map_or_else(
+                || nome_arquivo.to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            extensao_do_formato: extensao_do_formato(formato).to_string(),
+            principal: bytes.to_vec(),
+            externos,
         };
-        let hash = hash_provisorio(bytes, &externos);
+        let extensao_recurso = arquivos.extensao_no_arquivo().to_string();
+        let hash = hash_sha256(&arquivos.conteudo_no_arquivo());
         let nome = caminho
             .file_stem()
             .and_then(|n| n.to_str())
@@ -787,30 +925,78 @@ impl Sessao {
             })
             .map_err(ErroImportar::Projeto)?;
         let (malha, recurso) = resultado;
+        self.registrar_aplicado(&registro);
         self.historico.registrar(registro);
         // Mesmo hash = mesmo conteúdo (principal e externos): a cena lida é a mesma, e a que já
         // está na sessão (talvez a que o refazer vai reinserir) fica como está.
         self.importadas.entry(recurso).or_insert(cena);
-        self.arquivos
-            .entry(hash)
-            .or_insert_with(|| ArquivosDoRecurso {
-                principal: bytes.to_vec(),
-                externos,
-            });
+        self.arquivos.entry(hash).or_insert(arquivos);
         self.invalidar_cena();
         self.selecao.selecionar_so(Item::Decoracao(malha));
         self.mensagem = format!("Importado: {nome_arquivo}");
         Ok(malha)
     }
 
+    // ------------------------------------------------------------ arquivo
+
+    /// Anota um registro **efetivamente aplicado** ao projeto (transação, desfazer ou refazer)
+    /// para o programa entregá-lo ao pacote `arquivo` e marca o projeto como alterado.
+    fn registrar_aplicado(&mut self, registro: &Registro) {
+        if registro.e_vazio() {
+            return;
+        }
+        self.registros_aplicados.push(registro.clone());
+        self.versao_do_projeto += 1;
+    }
+
+    /// Esvazia e devolve a fila dos registros aplicados desde a última chamada, na ordem em
+    /// que foram aplicados: cada transação, cada desfazer e cada refazer. O programa os
+    /// entrega, um a um, ao arquivo (`Documento::registrar`), depois dos conteúdos dos
+    /// recursos novos ([`Sessao::arquivos_dos_recursos`]).
+    pub fn tomar_registros(&mut self) -> Vec<Registro> {
+        std::mem::take(&mut self.registros_aplicados)
+    }
+
+    /// Há registros na fila ainda não tomados.
+    pub fn tem_registros_pendentes(&self) -> bool {
+        !self.registros_aplicados.is_empty()
+    }
+
+    /// Se o projeto mudou desde a última gravação ([`Sessao::marcar_como_salvo`]) ou desde que
+    /// a sessão foi criada. Desfazer e refazer contam como mudança, mesmo quando voltam ao
+    /// estado gravado (o arquivo não compara estados).
+    pub fn alterado(&self) -> bool {
+        self.versao_do_projeto != self.versao_salva
+    }
+
+    /// O projeto como está agora é o que está no arquivo.
+    pub fn marcar_como_salvo(&mut self) {
+        self.versao_salva = self.versao_do_projeto;
+    }
+
+    /// Marca o projeto como alterado sem registro novo (por exemplo, uma recuperação aplicada
+    /// ao abrir: o projeto já difere do arquivo).
+    pub fn marcar_como_alterado(&mut self) {
+        self.versao_do_projeto += 1;
+    }
+
+    /// Projeto aberto só para leitura: importar, desfazer e refazer são recusados.
+    pub fn definir_somente_leitura(&mut self, somente_leitura: bool) {
+        self.somente_leitura = somente_leitura;
+    }
+
+    pub fn somente_leitura(&self) -> bool {
+        self.somente_leitura
+    }
+
     // ------------------------------------------------------------ desfazer
 
     pub fn pode_desfazer(&self) -> bool {
-        self.historico.pode_desfazer()
+        !self.somente_leitura && self.historico.pode_desfazer()
     }
 
     pub fn pode_refazer(&self) -> bool {
-        self.historico.pode_refazer()
+        !self.somente_leitura && self.historico.pode_refazer()
     }
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
@@ -826,13 +1012,19 @@ impl Sessao {
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
     /// `Result<Option<Registro>, Erro>`; o nome do passo é `Registro::nome`.
     fn passo_do_historico(&mut self, refazer: bool) -> Option<String> {
+        if self.somente_leitura {
+            return None;
+        }
         let resultado = if refazer {
             self.historico.refazer(&mut self.projeto)
         } else {
             self.historico.desfazer(&mut self.projeto)
         };
         let nome: Option<String> = match resultado {
-            Ok(registro) => registro.map(|r| r.nome),
+            Ok(registro) => registro.map(|r| {
+                self.registrar_aplicado(&r);
+                r.nome
+            }),
             Err(e) => {
                 self.mensagem = format!(
                     "Não foi possível {}: {e}",

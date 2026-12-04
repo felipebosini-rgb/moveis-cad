@@ -13,3 +13,4 @@ importador.workspace = true
 vista3d.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true

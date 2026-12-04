@@ -28,7 +28,7 @@ pub struct Cena {
     pub item: Id<ItemFerragem>,
 }
 
-fn chapa_mat(nome: &str, esp: f64) -> Material {
+pub fn chapa_mat(nome: &str, esp: f64) -> Material {
     Material {
         nome: nome.into(),
         codigo: nome.to_uppercase(),

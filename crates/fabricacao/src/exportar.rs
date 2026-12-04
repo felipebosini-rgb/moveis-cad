@@ -30,7 +30,8 @@
 //! usinagem o bloqueia; ver [`crate::dxf`]). `etiquetas.pdf` (se o perfil liga as etiquetas e
 //! nenhum erro geral as bloqueia; ver [`crate::etiquetas`]): os furos só são marcados se a
 //! furação na etiqueta está liberada, senão a etiqueta sai sem furos e com o aviso
-//! "furação não liberada". Lugar reservado para o outro PR: `plano.pdf`.
+//! "furação não liberada". `plano.pdf` (se o perfil liga o plano e nenhum erro geral o bloqueia; ver [`crate::plano_corte`]): não depende da
+//! usinagem, então `FB009` e os outros erros de usinagem não o seguram.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -45,7 +46,9 @@ use crate::etiquetas::{gerar_etiquetas, paginas_para};
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
-use crate::resumo::{DadosDoResumo, ResumoDxf, ResumoEtiquetas, escrever_resumo};
+use crate::plano_corte::planejar;
+use crate::plano_pdf::gerar_plano_pdf;
+use crate::resumo::{DadosDoResumo, ResumoDxf, ResumoEtiquetas, ResumoPlano, escrever_resumo};
 use crate::verificacao::{
     Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
 };
@@ -64,6 +67,9 @@ pub struct Exportacao {
     /// Por que o DXF não saiu, se estava livre mas o escritor recusou (por exemplo, nome de
     /// camada inválido para um valor da peça). Só o DXF cai: lista e orçamento saem.
     pub erro_dxf: Option<String>,
+    /// Por que o plano de corte não saiu, se estava livre mas não foi possível montá-lo (por
+    /// exemplo, material que não é chapa). Só o plano cai: o resto sai.
+    pub erro_plano: Option<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -221,7 +227,7 @@ pub fn exportar(
     }
     // Cada saída sai SÓ se `livres.<saída>` (por exemplo `livres.dxf`, `livres.furacao_na_etiqueta`),
     // nunca pelo perfil sozinho, senão um erro de usinagem (FB009...) deixaria vazar usinagem
-    // sem conferência. Lugar do outro PR: plano.pdf. Depois de gerar, a
+    // sem conferência. Depois de gerar, a
     // saída entra em `geradas` (já é `livres`).
     let mut resumo_dxf = None;
     let mut erro_dxf = None;
@@ -281,6 +287,30 @@ pub fn exportar(
         });
     }
 
+    // O plano de corte não depende da usinagem: só os erros gerais (que bloqueiam `plano`) o seguram.
+    let mut resumo_plano = None;
+    let mut erro_plano = None;
+    if livres.plano {
+        match planejar(projeto, perfil, &pecas) {
+            Ok(plano) => {
+                arquivos.insert(
+                    "plano.pdf".to_owned(),
+                    gerar_plano_pdf(&projeto.meta().nome, &perfil.identificacao.nome, &plano),
+                );
+                resumo_plano = Some(resumo_do_plano(&plano));
+            }
+            Err(e) => {
+                resumo_plano = Some(ResumoPlano {
+                    chapas: 0,
+                    linhas: vec![format!("ERRO: o plano de corte não foi gerado: {e}")],
+                });
+                livres.plano = false;
+                bloqueadas_no_resumo.plano = true;
+                erro_plano = Some(e.to_string());
+            }
+        }
+    }
+
     let resumo = escrever_resumo(&DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
@@ -294,6 +324,7 @@ pub fn exportar(
         saidas_bloqueadas: bloqueadas_no_resumo,
         dxf: resumo_dxf.as_ref(),
         etiquetas: resumo_etiquetas.as_ref(),
+        plano: resumo_plano.as_ref(),
         arquivos: &arquivos,
     });
     arquivos.insert("resumo.txt".to_owned(), resumo);
@@ -302,7 +333,37 @@ pub fn exportar(
         verificacoes,
         geradas: livres,
         erro_dxf,
+        erro_plano,
     })
+}
+
+fn resumo_do_plano(plano: &crate::plano_corte::Plano) -> ResumoPlano {
+    let pct = |v: f64| format!("{:.1} %", v * 100.0).replace('.', ",");
+    let mut linhas: Vec<String> = plano
+        .por_material
+        .iter()
+        .map(|m| {
+            format!(
+                "- {} {}: {} chapa(s) de {} x {}, {} peça(s), aproveitamento {}",
+                m.nome_material,
+                m.espessura,
+                m.chapas,
+                m.comprimento,
+                m.largura,
+                m.pecas,
+                pct(m.aproveitamento)
+            )
+        })
+        .collect();
+    linhas.push(format!(
+        "- aproveitamento geral {}, serra de {}",
+        pct(plano.aproveitamento_total),
+        plano.serra
+    ));
+    ResumoPlano {
+        chapas: plano.chapas.len(),
+        linhas,
+    }
 }
 
 /// Total de ferragens por unidade de compra ("un", "par"...): unidades diferentes não se somam.
@@ -543,6 +604,7 @@ mod testes {
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
             erro_dxf: None,
+            erro_plano: None,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -577,6 +639,7 @@ mod testes {
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
             erro_dxf: None,
+            erro_plano: None,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -613,6 +676,7 @@ mod testes {
                 verificacoes: vec![],
                 geradas: Saidas::NENHUMA,
                 erro_dxf: None,
+                erro_plano: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

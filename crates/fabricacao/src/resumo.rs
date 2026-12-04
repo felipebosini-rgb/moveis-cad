@@ -36,6 +36,14 @@ pub struct ResumoEtiquetas {
     pub com_furos: bool,
 }
 
+/// O que o resumo diz do plano de corte.
+pub struct ResumoPlano {
+    /// Chapas inteiras do plano.
+    pub chapas: usize,
+    /// Uma linha "- ..." por material e espessura, o total, ou o erro.
+    pub linhas: Vec<String>,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -61,6 +69,8 @@ pub struct DadosDoResumo<'a> {
     pub dxf: Option<&'a ResumoDxf>,
     /// Etiquetas geradas (`None` = etiquetas não geradas).
     pub etiquetas: Option<&'a ResumoEtiquetas>,
+    /// Plano de corte gerado (`None` = plano não gerado).
+    pub plano: Option<&'a ResumoPlano>,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -209,6 +219,13 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             let _ = writeln!(t, "- sem furos: furação não liberada");
         }
     }
+    if let Some(pl) = d.plano {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "Plano de corte: {} chapa(s) inteira(s)", pl.chapas);
+        for linha in &pl.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -257,6 +274,7 @@ mod testes {
                 saidas_bloqueadas: Saidas::NENHUMA,
                 dxf: None,
                 etiquetas: None,
+                plano: None,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

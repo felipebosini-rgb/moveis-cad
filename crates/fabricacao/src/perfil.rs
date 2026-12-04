@@ -99,6 +99,28 @@ pub struct Perfil {
     /// Etiquetas de peça (PDF). Ausente no JSON vale o padrão ([`ConfigEtiquetas::default`]).
     #[serde(default)]
     pub etiquetas: ConfigEtiquetas,
+    /// Plano de corte (`plano.pdf`). Ausente no JSON vale o padrão ([`ConfigPlano::default`]).
+    #[serde(default)]
+    pub plano: ConfigPlano,
+}
+
+/// Plano de corte: o que depende da serra do fornecedor. O refilo e o veio vêm do cadastro da
+/// chapa, não do perfil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigPlano {
+    /// Espessura do corte da serra, deixada entre duas peças e entre duas faixas. Padrão 4 mm.
+    pub espessura_serra: Medida,
+}
+
+/// Maior espessura de serra aceita (acima disso é engano de unidade).
+pub const SERRA_MAXIMA_MM: f64 = 20.0;
+
+impl Default for ConfigPlano {
+    fn default() -> Self {
+        ConfigPlano {
+            espessura_serra: Medida::de_um(4_000),
+        }
+    }
 }
 
 /// Quem é o perfil e quais saídas ele liga.
@@ -745,6 +767,7 @@ impl Perfil {
         self.validar_lista(&mut erros);
         self.validar_usinagem(&mut erros);
         self.validar_etiquetas(&mut erros);
+        self.validar_plano(&mut erros);
         erros
     }
 
@@ -913,6 +936,16 @@ impl Perfil {
             erros.push(erro(
                 "usinagem.profundidade_maxima",
                 "precisa ser maior que zero (ou vazia, sem limite)",
+            ));
+        }
+    }
+
+    fn validar_plano(&self, erros: &mut Vec<ErroPerfil>) {
+        let serra = self.plano.espessura_serra;
+        if serra.e_negativa() || serra.mm() > SERRA_MAXIMA_MM {
+            erros.push(erro(
+                "plano.espessura_serra",
+                format!("use de 0 a {SERRA_MAXIMA_MM} mm (a espessura do corte da serra)"),
             ));
         }
     }
@@ -1354,6 +1387,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1367,6 +1401,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1380,6 +1415,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
     ]
 }

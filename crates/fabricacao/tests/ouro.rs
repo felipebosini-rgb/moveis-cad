@@ -205,3 +205,56 @@ fn orcamento_sai_mesmo_sem_a_lista_ligada() {
     let e = exportar_exemplo(&p);
     assert_eq!(e.arquivos.keys().collect::<Vec<_>>(), ["resumo.txt"]);
 }
+
+fn perfil_com_plano() -> Perfil {
+    let mut p = perfil_opencutlist();
+    p.identificacao.saidas.plano = true;
+    p
+}
+
+#[test]
+fn plano_de_ouro() {
+    let e = exportar_exemplo(&perfil_com_plano());
+    assert!(e.geradas.plano);
+    assert_eq!(e.erro_plano, None);
+    let pdf = &e.arquivos["plano.pdf"];
+    let lido = comum::leitor_pdf::ler(pdf);
+    // Resumo + uma página por chapa inteira.
+    let resumo = String::from_utf8(e.arquivos["resumo.txt"].clone()).expect("utf-8");
+    let chapas: usize = resumo
+        .lines()
+        .find_map(|l| l.strip_prefix("Plano de corte: "))
+        .and_then(|l| l.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("resumo sem plano: {resumo}"));
+    assert_eq!(lido.paginas, 1 + chapas);
+    // O plano entra no SHA-256 do resumo.
+    assert!(
+        resumo.contains(&format!("{}  plano.pdf", sha256_hex(pdf))),
+        "{resumo}"
+    );
+    conferir_com_o_ouro("plano.pdf", pdf);
+    // Mesmos bytes duas vezes.
+    assert_eq!(e.arquivos, exportar_exemplo(&perfil_com_plano()).arquivos);
+}
+
+#[test]
+fn plano_desligado_nao_sai_e_nao_muda_o_resto() {
+    let sem = exportar_exemplo(&perfil_opencutlist());
+    assert!(!sem.arquivos.contains_key("plano.pdf"));
+    assert!(!sem.geradas.plano);
+    let com = exportar_exemplo(&perfil_com_plano());
+    for nome in ["lista.csv", "orcamento.csv", "etiquetas.pdf"] {
+        assert_eq!(sem.arquivos[nome], com.arquivos[nome], "{nome}");
+    }
+}
+
+#[test]
+fn plano_nao_depende_da_usinagem() {
+    // Perfil de DXF + plano: FB009 (furação não conferida) bloqueia o DXF, não o plano.
+    let mut p = perfil_com_plano();
+    p.identificacao.saidas.dxf = true;
+    let e = exportar_exemplo(&p);
+    assert!(e.geradas.plano, "{:?}", e.geradas);
+    assert!(e.arquivos.contains_key("plano.pdf"));
+}

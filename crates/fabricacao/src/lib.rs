@@ -13,6 +13,7 @@
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
+//! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
 
 pub(crate) mod code128;
@@ -23,7 +24,9 @@ pub mod lista;
 pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;
+pub mod plano_corte;
 pub(crate) mod plano_dxf;
+pub(crate) mod plano_pdf;
 pub mod resumo;
 pub mod verificacao;
 
@@ -41,9 +44,12 @@ pub use peca::{
     usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    CamposDaEtiqueta, ConfigEtiquetas, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
+    CamposDaEtiqueta, ConfigEtiquetas, ConfigPlano, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
     NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
     perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
+};
+pub use plano_corte::{
+    ChapaDoPlano, ErroPlano, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};

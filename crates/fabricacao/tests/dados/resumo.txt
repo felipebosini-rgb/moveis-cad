@@ -2,7 +2,7 @@ Resumo da exportação
 Obra: Casa dos Silva
 Data: 2026-12-04
 Perfil: Lista OpenCutList (formato versão 1)
-SHA-256 do perfil: cbe8ffaf9f3e5acae588357986e355ce644fecf79c3a94af2b5975f47b414abd
+SHA-256 do perfil: 265ca4e29bee87d6488706619e7a7fac38f3ed091eb78bdbc6f913947ee8f51c
 Versão do motor: 1
 
 Contagens

@@ -5094,6 +5094,7 @@ name = "vista3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "importador",
  "modelo",
  "pollster 0.4.0",

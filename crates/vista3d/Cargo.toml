@@ -11,6 +11,7 @@ modelo.workspace = true
 importador.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true

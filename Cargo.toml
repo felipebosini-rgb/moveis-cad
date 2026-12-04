@@ -29,6 +29,10 @@ editor = { path = "crates/editor" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"
+# Leitura de texturas (PNG e JPEG) e gravação de PNG no `vista3d`. É a 0.25 que o Slint já traz no
+# Cargo.lock; só os decodificadores de PNG e JPEG (sem rayon, sem outros formatos, sem gerenciamento
+# de cor opcional). Aprovado pelo Felipe para o render Realista.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

@@ -1989,6 +1989,7 @@ mod sondas {
                     etiquetas: vec![],
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
                 });
                 Ok(())
             })
@@ -2230,6 +2231,7 @@ mod sondas {
                     etiquetas: vec![],
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
                 });
                 Ok(())
             })

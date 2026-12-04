@@ -250,6 +250,12 @@ impl Sessao {
             .map(|(id, _)| id);
         let nome_original = arquivos.nome_arquivo.clone();
         let mm_por_unidade = importacao.unidade_escolhida();
+        // A impressão de cada parte que vai ficar oculta, para o arquivo reconhecer, ao reabrir,
+        // se o importador ainda separa o modelo do mesmo jeito.
+        let impressoes_das_partes: Vec<modelo::ImpressaoDaParte> = ocultas
+            .iter()
+            .filter_map(|p| vista3d::impressao_da_parte(cena, *p))
+            .collect();
         let partes_ocultas = ocultas;
 
         let pedidos: Vec<PedidoDeMaterial> = a_converter
@@ -296,6 +302,7 @@ impl Sessao {
                         etiquetas: vec![],
                         partes_ocultas: partes_ocultas.clone(),
                         mm_por_unidade,
+                        impressoes_das_partes: impressoes_das_partes.clone(),
                     }));
                 }
                 if !a_converter.is_empty() {

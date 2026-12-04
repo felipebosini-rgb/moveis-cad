@@ -92,6 +92,21 @@ pub enum Erro {
     /// Limite máximo menor que o mínimo (por exemplo, a espessura máxima de chapa abaixo da
     /// mínima).
     MaximoMenorQueMinimo { objeto: IdQualquer, campo: String },
+    /// Número finito, mas fora da faixa que o campo aceita (`minimo` a `maximo`).
+    ForaDaFaixa {
+        objeto: IdQualquer,
+        campo: String,
+        minimo: f64,
+        maximo: f64,
+    },
+    /// Lista com mais elementos que o máximo aceito (`maximo`).
+    ListaGrandeDemais {
+        objeto: IdQualquer,
+        campo: String,
+        maximo: usize,
+    },
+    /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
+    ElementoRepetido { objeto: IdQualquer, campo: String },
     /// Matriz de rotação que não é rotação (não ortonormal ou com determinante diferente de
     /// +1, além de [`TOLERANCIA_ROTACAO`](crate::TOLERANCIA_ROTACAO)).
     RotacaoInvalida { objeto: IdQualquer, campo: String },
@@ -177,6 +192,9 @@ impl Erro {
             | Erro::UltimaFaixaFechada { campo, .. }
             | Erro::ComprimentosIncoerentes { campo, .. }
             | Erro::MaximoMenorQueMinimo { campo, .. }
+            | Erro::ForaDaFaixa { campo, .. }
+            | Erro::ListaGrandeDemais { campo, .. }
+            | Erro::ElementoRepetido { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
             | Erro::UsinagemForaDaFerragem { campo, .. } => {
@@ -268,6 +286,26 @@ impl fmt::Display for Erro {
                 f,
                 "{objeto}: o campo {campo} (limite máximo) é menor que o limite mínimo"
             ),
+            Erro::ForaDaFaixa {
+                objeto,
+                campo,
+                minimo,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa estar entre {minimo} e {maximo}"
+            ),
+            Erro::ListaGrandeDemais {
+                objeto,
+                campo,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a lista {campo} tem elementos demais (no máximo {maximo})"
+            ),
+            Erro::ElementoRepetido { objeto, campo } => {
+                write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
+            }
             Erro::RotacaoInvalida { objeto, campo } => write!(
                 f,
                 "{objeto}: a matriz de {campo} não é uma rotação (precisa ser ortonormal com determinante 1)"

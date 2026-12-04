@@ -1367,6 +1367,11 @@ fn a_unidade_escolhida_e_as_partes_ocultas_sobrevivem_a_salvar_e_reabrir() {
     let (_, m) = s.projeto().malhas().iter().next().unwrap();
     assert_eq!(m.mm_por_unidade, Some(10.0));
     assert_eq!(m.partes_ocultas, vec![parte(0)]);
+    // A impressão da parte oculta vai junto (12 triângulos de uma caixa).
+    assert_eq!(m.impressoes_das_partes.len(), 1);
+    assert_eq!(m.impressoes_das_partes[0].parte, parte(0));
+    assert_eq!(m.impressoes_das_partes[0].triangulos, 12);
+    assert!(m.impressoes_das_partes[0].caixa.is_some());
     let esperado = vertices_de_decoracoes(&mut s);
     assert_eq!(esperado.len(), 8);
 
@@ -1386,6 +1391,143 @@ fn a_unidade_escolhida_e_as_partes_ocultas_sobrevivem_a_salvar_e_reabrir() {
     // E a chapa e o móvel livre vieram junto.
     assert_eq!(s2.projeto().chapas().len(), 1);
     assert_eq!(s2.projeto().moveis().len(), 1);
+}
+
+/// Importa um painel e um cubo (em cm) como chapa + decoração, e devolve o JSON do projeto e os
+/// recursos do arquivo, para os testes de reabertura mexerem no JSON.
+fn projeto_com_parte_oculta() -> (Sessao, serde_json::Value, BTreeMap<String, Vec<u8>>) {
+    let mut s = Sessao::nova();
+    let obj = Obj::novo()
+        .objeto("Painel")
+        .caixa([0.0; 3], 60.0, 40.0, 1.8)
+        .objeto("Cubo")
+        .caixa([100.0, 0.0, 0.0], 18.0, 18.0, 18.0);
+    let mut i = preparar(&mut s, &obj);
+    i.definir_unidade(10.0).unwrap();
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+    let json = serde_json::to_value(s.projeto()).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    (s, json, recursos)
+}
+
+/// Os JSON de `malhas` do projeto: o do primeiro (e único) objeto de malha.
+fn primeira_malha(json: &mut serde_json::Value) -> &mut serde_json::Value {
+    json["malhas"]
+        .as_object_mut()
+        .unwrap()
+        .iter_mut()
+        .next()
+        .unwrap()
+        .1
+}
+
+/// R3: se a impressão gravada não bate com o que o importador produz hoje, a parte NÃO se
+/// esconde (a decoração fica inteira, duplicada sobre a chapa) e a abertura avisa qual
+/// decoração pode estar duplicando uma chapa.
+#[test]
+fn impressao_adulterada_nao_esconde_a_parte_e_a_abertura_avisa() {
+    let (_, mut json, recursos) = projeto_com_parte_oculta();
+    primeira_malha(&mut json)["impressoes_das_partes"][0]["triangulos"] = json!(13);
+    let projeto: modelo::Projeto = serde_json::from_value(json).unwrap();
+    projeto.validar().unwrap();
+    let (mut s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert_eq!(
+        avisos,
+        vec![editor::AvisoAoAbrir::PartesOcultasNaoConferem {
+            nome: "modelo".into(),
+            quantidade: 1
+        }]
+    );
+    let texto = avisos[0].to_string();
+    assert!(
+        texto.contains("modelo") && texto.contains("duplicada"),
+        "{texto}"
+    );
+    // O painel (que seria escondido) aparece junto com o cubo: 16 vértices, e não 8.
+    assert_eq!(vertices_de_decoracoes(&mut s2).len(), 16);
+    // O projeto continua como estava (a parte continua listada como oculta no arquivo).
+    let (_, m) = s2.projeto().malhas().iter().next().unwrap();
+    assert_eq!(m.partes_ocultas, vec![parte(0)]);
+}
+
+/// R3: caixa deslocada com a mesma contagem de triângulos também não confere.
+#[test]
+fn impressao_com_a_caixa_em_outro_lugar_nao_confere() {
+    let (_, mut json, recursos) = projeto_com_parte_oculta();
+    let caixa = &mut primeira_malha(&mut json)["impressoes_das_partes"][0]["caixa"];
+    let x = caixa[0].as_i64().unwrap();
+    caixa[0] = json!(x + 500);
+    let projeto: modelo::Projeto = serde_json::from_value(json).unwrap();
+    let (mut s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert_eq!(vertices_de_decoracoes(&mut s2).len(), 16);
+}
+
+/// R3: projeto de antes das impressões (sem o campo) esconde como sempre e não avisa.
+#[test]
+fn projeto_sem_impressoes_esconde_as_partes_como_antes() {
+    let (_, mut json, recursos) = projeto_com_parte_oculta();
+    primeira_malha(&mut json)
+        .as_object_mut()
+        .unwrap()
+        .remove("impressoes_das_partes");
+    let projeto: modelo::Projeto = serde_json::from_value(json).unwrap();
+    let (mut s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(vertices_de_decoracoes(&mut s2).len(), 8);
+}
+
+/// R3: a impressão certa, recém-importada, esconde e não avisa (o caminho normal).
+#[test]
+fn impressao_gravada_pelo_proprio_importador_confere_ao_reabrir() {
+    let (_, json, recursos) = projeto_com_parte_oculta();
+    let projeto: modelo::Projeto = serde_json::from_value(json).unwrap();
+    let (mut s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(vertices_de_decoracoes(&mut s2).len(), 8);
+}
+
+/// R4: `partes_ocultas` com muitas entradas não pode tornar cada montagem da cena lenta (o custo
+/// era nós × ocultas): agora é nós + ocultas.
+#[test]
+fn muitas_partes_ocultas_nao_tornam_a_montagem_da_cena_quadratica() {
+    use std::time::Instant;
+    let mut obj = Obj::novo();
+    for k in 0..2000 {
+        obj = obj.objeto(&format!("P{k}")).caixa(
+            [f64::from(k) * 700.0, 0.0, 0.0],
+            600.0,
+            400.0,
+            18.0,
+        );
+    }
+    let mut s = Sessao::nova();
+    let i = preparar(&mut s, &obj);
+    s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    let abrir = |ocultas: usize| {
+        let mut json = serde_json::to_value(s.projeto()).unwrap();
+        // Partes que não existem (nós muito além dos 2000 do modelo), todas diferentes.
+        let lista: Vec<Value> = (0..ocultas)
+            .map(|k| json!({"no": 1_000_000 + k, "corpo": null}))
+            .collect();
+        primeira_malha(&mut json)["partes_ocultas"] = Value::Array(lista);
+        let projeto: modelo::Projeto = serde_json::from_value(json).unwrap();
+        projeto.validar().unwrap();
+        let t = Instant::now();
+        let (mut aberta, avisos) = Sessao::de_arquivo(projeto, &recursos);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        // A parte oculta que não existe não esconde nada: as 2000 caixas aparecem.
+        assert_eq!(aberta.cena().objetos.len(), 1);
+        t.elapsed()
+    };
+    let sem = abrir(0);
+    let com = abrir(200_000);
+    println!("R4 (debug): 2000 nós: abrir sem ocultas {sem:?}; com 200000 ocultas {com:?}");
+    assert!(
+        com < sem * 2 + std::time::Duration::from_millis(500),
+        "abrir com 200 mil ocultas levou {com:?} (sem: {sem:?}): o custo voltou a ser nós × ocultas"
+    );
 }
 
 #[test]

@@ -236,6 +236,11 @@ pub enum AvisoAoAbrir {
     /// aparece na cena, mas o arquivo continua com os bytes dela e a tabela do projeto a cita:
     /// ela **é regravada como está**, sem perda.
     DecoracaoIlegivel { nome: String, motivo: String },
+    /// A decoração esconde partes que viraram chapa na importação, mas a impressão gravada
+    /// delas não bate com o que o importador produz hoje (o algoritmo ou os parâmetros mudaram
+    /// desde então). Essas partes **não** são escondidas: a decoração pode estar mostrando uma
+    /// peça duplicada sobre uma chapa.
+    PartesOcultasNaoConferem { nome: String, quantidade: usize },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -244,6 +249,17 @@ impl std::fmt::Display for AvisoAoAbrir {
             AvisoAoAbrir::DecoracaoIlegivel { nome, motivo } => {
                 write!(f, "Não foi possível ler a decoração {nome}: {motivo}")
             }
+            AvisoAoAbrir::PartesOcultasNaoConferem { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} foi importada por uma versão que separava o modelo de outro jeito: {quantidade} {} dela não {} com o que o importador lê hoje e {} à mostra. Alguma peça pode estar duplicada sobre uma chapa; confira.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 {
+                    "confere"
+                } else {
+                    "conferem"
+                },
+                if *quantidade == 1 { "ficou" } else { "ficaram" },
+            ),
         }
     }
 }
@@ -371,6 +387,19 @@ impl Sessao {
                     nome: recurso.nome_original.clone(),
                     motivo,
                 }),
+            }
+        }
+        // As partes ocultas cuja impressão não bate com a leitura de hoje ficam à mostra: avisa.
+        for (_, objeto) in s.projeto.malhas().iter() {
+            let Some(cena) = s.importadas.get(&ChaveCena::do_objeto(objeto)) else {
+                continue;
+            };
+            let partes = vista3d::partes_ocultas_validas(cena, objeto);
+            if !partes.que_nao_conferem.is_empty() {
+                avisos.push(AvisoAoAbrir::PartesOcultasNaoConferem {
+                    nome: objeto.nome.clone(),
+                    quantidade: partes.que_nao_conferem.len(),
+                });
             }
         }
         s.invalidar_cena();

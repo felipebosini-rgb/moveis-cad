@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use importador::Cena as CenaImportada;
-use modelo::{Chapa, Id, Movel, ObjetoMalha, ParteDaMalha, Projeto, Recurso, Transformacao};
+use modelo::{
+    Chapa, Id, ImpressaoDaParte, Movel, ObjetoMalha, ParteDaMalha, Projeto, Recurso, Transformacao,
+};
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
@@ -306,7 +308,8 @@ impl CenaVista {
             let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
-            let malha = malha_da_decoracao(importada, &objeto.posicao, &objeto.partes_ocultas);
+            let partes = partes_ocultas_validas(importada, objeto);
+            let malha = malha_da_decoracao(importada, &objeto.posicao, &partes.validas);
             if malha.triangulos.is_empty() {
                 continue;
             }
@@ -468,6 +471,127 @@ fn triangulo_em_mundo(
     (v, cor)
 }
 
+/// As partes ocultas de uma decoração separadas pela impressão (ver [`ImpressaoDaParte`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartesOcultas {
+    /// As que se escondem: sem impressão (projeto antigo) ou com a impressão igual à da
+    /// leitura de hoje.
+    pub validas: Vec<ParteDaMalha>,
+    /// As que **não** se escondem: a impressão gravada na importação não bate com o que o
+    /// importador produz hoje (o algoritmo ou os parâmetros mudaram, e o índice pode apontar
+    /// para outra peça). Melhor mostrar a decoração duplicada sobre a chapa do que sumir com
+    /// outra peça.
+    pub que_nao_conferem: Vec<ParteDaMalha>,
+}
+
+/// Separa as `partes_ocultas` do objeto pelas impressões gravadas, contra a cena lida hoje.
+pub fn partes_ocultas_validas(importada: &CenaImportada, objeto: &ObjetoMalha) -> PartesOcultas {
+    let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = objeto
+        .impressoes_das_partes
+        .iter()
+        .map(|i| (i.parte, i))
+        .collect();
+    let mut partes = PartesOcultas::default();
+    for p in &objeto.partes_ocultas {
+        match impressoes.get(p) {
+            Some(i) if !impressao_confere(importada, i) => partes.que_nao_conferem.push(*p),
+            _ => partes.validas.push(*p),
+        }
+    }
+    partes
+}
+
+/// A impressão de uma parte na leitura de hoje (para gravar na importação): quantos triângulos
+/// tem e a caixa dela no mundo, em décimos de milímetro. `None` se a parte não existe.
+pub fn impressao_da_parte(
+    importada: &CenaImportada,
+    parte: ParteDaMalha,
+) -> Option<ImpressaoDaParte> {
+    let no = importada.nos.get(parte.no)?;
+    let malha = no.malha.and_then(|m| importada.malhas.get(m))?;
+    let matriz =
+        crate::matematica::multiplicar(&matriz_de_unidade_e_eixo(importada), &no.matriz_global);
+    let mut caixa = Caixa3::VAZIA;
+    let mut incluir = |t: &importador::candidatas::Triangulo| {
+        for p in t.posicoes {
+            caixa.incluir(transformar_ponto(&matriz, p));
+        }
+    };
+    let triangulos = match parte.corpo {
+        Some(c) => {
+            let corpo = no.corpos.get(c)?;
+            corpo
+                .triangulos
+                .iter()
+                .filter_map(|&t| malha.triangulos.get(t))
+                .for_each(&mut incluir);
+            corpo.triangulos.len()
+        }
+        None => {
+            malha.triangulos.iter().for_each(&mut incluir);
+            malha.triangulos.len()
+        }
+    };
+    let decimos = |v: f64| (v * 10.0).round() as i64;
+    let (min, max) = (caixa.min, caixa.max);
+    let caixa = (triangulos > 0 && min.iter().chain(&max).all(|v| v.is_finite())).then(|| {
+        [
+            decimos(min[0]),
+            decimos(min[1]),
+            decimos(min[2]),
+            decimos(max[0]),
+            decimos(max[1]),
+            decimos(max[2]),
+        ]
+    });
+    Some(ImpressaoDaParte {
+        parte,
+        triangulos: u32::try_from(triangulos).unwrap_or(u32::MAX),
+        caixa,
+    })
+}
+
+/// A impressão gravada bate com a da leitura de hoje: o mesmo número de triângulos e a caixa
+/// no mesmo lugar (com folga de um décimo de milímetro, para o arredondamento).
+pub fn impressao_confere(importada: &CenaImportada, gravada: &ImpressaoDaParte) -> bool {
+    let Some(atual) = impressao_da_parte(importada, gravada.parte) else {
+        return false;
+    };
+    if atual.triangulos != gravada.triangulos {
+        return false;
+    }
+    match (gravada.caixa, atual.caixa) {
+        (Some(a), Some(b)) => a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1),
+        (None, None) | (None, Some(_)) => true,
+        (Some(_), None) => false,
+    }
+}
+
+/// As partes ocultas indexadas: um nó oculto inteiro, e os corpos ocultos de cada nó. Montadas
+/// uma vez por malha, para o custo ser nós + ocultas (e não nós × ocultas).
+struct Ocultas {
+    nos: HashSet<usize>,
+    corpos: HashMap<usize, HashSet<usize>>,
+}
+
+impl Ocultas {
+    fn de(partes: &[ParteDaMalha]) -> Self {
+        let mut nos = HashSet::new();
+        let mut corpos: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for p in partes {
+            match p.corpo {
+                None => {
+                    nos.insert(p.no);
+                }
+                Some(c) => {
+                    corpos.entry(p.no).or_default().insert(c);
+                }
+            }
+        }
+        Ocultas { nos, corpos }
+    }
+}
+
 /// A malha da decoração em coordenadas do mundo, sem as `ocultas`: um nó oculto (`corpo:
 /// None`) some inteiro; um corpo oculto tira só os triângulos dele.
 fn malha_da_decoracao(
@@ -476,19 +600,21 @@ fn malha_da_decoracao(
     ocultas: &[ParteDaMalha],
 ) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
+    let ocultas = Ocultas::de(ocultas);
     let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
     for (i, no) in importada.nos.iter().enumerate() {
         let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
         };
-        if ocultas.iter().any(|o| o.no == i && o.corpo.is_none()) {
+        if ocultas.nos.contains(&i) {
             continue;
         }
         let triangulos_ocultos: HashSet<usize> = ocultas
-            .iter()
-            .filter(|o| o.no == i)
-            .filter_map(|o| o.corpo)
-            .filter_map(|c| no.corpos.get(c))
+            .corpos
+            .get(&i)
+            .into_iter()
+            .flatten()
+            .filter_map(|&c| no.corpos.get(c))
             .flat_map(|c| c.triangulos.iter().copied())
             .collect();
         let m = crate::matematica::multiplicar(&eixo, &no.matriz_global);
@@ -678,6 +804,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                         corpo: Some(1),
                     }],
                     mm_por_unidade: Some(25.4),
+                    impressoes_das_partes: vec![],
                 });
                 Ok((malha, recurso))
             })
@@ -700,6 +827,138 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         // Polegadas: o corpo 0 tem 10 pol = 254 mm; o corpo 1 está oculto.
         assert_eq!(cena.objetos[0].malha.triangulos.len(), 12);
         assert!((cena.objetos[0].caixa.max[0] - 254.0).abs() < 1e-9);
+    }
+
+    /// Monta um projeto com um objeto de malha que esconde o corpo 1 da cena de dois corpos (em
+    /// cm), com as impressões dadas, e devolve quantos triângulos a decoração mostra.
+    fn triangulos_mostrados(impressoes: Vec<ImpressaoDaParte>) -> usize {
+        use modelo::{Ambiente, Recurso};
+        let mut projeto = Projeto::novo("p");
+        let recurso = projeto
+            .transacao("malha", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "par.obj".into(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                tx.inserir(ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "par".into(),
+                    posicao: Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![ParteDaMalha {
+                        no: 0,
+                        corpo: Some(1),
+                    }],
+                    mm_por_unidade: Some(10.0),
+                    impressoes_das_partes: impressoes,
+                });
+                Ok(recurso)
+            })
+            .unwrap()
+            .0;
+        let mut cenas = CenasImportadas::new();
+        cenas.insert(
+            ChaveCena::nova(recurso, Some(10.0)),
+            cena_de_dois_corpos(10.0),
+        );
+        CenaVista::montar(&projeto, &cenas).objetos[0]
+            .malha
+            .triangulos
+            .len()
+    }
+
+    /// R3: a impressão da parte (triângulos e caixa) dá a prova de que o índice gravado ainda
+    /// aponta para a mesma peça. Se não bate, a parte NÃO se esconde (melhor mostrar duplicado
+    /// do que sumir com outra peça).
+    #[test]
+    fn parte_oculta_com_impressao_que_nao_bate_fica_a_mostra() {
+        let cena = cena_de_dois_corpos(10.0);
+        let parte = ParteDaMalha {
+            no: 0,
+            corpo: Some(1),
+        };
+        let boa = impressao_da_parte(&cena, parte).unwrap();
+        assert_eq!(boa.triangulos, 12);
+        // O corpo 1 vai de x = 200 a 300 mm (y do arquivo para cima: z de 0 a 100).
+        assert_eq!(
+            boa.caixa,
+            Some([2000, -200, 0, 3000, 0, 1000]),
+            "décimos de mm: x 200 a 300, y -20 a 0, z 0 a 100"
+        );
+        assert!(impressao_confere(&cena, &boa));
+        // Sem impressão (projeto antigo): esconde como sempre.
+        assert_eq!(triangulos_mostrados(vec![]), 12);
+        // Com a impressão certa: esconde.
+        assert_eq!(triangulos_mostrados(vec![boa.clone()]), 12);
+        // Número de triângulos diferente: o índice pode apontar para outra peça.
+        let outra_contagem = ImpressaoDaParte {
+            triangulos: 11,
+            ..boa.clone()
+        };
+        assert!(!impressao_confere(&cena, &outra_contagem));
+        assert_eq!(triangulos_mostrados(vec![outra_contagem]), 24);
+        // Mesma contagem, caixa em outro lugar (2 mm): também não bate.
+        let caixa_deslocada = ImpressaoDaParte {
+            caixa: boa.caixa.map(|c| c.map(|v| v + 20)),
+            ..boa.clone()
+        };
+        assert_eq!(triangulos_mostrados(vec![caixa_deslocada]), 24);
+        // Folga de um décimo de mm, para o arredondamento.
+        let arredondada = ImpressaoDaParte {
+            caixa: boa.caixa.map(|c| c.map(|v| v + 1)),
+            ..boa.clone()
+        };
+        assert_eq!(triangulos_mostrados(vec![arredondada]), 12);
+        // Impressão de uma parte que nem existe mais.
+        let parte_sumida = ImpressaoDaParte {
+            parte: ParteDaMalha {
+                no: 0,
+                corpo: Some(9),
+            },
+            ..boa
+        };
+        assert!(!impressao_confere(&cena, &parte_sumida));
+    }
+
+    #[test]
+    fn partes_ocultas_validas_separa_as_que_conferem() {
+        let cena = cena_de_dois_corpos(10.0);
+        let corpo = |c| ParteDaMalha {
+            no: 0,
+            corpo: Some(c),
+        };
+        let objeto = |impressoes: Vec<ImpressaoDaParte>| ObjetoMalha {
+            ambiente: Id::novo(),
+            recurso: Id::novo(),
+            nome: "x".into(),
+            posicao: Transformacao::identidade(),
+            dicas: None,
+            etiquetas: vec![],
+            partes_ocultas: vec![corpo(0), corpo(1)],
+            mm_por_unidade: Some(10.0),
+            impressoes_das_partes: impressoes,
+        };
+        let boa0 = impressao_da_parte(&cena, corpo(0)).unwrap();
+        let adulterada1 = ImpressaoDaParte {
+            triangulos: 99,
+            ..impressao_da_parte(&cena, corpo(1)).unwrap()
+        };
+        let p = partes_ocultas_validas(&cena, &objeto(vec![boa0, adulterada1]));
+        assert_eq!(p.validas, vec![corpo(0)]);
+        assert_eq!(p.que_nao_conferem, vec![corpo(1)]);
+        // Sem impressões: nenhuma é suspeita.
+        let p = partes_ocultas_validas(&cena, &objeto(vec![]));
+        assert_eq!(p.validas.len(), 2);
+        assert!(p.que_nao_conferem.is_empty());
     }
 
     #[test]

@@ -53,6 +53,32 @@ pub struct ParteDaMalha {
     pub corpo: Option<usize>,
 }
 
+/// Menor `mm_por_unidade` aceito (um micrômetro por unidade do arquivo).
+pub const MM_POR_UNIDADE_MINIMO: f64 = 1e-6;
+/// Maior `mm_por_unidade` aceito (um milhão de metros por unidade): além disso a cena é
+/// degenerada (coordenadas que estouram a precisão).
+pub const MM_POR_UNIDADE_MAXIMO: f64 = 1e9;
+/// Quantas partes ocultas (e impressões) um objeto de malha pode ter: acima disso o arquivo é
+/// tratado como hostil. Um modelo de 100 mil nós com 10 corpos cada cabe.
+pub const MAX_PARTES_OCULTAS: usize = 1_000_000;
+
+/// A impressão de uma parte oculta, gravada na importação: o que a parte era **naquela** leitura
+/// do modelo. Os índices de [`ParteDaMalha`] dependem do algoritmo e dos parâmetros do
+/// importador; ao abrir o projeto, se a leitura de hoje não der a mesma impressão, a parte
+/// **não** é escondida (melhor mostrar a decoração duplicada sobre a chapa do que sumir com
+/// outra peça) e o programa avisa.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpressaoDaParte {
+    /// A parte oculta a que a impressão pertence.
+    pub parte: ParteDaMalha,
+    /// Quantos triângulos tem o nó (ou o corpo solto).
+    pub triangulos: u32,
+    /// Caixa da parte no mundo (mínimo x, y, z e máximo x, y, z), em décimos de milímetro, com
+    /// o eixo para cima e a unidade já aplicados e a posição do objeto fora.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caixa: Option<[i64; 6]>,
+}
+
 /// Modelo importado (glTF, OBJ, Collada, 3DS ou plugin do SketchUp), guardado como recurso.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObjetoMalha {
@@ -70,8 +96,15 @@ pub struct ObjetoMalha {
     pub partes_ocultas: Vec<ParteDaMalha>,
     /// Quantos milímetros vale uma unidade do arquivo, quando a pessoa escolheu a unidade
     /// (OBJ e 3DS não dizem a unidade; glTF e Collada dizem e não entram aqui). `None` = a
-    /// do arquivo (para OBJ e 3DS, milímetro). Precisa ser finito e maior que zero. Ausente
+    /// do arquivo (para OBJ e 3DS, milímetro). Precisa estar entre [`MM_POR_UNIDADE_MINIMO`] e
+    /// [`MM_POR_UNIDADE_MAXIMO`]. Ausente
     /// no JSON vale `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mm_por_unidade: Option<f64>,
+    /// A impressão de cada parte de [`ObjetoMalha::partes_ocultas`] no momento da importação
+    /// (ver [`ImpressaoDaParte`]). Ausente no JSON vale vazio (projetos antigos): as partes sem
+    /// impressão são escondidas como sempre. No máximo [`MAX_PARTES_OCULTAS`], sem partes
+    /// repetidas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impressoes_das_partes: Vec<ImpressaoDaParte>,
 }

@@ -103,7 +103,7 @@ pub fn ler_hdr(bytes: &[u8]) -> Result<ImagemHdr, ErroHdr> {
     }
     // Linhas do cabeçalho até a linha em branco; depois vem a linha de resolução.
     let mut pos = 0usize;
-    let mut linha_de = |pos: &mut usize| -> Result<&[u8], ErroHdr> {
+    let linha_de = |pos: &mut usize| -> Result<&[u8], ErroHdr> {
         let ini = *pos;
         let limite = bytes.len().min(CABECALHO_MAXIMO);
         let fim = bytes[ini.min(limite)..limite]

@@ -1,0 +1,183 @@
+//! Opções do modo Realista e os dois níveis de qualidade.
+//!
+//! Todos os padrões são **determinísticos**: nada lê o relógio, nada sorteia sem semente. Os
+//! valores abaixo são os que o programa usa; mudá-los muda a imagem, não o desempenho do
+//! restante do programa.
+
+use super::ceu::Ceu;
+use super::cascatas::CASCATAS_MAXIMAS;
+use super::sol::OpcoesSol;
+
+/// Maior número de amostras do antisserrilhado por acúmulo.
+pub const AMOSTRAS_AA_MAXIMAS: u32 = 16;
+
+/// Qualidade de um quadro: o que custa tempo e memória.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualidadeRealista {
+    /// Lado de cada mapa de sombra, em texels (256 a 2048; o limite do dispositivo mais
+    /// restritivo, o do Slint, é 2048).
+    pub tamanho_sombra: u32,
+    /// Cascatas de sombra (1 a 4).
+    pub cascatas: u32,
+    /// Raio do filtro PCF, em texels: 1 = 3x3, 2 = 5x5 (cada amostra já é bilinear).
+    pub raio_pcf: u32,
+    /// Quadros acumulados com deslocamentos subpixel fixos (Halton 2,3): 1 = sem acúmulo.
+    pub amostras_antisserrilhado: u32,
+    /// FXAA depois da curva de tom (útil com 1 amostra).
+    pub fxaa: bool,
+    /// Fatias do GTAO (direções por pixel).
+    pub ao_fatias: u32,
+    /// Passos por lado de cada fatia.
+    pub ao_passos: u32,
+    /// Lado das faces da cubemap do céu (potência de 2, 16 a 256).
+    pub resolucao_ceu: u32,
+}
+
+impl QualidadeRealista {
+    /// **Navegação**: o que cabe em quadros interativos numa Intel UHD 620. Sombras de 1024 em 3
+    /// cascatas, PCF 3x3, GTAO de 2 fatias de 4 passos, um quadro com FXAA, céu de 32 por face.
+    pub const fn navegacao() -> Self {
+        QualidadeRealista {
+            tamanho_sombra: 1024,
+            cascatas: 3,
+            raio_pcf: 1,
+            amostras_antisserrilhado: 1,
+            fxaa: true,
+            ao_fatias: 2,
+            ao_passos: 4,
+            resolucao_ceu: 32,
+        }
+    }
+
+    /// **Imagem final**: sombras de 2048 em 4 cascatas, PCF 5x5, GTAO de 4 fatias de 8 passos,
+    /// 4 quadros acumulados (antisserrilhado de 4 amostras, equivalente a um 4x de supersample
+    /// sem precisar de uma textura de 4K), céu de 64 por face.
+    pub const fn imagem_final() -> Self {
+        QualidadeRealista {
+            tamanho_sombra: 2048,
+            cascatas: 4,
+            raio_pcf: 2,
+            amostras_antisserrilhado: 4,
+            fxaa: false,
+            ao_fatias: 4,
+            ao_passos: 8,
+            resolucao_ceu: 64,
+        }
+    }
+
+    /// Os mesmos valores com os limites impostos (tamanhos fora da faixa são trazidos para ela;
+    /// `limite_textura` é `max_texture_dimension_2d` do dispositivo).
+    pub fn validada(self, limite_textura: u32) -> Self {
+        let potencia = |v: u32, minimo: u32, maximo: u32| {
+            v.clamp(minimo, maximo).next_power_of_two().min(maximo)
+        };
+        QualidadeRealista {
+            tamanho_sombra: potencia(self.tamanho_sombra, 256, 2048.min(limite_textura.max(256))),
+            cascatas: self.cascatas.clamp(1, CASCATAS_MAXIMAS as u32),
+            raio_pcf: self.raio_pcf.clamp(0, 3),
+            amostras_antisserrilhado: self.amostras_antisserrilhado.clamp(1, AMOSTRAS_AA_MAXIMAS),
+            fxaa: self.fxaa,
+            ao_fatias: self.ao_fatias.clamp(1, 8),
+            ao_passos: self.ao_passos.clamp(1, 16),
+            resolucao_ceu: potencia(self.resolucao_ceu, 16, 256),
+        }
+    }
+}
+
+impl Default for QualidadeRealista {
+    fn default() -> Self {
+        Self::navegacao()
+    }
+}
+
+/// Opções do modo Realista.
+#[derive(Clone, Debug)]
+pub struct OpcoesRealista {
+    pub qualidade: QualidadeRealista,
+    /// Sol: data, hora, lugar, norte do projeto, ou direção manual.
+    pub sol: OpcoesSol,
+    /// Céu: procedural (padrão), HDR embutido ou HDR de arquivo.
+    pub ceu: Ceu,
+    /// Multiplicador da luz de ambiente do céu (1 = física). A luz de ambiente não sabe se o
+    /// ponto vê o céu ou uma parede (sem iluminação global): num **interior** fechado ela
+    /// sobra, e vale baixar este fator (0,2 a 0,5) para o sol da janela mandar. O
+    /// escurecimento local fica por conta do GTAO.
+    pub intensidade_ceu: f32,
+    /// Giro do HDR em graus, no sentido horário visto de cima.
+    pub rotacao_ceu_graus: f64,
+    /// Exposição em EV (ISO 100). Padrão 13: dia claro com janela; ao ar livre ao sol, 15.
+    pub exposicao_ev: f32,
+    /// Liga o GTAO.
+    pub oclusao_ambiente: bool,
+    /// Escurecimento do GTAO (1 = o valor do modelo; 0 desliga; até 2).
+    pub intensidade_ao: f32,
+    /// Raio do GTAO, em mm.
+    pub raio_ao_mm: f32,
+    /// Alcance máximo das sombras do sol a partir da câmera, em mm.
+    pub alcance_sombra_mm: f64,
+}
+
+impl Default for OpcoesRealista {
+    fn default() -> Self {
+        OpcoesRealista {
+            qualidade: QualidadeRealista::navegacao(),
+            sol: OpcoesSol::default(),
+            ceu: Ceu::default(),
+            intensidade_ceu: 1.0,
+            rotacao_ceu_graus: 0.0,
+            exposicao_ev: 13.0,
+            oclusao_ambiente: true,
+            intensidade_ao: 1.0,
+            raio_ao_mm: 600.0,
+            alcance_sombra_mm: 40_000.0,
+        }
+    }
+}
+
+impl OpcoesRealista {
+    /// Os mesmos valores em qualidade de imagem final.
+    pub fn para_imagem_final(mut self) -> Self {
+        self.qualidade = QualidadeRealista::imagem_final();
+        self
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn os_padroes_sao_validos_e_a_final_custa_mais_que_a_de_navegacao() {
+        let n = QualidadeRealista::navegacao();
+        let f = QualidadeRealista::imagem_final();
+        assert_eq!(n.validada(2048), n);
+        assert_eq!(f.validada(2048), f);
+        assert!(f.tamanho_sombra > n.tamanho_sombra && f.cascatas > n.cascatas);
+        assert!(f.amostras_antisserrilhado > n.amostras_antisserrilhado);
+        assert_eq!(QualidadeRealista::default(), n);
+    }
+
+    #[test]
+    fn valores_absurdos_sao_trazidos_para_a_faixa() {
+        let q = QualidadeRealista {
+            tamanho_sombra: 100_000,
+            cascatas: 0,
+            raio_pcf: 99,
+            amostras_antisserrilhado: 0,
+            fxaa: true,
+            ao_fatias: 0,
+            ao_passos: 1000,
+            resolucao_ceu: 3,
+        }
+        .validada(2048);
+        assert_eq!(q.tamanho_sombra, 2048);
+        assert_eq!((q.cascatas, q.raio_pcf, q.amostras_antisserrilhado), (1, 3, 1));
+        assert_eq!((q.ao_fatias, q.ao_passos, q.resolucao_ceu), (1, 16, 16));
+        // Dispositivo com limite menor.
+        let q = QualidadeRealista::imagem_final().validada(1024);
+        assert_eq!(q.tamanho_sombra, 1024);
+        // Não potência de dois vira a seguinte.
+        let q = QualidadeRealista { tamanho_sombra: 1500, ..QualidadeRealista::navegacao() }.validada(2048);
+        assert_eq!(q.tamanho_sombra, 2048);
+    }
+}

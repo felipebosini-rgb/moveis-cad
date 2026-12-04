@@ -569,3 +569,39 @@ fn um_hdr_montado_a_mao_e_invalido_cai_no_ceu_procedural_sem_panico() {
         assert!(img == procedural, "o HDR inválido deveria virar o céu procedural");
     }
 }
+
+#[test]
+fn trocar_o_hdr_de_arquivo_sempre_troca_o_ceu() {
+    // A chave do céu segura o `Arc` do HDR (e compara com `ptr_eq`): o endereço de um HDR solto não
+    // pode ser reaproveitado por outro e enganar a chave (ABA).
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let camera = camera_do_ceu();
+    let i = ((16 * 32 + 16) * 4) as usize;
+    let mut opcoes = opcoes_manual(0.0, 40.0);
+    opcoes.exposicao_ev = 12.0;
+    for k in 0..40 {
+        let cor = if k % 2 == 0 {
+            [1.0, 0.02, 0.02]
+        } else {
+            [0.02, 0.02, 1.0]
+        };
+        // O antigo sai de `opcoes` antes de o novo nascer.
+        opcoes.ceu = Ceu::default();
+        opcoes.ceu = Ceu::Hdr(Arc::new(hdr_uniforme(64, 32, cor)));
+        let img = desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+        let azul = img.dados[i + 2] > img.dados[i];
+        assert_eq!(azul, k % 2 == 1, "k={k}: o céu não acompanhou a troca do HDR");
+    }
+    // O renderizador mantém o HDR vivo enquanto ele é o céu atual (é isso que impede o reuso do
+    // endereço) e o solta quando o céu muda.
+    let hdr = Arc::new(hdr_uniforme(64, 32, [1.0; 3]));
+    let fraca = Arc::downgrade(&hdr);
+    opcoes.ceu = Ceu::Hdr(hdr);
+    desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+    opcoes.ceu = Ceu::default();
+    assert!(fraca.upgrade().is_some(), "a chave do céu devia segurar o HDR");
+    desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+    assert!(fraca.upgrade().is_none(), "o HDR devia ser solto ao trocar o céu");
+}

@@ -83,15 +83,36 @@ struct GlobaisRealista {
 }
 
 /// O que identifica o céu já calculado: se a chave não muda, o céu não é refeito.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// O HDR de arquivo entra na chave **segurando o `Arc`** e comparando com [`Arc::ptr_eq`]: guardar
+/// só o endereço (`Arc::as_ptr`) deixaria um HDR novo, alocado no mesmo endereço de um antigo já
+/// solto, passar por igual (problema ABA) e o céu não seria refeito. Enquanto a chave guarda o
+/// `Arc`, o endereço não pode ser reusado por outro.
+#[derive(Clone)]
 struct ChaveCeu {
     /// 0 procedural, 1 HDR embutido, 2 HDR de arquivo.
     tipo: u8,
     turbidez: u64,
     sol: [u32; 3],
     lux: [u32; 3],
-    ponteiro: usize,
+    arquivo: Option<Arc<ImagemHdr>>,
     resolucao: u32,
+}
+
+impl PartialEq for ChaveCeu {
+    fn eq(&self, o: &Self) -> bool {
+        let mesmo_arquivo = match (&self.arquivo, &o.arquivo) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        mesmo_arquivo
+            && self.tipo == o.tipo
+            && self.turbidez == o.turbidez
+            && self.sol == o.sol
+            && self.lux == o.lux
+            && self.resolucao == o.resolucao
+    }
 }
 
 struct CeuGpu {
@@ -801,7 +822,7 @@ impl RenderRealista {
                     bits(sol[2]).to_bits(),
                 ],
                 lux: [lux[0].to_bits(), lux[1].to_bits(), lux[2].to_bits()],
-                ponteiro: 0,
+                arquivo: None,
                 resolucao: q.resolucao_ceu,
             },
             Ceu::HdrEmbutido => ChaveCeu {
@@ -809,7 +830,7 @@ impl RenderRealista {
                 turbidez: 0,
                 sol: [0; 3],
                 lux: [0; 3],
-                ponteiro: 0,
+                arquivo: None,
                 resolucao: q.resolucao_ceu,
             },
             Ceu::Hdr(h) => ChaveCeu {
@@ -817,7 +838,7 @@ impl RenderRealista {
                 turbidez: 0,
                 sol: [0; 3],
                 lux: [0; 3],
-                ponteiro: Arc::as_ptr(h) as usize,
+                arquivo: Some(Arc::clone(h)),
                 resolucao: q.resolucao_ceu,
             },
         }

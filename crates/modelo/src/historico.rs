@@ -156,19 +156,20 @@ impl Historico {
         self.refazer.last().map(|r| r.nome.as_str())
     }
 
-    /// Desfaz o último passo. Devolve o nome do passo, ou `None` se não havia o que
-    /// desfazer. Se o projeto não estiver no estado esperado, nada muda e o passo continua
-    /// na pilha. Encerra o grupo aberto antes.
-    pub fn desfazer(&mut self, projeto: &mut Projeto) -> Result<Option<String>, Erro> {
+    /// Desfaz o último passo. Devolve o [`Registro`] **efetivamente aplicado** ao projeto (o
+    /// inverso do passo, com o nome do passo em [`Registro::nome`]), ou `None` se não havia o
+    /// que desfazer. Quem salva o trabalho aos poucos (o arquivo de recuperação do pacote
+    /// `arquivo`) entrega este registro, não o passo original. Se o projeto não estiver no
+    /// estado esperado, nada muda e o passo continua na pilha. Encerra o grupo aberto antes.
+    pub fn desfazer(&mut self, projeto: &mut Projeto) -> Result<Option<Registro>, Erro> {
         self.encerrar_grupo();
         let Some(registro) = self.desfazer.pop_back() else {
             return Ok(None);
         };
         match projeto.aplicar(&registro.inverso()) {
-            Ok(_) => {
-                let nome = registro.nome.clone();
+            Ok(aplicado) => {
                 self.refazer.push(registro);
-                Ok(Some(nome))
+                Ok(Some(aplicado))
             }
             Err(e) => {
                 self.desfazer.push_back(registro);
@@ -177,20 +178,20 @@ impl Historico {
         }
     }
 
-    /// Refaz o último passo desfeito. Devolve o nome do passo, ou `None` se não havia o que
+    /// Refaz o último passo desfeito. Devolve o [`Registro`] **efetivamente aplicado** ao
+    /// projeto (com o nome do passo em [`Registro::nome`]), ou `None` se não havia o que
     /// refazer. Se o projeto não estiver no estado esperado, nada muda. Respeita o limite:
     /// passando dele, o passo mais antigo de desfazer é descartado. Encerra o grupo aberto
     /// antes (um grupo que mudou algo limpa a pilha de refazer, e então não há o que refazer).
-    pub fn refazer(&mut self, projeto: &mut Projeto) -> Result<Option<String>, Erro> {
+    pub fn refazer(&mut self, projeto: &mut Projeto) -> Result<Option<Registro>, Erro> {
         self.encerrar_grupo();
         let Some(registro) = self.refazer.pop() else {
             return Ok(None);
         };
         match projeto.aplicar(&registro) {
-            Ok(_) => {
-                let nome = registro.nome.clone();
+            Ok(aplicado) => {
                 self.empilhar(registro);
-                Ok(Some(nome))
+                Ok(Some(aplicado))
             }
             Err(e) => {
                 self.refazer.push(registro);

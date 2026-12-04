@@ -8,7 +8,7 @@
 //!
 //! Só mudanças do projeto (importar decoração, por enquanto) entram no histórico; câmera,
 //! seleção e fita não. As chamadas a `Historico::desfazer/refazer` ficam **todas** em
-//! [`Sessao::passo_do_historico`], para adaptar a um futuro retorno diferente num lugar só.
+//! [`Sessao::passo_do_historico`], para adaptar a um retorno diferente num lugar só.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -823,9 +823,8 @@ impl Sessao {
         self.passo_do_historico(true)
     }
 
-    /// **O único lugar** que chama `Historico::desfazer/refazer`. Hoje devolvem
-    /// `Result<Option<String>, Erro>`; se passarem a devolver o registro, só a conversão
-    /// `nome` abaixo muda.
+    /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
+    /// `Result<Option<Registro>, Erro>`; o nome do passo é `Registro::nome`.
     fn passo_do_historico(&mut self, refazer: bool) -> Option<String> {
         let resultado = if refazer {
             self.historico.refazer(&mut self.projeto)
@@ -833,7 +832,7 @@ impl Sessao {
             self.historico.desfazer(&mut self.projeto)
         };
         let nome: Option<String> = match resultado {
-            Ok(nome) => nome,
+            Ok(registro) => registro.map(|r| r.nome),
             Err(e) => {
                 self.mensagem = format!(
                     "Não foi possível {}: {e}",

@@ -19,8 +19,13 @@ const MAT_B: u128 = 11;
 const MAT_C: u128 = 12;
 const FITA_ID: u128 = 13;
 
+// As estratégias abaixo são `.boxed()` de propósito: sem isso o valor da árvore de `caso()`
+// tinha ~71 KB (a de `usinagem()` ~40 KB, a de cada `medida()` ~3 KB) e o proptest, em modo
+// debug, o copia várias vezes na pilha ao gerar cada caso, passando de 1,75 MiB. Em
+// `BoxedStrategy` a árvore fica no heap e a pilha dos testes cabe em 192 KiB.
+
 /// Medida de chapa: zero, minúscula, de armário, ou enorme.
-fn medida() -> impl Strategy<Value = Medida> {
+fn medida() -> BoxedStrategy<Medida> {
     prop_oneof![
         1 => Just(0),
         1 => 1..=5000,
@@ -30,10 +35,11 @@ fn medida() -> impl Strategy<Value = Medida> {
         1 => 0..=i32::MAX,
     ]
     .prop_map(Medida::de_um)
+    .boxed()
 }
 
 /// Coordenada de usinagem: pode ser negativa e enorme.
-fn coordenada() -> impl Strategy<Value = Medida> {
+fn coordenada() -> BoxedStrategy<Medida> {
     prop_oneof![
         4 => 0..=1_000_000,
         2 => -3_000_000..=3_000_000,
@@ -42,6 +48,7 @@ fn coordenada() -> impl Strategy<Value = Medida> {
         1 => i32::MIN..=i32::MAX,
     ]
     .prop_map(Medida::de_um)
+    .boxed()
 }
 
 fn ponto() -> impl Strategy<Value = Ponto2> {
@@ -60,7 +67,7 @@ fn origem() -> impl Strategy<Value = OrigemUsinagem> {
     ]
 }
 
-fn usinagem() -> impl Strategy<Value = Usinagem> {
+fn usinagem() -> BoxedStrategy<Usinagem> {
     let furo = (
         face(),
         coordenada(),
@@ -106,7 +113,7 @@ fn usinagem() -> impl Strategy<Value = Usinagem> {
         });
     let recorte = (prop::collection::vec(ponto(), 0..5), origem())
         .prop_map(|(contorno, origem)| Usinagem::Recorte { contorno, origem });
-    prop_oneof![4 => furo, 2 => rasgo, 1 => rebaixo, 1 => recorte]
+    prop_oneof![4 => furo, 2 => rasgo, 1 => rebaixo, 1 => recorte].boxed()
 }
 
 fn papel() -> impl Strategy<Value = Papel> {
@@ -134,18 +141,15 @@ fn veio() -> impl Strategy<Value = Veio> {
     prop::sample::select(vec![Veio::Comprimento, Veio::Largura, Veio::Indiferente])
 }
 
-fn fitas() -> impl Strategy<Value = Fitas> {
+fn fitas() -> BoxedStrategy<Fitas> {
     let fita = prop_oneof![Just(None), Just(Some(id::<Material>(FITA_ID)))];
-    (fita.clone(), fita.clone(), fita.clone(), fita).prop_map(|(c1, c2, l1, l2)| Fitas {
-        c1,
-        c2,
-        l1,
-        l2,
-    })
+    (fita.clone(), fita.clone(), fita.clone(), fita)
+        .prop_map(|(c1, c2, l1, l2)| Fitas { c1, c2, l1, l2 })
+        .boxed()
 }
 
 /// Rotação: troca e inversão de eixos (sem espelho), ou um giro qualquer em torno de Z; translação finita.
-fn posicao() -> impl Strategy<Value = Transformacao> {
+fn posicao() -> BoxedStrategy<Transformacao> {
     let alinhada = (0..6usize, 0..8u8).prop_map(|(perm, sinais)| {
         const PERMS: [[usize; 3]; 6] = [
             [0, 1, 2],
@@ -185,13 +189,14 @@ fn posicao() -> impl Strategy<Value = Transformacao> {
             t.translacao = translacao;
             t
         })
+        .boxed()
 }
 
 fn material_da_chapa() -> impl Strategy<Value = u128> {
     prop::sample::select(vec![MAT_A, MAT_B, MAT_C])
 }
 
-fn chapa_aleatoria(indice: usize) -> impl Strategy<Value = Chapa> {
+fn chapa_aleatoria(indice: usize) -> BoxedStrategy<Chapa> {
     (
         papel(),
         (medida(), medida(), medida()),
@@ -233,83 +238,88 @@ fn chapa_aleatoria(indice: usize) -> impl Strategy<Value = Chapa> {
                 etiquetas: vec![],
             },
         )
+        .boxed()
 }
 
-fn material_chapa_aleatorio(nome: &'static str) -> impl Strategy<Value = Material> {
-    (medida(), medida(), medida(), medida(), any::<bool>()).prop_map(
-        move |(espessura, comprimento, largura, refilo, tem_veio)| Material {
-            nome: nome.into(),
-            codigo: nome.into(),
-            revisao: 1,
-            codigos_externos: Default::default(),
-            tipo: TipoMaterial::Chapa {
-                espessura,
-                comprimento,
-                largura,
-                tem_veio,
-                refilo,
+fn material_chapa_aleatorio(nome: &'static str) -> BoxedStrategy<Material> {
+    (medida(), medida(), medida(), medida(), any::<bool>())
+        .prop_map(
+            move |(espessura, comprimento, largura, refilo, tem_veio)| Material {
+                nome: nome.into(),
+                codigo: nome.into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Chapa {
+                    espessura,
+                    comprimento,
+                    largura,
+                    tem_veio,
+                    refilo,
+                },
+                cor: None,
+                textura: None,
             },
-            cor: None,
-            textura: None,
-        },
-    )
+        )
+        .boxed()
 }
 
-fn regras() -> impl Strategy<Value = Vec<RegraFuracao>> {
-    (medida(), medida(), medida(), medida()).prop_map(|(a, b, c, d)| {
-        // Diâmetros e comprimentos da corrediça precisam ser positivos e coerentes (o
-        // modelo recusa o resto); as profundidades podem ser zero.
-        let positiva = a.max(Medida::de_um(1));
-        let minifix = RegraMinifix {
-            diametro_haste: positiva,
-            profundidade_pino: b,
-            profundidade_tambor: vec![ProfundidadeTambor {
-                espessura_minima: c,
-                profundidade: d,
-            }],
-            ..RegraMinifix::default()
-        };
-        let cavilha = RegraCavilha {
-            diametro: positiva,
-            profundidade_face: b,
-            ..RegraCavilha::default()
-        };
-        let dobradica = RegraDobradicaCaneco {
-            profundidade_caneco: a,
-            profundidade_furo_calco: b,
-            quantidade: TabelaQuantidade(vec![
-                FaixaQuantidade {
-                    ate: Some(c),
-                    quantidade: 2,
-                },
-                FaixaQuantidade {
-                    ate: None,
-                    quantidade: 255,
-                },
-            ]),
-            ..RegraDobradicaCaneco::default()
-        };
-        let padrao = RegraCorredicaTelescopica::default();
-        let comprimento_minimo = d.max(Medida::de_um(1));
-        let corredica = RegraCorredicaTelescopica {
-            comprimento_minimo,
-            comprimento_maximo: padrao.comprimento_maximo.max(comprimento_minimo),
-            profundidade_furo: a,
-            ..padrao
-        };
-        // A dobradiça vai primeiro: o item de número `DOBRADICA`.
-        vec![
-            RegraFuracao::DobradicaCaneco(dobradica),
-            RegraFuracao::Minifix(minifix),
-            RegraFuracao::Cavilha(cavilha),
-            RegraFuracao::CorredicaTelescopica(corredica),
-            RegraFuracao::puxador(),
-        ]
-    })
+fn regras() -> BoxedStrategy<Vec<RegraFuracao>> {
+    (medida(), medida(), medida(), medida())
+        .prop_map(|(a, b, c, d)| {
+            // Diâmetros e comprimentos da corrediça precisam ser positivos e coerentes (o
+            // modelo recusa o resto); as profundidades podem ser zero.
+            let positiva = a.max(Medida::de_um(1));
+            let minifix = RegraMinifix {
+                diametro_haste: positiva,
+                profundidade_pino: b,
+                profundidade_tambor: vec![ProfundidadeTambor {
+                    espessura_minima: c,
+                    profundidade: d,
+                }],
+                ..RegraMinifix::default()
+            };
+            let cavilha = RegraCavilha {
+                diametro: positiva,
+                profundidade_face: b,
+                ..RegraCavilha::default()
+            };
+            let dobradica = RegraDobradicaCaneco {
+                profundidade_caneco: a,
+                profundidade_furo_calco: b,
+                quantidade: TabelaQuantidade(vec![
+                    FaixaQuantidade {
+                        ate: Some(c),
+                        quantidade: 2,
+                    },
+                    FaixaQuantidade {
+                        ate: None,
+                        quantidade: 255,
+                    },
+                ]),
+                ..RegraDobradicaCaneco::default()
+            };
+            let padrao = RegraCorredicaTelescopica::default();
+            let comprimento_minimo = d.max(Medida::de_um(1));
+            let corredica = RegraCorredicaTelescopica {
+                comprimento_minimo,
+                comprimento_maximo: padrao.comprimento_maximo.max(comprimento_minimo),
+                profundidade_furo: a,
+                ..padrao
+            };
+            // A dobradiça vai primeiro: o item de número `DOBRADICA`.
+            vec![
+                RegraFuracao::DobradicaCaneco(dobradica),
+                RegraFuracao::Minifix(minifix),
+                RegraFuracao::Cavilha(cavilha),
+                RegraFuracao::CorredicaTelescopica(corredica),
+                RegraFuracao::puxador(),
+            ]
+        })
+        .boxed()
 }
 
 /// O móvel de teste: com ou sem receita, com limites aleatórios.
-fn movel_aleatorio() -> impl Strategy<Value = Movel> {
+fn movel_aleatorio() -> BoxedStrategy<Movel> {
     (
         any::<bool>(),
         medida(),
@@ -393,6 +403,7 @@ fn movel_aleatorio() -> impl Strategy<Value = Movel> {
                 }
             },
         )
+        .boxed()
 }
 
 #[derive(Debug)]

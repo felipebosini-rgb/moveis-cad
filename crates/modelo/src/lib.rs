@@ -57,6 +57,7 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod desenho2d;
 mod erro;
 mod geometria;
 mod historico;
@@ -85,6 +86,14 @@ pub use catalogo::{
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
+pub use desenho2d::{
+    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
+    ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
+    ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
+    Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
+    Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
+    mesmo_nome,
+};
 pub use erro::{Erro, TipoEsperado};
 pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
 pub use historico::{Historico, LIMITE_PADRAO};

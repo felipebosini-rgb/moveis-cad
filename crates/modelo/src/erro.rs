@@ -4,7 +4,9 @@ use std::fmt;
 
 use crate::ajuste::Alvo;
 use crate::ambiente::Parede;
+use crate::apresentacao::Desenho2D;
 use crate::catalogo::Material;
+use crate::desenho2d::Entidade2D;
 use crate::id::Id;
 use crate::malha::Recurso;
 use crate::medida::Medida;
@@ -113,6 +115,18 @@ pub enum Erro {
     RecursoRepetido {
         objeto: IdQualquer,
         igual_a: Id<Recurso>,
+    },
+    /// Duas entidades do mesmo desenho 2D com o mesmo identificador.
+    EntidadeRepetida {
+        desenho: Id<Desenho2D>,
+        entidade: Id<Entidade2D>,
+    },
+    /// Ligação de cota ou contorno de janela que aponta para uma entidade que não está na
+    /// mesma lista (modelo ou folha) do desenho 2D. `campo` é o caminho da referência.
+    ReferenciaDeDesenhoInvalida {
+        desenho: Id<Desenho2D>,
+        campo: String,
+        entidade: Id<Entidade2D>,
     },
     /// Ao fundir dois registros, o "antes" do seguinte não é o "depois" do anterior.
     RegistrosDesconexos { objeto: IdQualquer },
@@ -287,6 +301,18 @@ impl fmt::Display for Erro {
             Erro::RecursoRepetido { objeto, igual_a } => write!(
                 f,
                 "{objeto} tem o mesmo conteúdo (hash) do recurso {igual_a}"
+            ),
+            Erro::EntidadeRepetida { desenho, entidade } => write!(
+                f,
+                "desenho 2D {desenho}: a entidade {entidade} aparece mais de uma vez"
+            ),
+            Erro::ReferenciaDeDesenhoInvalida {
+                desenho,
+                campo,
+                entidade,
+            } => write!(
+                f,
+                "desenho 2D {desenho}: {campo} aponta para a entidade {entidade}, que não está na mesma lista do desenho"
             ),
             Erro::RegistrosDesconexos { objeto } => write!(
                 f,

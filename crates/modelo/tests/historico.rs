@@ -308,14 +308,14 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
             tx.inserir(Desenho2D {
                 dono: DonoDesenho::Projeto,
                 nome: nome.clone(),
-                conteudo: String::new(),
+                documento: Documento2D::novo(),
             });
             Ok(())
         }),
         Op::MudarDesenho(i, conteudo) => {
             let d = escolher(p.desenhos(), *i)?;
             transacionar(p, "desenhar", |tx| {
-                tx.alterar(d, |d| d.conteudo = conteudo.clone())
+                tx.alterar(d, |d| d.documento.legado_v1 = Some(conteudo.clone()))
             })
         }
         Op::InserirERemover => transacionar(p, "inserir e remover", |tx| {

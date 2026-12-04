@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
-use vista3d::realista::{Ceu, memoria_estimada};
+use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
     Aparencia, CameraVista, CenaVista, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho,
@@ -485,4 +485,87 @@ fn a_oclusao_de_ambiente_escurece_a_quina_e_a_qualidade_final_nao_quebra() {
         aberto_com > 0.93 * aberto_sem,
         "chão aberto: {aberto_com} contra {aberto_sem}"
     );
+}
+
+/// HDR de uma cor só (para testar a troca do céu).
+fn hdr_uniforme(largura: usize, altura: usize, cor: [f32; 3]) -> ImagemHdr {
+    ImagemHdr {
+        largura,
+        altura,
+        pixels: vec![cor; largura * altura],
+    }
+}
+
+fn camera_do_ceu() -> CameraVista {
+    CameraVista {
+        olho: [0.0, 0.0, 1000.0],
+        alvo: [0.0, 1000.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    }
+}
+
+#[test]
+fn um_hdr_mais_alto_que_largo_nao_derruba_o_programa() {
+    // Achado da revisão: 16 x 4096 era aceito pelo leitor e virava uma textura de altura 4096,
+    // acima do limite de 2048 do dispositivo: erro de validação do wgpu (pânico).
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    for (l, a) in [(16usize, 4096usize), (4096, 16)] {
+        let mut bytes =
+            format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {a} +X {l}\n").into_bytes();
+        for _ in 0..l * a {
+            bytes.extend_from_slice(&[128, 128, 128, 129]);
+        }
+        let img = ler_hdr(&bytes).expect("o leitor aceita o arquivo");
+        assert_eq!((img.largura, img.altura), (l, a));
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_chapa(), [0.0; 3]);
+        let mut opcoes = opcoes_manual(90.0, 35.0);
+        opcoes.ceu = Ceu::Hdr(Arc::new(img));
+        let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desenhar_realista(&mut r, &camera_da_chapa(), &opcoes, 64, 64)
+        }))
+        .expect("o desenho com o HDR fora de proporção entrou em pânico");
+        assert!(img.dados.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
+        // A textura de céu cabe no limite e a memória estimada é a da alocada.
+        let m = r.memoria_realista().expect("o Realista foi usado");
+        let e = memoria_estimada(64, 64, &opcoes, 24, 1);
+        assert_eq!(m.ceu, e.ceu);
+    }
+}
+
+#[test]
+fn um_hdr_montado_a_mao_e_invalido_cai_no_ceu_procedural_sem_panico() {
+    // Os campos de `ImagemHdr` são públicos: a quantidade de pixels pode não bater com as dimensões.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let procedural = desenhar_realista(&mut r, &camera_do_ceu(), &opcoes_manual(0.0, 40.0), 32, 32);
+    let invalidas = [
+        ImagemHdr {
+            largura: 8,
+            altura: 4,
+            pixels: vec![[1.0; 3]; 5],
+        },
+        ImagemHdr {
+            largura: 0,
+            altura: 4,
+            pixels: vec![],
+        },
+        ImagemHdr {
+            largura: 100_000,
+            altura: 100_000,
+            pixels: vec![],
+        },
+    ];
+    for imagem in invalidas {
+        let mut opcoes = opcoes_manual(0.0, 40.0);
+        opcoes.ceu = Ceu::Hdr(Arc::new(imagem));
+        let img = desenhar_realista(&mut r, &camera_do_ceu(), &opcoes, 32, 32);
+        assert!(img == procedural, "o HDR inválido deveria virar o céu procedural");
+    }
 }

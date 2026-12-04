@@ -12,9 +12,12 @@
 use std::fmt;
 
 /// Maior largura ou altura aceita.
-pub const DIMENSAO_MAXIMA: usize = 16_384;
-/// Maior número de pixels aceito (4096 x 4096): na memória são 12 bytes por pixel.
-pub const PIXELS_MAXIMOS: usize = 1 << 24;
+pub const DIMENSAO_MAXIMA: usize = 8192;
+/// Maior número de pixels aceito: 4096 x 2048, o HDR equirretangular de 4K. Na memória são 12
+/// bytes por pixel, ou seja, 96 MiB no pior caso; o programa só usa até 2048 de largura no fundo
+/// e até 256 por face no IBL, então imagens maiores só gastariam memória (uma máquina fraca, com
+/// GPU integrada, divide a RAM com a placa). Um HDR de 8K precisa ser reduzido antes de abrir.
+pub const PIXELS_MAXIMOS: usize = 4096 * 2048;
 /// Maior cabeçalho aceito, em bytes.
 const CABECALHO_MAXIMO: usize = 4096;
 
@@ -67,15 +70,45 @@ impl ImagemHdr {
     }
 }
 
+/// Fator inteiro de redução (por blocos) para que o **maior lado** de uma imagem
+/// `largura × altura` caiba em `maximo`: 1 se já cabe. É o que mantém uma imagem alta e estreita
+/// (16 × 4096) dentro do limite de textura do dispositivo, tanto quanto uma larga.
+pub fn fator_de_reducao(largura: usize, altura: usize, maximo: usize) -> usize {
+    let m = maximo.max(1);
+    largura.div_ceil(m).max(altura.div_ceil(m)).max(1)
+}
+
+/// Dimensões da imagem `largura × altura` depois da redução por `fator` (nunca menos de 1).
+pub fn dimensoes_reduzidas(largura: usize, altura: usize, fator: usize) -> (usize, usize) {
+    ((largura / fator).max(1), (altura / fator).max(1))
+}
+
 impl ImagemHdr {
-    /// A imagem com a largura reduzida (por média de blocos inteiros) até caber em
-    /// `largura_maxima`, para virar textura. Devolve a própria imagem se já cabe.
-    pub fn reduzida_para(&self, largura_maxima: usize) -> std::borrow::Cow<'_, ImagemHdr> {
-        let fator = self.largura.div_ceil(largura_maxima.max(1));
+    /// Confere uma imagem montada à mão (os campos são públicos): lados não nulos, até
+    /// [`DIMENSAO_MAXIMA`] e [`PIXELS_MAXIMOS`], e `pixels.len() == largura * altura`. Só a que
+    /// passa vira textura; as de [`ler_hdr`] sempre passam.
+    pub fn validar(&self) -> Result<(), ErroHdr> {
+        if self.largura == 0 || self.altura == 0 {
+            return Err(ErroHdr::Vazia);
+        }
+        if self.largura > DIMENSAO_MAXIMA || self.altura > DIMENSAO_MAXIMA {
+            return Err(ErroHdr::GrandeDemais);
+        }
+        match self.largura.checked_mul(self.altura) {
+            Some(n) if n > PIXELS_MAXIMOS => Err(ErroHdr::GrandeDemais),
+            Some(n) if n == self.pixels.len() => Ok(()),
+            _ => Err(ErroHdr::DadosInvalidos),
+        }
+    }
+
+    /// A imagem reduzida (por média de blocos inteiros) até que o **maior lado** caiba em
+    /// `lado_maximo`, para virar textura. Devolve a própria imagem se já cabe.
+    pub fn reduzida_para(&self, lado_maximo: usize) -> std::borrow::Cow<'_, ImagemHdr> {
+        let fator = fator_de_reducao(self.largura, self.altura, lado_maximo);
         if fator <= 1 || self.pixels.is_empty() {
             return std::borrow::Cow::Borrowed(self);
         }
-        let (l, a) = ((self.largura / fator).max(1), (self.altura / fator).max(1));
+        let (l, a) = dimensoes_reduzidas(self.largura, self.altura, fator);
         let mut pixels = Vec::with_capacity(l * a);
         for y in 0..a {
             for x in 0..l {
@@ -188,19 +221,33 @@ pub fn ler_hdr(bytes: &[u8]) -> Result<ImagemHdr, ErroHdr> {
     }
 
     let mut dados = &bytes[pos..];
-    let mut linhas: Vec<Vec<[f32; 3]>> = Vec::new();
-    let mut buffer = vec![[0u8; 4]; largura];
-    for _ in 0..altura {
-        ler_linha(&mut dados, &mut buffer)?;
-        linhas.push(buffer.iter().map(|p| rgbe_para_float(*p)).collect());
+    // Toda linha ocupa ao menos 4 bytes: um arquivo curto demais falha antes de alocar a imagem.
+    if dados.len() / 4 < altura {
+        return Err(ErroHdr::DadosInvalidos);
     }
-    if de_baixo_para_cima {
-        linhas.reverse();
+    // Um único `Vec` com o tamanho final (zerado, as páginas só existem quando escritas): cada
+    // linha é decodificada e convertida direto no lugar dela, sem guardar as linhas e achatar
+    // depois (o que dobrava o pico de memória).
+    let mut pixels = vec![[0.0f32; 3]; largura * altura];
+    let mut buffer = vec![[0u8; 4]; largura];
+    for i in 0..altura {
+        ler_linha(&mut dados, &mut buffer)?;
+        let y = if de_baixo_para_cima {
+            altura - 1 - i
+        } else {
+            i
+        };
+        for (destino, p) in pixels[y * largura..(y + 1) * largura]
+            .iter_mut()
+            .zip(&buffer)
+        {
+            *destino = rgbe_para_float(*p);
+        }
     }
     Ok(ImagemHdr {
         largura,
         altura,
-        pixels: linhas.into_iter().flatten().collect(),
+        pixels,
     })
 }
 
@@ -395,13 +442,22 @@ mod testes {
             ler_hdr(&cabecalho("-Y 5000 +X 5000")),
             Err(ErroHdr::GrandeDemais)
         );
+        // Acima de 4096 x 2048 pixels, e com um lado acima de DIMENSAO_MAXIMA, é recusado.
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y 4096 +X 4096")),
+            Err(ErroHdr::GrandeDemais)
+        );
+        assert_eq!(
+            ler_hdr(&cabecalho("-Y 1 +X 9000")),
+            Err(ErroHdr::GrandeDemais)
+        );
         assert_eq!(
             ler_hdr(&cabecalho("-Y abc +X 5")),
             Err(ErroHdr::CabecalhoInvalido)
         );
-        // Dimensão enorme e nenhum dado: falha cedo, sem alocar a imagem.
+        // Dimensão no limite e nenhum dado: falha cedo, sem alocar a imagem.
         assert_eq!(
-            ler_hdr(&cabecalho("-Y 4096 +X 4096")),
+            ler_hdr(&cabecalho("-Y 2048 +X 4096")),
             Err(ErroHdr::DadosInvalidos)
         );
         // Corrida que passa do fim da linha.
@@ -467,6 +523,61 @@ mod testes {
         assert_eq!((r.largura, r.altura), (2, 1));
         assert_eq!(r.pixels, vec![[1.5; 3], [4.0; 3]]);
         assert_eq!(i.reduzida_para(4).largura, 4);
+    }
+
+    #[test]
+    fn a_reducao_olha_o_maior_lado_e_nao_so_a_largura() {
+        // O achado da revisão: 16 x 4096 passava intacto e virava textura de altura 4096.
+        assert_eq!(fator_de_reducao(16, 4096, 2048), 2);
+        assert_eq!(fator_de_reducao(4096, 16, 2048), 2);
+        assert_eq!(fator_de_reducao(4096, 2048, 2048), 2);
+        assert_eq!(fator_de_reducao(8192, 8192, 2048), 4);
+        assert_eq!(fator_de_reducao(1024, 512, 2048), 1);
+        assert_eq!(fator_de_reducao(2049, 3, 2048), 2);
+        assert_eq!(fator_de_reducao(0, 0, 0), 1);
+        // Depois da redução o maior lado cabe sempre.
+        for (l, a) in [(16, 4096), (4096, 16), (5000, 7), (7, 8191), (8192, 1)] {
+            let f = fator_de_reducao(l, a, 2048);
+            let (rl, ra) = dimensoes_reduzidas(l, a, f);
+            assert!(rl <= 2048 && ra <= 2048 && rl >= 1 && ra >= 1, "{l}x{a}");
+        }
+        let alta = ImagemHdr {
+            largura: 4,
+            altura: 16,
+            pixels: vec![[1.0; 3]; 64],
+        };
+        let r = alta.reduzida_para(8);
+        assert_eq!((r.largura, r.altura), (2, 8));
+        assert_eq!(r.pixels.len(), 16);
+    }
+
+    #[test]
+    fn imagem_montada_a_mao_e_validada() {
+        let boa = ImagemHdr {
+            largura: 4,
+            altura: 2,
+            pixels: vec![[0.0; 3]; 8],
+        };
+        assert_eq!(boa.validar(), Ok(()));
+        assert_eq!(ler_hdr(HDR_EMBUTIDO).expect("ler").validar(), Ok(()));
+        let com = |largura, altura, n| ImagemHdr {
+            largura,
+            altura,
+            pixels: vec![[0.0; 3]; n],
+        };
+        assert_eq!(com(0, 5, 0).validar(), Err(ErroHdr::Vazia));
+        assert_eq!(com(5, 0, 0).validar(), Err(ErroHdr::Vazia));
+        // Quantidade de pixels diferente de largura x altura.
+        assert_eq!(com(4, 2, 7).validar(), Err(ErroHdr::DadosInvalidos));
+        assert_eq!(com(4, 2, 9).validar(), Err(ErroHdr::DadosInvalidos));
+        assert_eq!(com(4, 2, 0).validar(), Err(ErroHdr::DadosInvalidos));
+        // Grande demais (nem aloca os pixels: o teste só olha as dimensões).
+        assert_eq!(com(9000, 1, 9000).validar(), Err(ErroHdr::GrandeDemais));
+        assert_eq!(com(4097, 2048, 0).validar(), Err(ErroHdr::GrandeDemais));
+        assert_eq!(
+            com(usize::MAX, usize::MAX, 0).validar(),
+            Err(ErroHdr::GrandeDemais)
+        );
     }
 
     #[test]

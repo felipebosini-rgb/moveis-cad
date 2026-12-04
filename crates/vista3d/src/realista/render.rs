@@ -129,6 +129,7 @@ struct CenaGpu {
 }
 
 /// O que o [`Renderizador`](crate::Renderizador) entrega a cada quadro.
+#[derive(Clone, Copy)]
 pub struct ContextoRealista<'a> {
     pub camera: &'a CameraVista,
     pub largura: u32,
@@ -868,7 +869,7 @@ impl RenderRealista {
                 let rot = opcoes.rotacao_ceu_graus;
                 let fonte = ibl::construir_fonte(res, 2, &|d| ceu::radiancia_hdr(imagem, d, rot));
                 let reduzida =
-                    imagem.reduzida_para(super::memoria::EQUIRRET_LARGURA_MAXIMA as usize);
+                    imagem.reduzida_para(super::memoria::EQUIRRET_LADO_MAXIMO as usize);
                 let px: Vec<[f32; 3]> = reduzida
                     .pixels
                     .iter()
@@ -1077,7 +1078,34 @@ impl RenderRealista {
     }
 
     /// Desenha um quadro Realista na textura de destino.
+    ///
+    /// Entradas fora do que o desenho aguenta são corrigidas, sem pânico: largura ou altura zero
+    /// valem 1, e um HDR montado à mão que não passa em [`ImagemHdr::validar`] (lados nulos,
+    /// quantidade de pixels que não bate, grande demais) é trocado pelo céu procedural padrão.
     pub fn desenhar(&mut self, c: &ContextoRealista<'_>) {
+        let hdr_invalido = matches!(&c.opcoes.ceu, Ceu::Hdr(h) if h.validar().is_err());
+        let opcoes_corrigidas;
+        let corrigido;
+        let c = if hdr_invalido {
+            opcoes_corrigidas = OpcoesRealista {
+                ceu: Ceu::default(),
+                ..c.opcoes.clone()
+            };
+            corrigido = ContextoRealista {
+                largura: c.largura.max(1),
+                altura: c.altura.max(1),
+                opcoes: &opcoes_corrigidas,
+                ..*c
+            };
+            &corrigido
+        } else {
+            corrigido = ContextoRealista {
+                largura: c.largura.max(1),
+                altura: c.altura.max(1),
+                ..*c
+            };
+            &corrigido
+        };
         let limite = self.device.limits().max_texture_dimension_2d;
         let q = c.opcoes.qualidade.validada(limite);
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));

@@ -6,6 +6,7 @@
 //! internas (algo como 10 a 25 %, não medido aqui).
 
 use super::ceu::Ceu;
+use super::hdr::{dimensoes_reduzidas, fator_de_reducao};
 use super::ibl::LADO_TABELA_BRDF;
 use super::materiais::dimensoes_da_textura;
 use super::opcoes::OpcoesRealista;
@@ -25,8 +26,9 @@ pub const BYTES_RG16F: u64 = 4;
 pub const BYTES_POR_VERTICE: u64 = 36;
 /// Largura da equirretangular do céu procedural.
 pub const EQUIRRET_PROCEDURAL: (u32, u32) = (512, 256);
-/// Largura máxima da equirretangular de um HDR (o limite de textura do Slint).
-pub const EQUIRRET_LARGURA_MAXIMA: u32 = 2048;
+/// Maior lado (largura ou altura) da equirretangular de um HDR: 2048, o limite de textura mais
+/// restritivo (o dos testes e, no navegador, o do WebGL2).
+pub const EQUIRRET_LADO_MAXIMO: u32 = 2048;
 
 /// Bytes de uma textura 2D com `camadas` e `niveis` de mip.
 pub fn bytes_de_textura(
@@ -51,9 +53,11 @@ pub fn niveis_do_cubo(resolucao: u32) -> u32 {
 
 /// Dimensões da equirretangular de fundo para um céu.
 pub fn dimensoes_da_equirretangular(ceu: &Ceu) -> (u32, u32) {
+    // A mesma conta de `ImagemHdr::reduzida_para`: pelo MAIOR lado.
     let hdr = |l: usize, a: usize| {
-        let fator = l.div_ceil(EQUIRRET_LARGURA_MAXIMA as usize).max(1);
-        (((l / fator).max(1)) as u32, ((a / fator).max(1)) as u32)
+        let fator = fator_de_reducao(l, a, EQUIRRET_LADO_MAXIMO as usize);
+        let (rl, ra) = dimensoes_reduzidas(l, a, fator);
+        (rl as u32, ra as u32)
     };
     match ceu {
         Ceu::Procedural { .. } => EQUIRRET_PROCEDURAL,
@@ -208,5 +212,22 @@ mod testes {
         let c = Ceu::Hdr(std::sync::Arc::new(h));
         assert_eq!(dimensoes_da_equirretangular(&c), (2048, 1024));
         assert_eq!(dimensoes_da_equirretangular(&Ceu::HdrEmbutido), (1024, 512));
+    }
+
+    #[test]
+    fn hdr_alto_e_estreito_tambem_cabe_no_limite_de_textura() {
+        // Achado da revisão: 16 x 4096 virava uma textura de altura 4096 (acima do limite).
+        for (l, a) in [(16, 4096), (4096, 16), (1, 8192), (4096, 2048)] {
+            let h = crate::realista::hdr::ImagemHdr {
+                largura: l,
+                altura: a,
+                pixels: vec![],
+            };
+            let (tl, ta) = dimensoes_da_equirretangular(&Ceu::Hdr(std::sync::Arc::new(h)));
+            assert!(
+                tl <= EQUIRRET_LADO_MAXIMO && ta <= EQUIRRET_LADO_MAXIMO && tl >= 1 && ta >= 1,
+                "{l}x{a} -> {tl}x{ta}"
+            );
+        }
     }
 }

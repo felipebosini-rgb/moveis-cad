@@ -4,7 +4,7 @@
 //! Com a variável de ambiente `AXIORDOS_EXIGIR_GPU=1`, a falta de adaptador é **falha** (o CI
 //! que instala o lavapipe a usa, para os testes não passarem em branco).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use vista3d::wgpu as wgpu_;
 
@@ -14,7 +14,8 @@ use vista3d::{
     Renderizador,
 };
 
-fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+/// Cria o dispositivo wgpu (a instância fica só durante a criação; o `Device` a mantém viva).
+fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     let instancia =
         wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
     let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
@@ -31,16 +32,39 @@ fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     .ok()
 }
 
+/// Dispositivo compartilhado por todos os testes deste arquivo, criado uma única vez.
+///
+/// Por que não um por teste: o harness roda os testes em threads paralelas, e criar/destruir
+/// `Instance`/`Device` ao mesmo tempo derrubou o lavapipe (mesa 26.2.4) com SIGSEGV no CI. Um
+/// `static` nunca é destruído, então também não há destruição do dispositivo concorrente ao
+/// fim do processo. `Device` e `Queue` são `Clone` (contagem de referências).
+fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    static DISPOSITIVO: OnceLock<Option<(wgpu_::Device, wgpu_::Queue)>> = OnceLock::new();
+    DISPOSITIVO.get_or_init(criar_dispositivo).clone()
+}
+
+/// Serializa os testes de GPU: o lavapipe não é seguro para uso concorrente a partir de várias
+/// threads, mesmo com um único dispositivo. A guarda é tomada no início de cada teste e fica
+/// viva até o fim dele. Tolera envenenamento: um teste que falhou (panic) não deve fazer os
+/// seguintes falharem em cascata com `PoisonError`.
+fn trava_de_gpu() -> MutexGuard<'static, ()> {
+    static TRAVA: Mutex<()> = Mutex::new(());
+    TRAVA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Se a falta de adaptador deve falhar o teste (`AXIORDOS_EXIGIR_GPU` diferente de vazio e
 /// de `0`).
 fn exigir_gpu() -> bool {
     std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Devolve `(guarda, device, queue)`; usar como `let (_guarda, device, queue) = ...` para a
+/// guarda viver até o fim do teste (e ser solta depois de `device`, `queue` e do renderizador).
 macro_rules! precisa_de_gpu {
-    () => {
+    () => {{
+        let guarda = trava_de_gpu();
         match dispositivo() {
-            Some(d) => d,
+            Some((device, queue)) => (guarda, device, queue),
             None => {
                 if exigir_gpu() {
                     panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
@@ -49,7 +73,7 @@ macro_rules! precisa_de_gpu {
                 return;
             }
         }
-    };
+    }};
 }
 
 /// Duas caixas: o id 1 no centro e o id 2 mais à direita, e a câmera olhando de frente.
@@ -94,7 +118,7 @@ fn cena_de_teste() -> (Arc<CenaVista>, CameraVista) {
 
 #[test]
 fn imagem_de_id_tem_o_id_do_objeto_no_pixel_certo() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena.clone(), camera.alvo);
@@ -120,7 +144,7 @@ fn imagem_de_id_tem_o_id_do_objeto_no_pixel_certo() {
 
 #[test]
 fn pixel_do_centro_e_o_id_do_objeto_quando_a_camera_olha_para_ele() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let (cena, mut camera) = cena_de_teste();
     camera.alvo = [0.0, 0.0, 0.0];
     camera.olho = [0.0, -4000.0, 0.0];
@@ -134,7 +158,7 @@ fn pixel_do_centro_e_o_id_do_objeto_quando_a_camera_olha_para_ele() {
 
 #[test]
 fn objeto_de_tras_nao_aparece_na_imagem_de_id() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let mut c = CenaVista::vazia();
     let frente = MalhaMundo::caixa_orientada(
         &Transformacao::translacao(-500.0, -1000.0, -500.0),
@@ -179,7 +203,7 @@ fn objeto_de_tras_nao_aparece_na_imagem_de_id() {
 
 #[test]
 fn todos_os_modos_desenham_e_o_contorno_aparece_so_na_selecao() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
@@ -246,7 +270,7 @@ fn todos_os_modos_desenham_e_o_contorno_aparece_so_na_selecao() {
 
 #[test]
 fn quadro_pode_mudar_de_tamanho_e_a_imagem_de_id_acompanha() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let (cena, camera) = cena_de_teste();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
@@ -260,7 +284,7 @@ fn quadro_pode_mudar_de_tamanho_e_a_imagem_de_id_acompanha() {
 
 #[test]
 fn camera_longe_da_origem_refaz_a_malha_e_continua_acertando() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let longe = [30_000_000.0, 20_000_000.0, 0.0];
     let mut c = CenaVista::vazia();
     c.adicionar(
@@ -294,7 +318,7 @@ fn camera_longe_da_origem_refaz_a_malha_e_continua_acertando() {
 
 #[test]
 fn orbitar_com_o_alvo_parado_nao_refaz_a_malha() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let (cena, mut camera) = cena_de_teste();
     camera.alvo = [0.0, 0.0, 0.0];
     camera.olho = [0.0, -30_000.0, 0.0];
@@ -311,7 +335,7 @@ fn orbitar_com_o_alvo_parado_nao_refaz_a_malha() {
 
 #[test]
 fn contorno_funciona_com_mais_de_mil_objetos() {
-    let (device, queue) = precisa_de_gpu!();
+    let (_guarda, device, queue) = precisa_de_gpu!();
     let mut c = CenaVista::vazia();
     // 1100 caixas em fila: o id 1100 fica na segunda linha da textura de marcas.
     for i in 0..1100 {

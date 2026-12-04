@@ -1,0 +1,1446 @@
+//! Perfil de saída: tudo o que muda de um fornecedor de corte ou de uma máquina CNC para outro.
+//!
+//! **Nada aqui é fixo para um fornecedor.** O produto atende vários fornecedores e vários
+//! tipos de CNC; cada diferença é um campo do [`Perfil`], editado pela empresa e gravado em
+//! JSON versionado ([`VERSAO_FORMATO_PERFIL`]). Os perfis de fábrica ([`perfis_de_fabrica`])
+//! são só pontos de partida que a empresa duplica e ajusta; o código nunca pergunta "qual
+//! fornecedor é este".
+//!
+//! O perfil é validado ao salvar ([`Perfil::validar`]), nunca na hora do corte: variável
+//! desconhecida num modelo de camada, casas decimais demais, separadores iguais etc. são
+//! [`ErroPerfil`].
+
+use std::fmt;
+
+use modelo::{Face, Medida};
+use serde::{Deserialize, Serialize};
+
+/// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
+pub const VERSAO_FORMATO_PERFIL: u32 = 1;
+
+/// Variáveis aceitas nos modelos de nome de camada (entre chaves).
+pub const VARIAVEIS_DE_CAMADA: [&str; 6] = [
+    "diametro",
+    "profundidade",
+    "face",
+    "largura",
+    "ferramenta",
+    "passante",
+];
+
+/// Caracteres que um nome de camada DXF não pode ter.
+const PROIBIDOS_EM_CAMADA: [char; 13] = [
+    '<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', '=', '`', '\'',
+];
+
+/// Maior nome de camada do DXF R12.
+pub const TAMANHO_MAXIMO_CAMADA_R12: usize = 31;
+
+/// Tamanho máximo, em caracteres, que cada variável de camada pode escrever, usado para
+/// conferir o comprimento de um modelo antes de haver peça. Valores em milímetros: até
+/// `999_999` (7 caracteres, com o `_` decimal) para diâmetro, profundidade e largura; face no
+/// máximo `PRINCIPAL` (9); passante no máximo `PASSANTE` (8); ferramenta é texto livre do
+/// escritor de DXF e entra com 8 (algo como `T12`). Um valor real maior que isso é recusado
+/// na hora de escrever ([`renderizar_camada_para`]).
+fn tamanho_maximo_da_variavel(nome: &str) -> usize {
+    match nome {
+        "diametro" | "profundidade" | "largura" => 7,
+        "face" => 9,
+        "passante" => 8,
+        _ => 8,
+    }
+}
+
+/// Perfil de saída completo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Perfil {
+    pub versao_formato: u32,
+    pub identificacao: Identificacao,
+    pub medidas: ConfigMedidas,
+    pub lista: ConfigLista,
+    pub usinagem: ConfigUsinagem,
+}
+
+/// Quem é o perfil e quais saídas ele liga.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Identificacao {
+    pub nome: String,
+    pub tipo: TipoPerfil,
+    pub saidas: SaidasLigadas,
+    /// Nome do sistema em `codigos_externos` (do material, da fita e da ferragem) de onde
+    /// saem os códigos deste perfil. `None` = sai sempre o nome do catálogo.
+    pub sistema_codigo_externo: Option<String>,
+}
+
+/// Perfil de um fornecedor de corte ou de uma máquina.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoPerfil {
+    Fornecedor,
+    Maquina,
+}
+
+/// Saídas que o perfil produz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidasLigadas {
+    pub lista: bool,
+    pub etiquetas: bool,
+    pub dxf: bool,
+    pub plano: bool,
+    pub orcamento: bool,
+}
+
+/// Medidas, arredondamento e limites do fornecedor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigMedidas {
+    /// Qual medida vai nas colunas "Comprimento"/"Largura" da lista enviada.
+    pub medida_enviada: MedidaEnviada,
+    pub desconto_fita: DescontoFita,
+    /// Sobra para esquadrejar, somada ao comprimento e à largura de corte (do lado oposto à
+    /// origem da peça: L2 e C2). Zero = sem sobra.
+    pub sobra_esquadrejar: Medida,
+    /// Em que dimensões a sobra vale (ver [`SobraEm`]). Padrão: `sempre`.
+    #[serde(default)]
+    pub sobra_em: SobraEm,
+    /// Casas decimais (em mm) das medidas escritas, de 0 a 3.
+    pub casas_decimais: u8,
+    pub separador_decimal: SeparadorDecimal,
+    /// Escrever "mm" depois do número.
+    pub escrever_unidade: bool,
+    /// Menor peça aceita (lado maior x lado menor, sem considerar giro). `None` = sem limite.
+    pub peca_minima: Option<TamanhoPeca>,
+    /// Maior peça aceita. `None` = sem limite.
+    pub peca_maxima: Option<TamanhoPeca>,
+    /// Espessuras de chapa que o fornecedor trabalha. Vazio = todas.
+    pub espessuras_aceitas: Vec<Medida>,
+}
+
+/// Onde a sobra para esquadrejar ([`ConfigMedidas::sobra_esquadrejar`]) é somada.
+///
+/// A sobra é um valor por **dimensão** (comprimento e largura), nunca por borda: nos dois modos
+/// ela soma no máximo uma vez em cada dimensão.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SobraEm {
+    /// Sempre, nas duas dimensões, com ou sem fita (o comportamento original).
+    #[default]
+    Sempre,
+    /// Só na dimensão que tem fita em pelo menos uma de suas duas bordas (L1/L2 para o
+    /// comprimento, C1/C2 para a largura): é a sobra que a coladeira pré-fresa. Conta qualquer
+    /// fita colada na borda, descontada da medida de corte ou não.
+    SoBordasComFita,
+}
+
+impl SobraEm {
+    /// Quanto da `sobra` entra numa dimensão cujas bordas têm (`com_fita`) ou não fita.
+    pub fn aplicar(self, sobra: Medida, com_fita: bool) -> Medida {
+        match self {
+            SobraEm::Sempre => sobra,
+            SobraEm::SoBordasComFita if com_fita => sobra,
+            SobraEm::SoBordasComFita => Medida::ZERO,
+        }
+    }
+}
+
+/// Qual medida o fornecedor recebe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MedidaEnviada {
+    /// Medida final, com a fita (o fornecedor desconta).
+    Final,
+    /// Medida de corte, já descontada a fita (mais a sobra).
+    Corte,
+}
+
+/// Como decidir se a fita desconta da medida de corte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tipo", content = "valor", rename_all = "snake_case")]
+pub enum DescontoFita {
+    /// Vale a regra do padrão construtivo da empresa (cópia dentro da receita do móvel).
+    UsarPadraoEmpresa,
+    /// A fita desconta quando a espessura dela é maior ou igual a este valor.
+    DescontaAPartirDe(Medida),
+}
+
+/// Comprimento e largura de uma peça (limites do perfil).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TamanhoPeca {
+    pub comprimento: Medida,
+    pub largura: Medida,
+}
+
+impl TamanhoPeca {
+    /// (lado maior, lado menor).
+    pub fn lados_ordenados(self) -> (Medida, Medida) {
+        (
+            self.comprimento.max(self.largura),
+            self.comprimento.min(self.largura),
+        )
+    }
+}
+
+/// Separador decimal dos números escritos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeparadorDecimal {
+    Virgula,
+    Ponto,
+}
+
+impl SeparadorDecimal {
+    pub const fn caractere(self) -> char {
+        match self {
+            SeparadorDecimal::Virgula => ',',
+            SeparadorDecimal::Ponto => '.',
+        }
+    }
+}
+
+/// Lista de corte: colunas e formato do arquivo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigLista {
+    /// Colunas na ordem em que saem.
+    pub colunas: Vec<Coluna>,
+    pub separador: SeparadorColunas,
+    pub codificacao: Codificacao,
+    /// Peças iguais (mesmo móvel, ambiente, material, medidas, fitas, veio e usinagens) numa
+    /// linha só. Peças de móveis diferentes **não** se agrupam, mesmo idênticas.
+    pub agrupar_iguais: bool,
+    /// O que a coluna `Numero` escreve numa linha de peças agrupadas: todos os números ou só o
+    /// primeiro. O `orcamento.csv` ignora e escreve todos.
+    #[serde(default)]
+    pub numero_do_grupo: NumeroDoGrupo,
+    pub fita_como: FitaComo,
+    /// Escrever as ferragens (uma linha por item, por ambiente) na lista do fornecedor.
+    /// Fornecedor cujo importador recusa linha sem medida desliga. O `orcamento.csv` sempre
+    /// leva as ferragens (contrato com o Marcenaria App), seja qual for este campo.
+    #[serde(default = "verdadeiro")]
+    pub incluir_ferragens: bool,
+    /// Textos escritos fixos na lista (veio, tipo de material, símbolo da fita).
+    #[serde(default)]
+    pub textos: TextosDaLista,
+}
+
+fn verdadeiro() -> bool {
+    true
+}
+
+/// Textos que a lista escreve no lugar de um valor de enumeração. Cada fornecedor usa os
+/// seus (`1`/`0`, `S`/`N`, códigos próprios): o padrão reproduz a lista do OpenCutList. O
+/// `orcamento.csv` ignora estes campos e usa sempre o padrão ([`TextosDaLista::default`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextosDaLista {
+    /// Coluna `Veio` quando o veio corre ao longo do comprimento. Padrão `Comprimento`.
+    pub veio_comprimento: String,
+    /// Coluna `Veio` quando o veio corre ao longo da largura. Padrão `Largura`.
+    pub veio_largura: String,
+    /// Coluna `Veio` quando a peça não tem veio (indiferente). Padrão vazio.
+    pub veio_indiferente: String,
+    /// `Tipo de material` de chapa. Padrão `Chapa`.
+    pub tipo_chapa: String,
+    /// `Tipo de material` de fita. Padrão `Fita`.
+    pub tipo_fita: String,
+    /// `Tipo de material` de material avulso (nem chapa nem fita). Padrão `Outro`.
+    pub tipo_outro: String,
+    /// `Tipo de material` das linhas de ferragem. Padrão `Ferragem` (o leitor do Marcenaria
+    /// App reconhece esse texto no orçamento).
+    pub tipo_ferragem: String,
+    /// Texto das colunas de borda quando `fita_como = simbolo`. Padrão `X`.
+    pub simbolo_fita: String,
+}
+
+impl Default for TextosDaLista {
+    fn default() -> Self {
+        TextosDaLista {
+            veio_comprimento: "Comprimento".to_owned(),
+            veio_largura: "Largura".to_owned(),
+            veio_indiferente: String::new(),
+            tipo_chapa: "Chapa".to_owned(),
+            tipo_fita: "Fita".to_owned(),
+            tipo_outro: "Outro".to_owned(),
+            tipo_ferragem: "Ferragem".to_owned(),
+            simbolo_fita: "X".to_owned(),
+        }
+    }
+}
+
+/// Uma coluna da lista: o dado e o título escrito no cabeçalho.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coluna {
+    pub campo: CampoColuna,
+    pub titulo: String,
+}
+
+/// Dados que uma coluna pode trazer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CampoColuna {
+    Numero,
+    Nome,
+    Quantidade,
+    ComprimentoCorte,
+    LarguraCorte,
+    Espessura,
+    Comprimento,
+    Largura,
+    Material,
+    TipoMaterial,
+    /// Nome do ambiente (o rótulo de rateio do orçamento).
+    Etiquetas,
+    /// Fita da borda C1 (`y = 0`).
+    BordaYmin,
+    /// Fita da borda C2 (`y = largura`).
+    BordaYmax,
+    /// Fita da borda L1 (`x = 0`).
+    BordaXmin,
+    /// Fita da borda L2 (`x = comprimento`).
+    BordaXmax,
+    Veio,
+    Movel,
+    Observacao,
+    Ambiente,
+}
+
+/// Separador de colunas do arquivo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeparadorColunas {
+    PontoEVirgula,
+    Virgula,
+    Tabulacao,
+}
+
+impl SeparadorColunas {
+    pub const fn caractere(self) -> char {
+        match self {
+            SeparadorColunas::PontoEVirgula => ';',
+            SeparadorColunas::Virgula => ',',
+            SeparadorColunas::Tabulacao => '\t',
+        }
+    }
+}
+
+/// Codificação do arquivo de texto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codificacao {
+    Utf8,
+    Utf8ComBom,
+}
+
+/// Números de peça escritos na coluna `Numero` de uma linha de peças agrupadas. Fornecedor cujo
+/// importador trata `Numero` como identificador curto da linha escolhe `Primeiro`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumeroDoGrupo {
+    /// Todos os números do grupo, separados por espaço (`A-01-04 A-01-05`).
+    #[default]
+    Todos,
+    /// Só o número da primeira peça do grupo.
+    Primeiro,
+}
+
+/// Como a fita aparece nas colunas de borda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitaComo {
+    Nome,
+    Codigo,
+    Simbolo,
+}
+
+/// Usinagem (DXF e furação): o que a máquina entende.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigUsinagem {
+    pub versao_dxf: VersaoDxf,
+    pub unidade: UnidadeDxf,
+    pub origem: OrigemPeca,
+    pub camadas: Camadas,
+    /// Diâmetros de broca que a máquina tem. Vazio = qualquer diâmetro.
+    pub brocas: Vec<Medida>,
+    /// Profundidade máxima de qualquer operação não passante. `None` = sem limite.
+    pub profundidade_maxima: Option<Medida>,
+    /// A máquina faz furo horizontal (de borda).
+    pub aceita_furo_de_borda: bool,
+    pub rasgo: FerramentaRasgo,
+    /// Faces que a máquina usina; o resto vira operação de bancada.
+    pub faces_usinadas: Vec<Face>,
+}
+
+/// Versão do DXF escrito.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VersaoDxf {
+    R12,
+    R2000,
+}
+
+/// Unidade das coordenadas do DXF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnidadeDxf {
+    Milimetro,
+    Centimetro,
+    Polegada,
+}
+
+/// Onde fica a origem (0, 0) da peça no DXF e para que lado correm os eixos: a partir do
+/// `canto`, o eixo X corre ao longo de `eixo_x` e o Y ao longo do outro lado da peça, sempre
+/// para dentro da peça.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrigemPeca {
+    pub canto: Canto,
+    pub eixo_x: LadoDaPeca,
+}
+
+/// Canto da peça, olhando a face principal de frente (origem do modelo: inferior esquerdo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Canto {
+    InferiorEsquerdo,
+    InferiorDireito,
+    SuperiorEsquerdo,
+    SuperiorDireito,
+}
+
+/// Lado da peça ao longo do qual corre um eixo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDaPeca {
+    Comprimento,
+    Largura,
+}
+
+/// Modelos de nome de camada por operação. Variáveis: ver [`VARIAVEIS_DE_CAMADA`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Camadas {
+    pub furo_face: String,
+    pub furo_borda: String,
+    pub rasgo: String,
+    pub rebaixo: String,
+    pub recorte: String,
+    pub contorno: String,
+}
+
+/// Ferramenta do rasgo: linha de centro (serra) ou retângulo (fresa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FerramentaRasgo {
+    Serra,
+    Fresa,
+}
+
+/// Problema encontrado ao validar um perfil.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErroPerfil {
+    /// Caminho do campo, por exemplo `usinagem.camadas.furo_face`.
+    pub campo: String,
+    pub mensagem: String,
+}
+
+impl fmt::Display for ErroPerfil {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.campo, self.mensagem)
+    }
+}
+
+impl std::error::Error for ErroPerfil {}
+
+fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
+    ErroPerfil {
+        campo: campo.to_owned(),
+        mensagem: mensagem.into(),
+    }
+}
+
+impl Perfil {
+    /// Confere o perfil inteiro. Lista vazia = perfil bom para salvar.
+    pub fn validar(&self) -> Vec<ErroPerfil> {
+        let mut erros = Vec::new();
+        if self.versao_formato != VERSAO_FORMATO_PERFIL {
+            erros.push(erro(
+                "versao_formato",
+                format!(
+                    "versão {} não é a {} que este programa entende",
+                    self.versao_formato, VERSAO_FORMATO_PERFIL
+                ),
+            ));
+        }
+        if self.identificacao.nome.trim().is_empty() {
+            erros.push(erro("identificacao.nome", "o perfil precisa de um nome"));
+        }
+        if let Some(sistema) = &self.identificacao.sistema_codigo_externo
+            && sistema.trim().is_empty()
+        {
+            erros.push(erro(
+                "identificacao.sistema_codigo_externo",
+                "nome do sistema vazio (use nenhum para sair o nome do catálogo)",
+            ));
+        }
+        self.validar_medidas(&mut erros);
+        self.validar_lista(&mut erros);
+        self.validar_usinagem(&mut erros);
+        erros
+    }
+
+    fn validar_medidas(&self, erros: &mut Vec<ErroPerfil>) {
+        let m = &self.medidas;
+        if m.casas_decimais > 3 {
+            erros.push(erro(
+                "medidas.casas_decimais",
+                format!(
+                    "{} casas decimais: as medidas têm precisão de 1 µm, o máximo é 3",
+                    m.casas_decimais
+                ),
+            ));
+        }
+        if m.sobra_esquadrejar.e_negativa() {
+            erros.push(erro(
+                "medidas.sobra_esquadrejar",
+                "a sobra não pode ser negativa",
+            ));
+        }
+        if let DescontoFita::DescontaAPartirDe(limite) = m.desconto_fita
+            && limite.e_negativa()
+        {
+            erros.push(erro(
+                "medidas.desconto_fita",
+                "o limite não pode ser negativo",
+            ));
+        }
+        for (campo, limite) in [
+            ("medidas.peca_minima", m.peca_minima),
+            ("medidas.peca_maxima", m.peca_maxima),
+        ] {
+            if let Some(l) = limite
+                && (l.comprimento <= Medida::ZERO || l.largura <= Medida::ZERO)
+            {
+                erros.push(erro(
+                    campo,
+                    "comprimento e largura precisam ser maiores que zero",
+                ));
+            }
+        }
+        if let (Some(min), Some(max)) = (m.peca_minima, m.peca_maxima) {
+            let (min_maior, min_menor) = min.lados_ordenados();
+            let (max_maior, max_menor) = max.lados_ordenados();
+            if min_maior > max_maior || min_menor > max_menor {
+                erros.push(erro(
+                    "medidas.peca_minima",
+                    "a peça mínima é maior que a máxima",
+                ));
+            }
+        }
+        if m.espessuras_aceitas.iter().any(|e| *e <= Medida::ZERO) {
+            erros.push(erro(
+                "medidas.espessuras_aceitas",
+                "espessura precisa ser maior que zero",
+            ));
+        }
+    }
+
+    fn validar_lista(&self, erros: &mut Vec<ErroPerfil>) {
+        let l = &self.lista;
+        if l.colunas.is_empty() {
+            erros.push(erro(
+                "lista.colunas",
+                "a lista precisa de pelo menos uma coluna",
+            ));
+        }
+        let mut vistos: Vec<String> = Vec::new();
+        for (i, c) in l.colunas.iter().enumerate() {
+            let campo = format!("lista.colunas[{i}].titulo");
+            if c.titulo.trim().is_empty() {
+                erros.push(erro(&campo, "título vazio"));
+            }
+            if c.titulo.contains(['\n', '\r']) {
+                erros.push(erro(&campo, "título com quebra de linha"));
+            }
+            let chave = c.titulo.trim().to_lowercase();
+            if !chave.is_empty() {
+                if vistos.contains(&chave) {
+                    erros.push(erro(&campo, format!("título repetido: {}", c.titulo)));
+                }
+                vistos.push(chave);
+            }
+        }
+        if l.fita_como == FitaComo::Simbolo && l.textos.simbolo_fita.trim().is_empty() {
+            erros.push(erro(
+                "lista.textos.simbolo_fita",
+                "a fita é escrita como símbolo, mas o símbolo está vazio",
+            ));
+        }
+        let t = &l.textos;
+        for (campo, texto) in [
+            ("veio_comprimento", &t.veio_comprimento),
+            ("veio_largura", &t.veio_largura),
+            ("veio_indiferente", &t.veio_indiferente),
+            ("tipo_chapa", &t.tipo_chapa),
+            ("tipo_fita", &t.tipo_fita),
+            ("tipo_outro", &t.tipo_outro),
+            ("tipo_ferragem", &t.tipo_ferragem),
+            ("simbolo_fita", &t.simbolo_fita),
+        ] {
+            if texto.contains(['\n', '\r']) {
+                erros.push(erro(
+                    &format!("lista.textos.{campo}"),
+                    "texto com quebra de linha",
+                ));
+            }
+        }
+        if l.separador.caractere() == self.medidas.separador_decimal.caractere() {
+            erros.push(erro(
+                "medidas.separador_decimal",
+                format!(
+                    "o separador decimal '{}' é o mesmo separador de colunas da lista",
+                    l.separador.caractere()
+                ),
+            ));
+        }
+    }
+
+    fn validar_usinagem(&self, erros: &mut Vec<ErroPerfil>) {
+        let u = &self.usinagem;
+        for (campo, modelo) in [
+            ("furo_face", &u.camadas.furo_face),
+            ("furo_borda", &u.camadas.furo_borda),
+            ("rasgo", &u.camadas.rasgo),
+            ("rebaixo", &u.camadas.rebaixo),
+            ("recorte", &u.camadas.recorte),
+            ("contorno", &u.camadas.contorno),
+        ] {
+            if let Err(mensagem) = validar_modelo_de_camada(modelo, u.versao_dxf) {
+                erros.push(erro(&format!("usinagem.camadas.{campo}"), mensagem));
+            }
+        }
+        if u.brocas.iter().any(|b| *b <= Medida::ZERO) {
+            erros.push(erro(
+                "usinagem.brocas",
+                "diâmetro de broca precisa ser maior que zero",
+            ));
+        }
+        if let Some(p) = u.profundidade_maxima
+            && p <= Medida::ZERO
+        {
+            erros.push(erro(
+                "usinagem.profundidade_maxima",
+                "precisa ser maior que zero (ou vazia, sem limite)",
+            ));
+        }
+    }
+
+    /// O perfil em JSON, na forma que o `resumo.txt` usa para o SHA-256 do perfil: JSON
+    /// indentado de `serde_json::to_string_pretty`, campos na ordem da estrutura. Gravar o
+    /// perfil com essa função e tirar o SHA-256 do arquivo reproduz o hash do resumo.
+    pub fn para_json(&self) -> String {
+        // Só texto, números e enumerações: a serialização não falha.
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Arredonda uma medida às casas decimais do perfil (ver [`arredondar_para_casas`]).
+    pub fn arredondar(&self, medida: Medida) -> Medida {
+        arredondar_para_casas(medida, self.medidas.casas_decimais)
+    }
+}
+
+/// Arredonda uma medida a `casas` casas decimais de milímetro (meio para longe do zero).
+/// Com 3 casas ou mais a medida não muda (a precisão é 1 µm). A conta é feita em 64 bits;
+/// se o resultado não couber na medida (perto de ±2147 m), satura no limite em vez de estourar.
+pub fn arredondar_para_casas(medida: Medida, casas: u8) -> Medida {
+    if casas >= 3 {
+        return medida;
+    }
+    let passo = 10_i64.pow(u32::from(3 - casas));
+    let um = i64::from(medida.um());
+    let resto = um % passo;
+    let base = um - resto;
+    let arredondado = if resto.abs() * 2 >= passo {
+        base + passo * um.signum()
+    } else {
+        base
+    };
+    let limitado = arredondado.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    // `limitado` está dentro do intervalo de i32.
+    Medida::de_um(i32::try_from(limitado).unwrap_or(0))
+}
+
+/// Variáveis usadas por um modelo de camada, na ordem em que aparecem. Erro: texto que diz o
+/// problema (chave mal fechada, variável desconhecida, caractere proibido em camada DXF).
+pub fn variaveis_do_modelo(modelo: &str) -> Result<Vec<String>, String> {
+    let mut variaveis = Vec::new();
+    let mut nome: Option<String> = None;
+    for c in modelo.chars() {
+        match (c, nome.as_mut()) {
+            ('{', Some(_)) => return Err("chave '{' aberta dentro de outra".to_owned()),
+            ('{', None) => nome = Some(String::new()),
+            ('}', None) => return Err("'}' sem '{' antes".to_owned()),
+            ('}', Some(_)) => {
+                let n = nome.take().unwrap_or_default();
+                if !VARIAVEIS_DE_CAMADA.contains(&n.as_str()) {
+                    return Err(format!(
+                        "variável desconhecida {{{n}}} (valem {})",
+                        VARIAVEIS_DE_CAMADA
+                            .iter()
+                            .map(|v| format!("{{{v}}}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ));
+                }
+                variaveis.push(n);
+            }
+            (c, Some(n)) => n.push(c),
+            (c, None) => {
+                if PROIBIDOS_EM_CAMADA.contains(&c) || c.is_control() {
+                    return Err(format!("caractere '{c}' não pode estar no nome de camada"));
+                }
+            }
+        }
+    }
+    if nome.is_some() {
+        return Err("chave '{' sem '}' no fim".to_owned());
+    }
+    Ok(variaveis)
+}
+
+/// Caractere aceito em nome de camada DXF R12: `A-Z 0-9 _ - $`, só maiúsculas, sem espaço
+/// nem acento.
+fn caractere_de_camada_r12(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '$')
+}
+
+fn erro_de_caractere_r12(c: char) -> String {
+    let dica = if c.is_lowercase() {
+        " (o R12 só aceita maiúsculas, e o programa não converte)"
+    } else {
+        ""
+    };
+    format!("caractere '{c}' não vale em camada do DXF R12, que só aceita A-Z 0-9 _ - ${dica}")
+}
+
+/// Confere o nome de camada **já escrito** (variáveis trocadas) conforme a versão do DXF.
+///
+/// - **R2000**: não vazio, sem os caracteres proibidos pelo DXF (`< > / \ " : ; ? * | = ` '`)
+///   nem controle.
+/// - **R12**: o dos R2000 mais só `A-Z 0-9 _ - $` (maiúsculas), sem espaço nem acento, de 1 a
+///   [`TAMANHO_MAXIMO_CAMADA_R12`] (31) caracteres. **Não há conversão para maiúsculas**: nem a
+///   validação nem [`renderizar_camada_para`] trocam `a` por `A`; nome com minúscula é recusado
+///   e o perfil precisa escrever o modelo em maiúsculas.
+pub fn validar_nome_de_camada(nome: &str, versao: VersaoDxf) -> Result<(), String> {
+    if nome.is_empty() {
+        return Err("nome de camada vazio".to_owned());
+    }
+    if let Some(c) = nome
+        .chars()
+        .find(|c| PROIBIDOS_EM_CAMADA.contains(c) || c.is_control())
+    {
+        return Err(format!("caractere '{c}' não pode estar no nome de camada"));
+    }
+    if versao == VersaoDxf::R12 {
+        if let Some(c) = nome.chars().find(|c| !caractere_de_camada_r12(*c)) {
+            return Err(erro_de_caractere_r12(c));
+        }
+        let n = nome.chars().count();
+        if n > TAMANHO_MAXIMO_CAMADA_R12 {
+            return Err(format!(
+                "nome de camada com {n} caracteres: o DXF R12 aceita no máximo {TAMANHO_MAXIMO_CAMADA_R12}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Confere um modelo de camada conforme a versão do DXF: não vazio, chaves bem fechadas, só
+/// variáveis conhecidas e, nas partes fixas, só caracteres que a versão aceita (ver
+/// [`validar_nome_de_camada`]). Em R12 confere também o comprimento no pior caso: partes
+/// fixas mais o tamanho máximo de cada variável (ver [`VARIAVEIS_DE_CAMADA`]; `8` vira `8`,
+/// `8,5` vira `8_5`: o ponto decimal é escrito `_`, e o sinal `-` é válido em R12).
+pub fn validar_modelo_de_camada(modelo: &str, versao: VersaoDxf) -> Result<(), String> {
+    if modelo.trim().is_empty() {
+        return Err("modelo de camada vazio".to_owned());
+    }
+    let variaveis = variaveis_do_modelo(modelo)?;
+    if versao != VersaoDxf::R12 {
+        return Ok(());
+    }
+    let mut fixos = 0usize;
+    let mut dentro = false;
+    for c in modelo.chars() {
+        match c {
+            '{' => dentro = true,
+            '}' => dentro = false,
+            c if !dentro => {
+                if !caractere_de_camada_r12(c) {
+                    return Err(erro_de_caractere_r12(c));
+                }
+                fixos += 1;
+            }
+            _ => {}
+        }
+    }
+    let pior_caso = fixos
+        + variaveis
+            .iter()
+            .map(|v| tamanho_maximo_da_variavel(v))
+            .sum::<usize>();
+    if pior_caso > TAMANHO_MAXIMO_CAMADA_R12 {
+        return Err(format!(
+            "no pior caso o nome tem {pior_caso} caracteres e o DXF R12 aceita no máximo {TAMANHO_MAXIMO_CAMADA_R12}: encurte o modelo"
+        ));
+    }
+    Ok(())
+}
+
+/// Valores que um modelo de camada pode usar. Valor ausente (`None`) escreve texto vazio.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variaveis {
+    pub diametro: Option<Medida>,
+    pub profundidade: Option<Medida>,
+    pub face: Option<Face>,
+    pub largura: Option<Medida>,
+    pub ferramenta: Option<String>,
+    pub passante: Option<bool>,
+}
+
+/// Medida em mm para nome de camada: sem zeros à direita e com `_` no lugar da vírgula
+/// (`8`, `8_5`, `12_75`), para o nome sair igual em qualquer sistema.
+pub fn medida_em_camada(medida: Medida) -> String {
+    let um = medida.um();
+    let sinal = if um < 0 { "-" } else { "" };
+    let abs = um.unsigned_abs();
+    let (inteiro, fracao) = (abs / 1000, abs % 1000);
+    if fracao == 0 {
+        format!("{sinal}{inteiro}")
+    } else {
+        let f = format!("{fracao:03}");
+        format!("{sinal}{inteiro}_{}", f.trim_end_matches('0'))
+    }
+}
+
+fn nome_da_face(face: Face) -> &'static str {
+    match face {
+        Face::Principal => "PRINCIPAL",
+        Face::Verso => "VERSO",
+        Face::C1 => "C1",
+        Face::C2 => "C2",
+        Face::L1 => "L1",
+        Face::L2 => "L2",
+    }
+}
+
+/// Escreve o nome da camada a partir do modelo. Um modelo validado nunca falha; um modelo
+/// mal formado sai como está, sem pânico.
+pub fn renderizar_camada(modelo: &str, v: &Variaveis) -> String {
+    let mut saida = String::new();
+    let mut nome: Option<String> = None;
+    for c in modelo.chars() {
+        match (c, nome.as_mut()) {
+            ('{', None) => nome = Some(String::new()),
+            ('}', Some(_)) => {
+                let n = nome.take().unwrap_or_default();
+                saida.push_str(&valor_da_variavel(&n, v));
+            }
+            (c, Some(n)) => n.push(c),
+            (c, None) => saida.push(c),
+        }
+    }
+    if let Some(n) = nome {
+        saida.push('{');
+        saida.push_str(&n);
+    }
+    saida
+}
+
+/// Escreve o nome da camada e confere que a versão do DXF o aceita (ver
+/// [`validar_nome_de_camada`]). É o que o escritor de DXF usa: um valor que estraga o nome
+/// (ferramenta com minúscula em R12, variável ausente que deixa o nome vazio, nome longo
+/// demais) volta como erro em vez de gravar camada inválida. Não converte maiúsculas.
+pub fn renderizar_camada_para(
+    modelo: &str,
+    v: &Variaveis,
+    versao: VersaoDxf,
+) -> Result<String, String> {
+    let nome = renderizar_camada(modelo, v);
+    validar_nome_de_camada(&nome, versao)
+        .map(|()| nome.clone())
+        .map_err(|e| format!("camada \"{nome}\" (modelo \"{modelo}\"): {e}"))
+}
+
+fn valor_da_variavel(nome: &str, v: &Variaveis) -> String {
+    match nome {
+        "diametro" => v.diametro.map(medida_em_camada).unwrap_or_default(),
+        "profundidade" => v.profundidade.map(medida_em_camada).unwrap_or_default(),
+        "largura" => v.largura.map(medida_em_camada).unwrap_or_default(),
+        "face" => v
+            .face
+            .map(|f| nome_da_face(f).to_owned())
+            .unwrap_or_default(),
+        "ferramenta" => v.ferramenta.clone().unwrap_or_default(),
+        "passante" => v
+            .passante
+            .map(|p| if p { "PASSANTE" } else { "CEGO" }.to_owned())
+            .unwrap_or_default(),
+        outro => format!("{{{outro}}}"),
+    }
+}
+
+/// Colunas do OpenCutList com os títulos que o leitor do Marcenaria App
+/// (`lerOpenCutList` em `web/index.html`) reconhece pelo nome.
+pub fn colunas_opencutlist() -> Vec<Coluna> {
+    use CampoColuna::*;
+    [
+        (Numero, "Número"),
+        (Nome, "Nome"),
+        (Quantidade, "Quantidade"),
+        (ComprimentoCorte, "Comprimento de corte"),
+        (LarguraCorte, "Largura de corte"),
+        (Espessura, "Espessura"),
+        (Comprimento, "Comprimento"),
+        (Largura, "Largura"),
+        (Material, "Material"),
+        (TipoMaterial, "Tipo de material"),
+        (Etiquetas, "Etiquetas"),
+        (BordaYmin, "Borda ymin"),
+        (BordaYmax, "Borda ymax"),
+        (BordaXmin, "Borda xmin"),
+        (BordaXmax, "Borda xmax"),
+        (Veio, "Veio"),
+        (Movel, "Móvel"),
+        (Observacao, "Observação"),
+    ]
+    .into_iter()
+    .map(|(campo, titulo)| Coluna {
+        campo,
+        titulo: titulo.to_owned(),
+    })
+    .collect()
+}
+
+fn medidas_de_fabrica() -> ConfigMedidas {
+    ConfigMedidas {
+        medida_enviada: MedidaEnviada::Corte,
+        desconto_fita: DescontoFita::UsarPadraoEmpresa,
+        sobra_esquadrejar: Medida::ZERO,
+        sobra_em: SobraEm::Sempre,
+        casas_decimais: 1,
+        separador_decimal: SeparadorDecimal::Virgula,
+        escrever_unidade: false,
+        peca_minima: None,
+        peca_maxima: None,
+        espessuras_aceitas: Vec::new(),
+    }
+}
+
+fn lista_de_fabrica() -> ConfigLista {
+    ConfigLista {
+        colunas: colunas_opencutlist(),
+        separador: SeparadorColunas::PontoEVirgula,
+        codificacao: Codificacao::Utf8ComBom,
+        agrupar_iguais: true,
+        numero_do_grupo: NumeroDoGrupo::Todos,
+        fita_como: FitaComo::Nome,
+        incluir_ferragens: true,
+        textos: TextosDaLista::default(),
+    }
+}
+
+fn usinagem_de_fabrica() -> ConfigUsinagem {
+    ConfigUsinagem {
+        versao_dxf: VersaoDxf::R12,
+        unidade: UnidadeDxf::Milimetro,
+        origem: OrigemPeca {
+            canto: Canto::InferiorEsquerdo,
+            eixo_x: LadoDaPeca::Comprimento,
+        },
+        camadas: Camadas {
+            furo_face: "FURO_D{diametro}_P{profundidade}".to_owned(),
+            furo_borda: "FURO_BORDA_D{diametro}_P{profundidade}".to_owned(),
+            rasgo: "RASGO_L{largura}_P{profundidade}".to_owned(),
+            rebaixo: "REBAIXO_P{profundidade}".to_owned(),
+            recorte: "RECORTE".to_owned(),
+            contorno: "CONTORNO".to_owned(),
+        },
+        brocas: Vec::new(),
+        profundidade_maxima: None,
+        aceita_furo_de_borda: false,
+        rasgo: FerramentaRasgo::Fresa,
+        faces_usinadas: vec![Face::Principal, Face::Verso],
+    }
+}
+
+fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool) -> SaidasLigadas {
+    SaidasLigadas {
+        lista,
+        etiquetas,
+        dxf,
+        plano,
+        orcamento,
+    }
+}
+
+/// Os perfis que vêm prontos: pontos de partida que a empresa duplica e ajusta.
+///
+/// 1. "Lista OpenCutList": a planilha que o Marcenaria App lê, mais etiquetas.
+/// 2. "DXF genérico de furos": uma camada por diâmetro e profundidade, nomes em português.
+/// 3. "Fornecedor padrão (OpenCutList + DXF genérico)": 1 e 2 juntos, até a empresa ter o
+///    perfil real do fornecedor dela.
+pub fn perfis_de_fabrica() -> Vec<Perfil> {
+    vec![
+        Perfil {
+            versao_formato: VERSAO_FORMATO_PERFIL,
+            identificacao: Identificacao {
+                nome: "Lista OpenCutList".to_owned(),
+                tipo: TipoPerfil::Fornecedor,
+                saidas: saidas(true, true, false, false, true),
+                sistema_codigo_externo: None,
+            },
+            medidas: medidas_de_fabrica(),
+            lista: lista_de_fabrica(),
+            usinagem: usinagem_de_fabrica(),
+        },
+        Perfil {
+            versao_formato: VERSAO_FORMATO_PERFIL,
+            identificacao: Identificacao {
+                nome: "DXF genérico de furos".to_owned(),
+                tipo: TipoPerfil::Maquina,
+                saidas: saidas(false, false, true, false, false),
+                sistema_codigo_externo: None,
+            },
+            medidas: medidas_de_fabrica(),
+            lista: lista_de_fabrica(),
+            usinagem: usinagem_de_fabrica(),
+        },
+        Perfil {
+            versao_formato: VERSAO_FORMATO_PERFIL,
+            identificacao: Identificacao {
+                nome: "Fornecedor padrão (OpenCutList + DXF genérico)".to_owned(),
+                tipo: TipoPerfil::Fornecedor,
+                saidas: saidas(true, true, true, true, true),
+                sistema_codigo_externo: None,
+            },
+            medidas: medidas_de_fabrica(),
+            lista: lista_de_fabrica(),
+            usinagem: usinagem_de_fabrica(),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn base() -> Perfil {
+        perfis_de_fabrica().remove(2)
+    }
+
+    fn campos(erros: &[ErroPerfil]) -> Vec<&str> {
+        erros.iter().map(|e| e.campo.as_str()).collect()
+    }
+
+    #[test]
+    fn perfis_de_fabrica_sao_validos() {
+        let perfis = perfis_de_fabrica();
+        assert_eq!(perfis.len(), 3);
+        for p in &perfis {
+            assert_eq!(p.validar(), vec![], "{}", p.identificacao.nome);
+        }
+    }
+
+    #[test]
+    fn perfis_de_fabrica_ida_e_volta_json() {
+        for p in perfis_de_fabrica() {
+            let json = serde_json::to_string_pretty(&p).expect("serializar");
+            let volta: Perfil = serde_json::from_str(&json).expect("ler de volta");
+            assert_eq!(volta, p, "{}", p.identificacao.nome);
+            assert_eq!(
+                serde_json::to_string_pretty(&volta).expect("regravar"),
+                json
+            );
+        }
+    }
+
+    #[test]
+    fn titulos_do_opencutlist_sao_os_do_leitor() {
+        let titulos: Vec<String> = colunas_opencutlist()
+            .into_iter()
+            .map(|c| c.titulo)
+            .collect();
+        assert_eq!(
+            titulos,
+            [
+                "Número",
+                "Nome",
+                "Quantidade",
+                "Comprimento de corte",
+                "Largura de corte",
+                "Espessura",
+                "Comprimento",
+                "Largura",
+                "Material",
+                "Tipo de material",
+                "Etiquetas",
+                "Borda ymin",
+                "Borda ymax",
+                "Borda xmin",
+                "Borda xmax",
+                "Veio",
+                "Móvel",
+                "Observação"
+            ]
+        );
+    }
+
+    #[test]
+    fn camadas_de_fabrica_em_portugues() {
+        let p = base();
+        let v = Variaveis {
+            diametro: Some(Medida::de_mm(8.0).unwrap()),
+            profundidade: Some(Medida::de_mm(12.5).unwrap()),
+            ..Variaveis::default()
+        };
+        assert_eq!(
+            renderizar_camada(&p.usinagem.camadas.furo_face, &v),
+            "FURO_D8_P12_5"
+        );
+        assert_eq!(
+            renderizar_camada(&p.usinagem.camadas.contorno, &v),
+            "CONTORNO"
+        );
+    }
+
+    #[test]
+    fn renderiza_todas_as_variaveis() {
+        let v = Variaveis {
+            diametro: Some(Medida::de_mm(35.0).unwrap()),
+            profundidade: Some(Medida::de_mm(13.0).unwrap()),
+            face: Some(Face::Verso),
+            largura: Some(Medida::de_um(4_125)),
+            ferramenta: Some("T3".to_owned()),
+            passante: Some(false),
+        };
+        assert_eq!(
+            renderizar_camada(
+                "V_{ferramenta}_{face}_{passante}_{largura}_{diametro}_{profundidade}",
+                &v
+            ),
+            "V_T3_VERSO_CEGO_4_125_35_13"
+        );
+        assert_eq!(renderizar_camada("A{face}B", &Variaveis::default()), "AB");
+    }
+
+    #[test]
+    fn modelo_de_camada_invalido_e_erro() {
+        for ruim in [
+            "FURO_{profundidae}",
+            "FURO_{diametro",
+            "FURO_diametro}",
+            "FURO_{{diametro}}",
+            "FURO:{diametro}",
+            "",
+            "   ",
+        ] {
+            assert!(
+                validar_modelo_de_camada(ruim, VersaoDxf::R2000).is_err(),
+                "{ruim:?}"
+            );
+        }
+        for bom in [
+            "FURO_D{diametro}",
+            "V_DrillSF_{profundidade}",
+            "{face}{passante}",
+            "X",
+        ] {
+            assert!(
+                validar_modelo_de_camada(bom, VersaoDxf::R2000).is_ok(),
+                "{bom:?}"
+            );
+        }
+        assert_eq!(
+            variaveis_do_modelo("{face}_{diametro}_{face}").unwrap(),
+            ["face", "diametro", "face"]
+        );
+        let mut p = base();
+        p.usinagem.camadas.rasgo = "RASGO_{espessura}".to_owned();
+        assert_eq!(campos(&p.validar()), ["usinagem.camadas.rasgo"]);
+    }
+
+    #[test]
+    fn casas_decimais_acima_de_tres_e_erro() {
+        let mut p = base();
+        p.medidas.casas_decimais = 4;
+        assert_eq!(campos(&p.validar()), ["medidas.casas_decimais"]);
+        p.medidas.casas_decimais = 3;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn separador_decimal_igual_ao_de_colunas_e_erro() {
+        let mut p = base();
+        p.lista.separador = SeparadorColunas::Virgula;
+        assert_eq!(campos(&p.validar()), ["medidas.separador_decimal"]);
+        p.medidas.separador_decimal = SeparadorDecimal::Ponto;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn minima_maior_que_maxima_e_erro() {
+        let mut p = base();
+        let t = |c: f64, l: f64| TamanhoPeca {
+            comprimento: Medida::de_mm(c).unwrap(),
+            largura: Medida::de_mm(l).unwrap(),
+        };
+        p.medidas.peca_minima = Some(t(100.0, 50.0));
+        p.medidas.peca_maxima = Some(t(2700.0, 1800.0));
+        assert!(p.validar().is_empty());
+        p.medidas.peca_minima = Some(t(2800.0, 50.0));
+        assert_eq!(campos(&p.validar()), ["medidas.peca_minima"]);
+        // Girada vale o mesmo: 50 x 2000 cabe em 2700 x 1800.
+        p.medidas.peca_minima = Some(t(50.0, 2000.0));
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn sem_coluna_ou_titulo_repetido_e_erro() {
+        let mut p = base();
+        p.lista.colunas.clear();
+        assert_eq!(campos(&p.validar()), ["lista.colunas"]);
+        let mut p = base();
+        p.lista.colunas[1].titulo = " número ".to_owned();
+        assert_eq!(campos(&p.validar()), ["lista.colunas[1].titulo"]);
+        p.lista.colunas[1].titulo = String::new();
+        assert_eq!(campos(&p.validar()), ["lista.colunas[1].titulo"]);
+    }
+
+    #[test]
+    fn outros_erros_de_perfil() {
+        let mut p = base();
+        p.versao_formato = 99;
+        p.identificacao.nome = " ".to_owned();
+        p.medidas.sobra_esquadrejar = Medida::de_um(-1);
+        p.usinagem.brocas = vec![Medida::ZERO];
+        p.usinagem.profundidade_maxima = Some(Medida::ZERO);
+        p.medidas.espessuras_aceitas = vec![Medida::de_um(-5)];
+        let c = campos(&p.validar()).join(",");
+        for esperado in [
+            "versao_formato",
+            "identificacao.nome",
+            "medidas.sobra_esquadrejar",
+            "usinagem.brocas",
+            "usinagem.profundidade_maxima",
+            "medidas.espessuras_aceitas",
+        ] {
+            assert!(c.contains(esperado), "{esperado} em {c}");
+        }
+    }
+
+    #[test]
+    fn arredondamento_por_casas() {
+        let m = |um| Medida::de_um(um);
+        assert_eq!(arredondar_para_casas(m(18_449), 1), m(18_400));
+        assert_eq!(arredondar_para_casas(m(18_450), 1), m(18_500));
+        assert_eq!(arredondar_para_casas(m(-18_450), 1), m(-18_500));
+        assert_eq!(arredondar_para_casas(m(18_450), 0), m(18_000));
+        assert_eq!(arredondar_para_casas(m(18_501), 0), m(19_000));
+        assert_eq!(arredondar_para_casas(m(18_456), 3), m(18_456));
+        assert_eq!(arredondar_para_casas(m(18_456), 2), m(18_460));
+    }
+
+    #[test]
+    fn medida_em_camada_sem_zeros_a_direita() {
+        assert_eq!(medida_em_camada(Medida::de_mm(8.0).unwrap()), "8");
+        assert_eq!(medida_em_camada(Medida::de_mm(8.5).unwrap()), "8_5");
+        assert_eq!(medida_em_camada(Medida::de_um(12_050)), "12_05");
+        assert_eq!(medida_em_camada(Medida::de_um(-500)), "-0_5");
+    }
+
+    #[test]
+    fn arredondamento_perto_do_limite_nao_estoura() {
+        // i32::MAX em µm com 0 casas: base + passo passaria de i32::MAX (satura).
+        for casas in [0, 1, 2, 3] {
+            for um in [
+                i32::MAX,
+                i32::MAX - 1,
+                i32::MIN,
+                i32::MIN + 1,
+                2_147_483_600,
+            ] {
+                let r = arredondar_para_casas(Medida::de_um(um), casas);
+                // Não entra em pânico e continua do lado certo.
+                assert_eq!(r.um().signum(), um.signum(), "{um} com {casas} casas");
+            }
+        }
+        assert_eq!(
+            arredondar_para_casas(Medida::de_um(i32::MAX), 0),
+            Medida::de_um(i32::MAX)
+        );
+        assert_eq!(
+            arredondar_para_casas(Medida::de_um(i32::MAX), 1),
+            Medida::de_um(2_147_483_600)
+        );
+        assert_eq!(
+            arredondar_para_casas(Medida::de_um(i32::MIN), 0),
+            Medida::de_um(i32::MIN)
+        );
+        // A conta normal continua igual.
+        assert_eq!(
+            arredondar_para_casas(Medida::de_um(2_147_483_000), 0),
+            Medida::de_um(2_147_483_000)
+        );
+    }
+
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).unwrap()
+    }
+
+    #[test]
+    fn camada_r12_so_aceita_maiusculas_sem_espaco_ou_acento() {
+        let r12 = VersaoDxf::R12;
+        for ruim in [
+            "Furo {diametro}",
+            "FURO {diametro}",
+            "FURAÇÃO",
+            "furo_{diametro}",
+            "FURO.{diametro}",
+            "FURO/{diametro}",
+        ] {
+            assert!(validar_modelo_de_camada(ruim, r12).is_err(), "{ruim:?}");
+        }
+        for bom in [
+            "FURO_D{diametro}_P{profundidade}",
+            "FURO-{diametro}$",
+            "{face}_{passante}",
+        ] {
+            assert!(validar_modelo_de_camada(bom, r12).is_ok(), "{bom:?}");
+        }
+        // As mesmas regras "atuais" continuam valendo no R2000.
+        for bom in ["Furo {diametro}", "FURAÇÃO", "furo_{diametro}"] {
+            assert!(
+                validar_modelo_de_camada(bom, VersaoDxf::R2000).is_ok(),
+                "{bom:?}"
+            );
+        }
+        let e = validar_modelo_de_camada("furo", r12).unwrap_err();
+        assert!(e.contains("maiúsculas"), "{e}");
+    }
+
+    #[test]
+    fn camada_r12_confere_o_comprimento_no_pior_caso() {
+        let r12 = VersaoDxf::R12;
+        // 31 caracteres fixos cabem; 32 não.
+        let trinta_e_um = "A".repeat(31);
+        assert!(validar_modelo_de_camada(&trinta_e_um, r12).is_ok());
+        assert!(validar_modelo_de_camada(&format!("{trinta_e_um}B"), r12).is_err());
+        // Fixos curtos, mas as variáveis (7 + 7 caracteres no pior caso) estouram.
+        let longo = "FURO_BORDA_DIAMETRO_{diametro}_PROF_{profundidade}";
+        let e = validar_modelo_de_camada(longo, r12).unwrap_err();
+        assert!(e.contains("pior caso"), "{e}");
+        assert!(validar_modelo_de_camada(longo, VersaoDxf::R2000).is_ok());
+        // Nome já escrito: o limite é de 31 caracteres.
+        assert!(validar_nome_de_camada(&"X".repeat(31), r12).is_ok());
+        assert!(validar_nome_de_camada(&"X".repeat(32), r12).is_err());
+        assert!(validar_nome_de_camada("", r12).is_err());
+        assert!(validar_nome_de_camada("", VersaoDxf::R2000).is_err());
+    }
+
+    #[test]
+    fn valores_renderizados_das_variaveis_valem_em_r12() {
+        // Ponto decimal vira `_`, o sinal `-` vale em R12: 8, 8.5, 12.05 e -0.5.
+        for (um, texto) in [
+            (8_000, "8"),
+            (8_500, "8_5"),
+            (12_050, "12_05"),
+            (999_999, "999_999"),
+            (-500, "-0_5"),
+        ] {
+            let valor = medida_em_camada(Medida::de_um(um));
+            assert_eq!(valor, texto);
+            assert!(
+                validar_nome_de_camada(&valor, VersaoDxf::R12).is_ok(),
+                "{valor}"
+            );
+        }
+        // Todas as faces, passante/cego e medidas, nos modelos de fábrica, em R12.
+        let p = perfis_de_fabrica().remove(2);
+        assert_eq!(p.usinagem.versao_dxf, VersaoDxf::R12);
+        let c = &p.usinagem.camadas;
+        let v = Variaveis {
+            diametro: Some(mm(35.0)),
+            profundidade: Some(mm(12.5)),
+            largura: Some(mm(999.999)),
+            face: Some(Face::Principal),
+            passante: Some(true),
+            ferramenta: Some("T12".to_owned()),
+        };
+        for modelo in [
+            &c.furo_face,
+            &c.furo_borda,
+            &c.rasgo,
+            &c.rebaixo,
+            &c.recorte,
+            &c.contorno,
+            "{face}_{passante}_{largura}_{ferramenta}",
+        ] {
+            let nome = renderizar_camada_para(modelo, &v, VersaoDxf::R12).unwrap();
+            assert!(nome.chars().count() <= 31, "{nome}");
+        }
+        for face in [
+            Face::Principal,
+            Face::Verso,
+            Face::C1,
+            Face::C2,
+            Face::L1,
+            Face::L2,
+        ] {
+            let v = Variaveis {
+                face: Some(face),
+                ..Variaveis::default()
+            };
+            assert!(renderizar_camada_para("{face}", &v, VersaoDxf::R12).is_ok());
+        }
+        // Valor que estraga o nome volta como erro (ferramenta em minúscula, variável ausente).
+        let v = Variaveis {
+            ferramenta: Some("t12".to_owned()),
+            ..Variaveis::default()
+        };
+        assert!(renderizar_camada_para("{ferramenta}", &v, VersaoDxf::R12).is_err());
+        assert!(renderizar_camada_para("{ferramenta}", &v, VersaoDxf::R2000).is_ok());
+        assert!(renderizar_camada_para("{face}", &v, VersaoDxf::R2000).is_err());
+    }
+
+    #[test]
+    fn perfil_com_camada_invalida_para_a_versao_e_recusado() {
+        let mut p = base();
+        assert_eq!(p.usinagem.versao_dxf, VersaoDxf::R12);
+        p.usinagem.camadas.furo_face = "Furo {diametro}".to_owned();
+        p.usinagem.camadas.contorno = "FURAÇÃO".to_owned();
+        assert_eq!(
+            campos(&p.validar()),
+            ["usinagem.camadas.furo_face", "usinagem.camadas.contorno"]
+        );
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn campos_novos_ausentes_no_json_usam_o_padrao() {
+        let p = base();
+        let mut json: serde_json::Value = serde_json::from_str(&p.para_json()).unwrap();
+        json["medidas"].as_object_mut().unwrap().remove("sobra_em");
+        let lista = json["lista"].as_object_mut().unwrap();
+        lista.remove("incluir_ferragens");
+        lista.remove("textos");
+        let lido: Perfil = serde_json::from_value(json).unwrap();
+        assert_eq!(lido, p);
+        assert!(lido.lista.incluir_ferragens);
+        assert_eq!(lido.medidas.sobra_em, SobraEm::Sempre);
+        assert_eq!(lido.lista.textos, TextosDaLista::default());
+    }
+
+    #[test]
+    fn simbolo_de_fita_vazio_so_e_erro_quando_usado() {
+        let mut p = base();
+        p.lista.textos.simbolo_fita = String::new();
+        assert!(p.validar().is_empty());
+        p.lista.fita_como = FitaComo::Simbolo;
+        assert_eq!(campos(&p.validar()), ["lista.textos.simbolo_fita"]);
+    }
+}

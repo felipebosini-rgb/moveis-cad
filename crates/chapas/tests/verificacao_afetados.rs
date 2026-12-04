@@ -50,6 +50,7 @@ fn projeto() -> Projeto {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             },
         )?;
         let mut chapa_b = chapa_alinhada(

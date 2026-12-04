@@ -1,0 +1,174 @@
+//! `resumo.txt`: o registro do que foi exportado.
+//!
+//! Texto UTF-8 sem BOM, fim de linha LF. Nada vem do relógio nem do ambiente: a data entra
+//! como parâmetro, então mesmo projeto + mesmo perfil + mesma data = mesmos bytes.
+//!
+//! Conteúdo, nesta ordem: obra, data, perfil (nome e versão do formato), versão do motor de
+//! chapas, contagens, avisos aceitos (código, peça e mensagem), informações, saídas
+//! bloqueadas e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
+//! não entra na lista (um arquivo não consegue conter o próprio hash).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use chapas::VERSAO_MOTOR;
+use sha2::{Digest, Sha256};
+
+use crate::perfil::Perfil;
+use crate::verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas};
+
+/// Tudo que o resumo registra.
+pub struct DadosDoResumo<'a> {
+    pub obra: &'a str,
+    pub perfil: &'a Perfil,
+    /// Data escrita como veio (por exemplo `2026-12-04`).
+    pub data: &'a str,
+    /// Peças físicas (antes de agrupar).
+    pub pecas: usize,
+    /// Linhas de dados da lista (`None` = lista não gerada).
+    pub linhas_lista: Option<usize>,
+    /// Linhas de dados do orçamento (`None` = orçamento não gerado).
+    pub linhas_orcamento: Option<usize>,
+    /// Linhas de ferragem (item por ambiente).
+    pub ferragens_linhas: usize,
+    /// Unidades de ferragem somadas.
+    pub ferragens_unidades: u32,
+    pub verificacoes: &'a [Verificacao],
+    /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
+    pub arquivos: &'a BTreeMap<String, Vec<u8>>,
+}
+
+/// SHA-256 em hexadecimal minúsculo.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in Sha256::digest(bytes).iter() {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+fn nomes_das_saidas(s: Saidas) -> String {
+    let mut nomes = Vec::new();
+    for (ativa, nome) in [
+        (s.lista, "lista"),
+        (s.orcamento, "orçamento"),
+        (s.etiquetas, "etiquetas"),
+        (s.furacao_na_etiqueta, "furação na etiqueta"),
+        (s.dxf, "DXF"),
+        (s.plano, "plano de corte"),
+    ] {
+        if ativa {
+            nomes.push(nome);
+        }
+    }
+    if nomes.is_empty() {
+        "nenhuma".to_owned()
+    } else {
+        nomes.join(", ")
+    }
+}
+
+fn linha_de_verificacao(v: &Verificacao) -> String {
+    match &v.numero_peca {
+        Some(n) => format!("- {} [{}] {}", v.codigo, n, v.mensagem),
+        None => format!("- {} {}", v.codigo, v.mensagem),
+    }
+}
+
+/// Escreve o `resumo.txt` (ver o módulo). Avisos só entram como "aceitos" se
+/// [`Verificacao::aceito`] estiver marcado; avisos pendentes não deveriam chegar aqui (a
+/// exportação recusa) e saem sob "Avisos não aceitos" para não sumirem em silêncio.
+pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
+    let mut t = String::new();
+    let _ = writeln!(t, "Resumo da exportação");
+    let _ = writeln!(t, "Obra: {}", d.obra);
+    let _ = writeln!(t, "Data: {}", d.data);
+    let _ = writeln!(
+        t,
+        "Perfil: {} (formato versão {})",
+        d.perfil.identificacao.nome, d.perfil.versao_formato
+    );
+    let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
+    let _ = writeln!(t);
+    let _ = writeln!(t, "Contagens");
+    let _ = writeln!(t, "Peças: {}", d.pecas);
+    if let Some(n) = d.linhas_lista {
+        let _ = writeln!(t, "Linhas da lista: {n}");
+    }
+    if let Some(n) = d.linhas_orcamento {
+        let _ = writeln!(t, "Linhas do orçamento: {n}");
+    }
+    let _ = writeln!(
+        t,
+        "Ferragens: {} unidade(s) em {} linha(s)",
+        d.ferragens_unidades, d.ferragens_linhas
+    );
+
+    let mut ordenadas: Vec<&Verificacao> = d.verificacoes.iter().collect();
+    ordenadas.sort_by(|a, b| {
+        (a.codigo, &a.numero_peca, &a.mensagem).cmp(&(b.codigo, &b.numero_peca, &b.mensagem))
+    });
+    let secao = |t: &mut String, titulo: &str, itens: Vec<&Verificacao>| {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "{titulo}: {}", itens.len());
+        for v in itens {
+            let _ = writeln!(t, "{}", linha_de_verificacao(v));
+        }
+    };
+    secao(
+        &mut t,
+        "Avisos aceitos",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Aviso && v.aceito)
+            .collect(),
+    );
+    secao(
+        &mut t,
+        "Avisos não aceitos",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Aviso && !v.aceito)
+            .collect(),
+    );
+    secao(
+        &mut t,
+        "Informações",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Informacao)
+            .collect(),
+    );
+    let _ = writeln!(t);
+    let _ = writeln!(
+        t,
+        "Saídas bloqueadas: {}",
+        nomes_das_saidas(saidas_bloqueadas(d.verificacoes))
+    );
+    let _ = writeln!(t);
+    let _ = writeln!(t, "SHA-256 dos arquivos");
+    for (nome, bytes) in d.arquivos {
+        let _ = writeln!(t, "{}  {}", sha256_hex(bytes), nome);
+    }
+    t.into_bytes()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn sha256_de_valores_conhecidos() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

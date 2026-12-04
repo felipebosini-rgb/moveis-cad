@@ -1,0 +1,457 @@
+//! Lista de corte e orçamento em CSV.
+//!
+//! # Formato
+//!
+//! - **Cabeçalho**: o título de cada coluna do perfil, na ordem do perfil.
+//! - **Linhas de peça**: uma por grupo de peças iguais quando `agrupar_iguais` (ver abaixo)
+//!   ou uma por peça. Depois delas, uma linha por ferragem agregada por ambiente
+//!   (`Tipo de material = Ferragem`, medidas vazias, `Quantidade` em unidades, `Etiquetas`
+//!   e `Ambiente` com o nome do ambiente).
+//! - **Fim de linha**: sempre CRLF ([`FIM_DE_LINHA`]), o padrão de CSV/Excel, inclusive depois
+//!   da última linha. O perfil não escolhe o fim de linha (os leitores de planilha aceitam
+//!   CRLF; o `resumo.txt` é que usa LF).
+//! - **Escape**: campo com separador, aspas, CR ou LF vai entre aspas, com as aspas duplicadas.
+//! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil.
+//!
+//! # Peças iguais
+//!
+//! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros):
+//! ambiente, material, espessura, medidas finais e de corte, fita (material e desconto) nas
+//! quatro bordas, veio e usinagens (em coordenadas de corte, na mesma ordem). Nome, móvel e
+//! número **não** entram na comparação: a linha do grupo traz o número, o nome e o móvel da
+//! **primeira peça do grupo** (na ordem de `pecas`) e `Quantidade` é o tamanho do grupo.
+//! Os grupos saem na ordem da primeira peça de cada um.
+//!
+//! # Medidas
+//!
+//! As colunas "de corte" são sempre de corte. `Comprimento` e `Largura` trazem a medida
+//! enviada do perfil ([`MedidaEnviada`]). `Espessura` é a da chapa. Casas decimais, separador
+//! decimal e unidade (`mm`) são os do perfil.
+//!
+//! # Material e fita
+//!
+//! - `Material`: código externo do perfil (`sistema_codigo_externo`) quando o material tem,
+//!   senão o nome do catálogo (a verificação `FB007` avisa dessa troca).
+//! - Colunas de borda, conforme `fita_como`: `Nome` escreve o nome do catálogo; `Codigo`
+//!   escreve o código externo (senão o nome); `Simbolo` escreve `X`. Sem fita, a célula fica
+//!   vazia. `C1`/`C2` saem em `ymin`/`ymax` e `L1`/`L2` em `xmin`/`xmax` (ver [`crate::peca`]).
+//! - `Veio`: `Comprimento`, `Largura` ou vazio (indiferente).
+//! - `Observação` sai vazia (reservada).
+//!
+//! # Orçamento
+//!
+//! O `orcamento.csv` é o contrato com o Marcenaria App (que lê a lista pelo nome das colunas),
+//! por isso **não depende do formato do fornecedor**: usa sempre [`colunas_opencutlist`],
+//! `;`, UTF-8 com BOM, peças iguais agrupadas, material e fita pelo **nome do catálogo**,
+//! `Comprimento` e `Largura` finais, medidas exatas em vírgula decimal (até 3 casas, sem
+//! zeros à direita, nunca arredondadas em silêncio) e sem unidade escrita. Sai mesmo que o
+//! perfil não ligue a lista.
+
+use std::collections::HashMap;
+
+use modelo::{Id, Material, Medida, Projeto, TipoMaterial, Usinagem, Veio};
+
+use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
+use crate::perfil::{
+    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, Perfil, arredondar_para_casas,
+    colunas_opencutlist,
+};
+
+/// Fim de linha dos arquivos CSV.
+pub const FIM_DE_LINHA: &str = "\r\n";
+
+const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// Como as medidas são escritas.
+#[derive(Clone, Copy)]
+struct FormatoMedida {
+    /// `None` = exata: até 3 casas, sem zeros à direita.
+    casas: Option<u8>,
+    separador: char,
+    unidade: bool,
+}
+
+/// Tudo que varia entre a lista do fornecedor e o orçamento.
+struct Estilo<'a> {
+    colunas: &'a [Coluna],
+    separador: char,
+    bom: bool,
+    agrupar: bool,
+    fita_como: FitaComo,
+    medida_enviada: MedidaEnviada,
+    formato: FormatoMedida,
+    /// Sistema cujo código externo vale; `None` = só nomes do catálogo.
+    sistema: Option<&'a str>,
+}
+
+/// Um grupo de peças iguais (ou uma peça sozinha).
+pub(crate) struct Grupo<'a> {
+    pub primeira: &'a PecaFabricacao,
+    pub quantidade: u32,
+}
+
+type ChaveFita = Option<(Id<Material>, Medida)>;
+type ChaveDoGrupo = (
+    modelo::Id<modelo::Ambiente>,
+    Id<Material>,
+    Medida,
+    [Medida; 4],
+    [ChaveFita; 4],
+    Veio,
+    Vec<Usinagem>,
+);
+
+fn chave_do_grupo(p: &PecaFabricacao) -> ChaveDoGrupo {
+    let fita = |f: Option<FitaDaBorda>| f.map(|f| (f.material, f.descontada));
+    (
+        p.ambiente,
+        p.material,
+        p.espessura,
+        [
+            p.comprimento_final,
+            p.largura_final,
+            p.comprimento_corte,
+            p.largura_corte,
+        ],
+        [
+            fita(p.fitas.c1),
+            fita(p.fitas.c2),
+            fita(p.fitas.l1),
+            fita(p.fitas.l2),
+        ],
+        p.veio,
+        p.usinagens.clone(),
+    )
+}
+
+/// Agrupa as peças iguais (ver o módulo), na ordem da primeira peça de cada grupo. Sem
+/// `agrupar`, um grupo de uma peça para cada peça.
+pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>> {
+    if !agrupar {
+        return pecas
+            .iter()
+            .map(|primeira| Grupo {
+                primeira,
+                quantidade: 1,
+            })
+            .collect();
+    }
+    let mut indice: HashMap<ChaveDoGrupo, usize> = HashMap::new();
+    let mut grupos: Vec<Grupo<'_>> = Vec::new();
+    for p in pecas {
+        match indice.entry(chave_do_grupo(p)) {
+            std::collections::hash_map::Entry::Occupied(e) => grupos[*e.get()].quantidade += 1,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(grupos.len());
+                grupos.push(Grupo {
+                    primeira: p,
+                    quantidade: 1,
+                });
+            }
+        }
+    }
+    grupos
+}
+
+/// Quantas linhas de dados (sem o cabeçalho) a lista do perfil tem: grupos de peças mais
+/// ferragens.
+pub fn linhas_da_lista(
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> usize {
+    agrupar(pecas, perfil.lista.agrupar_iguais).len() + ferragens.len()
+}
+
+/// Quantas linhas de dados o orçamento tem (sempre com peças iguais agrupadas).
+pub fn linhas_do_orcamento(pecas: &[PecaFabricacao], ferragens: &[FerragemAgregada]) -> usize {
+    agrupar(pecas, true).len() + ferragens.len()
+}
+
+/// Escreve uma medida com as casas e o separador do formato.
+fn formatar_medida(medida: Medida, f: FormatoMedida) -> String {
+    let m = match f.casas {
+        Some(c) => arredondar_para_casas(medida, c),
+        None => medida,
+    };
+    let um = m.um();
+    let abs = um.unsigned_abs();
+    let (inteiro, fracao) = (abs / 1000, format!("{:03}", abs % 1000));
+    let digitos = match f.casas {
+        Some(c) => &fracao[..usize::from(c.min(3))],
+        None => fracao.trim_end_matches('0'),
+    };
+    let mut s = String::new();
+    if um < 0 {
+        s.push('-');
+    }
+    s.push_str(&inteiro.to_string());
+    if !digitos.is_empty() {
+        s.push(f.separador);
+        s.push_str(digitos);
+    }
+    if f.unidade {
+        s.push_str(" mm");
+    }
+    s
+}
+
+/// Campo CSV com o escape do separador, aspas e quebras de linha.
+fn escapar(campo: &str, separador: char) -> String {
+    if campo.contains([separador, '"', '\n', '\r']) {
+        format!("\"{}\"", campo.replace('"', "\"\""))
+    } else {
+        campo.to_owned()
+    }
+}
+
+fn externo<'a>(material: &'a Material, sistema: Option<&str>) -> Option<&'a str> {
+    sistema
+        .and_then(|s| material.codigos_externos.get(s))
+        .map(String::as_str)
+        .filter(|c| !c.trim().is_empty())
+}
+
+fn nome_do_material(projeto: &Projeto, id: Id<Material>, estilo: &Estilo<'_>) -> String {
+    match projeto.materiais().obter(id) {
+        Some(m) => externo(m, estilo.sistema).unwrap_or(&m.nome).to_owned(),
+        None => String::new(),
+    }
+}
+
+fn celula_de_fita(projeto: &Projeto, fita: Option<FitaDaBorda>, estilo: &Estilo<'_>) -> String {
+    let Some(fita) = fita else {
+        return String::new();
+    };
+    match estilo.fita_como {
+        FitaComo::Simbolo => "X".to_owned(),
+        FitaComo::Nome => projeto
+            .materiais()
+            .obter(fita.material)
+            .map(|m| m.nome.clone())
+            .unwrap_or_default(),
+        FitaComo::Codigo => nome_do_material(projeto, fita.material, estilo),
+    }
+}
+
+fn tipo_do_material(projeto: &Projeto, id: Id<Material>) -> &'static str {
+    match projeto.materiais().obter(id).map(|m| &m.tipo) {
+        Some(TipoMaterial::Fita { .. }) => "Fita",
+        Some(TipoMaterial::Outro) => "Outro",
+        _ => "Chapa",
+    }
+}
+
+fn celula_de_peca(
+    projeto: &Projeto,
+    campo: CampoColuna,
+    g: &Grupo<'_>,
+    estilo: &Estilo<'_>,
+) -> String {
+    let p = g.primeira;
+    let med = |m: Medida| formatar_medida(m, estilo.formato);
+    let (comp, larg) = match estilo.medida_enviada {
+        MedidaEnviada::Final => (p.comprimento_final, p.largura_final),
+        MedidaEnviada::Corte => (p.comprimento_corte, p.largura_corte),
+    };
+    match campo {
+        CampoColuna::Numero => p.numero.clone(),
+        CampoColuna::Nome => p.nome.clone(),
+        CampoColuna::Quantidade => g.quantidade.to_string(),
+        CampoColuna::ComprimentoCorte => med(p.comprimento_corte),
+        CampoColuna::LarguraCorte => med(p.largura_corte),
+        CampoColuna::Espessura => med(p.espessura),
+        CampoColuna::Comprimento => med(comp),
+        CampoColuna::Largura => med(larg),
+        CampoColuna::Material => nome_do_material(projeto, p.material, estilo),
+        CampoColuna::TipoMaterial => tipo_do_material(projeto, p.material).to_owned(),
+        CampoColuna::Etiquetas | CampoColuna::Ambiente => p.nome_ambiente.clone(),
+        CampoColuna::BordaYmin => celula_de_fita(projeto, p.fitas.c1, estilo),
+        CampoColuna::BordaYmax => celula_de_fita(projeto, p.fitas.c2, estilo),
+        CampoColuna::BordaXmin => celula_de_fita(projeto, p.fitas.l1, estilo),
+        CampoColuna::BordaXmax => celula_de_fita(projeto, p.fitas.l2, estilo),
+        CampoColuna::Veio => match p.veio {
+            Veio::Comprimento => "Comprimento".to_owned(),
+            Veio::Largura => "Largura".to_owned(),
+            Veio::Indiferente => String::new(),
+        },
+        CampoColuna::Movel => p.nome_movel.clone(),
+        CampoColuna::Observacao => String::new(),
+    }
+}
+
+fn celula_de_ferragem(campo: CampoColuna, f: &FerragemAgregada, estilo: &Estilo<'_>) -> String {
+    match campo {
+        CampoColuna::Nome => f.nome.clone(),
+        CampoColuna::Quantidade => f.quantidade.to_string(),
+        CampoColuna::Material => match (estilo.sistema, &f.codigo_externo) {
+            (Some(_), Some(c)) if !c.trim().is_empty() => c.clone(),
+            _ => f.nome.clone(),
+        },
+        CampoColuna::TipoMaterial => "Ferragem".to_owned(),
+        CampoColuna::Etiquetas | CampoColuna::Ambiente => f.nome_ambiente.clone(),
+        _ => String::new(),
+    }
+}
+
+fn escrever(
+    projeto: &Projeto,
+    estilo: &Estilo<'_>,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> Vec<u8> {
+    let sep = estilo.separador;
+    let mut texto = String::new();
+    let mut linha = |celulas: Vec<String>| {
+        let campos: Vec<String> = celulas.iter().map(|c| escapar(c, sep)).collect();
+        texto.push_str(&campos.join(&sep.to_string()));
+        texto.push_str(FIM_DE_LINHA);
+    };
+    linha(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
+    for g in agrupar(pecas, estilo.agrupar) {
+        linha(
+            estilo
+                .colunas
+                .iter()
+                .map(|c| celula_de_peca(projeto, c.campo, &g, estilo))
+                .collect(),
+        );
+    }
+    for f in ferragens {
+        linha(
+            estilo
+                .colunas
+                .iter()
+                .map(|c| celula_de_ferragem(c.campo, f, estilo))
+                .collect(),
+        );
+    }
+    let mut bytes = Vec::with_capacity(texto.len() + 3);
+    if estilo.bom {
+        bytes.extend_from_slice(&BOM_UTF8);
+    }
+    bytes.extend_from_slice(texto.as_bytes());
+    bytes
+}
+
+/// Escreve a lista de corte do perfil (ver o módulo). `pecas` e `ferragens` vêm de
+/// [`pecas_do_projeto`](crate::pecas_do_projeto) e
+/// [`ferragens_do_projeto`](crate::ferragens_do_projeto) com o mesmo perfil. Mesmos dados,
+/// mesmos bytes.
+pub fn escrever_lista(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> Vec<u8> {
+    let estilo = Estilo {
+        colunas: &perfil.lista.colunas,
+        separador: perfil.lista.separador.caractere(),
+        bom: perfil.lista.codificacao == Codificacao::Utf8ComBom,
+        agrupar: perfil.lista.agrupar_iguais,
+        fita_como: perfil.lista.fita_como,
+        medida_enviada: perfil.medidas.medida_enviada,
+        formato: FormatoMedida {
+            casas: Some(perfil.medidas.casas_decimais),
+            separador: perfil.medidas.separador_decimal.caractere(),
+            unidade: perfil.medidas.escrever_unidade,
+        },
+        sistema: perfil.identificacao.sistema_codigo_externo.as_deref(),
+    };
+    escrever(projeto, &estilo, pecas, ferragens)
+}
+
+/// Escreve o `orcamento.csv`: lista no modelo OpenCutList com ferragens e ambiente, em formato
+/// fixo, independente do formato do fornecedor (ver "Orçamento" no módulo). As peças vêm do
+/// perfil (a medida de corte depende dele); o formato do arquivo, não.
+pub fn escrever_orcamento(
+    projeto: &Projeto,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> Vec<u8> {
+    let colunas = colunas_opencutlist();
+    let estilo = Estilo {
+        colunas: &colunas,
+        separador: ';',
+        bom: true,
+        agrupar: true,
+        fita_como: FitaComo::Nome,
+        medida_enviada: MedidaEnviada::Final,
+        formato: FormatoMedida {
+            casas: None,
+            separador: ',',
+            unidade: false,
+        },
+        sistema: None,
+    };
+    escrever(projeto, &estilo, pecas, ferragens)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn exato() -> FormatoMedida {
+        FormatoMedida {
+            casas: None,
+            separador: ',',
+            unidade: false,
+        }
+    }
+
+    fn fixo(casas: u8, separador: char, unidade: bool) -> FormatoMedida {
+        FormatoMedida {
+            casas: Some(casas),
+            separador,
+            unidade,
+        }
+    }
+
+    #[test]
+    fn escape_de_campos() {
+        assert_eq!(escapar("simples", ';'), "simples");
+        assert_eq!(escapar("a;b", ';'), "\"a;b\"");
+        assert_eq!(escapar("a,b", ';'), "a,b");
+        assert_eq!(escapar("a,b", ','), "\"a,b\"");
+        assert_eq!(escapar("diz \"oi\"", ';'), "\"diz \"\"oi\"\"\"");
+        assert_eq!(escapar("linha1\nlinha2", ';'), "\"linha1\nlinha2\"");
+        assert_eq!(escapar("a\rb", ';'), "\"a\rb\"");
+        assert_eq!(escapar("a\tb", '\t'), "\"a\tb\"");
+        assert_eq!(escapar("", ';'), "");
+    }
+
+    #[test]
+    fn medidas_com_casas_e_separador() {
+        let m = Medida::de_um(716_500);
+        assert_eq!(formatar_medida(m, fixo(1, ',', false)), "716,5");
+        assert_eq!(formatar_medida(m, fixo(2, '.', false)), "716.50");
+        assert_eq!(formatar_medida(m, fixo(0, ',', false)), "717");
+        assert_eq!(formatar_medida(m, fixo(1, ',', true)), "716,5 mm");
+        assert_eq!(
+            formatar_medida(Medida::de_um(18_000), fixo(1, ',', false)),
+            "18,0"
+        );
+        assert_eq!(
+            formatar_medida(Medida::de_um(18_000), fixo(0, ',', false)),
+            "18"
+        );
+        assert_eq!(
+            formatar_medida(Medida::de_um(449_550), fixo(3, ',', false)),
+            "449,550"
+        );
+        assert_eq!(
+            formatar_medida(Medida::de_um(-1_250), fixo(2, '.', false)),
+            "-1.25"
+        );
+        assert_eq!(formatar_medida(Medida::ZERO, fixo(1, ',', false)), "0,0");
+    }
+
+    #[test]
+    fn medidas_exatas_sem_zeros_a_direita() {
+        assert_eq!(formatar_medida(Medida::de_um(716_500), exato()), "716,5");
+        assert_eq!(formatar_medida(Medida::de_um(18_000), exato()), "18");
+        assert_eq!(formatar_medida(Medida::de_um(716_450), exato()), "716,45");
+        assert_eq!(formatar_medida(Medida::de_um(716_001), exato()), "716,001");
+        assert_eq!(formatar_medida(Medida::ZERO, exato()), "0");
+    }
+}

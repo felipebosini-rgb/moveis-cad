@@ -70,6 +70,16 @@ jobs:
       - name: Testes
         run: cargo test --workspace --locked
 
+      # Auditoria dos DXF que o `cad2d` grava (R2000), feita pelo ezdxf 1.4.5 (só ferramenta de teste, fora do programa): lê os
+      # 47 arquivos de referência do AutoCAD, grava de volta e exige zero erros do `doc.audit()`. Só no Linux (o Python do
+      # runner e o pip bastam). `python3 -I` ignora o diretório atual e variáveis de ambiente do Python.
+      - name: Auditoria dos DXF gravados (ezdxf 1.4.5)
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install --user ezdxf==1.4.5
+          cargo run --locked -p cad2d --example gravar_referencias -- target/cad2d-auditoria
+          python3 -I crates/cad2d/tests/auditar_ezdxf.py target/cad2d-auditoria
+
       # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows. O `runner` do cargo coloca `RUST_MIN_STACK` apenas na execução dos binários de teste: uma variável de ambiente do passo valeria também para o `rustc` e o `cargo` (poderia contaminar `target/.rustc_info.json`). Sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
       - name: Testes com pilha reduzida
         if: runner.os == 'Linux'

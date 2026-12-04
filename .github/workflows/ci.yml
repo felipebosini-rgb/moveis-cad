@@ -36,6 +36,13 @@ jobs:
           rustc --version
           cargo --version
 
+      # O `crates/app` (Slint) precisa destas bibliotecas de sistema no Linux (as mesmas do job de GPU do wasm.yml).
+      - name: Instalar dependências de sistema
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config
+
       - name: Cache do cargo e do target
         uses: actions/cache@v4
         with:

@@ -1,0 +1,15 @@
+[package]
+name = "editor"
+description = "Estado da sessão de edição do Axiordos Arq (câmera, mouse, seleção, fita métrica, abas), sem tela e sem GPU."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+chapas.workspace = true
+importador.workspace = true
+vista3d.workspace = true
+serde.workspace = true
+serde_json.workspace = true

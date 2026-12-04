@@ -138,7 +138,10 @@ pub fn montar(g: &ReceitaGen) -> Receita {
         _ => Tampo::Nenhum,
     };
     c.base = match g.base {
-        0 => Base::Pes { altura: mm(100.0) },
+        0 => Base::Pes {
+            altura: mm(100.0),
+            recuo_rodape: mm(50.0),
+        },
         1 => Base::Rodape {
             altura: mm(100.0),
             recuo: mm(50.0),
@@ -160,7 +163,7 @@ pub fn montar(g: &ReceitaGen) -> Receita {
                 let n = no;
                 no += 1;
                 cobertos.push(n);
-                partes.push((
+                partes.push(Parte::nova(
                     *t,
                     Vao {
                         no: n,

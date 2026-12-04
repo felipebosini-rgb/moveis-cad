@@ -29,7 +29,7 @@ fn armario_correto_nao_gera_nenhum_achado() {
 #[test]
 fn armario_correto_como_movel_livre_nao_gera_erro() {
     let mut c = Cenario::armario();
-    c.movel().receita = None;
+    c.tornar_livre();
     let achados = c.verificar();
     assert!(pode_exportar(&achados), "{achados:#?}");
     assert!(do_codigo(&achados, Codigo::BordaAVistaSemFita).is_empty());

@@ -65,6 +65,7 @@ fn furo(face: Face, x: f64, y: f64, d: f64, p: f64, f: Id<FerragemAplicada>) -> 
         diametro: mm(d),
         profundidade: mm(p),
         passante: false,
+        escareado: false,
         origem: OrigemUsinagem::Ferragem(f),
     }
 }

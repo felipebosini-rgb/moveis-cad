@@ -55,6 +55,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100a"
@@ -68,6 +69,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100b"
@@ -81,6 +83,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100c"
@@ -94,6 +97,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100d"
@@ -107,6 +111,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100e"
@@ -120,6 +125,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001014"
@@ -133,6 +139,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001015"
@@ -146,6 +153,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001016"
@@ -159,6 +167,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001017"
@@ -172,6 +181,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101c"
@@ -185,6 +195,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101c"
@@ -198,6 +209,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101d"
@@ -211,6 +223,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101d"
@@ -224,6 +237,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -237,6 +251,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -250,6 +265,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -263,6 +279,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -276,6 +293,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -289,6 +307,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -302,6 +321,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001020"
@@ -315,6 +335,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -328,6 +349,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -341,6 +363,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -354,6 +377,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -367,6 +391,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -380,6 +405,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -393,6 +419,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001021"
@@ -481,6 +508,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100f"
@@ -494,6 +522,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001010"
@@ -507,6 +536,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001011"
@@ -520,6 +550,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001012"
@@ -533,6 +564,7 @@
             "diametro": 5.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001013"
@@ -546,6 +578,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001018"
@@ -559,6 +592,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001019"
@@ -572,6 +606,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101a"
@@ -585,6 +620,7 @@
             "diametro": 8.0,
             "profundidade": 11.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101b"
@@ -598,6 +634,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101e"
@@ -611,6 +648,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101e"
@@ -624,6 +662,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101f"
@@ -637,6 +676,7 @@
             "diametro": 5.0,
             "profundidade": 12.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101f"
@@ -650,6 +690,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -663,6 +704,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -676,6 +718,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -689,6 +732,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -702,6 +746,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -715,6 +760,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -728,6 +774,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001022"
@@ -741,6 +788,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -754,6 +802,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -767,6 +816,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -780,6 +830,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -793,6 +844,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -806,6 +858,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -819,6 +872,7 @@
             "diametro": 5.0,
             "profundidade": 10.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001023"
@@ -907,6 +961,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100a"
@@ -920,6 +975,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100a"
@@ -933,6 +989,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100b"
@@ -946,6 +1003,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100b"
@@ -959,6 +1017,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100c"
@@ -972,6 +1031,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100c"
@@ -985,6 +1045,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100f"
@@ -998,6 +1059,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100f"
@@ -1011,6 +1073,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001010"
@@ -1024,6 +1087,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001010"
@@ -1037,6 +1101,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001011"
@@ -1050,6 +1115,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001011"
@@ -1063,6 +1129,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001014"
@@ -1076,6 +1143,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001015"
@@ -1089,6 +1157,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001016"
@@ -1102,6 +1171,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001018"
@@ -1115,6 +1185,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001019"
@@ -1128,6 +1199,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101a"
@@ -1199,6 +1271,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100d"
@@ -1212,6 +1285,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100d"
@@ -1225,6 +1299,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001012"
@@ -1238,6 +1313,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001012"
@@ -1251,6 +1327,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001017"
@@ -1264,6 +1341,7 @@
             "diametro": 8.0,
             "profundidade": 20.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101b"
@@ -1352,6 +1430,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100e"
@@ -1365,6 +1444,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000100e"
@@ -1378,6 +1458,7 @@
             "diametro": 8.0,
             "profundidade": 34.0,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001013"
@@ -1391,6 +1472,7 @@
             "diametro": 15.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001013"
@@ -1633,6 +1715,7 @@
             "diametro": 35.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101c"
@@ -1646,6 +1729,7 @@
             "diametro": 35.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101d"
@@ -1659,6 +1743,7 @@
             "diametro": 5.0,
             "profundidade": 18.0,
             "passante": true,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001024"
@@ -1672,6 +1757,7 @@
             "diametro": 5.0,
             "profundidade": 18.0,
             "passante": true,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001024"
@@ -1743,6 +1829,7 @@
             "diametro": 35.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101e"
@@ -1756,6 +1843,7 @@
             "diametro": 35.0,
             "profundidade": 12.5,
             "passante": false,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-00000000101f"
@@ -1769,6 +1857,7 @@
             "diametro": 5.0,
             "profundidade": 18.0,
             "passante": true,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001025"
@@ -1782,6 +1871,7 @@
             "diametro": 5.0,
             "profundidade": 18.0,
             "passante": true,
+            "escareado": false,
             "origem": {
               "tipo": "ferragem",
               "valor": "00000000-0000-0000-0000-000000001025"

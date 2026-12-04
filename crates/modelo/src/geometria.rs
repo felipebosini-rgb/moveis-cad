@@ -2,6 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Tolerância da conferência de rotação ([`Transformacao::e_rotacao`]): cada termo de
+/// `R·Rᵀ` pode diferir da identidade, e o determinante de 1, em até 10⁻⁶. Folga para o
+/// arredondamento de senos e cossenos e de matrizes compostas, e para matrizes escritas com
+/// 6 casas decimais; pequena demais para esconder escala ou cisalhamento perceptível (10⁻⁶ em
+/// 3 m é 3 µm).
+pub const TOLERANCIA_ROTACAO: f64 = 1e-6;
+
 /// Ponto na planta (vista de cima), em milímetros.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PontoPlanta {
@@ -25,8 +32,9 @@ impl PontoPlanta {
 /// Representação escolhida: matriz de rotação 3×3 (`rotacao[linha][coluna]`, por linhas) e
 /// translação `[x, y, z]`. Aplicar a um ponto `p` dá `rotacao · p + translacao`. A matriz é
 /// mais simples de ler no JSON que um quatérnio e guarda exatamente as rotações de 90°, que
-/// são as mais comuns em móveis. Quem monta a transformação garante que a matriz é uma
-/// rotação (ortonormal, determinante 1); [`Transformacao::inversa`] depende disso.
+/// são as mais comuns em móveis. A matriz precisa ser uma rotação (ortonormal, determinante
+/// +1, com a tolerância [`TOLERANCIA_ROTACAO`]): a validação do projeto recusa outra coisa, e
+/// [`Transformacao::inversa`] depende disso.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transformacao {
     pub translacao: [f64; 3],
@@ -127,6 +135,28 @@ impl Transformacao {
         t.com_translacao(-menos_t[0], -menos_t[1], -menos_t[2])
     }
 
+    /// Se a matriz é uma rotação: finita, ortonormal e com determinante +1, dentro de
+    /// [`TOLERANCIA_ROTACAO`]. Espelhamento (determinante −1) e escala não são aceitos.
+    pub fn e_rotacao(&self) -> bool {
+        let r = &self.rotacao;
+        if !r.iter().flatten().all(|v| v.is_finite()) {
+            return false;
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                let produto: f64 = (0..3).map(|k| r[i][k] * r[j][k]).sum();
+                let esperado = if i == j { 1.0 } else { 0.0 };
+                if (produto - esperado).abs() > TOLERANCIA_ROTACAO {
+                    return false;
+                }
+            }
+        }
+        let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+        (det - 1.0).abs() <= TOLERANCIA_ROTACAO
+    }
+
     /// Se todos os números são finitos (condição para gravar em JSON).
     pub fn e_finita(&self) -> bool {
         self.translacao.iter().all(|v| v.is_finite())
@@ -184,6 +214,30 @@ mod testes {
         let p = [12.0, 3.0, -4.0];
         assert!(perto(t.inversa().aplicar(t.aplicar(p)), p));
         assert!(perto(t.compor(&t.inversa()).aplicar(p), p));
+    }
+
+    #[test]
+    fn conferencia_de_rotacao() {
+        assert!(Transformacao::identidade().e_rotacao());
+        for g in [0.0, 33.0, 90.0, 181.5, -270.0] {
+            assert!(Transformacao::rotacao_z(g).e_rotacao(), "{g}");
+        }
+        let composta = Transformacao::rotacao_z(33.0).compor(&Transformacao::rotacao_z(71.0));
+        assert!(composta.e_rotacao());
+        let mut espelho = Transformacao::identidade();
+        espelho.rotacao[0][0] = -1.0;
+        assert!(!espelho.e_rotacao(), "determinante −1");
+        let mut escala = Transformacao::identidade();
+        escala.rotacao[2][2] = 2.0;
+        assert!(!escala.e_rotacao());
+        let mut quase = Transformacao::identidade();
+        quase.rotacao[0][1] = 1e-7;
+        assert!(quase.e_rotacao(), "dentro da tolerância");
+        quase.rotacao[0][1] = 1e-5;
+        assert!(!quase.e_rotacao(), "fora da tolerância");
+        let mut nan = Transformacao::identidade();
+        nan.rotacao[1][1] = f64::NAN;
+        assert!(!nan.e_rotacao());
     }
 
     #[test]

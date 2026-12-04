@@ -15,10 +15,10 @@
 //!   cima, sem olhar o peso. Recuo da frente = `recuo_prateleira` do padrão. Junção da caixa
 //!   com as peças dos lados.
 //! - **Prateleiras reguláveis**: distribuídas por igual (vãos iguais entre elas), índice 0
-//!   embaixo; recuo da receita e [`FOLGA_LATERAL_PRATELEIRA`] de cada lado; quatro suportes
+//!   embaixo; recuo da receita e `prateleira.lateral` do padrão de cada lado; quatro suportes
 //!   (duas colunas em cada lado).
 
-use modelo::{Chave, Conteudo, Item, Medida, Papel, Sentido, Tamanho, Vao};
+use modelo::{Chave, Conteudo, Item, Medida, Papel, Parte, Sentido, Tamanho, Vao};
 
 use crate::geometria::{Aabb, Eixo};
 use crate::medidas::{arredondar, dividir, dividir_igual, metade, mm};
@@ -27,10 +27,6 @@ use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::Intencao;
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
-
-/// Folga de cada lado entre a prateleira regulável e a lateral (proposta do programador:
-/// 1 mm).
-pub const FOLGA_LATERAL_PRATELEIRA: Medida = mm(1);
 
 /// O que fecha um lado de um vão.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +86,7 @@ impl Construcao<'_> {
         }
     }
 
-    fn dividir_vao(&mut self, no: u32, sentido: Sentido, partes: &[(Tamanho, Vao)], g: &VaoGeo) {
+    fn dividir_vao(&mut self, no: u32, sentido: Sentido, partes: &[Parte], g: &VaoGeo) {
         let n = partes.len();
         if n == 0 {
             return;
@@ -99,7 +95,7 @@ impl Construcao<'_> {
         let e = self.m.e;
         let mat = r.caixa.material_caixa;
         let fita = Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa);
-        let tamanhos: Vec<Tamanho> = partes.iter().map(|(t, _)| *t).collect();
+        let tamanhos: Vec<Tamanho> = partes.iter().map(|p| p.tamanho).collect();
         let extensao = match sentido {
             Sentido::Vertical => g.x.1 - g.x.0,
             Sentido::Horizontal => g.z.1 - g.z.0,
@@ -122,13 +118,13 @@ impl Construcao<'_> {
             Sentido::Vertical => g.x.0,
             Sentido::Horizontal => g.z.1,
         };
-        for (i, ((_, filho), s)) in partes.iter().zip(medidas).enumerate() {
+        for (i, (Parte { vao: filho, .. }, s)) in partes.iter().zip(medidas).enumerate() {
             // A divisória entre duas partes recua a espessura da frente se uma delas está
             // atrás de frente embutida.
             let embutida = self.embutidas.contains(&filho.no)
                 || partes
                     .get(i + 1)
-                    .is_some_and(|(_, v)| self.embutidas.contains(&v.no));
+                    .is_some_and(|p| self.embutidas.contains(&p.vao.no));
             let y_div = if embutida {
                 (g.y.0.max(self.m.efr), g.y.1)
             } else {
@@ -312,10 +308,8 @@ impl Construcao<'_> {
                     .into(),
             );
         }
-        let x = (
-            g.x.0 + FOLGA_LATERAL_PRATELEIRA,
-            g.x.1 - FOLGA_LATERAL_PRATELEIRA,
-        );
+        let folga = arredondar(r.padrao.prateleira.lateral);
+        let x = (g.x.0 + folga, g.x.1 - folga);
         if x.1 <= x.0 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,

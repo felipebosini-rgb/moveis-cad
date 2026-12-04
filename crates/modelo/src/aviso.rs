@@ -29,7 +29,8 @@ pub struct AvisoAceito {
     /// Se ela mudar, o aviso volta.
     ///
     /// No JSON é gravada como **texto** decimal (`"1234"`), porque o `Number` do JavaScript
-    /// perde precisão acima de 2⁵³ e o Marcenaria App lê o arquivo em Node.
+    /// perde precisão acima de 2⁵³ e sistemas externos (o Marcenaria App, por exemplo) leem o
+    /// arquivo em Node.
     #[serde(serialize_with = "u64_em_texto", deserialize_with = "u64_de_texto")]
     pub impressao: u64,
 }

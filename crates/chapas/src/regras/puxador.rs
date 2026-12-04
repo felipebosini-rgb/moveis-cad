@@ -39,6 +39,7 @@ pub(crate) fn puxador(
                     diametro: r.diametro,
                     profundidade: d.espessura,
                     passante: true,
+                    escareado: false,
                     origem,
                 },
             )

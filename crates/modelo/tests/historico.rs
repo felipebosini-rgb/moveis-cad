@@ -1,4 +1,4 @@
-//! Desfazer e refazer: sequências aleatórias, limite, fusão de passos.
+//! Desfazer e refazer: sequências aleatórias, limite, grupos (arrasto).
 
 mod comum;
 
@@ -17,11 +17,26 @@ enum Op {
     NovaChapa(usize, i32),
     MudarChapa(usize, i32),
     RemoverChapa(usize),
+    RemoverChapaCascata(usize),
+    NovaFerragem(usize, i32),
+    RemoverFerragemCascata(usize),
+    NovoAjuste(usize, String),
+    MudarReceita(usize, i32),
+    AceitarAviso(usize),
+    NovaCena(String),
+    MudarCena(usize, i32),
+    NovoDesenho(String),
+    MudarDesenho(usize, String),
+    InserirERemover,
+    MetaEObjetos(usize, String),
+    FalhaDepoisDeMudancas(usize),
     RemoverMovelCascata(usize),
     RemoverAmbienteCascata(usize),
     RemoverMaterial,
     RenomearProjeto(String),
-    Arrastar(usize, Vec<i32>),
+    /// Arrasto em grupo; com `true` o primeiro movimento não muda nada.
+    Arrastar(usize, Vec<i32>, bool),
+    Desfazer,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -34,12 +49,30 @@ fn op() -> impl Strategy<Value = Op> {
         (any::<usize>(), 1..30000i32).prop_map(|(i, d)| Op::NovaChapa(i, d)),
         (any::<usize>(), 0..30000i32).prop_map(|(i, d)| Op::MudarChapa(i, d)),
         any::<usize>().prop_map(Op::RemoverChapa),
+        any::<usize>().prop_map(Op::RemoverChapaCascata),
+        (any::<usize>(), 0..5000i32).prop_map(|(i, d)| Op::NovaFerragem(i, d)),
+        any::<usize>().prop_map(Op::RemoverFerragemCascata),
+        (any::<usize>(), nome).prop_map(|(i, n)| Op::NovoAjuste(i, n)),
+        (any::<usize>(), 1000..20000i32).prop_map(|(i, d)| Op::MudarReceita(i, d)),
+        any::<usize>().prop_map(Op::AceitarAviso),
+        nome.prop_map(Op::NovaCena),
+        (any::<usize>(), 1..170i32).prop_map(|(i, g)| Op::MudarCena(i, g)),
+        nome.prop_map(Op::NovoDesenho),
+        (any::<usize>(), nome).prop_map(|(i, n)| Op::MudarDesenho(i, n)),
+        Just(Op::InserirERemover),
+        (any::<usize>(), nome).prop_map(|(i, n)| Op::MetaEObjetos(i, n)),
+        any::<usize>().prop_map(Op::FalhaDepoisDeMudancas),
         any::<usize>().prop_map(Op::RemoverMovelCascata),
         any::<usize>().prop_map(Op::RemoverAmbienteCascata),
         Just(Op::RemoverMaterial),
         nome.prop_map(Op::RenomearProjeto),
-        (any::<usize>(), prop::collection::vec(-100..100i32, 1..6))
-            .prop_map(|(i, xs)| Op::Arrastar(i, xs)),
+        (
+            any::<usize>(),
+            prop::collection::vec(-100..100i32, 1..6),
+            any::<bool>()
+        )
+            .prop_map(|(i, xs, nulo)| Op::Arrastar(i, xs, nulo)),
+        Just(Op::Desfazer),
     ]
 }
 
@@ -59,42 +92,97 @@ fn nova_chapa(movel: Id<Movel>, decimos: i32) -> Chapa {
     c
 }
 
-/// Executa a operação; devolve `false` se ela foi recusada ou não mudou nada.
-fn executar(p: &mut Projeto, h: &mut Historico, op: &Op) -> bool {
-    if let Op::Arrastar(i, xs) = op {
-        let Some(m) = escolher(p.moveis(), *i) else {
-            return false;
-        };
-        for (k, x) in xs.iter().enumerate() {
-            let ((), r) = p
-                .transacao("arrastar", |tx| {
-                    tx.alterar(m, |m| {
-                        m.posicao = Transformacao::translacao(f64::from(*x), 0.0, 0.0);
-                    })
-                })
-                .unwrap();
-            if k == 0 {
-                h.registrar(r);
-            } else {
-                h.fundir_com_ultimo(r);
-            }
+/// Executa uma transação e confere o registro: aplicado a uma cópia do estado anterior dá o
+/// estado posterior, o inverso volta ao anterior, e o registro volta igual do JSON. Em caso
+/// de recusa, confere que nada mudou.
+fn transacionar(
+    p: &mut Projeto,
+    nome: &str,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<(), Erro>,
+) -> Option<Registro> {
+    let antes = p.clone();
+    let antes_json = json(p);
+    match p.transacao(nome, f) {
+        Ok(((), r)) => {
+            let mut copia = antes.clone();
+            copia
+                .aplicar(&r)
+                .expect("o registro se aplica ao estado anterior");
+            assert_eq!(&copia, p, "aplicar o registro dá o estado posterior");
+            copia
+                .aplicar(&r.inverso())
+                .expect("o inverso se aplica ao estado posterior");
+            assert_eq!(copia, antes, "o inverso volta ao estado anterior");
+            let texto = serde_json::to_string(&r).expect("registro em JSON");
+            let lido: Registro = serde_json::from_str(&texto).expect("registro do JSON");
+            assert_eq!(lido, r, "ida e volta do registro em JSON");
+            p.validar().expect("projeto válido depois da transação");
+            Some(r)
         }
-        return true;
+        Err(_) => {
+            assert_eq!(json(p), antes_json, "recusa não muda nada");
+            None
+        }
     }
-    let resultado = match op {
-        Op::NovoAmbiente(nome) => p.transacao("novo ambiente", |tx| {
+}
+
+/// Executa a operação e registra no histórico. Devolve o nome do passo novo, se a operação
+/// mudou alguma coisa.
+fn executar(p: &mut Projeto, h: &mut Historico, op: &Op) -> Option<String> {
+    let registrar = |h: &mut Historico, r: Option<Registro>| {
+        let r = r?;
+        let nome = r.nome.clone();
+        let mudou = !r.e_vazio();
+        h.registrar(r);
+        mudou.then_some(nome)
+    };
+    match op {
+        Op::Arrastar(i, xs, primeiro_nulo) => {
+            let m = escolher(p.moveis(), *i)?;
+            let inicio = p.obter(m)?.posicao;
+            h.iniciar_grupo("arrastar");
+            let mut posicoes: Vec<Transformacao> = Vec::new();
+            if *primeiro_nulo {
+                posicoes.push(inicio);
+            }
+            posicoes.extend(
+                xs.iter()
+                    .map(|x| Transformacao::translacao(f64::from(*x), 0.0, 0.0)),
+            );
+            let fim = posicoes.last().copied();
+            for pos in posicoes {
+                let r = transacionar(p, "mover", |tx| tx.alterar(m, |m| m.posicao = pos))
+                    .expect("mover não é recusado");
+                h.registrar_no_grupo(r).expect("o arrasto é contínuo");
+            }
+            h.encerrar_grupo();
+            (fim != Some(inicio)).then(|| "arrastar".to_owned())
+        }
+        Op::Desfazer => {
+            h.desfazer(p).expect("desfazer confere");
+            None
+        }
+        _ => {
+            let r = executar_transacao(p, op);
+            registrar(h, r)
+        }
+    }
+}
+
+fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
+    match op {
+        Op::NovoAmbiente(nome) => transacionar(p, "novo ambiente", |tx| {
             tx.inserir(Ambiente {
                 nome: nome.clone(),
                 pe_direito: 2600.0,
                 ordem: 0,
+                etiquetas: vec![],
             });
             Ok(())
         }),
         Op::NovoMovel(i) => {
-            let Some(a) = escolher(p.ambientes(), *i) else {
-                return false;
-            };
-            p.transacao("novo móvel", |tx| {
+            let a = escolher(p.ambientes(), *i)?;
+            transacionar(p, "novo móvel", |tx| {
                 let mut m = movel();
                 m.ambiente = a;
                 m.encostado_em = None;
@@ -104,79 +192,186 @@ fn executar(p: &mut Projeto, h: &mut Historico, op: &Op) -> bool {
             })
         }
         Op::RenomearMovel(i, nome) => {
-            let Some(m) = escolher(p.moveis(), *i) else {
-                return false;
-            };
-            p.transacao("renomear", |tx| tx.alterar(m, |m| m.nome = nome.clone()))
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "renomear", |tx| tx.alterar(m, |m| m.nome = nome.clone()))
         }
         Op::MoverMovel(i, x) => {
-            let Some(m) = escolher(p.moveis(), *i) else {
-                return false;
-            };
-            p.transacao("mover", |tx| {
-                tx.alterar(m, |m| {
-                    m.posicao = Transformacao::rotacao_z(f64::from(*x));
-                })
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "mover", |tx| {
+                tx.alterar(m, |m| m.posicao = Transformacao::rotacao_z(f64::from(*x)))
             })
         }
         Op::NovaChapa(i, d) => {
-            let Some(m) = escolher(p.moveis(), *i) else {
-                return false;
-            };
-            p.transacao("nova chapa", |tx| {
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "nova chapa", |tx| {
                 tx.inserir(nova_chapa(m, *d));
                 Ok(())
             })
         }
         Op::MudarChapa(i, d) => {
-            let Some(c) = escolher(p.chapas(), *i) else {
-                return false;
-            };
-            p.transacao("medida", |tx| {
+            let c = escolher(p.chapas(), *i)?;
+            transacionar(p, "medida", |tx| {
                 tx.alterar(c, |c| c.largura = Medida::de_decimos(*d))
             })
         }
         Op::RemoverChapa(i) => {
-            let Some(c) = escolher(p.chapas(), *i) else {
-                return false;
-            };
-            p.transacao("remover chapa", |tx| tx.remover(c).map(drop))
+            let c = escolher(p.chapas(), *i)?;
+            transacionar(p, "remover chapa", |tx| tx.remover(c).map(drop))
+        }
+        Op::RemoverChapaCascata(i) => {
+            let c = escolher(p.chapas(), *i)?;
+            transacionar(p, "remover chapa e dependentes", |tx| {
+                tx.remover_chapa_em_cascata(c)
+            })
+        }
+        Op::NovaFerragem(i, d) => {
+            let c = escolher(p.chapas(), *i)?;
+            let movel = p.obter(c)?.movel;
+            transacionar(p, "nova ferragem", |tx| {
+                let mut f = dobradica_aplicada();
+                f.movel = movel;
+                f.origem = Origem::Manual;
+                f.chapas = vec![c];
+                f.posicao = Medida::de_decimos(*d);
+                let fid = tx.inserir(f);
+                tx.alterar(c, |c| {
+                    c.usinagens.push(Usinagem::Furo {
+                        face: Face::Principal,
+                        x: Medida::de_decimos(*d),
+                        y: mm(37.0),
+                        diametro: mm(5.0),
+                        profundidade: mm(10.0),
+                        passante: false,
+                        escareado: false,
+                        origem: OrigemUsinagem::Ferragem(fid),
+                    })
+                })
+            })
+        }
+        Op::RemoverFerragemCascata(i) => {
+            let f = escolher(p.ferragens(), *i)?;
+            transacionar(p, "remover ferragem", |tx| {
+                tx.remover_ferragem_em_cascata(f)
+            })
+        }
+        Op::NovoAjuste(i, nota) => {
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "ajuste", |tx| {
+                tx.alterar(m, |m| {
+                    m.ajustes.push(Ajuste {
+                        alvo: Alvo::Chapa(chave_porta()),
+                        mudanca: Mudanca::Nota(nota.clone()),
+                    })
+                })
+            })
+        }
+        Op::MudarReceita(i, d) => {
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "mudar receita", |tx| {
+                tx.alterar(m, |m| {
+                    if let Some(r) = &mut m.receita {
+                        r.caixa.largura = Medida::de_decimos(*d);
+                        r.padrao.folgas.entre_portas = Medida::de_decimos(*d % 50);
+                    }
+                })
+            })
+        }
+        Op::AceitarAviso(i) => {
+            let c = escolher(p.chapas(), *i)?;
+            transacionar(p, "ciente", |tx| {
+                tx.inserir(AvisoAceito {
+                    codigo: "FURO_PERTO_DA_BORDA".into(),
+                    objetos: vec![RefObjeto::Chapa(c)],
+                    impressao: 42,
+                });
+                Ok(())
+            })
+        }
+        Op::NovaCena(nome) => transacionar(p, "nova cena", |tx| {
+            let mut c = cena();
+            c.nome = nome.clone();
+            c.ambiente = None;
+            tx.inserir(c);
+            Ok(())
+        }),
+        Op::MudarCena(i, graus) => {
+            let c = escolher(p.cenas(), *i)?;
+            transacionar(p, "câmera", |tx| {
+                tx.alterar(c, |c| {
+                    c.camera.projecao = Projecao::Perspectiva {
+                        campo_de_visao: f64::from(*graus) / 3.0,
+                    }
+                })
+            })
+        }
+        Op::NovoDesenho(nome) => transacionar(p, "novo desenho", |tx| {
+            tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: nome.clone(),
+                conteudo: String::new(),
+            });
+            Ok(())
+        }),
+        Op::MudarDesenho(i, conteudo) => {
+            let d = escolher(p.desenhos(), *i)?;
+            transacionar(p, "desenhar", |tx| {
+                tx.alterar(d, |d| d.conteudo = conteudo.clone())
+            })
+        }
+        Op::InserirERemover => transacionar(p, "inserir e remover", |tx| {
+            let e = tx.inserir(etiqueta());
+            tx.alterar(e, |e| e.visivel = false)?;
+            tx.remover(e).map(drop)
+        }),
+        Op::MetaEObjetos(i, nome) => {
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "renomear tudo", |tx| {
+                tx.alterar_meta(|meta| meta.nome = nome.clone());
+                tx.alterar(m, |m| m.nome = nome.clone())?;
+                tx.inserir(etiqueta());
+                Ok(())
+            })
+        }
+        Op::FalhaDepoisDeMudancas(i) => {
+            let m = escolher(p.moveis(), *i);
+            transacionar(p, "falha", |tx| {
+                tx.alterar_meta(|meta| meta.nome = "não fica".into());
+                tx.inserir(etiqueta());
+                if let Some(m) = m {
+                    tx.remover_movel_em_cascata(m)?;
+                }
+                tx.inserir(ambiente());
+                Err(Erro::Recusado("cancelado no meio".into()))
+            })
         }
         Op::RemoverMovelCascata(i) => {
-            let Some(m) = escolher(p.moveis(), *i) else {
-                return false;
-            };
-            p.transacao("remover móvel", |tx| tx.remover_movel_em_cascata(m))
+            let m = escolher(p.moveis(), *i)?;
+            transacionar(p, "remover móvel", |tx| tx.remover_movel_em_cascata(m))
         }
         Op::RemoverAmbienteCascata(i) => {
-            let Some(a) = escolher(p.ambientes(), *i) else {
-                return false;
-            };
-            p.transacao("remover ambiente", |tx| tx.remover_ambiente_em_cascata(a))
+            let a = escolher(p.ambientes(), *i)?;
+            transacionar(p, "remover ambiente", |tx| {
+                tx.remover_ambiente_em_cascata(a)
+            })
         }
         // Quase sempre recusado (o material é usado): não pode mudar nada.
-        Op::RemoverMaterial => p.transacao("remover material", |tx| {
+        Op::RemoverMaterial => transacionar(p, "remover material", |tx| {
             tx.remover(id::<Material>(MDF15)).map(drop)
         }),
-        Op::RenomearProjeto(nome) => p.transacao("renomear projeto", |tx| {
+        Op::RenomearProjeto(nome) => transacionar(p, "renomear projeto", |tx| {
             tx.alterar_meta(|m| m.nome = nome.clone());
             Ok(())
         }),
-        Op::Arrastar(..) => unreachable!(),
-    };
-    match resultado {
-        Ok(((), r)) => {
-            let vazio = r.e_vazio();
-            h.registrar(r);
-            !vazio
-        }
-        Err(_) => false,
+        Op::Arrastar(..) | Op::Desfazer => None,
     }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    /// Sequência aleatória de ações: cada transação confere o registro (aplicar, inverso,
+    /// JSON); cada ação que muda algo vira exatamente um passo com o nome dela; desfazer tudo
+    /// volta ao início e refazer tudo volta ao fim.
     #[test]
     fn desfazer_tudo_volta_ao_inicio_e_refazer_tudo_volta_ao_fim(
         ops in prop::collection::vec(op(), 1..60)
@@ -185,11 +380,24 @@ proptest! {
         let mut p = inicial.clone();
         let mut h = Historico::novo(10_000);
         for op in &ops {
+            let passos = h.passos_desfazer();
             let antes = json(&p);
-            let registrou = executar(&mut p, &mut h, op);
-            if !registrou {
-                // Operação recusada ou sem efeito não muda nada.
-                prop_assert_eq!(json(&p), antes);
+            let passo = executar(&mut p, &mut h, op);
+            match (&passo, op) {
+                (Some(nome), _) => {
+                    // Um passo por ação, com o nome da ação.
+                    prop_assert_eq!(h.passos_desfazer(), passos + 1, "{:?}", op);
+                    prop_assert_eq!(h.proximo_desfazer(), Some(nome.as_str()));
+                    prop_assert!(!h.pode_refazer());
+                }
+                (None, Op::Desfazer) => {
+                    prop_assert_eq!(h.passos_desfazer(), passos.saturating_sub(1));
+                }
+                (None, _) => {
+                    // Ação recusada ou sem efeito: nada muda, nem o histórico.
+                    prop_assert_eq!(json(&p), antes, "{:?}", op);
+                    prop_assert_eq!(h.passos_desfazer(), passos, "{:?}", op);
+                }
             }
             p.validar().unwrap();
         }
@@ -205,7 +413,9 @@ proptest! {
         prop_assert_eq!(json(&p), json(&inicial));
         prop_assert_eq!(&p, &inicial);
 
-        while h.refazer(&mut p).unwrap().is_some() {}
+        for _ in 0..passos {
+            prop_assert!(h.refazer(&mut p).unwrap().is_some());
+        }
         prop_assert_eq!(json(&p), json(&fim));
         prop_assert_eq!(&p, &fim);
     }
@@ -248,6 +458,29 @@ fn limite_do_historico() {
 }
 
 #[test]
+fn refazer_respeita_o_limite() {
+    let mut p = Projeto::novo("0");
+    let mut h = Historico::novo(3);
+    for i in 1..=3 {
+        h.registrar(renomear(&mut p, &i.to_string()));
+    }
+    for _ in 0..3 {
+        h.desfazer(&mut p).unwrap();
+    }
+    // Baixa o limite com os passos na pilha de refazer, e refaz tudo.
+    h.definir_limite(2);
+    for _ in 0..3 {
+        h.refazer(&mut p).unwrap();
+    }
+    assert_eq!(p.meta().nome, "3");
+    assert_eq!(h.passos_desfazer(), 2, "refazer não passa do limite");
+    h.desfazer(&mut p).unwrap();
+    h.desfazer(&mut p).unwrap();
+    assert_eq!(h.desfazer(&mut p).unwrap(), None);
+    assert_eq!(p.meta().nome, "1");
+}
+
+#[test]
 fn registrar_limpa_refazer_e_vazio_e_ignorado() {
     let mut p = Projeto::novo("0");
     let mut h = Historico::default();
@@ -276,9 +509,27 @@ fn desfazer_que_nao_confere_nao_muda_nada() {
     renomear(&mut p, "fora");
     let antes = p.clone();
     let erro = h.desfazer(&mut p).unwrap_err();
-    assert!(matches!(erro, Erro::RegistroNaoConfere { .. }));
+    assert_eq!(
+        erro,
+        Erro::RegistroNaoConfere {
+            objeto: IdQualquer::meta()
+        }
+    );
     assert_eq!(p, antes);
     assert_eq!(h.passos_desfazer(), 1);
+}
+
+/// Arrasta o móvel pelas posições dadas, num grupo.
+fn arrastar(p: &mut Projeto, h: &mut Historico, posicoes: &[Transformacao]) {
+    let m = id::<Movel>(BALCAO);
+    h.iniciar_grupo("arrastar");
+    for pos in posicoes {
+        let ((), r) = p
+            .transacao("mover", |tx| tx.alterar(m, |m| m.posicao = *pos))
+            .unwrap();
+        h.registrar_no_grupo(r).unwrap();
+    }
+    h.encerrar_grupo();
 }
 
 #[test]
@@ -288,20 +539,10 @@ fn arrastar_e_um_passo_so() {
     h.registrar(renomear(&mut p, "antes do arrasto"));
     let depois_do_nome = p.clone();
     let m = id::<Movel>(BALCAO);
-    for x in 0..100 {
-        let ((), r) = p
-            .transacao("arrastar", |tx| {
-                tx.alterar(m, |m| {
-                    m.posicao = Transformacao::translacao(f64::from(x), 0.0, 0.0);
-                })
-            })
-            .unwrap();
-        if x == 0 {
-            h.registrar(r);
-        } else {
-            h.fundir_com_ultimo(r);
-        }
-    }
+    let posicoes: Vec<_> = (0..100)
+        .map(|x| Transformacao::translacao(f64::from(x), 0.0, 0.0))
+        .collect();
+    arrastar(&mut p, &mut h, &posicoes);
     assert_eq!(h.passos_desfazer(), 2);
     assert_eq!(h.proximo_desfazer(), Some("arrastar"));
     h.desfazer(&mut p).unwrap();
@@ -311,18 +552,137 @@ fn arrastar_e_um_passo_so() {
         p.obter(m).unwrap().posicao,
         Transformacao::translacao(99.0, 0.0, 0.0)
     );
+}
 
-    // Fundir sem passo anterior registra; fundir que anula remove o passo.
+#[test]
+fn arrasto_com_primeiro_movimento_nulo_e_passo_proprio() {
+    // Prova da revisão: com o primeiro movimento sem mudança, o arrasto era fundido no
+    // passo anterior.
+    let mut p = exemplo();
     let mut h = Historico::default();
-    let r1 = renomear(&mut p, "a");
-    let r2 = renomear(&mut p, "antes do arrasto");
-    let r_volta = renomear(&mut p, "a");
-    let r_ida = renomear(&mut p, "antes do arrasto");
-    h.fundir_com_ultimo(r1);
+    h.registrar(renomear(&mut p, "Casa"));
+    let depois_do_nome = p.clone();
+    let pos0 = p.obter(id::<Movel>(BALCAO)).unwrap().posicao;
+    arrastar(
+        &mut p,
+        &mut h,
+        &[
+            pos0,
+            pos0.com_translacao(10.0, 0.0, 0.0),
+            pos0.com_translacao(20.0, 0.0, 0.0),
+        ],
+    );
+    assert_eq!(h.passos_desfazer(), 2, "o arrasto virou passo próprio");
+    assert_eq!(h.proximo_desfazer(), Some("arrastar"));
+    h.desfazer(&mut p).unwrap();
+    assert_eq!(p, depois_do_nome, "desfazer o arrasto não desfaz o nome");
+    assert_eq!(h.proximo_desfazer(), Some("renomear"));
+}
+
+#[test]
+fn arrasto_logo_depois_de_desfazer_e_passo_proprio() {
+    let mut p = exemplo();
+    let mut h = Historico::default();
+    h.registrar(renomear(&mut p, "A"));
+    h.registrar(renomear(&mut p, "B"));
+    h.desfazer(&mut p).unwrap();
+    let so_a = p.clone();
+    assert!(h.pode_refazer());
+    arrastar(
+        &mut p,
+        &mut h,
+        &[
+            Transformacao::translacao(5.0, 0.0, 0.0),
+            Transformacao::translacao(6.0, 0.0, 0.0),
+        ],
+    );
+    assert!(!h.pode_refazer(), "o arrasto limpa o refazer");
+    assert_eq!(h.passos_desfazer(), 2);
+    h.desfazer(&mut p).unwrap();
+    assert_eq!(p, so_a);
+    assert_eq!(p.meta().nome, "A");
+}
+
+#[test]
+fn grupo_sem_mudanca_nao_vira_passo_e_ida_e_volta_some() {
+    let mut p = exemplo();
+    let mut h = Historico::default();
+    h.registrar(renomear(&mut p, "A"));
+    let pos0 = p.obter(id::<Movel>(BALCAO)).unwrap().posicao;
+    // Vai e volta ao mesmo lugar.
+    arrastar(&mut p, &mut h, &[pos0.com_translacao(10.0, 0.0, 0.0), pos0]);
     assert_eq!(h.passos_desfazer(), 1);
-    h.fundir_com_ultimo(r2);
-    assert_eq!(h.passos_desfazer(), 0);
-    h.registrar(r_volta);
-    h.fundir_com_ultimo(r_ida);
-    assert_eq!(h.passos_desfazer(), 0);
+    assert_eq!(h.proximo_desfazer(), Some("renomear"));
+    // Grupo vazio.
+    h.iniciar_grupo("nada");
+    h.registrar_no_grupo(Registro::vazio("x")).unwrap();
+    h.encerrar_grupo();
+    assert_eq!(h.passos_desfazer(), 1);
+}
+
+#[test]
+fn grupo_aberto_conta_como_passo_e_desfazer_encerra() {
+    let mut p = exemplo();
+    let mut h = Historico::default();
+    h.iniciar_grupo("arrastar");
+    assert_eq!(h.grupo_aberto(), Some("arrastar"));
+    assert!(!h.pode_desfazer(), "grupo ainda vazio");
+    let ((), r) = p
+        .transacao("mover", |tx| {
+            tx.alterar(id::<Movel>(BALCAO), |m| {
+                m.posicao = Transformacao::translacao(1.0, 0.0, 0.0)
+            })
+        })
+        .unwrap();
+    h.registrar_no_grupo(r).unwrap();
+    assert_eq!(h.passos_desfazer(), 1);
+    assert_eq!(h.proximo_desfazer(), Some("arrastar"));
+    assert_eq!(h.desfazer(&mut p).unwrap().as_deref(), Some("arrastar"));
+    assert_eq!(h.grupo_aberto(), None);
+    assert_eq!(p, exemplo());
+}
+
+#[test]
+fn registro_que_nao_continua_o_grupo_e_recusado() {
+    let mut p = exemplo();
+    let mut h = Historico::default();
+    h.iniciar_grupo("arrastar");
+    let ((), r1) = p
+        .transacao("mover", |tx| {
+            tx.alterar(id::<Movel>(BALCAO), |m| m.nome = "1".into())
+        })
+        .unwrap();
+    h.registrar_no_grupo(r1).unwrap();
+    // Outra transação muda o mesmo objeto por fora do grupo.
+    renomear_movel(&mut p, "fora");
+    let ((), r3) = p
+        .transacao("mover", |tx| {
+            tx.alterar(id::<Movel>(BALCAO), |m| m.nome = "3".into())
+        })
+        .unwrap();
+    let erro = h.registrar_no_grupo(r3).unwrap_err();
+    assert_eq!(
+        erro,
+        Erro::RegistrosDesconexos {
+            objeto: IdQualquer::de(id::<Movel>(BALCAO))
+        }
+    );
+    assert_eq!(h.grupo_aberto(), Some("arrastar"));
+    assert_eq!(h.passos_desfazer(), 1);
+}
+
+fn renomear_movel(p: &mut Projeto, nome: &str) {
+    p.transacao("renomear móvel", |tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| m.nome = nome.into())
+    })
+    .unwrap();
+}
+
+#[test]
+fn registrar_no_grupo_sem_grupo_registra_passo() {
+    let mut p = Projeto::novo("0");
+    let mut h = Historico::default();
+    h.registrar_no_grupo(renomear(&mut p, "1")).unwrap();
+    assert_eq!(h.passos_desfazer(), 1);
+    assert_eq!(h.grupo_aberto(), None);
 }

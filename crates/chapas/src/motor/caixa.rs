@@ -6,10 +6,10 @@
 //!   largura da receita) entre as laterais, em cima; sem tampo, nada.
 //! - Fundo em rasgo: centrado no rasgo (largura = espessura do fundo + folga, a `recuo` da
 //!   traseira), cresce para entrar no rasgo das laterais, da base e do tampo (ou da travessa
-//!   traseira) a profundidade do rasgo menos [`FOLGA_FUNDO_NO_RASGO`]. Sem tampo, o fundo vai
+//!   traseira) a profundidade do rasgo menos a `folga_profundidade` do rasgo (padrão). Sem tampo, o fundo vai
 //!   até o topo das laterais. Fundo sobreposto: atrás de tudo, do tamanho da caixa, e as peças
 //!   da caixa ficam mais rasas na espessura do fundo.
-//! - Rodapé: com pés, rodapé de encaixe a [`RECUO_RODAPE_PES`] da frente; com rodapé
+//! - Rodapé: com pés, rodapé de encaixe a `recuo_rodape` (dos pés) da frente; com rodapé
 //!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes.
 //! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
 //!   fica fora do MVP e não é gerado.
@@ -17,8 +17,8 @@
 use modelo::{Base, Chave, Fundo, Medida, Papel, Tampo};
 
 use crate::geometria::{Aabb, Direcao, Eixo};
-use crate::medidas::mm;
-use crate::motor::construcao::{Construcao, FOLGA_FUNDO_NO_RASGO, Fita, RECUO_RODAPE_PES};
+use crate::medidas::{arredondar, mm};
+use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{Limite, VaoGeo};
 use crate::motor::orientacoes as ori;
@@ -154,8 +154,12 @@ impl Construcao<'_> {
         let mat = r.caixa.material_fundo;
         let (l, e) = (m.l, m.e);
         let caixa = match r.padrao.fundo {
-            Fundo::Rasgo { profundidade, .. } => {
-                let entra = (profundidade - FOLGA_FUNDO_NO_RASGO).max(mm(0));
+            Fundo::Rasgo {
+                profundidade,
+                folga_profundidade,
+                ..
+            } => {
+                let entra = (profundidade - arredondar(folga_profundidade)).max(mm(0));
                 let y = (m.yf, m.yf + m.ef);
                 let topo = match r.caixa.tampo {
                     Tampo::Inteiro => z1 - e + entra,
@@ -202,8 +206,8 @@ impl Construcao<'_> {
         let r = self.receita;
         let m = self.m;
         let recuo = match r.caixa.base {
-            Base::Pes { .. } => RECUO_RODAPE_PES,
-            Base::Rodape { recuo, .. } => crate::medidas::arredondar(recuo),
+            Base::Pes { recuo_rodape, .. } => arredondar(recuo_rodape),
+            Base::Rodape { recuo, .. } => arredondar(recuo),
             Base::Chao | Base::Suspenso => return,
         };
         if m.zb <= mm(0) {

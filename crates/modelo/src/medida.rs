@@ -15,8 +15,8 @@ pub const UM_POR_MM: i32 = 1000;
 /// Duas peças de 716,5 mm são iguais de verdade, e a lista de corte agrupa peças iguais sem
 /// tolerância. A faixa de um `i32` vai de cerca de −2147 m a +2147 m.
 ///
-/// - **No JSON** a medida é gravada em milímetros com casas decimais (`716.5`), para o
-///   Marcenaria App ler sem conversão. Ao ler, o valor é arredondado para o micrômetro mais
+/// - **No JSON** a medida é gravada em milímetros com casas decimais (`716.5`), para
+///   sistemas externos lerem sem conversão. Ao ler, o valor é arredondado para o micrômetro mais
 ///   próximo; número não finito ou fora da faixa é recusado.
 /// - **Aritmética saturante.** `+`, `-`, `*` e a negação saturam nos limites do `i32` em vez
 ///   de estourar (nenhum `panic` em modo de depuração). Medidas reais ficam muito longe desses

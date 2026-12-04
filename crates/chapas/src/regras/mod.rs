@@ -32,24 +32,12 @@ use std::fmt;
 use modelo::{Medida, OrigemUsinagem, RegraFuracao, Usinagem};
 
 use crate::geometria::{ChapaNoEspaco, Eixo};
-use crate::medidas::{dmm, mm};
+use crate::medidas::mm;
 
 pub use juncao::{JuncaoBordaFace, juncao_borda_face};
 
 /// Passo do Sistema 32: o deslize do desvio de colisão.
 pub const PASSO_SISTEMA_32: Medida = mm(32);
-
-/// Altura da linha de furos da corrediça acima da borda de baixo da lateral da gaveta
-/// (proposta do programador: 22,5 mm, o meio de uma corrediça de 45 mm).
-pub const ALTURA_LINHA_CORREDICA: Medida = dmm(225);
-
-/// Os furos da corrediça ficam a cada 4 passos (128 mm) a partir do primeiro (proposta do
-/// programador; a ficha técnica de cada corrediça pode pedir outro espaçamento).
-pub const PASSOS_ENTRE_FUROS_CORREDICA: i32 = 4;
-
-/// O furo do suporte fica 3 mm abaixo da face de baixo da prateleira (proposta do
-/// programador: o pino de 5 mm encosta na prateleira).
-pub const QUEDA_SUPORTE: Medida = mm(3);
 
 /// Resultado de uma regra: as usinagens de cada chapa (índice na lista de chapas recebida) e
 /// o eixo do móvel ao longo do qual corre a `posicao` (para o ajuste "deslocar").

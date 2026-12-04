@@ -109,13 +109,28 @@ impl Registro {
     /// movimentos de um arrasto). Para cada objeto fica o "antes" mais antigo e o "depois"
     /// mais novo; alteração que volta ao estado original some. O nome continua o deste
     /// registro.
-    pub fn fundir(&mut self, seguinte: Registro) {
-        let mut posicoes: HashMap<ChaveObjeto, usize> = self
-            .alteracoes
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (chave_de(a), i))
-            .collect();
+    ///
+    /// Confere a continuidade: para cada objeto que os dois registros alteram, o "antes" do
+    /// seguinte precisa ser o "depois" deste. Se não for, devolve
+    /// [`Erro::RegistrosDesconexos`] e este registro fica como estava.
+    pub fn fundir(&mut self, seguinte: Registro) -> Result<(), Erro> {
+        let mut posicoes: HashMap<ChaveObjeto, usize> = HashMap::new();
+        for (i, a) in self.alteracoes.iter().enumerate() {
+            // Com entrada repetida (registro montado à mão), vale a última: é ela que tem o
+            // estado mais novo do objeto.
+            posicoes.insert(chave_de(a), i);
+        }
+        for alteracao in &seguinte.alteracoes {
+            if let Some(atual) = posicoes
+                .get(&chave_de(alteracao))
+                .and_then(|&i| self.alteracoes.get(i))
+                && !atual.continua_em(alteracao)
+            {
+                return Err(Erro::RegistrosDesconexos {
+                    objeto: alteracao.objeto(),
+                });
+            }
+        }
         for alteracao in seguinte.alteracoes {
             let chave = chave_de(&alteracao);
             match posicoes.get(&chave) {
@@ -133,5 +148,6 @@ impl Registro {
             }
         }
         self.alteracoes.retain(|a| !a.e_nula());
+        Ok(())
     }
 }

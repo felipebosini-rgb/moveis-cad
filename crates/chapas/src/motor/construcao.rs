@@ -10,19 +10,11 @@ use modelo::{
 
 use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Orientacao};
-use crate::medidas::{arredondar, metade, mm};
+use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::VaoGeo;
 use crate::pendencia::{CodigoPendencia, Pendencia};
-
-/// O fundo entra no rasgo a profundidade do rasgo menos esta folga, para não bater no fundo
-/// do rasgo (proposta do programador: 1 mm).
-pub const FOLGA_FUNDO_NO_RASGO: Medida = mm(1);
-
-/// Recuo do rodapé de encaixe dos pés a partir da frente da caixa (proposta do programador:
-/// 50 mm). A altura do rodapé é a altura dos pés e a largura é a da caixa.
-pub const RECUO_RODAPE_PES: Medida = mm(50);
 
 /// Chapa gerada e o que o motor precisa lembrar dela.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,7 +100,7 @@ impl Medidas {
         let efr = espessura(c, "caixa.material_frente", cx.material_frente)?;
         let p = arredondar(cx.profundidade);
         let zb = match cx.base {
-            Base::Pes { altura } | Base::Rodape { altura, .. } => arredondar(altura),
+            Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(altura),
             Base::Chao | Base::Suspenso => Medida::ZERO,
         };
         let (pc, yf) = match r.padrao.fundo {
@@ -258,8 +250,8 @@ fn coletar_gaveteiros(v: &Vao, saida: &mut BTreeSet<u32>) {
             }
         }
         Conteudo::Dividido { partes, .. } => {
-            for (_, filho) in partes {
-                coletar_gaveteiros(filho, saida);
+            for parte in partes {
+                coletar_gaveteiros(&parte.vao, saida);
             }
         }
     }

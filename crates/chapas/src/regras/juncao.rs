@@ -149,6 +149,15 @@ pub(crate) fn furo(
         diametro,
         profundidade,
         passante,
+        escareado: false,
         origem,
     }
+}
+
+/// O mesmo furo, com a marca de escareado dada (a usinagem que não é furo fica igual).
+pub(crate) fn com_escareado(mut u: Usinagem, valor: bool) -> Usinagem {
+    if let Usinagem::Furo { escareado, .. } = &mut u {
+        *escareado = valor;
+    }
+    u
 }

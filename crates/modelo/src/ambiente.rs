@@ -7,15 +7,16 @@ use crate::geometria::PontoPlanta;
 use crate::id::Id;
 use crate::receita::LadoPorta;
 
-/// Ambiente da obra (cozinha, quarto...). O nome é a etiqueta que o Marcenaria App usa para
-/// ratear o custo.
+/// Ambiente da obra (cozinha, quarto...). O nome é também o rótulo que sistemas externos de
+/// orçamento (por exemplo o Marcenaria App) usam para ratear o custo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ambiente {
     pub nome: String,
-    /// Pé-direito em mm.
+    /// Pé-direito em mm (não negativo).
     pub pe_direito: f64,
     /// Ordem de exibição.
     pub ordem: u32,
+    pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
 /// De que lado do eixo fica a espessura da parede, olhando do início para o fim.
@@ -30,7 +31,7 @@ pub enum LadoReferencia {
     Direito,
 }
 
-/// Parede de um ambiente: eixo de dois pontos na planta.
+/// Parede de um ambiente: eixo de dois pontos na planta. Espessura e altura não negativas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parede {
     pub ambiente: Id<Ambiente>,
@@ -60,7 +61,7 @@ pub struct SentidoAbertura {
     pub abre_para_referencia: bool,
 }
 
-/// Porta, janela ou vão numa parede.
+/// Porta, janela ou vão numa parede. Posição e medidas não negativas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Abertura {
     pub parede: Id<Parede>,

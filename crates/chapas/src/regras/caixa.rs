@@ -4,7 +4,7 @@ use modelo::{Medida, OrigemUsinagem, RegraCavilha, RegraMinifix, RegraParafusoMo
 
 use crate::geometria::ChapaNoEspaco;
 use crate::medidas::meio;
-use crate::regras::juncao::{face_para, furo, juncao_borda_face, plano, ponto};
+use crate::regras::juncao::{com_escareado, face_para, furo, juncao_borda_face, plano, ponto};
 use crate::regras::{Calculo, ErroRegra};
 
 /// Ponto da junção na posição dada, no plano de contato e no eixo da chapa que chega.
@@ -117,8 +117,8 @@ pub(crate) fn cavilha(
     })
 }
 
-/// Parafuso de montagem: passante na face de A, guia na borda de B. O escareado é acabamento
-/// da broca e não vira usinagem separada.
+/// Parafuso de montagem: passante na face de A, guia na borda de B. O escareado não vira
+/// usinagem separada: vai marcado no furo passante (`escareado` da regra), para a máquina.
 pub(crate) fn parafuso(
     r: &RegraParafusoMontagem,
     a: &ChapaNoEspaco,
@@ -131,14 +131,17 @@ pub(crate) fn parafuso(
         usinagens: vec![
             (
                 0,
-                furo(
-                    a,
-                    j.normal,
-                    p,
-                    r.diametro_passante,
-                    a.dimensoes.espessura,
-                    true,
-                    origem,
+                com_escareado(
+                    furo(
+                        a,
+                        j.normal,
+                        p,
+                        r.diametro_passante,
+                        a.dimensoes.espessura,
+                        true,
+                        origem,
+                    ),
+                    r.escareado,
                 ),
             ),
             (

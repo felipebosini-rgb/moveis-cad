@@ -1,5 +1,7 @@
 //! O projeto: dados gerais e todas as tabelas.
 
+use std::collections::BTreeMap;
+
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -26,8 +28,11 @@ pub const VERSAO_FORMATO: u32 = 1;
 pub struct Meta {
     pub nome: String,
     pub cliente: Option<String>,
-    /// Código do projeto no Marcenaria App.
-    pub codigo_marcenaria_app: Option<String>,
+    /// Códigos do projeto em sistemas externos (orçamento, ERP, produção), por nome do
+    /// sistema: `{"marcenaria_app": "PRJ-0001"}`. O programa é vendido a várias marcenarias,
+    /// cada uma com os seus sistemas; o nome do sistema é livre (minúsculas sem acento por
+    /// convenção) e nenhum é obrigatório. O mesmo vale para materiais e itens de ferragem.
+    pub codigos_externos: BTreeMap<String, String>,
     /// Precisa ser igual a [`VERSAO_FORMATO`].
     pub versao_formato: u32,
 }
@@ -76,7 +81,7 @@ impl Projeto {
                 meta: Meta {
                     nome: nome.into(),
                     cliente: None,
-                    codigo_marcenaria_app: None,
+                    codigos_externos: BTreeMap::new(),
                     versao_formato: VERSAO_FORMATO,
                 },
                 ambientes: Tabela::default(),
@@ -95,6 +100,13 @@ impl Projeto {
                 avisos_aceitos: Tabela::default(),
             },
         }
+    }
+
+    /// Vista só de leitura do projeto (a mesma que [`Tx::projeto`](crate::Tx::projeto) dá
+    /// dentro de uma transação). Útil para funções que leem o projeto dentro e fora de
+    /// transações.
+    pub fn vista(&self) -> VistaProjeto<'_> {
+        VistaProjeto { dados: &self.dados }
     }
 
     pub fn meta(&self) -> &Meta {
@@ -145,12 +157,12 @@ impl Projeto {
 
     /// A tabela de um tipo, de forma genérica (`projeto.tabela::<Chapa>()`).
     pub fn tabela<T: Objeto>(&self) -> &Tabela<T> {
-        T::tabela(&self.dados)
+        self.vista().tabela()
     }
 
     /// Um objeto de qualquer tabela pelo identificador.
     pub fn obter<T: Objeto>(&self, id: Id<T>) -> Option<&T> {
-        T::tabela(&self.dados).obter(id)
+        self.vista().obter(id)
     }
 
     /// Se o objeto existe, qualquer que seja a tabela.
@@ -160,10 +172,7 @@ impl Projeto {
 
     /// Chapas de um móvel, em ordem de identificador.
     pub fn chapas_do_movel(&self, movel: Id<Movel>) -> impl Iterator<Item = (Id<Chapa>, &Chapa)> {
-        self.dados
-            .chapas
-            .iter()
-            .filter(move |(_, c)| c.movel == movel)
+        self.vista().chapas_do_movel(movel)
     }
 
     /// Ferragens de um móvel, em ordem de identificador.
@@ -171,10 +180,7 @@ impl Projeto {
         &self,
         movel: Id<Movel>,
     ) -> impl Iterator<Item = (Id<FerragemAplicada>, &FerragemAplicada)> {
-        self.dados
-            .ferragens
-            .iter()
-            .filter(move |(_, f)| f.movel == movel)
+        self.vista().ferragens_do_movel(movel)
     }
 
     /// Confere todas as regras de validação. Um `Projeto` construído por este pacote é
@@ -195,6 +201,115 @@ impl Projeto {
             Ok(())
         })
         .map(|((), feito)| feito)
+    }
+}
+
+/// Vista só de leitura do projeto: as tabelas, [`obter`](Self::obter) e as consultas, sem
+/// nenhum caminho para virar um [`Projeto`].
+///
+/// É o que [`Tx::projeto`](crate::Tx::projeto) devolve: dentro de uma transação o projeto
+/// pode estar inválido no meio do caminho, e um `Projeto` existente é sempre válido, então a
+/// vista não pode ser clonada para um `Projeto` nem gravada como projeto. Também se obtém de
+/// um projeto com [`Projeto::vista`]. É `Copy` (só guarda a referência).
+#[derive(Clone, Copy)]
+pub struct VistaProjeto<'a> {
+    dados: &'a Dados,
+}
+
+impl std::fmt::Debug for VistaProjeto<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VistaProjeto")
+            .field("nome", &self.dados.meta.nome)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> VistaProjeto<'a> {
+    pub(crate) fn de(dados: &'a Dados) -> Self {
+        VistaProjeto { dados }
+    }
+
+    pub fn meta(self) -> &'a Meta {
+        &self.dados.meta
+    }
+    pub fn ambientes(self) -> &'a Tabela<Ambiente> {
+        &self.dados.ambientes
+    }
+    pub fn paredes(self) -> &'a Tabela<Parede> {
+        &self.dados.paredes
+    }
+    pub fn aberturas(self) -> &'a Tabela<Abertura> {
+        &self.dados.aberturas
+    }
+    pub fn moveis(self) -> &'a Tabela<Movel> {
+        &self.dados.moveis
+    }
+    pub fn chapas(self) -> &'a Tabela<Chapa> {
+        &self.dados.chapas
+    }
+    pub fn ferragens(self) -> &'a Tabela<FerragemAplicada> {
+        &self.dados.ferragens
+    }
+    pub fn malhas(self) -> &'a Tabela<ObjetoMalha> {
+        &self.dados.malhas
+    }
+    pub fn materiais(self) -> &'a Tabela<Material> {
+        &self.dados.materiais
+    }
+    pub fn itens_ferragem(self) -> &'a Tabela<ItemFerragem> {
+        &self.dados.itens_ferragem
+    }
+    pub fn desenhos(self) -> &'a Tabela<Desenho2D> {
+        &self.dados.desenhos
+    }
+    pub fn cenas(self) -> &'a Tabela<Cena> {
+        &self.dados.cenas
+    }
+    pub fn etiquetas(self) -> &'a Tabela<Etiqueta> {
+        &self.dados.etiquetas
+    }
+    pub fn recursos(self) -> &'a Tabela<Recurso> {
+        &self.dados.recursos
+    }
+    pub fn avisos_aceitos(self) -> &'a Tabela<AvisoAceito> {
+        &self.dados.avisos_aceitos
+    }
+
+    /// A tabela de um tipo, de forma genérica.
+    pub fn tabela<T: Objeto>(self) -> &'a Tabela<T> {
+        T::tabela(self.dados)
+    }
+
+    /// Um objeto de qualquer tabela pelo identificador.
+    pub fn obter<T: Objeto>(self, id: Id<T>) -> Option<&'a T> {
+        T::tabela(self.dados).obter(id)
+    }
+
+    /// Se o objeto existe, qualquer que seja a tabela.
+    pub fn existe(self, objeto: IdQualquer) -> bool {
+        self.dados.existe(objeto)
+    }
+
+    /// Chapas de um móvel, em ordem de identificador.
+    pub fn chapas_do_movel(
+        self,
+        movel: Id<Movel>,
+    ) -> impl Iterator<Item = (Id<Chapa>, &'a Chapa)> + use<'a> {
+        self.dados
+            .chapas
+            .iter()
+            .filter(move |(_, c)| c.movel == movel)
+    }
+
+    /// Ferragens de um móvel, em ordem de identificador.
+    pub fn ferragens_do_movel(
+        self,
+        movel: Id<Movel>,
+    ) -> impl Iterator<Item = (Id<FerragemAplicada>, &'a FerragemAplicada)> + use<'a> {
+        self.dados
+            .ferragens
+            .iter()
+            .filter(move |(_, f)| f.movel == movel)
     }
 }
 

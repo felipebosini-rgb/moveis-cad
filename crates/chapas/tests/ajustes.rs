@@ -261,6 +261,7 @@ fn usinagem_extra_fica_manual() {
         diametro: mm(35.0),
         profundidade: mm(5.0),
         passante: false,
+        escareado: false,
         origem: OrigemUsinagem::Receita,
     };
     let g = gerar_simples(
@@ -436,14 +437,14 @@ fn divisao_inserida_preserva_chaves_e_ajustes() {
     r.interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![
-            (
+            Parte::nova(
                 Tamanho::Proporcao(1),
                 Vao {
                     no: 3,
                     conteudo: prateleiras,
                 },
             ),
-            (
+            Parte::nova(
                 Tamanho::Proporcao(1),
                 Vao {
                     no: 4,

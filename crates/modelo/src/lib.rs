@@ -9,9 +9,12 @@
 //!   ([`Id`]). Um objeto aponta para outro pelo identificador, nunca por posição.
 //! - **O único caminho para alterar é [`Projeto::transacao`].** A transação anota o estado
 //!   de cada objeto antes e depois, valida o projeto inteiro ao final e devolve um
-//!   [`Registro`]. Se algo falhar, o projeto volta exatamente ao estado anterior.
-//! - O [`Historico`] guarda registros para desfazer e refazer; [`Projeto::aplicar`]
-//!   reaplica um registro (refazer, recuperação, sincronização).
+//!   [`Registro`]. Se algo falhar (erro, validação ou pânico), o projeto volta exatamente
+//!   ao estado anterior. Dentro da transação, a leitura é por uma [`VistaProjeto`], que não
+//!   vira um `Projeto`.
+//! - O [`Historico`] guarda registros para desfazer e refazer (com grupos: um arrasto é um
+//!   passo só); [`Projeto::aplicar`] reaplica um registro (refazer, recuperação,
+//!   sincronização).
 //!
 //! # Medidas e eixos
 //!
@@ -24,10 +27,27 @@
 //! # JSON
 //!
 //! Tudo o que é gravado deriva `Serialize`/`Deserialize`. Nomes de campo em `snake_case`,
-//! em português. Enums só de casos simples viram texto (`"principal"`); enums com dados
-//! levam a variante no campo `tipo` (ou `modelo` na regra de furação, `tabela` na
-//! alteração), e quando a variante carrega um valor sem nome ele vai em `valor`. Tabelas são
-//! objetos com o UUID em texto como chave.
+//! em português. Tabelas são objetos com o UUID em texto como chave.
+//!
+//! Enums:
+//!
+//! - **Só de casos simples** (nenhuma variante tem dados) viram texto: `"principal"`,
+//!   `"comprimento"`, `"minifix_cavilha"`.
+//! - **Com pelo menos uma variante com dados** viram objeto com a variante num campo de
+//!   etiqueta: `tipo` (ou `modelo` na [`RegraFuracao`], `tabela` na [`Alteracao`]). As
+//!   variantes **sem** dados desses enums também viram objeto, só com a etiqueta. Os campos
+//!   com nome da variante vão ao lado da etiqueta (`{"tipo": "travessas", "largura": 80.0}`);
+//!   quando a variante carrega um valor sem nome, ele vai em `valor`. Exemplo, o [`Papel`]
+//!   da chapa: `{"tipo": "lateral_esquerda"}` e `{"tipo": "outro", "valor": "Nicho"}` —
+//!   nunca o texto solto `"lateral_esquerda"`.
+//!
+//! Campos desconhecidos são ignorados ao abrir (não há `deny_unknown_fields`).
+//!
+//! **Números decimais (`f64`).** Todo `f64` finito precisa voltar do JSON exatamente igual
+//! (bit a bit), senão abrir e gravar de novo muda o projeto. O `serde_json` só garante isso
+//! com a *feature* `float_roundtrip`, ligada na dependência do espaço de trabalho; **o futuro
+//! pacote `arquivo` (e qualquer outro leitor do projeto em Rust) precisa ler com essa
+//! feature ligada**. O teste `ida_e_volta::f64_arbitrario_volta_igual` confere.
 #![forbid(unsafe_code)]
 
 mod ajuste;
@@ -66,7 +86,7 @@ pub use catalogo::{
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use erro::{Erro, TipoEsperado};
-pub use geometria::{PontoPlanta, Transformacao};
+pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};
@@ -74,13 +94,14 @@ pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 pub use padrao::{
-    BordasComFita, Folgas, Fundo, ItensPadrao, JuncaoCaixa, Limites, Montagem, PadraoConstrutivo,
-    PosicaoPuxador, PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
+    BordasComFita, BordasDePainel, ConstrucaoGaveta, FixacaoFundoGaveta, Folgas, FolgasPrateleira,
+    Fundo, ItensPadrao, JuncaoCaixa, Limites, Montagem, PadraoConstrutivo, PosicaoPuxador,
+    PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
 };
-pub use projeto::{Meta, Projeto, VERSAO_FORMATO};
+pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
 pub use receita::{
-    Base, Caixa, Conteudo, Frente, Item, LadoPorta, Receita, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoFrente, Vao,
+    Base, Caixa, Conteudo, Frente, Item, LadoPorta, PROFUNDIDADE_MAXIMA_VAOS, Parte, Receita,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

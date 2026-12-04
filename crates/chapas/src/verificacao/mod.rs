@@ -94,5 +94,4 @@ pub use achado::{
 };
 pub use afetados::moveis_afetados;
 pub use conferencia::{verificar, verificar_com, verificar_moveis, verificar_moveis_com};
-pub use furos::SOBRA_MINIMA_DE_CADA_LADO;
 pub use impressao::fnv1a_64;

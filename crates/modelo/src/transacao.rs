@@ -10,7 +10,7 @@ use crate::erro::Erro;
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, Objeto};
-use crate::projeto::{Meta, Projeto};
+use crate::projeto::{Meta, Projeto, VistaProjeto};
 use crate::registro::{ChaveObjeto, Entrada, Registro, chave_de};
 use crate::usinagem::OrigemUsinagem;
 use crate::validacao;
@@ -25,7 +25,9 @@ impl Projeto {
     /// entrada por objeto alterado (primeiro "antes", último "depois"); objeto tocado que
     /// terminou igual não entra no registro.
     ///
-    /// Se o fecho entrar em pânico, o estado do projeto não é garantido.
+    /// **Pânico.** Se o fecho (ou um fecho passado a [`Tx::alterar`]) entrar em pânico, o
+    /// projeto também volta ao estado anterior antes de o pânico seguir adiante: a reversão
+    /// fica no `Drop` do [`Tx`], que desfaz tudo sempre que a transação não chega a concluir.
     pub fn transacao<R>(
         &mut self,
         nome: &str,
@@ -35,32 +37,55 @@ impl Projeto {
             projeto: self,
             diario: Vec::new(),
             tocados: HashSet::new(),
+            concluida: false,
         };
-        match f(&mut tx).and_then(|r| tx.validar().map(|()| r)) {
-            Ok(r) => Ok((r, tx.concluir(nome))),
-            Err(e) => {
-                tx.reverter();
-                Err(e)
-            }
-        }
+        let r = f(&mut tx)?;
+        tx.validar()?;
+        Ok((r, tx.concluir(nome)))
+        // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
 }
 
 /// Acesso de escrita ao projeto durante uma transação. Ver [`Projeto::transacao`].
 ///
 /// As operações são genéricas pelo tipo do objeto: `tx.inserir(chapa)`,
-/// `tx.alterar(id_movel, |m| m.nome = ...)`, `tx.remover(id_parede)`.
+/// `tx.alterar(id_movel, |m| m.nome = ...)`, `tx.remover(id_parede)`. A leitura é pela
+/// [`VistaProjeto`] de [`Tx::projeto`], que não vira um `Projeto` (no meio da transação o
+/// projeto pode estar inválido).
+///
+/// Se o `Tx` for descartado sem concluir (erro, validação recusada, pânico), o `Drop` devolve
+/// cada objeto tocado ao estado anterior.
 pub struct Tx<'p> {
     projeto: &'p mut Projeto,
     /// Uma alteração por objeto tocado, com o "antes" da primeira vez.
     diario: Vec<Alteracao>,
     tocados: HashSet<ChaveObjeto>,
+    /// A transação foi validada e o registro montado: o `Drop` não reverte.
+    concluida: bool,
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        if !self.concluida {
+            self.reverter();
+        }
+    }
 }
 
 impl Tx<'_> {
-    /// O projeto no estado atual (com as mudanças já feitas nesta transação).
-    pub fn projeto(&self) -> &Projeto {
-        self.projeto
+    /// Vista só de leitura do projeto no estado atual (com as mudanças já feitas nesta
+    /// transação). Não se converte em [`Projeto`]: um projeto possivelmente inválido não
+    /// escapa da transação.
+    ///
+    /// ```compile_fail,E0308
+    /// let mut p = modelo::Projeto::novo("x");
+    /// let _ = p.transacao("copiar", |tx| {
+    ///     let copia: modelo::Projeto = tx.projeto().clone();
+    ///     Ok(copia)
+    /// });
+    /// ```
+    pub fn projeto(&self) -> VistaProjeto<'_> {
+        VistaProjeto::de(&self.projeto.dados)
     }
 
     /// Um objeto no estado atual.
@@ -135,25 +160,62 @@ impl Tx<'_> {
         f(&mut self.projeto.dados.meta)
     }
 
-    /// Remove o móvel com as suas chapas e ferragens. Também remove as ferragens de outros
-    /// móveis que unem chapas deste, tira das chapas restantes as usinagens dessas
-    /// ferragens e remove os avisos aceitos que citam algum objeto removido.
+    /// Remove o móvel com as suas chapas e ferragens, e o que depende delas (ver
+    /// [`Tx::remover_chapa_em_cascata`]): as ferragens de outros móveis que unem chapas
+    /// deste, as usinagens dessas ferragens nas chapas que ficam e os avisos aceitos que
+    /// citam algum objeto removido.
     pub fn remover_movel_em_cascata(&mut self, movel: Id<Movel>) -> Result<(), Erro> {
         self.existente(movel)?;
-        let chapas: BTreeSet<Id<Chapa>> = self
+        let chapas = self
             .projeto
             .chapas_do_movel(movel)
             .map(|(id, _)| id)
             .collect();
-        let ferragens: BTreeSet<Id<FerragemAplicada>> = self
+        let ferragens = self
             .projeto
-            .ferragens()
-            .iter()
-            .filter(|(_, f)| f.movel == movel || f.chapas.iter().any(|c| chapas.contains(c)))
+            .ferragens_do_movel(movel)
             .map(|(id, _)| id)
             .collect();
+        self.remover_conjunto(chapas, ferragens, Some(movel))
+    }
 
-        // Usinagens das ferragens removidas que ficaram em chapas de outros móveis.
+    /// Remove a chapa e o que depende dela: as ferragens que a unem (de qualquer móvel; uma
+    /// ferragem que perde uma das suas chapas não serve mais e sai inteira), as usinagens
+    /// dessas ferragens nas outras chapas e os avisos aceitos que citam a chapa ou uma
+    /// ferragem removida.
+    pub fn remover_chapa_em_cascata(&mut self, chapa: Id<Chapa>) -> Result<(), Erro> {
+        self.existente(chapa)?;
+        self.remover_conjunto([chapa].into(), BTreeSet::new(), None)
+    }
+
+    /// Remove a ferragem, as usinagens que ela criou em qualquer chapa e os avisos aceitos
+    /// que a citam.
+    pub fn remover_ferragem_em_cascata(
+        &mut self,
+        ferragem: Id<FerragemAplicada>,
+    ) -> Result<(), Erro> {
+        self.existente(ferragem)?;
+        self.remover_conjunto(BTreeSet::new(), [ferragem].into(), None)
+    }
+
+    /// Núcleo das remoções em cascata: remove as `chapas`, as `ferragens` (mais as que unem
+    /// alguma das chapas), o `movel`, as usinagens das ferragens removidas nas chapas que
+    /// ficam e os avisos aceitos que citam algum objeto removido.
+    fn remover_conjunto(
+        &mut self,
+        chapas: BTreeSet<Id<Chapa>>,
+        mut ferragens: BTreeSet<Id<FerragemAplicada>>,
+        movel: Option<Id<Movel>>,
+    ) -> Result<(), Erro> {
+        ferragens.extend(
+            self.projeto
+                .ferragens()
+                .iter()
+                .filter(|(_, f)| f.chapas.iter().any(|c| chapas.contains(c)))
+                .map(|(id, _)| id),
+        );
+
+        // Usinagens das ferragens removidas que ficaram em chapas que continuam.
         let afetadas: Vec<Id<Chapa>> = self
             .projeto
             .chapas()
@@ -179,7 +241,7 @@ impl Tx<'_> {
             .iter()
             .filter(|(_, a)| {
                 a.objetos.iter().any(|o| match o {
-                    RefObjeto::Movel(id) => *id == movel,
+                    RefObjeto::Movel(id) => Some(*id) == movel,
                     RefObjeto::Chapa(id) => chapas.contains(id),
                     RefObjeto::Ferragem(id) => ferragens.contains(id),
                 })
@@ -195,7 +257,9 @@ impl Tx<'_> {
         for id in chapas {
             self.remover(id)?;
         }
-        self.remover(movel)?;
+        if let Some(movel) = movel {
+            self.remover(movel)?;
+        }
         Ok(())
     }
 
@@ -286,13 +350,12 @@ impl Tx<'_> {
         })
     }
 
-    fn concluir(self, nome: &str) -> Registro {
-        let Tx {
-            projeto, diario, ..
-        } = self;
-        let mut alteracoes = diario;
+    /// Monta o registro e marca a transação como concluída (o `Drop` não reverte mais).
+    fn concluir(mut self, nome: &str) -> Registro {
+        self.concluida = true;
+        let mut alteracoes = std::mem::take(&mut self.diario);
         for a in &mut alteracoes {
-            a.preencher_depois(&projeto.dados);
+            a.preencher_depois(&self.projeto.dados);
         }
         alteracoes.retain(|a| !a.e_nula());
         debug_assert!({
@@ -305,10 +368,12 @@ impl Tx<'_> {
         }
     }
 
-    fn reverter(self) {
+    /// Devolve cada objeto tocado ao estado anterior (do `Drop`).
+    fn reverter(&mut self) {
         for a in self.diario.iter().rev() {
             a.restaurar_antes(&mut self.projeto.dados);
         }
+        self.diario.clear();
     }
 }
 

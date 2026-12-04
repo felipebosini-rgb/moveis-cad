@@ -1,7 +1,16 @@
 //! Projeto de exemplo com pelo menos um objeto em cada tabela, com identificadores fixos.
 #![allow(dead_code)]
 
+pub mod completo;
+
+use std::collections::BTreeMap;
+
 use modelo::*;
+
+/// Códigos externos de exemplo: um sistema só.
+pub fn codigos(sistema: &str, codigo: &str) -> BTreeMap<String, String> {
+    [(sistema.to_owned(), codigo.to_owned())].into()
+}
 
 /// Identificador determinístico.
 pub fn id<T>(n: u128) -> Id<T> {
@@ -55,7 +64,7 @@ pub fn material_chapa(nome: &str, codigo: &str, espessura: f64) -> Material {
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 3,
-        codigo_marcenaria_app: Some(format!("MA-{codigo}")),
+        codigos_externos: codigos("marcenaria_app", &format!("MA-{codigo}")),
         tipo: TipoMaterial::Chapa {
             espessura: mm(espessura),
             comprimento: mm(2750.0),
@@ -73,7 +82,7 @@ pub fn fita() -> Material {
         nome: "Fita branca 22 x 1".into(),
         codigo: "FT-BR-22".into(),
         revisao: 1,
-        codigo_marcenaria_app: None,
+        codigos_externos: BTreeMap::new(),
         tipo: TipoMaterial::Fita {
             largura: mm(22.0),
             espessura: mm(1.0),
@@ -91,7 +100,11 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
-        codigo_marcenaria_app: Some(format!("MA-{codigo}")),
+        codigos_externos: [
+            ("marcenaria_app".to_owned(), format!("MA-{codigo}")),
+            ("erp".to_owned(), format!("ERP-{codigo}")),
+        ]
+        .into(),
         regra,
     }
 }
@@ -101,6 +114,7 @@ pub fn ambiente() -> Ambiente {
         nome: "Cozinha".into(),
         pe_direito: 2600.0,
         ordem: 1,
+        etiquetas: vec![id(ETIQUETA)],
     }
 }
 
@@ -154,7 +168,10 @@ pub fn receita() -> Receita {
             material_fita_caixa: Some(id(FITA)),
             material_fita_frente: Some(id(FITA)),
             tampo: Tampo::Travessas { largura: mm(80.0) },
-            base: Base::Pes { altura: mm(100.0) },
+            base: Base::Pes {
+                altura: mm(100.0),
+                recuo_rodape: mm(50.0),
+            },
             lateral_a_vista: [false, true],
         },
         interior: Vao {
@@ -162,7 +179,7 @@ pub fn receita() -> Receita {
             conteudo: Conteudo::Dividido {
                 sentido: Sentido::Vertical,
                 partes: vec![
-                    (
+                    Parte::nova(
                         Tamanho::Fixo(mm(400.0)),
                         Vao {
                             no: 1,
@@ -177,7 +194,7 @@ pub fn receita() -> Receita {
                             }]),
                         },
                     ),
-                    (
+                    Parte::nova(
                         Tamanho::Proporcao(1),
                         Vao {
                             no: 2,
@@ -278,6 +295,7 @@ pub fn ajustes() -> Vec<Ajuste> {
                 diametro: mm(5.0),
                 profundidade: mm(18.0),
                 passante: true,
+                escareado: false,
                 origem: OrigemUsinagem::Manual,
             }),
         },
@@ -335,6 +353,7 @@ pub fn lateral() -> Chapa {
                 diametro: mm(5.0),
                 profundidade: mm(12.0),
                 passante: false,
+                escareado: false,
                 origem: OrigemUsinagem::Ferragem(id(DOBRADICA_APLICADA)),
             },
             Usinagem::Rasgo {
@@ -352,6 +371,7 @@ pub fn lateral() -> Chapa {
                 diametro: mm(8.0),
                 profundidade: mm(20.0),
                 passante: false,
+                escareado: false,
                 origem: OrigemUsinagem::Manual,
             },
         ],
@@ -481,7 +501,7 @@ pub fn exemplo() -> Projeto {
     p.transacao("montar exemplo", |tx| {
         tx.alterar_meta(|m| {
             m.cliente = Some("Cliente de exemplo".into());
-            m.codigo_marcenaria_app = Some("PRJ-0001".into());
+            m.codigos_externos = codigos("marcenaria_app", "PRJ-0001");
         });
         tx.inserir_com_id(id(ETIQUETA), etiqueta())?;
         tx.inserir_com_id(
@@ -512,7 +532,7 @@ pub fn exemplo() -> Projeto {
                 nome: "Cola PVA".into(),
                 codigo: "COLA".into(),
                 revisao: 1,
-                codigo_marcenaria_app: None,
+                codigos_externos: BTreeMap::new(),
                 tipo: TipoMaterial::Outro,
                 cor: None,
                 textura: None,

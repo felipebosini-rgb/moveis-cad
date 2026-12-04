@@ -4,7 +4,7 @@ use modelo::{Medida, OrigemUsinagem, RegraCorredicaTelescopica};
 
 use crate::geometria::{ChapaNoEspaco, Eixo};
 use crate::regras::juncao::{face_para, furo, plano, ponto};
-use crate::regras::{ALTURA_LINHA_CORREDICA, Calculo, ErroRegra, PASSOS_ENTRE_FUROS_CORREDICA};
+use crate::regras::{Calculo, ErroRegra};
 
 /// Limite de furos numa corrediça (proteção contra passo zero ou medidas absurdas).
 const MAX_FUROS: usize = 64;
@@ -30,8 +30,9 @@ pub fn comprimento_nominal(
 
 /// `a` = lateral da caixa (ou divisória), `b` = lateral da gaveta; as duas paralelas e de
 /// frente uma para a outra. Furos a partir de `posicao` (37 da frente da lateral da gaveta) e
-/// depois a cada 4 passos enquanto couberem até `distancia_linha_furos` do fim; linha a
-/// `afastamento` (22,5) da borda de baixo da lateral da gaveta.
+/// depois a cada `distancia_entre_furos` (128) enquanto couberem até `distancia_linha_furos`
+/// do fim; linha a `afastamento` (ou `altura_linha_furos` da regra, 22,5) da borda de baixo
+/// da lateral da gaveta.
 pub(crate) fn corredica(
     r: &RegraCorredicaTelescopica,
     a: &ChapaNoEspaco,
@@ -53,8 +54,8 @@ pub(crate) fn corredica(
     let v = Eixo::terceiro(k, u).ok_or(ErroRegra::GeometriaInvalida(
         "a lateral da gaveta precisa correr na profundidade",
     ))?;
-    let altura = cb.min_em(v) + afastamento.unwrap_or(ALTURA_LINHA_CORREDICA);
-    let passo = r.passo * PASSOS_ENTRE_FUROS_CORREDICA;
+    let altura = cb.min_em(v) + afastamento.unwrap_or(r.altura_linha_furos);
+    let passo = r.distancia_entre_furos;
     let limite = cb.max_em(u) - r.distancia_linha_furos;
     let (pa, pb) = (plano(a, face_a), plano(b, face_b));
     let mut usinagens = Vec::new();

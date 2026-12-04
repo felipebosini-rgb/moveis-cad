@@ -1,9 +1,10 @@
 //! Furos perto da borda (CH010) e furos de borda em chapa fina (CH004).
 //!
-//! # Constante proposta
+//! # Sobra mínima
 //!
-//! [`SOBRA_MINIMA_DE_CADA_LADO`]: um furo na borda de uma chapa precisa deixar 3 mm de
-//! material de cada lado dele na espessura, isto é, `diâmetro + 2 × 3 mm ≤ espessura`. Com
+//! `limites.sobra_minima_furo_borda` do padrão construtivo (valor de fábrica 3 mm): um furo
+//! na borda de uma chapa precisa deixar esse tanto de material de cada lado dele na
+//! espessura, isto é, `diâmetro + 2 × 3 mm ≤ espessura`. Com
 //! os valores de fábrica, o furo da haste do minifix (Ø8) e o da cavilha (Ø8) cabem em
 //! chapa de 15 mm (8 + 6 = 14), mas não em chapa de 12 mm. É uma proposta do programador, a
 //! conferir com o fornecedor.
@@ -38,13 +39,11 @@ use super::saida::{Ocorrencias, Saida};
 use super::texto::{mm, mm_um, nome_borda, rotulo};
 use super::vista::{Conferencia, Vista, chapa_com_medidas_validas, objetos_da_usinagem};
 
-/// Material mínimo que sobra de cada lado de um furo de borda, na espessura da chapa.
-pub const SOBRA_MINIMA_DE_CADA_LADO: Medida = Medida::de_decimos(30);
-
 pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
     let mut finos = Ocorrencias::default();
     let mut perto = Ocorrencias::default();
     let limite = vista.padrao.limites.distancia_minima_furo_borda;
+    let sobra = vista.padrao.limites.sobra_minima_furo_borda;
     for &(id, chapa) in &vista.chapas {
         if !chapa_com_medidas_validas(chapa) {
             continue;
@@ -62,7 +61,7 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
                 continue;
             };
             if face.borda().is_some() {
-                if let Some(texto) = furo_de_borda_fino(chapa, *face, *diametro) {
+                if let Some(texto) = furo_de_borda_fino(chapa, *face, *diametro, sobra) {
                     finos.adicionar(objetos_da_usinagem(id, u), texto);
                 }
             } else if !e_caneco(conf, *origem, *diametro)
@@ -95,8 +94,13 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
     );
 }
 
-fn furo_de_borda_fino(chapa: &Chapa, face: Face, diametro: Medida) -> Option<String> {
-    let necessario = i64::from(diametro.um()) + 2 * i64::from(SOBRA_MINIMA_DE_CADA_LADO.um());
+fn furo_de_borda_fino(
+    chapa: &Chapa,
+    face: Face,
+    diametro: Medida,
+    sobra_minima: Medida,
+) -> Option<String> {
+    let necessario = i64::from(diametro.um()) + 2 * i64::from(sobra_minima.um());
     let espessura = i64::from(chapa.espessura.um());
     if necessario <= espessura {
         return None;
@@ -110,7 +114,7 @@ fn furo_de_borda_fino(chapa: &Chapa, face: Face, diametro: Medida) -> Option<Str
         super::texto::nome_face(face),
         mm(chapa.espessura),
         mm_um(sobra),
-        mm(SOBRA_MINIMA_DE_CADA_LADO),
+        mm(sobra_minima),
     ))
 }
 

@@ -16,14 +16,14 @@ fn embutida_recua_o_interior() {
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Horizontal,
             partes: vec![
-                (
+                Parte::nova(
                     Tamanho::Proporcao(1),
                     Vao {
                         no: 1,
                         conteudo: Conteudo::Livre(vec![]),
                     },
                 ),
-                (
+                Parte::nova(
                     Tamanho::Proporcao(1),
                     Vao {
                         no: 2,
@@ -73,14 +73,14 @@ fn vao_estreito_vira_pendencia() {
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
             partes: vec![
-                (
+                Parte::nova(
                     Tamanho::Fixo(mm(348.4)),
                     Vao {
                         no: 1,
                         conteudo: Conteudo::Livre(vec![]),
                     },
                 ),
-                (
+                Parte::nova(
                     Tamanho::Proporcao(1),
                     Vao {
                         no: 2,
@@ -113,14 +113,14 @@ fn vao_estreito_vira_pendencia() {
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
             partes: vec![
-                (
+                Parte::nova(
                     Tamanho::Fixo(mm(402.0)),
                     Vao {
                         no: 1,
                         conteudo: Conteudo::Livre(vec![]),
                     },
                 ),
-                (
+                Parte::nova(
                     Tamanho::Proporcao(1),
                     Vao {
                         no: 2,

@@ -8,9 +8,9 @@
 //!   - comprimento = comprimento nominal da corrediça (o maior que cabe na profundidade
 //!     interna menos a folga traseira), a partir da frente da caixa (ou de trás da frente
 //!     embutida);
-//!   - embaixo [`RECUO_BAIXO_GAVETA`] acima da borda de baixo da frente, em cima
-//!     [`RECUO_CIMA_GAVETA`] abaixo da borda de cima, e sempre [`FOLGA_GAVETA_VAO`] dentro do
-//!     vão; altura mínima [`ALTURA_MINIMA_GAVETA`];
+//!   - embaixo `recuo_baixo` acima da borda de baixo da frente, em cima `recuo_cima` abaixo
+//!     da borda de cima, e sempre `folga_vao` dentro do vão; altura mínima `altura_minima`
+//!     (todos de `padrao.gaveta`);
 //!   - fundo da gaveta (material do fundo) pregado por baixo, do tamanho da caixa da gaveta;
 //!     laterais (material da caixa) sobre ele, de ponta a ponta; contrafrente e traseira
 //!     entre as laterais; fita só na borda de cima das laterais, contrafrente e traseira;
@@ -20,7 +20,7 @@
 use modelo::{Chave, Id, ItemFerragem, Medida, Papel, RegraFuracao, Sobreposicao, Tamanho};
 
 use crate::geometria::{Aabb, Direcao, Eixo};
-use crate::medidas::{dividir, mm};
+use crate::medidas::{arredondar, dividir, mm};
 use crate::motor::chaves::indice;
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::{AlvoPuxador, Intencao};
@@ -28,15 +28,6 @@ use crate::motor::interior::VaoGeo;
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
 use crate::regras::comprimento_nominal;
-
-/// A caixa da gaveta começa este tanto acima da borda de baixo da frente.
-pub const RECUO_BAIXO_GAVETA: Medida = mm(20);
-/// A caixa da gaveta termina este tanto abaixo da borda de cima da frente.
-pub const RECUO_CIMA_GAVETA: Medida = mm(25);
-/// Distância mínima entre a caixa da gaveta e o fundo ou o topo do vão.
-pub const FOLGA_GAVETA_VAO: Medida = mm(5);
-/// Altura mínima da caixa da gaveta (cabe a corrediça de 45 mm sobre o fundo).
-pub const ALTURA_MINIMA_GAVETA: Medida = mm(60);
 
 const FITA_GAVETA: &[Direcao] = &[Direcao::MAIS_Z];
 
@@ -162,16 +153,23 @@ impl Construcao<'_> {
     ) {
         let r = self.receita;
         let (e, ef) = (self.m.e, self.m.ef);
-        let z0 = (frente_z.0 + RECUO_BAIXO_GAVETA).max(g.z.0 + FOLGA_GAVETA_VAO);
-        let z1 = (frente_z.1 - RECUO_CIMA_GAVETA).min(g.z.1 - FOLGA_GAVETA_VAO);
-        if z1 - z0 < ALTURA_MINIMA_GAVETA {
+        let gv = &r.padrao.gaveta;
+        let (recuo_baixo, recuo_cima, folga_vao, altura_minima) = (
+            arredondar(gv.recuo_baixo),
+            arredondar(gv.recuo_cima),
+            arredondar(gv.folga_vao),
+            arredondar(gv.altura_minima),
+        );
+        let z0 = (frente_z.0 + recuo_baixo).max(g.z.0 + folga_vao);
+        let z1 = (frente_z.1 - recuo_cima).min(g.z.1 - folga_vao);
+        if z1 - z0 < altura_minima {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
                 Some(Chave::nova(no, Papel::FrenteGaveta, indice(i))),
                 format!(
                     "a frente é baixa demais para a caixa da gaveta (sobram {}; mínimo {})",
                     z1 - z0,
-                    ALTURA_MINIMA_GAVETA
+                    altura_minima
                 ),
             );
             return;

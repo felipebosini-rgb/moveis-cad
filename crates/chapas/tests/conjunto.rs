@@ -324,6 +324,7 @@ fn usinagem_sobreposta_ch003() {
                 diametro: mm(5.0),
                 profundidade: mm(5.0),
                 passante: false,
+                escareado: false,
                 origem: OrigemUsinagem::Manual,
             }),
         }],

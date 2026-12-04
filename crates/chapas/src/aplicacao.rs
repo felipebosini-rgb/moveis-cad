@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{
-    Alteracao, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, IdQualquer, ItemFerragem, Movel,
-    Origem, OrigemUsinagem, Projeto, Registro, Usinagem,
+    Alteracao, AvisoAceito, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, IdQualquer,
+    ItemFerragem, Movel, Origem, OrigemUsinagem, Projeto, Registro, Usinagem, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +93,9 @@ pub struct ResumoGeracao {
     /// ferragem manual removida porque uma chapa que ela unia deixou de existir.
     pub manuais_alterados: Vec<IdQualquer>,
     pub manuais_removidos: Vec<IdQualquer>,
+    /// Avisos aceitos ("ciente") removidos porque citavam uma chapa ou ferragem que saiu. O
+    /// conteúdo de cada um está no "antes" do registro.
+    pub avisos_aceitos_removidos: Vec<Id<AvisoAceito>>,
     /// A versão do motor gravada na receita muda.
     pub motor_muda: bool,
     pub ajustes_orfaos: Vec<usize>,
@@ -113,6 +116,7 @@ impl ResumoGeracao {
             && self.ferragens_removidas.is_empty()
             && self.manuais_alterados.is_empty()
             && self.manuais_removidos.is_empty()
+            && self.avisos_aceitos_removidos.is_empty()
             && !self.motor_muda
     }
 
@@ -179,6 +183,9 @@ impl ResumoGeracao {
                         (&mut s.manuais_alterados, &mut s.manuais_removidos),
                     );
                 }
+                Alteracao::AvisosAceitos(e) if e.depois.is_none() => {
+                    s.avisos_aceitos_removidos.push(e.id);
+                }
                 Alteracao::Moveis(e) => {
                     let motor = |m: &Option<Movel>| {
                         m.as_ref().and_then(|m| m.receita.as_ref()).map(|r| r.motor)
@@ -204,14 +211,16 @@ impl ResumoGeracao {
         ] {
             l.sort();
         }
+        s.avisos_aceitos_removidos.sort();
         s
     }
 }
 
 /// A chapa posta no sistema do móvel `referencia` (compõe as posições dos móveis quando ela
-/// é de outro móvel).
+/// é de outro móvel). Lê pela vista do projeto (`projeto.vista()`, ou `tx.projeto()` dentro de
+/// uma transação).
 pub fn geo_no_movel(
-    projeto: &Projeto,
+    projeto: VistaProjeto<'_>,
     chapa: &Chapa,
     referencia: Id<Movel>,
 ) -> Result<ChapaNoEspaco, ErroAplicacao> {
@@ -247,9 +256,10 @@ pub(crate) fn agrupar(
 }
 
 /// As usinagens que a ferragem exige, pela regra do item, nas chapas que ela une (lidas do
-/// projeto). É o que refaz as usinagens das ferragens manuais.
+/// projeto). É o que refaz as usinagens das ferragens manuais. Lê pela vista do projeto
+/// (`projeto.vista()`, ou `tx.projeto()` dentro de uma transação).
 pub fn usinagens_da_ferragem(
-    projeto: &Projeto,
+    projeto: VistaProjeto<'_>,
     id: Id<FerragemAplicada>,
     f: &FerragemAplicada,
 ) -> Result<UsinagensPorChapa, ErroAplicacao> {
@@ -283,7 +293,11 @@ fn de_ferragem_em(u: &Usinagem, conjunto: &BTreeSet<Id<FerragemAplicada>>) -> bo
 ///
 /// - Roda [`gerar`] com as chaves que já existem: a mesma chave mantém o identificador, as
 ///   etiquetas e o nome dado pelo usuário.
-/// - Remove as chapas e ferragens geradas que deixaram de ser geradas.
+/// - Remove as chapas e ferragens geradas que deixaram de ser geradas, em cascata
+///   ([`modelo::Tx::remover_chapa_em_cascata`] e
+///   [`modelo::Tx::remover_ferragem_em_cascata`]): saem junto as usinagens dessas ferragens
+///   e os avisos aceitos que citam o que saiu (listados em
+///   [`ResumoGeracao::avisos_aceitos_removidos`]).
 /// - Não toca nas chapas e ferragens manuais, com duas exceções: refaz as usinagens das
 ///   ferragens manuais que tocam chapas do móvel (as chapas geradas voltam sem elas), e
 ///   remove a ferragem manual que unia uma chapa que deixou de existir (fica no resumo).
@@ -352,29 +366,18 @@ pub fn recalcular_movel(
 
     let (pendencias, registro) = projeto.transacao("Recalcular móvel", |tx| {
         let mut pend = pendencias;
-        // Ferragens que saem, com as usinagens delas em qualquer chapa.
-        let afetadas: Vec<Id<Chapa>> = tx
-            .projeto()
-            .chapas()
-            .iter()
-            .filter(|(_, c)| {
-                c.usinagens
-                    .iter()
-                    .any(|u| de_ferragem_em(u, &ferragens_remover))
-            })
-            .map(|(id, _)| id)
-            .collect();
-        for id in afetadas {
-            tx.alterar(id, |c| {
-                c.usinagens
-                    .retain(|u| !de_ferragem_em(u, &ferragens_remover));
-            })?;
-        }
+        // Ferragens que saem, com as usinagens delas em qualquer chapa e os avisos aceitos
+        // que as citam; depois as chapas que saem, com as ferragens que ainda as unem e os
+        // avisos aceitos que as citam. Uma cascata pode já ter levado o objeto da seguinte.
         for id in &ferragens_remover {
-            tx.remover(*id)?;
+            if tx.obter(*id).is_some() {
+                tx.remover_ferragem_em_cascata(*id)?;
+            }
         }
         for id in &chapas_remover {
-            tx.remover(*id)?;
+            if tx.obter(*id).is_some() {
+                tx.remover_chapa_em_cascata(*id)?;
+            }
         }
         for cg in &ger.chapas {
             let mut nova = cg.chapa.clone();

@@ -78,6 +78,7 @@ fn usinagem() -> impl Strategy<Value = Usinagem> {
                 diametro,
                 profundidade,
                 passante,
+                escareado: false,
                 origem,
             },
         );
@@ -143,7 +144,7 @@ fn fitas() -> impl Strategy<Value = Fitas> {
     })
 }
 
-/// Rotação: troca e inversão de eixos, ou um giro qualquer em torno de Z; translação finita.
+/// Rotação: troca e inversão de eixos (sem espelho), ou um giro qualquer em torno de Z; translação finita.
 fn posicao() -> impl Strategy<Value = Transformacao> {
     let alinhada = (0..6usize, 0..8u8).prop_map(|(perm, sinais)| {
         const PERMS: [[usize; 3]; 6] = [
@@ -157,6 +158,17 @@ fn posicao() -> impl Strategy<Value = Transformacao> {
         let mut rotacao = [[0.0; 3]; 3];
         for (coluna, linha) in PERMS[perm].iter().enumerate() {
             rotacao[*linha][coluna] = if sinais >> coluna & 1 == 0 { 1.0 } else { -1.0 };
+        }
+        // Espelho não é posição válida (o modelo recusa): vira rotação invertendo um eixo.
+        if !(Transformacao {
+            translacao: [0.0; 3],
+            rotacao,
+        })
+        .e_rotacao()
+        {
+            for linha in &mut rotacao {
+                linha[2] = -linha[2];
+            }
         }
         Transformacao {
             translacao: [0.0; 3],
@@ -229,7 +241,7 @@ fn material_chapa_aleatorio(nome: &'static str) -> impl Strategy<Value = Materia
             nome: nome.into(),
             codigo: nome.into(),
             revisao: 1,
-            codigo_marcenaria_app: None,
+            codigos_externos: Default::default(),
             tipo: TipoMaterial::Chapa {
                 espessura,
                 comprimento,
@@ -245,8 +257,11 @@ fn material_chapa_aleatorio(nome: &'static str) -> impl Strategy<Value = Materia
 
 fn regras() -> impl Strategy<Value = Vec<RegraFuracao>> {
     (medida(), medida(), medida(), medida()).prop_map(|(a, b, c, d)| {
+        // Diâmetros e comprimentos da corrediça precisam ser positivos e coerentes (o
+        // modelo recusa o resto); as profundidades podem ser zero.
+        let positiva = a.max(Medida::de_um(1));
         let minifix = RegraMinifix {
-            diametro_haste: a,
+            diametro_haste: positiva,
             profundidade_pino: b,
             profundidade_tambor: vec![ProfundidadeTambor {
                 espessura_minima: c,
@@ -255,7 +270,7 @@ fn regras() -> impl Strategy<Value = Vec<RegraFuracao>> {
             ..RegraMinifix::default()
         };
         let cavilha = RegraCavilha {
-            diametro: a,
+            diametro: positiva,
             profundidade_face: b,
             ..RegraCavilha::default()
         };
@@ -274,10 +289,13 @@ fn regras() -> impl Strategy<Value = Vec<RegraFuracao>> {
             ]),
             ..RegraDobradicaCaneco::default()
         };
+        let padrao = RegraCorredicaTelescopica::default();
+        let comprimento_minimo = d.max(Medida::de_um(1));
         let corredica = RegraCorredicaTelescopica {
-            comprimento_minimo: d,
+            comprimento_minimo,
+            comprimento_maximo: padrao.comprimento_maximo.max(comprimento_minimo),
             profundidade_furo: a,
-            ..RegraCorredicaTelescopica::default()
+            ..padrao
         };
         // A dobradiça vai primeiro: o item de número `DOBRADICA`.
         vec![
@@ -410,6 +428,16 @@ fn caso() -> impl Strategy<Value = Caso> {
         })
 }
 
+/// Troca a origem da usinagem por manual.
+fn tornar_manual(u: &mut Usinagem) {
+    match u {
+        Usinagem::Furo { origem, .. }
+        | Usinagem::Rasgo { origem, .. }
+        | Usinagem::Rebaixo { origem, .. }
+        | Usinagem::Recorte { origem, .. } => *origem = OrigemUsinagem::Manual,
+    }
+}
+
 fn montar(caso: &Caso) -> Projeto {
     let mut p = Projeto::novo("Aleatório");
     p.transacao("montar", |tx| {
@@ -419,6 +447,7 @@ fn montar(caso: &Caso) -> Projeto {
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 1,
+                etiquetas: vec![],
             },
         )?;
         for (n, m) in [MAT_A, MAT_B, MAT_C].into_iter().zip(&caso.materiais) {
@@ -430,7 +459,7 @@ fn montar(caso: &Caso) -> Projeto {
                 nome: "Fita".into(),
                 codigo: "FT".into(),
                 revisao: 1,
-                codigo_marcenaria_app: None,
+                codigos_externos: Default::default(),
                 tipo: TipoMaterial::Fita {
                     largura: mm(22.0),
                     espessura: mm(1.0),
@@ -446,26 +475,55 @@ fn montar(caso: &Caso) -> Projeto {
             tx.inserir_com_id(id(n), item("Item", &format!("I{i}"), regra.clone()))?;
         }
         tx.inserir_com_id(id(MOVEL), caso.movel.clone())?;
+        // O modelo não aceita peça gerada em móvel sem receita, nem usinagem de ferragem
+        // numa chapa que a ferragem não une: o caso vira manual onde precisa.
+        let livre = caso.movel.receita.is_none();
+        let chapas_das_ferragens: Vec<Vec<Id<Chapa>>> = caso
+            .ferragens
+            .iter()
+            .map(|(_, chapas)| {
+                chapas
+                    .iter()
+                    .filter(|c| **c < caso.chapas.len())
+                    .map(|c| id(CHAPA_BASE + *c as u128))
+                    .collect()
+            })
+            .collect();
         for (i, c) in caso.chapas.iter().enumerate() {
-            tx.inserir_com_id(id(CHAPA_BASE + i as u128), c.clone())?;
+            let esta = id(CHAPA_BASE + i as u128);
+            let mut c = c.clone();
+            if livre {
+                c.origem = Origem::Manual;
+            }
+            for u in &mut c.usinagens {
+                if let OrigemUsinagem::Ferragem(f) = u.origem() {
+                    let une = (0..chapas_das_ferragens.len())
+                        .find(|n| id::<FerragemAplicada>(FERRAGEM_BASE + *n as u128) == f)
+                        .is_some_and(|n| chapas_das_ferragens[n].contains(&esta));
+                    if !une {
+                        tornar_manual(u);
+                    }
+                }
+            }
+            tx.inserir_com_id(esta, c)?;
         }
-        for (i, (item, chapas)) in caso.ferragens.iter().enumerate() {
-            let chapas: Vec<Id<Chapa>> = chapas
-                .iter()
-                .filter(|c| **c < caso.chapas.len())
-                .map(|c| id(CHAPA_BASE + *c as u128))
-                .collect();
+        for (i, ((item, _), chapas)) in caso.ferragens.iter().zip(chapas_das_ferragens).enumerate()
+        {
             tx.inserir_com_id(
                 id(FERRAGEM_BASE + i as u128),
                 FerragemAplicada {
                     movel: id(MOVEL),
                     item: id(DOBRADICA + (*item % caso.regras.len()) as u128),
-                    origem: Origem::Gerada {
-                        chave: ChaveFerragem::de_uma_chapa(
-                            TipoFerragem::Dobradica,
-                            Chave::nova(1, Papel::Porta, 0),
-                            i as u16,
-                        ),
+                    origem: if livre {
+                        Origem::Manual
+                    } else {
+                        Origem::Gerada {
+                            chave: ChaveFerragem::de_uma_chapa(
+                                TipoFerragem::Dobradica,
+                                Chave::nova(1, Papel::Porta, 0),
+                                i as u16,
+                            ),
+                        }
                     },
                     chapas,
                     posicao: Medida::ZERO,

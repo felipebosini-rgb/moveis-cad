@@ -76,8 +76,8 @@ fn itens_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<ItemFerragem>>) {
             }
         }
         Conteudo::Dividido { partes, .. } => {
-            for (_, filho) in partes {
-                itens_do_vao(filho, usados);
+            for parte in partes {
+                itens_do_vao(&parte.vao, usados);
             }
         }
     }

@@ -23,6 +23,7 @@ fn furo(face: Face, x: f64, y: f64, d: f64, p: f64, passante: bool) -> Usinagem 
         diametro: mm(d),
         profundidade: mm(p),
         passante,
+        escareado: false,
         origem: OrigemUsinagem::Manual,
     }
 }
@@ -127,10 +128,37 @@ fn cavilha_e_parafuso() {
     assert_eq!(
         u,
         vec![
+            (
+                0,
+                escareado(furo(Face::Principal, 591.0, 50.0, 7.0, 18.0, true))
+            ),
+            (1, furo(Face::L1, 50.0, 9.0, 5.0, 40.0, false)),
+        ]
+    );
+    // Sem escareado na regra, o passante também sai sem a marca.
+    let regra = match RegraFuracao::parafuso_montagem() {
+        RegraFuracao::ParafusoMontagem(mut r) => {
+            r.escareado = false;
+            RegraFuracao::ParafusoMontagem(r)
+        }
+        outra => outra,
+    };
+    let u = calc(&regra, &em_l(), 50.0, None, None);
+    assert_eq!(
+        u,
+        vec![
             (0, furo(Face::Principal, 591.0, 50.0, 7.0, 18.0, true)),
             (1, furo(Face::L1, 50.0, 9.0, 5.0, 40.0, false)),
         ]
     );
+}
+
+/// O mesmo furo, marcado como escareado.
+fn escareado(mut u: Usinagem) -> Usinagem {
+    if let Usinagem::Furo { escareado, .. } = &mut u {
+        *escareado = true;
+    }
+    u
 }
 
 #[test]

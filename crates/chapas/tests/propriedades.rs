@@ -19,7 +19,7 @@ const DECIMO: i32 = 100;
 /// (mais os pés ou o rodapé).
 fn envolvente(r: &Receita) -> Aabb {
     let extra = match r.caixa.base {
-        Base::Pes { altura } | Base::Rodape { altura, .. } => altura,
+        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => altura,
         Base::Chao | Base::Suspenso => Medida::ZERO,
     };
     Aabb::de_faixas(

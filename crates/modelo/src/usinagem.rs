@@ -188,6 +188,11 @@ pub enum Usinagem {
         /// Furo que atravessa a peça de propósito. Um furo não passante que atravessa a
         /// espessura é erro de verificação.
         passante: bool,
+        /// Furo escareado na entrada (para a cabeça do parafuso ficar rente à face). Vem da
+        /// regra de furação (por exemplo, do parafuso de montagem) e vai para a máquina.
+        /// Ausente no JSON vale `false`.
+        #[serde(default)]
+        escareado: bool,
         origem: OrigemUsinagem,
     },
     /// Rasgo reto de `de` até `ate` (pontos do eixo do rasgo, na face), com a largura

@@ -128,7 +128,7 @@ pub fn aplicar_ferragem_no_projeto(
         let chapa = projeto
             .obter(*c)
             .ok_or(ErroAplicacao::ChapaInexistente(*c))?;
-        geos.push(geo_no_movel(projeto, chapa, movel)?);
+        geos.push(geo_no_movel(projeto.vista(), chapa, movel)?);
     }
     let mut id = Id::de_uuid(ids.novo_uuid());
     while projeto.obter(id).is_some() {

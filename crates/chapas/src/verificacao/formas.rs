@@ -202,6 +202,7 @@ mod testes {
             diametro: mm(5),
             profundidade: mm(1),
             passante: false,
+            escareado: false,
             origem: OrigemUsinagem::Manual,
         };
         let (face, r) = retangulo(&u).expect("furo tem retângulo");

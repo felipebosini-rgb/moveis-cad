@@ -175,6 +175,10 @@ fn tx_le_o_estado_atual() {
         tx.alterar(id::<Ambiente>(COZINHA), |a| a.ordem = 9)?;
         assert_eq!(tx.obter(id::<Ambiente>(COZINHA)).unwrap().ordem, 9);
         assert_eq!(tx.projeto().ambientes().len(), 1);
+        assert_eq!(
+            tx.projeto().obter(id::<Ambiente>(COZINHA)).unwrap().ordem,
+            9
+        );
         Ok(())
     })
     .unwrap();
@@ -239,7 +243,7 @@ fn fundir_registros() {
                 })
             })
             .unwrap();
-        passo.fundir(r);
+        passo.fundir(r).unwrap();
     }
     assert_eq!(passo.nome, "arrastar");
     assert_eq!(passo.alteracoes.len(), 1);
@@ -267,7 +271,7 @@ fn fundir_registros() {
         })
         .unwrap();
     let mut r = r1;
-    r.fundir(r2);
+    r.fundir(r2).unwrap();
     assert!(r.e_vazio());
 
     // Inserir e depois remover no passo seguinte também some.
@@ -275,8 +279,186 @@ fn fundir_registros() {
     let (e, r1) = p.transacao("a", |tx| Ok(tx.inserir(etiqueta()))).unwrap();
     let ((), r2) = p.transacao("b", |tx| tx.remover(e).map(|_| ())).unwrap();
     let mut r = r1;
-    r.fundir(r2);
+    r.fundir(r2).unwrap();
     assert!(r.e_vazio());
+}
+
+#[test]
+fn fundir_confere_a_continuidade() {
+    // Dois registros do mesmo objeto que não se seguem (feitos em cópias diferentes).
+    let mut p = exemplo();
+    let ((), r1) = p
+        .transacao("a", |tx| {
+            tx.alterar(id::<Ambiente>(COZINHA), |a| a.ordem = 5)
+        })
+        .unwrap();
+    let mut q = exemplo();
+    let ((), r_outro) = q
+        .transacao("b", |tx| {
+            tx.alterar(id::<Ambiente>(COZINHA), |a| a.ordem = 7)
+        })
+        .unwrap();
+    let mut f = r1.clone();
+    let erro = f.fundir(r_outro).unwrap_err();
+    assert_eq!(
+        erro,
+        Erro::RegistrosDesconexos {
+            objeto: IdQualquer::de(id::<Ambiente>(COZINHA))
+        }
+    );
+    assert_eq!(f, r1, "o registro fica como estava");
+
+    // Objetos diferentes não têm o que conferir; os dados gerais também são conferidos.
+    let ((), r_meta) = q
+        .transacao("c", |tx| {
+            tx.alterar_meta(|m| m.nome = "Outro".into());
+            Ok(())
+        })
+        .unwrap();
+    let mut f = r1.clone();
+    f.fundir(r_meta.clone()).unwrap();
+    assert_eq!(f.alteracoes.len(), 2);
+    let erro = f.fundir(r_meta).unwrap_err();
+    assert_eq!(
+        erro,
+        Erro::RegistrosDesconexos {
+            objeto: IdQualquer::meta()
+        }
+    );
+}
+
+#[test]
+fn panico_no_fecho_reverte_o_projeto() {
+    let mut p = exemplo();
+    let antes = json(&p);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = p.transacao("x", |tx| -> Result<(), Erro> {
+            tx.alterar_meta(|m| m.nome = "mudou".into());
+            tx.remover(id::<Material>(MDF15))?;
+            tx.inserir(etiqueta());
+            panic!("bug no comando");
+        });
+    }));
+    assert!(r.is_err());
+    assert_eq!(json(&p), antes);
+    assert_eq!(p, exemplo());
+    p.validar().unwrap();
+}
+
+#[test]
+fn panico_dentro_de_alterar_reverte_o_projeto() {
+    let mut p = exemplo();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = p.transacao("x", |tx| -> Result<(), Erro> {
+            tx.alterar(id::<Chapa>(LATERAL), |c| c.usinagens.clear())?;
+            tx.alterar(id::<Chapa>(PORTA), |c| {
+                c.comprimento = mm(-1.0);
+                panic!("bug no meio da alteração");
+            })?;
+            Ok(())
+        });
+    }));
+    assert!(r.is_err());
+    assert_eq!(p, exemplo());
+    p.validar().unwrap();
+    // O projeto continua utilizável depois.
+    p.transacao("depois", |tx| {
+        tx.alterar(id::<Ambiente>(COZINHA), |a| a.ordem = 3)
+    })
+    .unwrap();
+}
+
+#[test]
+fn vista_da_transacao_le_o_estado_atual() {
+    let mut p = exemplo();
+    p.transacao("ler", |tx| {
+        tx.remover(id::<Abertura>(JANELA))?;
+        let vista = tx.projeto();
+        assert!(!vista.aberturas().contem(id(JANELA)));
+        assert!(!vista.existe(IdQualquer::de(id::<Abertura>(JANELA))));
+        assert_eq!(vista.chapas_do_movel(id(BALCAO)).count(), 3);
+        assert_eq!(vista.ferragens_do_movel(id(BALCAO)).count(), 1);
+        assert_eq!(vista.tabela::<Material>().len(), 5);
+        assert_eq!(vista.meta().nome, "Apartamento 101");
+        Ok(())
+    })
+    .unwrap();
+    // Fora da transação, a mesma vista a partir do projeto.
+    assert_eq!(p.vista().aberturas().len(), 0);
+}
+
+/// Um aviso aceito que cita só a chapa dada.
+fn aviso_sobre(chapa: Id<Chapa>) -> AvisoAceito {
+    AvisoAceito {
+        codigo: "VAO_DE_PRATELEIRA".into(),
+        objetos: vec![RefObjeto::Chapa(chapa)],
+        impressao: 1,
+    }
+}
+
+#[test]
+fn remocao_em_cascata_de_chapa() {
+    let mut p = exemplo();
+    let so_lateral = id::<AvisoAceito>(600);
+    let so_nicho = id::<AvisoAceito>(601);
+    p.transacao("avisos", |tx| {
+        tx.inserir_com_id(so_lateral, aviso_sobre(id(LATERAL)))?;
+        tx.inserir_com_id(so_nicho, aviso_sobre(id(NICHO)))
+    })
+    .unwrap();
+    let antes = p.clone();
+
+    // Sem a cascata, remover a lateral é recusado (a ferragem e os avisos a usam).
+    let erro = p
+        .transacao("só a chapa", |tx| {
+            tx.remover(id::<Chapa>(LATERAL)).map(drop)
+        })
+        .unwrap_err();
+    assert!(matches!(erro, Erro::ObjetoReferenciado { .. }), "{erro}");
+
+    let ((), reg) = p
+        .transacao("apagar lateral", |tx| {
+            tx.remover_chapa_em_cascata(id(LATERAL))
+        })
+        .unwrap();
+    assert!(!p.chapas().contem(id(LATERAL)));
+    // A dobradiça unia a lateral: sai inteira.
+    assert!(!p.ferragens().contem(id(DOBRADICA_APLICADA)));
+    // Os avisos que citavam a lateral (ou a dobradiça) saem; o do nicho fica.
+    assert!(!p.avisos_aceitos().contem(id(AVISO)));
+    assert!(!p.avisos_aceitos().contem(so_lateral));
+    assert!(p.avisos_aceitos().contem(so_nicho));
+    assert!(p.chapas().contem(id(PORTA)));
+    // chapa + ferragem + 2 avisos
+    assert_eq!(reg.alteracoes.len(), 4, "{reg:#?}");
+    p.aplicar(&reg.inverso()).unwrap();
+    assert_eq!(p, antes);
+}
+
+#[test]
+fn remocao_em_cascata_de_ferragem() {
+    let mut p = exemplo();
+    let ((), reg) = p
+        .transacao("apagar dobradiça", |tx| {
+            tx.remover_ferragem_em_cascata(id(DOBRADICA_APLICADA))
+        })
+        .unwrap();
+    assert!(!p.ferragens().contem(id(DOBRADICA_APLICADA)));
+    // A lateral fica, sem o furo da dobradiça; as outras usinagens ficam.
+    let lateral = p.obter(id::<Chapa>(LATERAL)).unwrap();
+    assert_eq!(lateral.usinagens, lateral_sem_furo_de_ferragem());
+    // O aviso aceito citava a dobradiça.
+    assert!(!p.avisos_aceitos().contem(id(AVISO)));
+    // ferragem + lateral + aviso
+    assert_eq!(reg.alteracoes.len(), 3, "{reg:#?}");
+    p.aplicar(&reg.inverso()).unwrap();
+    assert_eq!(p, exemplo());
+}
+
+fn lateral_sem_furo_de_ferragem() -> Vec<Usinagem> {
+    let mut u = lateral().usinagens;
+    u.retain(|u| !matches!(u.origem(), OrigemUsinagem::Ferragem(_)));
+    u
 }
 
 #[test]
@@ -302,6 +484,7 @@ fn remocao_em_cascata_de_movel() {
             diametro: mm(5.0),
             profundidade: mm(10.0),
             passante: false,
+            escareado: false,
             origem: OrigemUsinagem::Ferragem(ferragem_outra),
         });
         tx.inserir_com_id(chapa_outra, c)?;
@@ -371,12 +554,43 @@ fn remocao_em_cascata_de_ambiente() {
 #[test]
 fn cascata_de_objeto_inexistente() {
     let mut p = exemplo();
-    assert!(matches!(
+    let antes = json(&p);
+    let falta = |t: NomeTabela| IdQualquer {
+        tabela: t,
+        id: Uuid::from_u128(12345),
+    };
+    assert_eq!(
         p.transacao("x", |tx| tx.remover_movel_em_cascata(id(12345))),
-        Err(Erro::ObjetoInexistente { .. })
-    ));
-    assert!(matches!(
+        Err(Erro::ObjetoInexistente {
+            objeto: falta(NomeTabela::Moveis)
+        })
+    );
+    assert_eq!(
         p.transacao("x", |tx| tx.remover_ambiente_em_cascata(id(12345))),
-        Err(Erro::ObjetoInexistente { .. })
-    ));
+        Err(Erro::ObjetoInexistente {
+            objeto: falta(NomeTabela::Ambientes)
+        })
+    );
+    assert_eq!(
+        p.transacao("x", |tx| tx.remover_chapa_em_cascata(id(12345))),
+        Err(Erro::ObjetoInexistente {
+            objeto: falta(NomeTabela::Chapas)
+        })
+    );
+    assert_eq!(
+        p.transacao("x", |tx| tx.remover_ferragem_em_cascata(id(12345))),
+        Err(Erro::ObjetoInexistente {
+            objeto: falta(NomeTabela::Ferragens)
+        })
+    );
+    // Cascata que falha depois de mudanças parciais também não deixa rastro.
+    assert!(
+        p.transacao("x", |tx| {
+            tx.remover_movel_em_cascata(id(BALCAO))?;
+            tx.remover_ferragem_em_cascata(id(12345))
+        })
+        .is_err()
+    );
+    assert_eq!(json(&p), antes);
+    assert_eq!(p, exemplo());
 }

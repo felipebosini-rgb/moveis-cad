@@ -152,11 +152,12 @@ fn ch011_o_limite_depende_da_espessura() {
 fn ch011_prateleira_fixa_tambem_conta_e_o_vao_e_o_de_x_no_movel() {
     let mut c = Cenario::armario();
     // Prateleira girada: comprimento ao longo de Y (profundidade) e largura ao longo de X.
+    // A espessura vai para baixo, para a troca de eixos ser rotação de verdade.
     let p = chapa_alinhada(
         Papel::PrateleiraFixa,
         7,
         [540.0, 950.0, 15.0],
-        [(1, true), (0, true), (2, true)],
+        [(1, true), (0, true), (2, false)],
         [15.0, 0.0, 300.0],
         MDF15,
     );
@@ -469,7 +470,7 @@ fn ch015_movel_livre_nao_avalia() {
     let mut c = Cenario::armario();
     c.chapa(BASE).fitas.c1 = None;
     c.chapa(PORTA).fitas = Fitas::default();
-    c.movel().receita = None;
+    c.tornar_livre();
     nao_dispara(&c.verificar(), Codigo::BordaAVistaSemFita);
 }
 
@@ -667,7 +668,7 @@ fn ch017_sem_previsao_ou_sem_receita_nao_avalia() {
         Codigo::AjusteOrfao,
     );
     // Móvel livre.
-    c.movel().receita = None;
+    c.tornar_livre();
     nao_dispara(
         &verificar_com_previsao(&c, &previsao_da_receita()),
         Codigo::AjusteOrfao,

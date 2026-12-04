@@ -83,7 +83,7 @@ pub fn material_chapa(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) 
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 3,
-        codigo_marcenaria_app: None,
+        codigos_externos: Default::default(),
         tipo: TipoMaterial::Chapa {
             espessura: mm(espessura),
             comprimento: mm(2750.0),
@@ -103,7 +103,7 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
-        codigo_marcenaria_app: None,
+        codigos_externos: Default::default(),
         regra,
     }
 }
@@ -162,6 +162,7 @@ pub fn furo(face: Face, x: f64, y: f64, diametro: f64, profundidade: f64) -> Usi
         diametro: mm(diametro),
         profundidade: mm(profundidade),
         passante: false,
+        escareado: false,
         origem: OrigemUsinagem::Manual,
     }
 }
@@ -182,6 +183,7 @@ pub fn furo_de(
         diametro: mm(diametro),
         profundidade: mm(profundidade),
         passante: false,
+        escareado: false,
         origem: OrigemUsinagem::Ferragem(id(ferragem)),
     }
 }
@@ -267,7 +269,7 @@ impl Cenario {
                 nome: "Fita branca 22 x 1".into(),
                 codigo: "FT-BR-22".into(),
                 revisao: 1,
-                codigo_marcenaria_app: None,
+                codigos_externos: Default::default(),
                 tipo: TipoMaterial::Fita {
                     largura: mm(22.0),
                     espessura: mm(1.0),
@@ -511,6 +513,30 @@ impl Cenario {
         );
     }
 
+    /// Troca as chapas que a ferragem une, tirando as usinagens dela das chapas que saem (o
+    /// modelo só aceita usinagem de ferragem nas chapas que ela une).
+    pub fn trocar_chapas_da_ferragem(&mut self, n: u128, chapas: &[u128]) {
+        self.ferragem(n).chapas = chapas.iter().map(|c| id(*c)).collect();
+        let alvo = OrigemUsinagem::Ferragem(id(n));
+        for (k, c) in self.chapas.iter_mut() {
+            if !chapas.contains(k) {
+                c.usinagens.retain(|u| u.origem() != alvo);
+            }
+        }
+    }
+
+    /// Torna o móvel livre: sem receita, e as chapas e ferragens passam a ser manuais (o
+    /// modelo não aceita peça gerada em móvel sem receita).
+    pub fn tornar_livre(&mut self) {
+        self.movel().receita = None;
+        for c in self.chapas.values_mut() {
+            c.origem = Origem::Manual;
+        }
+        for f in self.ferragens.values_mut() {
+            f.origem = Origem::Manual;
+        }
+    }
+
     /// Tira a ferragem e as usinagens dela nas chapas.
     pub fn remover_ferragem(&mut self, n: u128) {
         self.ferragens.remove(&n);
@@ -530,6 +556,7 @@ impl Cenario {
                     nome: "Cozinha".into(),
                     pe_direito: 2600.0,
                     ordem: 1,
+                    etiquetas: vec![],
                 },
             )?;
             for (n, m) in &self.materiais {

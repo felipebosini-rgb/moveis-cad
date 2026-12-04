@@ -202,3 +202,72 @@ fn movel_livre_e_inexistente() {
         Err(ErroAplicacao::MovelInexistente(_))
     ));
 }
+
+/// O usuário aceita avisos sobre a prateleira e sobre um suporte dela; depois tira a
+/// prateleira da receita. O recálculo funciona: os avisos aceitos que citavam o que saiu
+/// saem junto, e o resumo conta quais foram. Desfazer traz tudo de volta.
+#[test]
+fn aviso_aceito_sobre_peca_que_sai_nao_trava_o_recalculo() {
+    let mut p = projeto_com(Some(balcao()));
+    let mut ids = IdsSequenciais::novo(INICIO_IDS);
+    recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("1º");
+    let prateleira = p
+        .chapas_do_movel(id(MOVEL))
+        .find(|(_, c)| c.papel == Papel::PrateleiraRegulavel)
+        .map(|(i, _)| i)
+        .expect("a prateleira");
+    let suporte = p
+        .ferragens_do_movel(id(MOVEL))
+        .find(|(_, f)| f.chapas.contains(&prateleira))
+        .map(|(i, _)| i)
+        .expect("um suporte da prateleira");
+    let lateral = p
+        .chapas_do_movel(id(MOVEL))
+        .find(|(_, c)| c.papel == Papel::LateralEsquerda)
+        .map(|(i, _)| i)
+        .expect("a lateral");
+    let ((na_prateleira, no_suporte, na_lateral), _) = p
+        .transacao("ciente", |tx| {
+            Ok((
+                tx.inserir(AvisoAceito {
+                    codigo: "VAO_DE_PRATELEIRA".into(),
+                    objetos: vec![RefObjeto::Chapa(prateleira)],
+                    impressao: 1,
+                }),
+                tx.inserir(AvisoAceito {
+                    codigo: "SUPORTE".into(),
+                    objetos: vec![RefObjeto::Ferragem(suporte)],
+                    impressao: 2,
+                }),
+                tx.inserir(AvisoAceito {
+                    codigo: "LATERAL".into(),
+                    objetos: vec![RefObjeto::Chapa(lateral)],
+                    impressao: 3,
+                }),
+            ))
+        })
+        .expect("ciente");
+    mudar_receita(&mut p, |r| r.interior.conteudo = Conteudo::Livre(vec![]));
+    let antes = p.clone();
+
+    let (resumo, reg) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
+    let mut esperados = vec![na_prateleira, no_suporte];
+    esperados.sort();
+    assert_eq!(resumo.avisos_aceitos_removidos, esperados);
+    assert!(!resumo.e_vazio());
+    assert!(p.obter(prateleira).is_none());
+    assert!(p.obter(suporte).is_none());
+    assert!(p.obter(na_prateleira).is_none());
+    assert!(p.obter(no_suporte).is_none());
+    // O aviso sobre a lateral, que fica, continua aceito.
+    assert!(p.obter(na_lateral).is_some());
+    assert!(
+        p.chapas_do_movel(id(MOVEL))
+            .all(|(_, c)| c.papel != Papel::PrateleiraRegulavel)
+    );
+
+    let mut hist = Historico::novo(10);
+    hist.registrar(reg);
+    hist.desfazer(&mut p).expect("desfazer");
+    assert_eq!(p, antes);
+}

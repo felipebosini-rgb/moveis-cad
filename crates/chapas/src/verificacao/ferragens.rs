@@ -14,7 +14,8 @@
 //! # O que cada regra confere na espessura
 //!
 //! "Entra demais" é profundidade maior **ou igual** à espessura (o furo atravessaria a chapa);
-//! "sem espaço" é a regra da sobra de [`SOBRA_MINIMA_DE_CADA_LADO`] para furo de borda.
+//! "sem espaço" é a regra da sobra mínima de cada lado para furo de borda
+//! (`limites.sobra_minima_furo_borda` do padrão construtivo).
 //!
 //! | Regra | Chapa 1 | Chapa 2 |
 //! | --- | --- | --- |
@@ -29,7 +30,6 @@
 use modelo::{Chapa, FerragemAplicada, Id, Medida, Papel, RefObjeto, RegraFuracao};
 
 use super::achado::Codigo;
-use super::furos::SOBRA_MINIMA_DE_CADA_LADO;
 use super::saida::{Ocorrencias, Saida};
 use super::texto::{mm, rotulo};
 use super::vista::{Conferencia, Vista};
@@ -63,7 +63,12 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
                     .and_then(|c| conf.projeto.chapas().obter(*c)),
             )
         };
-        for problema in problemas_de_espessura(&item.regra, primeira, segunda) {
+        for problema in problemas_de_espessura(
+            &item.regra,
+            primeira,
+            segunda,
+            vista.padrao.limites.sobra_minima_furo_borda,
+        ) {
             ocorrencias.adicionar(objetos.clone(), format!("{}: {problema}", item.nome));
         }
     }
@@ -142,15 +147,15 @@ fn profundidade_entra_demais(nome: &str, profundidade: Medida, chapa: &Chapa) ->
     })
 }
 
-fn borda_sem_espaco(nome: &str, diametro: Medida, chapa: &Chapa) -> Option<String> {
-    let necessario = i64::from(diametro.um()) + 2 * i64::from(SOBRA_MINIMA_DE_CADA_LADO.um());
+fn borda_sem_espaco(nome: &str, diametro: Medida, chapa: &Chapa, sobra: Medida) -> Option<String> {
+    let necessario = i64::from(diametro.um()) + 2 * i64::from(sobra.um());
     (necessario > i64::from(chapa.espessura.um())).then(|| {
         format!(
             "{nome} de Ø{} pela borda não tem espaço em «{}», de {} de espessura (precisa de Ø mais {} de cada lado)",
             mm(diametro),
             rotulo(chapa),
             mm(chapa.espessura),
-            mm(SOBRA_MINIMA_DE_CADA_LADO)
+            mm(sobra)
         )
     })
 }
@@ -159,6 +164,7 @@ fn problemas_de_espessura(
     regra: &RegraFuracao,
     primeira: Option<&Chapa>,
     segunda: Option<&Chapa>,
+    sobra: Medida,
 ) -> Vec<String> {
     let mut p: Vec<String> = Vec::new();
     match regra {
@@ -172,7 +178,7 @@ fn problemas_de_espessura(
                     )),
                     Some(prof) => p.extend(profundidade_entra_demais("tambor", prof, b)),
                 }
-                p.extend(borda_sem_espaco("haste", r.diametro_haste, b));
+                p.extend(borda_sem_espaco("haste", r.diametro_haste, b, sobra));
             }
             if let Some(a) = primeira {
                 p.extend(profundidade_entra_demais("pino", r.profundidade_pino, a));
@@ -187,12 +193,17 @@ fn problemas_de_espessura(
                 ));
             }
             if let Some(b) = segunda {
-                p.extend(borda_sem_espaco("furo da cavilha", r.diametro, b));
+                p.extend(borda_sem_espaco("furo da cavilha", r.diametro, b, sobra));
             }
         }
         RegraFuracao::ParafusoMontagem(r) => {
             if let Some(b) = segunda {
-                p.extend(borda_sem_espaco("guia do parafuso", r.diametro_guia, b));
+                p.extend(borda_sem_espaco(
+                    "guia do parafuso",
+                    r.diametro_guia,
+                    b,
+                    sobra,
+                ));
             }
         }
         RegraFuracao::DobradicaCaneco(r) => {

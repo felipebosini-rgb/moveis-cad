@@ -44,7 +44,7 @@ pub fn chapa_mat_veio(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) 
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 1,
-        codigo_marcenaria_app: None,
+        codigos_externos: Default::default(),
         tipo: TipoMaterial::Chapa {
             espessura: mm(espessura),
             comprimento: mm(2750.0),
@@ -64,7 +64,7 @@ pub fn item(nome: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 1,
         tipo: nome.into(),
         unidade: "un".into(),
-        codigo_marcenaria_app: None,
+        codigos_externos: Default::default(),
         regra,
     }
 }
@@ -84,7 +84,7 @@ pub fn materiais() -> Vec<(Id<Material>, Material)> {
                 nome: "Fita branca 22 × 1".into(),
                 codigo: "FT22".into(),
                 revisao: 1,
-                codigo_marcenaria_app: None,
+                codigos_externos: Default::default(),
                 tipo: TipoMaterial::Fita {
                     largura: mm(22.0),
                     espessura: mm(1.0),
@@ -167,7 +167,7 @@ pub fn exemplo_especificacao() -> Receita {
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
             partes: vec![
-                (
+                Parte::nova(
                     Tamanho::Fixo(mm(400.0)),
                     Vao {
                         no: 1,
@@ -182,7 +182,7 @@ pub fn exemplo_especificacao() -> Receita {
                         }]),
                     },
                 ),
-                (
+                Parte::nova(
                     Tamanho::Proporcao(1),
                     Vao {
                         no: 2,
@@ -243,6 +243,7 @@ pub fn projeto_com(receita: Option<Receita>) -> Projeto {
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 1,
+                etiquetas: vec![],
             },
         )?;
         tx.inserir_com_id(

@@ -7,6 +7,15 @@ use crate::id::Id;
 use crate::medida::Medida;
 use crate::padrao::PadraoConstrutivo;
 
+/// Quantos níveis a árvore de vãos de uma receita pode ter (o vão da raiz conta 1). A
+/// validação recusa mais que isto com [`Erro::VaosProfundosDemais`](crate::Erro::VaosProfundosDemais).
+///
+/// Dezesseis níveis de divisão é muito mais do que um móvel real usa; o limite existe para que
+/// todo projeto aceito pela transação também abra do arquivo (o leitor de JSON recusa
+/// aninhamento acima de 128 níveis, e cada nível de vão gasta 5) e para manter as descidas
+/// recursivas pela árvore curtas.
+pub const PROFUNDIDADE_MAXIMA_VAOS: usize = 16;
+
 /// Receita de um móvel: a caixa, o interior e as frentes, com a cópia do padrão construtivo.
 ///
 /// **Nós.** Cada vão do interior, cada item de vão e cada frente recebe um número de nó tirado
@@ -82,8 +91,12 @@ pub enum Tampo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum Base {
-    /// Pés reguláveis, com rodapé de encaixe na frente.
-    Pes { altura: Medida },
+    /// Pés reguláveis, com rodapé de encaixe na frente, recuado `recuo_rodape` da frente da
+    /// caixa (a altura do rodapé é a dos pés).
+    Pes {
+        altura: Medida,
+        recuo_rodape: Medida,
+    },
     /// Rodapé de chapa recuado da frente.
     Rodape { altura: Medida, recuo: Medida },
     /// Direto no chão.
@@ -105,8 +118,8 @@ impl Vao {
         match &self.conteudo {
             Conteudo::Livre(itens) => nos.extend(itens.iter().map(Item::no)),
             Conteudo::Dividido { partes, .. } => {
-                for (_, vao) in partes {
-                    vao.coletar_nos(nos);
+                for parte in partes {
+                    parte.vao.coletar_nos(nos);
                 }
             }
         }
@@ -115,17 +128,46 @@ impl Vao {
     fn coletar_nos_de_vao(&self, nos: &mut Vec<u32>) {
         nos.push(self.no);
         if let Conteudo::Dividido { partes, .. } = &self.conteudo {
-            for (_, vao) in partes {
-                vao.coletar_nos_de_vao(nos);
+            for parte in partes {
+                parte.vao.coletar_nos_de_vao(nos);
             }
         }
+    }
+
+    /// Quantos níveis de vão há a partir deste (este conta 1; um vão dividido soma o nível
+    /// da parte mais funda). Ver
+    /// [`PROFUNDIDADE_MAXIMA_VAOS`](crate::PROFUNDIDADE_MAXIMA_VAOS).
+    pub fn profundidade(&self) -> usize {
+        match &self.conteudo {
+            Conteudo::Livre(_) => 1,
+            Conteudo::Dividido { partes, .. } => {
+                1 + partes
+                    .iter()
+                    .map(|p| p.vao.profundidade())
+                    .max()
+                    .unwrap_or(0)
+            }
+        }
+    }
+}
+
+/// Uma parte de um vão dividido: o tamanho dela e o vão que ela forma.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parte {
+    pub tamanho: Tamanho,
+    pub vao: Vao,
+}
+
+impl Parte {
+    pub fn nova(tamanho: Tamanho, vao: Vao) -> Self {
+        Parte { tamanho, vao }
     }
 }
 
 /// O que há dentro de um vão.
 ///
 /// No JSON: `{"tipo": "livre", "valor": [...]}` ou
-/// `{"tipo": "dividido", "valor": {"sentido": ..., "partes": [[tamanho, vao], ...]}}`.
+/// `{"tipo": "dividido", "valor": {"sentido": ..., "partes": [{"tamanho": ..., "vao": ...}]}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", content = "valor", rename_all = "snake_case")]
 pub enum Conteudo {
@@ -134,7 +176,7 @@ pub enum Conteudo {
     /// (horizontal). A sobra do arredondamento vai para a última parte.
     Dividido {
         sentido: Sentido,
-        partes: Vec<(Tamanho, Vao)>,
+        partes: Vec<Parte>,
     },
 }
 

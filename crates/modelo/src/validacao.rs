@@ -1,18 +1,23 @@
 //! Regras de validação que toda transação e toda leitura de arquivo conferem.
 //!
 //! O que é validado aqui é a **integridade do modelo**: referências que existem, tipos de
-//! material certos, medidas não negativas, números finitos, nós da receita, chaves geradas
-//! únicas. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
+//! material certos, medidas não negativas (inclusive as de obra, em `f64`), números finitos,
+//! matrizes de rotação de verdade, nós da receita e profundidade da árvore de vãos, chaves
+//! geradas únicas e só em móvel com receita, usinagem de ferragem só nas chapas que a
+//! ferragem une, usinagem extra só manual, regras de furação e padrão construtivo coerentes
+//! (passos e diâmetros positivos, tabelas de quantidade não vazias, em ordem e com a última
+//! faixa aberta), recursos sem conteúdo repetido. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
 //! furo que sai da peça, ferragem sem as duas chapas, ajuste órfão...) fica para as
 //! verificações do pacote `chapas`, que avisam sem impedir a edição.
 //!
 //! A validação percorre o projeto inteiro a cada transação, em ordem determinística, e
 //! devolve o primeiro problema encontrado.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
-use crate::catalogo::{Material, TipoMaterial};
+use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
+use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
 use crate::erro::{Erro, TipoEsperado};
 use crate::geometria::Transformacao;
@@ -20,8 +25,11 @@ use crate::id::Id;
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
+use crate::padrao::{Fundo, PadraoConstrutivo};
 use crate::projeto::{Dados, VERSAO_FORMATO};
-use crate::receita::{Base, Conteudo, Item, Receita, Tamanho, Tampo, Vao};
+use crate::receita::{
+    Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
+};
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 
 type R = Result<(), Erro>;
@@ -42,6 +50,8 @@ pub(crate) fn validar(d: &Dados) -> R {
     v.ferragens()?;
     v.malhas()?;
     v.materiais()?;
+    v.itens_ferragem()?;
+    v.recursos()?;
     v.desenhos()?;
     v.cenas()?;
     v.avisos()?;
@@ -129,6 +139,37 @@ fn finito(objeto: IdQualquer, campo: &str, valor: f64) -> R {
     }
 }
 
+/// Medida de obra (`f64`, mm): finita e não negativa.
+fn obra(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    finito(objeto, campo, valor)?;
+    if valor < 0.0 {
+        Err(Erro::NumeroNegativo {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
+fn positiva(objeto: IdQualquer, campo: &str, valor: Medida) -> R {
+    if valor > Medida::ZERO {
+        Ok(())
+    } else {
+        Err(Erro::MedidaNaoPositiva {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    }
+}
+
+fn opcional_nao_negativa(objeto: IdQualquer, campo: &str, valor: Option<Medida>) -> R {
+    valor.map_or(Ok(()), |v| nao_negativa(objeto, campo, v))
+}
+
 fn finitos(objeto: IdQualquer, campo: &str, valores: &[f64]) -> R {
     if valores.iter().all(|v| v.is_finite()) {
         Ok(())
@@ -141,17 +182,24 @@ fn finitos(objeto: IdQualquer, campo: &str, valores: &[f64]) -> R {
 }
 
 fn transformacao(objeto: IdQualquer, campo: &str, t: &Transformacao) -> R {
-    if t.e_finita() {
-        Ok(())
-    } else {
+    if !t.e_finita() {
         Err(Erro::NumeroInvalido {
             objeto,
             campo: campo.to_owned(),
         })
+    } else if !t.e_rotacao() {
+        Err(Erro::RotacaoInvalida {
+            objeto,
+            campo: format!("{campo}.rotacao"),
+        })
+    } else {
+        Ok(())
     }
 }
 
-fn usinagem(d: &Dados, objeto: IdQualquer, u: &Usinagem) -> R {
+/// Valida a usinagem; `chapa` é a chapa onde ela está (para conferir que a ferragem de origem
+/// une essa chapa), ou `None` na usinagem extra de um ajuste.
+fn usinagem(d: &Dados, objeto: IdQualquer, u: &Usinagem, chapa: Option<Id<Chapa>>) -> R {
     let origem = match u {
         Usinagem::Furo {
             diametro,
@@ -184,8 +232,235 @@ fn usinagem(d: &Dados, objeto: IdQualquer, u: &Usinagem) -> R {
         Usinagem::Recorte { origem, .. } => origem,
     };
     match origem {
-        OrigemUsinagem::Ferragem(f) => referencia(d, objeto, "origem", *f),
+        OrigemUsinagem::Ferragem(f) => {
+            referencia(d, objeto, "origem", *f)?;
+            let une = d
+                .ferragens
+                .obter(*f)
+                .is_none_or(|fer| chapa.is_none_or(|c| fer.chapas.contains(&c)));
+            if une {
+                Ok(())
+            } else {
+                Err(Erro::UsinagemForaDaFerragem {
+                    objeto,
+                    campo: "origem".to_owned(),
+                    ferragem: *f,
+                })
+            }
+        }
         OrigemUsinagem::Receita | OrigemUsinagem::Manual => Ok(()),
+    }
+}
+
+/// Tabela de quantidade: não vazia, limites estritamente crescentes e não negativos, só a
+/// última faixa aberta.
+fn tabela_quantidade(objeto: IdQualquer, campo: &str, t: &TabelaQuantidade) -> R {
+    let Some(ultima) = t.0.last() else {
+        return Err(Erro::TabelaVazia {
+            objeto,
+            campo: campo.to_owned(),
+        });
+    };
+    let mut anterior: Option<Medida> = None;
+    for (i, faixa) in t.0.iter().enumerate() {
+        let campo_ate = format!("{campo}[{i}].ate");
+        let fora_de_ordem = || Erro::FaixasForaDeOrdem {
+            objeto,
+            campo: campo_ate.clone(),
+        };
+        if i > 0 && anterior.is_none() {
+            // A faixa anterior era aberta: esta nunca seria usada.
+            return Err(fora_de_ordem());
+        }
+        if let Some(ate) = faixa.ate {
+            nao_negativa(objeto, &campo_ate, ate)?;
+            if anterior.is_some_and(|a| ate <= a) {
+                return Err(fora_de_ordem());
+            }
+        }
+        anterior = faixa.ate;
+    }
+    if ultima.ate.is_some() {
+        return Err(Erro::UltimaFaixaFechada {
+            objeto,
+            campo: campo.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Regra de furação de um item de ferragem. Campos com o prefixo `regra.`.
+fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
+    let c = |nome: &str| format!("regra.{nome}");
+    match r {
+        RegraFuracao::Minifix(m) => {
+            positiva(o, &c("diametro_tambor"), m.diametro_tambor)?;
+            nao_negativa(o, &c("distancia_centro_borda"), m.distancia_centro_borda)?;
+            if m.profundidade_tambor.is_empty() {
+                return Err(Erro::TabelaVazia {
+                    objeto: o,
+                    campo: c("profundidade_tambor"),
+                });
+            }
+            let mut anterior: Option<Medida> = None;
+            for (i, p) in m.profundidade_tambor.iter().enumerate() {
+                let campo = c(&format!("profundidade_tambor[{i}]"));
+                nao_negativa(o, &format!("{campo}.espessura_minima"), p.espessura_minima)?;
+                nao_negativa(o, &format!("{campo}.profundidade"), p.profundidade)?;
+                if anterior.is_some_and(|a| p.espessura_minima <= a) {
+                    return Err(Erro::FaixasForaDeOrdem {
+                        objeto: o,
+                        campo: format!("{campo}.espessura_minima"),
+                    });
+                }
+                anterior = Some(p.espessura_minima);
+            }
+            positiva(o, &c("diametro_haste"), m.diametro_haste)?;
+            nao_negativa(o, &c("profundidade_haste"), m.profundidade_haste)?;
+            positiva(o, &c("diametro_pino"), m.diametro_pino)?;
+            nao_negativa(o, &c("profundidade_pino"), m.profundidade_pino)?;
+            tabela_quantidade(o, &c("quantidade"), &m.quantidade)?;
+            nao_negativa(o, &c("distancia_extremas"), m.distancia_extremas)
+        }
+        RegraFuracao::Cavilha(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("comprimento"), m.comprimento)?;
+            nao_negativa(o, &c("profundidade_borda"), m.profundidade_borda)?;
+            nao_negativa(o, &c("profundidade_face"), m.profundidade_face)?;
+            nao_negativa(o, &c("distancia_do_minifix"), m.distancia_do_minifix)
+        }
+        RegraFuracao::ParafusoMontagem(m) => {
+            positiva(o, &c("diametro_passante"), m.diametro_passante)?;
+            positiva(o, &c("diametro_guia"), m.diametro_guia)?;
+            nao_negativa(o, &c("profundidade_guia"), m.profundidade_guia)
+        }
+        RegraFuracao::DobradicaCaneco(m) => {
+            positiva(o, &c("diametro_caneco"), m.diametro_caneco)?;
+            nao_negativa(o, &c("profundidade_caneco"), m.profundidade_caneco)?;
+            nao_negativa(o, &c("distancia_caneco_borda"), m.distancia_caneco_borda)?;
+            positiva(o, &c("diametro_furo_calco"), m.diametro_furo_calco)?;
+            nao_negativa(o, &c("profundidade_furo_calco"), m.profundidade_furo_calco)?;
+            nao_negativa(o, &c("distancia_calco_borda"), m.distancia_calco_borda)?;
+            nao_negativa(
+                o,
+                &c("distancia_entre_furos_calco"),
+                m.distancia_entre_furos_calco,
+            )?;
+            tabela_quantidade(o, &c("quantidade"), &m.quantidade)?;
+            nao_negativa(o, &c("distancia_extremas"), m.distancia_extremas)
+        }
+        RegraFuracao::CorredicaTelescopica(m) => {
+            nao_negativa(o, &c("folga_lateral"), m.folga_lateral)?;
+            positiva(o, &c("diametro_furo"), m.diametro_furo)?;
+            nao_negativa(o, &c("profundidade_furo"), m.profundidade_furo)?;
+            nao_negativa(o, &c("distancia_linha_furos"), m.distancia_linha_furos)?;
+            nao_negativa(o, &c("altura_linha_furos"), m.altura_linha_furos)?;
+            positiva(o, &c("passo"), m.passo)?;
+            positiva(o, &c("distancia_entre_furos"), m.distancia_entre_furos)?;
+            positiva(o, &c("comprimento_minimo"), m.comprimento_minimo)?;
+            positiva(o, &c("comprimento_maximo"), m.comprimento_maximo)?;
+            positiva(o, &c("incremento"), m.incremento)?;
+            if m.comprimento_minimo > m.comprimento_maximo {
+                return Err(Erro::ComprimentosIncoerentes {
+                    objeto: o,
+                    campo: c("comprimento_maximo"),
+                });
+            }
+            nao_negativa(o, &c("folga_traseira"), m.folga_traseira)
+        }
+        RegraFuracao::SuportePrateleira(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("profundidade"), m.profundidade)?;
+            nao_negativa(o, &c("distancia_frente"), m.distancia_frente)?;
+            nao_negativa(o, &c("distancia_fundo"), m.distancia_fundo)?;
+            positiva(o, &c("passo"), m.passo)?;
+            nao_negativa(o, &c("queda"), m.queda)
+        }
+        RegraFuracao::Puxador(m) => {
+            positiva(o, &c("diametro"), m.diametro)?;
+            nao_negativa(o, &c("entre_furos"), m.entre_furos)
+        }
+    }
+}
+
+/// Padrão construtivo inteiro: nenhuma medida negativa. Campos com o prefixo `padrao.`.
+fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
+    let c = |nome: &str| format!("padrao.{nome}");
+    if let Fundo::Rasgo {
+        recuo,
+        profundidade,
+        folga_largura,
+        folga_profundidade,
+    } = p.fundo
+    {
+        nao_negativa(o, &c("fundo.recuo"), recuo)?;
+        nao_negativa(o, &c("fundo.profundidade"), profundidade)?;
+        nao_negativa(o, &c("fundo.folga_largura"), folga_largura)?;
+        nao_negativa(o, &c("fundo.folga_profundidade"), folga_profundidade)?;
+    }
+    nao_negativa(o, &c("folgas.entre_portas"), p.folgas.entre_portas)?;
+    nao_negativa(o, &c("folgas.borda_externa"), p.folgas.borda_externa)?;
+    nao_negativa(o, &c("folgas.entre_gavetas"), p.folgas.entre_gavetas)?;
+    nao_negativa(o, &c("recuo_prateleira"), p.recuo_prateleira)?;
+    base(o, &c("base"), &p.base)?;
+    nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
+    opcional_nao_negativa(
+        o,
+        &c("fita.desconta_a_partir_de"),
+        p.fita.desconta_a_partir_de,
+    )?;
+    let l = &p.limites;
+    nao_negativa(
+        o,
+        &c("limites.distancia_minima_furo_borda"),
+        l.distancia_minima_furo_borda,
+    )?;
+    nao_negativa(
+        o,
+        &c("limites.sobra_minima_furo_borda"),
+        l.sobra_minima_furo_borda,
+    )?;
+    for (i, v) in l.vao_maximo_prateleira.iter().enumerate() {
+        let campo = c(&format!("limites.vao_maximo_prateleira[{i}]"));
+        nao_negativa(o, &format!("{campo}.espessura"), v.espessura)?;
+        nao_negativa(o, &format!("{campo}.vao_maximo"), v.vao_maximo)?;
+    }
+    nao_negativa(
+        o,
+        &c("limites.largura_maxima_porta"),
+        l.largura_maxima_porta,
+    )?;
+    opcional_nao_negativa(o, &c("limites.medida_minima_peca"), l.medida_minima_peca)?;
+    nao_negativa(
+        o,
+        &c("puxador.distancia_da_borda"),
+        p.puxador.distancia_da_borda,
+    )?;
+    opcional_nao_negativa(
+        o,
+        &c("puxador.altura_maxima_porta"),
+        p.puxador.altura_maxima_porta,
+    )?;
+    nao_negativa(o, &c("prateleira.lateral"), p.prateleira.lateral)?;
+    nao_negativa(o, &c("prateleira.fundo"), p.prateleira.fundo)?;
+    let g = &p.gaveta;
+    nao_negativa(o, &c("gaveta.recuo_baixo"), g.recuo_baixo)?;
+    nao_negativa(o, &c("gaveta.recuo_cima"), g.recuo_cima)?;
+    nao_negativa(o, &c("gaveta.folga_vao"), g.folga_vao)?;
+    nao_negativa(o, &c("gaveta.altura_minima"), g.altura_minima)
+}
+
+/// Se a árvore de vãos passa de [`PROFUNDIDADE_MAXIMA_VAOS`] níveis (`nivel` é o nível de
+/// `v`, a raiz é 1). Para de descer ao passar do limite.
+fn vaos_fundos_demais(v: &Vao, nivel: usize) -> bool {
+    if nivel > PROFUNDIDADE_MAXIMA_VAOS {
+        return true;
+    }
+    match &v.conteudo {
+        Conteudo::Livre(_) => false,
+        Conteudo::Dividido { partes, .. } => {
+            partes.iter().any(|p| vaos_fundos_demais(&p.vao, nivel + 1))
+        }
     }
 }
 
@@ -199,7 +474,9 @@ fn tamanho(objeto: IdQualquer, campo: &str, t: &Tamanho) -> R {
 impl Validador<'_> {
     fn ambientes(&self) -> R {
         for (id, a) in self.d.ambientes.iter() {
-            finito(IdQualquer::de(id), "pe_direito", a.pe_direito)?;
+            let o = IdQualquer::de(id);
+            obra(o, "pe_direito", a.pe_direito)?;
+            referencias(self.d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())
     }
@@ -211,8 +488,8 @@ impl Validador<'_> {
             referencia(d, o, "ambiente", p.ambiente)?;
             finitos(o, "inicio", &[p.inicio.x, p.inicio.y])?;
             finitos(o, "fim", &[p.fim.x, p.fim.y])?;
-            finito(o, "espessura", p.espessura)?;
-            finito(o, "altura", p.altura)?;
+            obra(o, "espessura", p.espessura)?;
+            obra(o, "altura", p.altura)?;
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
         Ok(())
@@ -223,10 +500,10 @@ impl Validador<'_> {
         for (id, a) in d.aberturas.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "parede", a.parede)?;
-            finito(o, "posicao", a.posicao)?;
-            finito(o, "largura", a.largura)?;
-            finito(o, "altura", a.altura)?;
-            finito(o, "peitoril", a.peitoril)?;
+            obra(o, "posicao", a.posicao)?;
+            obra(o, "largura", a.largura)?;
+            obra(o, "altura", a.altura)?;
+            obra(o, "peitoril", a.peitoril)?;
             referencias(d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())
@@ -295,6 +572,14 @@ impl Validador<'_> {
         }
         base(o, "caixa.base", &c.base)?;
 
+        // Profundidade antes de qualquer outra descida pela árvore.
+        if vaos_fundos_demais(&r.interior, 1) {
+            return Err(Erro::VaosProfundosDemais {
+                movel,
+                maximo: PROFUNDIDADE_MAXIMA_VAOS,
+            });
+        }
+
         // Nós: únicos e menores que o contador.
         let mut vistos = HashSet::new();
         for no in r.nos() {
@@ -344,8 +629,7 @@ impl Validador<'_> {
                 referencia(d, o, nome, item)?;
             }
         }
-        base(o, "padrao.base", &p.base)?;
-        Ok(())
+        padrao(o, p)
     }
 
     fn vao(&self, o: IdQualquer, v: &Vao) -> R {
@@ -357,10 +641,12 @@ impl Validador<'_> {
                 }
             }
             Conteudo::Dividido { partes, .. } => {
-                for (i, (t, filho)) in partes.iter().enumerate() {
+                for (i, parte) in partes.iter().enumerate() {
                     let prefixo = format!("partes[{i}]");
-                    tamanho(o, "tamanho", t).map_err(|e| e.prefixar_campo(&prefixo))?;
-                    self.vao(o, filho).map_err(|e| e.prefixar_campo(&prefixo))?;
+                    tamanho(o, "tamanho", &parte.tamanho)
+                        .map_err(|e| e.prefixar_campo(&prefixo))?;
+                    self.vao(o, &parte.vao)
+                        .map_err(|e| e.prefixar_campo(&format!("{prefixo}.vao")))?;
                 }
             }
         }
@@ -407,7 +693,13 @@ impl Validador<'_> {
                 Valor::Somar(_) => Ok(()),
             },
             (Alvo::Chapa(_), Mudanca::UsinagemExtra(u)) => {
-                usinagem(d, o, u).map_err(|e| e.prefixar_campo("mudanca"))
+                if u.origem() != OrigemUsinagem::Manual {
+                    return Err(Erro::UsinagemExtraNaoManual {
+                        objeto: o,
+                        campo: "mudanca.origem".to_owned(),
+                    });
+                }
+                usinagem(d, o, u, None).map_err(|e| e.prefixar_campo("mudanca"))
             }
             (Alvo::Ferragem(_), Mudanca::TrocarItem(item)) => referencia(d, o, "mudanca", *item),
             (Alvo::Ferragem(_), Mudanca::Reposicionar(_)) => Ok(()),
@@ -429,6 +721,7 @@ impl Validador<'_> {
         for (id, c) in d.chapas.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "movel", c.movel)?;
+            gerada_em_movel_com_receita(d, o, c.chave().is_some(), c.movel)?;
             if let Some(chave) = c.chave()
                 && !chaves.insert((c.movel, chave))
             {
@@ -452,7 +745,8 @@ impl Validador<'_> {
                 fita_opcional(d, o, campo, fita)?;
             }
             for (i, u) in c.usinagens.iter().enumerate() {
-                usinagem(d, o, u).map_err(|e| e.prefixar_campo(&format!("usinagens[{i}]")))?;
+                usinagem(d, o, u, Some(id))
+                    .map_err(|e| e.prefixar_campo(&format!("usinagens[{i}]")))?;
             }
             transformacao(o, "posicao", &c.posicao)?;
             referencias(d, o, "etiquetas", &c.etiquetas)?;
@@ -466,6 +760,7 @@ impl Validador<'_> {
         for (id, f) in d.ferragens.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "movel", f.movel)?;
+            gerada_em_movel_com_receita(d, o, f.chave().is_some(), f.movel)?;
             referencia(d, o, "item", f.item)?;
             if let Some(chave) = f.chave()
                 && !chaves.insert((f.movel, chave))
@@ -496,11 +791,9 @@ impl Validador<'_> {
             referencia(d, o, "recurso", m.recurso)?;
             transformacao(o, "posicao", &m.posicao)?;
             if let Some(dicas) = &m.dicas {
-                finitos(
-                    o,
-                    "dicas",
-                    &[dicas.comprimento, dicas.largura, dicas.espessura],
-                )?;
+                obra(o, "dicas.comprimento", dicas.comprimento)?;
+                obra(o, "dicas.largura", dicas.largura)?;
+                obra(o, "dicas.espessura", dicas.espessura)?;
             }
             referencias(d, o, "etiquetas", &m.etiquetas)?;
         }
@@ -534,6 +827,26 @@ impl Validador<'_> {
             }
             if let Some(textura) = m.textura {
                 referencia(d, o, "textura", textura)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn itens_ferragem(&self) -> R {
+        for (id, item) in self.d.itens_ferragem.iter() {
+            regra(IdQualquer::de(id), &item.regra)?;
+        }
+        Ok(())
+    }
+
+    fn recursos(&self) -> R {
+        let mut vistos: HashMap<&str, Id<crate::malha::Recurso>> = HashMap::new();
+        for (id, r) in self.d.recursos.iter() {
+            if let Some(primeiro) = vistos.insert(r.hash.as_str(), id) {
+                return Err(Erro::RecursoRepetido {
+                    objeto: IdQualquer::de(id),
+                    igual_a: primeiro,
+                });
             }
         }
         Ok(())
@@ -587,9 +900,24 @@ impl Validador<'_> {
     }
 }
 
+/// Chapa ou ferragem com chave (gerada pela receita) só em móvel que tem receita.
+fn gerada_em_movel_com_receita(d: &Dados, o: IdQualquer, gerada: bool, movel: Id<Movel>) -> R {
+    if gerada && d.moveis.obter(movel).is_some_and(|m| m.receita.is_none()) {
+        Err(Erro::GeradaEmMovelLivre { objeto: o, movel })
+    } else {
+        Ok(())
+    }
+}
+
 fn base(o: IdQualquer, campo: &str, b: &Base) -> R {
     match *b {
-        Base::Pes { altura } => nao_negativa(o, &format!("{campo}.altura"), altura),
+        Base::Pes {
+            altura,
+            recuo_rodape,
+        } => {
+            nao_negativa(o, &format!("{campo}.altura"), altura)?;
+            nao_negativa(o, &format!("{campo}.recuo_rodape"), recuo_rodape)
+        }
         Base::Rodape { altura, recuo } => {
             nao_negativa(o, &format!("{campo}.altura"), altura)?;
             nao_negativa(o, &format!("{campo}.recuo"), recuo)

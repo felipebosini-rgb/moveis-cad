@@ -299,14 +299,14 @@ fn ch002_rebaixo_e_recorte_fora_da_peca_disparam() {
 #[test]
 fn ch002_furo_de_ferragem_envolve_a_ferragem_nas_pecas() {
     let mut c = Cenario::armario();
-    c.chapa(LATERAL_DIR)
+    c.chapa(LATERAL_ESQ)
         .usinagens
         .push(furo_de(DOB1, Face::Principal, 1.0, 300.0, 5.0, 8.0));
     let achados = c.verificar();
     dispara(
         &achados,
         Codigo::UsinagemForaDaPeca,
-        &[chapa(LATERAL_DIR), ferragem(DOB1)],
+        &[chapa(LATERAL_ESQ), ferragem(DOB1)],
     );
 }
 
@@ -458,7 +458,7 @@ fn ch004_furo_de_face_nao_entra() {
 #[test]
 fn ch005_ferragem_sem_chapas_dispara() {
     let mut c = Cenario::armario();
-    c.ferragem(DOB2).chapas = vec![];
+    c.trocar_chapas_da_ferragem(DOB2, &[]);
     let achados = c.verificar();
     let a = dispara(&achados, Codigo::FerragemNaoServe, &[ferragem(DOB2)]);
     assert!(a.mensagem.contains("nenhuma chapa"), "{}", a.mensagem);
@@ -468,7 +468,7 @@ fn ch005_ferragem_sem_chapas_dispara() {
 fn ch005_quantidade_de_chapas_errada_para_o_modelo() {
     // Dobradiça com uma chapa só.
     let mut c = Cenario::armario();
-    c.ferragem(DOB2).chapas = vec![id(PORTA)];
+    c.trocar_chapas_da_ferragem(DOB2, &[PORTA]);
     dispara(
         &c.verificar(),
         Codigo::FerragemNaoServe,
@@ -476,7 +476,7 @@ fn ch005_quantidade_de_chapas_errada_para_o_modelo() {
     );
     // Dobradiça com três.
     let mut c = Cenario::armario();
-    c.ferragem(DOB2).chapas = vec![id(PORTA), id(LATERAL_ESQ), id(BASE)];
+    c.trocar_chapas_da_ferragem(DOB2, &[PORTA, LATERAL_ESQ, BASE]);
     dispara(
         &c.verificar(),
         Codigo::FerragemNaoServe,
@@ -489,7 +489,7 @@ fn ch005_quantidade_de_chapas_errada_para_o_modelo() {
     );
     // Mesma chapa duas vezes.
     let mut c = Cenario::armario();
-    c.ferragem(DOB2).chapas = vec![id(PORTA), id(PORTA)];
+    c.trocar_chapas_da_ferragem(DOB2, &[PORTA, PORTA]);
     let achados = c.verificar();
     let a = dispara(
         &achados,
@@ -836,7 +836,7 @@ fn ch007_movel_livre_nao_avalia() {
     if let RegraFuracao::DobradicaCaneco(r) = &mut c.item(DOBRADICA).regra {
         r.sobreposicao = Sobreposicao::Meia;
     }
-    c.movel().receita = None;
+    c.tornar_livre();
     nao_dispara(&c.verificar(), Codigo::DobradicaNaoServeASobreposicao);
 }
 

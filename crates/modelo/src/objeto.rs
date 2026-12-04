@@ -151,6 +151,22 @@ macro_rules! tabelas {
                 }
             }
 
+            /// Se `seguinte` continua esta: o mesmo objeto, e o "antes" dela é o "depois"
+            /// desta.
+            pub(crate) fn continua_em(&self, seguinte: &Alteracao) -> bool {
+                match (self, seguinte) {
+                    (Alteracao::Meta { depois, .. }, Alteracao::Meta { antes, .. }) => {
+                        depois == antes
+                    }
+                    $(
+                        (Alteracao::$variante(e), Alteracao::$variante(s)) => {
+                            e.id == s.id && e.depois == s.antes
+                        }
+                    )*
+                    _ => false,
+                }
+            }
+
             /// Junta a alteração seguinte do mesmo objeto: fica o "antes" desta e o "depois"
             /// da seguinte. Quem chama garante que é o mesmo objeto.
             pub(crate) fn absorver(&mut self, seguinte: Alteracao) {

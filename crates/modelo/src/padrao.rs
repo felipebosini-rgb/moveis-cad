@@ -27,13 +27,17 @@ pub struct PadraoConstrutivo {
     pub folgas: Folgas,
     /// Recuo da prateleira a partir da frente (proposta: 20 mm).
     pub recuo_prateleira: Medida,
-    /// Base padrão (proposta: pés de 100 mm com rodapé de encaixe).
+    /// Base padrão (proposta: pés de 100 mm com rodapé de encaixe recuado 50 mm).
     pub base: Base,
     /// Largura das travessas do tampo (proposta do programador: 80 mm).
     pub largura_travessa: Medida,
     pub fita: RegraFita,
     pub limites: Limites,
     pub puxador: PosicaoPuxador,
+    /// Folgas da prateleira regulável em relação à caixa.
+    pub prateleira: FolgasPrateleira,
+    /// Como a caixa da gaveta é construída dentro do vão.
+    pub gaveta: ConstrucaoGaveta,
 }
 
 impl Default for PadraoConstrutivo {
@@ -45,17 +49,21 @@ impl Default for PadraoConstrutivo {
                 recuo: Medida::de_decimos(180),
                 profundidade: Medida::de_decimos(80),
                 folga_largura: Medida::de_decimos(5),
+                folga_profundidade: Medida::de_decimos(10),
             },
             montagem: Montagem::LateraisInteiras,
             folgas: Folgas::default(),
             recuo_prateleira: Medida::de_decimos(200),
             base: Base::Pes {
                 altura: Medida::de_decimos(1000),
+                recuo_rodape: Medida::de_decimos(500),
             },
             largura_travessa: Medida::de_decimos(800),
             fita: RegraFita::default(),
             limites: Limites::default(),
             puxador: PosicaoPuxador::default(),
+            prateleira: FolgasPrateleira::default(),
+            gaveta: ConstrucaoGaveta::default(),
         }
     }
 }
@@ -89,6 +97,9 @@ pub enum Fundo {
         recuo: Medida,
         profundidade: Medida,
         folga_largura: Medida,
+        /// O fundo entra no rasgo a `profundidade` menos esta folga, para não bater no fundo
+        /// do rasgo (proposta do programador: 1 mm).
+        folga_profundidade: Medida,
     },
     /// Pregado ou parafusado por trás.
     Sobreposto,
@@ -135,6 +146,21 @@ pub enum BordasComFita {
     Todas,
 }
 
+/// Quais bordas levam fita numa peça em pé que não tem borda de frente nem de traseira (o
+/// rodapé, as peças da caixa da gaveta). "Cima" é a borda de cima da peça montada; as
+/// "pontas" são as duas bordas verticais.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BordasDePainel {
+    Nenhuma,
+    /// Só a borda de cima.
+    SoCima,
+    /// A borda de cima e as duas pontas (todas menos a de baixo).
+    CimaEPontas,
+    /// As quatro bordas.
+    Todas,
+}
+
 /// Regra de fita por papel (proposta: frentes nas 4 bordas, caixa só na borda da frente,
 /// lateral à vista em 3 bordas; fita de 1 mm ou mais desconta da medida de corte).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,6 +168,11 @@ pub struct RegraFita {
     pub frentes: BordasComFita,
     pub caixa: BordasComFita,
     pub lateral_a_vista: BordasComFita,
+    /// Rodapé (fita das frentes; proposta do programador: em cima e nas pontas).
+    pub rodape: BordasDePainel,
+    /// Laterais, contrafrente e traseira da gaveta (fita da caixa; proposta do programador:
+    /// só em cima).
+    pub pecas_gaveta: BordasDePainel,
     /// A espessura da fita é descontada da medida de corte quando for maior ou igual a este
     /// valor. `None` = nunca desconta.
     pub desconta_a_partir_de: Option<Medida>,
@@ -153,6 +184,8 @@ impl Default for RegraFita {
             frentes: BordasComFita::Todas,
             caixa: BordasComFita::SoFrente,
             lateral_a_vista: BordasComFita::TodasMenosTraseira,
+            rodape: BordasDePainel::CimaEPontas,
+            pecas_gaveta: BordasDePainel::SoCima,
             desconta_a_partir_de: Some(Medida::de_decimos(10)),
         }
     }
@@ -170,6 +203,9 @@ pub struct VaoMaximoPrateleira {
 pub struct Limites {
     /// Furo mais perto da borda que isto é aviso (proposta: 8 mm).
     pub distancia_minima_furo_borda: Medida,
+    /// Num furo de borda, o material que precisa sobrar de cada lado do furo, na espessura da
+    /// chapa (proposta do programador: 3 mm).
+    pub sobra_minima_furo_borda: Medida,
     /// Vão máximo de prateleira por espessura (proposta: 900 mm em 15 mm, 1000 mm em 18 mm).
     /// Para uma espessura fora da lista vale a maior espessura listada que não passa dela.
     pub vao_maximo_prateleira: Vec<VaoMaximoPrateleira>,
@@ -184,6 +220,7 @@ impl Default for Limites {
     fn default() -> Self {
         Limites {
             distancia_minima_furo_borda: Medida::de_decimos(80),
+            sobra_minima_furo_borda: Medida::de_decimos(30),
             vao_maximo_prateleira: vec![
                 VaoMaximoPrateleira {
                     espessura: Medida::de_decimos(150),
@@ -236,6 +273,10 @@ pub struct PosicaoPuxador {
     /// Na porta, distância do eixo do puxador às bordas do canto (proposta do programador:
     /// 50 mm).
     pub distancia_da_borda: Medida,
+    /// Em porta alta, o centro do puxador não fica mais alto que isto, medido do chão
+    /// (proposta: 1000 mm). `None` = sem limite (o puxador fica a `distancia_da_borda` da borda
+    /// de cima, como numa porta baixa).
+    pub altura_maxima_porta: Option<Medida>,
 }
 
 impl Default for PosicaoPuxador {
@@ -244,6 +285,60 @@ impl Default for PosicaoPuxador {
             porta: PuxadorPorta::CantoOpostoADobradica,
             gaveta: PuxadorGaveta::Centralizado,
             distancia_da_borda: Medida::de_decimos(500),
+            altura_maxima_porta: Some(Medida::de_decimos(10000)),
+        }
+    }
+}
+
+/// Folgas da prateleira regulável.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FolgasPrateleira {
+    /// Folga de cada lado entre a prateleira e a lateral ou divisória (proposta do
+    /// programador: 1 mm).
+    pub lateral: Medida,
+    /// Folga entre a prateleira e a face da frente do fundo (proposta do programador: zero).
+    pub fundo: Medida,
+}
+
+impl Default for FolgasPrateleira {
+    fn default() -> Self {
+        FolgasPrateleira {
+            lateral: Medida::de_decimos(10),
+            fundo: Medida::ZERO,
+        }
+    }
+}
+
+/// Como o fundo da gaveta é preso à caixa da gaveta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixacaoFundoGaveta {
+    /// Pregado por baixo das laterais, da contrafrente e da traseira.
+    PregadoPorBaixo,
+}
+
+/// Construção da caixa da gaveta dentro do vão (propostas do programador).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConstrucaoGaveta {
+    /// A caixa da gaveta começa este tanto acima da borda de baixo da frente (20 mm).
+    pub recuo_baixo: Medida,
+    /// A caixa da gaveta termina este tanto abaixo da borda de cima da frente (25 mm).
+    pub recuo_cima: Medida,
+    /// Distância mínima entre a caixa da gaveta e o fundo ou o topo do vão (5 mm).
+    pub folga_vao: Medida,
+    /// Altura mínima da caixa da gaveta (60 mm: cabe a corrediça de 45 mm sobre o fundo).
+    pub altura_minima: Medida,
+    pub fundo: FixacaoFundoGaveta,
+}
+
+impl Default for ConstrucaoGaveta {
+    fn default() -> Self {
+        ConstrucaoGaveta {
+            recuo_baixo: Medida::de_decimos(200),
+            recuo_cima: Medida::de_decimos(250),
+            folga_vao: Medida::de_decimos(50),
+            altura_minima: Medida::de_decimos(600),
+            fundo: FixacaoFundoGaveta::PregadoPorBaixo,
         }
     }
 }

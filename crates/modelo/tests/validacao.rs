@@ -5,21 +5,61 @@ mod comum;
 use comum::*;
 use modelo::*;
 
+/// O caminho do campo, nos erros que têm um.
+fn campo_do_erro(e: &Erro) -> Option<&str> {
+    match e {
+        Erro::ReferenciaInexistente { campo, .. }
+        | Erro::ObjetoReferenciado { campo, .. }
+        | Erro::TipoDeMaterialErrado { campo, .. }
+        | Erro::MedidaNegativa { campo, .. }
+        | Erro::NumeroInvalido { campo, .. }
+        | Erro::MedidaNaoPositiva { campo, .. }
+        | Erro::NumeroNegativo { campo, .. }
+        | Erro::TabelaVazia { campo, .. }
+        | Erro::FaixasForaDeOrdem { campo, .. }
+        | Erro::UltimaFaixaFechada { campo, .. }
+        | Erro::ComprimentosIncoerentes { campo, .. }
+        | Erro::RotacaoInvalida { campo, .. }
+        | Erro::UsinagemExtraNaoManual { campo, .. }
+        | Erro::UsinagemForaDaFerragem { campo, .. } => Some(campo),
+        _ => None,
+    }
+}
+
 /// Roda a alteração no exemplo, confere que foi recusada e que nada mudou.
 fn recusa(f: impl FnOnce(&mut Tx<'_>) -> Result<(), Erro>) -> Erro {
     let mut p = exemplo();
     let antes = json(&p);
     let erro = p.transacao("teste", f).expect_err("deveria ser recusada");
     assert_eq!(json(&p), antes, "o projeto mudou depois da recusa");
-    // A mensagem é legível e não vazia.
-    assert!(!erro.to_string().is_empty());
+    // A mensagem diz o campo, quando o erro tem campo.
+    let texto = erro.to_string();
+    if let Some(campo) = campo_do_erro(&erro) {
+        assert!(
+            texto.contains(campo),
+            "a mensagem não cita {campo}: {texto}"
+        );
+    }
     erro
 }
 
-fn aceita(f: impl FnOnce(&mut Tx<'_>) -> Result<(), Erro>) {
+/// Roda a alteração no exemplo, confere que foi aceita, que mudou o projeto e que o
+/// resultado é válido. Devolve o projeto para o teste conferir a mudança.
+fn aceita(f: impl FnOnce(&mut Tx<'_>) -> Result<(), Erro>) -> Projeto {
     let mut p = exemplo();
-    p.transacao("teste", f).expect("deveria ser aceita");
+    let ((), r) = p.transacao("teste", f).expect("deveria ser aceita");
+    assert!(!r.e_vazio(), "a transação aceita não mudou nada");
+    assert_ne!(p, exemplo());
     p.validar().unwrap();
+    p
+}
+
+/// Confere o erro de medida negativa e o campo.
+fn medida_negativa(erro: &Erro, campo_esperado: &str) {
+    match erro {
+        Erro::MedidaNegativa { campo, .. } => assert_eq!(campo, campo_esperado, "{erro}"),
+        outro => panic!("esperava medida negativa em {campo_esperado}: {outro:?}"),
+    }
 }
 
 fn referencia_inexistente(erro: &Erro, campo_esperado: &str) {
@@ -68,15 +108,20 @@ fn movel_so_encosta_em_parede_do_mesmo_ambiente() {
             nome: "Sala".into(),
             pe_direito: 2600.0,
             ordem: 2,
+            etiquetas: vec![],
         });
         tx.alterar(id::<Movel>(BALCAO), |m| m.ambiente = sala)
             .map(drop)
     });
-    assert!(matches!(e, Erro::ParedeDeOutroAmbiente { .. }), "{e}");
-    aceita(|tx| {
+    assert!(
+        matches!(e, Erro::ParedeDeOutroAmbiente { movel, parede } if movel == id(BALCAO) && parede == id(PAREDE)),
+        "{e}"
+    );
+    let p = aceita(|tx| {
         tx.alterar(id::<Movel>(BALCAO), |m| m.encostado_em = None)
             .map(drop)
     });
+    assert_eq!(p.obter(id::<Movel>(BALCAO)).unwrap().encostado_em, None);
 }
 
 #[test]
@@ -112,7 +157,10 @@ fn material_de_chapa_precisa_ser_chapa_e_fita_precisa_ser_fita() {
         tx.alterar(id::<Chapa>(LATERAL), |c| c.material = id(COLA))
             .map(drop)
     });
-    assert!(matches!(e, Erro::TipoDeMaterialErrado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Chapa, .. } if campo == "material"),
+        "{e}"
+    );
     let e = recusa(|tx| {
         tx.alterar(id::<Chapa>(LATERAL), |c| c.fitas.c1 = Some(id(MDF15)))
             .map(drop)
@@ -121,12 +169,15 @@ fn material_de_chapa_precisa_ser_chapa_e_fita_precisa_ser_fita() {
         matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Fita, .. } if campo == "fitas.c1"),
         "{e}"
     );
-    // Trocar o tipo do material usado também é recusado.
+    // Trocar o tipo do material usado também é recusado (o primeiro uso, na receita).
     let e = recusa(|tx| {
         tx.alterar(id::<Material>(FITA), |m| m.tipo = TipoMaterial::Outro)
             .map(drop)
     });
-    assert!(matches!(e, Erro::TipoDeMaterialErrado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, material, .. } if campo == "receita.caixa.material_fita_caixa" && *material == id(FITA)),
+        "{e}"
+    );
 }
 
 #[test]
@@ -140,19 +191,18 @@ fn medidas_de_chapa_nao_negativas_mas_zero_passa() {
             })
             .map(drop)
         });
-        assert!(
-            matches!(&e, Erro::MedidaNegativa { campo: c, .. } if c == campo),
-            "{e}"
-        );
+        medida_negativa(&e, campo);
     }
     // Zero e medida muito pequena são assunto da verificação de fabricação.
-    aceita(|tx| {
+    let p = aceita(|tx| {
         tx.alterar(id::<Chapa>(LATERAL), |c| {
             c.comprimento = Medida::ZERO;
             c.largura = Medida::de_um(1);
         })
         .map(drop)
     });
+    let c = p.obter(id::<Chapa>(LATERAL)).unwrap();
+    assert_eq!((c.comprimento, c.largura), (Medida::ZERO, Medida::de_um(1)));
 }
 
 #[test]
@@ -165,10 +215,7 @@ fn usinagens_validam_medidas_e_ferragem_de_origem() {
         })
         .map(drop)
     });
-    assert!(
-        matches!(&e, Erro::MedidaNegativa { campo, .. } if campo == "usinagens[2].diametro"),
-        "{e}"
-    );
+    medida_negativa(&e, "usinagens[2].diametro");
     let e = recusa(|tx| {
         tx.alterar(id::<Chapa>(NICHO), |c| {
             c.usinagens.push(Usinagem::Rasgo {
@@ -182,7 +229,7 @@ fn usinagens_validam_medidas_e_ferragem_de_origem() {
         })
         .map(drop)
     });
-    assert!(matches!(e, Erro::MedidaNegativa { .. }), "{e}");
+    medida_negativa(&e, "usinagens[1].profundidade");
     let e = recusa(|tx| {
         tx.alterar(id::<Chapa>(PORTA), |c| {
             c.usinagens.push(Usinagem::Recorte {
@@ -234,14 +281,21 @@ fn ferragem_precisa_de_movel_item_e_chapas() {
         })
         .map(drop)
     });
-    assert!(matches!(e, Erro::MedidaNegativa { .. }), "{e}");
-    // Quantidade de chapas é assunto da verificação de fabricação.
-    aceita(|tx| {
+    medida_negativa(&e, "afastamento");
+    // Quantidade de chapas é assunto da verificação de fabricação (fica só a lateral, que
+    // tem o furo da dobradiça).
+    let p = aceita(|tx| {
         tx.alterar(id::<FerragemAplicada>(DOBRADICA_APLICADA), |f| {
-            f.chapas.clear()
+            f.chapas.retain(|c| *c == id(LATERAL))
         })
         .map(drop)
     });
+    assert_eq!(
+        p.obter(id::<FerragemAplicada>(DOBRADICA_APLICADA))
+            .unwrap()
+            .chapas,
+        vec![id(LATERAL)]
+    );
 }
 
 fn alterar_receita(tx: &mut Tx<'_>, f: impl FnOnce(&mut Receita)) -> Result<(), Erro> {
@@ -262,7 +316,10 @@ fn receita_referencias_e_tipos_de_material() {
         "{e}"
     );
     let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_frente = id(COLA)));
-    assert!(matches!(e, Erro::TipoDeMaterialErrado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Chapa, .. } if campo == "receita.caixa.material_frente"),
+        "{e}"
+    );
     let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_fita_frente = Some(id(MDF18))));
     assert!(
         matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Fita, .. } if campo == "receita.caixa.material_fita_frente"),
@@ -278,32 +335,32 @@ fn receita_referencias_e_tipos_de_material() {
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
             if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
-                && let Conteudo::Livre(itens) = &mut partes[0].1.conteudo
+                && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
                 && let Item::Gaveteiro { corredica, .. } = &mut itens[0]
             {
                 *corredica = id(FALTA);
             }
         })
     });
-    referencia_inexistente(&e, "receita.interior.partes[0].itens[0].corredica");
+    referencia_inexistente(&e, "receita.interior.partes[0].vao.itens[0].corredica");
     // Remover um item de catálogo usado pela receita é recusado.
     let e = recusa(|tx| tx.remover(id::<ItemFerragem>(PUXADOR)).map(drop));
-    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.frentes[0].puxador"),
+        "{e}"
+    );
 }
 
 #[test]
 fn receita_medidas_nao_negativas() {
     let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.largura = mm(-1.0)));
-    assert!(
-        matches!(&e, Erro::MedidaNegativa { campo, .. } if campo == "receita.caixa.largura"),
-        "{e}"
-    );
+    medida_negativa(&e, "receita.caixa.largura");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
             r.caixa.tampo = Tampo::Travessas { largura: mm(-80.0) }
         })
     });
-    assert!(matches!(e, Erro::MedidaNegativa { .. }), "{e}");
+    medida_negativa(&e, "receita.caixa.tampo.largura");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
             r.caixa.base = Base::Rodape {
@@ -312,21 +369,24 @@ fn receita_medidas_nao_negativas() {
             }
         })
     });
-    assert!(
-        matches!(&e, Erro::MedidaNegativa { campo, .. } if campo == "receita.caixa.base.recuo"),
-        "{e}"
-    );
+    medida_negativa(&e, "receita.caixa.base.recuo");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo {
-                partes[0].0 = Tamanho::Fixo(mm(-400.0));
+            r.caixa.base = Base::Pes {
+                altura: mm(100.0),
+                recuo_rodape: mm(-1.0),
             }
         })
     });
-    assert!(
-        matches!(&e, Erro::MedidaNegativa { campo, .. } if campo == "receita.interior.partes[0].tamanho"),
-        "{e}"
-    );
+    medida_negativa(&e, "receita.caixa.base.recuo_rodape");
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo {
+                partes[0].tamanho = Tamanho::Fixo(mm(-400.0));
+            }
+        })
+    });
+    medida_negativa(&e, "receita.interior.partes[0].tamanho");
 }
 
 #[test]
@@ -358,7 +418,9 @@ fn nos_da_receita_unicos_e_menores_que_o_contador() {
             no: 3
         }
     );
-    aceita(|tx| alterar_receita(tx, |r| r.proximo_no = 100));
+    let p = aceita(|tx| alterar_receita(tx, |r| r.proximo_no = 100));
+    let m = p.obter(id::<Movel>(BALCAO)).unwrap();
+    assert_eq!(m.receita.as_ref().unwrap().proximo_no, 100);
 }
 
 #[test]
@@ -386,9 +448,9 @@ fn ajustes_validam_ids_e_combinacoes() {
             fita: Some(id(FALTA)),
         },
     ));
-    assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+    referencia_inexistente(&e, &format!("ajustes[{n}].mudanca.fita"));
     let e = recusa(com_ajuste(ferragem.clone(), Mudanca::TrocarItem(id(FALTA))));
-    assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+    referencia_inexistente(&e, &format!("ajustes[{n}].mudanca"));
     let e = recusa(com_ajuste(
         porta.clone(),
         Mudanca::Medida {
@@ -396,20 +458,21 @@ fn ajustes_validam_ids_e_combinacoes() {
             valor: Valor::Fixar(mm(-1.0)),
         },
     ));
-    assert!(matches!(e, Erro::MedidaNegativa { .. }), "{e}");
+    medida_negativa(&e, &format!("ajustes[{n}].mudanca.valor"));
     let e = recusa(com_ajuste(
         porta.clone(),
         Mudanca::UsinagemExtra(Usinagem::Furo {
             face: Face::Principal,
             x: mm(1.0),
             y: mm(1.0),
-            diametro: mm(5.0),
+            diametro: mm(-5.0),
             profundidade: mm(1.0),
             passante: false,
-            origem: OrigemUsinagem::Ferragem(id(FALTA)),
+            escareado: false,
+            origem: OrigemUsinagem::Manual,
         }),
     ));
-    assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+    medida_negativa(&e, &format!("ajustes[{n}].mudanca.diametro"));
 
     // Combinações que não servem ao alvo.
     for (alvo, mudanca) in [
@@ -441,18 +504,35 @@ fn ajustes_validam_ids_e_combinacoes() {
     ] {
         let e = recusa(com_ajuste(alvo, mudanca));
         assert!(
-            matches!(e, Erro::AjusteIncompativel { indice, .. } if indice == n),
+            matches!(e, Erro::AjusteIncompativel { indice, movel, .. } if indice == n && movel == id(BALCAO)),
             "{e}"
         );
     }
 
     // Ajuste órfão (chave que a receita não gera) é aceito.
-    aceita(com_ajuste(
+    let p = aceita(com_ajuste(
         Alvo::Chapa(Chave::nova(99, Papel::Base, 0)),
         Mudanca::Suprimir,
     ));
-    // Ajustes em móvel livre também são guardados.
-    aceita(|tx| tx.alterar(id::<Movel>(BALCAO), |m| m.receita = None));
+    assert_eq!(p.obter(id::<Movel>(BALCAO)).unwrap().ajustes.len(), n + 1);
+    // Ajustes em móvel livre também são guardados (as peças geradas viram manuais).
+    let p = aceita(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| m.receita = None)?;
+        tornar_manuais(tx)
+    });
+    let m = p.obter(id::<Movel>(BALCAO)).unwrap();
+    assert!(m.receita.is_none());
+    assert_eq!(m.ajustes, ajustes());
+}
+
+/// Passa as chapas e a ferragem geradas do balcão para manuais.
+fn tornar_manuais(tx: &mut Tx<'_>) -> Result<(), Erro> {
+    for c in [LATERAL, PORTA] {
+        tx.alterar(id::<Chapa>(c), |c| c.origem = Origem::Manual)?;
+    }
+    tx.alterar(id::<FerragemAplicada>(DOBRADICA_APLICADA), |f| {
+        f.origem = Origem::Manual
+    })
 }
 
 #[test]
@@ -463,17 +543,21 @@ fn chave_gerada_unica_por_movel() {
         tx.inserir(c);
         Ok(())
     });
-    assert!(matches!(e, Erro::ChaveRepetida { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ChaveRepetida { movel, chave: Alvo::Chapa(k), .. } if *movel == id(BALCAO) && k.papel == Papel::LateralEsquerda),
+        "{e}"
+    );
     let e = recusa(|tx| {
         tx.inserir(dobradica_aplicada());
         Ok(())
     });
-    assert!(matches!(e, Erro::ChaveRepetida { .. }), "{e}");
-    // A mesma chave em outro móvel é aceita, e chapa manual não tem chave.
-    aceita(|tx| {
-        let mut m = movel();
-        m.receita = None;
-        let outro = tx.inserir(m);
+    assert!(
+        matches!(&e, Erro::ChaveRepetida { chave: Alvo::Ferragem(k), .. } if *k == chave_dobradica()),
+        "{e}"
+    );
+    // A mesma chave em outro móvel (com receita) é aceita, e chapa manual não tem chave.
+    let p = aceita(|tx| {
+        let outro = tx.inserir(movel());
         let mut c = lateral();
         c.usinagens.clear();
         c.movel = outro;
@@ -481,6 +565,7 @@ fn chave_gerada_unica_por_movel() {
         tx.inserir(nicho());
         Ok(())
     });
+    assert_eq!(p.chapas().len(), 5);
 }
 
 #[test]
@@ -491,7 +576,15 @@ fn etiquetas_recursos_cenas_desenhos_e_avisos() {
     });
     referencia_inexistente(&e, "etiquetas[1]");
     let e = recusa(|tx| tx.remover(id::<Etiqueta>(ETIQUETA)).map(drop));
-    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { referenciado_por, campo, .. } if referenciado_por.tabela == NomeTabela::Ambientes && campo == "etiquetas[0]"),
+        "{e}"
+    );
+    let e = recusa(|tx| {
+        tx.alterar(id::<Ambiente>(COZINHA), |a| a.etiquetas.push(id(FALTA)))
+            .map(drop)
+    });
+    referencia_inexistente(&e, "etiquetas[1]");
     let e = recusa(|tx| tx.remover(id::<Recurso>(TEXTURA)).map(drop));
     assert!(
         matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "textura"),
@@ -557,10 +650,7 @@ fn material_valida_medidas() {
         })
         .map(drop)
     });
-    assert!(
-        matches!(&e, Erro::MedidaNegativa { campo, .. } if campo == "tipo.refilo"),
-        "{e}"
-    );
+    medida_negativa(&e, "tipo.refilo");
     let e = recusa(|tx| {
         tx.alterar(id::<Material>(FITA), |m| {
             if let TipoMaterial::Fita { espessura, .. } = &mut m.tipo {
@@ -569,7 +659,15 @@ fn material_valida_medidas() {
         })
         .map(drop)
     });
-    assert!(matches!(e, Erro::MedidaNegativa { .. }), "{e}");
+    medida_negativa(&e, "tipo.espessura");
+}
+
+/// Confere o erro de número inválido e o campo.
+fn numero_invalido(erro: &Erro, campo_esperado: &str) {
+    match erro {
+        Erro::NumeroInvalido { campo, .. } => assert_eq!(campo, campo_esperado, "{erro}"),
+        outro => panic!("esperava número inválido em {campo_esperado}: {outro:?}"),
+    }
 }
 
 #[test]
@@ -578,37 +676,34 @@ fn numeros_decimais_precisam_ser_finitos() {
         tx.alterar(id::<Movel>(BALCAO), |m| m.posicao.translacao[0] = f64::NAN)
             .map(drop)
     });
-    assert!(
-        matches!(&e, Erro::NumeroInvalido { campo, .. } if campo == "posicao"),
-        "{e}"
-    );
+    numero_invalido(&e, "posicao");
     let e = recusa(|tx| {
         tx.alterar(id::<Chapa>(PORTA), |c| {
             c.posicao.rotacao[1][1] = f64::INFINITY
         })
         .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "posicao");
     let e = recusa(|tx| {
         tx.alterar(id::<Parede>(PAREDE), |p| p.fim.y = f64::NAN)
             .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "fim");
     let e = recusa(|tx| {
         tx.alterar(id::<Abertura>(JANELA), |a| a.peitoril = f64::NEG_INFINITY)
             .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "peitoril");
     let e = recusa(|tx| {
         tx.alterar(id::<Ambiente>(COZINHA), |a| a.pe_direito = f64::NAN)
             .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "pe_direito");
     let e = recusa(|tx| {
         tx.alterar(id::<Cena>(CENA), |c| c.camera.alvo[2] = f64::NAN)
             .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "camera.alvo");
     let e = recusa(|tx| {
         tx.alterar(id::<ObjetoMalha>(OBJ_MALHA), |m| {
             if let Some(d) = &mut m.dicas {
@@ -617,7 +712,661 @@ fn numeros_decimais_precisam_ser_finitos() {
         })
         .map(drop)
     });
-    assert!(matches!(e, Erro::NumeroInvalido { .. }), "{e}");
+    numero_invalido(&e, "dicas.espessura");
+}
+
+/// Confere o erro de medida de obra negativa, o objeto e o campo.
+fn numero_negativo(erro: &Erro, objeto_esperado: IdQualquer, campo_esperado: &str) {
+    match erro {
+        Erro::NumeroNegativo { objeto, campo, .. } => {
+            assert_eq!(*objeto, objeto_esperado, "{erro}");
+            assert_eq!(campo, campo_esperado, "{erro}");
+        }
+        outro => panic!("esperava número negativo em {campo_esperado}: {outro:?}"),
+    }
+}
+
+#[test]
+fn medidas_de_obra_nao_negativas() {
+    let parede = IdQualquer::de(id::<Parede>(PAREDE));
+    let janela = IdQualquer::de(id::<Abertura>(JANELA));
+    let e = recusa(|tx| tx.alterar(id::<Parede>(PAREDE), |p| p.espessura = -150.0));
+    numero_negativo(&e, parede, "espessura");
+    let e = recusa(|tx| tx.alterar(id::<Parede>(PAREDE), |p| p.altura = -1.0));
+    numero_negativo(&e, parede, "altura");
+    for campo in ["posicao", "largura", "altura", "peitoril"] {
+        let e = recusa(|tx| {
+            tx.alterar(id::<Abertura>(JANELA), |a| match campo {
+                "posicao" => a.posicao = -1.0,
+                "largura" => a.largura = -1000.0,
+                "altura" => a.altura = -0.5,
+                _ => a.peitoril = -1.0,
+            })
+        });
+        numero_negativo(&e, janela, campo);
+    }
+    let e = recusa(|tx| tx.alterar(id::<Ambiente>(COZINHA), |a| a.pe_direito = -2600.0));
+    numero_negativo(&e, IdQualquer::de(id::<Ambiente>(COZINHA)), "pe_direito");
+    let e = recusa(|tx| {
+        tx.alterar(id::<ObjetoMalha>(OBJ_MALHA), |m| {
+            if let Some(d) = &mut m.dicas {
+                d.comprimento = -700.0;
+            }
+        })
+    });
+    numero_negativo(
+        &e,
+        IdQualquer::de(id::<ObjetoMalha>(OBJ_MALHA)),
+        "dicas.comprimento",
+    );
+    // Zero passa (porta sem peitoril, parede de espessura desconhecida); coordenadas da
+    // planta podem ser negativas.
+    let p = aceita(|tx| {
+        tx.alterar(id::<Parede>(PAREDE), |p| {
+            p.espessura = 0.0;
+            p.inicio = PontoPlanta::novo(-500.0, -20.0);
+        })?;
+        tx.alterar(id::<Abertura>(JANELA), |a| a.peitoril = 0.0)
+    });
+    assert_eq!(p.obter(id::<Parede>(PAREDE)).unwrap().espessura, 0.0);
+    assert_eq!(p.obter(id::<Abertura>(JANELA)).unwrap().peitoril, 0.0);
+}
+
+#[test]
+fn rotacao_precisa_ser_rotacao_de_verdade() {
+    let rotacao = |objeto: IdQualquer, e: &Erro| match e {
+        Erro::RotacaoInvalida { objeto: o, campo } => {
+            assert_eq!(*o, objeto, "{e}");
+            assert_eq!(campo, "posicao.rotacao", "{e}");
+        }
+        outro => panic!("esperava rotação inválida: {outro:?}"),
+    };
+    // Escala.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.posicao.rotacao = [[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]];
+        })
+    });
+    rotacao(IdQualquer::de(id::<Movel>(BALCAO)), &e);
+    // Espelho (ortonormal, determinante −1).
+    let e = recusa(|tx| tx.alterar(id::<Chapa>(PORTA), |c| c.posicao.rotacao[2][2] = -1.0));
+    rotacao(IdQualquer::de(id::<Chapa>(PORTA)), &e);
+    // Cisalhamento acima da tolerância.
+    let e = recusa(|tx| {
+        tx.alterar(id::<ObjetoMalha>(OBJ_MALHA), |m| {
+            m.posicao.rotacao[0][1] = 1e-4
+        })
+    });
+    rotacao(IdQualquer::de(id::<ObjetoMalha>(OBJ_MALHA)), &e);
+    // Rotação qualquer e erro dentro da tolerância passam.
+    let p = aceita(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.posicao = Transformacao::rotacao_z(37.5).compor(&Transformacao::rotacao_z(11.0));
+        })?;
+        tx.alterar(id::<Chapa>(PORTA), |c| {
+            c.posicao.rotacao[0][1] = TOLERANCIA_ROTACAO / 10.0
+        })
+    });
+    assert!(p.obter(id::<Movel>(BALCAO)).unwrap().posicao.e_rotacao());
+}
+
+#[test]
+fn usinagem_extra_precisa_ser_manual() {
+    let n = ajustes().len();
+    for origem in [
+        OrigemUsinagem::Receita,
+        OrigemUsinagem::Ferragem(id(DOBRADICA_APLICADA)),
+    ] {
+        let e = recusa(|tx| {
+            tx.alterar(id::<Movel>(BALCAO), |m| {
+                m.ajustes.push(Ajuste {
+                    alvo: Alvo::Chapa(chave_porta()),
+                    mudanca: Mudanca::UsinagemExtra(Usinagem::Recorte {
+                        contorno: vec![],
+                        origem,
+                    }),
+                })
+            })
+        });
+        assert_eq!(
+            e,
+            Erro::UsinagemExtraNaoManual {
+                objeto: IdQualquer::de(id::<Movel>(BALCAO)),
+                campo: format!("ajustes[{n}].mudanca.origem"),
+            }
+        );
+    }
+}
+
+#[test]
+fn chapa_e_ferragem_geradas_so_em_movel_com_receita() {
+    // Tirar a receita com peças geradas no móvel.
+    let e = recusa(|tx| tx.alterar(id::<Movel>(BALCAO), |m| m.receita = None));
+    assert_eq!(
+        e,
+        Erro::GeradaEmMovelLivre {
+            objeto: IdQualquer::de(id::<Chapa>(LATERAL)),
+            movel: id(BALCAO),
+        }
+    );
+    // Chapas já manuais, a ferragem ainda gerada.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| m.receita = None)?;
+        for c in [LATERAL, PORTA] {
+            tx.alterar(id::<Chapa>(c), |c| c.origem = Origem::Manual)?;
+        }
+        Ok(())
+    });
+    assert_eq!(
+        e,
+        Erro::GeradaEmMovelLivre {
+            objeto: IdQualquer::de(id::<FerragemAplicada>(DOBRADICA_APLICADA)),
+            movel: id(BALCAO),
+        }
+    );
+    // Chapa gerada inserida em móvel livre.
+    let e = recusa(|tx| {
+        let mut m = movel();
+        m.receita = None;
+        tx.inserir_com_id(id(700), m)?;
+        let mut c = porta();
+        c.movel = id(700);
+        tx.inserir_com_id(id(701), c)
+    });
+    assert_eq!(
+        e,
+        Erro::GeradaEmMovelLivre {
+            objeto: IdQualquer::de(id::<Chapa>(701)),
+            movel: id(700),
+        }
+    );
+}
+
+#[test]
+fn usinagem_de_ferragem_so_nas_chapas_que_ela_une() {
+    let e = recusa(|tx| {
+        tx.alterar(id::<Chapa>(NICHO), |c| {
+            c.usinagens.push(Usinagem::Furo {
+                face: Face::Principal,
+                x: mm(1.0),
+                y: mm(1.0),
+                diametro: mm(5.0),
+                profundidade: mm(1.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Ferragem(id(DOBRADICA_APLICADA)),
+            })
+        })
+    });
+    assert_eq!(
+        e,
+        Erro::UsinagemForaDaFerragem {
+            objeto: IdQualquer::de(id::<Chapa>(NICHO)),
+            campo: "usinagens[1].origem".into(),
+            ferragem: id(DOBRADICA_APLICADA),
+        }
+    );
+    // Tirar da ferragem a chapa que tem o furo dela também é recusado.
+    let e = recusa(|tx| {
+        tx.alterar(id::<FerragemAplicada>(DOBRADICA_APLICADA), |f| {
+            f.chapas.retain(|c| *c != id(LATERAL))
+        })
+    });
+    assert_eq!(
+        e,
+        Erro::UsinagemForaDaFerragem {
+            objeto: IdQualquer::de(id::<Chapa>(LATERAL)),
+            campo: "usinagens[0].origem".into(),
+            ferragem: id(DOBRADICA_APLICADA),
+        }
+    );
+}
+
+#[test]
+fn recurso_com_conteudo_repetido_e_recusado() {
+    let e = recusa(|tx| {
+        let mut r = tx.obter(id::<Recurso>(TEXTURA)).unwrap().clone();
+        r.nome_original = "outro nome.png".into();
+        tx.inserir_com_id(id(FALTA), r)
+    });
+    assert_eq!(
+        e,
+        Erro::RecursoRepetido {
+            objeto: IdQualquer::de(id::<Recurso>(FALTA)),
+            igual_a: id(TEXTURA),
+        }
+    );
+}
+
+/// Altera a regra do item de ferragem dado.
+fn alterar_regra(
+    item: u128,
+    f: impl FnOnce(&mut RegraFuracao) + 'static,
+) -> impl FnOnce(&mut Tx<'_>) -> Result<(), Erro> {
+    move |tx| tx.alterar(id::<ItemFerragem>(item), |i| f(&mut i.regra))
+}
+
+/// Confere o erro de uma regra de furação: o tipo (pelo nome), o item e o campo.
+fn erro_de_regra(e: &Erro, item: u128, tipo: &str, campo_esperado: &str) {
+    let objeto = IdQualquer::de(id::<ItemFerragem>(item));
+    let (nome, o, campo) = match e {
+        Erro::MedidaNegativa { objeto, campo, .. } => ("negativa", objeto, campo),
+        Erro::MedidaNaoPositiva { objeto, campo, .. } => ("nao_positiva", objeto, campo),
+        Erro::TabelaVazia { objeto, campo } => ("vazia", objeto, campo),
+        Erro::FaixasForaDeOrdem { objeto, campo } => ("fora_de_ordem", objeto, campo),
+        Erro::UltimaFaixaFechada { objeto, campo } => ("fechada", objeto, campo),
+        Erro::ComprimentosIncoerentes { objeto, campo } => ("comprimentos", objeto, campo),
+        outro => panic!("erro inesperado: {outro:?}"),
+    };
+    assert_eq!(
+        (nome, *o, campo.as_str()),
+        (tipo, objeto, campo_esperado),
+        "{e}"
+    );
+}
+
+fn faixa(ate: Option<f64>, quantidade: u8) -> FaixaQuantidade {
+    FaixaQuantidade {
+        ate: ate.map(mm),
+        quantidade,
+    }
+}
+
+#[test]
+fn regras_de_furacao_passos_e_diametros_positivos() {
+    let e = recusa(alterar_regra(SUPORTE, |r| {
+        if let RegraFuracao::SuportePrateleira(s) = r {
+            s.passo = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, SUPORTE, "nao_positiva", "regra.passo");
+    let e = recusa(alterar_regra(SUPORTE, |r| {
+        if let RegraFuracao::SuportePrateleira(s) = r {
+            s.diametro = mm(-5.0);
+        }
+    }));
+    erro_de_regra(&e, SUPORTE, "nao_positiva", "regra.diametro");
+    let e = recusa(alterar_regra(SUPORTE, |r| {
+        if let RegraFuracao::SuportePrateleira(s) = r {
+            s.queda = mm(-3.0);
+        }
+    }));
+    erro_de_regra(&e, SUPORTE, "negativa", "regra.queda");
+    let e = recusa(alterar_regra(MINIFIX, |r| {
+        if let RegraFuracao::Minifix(m) = r {
+            m.diametro_tambor = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, MINIFIX, "nao_positiva", "regra.diametro_tambor");
+    let e = recusa(alterar_regra(CAVILHA, |r| {
+        if let RegraFuracao::Cavilha(c) = r {
+            c.diametro = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, CAVILHA, "nao_positiva", "regra.diametro");
+    let e = recusa(alterar_regra(PARAFUSO, |r| {
+        if let RegraFuracao::ParafusoMontagem(p) = r {
+            p.diametro_guia = mm(-1.0);
+        }
+    }));
+    erro_de_regra(&e, PARAFUSO, "nao_positiva", "regra.diametro_guia");
+    let e = recusa(alterar_regra(PUXADOR, |r| {
+        if let RegraFuracao::Puxador(p) = r {
+            p.diametro = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, PUXADOR, "nao_positiva", "regra.diametro");
+    let e = recusa(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.distancia_entre_furos = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, CORREDICA, "nao_positiva", "regra.distancia_entre_furos");
+    // Puxador de um furo só (entre-furos zero) é aceito.
+    let p = aceita(alterar_regra(PUXADOR, |r| {
+        if let RegraFuracao::Puxador(p) = r {
+            p.entre_furos = Medida::ZERO;
+        }
+    }));
+    assert!(matches!(
+        p.obter(id::<ItemFerragem>(PUXADOR)).unwrap().regra,
+        RegraFuracao::Puxador(RegraPuxador {
+            entre_furos: Medida::ZERO,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn regras_de_furacao_profundidades_nao_negativas() {
+    let e = recusa(alterar_regra(DOBRADICA, |r| {
+        if let RegraFuracao::DobradicaCaneco(d) = r {
+            d.profundidade_caneco = mm(-12.5);
+        }
+    }));
+    erro_de_regra(&e, DOBRADICA, "negativa", "regra.profundidade_caneco");
+    let e = recusa(alterar_regra(MINIFIX, |r| {
+        if let RegraFuracao::Minifix(m) = r {
+            m.profundidade_tambor[1].profundidade = mm(-1.0);
+        }
+    }));
+    erro_de_regra(
+        &e,
+        MINIFIX,
+        "negativa",
+        "regra.profundidade_tambor[1].profundidade",
+    );
+    let e = recusa(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.altura_linha_furos = mm(-22.5);
+        }
+    }));
+    erro_de_regra(&e, CORREDICA, "negativa", "regra.altura_linha_furos");
+}
+
+#[test]
+fn tabelas_de_quantidade_nao_vazias_em_ordem_e_abertas() {
+    let e = recusa(alterar_regra(MINIFIX, |r| {
+        if let RegraFuracao::Minifix(m) = r {
+            m.quantidade = TabelaQuantidade(vec![]);
+        }
+    }));
+    erro_de_regra(&e, MINIFIX, "vazia", "regra.quantidade");
+    let e = recusa(alterar_regra(MINIFIX, |r| {
+        if let RegraFuracao::Minifix(m) = r {
+            m.profundidade_tambor.clear();
+        }
+    }));
+    erro_de_regra(&e, MINIFIX, "vazia", "regra.profundidade_tambor");
+    let e = recusa(alterar_regra(MINIFIX, |r| {
+        if let RegraFuracao::Minifix(m) = r {
+            m.profundidade_tambor.reverse();
+        }
+    }));
+    erro_de_regra(
+        &e,
+        MINIFIX,
+        "fora_de_ordem",
+        "regra.profundidade_tambor[1].espessura_minima",
+    );
+    let e = recusa(alterar_regra(DOBRADICA, |r| {
+        if let RegraFuracao::DobradicaCaneco(d) = r {
+            d.quantidade = TabelaQuantidade(vec![
+                faixa(Some(900.0), 2),
+                faixa(Some(900.0), 3),
+                faixa(None, 4),
+            ]);
+        }
+    }));
+    erro_de_regra(&e, DOBRADICA, "fora_de_ordem", "regra.quantidade[1].ate");
+    // Faixa depois de uma faixa aberta nunca seria usada.
+    let e = recusa(alterar_regra(DOBRADICA, |r| {
+        if let RegraFuracao::DobradicaCaneco(d) = r {
+            d.quantidade =
+                TabelaQuantidade(vec![faixa(Some(900.0), 2), faixa(None, 3), faixa(None, 4)]);
+        }
+    }));
+    erro_de_regra(&e, DOBRADICA, "fora_de_ordem", "regra.quantidade[2].ate");
+    let e = recusa(alterar_regra(DOBRADICA, |r| {
+        if let RegraFuracao::DobradicaCaneco(d) = r {
+            d.quantidade = TabelaQuantidade(vec![faixa(Some(900.0), 2), faixa(Some(1600.0), 3)]);
+        }
+    }));
+    erro_de_regra(&e, DOBRADICA, "fechada", "regra.quantidade");
+    // Uma faixa só, aberta, é aceita.
+    let p = aceita(alterar_regra(DOBRADICA, |r| {
+        if let RegraFuracao::DobradicaCaneco(d) = r {
+            d.quantidade = TabelaQuantidade(vec![faixa(None, 2)]);
+        }
+    }));
+    let RegraFuracao::DobradicaCaneco(d) = &p.obter(id::<ItemFerragem>(DOBRADICA)).unwrap().regra
+    else {
+        panic!("a regra mudou de modelo")
+    };
+    assert_eq!(d.quantidade.quantidade_para(mm(3000.0)), Some(2));
+}
+
+#[test]
+fn comprimentos_da_corredica_coerentes() {
+    let e = recusa(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.comprimento_minimo = mm(600.0);
+            c.comprimento_maximo = mm(250.0);
+        }
+    }));
+    erro_de_regra(&e, CORREDICA, "comprimentos", "regra.comprimento_maximo");
+    let e = recusa(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.incremento = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, CORREDICA, "nao_positiva", "regra.incremento");
+    let e = recusa(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.comprimento_minimo = Medida::ZERO;
+        }
+    }));
+    erro_de_regra(&e, CORREDICA, "nao_positiva", "regra.comprimento_minimo");
+    // Faixa de um comprimento só é aceita.
+    let p = aceita(alterar_regra(CORREDICA, |r| {
+        if let RegraFuracao::CorredicaTelescopica(c) = r {
+            c.comprimento_minimo = mm(450.0);
+            c.comprimento_maximo = mm(450.0);
+        }
+    }));
+    assert!(matches!(
+        p.obter(id::<ItemFerragem>(CORREDICA)).unwrap().regra,
+        RegraFuracao::CorredicaTelescopica(RegraCorredicaTelescopica { comprimento_maximo, .. })
+            if comprimento_maximo == mm(450.0)
+    ));
+}
+
+#[test]
+fn padrao_construtivo_sem_medida_negativa() {
+    type Mudar = fn(&mut PadraoConstrutivo);
+    let casos: [(&str, Mudar); 18] = [
+        ("folgas.entre_portas", |p| p.folgas.entre_portas = mm(-3.0)),
+        ("folgas.borda_externa", |p| {
+            p.folgas.borda_externa = mm(-1.5)
+        }),
+        ("folgas.entre_gavetas", |p| {
+            p.folgas.entre_gavetas = mm(-3.0)
+        }),
+        ("recuo_prateleira", |p| p.recuo_prateleira = mm(-20.0)),
+        ("largura_travessa", |p| p.largura_travessa = mm(-80.0)),
+        ("fundo.recuo", |p| {
+            p.fundo = Fundo::Rasgo {
+                recuo: mm(-18.0),
+                profundidade: mm(8.0),
+                folga_largura: mm(0.5),
+                folga_profundidade: mm(1.0),
+            }
+        }),
+        ("fundo.folga_profundidade", |p| {
+            p.fundo = Fundo::Rasgo {
+                recuo: mm(18.0),
+                profundidade: mm(8.0),
+                folga_largura: mm(0.5),
+                folga_profundidade: mm(-1.0),
+            }
+        }),
+        ("base.recuo_rodape", |p| {
+            p.base = Base::Pes {
+                altura: mm(100.0),
+                recuo_rodape: mm(-50.0),
+            }
+        }),
+        ("fita.desconta_a_partir_de", |p| {
+            p.fita.desconta_a_partir_de = Some(mm(-1.0))
+        }),
+        ("limites.distancia_minima_furo_borda", |p| {
+            p.limites.distancia_minima_furo_borda = mm(-8.0)
+        }),
+        ("limites.sobra_minima_furo_borda", |p| {
+            p.limites.sobra_minima_furo_borda = mm(-3.0)
+        }),
+        ("limites.vao_maximo_prateleira[1].vao_maximo", |p| {
+            p.limites.vao_maximo_prateleira[1].vao_maximo = mm(-1.0)
+        }),
+        ("limites.largura_maxima_porta", |p| {
+            p.limites.largura_maxima_porta = mm(-1.0)
+        }),
+        ("limites.medida_minima_peca", |p| {
+            p.limites.medida_minima_peca = Some(mm(-1.0))
+        }),
+        ("puxador.altura_maxima_porta", |p| {
+            p.puxador.altura_maxima_porta = Some(mm(-1.0))
+        }),
+        ("prateleira.lateral", |p| p.prateleira.lateral = mm(-1.0)),
+        ("prateleira.fundo", |p| p.prateleira.fundo = mm(-1.0)),
+        ("gaveta.altura_minima", |p| {
+            p.gaveta.altura_minima = mm(-60.0)
+        }),
+    ];
+    for (campo, mudar) in casos {
+        let e = recusa(|tx| alterar_receita(tx, |r| mudar(&mut r.padrao)));
+        medida_negativa(&e, &format!("receita.padrao.{campo}"));
+    }
+    for campo in ["recuo_baixo", "recuo_cima", "folga_vao"] {
+        let e = recusa(|tx| {
+            alterar_receita(tx, |r| {
+                let g = &mut r.padrao.gaveta;
+                match campo {
+                    "recuo_baixo" => g.recuo_baixo = mm(-1.0),
+                    "recuo_cima" => g.recuo_cima = mm(-1.0),
+                    _ => g.folga_vao = mm(-1.0),
+                }
+            })
+        });
+        medida_negativa(&e, &format!("receita.padrao.gaveta.{campo}"));
+    }
+    // Zero passa.
+    let p = aceita(|tx| alterar_receita(tx, |r| r.padrao.folgas.entre_portas = Medida::ZERO));
+    let m = p.obter(id::<Movel>(BALCAO)).unwrap();
+    assert_eq!(
+        m.receita.as_ref().unwrap().padrao.folgas.entre_portas,
+        Medida::ZERO
+    );
+}
+
+/// Uma árvore de vãos em cadeia com `niveis` níveis (a raiz conta 1), nós a partir de 100.
+fn vaos_em_cadeia(niveis: u32) -> Vao {
+    let mut vao = Vao {
+        no: 100,
+        conteudo: Conteudo::Livre(vec![]),
+    };
+    for k in 1..niveis {
+        vao = Vao {
+            no: 100 + k,
+            conteudo: Conteudo::Dividido {
+                sentido: Sentido::Horizontal,
+                partes: vec![Parte::nova(Tamanho::Proporcao(1), vao)],
+            },
+        };
+    }
+    vao
+}
+
+#[test]
+fn profundidade_da_arvore_de_vaos() {
+    assert_eq!(PROFUNDIDADE_MAXIMA_VAOS, 16);
+    let com_vaos = |niveis| {
+        move |tx: &mut Tx<'_>| {
+            alterar_receita(tx, |r| {
+                r.interior = vaos_em_cadeia(niveis);
+                r.frentes.clear();
+                r.proximo_no = 1000;
+            })
+        }
+    };
+    // 16 níveis: grava e abre.
+    let p = aceita(com_vaos(16));
+    let m = p.obter(id::<Movel>(BALCAO)).unwrap();
+    assert_eq!(m.receita.as_ref().unwrap().interior.profundidade(), 16);
+    let texto = serde_json::to_string(&p).unwrap();
+    let lido: Projeto = serde_json::from_str(&texto).expect("16 níveis abrem do arquivo");
+    assert_eq!(lido, p);
+    // 17 níveis: recusado.
+    let e = recusa(com_vaos(17));
+    assert_eq!(
+        e,
+        Erro::VaosProfundosDemais {
+            movel: id(BALCAO),
+            maximo: 16
+        }
+    );
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "móvel {}: a receita tem vãos divididos em mais de 16 níveis",
+            id::<Movel>(BALCAO)
+        )
+    );
+}
+
+#[test]
+fn mensagens_dos_erros_novos() {
+    let chapa = IdQualquer::de(id::<Chapa>(LATERAL));
+    let item = IdQualquer::de(id::<ItemFerragem>(MINIFIX));
+    let casos = [
+        (
+            Erro::MedidaNaoPositiva {
+                objeto: item,
+                campo: "regra.passo".into(),
+                valor: Medida::ZERO,
+            },
+            format!("{item}: o campo regra.passo precisa ser maior que zero (0 mm)"),
+        ),
+        (
+            Erro::NumeroNegativo {
+                objeto: chapa,
+                campo: "espessura".into(),
+                valor: -1.5,
+            },
+            format!("{chapa}: o campo espessura não pode ser negativo (-1.5 mm)"),
+        ),
+        (
+            Erro::TabelaVazia {
+                objeto: item,
+                campo: "regra.quantidade".into(),
+            },
+            format!("{item}: a tabela regra.quantidade não pode ficar vazia"),
+        ),
+        (
+            Erro::UltimaFaixaFechada {
+                objeto: item,
+                campo: "regra.quantidade".into(),
+            },
+            format!(
+                "{item}: a última faixa de regra.quantidade precisa ficar aberta (sem limite), \
+                 senão medidas maiores ficam sem quantidade"
+            ),
+        ),
+        (
+            Erro::RecursoRepetido {
+                objeto: IdQualquer::de(id::<Recurso>(9)),
+                igual_a: id(TEXTURA),
+            },
+            format!(
+                "recurso {} tem o mesmo conteúdo (hash) do recurso {}",
+                id::<Recurso>(9),
+                id::<Recurso>(TEXTURA)
+            ),
+        ),
+        (
+            Erro::GeradaEmMovelLivre {
+                objeto: chapa,
+                movel: id(BALCAO),
+            },
+            format!(
+                "{chapa} é gerada pela receita, mas o móvel {} não tem receita",
+                id::<Movel>(BALCAO)
+            ),
+        ),
+    ];
+    for (erro, texto) in casos {
+        assert_eq!(erro.to_string(), texto);
+    }
 }
 
 #[test]
@@ -638,11 +1387,20 @@ fn versao_do_formato() {
 #[test]
 fn remover_ambiente_e_parede_referenciados_e_recusado() {
     let e = recusa(|tx| tx.remover(id::<Ambiente>(COZINHA)).map(drop));
-    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "ambiente"),
+        "{e}"
+    );
     let e = recusa(|tx| tx.remover(id::<Parede>(PAREDE)).map(drop));
-    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "parede"),
+        "{e}"
+    );
     let e = recusa(|tx| tx.remover(id::<Material>(MDF18)).map(drop));
-    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.caixa.material_frente"),
+        "{e}"
+    );
     // A mensagem diz quem ainda usa.
     let texto = e.to_string();
     assert!(
@@ -650,9 +1408,11 @@ fn remover_ambiente_e_parede_referenciados_e_recusado() {
         "{texto}"
     );
     // Remover o que não é usado passa.
-    aceita(|tx| tx.remover(id::<Material>(COLA)).map(drop));
-    aceita(|tx| {
+    let p = aceita(|tx| tx.remover(id::<Material>(COLA)).map(drop));
+    assert!(!p.materiais().contem(id(COLA)));
+    let p = aceita(|tx| {
         alterar_receita(tx, |r| r.padrao.itens.parafuso = None)?;
         tx.remover(id::<ItemFerragem>(PARAFUSO)).map(drop)
     });
+    assert!(!p.itens_ferragem().contem(id(PARAFUSO)));
 }

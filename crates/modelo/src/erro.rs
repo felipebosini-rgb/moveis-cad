@@ -6,8 +6,9 @@ use crate::ajuste::Alvo;
 use crate::ambiente::Parede;
 use crate::catalogo::Material;
 use crate::id::Id;
+use crate::malha::Recurso;
 use crate::medida::Medida;
-use crate::movel::Movel;
+use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
 
 /// Tipo de material que um campo exige.
@@ -65,6 +66,56 @@ pub enum Erro {
     },
     /// Número decimal não finito (não cabe no JSON).
     NumeroInvalido { objeto: IdQualquer, campo: String },
+    /// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
+    MedidaNaoPositiva {
+        objeto: IdQualquer,
+        campo: String,
+        valor: Medida,
+    },
+    /// Medida de obra (decimal, em mm) que não pode ser negativa.
+    NumeroNegativo {
+        objeto: IdQualquer,
+        campo: String,
+        valor: f64,
+    },
+    /// Lista que precisa ter pelo menos um elemento (tabela de quantidade, profundidades do
+    /// tambor).
+    TabelaVazia { objeto: IdQualquer, campo: String },
+    /// Faixa de tabela com limite que não é maior que o da faixa anterior (ou faixa depois
+    /// de uma faixa aberta). `campo` aponta a faixa fora de ordem.
+    FaixasForaDeOrdem { objeto: IdQualquer, campo: String },
+    /// Tabela de quantidade cuja última faixa tem limite: medidas acima dele ficariam sem
+    /// quantidade.
+    UltimaFaixaFechada { objeto: IdQualquer, campo: String },
+    /// Faixa de comprimentos da corrediça com o mínimo maior que o máximo.
+    ComprimentosIncoerentes { objeto: IdQualquer, campo: String },
+    /// Matriz de rotação que não é rotação (não ortonormal ou com determinante diferente de
+    /// +1, além de [`TOLERANCIA_ROTACAO`](crate::TOLERANCIA_ROTACAO)).
+    RotacaoInvalida { objeto: IdQualquer, campo: String },
+    /// Árvore de vãos da receita mais funda que
+    /// [`PROFUNDIDADE_MAXIMA_VAOS`](crate::PROFUNDIDADE_MAXIMA_VAOS).
+    VaosProfundosDemais { movel: Id<Movel>, maximo: usize },
+    /// Usinagem extra de um ajuste com origem diferente de
+    /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
+    UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
+    /// Chapa ou ferragem gerada pela receita (com chave) num móvel sem receita.
+    GeradaEmMovelLivre {
+        objeto: IdQualquer,
+        movel: Id<Movel>,
+    },
+    /// Usinagem de uma ferragem numa chapa que essa ferragem não une.
+    UsinagemForaDaFerragem {
+        objeto: IdQualquer,
+        campo: String,
+        ferragem: Id<FerragemAplicada>,
+    },
+    /// Dois recursos com o mesmo conteúdo (o mesmo hash).
+    RecursoRepetido {
+        objeto: IdQualquer,
+        igual_a: Id<Recurso>,
+    },
+    /// Ao fundir dois registros, o "antes" do seguinte não é o "depois" do anterior.
+    RegistrosDesconexos { objeto: IdQualquer },
     /// Dois nós da receita com o mesmo número.
     NoRepetido { movel: Id<Movel>, no: u32 },
     /// Nó da receita com número igual ou maior que o contador `proximo_no`.
@@ -115,7 +166,16 @@ impl Erro {
             | Erro::ObjetoReferenciado { campo, .. }
             | Erro::TipoDeMaterialErrado { campo, .. }
             | Erro::MedidaNegativa { campo, .. }
-            | Erro::NumeroInvalido { campo, .. } => {
+            | Erro::NumeroInvalido { campo, .. }
+            | Erro::MedidaNaoPositiva { campo, .. }
+            | Erro::NumeroNegativo { campo, .. }
+            | Erro::TabelaVazia { campo, .. }
+            | Erro::FaixasForaDeOrdem { campo, .. }
+            | Erro::UltimaFaixaFechada { campo, .. }
+            | Erro::ComprimentosIncoerentes { campo, .. }
+            | Erro::RotacaoInvalida { campo, .. }
+            | Erro::UsinagemExtraNaoManual { campo, .. }
+            | Erro::UsinagemForaDaFerragem { campo, .. } => {
                 *campo = if campo.is_empty() {
                     prefixo.to_owned()
                 } else {
@@ -169,6 +229,69 @@ impl fmt::Display for Erro {
             Erro::NumeroInvalido { objeto, campo } => {
                 write!(f, "{objeto}: o campo {campo} não é um número válido")
             }
+            Erro::MedidaNaoPositiva {
+                objeto,
+                campo,
+                valor,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa ser maior que zero ({valor})"
+            ),
+            Erro::NumeroNegativo {
+                objeto,
+                campo,
+                valor,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} não pode ser negativo ({valor} mm)"
+            ),
+            Erro::TabelaVazia { objeto, campo } => {
+                write!(f, "{objeto}: a tabela {campo} não pode ficar vazia")
+            }
+            Erro::FaixasForaDeOrdem { objeto, campo } => write!(
+                f,
+                "{objeto}: a faixa {campo} precisa ter limite maior que o da faixa anterior"
+            ),
+            Erro::UltimaFaixaFechada { objeto, campo } => write!(
+                f,
+                "{objeto}: a última faixa de {campo} precisa ficar aberta (sem limite), senão medidas maiores ficam sem quantidade"
+            ),
+            Erro::ComprimentosIncoerentes { objeto, campo } => write!(
+                f,
+                "{objeto}: em {campo}, o comprimento mínimo é maior que o máximo"
+            ),
+            Erro::RotacaoInvalida { objeto, campo } => write!(
+                f,
+                "{objeto}: a matriz de {campo} não é uma rotação (precisa ser ortonormal com determinante 1)"
+            ),
+            Erro::VaosProfundosDemais { movel, maximo } => write!(
+                f,
+                "móvel {movel}: a receita tem vãos divididos em mais de {maximo} níveis"
+            ),
+            Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
+                f,
+                "{objeto}: a usinagem extra {campo} precisa ter origem manual"
+            ),
+            Erro::GeradaEmMovelLivre { objeto, movel } => write!(
+                f,
+                "{objeto} é gerada pela receita, mas o móvel {movel} não tem receita"
+            ),
+            Erro::UsinagemForaDaFerragem {
+                objeto,
+                campo,
+                ferragem,
+            } => write!(
+                f,
+                "{objeto}: a usinagem {campo} é da ferragem {ferragem}, que não une esta chapa"
+            ),
+            Erro::RecursoRepetido { objeto, igual_a } => write!(
+                f,
+                "{objeto} tem o mesmo conteúdo (hash) do recurso {igual_a}"
+            ),
+            Erro::RegistrosDesconexos { objeto } => write!(
+                f,
+                "os registros não se seguem: o estado de {objeto} depois do primeiro não é o estado antes do segundo"
+            ),
             Erro::NoRepetido { movel, no } => {
                 write!(f, "móvel {movel}: a receita usa o nó {no} mais de uma vez")
             }

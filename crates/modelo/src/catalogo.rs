@@ -1,5 +1,7 @@
 //! Cópias do catálogo da empresa dentro do projeto: materiais e itens de ferragem.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
@@ -16,8 +18,9 @@ pub struct Material {
     pub codigo: String,
     /// Revisão do item no catálogo quando foi copiado.
     pub revisao: u32,
-    /// Código para casar com o preço no Marcenaria App.
-    pub codigo_marcenaria_app: Option<String>,
+    /// Códigos do material em sistemas externos (orçamento, estoque, ERP), por nome do
+    /// sistema: por exemplo `{"marcenaria_app": "MA-123"}`. Ver [`Meta::codigos_externos`](crate::Meta::codigos_externos).
+    pub codigos_externos: BTreeMap<String, String>,
     pub tipo: TipoMaterial,
     /// Cor RGB para a vista, quando não há textura.
     pub cor: Option<[u8; 3]>,
@@ -75,7 +78,9 @@ pub struct ItemFerragem {
     pub tipo: String,
     /// Unidade de compra (por exemplo "un", "par").
     pub unidade: String,
-    pub codigo_marcenaria_app: Option<String>,
+    /// Códigos do item em sistemas externos, por nome do sistema. Ver
+    /// [`Meta::codigos_externos`](crate::Meta::codigos_externos).
+    pub codigos_externos: BTreeMap<String, String>,
     pub regra: RegraFuracao,
 }
 
@@ -87,7 +92,9 @@ pub struct FaixaQuantidade {
     pub quantidade: u8,
 }
 
-/// Tabela de quantidade por medida, com faixas em ordem crescente.
+/// Tabela de quantidade por medida. A validação exige pelo menos uma faixa, limites em
+/// ordem estritamente crescente e a última faixa aberta (`ate = None`), para que toda medida
+/// tenha quantidade.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TabelaQuantidade(pub Vec<FaixaQuantidade>);
@@ -340,7 +347,8 @@ impl Default for RegraDobradicaCaneco {
 
 /// Corrediça telescópica: lateral da caixa e lateral da gaveta. Comprimento nominal: o maior
 /// da faixa (de `comprimento_minimo` a `comprimento_maximo`, de `incremento` em `incremento`)
-/// que cabe na profundidade interna menos `folga_traseira`.
+/// que cabe na profundidade interna menos `folga_traseira`. A validação exige
+/// `0 < comprimento_minimo <= comprimento_maximo` e `incremento > 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RegraCorredicaTelescopica {
     /// Folga de cada lado entre a gaveta e a caixa.
@@ -349,7 +357,14 @@ pub struct RegraCorredicaTelescopica {
     pub profundidade_furo: Medida,
     /// Linha dos furos a partir da frente.
     pub distancia_linha_furos: Medida,
+    /// Altura da linha de furos acima da borda de baixo da lateral da gaveta (proposta do
+    /// programador: 22,5 mm, o meio de uma corrediça de 45 mm).
+    pub altura_linha_furos: Medida,
+    /// Passo da furação da lateral (Sistema 32).
     pub passo: Medida,
+    /// Distância entre os furos usados ao longo da corrediça (proposta do programador:
+    /// 128 mm, 4 passos de 32; a ficha técnica de cada corrediça pode pedir outro).
+    pub distancia_entre_furos: Medida,
     pub comprimento_minimo: Medida,
     pub comprimento_maximo: Medida,
     pub incremento: Medida,
@@ -364,7 +379,9 @@ impl Default for RegraCorredicaTelescopica {
             diametro_furo: d(50),
             profundidade_furo: d(120),
             distancia_linha_furos: d(370),
+            altura_linha_furos: d(225),
             passo: d(320),
+            distancia_entre_furos: d(1280),
             comprimento_minimo: d(2500),
             comprimento_maximo: d(6000),
             incremento: d(500),
@@ -385,6 +402,9 @@ pub struct RegraSuportePrateleira {
     pub furos_acima: u8,
     /// Furos abaixo da posição de cada prateleira.
     pub furos_abaixo: u8,
+    /// O furo do suporte fica este tanto abaixo da face de baixo da prateleira (proposta do
+    /// programador: 3 mm, o pino de 5 mm encosta na prateleira).
+    pub queda: Medida,
 }
 
 impl Default for RegraSuportePrateleira {
@@ -398,6 +418,7 @@ impl Default for RegraSuportePrateleira {
             passo: d(320),
             furos_acima: 3,
             furos_abaixo: 3,
+            queda: d(30),
         }
     }
 }

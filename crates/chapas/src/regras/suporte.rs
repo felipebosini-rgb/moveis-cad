@@ -6,10 +6,10 @@ use modelo::{Medida, OrigemUsinagem, RegraSuportePrateleira};
 use crate::geometria::{ChapaNoEspaco, Eixo};
 use crate::medidas::metade;
 use crate::regras::juncao::{face_para, furo, plano, ponto};
-use crate::regras::{Calculo, ErroRegra, QUEDA_SUPORTE};
+use crate::regras::{Calculo, ErroRegra};
 
 /// `a` = lateral (ou divisória), `b` = prateleira deitada. `posicao` = coluna ao longo da
-/// profundidade, a partir da frente da lateral. O furo do pino fica [`QUEDA_SUPORTE`] abaixo
+/// profundidade, a partir da frente da lateral. O furo do pino fica `queda` (da regra) abaixo
 /// da face de baixo da prateleira; os outros a cada `passo`, `furos_acima` acima e
 /// `furos_abaixo` abaixo dele, só os que cabem em `faixa` (altura do vão; `None` = lateral
 /// inteira). Uma ferragem = uma coluna = um suporte físico.
@@ -34,7 +34,7 @@ pub(crate) fn suporte(
     let face_a = face_para(a, k, &cb)?;
     let pa = plano(a, face_a);
     let coluna = ca.min_em(u) + posicao;
-    let z_pino = cb.min_em(Eixo::Z) - QUEDA_SUPORTE;
+    let z_pino = cb.min_em(Eixo::Z) - r.queda;
     let (f0, f1) = faixa.unwrap_or_else(|| ca.faixa(Eixo::Z));
     let raio = metade(r.diametro);
     let cabe = |z: Medida| z - raio >= f0 && z + raio <= f1;

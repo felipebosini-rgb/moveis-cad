@@ -466,3 +466,85 @@ fn arquivo_de_recuperacao_e_json_lines_com_soma() {
         assert_eq!(v["crc"], format!("{soma:08x}"));
     }
 }
+
+/// Ponta a ponta: transações, um arrasto em grupo, desfazer e refazer pelo `Historico` real,
+/// cada registro efetivamente aplicado entregue a `registrar`, queda, e a recuperação (pelo
+/// ZIP real) reproduz exatamente o estado final.
+#[test]
+fn ponta_a_ponta_historico_real_queda_e_recuperacao() {
+    use modelo::Historico;
+    use std::sync::Arc;
+
+    let pasta = PastaTemp::nova("ponta-a-ponta");
+    let relogio = RelogioFalso::novo();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = Arc::new(ConteinerZip);
+    let inicial = projeto_completo();
+    let mut doc = Documento::novo(&inicial, cfg.clone(), &pasta.0).unwrap();
+    let caminho = pasta.caminho("obra.axarq");
+    doc.salvar_como(&caminho, &inicial).unwrap();
+    doc.fechar().unwrap();
+    let mut a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
+
+    let mut p = a.projeto.clone();
+    let mut h = Historico::default();
+    let mut entregues = 0usize;
+    macro_rules! entregar {
+        ($registro:expr) => {{
+            let r: Registro = $registro;
+            assert!(!r.e_vazio());
+            a.documento.registrar(&r).unwrap();
+            entregues += 1;
+        }};
+    }
+
+    // Duas transações comuns.
+    for r in [renomear(&mut p, "um"), novo_desenho(&mut p, "Corte BB")] {
+        h.registrar(r.clone());
+        entregar!(r);
+    }
+    // Um arrasto: três transações, um passo só no histórico.
+    h.iniciar_grupo("arrastar");
+    for nome in ["g1", "g2", "g3"] {
+        let r = renomear(&mut p, nome);
+        h.registrar_no_grupo(r.clone()).unwrap();
+        entregar!(r);
+    }
+    h.encerrar_grupo();
+    assert_eq!(h.passos_desfazer(), 3);
+    // Desfaz o arrasto e o desenho; refaz o desenho; faz algo novo (limpa o refazer);
+    // desfaz e refaz de novo. Cada vez entrega o que o histórico aplicou.
+    let desfeito = h.desfazer(&mut p).unwrap().expect("desfaz o arrasto");
+    assert_eq!(desfeito.nome, "arrastar");
+    entregar!(desfeito);
+    assert_eq!(p.meta().nome, "um");
+    entregar!(h.desfazer(&mut p).unwrap().expect("desfaz o desenho"));
+    entregar!(h.refazer(&mut p).unwrap().expect("refaz o desenho"));
+    let novo = renomear(&mut p, "final");
+    h.registrar(novo.clone());
+    entregar!(novo);
+    assert!(!h.pode_refazer());
+    entregar!(h.desfazer(&mut p).unwrap().expect("desfaz o final"));
+    entregar!(h.refazer(&mut p).unwrap().expect("refaz o final"));
+    assert_eq!(p.meta().nome, "final");
+
+    // Queda: nenhum fechar, nenhum salvar.
+    drop(a);
+    let mut b = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    assert_eq!(
+        b.recuperacao,
+        SituacaoRecuperacao::Disponivel {
+            passos: entregues,
+            problema: None
+        }
+    );
+    assert_eq!(b.projeto, inicial, "o arquivo não mudou");
+    assert_eq!(
+        b.documento.aplicar_recuperacao(&mut b.projeto).unwrap(),
+        entregues
+    );
+    assert_eq!(
+        b.projeto, p,
+        "a recuperação reproduz exatamente o estado final"
+    );
+}

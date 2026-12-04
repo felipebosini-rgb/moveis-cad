@@ -12,7 +12,7 @@
 //! | `projeto.json` | O [`Projeto`] sem a tabela `desenhos` |
 //! | `desenhos/<id>.json` | Um por desenho 2D, em ordem de identificador |
 //! | `miniatura.png` | Opcional |
-//! | `recursos/<hash>.<ext>` | Texturas e malhas, em ordem de nome (etapa 2) |
+//! | `recursos/<hash>.<ext>` | Texturas e malhas que a tabela `recursos` cita, em ordem de nome |
 //!
 //! O JSON é indentado (legível) e a saída é determinística: o mesmo pacote dá sempre os
 //! mesmos bytes. Ao abrir, a ordem das entradas não importa e entradas desconhecidas são
@@ -178,7 +178,7 @@ pub struct Pacote {
     pub miniatura: Option<Vec<u8>>,
     /// Conteúdo dos recursos, pelo nome dentro de `recursos/` (`<hash>.<ext>`). Ao abrir, só
     /// entram os que a tabela `recursos` do projeto cita, com o hash (SHA-256) conferido; ao
-    /// gravar, só são gravados os que a tabela cita (ver [`crate::recursos`]).
+    /// gravar, só são gravados os que a tabela cita (ver "Recursos" na documentação do pacote).
     ///
     /// Limitação conhecida: ficam todos em memória (limitados por [`Limites::max_total`]).
     pub recursos: BTreeMap<String, Vec<u8>>,

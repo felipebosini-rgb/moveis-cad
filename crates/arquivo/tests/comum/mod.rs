@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use arquivo::*;
 use modelo::{Desenho2D, DonoDesenho, Projeto, Registro, Uuid, VERSAO_FORMATO};
 
-/// Contêiner trivial, só para os testes da etapa 1 (a etapa 2 troca pelo ZIP):
+/// Contêiner trivial, só para os testes (os de ZIP real usam `ConteinerZip`):
 ///
 /// ```text
 /// "CONTEINER-DE-TESTE\n" | u32 quantidade | (u32 tamanho do nome, nome, u64 tamanho, bytes)*

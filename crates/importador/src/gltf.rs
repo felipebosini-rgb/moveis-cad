@@ -1,4 +1,4 @@
-//! Leitura de arquivos glTF 2.0 binários (`.glb`).
+//! Leitura de arquivos glTF 2.0: binários (`.glb`) e em JSON com pasta (`.gltf`).
 //!
 //! [`ler_glb`] recebe os bytes de um arquivo e devolve uma [`Cena`] (o tipo comum a
 //! todos os formatos, veja [`crate::cena`]): a árvore de nós (com as matrizes local e
@@ -9,8 +9,13 @@
 //! # O que é lido
 //!
 //! - Contêiner GLB (magic `glTF`, versão 2, bloco JSON e bloco BIN opcional).
-//! - Buffer 0 sem `uri` (o bloco BIN). Buffers com `uri` dão erro
-//!   ([`ErroGltf::BufferExternoNaoSuportado`]): ficam para uma etapa posterior.
+//! - Contêiner `.gltf`: JSON puro (com BOM opcional), por [`ler_gltf`].
+//! - Buffer 0 sem `uri` num `.glb` (o bloco BIN). Buffers com `uri` são resolvidos por
+//!   [`ler_gltf`] e [`ler_glb_com_recursos`]: `data:` com base64 ou caminho relativo
+//!   (com `%XX` decodificado) lido por [`crate::recursos::Recursos`]. [`ler_glb`], que
+//!   não tem de onde ler, dá [`ErroGltf::BufferExternoNaoSuportado`].
+//! - Buffer sem `uri` no `.gltf` dá [`ErroGltf::BufferSemDados`]; buffer externo menor
+//!   que o `byteLength` dá erro e maior é aceito (só o `byteLength` é usado).
 //! - Acessores com `byteOffset`, `byteStride`, `normalized` e acessores esparsos
 //!   (inclusive sem `bufferView`, que parte de zeros).
 //! - Primitivas de triângulos (modo 4), faixa (5) e leque (6). Pontos e linhas
@@ -61,11 +66,13 @@
 //!   são feitas por nó (cada um com a sua matriz global).
 
 mod acessor;
+mod buffers;
 mod cena;
 mod erro;
 mod glb;
 mod json;
 mod malha;
+mod uri;
 
 pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierarquia};
 pub use erro::ErroGltf;
@@ -84,7 +91,23 @@ const MM_POR_METRO: f64 = 1000.0;
 /// (veja o teto aproximado na documentação de [`Limites`]); quem lê arquivo não
 /// confiável deve apertar os limites.
 pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
-    let limites = &opcoes.limites;
+    ler_glb_interno(bytes, None, opcoes)
+}
+
+/// O que as duas portas de entrada têm em comum: o arquivo principal já foi aberto.
+struct Entrada<'a> {
+    formato: Formato,
+    /// O texto JSON (sem BOM nem NUL de preenchimento).
+    json: &'a [u8],
+    /// O bloco BIN do `.glb`, se houver.
+    bin: Option<&'a [u8]>,
+    /// Tamanho do arquivo principal inteiro, em bytes.
+    tamanho_principal: usize,
+    /// De onde vêm os buffers com `uri`; `None` recusa buffer externo (`ler_glb`).
+    recursos: Option<&'a dyn Recursos>,
+}
+
+fn conferir_tamanho(bytes: &[u8], limites: &Limites) -> Result<(), ErroGltf> {
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroGltf::LimiteExcedido {
             limite: "o tamanho do arquivo, em bytes,",
@@ -92,19 +115,44 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
             maximo: limites.tamanho_max_bytes as u64,
         });
     }
+    Ok(())
+}
+
+fn ler_glb_interno(
+    bytes: &[u8],
+    recursos: Option<&dyn Recursos>,
+    opcoes: &Opcoes,
+) -> Result<Cena, ErroGltf> {
+    conferir_tamanho(bytes, &opcoes.limites)?;
     let glb = glb::separar(bytes)?;
     // Alguns exportadores preenchem o bloco JSON com NUL (e não com espaços).
     let mut texto = glb.json;
     while let [resto @ .., 0] = texto {
         texto = resto;
     }
+    ler_cena(
+        Entrada {
+            formato: Formato::Glb,
+            json: texto,
+            bin: glb.bin,
+            tamanho_principal: bytes.len(),
+            recursos,
+        },
+        opcoes,
+    )
+}
+
+fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+    let limites = &opcoes.limites;
     let raiz: json::Raiz =
-        serde_json::from_slice(texto).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
+        serde_json::from_slice(entrada.json).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
 
     if let Some(extensao) = raiz.extensions_required.first() {
         return Err(ErroGltf::ExtensaoObrigatoriaNaoSuportada(extensao.clone()));
     }
-    if let Some(buffer) = raiz.buffers.iter().position(|b| b.uri.is_some()) {
+    if entrada.recursos.is_none()
+        && let Some(buffer) = raiz.buffers.iter().position(|b| b.uri.is_some())
+    {
         return Err(ErroGltf::BufferExternoNaoSuportado { buffer });
     }
     if raiz.nodes.len() > limites.max_nos {
@@ -116,12 +164,33 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
     }
     validar_indices(&raiz)?;
 
+    // Buffers com `uri` (data: ou arquivo externo); os demais são o bloco BIN (só o
+    // buffer 0 do `.glb`) ou ficam sem dados.
+    let externos = match entrada.recursos {
+        Some(recursos) => buffers::carregar(
+            &raiz.buffers,
+            recursos,
+            entrada.tamanho_principal,
+            limites.tamanho_max_bytes,
+        )?,
+        None => vec![None; raiz.buffers.len()],
+    };
+    let buffers = externos
+        .iter()
+        .enumerate()
+        .map(|(i, externo)| match externo {
+            Some(bytes) => Some(bytes.as_slice()),
+            None if i == 0 && raiz.buffers[0].uri.is_none() => entrada.bin,
+            None => None,
+        })
+        .collect();
+
     let dados = acessor::Dados {
         raiz: &raiz,
-        bin: glb.bin,
+        buffers,
         limite_esparso: limites.max_triangulos_lidos,
         usado_esparso: std::cell::Cell::new(0),
-        limite_zeros: bytes.len(),
+        limite_zeros: entrada.tamanho_principal,
         usado_zeros: std::cell::Cell::new(0),
     };
     let malhas = malha::ler_malhas(&dados, limites)?;
@@ -135,7 +204,7 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
         None => (None, None),
     };
     Ok(Cena {
-        formato: Formato::Glb,
+        formato: entrada.formato,
         nos,
         raizes,
         malhas,
@@ -153,30 +222,35 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
 /// Lê um arquivo `.gltf` (glTF 2.0 em JSON) a partir dos seus bytes, pedindo os buffers
 /// e imagens externos a `recursos`.
 ///
-/// Esqueleto: a leitura ainda não foi implementada e devolve
-/// [`ErroGltf::RecursoNaoSuportado`].
-pub fn ler_gltf(
-    _bytes: &[u8],
-    _recursos: &dyn Recursos,
-    _opcoes: &Opcoes,
-) -> Result<Cena, ErroGltf> {
-    Err(ErroGltf::RecursoNaoSuportado {
-        onde: "o arquivo".to_string(),
-        o_que: "leitura de .gltf (JSON com buffers externos), ainda não implementada".to_string(),
-    })
+/// O JSON pode começar com BOM UTF-8. Cada buffer tem uma `uri`: `data:` com base64 ou
+/// caminho relativo (com `%XX` decodificado), pedido a `recursos`; esquemas como
+/// `http:` e `file:` dão [`ErroGltf::UriInvalida`]. A soma do tamanho do arquivo com
+/// os arquivos externos não passa de [`Limites::tamanho_max_bytes`]. Um buffer sem
+/// `uri` dá [`ErroGltf::BufferSemDados`] (o `.gltf` não tem bloco BIN).
+pub fn ler_gltf(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+    conferir_tamanho(bytes, &opcoes.limites)?;
+    let texto = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    ler_cena(
+        Entrada {
+            formato: Formato::Gltf,
+            json: texto,
+            bin: None,
+            tamanho_principal: bytes.len(),
+            recursos: Some(recursos),
+        },
+        opcoes,
+    )
 }
 
-/// Lê um arquivo `.glb` como [`ler_glb`], mas resolvendo buffers com `uri` por
-/// `recursos`.
-///
-/// Esqueleto: por enquanto ignora `recursos` e se comporta como [`ler_glb`] (buffer
-/// externo dá [`ErroGltf::BufferExternoNaoSuportado`]).
+/// Lê um arquivo `.glb` como [`ler_glb`], mas resolvendo buffers com `uri` (`data:` ou
+/// arquivo externo, como em [`ler_gltf`]) por `recursos`. O buffer 0 sem `uri` continua
+/// sendo o bloco BIN do `.glb`.
 pub fn ler_glb_com_recursos(
     bytes: &[u8],
-    _recursos: &dyn Recursos,
+    recursos: &dyn Recursos,
     opcoes: &Opcoes,
 ) -> Result<Cena, ErroGltf> {
-    ler_glb(bytes, opcoes)
+    ler_glb_interno(bytes, Some(recursos), opcoes)
 }
 
 /// Confere os índices que não são de nós: malhas -> materiais e materiais -> texturas.

@@ -10,10 +10,12 @@ use super::erro::ErroGltf;
 use super::json::{AcessorJson, EsparsoJson, Raiz, VisaoJson};
 use std::cell::Cell;
 
-/// Dados disponíveis para os acessores: o JSON e o bloco BIN.
+/// Dados disponíveis para os acessores: o JSON e os bytes de cada buffer.
 pub(super) struct Dados<'a> {
     pub raiz: &'a Raiz,
-    pub bin: Option<&'a [u8]>,
+    /// Os bytes de cada buffer do arquivo, na ordem dele; `None` para o buffer que não
+    /// tem dados (sem `uri` e sem bloco BIN do `.glb` para ele).
+    pub buffers: Vec<Option<&'a [u8]>>,
     /// Total de elementos esparsos que podem ser verificados em todas as aberturas de
     /// acessor. Sem isso, um arquivo com milhões de primitivas apontando para o mesmo
     /// acessor esparso enorme faria a verificação ser repetida sem fim.
@@ -120,7 +122,7 @@ pub(super) struct Leitor<'a> {
 }
 
 impl<'a> Dados<'a> {
-    /// Bytes do buffer `indice` (o bloco BIN, cortado em `byteLength`).
+    /// Bytes do buffer `indice`, cortados em `byteLength`.
     fn buffer(&self, indice: usize) -> Result<&'a [u8], ErroGltf> {
         let buffer = self
             .raiz
@@ -131,16 +133,15 @@ impl<'a> Dados<'a> {
                 indice,
                 total: self.raiz.buffers.len(),
             })?;
-        // Só o buffer 0 pode ser o bloco BIN do GLB (os com `uri` já foram recusados).
-        let bin = match (indice, self.bin) {
-            (0, Some(bin)) => bin,
+        let dados = match self.buffers.get(indice) {
+            Some(Some(dados)) => *dados,
             _ => return Err(ErroGltf::BufferSemDados { buffer: indice }),
         };
-        bin.get(..buffer.byte_length).ok_or_else(|| {
+        dados.get(..buffer.byte_length).ok_or_else(|| {
             ErroGltf::TamanhoInconsistente(format!(
-                "o buffer {indice} declara {} bytes, mas o bloco binário tem {}",
+                "o buffer {indice} declara {} bytes, mas os dados dele só têm {}",
                 buffer.byte_length,
-                bin.len()
+                dados.len()
             ))
         })
     }

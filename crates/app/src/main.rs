@@ -259,7 +259,6 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
 fn sincronizar(app: &Janela, e: &mut Estado) {
     let s = &e.sessao;
     let info = formato::info(s.ferramenta(), s.esquema());
-    app.set_status(s.status().into());
     app.set_ferramenta_id(info.id.into());
     app.set_ferramenta_nome(info.nome.into());
     // A dica do rodapé: a mensagem em andamento (a fita fala o que fazer a seguir; uma
@@ -741,7 +740,8 @@ fn main() {
         if let Some(caminho) = &e.arquivo_de_configuracao
             && let Err(erro) = configuracao_disco::gravar(caminho, &configuracao)
         {
-            app.set_status(format!("Não foi possível gravar a configuração: {erro}").into());
+            e.sessao
+                .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
         }
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);

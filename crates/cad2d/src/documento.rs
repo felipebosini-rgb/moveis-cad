@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use modelo::Id;
+pub use modelo::Id;
 pub use modelo::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,

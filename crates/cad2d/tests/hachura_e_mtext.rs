@@ -258,9 +258,11 @@ fn hachura_criada_no_programa_volta() {
     h.acrescentar_circulo(Ponto2D::novo(50.0, 50.0), 20.0, false);
     d.modelo.push(em_camada(Forma2D::Hachura(h), "HACH"));
     // Predefinida sem linhas: grava, mas avisa.
-    let mut h = Hachura::default();
-    h.nome_padrao = "ANSI31".into();
-    h.solida = false;
+    let mut h = Hachura {
+        nome_padrao: "ANSI31".into(),
+        solida: false,
+        ..Hachura::default()
+    };
     h.acrescentar_circulo(Ponto2D::novo(500.0, 0.0), 10.0, true);
     d.modelo.push(Entidade2D::nova(Forma2D::Hachura(h)));
 

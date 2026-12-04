@@ -1564,7 +1564,14 @@ impl<'a> Leitor<'a> {
     fn ler_hachura(&mut self, a: usize, b: usize) -> Result<Forma2D, ErroDxf> {
         let mut h = Hachura::default();
         let com_ajuste = self.doc.versao_lida.as_str() >= "AC1024";
-        let mut cur = Cursor { l: self, k: a, b };
+        let mut cur = Cursor {
+            l: self,
+            k: a,
+            b,
+            orcamento: b - a,
+            gasto: 0,
+            cortou: false,
+        };
         while cur.k < b && !(cur.cod() == 100 && mesmo_texto(cur.l.pares[cur.k].valor, "AcDbHatch"))
         {
             cur.k += 1;
@@ -1584,6 +1591,10 @@ impl<'a> Leitor<'a> {
         }
         let qtd = cur.limitar(qtd);
         for _ in 0..qtd {
+            if !cur.gastar() {
+                break;
+            }
+            let k_inicio = cur.k;
             let mut contorno = ContornoHachura {
                 flags: cur.int(92)?,
                 ..ContornoHachura::default()
@@ -1593,6 +1604,10 @@ impl<'a> Leitor<'a> {
                 contorno.fechado = cur.int(73)? != 0;
                 let nv = cur.int(93)?;
                 for _ in 0..cur.limitar(nv) {
+                    if !cur.gastar() {
+                        break;
+                    }
+                    let k0 = cur.k;
                     let mut v = VerticePoli {
                         x: cur.num(10)?,
                         y: cur.num(20)?,
@@ -1601,13 +1616,24 @@ impl<'a> Leitor<'a> {
                     if com_bojo || cur.cod() == 42 {
                         v.bojo = cur.num(42)?;
                     }
+                    if cur.sem_avanco(k0) {
+                        break;
+                    }
                     contorno.vertices.push(v);
                 }
             } else {
                 contorno.fechado = true;
                 let nb = cur.int(93)?;
                 for _ in 0..cur.limitar(nb) {
-                    contorno.bordas.push(cur.borda(a, com_ajuste)?);
+                    if !cur.gastar() {
+                        break;
+                    }
+                    let k0 = cur.k;
+                    let borda = cur.borda(a, com_ajuste)?;
+                    if cur.sem_avanco(k0) {
+                        break;
+                    }
+                    contorno.bordas.push(borda);
                 }
             }
             // Objetos de origem (associação): só pulados.
@@ -1616,6 +1642,9 @@ impl<'a> Leitor<'a> {
             while j < q && cur.cod() == 330 {
                 cur.k += 1;
                 j += 1;
+            }
+            if cur.sem_avanco(k_inicio) {
+                break;
             }
             h.contornos.push(contorno);
         }
@@ -1630,6 +1659,10 @@ impl<'a> Leitor<'a> {
                 78 => {
                     let nl = cur.int(78)?;
                     for _ in 0..cur.limitar(nl) {
+                        if !cur.gastar() {
+                            break;
+                        }
+                        let k_linha = cur.k;
                         let mut l = LinhaPadrao {
                             angulo: cur.num(53)?,
                             ..LinhaPadrao::default()
@@ -1640,7 +1673,18 @@ impl<'a> Leitor<'a> {
                         l.deslocamento.y = cur.num(46)?;
                         let nt = cur.int(79)?;
                         for _ in 0..cur.limitar(nt) {
-                            l.tracos.push(cur.num(49)?);
+                            if !cur.gastar() {
+                                break;
+                            }
+                            let k0 = cur.k;
+                            let traco = cur.num(49)?;
+                            if cur.sem_avanco(k0) {
+                                break;
+                            }
+                            l.tracos.push(traco);
+                        }
+                        if cur.sem_avanco(k_linha) {
+                            break;
                         }
                         h.linhas.push(l);
                     }
@@ -1648,11 +1692,26 @@ impl<'a> Leitor<'a> {
                 98 => {
                     let ns = cur.int(98)?;
                     for _ in 0..cur.limitar(ns) {
-                        h.sementes.push(cur.pt(10)?);
+                        if !cur.gastar() {
+                            break;
+                        }
+                        let k0 = cur.k;
+                        let semente = cur.pt(10)?;
+                        if cur.sem_avanco(k0) {
+                            break;
+                        }
+                        h.sementes.push(semente);
                     }
                 }
                 _ => cur.k += 1,
             }
+        }
+        let cortou = cur.cortou;
+        if cortou {
+            self.avisar(
+                "Hachura com contagens maiores do que o arquivo traz: os itens que faltam foram \
+                 ignorados.",
+            );
         }
         if h.solida {
             h.linhas.clear();
@@ -2028,10 +2087,19 @@ fn entidade_em_mut(doc: &mut Documento2D, lista: ListaRef, pos: usize) -> Option
 }
 
 /// Posição de leitura sequencial dentro de uma entidade (para a HATCH).
+///
+/// Cada laço de itens (contornos, vértices, bordas, nós, controles, linhas de padrão, traços e
+/// sementes) gasta do `orcamento` (o número de pares da entidade) e para se uma volta não
+/// consumiu nenhum par: a memória fica proporcional ao tamanho do arquivo, nunca ao quadrado
+/// dele (uma contagem grande com itens vazios não multiplica).
 struct Cursor<'l, 'a> {
     l: &'l Leitor<'a>,
     k: usize,
     b: usize,
+    orcamento: usize,
+    gasto: usize,
+    /// Algum laço foi interrompido pelo orçamento ou por não avançar.
+    cortou: bool,
 }
 
 impl Cursor<'_, '_> {
@@ -2043,11 +2111,33 @@ impl Cursor<'_, '_> {
         }
     }
 
-    /// Limita uma contagem lida do arquivo ao que ainda resta de pares.
+    /// Limita uma contagem lida do arquivo ao que ainda resta de pares e de orçamento.
     fn limitar(&self, contagem: i32) -> usize {
         usize::try_from(contagem)
             .unwrap_or(0)
             .min(self.b.saturating_sub(self.k))
+            .min(self.orcamento - self.gasto)
+    }
+
+    /// Gasta uma unidade do orçamento da entidade; `false` se acabou.
+    fn gastar(&mut self) -> bool {
+        if self.gasto >= self.orcamento {
+            self.cortou = true;
+            false
+        } else {
+            self.gasto += 1;
+            true
+        }
+    }
+
+    /// `true` (e marca o corte) se a volta que começou em `k_inicio` não consumiu nenhum par.
+    fn sem_avanco(&mut self, k_inicio: usize) -> bool {
+        if self.k == k_inicio {
+            self.cortou = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Lê o grupo esperado; se não vier, devolve 0 sem avançar (arquivo incompleto).
@@ -2127,14 +2217,30 @@ impl Cursor<'_, '_> {
                 let qc = self.int(96)?;
                 let n_nos = self.limitar(qn);
                 let n_controle = self.limitar(qc);
-                let mut nos = Vec::with_capacity(n_nos);
-                let mut controle = Vec::with_capacity(n_controle);
+                let mut nos = Vec::new();
+                let mut controle = Vec::new();
                 let mut pesos = Vec::new();
                 for _ in 0..n_nos {
-                    nos.push(self.num(40)?);
+                    if !self.gastar() {
+                        break;
+                    }
+                    let k0 = self.k;
+                    let no = self.num(40)?;
+                    if self.sem_avanco(k0) {
+                        break;
+                    }
+                    nos.push(no);
                 }
                 for _ in 0..n_controle {
-                    controle.push(self.pt(10)?);
+                    if !self.gastar() {
+                        break;
+                    }
+                    let k0 = self.k;
+                    let ponto = self.pt(10)?;
+                    if self.sem_avanco(k0) {
+                        break;
+                    }
+                    controle.push(ponto);
                     if racional {
                         pesos.push(if self.cod() == 42 { self.num(42)? } else { 0.0 });
                     } else if self.cod() == 42 {
@@ -2145,7 +2251,14 @@ impl Cursor<'_, '_> {
                 if com_ajuste && self.cod() == 97 {
                     let qa = self.int(97)?;
                     for _ in 0..self.limitar(qa) {
+                        if !self.gastar() {
+                            break;
+                        }
+                        let k0 = self.k;
                         self.pt(11)?;
+                        if self.sem_avanco(k0) {
+                            break;
+                        }
                     }
                     if self.cod() == 12 {
                         self.pt(12)?;

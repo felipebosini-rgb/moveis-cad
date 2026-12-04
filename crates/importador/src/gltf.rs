@@ -71,6 +71,7 @@ pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierar
 pub use erro::ErroGltf;
 
 use crate::cena::{Eixo, Formato, Textura};
+use crate::recursos::Recursos;
 
 /// O glTF é sempre em metros; a medição é em milímetros.
 const MM_POR_METRO: f64 = 1000.0;
@@ -147,6 +148,35 @@ pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
         gerador,
         extras,
     })
+}
+
+/// Lê um arquivo `.gltf` (glTF 2.0 em JSON) a partir dos seus bytes, pedindo os buffers
+/// e imagens externos a `recursos`.
+///
+/// Esqueleto: a leitura ainda não foi implementada e devolve
+/// [`ErroGltf::RecursoNaoSuportado`].
+pub fn ler_gltf(
+    _bytes: &[u8],
+    _recursos: &dyn Recursos,
+    _opcoes: &Opcoes,
+) -> Result<Cena, ErroGltf> {
+    Err(ErroGltf::RecursoNaoSuportado {
+        onde: "o arquivo".to_string(),
+        o_que: "leitura de .gltf (JSON com buffers externos), ainda não implementada".to_string(),
+    })
+}
+
+/// Lê um arquivo `.glb` como [`ler_glb`], mas resolvendo buffers com `uri` por
+/// `recursos`.
+///
+/// Esqueleto: por enquanto ignora `recursos` e se comporta como [`ler_glb`] (buffer
+/// externo dá [`ErroGltf::BufferExternoNaoSuportado`]).
+pub fn ler_glb_com_recursos(
+    bytes: &[u8],
+    _recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+) -> Result<Cena, ErroGltf> {
+    ler_glb(bytes, opcoes)
 }
 
 /// Confere os índices que não são de nós: malhas -> materiais e materiais -> texturas.

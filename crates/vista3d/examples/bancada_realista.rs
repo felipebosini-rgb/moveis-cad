@@ -162,9 +162,11 @@ fn main() {
         }
         let ceu_novo = desenhar(&outra);
         println!("quadro com o céu refeito (hora +0,5 h): {ceu_novo:8.1} ms");
+        // Volta à hora pedida (refaz o céu de novo) e mede com a cena parada.
+        desenhar(&opcoes);
         let mut tempos = Vec::new();
         for _ in 0..args.quadros {
-            tempos.push(desenhar(&outra));
+            tempos.push(desenhar(&opcoes));
         }
         let media = tempos.iter().sum::<f64>() / tempos.len() as f64;
         let max = tempos.iter().copied().fold(0.0, f64::max);
@@ -173,7 +175,7 @@ fn main() {
             "{} quadros parados: média {media:8.1} ms | mínimo {min:8.1} ms | máximo {max:8.1} ms",
             tempos.len()
         );
-        let estimada = memoria_estimada(args.largura, args.altura, &outra, triangulos, cena.aparencias.len());
+        let estimada = memoria_estimada(args.largura, args.altura, &opcoes, triangulos, cena.aparencias.len());
         let alocada = r.memoria_realista().unwrap_or_default();
         println!(
             "memória de GPU (recursos do Realista): estimada {:.1} MiB | alocada {:.1} MiB",
@@ -195,8 +197,8 @@ fn main() {
                 "{pasta}/cozinha-{}-{}-{:02}h{:02}.png",
                 if nome == "navegação" { "navegacao" } else { "final" },
                 args.ceu.rsplit('/').next().unwrap_or("ceu"),
-                (args.hora + 0.5).floor() as i32,
-                (((args.hora + 0.5).fract()) * 60.0).round() as i32
+                args.hora.floor() as i32,
+                (args.hora.fract() * 60.0).round() as i32
             );
             image::save_buffer(&nome_arquivo, &img.dados, img.largura, img.altura, image::ColorType::Rgba8)
                 .expect("gravar o PNG");

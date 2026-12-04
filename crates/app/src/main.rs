@@ -24,7 +24,10 @@ use editor::{
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ModelRc, SharedString, VecModel};
-use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
+use vista3d::{
+    FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
+    VarianteMaquete,
+};
 
 slint::include_modules!();
 
@@ -50,6 +53,9 @@ struct Estado {
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
     chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
+    /// Opções do modo Realista (hora do sol, norte do projeto): preferência de vista, não do
+    /// projeto. Qualidade de navegação; a imagem final fica para o PR 3.
+    realista: OpcoesRealista,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -68,6 +74,7 @@ fn modo_da_tela(i: i32) -> ModoVista {
         6 => ModoVista::Maquete {
             variante: VarianteMaquete::Esboco,
         },
+        7 => ModoVista::Realista,
         _ => ModoVista::SombreadoComArestas,
     }
 }
@@ -79,6 +86,18 @@ fn indice_do_modo(m: ModoVista) -> i32 {
         ModoVista::RaioX => 2,
         ModoVista::SoArestas => 3,
         ModoVista::Maquete { variante } => 4 + variante as i32,
+        ModoVista::Realista => 7,
+    }
+}
+
+/// "15:30" a partir da hora local do sol (a direção manual não tem hora: "manual").
+fn hora_em_texto(o: &OpcoesRealista) -> String {
+    match o.sol.origem {
+        OrigemDoSol::Geografica(l) => {
+            let minutos = (l.hora_local.rem_euclid(24.0) * 60.0).round() as i32 % 1440;
+            format!("{:02}:{:02}", minutos / 60, minutos % 60)
+        }
+        OrigemDoSol::Manual { .. } => "manual".to_string(),
     }
 }
 
@@ -286,6 +305,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_selecao_legenda(legenda_da_selecao(s).into());
     app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
+    app.set_realista_hora(hora_em_texto(&e.realista).into());
+    app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -573,6 +594,7 @@ fn main() {
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
+        realista: OpcoesRealista::default(),
     }));
 
     app.set_mostrar_escolha(primeira_abertura);
@@ -680,6 +702,16 @@ fn main() {
         e.sessao.definir_modo_vista(modo_da_tela(i));
         redesenhar(&app, e);
     });
+    ligar!(on_ajustar_hora, |app, e, delta| {
+        if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
+            l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
+        }
+        redesenhar(&app, e);
+    });
+    ligar!(on_ajustar_norte, |app, e, delta| {
+        e.realista.sol.norte_graus = (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        redesenhar(&app, e);
+    });
     ligar!(on_escolher_aba, |app, e, i| {
         e.sessao.abas_mut().selecionar(if i == 0 {
             editor::Aba::Planta
@@ -768,6 +800,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         render,
         versao_da_cena,
         sujo,
+        realista,
         ..
     } = e;
     let Some(render) = render.as_mut() else {
@@ -793,6 +826,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             selecionados: &selecionados,
             anotacoes: &anotacoes,
             fundo: FUNDO_MAQUETE,
+            realista: Some(realista),
         },
         largura,
         altura,

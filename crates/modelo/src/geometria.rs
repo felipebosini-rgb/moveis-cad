@@ -27,6 +27,215 @@ impl PontoPlanta {
     }
 }
 
+/// Tolerância das conferências de polígono, em milímetros (1 µm, a resolução de
+/// [`Medida`](crate::Medida)). Dois pontos a menos que isso um do outro são o mesmo ponto
+/// (aresta de comprimento zero), e um ponto a menos que isso de uma aresta está sobre ela
+/// (aresta que toca ou cruza outra). Pequena demais para esconder um defeito de desenho,
+/// grande o bastante para o arredondamento de coordenadas em `f64` de plantas de dezenas de
+/// metros.
+pub const TOLERANCIA_POLIGONO: f64 = 1e-3;
+
+/// Maior coordenada (em valor absoluto, em x e em y) aceita num contorno, em milímetros:
+/// 10⁹ mm, ou 1.000 km. Cobre com folga qualquer coordenada de obra (inclusive UTM em mm,
+/// da ordem de 10⁹ no pior caso), e impede que os quadrados e produtos das conferências
+/// estourem (`f64` aguenta até ~10³⁰⁸) e produzam NaN ou infinito.
+pub const COORDENADA_MAXIMA: f64 = 1e9;
+
+/// Maior número de pontos de um contorno. A conferência de polígono simples é quadrática no
+/// número de pontos (cada aresta contra todas as outras) e roda em toda transação, então o
+/// contorno precisa ter um teto. 5.000 pontos cobrem um círculo com folga de sobra.
+pub const MAX_PONTOS_CONTORNO: usize = 5000;
+
+/// Por que uma lista de pontos não serve de contorno (polígono fechado simples).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefeitoPoligono {
+    /// Menos de 3 pontos.
+    PoucosPontos { quantidade: usize },
+    /// Mais pontos que [`MAX_PONTOS_CONTORNO`].
+    PontosDemais { quantidade: usize },
+    /// O ponto de índice `ponto` tem coordenada não finita (NaN ou infinito).
+    PontoNaoFinito { ponto: usize },
+    /// O ponto de índice `ponto` tem coordenada com valor absoluto acima de
+    /// [`COORDENADA_MAXIMA`].
+    CoordenadaGrande { ponto: usize },
+    /// A aresta que sai do ponto `aresta` (a última volta ao primeiro) tem comprimento zero.
+    ArestaZero { aresta: usize },
+    /// As arestas `a` e `b` (índices do ponto de partida de cada uma, `a < b`) se cruzam, se
+    /// tocam ou, sendo vizinhas, se sobrepõem em linha reta.
+    ArestasSeTocam { a: usize, b: usize },
+    /// Contorno sem área (todos os pontos alinhados).
+    SemArea,
+}
+
+fn ponto_a_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comprimento2 = dx * dx + dy * dy;
+    let t = if comprimento2 == 0.0 {
+        0.0
+    } else {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / comprimento2).clamp(0.0, 1.0)
+    };
+    (p.x - (a.x + t * dx)).hypot(p.y - (a.y + t * dy))
+}
+
+/// Se uma distância conta como encontro: até [`TOLERANCIA_POLIGONO`]. Distância NaN também
+/// conta (na dúvida, recusa).
+fn encontra(distancia: f64) -> bool {
+    distancia.is_nan() || distancia <= TOLERANCIA_POLIGONO
+}
+
+fn orientacao(a: PontoPlanta, b: PontoPlanta, c: PontoPlanta) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/// Distância mínima entre dois segmentos (zero se se cruzam).
+fn distancia_entre_segmentos(
+    a: PontoPlanta,
+    b: PontoPlanta,
+    c: PontoPlanta,
+    d: PontoPlanta,
+) -> f64 {
+    let (o1, o2) = (orientacao(a, b, c), orientacao(a, b, d));
+    let (o3, o4) = (orientacao(c, d, a), orientacao(c, d, b));
+    if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+        return 0.0;
+    }
+    ponto_a_segmento(a, c, d)
+        .min(ponto_a_segmento(b, c, d))
+        .min(ponto_a_segmento(c, a, b))
+        .min(ponto_a_segmento(d, a, b))
+}
+
+/// Área com sinal (fórmula do cadarço): positiva no sentido anti-horário visto de cima.
+///
+/// Subtrai o primeiro ponto de todos antes de calcular: coordenadas grandes (UTM em mm) fariam
+/// cada produto perder dígitos e a soma, que se cancela quase toda, sairia com erro enorme.
+fn area_com_sinal(pontos: &[PontoPlanta]) -> f64 {
+    let n = pontos.len();
+    let Some(&o) = pontos.first() else {
+        return 0.0;
+    };
+    let soma: f64 = (0..n)
+        .map(|i| {
+            let (p, q) = (pontos[i], pontos[(i + 1) % n]);
+            let (px, py, qx, qy) = (p.x - o.x, p.y - o.y, q.x - o.x, q.y - o.y);
+            px * qy - qx * py
+        })
+        .sum();
+    soma / 2.0
+}
+
+/// Área do polígono fechado (o último ponto liga ao primeiro), em mm², sempre positiva,
+/// qualquer que seja o sentido. Só faz sentido para polígono simples
+/// ([`poligono_simples`]); menos de 3 pontos dá zero.
+pub fn area_poligono(pontos: &[PontoPlanta]) -> f64 {
+    if pontos.len() < 3 {
+        return 0.0;
+    }
+    area_com_sinal(pontos).abs()
+}
+
+/// Perímetro do polígono fechado (inclui a aresta do último ponto ao primeiro), em mm.
+pub fn perimetro_poligono(pontos: &[PontoPlanta]) -> f64 {
+    let n = pontos.len();
+    if n < 2 {
+        return 0.0;
+    }
+    (0..n)
+        .map(|i| {
+            let (p, q) = (pontos[i], pontos[(i + 1) % n]);
+            (q.x - p.x).hypot(q.y - p.y)
+        })
+        .sum()
+}
+
+/// Confere que os pontos formam um polígono fechado simples (o último liga ao primeiro, sem
+/// repetir o primeiro no fim), em qualquer sentido: de 3 a [`MAX_PONTOS_CONTORNO`] pontos
+/// finitos com coordenadas até [`COORDENADA_MAXIMA`], nenhuma aresta de comprimento zero,
+/// nenhuma aresta que cruze ou toque outra que não é vizinha, vizinhas só se encontrando no
+/// vértice comum (sem dobrar de volta sobre si) e área finita maior que zero. Distâncias
+/// menores que [`TOLERANCIA_POLIGONO`] contam como encontro (distância não numérica também).
+/// Devolve o primeiro defeito achado.
+///
+/// O custo é quadrático no número de pontos, por isso o teto; um pré-filtro por caixa
+/// envolvente descarta quase todos os pares de arestas sem o cálculo caro. Os cálculos são
+/// feitos com coordenadas relativas ao primeiro ponto, para não perder precisão longe da
+/// origem.
+pub fn poligono_simples(pontos: &[PontoPlanta]) -> Result<(), DefeitoPoligono> {
+    let n = pontos.len();
+    if n < 3 {
+        return Err(DefeitoPoligono::PoucosPontos { quantidade: n });
+    }
+    if n > MAX_PONTOS_CONTORNO {
+        return Err(DefeitoPoligono::PontosDemais { quantidade: n });
+    }
+    if let Some(ponto) = pontos.iter().position(|p| !p.e_finito()) {
+        return Err(DefeitoPoligono::PontoNaoFinito { ponto });
+    }
+    if let Some(ponto) = pontos
+        .iter()
+        .position(|p| !(p.x.abs() <= COORDENADA_MAXIMA && p.y.abs() <= COORDENADA_MAXIMA))
+    {
+        return Err(DefeitoPoligono::CoordenadaGrande { ponto });
+    }
+    let origem = pontos[0];
+    let relativos: Vec<PontoPlanta> = pontos
+        .iter()
+        .map(|p| PontoPlanta::novo(p.x - origem.x, p.y - origem.y))
+        .collect();
+    let p = |i: usize| relativos[i % n];
+    for i in 0..n {
+        let (a, b) = (p(i), p(i + 1));
+        if encontra((b.x - a.x).hypot(b.y - a.y)) {
+            return Err(DefeitoPoligono::ArestaZero { aresta: i });
+        }
+    }
+    // Caixa envolvente de cada aresta, engordada pela tolerância: arestas cujas caixas não se
+    // encontram estão a mais que a tolerância uma da outra.
+    let caixas: Vec<[f64; 4]> = (0..n)
+        .map(|i| {
+            let (a, b) = (p(i), p(i + 1));
+            [
+                a.x.min(b.x) - TOLERANCIA_POLIGONO,
+                a.y.min(b.y) - TOLERANCIA_POLIGONO,
+                a.x.max(b.x) + TOLERANCIA_POLIGONO,
+                a.y.max(b.y) + TOLERANCIA_POLIGONO,
+            ]
+        })
+        .collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let vizinhas = j == i + 1 || (i == 0 && j == n - 1);
+            if !vizinhas {
+                let (ci, cj) = (&caixas[i], &caixas[j]);
+                if ci[2] < cj[0] || cj[2] < ci[0] || ci[3] < cj[1] || cj[3] < ci[1] {
+                    continue;
+                }
+            }
+            let (a, b, c, d) = (p(i), p(i + 1), p(j), p(j + 1));
+            let se_tocam = if vizinhas {
+                // O vértice comum é `b` (j = i + 1) ou `a` (última com a primeira). A aresta
+                // dobra de volta se a outra ponta de uma está sobre a outra.
+                if j == i + 1 {
+                    encontra(ponto_a_segmento(d, a, b)) || encontra(ponto_a_segmento(a, c, d))
+                } else {
+                    encontra(ponto_a_segmento(c, a, b)) || encontra(ponto_a_segmento(b, c, d))
+                }
+            } else {
+                encontra(distancia_entre_segmentos(a, b, c, d))
+            };
+            if se_tocam {
+                return Err(DefeitoPoligono::ArestasSeTocam { a: i, b: j });
+            }
+        }
+    }
+    let area = area_com_sinal(pontos).abs();
+    if !(area.is_finite() && area > 0.0) {
+        return Err(DefeitoPoligono::SemArea);
+    }
+    Ok(())
+}
+
 /// Translação seguida de rotação, em milímetros, com o eixo Z para cima.
 ///
 /// Representação escolhida: matriz de rotação 3×3 (`rotacao[linha][coluna]`, por linhas) e

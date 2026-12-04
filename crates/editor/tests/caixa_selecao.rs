@@ -82,6 +82,7 @@ fn cenario() -> Cenario {
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
+                nivel: None,
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {

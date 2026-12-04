@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::apresentacao::Etiqueta;
+use crate::construcao::{Fase, Nivel};
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
 use crate::receita::LadoPorta;
@@ -16,6 +17,8 @@ pub struct Ambiente {
     pub pe_direito: f64,
     /// Ordem de exibição.
     pub ordem: u32,
+    /// Nível onde o ambiente está. `None`: o nível implícito de elevação zero.
+    pub nivel: Option<Id<Nivel>>,
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
@@ -40,6 +43,7 @@ pub struct Parede {
     pub espessura: f64,
     pub altura: f64,
     pub lado_referencia: LadoReferencia,
+    pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
@@ -74,5 +78,6 @@ pub struct Abertura {
     pub peitoril: f64,
     /// `None` em vão sem folha.
     pub sentido: Option<SentidoAbertura>,
+    pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
 }

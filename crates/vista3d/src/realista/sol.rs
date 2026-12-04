@@ -420,6 +420,36 @@ mod testes {
     }
 
     #[test]
+    fn confere_com_um_calculo_independente_do_almanaque() {
+        // Valores de referência calculados fora do código, com as fórmulas de baixa precisão do
+        // Astronomical Almanac (longitude eclíptica, ascensão reta e tempo sideral de Greenwich),
+        // um caminho diferente do da NOAA. A diferença esperada é de poucos centésimos de grau;
+        // aceita 0,15° (a altura aqui é geométrica, sem refração).
+        // (ano, mês, dia, hora local, fuso, latitude, longitude, altura, azimute)
+        let casos = [
+            (2026, 3, 20, 15.0, -3.0, -23.55, -46.63, 43.3102, 294.3506),
+            (2026, 12, 21, 9.0, -3.0, -23.55, -46.63, 47.8711, 99.4893),
+            (2026, 6, 21, 12.0, -3.0, -23.55, -46.63, 42.9712, 2.6253),
+            (2026, 9, 5, 14.0, 1.0, 51.5, -0.12, 43.4477, 201.0352),
+            (2026, 12, 4, 8.0, -3.0, -23.55, -46.63, 35.8835, 101.2331),
+            (2026, 12, 4, 18.0, -3.0, -23.55, -46.63, 8.0537, 249.1013),
+        ];
+        for (ano, mes, dia, hora, fuso, lat, lon, alt, az) in casos {
+            let p = posicao_solar(&local(ano, mes, dia, hora, fuso, lat, lon));
+            assert!(
+                (p.altura_geometrica_graus - alt).abs() < 0.15,
+                "{ano}-{mes}-{dia} {hora}h: altura {} esperada {alt}",
+                p.altura_geometrica_graus
+            );
+            assert!(
+                (p.azimute_graus - az).abs() < 0.2,
+                "{ano}-{mes}-{dia} {hora}h: azimute {} esperado {az}",
+                p.azimute_graus
+            );
+        }
+    }
+
+    #[test]
     fn fuso_e_data_mudam_juntos_sem_mudar_o_instante() {
         // Mesmo instante: 15h em UTC−3 do dia 20 e 18h em UTC+0 do dia 20.
         let a = posicao_solar(&local(2026, 3, 20, 15.0, -3.0, -23.55, -46.63));

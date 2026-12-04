@@ -4,6 +4,7 @@ members = [
     "crates/chapas",
     "crates/importador",
     "crates/arquivo",
+    "crates/leitor_dwg",
     "crates/vista3d",
     "crates/editor",
     "crates/app",
@@ -24,6 +25,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
 chapas = { path = "crates/chapas" }
 importador = { path = "crates/importador" }
+leitor_dwg = { path = "crates/leitor_dwg" }
 vista3d = { path = "crates/vista3d" }
 editor = { path = "crates/editor" }
 bytemuck = { version = "1", features = ["derive"] }
@@ -43,3 +45,15 @@ slint-build = "~1.19"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # SHA-256 dos recursos; sem alloc, oid nem zeroize.
 sha2 = { version = "0.11", default-features = false }
+# Leitor de DWG (etapa 0, só leitura). `acadrust` FIXADA em `=0.6.9`: é uma biblioteca jovem (MPL-2.0), com API que muda entre
+# versões 0.x; subir de versão é uma decisão, com a bateria de `crates/leitor_dwg` rodada de novo.
+# Sem as features padrão e sem as opcionais: `parallel` (rayon: threads próprias que o nosso timeout e o cancelamento não
+# controlam), `render` (wgpu, fontdue, image: o app já tem o wgpu 30 do Slint e não pode ganhar uma segunda versão), `import`
+# e `export` (quick-xml, serde_json, GLB: conversões de formatos que não usamos), `serde`.
+acadrust = { version = "=0.6.9", default-features = false }
+
+# A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
+# 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.
+# O código dela fica otimizado (opt-level 2) também no `cargo test`; o nosso continua em debug. O `profile.test` herda do `dev`.
+[profile.dev.package.acadrust]
+opt-level = 2

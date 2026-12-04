@@ -414,7 +414,7 @@ fn formas(lista: &[Entidade2D]) -> Vec<String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
     // Documento pequeno qualquer: grava, relê, e o conteúdo e os bytes se mantêm.
     #[test]

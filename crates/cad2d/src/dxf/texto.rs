@@ -33,13 +33,30 @@ pub fn utf8_valido_com_acento(bytes: &[u8]) -> bool {
 
 /// UTF-8 para o DXF em ANSI_1252. Caractere fora do 1252 vira `\U+XXXX`; quebra de linha vira
 /// espaço (estragaria o arquivo).
+///
+/// O leitor aceita UTF-8 num arquivo em 1252 (texto cujos bytes são UTF-8 válido com acento).
+/// Se os bytes gravados de um texto 1252 legítimo (por exemplo `Ø°`) por acaso formarem UTF-8
+/// válido, o leitor leria outro texto; nesse caso todo caractere fora do ASCII vai como
+/// `\U+XXXX`, que não tem ambiguidade.
 pub fn utf8_para_dxf_ansi(texto: &str) -> Vec<u8> {
+    let saida = converter_para_ansi(texto, false);
+    if utf8_valido_com_acento(&saida) {
+        return converter_para_ansi(texto, true);
+    }
+    saida
+}
+
+fn converter_para_ansi(texto: &str, escapar_todo_nao_ascii: bool) -> Vec<u8> {
     let mut saida = Vec::with_capacity(texto.len());
     for c in texto.chars() {
         let codigo = u32::from(c);
         if codigo == 13 || codigo == 10 {
             saida.push(b' ');
-        } else if codigo < 0x80 || (0xA0..=0xFF).contains(&codigo) {
+        } else if codigo < 0x80 {
+            saida.push(codigo as u8);
+        } else if escapar_todo_nao_ascii {
+            saida.extend_from_slice(format!("\\U+{codigo:04X}").as_bytes());
+        } else if (0xA0..=0xFF).contains(&codigo) {
             saida.push(codigo as u8);
         } else if let Some(posicao) = CP1252_ALTO.iter().position(|&m| u32::from(m) == codigo) {
             saida.push(0x80 + posicao as u8);
@@ -122,6 +139,16 @@ mod testes {
         assert_eq!(numero_dxf(2e-11).unwrap(), "0.00000000002");
         assert_eq!(numero_dxf(-1e-11).unwrap(), "-0.00000000001");
         assert_eq!(numero_dxf(f64::MAX).unwrap().len(), 311);
+    }
+
+    #[test]
+    fn texto_1252_que_parece_utf8_vai_com_escape() {
+        // `Ø°` em 1252 são os bytes D8 B0, que são o UTF-8 de `ذ`.
+        let bytes = utf8_para_dxf_ansi("Ø°");
+        assert_eq!(bytes, b"\\U+00D8\\U+00B0");
+        assert_eq!(decodificar_u(&cp1252_para_utf8(&bytes)), "Ø°");
+        // Sem ambiguidade: direto em 1252.
+        assert_eq!(utf8_para_dxf_ansi("ação"), b"a\xE7\xE3o");
     }
 
     #[test]

@@ -14,9 +14,9 @@ use std::collections::HashMap;
 
 /// Teto do trabalho de triangulação: soma, sobre as faces com mais de três lados, do
 /// quadrado do número de vértices (o custo de pior caso do corte de orelhas). Dá cerca
-/// de 20 mil faces de 100 vértices ou 5 faces de 20 mil vértices; acima disso é um
+/// de 20 mil faces de 100 vértices ou 4 faces de 7 mil vértices; acima disso é um
 /// arquivo feito para travar o leitor.
-const TRABALHO_MAXIMO: u64 = 2_000_000_000;
+const TRABALHO_MAXIMO: u64 = 200_000_000;
 
 /// Tamanho máximo, em caracteres, do texto do gerador.
 const GERADOR_MAXIMO: usize = 200;
@@ -249,14 +249,10 @@ impl Leitor<'_> {
                 Ok(())
             }
             b"usemtl" => {
-                self.material_atual = nome_ou_nenhum(resto).map(|nome| {
-                    let proximo = self.nomes_materiais.len();
-                    let indice = *self.indice_material.entry(nome.clone()).or_insert(proximo);
-                    if indice == proximo {
-                        self.nomes_materiais.push(nome);
-                    }
-                    indice
-                });
+                self.material_atual = match nome_ou_nenhum(resto) {
+                    Some(nome) => Some(self.indice_do_material(nome)?),
+                    None => None,
+                };
                 Ok(())
             }
             b"mtllib" => self.mtllib(resto),
@@ -265,6 +261,26 @@ impl Leitor<'_> {
                 None => Ok(()),
             },
         }
+    }
+
+    /// O índice do material de nome `nome`; um nome novo conta contra `max_nos`.
+    fn indice_do_material(&mut self, nome: String) -> Result<usize, ErroObj> {
+        if let Some(&indice) = self.indice_material.get(&nome) {
+            return Ok(indice);
+        }
+        let maximo = self.opcoes.limites.max_nos;
+        if self.nomes_materiais.len() >= maximo {
+            return Err(ErroCena::LimiteExcedido {
+                limite: "o número de materiais",
+                valor: self.nomes_materiais.len() as u64 + 1,
+                maximo: maximo as u64,
+            }
+            .into());
+        }
+        let indice = self.nomes_materiais.len();
+        self.indice_material.insert(nome.clone(), indice);
+        self.nomes_materiais.push(nome);
+        Ok(indice)
     }
 
     fn vertice(&mut self, n: usize, resto: &[u8]) -> Result<(), ErroObj> {

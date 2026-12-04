@@ -51,9 +51,11 @@
 //!
 //! A leitura não entra em pânico, recursão ou laço infinito por causa dos bytes
 //! recebidos: índices e contagens são conferidos antes de qualquer uso, uma face tem
-//! no máximo 100 mil vértices, o trabalho total de triangulação tem teto, e os
-//! [`Limites`](crate::cena::Limites) (`tamanho_max_bytes`, `max_nos`,
-//! `max_triangulos_lidos`) cortam arquivos grandes demais. O `.mtl` (e o que mais vier
+//! um máximo de vértices, o trabalho total de triangulação tem teto (soma dos quadrados
+//! dos lados das faces: 200 milhões), e os [`Limites`](crate::cena::Limites)
+//! (`tamanho_max_bytes`, `max_nos`, `max_triangulos_lidos`) cortam arquivos grandes
+//! demais. `max_nos` também limita o número de materiais (nomes distintos de `usemtl`,
+//! conferido durante a leitura); as texturas nunca passam do número de materiais. O `.mtl` (e o que mais vier
 //! de [`Recursos`]) é cobrado do mesmo orçamento de `tamanho_max_bytes`, e cada nome
 //! de `mtllib` é lido uma vez só.
 //!

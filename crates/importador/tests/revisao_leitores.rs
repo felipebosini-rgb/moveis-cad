@@ -5,7 +5,7 @@ mod collada_comum;
 mod tres_ds_comum;
 
 mod obj {
-    use importador::cena::{Cena, Opcoes};
+    use importador::cena::{Cena, ErroCena, Opcoes};
     use importador::obj::{ErroObj, ler_obj};
     use importador::recursos::{RecursosEmMemoria, SemRecursos};
 
@@ -148,6 +148,58 @@ mod obj {
         let texto = "v 0 0 0\nv 1 0 0\nf 1 9\n";
         match ler_sem_recursos(texto) {
             Err(ErroObj::IndiceForaDoIntervalo { linha: 3, .. }) => {}
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+    }
+
+    // -- item 5 ------------------------------------------------------------------
+
+    #[test]
+    fn item5_numero_de_materiais_e_limitado_por_max_nos_durante_a_leitura() {
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_nos = 5;
+        let mut texto = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        for i in 0..6 {
+            texto += &format!("usemtl m{i}\n");
+        }
+        texto += "f 1 2 3\n";
+        match ler_obj(texto.as_bytes(), &SemRecursos, &opcoes) {
+            Err(ErroObj::Cena(ErroCena::LimiteExcedido {
+                limite,
+                valor,
+                maximo,
+            })) => {
+                assert_eq!(limite, "o número de materiais");
+                assert_eq!((valor, maximo), (6, 5));
+            }
+            outro => panic!("{:?}", outro.map(|_| ())),
+        }
+        // Repetir o nome de um material não conta de novo.
+        let mut ok = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        for i in 0..20 {
+            ok += &format!("usemtl m{}\n", i % 5);
+        }
+        ok += "f 1 2 3\n";
+        let cena = ler_obj(ok.as_bytes(), &SemRecursos, &opcoes).unwrap();
+        assert_eq!(cena.materiais.len(), 5);
+    }
+
+    // -- item 15 -----------------------------------------------------------------
+
+    #[test]
+    fn item15_teto_de_trabalho_de_triangulacao_e_de_200_milhoes() {
+        // 24 faces de 3000 vértices iguais (degeneradas, então baratas): 24 x 3000² =
+        // 216 milhões, acima de 200 milhões e abaixo dos 2 bilhões de antes.
+        let mut texto = String::from("v 0 0 0\n");
+        let face = format!("f{}\n", " 1".repeat(3000));
+        for _ in 0..24 {
+            texto += &face;
+        }
+        match ler_sem_recursos(&texto) {
+            Err(ErroObj::Cena(ErroCena::LimiteExcedido { limite, maximo, .. })) => {
+                assert_eq!(limite, "o trabalho de triangulação das faces");
+                assert_eq!(maximo, 200_000_000);
+            }
             outro => panic!("{:?}", outro.map(|_| ())),
         }
     }

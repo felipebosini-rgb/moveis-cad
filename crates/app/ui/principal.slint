@@ -1,70 +1,60 @@
-// Janela principal do Axiordos Arq.
+// Janela principal do Axiordos Arq, no desenho aprovado (cabeçalho petróleo, barra, paleta de
+// ferramentas, vista, bandejas e rodapé). O estilo está em `estilo.slint`.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
-import { LineEdit, ComboBox, AboutSlint } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
+import {
+    Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
+    GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
+} from "estilo.slint";
 
-component Botao inherits Rectangle {
-    in property <string> texto;
-    in property <bool> ativo: false;
-    in property <bool> habilitado: true;
-    callback clicado();
-    preferred-width: rotulo.preferred-width + 22px;
-    min-width: self.preferred-width;
-    height: 28px;
-    border-radius: 4px;
-    background: !root.habilitado ? #00000000 : root.ativo ? #1f6feb : area.has-hover ? #cfd6e2 : #e4e8ef;
-    rotulo := Text {
-        text: root.texto;
-        font-size: 12px;
-        color: root.ativo ? #ffffff : root.habilitado ? #1b1f27 : #9aa1ad;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    area := TouchArea {
-        enabled: root.habilitado;
-        clicked => { root.clicado(); }
-    }
+export struct CampoUi {
+    rotulo: string,
+    valor: string,
 }
 
-component Separador inherits Rectangle {
-    width: 1px;
-    height: 22px;
-    background: #b7bfcc;
+export struct MaterialUi {
+    nome: string,
+    cor: color,
+    tem-cor: bool,
+    espessura: string,
 }
 
-component OpcaoEsquema inherits Rectangle {
-    in property <string> nome;
-    in property <string> resumo;
-    in property <bool> escolhido;
-    callback clicado();
-    height: 70px;
-    border-radius: 6px;
-    border-width: 2px;
-    border-color: root.escolhido ? #1f6feb : #c4cbd8;
-    background: area.has-hover ? #eaf1ff : #ffffff;
-    VerticalLayout {
-        padding: 10px;
-        spacing: 2px;
-        Text { text: root.nome; font-size: 16px; font-weight: 700; color: #1b1f27; }
-        Text { text: root.resumo; font-size: 12px; color: #4a5160; wrap: word-wrap; }
-    }
-    area := TouchArea { clicked => { root.clicado(); } }
+export struct ChapaUi {
+    nome: string,
+    quantidade: string,
+    medida: string,
+}
+
+export struct EstruturaUi {
+    texto: string,
+    detalhe: string,
+    // 0 = ambiente, 1 = grupo, 2 = item
+    nivel: int,
+    selecionado: bool,
 }
 
 export component Janela inherits Window {
     title: "Axiordos Arq";
-    preferred-width: 1280px;
-    preferred-height: 800px;
-    min-width: 900px;
-    min-height: 560px;
-    background: #f3f5f9;
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 1360px;
+    min-height: 720px;
+    background: Paleta.creme;
+    default-font-family: Paleta.sans;
+    default-font-size: 15px;
 
     // ---- estado vindo do Rust
     in property <image> textura;
     in property <string> status;
     in-out property <string> medida-texto;
+    // 0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4/5/6 Maquete
+    // (colorida, branca, esboço).
     in property <int> modo-vista;
-    in property <int> ferramenta;
+    in property <string> ferramenta-id: "selecionar";
+    in property <string> ferramenta-nome;
+    in property <string> ferramenta-dica;
+    in property <string> medida-rotulo: "Medidas";
     in property <bool> paralela;
     in property <int> aba-ativa;
     in property <bool> dividida;
@@ -84,15 +74,30 @@ export component Janela inherits Window {
     in property <length> caixa-largura;
     in property <length> caixa-altura;
     in property <string> texto-planta: "Planta 2D em breve";
+    in property <string> nome-projeto;
+    in property <string> camera-legenda;
+    in property <string> selecao-legenda;
+    // Bandejas da direita.
+    in property <int> sel-tipo;
+    in property <string> sel-rotulo: "MÓVEL SELECIONADO";
+    in property <string> sel-titulo: "Nada selecionado";
+    in property <string> sel-selo;
+    in property <[CampoUi]> sel-campos;
+    in property <[MaterialUi]> sel-materiais;
+    in property <string> sel-aviso;
+    in property <[ChapaUi]> chapas;
+    in property <string> chapas-total;
+    in property <[EstruturaUi]> estrutura;
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
+    property <bool> em-maquete: root.modo-vista >= 4;
 
     // ---- chamadas para o Rust
     callback ponteiro(int, int, float, float, bool, bool, bool);
     callback roda(float, float, float);
     callback tecla(string, bool, bool);
-    callback escolher-ferramenta(int);
+    callback escolher-ferramenta(string);
     callback escolher-vista(int);
     callback alternar-projecao();
     callback enquadrar-tudo();
@@ -108,320 +113,1151 @@ export component Janela inherits Window {
     callback medida-aceita(string);
     callback sair();
 
-    MenuBar {
-        Menu {
-            title: "Arquivo";
-            MenuItem {
-                title: "Abrir .axarq… (chega com o pacote arquivo)";
-                enabled: false;
-            }
-            MenuItem {
-                title: "Importar decoração (glb, gltf, obj, dae, 3ds)…";
-                activated => { root.importar(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Sair";
-                activated => { root.sair(); }
-            }
-        }
-        Menu {
-            title: "Editar";
-            MenuItem {
-                title: "Desfazer";
-                enabled: root.pode-desfazer;
-                activated => { root.desfazer(); }
-            }
-            MenuItem {
-                title: "Refazer";
-                enabled: root.pode-refazer;
-                activated => { root.refazer(); }
-            }
-        }
-        Menu {
-            title: "Exibir";
-            MenuItem { title: "Sombreado"; activated => { root.escolher-modo(0); } }
-            MenuItem { title: "Sombreado com arestas"; activated => { root.escolher-modo(1); } }
-            MenuItem { title: "Raio X"; activated => { root.escolher-modo(2); } }
-            MenuItem { title: "Só arestas"; activated => { root.escolher-modo(3); } }
-            MenuSeparator {}
-            MenuItem { title: "Enquadrar tudo"; activated => { root.enquadrar-tudo(); } }
-            MenuItem { title: "Dividir área de vistas"; activated => { root.alternar-divisao(); } }
-        }
-        Menu {
-            title: "Ajuda";
-            MenuItem {
-                title: "Configurações…";
-                activated => { root.mostrar-config = true; }
-            }
-            MenuItem {
-                title: "Sobre o Axiordos Arq…";
-                activated => { root.mostrar-sobre = true; }
-            }
-        }
-    }
-
     VerticalLayout {
-        // ---- barra de ferramentas
+        // ---- cabeçalho petróleo
         Rectangle {
-            height: 40px;
-            background: #dfe4ec;
+            height: 56px;
+            background: Paleta.petroleo;
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 4px;
-                Botao { texto: "Selecionar"; ativo: root.ferramenta == 0; clicado => { root.escolher-ferramenta(0); } }
-                Botao { texto: "Fita métrica"; ativo: root.ferramenta == 1; clicado => { root.escolher-ferramenta(1); } }
-                Separador {}
-                Botao { texto: "Topo"; clicado => { root.escolher-vista(0); } }
-                Botao { texto: "Frente"; clicado => { root.escolher-vista(1); } }
-                Botao { texto: "Trás"; clicado => { root.escolher-vista(2); } }
-                Botao { texto: "Esquerda"; clicado => { root.escolher-vista(3); } }
-                Botao { texto: "Direita"; clicado => { root.escolher-vista(4); } }
-                Botao { texto: "Isométrica"; clicado => { root.escolher-vista(5); } }
-                Separador {}
-                Botao {
-                    texto: root.paralela ? "Paralela" : "Perspectiva";
-                    clicado => { root.alternar-projecao(); }
-                }
-                Botao { texto: "Enquadrar tudo"; clicado => { root.enquadrar-tudo(); } }
-                Botao { texto: "Enquadrar seleção"; clicado => { root.enquadrar-selecao(); } }
-                Separador {}
-                ComboBox {
-                    width: 190px;
-                    model: ["Sombreado", "Sombreado com arestas", "Raio X", "Só arestas"];
-                    current-index: root.modo-vista;
-                    selected(valor) => {
-                        if (valor == "Sombreado") { root.escolher-modo(0); }
-                        else if (valor == "Sombreado com arestas") { root.escolher-modo(1); }
-                        else if (valor == "Raio X") { root.escolher-modo(2); }
-                        else { root.escolher-modo(3); }
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 16px;
+                HorizontalLayout {
+                    spacing: 14px;
+                    Text {
+                        text: "AXIORDOS";
+                        font-family: Paleta.titulo;
+                        font-weight: 700;
+                        font-size: 18px;
+                        letter-spacing: 1.6px;
+                        color: Paleta.papel;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 1px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        background: Paleta.petroleo-traco;
+                    }
+                    Text {
+                        text: "Arq";
+                        font-family: Paleta.titulo;
+                        font-weight: 600;
+                        font-size: 16px;
+                        color: Paleta.papel;
+                        vertical-alignment: center;
                     }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                Botao { texto: "Desfazer"; habilitado: root.pode-desfazer; clicado => { root.desfazer(); } }
-                Botao { texto: "Refazer"; habilitado: root.pode-refazer; clicado => { root.refazer(); } }
-            }
-        }
-
-        // ---- abas da área de vistas
-        Rectangle {
-            height: 34px;
-            background: #eceff5;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-top: 4px;
-                padding-bottom: 2px;
-                spacing: 4px;
-                Botao { texto: "Planta"; ativo: root.aba-ativa == 0; clicado => { root.escolher-aba(0); } }
-                Botao { texto: "3D"; ativo: root.aba-ativa == 1; clicado => { root.escolher-aba(1); } }
-                Rectangle { horizontal-stretch: 1; }
-                Botao {
-                    texto: root.dividida ? "Unir" : "Dividir";
-                    ativo: root.dividida;
-                    clicado => { root.alternar-divisao(); }
-                }
-            }
-        }
-
-        // ---- área de vistas
-        area-de-vistas := Rectangle {
-            vertical-stretch: 1;
-            clip: true;
-            background: #ffffff;
-
-            property <bool> mostra-planta: root.dividida || root.aba-ativa == 0;
-            property <bool> mostra-3d: root.dividida || root.aba-ativa == 1;
-            property <length> metade: root.dividida ? self.width / 2 : self.width;
-
-            planta := Rectangle {
-                visible: area-de-vistas.mostra-planta;
-                x: 0px;
-                y: 0px;
-                width: area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px;
-                height: parent.height;
-                background: #f7f8fb;
-                Text {
-                    text: root.texto-planta;
-                    font-size: 22px;
-                    color: #7b8394;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            vista := Rectangle {
-                visible: area-de-vistas.mostra-3d;
-                x: root.dividida ? area-de-vistas.metade : 0px;
-                y: 0px;
-                width: area-de-vistas.mostra-3d ? area-de-vistas.metade : 0px;
-                height: parent.height;
-                clip: true;
-
-                Image {
-                    source: root.textura;
-                    image-fit: fill;
-                    width: parent.width;
-                    height: parent.height;
-                }
-
-                foco := FocusScope {
-                    key-pressed(evento) => {
-                        root.tecla(evento.text, evento.modifiers.control, evento.modifiers.shift);
-                        accept
-                    }
-                    toque := TouchArea {
-                        mouse-cursor: root.ferramenta == 1 ? MouseCursor.crosshair : MouseCursor.default;
-                        pointer-event(ev) => {
-                            foco.focus();
-                            root.ponteiro(
-                                ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),
-                                ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : (ev.kind == PointerEventKind.move ? 2 : 3)),
-                                toque.mouse-x / 1phx,
-                                toque.mouse-y / 1phx,
-                                ev.modifiers.shift,
-                                ev.modifiers.control,
-                                ev.modifiers.alt);
+                // Módulo: só a marcenaria existe por enquanto.
+                Rectangle {
+                    width: 214px;
+                    height: 40px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Paleta.petroleo-borda;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        Rectangle {
+                            border-radius: 6px;
+                            background: Paleta.papel;
+                            Text {
+                                text: "Marcenaria";
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Paleta.petroleo;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
-                        scroll-event(ev) => {
-                            root.roda(ev.delta-y / 1px, toque.mouse-x / 1phx, toque.mouse-y / 1phx);
+                        Rectangle {
+                            opacity: 0.55;
+                            Text {
+                                text: "Arquitetura";
+                                font-size: 14px;
+                                font-weight: 500;
+                                color: Paleta.sobre-petroleo;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                // ---- menu principal
+                HorizontalLayout {
+                    spacing: 2px;
+                    MenuCab {
+                        titulo: "Arquivo";
+                        ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; habilitado: false; }
+                        ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; habilitado: false; }
+                        ItemMenu { texto: "Salvar"; atalho: "Ctrl+S"; habilitado: false; }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Importar decoração… (glb, gltf, obj, dae, 3ds)";
+                            ativado => { root.importar(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
+                    }
+                    MenuCab {
+                        titulo: "Editar";
+                        largura-menu: 240px;
+                        ItemMenu {
+                            texto: "Desfazer";
+                            atalho: "Ctrl+Z";
+                            habilitado: root.pode-desfazer;
+                            ativado => { root.desfazer(); }
+                        }
+                        ItemMenu {
+                            texto: "Refazer";
+                            atalho: "Ctrl+Y";
+                            habilitado: root.pode-refazer;
+                            ativado => { root.refazer(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu { texto: "Selecionar tudo"; atalho: "Ctrl+A"; habilitado: false; }
+                        ItemMenu { texto: "Apagar"; atalho: "Del"; habilitado: false; }
+                    }
+                    MenuCab {
+                        titulo: "Exibir";
+                        ItemMenu {
+                            texto: "Sombreado";
+                            marcado: root.modo-vista == 0;
+                            ativado => { root.escolher-modo(0); }
+                        }
+                        ItemMenu {
+                            texto: "Sombreado com arestas";
+                            marcado: root.modo-vista == 1;
+                            ativado => { root.escolher-modo(1); }
+                        }
+                        ItemMenu {
+                            texto: "Raio X";
+                            marcado: root.modo-vista == 2;
+                            ativado => { root.escolher-modo(2); }
+                        }
+                        ItemMenu {
+                            texto: "Só arestas";
+                            marcado: root.modo-vista == 3;
+                            ativado => { root.escolher-modo(3); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Maquete colorida";
+                            marcado: root.modo-vista == 4;
+                            ativado => { root.escolher-modo(4); }
+                        }
+                        ItemMenu {
+                            texto: "Maquete branca";
+                            marcado: root.modo-vista == 5;
+                            ativado => { root.escolher-modo(5); }
+                        }
+                        ItemMenu {
+                            texto: "Maquete esboço";
+                            marcado: root.modo-vista == 6;
+                            ativado => { root.escolher-modo(6); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: root.paralela ? "Projeção em perspectiva" : "Projeção paralela";
+                            ativado => { root.alternar-projecao(); }
+                        }
+                        ItemMenu {
+                            texto: "Enquadrar seleção";
+                            ativado => { root.enquadrar-selecao(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
+                            ativado => { root.alternar-divisao(); }
+                        }
+                    }
+                    MenuCab {
+                        titulo: "Câmera";
+                        largura-menu: 280px;
+                        ItemMenu {
+                            texto: "Orbitar";
+                            atalho: "O";
+                            marcado: root.ferramenta-id == "orbitar";
+                            ativado => { root.escolher-ferramenta("orbitar"); }
+                        }
+                        ItemMenu {
+                            texto: "Panorâmica";
+                            atalho: "H";
+                            marcado: root.ferramenta-id == "panoramica";
+                            ativado => { root.escolher-ferramenta("panoramica"); }
+                        }
+                        ItemMenu {
+                            texto: "Zoom";
+                            atalho: "Z";
+                            marcado: root.ferramenta-id == "zoom";
+                            ativado => { root.escolher-ferramenta("zoom"); }
+                        }
+                        ItemMenu {
+                            texto: "Zoom extensões";
+                            atalho: "Shift+Z";
+                            ativado => { root.enquadrar-tudo(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu { texto: "Topo"; ativado => { root.escolher-vista(0); } }
+                        ItemMenu { texto: "Frente"; ativado => { root.escolher-vista(1); } }
+                        ItemMenu { texto: "Trás"; ativado => { root.escolher-vista(2); } }
+                        ItemMenu { texto: "Esquerda"; ativado => { root.escolher-vista(3); } }
+                        ItemMenu { texto: "Direita"; ativado => { root.escolher-vista(4); } }
+                        ItemMenu { texto: "Isométrica"; ativado => { root.escolher-vista(5); } }
+                    }
+                    MenuCab {
+                        titulo: "Desenhar";
+                        largura-menu: 240px;
+                        ItemMenu { texto: "Linha"; atalho: "L"; habilitado: false; }
+                        ItemMenu { texto: "Arco"; atalho: "A"; habilitado: false; }
+                        ItemMenu { texto: "Retângulo"; atalho: "R"; habilitado: false; }
+                        ItemMenu { texto: "Círculo"; atalho: "C"; habilitado: false; }
+                    }
+                    MenuCab {
+                        titulo: "Móveis";
+                        largura-menu: 260px;
+                        ItemMenu { texto: "Inserir móvel"; atalho: "I"; habilitado: false; }
+                        ItemMenu { texto: "Biblioteca de móveis"; habilitado: false; }
+                        ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
+                    }
+                    MenuCab {
+                        titulo: "Fabricação";
+                        largura-menu: 260px;
+                        ItemMenu { texto: "Lista de corte"; habilitado: false; }
+                        ItemMenu { texto: "Plano de corte"; habilitado: false; }
+                        ItemMenu { texto: "Enviar para fábrica"; habilitado: false; }
+                    }
+                    MenuCab {
+                        titulo: "Janela";
+                        largura-menu: 260px;
+                        ItemMenu {
+                            texto: "Planta";
+                            marcado: root.aba-ativa == 0;
+                            ativado => { root.escolher-aba(0); }
+                        }
+                        ItemMenu {
+                            texto: "3D";
+                            marcado: root.aba-ativa == 1;
+                            ativado => { root.escolher-aba(1); }
+                        }
+                        ItemMenu {
+                            texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
+                            ativado => { root.alternar-divisao(); }
+                        }
+                    }
+                    MenuCab {
+                        titulo: "Ajuda";
+                        largura-menu: 260px;
+                        ItemMenu {
+                            texto: "Configurações…";
+                            ativado => { root.mostrar-config = true; }
+                        }
+                        ItemMenu {
+                            texto: "Sobre o Axiordos Arq…";
+                            ativado => { root.mostrar-sobre = true; }
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
+                BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
+            }
+        }
+
+        // ---- barra: desfazer, câmera, vista, estilo
+        Rectangle {
+            height: 61px;
+            background: Paleta.papel;
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Paleta.borda;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 8px;
+                padding-bottom: 9px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 2px;
+                    Ferr {
+                        icone: @image-url("../icones/desfazer.svg");
+                        titulo: "Desfazer (Ctrl+Z)";
+                        habilitada: root.pode-desfazer;
+                        dica-abaixo: true;
+                        clicado => { root.desfazer(); }
+                    }
+                    Ferr {
+                        icone: @image-url("../icones/refazer.svg");
+                        titulo: "Refazer (Ctrl+Y)";
+                        habilitada: root.pode-refazer;
+                        dica-abaixo: true;
+                        clicado => { root.refazer(); }
+                    }
+                }
+                Divisor { }
+                HorizontalLayout {
+                    spacing: 2px;
+                    Ferr {
+                        icone: @image-url("../icones/orbitar.svg");
+                        titulo: "Orbitar (O)";
+                        ativa: root.ferramenta-id == "orbitar";
+                        dica-abaixo: true;
+                        clicado => { root.escolher-ferramenta("orbitar"); }
+                    }
+                    Ferr {
+                        icone: @image-url("../icones/panoramica.svg");
+                        titulo: "Panorâmica (H)";
+                        ativa: root.ferramenta-id == "panoramica";
+                        dica-abaixo: true;
+                        clicado => { root.escolher-ferramenta("panoramica"); }
+                    }
+                    Ferr {
+                        icone: @image-url("../icones/zoom.svg");
+                        titulo: "Zoom (Z)";
+                        ativa: root.ferramenta-id == "zoom";
+                        dica-abaixo: true;
+                        clicado => { root.escolher-ferramenta("zoom"); }
+                    }
+                    Ferr {
+                        icone: @image-url("../icones/extensoes.svg");
+                        titulo: "Zoom extensões (Shift+Z)";
+                        dica-abaixo: true;
+                        clicado => { root.enquadrar-tudo(); }
+                    }
+                }
+                Divisor { }
+                HorizontalLayout {
+                    spacing: 6px;
+                    RotuloGrupo { text: "VISTA"; letter-spacing: 0.96px; }
+                    Botao { texto: "Iso"; clicado => { root.escolher-vista(5); } }
+                    Botao { texto: "Topo"; clicado => { root.escolher-vista(0); } }
+                    Botao { texto: "Frente"; clicado => { root.escolher-vista(1); } }
+                    Botao { texto: "Trás"; clicado => { root.escolher-vista(2); } }
+                    Botao { texto: "Esquerda"; clicado => { root.escolher-vista(3); } }
+                    Botao { texto: "Direita"; clicado => { root.escolher-vista(4); } }
+                }
+                Divisor { }
+                HorizontalLayout {
+                    spacing: 6px;
+                    RotuloGrupo { text: "ESTILO"; letter-spacing: 0.96px; }
+                    Botao { texto: "Raio X"; ativo: root.modo-vista == 2; clicado => { root.escolher-modo(2); } }
+                    Botao { texto: "Sombreado"; ativo: root.modo-vista == 0; clicado => { root.escolher-modo(0); } }
+                    Botao { texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
+                    Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
+                    Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        // ---- abas da área de vistas (Planta e 3D) com o botão Dividir
+        Rectangle {
+            height: 45px;
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Paleta.borda;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 1px;
+                spacing: 4px;
+                Aba { num: "01"; texto: "Planta"; ativa: root.aba-ativa == 0; clicado => { root.escolher-aba(0); } }
+                Aba { num: "02"; texto: "3D"; ativa: root.aba-ativa == 1; clicado => { root.escolher-aba(1); } }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.nome-projeto + " · sem arquivo";
+                    font-family: Paleta.mono;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: dividir.preferred-width;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        dividir := Botao {
+                            altura: 36px;
+                            texto: root.dividida ? "Unir" : "Dividir";
+                            ativo: root.dividida;
+                            clicado => { root.alternar-divisao(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- corpo: ferramentas, vista, bandejas
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // Paleta de ferramentas.
+            Rectangle {
+                width: 112px;
+                background: Paleta.papel;
+                Rectangle {
+                    x: parent.width - self.width;
+                    width: 1px;
+                    background: Paleta.borda;
+                }
+                Flickable {
+                    content-height: paleta.preferred-height;
+                    paleta := VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 12px;
+                        alignment: start;
+                GrupoFerr {
+                    nome: "PRINCIPAL";
+                    GridLayout {
+                        spacing: 4px;
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/selecionar.svg");
+                                titulo: "Selecionar (Espaço)";
+                                ativa: root.ferramenta-id == "selecionar";
+                                habilitada: true;
+                                clicado => { root.escolher-ferramenta("selecionar"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/borracha.svg");
+                                titulo: "Borracha (E)";
+                                ativa: root.ferramenta-id == "borracha";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("borracha"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/pintar.svg");
+                                titulo: "Aplicar material (B)";
+                                ativa: root.ferramenta-id == "pintar";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("pintar"); }
+                            }
+                        }
+                    }
+                }
+                GrupoFerr {
+                    nome: "MARCENARIA";
+                    GridLayout {
+                        spacing: 4px;
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/parede.svg");
+                                titulo: "Parede (W)";
+                                ativa: root.ferramenta-id == "parede";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("parede"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/abertura.svg");
+                                titulo: "Porta ou janela (N)";
+                                ativa: root.ferramenta-id == "abertura";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("abertura"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/movel.svg");
+                                titulo: "Inserir móvel (I)";
+                                ativa: root.ferramenta-id == "movel";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("movel"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/chapa.svg");
+                                titulo: "Chapa avulsa (U)";
+                                ativa: root.ferramenta-id == "chapa";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("chapa"); }
+                            }
+                        }
+                    }
+                }
+                GrupoFerr {
+                    nome: "DESENHAR";
+                    GridLayout {
+                        spacing: 4px;
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/linha.svg");
+                                titulo: "Linha (L)";
+                                ativa: root.ferramenta-id == "linha";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("linha"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/arco.svg");
+                                titulo: "Arco (A)";
+                                ativa: root.ferramenta-id == "arco";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("arco"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/retangulo.svg");
+                                titulo: "Retângulo (R)";
+                                ativa: root.ferramenta-id == "retangulo";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("retangulo"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/circulo.svg");
+                                titulo: "Círculo (C)";
+                                ativa: root.ferramenta-id == "circulo";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("circulo"); }
+                            }
+                        }
+                    }
+                }
+                GrupoFerr {
+                    nome: "EDITAR";
+                    GridLayout {
+                        spacing: 4px;
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/empurrar.svg");
+                                titulo: "Empurrar/Puxar (P)";
+                                ativa: root.ferramenta-id == "empurrar";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("empurrar"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/mover.svg");
+                                titulo: "Mover (M)";
+                                ativa: root.ferramenta-id == "mover";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("mover"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/girar.svg");
+                                titulo: "Girar (Q)";
+                                ativa: root.ferramenta-id == "girar";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("girar"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/escala.svg");
+                                titulo: "Escala (S)";
+                                ativa: root.ferramenta-id == "escala";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("escala"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/deslocar.svg");
+                                titulo: "Deslocar (F)";
+                                ativa: root.ferramenta-id == "deslocar";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("deslocar"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/seguir.svg");
+                                titulo: "Siga-me (J)";
+                                ativa: root.ferramenta-id == "seguir";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("seguir"); }
+                            }
+                        }
+                    }
+                }
+                GrupoFerr {
+                    nome: "MEDIR";
+                    GridLayout {
+                        spacing: 4px;
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/fita.svg");
+                                titulo: "Fita métrica (T)";
+                                ativa: root.ferramenta-id == "fita";
+                                habilitada: true;
+                                clicado => { root.escolher-ferramenta("fita"); }
+                            }
+                            Ferr {
+                                icone: @image-url("../icones/cota.svg");
+                                titulo: "Cota (D)";
+                                ativa: root.ferramenta-id == "cota";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("cota"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/texto.svg");
+                                titulo: "Texto (X)";
+                                ativa: root.ferramenta-id == "texto";
+                                habilitada: false;
+                                clicado => { root.escolher-ferramenta("texto"); }
+                            }
+                        }
+                    }
+                }
+                    }
+                }
+            }
+
+            // Área de vistas.
+            area-de-vistas := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                background: Paleta.papel;
+
+                property <bool> mostra-planta: root.dividida || root.aba-ativa == 0;
+                property <bool> mostra-3d: root.dividida || root.aba-ativa == 1;
+                property <length> metade: root.dividida ? self.width / 2 : self.width;
+
+                planta := Rectangle {
+                    visible: area-de-vistas.mostra-planta;
+                    x: 0px;
+                    y: 0px;
+                    width: area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px;
+                    height: parent.height;
+                    background: Paleta.campo;
+                    Text {
+                        text: root.texto-planta;
+                        font-family: Paleta.titulo;
+                        font-weight: 600;
+                        font-size: 22px;
+                        color: Paleta.petroleo;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                vista := Rectangle {
+                    visible: area-de-vistas.mostra-3d;
+                    x: root.dividida ? area-de-vistas.metade : 0px;
+                    y: 0px;
+                    width: area-de-vistas.mostra-3d ? area-de-vistas.metade : 0px;
+                    height: parent.height;
+                    clip: true;
+                    background: #f7f2e9;
+
+                    Image {
+                        source: root.textura;
+                        image-fit: fill;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+
+                    foco := FocusScope {
+                        init => { self.focus(); }
+                        key-pressed(evento) => {
+                            root.tecla(evento.text, evento.modifiers.control, evento.modifiers.shift);
                             accept
                         }
+                        toque := TouchArea {
+                            mouse-cursor: root.ferramenta-id == "fita" ? MouseCursor.crosshair
+                                : root.ferramenta-id == "orbitar" ? MouseCursor.grab
+                                : root.ferramenta-id == "panoramica" ? MouseCursor.move
+                                : root.ferramenta-id == "zoom" ? MouseCursor.row-resize
+                                : MouseCursor.default;
+                            pointer-event(ev) => {
+                                foco.focus();
+                                root.ponteiro(
+                                    ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),
+                                    ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : (ev.kind == PointerEventKind.move ? 2 : 3)),
+                                    toque.mouse-x / 1phx,
+                                    toque.mouse-y / 1phx,
+                                    ev.modifiers.shift,
+                                    ev.modifiers.control,
+                                    ev.modifiers.alt);
+                            }
+                            scroll-event(ev) => {
+                                root.roda(ev.delta-y / 1px, toque.mouse-x / 1phx, toque.mouse-y / 1phx);
+                                accept
+                            }
+                        }
+                    }
+
+                    // Caixa de seleção: contínua da esquerda para a direita (pega o que está
+                    // inteiro dentro), tracejada na cor laranja da direita para a esquerda (toca).
+                    if root.caixa-visivel: Rectangle {
+                        x: root.caixa-x;
+                        y: root.caixa-y;
+                        width: root.caixa-largura;
+                        height: root.caixa-altura;
+                        background: root.caixa-toca ? #2fa84f22 : #15434d22;
+                        border-width: 1px;
+                        border-color: root.caixa-toca ? #2fa84f : #15434d;
+                    }
+
+                    // Legendas sobre a vista: câmera e seleção.
+                    HorizontalLayout {
+                        x: 12px;
+                        y: 12px;
+                        height: 24px;
+                        width: parent.width - 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        Rectangle {
+                            width: legenda.preferred-width;
+                            legenda := Selo {
+                                texto: root.camera-legenda;
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.alternar-projecao(); }
+                                }
+                            }
+                        }
+                        if root.selecao-legenda != "": Selo {
+                            texto: root.selecao-legenda;
+                            fundo: Paleta.ambar-fundo;
+                            cor-texto: Paleta.ambar-texto;
+                        }
+                    }
+                    // Variantes do Maquete (só quando o modo está ligado).
+                    if root.em-maquete: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 32px;
+                        x: parent.width - self.width - 12px;
+                        y: 8px;
+                        spacing: 4px;
+                        Botao {
+                            altura: 32px;
+                            texto: "Colorida";
+                            ativo: root.modo-vista == 4;
+                            clicado => { root.escolher-modo(4); }
+                        }
+                        Botao {
+                            altura: 32px;
+                            texto: "Branca";
+                            ativo: root.modo-vista == 5;
+                            clicado => { root.escolher-modo(5); }
+                        }
+                        Botao {
+                            altura: 32px;
+                            texto: "Esboço";
+                            ativo: root.modo-vista == 6;
+                            clicado => { root.escolher-modo(6); }
+                        }
+                    }
+                    Text {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        text: "Unidade: mm · Z para cima";
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
                     }
                 }
+            }
 
-                // Caixa de seleção: contínua da esquerda para a direita (pega o que está
-                // inteiro dentro), tracejada na cor laranja da direita para a esquerda (toca).
-                if root.caixa-visivel: Rectangle {
-                    x: root.caixa-x;
-                    y: root.caixa-y;
-                    width: root.caixa-largura;
-                    height: root.caixa-altura;
-                    background: root.caixa-toca ? #2fa84f22 : #1f6feb22;
-                    border-width: 1px;
-                    border-color: root.caixa-toca ? #2fa84f : #1f6feb;
+            // Bandejas.
+            Rectangle {
+                width: 320px;
+                background: Paleta.papel;
+                Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    background: Paleta.borda;
+                }
+                Flickable {
+                    content-height: bandejas.preferred-height;
+                    bandejas := VerticalLayout {
+                        alignment: start;
+
+                        Secao {
+                            HorizontalLayout {
+                                spacing: 8px;
+                                RotuloGrupo {
+                                    text: root.sel-rotulo;
+                                    letter-spacing: 0.96px;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.sel-selo != "": Selo {
+                                    texto: root.sel-selo;
+                                    mono: false;
+                                    peso: 600;
+                                }
+                            }
+                            Text {
+                                text: root.sel-titulo;
+                                font-family: Paleta.titulo;
+                                font-weight: 600;
+                                font-size: 22px;
+                                color: Paleta.petroleo;
+                                wrap: word-wrap;
+                            }
+                            if root.sel-tipo == 0: Text {
+                                text: "Selecione um móvel";
+                                font-size: 14px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                            if root.sel-tipo == 0: Text {
+                                text: "Clique num móvel na vista 3D para ver as medidas, os materiais e as chapas.";
+                                font-size: 13px;
+                                color: Paleta.rotulo;
+                                wrap: word-wrap;
+                            }
+                            if root.sel-campos.length > 0: GridLayout {
+                                spacing: 10px;
+                                Row {
+                                    CampoLeitura {
+                                        rotulo: root.sel-campos.length > 0 ? root.sel-campos[0].rotulo : "";
+                                        valor: root.sel-campos.length > 0 ? root.sel-campos[0].valor : "";
+                                    }
+                                    CampoLeitura {
+                                        rotulo: root.sel-campos.length > 1 ? root.sel-campos[1].rotulo : "";
+                                        valor: root.sel-campos.length > 1 ? root.sel-campos[1].valor : "";
+                                    }
+                                }
+                                Row {
+                                    CampoLeitura {
+                                        rotulo: root.sel-campos.length > 2 ? root.sel-campos[2].rotulo : "";
+                                        valor: root.sel-campos.length > 2 ? root.sel-campos[2].valor : "";
+                                    }
+                                }
+                            }
+                            if root.sel-materiais.length > 0: VerticalLayout {
+                                spacing: 8px;
+                                for m in root.sel-materiais: HorizontalLayout {
+                                    spacing: 10px;
+                                    height: 22px;
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        y: 1px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: Paleta.borda-forte;
+                                        background: m.tem-cor ? m.cor : Paleta.campo;
+                                    }
+                                    Text {
+                                        text: m.nome;
+                                        font-size: 14px;
+                                        color: Paleta.texto;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text {
+                                        text: m.espessura;
+                                        font-family: Paleta.mono;
+                                        font-size: 13px;
+                                        color: Paleta.texto-suave;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if root.sel-aviso != "": Rectangle {
+                                background: Paleta.ambar-fundo;
+                                Rectangle {
+                                    width: 3px;
+                                    x: 0px;
+                                    background: Paleta.ambar-borda;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 15px;
+                                    padding-right: 12px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    Text {
+                                        text: root.sel-aviso;
+                                        font-size: 13px;
+                                        color: Paleta.ambar-texto;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        Secao {
+                            espacamento: 10px;
+                            HorizontalLayout {
+                                RotuloGrupo {
+                                    text: "CHAPAS GERADAS";
+                                    letter-spacing: 0.96px;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: root.chapas-total;
+                                    font-family: Paleta.mono;
+                                    font-size: 12px;
+                                    color: Paleta.rotulo;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.chapas.length == 0: Text {
+                                text: "Selecione um móvel para ver as peças.";
+                                font-size: 13px;
+                                color: Paleta.rotulo;
+                                wrap: word-wrap;
+                            }
+                            if root.chapas.length > 0: VerticalLayout {
+                                HorizontalLayout {
+                                    height: 24px;
+                                    Text { text: "Peça"; font-size: 12px; font-weight: 500; color: Paleta.texto-suave; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: "Qtd."; font-size: 12px; font-weight: 500; color: Paleta.texto-suave; vertical-alignment: center; horizontal-alignment: right; width: 40px; }
+                                    Text { text: "C × L (mm)"; font-size: 12px; font-weight: 500; color: Paleta.texto-suave; vertical-alignment: center; horizontal-alignment: right; width: 100px; }
+                                }
+                                for c in root.chapas: Rectangle {
+                                    height: 33px;
+                                    Rectangle {
+                                        y: 0px;
+                                        height: 1px;
+                                        background: Paleta.linha-tabela;
+                                    }
+                                    HorizontalLayout {
+                                        Text { text: c.nome; font-size: 14px; color: Paleta.texto; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                        Text { text: c.quantidade; font-family: Paleta.mono; font-size: 13px; color: Paleta.texto; vertical-alignment: center; horizontal-alignment: right; width: 40px; }
+                                        Text { text: c.medida; font-family: Paleta.mono; font-size: 13px; color: Paleta.texto; vertical-alignment: center; horizontal-alignment: right; width: 100px; }
+                                    }
+                                }
+                            }
+                        }
+
+                        Secao {
+                            espacamento: 6px;
+                            RotuloGrupo {
+                                text: "ESTRUTURA DO AMBIENTE";
+                                letter-spacing: 0.96px;
+                            }
+                            if root.estrutura.length == 0: Text {
+                                text: "O projeto ainda não tem ambientes.";
+                                font-size: 13px;
+                                color: Paleta.rotulo;
+                            }
+                            VerticalLayout {
+                                for l in root.estrutura: Rectangle {
+                                    height: 32px;
+                                    Rectangle {
+                                        x: l.nivel == 2 ? 16px : 0px;
+                                        width: parent.width - self.x;
+                                        height: 28px;
+                                        y: 2px;
+                                        border-radius: 6px;
+                                        background: l.selecionado ? Paleta.hover : transparent;
+                                        HorizontalLayout {
+                                            padding-left: l.nivel == 0 ? 0px : (l.nivel == 1 ? 16px : 24px) - (l.nivel == 2 ? 16px : 0px);
+                                            padding-right: 8px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: (l.nivel == 2 ? "" : "▾ ") + l.texto;
+                                                font-size: 14px;
+                                                font-weight: (l.nivel == 0 || l.selecionado) ? 600 : 400;
+                                                color: (l.nivel == 0 || l.selecionado) ? Paleta.petroleo : Paleta.texto;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: l.detalhe;
+                                                font-family: Paleta.mono;
+                                                font-size: 12px;
+                                                color: Paleta.rotulo;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Secao {
+                            linha-embaixo: false;
+                            espacamento: 6px;
+                            RotuloGrupo {
+                                text: "ETIQUETAS";
+                                letter-spacing: 0.96px;
+                            }
+                            Etiqueta { texto: "Paredes e aberturas"; marcada: true; }
+                            Etiqueta { texto: "Móveis"; marcada: true; }
+                            Etiqueta { texto: "Cotas"; marcada: true; }
+                            Etiqueta { texto: "Ferragens"; }
+                            Etiqueta { texto: "Malhas importadas"; }
+                        }
+                    }
                 }
             }
         }
 
-        // ---- barra de status
+        // ---- rodapé: ferramenta, dica e medida
         Rectangle {
-            height: 34px;
-            background: #dfe4ec;
+            height: 49px;
+            background: Paleta.creme;
+            Rectangle {
+                y: 0px;
+                height: 1px;
+                background: Paleta.borda;
+            }
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 16px;
                 Text {
-                    text: root.status;
-                    font-size: 12px;
-                    color: #1b1f27;
+                    text: root.ferramenta-nome;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.ferramenta-dica;
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
                 Text {
-                    text: "Medida:";
-                    font-size: 12px;
-                    color: #1b1f27;
+                    text: root.medida-rotulo;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
                     vertical-alignment: center;
                 }
-                LineEdit {
-                    width: 150px;
-                    placeholder-text: "ex.: 1200, 1,2m";
-                    enabled: root.ferramenta == 1;
-                    text <=> root.medida-texto;
-                    edited(t) => { root.medida-editada(t); }
-                    accepted(t) => { root.medida-aceita(t); }
+                Rectangle {
+                    width: 160px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                    background: Paleta.campo;
+                    opacity: entrada.enabled ? 1 : 0.7;
+                    entrada := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        enabled: root.ferramenta-id == "fita";
+                        text <=> root.medida-texto;
+                        font-family: Paleta.mono;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Paleta.texto;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.medida-editada(self.text); }
+                        accepted => { root.medida-aceita(self.text); }
+                    }
+                    Text {
+                        visible: entrada.enabled && entrada.text == "";
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: "ex.: 1200, 1,2m";
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
                 }
             }
+        }
+    }
+
+    // ---- dica flutuante das ferramentas
+    if Dica.visivel: Rectangle {
+        x: min(Dica.x, root.width - self.width - 8px);
+        y: Dica.y;
+        width: texto-dica.preferred-width + 20px;
+        height: 30px;
+        border-radius: 6px;
+        background: Paleta.texto;
+        texto-dica := Text {
+            text: Dica.texto;
+            font-size: 13px;
+            color: Paleta.papel;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 
     // ---- primeira abertura: qual programa a pessoa usava?
-    if root.mostrar-escolha: Rectangle {
-        background: #000000a0;
-        TouchArea { }
-        Rectangle {
-            width: min(520px, parent.width - 40px);
-            height: 420px;
-            background: #ffffff;
-            border-radius: 10px;
-            VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                alignment: start;
-                Text { text: "Bem-vindo ao Axiordos Arq"; font-size: 20px; font-weight: 700; color: #1b1f27; }
-                Text {
-                    text: "Qual programa você usava antes? Deixamos o mouse do mesmo jeito para você se sentir em casa. Dá para trocar depois em Ajuda > Configurações.";
-                    font-size: 13px;
-                    color: #4a5160;
-                    wrap: word-wrap;
-                }
-                OpcaoEsquema { nome: "SketchUp"; resumo: root.resumo-esquema-1; clicado => { root.escolher-esquema(0); } }
-                OpcaoEsquema { nome: "Promob"; resumo: root.resumo-esquema-2; clicado => { root.escolher-esquema(1); } }
-                OpcaoEsquema { nome: "AutoCAD"; resumo: root.resumo-esquema-3; clicado => { root.escolher-esquema(2); } }
-            }
+    if root.mostrar-escolha: Dialogo {
+        altura: 404px;
+        Text {
+            text: "Bem-vindo ao Axiordos Arq";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
         }
+        Text {
+            text: "Qual programa você usava antes? Deixamos o mouse do mesmo jeito para você se sentir em casa. Dá para trocar depois em Ajuda > Configurações.";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        OpcaoEsquema { nome: "SketchUp"; resumo: root.resumo-esquema-1; clicado => { root.escolher-esquema(0); } }
+        OpcaoEsquema { nome: "Promob"; resumo: root.resumo-esquema-2; clicado => { root.escolher-esquema(1); } }
+        OpcaoEsquema { nome: "AutoCAD"; resumo: root.resumo-esquema-3; clicado => { root.escolher-esquema(2); } }
     }
 
     // ---- configurações
-    if root.mostrar-config: Rectangle {
-        background: #000000a0;
-        TouchArea { }
-        Rectangle {
-            width: min(520px, parent.width - 40px);
-            height: 410px;
-            background: #ffffff;
-            border-radius: 10px;
-            VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                alignment: start;
-                Text { text: "Configurações"; font-size: 20px; font-weight: 700; color: #1b1f27; }
-                Text { text: "Mouse (como no programa que você já usa):"; font-size: 13px; color: #4a5160; }
-                OpcaoEsquema { nome: "SketchUp"; resumo: root.resumo-esquema-1; escolhido: root.esquema == 0; clicado => { root.escolher-esquema(0); } }
-                OpcaoEsquema { nome: "Promob"; resumo: root.resumo-esquema-2; escolhido: root.esquema == 1; clicado => { root.escolher-esquema(1); } }
-                OpcaoEsquema { nome: "AutoCAD"; resumo: root.resumo-esquema-3; escolhido: root.esquema == 2; clicado => { root.escolher-esquema(2); } }
-                Botao { texto: "Fechar"; clicado => { root.mostrar-config = false; } }
-            }
+    if root.mostrar-config: Dialogo {
+        altura: 452px;
+        Text {
+            text: "Configurações";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "Mouse (como no programa que você já usa):";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+        }
+        OpcaoEsquema { nome: "SketchUp"; resumo: root.resumo-esquema-1; escolhido: root.esquema == 0; clicado => { root.escolher-esquema(0); } }
+        OpcaoEsquema { nome: "Promob"; resumo: root.resumo-esquema-2; escolhido: root.esquema == 1; clicado => { root.escolher-esquema(1); } }
+        OpcaoEsquema { nome: "AutoCAD"; resumo: root.resumo-esquema-3; escolhido: root.esquema == 2; clicado => { root.escolher-esquema(2); } }
+        HorizontalLayout {
+            alignment: start;
+            Botao { texto: "Fechar"; clicado => { root.mostrar-config = false; } }
         }
     }
 
     // ---- sobre (o crédito ao Slint é exigência da licença royalty-free)
-    if root.mostrar-sobre: Rectangle {
-        background: #000000a0;
-        TouchArea { }
-        Rectangle {
-            width: min(480px, parent.width - 40px);
-            height: 420px;
-            background: #ffffff;
-            border-radius: 10px;
-            VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                alignment: start;
-                Text { text: "Axiordos Arq"; font-size: 20px; font-weight: 700; color: #1b1f27; }
-                Text {
-                    text: "CAD de móveis sob medida. Esta etapa traz a vista 3D e a interface.";
-                    font-size: 13px;
-                    color: #4a5160;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: "Interface construída com Slint (slint.dev), usada sob a licença Slint Royalty-free.";
-                    font-size: 13px;
-                    color: #4a5160;
-                    wrap: word-wrap;
-                }
-                AboutSlint { }
-                Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
-            }
+    if root.mostrar-sobre: Dialogo {
+        largura: 480px;
+        altura: 440px;
+        Text {
+            text: "Axiordos Arq";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "CAD de móveis sob medida. Esta etapa traz a vista 3D e a interface.";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Interface construída com Slint (slint.dev), usada sob a licença Slint Royalty-free.";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Fontes Archivo e IBM Plex, sob a licença SIL Open Font License 1.1.";
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        AboutSlint { }
+        HorizontalLayout {
+            alignment: start;
+            Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
 }

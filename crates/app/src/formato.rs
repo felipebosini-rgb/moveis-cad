@@ -1,0 +1,130 @@
+//! Textos da interface: medidas em milímetros no jeito brasileiro (ponto nos milhares,
+//! vírgula nos decimais) e as legendas das ferramentas.
+
+use editor::Ferramenta;
+
+/// Medida em mm para a tela: `1164` → `1.164`, `582,5` → `582,5`, `18` → `18`. Mostra no
+/// máximo um decimal.
+pub fn mm(valor: f64) -> String {
+    if !valor.is_finite() {
+        return "–".into();
+    }
+    let decimos = (valor.abs() * 10.0).round() as u64;
+    let (inteiro, decimal) = (decimos / 10, decimos % 10);
+    let digitos = inteiro.to_string();
+    let mut agrupado = String::new();
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i) % 3 == 0 {
+            agrupado.push('.');
+        }
+        agrupado.push(c);
+    }
+    let sinal = if valor < 0.0 && decimos > 0 { "-" } else { "" };
+    if decimal == 0 {
+        format!("{sinal}{agrupado}")
+    } else {
+        format!("{sinal}{agrupado},{decimal}")
+    }
+}
+
+/// "1 peça", "7 peças".
+pub fn pecas(n: usize) -> String {
+    if n == 1 {
+        "1 peça".into()
+    } else {
+        format!("{n} peças")
+    }
+}
+
+/// O que a barra de rodapé mostra de cada ferramenta ativa: identificador (o mesmo do
+/// desenho), nome, dica e o rótulo da caixa de medida. Os textos são os do desenho aprovado.
+pub struct InfoFerramenta {
+    pub id: &'static str,
+    pub nome: &'static str,
+    pub dica: &'static str,
+    pub medida: &'static str,
+}
+
+pub fn info(ferramenta: Ferramenta) -> InfoFerramenta {
+    match ferramenta {
+        Ferramenta::Selecionar => InfoFerramenta {
+            id: "selecionar",
+            nome: "Selecionar",
+            dica: "Clique para selecionar. Shift soma ou tira da seleção. Duplo clique entra no móvel.",
+            medida: "Medidas",
+        },
+        Ferramenta::FitaMetrica => InfoFerramenta {
+            id: "fita",
+            nome: "Fita métrica",
+            dica: "Clique em dois pontos para medir. Digite a medida e tecle Enter para guardar a guia.",
+            medida: "Comprimento",
+        },
+        Ferramenta::Orbitar => InfoFerramenta {
+            id: "orbitar",
+            nome: "Orbitar",
+            dica: "Arraste para girar a câmera em volta do modelo. O botão do meio também orbita.",
+            medida: "Medidas",
+        },
+        Ferramenta::Panoramica => InfoFerramenta {
+            id: "panoramica",
+            nome: "Panorâmica",
+            dica: "Arraste para deslocar a vista. Shift com o botão do meio também.",
+            medida: "Medidas",
+        },
+        Ferramenta::Zoom => InfoFerramenta {
+            id: "zoom",
+            nome: "Zoom",
+            dica: "Arraste para cima para aproximar e para baixo para afastar. A roda também aproxima.",
+            medida: "Campo de visão",
+        },
+    }
+}
+
+/// A ferramenta de um identificador da paleta, se ela já existe no programa.
+pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
+    Some(match id {
+        "selecionar" => Ferramenta::Selecionar,
+        "fita" => Ferramenta::FitaMetrica,
+        "orbitar" => Ferramenta::Orbitar,
+        "panoramica" => Ferramenta::Panoramica,
+        "zoom" => Ferramenta::Zoom,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn medidas_no_jeito_brasileiro() {
+        assert_eq!(mm(18.0), "18");
+        assert_eq!(mm(1164.0), "1.164");
+        assert_eq!(mm(582.5), "582,5");
+        assert_eq!(mm(1_234_567.0), "1.234.567");
+        assert_eq!(mm(999.96), "1.000");
+        assert_eq!(mm(0.0), "0");
+        assert_eq!(mm(-12.5), "-12,5");
+        assert_eq!(mm(f64::NAN), "–");
+    }
+
+    #[test]
+    fn plural_das_pecas() {
+        assert_eq!(pecas(1), "1 peça");
+        assert_eq!(pecas(7), "7 peças");
+    }
+
+    #[test]
+    fn todas_as_ferramentas_tem_identificador_que_volta() {
+        for f in [
+            Ferramenta::Selecionar,
+            Ferramenta::FitaMetrica,
+            Ferramenta::Orbitar,
+            Ferramenta::Panoramica,
+            Ferramenta::Zoom,
+        ] {
+            assert_eq!(ferramenta_do_id(info(f).id), Some(f));
+        }
+        assert_eq!(ferramenta_do_id("parede"), None);
+    }
+}

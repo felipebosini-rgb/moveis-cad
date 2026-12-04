@@ -110,3 +110,34 @@ A sugestão é mudar só o pacote `vista3d` e a escolha do modo no `app`:
 - Sombra de contato no piso.
 - Estilo "Realista" da tela de render (luz, reflexo, sombras).
 - Traço com leve variação de espessura, "à mão".
+
+## Notas da implementação (4 de dezembro de 2026)
+
+Decisões tomadas ao implementar, para quem for mexer depois:
+
+- **Silhueta por grupo, não por id de chapa.** Cada chapa é um objeto com id próprio; pintar
+  silhueta onde o id muda deixaria um traço grosso em todas as juntas de um móvel. A imagem
+  de id continua sendo a fonte, mas o shader consulta um número de grupo por id (as chapas de
+  um móvel formam um grupo; cada decoração é um grupo), guardado nos bits altos da textura
+  de marcas (`maquete::grupos_da_cena`). Assim só o contorno de fora do móvel é grosso, e a
+  divisão entre portas e gavetas fica com o traço fino da aresta.
+- **Traço da aresta pela face vizinha.** `montar_arestas` leva a cor do primeiro triângulo
+  que usa a aresta; o shader a escurece para 55% (Colorida) ou troca pela cor fixa da
+  variante. As linhas de anotação (fita métrica) têm alfa 0 nessa cor e nunca são recoloridas.
+- **Espessuras.** A linha de GPU tem sempre 1 px: o traço do Esboço fica em 1 px (a
+  especificação pede 1,5 px) e só a silhueta engrossa (raio de 1,5 px no Esboço, 1 px nas
+  outras, que dá 3 px e 2 px). Ela cresce com a altura da imagem acima de 1080 linhas.
+- **Piso e paredes** das variantes ainda não existem na cena (só há chapas e decorações), então
+  a tabela de piso e parede não foi implementada.
+- **Tons.** Os limites seguem a tabela da regra 1. Na vista isométrica do editor (olho em
+  +X, −Y, +Z) o topo cai no degrau 1,00, a frente (−Y) no 0,94 e o lado (+X) no 0,88; na
+  tabela de referência da tela de design a frente é a mais clara. Para trocar é só mudar o
+  limite `LIMITE_ILUMINADA` (hoje 0,55; a frente tem difusa 0,547).
+- **Fundo.** `OpcoesDesenho::fundo` continua valendo em todos os modos (o padrão do pacote
+  segue o cinza antigo, os testes dos outros modos não mudaram). O programa passa o creme
+  `#f7f2e9`; `desenhar_miniatura` usa `#e2dacb`.
+- **Miniatura.** `Renderizador::desenhar_miniatura(projeto, largura, altura)` usa câmera
+  paralela isométrica enquadrando os vértices da cena, e devolve a cena anterior ao
+  renderizador. Imagens de comparação: `docs/imagens/maquete-*.png` e `miniatura-cozinha.png`,
+  geradas pelo teste `imagens_de_comparacao_da_cozinha_de_exemplo` (com
+  `AXIORDOS_GRAVAR_IMAGENS_DOCS=1`; os arquivos em `docs/imagens/` foram recomprimidos).

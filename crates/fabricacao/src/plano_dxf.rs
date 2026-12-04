@@ -1,0 +1,760 @@
+//! O que o DXF faz com cada usinagem da peça: **uma função só**, `planejar`.
+//!
+//! O escritor ([`crate::dxf`]) desenha o que `planejar` manda desenhar, e as verificações
+//! `FB005`, `FB006`, `FB013` e `FB014` ([`crate::verificacao`]) leem a mesma decisão. Assim a
+//! trava nunca diverge do arquivo: se uma usinagem não vai ao DXF, o aviso que pede ciência
+//! sai pela mesma regra que a omitiu, antes de exportar.
+//!
+//! Cada usinagem vira uma destas coisas:
+//!
+//! - [`Destino::Desenha`]: vai ao DXF, em coordenadas do quadro da peça (antes do espelho do
+//!   verso e da origem do perfil), com as variáveis do nome da camada. Se a geometria sai do
+//!   contorno de corte ([`Desenhada::fora_do_contorno`]) o escritor **não a desenha** e
+//!   `FB014` (erro, bloqueia a usinagem) a recusa: no nesting ela furaria a peça vizinha;
+//! - [`Destino::Omite`]: fica de fora, com o [`Motivo`]. Os motivos de bancada
+//!   ([`Motivo::e_de_bancada`]) são do `FB006`; os demais, do `FB013`.
+
+use modelo::{Face, Medida, Ponto2, Usinagem};
+
+use crate::peca::PecaFabricacao;
+use crate::perfil::{
+    Camadas, ConfigUsinagem, FerramentaRasgo, MomentoDaUsinagem, Perfil, SobraSaiEm, Variaveis,
+};
+use crate::verificacao::nome_face;
+
+pub(crate) type P = (i64, i64);
+
+pub(crate) fn um(m: Medida) -> i64 {
+    i64::from(m.um())
+}
+
+fn mm_txt(um: i64) -> String {
+    let m = Medida::de_um(i32::try_from(um).unwrap_or(i32::MAX));
+    format!("{} mm", m.mm())
+}
+
+/// Medidas e deslocamentos do quadro em que a peça é desenhada (ver [`crate::dxf`]).
+pub(crate) struct Quadro {
+    /// Tamanho do retângulo do DXF, em micrômetros.
+    pub comp: i64,
+    pub larg: i64,
+    /// Soma às coordenadas de corte para chegar ao quadro (`depois_da_fita`).
+    pub soma: P,
+    /// Soma às coordenadas finais (com fita) para chegar ao quadro (`antes_da_fita`).
+    pub desl: P,
+    pub final_: P,
+    /// Espessura da peça: é a profundidade do contorno e do recorte (cortam passante).
+    pub espessura: i64,
+}
+
+/// Quanto da sobra de uma dimensão fica na borda de origem (L1 ou C1), conforme
+/// `medidas.sobra_sai_em`. `sobra` é a da dimensão; `fita_origem` e `fita_oposta` dizem se as
+/// bordas de origem e oposta têm fita. O resto da sobra fica na borda oposta (L2 ou C2).
+pub(crate) fn sobra_na_origem(
+    modo: SobraSaiEm,
+    sobra: i64,
+    fita_origem: bool,
+    fita_oposta: bool,
+) -> i64 {
+    match modo {
+        SobraSaiEm::BordasL2C2 => 0,
+        SobraSaiEm::Dividida => sobra / 2,
+        SobraSaiEm::BordasComFita => match (fita_origem, fita_oposta) {
+            (true, true) => sobra / 2,
+            (true, false) => sobra,
+            _ => 0,
+        },
+    }
+}
+
+pub(crate) fn quadro(perfil: &Perfil, peca: &PecaFabricacao) -> Quadro {
+    use modelo::Borda::{C1, C2, L1, L2};
+    let f = &peca.fitas;
+    let (dl1, dc1) = (um(f.descontada(L1)), um(f.descontada(C1)));
+    let final_ = (um(peca.comprimento_final), um(peca.largura_final));
+    let espessura = um(peca.espessura);
+    match perfil.usinagem.momento {
+        MomentoDaUsinagem::AntesDaFita => {
+            let (comp, larg) = (um(peca.comprimento_corte), um(peca.largura_corte));
+            // Sobra de cada dimensão = corte - (final - fita descontada nas duas bordas).
+            let sobra_c = comp - final_.0 + dl1 + um(f.descontada(L2));
+            let sobra_l = larg - final_.1 + dc1 + um(f.descontada(C2));
+            let modo = perfil.medidas.sobra_sai_em;
+            let s0 = (
+                sobra_na_origem(modo, sobra_c, f.obter(L1).is_some(), f.obter(L2).is_some()),
+                sobra_na_origem(modo, sobra_l, f.obter(C1).is_some(), f.obter(C2).is_some()),
+            );
+            Quadro {
+                comp,
+                larg,
+                soma: s0,
+                desl: (s0.0 - dl1, s0.1 - dc1),
+                final_,
+                espessura,
+            }
+        }
+        MomentoDaUsinagem::DepoisDaFita => Quadro {
+            comp: final_.0,
+            larg: final_.1,
+            soma: (dl1, dc1),
+            desl: (0, 0),
+            final_,
+            espessura,
+        },
+    }
+}
+
+/// Por que uma usinagem não vai ao DXF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Motivo {
+    /// A máquina do perfil não usina essa face: operação de bancada.
+    FaceNaoUsinada(Face),
+    /// A máquina do perfil não faz furo de borda: furo de bancada.
+    FuroDeBordaRecusado(Face),
+    /// Rasgo ou rebaixo numa borda: o DXF só leva os das faces principal e verso.
+    BordaSemRepresentacao(&'static str, Face),
+    /// Recorte, mas a face principal (onde ele sai) não é usinada pela máquina.
+    RecorteSemFacePrincipal,
+    /// Furo de borda que não alcança a peça cortada (a fita descontada come a profundidade).
+    NaoAlcanca(Face),
+    /// Geometria que não forma uma usinagem (rasgo sem comprimento, polígono de menos de 3 pontos).
+    SemGeometria(&'static str),
+    /// Rasgo, rebaixo ou recorte que fica inteiro fora do contorno de corte: nada sobra do
+    /// recorte pelo contorno.
+    InteiroForaDoContorno(&'static str),
+}
+
+impl Motivo {
+    /// Operação de bancada (face ou furo de borda que a máquina não faz): é o `FB006`.
+    pub(crate) fn e_de_bancada(self) -> bool {
+        matches!(
+            self,
+            Motivo::FaceNaoUsinada(_) | Motivo::FuroDeBordaRecusado(_)
+        )
+    }
+
+    pub(crate) fn texto(self) -> String {
+        match self {
+            Motivo::FaceNaoUsinada(f) => {
+                format!("face {} que a máquina do perfil não usina", nome_face(f))
+            }
+            Motivo::FuroDeBordaRecusado(f) => format!(
+                "furo na {} e a máquina do perfil não faz furo de borda",
+                nome_face(f)
+            ),
+            Motivo::BordaSemRepresentacao(tipo, f) => format!(
+                "{tipo} na {}: o DXF só leva rasgo e rebaixo das faces principal e verso",
+                nome_face(f)
+            ),
+            Motivo::RecorteSemFacePrincipal => {
+                "recorte, que sai no arquivo da face principal, e a máquina do perfil não usina essa face"
+                    .to_owned()
+            }
+            Motivo::NaoAlcanca(f) => format!(
+                "furo na {} que não alcança a peça cortada (a fita descontada é maior que a profundidade)",
+                nome_face(f)
+            ),
+            Motivo::SemGeometria(texto) => texto.to_owned(),
+            Motivo::InteiroForaDoContorno(tipo) => {
+                format!("{tipo} que fica inteiro fora do contorno de corte")
+            }
+        }
+    }
+}
+
+/// Qual modelo de camada do perfil nomeia a entidade e a cor dela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TipoDeCamada {
+    FuroFace,
+    FuroEscareado,
+    FuroBorda,
+    Rasgo,
+    Rebaixo,
+    Recorte,
+}
+
+impl TipoDeCamada {
+    pub(crate) fn modelo(self, c: &Camadas) -> &str {
+        match self {
+            TipoDeCamada::FuroFace => &c.furo_face,
+            TipoDeCamada::FuroEscareado => &c.furo_escareado,
+            TipoDeCamada::FuroBorda => &c.furo_borda,
+            TipoDeCamada::Rasgo => &c.rasgo,
+            TipoDeCamada::Rebaixo => &c.rebaixo,
+            TipoDeCamada::Recorte => &c.recorte,
+        }
+    }
+
+    pub(crate) fn cor(self) -> u32 {
+        match self {
+            TipoDeCamada::FuroFace | TipoDeCamada::FuroEscareado => 1,
+            TipoDeCamada::FuroBorda => 5,
+            TipoDeCamada::Rasgo => 3,
+            TipoDeCamada::Rebaixo => 4,
+            TipoDeCamada::Recorte => 6,
+        }
+    }
+}
+
+/// Geometria em coordenadas do quadro da peça (antes do espelho do verso e da origem do perfil).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Forma {
+    Circulo {
+        centro: P,
+        diametro: i64,
+    },
+    /// `a` e `b` com o Z (furo de borda: altura do eixo; rasgo de serra: 0).
+    Linha {
+        a: P,
+        b: P,
+        z: i64,
+    },
+    /// Polígono fechado.
+    Poligono(Vec<P>),
+}
+
+/// Uma usinagem que vai ao DXF.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Desenhada {
+    /// Vai no arquivo do verso (senão, no principal).
+    pub verso: bool,
+    pub forma: Forma,
+    pub camada: TipoDeCamada,
+    /// Variáveis do nome da camada; `profundidade` é a que vai ao DXF (já com o desconto da
+    /// fita nas bordas, ver [`crate::dxf`]).
+    pub variaveis: Variaveis,
+    /// Furo cujo círculo (ou eixo, no furo de borda) sai do contorno de corte: é o `FB014`.
+    /// Rasgo, rebaixo e recorte não entram aqui: o plano os recorta pelo contorno.
+    pub fora_do_contorno: Option<String>,
+    /// Rasgo, rebaixo ou recorte que passava do contorno de corte (a fita ainda não está
+    /// colada) e foi recortado por ele; só uma observação, não pede ciência.
+    pub recortada: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Destino {
+    Desenha(Desenhada),
+    Omite(Motivo),
+}
+
+pub(crate) struct Item<'a> {
+    pub usinagem: &'a Usinagem,
+    pub destino: Destino,
+}
+
+/// Retângulo do rasgo de fresa: largura `largura` centrada no eixo `de`..`ate`, pontas retas.
+pub(crate) fn retangulo_do_rasgo(de: P, ate: P, largura: i64) -> Vec<P> {
+    let (dx, dy) = ((ate.0 - de.0) as f64, (ate.1 - de.1) as f64);
+    // Raiz da soma de quadrados exata (i128): `sqrt` é arredondada corretamente (IEEE 754),
+    // então o resultado é o mesmo em qualquer máquina, ao contrário de `hypot` da libm.
+    let (ix, iy) = (i128::from(ate.0 - de.0), i128::from(ate.1 - de.1));
+    let comprimento = ((ix * ix + iy * iy) as f64).sqrt();
+    let metade = largura as f64 / 2.0;
+    let (nx, ny) = (-dy / comprimento * metade, dx / comprimento * metade);
+    let (nx, ny) = (nx.round() as i64, ny.round() as i64);
+    vec![
+        (de.0 + nx, de.1 + ny),
+        (ate.0 + nx, ate.1 + ny),
+        (ate.0 - nx, ate.1 - ny),
+        (de.0 - nx, de.1 - ny),
+    ]
+}
+
+/// Variáveis do contorno e do recorte: cortam a espessura inteira (profundidade = espessura,
+/// passante), com fresa.
+pub(crate) fn variaveis_de_corte(q: &Quadro, face: Face) -> Variaveis {
+    Variaveis {
+        profundidade: Some(Medida::de_um(
+            i32::try_from(q.espessura).unwrap_or(i32::MAX),
+        )),
+        face: Some(face),
+        passante: Some(true),
+        ferramenta: Some("FRESA".to_owned()),
+        ..Variaveis::default()
+    }
+}
+
+/// A decisão do DXF para cada usinagem da peça, na ordem em que estão na peça.
+pub(crate) fn planejar<'a>(perfil: &Perfil, peca: &'a PecaFabricacao) -> Vec<Item<'a>> {
+    let cfg = &perfil.usinagem;
+    let q = quadro(perfil, peca);
+    peca.usinagens
+        .iter()
+        .map(|u| Item {
+            usinagem: u,
+            destino: decidir(cfg, &q, u),
+        })
+        .collect()
+}
+
+/// Divisão inteira arredondada para o mais próximo (`den > 0`), determinística.
+fn div_arred(num: i128, den: i128) -> i128 {
+    let d = den.abs();
+    let n = if den < 0 { -num } else { num };
+    (2 * n + d).div_euclid(2 * d)
+}
+
+/// Recorta o segmento `a`..`b` pelo retângulo `[0, comp] x [0, larg]` (Liang-Barsky, em
+/// inteiros). `None` se nada do segmento fica dentro (ou se só um ponto encosta).
+pub(crate) fn recortar_segmento(q: &Quadro, a: P, b: P) -> Option<(P, P)> {
+    let (dx, dy) = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+    // t em [t0, t1] = [n0/d0, n1/d1], frações com denominador positivo.
+    let (mut t0, mut t1) = ((0_i128, 1_i128), (1_i128, 1_i128));
+    let menor = |x: (i128, i128), y: (i128, i128)| x.0 * y.1 < y.0 * x.1;
+    // (p, r): a restrição é p*t <= r.
+    let restricoes = [
+        (-dx, i128::from(a.0)),
+        (dx, i128::from(q.comp - a.0)),
+        (-dy, i128::from(a.1)),
+        (dy, i128::from(q.larg - a.1)),
+    ];
+    for (p, r) in restricoes {
+        if p == 0 {
+            if r < 0 {
+                return None;
+            }
+            continue;
+        }
+        let t = if p < 0 { (-r, -p) } else { (r, p) };
+        if p < 0 {
+            if menor(t0, t) {
+                t0 = t;
+            }
+        } else if menor(t, t1) {
+            t1 = t;
+        }
+    }
+    if !menor(t0, t1) {
+        return None;
+    }
+    let ponto = |t: (i128, i128)| -> P {
+        (
+            a.0 + div_arred(dx * t.0, t.1) as i64,
+            a.1 + div_arred(dy * t.0, t.1) as i64,
+        )
+    };
+    let (p0, p1) = (ponto(t0), ponto(t1));
+    (p0 != p1).then_some((p0, p1))
+}
+
+/// Recorta o polígono pelo retângulo `[0, comp] x [0, larg]` (Sutherland-Hodgman, em
+/// inteiros). `None` se não sobra área.
+pub(crate) fn recortar_poligono(q: &Quadro, pontos: &[P]) -> Option<Vec<P>> {
+    // Cada lado: (eixo, valor, mantém o lado de menor valor?).
+    let lados = [
+        (0, 0, false),
+        (0, q.comp, true),
+        (1, 0, false),
+        (1, q.larg, true),
+    ];
+    let mut atual: Vec<P> = pontos.to_vec();
+    for (eixo, c, menor) in lados {
+        let coord = |p: P| if eixo == 0 { p.0 } else { p.1 };
+        let dentro = |p: P| if menor { coord(p) <= c } else { coord(p) >= c };
+        let mut saida: Vec<P> = Vec::new();
+        for i in 0..atual.len() {
+            let (p, r) = (atual[i], atual[(i + 1) % atual.len()]);
+            let cruza = dentro(p) != dentro(r);
+            if dentro(p) {
+                saida.push(p);
+            }
+            if cruza {
+                // Interseção com a reta `coord = c`; a outra coordenada é interpolada.
+                let (cp, cr) = (i128::from(coord(p)), i128::from(coord(r)));
+                let (op, or) = if eixo == 0 { (p.1, r.1) } else { (p.0, r.0) };
+                let outra =
+                    i128::from(op) + div_arred(i128::from(or - op) * (i128::from(c) - cp), cr - cp);
+                let outra = outra as i64;
+                saida.push(if eixo == 0 { (c, outra) } else { (outra, c) });
+            }
+        }
+        saida.dedup();
+        if saida.len() > 1 && saida.first() == saida.last() {
+            saida.pop();
+        }
+        atual = saida;
+        if atual.is_empty() {
+            return None;
+        }
+    }
+    // Área nula (só encosta no contorno): nada a usinar.
+    let dobro_da_area: i128 = (0..atual.len())
+        .map(|i| {
+            let (p, r) = (atual[i], atual[(i + 1) % atual.len()]);
+            i128::from(p.0) * i128::from(r.1) - i128::from(r.0) * i128::from(p.1)
+        })
+        .sum();
+    (atual.len() >= 3 && dobro_da_area != 0).then_some(atual)
+}
+
+/// O círculo inteiro (centro mais ou menos o raio) tem de caber no contorno de corte; senão,
+/// no nesting a parede do furo atinge a peça vizinha.
+fn circulo_fora(q: &Quadro, o_que: &str, centro: P, diametro: i64) -> Option<String> {
+    let raio = (diametro + 1) / 2;
+    let cabe = centro.0 - raio >= 0
+        && centro.0 + raio <= q.comp
+        && centro.1 - raio >= 0
+        && centro.1 + raio <= q.larg;
+    (!cabe).then(|| {
+        format!(
+            "{o_que} sai do contorno de corte ({} x {}): centro em x {}, y {}",
+            mm_txt(q.comp),
+            mm_txt(q.larg),
+            mm_txt(centro.0),
+            mm_txt(centro.1)
+        )
+    })
+}
+
+fn texto_recortado(o_que: &str, q: &Quadro) -> String {
+    format!(
+        "{o_que} recortado no contorno de corte ({} x {}): passa pela fita",
+        mm_txt(q.comp),
+        mm_txt(q.larg)
+    )
+}
+
+fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
+    let usina = |f: Face| cfg.faces_usinadas.contains(&f);
+    match u {
+        Usinagem::Furo {
+            face,
+            x,
+            y,
+            diametro,
+            profundidade,
+            passante,
+            escareado,
+            ..
+        } if face.borda().is_none() => {
+            if !usina(*face) {
+                return Destino::Omite(Motivo::FaceNaoUsinada(*face));
+            }
+            let centro = (um(*x) + q.soma.0, um(*y) + q.soma.1);
+            let fora = circulo_fora(
+                q,
+                &format!(
+                    "furo de {} na face {}",
+                    mm_txt(um(*diametro)),
+                    nome_face(*face)
+                ),
+                centro,
+                um(*diametro),
+            );
+            Destino::Desenha(Desenhada {
+                verso: *face == Face::Verso,
+                forma: Forma::Circulo {
+                    centro,
+                    diametro: um(*diametro),
+                },
+                camada: if *escareado {
+                    TipoDeCamada::FuroEscareado
+                } else {
+                    TipoDeCamada::FuroFace
+                },
+                variaveis: Variaveis {
+                    diametro: Some(*diametro),
+                    profundidade: Some(*profundidade),
+                    face: Some(*face),
+                    passante: Some(*passante),
+                    ferramenta: Some("BROCA".to_owned()),
+                    ..Variaveis::default()
+                },
+                fora_do_contorno: fora,
+                recortada: None,
+            })
+        }
+        Usinagem::Furo {
+            face,
+            x,
+            y,
+            diametro,
+            profundidade,
+            passante,
+            escareado,
+            ..
+        } => {
+            if !usina(*face) {
+                return Destino::Omite(Motivo::FaceNaoUsinada(*face));
+            }
+            if !cfg.aceita_furo_de_borda {
+                return Destino::Omite(Motivo::FuroDeBordaRecusado(*face));
+            }
+            let (comp, larg) = (q.comp, q.larg);
+            let prof = um(*profundidade);
+            let ao_longo = um(*x);
+            // Linha da borda do contorno até o fundo do furo, no quadro da peça; o fundo fica
+            // onde a peça pronta o põe (`final - p`, ou `p` em L1 e C1), então a profundidade
+            // no DXF é a distância da borda do DXF até ele.
+            let (inicio, fim, extensao, ao_longo_p, prof_dxf) = match face {
+                Face::C1 | Face::C2 => {
+                    let xp = ao_longo + q.soma.0;
+                    let (y0, yf) = if *face == Face::C1 {
+                        (0, prof + q.desl.1)
+                    } else {
+                        (larg, q.final_.1 - prof + q.desl.1)
+                    };
+                    ((xp, y0), (xp, yf), comp, xp, (yf - y0).abs())
+                }
+                _ => {
+                    let yp = ao_longo + q.soma.1;
+                    let (x0, xf) = if *face == Face::L1 {
+                        (0, prof + q.desl.0)
+                    } else {
+                        (comp, q.final_.0 - prof + q.desl.0)
+                    };
+                    ((x0, yp), (xf, yp), larg, yp, (xf - x0).abs())
+                }
+            };
+            // Fundo além da borda do DXF (para fora da peça) = não alcança a peça.
+            let alcanca = match face {
+                Face::C1 => fim.1 > 0,
+                Face::C2 => fim.1 < larg,
+                Face::L1 => fim.0 > 0,
+                _ => fim.0 < comp,
+            };
+            if !alcanca {
+                return Destino::Omite(Motivo::NaoAlcanca(*face));
+            }
+            let fora = (ao_longo_p < 0 || ao_longo_p > extensao).then(|| {
+                format!(
+                    "furo de {} na {} sai do contorno de corte: fica a {} ao longo da borda, que mede {}",
+                    mm_txt(um(*diametro)),
+                    nome_face(*face),
+                    mm_txt(ao_longo_p),
+                    mm_txt(extensao)
+                )
+            });
+            Destino::Desenha(Desenhada {
+                verso: false,
+                forma: Forma::Linha {
+                    a: inicio,
+                    b: fim,
+                    z: um(*y),
+                },
+                camada: if *escareado {
+                    TipoDeCamada::FuroEscareado
+                } else {
+                    TipoDeCamada::FuroBorda
+                },
+                variaveis: Variaveis {
+                    diametro: Some(*diametro),
+                    profundidade: Some(Medida::de_um(i32::try_from(prof_dxf).unwrap_or(i32::MAX))),
+                    face: Some(*face),
+                    passante: Some(*passante),
+                    ferramenta: Some("BROCA".to_owned()),
+                    altura: Some(*y),
+                    ..Variaveis::default()
+                },
+                fora_do_contorno: fora,
+                recortada: None,
+            })
+        }
+        Usinagem::Rasgo {
+            face,
+            de,
+            ate,
+            largura,
+            profundidade,
+            ..
+        } => {
+            if !usina(*face) {
+                return Destino::Omite(Motivo::FaceNaoUsinada(*face));
+            }
+            if face.borda().is_some() {
+                return Destino::Omite(Motivo::BordaSemRepresentacao("rasgo", *face));
+            }
+            let pt = |p: &Ponto2| (um(p.x) + q.soma.0, um(p.y) + q.soma.1);
+            let (de, ate) = (pt(de), pt(ate));
+            if de == ate {
+                return Destino::Omite(Motivo::SemGeometria("rasgo sem comprimento"));
+            }
+            // Prende o eixo ao contorno de corte: o rasgo do motor corre de ponta a ponta em
+            // medida final, e antes da fita as pontas caem na fita (fora do contorno).
+            let Some((rde, rate)) = recortar_segmento(q, de, ate) else {
+                return Destino::Omite(Motivo::InteiroForaDoContorno("rasgo"));
+            };
+            let mut lateral_cortada = false;
+            let (forma, ferramenta) = match cfg.rasgo {
+                FerramentaRasgo::Serra => (
+                    Forma::Linha {
+                        a: rde,
+                        b: rate,
+                        z: 0,
+                    },
+                    "SERRA",
+                ),
+                FerramentaRasgo::Fresa => {
+                    // Retângulo montado no eixo recortado; se a lateral ainda passa do
+                    // contorno (eixo rente à borda), recorta o retângulo também.
+                    let ret = retangulo_do_rasgo(rde, rate, um(*largura));
+                    match recortar_poligono(q, &ret) {
+                        Some(p) => {
+                            lateral_cortada =
+                                p.len() != ret.len() || p.iter().any(|x| !ret.contains(x));
+                            (Forma::Poligono(p), "FRESA")
+                        }
+                        None => return Destino::Omite(Motivo::InteiroForaDoContorno("rasgo")),
+                    }
+                }
+            };
+            let recortada = (rde != de || rate != ate || lateral_cortada)
+                .then(|| texto_recortado(&format!("rasgo de {}", mm_txt(um(*largura))), q));
+            Destino::Desenha(Desenhada {
+                verso: *face == Face::Verso,
+                forma,
+                camada: TipoDeCamada::Rasgo,
+                variaveis: Variaveis {
+                    profundidade: Some(*profundidade),
+                    face: Some(*face),
+                    largura: Some(*largura),
+                    ferramenta: Some(ferramenta.to_owned()),
+                    ..Variaveis::default()
+                },
+                fora_do_contorno: None,
+                recortada,
+            })
+        }
+        Usinagem::Rebaixo {
+            face,
+            contorno,
+            profundidade,
+            ..
+        } => {
+            if !usina(*face) {
+                return Destino::Omite(Motivo::FaceNaoUsinada(*face));
+            }
+            if face.borda().is_some() {
+                return Destino::Omite(Motivo::BordaSemRepresentacao("rebaixo", *face));
+            }
+            if contorno.len() < 3 {
+                return Destino::Omite(Motivo::SemGeometria("rebaixo com menos de 3 pontos"));
+            }
+            let pontos: Vec<P> = contorno
+                .iter()
+                .map(|p| (um(p.x) + q.soma.0, um(p.y) + q.soma.1))
+                .collect();
+            let Some(recortado) = recortar_poligono(q, &pontos) else {
+                return Destino::Omite(Motivo::InteiroForaDoContorno("rebaixo"));
+            };
+            let recortada = (recortado != pontos).then(|| texto_recortado("rebaixo", q));
+            Destino::Desenha(Desenhada {
+                verso: *face == Face::Verso,
+                forma: Forma::Poligono(recortado),
+                camada: TipoDeCamada::Rebaixo,
+                variaveis: Variaveis {
+                    profundidade: Some(*profundidade),
+                    face: Some(*face),
+                    ferramenta: Some("FRESA".to_owned()),
+                    ..Variaveis::default()
+                },
+                fora_do_contorno: None,
+                recortada,
+            })
+        }
+        Usinagem::Recorte { contorno, .. } => {
+            if !usina(Face::Principal) {
+                return Destino::Omite(Motivo::RecorteSemFacePrincipal);
+            }
+            if contorno.len() < 3 {
+                return Destino::Omite(Motivo::SemGeometria("recorte com menos de 3 pontos"));
+            }
+            let pontos: Vec<P> = contorno
+                .iter()
+                .map(|p| (um(p.x) + q.soma.0, um(p.y) + q.soma.1))
+                .collect();
+            let Some(recortado) = recortar_poligono(q, &pontos) else {
+                return Destino::Omite(Motivo::InteiroForaDoContorno("recorte"));
+            };
+            let recortada = (recortado != pontos).then(|| texto_recortado("recorte", q));
+            Destino::Desenha(Desenhada {
+                verso: false,
+                forma: Forma::Poligono(recortado),
+                camada: TipoDeCamada::Recorte,
+                variaveis: variaveis_de_corte(q, Face::Principal),
+                fora_do_contorno: None,
+                recortada,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn retangulo_de_rasgo_horizontal() {
+        let r = retangulo_do_rasgo((0, 10_000), (50_000, 10_000), 6_000);
+        assert_eq!(
+            r,
+            vec![(0, 13_000), (50_000, 13_000), (50_000, 7_000), (0, 7_000)]
+        );
+    }
+
+    fn quadro(comp: i64, larg: i64) -> Quadro {
+        Quadro {
+            comp,
+            larg,
+            soma: (0, 0),
+            desl: (0, 0),
+            final_: (comp, larg),
+            espessura: 18_000,
+        }
+    }
+
+    #[test]
+    fn segmento_e_preso_ao_contorno() {
+        let q = quadro(100_000, 50_000);
+        // Dentro: igual.
+        assert_eq!(
+            recortar_segmento(&q, (1_000, 10_000), (90_000, 10_000)),
+            Some(((1_000, 10_000), (90_000, 10_000)))
+        );
+        // Pontas fora nos dois lados.
+        assert_eq!(
+            recortar_segmento(&q, (-1_000, 10_000), (101_000, 10_000)),
+            Some(((0, 10_000), (100_000, 10_000)))
+        );
+        // Diagonal: sai pelo canto (0,0) e por x = 100.
+        assert_eq!(
+            recortar_segmento(&q, (-10_000, -10_000), (110_000, 110_000)),
+            Some(((0, 0), (50_000, 50_000)))
+        );
+        // Inteiro fora, paralelo fora, só encosta.
+        assert_eq!(
+            recortar_segmento(&q, (-5_000, 10_000), (-1_000, 10_000)),
+            None
+        );
+        assert_eq!(recortar_segmento(&q, (0, -500), (100_000, -500)), None);
+        assert_eq!(recortar_segmento(&q, (-5_000, 10_000), (0, 10_000)), None);
+    }
+
+    #[test]
+    fn poligono_e_recortado_pelo_contorno() {
+        let q = quadro(100_000, 50_000);
+        let dentro = vec![(1_000, 1_000), (5_000, 1_000), (5_000, 5_000)];
+        assert_eq!(recortar_poligono(&q, &dentro), Some(dentro));
+        // Quadrado que passa do canto superior direito: sobra o canto.
+        let canto = vec![
+            (90_000, 40_000),
+            (110_000, 40_000),
+            (110_000, 60_000),
+            (90_000, 60_000),
+        ];
+        assert_eq!(
+            recortar_poligono(&q, &canto),
+            Some(vec![
+                (90_000, 40_000),
+                (100_000, 40_000),
+                (100_000, 50_000),
+                (90_000, 50_000)
+            ])
+        );
+        // Inteiro fora e só encostando na borda: nada.
+        let fora = vec![(101_000, 1_000), (105_000, 1_000), (105_000, 5_000)];
+        assert_eq!(recortar_poligono(&q, &fora), None);
+        let encosta = vec![(100_000, 1_000), (105_000, 1_000), (105_000, 5_000)];
+        assert_eq!(recortar_poligono(&q, &encosta), None);
+    }
+}

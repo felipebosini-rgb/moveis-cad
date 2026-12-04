@@ -6,7 +6,7 @@
 //! ([`ErroExportacao::Bloqueada`]) quando:
 //!
 //! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga **e** nenhuma saída
-//!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`) bloqueia só o DXF e a
+//!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`, `FB014`) bloqueia só o DXF e a
 //!    furação na etiqueta: lista e orçamento saem, e o `resumo.txt` registra os erros e as
 //!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`)
 //!    bloqueia tudo. Erro que só bloqueia saídas desligadas não impede nada;
@@ -26,8 +26,9 @@
 //! # Arquivos
 //!
 //! Os caminhos são relativos e usam `/`: `lista.csv` (se o perfil liga a lista),
-//! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). Lugar reservado para os
-//! outros PRs: `dxf/<número>.dxf`, `etiquetas.pdf`, `plano.pdf`.
+//! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). `dxf/<número>.dxf` e `dxf/<número>_verso.dxf` (se o perfil liga o DXF e nenhum erro de
+//! usinagem o bloqueia; ver [`crate::dxf`]). Lugar reservado para os outros PRs:
+//! `etiquetas.pdf`, `plano.pdf`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,10 +38,11 @@ use std::path::{Component, Path, PathBuf};
 
 use modelo::Projeto;
 
+use crate::dxf::gerar_dxf;
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
-use crate::resumo::{DadosDoResumo, escrever_resumo};
+use crate::resumo::{DadosDoResumo, ResumoDxf, escrever_resumo};
 use crate::verificacao::{
     Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
 };
@@ -56,6 +58,9 @@ pub struct Exportacao {
     /// para dizer "exportação parcial" quando é menor que as ligadas. O `resumo.txt` não conta
     /// como saída (sai sempre).
     pub geradas: Saidas,
+    /// Por que o DXF não saiu, se estava livre mas o escritor recusou (por exemplo, nome de
+    /// camada inválido para um valor da peça). Só o DXF cai: lista e orçamento saem.
+    pub erro_dxf: Option<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -63,6 +68,9 @@ pub struct Exportacao {
 pub enum ErroExportacao {
     /// O perfil não passa na validação.
     PerfilInvalido(Vec<ErroPerfil>),
+    /// O escritor de DXF não conseguiu gravar. [`exportar`] não devolve mais este erro: o DXF
+    /// cai sozinho e a causa vai em [`Exportacao::erro_dxf`] e no `resumo.txt`.
+    Dxf(String),
     /// Erros que bloqueiam e/ou avisos sem ciente.
     Bloqueada {
         erros: Vec<Verificacao>,
@@ -76,6 +84,7 @@ impl fmt::Display for ErroExportacao {
             ErroExportacao::PerfilInvalido(erros) => {
                 write!(f, "perfil inválido ({} problema(s))", erros.len())
             }
+            ErroExportacao::Dxf(mensagem) => write!(f, "DXF: {mensagem}"),
             ErroExportacao::Bloqueada {
                 erros,
                 avisos_pendentes,
@@ -179,10 +188,10 @@ pub fn exportar(
         .filter(|v| v.nivel == Nivel::Aviso && !v.aceito)
         .cloned()
         .collect();
-    // Erro de usinagem (FB004, FB005, FB009) bloqueia só as saídas de usinagem: o que sobra
+    // Erro de usinagem (FB004, FB005, FB009, FB014) bloqueia só as saídas de usinagem: o que sobra
     // ligado e livre ainda sai. Só recusa tudo quando nenhuma saída ligada fica livre.
     let bloqueadas = saidas_bloqueadas(&verificacoes);
-    let livres = livres(ligadas, bloqueadas);
+    let mut livres = livres(ligadas, bloqueadas);
     if (!erros.is_empty() && livres.e_vazia()) || !avisos_pendentes.is_empty() {
         return Err(ErroExportacao::Bloqueada {
             erros,
@@ -207,10 +216,35 @@ pub fn exportar(
         );
         linhas_orcamento = Some(linhas_do_orcamento(&pecas, &ferragens));
     }
-    // Lugar dos outros PRs (dxf/<número>.dxf, etiquetas.pdf, plano.pdf): gerar cada saída SÓ
-    // se `livres.<saída>` (por exemplo `livres.dxf`, `livres.furacao_na_etiqueta`), nunca pelo
-    // perfil sozinho, senão um erro de usinagem (FB009...) deixaria vazar usinagem sem
-    // conferência. Depois de gerar, a saída entra em `geradas` (já é `livres`).
+    // Cada saída sai SÓ se `livres.<saída>` (por exemplo `livres.dxf`, `livres.furacao_na_etiqueta`),
+    // nunca pelo perfil sozinho, senão um erro de usinagem (FB009...) deixaria vazar usinagem
+    // sem conferência. Lugar dos outros PRs: etiquetas.pdf, plano.pdf. Depois de gerar, a
+    // saída entra em `geradas` (já é `livres`).
+    let mut resumo_dxf = None;
+    let mut erro_dxf = None;
+    let mut bloqueadas_no_resumo = bloqueadas.e(ligadas);
+    if livres.dxf {
+        match gerar_dxf(perfil, &pecas) {
+            Ok(saida) => {
+                resumo_dxf = Some(ResumoDxf {
+                    arquivos: saida.arquivos.len(),
+                    linhas: saida.linhas,
+                });
+                arquivos.extend(saida.arquivos);
+            }
+            // Um nome de camada inválido para algum valor só tira o DXF: a lista e as outras
+            // saídas continuam, e o erro fica visível no resumo e em `Exportacao::erro_dxf`.
+            Err(mensagem) => {
+                resumo_dxf = Some(ResumoDxf {
+                    arquivos: 0,
+                    linhas: vec![format!("ERRO: o DXF não foi gerado: {mensagem}")],
+                });
+                livres.dxf = false;
+                bloqueadas_no_resumo.dxf = true;
+                erro_dxf = Some(mensagem);
+            }
+        }
+    }
 
     let resumo = escrever_resumo(&DadosDoResumo {
         obra: &projeto.meta().nome,
@@ -222,7 +256,8 @@ pub fn exportar(
         ferragens_linhas: ferragens.len(),
         ferragens_por_unidade: &ferragens_por_unidade(&ferragens),
         verificacoes: &verificacoes,
-        saidas_bloqueadas: bloqueadas.e(ligadas),
+        saidas_bloqueadas: bloqueadas_no_resumo,
+        dxf: resumo_dxf.as_ref(),
         arquivos: &arquivos,
     });
     arquivos.insert("resumo.txt".to_owned(), resumo);
@@ -230,6 +265,7 @@ pub fn exportar(
         arquivos,
         verificacoes,
         geradas: livres,
+        erro_dxf,
     })
 }
 
@@ -470,6 +506,7 @@ mod testes {
             arquivos: BTreeMap::new(),
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
+            erro_dxf: None,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -503,6 +540,7 @@ mod testes {
             arquivos,
             verificacoes: vec![],
             geradas: Saidas::NENHUMA,
+            erro_dxf: None,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -538,6 +576,7 @@ mod testes {
                 arquivos,
                 verificacoes: vec![],
                 geradas: Saidas::NENHUMA,
+                erro_dxf: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

@@ -49,6 +49,12 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
    criado. Cota sem bloco `*D` não é gravada (aviso); cota marcada como `desatualizada` é
    gravada com o desenho antigo (aviso).
 9. **Texto 1252 ambíguo.** Ver o item 1 de "Comportamento herdado".
+10. **Polilinha antiga, descrição do bloco, estilo de texto da cota** (casos A1, A8 e A6, ver a
+    seção dos casos): o Pascal não lia a `POLYLINE` com `VERTEX`, nem guardava o grupo 4 do
+    `BLOCK`, nem o `DIMTXSTY`. Os campos novos (`Bloco::descricao`, `EstiloCota::estilo_texto`)
+    têm valor padrão no JSON e não são escritos quando vazios ou `Standard`: o formato v2 já criado
+    continua abrindo e voltando com os mesmos bytes.
+11. **Leitura com recuperação** (caso A12): `OpcoesLeitura { recuperar }`; o padrão é estrito.
 
 ## Resumo
 
@@ -157,6 +163,7 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `robustez::documento_qualquer_vai_e_volta`, `texto_qualquer_volta_igual` (proptest) | documentos pequenos quaisquer e textos com acento do 1252 e de fora dele |
 | `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`, `documento_novo_grava_o_standard`, `arquivo_sem_standard_continua_sem` | o que o Pascal conferia com `Cad.Cotas`, na parte que não depende dele |
 | `folhas_e_janelas::contorno_da_janela_e_um_id_da_mesma_folha` | o contorno da janela é um `Id` da mesma folha |
+| `casos_especificacao::*` | os 20 testes dos casos A1 a A14 da especificação de comportamento (seção abaixo) |
 | testes de unidade em `src/` (`texto`, `documento`) | número do DXF, `\U+XXXX`, texto 1252 ambíguo, linhas do texto, DIMLFAC |
 
 Também há, fora do `cad2d`, os testes da conversão do formato 1 para o 2 (`arquivo`) e do
@@ -164,10 +171,72 @@ Também há, fora do `cad2d`, os testes da conversão do formato 1 para o 2 (`ar
 
 ## Auditoria com ezdxf
 
-O CI (Linux) instala `ezdxf==1.4.5`, grava os 47 arquivos de referência com
-`cargo run -p cad2d --example gravar_referencias` e roda
+O CI (Linux) instala `ezdxf==1.4.5`, grava os 47 arquivos de referência e os 4 de
+`tests/dxf/casos` (A1, A6, A7/A8 e A10) com `cargo run -p cad2d --example gravar_referencias` e
+roda
 `crates/cad2d/tests/auditar_ezdxf.py`: cada arquivo tem de abrir, ser R2000 (`AC1015`) e ter
-**zero erros** em `doc.audit()`. O ezdxf é só ferramenta de teste.
+**zero erros** em `doc.audit()` (51 arquivos, zero erros e zero correções). O ezdxf é só ferramenta
+de teste.
+
+## Casos da especificação de comportamento (A1 a A14)
+
+Fonte: `especificacao-comportamento.md`, seção 12 (a especificação de comportamento escrita em
+palavras próprias, por sala limpa; nenhum código de terceiros foi aberto). Cada caso tem um teste em
+`crates/cad2d/tests/casos_especificacao.rs`, com o comentário `// Caso A<n> da especificação de
+comportamento`. Os DXF de teste são montados no próprio teste ou ficam em `tests/dxf/casos/`.
+
+| Caso | O que pede | Situação | Teste (`casos_especificacao::`) | Observação |
+|---|---|---|---|---|
+| A1 | POLYLINE 2D antiga vira polilinha leve | feito | `caso_a1_polilinha_2d_antiga_vira_polilinha_leve`, `caso_a1_polilinha_3d_malha_e_ajuste_continuam_nao_lidas` | vértices, bojo (42), larguras (40, 41; as da polilinha valem para o vértice sem largura), fechada (bit 1 do 70) e elevação (30). 3D, malha, polyface e ajuste de curva ou spline continuam não lidas, com aviso `POLYLINE: n` |
+| A2 | booleano 290 a 299 lido como booleano | feito | `caso_a2_booleano_290_volta_verdadeiro` | grupos 290 a 299 das entidades guardadas e do LAYOUT e da janela são normalizados para `0`/`1` (`1`, ` 1`, `1.0` valem o mesmo; o que não é número fica como veio); o 290 da camada (`imprime`) já era booleano. HELIX não existe no R2000: avisado e não lido |
+| A3 | inclinação do estilo de texto em graus | já funcionava; teste novo | `caso_a3_inclinacao_do_estilo_vai_em_graus` | grupo 50 do STYLE em graus, 15 vai e volta 15, e 5 repetições de gravar e ler dão os mesmos bytes (sem acúmulo) |
+| A4 | camada de fundo (underlay) girada, sem acumular | **fora da etapa 1** (depois do MVP) | `caso_a4_camada_de_fundo_e_avisada_e_nao_derruba_a_leitura` | PDFUNDERLAY, DWFUNDERLAY e DGNUNDERLAY são avisadas e não lidas; o resto do arquivo abre. A rotação em graus (nunca em radianos) fica registrada para quando entrar |
+| A5 | chamada (LEADER) com direção e ligação ao texto | **fora da etapa 1** (etapa 2, junto com as cotas) | `caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura` | LEADER avisada e não lida; a ligação (340) e os vetores (211 a 213) entram com o redesenho |
+| A6 | estilo de cota guarda o estilo de texto pelo nome | feito | `caso_a6_estilo_de_cota_guarda_o_estilo_de_texto_pelo_nome`, `caso_a6_estilo_de_texto_inexistente_vira_standard_com_aviso`, `caso_a6_a8_json_antigo_sem_os_campos_novos_continua_abrindo` | `EstiloCota::estilo_texto` (DIMTXSTY): o handle do grupo 340 do DIMSTYLE vira o nome na leitura (o mapa handle-nome é montado varrendo o arquivo, então a ordem das tabelas não importa) e volta com o handle do STYLE na gravação. O ajuste 340 do XDATA DSTYLE da cota (1070 340, 1005 handle) é guardado como `ajustes[340] = nome`. Estilo que não existe: `Standard` com aviso, no estilo de cota e no ajuste. "ROMANS" volta "ROMANS" |
+| A7 | ATTDEF invisível e constante, centralizado, largura 0,8, inclinação | já funcionava; teste novo | `caso_a7_definicao_de_atributo_volta_igual` | 70, 72, 74, 11, 41 e 51 voltam iguais, no ATTDEF e no valor do atributo da inserção |
+| A8 | descrição do bloco (grupo 4) | feito | `caso_a8_descricao_do_bloco_volta_igual` | `Bloco::descricao`; o grupo 4 só é escrito se não está vazia |
+| A9 | tabela com células mescladas | **fora da etapa 1** (depois do MVP) | `caso_a9_tabela_e_avisada_e_nao_derruba_a_leitura` | TABLE avisada e não lida |
+| A10 | 35 entidades, uma de cada tipo, com lista fixa de diferenças | feito | `caso_a10_uma_entidade_de_cada_tipo_na_ida_e_volta`, `caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu` | `tests/dxf/casos/a10-entidades.dxf` (gerado por `gerar-a10.py`): 60 entidades de 51 tipos (os do DXF R2000 a R2018: 14 lidos, 6 guardados, 31 não lidos; as cotas são uma de cada um dos 7 tipos). A lista `DIFERENCAS_CONHECIDAS` tem 31 itens, todos "não lida"; o teste falha se aparecer diferença nova (tipo não lido, contagem ou campo que muda na ida e volta) ou se uma conhecida sumir |
+| A11 | fonte ausente: abre com fonte substituta e avisa | **exibição na etapa 2**; leitura e gravação feitas | `caso_a11_estilo_com_fonte_inexistente_abre_e_volta` | STYLE com fonte (e fonte grande) inexistente é lido e regravado sem erro, com o nome da fonte; a fonte substituta e o aviso de exibição dependem do desenho do texto (etapa 2) |
+| A12 | registro estragado: recuperação, relatório, o resto abre | feito, como **opção** | `caso_a12_registro_estragado_e_pulado_no_modo_de_recuperacao`, `caso_a12_tabela_e_estrutura_no_modo_de_recuperacao` | ver abaixo |
+| A13 | auditoria sem e com conserto, um único desfazer | feito | `caso_a13_auditar_nao_muda_e_consertar_tem_um_unico_desfazer`, `caso_a13_cada_problema_tem_o_seu_conserto` | `cad2d::auditoria::{auditar, consertar}`; o desfazer único é provado com o modelo (ver abaixo) |
+| A14 | gravar por cima de arquivo que não é o aberto: recusado, salvo autorização | feito (no pacote); o "arquivo aberto" é do editor | `caso_a14_gravar_por_cima_de_arquivo_existente_e_recusado` | `gravar_dxf_arquivo(doc, caminho, Sobrescrever)`; ver abaixo |
+
+**A12, a decisão.** `OpcoesLeitura { recuperar: bool }` (`ler_dxf_com`, `ler_dxf_de_arquivo_com`);
+`ler_dxf` e `ler_dxf_de_arquivo` continuam estritos (o padrão), porque um arquivo que "abre
+com buracos" sem o usuário saber é pior que um erro. No modo de recuperação, a entidade, o registro
+de tabela ou o objeto DIMASSOC com valor numérico ilegível, ou com um grupo de código inválido
+dentro dele, é pulado, e o relatório vai nos avisos: `Recuperação: item pulado, entidade LINE na
+linha 12: Linha 16 do DXF: número inválido "abc" no grupo 10.` (a linha é a do nome do tipo; o motivo diz a
+linha do problema). Código inválido fora de entidade vira um aviso com a quantidade. Continuam
+sendo erro, nos dois modos: arquivo binário ou vazio, par incompleto, seção sem nome, valor
+ilegível no cabeçalho e no cabeçalho de um bloco, e objeto LAYOUT estragado (esses dois últimos
+poderiam ser tolerados também; não foi pedido).
+
+**A13, o conserto e o desfazer.** `auditar(&Documento2D) -> RelatorioAuditoria { examinados, erros,
+consertos, restantes, lista }` não muda nada; `consertar(&mut Documento2D)` conserta e devolve o
+mesmo relatório (erros achados, consertos feitos, restantes após uma nova auditoria). Examinados:
+as entidades de todas as listas, as camadas e os estilos de cota. Problemas e consertos: entidade
+(ou atributo) em camada que não existe, ou sem nome de camada (cria a camada; nome vazio vai
+para a `0`); inserção de bloco que não existe (remove, e solta as cotas ligadas a ela); tipo de
+linha que não existe (por camada; na camada, `Continuous`); estilo de texto que não existe, no
+texto, no MTEXT, no ATTDEF, no atributo, no estilo de cota e no ajuste 340 da cota (`Standard`,
+criado se faltar); estilo de cota que não existe (`Standard`); ligação de cota ou contorno de
+janela para entidade que não está na lista (solta). Em um `Projeto`, a ligação de cota para Id
+inexistente já é recusada pela validação da transação; a auditoria serve ao documento solto
+(aberto de DXF, antes de entrar no projeto). O "único desfazer" é uma propriedade do modelo, não
+da função: o teste monta um `Projeto` com um `Desenho2D`, roda `tx.alterar(id, |d|
+consertar(&mut d.documento))` numa transação, registra o `Registro` no `Historico`, e
+`desfazer` devolve o projeto (e o documento) idêntico ao anterior, com um passo só; `refazer`
+volta ao consertado.
+
+**A14, o conceito de "arquivo aberto".** O pacote só sabe se o caminho existe: `Sobrescrever::Nao`
+recusa com `ErroDxf::ArquivoExiste` sem tocar no arquivo, `Sobrescrever::Sim` troca. A gravação é
+um temporário (`<caminho>.gravando`) mais `rename`, então uma falha no meio deixa o arquivo antigo
+como estava (o temporário é apagado). Quem sabe qual é o arquivo aberto é o editor: "Salvar" no
+arquivo aberto passa `Sim`; "Salvar como" num caminho que existe e não é o aberto passa `Nao` e,
+se o usuário confirmar, `Sim`. Entre a conferência e a troca há uma janela de microssegundos em que
+outro programa pode criar o arquivo (não tratada).
 
 ## Entidades que o leitor não lê
 
@@ -177,12 +246,16 @@ gravadas:
 - MLEADER, LEADER, MLINE, TOLERANCE, SHAPE;
 - IMAGE, WIPEOUT, OLE2FRAME, PDF e outras referências externas;
 - 3DSOLID e outros sólidos ACIS (REGION, BODY), MESH, LIGHT, proxies;
-- POLYLINE antiga (com VERTEX e SEQEND) e qualquer outro tipo fora das listas abaixo;
+- POLYLINE 3D, malha poligonal ou de faces e polilinha com vértices de ajuste de curva ou de
+  spline (bits 2, 4, 8, 16, 32 e 64 do grupo 70 da polilinha, ou vértices com os bits 1, 8, 16,
+  32, 64 ou 128), avisadas como `POLYLINE: n`;
+- HELIX, TABLE e camadas de fundo (PDFUNDERLAY, DWFUNDERLAY, DGNUNDERLAY), ver os casos A4 e A9;
+- qualquer outro tipo fora das listas abaixo;
 - VIEWPORT fora do espaço do papel (aviso "VIEWPORT fora do papel");
 - entidade marcada como espaço do papel dentro de bloco comum (aviso com a quantidade);
 - bloco de referência externa ou com nome repetido (aviso "Bloco ... não lido").
 
-Lidas e interpretadas: LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, ATTDEF, ATTRIB (dentro de INSERT),
+Lidas e interpretadas: LINE, LWPOLYLINE (e a POLYLINE 2D antiga, que vira polilinha leve), CIRCLE, ARC, TEXT, ATTDEF, ATTRIB (dentro de INSERT),
 INSERT, MTEXT, HATCH, DIMENSION, POINT, SOLID, VIEWPORT. Lidas e guardadas como vieram:
 ELLIPSE, SPLINE, 3DFACE, RAY, XLINE, TRACE.
 
@@ -219,6 +292,9 @@ corrigiu; precisam de uma decisão:
   workspace) só em `dev-dependencies`. O `Cargo.lock` só ganhou o pacote `cad2d`.
 - Leitor sobre pares código/valor que são fatias da entrada (sem cópia); lê R12 a R2018
   (UTF-8 a partir do AC1021, antes ANSI_1252 com decodificação em cp1252) e grava só R2000.
-- DXF de referência (47 arquivos, ~24 MB) em `crates/cad2d/tests/dxf`, commit à parte.
+- DXF de referência (47 arquivos, ~24 MB) em `crates/cad2d/tests/dxf`, commit à parte; os dos
+  casos da especificação (4 arquivos pequenos e o gerador do a10) em `crates/cad2d/tests/dxf/casos`.
+- `ler_dxf` e `ler_dxf_de_arquivo` seguem estritos; a recuperação é opção (`OpcoesLeitura`).
+  `auditar` e `consertar` são funções livres sobre o `Documento2D` (o desfazer é do modelo).
 - A suíte do `cad2d` leva poucos segundos em debug (o maior arquivo, o cad8 de 2,8 MB, vai e
   volta em menos de 2 s com as threads do teste), então não foi preciso `opt-level` nos testes.

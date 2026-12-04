@@ -71,7 +71,7 @@ jobs:
         run: cargo test --workspace --locked
 
       # Auditoria dos DXF que o `cad2d` grava (R2000), feita pelo ezdxf 1.4.5 (só ferramenta de teste, fora do programa): lê os
-      # 47 arquivos de referência do AutoCAD, grava de volta e exige zero erros do `doc.audit()`. Só no Linux (o Python do
+      # 47 arquivos de referência do AutoCAD e 4 dos casos da especificação, grava de volta e exige zero erros do `doc.audit()`. Só no Linux (o Python do
       # runner e o pip bastam). `python3 -I` ignora o diretório atual e variáveis de ambiente do Python.
       - name: Auditoria dos DXF gravados (ezdxf 1.4.5)
         if: runner.os == 'Linux'

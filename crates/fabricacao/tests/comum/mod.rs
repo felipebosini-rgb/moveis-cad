@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod leitor_dxf;
+pub mod leitor_pdf;
 
 use modelo::{
     Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,

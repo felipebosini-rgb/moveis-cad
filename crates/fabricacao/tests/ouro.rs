@@ -66,7 +66,7 @@ fn arquivos_de_ouro() {
     let e = exportar_exemplo(&perfil_opencutlist());
     assert_eq!(
         e.arquivos.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["lista.csv", "orcamento.csv", "resumo.txt"]
+        ["etiquetas.pdf", "lista.csv", "orcamento.csv", "resumo.txt"]
     );
     for (nome, bytes) in &e.arquivos {
         conferir_com_o_ouro(nome, bytes);
@@ -201,6 +201,7 @@ fn orcamento_sai_mesmo_sem_a_lista_ligada() {
     assert!(!e.arquivos.contains_key("lista.csv"));
     assert!(e.arquivos.contains_key("orcamento.csv"));
     p.identificacao.saidas.orcamento = false;
+    p.identificacao.saidas.etiquetas = false;
     let e = exportar_exemplo(&p);
     assert_eq!(e.arquivos.keys().collect::<Vec<_>>(), ["resumo.txt"]);
 }

@@ -26,6 +26,16 @@ pub struct ResumoDxf {
     pub linhas: Vec<String>,
 }
 
+/// O que o resumo diz das etiquetas.
+pub struct ResumoEtiquetas {
+    /// Etiquetas (uma por peça física).
+    pub etiquetas: usize,
+    /// Páginas do PDF.
+    pub paginas: usize,
+    /// Os furos foram marcados. `false` = a furação não foi liberada pelas travas.
+    pub com_furos: bool,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -49,6 +59,8 @@ pub struct DadosDoResumo<'a> {
     /// DXF gerado (`None` = DXF não gerado): quantos arquivos e as linhas "- ..." (peças
     /// iguais, bancada, avisos do desenho).
     pub dxf: Option<&'a ResumoDxf>,
+    /// Etiquetas geradas (`None` = etiquetas não geradas).
+    pub etiquetas: Option<&'a ResumoEtiquetas>,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -190,6 +202,13 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             let _ = writeln!(t, "{linha}");
         }
     }
+    if let Some(e) = d.etiquetas {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "Etiquetas: {} em {} página(s)", e.etiquetas, e.paginas);
+        if !e.com_furos {
+            let _ = writeln!(t, "- sem furos: furação não liberada");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -237,6 +256,7 @@ mod testes {
                 verificacoes: &[],
                 saidas_bloqueadas: Saidas::NENHUMA,
                 dxf: None,
+                etiquetas: None,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

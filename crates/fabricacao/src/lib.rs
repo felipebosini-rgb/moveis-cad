@@ -11,11 +11,16 @@
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
+//! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
+//!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
 
+pub(crate) mod code128;
 pub mod dxf;
+pub mod etiquetas;
 pub mod exportar;
 pub mod lista;
+pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;
 pub(crate) mod plano_dxf;
@@ -36,9 +41,9 @@ pub use peca::{
     usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    ErroPerfil, MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista,
-    VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
-    validar_nome_de_camada,
+    CamposDaEtiqueta, ConfigEtiquetas, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
+    NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
+    perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
@@ -49,12 +54,25 @@ pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, 
 #[doc(hidden)]
 pub mod para_testes {
     use crate::dxf::{DxfDaPeca, SaidaDxf};
+    use crate::etiquetas::gerar_etiquetas;
     use crate::peca::PecaFabricacao;
     use crate::perfil::Perfil;
 
     /// DXF de uma peça, sem travas. Só para testes.
     pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, String> {
         crate::dxf::dxf_da_peca(perfil, peca)
+    }
+
+    /// O `etiquetas.pdf` de uma lista de peças, sem travas (`material` dá o texto do material
+    /// de cada peça). Só para testes.
+    pub fn etiquetas_pdf(
+        perfil: &Perfil,
+        obra: &str,
+        pecas: &[PecaFabricacao],
+        material: &dyn Fn(&PecaFabricacao) -> String,
+        furacao_liberada: bool,
+    ) -> Vec<u8> {
+        gerar_etiquetas(obra, perfil, pecas, material, furacao_liberada)
     }
 
     /// Os `dxf/...` de uma lista de peças, sem travas. Só para testes.

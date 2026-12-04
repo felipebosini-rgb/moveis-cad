@@ -27,8 +27,10 @@
 //!
 //! Os caminhos são relativos e usam `/`: `lista.csv` (se o perfil liga a lista),
 //! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). `dxf/<número>.dxf` e `dxf/<número>_verso.dxf` (se o perfil liga o DXF e nenhum erro de
-//! usinagem o bloqueia; ver [`crate::dxf`]). Lugar reservado para os outros PRs:
-//! `etiquetas.pdf`, `plano.pdf`.
+//! usinagem o bloqueia; ver [`crate::dxf`]). `etiquetas.pdf` (se o perfil liga as etiquetas e
+//! nenhum erro geral as bloqueia; ver [`crate::etiquetas`]): os furos só são marcados se a
+//! furação na etiqueta está liberada, senão a etiqueta sai sem furos e com o aviso
+//! "furação não liberada". Lugar reservado para o outro PR: `plano.pdf`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -39,10 +41,11 @@ use std::path::{Component, Path, PathBuf};
 use modelo::Projeto;
 
 use crate::dxf::gerar_dxf;
+use crate::etiquetas::{gerar_etiquetas, paginas_para};
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
-use crate::peca::{FerragemAgregada, ferragens_do_projeto, pecas_do_projeto};
+use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
-use crate::resumo::{DadosDoResumo, ResumoDxf, escrever_resumo};
+use crate::resumo::{DadosDoResumo, ResumoDxf, ResumoEtiquetas, escrever_resumo};
 use crate::verificacao::{
     Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
 };
@@ -218,7 +221,7 @@ pub fn exportar(
     }
     // Cada saída sai SÓ se `livres.<saída>` (por exemplo `livres.dxf`, `livres.furacao_na_etiqueta`),
     // nunca pelo perfil sozinho, senão um erro de usinagem (FB009...) deixaria vazar usinagem
-    // sem conferência. Lugar dos outros PRs: etiquetas.pdf, plano.pdf. Depois de gerar, a
+    // sem conferência. Lugar do outro PR: plano.pdf. Depois de gerar, a
     // saída entra em `geradas` (já é `livres`).
     let mut resumo_dxf = None;
     let mut erro_dxf = None;
@@ -246,6 +249,38 @@ pub fn exportar(
         }
     }
 
+    let mut resumo_etiquetas = None;
+    if livres.etiquetas {
+        let sistema = perfil.identificacao.sistema_codigo_externo.as_deref();
+        let material = |p: &PecaFabricacao| -> String {
+            projeto
+                .materiais()
+                .obter(p.material)
+                .map_or_else(String::new, |m| {
+                    sistema
+                        .and_then(|s| m.codigos_externos.get(s))
+                        .filter(|c| !c.trim().is_empty())
+                        .unwrap_or(&m.nome)
+                        .clone()
+                })
+        };
+        arquivos.insert(
+            "etiquetas.pdf".to_owned(),
+            gerar_etiquetas(
+                &projeto.meta().nome,
+                perfil,
+                &pecas,
+                &material,
+                livres.furacao_na_etiqueta,
+            ),
+        );
+        resumo_etiquetas = Some(ResumoEtiquetas {
+            etiquetas: pecas.len(),
+            paginas: paginas_para(pecas.len(), perfil.etiquetas.formato.por_pagina()),
+            com_furos: livres.furacao_na_etiqueta && perfil.etiquetas.campos.furos,
+        });
+    }
+
     let resumo = escrever_resumo(&DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
@@ -258,6 +293,7 @@ pub fn exportar(
         verificacoes: &verificacoes,
         saidas_bloqueadas: bloqueadas_no_resumo,
         dxf: resumo_dxf.as_ref(),
+        etiquetas: resumo_etiquetas.as_ref(),
         arquivos: &arquivos,
     });
     arquivos.insert("resumo.txt".to_owned(), resumo);

@@ -12,8 +12,10 @@
 //! divide a largura em duas com `entre_portas` no meio (sobra do arredondamento na da
 //! direita). A frente que cobre exatamente um vão com gaveteiro não vira porta: empresta a
 //! sobreposição (e o puxador, se o gaveteiro não tiver um) às frentes de gaveta (decisão do
-//! programador). Frente em conflito (sobre gaveteiro, ou sobre vão de outra frente) não é
-//! gerada: ver [`conflitos`](crate::motor::conflitos).
+//! programador). Frente `Aberto` não empresta sobreposição nem puxador (nem gera peça): a
+//! primeira frente que não seja `Aberto` sobre o vão é a que empresta. Frente em conflito
+//! (sobre gaveteiro, ou sobre vão de outra frente) não é gerada: ver
+//! [`conflitos`](crate::motor::conflitos).
 
 use modelo::{Chave, Frente, LadoPorta, Medida, Papel, Sobreposicao, Tamanho, TipoFrente};
 

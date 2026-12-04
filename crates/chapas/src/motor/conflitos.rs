@@ -13,11 +13,14 @@
 //! - **Frente sobre gaveteiro.** Uma frente que cobre um vão com gaveteiro (nele ou em algum vão
 //!   de dentro dele) cairia por cima das frentes de gaveta. A única exceção é a frente que
 //!   cobre **exatamente** o vão do gaveteiro: ela não vira porta, empresta a sobreposição (e o
-//!   puxador, se o gaveteiro não tiver um) às frentes de gaveta.
+//!   puxador, se o gaveteiro não tiver um) às frentes de gaveta. Frente `Aberto` não empresta
+//!   nada (ver o último item).
 //! - **Duas frentes sobre o mesmo vão.** Cada frente cobre os vãos citados e todos os vãos de
 //!   dentro deles; duas frentes cujos conjuntos se cruzam ficariam uma por cima da outra. A
 //!   primeira da lista fica; a seguinte é o conflito.
-//! - Frente `Aberto` não gera peça e não entra nestas contas.
+//! - Frente `Aberto` não gera peça, não entra nestas contas e **não empresta sobreposição nem
+//!   puxador** às frentes de gaveta: uma porta que cobre o mesmo vão do gaveteiro, mesmo depois
+//!   de uma `Aberto`, é quem empresta (o motor, em `construcao`, usa a mesma regra).
 
 use std::collections::{BTreeMap, BTreeSet};
 

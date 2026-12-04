@@ -6,9 +6,7 @@ mod comum;
 use cad2d::documento::{
     Bloco, Documento2D, Entidade2D, Forma2D, Insercao, Linha, Vetor3D, limites,
 };
-use cad2d::dxf::texto::{
-    cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi,
-};
+use cad2d::dxf::texto::{cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi};
 use cad2d::{ErroDxf, ler_dxf};
 use comum::*;
 
@@ -58,7 +56,11 @@ fn conferir_autocad(d: &Documento2D, com_rgb: bool) {
     perto(2.0, i.escala.x, TOL);
     perto(30.0, i.rotacao, TOL);
     assert_eq!(i.atributo("TAG").unwrap().texto.valor, "Bomba ç");
-    perto(3913.397459621556, i.atributo("TAG").unwrap().texto.posicao.x, 1e-9);
+    perto(
+        3913.397459621556,
+        i.atributo("TAG").unwrap().texto.posicao.x,
+        1e-9,
+    );
 
     let b = d.bloco("BOMBA").expect("bloco BOMBA");
     // O AutoCAD move o conteúdo para a origem e grava a base em 0,0.
@@ -69,7 +71,10 @@ fn conferir_autocad(d: &Documento2D, com_rgb: bool) {
     assert_eq!(def.pergunta, "Tag do equipamento");
     assert_eq!(def.texto.valor, "B-01");
     assert_eq!(contar(&b.entidades, "LWPOLYLINE"), 1);
-    assert!(d.bloco("*Model_Space").is_none(), "espaço do modelo não vira bloco");
+    assert!(
+        d.bloco("*Model_Space").is_none(),
+        "espaço do modelo não vira bloco"
+    );
 
     let c = d.camada("PAREDES").unwrap();
     assert_eq!(c.cor, 1);
@@ -110,7 +115,10 @@ fn grava_r2000_com_cabecalho_e_handles() {
     let linhas = linhas_de(&bytes);
     assert_eq!(linhas[0], "  0");
     let depois = |nome: &str| {
-        let k = linhas.iter().position(|l| l == nome).unwrap_or_else(|| panic!("sem {nome}"));
+        let k = linhas
+            .iter()
+            .position(|l| l == nome)
+            .unwrap_or_else(|| panic!("sem {nome}"));
         linhas[k + 2].clone()
     };
     assert_eq!(depois("$ACADVER"), "AC1015");
@@ -123,14 +131,21 @@ fn grava_r2000_com_cabecalho_e_handles() {
     while k + 1 < linhas.len() {
         if (linhas[k] == "  5" || linhas[k] == "105") && (k == 0 || linhas[k - 1] != "$HANDSEED") {
             let h = u64::from_str_radix(&linhas[k + 1], 16).unwrap();
-            assert!(vistos.insert(linhas[k + 1].clone()), "handle repetido {}", linhas[k + 1]);
+            assert!(
+                vistos.insert(linhas[k + 1].clone()),
+                "handle repetido {}",
+                linhas[k + 1]
+            );
             maior = maior.max(h);
         }
         k += 2;
     }
     assert!(vistos.len() > 30, "há handles");
     assert!(semente > maior, "semente maior que todos");
-    assert!(!String::from_utf8_lossy(&bytes).contains("0,5"), "nada de vírgula decimal");
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("0,5"),
+        "nada de vírgula decimal"
+    );
 }
 
 // Pascal: TTesteDxf.IdaEVoltaMantemTudo
@@ -184,7 +199,11 @@ fn ida_e_volta_mantem_tudo() {
     assert_eq!(tl.elementos.len(), 2);
     perto(-6.35, tl.elementos[1], TOL);
     assert_eq!(tl.descricao, "Traço __ __");
-    assert!(leitura.avisos.is_empty(), "sem avisos: {:?}", leitura.avisos);
+    assert!(
+        leitura.avisos.is_empty(),
+        "sem avisos: {:?}",
+        leitura.avisos
+    );
 }
 
 // Pascal: TTesteDxf.IdaEVoltaDoArquivoDoAutoCad
@@ -204,7 +223,10 @@ fn hex(b: &[u8]) -> String {
 fn acento_vira_1252_e_fora_vira_u() {
     assert_eq!(hex(&utf8_para_dxf_ansi("ação")), "61E7E36F");
     assert_eq!(hex(&utf8_para_dxf_ansi("€—")), "8097");
-    assert_eq!(hex(&utf8_para_dxf_ansi("Ø50 \\U+2265 1")), "D83530205C552B323236352031");
+    assert_eq!(
+        hex(&utf8_para_dxf_ansi("Ø50 \\U+2265 1")),
+        "D83530205C552B323236352031"
+    );
     assert_eq!(
         hex(&utf8_para_dxf_ansi("Ø ≥")),
         format!("D8{}", hex(b" \\U+2265"))
@@ -248,7 +270,10 @@ fn numero_invariante() {
 // Pascal: TTesteDxf.RecusaBinarioEIncompleto
 #[test]
 fn recusa_binario_e_incompleto() {
-    assert_eq!(ler_dxf(b"AutoCAD Binary DXF\r\n\x1a\0").unwrap_err(), ErroDxf::Binario);
+    assert_eq!(
+        ler_dxf(b"AutoCAD Binary DXF\r\n\x1a\0").unwrap_err(),
+        ErroDxf::Binario
+    );
     assert!(matches!(
         ler_dxf(b"  0\nSECTION\n  2").unwrap_err(),
         ErroDxf::Incompleto { .. }
@@ -275,8 +300,14 @@ fn avisa_entidade_nao_lida() {
     assert_eq!(l.documento.modelo.len(), 1, "só a linha do modelo");
     perto(5.0, linha(&l.documento.modelo[0]).fim.x, TOL);
     let avisos = texto_dos_avisos(&l.avisos);
-    assert!(avisos.contains("IMAGE: 2, MLEADER: 1"), "aviso de tipos: {avisos}");
-    assert!(avisos.contains("espaço do papel"), "aviso do papel: {avisos}");
+    assert!(
+        avisos.contains("IMAGE: 2, MLEADER: 1"),
+        "aviso de tipos: {avisos}"
+    );
+    assert!(
+        avisos.contains("espaço do papel"),
+        "aviso do papel: {avisos}"
+    );
 }
 
 // Pascal: TTesteDxf.InsercaoSemBlocoNaoEGravada

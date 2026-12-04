@@ -28,7 +28,7 @@ pub fn gravar_dxf(documento: &Documento2D) -> Result<Gravacao, ErroDxf> {
 }
 
 /// Grava o documento em DXF R2000 com os ganchos dados (ver [`Ganchos`]).
-pub fn gravar_dxf_com(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Gravacao, ErroDxf> {
+fn gravar_uma_vez(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Gravacao, ErroDxf> {
     if documento.primeiro_numero_invalido().is_some() {
         return Err(ErroDxf::NumeroNaoFinito);
     }
@@ -44,6 +44,34 @@ pub fn gravar_dxf_com(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<
         bytes,
         avisos: g.avisos.para_lista(),
     })
+}
+
+/// Quantas gravações no máximo para chegar ao ponto fixo.
+const PASSADAS_MAXIMAS: usize = 6;
+
+/// Grava o documento em DXF R2000 com os ganchos dados.
+///
+/// A gravação é um ponto fixo: gravar, ler e gravar de novo dá os mesmos bytes. Valores
+/// derivados (limites do desenho, vetor de direção do texto, ...) são contas sobre as
+/// coordenadas; com 15 algarismos no arquivo, a conta sobre o que foi lido pode mudar no último
+/// algarismo. Por isso a gravação repete (grava, relê, grava) até os bytes pararem de mudar, o
+/// que em geral leva uma ou duas passadas a mais. Os avisos são os da primeira, que olha o
+/// documento dado.
+pub fn gravar_dxf_com(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Gravacao, ErroDxf> {
+    let mut atual = gravar_uma_vez(documento, ganchos)?;
+    for _ in 1..PASSADAS_MAXIMAS {
+        let Ok(relido) = crate::dxf::ler_dxf(&atual.bytes) else {
+            break;
+        };
+        let Ok(proxima) = gravar_uma_vez(&relido.documento, ganchos) else {
+            break;
+        };
+        if proxima.bytes == atual.bytes {
+            break;
+        }
+        atual.bytes = proxima.bytes;
+    }
+    Ok(atual)
 }
 
 /// Cota associativa a gravar: pontas pelos bits, como em `Cota::ligacoes`.
@@ -441,7 +469,7 @@ impl<'a> Gravador<'a> {
 
     fn cabecalho(&mut self) {
         let d = self.d;
-        let (min, max) = match limites(d) {
+        let (min, max) = match limites(self.d) {
             Some(c) => (c.min, c.max),
             None => (Vetor3D::default(), Vetor3D::default()),
         };
@@ -504,7 +532,7 @@ impl<'a> Gravador<'a> {
         self.g(2, "TABLES");
 
         // VPORT: vista inicial enquadrando o desenho.
-        let (min, max) = match limites(d) {
+        let (min, max) = match limites(self.d) {
             Some(c) => (c.min, c.max),
             None => (Vetor3D::default(), Vetor3D::novo(100.0, 100.0, 0.0)),
         };

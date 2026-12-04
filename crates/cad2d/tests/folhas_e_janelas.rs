@@ -30,10 +30,18 @@ fn conferir_cad14(d: &Documento2D, avisos: &[String]) {
     assert_eq!(f1.nome, "Layout1");
     assert_eq!(f2.nome, "Layout2");
     assert_eq!(d.folha_ativa, Some(0), "folha aberta");
-    assert_eq!(contar_forma(&f1.entidades, "VIEWPORT"), 3, "janelas da Layout1");
+    assert_eq!(
+        contar_forma(&f1.entidades, "VIEWPORT"),
+        3,
+        "janelas da Layout1"
+    );
     assert_eq!(contar_forma(&f1.entidades, "LWPOLYLINE"), 1, "moldura");
     assert_eq!(contar_forma(&f1.entidades, "TEXT"), 1, "texto da Layout1");
-    assert_eq!(contar_forma(&f2.entidades, "VIEWPORT"), 1, "janelas da Layout2");
+    assert_eq!(
+        contar_forma(&f2.entidades, "VIEWPORT"),
+        1,
+        "janelas da Layout2"
+    );
     assert_eq!(contar_forma(&f2.entidades, "LINE"), 1, "linha da Layout2");
     assert_eq!(contar_forma(&f2.entidades, "TEXT"), 1, "texto da Layout2");
     assert!(f1.janela_da_folha().is_some(), "janela da folha");
@@ -94,7 +102,11 @@ fn layout_sem_bloco_avisa() {
                 j += 2;
             }
             assert!(j < linhas.len() - 1, "330 da Layout2");
-            let fim = if linhas[j + 1].ends_with("\r\n") { "\r\n" } else { "\n" };
+            let fim = if linhas[j + 1].ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
             linhas[j + 1] = format!("FFFFF{fim}");
             trocou = true;
             break;
@@ -105,7 +117,10 @@ fn layout_sem_bloco_avisa() {
     let d = &l.documento;
     assert_eq!(d.folhas[0].nome, "Layout1", "Layout1 lida");
     // O bloco do papel que era da Layout2 fica sem LAYOUT: vai para uma folha com o nome do bloco.
-    assert!(d.folhas.iter().all(|f| f.nome != "Layout2"), "Layout2 não lida");
+    assert!(
+        d.folhas.iter().all(|f| f.nome != "Layout2"),
+        "Layout2 não lida"
+    );
     let avisos = texto_dos_avisos(&l.avisos);
     assert!(avisos.contains("sem bloco do papel"), "aviso: {avisos}");
     assert!(avisos.contains("\"Layout2\""), "aviso com o nome: {avisos}");
@@ -146,7 +161,8 @@ fn documento_folha_do_programa() -> Documento2D {
     d.folhas.push(f);
     d.folhas.push(Folha::nova("Planta")); // nome repetido: vira outro na gravação
     d.folha_ativa = Some(0);
-    d.modelo.push(Entidade2D::nova(Forma2D::Janela(Janela::default()))); // janela no modelo: não é gravada
+    d.modelo
+        .push(Entidade2D::nova(Forma2D::Janela(Janela::default()))); // janela no modelo: não é gravada
     d
 }
 
@@ -156,11 +172,20 @@ fn folha_criada_no_programa() {
     let d = documento_folha_do_programa();
     let g = gravar_dxf(&d).unwrap();
     let avisos = texto_dos_avisos(&g.avisos);
-    assert!(avisos.contains("nome vazio ou repetido"), "aviso do nome: {avisos}");
-    assert!(avisos.contains("janela só existe numa folha"), "aviso da janela no modelo: {avisos}");
+    assert!(
+        avisos.contains("nome vazio ou repetido"),
+        "aviso do nome: {avisos}"
+    );
+    assert!(
+        avisos.contains("janela só existe numa folha"),
+        "aviso da janela no modelo: {avisos}"
+    );
     // O documento dado não muda (no original o gravador mexia no documento; aqui ele trabalha
     // numa cópia): não ganha a janela 1 nem perde a janela do modelo.
-    assert!(d.folhas[0].janela_da_folha().is_none(), "documento não ganha a janela 1");
+    assert!(
+        d.folhas[0].janela_da_folha().is_none(),
+        "documento não ganha a janela 1"
+    );
     assert_eq!(d.folhas[0].entidades.len(), 1, "folha com a janela dela só");
     assert_eq!(d.folhas[1].nome, "Planta");
     assert_eq!(d.modelo.len(), 2);
@@ -232,12 +257,19 @@ fn grava_exemplos_para_o_autocad() {
 /// 3 normal; 4 recortada por polilinha com arco; 5 por círculo; 6 girada 30 graus; 7 girada 315
 /// (DVIEW TW -45). Valores lidos do próprio arquivo do AutoCAD.
 fn conferir_cad17(d: &Documento2D, avisos: &[String]) {
-    let f = d.folhas.iter().find(|f| f.nome == "Layout1").expect("Layout1");
+    let f = d
+        .folhas
+        .iter()
+        .find(|f| f.nome == "Layout1")
+        .expect("Layout1");
     let achar_na_folha = |id: modelo::Id<Entidade2D>| f.entidades.iter().find(|e| e.id == id);
     let j = janela_numero(f, 2).expect("janela 2");
     assert_eq!(j.camadas_congeladas, ["CONGELA"], "congeladas na janela 2");
     assert!(j.contorno.is_none(), "janela 2 sem contorno");
-    assert!(!d.camada("CONGELA").unwrap().congelada, "CONGELA não congelada no documento");
+    assert!(
+        !d.camada("CONGELA").unwrap().congelada,
+        "CONGELA não congelada no documento"
+    );
     let j = janela_numero(f, 3).unwrap();
     assert!(j.camadas_congeladas.is_empty(), "janela 3 sem congeladas");
     assert!(j.contorno.is_none(), "janela 3 sem contorno");
@@ -286,7 +318,10 @@ fn le_janelas_cad17_r2000() {
 // o mesmo congelamento, contorno e giro; gravar outra vez dá os mesmos bytes.
 #[test]
 fn ida_e_volta_janelas_cad17() {
-    for arq in ["autocad-2020-cad17-r2018.dxf", "autocad-2020-cad17-r2000.dxf"] {
+    for arq in [
+        "autocad-2020-cad17-r2018.dxf",
+        "autocad-2020-cad17-r2000.dxf",
+    ] {
         let b1 = gravar(&doc(arq));
         let t1 = String::from_utf8_lossy(&b1).into_owned();
         assert!(t1.contains("\n341\r\n"), "341 gravado");
@@ -304,13 +339,25 @@ fn ida_e_volta_janelas_cad17() {
 #[test]
 fn janela_com_contorno_fora_da_folha_grava_retangulo() {
     let mut d = doc("autocad-2020-cad17-r2018.dxf");
-    let id = janela_numero(&d.folhas[0], 5).unwrap().contorno.expect("contorno da 5");
+    let id = janela_numero(&d.folhas[0], 5)
+        .unwrap()
+        .contorno
+        .expect("contorno da 5");
     d.folhas[0].entidades.retain(|e| e.id != id);
     let b = gravar(&d);
-    assert!(String::from_utf8_lossy(&b).contains("885312"), "a janela 4 ainda recorta");
+    assert!(
+        String::from_utf8_lossy(&b).contains("885312"),
+        "a janela 4 ainda recorta"
+    );
     let v = ler_dxf(&b).unwrap().documento;
-    assert!(janela_numero(&v.folhas[0], 5).unwrap().contorno.is_none(), "janela 5 sem contorno");
-    assert!(janela_numero(&v.folhas[0], 4).unwrap().contorno.is_some(), "janela 4 com contorno");
+    assert!(
+        janela_numero(&v.folhas[0], 5).unwrap().contorno.is_none(),
+        "janela 5 sem contorno"
+    );
+    assert!(
+        janela_numero(&v.folhas[0], 4).unwrap().contorno.is_some(),
+        "janela 4 com contorno"
+    );
 }
 
 // Pascal: TTesteDxf.AvisoDoContornoDiferenciaOMotivo
@@ -342,15 +389,31 @@ fn aviso_do_contorno_diferencia_o_motivo() {
         }
         let n340 = n340.expect("um contorno");
         assert!(!h_janela1.is_empty(), "achou a janela 1");
-        l[n340] = if caso == 0 { "FFFFFE".to_owned() } else { h_janela1 };
+        l[n340] = if caso == 0 {
+            "FFFFFE".to_owned()
+        } else {
+            h_janela1
+        };
         let v = ler_dxf(l.join("\r\n").as_bytes()).unwrap();
         let avisos = texto_dos_avisos(&v.avisos);
         if caso == 0 {
-            assert!(avisos.contains("não foi encontrado"), "não encontrado: {avisos}");
-            assert!(!avisos.contains("nem círculo"), "sem o outro aviso: {avisos}");
+            assert!(
+                avisos.contains("não foi encontrado"),
+                "não encontrado: {avisos}"
+            );
+            assert!(
+                !avisos.contains("nem círculo"),
+                "sem o outro aviso: {avisos}"
+            );
         } else {
-            assert!(avisos.contains("nem círculo"), "não é polilinha nem círculo: {avisos}");
-            assert!(!avisos.contains("não foi encontrado"), "sem o outro aviso: {avisos}");
+            assert!(
+                avisos.contains("nem círculo"),
+                "não é polilinha nem círculo: {avisos}"
+            );
+            assert!(
+                !avisos.contains("não foi encontrado"),
+                "sem o outro aviso: {avisos}"
+            );
         }
     }
 }
@@ -364,7 +427,10 @@ fn contorno_da_janela_e_um_id_da_mesma_folha() {
         if let Forma2D::Janela(j) = &e.forma
             && let Some(c) = j.contorno
         {
-            assert!(f.entidades.iter().any(|x| x.id == c), "contorno fora da folha");
+            assert!(
+                f.entidades.iter().any(|x| x.id == c),
+                "contorno fora da folha"
+            );
         }
     }
     // Sem uso de `CotaExt`: só confere que o trait está exportado.

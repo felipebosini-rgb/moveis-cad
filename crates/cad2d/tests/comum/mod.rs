@@ -15,7 +15,9 @@ pub const TOL: f64 = 1e-9;
 
 /// Pasta com os DXF gravados pelo AutoCAD 2020.
 pub fn pasta() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("dxf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("dxf")
 }
 
 pub fn bytes_de(nome: &str) -> Vec<u8> {
@@ -227,17 +229,20 @@ pub fn documento_exemplo() -> Documento2D {
     }));
     l.comuns.cor = 0;
     b.entidades.push(l);
-    b.entidades.push(Entidade2D::nova(Forma2D::DefinicaoAtributo(DefinicaoAtributo {
-        texto: Texto {
-            posicao: v3(0.0, 12.0),
-            altura: 2.0,
-            valor: "V-01".into(),
-            ..Texto::default()
-        },
-        etiqueta: "TAG".into(),
-        opcoes: 0,
-        pergunta: "Tag da válvula".into(),
-    })));
+    b.entidades
+        .push(Entidade2D::nova(Forma2D::DefinicaoAtributo(
+            DefinicaoAtributo {
+                texto: Texto {
+                    posicao: v3(0.0, 12.0),
+                    altura: 2.0,
+                    valor: "V-01".into(),
+                    ..Texto::default()
+                },
+                etiqueta: "TAG".into(),
+                opcoes: 0,
+                pergunta: "Tag da válvula".into(),
+            },
+        )));
     d.blocos.push(b);
 
     let ins = Insercao {
@@ -257,7 +262,8 @@ pub fn documento_exemplo() -> Documento2D {
             ..Atributo::default()
         }],
     };
-    d.modelo.push(em_camada(Forma2D::Insercao(ins), "TUBULAÇÃO"));
+    d.modelo
+        .push(em_camada(Forma2D::Insercao(ins), "TUBULAÇÃO"));
     d
 }
 

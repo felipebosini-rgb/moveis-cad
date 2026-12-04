@@ -66,7 +66,11 @@ fn conferir_cad2(d: &Documento2D) {
     assert!(*anti_horario);
 
     let h = hachura(achar(&d.modelo, "HATCH", 5));
-    assert_eq!(h.contornos[0].bordas.len(), 4, "polilinha com arco: 4 bordas");
+    assert_eq!(
+        h.contornos[0].bordas.len(),
+        4,
+        "polilinha com arco: 4 bordas"
+    );
     let BordaHachura::Arco { angulo_fim, .. } = &h.contornos[0].bordas[1] else {
         panic!("arco da polilinha");
     };
@@ -104,8 +108,14 @@ fn conferir_cad2(d: &Documento2D) {
     assert_eq!(h.sementes.len(), 1, "semente");
 
     let m = mtexto(achar(&d.modelo, "MTEXT", 0));
-    assert_eq!(m.valor, "Memorial descritivo ação nº 2\\PSegunda linha com Ø 50 mm");
-    assert_eq!(m.texto_simples(), "Memorial descritivo ação nº 2\nSegunda linha com Ø 50 mm");
+    assert_eq!(
+        m.valor,
+        "Memorial descritivo ação nº 2\\PSegunda linha com Ø 50 mm"
+    );
+    assert_eq!(
+        m.texto_simples(),
+        "Memorial descritivo ação nº 2\nSegunda linha com Ø 50 mm"
+    );
     perto(100.0, m.altura, TOL);
     perto(2000.0, m.largura_caixa, TOL);
     assert_eq!(m.anexo, 1);
@@ -128,7 +138,10 @@ fn le_hachura_e_mtext_r2018() {
     let l = ler("autocad-2020-cad2-r2018.dxf");
     assert_eq!(l.documento.versao_lida, "AC1032");
     conferir_cad2(&l.documento);
-    assert!(contar(&l.documento.modelo, "ELLIPSE") >= 1, "elipse guardada");
+    assert!(
+        contar(&l.documento.modelo, "ELLIPSE") >= 1,
+        "elipse guardada"
+    );
     assert!(
         !texto_dos_avisos(&l.avisos).contains("ELLIPSE"),
         "elipse não é mais avisada: {:?}",
@@ -180,11 +193,13 @@ fn mtext_longo_nao_parte_codigo() {
     let mut d = Documento2D::novo();
     // 120 setas (fora do 1252) = 840 bytes em \U+2192, mais uma quebra de linha.
     let setas = "→".repeat(120);
-    d.modelo.push(Entidade2D::nova(Forma2D::TextoMultilinha(TextoMultilinha {
-        altura: 10.0,
-        valor: format!("início\n{setas}"),
-        ..TextoMultilinha::default()
-    })));
+    d.modelo.push(Entidade2D::nova(Forma2D::TextoMultilinha(
+        TextoMultilinha {
+            altura: 10.0,
+            valor: format!("início\n{setas}"),
+            ..TextoMultilinha::default()
+        },
+    )));
     let bytes = gravar(&d);
     let linhas = linhas_de(&bytes);
     let mut grupos = 0;
@@ -192,7 +207,10 @@ fn mtext_longo_nao_parte_codigo() {
         if linhas[k].trim() == "3" && linhas[k + 1].contains("\\U+2192") {
             grupos += 1;
             assert!(linhas[k + 1].len() <= 250, "pedaço até 250");
-            assert!(linhas[k + 1].ends_with("\\U+2192"), "termina em código inteiro");
+            assert!(
+                linhas[k + 1].ends_with("\\U+2192"),
+                "termina em código inteiro"
+            );
         }
     }
     assert!(grupos >= 3, "dividido em grupos 3: {grupos}");
@@ -271,7 +289,11 @@ fn hachura_criada_no_programa_volta() {
     perto(20.0, *raio, TOL);
     assert_eq!(h.linhas.len(), 1);
     perto(30.0, h.linhas[0].angulo, TOL);
-    perto(-5.0 * (std::f64::consts::PI / 6.0).sin(), h.linhas[0].deslocamento.x, 1e-12);
+    perto(
+        -5.0 * (std::f64::consts::PI / 6.0).sin(),
+        h.linhas[0].deslocamento.x,
+        1e-12,
+    );
 }
 
 // Pascal: TTesteDxf.LimitesDeHachuraEMText
@@ -284,14 +306,16 @@ fn limites_de_hachura_e_mtext() {
     let c = limites(&d).expect("limites");
     perto(150.0, c.max.x, 1e-9); // arco do bojo para a direita
     perto(0.0, c.min.y, 1e-9);
-    d.modelo.push(Entidade2D::nova(Forma2D::TextoMultilinha(TextoMultilinha {
-        posicao: v3(0.0, 0.0),
-        altura: 10.0,
-        largura_caixa: 400.0,
-        anexo: 1, // em cima à esquerda: a caixa fica para baixo
-        valor: "uma\\Pduas".into(),
-        ..TextoMultilinha::default()
-    })));
+    d.modelo.push(Entidade2D::nova(Forma2D::TextoMultilinha(
+        TextoMultilinha {
+            posicao: v3(0.0, 0.0),
+            altura: 10.0,
+            largura_caixa: 400.0,
+            anexo: 1, // em cima à esquerda: a caixa fica para baixo
+            valor: "uma\\Pduas".into(),
+            ..TextoMultilinha::default()
+        },
+    )));
     let c = limites(&d).expect("limites");
     perto(400.0, c.max.x, 1e-9);
     assert!(c.min.y < -20.0, "desce abaixo de zero: {}", c.min.y);

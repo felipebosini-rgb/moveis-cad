@@ -189,7 +189,7 @@ pub fn dxf_ida_e_volta(entrada: &Path, saida: &Path) -> Result<(), ErroDxf> {
 }
 
 /// Lista de avisos sem repetição, na ordem em que apareceram.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Avisos {
     lista: Vec<String>,
     vistos: std::collections::HashSet<String>,

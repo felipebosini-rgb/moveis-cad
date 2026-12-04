@@ -16,3 +16,5 @@ pub mod candidatas;
 pub mod cena;
 pub mod gltf;
 pub mod recursos;
+#[allow(dead_code)] // usado pelos leitores de OBJ e Collada (tarefas 4 e 6)
+mod triangular;

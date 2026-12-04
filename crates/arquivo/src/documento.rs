@@ -1075,6 +1075,21 @@ impl Documento {
     /// gravação depois que uma linha da tabela o cita. O mesmo conteúdo duas vezes é um
     /// recurso só (use [`procurar_recurso`](crate::procurar_recurso) antes de inserir uma
     /// linha nova).
+    ///
+    /// # Contrato: adicione, cite e só então salve
+    ///
+    /// Um recurso adicionado e **ainda não citado** pela tabela `recursos` do projeto é, para a
+    /// gravação, um recurso solto: [`salvar`](Self::salvar) e
+    /// [`salvar_como`](Self::salvar_como) o **soltam da memória** (como o de uma importação
+    /// desfeita) e ele não vai para o arquivo. Nada avisa, nem na gravação nem depois, quando a
+    /// linha que o cita entra em seguida: [`registrar`](Self::registrar) não confere que o
+    /// recurso citado ainda está na memória, e a gravação seguinte grava o projeto citando um
+    /// recurso que o arquivo não tem (ao reabrir, vem o aviso
+    /// [`Aviso::RecursosAusentes`]). Por isso **o chamador deve registrar a transação que
+    /// cita o recurso antes de qualquer salvar**: o app só entrega ao documento recursos que o
+    /// projeto já cita (e os entrega de novo no refazer). Se uma gravação puder acontecer
+    /// entre os dois passos, chame `adicionar_recurso` outra vez depois dela (o conteúdo é o
+    /// mesmo, então o hash e o nome também).
     pub fn adicionar_recurso(
         &mut self,
         bytes: Vec<u8>,
@@ -1495,6 +1510,11 @@ impl Documento {
     /// Grava no caminho atual. Ver [`salvar_como`](Self::salvar_como) para os passos.
     /// Devolve avisos (o arquivo de recuperação novo não pôde ser iniciado, por exemplo: a
     /// gravação valeu).
+    ///
+    /// **Recursos soltos:** os recursos em memória que o `projeto` gravado não cita são soltos
+    /// da memória quando a gravação dá certo. Quem chamou [`adicionar_recurso`](Self::adicionar_recurso)
+    /// precisa ter registrado antes a transação que cita o recurso; senão ele se perde sem
+    /// aviso (ver o contrato em `adicionar_recurso`).
     pub fn salvar(&mut self, projeto: &Projeto) -> Result<Vec<Aviso>, Erro> {
         if self.somente_leitura {
             return Err(Erro::SomenteLeitura);
@@ -1561,6 +1581,11 @@ impl Documento {
     /// Falha em 1 a 5: o definitivo anterior fica intacto e o temporário é apagado. Falha em
     /// 6 não é erro: o definitivo já é o novo, e o resultado traz
     /// [`Aviso::RecuperacaoSemProtecao`] (o próximo `registrar` tenta de novo).
+    ///
+    /// **Recursos soltos:** depois de gravar, os recursos em memória que o `projeto` não cita
+    /// são soltos (não entram no arquivo e saem da memória). Um recurso adicionado com
+    /// [`adicionar_recurso`](Self::adicionar_recurso) e ainda não citado é solto também: o
+    /// chamador deve registrar a transação que o cita **antes** de salvar.
     pub fn salvar_como(&mut self, destino: &Path, projeto: &Projeto) -> Result<Vec<Aviso>, Erro> {
         if let Some(atual) = &self.caminho
             && mesmo_arquivo(atual, destino)

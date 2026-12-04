@@ -641,3 +641,76 @@ fn salvar_como_tambem_solta_os_recursos_que_o_projeto_nao_cita() {
     );
     a.documento.fechar().unwrap();
 }
+
+/// Contrato de `adicionar_recurso` (R5): um recurso adicionado e ainda não citado é solto por
+/// qualquer gravação. Se a linha que o cita só entra depois, o arquivo sai sem o recurso e sem
+/// aviso na gravação; ao reabrir, vem `RecursosAusentes`. O comportamento é este, documentado:
+/// o chamador registra a transação que cita o recurso ANTES de salvar.
+#[test]
+fn contrato_salvar_entre_adicionar_e_citar_solta_o_recurso() {
+    let pasta = PastaTemp::nova("contrato-solto");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r = a
+        .documento
+        .adicionar_recurso(b"conteudo".to_vec(), "png", "textura.png")
+        .unwrap();
+    // Um salvar antes de a linha existir: o recurso ainda não é citado e é solto.
+    assert!(a.documento.recursos().contains_key(&nome_do_recurso(&r)));
+    a.documento.salvar(&p).unwrap();
+    assert!(
+        !a.documento.recursos().contains_key(&nome_do_recurso(&r)),
+        "o recurso não citado foi solto da memória"
+    );
+    // A linha entra agora: registrar não reclama (não confere o recurso na memória) ...
+    let registro = inserir_recurso(&mut p, r.clone());
+    a.documento.registrar(&registro).unwrap();
+    assert!(a.documento.tomar_avisos().is_empty());
+    // ... e a gravação seguinte grava o projeto citando um recurso que o arquivo não tem.
+    let avisos = a.documento.salvar(&p).unwrap();
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(
+        !nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.ends_with(&format!("{}.png", r.hash))),
+        "o recurso não foi para o arquivo"
+    );
+    a.documento.fechar().unwrap();
+    let reaberto = abrir(&caminho, &relogio);
+    assert!(
+        reaberto
+            .avisos
+            .iter()
+            .any(|a| matches!(a, Aviso::RecursosAusentes { .. })),
+        "ao reabrir, o recurso ausente é acusado: {:?}",
+        reaberto.avisos
+    );
+}
+
+/// O uso certo do contrato: citar (registrar) primeiro, salvar depois. O recurso vai para o
+/// arquivo e a reabertura não tem aviso.
+#[test]
+fn contrato_citar_e_registrar_antes_de_salvar_leva_o_recurso_ao_arquivo() {
+    let pasta = PastaTemp::nova("contrato-certo");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r = a
+        .documento
+        .adicionar_recurso(b"conteudo".to_vec(), "png", "textura.png")
+        .unwrap();
+    let registro = inserir_recurso(&mut p, r.clone());
+    a.documento.registrar(&registro).unwrap();
+    a.documento.salvar(&p).unwrap();
+    assert!(
+        nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.ends_with(&format!("{}.png", r.hash)))
+    );
+    a.documento.fechar().unwrap();
+    let reaberto = abrir(&caminho, &relogio);
+    assert!(reaberto.avisos.is_empty(), "{:?}", reaberto.avisos);
+}

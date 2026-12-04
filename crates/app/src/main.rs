@@ -575,6 +575,11 @@ fn abrir_importacao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
                 .parent()
                 .map_or_else(|| PathBuf::from("."), PathBuf::from);
             let recursos = importador::recursos::RecursosDaPasta::nova(pasta);
+            // Os limites de espessura de chapa das sugestões vêm do padrão construtivo da sessão
+            // (`Sessao::padrao_da_empresa`), que hoje vale o `PadraoConstrutivo::default()` (3 a
+            // 40 mm): o app ainda não chama `definir_padrao_da_empresa`. Quem vai chamá-la é a
+            // tela de padrão construtivo da empresa (etapa futura); até lá os limites não são
+            // configuráveis no programa.
             // Em caso de erro a sessão já deixou a mensagem na barra de status.
             if let Ok(importacao) = e
                 .projeto

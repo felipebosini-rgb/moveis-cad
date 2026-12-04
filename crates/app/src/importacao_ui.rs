@@ -231,9 +231,19 @@ impl TelaDeImportacao {
             .position(|(_, mm)| (mm - atual).abs() < 1e-9)
     }
 
-    /// O que a tela diz da unidade quando o arquivo a informa (só conferir).
+    /// O que a tela diz da unidade quando ela não se troca (só para conferir): a que o arquivo
+    /// informa, ou, no Collada sem `<unit>`, o padrão do formato.
     pub fn texto_da_unidade_informada(&self) -> String {
         let mm = self.importacao.mm_por_unidade();
+        if self.importacao.unidade_e_padrao_do_formato() {
+            let valor = match self.importacao.nome_da_unidade() {
+                Some(nome) => format!("1 {nome}"),
+                None => format!("{} mm por unidade", texto_mm(mm)),
+            };
+            return format!(
+                "Unidade: {valor}, padrão do Collada (o arquivo não diz a unidade). Confira o tamanho total."
+            );
+        }
         let nome = match self.importacao.nome_da_unidade() {
             Some("mm") => "milímetros".to_owned(),
             Some("cm") => "centímetros".to_owned(),
@@ -885,6 +895,42 @@ mod testes {
         assert_eq!(tela.indice_da_unidade(), Some(2));
         // O tamanho total é de 3 peças de 600 mm lado a lado no grupo e no tampo.
         assert!(tela.importacao().tamanho_total_texto().contains(" m × "));
+    }
+
+    /// D3: num Collada sem `<unit>` a tela mostra a unidade padrão do formato só para conferir
+    /// (sem o seletor, e trocar é recusado).
+    #[test]
+    fn collada_sem_unit_mostra_a_unidade_padrao_sem_seletor() {
+        let xml = "<?xml version=\"1.0\"?>\
+            <COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\
+            <asset><up_axis>Z_UP</up_axis></asset>\
+            <library_geometries><geometry id=\"g\"><mesh>\
+            <source id=\"p\"><float_array id=\"pa\" count=\"24\">\
+            0 0 0 0.6 0 0 0.6 0.4 0 0 0.4 0 0 0 0.018 0.6 0 0.018 0.6 0.4 0.018 0 0.4 0.018\
+            </float_array><technique_common><accessor source=\"#pa\" count=\"8\" stride=\"3\">\
+            <param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/>\
+            </accessor></technique_common></source>\
+            <vertices id=\"v\"><input semantic=\"POSITION\" source=\"#p\"/></vertices>\
+            <triangles count=\"12\"><input semantic=\"VERTEX\" source=\"#v\" offset=\"0\"/>\
+            <p>0 2 1 0 3 2 4 5 6 4 6 7 0 1 5 0 5 4 3 7 6 3 6 2 0 4 7 0 7 3 1 2 6 1 6 5</p>\
+            </triangles></mesh></geometry></library_geometries>\
+            <library_visual_scenes><visual_scene id=\"c\"><node id=\"n\" name=\"Painel\">\
+            <instance_geometry url=\"#g\"/></node></visual_scene></library_visual_scenes>\
+            <scene><instance_visual_scene url=\"#c\"/></scene></COLLADA>";
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(xml.as_bytes(), "painel.dae", &RecursosEmMemoria::novo())
+            .expect("o Collada de teste importa");
+        let mut tela = TelaDeImportacao::nova(importacao);
+        assert!(
+            !tela.importacao().pode_trocar_unidade(),
+            "a tela não pode mostrar o seletor"
+        );
+        let texto = tela.texto_da_unidade_informada();
+        assert!(texto.contains("1 m, padrão do Collada"), "{texto}");
+        assert_eq!(tela.indice_da_unidade(), Some(2));
+        assert!(tela.definir_unidade(0).is_err());
+        assert_eq!(tela.indice_da_unidade(), Some(2));
     }
 
     #[test]

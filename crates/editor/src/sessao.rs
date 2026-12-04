@@ -72,7 +72,7 @@ pub enum ErroImportar {
     SomenteLeitura,
     /// A unidade pedida não é um número finito maior que zero.
     UnidadeInvalida,
-    /// O arquivo (glTF, Collada) já diz a unidade: não se troca.
+    /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
     UnidadeInformadaNoArquivo,
     /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
     /// projeto aceita por recurso.
@@ -121,7 +121,7 @@ impl std::fmt::Display for ErroImportar {
                 f.write_str("A unidade precisa ser um número maior que zero.")
             }
             ErroImportar::UnidadeInformadaNoArquivo => f.write_str(
-                "O arquivo já diz a unidade em que foi feito; ela não pode ser trocada.",
+                "A unidade já é definida pelo arquivo (ou pelo formato dele); ela não pode ser trocada.",
             ),
             ErroImportar::DecoracaoGrande {
                 nome,

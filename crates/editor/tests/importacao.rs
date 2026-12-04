@@ -9,6 +9,13 @@ use modelo::{Id, Material, Medida, Origem, Papel, ParteDaMalha, TipoMaterial, Ve
 use serde_json::{Value, json};
 use vista3d::ReferenciaObjeto;
 
+#[path = "../../importador/tests/collada_comum/mod.rs"]
+#[allow(unused_imports)]
+mod collada_comum;
+#[path = "../../importador/tests/tres_ds_comum/mod.rs"]
+#[allow(unused_imports)]
+mod tres_ds_comum;
+
 // ---------------------------------------------------------------- modelos de teste
 
 const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";
@@ -660,6 +667,82 @@ fn gltf_diz_a_unidade_e_nao_se_troca() {
     assert_eq!(i.sugestoes()[0].nome, "Prateleira");
     // Sem textura, sem veio.
     assert_eq!(i.sugestoes()[0].veio, Veio::Indiferente);
+}
+
+// ---------------------------------------------------------------- unidade: quem pode trocar
+
+/// Um Collada com um painel de 0,6 × 0,4 × 0,018 (metros), com o `asset` dado.
+fn collada_com_asset(asset: &str) -> String {
+    use collada_comum::{Primitiva, cena_com, documento, geometria};
+    documento(
+        asset,
+        &format!(
+            "<library_geometries>{}</library_geometries>{}",
+            geometria(
+                "p",
+                &[([0.0; 3], [0.6, 0.4, 0.018])],
+                Primitiva::Triangulos,
+                None
+            ),
+            cena_com("<node id=\"n\" name=\"Painel\"><instance_geometry url=\"#p\"/></node>")
+        ),
+    )
+}
+
+/// D3: o Collada sem `<unit>` vale 1 metro pela especificação. A tela só mostra a unidade:
+/// o seletor só existe onde trocar tem efeito (OBJ e 3DS).
+#[test]
+fn collada_sem_unit_vale_1_m_e_nao_oferece_trocar_a_unidade() {
+    let mut s = Sessao::nova();
+    let xml = collada_com_asset("<up_axis>Z_UP</up_axis>");
+    let mut i = s
+        .preparar_importacao(xml.as_bytes(), "painel.dae", &SemRecursos)
+        .unwrap();
+    assert!(!i.pode_trocar_unidade(), "trocar não teria efeito nenhum");
+    assert!(i.unidade_e_padrao_do_formato());
+    assert_eq!(i.mm_por_unidade(), 1000.0);
+    assert_eq!(i.nome_da_unidade(), Some("m"));
+    assert!(matches!(
+        i.definir_unidade(1.0),
+        Err(ErroImportar::UnidadeInformadaNoArquivo)
+    ));
+    assert_eq!(i.mm_por_unidade(), 1000.0, "continua em 1 m");
+    // As medidas são as de 0,6 m × 0,4 m × 18 mm; grava como hoje.
+    assert_eq!(medidas(&i), vec![[600.0, 400.0, 18.0]]);
+    assert_eq!(i.unidade_escolhida(), Some(1000.0));
+}
+
+#[test]
+fn collada_com_unit_diz_a_unidade_e_nao_se_troca() {
+    let mut s = Sessao::nova();
+    let xml = collada_com_asset(collada_comum::ASSET_MM);
+    let mut i = s
+        .preparar_importacao(xml.as_bytes(), "painel.dae", &SemRecursos)
+        .unwrap();
+    assert!(i.unidade_informada() && !i.pode_trocar_unidade());
+    assert!(!i.unidade_e_padrao_do_formato());
+    assert!(i.definir_unidade(10.0).is_err());
+}
+
+#[test]
+fn so_obj_e_3ds_oferecem_trocar_a_unidade() {
+    let mut s = Sessao::nova();
+    let obj = preparar(&mut s, &painel_obj());
+    assert!(obj.pode_trocar_unidade());
+    let bytes = tres_ds_comum::arquivo(
+        &[tres_ds_comum::painel("P", [0.0; 3], 600.0, 400.0, 18.0)],
+        &[],
+    );
+    let mut i3 = s
+        .preparar_importacao(&bytes, "p.3ds", &SemRecursos)
+        .unwrap();
+    assert!(i3.pode_trocar_unidade() && !i3.unidade_e_padrao_do_formato());
+    i3.definir_unidade(10.0).unwrap();
+    assert_eq!(i3.mm_por_unidade(), 10.0);
+    let gltf = s
+        .preparar_importacao(&glb_girado(), "p.glb", &SemRecursos)
+        .unwrap();
+    assert!(!gltf.pode_trocar_unidade() && !gltf.unidade_e_padrao_do_formato());
 }
 
 // ---------------------------------------------------------------- veio

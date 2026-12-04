@@ -367,9 +367,18 @@ impl Importacao {
         self.cena.unidade_informada
     }
 
-    /// Se a pessoa pode trocar a unidade (OBJ e 3DS).
+    /// Se a pessoa pode trocar a unidade: só em OBJ e 3DS, que não dizem a unidade e em que
+    /// trocá-la relê o arquivo. No glTF a unidade vem do arquivo; no Collada, do arquivo ou,
+    /// sem `<unit>`, 1 metro pela especificação ([`Importacao::unidade_e_padrao_do_formato`]):
+    /// trocar não teria efeito nenhum, então a tela só mostra.
     pub fn pode_trocar_unidade(&self) -> bool {
-        !self.cena.unidade_informada
+        matches!(self.formato, Formato::Obj | Formato::TresDs) && !self.cena.unidade_informada
+    }
+
+    /// A unidade não veio do arquivo, mas é a que o **formato** manda (o Collada sem `<unit>`
+    /// vale 1 metro): a tela mostra "1 m, padrão do Collada" só para conferir.
+    pub fn unidade_e_padrao_do_formato(&self) -> bool {
+        !self.cena.unidade_informada && !self.pode_trocar_unidade()
     }
 
     /// Quantos milímetros vale uma unidade do arquivo, como a cena foi lida.
@@ -401,7 +410,7 @@ impl Importacao {
         if !(mm_por_unidade.is_finite() && mm_por_unidade > 0.0) {
             return Err(ErroImportar::UnidadeInvalida);
         }
-        if self.cena.unidade_informada {
+        if !self.pode_trocar_unidade() {
             return Err(ErroImportar::UnidadeInformadaNoArquivo);
         }
         if (mm_por_unidade - self.cena.mm_por_unidade).abs() < f64::EPSILON {

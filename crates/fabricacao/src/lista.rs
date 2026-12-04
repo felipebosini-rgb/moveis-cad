@@ -41,7 +41,10 @@
 //! - Colunas de borda, conforme `fita_como`: `Nome` escreve o nome do catálogo; `Codigo`
 //!   escreve o código externo (senão o nome); `Simbolo` escreve `X`. Sem fita, a célula fica
 //!   vazia. `C1`/`C2` saem em `ymin`/`ymax` e `L1`/`L2` em `xmin`/`xmax` (ver [`crate::peca`]).
-//! - `Veio`: `Comprimento`, `Largura` ou vazio (indiferente).
+//! - `Veio`, `Tipo de material` e o símbolo da fita são os textos de
+//!   [`TextosDaLista`] do perfil. Padrão: `Veio` = `Comprimento`, `Largura` ou vazio
+//!   (indiferente); tipo = `Chapa`, `Fita`, `Outro` ou `Ferragem`; símbolo `X`.
+//! - Ferragens: só entram na lista do fornecedor se `incluir_ferragens`.
 //! - `Observação` sai vazia (reservada).
 //!
 //! # Orçamento
@@ -51,7 +54,8 @@
 //! `;`, UTF-8 com BOM, peças iguais agrupadas, material e fita pelo **nome do catálogo**,
 //! `Comprimento` e `Largura` finais, medidas exatas em vírgula decimal (até 3 casas, sem
 //! zeros à direita, nunca arredondadas em silêncio) e sem unidade escrita. Sai mesmo que o
-//! perfil não ligue a lista.
+//! perfil não ligue a lista. Também ignora `incluir_ferragens` (as ferragens sempre entram) e os
+//! [`TextosDaLista`] do perfil (usa os padrões, que o leitor reconhece, como `Ferragem`).
 
 use std::collections::HashMap;
 
@@ -61,8 +65,8 @@ use modelo::{
 
 use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
 use crate::perfil::{
-    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, Perfil, arredondar_para_casas,
-    colunas_opencutlist,
+    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, Perfil, TextosDaLista,
+    arredondar_para_casas, colunas_opencutlist,
 };
 
 /// Fim de linha dos arquivos CSV.
@@ -90,6 +94,10 @@ struct Estilo<'a> {
     formato: FormatoMedida,
     /// Sistema cujo código externo vale; `None` = só nomes do catálogo.
     sistema: Option<&'a str>,
+    /// Escrever as linhas de ferragem.
+    ferragens: bool,
+    /// Textos de veio, tipo de material e símbolo da fita.
+    textos: &'a TextosDaLista,
 }
 
 /// Um grupo de peças iguais (ou uma peça sozinha).
@@ -192,13 +200,18 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
 }
 
 /// Quantas linhas de dados (sem o cabeçalho) a lista do perfil tem: grupos de peças mais
-/// ferragens.
+/// ferragens (só se o perfil inclui ferragens na lista).
 pub fn linhas_da_lista(
     perfil: &Perfil,
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
 ) -> usize {
-    agrupar(pecas, perfil.lista.agrupar_iguais).len() + ferragens.len()
+    let ferragens = if perfil.lista.incluir_ferragens {
+        ferragens.len()
+    } else {
+        0
+    };
+    agrupar(pecas, perfil.lista.agrupar_iguais).len() + ferragens
 }
 
 /// Quantas linhas de dados o orçamento tem (sempre com peças iguais agrupadas).
@@ -275,7 +288,7 @@ fn celula_de_fita(projeto: &Projeto, fita: Option<FitaDaBorda>, estilo: &Estilo<
         return String::new();
     };
     match estilo.fita_como {
-        FitaComo::Simbolo => "X".to_owned(),
+        FitaComo::Simbolo => estilo.textos.simbolo_fita.clone(),
         FitaComo::Nome => projeto
             .materiais()
             .obter(fita.material)
@@ -285,11 +298,12 @@ fn celula_de_fita(projeto: &Projeto, fita: Option<FitaDaBorda>, estilo: &Estilo<
     }
 }
 
-fn tipo_do_material(projeto: &Projeto, id: Id<Material>) -> &'static str {
+fn tipo_do_material(projeto: &Projeto, id: Id<Material>, estilo: &Estilo<'_>) -> String {
+    let t = estilo.textos;
     match projeto.materiais().obter(id).map(|m| &m.tipo) {
-        Some(TipoMaterial::Fita { .. }) => "Fita",
-        Some(TipoMaterial::Outro) => "Outro",
-        _ => "Chapa",
+        Some(TipoMaterial::Fita { .. }) => t.tipo_fita.clone(),
+        Some(TipoMaterial::Outro) => t.tipo_outro.clone(),
+        _ => t.tipo_chapa.clone(),
     }
 }
 
@@ -315,16 +329,16 @@ fn celula_de_peca(
         CampoColuna::Comprimento => med(comp),
         CampoColuna::Largura => med(larg),
         CampoColuna::Material => nome_do_material(projeto, p.material, estilo),
-        CampoColuna::TipoMaterial => tipo_do_material(projeto, p.material).to_owned(),
+        CampoColuna::TipoMaterial => tipo_do_material(projeto, p.material, estilo),
         CampoColuna::Etiquetas | CampoColuna::Ambiente => p.nome_ambiente.clone(),
         CampoColuna::BordaYmin => celula_de_fita(projeto, p.fitas.c1, estilo),
         CampoColuna::BordaYmax => celula_de_fita(projeto, p.fitas.c2, estilo),
         CampoColuna::BordaXmin => celula_de_fita(projeto, p.fitas.l1, estilo),
         CampoColuna::BordaXmax => celula_de_fita(projeto, p.fitas.l2, estilo),
         CampoColuna::Veio => match p.veio {
-            Veio::Comprimento => "Comprimento".to_owned(),
-            Veio::Largura => "Largura".to_owned(),
-            Veio::Indiferente => String::new(),
+            Veio::Comprimento => estilo.textos.veio_comprimento.clone(),
+            Veio::Largura => estilo.textos.veio_largura.clone(),
+            Veio::Indiferente => estilo.textos.veio_indiferente.clone(),
         },
         CampoColuna::Movel => p.nome_movel.clone(),
         CampoColuna::Observacao => String::new(),
@@ -339,7 +353,7 @@ fn celula_de_ferragem(campo: CampoColuna, f: &FerragemAgregada, estilo: &Estilo<
             (Some(_), Some(c)) if !c.trim().is_empty() => c.clone(),
             _ => f.nome.clone(),
         },
-        CampoColuna::TipoMaterial => "Ferragem".to_owned(),
+        CampoColuna::TipoMaterial => estilo.textos.tipo_ferragem.clone(),
         CampoColuna::Etiquetas | CampoColuna::Ambiente => f.nome_ambiente.clone(),
         _ => String::new(),
     }
@@ -368,7 +382,7 @@ fn escrever(
                 .collect(),
         );
     }
-    for f in ferragens {
+    for f in ferragens.iter().filter(|_| estilo.ferragens) {
         linha(
             estilo
                 .colunas
@@ -408,6 +422,8 @@ pub fn escrever_lista(
             unidade: perfil.medidas.escrever_unidade,
         },
         sistema: perfil.identificacao.sistema_codigo_externo.as_deref(),
+        ferragens: perfil.lista.incluir_ferragens,
+        textos: &perfil.lista.textos,
     };
     escrever(projeto, &estilo, pecas, ferragens)
 }
@@ -421,6 +437,8 @@ pub fn escrever_orcamento(
     ferragens: &[FerragemAgregada],
 ) -> Vec<u8> {
     let colunas = colunas_opencutlist();
+    // Textos do contrato com o Marcenaria App, não os do perfil.
+    let textos = TextosDaLista::default();
     let estilo = Estilo {
         colunas: &colunas,
         separador: ';',
@@ -434,6 +452,8 @@ pub fn escrever_orcamento(
             unidade: false,
         },
         sistema: None,
+        ferragens: true,
+        textos: &textos,
     };
     escrever(projeto, &estilo, pecas, ferragens)
 }

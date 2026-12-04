@@ -9,10 +9,10 @@
 //! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
 //! | FB005 | Profundidade maior que a máxima da máquina | Erro só de usinagem |
 //! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
-//! | FB007 | Material ou fita sem código externo para o sistema do perfil | Aviso |
+//! | FB007 | Material, ferragem ou (se o perfil escreve a fita por código) fita sem código externo para o sistema do perfil | Aviso |
 //! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
 //! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
-//! | FB010 | Móvel gerado por versão anterior do motor e não recalculado | Erro |
+//! | FB010 | Móvel gerado por versão do motor diferente da deste programa (anterior: recalcular; mais nova: atualizar o programa) | Erro |
 //! | FB011 | Medida escrita na lista (corte, final, espessura) com mais precisão que as casas do perfil | Aviso |
 //! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
 //!
@@ -33,8 +33,8 @@ use modelo::{
     RefObjeto, TipoMaterial, Usinagem,
 };
 
-use crate::peca::PecaFabricacao;
-use crate::perfil::{CampoColuna, MedidaEnviada, Perfil, TamanhoPeca};
+use crate::peca::{PecaFabricacao, ferragens_do_projeto};
+use crate::perfil::{CampoColuna, FitaComo, MedidaEnviada, Perfil, TamanhoPeca};
 
 /// Gravidade de uma verificação.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -456,16 +456,24 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
     };
+    // Código em branco vale como ausente: a lista também cai no nome do catálogo.
+    let sem_codigo = |codigos: &BTreeMap<String, String>| {
+        codigos.get(sistema).is_none_or(|c| c.trim().is_empty())
+    };
+    // A fita só sai por código quando o perfil escreve a fita assim.
+    let fita_por_codigo = perfil.lista.fita_como == FitaComo::Codigo;
     let mut usados: BTreeSet<Id<Material>> = BTreeSet::new();
     for p in pecas {
         usados.insert(p.material);
-        usados.extend(p.fitas.iter().map(|(_, f)| f.material));
+        if fita_por_codigo {
+            usados.extend(p.fitas.iter().map(|(_, f)| f.material));
+        }
     }
     for id in usados {
         let Some(m) = projeto.materiais().obter(id) else {
             continue;
         };
-        if !m.codigos_externos.contains_key(sistema) {
+        if sem_codigo(&m.codigos_externos) {
             let tipo = if m.e_fita() { "A fita" } else { "O material" };
             v.push(Verificacao::nova(
                 "FB007",
@@ -475,6 +483,27 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                     m.nome
                 ),
             ));
+        }
+    }
+    let itens: BTreeSet<Id<ItemFerragem>> = ferragens_do_projeto(projeto, perfil)
+        .iter()
+        .map(|f| f.item)
+        .collect();
+    for id in itens {
+        let Some(item) = projeto.itens_ferragem().obter(id) else {
+            continue;
+        };
+        if sem_codigo(&item.codigos_externos) {
+            let mut achado = Verificacao::nova(
+                "FB007",
+                Nivel::Aviso,
+                format!(
+                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    item.nome
+                ),
+            );
+            achado.ferragem = Some(id);
+            v.push(achado);
         }
     }
 }
@@ -556,11 +585,16 @@ fn fb010(projeto: &Projeto, v: &mut Vec<Verificacao>) {
             continue;
         };
         if receita.motor != VERSAO_MOTOR {
+            let conselho = if receita.motor < VERSAO_MOTOR {
+                "Recalcule o móvel antes de exportar."
+            } else {
+                "Ele é de um motor mais novo que o deste programa: atualize o programa (recalcular aqui rebaixaria o móvel)."
+            };
             let mut achado = Verificacao::nova(
                 "FB010",
                 Nivel::Erro,
                 format!(
-                    "O móvel \"{}\" foi gerado pela versão {} do motor e a atual é a {}. Recalcule o móvel antes de exportar.",
+                    "O móvel \"{}\" foi gerado pela versão {} do motor e a deste programa é a {}. {conselho}",
                     movel.nome, receita.motor, VERSAO_MOTOR
                 ),
             );
@@ -812,8 +846,14 @@ mod testes {
         let mut p = perfil();
         assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
         p.identificacao.sistema_codigo_externo = Some("forn".into());
+        // Fita escrita pelo nome (padrão): só o material avisa; o código da fita não é usado.
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB007").len(), 1);
+        // Fita escrita como símbolo: também não usa o código.
+        p.lista.fita_como = FitaComo::Simbolo;
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB007").len(), 1);
+        // Fita escrita por código: um aviso para o material e um para a fita.
+        p.lista.fita_como = FitaComo::Codigo;
         let r = rodar(&c, &p);
-        // Um para o material e um para a fita.
         assert_eq!(com_codigo(&r, "FB007").len(), 2);
         assert_eq!(saidas_bloqueadas(&r), Saidas::NENHUMA);
         let (mdf, fita) = (c.mdf18, c.fita1);
@@ -828,6 +868,49 @@ mod testes {
             })
             .unwrap();
         assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
+    }
+
+    #[test]
+    fn fb007_confere_tambem_as_ferragens() {
+        let mut c = cena();
+        ferragem_na_peca(&mut c);
+        let mut p = perfil();
+        assert!(com_codigo(&rodar(&c, &p), "FB007").is_empty());
+        p.identificacao.sistema_codigo_externo = Some("forn".into());
+        let r = rodar(&c, &p);
+        let ferr: Vec<_> = com_codigo(&r, "FB007")
+            .into_iter()
+            .filter(|v| v.ferragem == Some(c.item))
+            .collect();
+        assert_eq!(ferr.len(), 1, "{r:#?}");
+        assert!(ferr[0].mensagem.starts_with("A ferragem"));
+        assert_eq!(ferr[0].nivel, Nivel::Aviso);
+        // Código em branco vale como ausente (a lista cai no nome do catálogo).
+        let item = c.item;
+        c.projeto
+            .transacao("codigo em branco", |tx| {
+                tx.alterar(item, |i: &mut ItemFerragem| {
+                    i.codigos_externos.insert("forn".into(), "  ".into());
+                })
+            })
+            .unwrap();
+        assert!(
+            com_codigo(&rodar(&c, &p), "FB007")
+                .iter()
+                .any(|v| v.ferragem == Some(item))
+        );
+        c.projeto
+            .transacao("codigo", |tx| {
+                tx.alterar(item, |i: &mut ItemFerragem| {
+                    i.codigos_externos.insert("forn".into(), "F-1".into());
+                })
+            })
+            .unwrap();
+        assert!(
+            !com_codigo(&rodar(&c, &p), "FB007")
+                .iter()
+                .any(|v| v.ferragem == Some(item))
+        );
     }
 
     #[test]
@@ -902,24 +985,37 @@ mod testes {
     }
 
     #[test]
-    fn fb010_motor_antigo() {
+    fn fb010_motor_diferente() {
         let mut c = cena();
         peca_simples(&mut c, 700.0, 500.0, 18.0);
         assert!(com_codigo(&rodar(&c, &perfil()), "FB010").is_empty());
         let movel = c.movel;
-        c.projeto
-            .transacao("motor", |tx| {
-                tx.alterar(movel, |m: &mut Movel| {
-                    if let Some(r) = m.receita.as_mut() {
-                        r.motor = VERSAO_MOTOR + 1;
-                    }
+        fn com_motor(c: &mut Cena, movel: Id<Movel>, motor: u32) {
+            c.projeto
+                .transacao("motor", |tx| {
+                    tx.alterar(movel, |m: &mut Movel| {
+                        if let Some(r) = m.receita.as_mut() {
+                            r.motor = motor;
+                        }
+                    })
                 })
-            })
-            .unwrap();
+                .unwrap();
+        }
+        // Motor mais novo que o programa: o conselho é atualizar o programa, nunca recalcular.
+        com_motor(&mut c, movel, VERSAO_MOTOR + 1);
         let r = rodar(&c, &perfil());
         assert_eq!(com_codigo(&r, "FB010").len(), 1);
         assert_eq!(com_codigo(&r, "FB010")[0].movel, Some(movel));
         assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+        let mais_novo = com_codigo(&r, "FB010")[0].mensagem.clone();
+        assert!(mais_novo.contains("atualize o programa"), "{mais_novo}");
+        assert!(!mais_novo.contains("Recalcule"), "{mais_novo}");
+        // Motor mais antigo: recalcular resolve.
+        com_motor(&mut c, movel, VERSAO_MOTOR - 1);
+        let r = rodar(&c, &perfil());
+        let mais_antigo = &com_codigo(&r, "FB010")[0].mensagem;
+        assert!(mais_antigo.contains("Recalcule"), "{mais_antigo}");
+        assert!(!mais_antigo.contains("atualize"), "{mais_antigo}");
     }
 
     #[test]

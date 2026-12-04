@@ -14,10 +14,12 @@
 //!
 //! # Como um aviso é identificado para aceite
 //!
-//! Pela chave [`chave_do_aviso`]: `<código>|<referência>`, onde a referência é o número da
-//! peça (`A-01-03`), senão o identificador da ferragem, da chapa ou do móvel (nessa ordem) e,
-//! sem nenhum, a mensagem. Assim o ciente vale para "este aviso nesta peça", não para o código
-//! inteiro, e sobrevive a mudar a redação da mensagem. Várias ocorrências do mesmo código na
+//! Pela chave [`chave_do_aviso`]: `<código>|<referência>`, onde a referência é o identificador
+//! da **chapa** (estável), senão o da ferragem ou do móvel (nessa ordem) e, sem nenhum, a
+//! mensagem. O número da peça (`A-01-03`) **não** entra: ele pode mudar quando se acrescenta
+//! ou tira uma peça do móvel, e a ciência passaria a valer para outra peça. Assim o ciente vale
+//! para "este aviso nesta peça", não para o código inteiro, e sobrevive a mudar a redação da
+//! mensagem e a renumeração. Várias ocorrências do mesmo código na
 //! mesma peça (por exemplo `FB006` com duas usinagens) são aceitas juntas. Um aviso que o
 //! modelo já marca como `aceito` (os `CH` com "ciente" gravado no projeto) também vale.
 //!
@@ -87,12 +89,10 @@ impl std::error::Error for ErroExportacao {}
 
 /// Chave que identifica um aviso para o aceite (ver o módulo).
 pub fn chave_do_aviso(v: &Verificacao) -> String {
-    let referencia = if let Some(n) = &v.numero_peca {
-        n.clone()
+    let referencia = if let Some(c) = v.chapa {
+        c.to_string()
     } else if let Some(f) = v.ferragem {
         f.to_string()
-    } else if let Some(c) = v.chapa {
-        c.to_string()
     } else if let Some(m) = v.movel {
         m.to_string()
     } else {
@@ -224,18 +224,42 @@ pub fn exportar(
     })
 }
 
-const RESERVADOS: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
+const RESERVADOS: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
 const TAMANHO_MAXIMO_DO_NOME: usize = 60;
+
+/// Tamanho máximo do nome da pasta de exportação (`<obra>-<perfil>-<data>`), sem o sufixo
+/// `-2`, `-3`... O Windows limita o caminho inteiro a 260 caracteres; este limite deixa o resto
+/// para a pasta pai e para `dxf/<número>_verso.dxf`.
+pub const TAMANHO_MAXIMO_DA_PASTA: usize = 120;
+
+/// Nome reservado do Windows (qualquer extensão): `CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`,
+/// `LPT0`..`LPT9` (também com `¹ ² ³` no lugar do dígito), sem diferenciar maiúsculas.
+fn nome_reservado(base: &str) -> bool {
+    if RESERVADOS.iter().any(|r| r.eq_ignore_ascii_case(base)) {
+        return true;
+    }
+    let mut cs = base.chars();
+    let (Some(a), Some(b), Some(c), Some(d), None) =
+        (cs.next(), cs.next(), cs.next(), cs.next(), cs.next())
+    else {
+        return false;
+    };
+    let prefixo: String = [a, b, c].iter().collect();
+    (prefixo.eq_ignore_ascii_case("COM") || prefixo.eq_ignore_ascii_case("LPT"))
+        && (d.is_ascii_digit() || matches!(d, '¹' | '²' | '³'))
+}
 
 /// Nome seguro para arquivo e pasta no Windows (e nos demais sistemas): troca por `_`
 /// `\ / : * ? " < >`, `|` e caracteres de controle; tira espaços e pontos das pontas (o
 /// Windows não aceita nome terminado neles); prefixa `_` nos nomes reservados (`CON`, `NUL`,
-/// `COM1`...); limita a 60 caracteres; nome vazio vira `sem-nome`.
+/// `COM0`..`COM9`, `LPT0`..`LPT9`, com ou sem extensão); limita a 60 caracteres; nome vazio vira
+/// `sem-nome`.
 pub fn sanear_nome(nome: &str) -> String {
+    sanear_nome_ate(nome, TAMANHO_MAXIMO_DO_NOME)
+}
+
+fn sanear_nome_ate(nome: &str, maximo: usize) -> String {
     let trocado: String = nome
         .chars()
         .map(|c| {
@@ -246,16 +270,39 @@ pub fn sanear_nome(nome: &str) -> String {
             }
         })
         .collect();
-    let limitado: String = trocado.chars().take(TAMANHO_MAXIMO_DO_NOME).collect();
+    let limitado: String = trocado.chars().take(maximo).collect();
     let mut nome = limitado.trim_matches([' ', '.']).to_owned();
     if nome.is_empty() {
         return "sem-nome".to_owned();
     }
     let base = nome.split('.').next().unwrap_or("").trim_end();
-    if RESERVADOS.iter().any(|r| r.eq_ignore_ascii_case(base)) {
+    if nome_reservado(base) {
         nome.insert(0, '_');
     }
     nome
+}
+
+/// Nome da pasta de exportação: `<obra>-<perfil>-<data>`, cada parte saneada, com no máximo
+/// [`TAMANHO_MAXIMO_DA_PASTA`] caracteres no total. Quando passa, a data fica inteira (até 20
+/// caracteres) e obra e perfil dividem o resto, a obra com a sobra do perfil curto.
+fn nome_da_pasta(obra: &str, perfil: &str, data: &str) -> String {
+    let data = sanear_nome_ate(data, 20);
+    // Dois hífens separam as três partes.
+    let resto = TAMANHO_MAXIMO_DA_PASTA.saturating_sub(data.chars().count() + 2);
+    let perfil_inteiro = sanear_nome(perfil);
+    let obra_inteira = sanear_nome(obra);
+    let limite_perfil = perfil_inteiro.chars().count().min(resto / 2);
+    let limite_obra = obra_inteira
+        .chars()
+        .count()
+        .min(resto.saturating_sub(limite_perfil));
+    let limite_perfil = perfil_inteiro
+        .chars()
+        .count()
+        .min(resto.saturating_sub(limite_obra));
+    let obra = sanear_nome_ate(&obra_inteira, limite_obra.max(1));
+    let perfil = sanear_nome_ate(&perfil_inteiro, limite_perfil.max(1));
+    format!("{obra}-{perfil}-{data}")
 }
 
 fn caminho_relativo_valido(relativo: &str) -> bool {
@@ -267,7 +314,7 @@ fn caminho_relativo_valido(relativo: &str) -> bool {
 }
 
 /// Grava a exportação em `<destino_pai>/<obra>-<perfil>-<data>` (cada parte passa por
-/// [`sanear_nome`]). Nunca sobrescreve: se a pasta existe, tenta `-2`, `-3`... A pasta nova é
+/// [`sanear_nome`] e o nome todo tem no máximo [`TAMANHO_MAXIMO_DA_PASTA`] caracteres). Nunca sobrescreve: se a pasta existe, tenta `-2`, `-3`... A pasta nova é
 /// criada de forma exclusiva; se a gravação falhar no meio, a pasta criada é removida.
 /// Devolve o caminho da pasta.
 pub fn gravar_pasta(
@@ -288,12 +335,7 @@ pub fn gravar_pasta(
         ));
     }
     fs::create_dir_all(destino_pai)?;
-    let base = format!(
-        "{}-{}-{}",
-        sanear_nome(nome_obra),
-        sanear_nome(&perfil.identificacao.nome),
-        sanear_nome(data)
-    );
+    let base = nome_da_pasta(nome_obra, &perfil.identificacao.nome, data);
     let mut tentativa = 1u32;
     let pasta = loop {
         let nome = if tentativa == 1 {
@@ -358,6 +400,60 @@ mod testes {
         assert_eq!(sanear_nome("Console"), "Console");
         assert_eq!(sanear_nome("Cozinha da Léa"), "Cozinha da Léa");
         assert_eq!(sanear_nome(&"x".repeat(100)).chars().count(), 60);
+    }
+
+    #[test]
+    fn sanear_nomes_reservados_do_windows() {
+        for reservado in [
+            "COM0", "com0", "COM9", "LPT0", "lpt0", "LPT9", "COM1", "NUL", "PRN", "AUX", "CON",
+            "COM¹", "LPT²", "COM³", "CONIN$", "CONOUT$",
+        ] {
+            assert_eq!(sanear_nome(reservado), format!("_{reservado}"));
+            // Com extensão também (o Windows ignora a extensão).
+            assert_eq!(
+                sanear_nome(&format!("{reservado}.txt")),
+                format!("_{reservado}.txt")
+            );
+        }
+        assert_eq!(sanear_nome("COM0 .dxf"), "_COM0 .dxf");
+        for livre in ["COM10", "COM", "LPT", "COMA", "COM00", "Console", "LPT1a"] {
+            assert_eq!(sanear_nome(livre), livre);
+        }
+    }
+
+    #[test]
+    fn nome_da_pasta_tem_limite_de_comprimento() {
+        let longo = "ç".repeat(200);
+        let nome = nome_da_pasta(&longo, &longo, &longo);
+        assert!(nome.chars().count() <= TAMANHO_MAXIMO_DA_PASTA, "{nome}");
+        assert_eq!(nome.split('-').count(), 3);
+        // Só obra longa (já limitada a 60 por `sanear_nome`): perfil e data inteiros.
+        let nome = nome_da_pasta(&longo, "Lista", "2026-12-04");
+        assert_eq!(
+            nome.chars().count(),
+            60 + "-Lista-2026-12-04".len(),
+            "{nome}"
+        );
+        assert!(nome.ends_with("-Lista-2026-12-04"), "{nome}");
+        // Nome curto não muda.
+        assert_eq!(
+            nome_da_pasta("Obra: X", "Lista", "2026-12-04"),
+            "Obra_ X-Lista-2026-12-04"
+        );
+        // A pasta gravada respeita o limite (e o sufixo da repetição).
+        let raiz = pasta_de_teste("longo");
+        let e = Exportacao {
+            arquivos: BTreeMap::new(),
+            verificacoes: vec![],
+        };
+        let mut p = perfil();
+        p.identificacao.nome = longo.clone();
+        let a = gravar_pasta(&raiz, &longo, &p, "2026-12-04", &e).expect("1");
+        let b = gravar_pasta(&raiz, &longo, &p, "2026-12-04", &e).expect("2");
+        let tam = |c: &Path| c.file_name().unwrap().to_str().unwrap().chars().count();
+        assert!(tam(&a) <= TAMANHO_MAXIMO_DA_PASTA);
+        assert_eq!(tam(&b), tam(&a) + 2);
+        let _ = fs::remove_dir_all(&raiz);
     }
 
     #[test]

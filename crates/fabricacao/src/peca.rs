@@ -18,7 +18,10 @@
 //! espessura dela é maior ou igual ao limite ([`limite_de_desconto`]): o do padrão da
 //! empresa (cópia dentro da receita do móvel; móvel sem receita usa o padrão de fábrica) ou
 //! o do perfil, se o perfil trouxer um. A sobra para esquadrejar fica do lado oposto à
-//! origem (L2 e C2), então não muda as coordenadas das usinagens.
+//! origem (L2 e C2), então não muda as coordenadas das usinagens. Quanto da sobra entra em
+//! cada dimensão é do perfil ([`SobraEm`](crate::perfil::SobraEm)): `sempre` soma nas duas;
+//! `so_bordas_com_fita` soma no comprimento só se L1 ou L2 tem fita, e na largura só se C1 ou
+//! C2 tem fita (a sobra é por dimensão, nunca por borda).
 //!
 //! # Usinagens em coordenadas de corte
 //!
@@ -267,11 +270,14 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
             (a.chave().is_none(), a.chave(), *ia).cmp(&(b.chave().is_none(), b.chave(), *ib))
         });
         let limite = limite_de_desconto(perfil, movel.receita.as_ref().map(|r| &r.padrao));
-        let sobra = perfil.medidas.sobra_esquadrejar;
+        let (sobra, modo) = (perfil.medidas.sobra_esquadrejar, perfil.medidas.sobra_em);
         for (i, (id_chapa, chapa)) in chapas.into_iter().enumerate() {
             let indice = i + 1;
             let fitas = fitas_da_chapa(projeto, &chapa.fitas, limite);
             let (dl1, dc1) = (fitas.descontada(Borda::L1), fitas.descontada(Borda::C1));
+            // A sobra do comprimento depende das fitas em L1/L2; a da largura, das em C1/C2.
+            let sobra_comprimento = modo.aplicar(sobra, fitas.l1.is_some() || fitas.l2.is_some());
+            let sobra_largura = modo.aplicar(sobra, fitas.c1.is_some() || fitas.c2.is_some());
             let peca = PecaFabricacao {
                 numero: numero_da_peca(ambiente.ordem, movel.numero, indice),
                 chapa: id_chapa,
@@ -290,13 +296,13 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                     chapa.comprimento,
                     dl1,
                     fitas.descontada(Borda::L2),
-                    sobra,
+                    sobra_comprimento,
                 ),
                 largura_corte: medida_de_corte(
                     chapa.largura,
                     dc1,
                     fitas.descontada(Borda::C2),
-                    sobra,
+                    sobra_largura,
                 ),
                 fitas,
                 veio: chapa.veio,
@@ -489,6 +495,54 @@ mod testes {
         let peca = &pecas_do_projeto(&c.projeto, &p)[0];
         assert_eq!(peca.comprimento_corte, mm(700.0 - 0.9 + 2.0));
         assert_eq!(peca.largura_corte, mm(500.0 - 0.9 + 2.0));
+    }
+
+    #[test]
+    fn sobra_so_nas_dimensoes_com_fita() {
+        use crate::perfil::SobraEm;
+        let medidas = |fitas: fn(&Cena) -> Fitas, modo: SobraEm| {
+            let mut c = cena();
+            let f = fitas(&c);
+            let chapa = c.chapa(1, 700.0, 500.0, 18.0, f);
+            c.inserir(chapa);
+            let mut p = perfil();
+            p.medidas.sobra_esquadrejar = mm(2.0);
+            p.medidas.sobra_em = modo;
+            let peca = pecas_do_projeto(&c.projeto, &p).remove(0);
+            (peca.comprimento_corte, peca.largura_corte)
+        };
+        let (sempre, so_fita) = (SobraEm::Sempre, SobraEm::SoBordasComFita);
+        // Padrão (sempre): sem fita, 700 x 500 mais 2 em cada dimensão.
+        assert_eq!(perfil().medidas.sobra_em, SobraEm::Sempre);
+        let sem_fita: fn(&Cena) -> Fitas = |_| Fitas::default();
+        assert_eq!(medidas(sem_fita, sempre), (mm(702.0), mm(502.0)));
+        assert_eq!(medidas(sem_fita, so_fita), (mm(700.0), mm(500.0)));
+        // Fita de 1 mm só em C1: desconta 1 na largura e só a largura recebe a sobra.
+        let so_c1: fn(&Cena) -> Fitas = |c| Fitas {
+            c1: Some(c.fita1),
+            ..Fitas::default()
+        };
+        assert_eq!(medidas(so_c1, sempre), (mm(702.0), mm(501.0)));
+        assert_eq!(medidas(so_c1, so_fita), (mm(700.0), mm(501.0)));
+        // Fita só em L2: só o comprimento recebe a sobra.
+        let so_l2: fn(&Cena) -> Fitas = |c| Fitas {
+            l2: Some(c.fita1),
+            ..Fitas::default()
+        };
+        assert_eq!(medidas(so_l2, so_fita), (mm(701.0), mm(500.0)));
+        // A sobra é por dimensão: fita nas duas bordas do lado não soma duas vezes.
+        let l1_l2: fn(&Cena) -> Fitas = |c| Fitas {
+            l1: Some(c.fita1),
+            l2: Some(c.fita1),
+            ..Fitas::default()
+        };
+        assert_eq!(medidas(l1_l2, so_fita), (mm(700.0 - 2.0 + 2.0), mm(500.0)));
+        // Fita que não desconta (0,45 mm) ainda conta como borda com fita.
+        let c2_fina: fn(&Cena) -> Fitas = |c| Fitas {
+            c2: Some(c.fita045),
+            ..Fitas::default()
+        };
+        assert_eq!(medidas(c2_fina, so_fita), (mm(700.0), mm(502.0)));
     }
 
     #[test]

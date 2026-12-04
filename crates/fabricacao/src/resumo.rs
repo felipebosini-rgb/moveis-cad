@@ -3,7 +3,8 @@
 //! Texto UTF-8 sem BOM, fim de linha LF. Nada vem do relógio nem do ambiente: a data entra
 //! como parâmetro, então mesmo projeto + mesmo perfil + mesma data = mesmos bytes.
 //!
-//! Conteúdo, nesta ordem: obra, data, perfil (nome e versão do formato), versão do motor de
+//! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
+//! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
 //! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, saídas
 //! bloqueadas e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
 //! não entra na lista (um arquivo não consegue conter o próprio hash).
@@ -47,6 +48,12 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
+/// SHA-256 (hexadecimal minúsculo) do JSON do perfil ([`Perfil::para_json`]): com ele se
+/// reproduz a exportação com o mesmo perfil, mesmo que o nome tenha sido reaproveitado.
+pub fn sha256_do_perfil(perfil: &Perfil) -> String {
+    sha256_hex(perfil.para_json().as_bytes())
+}
+
 fn nomes_das_saidas(s: Saidas) -> String {
     let mut nomes = Vec::new();
     for (ativa, nome) in [
@@ -88,6 +95,7 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
         "Perfil: {} (formato versão {})",
         d.perfil.identificacao.nome, d.perfil.versao_formato
     );
+    let _ = writeln!(t, "SHA-256 do perfil: {}", sha256_do_perfil(d.perfil));
     let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
     let _ = writeln!(t);
     let _ = writeln!(t, "Contagens");
@@ -179,5 +187,43 @@ mod testes {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn resumo_traz_o_sha256_do_json_do_perfil() {
+        use crate::perfil::perfis_de_fabrica;
+        let arquivos = BTreeMap::new();
+        let escrever = |perfil: &Perfil| {
+            let d = DadosDoResumo {
+                obra: "Obra",
+                perfil,
+                data: "2026-12-04",
+                pecas: 0,
+                linhas_lista: None,
+                linhas_orcamento: None,
+                ferragens_linhas: 0,
+                ferragens_unidades: 0,
+                verificacoes: &[],
+                arquivos: &arquivos,
+            };
+            String::from_utf8(escrever_resumo(&d)).unwrap()
+        };
+        let mut perfil = perfis_de_fabrica().remove(0);
+        let esperado = format!(
+            "SHA-256 do perfil: {}\n",
+            sha256_hex(perfil.para_json().as_bytes())
+        );
+        let texto = escrever(&perfil);
+        assert!(texto.contains(&esperado), "{texto}");
+        assert_eq!(sha256_do_perfil(&perfil).len(), 64);
+        // Fica logo depois da linha do perfil.
+        let linhas: Vec<&str> = texto.lines().collect();
+        assert!(linhas[3].starts_with("Perfil: "), "{linhas:?}");
+        assert!(linhas[4].starts_with("SHA-256 do perfil: "), "{linhas:?}");
+        // Mudar qualquer campo do perfil muda o hash.
+        let antes = sha256_do_perfil(&perfil);
+        perfil.medidas.casas_decimais = 2;
+        assert_ne!(sha256_do_perfil(&perfil), antes);
+        assert_ne!(escrever(&perfil), texto);
     }
 }

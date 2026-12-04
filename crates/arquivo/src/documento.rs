@@ -567,6 +567,14 @@ pub struct Documento {
     pub(crate) erro_apos_trocar: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Só nos testes: todo documento criado nesta thread já nasce com `falhar_diario`, para
+    /// exercitar a falha na criação do arquivo de recuperação dentro de [`Documento::novo`].
+    pub(crate) static FALHAR_DIARIO_AO_CRIAR: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 impl Documento {
     fn vazio(cfg: Configuracao, id_projeto: Uuid, criado_em: DataHora) -> Self {
         Documento {
@@ -593,7 +601,7 @@ impl Documento {
             #[cfg(test)]
             gancho: None,
             #[cfg(test)]
-            falhar_diario: false,
+            falhar_diario: FALHAR_DIARIO_AO_CRIAR.with(std::cell::Cell::get),
             #[cfg(test)]
             erro_apos_trocar: false,
         }
@@ -629,7 +637,12 @@ impl Documento {
             base: projeto.clone(),
             bloqueio,
         });
-        doc.recriar_diario(Guardar::Nao)?;
+        // Se o arquivo de recuperação não pôde ser criado, não fica nada para trás: o arquivo
+        // de vida (já bloqueado) é apagado junto.
+        if let Err(e) = doc.recriar_diario(Guardar::Nao) {
+            doc.largar();
+            return Err(e);
+        }
         Ok(doc)
     }
 

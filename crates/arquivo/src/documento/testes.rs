@@ -544,3 +544,27 @@ fn posse_do_diario_confere_a_trava_mesmo_quando_o_diario_e_nosso() {
     );
     assert_eq!(doc.posse_do_diario(&rec).unwrap(), Posse::SemDireito);
 }
+
+/// Achado 17: se a recuperação de um projeto novo não pôde ser criada, o arquivo de vida já
+/// bloqueado não fica órfão na pasta.
+#[test]
+fn projeto_novo_que_falha_ao_criar_a_recuperacao_nao_deixa_arquivo_de_vida() {
+    let rec = pasta();
+    let mut c = cfg();
+    c.pasta_recuperacao = Some(rec.0.clone());
+    FALHAR_DIARIO_AO_CRIAR.with(|f| f.set(true));
+    let r = Documento::novo(&Projeto::novo("Novo"), c.clone());
+    FALHAR_DIARIO_AO_CRIAR.with(|f| f.set(false));
+    assert!(matches!(r, Err(Erro::Io { .. })), "{:?}", r.err());
+    let pasta_sem_arquivo = c.pasta_de_recuperacao_sem_arquivo();
+    let restos: Vec<String> = fs::read_dir(&pasta_sem_arquivo)
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(restos.is_empty(), "{restos:?}");
+    // E logo em seguida um projeto novo funciona normalmente.
+    let ok = Documento::novo(&Projeto::novo("Novo"), c).unwrap();
+    drop(ok);
+}

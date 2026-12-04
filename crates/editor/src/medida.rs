@@ -5,7 +5,7 @@
 //! decimal (`1,2m`, `1.2m`, `0.5`, `12.5`). O valor precisa ser positivo e finito.
 //!
 //! **Ambiguidade do ponto.** Em português do Brasil o ponto também é separador de milhar, e
-//! `1.200` pode ser 1200 ou 1,2. O padrão de milhar `\d{1,3}(\.\d{3})+`, **sem unidade ou
+//! `1.200` pode ser 1200 ou 1,2. O padrão de milhar `[+-]?\d{1,3}(\.\d{3})+`, **sem unidade ou
 //! com `mm`** (`1.200`, `2.750`, `1.200mm`), é **recusado** ([`ErroMedida::Ambigua`]) em vez de
 //! adivinhado: um erro silencioso de 1000 vezes é pior que pedir de novo. Com `cm` ou `m` (ou
 //! com vírgula) o ponto continua decimal.
@@ -85,8 +85,10 @@ pub fn ler_medida(texto: &str) -> Result<f64, ErroMedida> {
     Ok(mm)
 }
 
-/// Se o texto tem a forma `\d{1,3}(\.\d{3})+` (ponto como separador de milhar).
+/// Se o texto tem a forma `[+-]?\d{1,3}(\.\d{3})+` (ponto como separador de milhar). O sinal
+/// não conta para o padrão: `+1.200` e `-1.200` são tão ambíguos quanto `1.200`.
 fn e_padrao_de_milhar(numero: &str) -> bool {
+    let numero = numero.strip_prefix(['+', '-']).unwrap_or(numero);
     let mut grupos = numero.split('.');
     let primeiro = grupos.next().unwrap_or("");
     let ok_primeiro =
@@ -145,6 +147,10 @@ mod testes {
             "12.345",
             "123.456",
             "1.234.567",
+            "+1.200",
+            "-1.200",
+            "+1.200mm",
+            "-1.234.567 mm",
         ] {
             assert_eq!(ler_medida(t), Err(ErroMedida::Ambigua), "{t}");
         }
@@ -171,6 +177,8 @@ mod testes {
         );
         assert_eq!(ler_medida("2.750cm"), Ok(27.5));
         assert_eq!(ler_medida("1,200"), Ok(1.2));
+        assert_eq!(ler_medida("+1.2000"), Ok(1.2));
+        assert_eq!(ler_medida("+1.200m"), Ok(1200.0));
     }
 
     #[test]

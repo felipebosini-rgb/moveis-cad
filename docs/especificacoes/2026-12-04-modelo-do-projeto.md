@@ -35,6 +35,23 @@ Decisões técnicas da direção do projeto (podem ser revertidas pelo Felipe):
 - **O modelo já reserva lugar para o que SketchUp e Promob têm:** etiquetas e camadas, grupos, cenas com câmera salva,
   objetos de malha e, depois, sólidos livres e peças curvas.
 
+## Produto para várias empresas
+
+O programa será vendido a várias marcenarias, com fornecedores de corte e máquinas CNC diferentes (premissa do Felipe,
+4 de dezembro de 2026). O modelo não muda de forma, e três pontos ficam explícitos:
+
+- **O projeto é neutro.** Chapa e usinagem descrevem a peça (medida, face, posição, diâmetro, profundidade), nunca o
+  comando de uma máquina ou o arquivo de um fornecedor.
+- **Perfil de fabricação por empresa.** Cada empresa configura um ou mais perfis de saída (fornecedor ou máquina):
+  formato do arquivo, nomes das camadas do DXF, colunas da lista de corte, ferramentas disponíveis e limites da
+  máquina. O perfil mora na configuração da empresa, junto do catálogo, e o projeto só registra qual perfil foi usado
+  em cada envio.
+- **Nenhuma integração é obrigatória.** O Marcenaria App é uma das saídas de orçamento. O projeto guarda referências
+  externas genéricas (sistema e código), em vez de um campo próprio do Marcenaria App, e a lista de corte sai em
+  arquivo aberto para quem usa outro sistema.
+
+Os perfis em si, e quais formatos entram primeiro, são assunto da etapa de fabricação e orçamento.
+
 ## Estrutura do modelo
 
 Cada objeto tem um identificador que nunca muda e mora numa tabela do seu tipo. Um objeto aponta para outro pelo
@@ -42,7 +59,7 @@ identificador, nunca por posição na lista. É isso que permite desfazer, salva
 
 | Objeto | O que guarda | Pertence a |
 | --- | --- | --- |
-| Projeto | Nome, cliente, código do projeto no Marcenaria App, versão do formato | Raiz |
+| Projeto | Nome, cliente, referências externas (sistema e código, por exemplo o Marcenaria App), versão do formato | Raiz |
 | Ambiente | Nome (etiqueta do orçamento), pé-direito, ordem de exibição | Projeto |
 | Parede | Eixo (dois pontos na planta), espessura, altura, lado de referência | Ambiente |
 | Abertura | Tipo (porta, janela, vão), posição ao longo da parede, largura, altura, peitoril, sentido de abertura | Parede |

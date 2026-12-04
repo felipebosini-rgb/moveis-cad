@@ -150,6 +150,9 @@ Decisões tomadas ao implementar, para quem for mexer depois:
 - **Miniatura.** `Renderizador::desenhar_miniatura(projeto, largura, altura)` usa câmera
   paralela isométrica enquadrando os vértices da cena, e devolve ao renderizador a cena e os
   alvos do quadro anterior (textura de cor, imagem de id e tamanho): logo depois da miniatura,
-  `tamanho()` e `ler_id_em` valem para o último quadro da janela. Imagens de comparação: `docs/imagens/maquete-*.png` e `miniatura-cozinha.png`,
-  geradas pelo teste `imagens_de_comparacao_da_cozinha_de_exemplo` (com
-  `AXIORDOS_GRAVAR_IMAGENS_DOCS=1`; os arquivos em `docs/imagens/` foram recomprimidos).
+  `tamanho()` e `ler_id_em` valem para o último quadro da janela. Imagens de comparação:
+  `docs/imagens/maquete-*.png` e `miniatura-cozinha.png`, geradas pelo teste
+  `imagens_de_comparacao_da_cozinha_de_exemplo` (em `crates/editor/tests/imagens_maquete.rs`,
+  porque o projeto de exemplo é do `editor`; assim o `vista3d` não precisa depender dele nem
+  nos testes). Com `AXIORDOS_GRAVAR_IMAGENS_DOCS=1` o teste também grava em `docs/imagens/`;
+  os arquivos de lá foram recomprimidos sem perda (paleta de cores).

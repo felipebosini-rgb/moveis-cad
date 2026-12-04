@@ -48,4 +48,4 @@ jobs:
             target
           key: gpu-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Testes de GPU (falta de adaptador é falha)
-        run: AXIORDOS_EXIGIR_GPU=1 cargo test -p vista3d
+        run: AXIORDOS_EXIGIR_GPU=1 cargo test -p vista3d -p editor

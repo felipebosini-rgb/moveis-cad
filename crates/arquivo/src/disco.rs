@@ -36,7 +36,7 @@ impl<'a> Espera<'a> {
 
     /// As esperas entre as tentativas: 100 ms, 200, 400, 800, 1 s, 1 s... cortadas para a
     /// soma não passar do orçamento. Orçamento zero: nenhuma nova tentativa.
-    fn esperas(&self) -> impl Iterator<Item = Duration> + use<> {
+    pub(crate) fn esperas(&self) -> impl Iterator<Item = Duration> + use<> {
         let mut restante = self.orcamento;
         let mut proxima = PRIMEIRA_ESPERA;
         std::iter::from_fn(move || {

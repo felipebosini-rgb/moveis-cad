@@ -61,6 +61,17 @@
 //! `.trava` ausente por esse instante, a conferência tenta de novo algumas vezes antes de
 //! declarar a trava perdida.
 //!
+//! **`rename` não é "por caminho" no Windows.** O sistema abre o arquivo de origem e troca o nome
+//! pelo descritor. Duas sessões que abrem o `.trava` quase juntas seguram o mesmo arquivo, e as
+//! duas trocas dão certo: a segunda leva o arquivo que a primeira já tinha renomeado. A
+//! primeira, ao reler o seu `.antiga`, acha **nada** (e, nesse instante, o `.trava` pode nem
+//! existir): isso é "outra sessão chegou antes", não erro de disco. Toda leitura que dá "não
+//! achado" (o `rename`, o `.antiga`, o `.trava`) vale como disputa perdida ou em andamento: o
+//! `.trava` é reexaminado algumas vezes (e o vencedor é sempre o `create_new`), e o resultado
+//! é "travado" com o dono de agora ou [`Erro::TravaMudou`]. O laço do `rename` também reconfere
+//! o `id_sessao` do `.trava` antes de cada nova tentativa: repetir às cegas levaria a trava de
+//! quem acabou de vencer.
+//!
 //! # Sinal de vida
 //!
 //! O dono renova o sinal de vida a cada minuto **sem trocar o arquivo**: abre o `.trava`
@@ -95,9 +106,10 @@ use crate::erro::{Erro, Operacao};
 /// concluir que o dono vive, e quanto espera entre elas.
 const REPETICOES_DO_TESTE_DE_VIDA: u32 = 2;
 const ESPERA_DO_TESTE_DE_VIDA: Duration = Duration::from_millis(25);
-/// Conferências da trava que não acham o `.trava` esperam estas vezes (e por este tempo) antes
-/// de declarar a trava perdida (ver "Janela que resta" no módulo).
-const REPETICOES_DA_CONFERENCIA: u32 = 2;
+/// Quem lê o `.trava` e o acha ausente, vazio ou ilegível (a sessão que o devolve ou o cria
+/// leva alguns milissegundos entre `create_new` e o fim da escrita) espera estas vezes, por este
+/// tempo cada, antes de decidir (ver "Janela que resta" no módulo).
+const REPETICOES_DA_CONFERENCIA: u32 = 3;
 const ESPERA_DA_CONFERENCIA: Duration = Duration::from_millis(50);
 
 /// O conteúdo do arquivo de trava.
@@ -416,23 +428,15 @@ impl Trava {
     }
 
     /// Confere, relendo do disco, que a trava ainda é desta sessão. Um `.trava` que não é
-    /// achado é procurado de novo algumas vezes (a devolução de uma trava tomada por engano
-    /// leva alguns milissegundos: ver o módulo) antes de se declarar a trava perdida.
+    /// achado, ou que está vazio ou ilegível, é lido de novo algumas vezes (a devolução de uma
+    /// trava tomada por engano leva alguns milissegundos: ver o módulo) antes de se declarar a
+    /// trava perdida. O `id_sessao` de outra sessão vale na hora.
     pub(crate) fn conferir(&self) -> Result<(), Erro> {
-        let mut tentativa = 0;
-        loop {
-            match ler_dados(&self.caminho, self.espera()) {
-                Ok(Some(d)) if d.id_sessao == self.dados.id_sessao => return Ok(()),
-                Ok(dono) => return Err(Erro::TravaPerdida { dono }),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if tentativa >= REPETICOES_DA_CONFERENCIA {
-                        return Err(Erro::TravaPerdida { dono: None });
-                    }
-                    tentativa += 1;
-                    self.relogio.dormir(ESPERA_DA_CONFERENCIA);
-                }
-                Err(e) => return Err(Erro::io(Operacao::Ler, &self.caminho, e)),
-            }
+        match ler_dados_firme(&self.caminho, self.espera()) {
+            Ok(Some(d)) if d.id_sessao == self.dados.id_sessao => Ok(()),
+            Ok(dono) => Err(Erro::TravaPerdida { dono }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Erro::TravaPerdida { dono: None }),
+            Err(e) => Err(Erro::io(Operacao::Ler, &self.caminho, e)),
         }
     }
 
@@ -442,29 +446,25 @@ impl Trava {
     /// [`Erro::TravaPerdida`] se o `.trava` sumiu ou é de outra sessão.
     pub(crate) fn renovar(&mut self) -> Result<(), Erro> {
         let espera = self.espera();
-        let aberto = disco::com_tentativas(espera, || {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.caminho)
-        });
-        let mut arquivo = match aberto {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        // `.trava` ausente, vazio ou ilegível por um instante (a devolução de uma trava tomada
+        // por engano) tem as mesmas poucas novas tentativas da conferência.
+        let mut tentativa = 0;
+        let arquivo = loop {
+            match self.abrir_e_ler() {
+                Ok((arquivo, bytes)) => match serde_json::from_slice::<DadosTrava>(&bytes) {
+                    Ok(d) if d.id_sessao == self.dados.id_sessao => break arquivo,
+                    Ok(d) => return Err(Erro::TravaPerdida { dono: Some(d) }),
+                    Err(_) => {}
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Erro::io(Operacao::Ler, &self.caminho, e)),
+            }
+            if tentativa >= REPETICOES_DA_CONFERENCIA {
                 return Err(Erro::TravaPerdida { dono: None });
             }
-            Err(e) => return Err(Erro::io(Operacao::Ler, &self.caminho, e)),
+            tentativa += 1;
+            self.relogio.dormir(ESPERA_DA_CONFERENCIA);
         };
-        let mut bytes = Vec::new();
-        (&mut arquivo)
-            .take(1 << 20)
-            .read_to_end(&mut bytes)
-            .map_err(|e| Erro::io(Operacao::Ler, &self.caminho, e))?;
-        match serde_json::from_slice::<DadosTrava>(&bytes) {
-            Ok(d) if d.id_sessao == self.dados.id_sessao => {}
-            Ok(d) => return Err(Erro::TravaPerdida { dono: Some(d) }),
-            Err(_) => return Err(Erro::TravaPerdida { dono: None }),
-        }
         let hora =
             sonda_do_servidor(&self.caminho, espera).unwrap_or_else(|_| self.relogio.agora());
         arquivo
@@ -474,6 +474,19 @@ impl Trava {
         // Entre a leitura e a atualização outra sessão pode ter assumido: o descritor
         // seguiria o arquivo renomeado, e a renovação pareceria ter dado certo.
         self.conferir()
+    }
+
+    /// Abre o `.trava` com escrita (com novas tentativas para erro passageiro) e lê o conteúdo.
+    fn abrir_e_ler(&self) -> io::Result<(File, Vec<u8>)> {
+        let mut arquivo = disco::com_tentativas(self.espera(), || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.caminho)
+        })?;
+        let mut bytes = Vec::new();
+        (&mut arquivo).take(1 << 20).read_to_end(&mut bytes)?;
+        Ok((arquivo, bytes))
     }
 
     /// Marca a trava como perdida: apaga o arquivo de vida desta sessão (nada mais o cita) e
@@ -498,15 +511,47 @@ impl Trava {
         // nosso. Se o `.trava` não puder ser apagado, o arquivo de vida fica: sem bloqueio (o
         // processo termina) ele prova que o dono morreu, e a próxima abertura na mesma máquina
         // assume sozinha em vez de ficar sem prova alguma.
-        self.vida.apagar = match self.conferir() {
-            Ok(()) => disco::remover(self.espera(), &self.caminho).is_ok(),
+        self.vida.apagar = match self.apagar_se_ainda_for_nossa(&|c| fs::remove_file(c)) {
             // Perdida: nada mais cita o nosso arquivo de vida.
-            Err(Erro::TravaPerdida { .. }) => true,
-            // Erro passageiro ao conferir: não se sabe de quem é o `.trava`; nada é apagado.
-            Err(_) => false,
+            Saida::Apagada | Saida::Perdida => true,
+            // Erro ao conferir ou ao apagar: não se sabe de quem é o `.trava`, ou ele ficou.
+            Saida::Incerta => false,
         };
         self.vida.descartar();
     }
+
+    /// Apaga o `.trava` se ainda é desta sessão. O `id_sessao` é conferido **antes de cada
+    /// tentativa** de apagar: repetir a remoção às cegas, passado um erro passageiro, apagaria a
+    /// trava de quem assumiu nesse intervalo.
+    fn apagar_se_ainda_for_nossa(&self, remover: &dyn Fn(&Path) -> io::Result<()>) -> Saida {
+        let espera = self.espera();
+        let mut esperas = espera.esperas();
+        loop {
+            match self.conferir() {
+                Ok(()) => {}
+                Err(Erro::TravaPerdida { .. }) => return Saida::Perdida,
+                Err(_) => return Saida::Incerta,
+            }
+            match remover(&self.caminho) {
+                Ok(()) => return Saida::Apagada,
+                // Sumiu entre a conferência e a remoção: não há mais o que apagar.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Saida::Apagada,
+                Err(e) if disco::erro_passageiro(&e) => match esperas.next() {
+                    Some(duracao) => espera.relogio.dormir(duracao),
+                    None => return Saida::Incerta,
+                },
+                Err(_) => return Saida::Incerta,
+            }
+        }
+    }
+}
+
+/// O que sobrou da tentativa de soltar a trava.
+#[derive(Debug, PartialEq, Eq)]
+enum Saida {
+    Apagada,
+    Perdida,
+    Incerta,
 }
 
 impl Drop for Trava {
@@ -525,18 +570,81 @@ fn tomar(
     id_sessao: Uuid,
     cfg: &Configuracao,
 ) -> Result<Tomada, Erro> {
-    tomar_com_gancho(caminho, vida, esperado, id_sessao, cfg, &|| {})
+    tomar_com_ganchos(caminho, vida, esperado, id_sessao, cfg, &Ganchos::default())
 }
 
-/// [`tomar`], com `entre` chamado entre a conferência de quem está no lugar e o `rename` (os
-/// testes mexem na trava nesse ponto).
-fn tomar_com_gancho(
+/// A função de `rename` da trava (`de`, `para`).
+type FnRenomear<'a> = dyn Fn(&Path, &Path) -> io::Result<()> + 'a;
+
+/// Pontos em que os testes mexem na tomada (e a falha que injetam no `rename`).
+#[derive(Default)]
+struct Ganchos<'a> {
+    /// Entre a conferência de quem está no lugar e o `rename`.
+    antes_do_rename: Option<&'a dyn Fn()>,
+    /// Logo depois de um `rename` que deu certo, com o caminho do `.antiga`.
+    depois_do_rename: Option<&'a dyn Fn(&Path)>,
+    /// Depois de criar a nossa e antes de reler para confirmar.
+    depois_de_criar: Option<&'a dyn Fn()>,
+    /// Troca o `rename` do sistema.
+    renomear: Option<&'a FnRenomear<'a>>,
+}
+
+/// O que o laço do `rename` da trava concluiu.
+#[derive(Debug, PartialEq, Eq)]
+enum Renomeio {
+    /// A trava esperada saiu do lugar: está no `.antiga`.
+    Feito,
+    /// Não há `.trava` (outra sessão levou antes de nós, ou o dono largou agora).
+    Ausente,
+    /// O `.trava` já não é o esperado: não se mexe nele.
+    Mudou,
+}
+
+/// `rename` de `.trava` para `antiga` com novas tentativas **para erro passageiro**, num laço
+/// próprio: antes de cada nova tentativa relê o `id_sessao` do `.trava` e desiste se já não é o
+/// esperado. Repetir às cegas (como o laço genérico de [`disco`]) levaria, passado o instante, a
+/// trava de quem acabou de vencer.
+fn renomear_a_trava(
+    espera: Espera<'_>,
+    caminho: &Path,
+    antiga: &Path,
+    esperado: Option<Uuid>,
+    renomear: &FnRenomear<'_>,
+) -> Result<Renomeio, Erro> {
+    let mut esperas = espera.esperas();
+    loop {
+        match renomear(caminho, antiga) {
+            Ok(()) => return Ok(Renomeio::Feito),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Renomeio::Ausente),
+            Err(e) if disco::erro_passageiro(&e) => {
+                let Some(duracao) = esperas.next() else {
+                    return Err(Erro::io(Operacao::Renomear, caminho, e));
+                };
+                espera.relogio.dormir(duracao);
+                match ler_dados(caminho, espera) {
+                    Ok(dados) if dados.as_ref().map(|d| d.id_sessao) != esperado => {
+                        return Ok(Renomeio::Mudou);
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        return Ok(Renomeio::Ausente);
+                    }
+                    Err(e) => return Err(Erro::io(Operacao::Ler, caminho, e)),
+                }
+            }
+            Err(e) => return Err(Erro::io(Operacao::Renomear, caminho, e)),
+        }
+    }
+}
+
+/// [`tomar`], com os ganchos de teste.
+fn tomar_com_ganchos(
     caminho: &Path,
     vida: ArquivoDeVida,
     esperado: Option<Uuid>,
     id_sessao: Uuid,
     cfg: &Configuracao,
-    entre: &dyn Fn(),
+    ganchos: &Ganchos<'_>,
 ) -> Result<Tomada, Erro> {
     let espera = cfg.espera();
     // Só se renomeia a trava que se espera: se já é outra, não se mexe nela (e não se abre a
@@ -551,19 +659,31 @@ fn tomar_com_gancho(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(Erro::io(Operacao::Ler, caminho, e)),
     }
-    entre();
+    if let Some(gancho) = ganchos.antes_do_rename {
+        gancho();
+    }
     let antiga = com_sufixo(caminho, &format!(".{}.antiga", Uuid::new_v4().simple()));
-    let renomeada = match disco::renomear(espera, caminho, &antiga) {
-        Ok(()) => true,
+    let do_sistema = |de: &Path, para: &Path| fs::rename(de, para);
+    let renomear = ganchos.renomear.unwrap_or(&do_sistema);
+    let renomeada = match renomear_a_trava(espera, caminho, &antiga, esperado, renomear)? {
+        Renomeio::Feito => true,
         // Outra sessão levou antes de nós (ou o dono largou agora).
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(Erro::io(Operacao::Renomear, caminho, e)),
+        Renomeio::Ausente => false,
+        // Já é outra: nada saiu do lugar, nada a devolver.
+        Renomeio::Mudou => return perdeu(caminho, vida, cfg),
     };
     if renomeada {
+        if let Some(gancho) = ganchos.depois_do_rename {
+            gancho(&antiga);
+        }
         // O que saiu precisa ser o que esperávamos: entre a consulta e o `rename` outra
         // sessão pode ter assumido, e então levamos a trava nova dela. Devolve-se.
         let saiu = match ler_dados(&antiga, espera) {
             Ok(dados) => dados,
+            // O `rename` deu certo e o `.antiga` não existe: outra sessão levou o mesmo arquivo
+            // de novo (no Windows o `rename` troca o nome do arquivo aberto, e o nosso já tinha
+            // sido renomeado: ver o módulo). Ela o tem agora e decide; não há o que devolver.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return perdeu(caminho, vida, cfg),
             Err(e) => {
                 devolver(espera, &antiga, caminho)?;
                 return Err(Erro::io(Operacao::Ler, &antiga, e));
@@ -597,8 +717,13 @@ fn tomar_com_gancho(
     if renomeada {
         disco::remover_sem_erro(espera, &antiga);
     }
-    // Relê e confirma: se outra sessão sobrescreveu a nossa, perdemos.
-    match ler_dados(caminho, espera) {
+    if let Some(gancho) = ganchos.depois_de_criar {
+        gancho();
+    }
+    // Relê e confirma: se outra sessão sobrescreveu a nossa, perdemos. Uma sessão que levou a
+    // nossa por engano a devolve em instantes, então "ausente" e "vazio" são esperados algumas
+    // vezes antes de valer como perdido.
+    match ler_dados_firme(caminho, espera) {
         Ok(Some(d)) if d.id_sessao == id_sessao => {
             Ok(Tomada::Ganhou(Trava::nova(caminho, vida, dados, cfg)))
         }
@@ -609,10 +734,21 @@ fn tomar_com_gancho(
 }
 
 /// Perdemos a disputa: o nosso arquivo de vida some (nenhum `.trava` o cita) e o resultado traz
-/// os dados de quem ficou.
+/// os dados de quem ficou. O `.trava` pode estar ausente ou vazio por um instante (a sessão que
+/// venceu o cria; a que o devolve ainda escreve): examina-se algumas vezes antes de dizer que
+/// não há ninguém ou que não se sabe quem é.
 fn perdeu(caminho: &Path, vida: ArquivoDeVida, cfg: &Configuracao) -> Result<Tomada, Erro> {
     drop(vida);
-    Ok(Tomada::Perdeu(examinar(caminho, cfg)?))
+    let mut tentativa = 0;
+    loop {
+        let alheia = examinar(caminho, cfg)?;
+        let incompleta = alheia.as_ref().is_none_or(|a| a.dados.is_none());
+        if !incompleta || tentativa >= REPETICOES_DA_CONFERENCIA {
+            return Ok(Tomada::Perdeu(alheia));
+        }
+        tentativa += 1;
+        cfg.relogio.dormir(ESPERA_DA_CONFERENCIA);
+    }
 }
 
 /// O que aconteceu ao devolver uma trava tirada do lugar.
@@ -621,14 +757,19 @@ enum Devolucao {
     Devolvida,
     /// Outra sessão já criou o `.trava` dela: a devolvida seria sobrescrita, então se descarta.
     Ocupado,
+    /// O arquivo renomeado já não existe (outra sessão o levou de novo): não há o que devolver.
+    Sumida,
 }
 
 /// Devolve ao `.trava` a trava renomeada para `antiga`: `create_new` com o conteúdo, que só
 /// vale se `.trava` não existir (nunca sobrescreve). O arquivo renomeado só é apagado se a
 /// devolução termina; com erro ele fica, e o erro é do chamador.
 fn devolver(espera: Espera<'_>, antiga: &Path, caminho: &Path) -> Result<Devolucao, Erro> {
-    let bytes = disco::com_tentativas(espera, || fs::read(antiga))
-        .map_err(|e| Erro::io(Operacao::Ler, antiga, e))?;
+    let bytes = match disco::com_tentativas(espera, || fs::read(antiga)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Devolucao::Sumida),
+        Err(e) => return Err(Erro::io(Operacao::Ler, antiga, e)),
+    };
     let mut arquivo = match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -659,6 +800,19 @@ fn criar_arquivo(
     id_sessao: Uuid,
     cfg: &Configuracao,
 ) -> Result<Option<DadosTrava>, Erro> {
+    criar_arquivo_com(caminho, id_sessao, cfg, &escrever_arquivo)
+}
+
+/// [`criar_arquivo`], com a escrita trocável (os testes injetam a falha). Quando `escrever`
+/// falha, **nada é apagado aqui**: o `.trava` pode ser de outra sessão (um erro como acesso
+/// negado ou exclusão pendente não quer dizer que o arquivo é nosso). Quem cria o arquivo e
+/// falha ao escrever, [`escrever_arquivo`], apaga o que ele mesmo criou.
+fn criar_arquivo_com(
+    caminho: &Path,
+    id_sessao: Uuid,
+    cfg: &Configuracao,
+    escrever: &dyn Fn(&Path, &DadosTrava) -> io::Result<()>,
+) -> Result<Option<DadosTrava>, Erro> {
     let dados = DadosTrava {
         usuario: cfg.identidade.usuario.clone(),
         maquina: cfg.identidade.maquina.clone(),
@@ -666,14 +820,10 @@ fn criar_arquivo(
         id_sessao,
         aberto_em: DataHora::de_system_time(cfg.relogio.agora()),
     };
-    match escrever_arquivo(caminho, &dados) {
+    match escrever(caminho, &dados) {
         Ok(()) => Ok(Some(dados)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-        Err(e) => {
-            // O arquivo pode ter ficado pela metade: era nosso (o `create_new` deu certo).
-            disco::remover_sem_erro(cfg.espera(), caminho);
-            Err(Erro::io(Operacao::Criar, caminho, e))
-        }
+        Err(e) => Err(Erro::io(Operacao::Criar, caminho, e)),
     }
 }
 
@@ -836,6 +986,26 @@ fn ler_dados(caminho: &Path, espera: Espera<'_>) -> io::Result<Option<DadosTrava
         Ok(bytes)
     })?;
     Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// [`ler_dados`] para quem decide algo pelo resultado: se o `.trava` não existe (`NotFound`) ou
+/// está vazio ou ilegível (`Ok(None)`), tenta de novo algumas vezes, curtas. Os dois são
+/// instantâneos normais de uma devolução (`create_new` e só depois o conteúdo) e de uma
+/// disputa que está se resolvendo. Esgotadas as tentativas, devolve o último resultado.
+fn ler_dados_firme(caminho: &Path, espera: Espera<'_>) -> io::Result<Option<DadosTrava>> {
+    let mut tentativa = 0;
+    loop {
+        let lido = ler_dados(caminho, espera);
+        let passageiro = match &lido {
+            Ok(dados) => dados.is_none(),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        if !passageiro || tentativa >= REPETICOES_DA_CONFERENCIA {
+            return lido;
+        }
+        tentativa += 1;
+        espera.relogio.dormir(ESPERA_DA_CONFERENCIA);
+    }
 }
 
 /// Os dados e a data de modificação de `.trava`; `None` se o arquivo não existe.
@@ -1166,13 +1336,16 @@ mod testes {
             fs::remove_file(&t2).unwrap();
             escrever(&t2, &dados(2));
         };
-        let Tomada::Perdeu(Some(alheia)) = tomar_com_gancho(
+        let Tomada::Perdeu(Some(alheia)) = tomar_com_ganchos(
             &trava,
             vida,
             Some(Uuid::from_u128(1)),
             Uuid::from_u128(9),
             &c,
-            &trocar,
+            &Ganchos {
+                antes_do_rename: Some(&trocar),
+                ..Ganchos::default()
+            },
         )
         .unwrap() else {
             panic!("deveria perder")
@@ -1219,6 +1392,508 @@ mod testes {
             antiga.exists(),
             "o arquivo levado fica de sobra, nunca é perdido"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ------------------------------------------------------------------
+    // Disputa pela tomada: as ordens que só acontecem no Windows (o `rename` troca o
+    // arquivo aberto, e não o caminho), simuladas aqui com ganchos.
+    // ------------------------------------------------------------------
+
+    use std::fmt;
+    use std::sync::Mutex;
+
+    /// Relógio que não dorme: só conta as esperas e, na primeira, roda uma ação (a "outra
+    /// sessão" que age enquanto esperamos).
+    #[derive(Default)]
+    struct RelogioDoTeste {
+        esperas: Mutex<u32>,
+        na_primeira: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl fmt::Debug for RelogioDoTeste {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("RelogioDoTeste")
+        }
+    }
+
+    impl RelogioDoTeste {
+        fn com_acao_na_primeira_espera(acao: impl FnOnce() + Send + 'static) -> Arc<Self> {
+            let r = RelogioDoTeste::default();
+            *r.na_primeira.lock().unwrap() = Some(Box::new(acao));
+            Arc::new(r)
+        }
+        fn esperas(&self) -> u32 {
+            *self.esperas.lock().unwrap()
+        }
+    }
+
+    impl Relogio for RelogioDoTeste {
+        fn agora(&self) -> SystemTime {
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_391_910)
+        }
+        fn dormir(&self, _: Duration) {
+            *self.esperas.lock().unwrap() += 1;
+            let acao = self.na_primeira.lock().unwrap().take();
+            if let Some(acao) = acao {
+                acao();
+            }
+        }
+    }
+
+    fn cfg_com(relogio: Arc<RelogioDoTeste>) -> Configuracao {
+        let mut c = cfg();
+        c.relogio = relogio;
+        c
+    }
+
+    fn id_no_disco(trava: &Path) -> Option<Uuid> {
+        serde_json::from_slice::<DadosTrava>(&fs::read(trava).ok()?)
+            .ok()
+            .map(|d| d.id_sessao)
+    }
+
+    /// Descrição de um resultado de tomada para as mensagens dos testes.
+    fn descrever(t: &Tomada) -> String {
+        match t {
+            Tomada::Ganhou(_) => "ganhou".to_owned(),
+            Tomada::Perdeu(a) => format!("perdeu {:?}", a.as_ref().map(|a| &a.dados)),
+        }
+    }
+
+    /// Tomada da trava `dados(1)` por `Uuid(9)` com os ganchos dados.
+    fn tomar_de_1(dir: &Path, c: &Configuracao, ganchos: &Ganchos<'_>) -> Result<Tomada, Erro> {
+        let trava = dir.join("obra.axarq.trava");
+        let (vida, _) = ArquivoDeVida::criar(&trava, Uuid::from_u128(9), c).unwrap();
+        tomar_com_ganchos(
+            &trava,
+            vida,
+            Some(Uuid::from_u128(1)),
+            Uuid::from_u128(9),
+            c,
+            ganchos,
+        )
+    }
+
+    fn pasta_com_trava_de_1() -> (PathBuf, PathBuf) {
+        let dir = pasta();
+        let trava = dir.join("obra.axarq.trava");
+        escrever(&trava, &dados(1));
+        (dir, trava)
+    }
+
+    #[test]
+    fn rename_que_deu_certo_e_antiga_levada_por_outra_sessao_e_disputa_perdida() {
+        // Windows: duas sessões abriram o mesmo `.trava`; a outra renomeou o arquivo (já
+        // renomeado por nós) de novo. O `.antiga` nosso não existe, e o `.trava` ainda não foi
+        // criado pela vencedora. Nada de `Erro::Io`: perdemos, e ninguém está no lugar ainda.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let relogio = Arc::new(RelogioDoTeste::default());
+        let c = cfg_com(relogio.clone());
+        let levar = |antiga: &Path| fs::rename(antiga, antiga.with_extension("da-outra")).unwrap();
+        let r = tomar_de_1(
+            &dir,
+            &c,
+            &Ganchos {
+                depois_do_rename: Some(&levar),
+                ..Ganchos::default()
+            },
+        )
+        .expect("disputa perdida não é erro de disco");
+        assert!(matches!(r, Tomada::Perdeu(None)), "{}", descrever(&r));
+        assert!(relogio.esperas() > 0, "reexaminou o `.trava` algumas vezes");
+        assert!(!trava.exists());
+        assert!(
+            !nomes(&dir).iter().any(|n| n.contains(".viva.")),
+            "o nosso arquivo de vida sumiu: {:?}",
+            nomes(&dir)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn antiga_levada_e_vencedora_cria_o_trava_durante_o_reexame_devolve_travado() {
+        let (dir, trava) = pasta_com_trava_de_1();
+        let da_vencedora = trava.clone();
+        let relogio = RelogioDoTeste::com_acao_na_primeira_espera(move || {
+            escrever_arquivo(&da_vencedora, &dados(7)).unwrap();
+        });
+        let c = cfg_com(relogio);
+        let levar = |antiga: &Path| fs::remove_file(antiga).unwrap();
+        let Tomada::Perdeu(Some(alheia)) = tomar_de_1(
+            &dir,
+            &c,
+            &Ganchos {
+                depois_do_rename: Some(&levar),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap() else {
+            panic!("deveria perder, com os dados de quem venceu")
+        };
+        assert_eq!(alheia.dados, Some(dados(7)));
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(7)));
+        assert_eq!(nomes(&dir), ["obra.axarq.trava"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn devolver_com_o_antiga_sumido_nao_e_erro() {
+        let dir = pasta();
+        let relogio = crate::RelogioSistema;
+        let espera = Espera::nova(&relogio, Duration::from_secs(3));
+        let r = devolver(
+            espera,
+            &dir.join("obra.axarq.trava.0123.antiga"),
+            &dir.join("obra.axarq.trava"),
+        );
+        assert_eq!(r.unwrap(), Devolucao::Sumida);
+        assert!(nomes(&dir).is_empty(), "nada foi criado");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trava_que_some_antes_do_rename_deixa_criar_a_nossa() {
+        // O dono largou (ou outra sessão levou o `.trava`): nada a tirar do lugar, e a nossa
+        // se cria.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let sumir = || fs::remove_file(dir.join("obra.axarq.trava")).unwrap();
+        let r = tomar_de_1(
+            &dir,
+            &cfg(),
+            &Ganchos {
+                antes_do_rename: Some(&sumir),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(r, Tomada::Ganhou(_)), "{}", descrever(&r));
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(9)));
+        drop(r);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn confirmacao_espera_a_devolucao_de_quem_levou_a_nossa_por_engano() {
+        // Depois de criar a nossa, outra sessão a leva por engano (o `rename` dela chegou
+        // tarde) e a devolve em instantes: o `.trava` some, depois volta com o nosso conteúdo.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let guardada = dir.join("levada");
+        let (t, g) = (trava.clone(), guardada.clone());
+        let relogio = RelogioDoTeste::com_acao_na_primeira_espera(move || {
+            fs::rename(&g, &t).unwrap();
+        });
+        let c = cfg_com(relogio);
+        let levar = || fs::rename(dir.join("obra.axarq.trava"), &guardada).unwrap();
+        let r = tomar_de_1(
+            &dir,
+            &c,
+            &Ganchos {
+                depois_de_criar: Some(&levar),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(r, Tomada::Ganhou(_)), "{}", descrever(&r));
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(9)));
+        drop(r);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn confirmacao_com_o_trava_de_outra_sessao_perde() {
+        let (dir, _) = pasta_com_trava_de_1();
+        let sobrescrever = || {
+            fs::remove_file(dir.join("obra.axarq.trava")).unwrap();
+            escrever(&dir.join("obra.axarq.trava"), &dados(7));
+        };
+        let Tomada::Perdeu(Some(alheia)) = tomar_de_1(
+            &dir,
+            &cfg(),
+            &Ganchos {
+                depois_de_criar: Some(&sobrescrever),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap() else {
+            panic!("deveria perder")
+        };
+        assert_eq!(alheia.dados, Some(dados(7)));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn negado() -> io::Error {
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    }
+
+    #[test]
+    fn rename_repetido_reconfere_quem_esta_no_trava_e_desiste_se_mudou() {
+        // O `rename` falha por um instante (antivírus, indexador) e, nesse intervalo, outra
+        // sessão assume. Repetir às cegas levaria a trava dela: a repetição não acontece.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let chamadas = Mutex::new(0);
+        let t = trava.clone();
+        let falha_e_troca = move |_: &Path, _: &Path| {
+            *chamadas.lock().unwrap() += 1;
+            assert_eq!(*chamadas.lock().unwrap(), 1, "não deveria repetir");
+            fs::remove_file(&t).unwrap();
+            escrever(&t, &dados(2));
+            Err(negado())
+        };
+        let r = tomar_de_1(
+            &dir,
+            &cfg_com(Arc::new(RelogioDoTeste::default())),
+            &Ganchos {
+                renomear: Some(&falha_e_troca),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap();
+        let Tomada::Perdeu(Some(alheia)) = &r else {
+            panic!("deveria perder: {}", descrever(&r))
+        };
+        assert_eq!(alheia.dados, Some(dados(2)));
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(2)));
+        assert_eq!(nomes(&dir), ["obra.axarq.trava"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_repetido_passa_quando_ninguem_mexeu_e_desiste_ao_esgotar_o_orcamento() {
+        let (dir, trava) = pasta_com_trava_de_1();
+        let antiga = dir.join("obra.axarq.trava.0123.antiga");
+        let relogio = RelogioDoTeste::default();
+        let espera = Espera::nova(&relogio, Duration::from_secs(3));
+        let esperado = Some(Uuid::from_u128(1));
+        let chamadas = Mutex::new(0);
+        let duas_falhas = |de: &Path, para: &Path| {
+            *chamadas.lock().unwrap() += 1;
+            if *chamadas.lock().unwrap() < 3 {
+                Err(negado())
+            } else {
+                fs::rename(de, para)
+            }
+        };
+        let r = renomear_a_trava(espera, &trava, &antiga, esperado, &duas_falhas);
+        assert_eq!(r.unwrap(), Renomeio::Feito);
+        assert_eq!(*chamadas.lock().unwrap(), 3);
+        assert!(antiga.exists() && !trava.exists());
+
+        // Falha sempre: esgota o orçamento e o erro sobe tipado.
+        fs::rename(&antiga, &trava).unwrap();
+        let sempre = |_: &Path, _: &Path| Err(negado());
+        let sem_orcamento = Espera::nova(&relogio, Duration::ZERO);
+        let r = renomear_a_trava(sem_orcamento, &trava, &antiga, esperado, &sempre);
+        assert!(matches!(
+            r,
+            Err(Erro::Io {
+                operacao: Operacao::Renomear,
+                ..
+            })
+        ));
+        // Some no meio das repetições: ausente.
+        let t = trava.clone();
+        let some = move |_: &Path, _: &Path| {
+            fs::remove_file(&t).unwrap();
+            Err(negado())
+        };
+        let r = renomear_a_trava(espera, &trava, &antiga, esperado, &some);
+        assert_eq!(r.unwrap(), Renomeio::Ausente);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_com_erro_de_outro_tipo_sobe_na_hora() {
+        let (dir, trava) = pasta_com_trava_de_1();
+        let relogio = RelogioDoTeste::default();
+        let espera = Espera::nova(&relogio, Duration::from_secs(3));
+        let outro = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::InvalidInput));
+        let r = renomear_a_trava(
+            espera,
+            &trava,
+            &dir.join("x.antiga"),
+            Some(Uuid::from_u128(1)),
+            &outro,
+        );
+        assert!(matches!(r, Err(Erro::Io { .. })));
+        assert_eq!(relogio.esperas(), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ------------------------------------------------------------------
+    // Quem lê tolera o instante em que o `.trava` está ausente ou vazio.
+    // ------------------------------------------------------------------
+
+    fn obter_trava(dir: &Path, c: &Configuracao) -> Trava {
+        let trava = dir.join("obra.axarq.trava");
+        match Trava::obter(&trava, Uuid::from_u128(9), c).unwrap() {
+            Obtencao::Obtida(t, _) => t,
+            Obtencao::Alheia(a) => panic!("deveria obter: {a:?}"),
+        }
+    }
+
+    /// Deixa o `.trava` vazio ou ausente, e a "outra sessão" o devolve na primeira espera.
+    fn esvaziar_e_devolver_na_primeira_espera(trava: &Path, vazio: bool) -> Arc<RelogioDoTeste> {
+        let bytes = fs::read(trava).unwrap();
+        let t = trava.to_owned();
+        let relogio = RelogioDoTeste::com_acao_na_primeira_espera(move || {
+            fs::write(&t, &bytes).unwrap();
+        });
+        esvaziar(trava, vazio);
+        relogio
+    }
+
+    fn esvaziar(trava: &Path, vazio: bool) {
+        if vazio {
+            fs::write(trava, b"").unwrap();
+        } else {
+            fs::remove_file(trava).unwrap();
+        }
+    }
+
+    #[test]
+    fn conferir_espera_o_trava_vazio_ou_ausente_por_um_instante() {
+        for vazio in [true, false] {
+            let dir = pasta();
+            let trava = dir.join("obra.axarq.trava");
+            let mut t = obter_trava(&dir, &cfg());
+            let relogio = esvaziar_e_devolver_na_primeira_espera(&trava, vazio);
+            t.relogio = relogio.clone();
+            assert!(t.conferir().is_ok(), "vazio={vazio}");
+            assert_eq!(relogio.esperas(), 1);
+            drop(t);
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn conferir_vazio_ou_ausente_para_sempre_perde_e_outra_sessao_perde_na_hora() {
+        let dir = pasta();
+        let trava = dir.join("obra.axarq.trava");
+        let mut t = obter_trava(&dir, &cfg());
+        let relogio = Arc::new(RelogioDoTeste::default());
+        t.relogio = relogio.clone();
+        // Vazio e depois ausente, sem que ninguém o devolva.
+        for vazio in [true, false] {
+            fs::write(&trava, b"").unwrap();
+            esvaziar(&trava, vazio);
+            assert!(matches!(
+                t.conferir(),
+                Err(Erro::TravaPerdida { dono: None })
+            ));
+            assert_eq!(relogio.esperas(), REPETICOES_DA_CONFERENCIA);
+            *relogio.esperas.lock().unwrap() = 0;
+        }
+        // De outra sessão: na hora, sem esperar.
+        escrever(&trava, &dados(5));
+        assert!(matches!(
+            t.conferir(),
+            Err(Erro::TravaPerdida { dono: Some(d) }) if d == dados(5)
+        ));
+        assert_eq!(relogio.esperas(), 0);
+        t.perdida();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn renovar_espera_o_trava_ausente_ou_vazio_por_um_instante_e_perde_se_demora() {
+        for vazio in [true, false] {
+            let dir = pasta();
+            let trava = dir.join("obra.axarq.trava");
+            let mut t = obter_trava(&dir, &cfg());
+            let relogio = esvaziar_e_devolver_na_primeira_espera(&trava, vazio);
+            t.relogio = relogio.clone();
+            t.renovar().expect("o `.trava` voltou a tempo");
+            assert!(relogio.esperas() >= 1, "vazio={vazio}");
+
+            // Que não volta: trava perdida, sem dono conhecido.
+            t.relogio = Arc::new(RelogioDoTeste::default());
+            esvaziar(&trava, vazio);
+            assert!(matches!(
+                t.renovar(),
+                Err(Erro::TravaPerdida { dono: None })
+            ));
+            t.perdida();
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Soltar e criar não tocam na trava de terceiros.
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn soltar_reconfere_o_id_antes_de_cada_tentativa_de_apagar() {
+        let dir = pasta();
+        let trava = dir.join("obra.axarq.trava");
+        let mut t = obter_trava(&dir, &cfg_com(Arc::new(RelogioDoTeste::default())));
+        t.relogio = Arc::new(RelogioDoTeste::default());
+        let chamadas = Mutex::new(0);
+        let t2 = trava.clone();
+        // A primeira remoção falha por um instante e, nesse intervalo, outra sessão assume.
+        let remover = move |c: &Path| {
+            *chamadas.lock().unwrap() += 1;
+            assert_eq!(*chamadas.lock().unwrap(), 1, "não deveria repetir");
+            fs::remove_file(c).unwrap();
+            escrever(&t2, &dados(5));
+            Err(negado())
+        };
+        assert_eq!(t.apagar_se_ainda_for_nossa(&remover), Saida::Perdida);
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(5)));
+        t.perdida();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn soltar_apaga_o_nosso_com_novas_tentativas() {
+        let dir = pasta();
+        let trava = dir.join("obra.axarq.trava");
+        let mut t = obter_trava(&dir, &cfg());
+        t.relogio = Arc::new(RelogioDoTeste::default());
+        let chamadas = Mutex::new(0);
+        let remover = |c: &Path| {
+            *chamadas.lock().unwrap() += 1;
+            if *chamadas.lock().unwrap() < 3 {
+                Err(negado())
+            } else {
+                fs::remove_file(c)
+            }
+        };
+        assert_eq!(t.apagar_se_ainda_for_nossa(&remover), Saida::Apagada);
+        assert_eq!(*chamadas.lock().unwrap(), 3);
+        assert!(!trava.exists());
+        // Falha sempre: o `.trava` fica (e o arquivo de vida também, por quem chama).
+        escrever(&trava, t.dados());
+        let sempre = |_: &Path| Err(negado());
+        assert_eq!(t.apagar_se_ainda_for_nossa(&sempre), Saida::Incerta);
+        assert!(trava.exists());
+        drop(t);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn criar_arquivo_que_falha_por_outro_motivo_nao_apaga_o_trava_de_terceiro() {
+        let dir = pasta();
+        let trava = dir.join("obra.axarq.trava");
+        escrever(&trava, &dados(5));
+        let antes = fs::read(&trava).unwrap();
+        let c = cfg();
+        // Acesso negado ao abrir (por exemplo, exclusão pendente): não prova que o arquivo é
+        // nosso.
+        let recusa = |_: &Path, _: &DadosTrava| Err(negado());
+        let r = criar_arquivo_com(&trava, Uuid::from_u128(9), &c, &recusa);
+        assert!(matches!(
+            r,
+            Err(Erro::Io {
+                operacao: Operacao::Criar,
+                ..
+            })
+        ));
+        assert_eq!(fs::read(&trava).unwrap(), antes, "intacto");
+        // Já existe: `None`, sem apagar.
+        let r = criar_arquivo(&trava, Uuid::from_u128(9), &c);
+        assert!(r.unwrap().is_none());
+        assert_eq!(fs::read(&trava).unwrap(), antes);
         let _ = fs::remove_dir_all(dir);
     }
 

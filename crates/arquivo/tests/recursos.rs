@@ -303,3 +303,189 @@ fn linha_da_tabela_com_hash_mal_formado_e_erro() {
         p = Projeto::novo("Ruim");
     }
 }
+
+fn recurso_com_linha(a: &mut Aberto, p: &mut Projeto, bytes: &[u8], nome: &str) -> Recurso {
+    let r = a
+        .documento
+        .adicionar_recurso(bytes.to_vec(), "png", nome)
+        .unwrap();
+    a.documento
+        .registrar(&inserir_recurso(p, r.clone()))
+        .unwrap();
+    r
+}
+
+#[test]
+fn recurso_novo_sobrevive_a_queda_pela_pasta_da_recuperacao() {
+    // Sem defeito, e com lixo no fim do arquivo (o original é guardado de lado e a pasta
+    // de recursos tem de continuar protegendo o trabalho).
+    for com_defeito in [false, true] {
+        let pasta = PastaTemp::nova("recurso-queda");
+        let relogio = RelogioFalso::novo();
+        let caminho = pasta.caminho("obra.axarq");
+        let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+        let mut p = a.projeto.clone();
+        let r = recurso_com_linha(&mut a, &mut p, b"test", "carvalho.png");
+        let nome = nome_do_recurso(&r);
+        let pasta_rec = pasta.caminho("obra.axarq.recuperacao.recursos");
+        assert_eq!(
+            fs::read(pasta_rec.join(&nome)).unwrap(),
+            b"test",
+            "o conteúdo vai para a pasta de recursos assim que é adicionado"
+        );
+        assert!(
+            !pasta.listar().iter().any(|n| n.ends_with(".tmp")),
+            "{:?}",
+            pasta.listar()
+        );
+        queda(a);
+        if com_defeito {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(pasta.caminho("obra.axarq.recuperacao"))
+                .unwrap();
+            f.write_all(b"lixo\n").unwrap();
+        }
+
+        let b = pendente(Documento::abrir(&caminho, cfg_zip(&relogio)).unwrap());
+        assert_eq!(b.passos(), 1);
+        let b = b.aplicar().unwrap();
+        assert!(b.avisos.is_empty(), "{:?}", b.avisos);
+        assert_eq!(
+            b.documento.recursos().get(&nome).map(Vec::as_slice),
+            Some(&b"test"[..])
+        );
+        assert_eq!(b.projeto, p);
+        assert!(
+            pasta_rec.join(&nome).exists(),
+            "com_defeito={com_defeito}: a proteção continua"
+        );
+
+        // Outra queda: de novo recuperável.
+        queda(b);
+        let c = pendente(Documento::abrir(&caminho, cfg_zip(&relogio)).unwrap());
+        let mut c = c.aplicar().unwrap();
+        assert_eq!(
+            c.documento.recursos().get(&nome).map(Vec::as_slice),
+            Some(&b"test"[..])
+        );
+        // Salvar leva o recurso para o arquivo e limpa a pasta de recursos.
+        c.documento.salvar(&c.projeto).unwrap();
+        assert!(
+            nomes_no_zip(&caminho).contains(&format!("recursos/{nome}")),
+            "{:?}",
+            nomes_no_zip(&caminho)
+        );
+        assert!(!pasta_rec.exists());
+        c.documento.fechar().unwrap();
+    }
+}
+
+#[test]
+fn recurso_da_recuperacao_com_hash_errado_ou_faltando_vira_aviso() {
+    let pasta = PastaTemp::nova("recurso-aviso");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r1 = recurso_com_linha(&mut a, &mut p, b"um", "um.png");
+    let r2 = recurso_com_linha(&mut a, &mut p, b"dois", "dois.png");
+    queda(a);
+    let pasta_rec = pasta.caminho("obra.axarq.recuperacao.recursos");
+    fs::write(pasta_rec.join(nome_do_recurso(&r1)), b"trocado").unwrap();
+    fs::remove_file(pasta_rec.join(nome_do_recurso(&r2))).unwrap();
+
+    let b = pendente(Documento::abrir(&caminho, cfg_zip(&relogio)).unwrap())
+        .aplicar()
+        .unwrap();
+    assert_eq!(b.projeto, p, "o projeto volta inteiro");
+    let mut esperados = vec![nome_do_recurso(&r1), nome_do_recurso(&r2)];
+    esperados.sort();
+    match &b.avisos[..] {
+        [Aviso::RecursosAusentes { nomes }] => {
+            let mut nomes = nomes.clone();
+            nomes.sort();
+            assert_eq!(nomes, esperados);
+        }
+        outros => panic!("{outros:?}"),
+    }
+    assert!(b.documento.recursos().is_empty());
+}
+
+#[test]
+fn recurso_de_projeto_sem_arquivo_sobrevive_a_queda_e_descartar_guarda_a_pasta() {
+    let rec = PastaTemp::nova("recurso-sem-arquivo");
+    let relogio = RelogioFalso::novo();
+    let mut cfg = cfg_zip(&relogio);
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+    let mut p = Projeto::novo("Sem arquivo");
+    let mut doc = Documento::novo(&p, cfg.clone()).unwrap();
+    let r = doc
+        .adicionar_recurso(b"test".to_vec(), "png", "carvalho.png")
+        .unwrap();
+    doc.registrar(&inserir_recurso(&mut p, r.clone())).unwrap();
+    let diario = caminho_da_recuperacao_sem_arquivo(&rec.0, doc.id_projeto());
+    queda_documento(doc);
+
+    let lista = listar_recuperacoes_sem_arquivo(&rec.0).unwrap();
+    assert_eq!(lista.disponiveis, std::slice::from_ref(&diario));
+    let b = Documento::abrir_recuperacao_sem_arquivo(&diario, cfg).unwrap();
+    let b = b.aplicar().unwrap();
+    assert_eq!(b.projeto, p);
+    assert_eq!(
+        b.documento
+            .recursos()
+            .get(&nome_do_recurso(&r))
+            .map(Vec::as_slice),
+        Some(&b"test"[..])
+    );
+    drop(b);
+}
+
+#[test]
+fn descartar_leva_a_pasta_de_recursos_junto() {
+    let pasta = PastaTemp::nova("recurso-descartar");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r = recurso_com_linha(&mut a, &mut p, b"test", "carvalho.png");
+    queda(a);
+    pendente(Documento::abrir(&caminho, cfg_zip(&relogio)).unwrap())
+        .descartar()
+        .unwrap();
+    assert!(!pasta.caminho("obra.axarq.recuperacao.recursos").exists());
+    let de_lado = pasta
+        .listar()
+        .into_iter()
+        .find(|n| n.starts_with("obra.axarq.recuperacao.descartada-") && n.ends_with(".recursos"))
+        .expect("a pasta de recursos foi guardada com o arquivo");
+    assert!(pasta.caminho(&de_lado).join(nome_do_recurso(&r)).exists());
+}
+
+#[test]
+fn recurso_solto_continua_protegido_depois_de_salvar_e_some_ao_fechar() {
+    let pasta = PastaTemp::nova("recurso-solto");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let r = a
+        .documento
+        .adicionar_recurso(b"test".to_vec(), "png", "solto.png")
+        .unwrap();
+    let pasta_rec = pasta.caminho("obra.axarq.recuperacao.recursos");
+    assert!(pasta_rec.join(nome_do_recurso(&r)).exists());
+    // Nenhuma linha cita o recurso: a gravação não o leva, e a pasta o mantém.
+    a.documento.salvar(&a.projeto).unwrap();
+    assert!(
+        !nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.starts_with("recursos/"))
+    );
+    assert!(pasta_rec.join(nome_do_recurso(&r)).exists());
+    // Fechar sem alteração não deixa pasta para trás.
+    a.documento.fechar().unwrap();
+    assert!(!pasta_rec.exists(), "{:?}", pasta.listar());
+    assert_eq!(pasta.listar(), ["obra.axarq", "obra.axarq.bak"]);
+}

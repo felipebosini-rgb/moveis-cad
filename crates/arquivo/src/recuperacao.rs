@@ -380,6 +380,47 @@ pub(crate) fn ler_dono(caminho: &Path, limite: u64) -> io::Result<DonoDoDiario> 
     )
 }
 
+/// Guarda os bytes de um recurso na pasta de recursos da recuperação `diario` (temporário
+/// sincronizado + `rename`; o nome é o hash, então se já existe não há o que fazer).
+pub(crate) fn guardar_recurso(
+    relogio: &dyn Relogio,
+    diario: &Path,
+    nome: &str,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let pasta = pasta_dos_recursos(diario);
+    let destino = pasta.join(nome);
+    if destino.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&pasta)?;
+    let temporario = pasta.join(format!(".{nome}.{}.tmp", Uuid::new_v4().simple()));
+    let escrever = || -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporario)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        disco::renomear(relogio, &temporario, &destino)
+    };
+    escrever().inspect_err(|_| disco::remover_sem_erro(relogio, &temporario))?;
+    disco::sincronizar_pasta(&destino);
+    Ok(())
+}
+
+/// Lê um recurso guardado na pasta de recursos da recuperação `diario`; `None` se não existe,
+/// não é arquivo comum ou passa de `limite` bytes. O nome vem de linha da tabela já
+/// conferida pelo chamador.
+pub(crate) fn ler_recurso_guardado(diario: &Path, nome: &str, limite: u64) -> Option<Vec<u8>> {
+    let caminho = pasta_dos_recursos(diario).join(nome);
+    let meta = fs::symlink_metadata(&caminho).ok()?;
+    if !meta.is_file() || meta.len() > limite {
+        return None;
+    }
+    fs::read(caminho).ok()
+}
+
 /// Apaga o arquivo de recuperação e a pasta de recursos dele (melhor esforço na pasta).
 pub(crate) fn remover_diario(relogio: &dyn Relogio, caminho: &Path) -> io::Result<()> {
     disco::remover(relogio, caminho)?;

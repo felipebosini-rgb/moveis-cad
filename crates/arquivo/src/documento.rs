@@ -42,9 +42,9 @@ use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_
 use crate::recuperacao::{
     self, Cabecalho, Diario, DonoDoDiario, ProblemaRecuperacao, SituacaoRecuperacao,
     caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo, caminho_da_vida_sem_arquivo,
-    mover_de_lado, remover_diario,
+    guardar_recurso, ler_recurso_guardado, mover_de_lado, pasta_dos_recursos, remover_diario,
 };
-use crate::recursos::{nome_do_recurso, recurso_de_bytes};
+use crate::recursos::{conferir_linha, hash_sha256, nome_do_recurso, recurso_de_bytes};
 use crate::trava::{
     Aviso, Bloqueio, Obtencao, Trava, TravaAlheia, bloquear_viva, caminho_da_trava, com_sufixo,
 };
@@ -396,6 +396,8 @@ impl RecuperacaoPendente {
         };
         let n_aplicados = aplicados.len();
         documento.registros = aplicados;
+        // Antes de o arquivo original ir para o lado: o conteúdo dos recursos novos.
+        let carregados = documento.carregar_recursos_da_recuperacao(&copia);
         match documento.recriar_diario(guardar) {
             // Sem direito sobre o arquivo (trava perdida): segue só na memória.
             Ok(()) | Err(Erro::RecuperacaoInterrompida) => {}
@@ -413,11 +415,24 @@ impl RecuperacaoPendente {
                 });
             }
         }
+        for nome in &carregados {
+            documento.proteger_recurso(nome);
+        }
         if let Some(a) = documento.aviso_de_protecao() {
             avisos.push(a);
         }
         documento.alterado = n_aplicados > 0;
         avisos.extend(documento.tomar_avisos());
+        avisos.retain(|a| !matches!(a, Aviso::RecursosAusentes { .. }));
+        let ausentes: Vec<String> = copia
+            .recursos()
+            .iter()
+            .map(|(_, r)| nome_do_recurso(r))
+            .filter(|n| !documento.recursos.contains_key(n))
+            .collect();
+        if !ausentes.is_empty() {
+            avisos.push(Aviso::RecursosAusentes { nomes: ausentes });
+        }
         let aberto = Aberto {
             documento,
             projeto: copia,
@@ -934,10 +949,77 @@ impl Documento {
             .into());
         }
         let recurso = recurso_de_bytes(&bytes, extensao, nome_original)?;
-        self.recursos
-            .entry(nome_do_recurso(&recurso))
-            .or_insert(bytes);
+        let nome = nome_do_recurso(&recurso);
+        if !self.recursos.contains_key(&nome) {
+            self.recursos.insert(nome.clone(), bytes);
+            self.proteger_recurso(&nome);
+        }
         Ok(recurso)
+    }
+
+    /// Guarda os bytes de um recurso ainda não gravado na pasta de recursos da recuperação
+    /// (`<recuperação>.recursos/`), para uma queda não perder o conteúdo que o registro da
+    /// tabela `recursos` cita. Falha vira aviso (o recurso segue na memória). Não mexe em nada
+    /// se a trava passou para outra sessão.
+    fn proteger_recurso(&mut self, nome: &str) {
+        if self.somente_leitura
+            || self.protecao == Protecao::TravaPerdida
+            || !matches!(self.tem_direito(), Ok(true))
+        {
+            return;
+        }
+        let (Some(diario), Some(bytes)) = (self.caminho_recuperacao(), self.recursos.get(nome))
+        else {
+            return;
+        };
+        if let Err(e) = guardar_recurso(self.cfg.relogio.as_ref(), &diario, nome, bytes) {
+            self.avisos.push(Aviso::RecuperacaoSemProtecao {
+                motivo: format!("não foi possível guardar o recurso {nome}: {e}"),
+            });
+        }
+    }
+
+    /// Ao aplicar uma recuperação: traz da pasta de recursos os recursos que a tabela do
+    /// projeto recuperado cita e que não estão no arquivo, conferindo o hash. Devolve os
+    /// nomes trazidos; os que continuam faltando vêm em [`Aviso::RecursosAusentes`].
+    fn carregar_recursos_da_recuperacao(&mut self, projeto: &Projeto) -> Vec<String> {
+        let Some(diario) = self.caminho_recuperacao() else {
+            return Vec::new();
+        };
+        let limite = self.cfg.limites.max_entrada;
+        let mut carregados = Vec::new();
+        for (_, r) in projeto.recursos().iter() {
+            let nome = nome_do_recurso(r);
+            if conferir_linha(r).is_err() || self.recursos.contains_key(&nome) {
+                continue;
+            }
+            if let Some(bytes) = ler_recurso_guardado(&diario, &nome, limite)
+                && hash_sha256(&bytes) == r.hash
+            {
+                self.recursos.insert(nome.clone(), bytes);
+                carregados.push(nome);
+            }
+        }
+        carregados
+    }
+
+    /// Recursos em memória que o projeto não cita (ainda não entram no arquivo): voltam à
+    /// pasta de recursos da recuperação depois de uma gravação, que a esvazia.
+    fn reproteger_recursos_soltos(&mut self, projeto: &Projeto) {
+        let citados: std::collections::HashSet<String> = projeto
+            .recursos()
+            .iter()
+            .map(|(_, r)| nome_do_recurso(r))
+            .collect();
+        let soltos: Vec<String> = self
+            .recursos
+            .keys()
+            .filter(|n| !citados.contains(*n))
+            .cloned()
+            .collect();
+        for nome in soltos {
+            self.proteger_recurso(&nome);
+        }
     }
 
     /// Registra no arquivo de recuperação um registro **efetivamente aplicado** ao projeto
@@ -1192,13 +1274,22 @@ impl Documento {
 
     /// Recomeça o arquivo de recuperação depois de uma gravação: a base mudou, os registros
     /// anteriores já estão no definitivo. Falha aqui não desfaz a gravação: vira aviso.
-    fn recomecar_apos_gravar(&mut self) -> Vec<Aviso> {
+    fn recomecar_apos_gravar(&mut self, projeto: &Projeto) -> Vec<Aviso> {
         self.registros.clear();
         self.protecao = Protecao::Ativa;
-        match self.recriar_diario(Guardar::Nao) {
+        // Os recursos que a gravação levou para o arquivo não precisam mais da pasta.
+        if let Some(c) = self.caminho_recuperacao()
+            && matches!(self.posse_do_diario(&c), Ok(Posse::Nossa | Posse::Livre))
+        {
+            let _ = fs::remove_dir_all(pasta_dos_recursos(&c));
+        }
+        let mut avisos = match self.recriar_diario(Guardar::Nao) {
             Ok(()) => Vec::new(),
             Err(_) => self.aviso_de_protecao().into_iter().collect(),
-        }
+        };
+        self.reproteger_recursos_soltos(projeto);
+        avisos.extend(self.tomar_avisos());
+        avisos
     }
 
     // ----------------------------------------------------------------------------------
@@ -1225,7 +1316,7 @@ impl Documento {
                 self.id_gravacao = Some(id_gravacao);
                 self.alterado = false;
                 self.diario = None;
-                Ok(self.recomecar_apos_gravar())
+                Ok(self.recomecar_apos_gravar(projeto))
             }
             Err(e) => {
                 if let Erro::Gravacao { causa, .. } = &e
@@ -1300,6 +1391,8 @@ impl Documento {
             Ok(()) => None,
             Err(_) => self.aviso_de_protecao(),
         });
+        self.reproteger_recursos_soltos(projeto);
+        avisos.extend(self.tomar_avisos());
         // Só agora a antiga some: o trabalho já está no definitivo e a nova protege o resto.
         if let Some(antigo) = diario_antigo
             && Some(&antigo) != self.caminho_recuperacao().as_ref()
@@ -1461,10 +1554,16 @@ impl Documento {
         };
         let nada_a_guardar = self.registros.is_empty() && !self.alterado;
         let apagou = match self.caminho_recuperacao() {
-            Some(c) if nada_a_guardar && matches!(self.posse_do_diario(&c), Ok(Posse::Nossa)) => {
-                remover_diario(self.cfg.relogio.as_ref(), &c)
-                    .map_err(|e| Erro::io(Operacao::Remover, &c, e))
-            }
+            Some(c) if nada_a_guardar => match self.posse_do_diario(&c) {
+                Ok(Posse::Nossa) => remover_diario(self.cfg.relogio.as_ref(), &c)
+                    .map_err(|e| Erro::io(Operacao::Remover, &c, e)),
+                // Sem arquivo, só a pasta de recursos soltos que esta sessão guardou.
+                Ok(Posse::Livre) => {
+                    let _ = fs::remove_dir_all(pasta_dos_recursos(&c));
+                    Ok(())
+                }
+                _ => Ok(()),
+            },
             _ => Ok(()),
         };
         self.largar();

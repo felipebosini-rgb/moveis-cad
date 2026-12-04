@@ -88,7 +88,9 @@
 //! mesmo conteúdo é um recurso só. Ao abrir, o hash do conteúdo precisa bater com o nome
 //! ([`ErroPacote::RecursoCorrompido`]); recurso que a tabela cita e falta no arquivo não
 //! impede abrir ([`Aviso::RecursosAusentes`]); recurso que nenhuma linha cita é ignorado e
-//! não é regravado. Limitação: todos os recursos ficam em memória enquanto o projeto está
+//! não é regravado. Um recurso adicionado e ainda não gravado também é guardado em
+//! `<recuperação>.recursos/`, e [`RecuperacaoPendente::aplicar`] o traz de volta depois de uma
+//! queda (hash conferido). Limitação: todos os recursos ficam em memória enquanto o projeto está
 //! aberto, e a gravação regrava todos (sem cópia crua do arquivo anterior).
 //!
 //! Erros e situações são tipos com dados ([`Erro`], [`ErroPacote`]): a interface escreve o

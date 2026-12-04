@@ -1,0 +1,195 @@
+//! Posição e rotação no espaço, em milímetros decimais (`f64`), com o eixo Z para cima.
+
+use serde::{Deserialize, Serialize};
+
+/// Ponto na planta (vista de cima), em milímetros.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PontoPlanta {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl PontoPlanta {
+    pub const fn novo(x: f64, y: f64) -> Self {
+        PontoPlanta { x, y }
+    }
+
+    /// Se as duas coordenadas são números finitos.
+    pub fn e_finito(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+/// Translação seguida de rotação, em milímetros, com o eixo Z para cima.
+///
+/// Representação escolhida: matriz de rotação 3×3 (`rotacao[linha][coluna]`, por linhas) e
+/// translação `[x, y, z]`. Aplicar a um ponto `p` dá `rotacao · p + translacao`. A matriz é
+/// mais simples de ler no JSON que um quatérnio e guarda exatamente as rotações de 90°, que
+/// são as mais comuns em móveis. Quem monta a transformação garante que a matriz é uma
+/// rotação (ortonormal, determinante 1); [`Transformacao::inversa`] depende disso.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transformacao {
+    pub translacao: [f64; 3],
+    pub rotacao: [[f64; 3]; 3],
+}
+
+impl Default for Transformacao {
+    fn default() -> Self {
+        Self::identidade()
+    }
+}
+
+impl Transformacao {
+    /// Não move nem gira.
+    pub const fn identidade() -> Self {
+        Transformacao {
+            translacao: [0.0; 3],
+            rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// Só translação.
+    pub const fn translacao(x: f64, y: f64, z: f64) -> Self {
+        let mut t = Self::identidade();
+        t.translacao = [x, y, z];
+        t
+    }
+
+    /// Só rotação em torno do eixo Z (para cima), em graus, no sentido anti-horário visto de
+    /// cima. Múltiplos de 90° dão matriz exata (zeros e uns).
+    pub fn rotacao_z(graus: f64) -> Self {
+        let (seno, cosseno) = seno_cosseno(graus);
+        Transformacao {
+            translacao: [0.0; 3],
+            rotacao: [[cosseno, -seno, 0.0], [seno, cosseno, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// A mesma transformação com outra translação.
+    pub const fn com_translacao(mut self, x: f64, y: f64, z: f64) -> Self {
+        self.translacao = [x, y, z];
+        self
+    }
+
+    /// Composição: o resultado aplica primeiro `interna` e depois `self`.
+    ///
+    /// Uso típico: `movel.posicao.compor(&chapa.posicao)` leva um ponto da chapa para o
+    /// ambiente.
+    pub fn compor(&self, interna: &Transformacao) -> Transformacao {
+        let mut rotacao = [[0.0; 3]; 3];
+        for (i, linha) in rotacao.iter_mut().enumerate() {
+            for (j, celula) in linha.iter_mut().enumerate() {
+                *celula = (0..3)
+                    .map(|k| self.rotacao[i][k] * interna.rotacao[k][j])
+                    .sum();
+            }
+        }
+        Transformacao {
+            translacao: self.aplicar(interna.translacao),
+            rotacao,
+        }
+    }
+
+    /// Aplica a um ponto: `rotacao · p + translacao`.
+    pub fn aplicar(&self, p: [f64; 3]) -> [f64; 3] {
+        let v = self.aplicar_vetor(p);
+        [
+            v[0] + self.translacao[0],
+            v[1] + self.translacao[1],
+            v[2] + self.translacao[2],
+        ]
+    }
+
+    /// Aplica só a rotação (para direções).
+    pub fn aplicar_vetor(&self, v: [f64; 3]) -> [f64; 3] {
+        let r = &self.rotacao;
+        [
+            r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
+            r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
+            r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
+        ]
+    }
+
+    /// A transformação inversa, supondo que a matriz é uma rotação (a inversa é a
+    /// transposta).
+    pub fn inversa(&self) -> Transformacao {
+        let mut rotacao = [[0.0; 3]; 3];
+        for (i, linha) in rotacao.iter_mut().enumerate() {
+            for (j, celula) in linha.iter_mut().enumerate() {
+                *celula = self.rotacao[j][i];
+            }
+        }
+        let t = Transformacao {
+            translacao: [0.0; 3],
+            rotacao,
+        };
+        let menos_t = t.aplicar_vetor(self.translacao);
+        t.com_translacao(-menos_t[0], -menos_t[1], -menos_t[2])
+    }
+
+    /// Se todos os números são finitos (condição para gravar em JSON).
+    pub fn e_finita(&self) -> bool {
+        self.translacao.iter().all(|v| v.is_finite())
+            && self.rotacao.iter().flatten().all(|v| v.is_finite())
+    }
+}
+
+/// Seno e cosseno de um ângulo em graus, exatos nos múltiplos de 90°.
+fn seno_cosseno(graus: f64) -> (f64, f64) {
+    let normalizado = graus.rem_euclid(360.0);
+    if normalizado == 0.0 {
+        (0.0, 1.0)
+    } else if normalizado == 90.0 {
+        (1.0, 0.0)
+    } else if normalizado == 180.0 {
+        (0.0, -1.0)
+    } else if normalizado == 270.0 {
+        (-1.0, 0.0)
+    } else {
+        normalizado.to_radians().sin_cos()
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn perto(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn rotacao_de_90_graus_e_exata() {
+        let t = Transformacao::rotacao_z(90.0);
+        assert_eq!(t.aplicar([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+        let t = Transformacao::rotacao_z(-90.0);
+        assert_eq!(t.aplicar([1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn composicao_aplica_interna_primeiro() {
+        let movel = Transformacao::rotacao_z(90.0).com_translacao(1000.0, 0.0, 0.0);
+        let chapa = Transformacao::translacao(10.0, 0.0, 0.0);
+        let total = movel.compor(&chapa);
+        assert_eq!(
+            total.aplicar([0.0; 3]),
+            movel.aplicar(chapa.aplicar([0.0; 3]))
+        );
+        assert_eq!(total.aplicar([0.0; 3]), [1000.0, 10.0, 0.0]);
+    }
+
+    #[test]
+    fn inversa_desfaz() {
+        let t = Transformacao::rotacao_z(33.0).com_translacao(5.0, -7.0, 2.0);
+        let p = [12.0, 3.0, -4.0];
+        assert!(perto(t.inversa().aplicar(t.aplicar(p)), p));
+        assert!(perto(t.compor(&t.inversa()).aplicar(p), p));
+    }
+
+    #[test]
+    fn identidade_e_padrao() {
+        assert_eq!(Transformacao::default(), Transformacao::identidade());
+        assert!(Transformacao::identidade().e_finita());
+        assert!(!Transformacao::translacao(f64::NAN, 0.0, 0.0).e_finita());
+    }
+}

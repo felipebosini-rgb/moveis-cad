@@ -1,0 +1,63 @@
+//! Móvel e ferragem aplicada.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ajuste::Ajuste;
+use crate::ambiente::{Ambiente, Parede};
+use crate::apresentacao::Etiqueta;
+use crate::catalogo::ItemFerragem;
+use crate::chapa::Chapa;
+use crate::chave::{Chave, Origem};
+use crate::geometria::Transformacao;
+use crate::id::Id;
+use crate::medida::Medida;
+use crate::receita::Receita;
+
+/// Móvel de um ambiente: paramétrico (com receita) ou livre (só chapas manuais).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Movel {
+    pub ambiente: Id<Ambiente>,
+    pub nome: String,
+    /// Posição e rotação no ambiente: leva o sistema do móvel para o do ambiente.
+    pub posicao: Transformacao,
+    /// `None` = móvel livre.
+    pub receita: Option<Receita>,
+    /// Ajustes manuais por chave de chapa ou ferragem, reaplicados a cada recálculo.
+    /// Ajuste cuja chave deixou de existir (órfão) fica guardado e é aviso de verificação.
+    pub ajustes: Vec<Ajuste>,
+    /// Parede em que o móvel encosta; precisa ser do mesmo ambiente.
+    pub encostado_em: Option<Id<Parede>>,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Uma ferragem física (uma dobradiça, um minifix, um puxador) aplicada a uma ou duas chapas.
+///
+/// As usinagens que ela exige ficam nas chapas, com
+/// [`OrigemUsinagem::Ferragem`](crate::OrigemUsinagem::Ferragem) apontando para ela, e são
+/// recalculadas pela regra de furação do item a partir destes campos.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FerragemAplicada {
+    pub movel: Id<Movel>,
+    pub item: Id<ItemFerragem>,
+    pub origem: Origem,
+    /// Chapas que a ferragem une: duas numa junção (a primeira é a que recebe o furo de
+    /// face — lateral, porta —, a segunda a que chega a ela) e uma só para o puxador. A
+    /// quantidade certa é assunto das verificações de fabricação, não da transação. As
+    /// chapas podem ser de outro móvel (união entre módulos).
+    pub chapas: Vec<Id<Chapa>>,
+    /// Posição do centro da ferragem ao longo da junção, medida a partir do começo da área de
+    /// contato entre as chapas (o pacote `chapas` define o começo e o sentido da junção para
+    /// cada regra). No puxador, ao longo da borda de referência da regra.
+    pub posicao: Medida,
+    /// Distância da linha da ferragem até a borda de referência, quando o usuário a trocou à
+    /// mão. `None` usa o valor da regra (por exemplo 22,5 mm do caneco, 37 mm do sistema 32).
+    pub afastamento: Option<Medida>,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl FerragemAplicada {
+    /// A chave estável, se a ferragem foi gerada pela receita.
+    pub fn chave(&self) -> Option<&Chave> {
+        self.origem.chave()
+    }
+}

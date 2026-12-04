@@ -1,0 +1,478 @@
+//! Cópias do catálogo da empresa dentro do projeto: materiais e itens de ferragem.
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::Id;
+use crate::malha::Recurso;
+use crate::medida::Medida;
+use crate::receita::Sobreposicao;
+
+/// Material copiado do catálogo (chapa, fita ou outro). O projeto guarda a cópia com a
+/// revisão: mudar o catálogo não altera projeto antigo. Preço não mora no projeto.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Material {
+    pub nome: String,
+    /// Código no catálogo da empresa (chave da planilha).
+    pub codigo: String,
+    /// Revisão do item no catálogo quando foi copiado.
+    pub revisao: u32,
+    /// Código para casar com o preço no Marcenaria App.
+    pub codigo_marcenaria_app: Option<String>,
+    pub tipo: TipoMaterial,
+    /// Cor RGB para a vista, quando não há textura.
+    pub cor: Option<[u8; 3]>,
+    pub textura: Option<Id<Recurso>>,
+}
+
+/// Tipo do material e as medidas que dependem dele.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoMaterial {
+    /// Chapa: espessura e tamanho da chapa inteira; refilo perdido em cada borda.
+    Chapa {
+        espessura: Medida,
+        comprimento: Medida,
+        largura: Medida,
+        tem_veio: bool,
+        refilo: Medida,
+    },
+    /// Fita de borda; `combina_com` é o código da chapa com que combina.
+    Fita {
+        largura: Medida,
+        espessura: Medida,
+        combina_com: Option<String>,
+    },
+    Outro,
+}
+
+impl Material {
+    /// Espessura da chapa ou da fita.
+    pub const fn espessura(&self) -> Option<Medida> {
+        match &self.tipo {
+            TipoMaterial::Chapa { espessura, .. } | TipoMaterial::Fita { espessura, .. } => {
+                Some(*espessura)
+            }
+            TipoMaterial::Outro => None,
+        }
+    }
+
+    pub const fn e_chapa(&self) -> bool {
+        matches!(self.tipo, TipoMaterial::Chapa { .. })
+    }
+
+    pub const fn e_fita(&self) -> bool {
+        matches!(self.tipo, TipoMaterial::Fita { .. })
+    }
+}
+
+/// Item de ferragem copiado do catálogo, com a sua regra de furação.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemFerragem {
+    pub nome: String,
+    pub codigo: String,
+    pub revisao: u32,
+    /// Tipo como vem da planilha (texto livre, por exemplo "dobradiça").
+    pub tipo: String,
+    /// Unidade de compra (por exemplo "un", "par").
+    pub unidade: String,
+    pub codigo_marcenaria_app: Option<String>,
+    pub regra: RegraFuracao,
+}
+
+/// Uma faixa de uma tabela de quantidade: até `ate` (inclusive), `quantidade`; `ate = None`
+/// vale para qualquer medida acima das faixas anteriores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FaixaQuantidade {
+    pub ate: Option<Medida>,
+    pub quantidade: u8,
+}
+
+/// Tabela de quantidade por medida, com faixas em ordem crescente.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TabelaQuantidade(pub Vec<FaixaQuantidade>);
+
+impl TabelaQuantidade {
+    /// Quantidade para a medida: a da primeira faixa cujo limite não é menor que a medida.
+    /// `None` se nenhuma faixa servir.
+    pub fn quantidade_para(&self, medida: Medida) -> Option<u8> {
+        self.0
+            .iter()
+            .find(|f| f.ate.is_none_or(|ate| medida <= ate))
+            .map(|f| f.quantidade)
+    }
+}
+
+/// Profundidade do tambor do minifix para chapas a partir de uma espessura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProfundidadeTambor {
+    pub espessura_minima: Medida,
+    pub profundidade: Medida,
+}
+
+/// Regra de furação de um item de ferragem: **dado, não código**. Cada variante é um modelo
+/// de regra do programa; os campos são as medidas que variam por marca. Trocar de marca é
+/// trocar números na planilha. O rasgo de fundo não é ferragem: sai do
+/// [`PadraoConstrutivo`](crate::PadraoConstrutivo).
+///
+/// No JSON a variante vai no campo `modelo`, ao lado das medidas:
+/// `{"modelo": "minifix", "diametro_tambor": 15.0, ...}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "modelo", rename_all = "snake_case")]
+pub enum RegraFuracao {
+    Minifix(RegraMinifix),
+    Cavilha(RegraCavilha),
+    ParafusoMontagem(RegraParafusoMontagem),
+    DobradicaCaneco(RegraDobradicaCaneco),
+    CorredicaTelescopica(RegraCorredicaTelescopica),
+    SuportePrateleira(RegraSuportePrateleira),
+    Puxador(RegraPuxador),
+}
+
+/// Aviso repetido em todos os construtores de valores iniciais.
+macro_rules! doc_valores_iniciais {
+    () => {
+        "Valores iniciais da tabela \"Regras de furação\" do documento do núcleo de chapas. \
+         **Não foram conferidos com ficha técnica:** são os de uso corrente no mercado, \
+         escritos de memória, e precisam ser conferidos no cadastro de cada ferragem antes do \
+         primeiro corte real."
+    };
+}
+
+impl RegraFuracao {
+    #[doc = doc_valores_iniciais!()]
+    pub fn minifix() -> Self {
+        RegraFuracao::Minifix(RegraMinifix::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn cavilha() -> Self {
+        RegraFuracao::Cavilha(RegraCavilha::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn parafuso_montagem() -> Self {
+        RegraFuracao::ParafusoMontagem(RegraParafusoMontagem::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn dobradica_caneco() -> Self {
+        RegraFuracao::DobradicaCaneco(RegraDobradicaCaneco::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn corredica_telescopica() -> Self {
+        RegraFuracao::CorredicaTelescopica(RegraCorredicaTelescopica::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn suporte_prateleira() -> Self {
+        RegraFuracao::SuportePrateleira(RegraSuportePrateleira::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    pub fn puxador() -> Self {
+        RegraFuracao::Puxador(RegraPuxador::default())
+    }
+}
+
+const fn d(decimos: i32) -> Medida {
+    Medida::de_decimos(decimos)
+}
+
+/// Minifix 15: tambor na face interna da base, do tampo ou da prateleira fixa; haste pela
+/// borda da mesma chapa; pino na face da lateral. Quantidade por junção conforme a
+/// profundidade da junção; primeiro e último a `distancia_extremas` das bordas.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraMinifix {
+    pub diametro_tambor: Medida,
+    /// Centro do tambor até a borda que encosta na lateral.
+    pub distancia_centro_borda: Medida,
+    /// Profundidade do tambor conforme a espessura da chapa: vale a linha de maior
+    /// `espessura_minima` que não passa da espessura. Chapa mais fina que todas as linhas:
+    /// a regra não serve (erro de verificação).
+    pub profundidade_tambor: Vec<ProfundidadeTambor>,
+    pub diametro_haste: Medida,
+    /// Profundidade do furo da haste pela borda (proposta do programador: igual à distância
+    /// do centro do tambor, 34 mm).
+    pub profundidade_haste: Medida,
+    pub diametro_pino: Medida,
+    pub profundidade_pino: Medida,
+    /// Quantidade por junção conforme a profundidade da junção.
+    pub quantidade: TabelaQuantidade,
+    pub distancia_extremas: Medida,
+}
+
+impl RegraMinifix {
+    /// Profundidade do tambor para a espessura, ou `None` se a regra não serve a ela.
+    pub fn profundidade_tambor_para(&self, espessura: Medida) -> Option<Medida> {
+        self.profundidade_tambor
+            .iter()
+            .filter(|p| p.espessura_minima <= espessura)
+            .max_by_key(|p| p.espessura_minima)
+            .map(|p| p.profundidade)
+    }
+}
+
+impl Default for RegraMinifix {
+    #[doc = doc_valores_iniciais!()]
+    /// A tabela de profundidade do tambor (12,5 mm a partir de 15 mm; 13,5 mm a partir de
+    /// 18 mm) é proposta do programador.
+    fn default() -> Self {
+        RegraMinifix {
+            diametro_tambor: d(150),
+            distancia_centro_borda: d(340),
+            profundidade_tambor: vec![
+                ProfundidadeTambor {
+                    espessura_minima: d(150),
+                    profundidade: d(125),
+                },
+                ProfundidadeTambor {
+                    espessura_minima: d(180),
+                    profundidade: d(135),
+                },
+            ],
+            diametro_haste: d(80),
+            profundidade_haste: d(340),
+            diametro_pino: d(50),
+            profundidade_pino: d(110),
+            quantidade: TabelaQuantidade(vec![
+                FaixaQuantidade {
+                    ate: Some(d(4000)),
+                    quantidade: 2,
+                },
+                FaixaQuantidade {
+                    ate: None,
+                    quantidade: 3,
+                },
+            ]),
+            distancia_extremas: d(500),
+        }
+    }
+}
+
+/// Cavilha 8 × 30: borda de uma chapa e face da outra; uma ao lado de cada minifix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraCavilha {
+    pub diametro: Medida,
+    pub comprimento: Medida,
+    pub profundidade_borda: Medida,
+    pub profundidade_face: Medida,
+    pub distancia_do_minifix: Medida,
+}
+
+impl Default for RegraCavilha {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        RegraCavilha {
+            diametro: d(80),
+            comprimento: d(300),
+            profundidade_borda: d(200),
+            profundidade_face: d(110),
+            distancia_do_minifix: d(320),
+        }
+    }
+}
+
+/// Parafuso de montagem: passante na face da lateral, guia na borda da outra chapa; mesmas
+/// posições do minifix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraParafusoMontagem {
+    pub diametro_passante: Medida,
+    pub escareado: bool,
+    pub diametro_guia: Medida,
+    pub profundidade_guia: Medida,
+}
+
+impl Default for RegraParafusoMontagem {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        RegraParafusoMontagem {
+            diametro_passante: d(70),
+            escareado: true,
+            diametro_guia: d(50),
+            profundidade_guia: d(400),
+        }
+    }
+}
+
+/// Dobradiça de caneco 35: caneco na face interna da porta, calço na lateral.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraDobradicaCaneco {
+    pub diametro_caneco: Medida,
+    pub profundidade_caneco: Medida,
+    /// Centro do caneco até a borda da porta.
+    pub distancia_caneco_borda: Medida,
+    pub diametro_furo_calco: Medida,
+    pub profundidade_furo_calco: Medida,
+    /// Linha dos furos do calço até a borda da frente da lateral.
+    pub distancia_calco_borda: Medida,
+    /// Distância entre os 2 furos do calço.
+    pub distancia_entre_furos_calco: Medida,
+    /// Sobreposição de porta a que a dobradiça serve.
+    pub sobreposicao: Sobreposicao,
+    /// Quantidade por altura da porta.
+    pub quantidade: TabelaQuantidade,
+    /// Dobradiças extremas a esta distância das pontas; as demais distribuídas por igual.
+    pub distancia_extremas: Medida,
+}
+
+impl Default for RegraDobradicaCaneco {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        let faixa = |ate: Option<i32>, quantidade| FaixaQuantidade {
+            ate: ate.map(d),
+            quantidade,
+        };
+        RegraDobradicaCaneco {
+            diametro_caneco: d(350),
+            profundidade_caneco: d(125),
+            distancia_caneco_borda: d(225),
+            diametro_furo_calco: d(50),
+            profundidade_furo_calco: d(120),
+            distancia_calco_borda: d(370),
+            distancia_entre_furos_calco: d(320),
+            sobreposicao: Sobreposicao::Total,
+            quantidade: TabelaQuantidade(vec![
+                faixa(Some(9000), 2),
+                faixa(Some(16000), 3),
+                faixa(Some(20000), 4),
+                faixa(None, 5),
+            ]),
+            distancia_extremas: d(1000),
+        }
+    }
+}
+
+/// Corrediça telescópica: lateral da caixa e lateral da gaveta. Comprimento nominal: o maior
+/// da faixa (de `comprimento_minimo` a `comprimento_maximo`, de `incremento` em `incremento`)
+/// que cabe na profundidade interna menos `folga_traseira`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraCorredicaTelescopica {
+    /// Folga de cada lado entre a gaveta e a caixa.
+    pub folga_lateral: Medida,
+    pub diametro_furo: Medida,
+    pub profundidade_furo: Medida,
+    /// Linha dos furos a partir da frente.
+    pub distancia_linha_furos: Medida,
+    pub passo: Medida,
+    pub comprimento_minimo: Medida,
+    pub comprimento_maximo: Medida,
+    pub incremento: Medida,
+    pub folga_traseira: Medida,
+}
+
+impl Default for RegraCorredicaTelescopica {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        RegraCorredicaTelescopica {
+            folga_lateral: d(127),
+            diametro_furo: d(50),
+            profundidade_furo: d(120),
+            distancia_linha_furos: d(370),
+            passo: d(320),
+            comprimento_minimo: d(2500),
+            comprimento_maximo: d(6000),
+            incremento: d(500),
+            folga_traseira: d(100),
+        }
+    }
+}
+
+/// Suporte de prateleira: duas linhas de furos em cada lateral do vão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraSuportePrateleira {
+    pub diametro: Medida,
+    pub profundidade: Medida,
+    pub distancia_frente: Medida,
+    pub distancia_fundo: Medida,
+    pub passo: Medida,
+    /// Furos acima da posição de cada prateleira.
+    pub furos_acima: u8,
+    /// Furos abaixo da posição de cada prateleira.
+    pub furos_abaixo: u8,
+}
+
+impl Default for RegraSuportePrateleira {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        RegraSuportePrateleira {
+            diametro: d(50),
+            profundidade: d(100),
+            distancia_frente: d(370),
+            distancia_fundo: d(370),
+            passo: d(320),
+            furos_acima: 3,
+            furos_abaixo: 3,
+        }
+    }
+}
+
+/// Puxador: furos passantes na porta ou frente de gaveta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraPuxador {
+    pub diametro: Medida,
+    /// Distância entre os furos (96, 128, 160, 192...). Zero = puxador de um furo só.
+    pub entre_furos: Medida,
+}
+
+impl Default for RegraPuxador {
+    #[doc = doc_valores_iniciais!()]
+    /// O entre-furos inicial (128 mm) é proposta do programador; vem do cadastro de cada
+    /// puxador.
+    fn default() -> Self {
+        RegraPuxador {
+            diametro: d(50),
+            entre_furos: d(1280),
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn quantidade_de_dobradicas_por_altura() {
+        let r = RegraDobradicaCaneco::default();
+        let q = |mm: i32| r.quantidade.quantidade_para(d(mm * 10));
+        assert_eq!(q(700), Some(2));
+        assert_eq!(q(900), Some(2));
+        assert_eq!(q(901), Some(3));
+        assert_eq!(q(1600), Some(3));
+        assert_eq!(q(2000), Some(4));
+        assert_eq!(q(2400), Some(5));
+    }
+
+    #[test]
+    fn quantidade_de_minifix_por_profundidade() {
+        let r = RegraMinifix::default();
+        assert_eq!(r.quantidade.quantidade_para(d(4000)), Some(2));
+        assert_eq!(r.quantidade.quantidade_para(d(5600)), Some(3));
+        assert_eq!(TabelaQuantidade(vec![]).quantidade_para(d(1)), None);
+    }
+
+    #[test]
+    fn profundidade_do_tambor() {
+        let r = RegraMinifix::default();
+        assert_eq!(r.profundidade_tambor_para(d(150)), Some(d(125)));
+        assert_eq!(r.profundidade_tambor_para(d(180)), Some(d(135)));
+        assert_eq!(r.profundidade_tambor_para(d(250)), Some(d(135)));
+        assert_eq!(r.profundidade_tambor_para(d(120)), None);
+    }
+
+    #[test]
+    fn valores_iniciais_da_tabela() {
+        let RegraFuracao::Minifix(m) = RegraFuracao::minifix() else {
+            unreachable!()
+        };
+        assert_eq!(m.diametro_tambor, d(150));
+        assert_eq!(m.distancia_centro_borda, d(340));
+        let RegraFuracao::CorredicaTelescopica(c) = RegraFuracao::corredica_telescopica() else {
+            unreachable!()
+        };
+        assert_eq!(c.folga_lateral, Medida::de_um(12_700));
+        assert_eq!(
+            RegraDobradicaCaneco::default().profundidade_caneco,
+            Medida::de_um(12_500)
+        );
+        assert_eq!(
+            RegraDobradicaCaneco::default().distancia_caneco_borda,
+            Medida::de_um(22_500)
+        );
+    }
+}

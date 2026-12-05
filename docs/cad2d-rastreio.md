@@ -2296,6 +2296,141 @@ contra o código novo: todas passam (M12 só imprime, é o [CONFERIR]).
 - **Tolerância de Unir** em desenhos de coordenadas muito diferentes no mesmo lote (1e-9 da maior): o lote
   com uma linha em 1e9 mm afrouxa a tolerância das outras; documentado, não observado.
 
+## Etapa 5C: a lógica da tela Planta (`editor::planta`)
+
+Tudo o que a tela "Planta" decide, **sem janela e sem GPU**, no módulo novo `editor::planta`
+(`crates/editor/src/planta/`). O `editor` passou a depender do `cad2d` (`cad2d.workspace = true`, sem
+crate novo de fora; **avisar o Felipe** por ser dependência nova entre crates do projeto). A tela
+desenha o que `Planta::quadro` devolve e repassa o mouse (`mover_mouse`, `botao_baixo`, `botao_cima`,
+`roda`), o teclado (`TeclaDeComando`), o texto da linha de comando (`linha_enter`) e os botões
+(`acionar`). `Sessao::planta_com` empresta o projeto e o histórico à planta e entrega os registros
+aplicados à fila do arquivo (`tomar_registros`).
+
+### Peças
+
+| Módulo | O quê |
+|---|---|
+| `visao` | centro, zoom (unidades do desenho por pixel, 1e-6 a 1e7), enquadrar tudo (margem de 24 px), zoom no cursor (o ponto sob o mouse fica parado), deslocar, tela <-> desenho com Y para cima, `ZOOM Anterior` (16 vistas) |
+| `vista` | o seletor: desenho livre, planta, elevação (pela bússola), corte, detalhe de móvel; cache por `Mundo::versao` e pelas mudanças da própria planta |
+| `quadro` | `Quadro`, por valor: `Arc<Exibicao>` do fundo (vista gerada) e do desenho livre, seleção, destaque, lista sob a mira, marcador da captura (com tipo), elástico, prévia, caixa de seleção (janela ou cruzamento), alças, campos da entrada dinâmica, grade, prompt, avisos |
+| `verbos` | tabela de apelidos (AutoCAD, português, inglês; 149 textos normalizados, sem acento e sem caixa) e `analisar` |
+| `linha` | mensagens (lista de até 500 linhas), histórico (100), números digitados, escolha de opção (sinônimo em inglês, rótulo, letra maiúscula, prefixo único de 2 letras) |
+| `maquina` | máquina de estados **pura** por comando: consome `Evento` (ponto, objeto, seleção, número, texto, opção, Enter, Esc) e devolve o próximo pedido ou `Acao`s |
+| `modos` | ortogonal F8, polar F10, captura F3, grade F7, salto F9, rastreamento F11, entrada dinâmica F12 (estado e campos), mira 0 a 50, `TeclaDeComando` |
+| `ferramentas` | `Ferramenta2D`: 39 botões com rótulo pt-BR, nome lógico do ícone, atalho e "precisa de seleção" |
+| `mundo` | `Mundo` (projeto, histórico, somente leitura, versão, registros aplicados) e `executar_lote` |
+
+### Decisões técnicas
+
+1. **A vista gerada é somente leitura; o desenho livre é editado por cima dela.** A vista vem de
+   `cad2d::vistas`, nunca é gravada, é refeita quando o modelo muda e fica atrás do desenho livre.
+   Não se seleciona, não se apaga e não tem alça. O que se desenha cai no desenho livre e **captura**
+   pontos nela (quina de parede, meio de abertura...). Editar o objeto gerado é editar o modelo, o
+   que se faz por `PAREDE`, `ABERTURA` e pelo painel.
+2. **Uma operação, um passo de desfazer.** `executar_lote` roda os comandos do `cad2d` numa
+   transação do projeto. Lote de vários comandos (os segmentos de um `LINE`) roda sobre uma cópia e
+   só vale se todos funcionaram (atômico). Sem desenho livre ainda, o primeiro comando roda sobre
+   um documento vazio e só então o insere, na mesma transação (desfazer remove o desenho também).
+3. **Quando grava.** Comandos de acúmulo (`LINE`, `PLINE`, cópia múltipla, `PAREDE`) só gravam no
+   Enter, no `Fechar` ou no último ponto: **Esc descarta o que ainda não foi gravado**. Comandos de
+   passos independentes (`TRIM`, `EXTEND`, `OFFSET`, `FILLET`, `CHAMFER`, `LENGTHEN`, `BREAK`
+   repetido) gravam cada operação na hora, **um passo por operação** (a especificação, seção 8, diz
+   que cada aparo é um passo); a opção `Desfazer` do comando desfaz o último passo dele.
+4. **Alça arrastada aplica uma vez, ao soltar.** A prévia do arrasto é o `esboco_da_alca` do `cad2d`,
+   que não toca no documento. Um arrasto, um registro: não foi preciso o grupo do histórico
+   (`iniciar_grupo`). Só há arrasto de alça; clicar numa alça sem arrastar não faz nada.
+5. **Seleção como o AutoCAD com `PICKADD = 2`.** Clicar soma, Shift tira, clicar no vazio limpa,
+   Esc limpa; arrastar para a direita é janela, para a esquerda é cruzamento (`e_cruzada`). Sem
+   comando, os objetos selecionados são a seleção prévia: o comando que vem a usa (menos o `STRETCH`,
+   que precisa da janela de cruzamento, e o `SELECT`). Depois de um comando que usou a seleção, ela
+   é limpa e guardada para a palavra `P`. No "Selecione objetos": `W`, `C`, `ALL`, `L`, `P`, `R`,
+   `A`, `U`; `F`, `WP` e `CP` avisam que ainda não existem. O clique repetido no mesmo ponto troca
+   o objeto pelo de baixo (regra do `cad2d`); Ctrl+W liga a lista dos objetos sob a mira no quadro.
+6. **Botão e linha de comando passam pelo mesmo caminho.** `acionar` escreve o apelido na linha de
+   comando como se digitado. Botão com comando ativo cancela o anterior.
+7. **Esquema de mouse.** O `EsquemaMouse` da configuração vale na planta: botão do meio desloca
+   (a órbita do esquema vira deslocar, a planta é 2D); a roda dá zoom sempre no cursor; duplo clique
+   no meio enquadra tudo (esquema AutoCAD). Botão direito com comando ativo é Enter.
+8. **Unidade.** 1 unidade do desenho = 1 mm. Coordenadas digitadas valem em mm e convertem pela
+   unidade do documento (`mm_por_unidade`).
+9. **Digitar.** Primeiro as opções do pedido (sinônimo em inglês, rótulo, letra maiúscula, prefixo
+   único de 2 letras), depois, conforme o pedido, passe de captura (`END`, `MID`, `NON`; vale para o
+   próximo clique só), `@` (último ponto; no `BREAK`, quebrar no ponto), coordenada (`cad2d::coordenadas`,
+   com a distância direta respeitando ortogonal e polar), número (vírgula decimal, até 1e9) ou
+   texto. Linha de mais de 512 caracteres é cortada; caractere de controle é descartado.
+10. **PAREDE e ABERTURA.** Cada comando é uma transação. A parede entra no ambiente escolhido
+    (`definir_ambiente_de_construcao`), senão no do escopo da planta gerada, senão no primeiro por
+    ordem; **sem ambiente a ferramenta recusa** e diz para criar um. A abertura acha a parede mais
+    perto do clique (até meia espessura mais a mira), fica centrada na projeção do clique no eixo
+    (empurrada para dentro se passaria da ponta), e é recusada se for maior que a parede ou cair
+    sobre outra abertura. Só a porta leva `SentidoAbertura` (o segundo clique diz o lado; sem ele, o
+    lado de referência); janela e vão ficam com `sentido: None`. A recusa encerra o comando (Enter o
+    repete, com os valores lembrados).
+11. **Elevação pela bússola.** `QueMostrar::Elevacao { parede, olhando_para }`: "olhando para o
+    Norte" é o observador olhando para o norte. `olhar_da_elevacao` escolhe `ParaEsquerda` se a
+    normal à esquerda do eixo (+n) aponta para o lado pedido, `ParaDireita` se aponta para o oposto;
+    parede paralela à direção não tem elevação por esse lado (erro em português, sem pânico).
+
+### O que foi feito e está testado
+
+Comandos: `L`, `PL` (arco, fechar, desfazer), `C` (centro-raio, diâmetro, 2P, 3P), `A` (3 pontos,
+centro), `REC` (cantos, dimensões, concordância), `T`, `MT`, `DLI`, `DAL`, `H` (SOLID, ANSI31,
+ANSI37, USER; ângulo e escala), `M`, `CO` (múltipla), `RO` e `SC` (cópia e referência), `MI`, `S`,
+`O` (passando, apagar, camada, múltiplo), `TR` e `EX` (rápido, arestas, aresta estendida, apagar),
+`F`, `CHA`, `J`, `BR` (dois pontos e `@`), `LEN` (delta, porcentagem, total), `X`, `E`, `AR`
+(retangular e polar), `DR`, `TOFRONT`, `TOBACK`, `MA`, `LA`, `COR`, `LT`, `Z` (E, A, W, P, O, fator),
+`P`, `U`, `REDO`, `SELECT`, `SELECT ALL`, `ORTHO`, `POLAR`, `OSNAP`, `GRID`, `SNAP`, `OTRACK`, `DYN`,
+`PAR`, `ABR`. Teclas: Enter, Espaço, Esc, Tab, Delete, setas (histórico), F3, F7, F8, F9, F10, F11,
+F12, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+W.
+
+Casos da especificação dirigidos pela linha de comando e pelo mouse: E2 (concordar, raio zero e
+com arco), E3 (deslocar 18, um passo por deslocamento, distância lembrada), E4 (unir), E11 (aparar
+rápido), E14 (espelhar texto, com e sem apagar a origem), E15 (explodir), E16 (camada travada não
+entra na seleção, nada muda).
+
+### Testes e medidas (reais, desta máquina)
+
+- `cargo test -p editor -p cad2d -p modelo`: **1 403 passaram, 0 falharam, 12 ignorados** (os 11
+  de antes e o de desempenho desta etapa). Da planta: 23 de unidade (apelidos, visão, linha, modos)
+  e 67 de sessão (`planta_grupo1` a `4`, `planta_extras`, `planta_sessao`, `planta_desempenho`).
+- `cargo fmt --all -- --check`: 0. `cargo clippy -p editor -p cad2d -p modelo --all-targets -- -D
+  warnings`: 0. `cargo check -p editor --target wasm32-unknown-unknown`: passa (o `editor` já
+  compilava para wasm).
+- **100 mil entidades** (`planta_desempenho`, release, 400 x 250 linhas): montar o quadro (exibição,
+  fonte de captura e índice) **75 ms**; quadro seguinte (cache) 0,0 ms; mover o mouse (captura e
+  destaque) 5,6 ms; **um clique de seleção 10,7 ms**; `L` com dois pontos (transação, um passo)
+  118 ms; quadro depois da mudança (cache refeito) 74 ms. Rodar:
+  `cargo test -p editor --release --test planta_desempenho -- --ignored --nocapture`.
+
+### O que ficou de fora (registrado, não esquecido)
+
+- Seleção por cerca (`F`) e por polígono (`WP`, `CP`): a palavra avisa que não existe. `PEDIT` (`PE`) é
+  reconhecido e avisa que não existe.
+- Opções de `TRIM`/`EXTEND` `Cerca`, `cRuzamento` e `Projeção`; de `FILLET`/`CHAMFER` `Polilinha`,
+  `Múltiplo`, `Ângulo` e `mEtodo`: avisam "ainda não disponível".
+- `ZOOM` Centro, Dinâmico e Escala `nXP`; `ZOOM Tudo` vale como Extensão.
+- Alça: clicar nela sem arrastar (modo "alça quente" do AutoCAD) e os modos de alça (mover, girar,
+  escalar, espelhar); só o arrasto de estiramento.
+- Cotas: só `DLI` e `DAL`; a cota do desenho livre usa o estilo `Standard` (texto de 2,5 mm), que
+  fica pequeno numa planta em mm; o estilo `AX-COTA` (escala 1:50) só existe na vista gerada.
+- Rastreamento de captura (F11): a tecla liga e desliga o estado do `cad2d`, mas a planta ainda não
+  desenha o rastro (o `cad2d` só tem a estrutura).
+- Entrada dinâmica: só o estado e os campos (comprimento e ângulo); a tela desenha as caixinhas.
+- Lado de referência e fase da parede, e o lado da dobradiça da porta: estão em
+  `Planta::construcao_mut`, sem opção na linha de comando.
+
+### [CONFERIR] com o Felipe
+
+1. **Sem ambiente, `PAREDE` recusa** em vez de criar um "Ambiente 1".
+2. **Esc no `LINE` e no `PLINE` descarta todos os segmentos ainda não gravados** (um comando, um
+   passo); o AutoCAD mantém os segmentos já desenhados.
+3. **Estilo da cota no desenho livre** (`Standard`, 2,5 mm) contra `AX-COTA` (1:50).
+4. **Convenção da elevação** ("olhando para o Norte") e o lado de referência da parede para o
+   sentido da porta (`Esquerdo` e `Centro` valem como +n, `Direito` como -n).
+5. **Sinônimos `D` (distância) e `T` (aparar) no `CHAMFER`**, que o AutoCAD usa, mas que não são a
+   letra maiúscula dos rótulos do `cad2d` (`disTância`, `apaRar`).
+6. **Clicar no vazio limpa a seleção** (o AutoCAD faz o mesmo com a seleção prévia).
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

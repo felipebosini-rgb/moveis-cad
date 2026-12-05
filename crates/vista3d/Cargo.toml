@@ -55,3 +55,7 @@ required-features = ["exemplos"]
 [[test]]
 name = "indireta_gpu"
 required-features = ["exemplos"]
+
+[[test]]
+name = "indireta_vista_gpu"
+required-features = ["exemplos"]

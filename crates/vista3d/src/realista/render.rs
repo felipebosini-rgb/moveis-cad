@@ -62,7 +62,10 @@ use super::texturas::gpu::{
 };
 use super::texturas::{self, CacheImagens, FonteTextura};
 
+pub mod indireta_vista;
 pub mod passes;
+
+use indireta_vista::RecursosIndireta;
 pub use passes::{
     BYTES_POR_PIXEL_DOS_PASSES, FORMATO_PASSES, LINHAS_POR_FAIXA, PassesBrutosDoBloco,
 };
@@ -405,6 +408,8 @@ pub struct RenderRealista {
     layout_pipeline_cena: wgpu::PipelineLayout,
     pipeline_passes: Option<wgpu::RenderPipeline>,
     alvos_passes: Option<passes::AlvosPasses>,
+    /// A luz indireta progressiva (BVH, acumulador, caches; ver [`indireta_vista`]).
+    indireta: RecursosIndireta,
     /// Tamanho e janela do último quadro desenhado (os passes só valem para ele).
     ultimo_quadro: Option<(u32, u32, Option<JanelaImagem>)>,
     /// O que a passada da câmera do último quadro desenhou (recorte e níveis).
@@ -1050,6 +1055,7 @@ impl RenderRealista {
             layout_pipeline_cena: pl_cena,
             pipeline_passes: None,
             alvos_passes: None,
+            indireta: RecursosIndireta::default(),
             ultimo_quadro: None,
         }
     }
@@ -1459,6 +1465,7 @@ impl RenderRealista {
         self.alvos = None;
         self.sombra = None;
         self.alvos_passes = None;
+        self.indireta.liberar();
         self.ultimo_quadro = None;
         // Os conjuntos de textura guardados (até centenas de MiB) só servem a quem alterna no
         // Realista; o em uso fica.
@@ -1502,6 +1509,7 @@ impl RenderRealista {
         }
         m.texturas_guardadas = self.texturas_guardadas.iter().map(TexturasGpu::bytes).sum();
         m.luzes = self.luzes.memoria();
+        m.indireta = self.bytes_da_indireta();
         m.espelhos = super::memoria::BYTES_ESPELHO_VAZIO;
         if let Some(e) = &self.espelhos {
             m.espelhos += bytes_de_textura(
@@ -1557,7 +1565,22 @@ impl RenderRealista {
         self.alvos = Some(AlvosRealista {
             largura,
             altura,
-            hdr: criar("realista hdr", self.formato_hdr),
+            hdr: self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("realista hdr"),
+                size: wgpu::Extent3d {
+                    width: largura,
+                    height: altura,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.formato_hdr,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            }),
             profundidade: criar("realista profundidade", FORMATO_PROFUNDIDADE),
             ao_a: criar("realista ao a", self.formato_ao),
             ao_b: criar("realista ao b", self.formato_ao),
@@ -2135,6 +2158,14 @@ impl RenderRealista {
     /// valem 1, e um HDR montado à mão que não passa em [`ImagemHdr::validar`] (lados nulos,
     /// quantidade de pixels que não bate, grande demais) é trocado pelo céu procedural padrão.
     pub fn desenhar(&mut self, c: &ContextoRealista<'_>) {
+        // A luz indireta sai do renderizador durante o quadro: o acumulador é alterado enquanto as
+        // passadas do quadro emprestam o resto.
+        let mut indireta = std::mem::take(&mut self.indireta);
+        self.desenhar_quadro(c, &mut indireta);
+        self.indireta = indireta;
+    }
+
+    fn desenhar_quadro(&mut self, c: &ContextoRealista<'_>, ind: &mut RecursosIndireta) {
         let hdr_invalido = matches!(&c.opcoes.ceu, Ceu::Hdr(h) if h.validar().is_err());
         let opcoes_corrigidas;
         let corrigido;
@@ -2344,6 +2375,17 @@ impl RenderRealista {
         };
 
         let n_amostras = q.amostras_antisserrilhado;
+        let g0 = self.globais(
+            c,
+            &q,
+            &cascatas,
+            sol,
+            (0.0, 0.0),
+            1.0 / n_amostras as f32,
+            &info_luzes,
+        );
+        // Luz indireta: o plano do quadro (e a preparação da BVH, do acumulador e dos alvos).
+        let plano_ind = self.planejar_indireta(ind, c, &q, resolvido.compativel, n_amostras, &g0);
         let (Some(alvos), Some(sombra)) = (self.alvos.as_ref(), self.sombra.as_ref()) else {
             return;
         };
@@ -2555,11 +2597,43 @@ impl RenderRealista {
         };
         let limpa = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
+        let passe_vidro = |enc: &mut wgpu::CommandEncoder| {
+            if indices_vidro.is_some() {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("vidro"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &v_hdr,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &v_prof,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_bind_group(1, &g_cena, &[]);
+                p.set_pipeline(&self.pipeline_vidro_filtro);
+                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
+                p.set_pipeline(&self.pipeline_vidro_soma);
+                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
+            }
+        };
+
         // Parte do quadro que se repete por amostra do acúmulo: profundidade (com deslocamento),
         // sombreamento, céu e curva de tom somada ao acumulado.
         let amostra = |enc: &mut wgpu::CommandEncoder,
                        primeira: bool,
-                       refazer_profundidade: bool| {
+                       refazer_profundidade: bool,
+                       parada: Option<&wgpu::Texture>| {
             if refazer_profundidade {
                 passe_profundidade(
                     enc,
@@ -2644,34 +2718,20 @@ impl RenderRealista {
                 p.set_pipeline(&self.pipeline_ceu);
                 p.draw(0..3, 0..1);
             }
-            if indices_vidro.is_some() {
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("vidro"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &v_hdr,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &v_prof,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                p.set_bind_group(0, &self.grupo_globais, &[]);
-                p.set_bind_group(1, &g_cena, &[]);
-                p.set_pipeline(&self.pipeline_vidro_filtro);
-                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
-                p.set_pipeline(&self.pipeline_vidro_soma);
-                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
+            if let Some(destino) = parada {
+                // Luz indireta: guarda o sombreamento (antes do vidro) e para aqui.
+                enc.copy_texture_to_texture(
+                    alvos.hdr.as_image_copy(),
+                    destino.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: largura,
+                        height: altura,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                return;
             }
+            passe_vidro(enc);
             passe_tela(
                 enc,
                 "tom",
@@ -2691,15 +2751,6 @@ impl RenderRealista {
             }
         };
         // --- Envio 1: sombras, profundidade sem deslocamento, GTAO e (sem acúmulo) o quadro todo.
-        let g0 = self.globais(
-            c,
-            &q,
-            &cascatas,
-            sol,
-            (0.0, 0.0),
-            1.0 / n_amostras as f32,
-            &info_luzes,
-        );
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
         escrever_espelhos(&g0, (0.0, 0.0));
@@ -2708,7 +2759,9 @@ impl RenderRealista {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("realista 1"),
             });
-        if com_sombra {
+        // Luz indireta com o quadro igual ao anterior: as sombras e o GTAO já estão prontos.
+        let reaproveitar = plano_ind.as_ref().is_some_and(|p| !p.reiniciar);
+        if com_sombra && !reaproveitar {
             for (i, vista) in sombra.vistas.iter().enumerate().take(cascatas.len()) {
                 passe_profundidade(
                     &mut enc,
@@ -2726,7 +2779,7 @@ impl RenderRealista {
             .camadas_de_sombra()
             .iter()
             .enumerate()
-            .take(sombras_spot.len())
+            .take(if reaproveitar { 0 } else { sombras_spot.len() })
         {
             passe_profundidade(
                 &mut enc,
@@ -2738,7 +2791,7 @@ impl RenderRealista {
                 plano_spot.get(i).and_then(Option::as_ref),
             );
         }
-        if c.opcoes.oclusao_ambiente {
+        if c.opcoes.oclusao_ambiente && !reaproveitar {
             passe_profundidade(
                 &mut enc,
                 "profundidade ao",
@@ -2767,9 +2820,107 @@ impl RenderRealista {
                 &g_desfoque_v,
             );
         }
+        if let (Some(plano), Some(alv_ind)) = (plano_ind.as_ref(), ind.alvos.as_ref()) {
+            // --- Luz indireta (câmera parada): ver `render::indireta_vista`.
+            let vista_ind =
+                |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+            if plano.reiniciar {
+                // Cache A: a fase A com o ambiente, antes do vidro.
+                amostra(
+                    &mut enc,
+                    true,
+                    !c.opcoes.oclusao_ambiente,
+                    Some(&alv_ind.cache_a),
+                );
+                self.queue.submit(Some(enc.finish()));
+                // Cache B: sem os dois termos de ambiente.
+                let mut gb = g0;
+                gb.p7[1] = 1.0;
+                self.queue
+                    .write_buffer(&self.globais, 0, bytemuck::bytes_of(&gb));
+                escrever_espelhos(&gb, (0.0, 0.0));
+                let mut enc_b =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("realista cache b"),
+                        });
+                amostra(&mut enc_b, true, false, Some(&alv_ind.cache_b));
+                self.queue.submit(Some(enc_b.finish()));
+                // G-buffer: normal, rugosidade, albedo e metálico do que a fase A desenhou.
+                self.queue
+                    .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
+                escrever_espelhos(&g0, (0.0, 0.0));
+                let mut enc_g =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("realista gbuffer"),
+                        });
+                if let Some(pipeline) = ind.pipeline_gbuffer.as_ref() {
+                    let (v_ga, v_gb) = (vista_ind(&alv_ind.gb_a), vista_ind(&alv_ind.gb_b));
+                    let alvo = |v| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: v,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })
+                    };
+                    let mut p = enc_g.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("gbuffer"),
+                        color_attachments: &[alvo(&v_ga), alvo(&v_gb)],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &v_prof,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    p.set_bind_group(0, &self.grupo_globais, &[]);
+                    p.set_bind_group(1, &g_cena, &[]);
+                    p.set_pipeline(pipeline);
+                    desenhar_malha_de(&mut p, plano_camera.as_ref(), true, false);
+                }
+                self.queue.submit(Some(enc_g.finish()));
+            } else {
+                self.queue.submit(Some(enc.finish()));
+            }
+            // Soma as amostras deste quadro.
+            self.somar_amostras_indiretas(ind, c, &g0, &v_prof, plano.passadas);
+            // Compõe, desenha o vidro, a curva de tom e o passe final.
+            let mut enc_c = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("realista indireta"),
+                });
+            self.compor_indireta(ind, &mut enc_c, &v_hdr, &v_prof, g0.p0[0]);
+            passe_vidro(&mut enc_c);
+            passe_tela(
+                &mut enc_c,
+                "tom",
+                &v_acum,
+                limpa,
+                &self.pipeline_tom,
+                &g_tom,
+            );
+            passe_tela(
+                &mut enc_c,
+                "final",
+                &v_destino,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &self.pipeline_final,
+                &g_final,
+            );
+            self.queue.submit(Some(enc_c.finish()));
+            return;
+        }
         if n_amostras == 1 {
             // Sem acúmulo o deslocamento é zero: a profundidade do GTAO serve ao sombreamento.
-            amostra(&mut enc, true, !c.opcoes.oclusao_ambiente);
+            amostra(&mut enc, true, !c.opcoes.oclusao_ambiente, None);
             passe_tela(
                 &mut enc,
                 "final",
@@ -2803,7 +2954,7 @@ impl RenderRealista {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("realista amostra"),
                 });
-            amostra(&mut enc, k == 0, true);
+            amostra(&mut enc, k == 0, true, None);
             self.queue.submit(Some(enc.finish()));
         }
         // --- Envio final: FXAA/dither e gravação na textura de cor.

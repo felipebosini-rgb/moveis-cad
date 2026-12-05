@@ -210,7 +210,16 @@ pub struct OpcoesRealista {
     /// Modo de compatibilidade (ver [`super::compat`]): `Automatico` liga só quando a placa não
     /// deixa desenhar em ponto flutuante.
     pub compatibilidade: ModoCompatibilidade,
+    /// **Luz indireta** (fase B): com a câmera parada, o ambiente da fase A dá lugar ao céu visível
+    /// e ao rebatimento traçados na GPU (ver [`super::indireta`]). Só na vista (a imagem final e
+    /// a exportação não a usam no B2) e só onde a placa tem compute; desligada por padrão.
+    pub luz_indireta: bool,
+    /// Teto de amostras por pixel da luz indireta (1 a 1024; o acúmulo para aí).
+    pub amostras_indireta_maximas: u32,
 }
+
+/// Teto das amostras por pixel da luz indireta.
+pub const AMOSTRAS_INDIRETA_MAXIMAS: u32 = 1024;
 
 /// Escolha do modo de compatibilidade (ver [`super::compat`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -239,6 +248,8 @@ impl Default for OpcoesRealista {
             alcance_sombra_mm: 40_000.0,
             luzes: Vec::new(),
             compatibilidade: ModoCompatibilidade::Automatico,
+            luz_indireta: false,
+            amostras_indireta_maximas: AMOSTRAS_INDIRETA_MAXIMAS,
         }
     }
 }

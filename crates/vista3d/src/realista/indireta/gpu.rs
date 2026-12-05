@@ -264,6 +264,11 @@ pub struct FontesNaGpu {
 }
 
 impl FontesNaGpu {
+    /// Bytes de GPU.
+    pub fn bytes(&self) -> u64 {
+        self.buffer.size()
+    }
+
     /// Sobe as fontes (as luzes além de [`LUZES_MAXIMAS_NA_GPU`] ficam de fora).
     pub fn enviar(device: &wgpu::Device, fontes: &FontesDeLuz) -> Self {
         let t = &fontes.ceu;

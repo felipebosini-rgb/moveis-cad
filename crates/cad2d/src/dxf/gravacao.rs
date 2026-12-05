@@ -49,7 +49,7 @@ fn gravar_uma_vez(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Grav
 /// Texto do XRECORD que marca o documento associativo gravado sem nenhum `DIMASSOC` (revisão do
 /// PR 34, I4): sem a marca, a releitura o veria como "sem associação", e a regra por posição ligaria
 /// as cotas soltas. O programa a escreve e a lê; para o AutoCAD é um XRECORD qualquer da
-/// aplicação, dono do dicionário raiz.
+/// aplicação, que pertence ao dicionário raiz (o dicionário é o dono dele).
 pub(super) const MARCA_ASSOCIATIVA: &str = "AXIORDOS_DIMASSOC";
 
 /// Quantas gravações no máximo para chegar ao ponto fixo.

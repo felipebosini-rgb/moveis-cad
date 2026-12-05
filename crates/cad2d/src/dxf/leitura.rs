@@ -2105,9 +2105,6 @@ impl<'a> Leitor<'a> {
         Ok(())
     }
 
-    /// Fim da leitura: liga as pontas das cotas às entidades. Só vale a ligação entre entidades
-    /// da mesma lista (modelo ou a mesma folha). Entidade dentro de bloco, de outro espaço, de
-    /// tipo não lido ou referência não tratada: a ponta fica solta e o documento avisa uma vez.
     /// `$CLAYER` -> [`Documento2D::camada_atual`]: o nome da tabela, se a camada existe e não está
     /// congelada; a `0` (e a que não existe) fica como `None`, o padrão.
     fn resolver_camada_atual(&mut self) {
@@ -2122,6 +2119,9 @@ impl<'a> Leitor<'a> {
         }
     }
 
+    /// Fim da leitura: liga as pontas das cotas às entidades. Só vale a ligação entre entidades
+    /// da mesma lista (modelo ou a mesma folha). Entidade dentro de bloco, de outro espaço, de
+    /// tipo não lido ou referência não tratada: a ponta fica solta e o documento avisa uma vez.
     fn resolver_associacoes(&mut self) {
         if self.marca_associativa {
             self.doc.tem_associacao = true;

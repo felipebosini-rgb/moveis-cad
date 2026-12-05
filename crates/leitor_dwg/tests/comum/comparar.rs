@@ -5,14 +5,16 @@ use serde_json::Value;
 
 const TOLERANCIA: f64 = 1e-6;
 
-/// Substitui os Ids (campos `id`, `contorno`, `entidade`) por `#`, para comparar documentos
+/// Substitui os Ids (campos `id`, `contorno`, `entidade`, `anotacao`) por `#`, para comparar documentos
 /// que sorteiam Ids novos a cada leitura.
 fn normalizar(v: &mut Value) {
     match v {
         Value::Object(mapa) => {
             mapa.remove("id");
             for (chave, valor) in mapa.iter_mut() {
-                if (chave == "contorno" || chave == "entidade") && valor.is_string() {
+                if (chave == "contorno" || chave == "entidade" || chave == "anotacao")
+                    && valor.is_string()
+                {
                     *valor = Value::String("#".into());
                 } else {
                     normalizar(valor);

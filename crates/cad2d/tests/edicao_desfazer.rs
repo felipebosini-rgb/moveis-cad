@@ -4,8 +4,7 @@
 //! para o histórico. O custo disso está em `docs/cad2d-rastreio.md`, "Capacidade" e "Etapa 3B".
 //!
 //! A cota ligada (a linha cotada que arrasta a cota, desfazer que devolve a ligação, apagar que
-//! solta a cota) é da parte C da etapa 3 e está em `cota_ligada_*.rs`; aqui o desfazer da linha
-//! cotada byte a byte.
+//! solta a cota) está em `cota_ligada_*.rs` (etapa 3C); aqui o desfazer da linha cotada byte a byte.
 
 mod comum;
 

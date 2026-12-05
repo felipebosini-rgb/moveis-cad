@@ -1,9 +1,10 @@
-# CAD 2D, etapas 1, 2A, 2B e 3A: rastreio dos testes do Pascal
+# CAD 2D, etapas 1, 2A, 2B, 3A, 3B e 3C: rastreio dos testes do Pascal
 
 Este documento liga cada teste do original em Pascal a um teste do `cad2d` e diz o que foi
 portado, o que ficou para a etapa 3 e o que difere do original. As seções "Etapa 2A" (cotas,
-parte A), "Etapa 2B" (exibição, parte B) e "Etapa 3A" (índice e seleção) estão depois dos casos
-da especificação.
+parte A), "Etapa 2B" (exibição, parte B), "Etapa 3A" (índice e seleção), "Etapa 3B" (edição) e
+"Etapa 3C" (cota ligada) estão depois dos casos da especificação. **O quadro geral da etapa 3 está
+no fim da "Etapa 3C".**
 
 ## Origem
 
@@ -80,7 +81,10 @@ da especificação.
 | **Total** | **75** |
 
 Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da etapa 3,
-`ligacao_por_posicao`, é coberto pelo padrão (nenhuma ligação) nos testes de ida e volta.
+`ligacao_por_posicao`, era coberto pelo padrão (nenhuma ligação) nos testes de ida e volta; na
+etapa 3C ele foi implementado (`GanchosCotas`) e nenhum desses testes mudou de resultado. Os totais
+das outras unidades (`TTesteExibicao`, `TTesteSelecao`, `TTesteEdicao`) e o quadro geral estão em
+"Etapa 3C", "Quadro geral da etapa 3".
 
 ## Tabela
 
@@ -443,8 +447,9 @@ texto horizontal ela não foi medida.
 - **Etapa 2 parte B** (exibição): **feita**, ver "Etapa 2B" (tipos de linha, hachura, MTEXT
   desenhado, texto empilhado, janelas, LEADER, `%%c` por `Ø` na tela, primitivas das cotas, caso C6
   e as partes de tela dos testes `TTesteExibicao`).
-- **Etapa 3, parte C** (cota ligada): `ligacao_por_posicao`, mover a ponta com o mouse (a regra de
-  associatividade do C1 e do C2). Os casos C4, C5 e C7 estão feitos na 3B.
+- **Etapa 3, parte C** (cota ligada): **feita**, ver "Etapa 3C" (`ligacao_por_posicao`, mover a
+  ponta da linha com a cota ligada, a regra de associatividade do C1 e do C2). Os casos C4, C5 e C7
+  estão feitos na 3B.
 - Cotas de raio, diâmetro, angular e ordenada **sem** bloco do AutoCAD (o programa só desenha a
   linear e a alinhada; as outras caem do arquivo, com aviso).
 - DIMTOL, DIMLIM, DIMALT, DIMLUNIT diferente de decimal.
@@ -535,13 +540,13 @@ linha de cima. Os 12 que são só de cota foram portados em dois pedaços: o dad
 | `CamadaCongeladaSoNaJanelaCad17` | `exibicao_folhas::camada_congelada_so_na_janela_cad17` | portado |
 | `RecortePorContornoCad17` | `exibicao_folhas::recorte_por_contorno_cad17` | portado |
 | `VistaGiradaCad17` | `exibicao_folhas::vista_girada_cad17` | portado |
-| `ContornoApagadoVoltaAoRetangulo` | `exibicao_folhas::contorno_apagado_volta_ao_retangulo` | **portado em parte**: a janela volta ao retângulo e o DXF grava sem o 340; "apagar pela seleção" e "desfazer byte a byte" são de `Cad.Edicao` (**etapa 3**) |
-| `ContornoEditadoAcompanhaAJanela` | `exibicao_folhas::contorno_editado_acompanha_a_janela` | **portado em parte**: o ajuste (`ajustar_janelas_do_contorno`) é conferido; a alça e o desfazer são da **etapa 3** |
-| `ContornoAchatadoNaoMudaAJanela` | `exibicao_folhas::contorno_achatado_nao_muda_a_janela` | **portado em parte**: idem, o desfazer é da **etapa 3** |
+| `ContornoApagadoVoltaAoRetangulo` | `exibicao_folhas::contorno_apagado_volta_ao_retangulo` | **portado por inteiro na 3C**: apagar pela edição, a janela volta ao retângulo, o DXF grava sem o contorno, o desfazer devolve o círculo e o recorte e o DXF é igual byte a byte |
+| `ContornoEditadoAcompanhaAJanela` | `exibicao_folhas::contorno_editado_acompanha_a_janela` | **portado por inteiro na 3C**: a alça do centro do círculo, o retângulo e a vista seguem (`ajustar_janelas_do_contorno` dentro da edição), a janela entra nos `ids_afetados`, um desfazer devolve tudo |
+| `ContornoAchatadoNaoMudaAJanela` | `exibicao_folhas::contorno_achatado_nao_muda_a_janela` | **portado por inteiro na 3C**: as alças dos vértices, cada arrasto um passo, o desfazer do que achata devolve só o vértice, desfazer todos volta ao arquivo |
 | `ContornoComExtrusaoNaoRecorta` | `exibicao_folhas::contorno_com_extrusao_nao_recorta` | portado |
 
-Totais: 42 do original, **42 portados** (39 inteiros, 3 em parte por depender de `TEdicao`; as
-partes de edição ficam na etapa 3, sem `#[ignore]`). Arquivos: `exibicao_cotas.rs` (9),
+Totais: 42 do original, **42 portados por inteiro** (39 na 2B e os 3 que dependiam de `TEdicao`
+completados na 3C, sem `#[ignore]`). Arquivos: `exibicao_cotas.rs` (9),
 `exibicao_texto.rs` (8), `exibicao_entidades.rs` (25), `exibicao_hachura.rs` (14),
 `exibicao_folhas.rs` (10), `exibicao_robustez.rs` (5, proptest), mais os de `cotas_programa.rs` da 2A.
 
@@ -679,7 +684,7 @@ documentação.
 | **M1** DIMRND minúsculo dava "inf" | o arredondamento ignora passo não utilizável | `cotas_robustez::dimrnd_minusculo_nao_vira_inf` |
 | **M2** seta da chamada sem DIMASZ | usa o padrão 0,18; DIMLDRBLK vazio (cheia) e `_None` (sem seta) são respeitados; outro tipo vira seta cheia com aviso | `exibicao_entidades::seta_da_chamada_usa_o_dimasz_padrao_e_o_dimldrblk` |
 | **M3** chamada ligada a anotação fora de `soltar_ligacoes` e da auditoria; aviso enganoso na chamada ligada a si mesma | `soltar_ligacoes` solta a anotação da chamada; a auditoria acha e conserta (`Acao::SoltarAnotacao`); a chamada ligada a si mesma tem aviso próprio | `casos_especificacao::caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada`, `caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada`, `caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio` |
-| **M4** o `leitor_dwg` não lê LEADER (DXF e DWG dão documentos diferentes) | só registrado, **pendência do `leitor_dwg`** | |
+| **M4** o `leitor_dwg` não lê LEADER (DXF e DWG dão documentos diferentes) | **Resolvido na etapa 3C**: o conversor lê a LEADER como `Forma2D::Chamada` e liga a anotação (ver "Etapa 3C: M4") | `leitor_dwg/tests/conversao_chamada.rs` (4 testes, entre eles o oráculo DWG x DXF) |
 | **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice. **Resolvido na etapa 3A** (índice e redesenho em lote: 8 000 cotas, de 6,2 s para 0,12 s em release; ver "Etapa 3A") | `indice_tempo::oito_mil_cotas_desatualizadas_nao_sao_quadraticas` |
 | **M6** origem da tabela `CALIBRACAO_AUTOCAD` | uma seção em `docs/fonte-liberation-sans.md` (são medidas, sem código nem fonte copiados) | |
 
@@ -712,7 +717,7 @@ com aviso.
 
 ### Pendências e observações desta rodada
 
-- **M4**: o `leitor_dwg` não lê LEADER; DXF e DWG do mesmo desenho dão documentos diferentes.
+- **M4**: o `leitor_dwg` não lia a LEADER; DXF e DWG do mesmo desenho davam documentos diferentes. **Resolvido na etapa 3C.**
 - **M5**: `atualizar_cotas` quadrático; índice `Id -> (lista, posição)` fica para antes da etapa 3. **Resolvido na etapa 3A.**
 - **DIMLDRBLK**: só a seta cheia e a `_None` são tratadas; as outras formas de seta da chamada
   (`_Open`, `_Dot` etc.) saem como seta cheia, com aviso.
@@ -819,14 +824,16 @@ documentação.
 Os testes estão em `crates/cad2d/tests/selecao.rs`. **10 portados por
 inteiro, 4 em parte (a parte de seleção; o resto é da parte B) e 6 são da parte B** (usam apagar,
 mover alça ou mudar o texto, que não existem nesta parte); nenhum com `#[ignore]`.
+**Situação final (3B e 3C): os 20 estão portados por inteiro**; a coluna "Situação" abaixo é a
+da 3A, e a última coluna diz onde cada um fechou.
 
-| Pascal (`TTesteSelecao.`) | Rust (`selecao::`) | Situação |
+| Pascal (`TTesteSelecao.`) | Rust (`selecao::`) | Situação na 3A |
 |---|---|---|
 | `JanelaECruzadaComoAutoCadCad20` | `janela_e_cruzada_como_autocad_cad20` | portado: 47 casos do AutoCAD; as mesmas 2 diferenças conhecidas do original (`linha_w_quase`, `texto_w_caixa`) |
 | `CruzadaNoTextoComoAutoCadCad21` | `cruzada_no_texto_como_autocad_cad21` | portado: 28 casos; as mesmas 12 diferenças conhecidas do original (lista exata: o teste falha se aparecer diferença nova ou se uma conhecida passar a bater) |
-| `CotasQueDividemOBloco` | | **parte B** (apagar, mudar texto e mover alça) |
-| `CotasLigadasAMesmaPonta` | | **parte B** (mover a ponta da linha refaz as cotas ligadas) |
-| `TextoSemRedesenhoEmBlocoDivididoERecusado` | | **parte B** (mudar texto) |
+| `CotasQueDividemOBloco` | | **parte B** (apagar, mudar texto e mover alça). **Fechado na 3C**: `edicao_texto_e_apagar::cotas_que_dividem_o_bloco` |
+| `CotasLigadasAMesmaPonta` | | **parte B** (mover a ponta da linha refaz as cotas ligadas). **Fechado na 3C**: `cota_ligada_mover::cotas_ligadas_a_mesma_ponta` |
+| `TextoSemRedesenhoEmBlocoDivididoERecusado` | | **parte B** (mudar texto). Fechado na 3B: `edicao_texto_e_apagar::texto_sem_redesenho_em_bloco_dividido_e_recusado` |
 | `SentidoDoArrastoDecideOModo` | `sentido_do_arrasto_decide_o_modo` | portado |
 | `CantosEmQualquerOrdem` | `cantos_em_qualquer_ordem` | portado |
 | `ArcoQuePassaDoZero` | `arco_que_passa_do_zero` | portado |
@@ -835,13 +842,13 @@ mover alça ou mudar o texto, que não existem nesta parte); nenhum com `#[ignor
 | `SomarETirar` | `somar_e_tirar` | portado; o `Ed.Modificado` da edição virou "o DXF gravado antes e depois é igual" |
 | `CliqueNaMiraSomaETira` | `clique_na_mira_soma_e_tira` | portado |
 | `CliqueRepetidoTrocaPelaDeBaixo` | `clique_repetido_troca_pela_de_baixo` | portado |
-| `ApagarVariasEDesfazer` | | **parte B** |
-| `ApagarContornoDaJanelaComOutras` | | **parte B** |
-| `JanelasDaFolhaNaoSeApagam` | | **parte B** |
-| `DesfazerTiraDaSelecaoOQueSaiu` | `filtrar_tira_da_selecao_o_que_saiu_do_documento` | **em parte**: o `FiltrarSelecao` (e a versão com índice); o desfazer e a alça são da parte B |
-| `AlcasDeVariasELimite` | `limite_de_alcas_e_unica_selecionada` | **em parte**: o limite de 100 (`cabem_alcas`) e a ordem; as alças são da parte B |
-| `TextoSoMudaComUmaCota` | `limite_de_alcas_e_unica_selecionada` | **em parte**: `unica()` (nenhuma ou mais de uma = `None`); o mudar texto é da parte B |
-| `MuitasEntidadesEmTempoLinear` | `muitas_entidades_em_tempo_linear` | **em parte**: 20 mil linhas (janela, cruzamento, somar e tirar em lote, selecionar tudo, mira) abaixo de 3 s (o original: 3 s); apagar e desfazer são da parte B |
+| `ApagarVariasEDesfazer` | | **parte B**. Fechado na 3B (`edicao_texto_e_apagar::apagar_varias_...`, `edicao_desfazer::desfazer_apagar_devolve_...`); na 3C também com cota ligada (`cota_ligada_apagar::apagar_solta_a_cota_e_desfazer_devolve`) |
+| `ApagarContornoDaJanelaComOutras` | | **parte B**. Fechado na 3B e completo na 3C: desfazer e DXF byte a byte (`edicao_texto_e_apagar::apagar_contorno_da_janela_com_outras`) |
+| `JanelasDaFolhaNaoSeApagam` | | **parte B**. Fechado na 3B (`edicao_texto_e_apagar::janelas_da_folha_nao_se_apagam`) |
+| `DesfazerTiraDaSelecaoOQueSaiu` | `filtrar_tira_da_selecao_o_que_saiu_do_documento` | **em parte**: o `FiltrarSelecao` (e a versão com índice); o desfazer e a alça são da parte B. Fechado na 3B (`edicao_desfazer::desfazer_tira_da_selecao_o_que_saiu`) |
+| `AlcasDeVariasELimite` | `limite_de_alcas_e_unica_selecionada` | **em parte**: o limite de 100 (`cabem_alcas`) e a ordem; as alças são da parte B. Fechado na 3B (`edicao_texto_e_apagar::alcas_de_varias_e_limite`) |
+| `TextoSoMudaComUmaCota` | `limite_de_alcas_e_unica_selecionada` | **em parte**: `unica()` (nenhuma ou mais de uma = `None`); o mudar texto é da parte B. Fechado na 3B (`edicao_texto_e_apagar::texto_so_muda_com_uma_cota`) |
+| `MuitasEntidadesEmTempoLinear` | `muitas_entidades_em_tempo_linear` | **em parte**: 20 mil linhas (janela, cruzamento, somar e tirar em lote, selecionar tudo, mira) abaixo de 3 s (o original: 3 s); apagar e desfazer são da parte B. **Fechado na 3C**: o mesmo teste agora apaga as 20 mil (um passo) e desfaz, tudo abaixo de 3 s (0,4 s em debug) |
 
 ### Parte de seleção de `TTesteEdicao`
 
@@ -963,7 +970,7 @@ no mesmo documento sem passar pelo lote.
 - O que é laço, cerca (`F`), janela e cruzamento poligonais (`WP`, `CP`), seleção rápida e
   "selecionar semelhantes" da especificação (seção 5): não existem no Pascal nem estão nos casos
   S1 a S5; ficam para a etapa 5 se o Felipe quiser.
-- Os 6 testes de `TTesteSelecao` da parte B, listados acima, e as partes de alça dos 4 em parte.
+- Os 6 testes de `TTesteSelecao` da parte B, listados acima, e as partes de alça dos 4 em parte (fechados na 3B e na 3C).
 
 ### Pendências
 
@@ -994,7 +1001,7 @@ no commit de documentação.
 | alça da cota (`MoverAlcaDaCota`, `DIMTEDIT`) | `cota`: `mover_alca_da_cota`, `esboco_da_cota`, `pontos_depois_da_alca`, `mudar_texto_cota`, `texto_no_lugar_padrao` | a semântica é a do AutoCAD 2020 medida no cad15 e no cad16 |
 | `MoverAlca`, esboço do arrasto | `mover`: `mover_alca`, `mover_alca_de`, `esboco_da_alca` | recusa tipada; documento idêntico se recusar |
 | geometria das alças das entidades comuns | `entidades`: `aplicar_alca`, `PontoMovido`; `geometria` | o arco por três pontos continua "[CONFERIR]" (nenhum arquivo do AutoCAD o mede) |
-| `ApagarSelecao` | `apagar`: `apagar_entidades`, `cotas_ligadas_a` (ponto de extensão da parte C, devolve vazio) | |
+| `ApagarSelecao` | `apagar`: `apagar_entidades` (na 3C conta e avisa as cotas que perderam a ligação; `cotas_ligadas_a` passou a ser real, em `ligacao`) | |
 | (não existia) | `camadas`: `apagar_camada`, `renomear_camada`, `congelar_camada`, `definir_camada_atual`, `definir_escala_tipos_linha` | casos C4, C5 e C7 |
 | `TEdicao.Desfazer`, `Refazer`, `TPassoDesfazer` | `projeto`: `editar_desenho` + `modelo::Historico` | **não há pilha própria** (ver as diferenças) |
 | redesenho das cotas marcadas | `redesenho` (privado): `Salvaguarda` | volta tudo se uma cota não for redesenhada |
@@ -1003,7 +1010,9 @@ no commit de documentação.
 
 Os 5 de seleção (3 só da 3A e 2 que também têm a parte das alças aqui) já estavam portados em
 `selecao.rs`. Dos outros 38: **14 portados, 5 em parte, 3 não portados (gravação em arquivo ou
-exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`.
+exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`. **Situação final (3C): 35
+portados por inteiro (os 14, os 5 em parte e os 16 da parte C) e 3 não portados, com o motivo na
+própria tabela** (a coluna "Rust" diz onde cada "parte C" e cada "em parte" fechou).
 
 | Pascal (`TTesteEdicao.`) | Rust | Situação |
 |---|---|---|
@@ -1012,12 +1021,12 @@ exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`.
 | `AlcasComoAutoCadCad15` | `alcas_como_autocad_cad15`, `cad15_editado_tem_as_setas_do_autocad` | portado: as 15 cotas editadas pelas alças saem iguais ao "depois" do AutoCAD (pontos 10, 11, 13, 14, medida, bit 128, MTEXT, linhas e setas) |
 | `AlcaQueNaoMudaNadaNaoEmpilha` | `edicao_alcas::alca_que_nao_muda_nada_nao_muda_o_documento`, `edicao_desfazer::alca_que_nao_muda_nada_nao_empilha` | portado (o `Ed.Modificado` virou "o projeto é `==` ao de antes") |
 | `AlcaNoProprioPontoNaoMudaNada` | `alca_no_proprio_ponto_nao_muda_nada` | portado: 75 alças das 15 cotas do cad15 |
-| `MaisDeCemPassosContinuaModificado` | `edicao_desfazer::mais_passos_que_o_limite_continua_modificado`, `limite_padrao_de_duzentos_passos_com_o_cad15` | **em parte**: traduzido para o limite do `Historico` (10 e o padrão 200); `Modificado` e `MarcarSalvo` são do programa (comparar com o estado gravado), não do núcleo |
+| `MaisDeCemPassosContinuaModificado` | `edicao_desfazer::mais_passos_que_o_limite_continua_modificado`, `limite_padrao_de_duzentos_passos_com_o_cad15` | **em parte, assim fica**: traduzido para o limite do `Historico` (10 e o padrão 200); `Modificado` e `MarcarSalvo` são do programa (comparar com o estado gravado), não do núcleo; sem equivalente no `cad2d`, que não guarda estado de "salvo" (decisão da 3B, vai para a etapa 5) |
 | `MedidaZeroAvisaENaoQuebra` | `edicao_alcas::medida_zero_avisa_e_nao_quebra` | portado |
 | `GravarPorCimaDoOriginal` | | **não portado**: é a gravação atômica do arquivo, que não é da edição; coberta por `revisao_pr18::m2_gravar_arquivo_nao_deixa_temporario_e_nao_toca_arquivo_do_usuario` e as outras `m2_` |
 | `SelecionarEntidadeDeFolhaDoCad14` | `entidade_de_folha_do_cad14_tem_alcas_e_no_proprio_ponto_nao_muda` | portado (a parte das alças; a da seleção é da 3A) |
 | `DesfazerVoltaOBlocoAntigo` | `edicao_desfazer::desfazer_volta_o_bloco_antigo` | portado |
-| `DesfazerVariosPassos` | `desfazer_varios_passos` | **em parte**: 17 passos do cad15, desfazer e refazer um a um (estado igual ao de cada passo); o trecho "salvo no meio / Modificado" é do programa |
+| `DesfazerVariosPassos` | `desfazer_varios_passos` | **em parte, assim fica**: 17 passos do cad15, desfazer e refazer um a um (estado igual ao de cada passo); o trecho "salvo no meio / Modificado" é do programa (etapa 5), pelo mesmo motivo da linha de cima |
 | `MudarTextoDaCota` | `edicao_texto_e_apagar::mudar_texto_da_cota` | portado |
 | `CotaDeRaioSoMudaOTexto` | `cota_de_raio_so_muda_o_texto`, `edicao_alcas::cota_de_raio_nao_tem_alcas` | portado |
 | `GravarEReabrirDaAMesmaCota` | `edicao_alcas::gravar_e_reabrir_da_mesma_cota` | portado |
@@ -1025,26 +1034,26 @@ exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`.
 | `ExemploEditadoParaOAutoCad` | | **não portado**: só gera `cad15-editado.dxf` para auditar à mão no AutoCAD; a conferência por arquivo de referência é `cad15_editado_tem_as_setas_do_autocad` |
 | `AlcasDasEntidadesComuns` | `alcas_das_entidades_comuns` | portado |
 | `AlcasNovasNoProprioPontoNaoMudamNada` | `alcas_novas_no_proprio_ponto_nao_mudam_nada` | portado |
-| `CirculoComCotaDeRaioAvisa` | | **parte C**: a cota de raio ligada ao círculo "por posição" (sem DIMASSOC) é a cota ligada; hoje o círculo se edita sem olhar a cota |
-| `LinhaCotadaComoAutoCadCad16` | `edicao_alcas::linhas_como_autocad_cad16` | **em parte**: as 5 linhas ficam como no AutoCAD e a c4 não associativa não é tocada; as cotas c1, c2, c3 e c5 acompanharem a linha são da **parte C** |
+| `CirculoComCotaDeRaioAvisa` | `cota_ligada_mover::circulo_com_cota_de_raio_avisa` | **fechado na 3C**: o círculo com cota de raio presa a ele (pela posição, sem DIMASSOC) avisa que a cota não foi refeita e não a mexe; a de raio longe do círculo não avisa |
+| `LinhaCotadaComoAutoCadCad16` | `edicao_alcas::linhas_como_autocad_cad16` | **fechado na 3C**: as 5 linhas ficam como no AutoCAD, as cotas c1, c2, c3 e c5 acompanham a linha e saem como o "depois" do AutoCAD, e a c4 não associativa não é tocada (mais `cota_ligada_mover::ponta_da_linha_leva_a_cota_ligada`) |
 | `CotasComoAutoCadCad16` | `cotas_como_autocad_cad16` | portado: cotas 6 a 11 e as nove curtas e0 a e8 (sem diferença conhecida) |
-| `DesfazerLinhaCotadaVoltaByteAByte` | `edicao_desfazer::desfazer_linha_cotada_volta_byte_a_byte` | **em parte**: mover a origem da cota, a ponta e a linha inteira, e desfazer igual byte a byte (blocos intocados, mesmo nome e lugar do bloco); a cota que acompanha a linha, a mensagem "1 cota ligada foi refeita." e a medida 120 são da **parte C** |
-| `LinhaECotaEmFolha` | | **parte C** (cota ligada na mesma folha) |
-| `ApagarComDesfazer` | `edicao_texto_e_apagar::apagar_linha_e_apagar_cota_do_cad16`, `edicao_desfazer::apagar_em_dois_passos_e_desfazer` | **em parte**: apagar a linha (a cota fica), apagar a cota (o bloco sai junto), desfazer na mesma posição; o aviso "1 cota" ligada é da **parte C** |
-| `ExemploCad16EditadoParaOAutoCad` | | **parte C** (gera arquivo com as cotas ligadas) |
-| `CotaVizinhaNaoEArrastada`, `MedidaZeroAoEditarEntidadeAvisa` | | **parte C** |
+| `DesfazerLinhaCotadaVoltaByteAByte` | `edicao_desfazer::desfazer_linha_cotada_volta_byte_a_byte` | **fechado na 3C**: mover a origem da cota (solta a ponta 0), a ponta e a linha inteira; a mensagem "1 cota ligada foi refeita.", a medida 120 e o desfazer em um passo, igual byte a byte (blocos intocados, mesmo nome e lugar do bloco) |
+| `LinhaECotaEmFolha` | `cota_ligada_mover::linha_e_cota_em_folha` | **fechado na 3C**: a cota de uma folha só acompanha a linha da mesma folha |
+| `ApagarComDesfazer` | `edicao_texto_e_apagar::apagar_linha_e_apagar_cota_do_cad16`, `edicao_desfazer::apagar_em_dois_passos_e_desfazer` | **fechado na 3C**: apagar a linha (a cota fica), apagar a cota (o bloco sai junto), desfazer na mesma posição, e o aviso "N cota(s) perderam a ligação" (`cota_ligada_apagar::apagar_linha_avisa_quantas_cotas_perderam_a_ligacao`) |
+| `ExemploCad16EditadoParaOAutoCad` | `cota_ligada_mover::exemplo_cad16_editado_para_o_autocad` | **fechado na 3C**: grava `cad16-editado.dxf` (as cinco linhas editadas pelas alças e as cotas ligadas acompanhando) e confere com o "depois" do AutoCAD; o arquivo vai para a auditoria do ezdxf. Abrir no AutoCAD 2020 é do Felipe |
+| `CotaVizinhaNaoEArrastada`, `MedidaZeroAoEditarEntidadeAvisa` | `cota_ligada_mover::cota_vizinha_nao_e_arrastada`, `medida_zero_ao_editar_entidade_avisa` | **fechado na 3C** |
 | `ArcoAnguloSempreAbaixoDe360EPontasIguais` | `arco_angulo_sempre_abaixo_de_360_e_pontas_iguais` | portado |
 | `GravarPreservaAtributosEAnterior` | | **não portado**: gravação em arquivo (atributo oculto, `.anterior`); fora da edição |
-| `Cad22LidoComAsLigacoesDoAutoCad`, `Cad22EditadoComoAutoCad`, `Cad22IdaEVoltaMantemLigacoes`, `DimassocComHandlesCoerentes`, `DesfazerDevolveALigacao`, `ApagarSoltaACotaEDesfazerDevolve`, `SemDimassocGravaLigacaoPelaPosicao`, `CotaVizinhaSemDimassoc`, `ExemploCad22ParaOAutoCad`, `Cad22SalvoPeloAutoCadMantemLigacoes` | | **parte C** (DIMASSOC e a cota ligada) |
+| `Cad22LidoComAsLigacoesDoAutoCad`, `Cad22EditadoComoAutoCad`, `Cad22IdaEVoltaMantemLigacoes`, `DimassocComHandlesCoerentes`, `DesfazerDevolveALigacao`, `ApagarSoltaACotaEDesfazerDevolve`, `SemDimassocGravaLigacaoPelaPosicao`, `CotaVizinhaSemDimassoc`, `ExemploCad22ParaOAutoCad`, `Cad22SalvoPeloAutoCadMantemLigacoes` | | **fechado na 3C**: `cota_ligada_dimassoc::cad22_lido_com_as_ligacoes_do_autocad`, `cad22_editado_como_autocad`, `cad22_ida_e_volta_mantem_ligacoes`, `dimassoc_com_handles_coerentes`, `desfazer_devolve_a_ligacao`, `exemplo_cad22_para_o_autocad`, `cad22_salvo_pelo_autocad_mantem_ligacoes`; `cota_ligada_apagar::apagar_solta_a_cota_e_desfazer_devolve`; `cota_ligada_posicao::sem_dimassoc_grava_ligacao_pela_posicao`; `cota_ligada_mover::cota_vizinha_sem_dimassoc` |
 | `GravarDepoisDeDesfazerComEntidadePulada` | `edicao_desfazer::gravar_depois_de_desfazer_com_entidade_pulada` | portado (mudar o texto, desfazer; as ligações à inserção e à janela ficam no documento e a gravação as pula com aviso) |
-| `CotaLinearGuardaDistanciaDaOrigemMaisProxima` | | **parte C** (arrastar a ponta da linha ligada) |
+| `CotaLinearGuardaDistanciaDaOrigemMaisProxima` | `cota_ligada_mover::cota_linear_guarda_distancia_da_origem_mais_proxima` | **fechado na 3C** (o ensaio do AutoCAD 2020: a linha de cota guarda a distância à origem mais próxima) |
 
 ### Parte B de `TTesteSelecao`
 
 | Pascal (`TTesteSelecao.`) | Rust (`edicao_texto_e_apagar::`) | Situação |
 |---|---|---|
-| `CotasQueDividemOBloco` | `cotas_que_dividem_o_bloco` | **em parte**: apagar uma e as duas, texto e alça dão bloco próprio à cota mudada; as cotas ligadas à mesma ponta são da **parte C** (`CotasLigadasAMesmaPonta` inteiro) |
-| `CotasLigadasAMesmaPonta` | | **parte C** |
+| `CotasQueDividemOBloco` | `cotas_que_dividem_o_bloco` | **fechado na 3C**: apagar uma e as duas, texto e alça dão bloco próprio à cota mudada, e mover cada alça de cada linha do cad16 (que leva as cotas ligadas, entre elas a c1 e a c2 que dividem o bloco) nunca repete nome de bloco e desfaz igual |
+| `CotasLigadasAMesmaPonta` | `cota_ligada_mover::cotas_ligadas_a_mesma_ponta` | **fechado na 3C**: 2 a N cotas ligadas à mesma ponta (na ordem direta e invertida, com e sem bloco dividido) |
 | `TextoSemRedesenhoEmBlocoDivididoERecusado` | `texto_sem_redesenho_em_bloco_dividido_e_recusado` | portado |
 | `ApagarVariasEDesfazer` | `apagar_varias_tira_so_as_selecionadas_e_os_blocos_das_cotas`, `edicao_desfazer::desfazer_apagar_devolve_na_mesma_posicao_com_o_mesmo_id` | portado |
 | `ApagarContornoDaJanelaComOutras` | `apagar_contorno_da_janela_com_outras` (+ `apagar_so_o_contorno...`, e o desfazer em `edicao_desfazer`) | portado |
@@ -1052,7 +1061,7 @@ exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`.
 | `DesfazerTiraDaSelecaoOQueSaiu` | `edicao_desfazer::desfazer_tira_da_selecao_o_que_saiu` | portado (a seleção não é do histórico: quem a guarda chama `filtrar`) |
 | `AlcasDeVariasELimite` | `alcas_de_varias_e_limite` | portado (100 entidades: 300 alças e a recusa com `GRIPOBJLIMIT`; 101: nenhuma) |
 | `TextoSoMudaComUmaCota` | `texto_so_muda_com_uma_cota` | portado |
-| `MuitasEntidadesEmTempoLinear` | | continua "em parte" da 3A; apagar e desfazer em massa não têm teste de tempo próprio (ver "Capacidade") |
+| `MuitasEntidadesEmTempoLinear` | `selecao::muitas_entidades_em_tempo_linear` | **fechado na 3C**: apagar as 20 mil e desfazer entraram no mesmo teste (ver "Capacidade" para o custo do registro) |
 
 ### Casos C4, C5 e C7
 
@@ -1135,8 +1144,8 @@ histórico em bytes (e não só em passos) evita estourar a memória nos desenho
 
 - `editar_desenho` fica no `cad2d` (depende de `modelo`, que o `cad2d` já usa) e não cria
   dependência nova; compila para `wasm32`.
-- A alça da cota que arrasta a origem **não** solta a ligação (parte C; está marcado em
-  `mover_alca_da_cota`).
+- A alça da cota que arrasta a origem solta a ligação daquela ponta (feito na 3C; era a
+  pendência marcada em `mover_alca_da_cota`).
 - A cota de raio, diâmetro, angular e ordenada não tem alça e não é redesenhada: só o texto muda,
   direto no desenho do AutoCAD (a recusa diz quando o bloco `*D` é dividido com outra entidade).
 - Um `Id` novo é sorteado a cada edição que redesenha uma cota (as entidades do bloco `*D` são
@@ -1144,16 +1153,233 @@ histórico em bytes (e não só em passos) evita estourar a memória nos desenho
   mesmo histórico. Os testes comparam o DXF quando comparam duas execuções.
 - O arco por três pontos (alça da ponta e do meio) continua "[CONFERIR]".
 
-### Pendências (parte C)
+### Pendências (parte C) — fechadas na 3C
 
-- A cota ligada: `cotas_ligadas_a`, mover a ponta da linha refazer a cota, soltar a ligação ao
+- A cota ligada (`cotas_ligadas_a`, mover a ponta da linha refazer a cota, soltar a ligação ao
   arrastar a origem, o aviso de quantas cotas ficaram ligadas, o DIMASSOC e a ligação pela posição,
-  e o desfazer que devolve a ligação. Os testes de Pascal marcados "parte C" acima (16 inteiros, as
-  partes de 3 "em parte" de `TTesteEdicao` e `CotasLigadasAMesmaPonta`/`CotasQueDividemOBloco` de
-  `TTesteSelecao`).
+  e o desfazer que devolve a ligação) e os testes de Pascal marcados "parte C": **feitos na 3C**
+  (ver a seção seguinte).
 - A tela (etapa 5), os grupos do histórico no arrasto e `Modificado` (comparar com o estado
-  gravado).
-- O custo do registro (acima).
+  gravado): continuam para a etapa 5.
+- O custo do registro (acima): continua, sem mudança (a 3C não mudou o registro: a edição com cotas ligadas é uma transação como as outras).
+
+## Etapa 3C: cota ligada (DIMASSOC, mover e apagar com cotas, contorno de janela, M4)
+
+A **parte C** da etapa 3 é a cota ligada: a cota que acompanha a entidade a que está ligada. A base
+do Pascal é a mesma (`4bdf0eb`: `CotasLigadas`, `ListaTemLigacao`, `PontoDaLigacao`,
+`LigacaoDaPosicao`, `ToleranciaAssociacao`, `MoverAlcaEntidade`, `RefazerCotas`, `SoltarCotasDe`,
+`AjustarJanelasDoContorno`, `ApagarUma`, `ApagarVarias`), lida como **especificação de
+comportamento**, não traduzida linha a linha; o OpenCADStudio (GPL) não foi aberto, só a
+especificação de sala limpa (casos C1 e C2). O formato `.axarq` v3 **não mudou**.
+
+Commits (um por assunto): `09f5f0e` (ligação pela posição e ponto da ligação), `94caca1` (mover a
+alça com as cotas ligadas e os casos C1 e C2), `11b0845` (apagar), `fae9e2b` (contorno de janela),
+`33484ed` (M4, `leitor_dwg`); esta seção vai no commit de documentação.
+
+### Módulos: Pascal e Rust
+
+| Pascal (`Cad.Edicao`) | Rust | Observação |
+|---|---|---|
+| `ListaTemLigacao`, `CotasLigadas`, `CotasLigadasModo`, `ToleranciaAssociacao` | `edicao::ligacao`: `lista_tem_ligacao`, `cotas_ligadas_a(lista, entidade, doc_associativo)`, `tolerancia_associacao` | `cotas_ligadas_a` devolve as cotas lineares e alinhadas, na ordem da lista; a versão em lote (`cotas_ligadas_a_todas`, privada) serve ao apagar sem custo quadrático |
+| `PontoDaLigacao` | `ponto_da_ligacao(entidade, ligacao)` | osnap 1 fim, 2 meio, 3 centro, 4 nó, 5 quadrante (ângulo em `parametro`), 7 inserção, 13 início; `None` para o que não é tratado (a edição usa então o ponto que andou) |
+| `LigacaoDaPosicao` | `ligacao_da_posicao(lista, cota, ponta)` e o gancho `GanchosCotas::ligacao_por_posicao` | o gravador chama o gancho para escrever o `DIMASSOC` de um documento sem associação |
+| `MoverAlcaEntidade`, `RefazerCotas`, `AjustarJanelasDoContorno` | `edicao::acompanhar` (`mover_entidade_e_cotas`, `completar_cota_ligada`) | a entidade, as cotas ligadas e as janelas do contorno mudam **num passo só** (uma transação do `modelo`) |
+| `MoverAlcaCota` (soltar a ligação ao arrastar a origem) | `cota::mover_alca_da_cota` | solta só a ponta daquela origem |
+| `ApagarUma`, `ApagarVarias`, `SoltarCotasDe` | `apagar::apagar_entidades` | conta e avisa as cotas que perderam a ligação |
+| (tipo novo, para a etapa 4) | `AlvoDaLigacao`, `alvo_da_ligacao`, `ponta_ligada_a` | ver "Etapa 4" abaixo |
+| `TLeader` do DWG (sem equivalente no Pascal; M4) | `leitor_dwg::conversao::chamada` | |
+
+### As duas regras de ligação
+
+- **Com associação** (o documento veio de um DXF com `DIMASSOC`, `Documento2D::tem_associacao`, ou
+  alguma cota da **lista** tem ligação): a cota segue só as entidades a que as pontas 0 e 1 (origens
+  13 e 14) estão ligadas.
+- **Sem associação**: regra por posição (etapa 11 do original). Segue a entidade que tem um ponto em
+  cima da origem (tolerância `tolerancia_associacao`: **1e-9 relativa**, mínimo 1e-9) **e** a regra
+  de pertença deixa: uma cota cujas duas origens estão na **mesma** entidade pertence a ela, e só
+  ela a leva (a vizinha que encosta numa ponta não a arrasta); se as origens estão em entidades
+  diferentes, vale a coincidência simples. Ponto em cima de duas entidades: fica a mais próxima, e
+  no empate a primeira.
+- **Sutileza herdada do Pascal** (`ListaTemLigacao` é calculada a cada edição): quando a última
+  ligação de uma lista é solta (apagar a entidade ligada, arrastar a origem), a lista deixa de ser
+  associativa **e as outras cotas passam à regra por posição**. `Documento2D::tem_associacao` nunca é
+  mudado pela edição: um documento que veio com `DIMASSOC` continua associativo para o gravador.
+- Cota de **folha** só acompanha entidade da **mesma folha** (a ligação e o contorno de janela já
+  eram da mesma lista pela validação).
+- Só as cotas **linear e alinhada** são refeitas. As de raio, diâmetro, angular e ordenada presas à
+  entidade (ponto 15 ou 10 em cima do círculo, ou ligação em qualquer ponta) não são redesenhadas:
+  a edição avisa quantas ficaram para trás.
+
+### Como a cota segue (medido no AutoCAD 2020: cad16, cad22 e o ensaio V/W da etapa 16 do original)
+
+- A origem em cima de um ponto que andou vai com ele. Com associação, vai para o **ponto novo da
+  ligação** (`ponto_da_ligacao` sobre a entidade depois da mudança); se o osnap não é tratado, vale o
+  ponto movido que estava em cima da origem.
+- **Linear**: ao longo da medida, o ponto 10 anda o mesmo que a origem 2 (14); na perpendicular, a
+  linha de cota guarda a distância à origem **mais próxima** dela, qualquer que seja a origem que
+  andou (`CotaLinearGuardaDistanciaDaOrigemMaisProxima`).
+- **Alinhada**: o ponto 10 fica à mesma distância (com sinal) da reta 13-14 nova.
+- Texto movido (bit 128): anda o mesmo que o 10 `[CONFERIR]`.
+- **Tudo ou nada**: se uma cota ligada não pode ser redesenhada, a edição inteira é recusada
+  (`Recusa::CotaLigadaNaoRedesenhada`, "Uma cota ligada não pôde ser redesenhada; nada mudou.") e o
+  documento fica `==` ao de antes (`Salvaguarda`). Sem a rotina de redesenho (`Ganchos` padrão), mover
+  uma entidade com cota ligada também é recusado, em vez de deixar a cota com o desenho antigo.
+- Mensagens (as do Pascal): `1 cota ligada foi refeita.` / `N cotas ligadas foram refeitas.` /
+  `Aviso: N cota(s) de raio, diâmetro, angular ou ordenada presa(s) a esta entidade não foi(ram)
+  refeita(s): o programa ainda não redesenha esse tipo.` / `Aviso: a medida de N cota(s) ligada(s)
+  ficou 0 (...)`. Cota que divide o bloco `*D` com outra ganha bloco próprio, com o aviso de sempre.
+
+### Apagar
+
+- A cota **não** é apagada; perde a ligação (as quatro pontas que apontavam para o apagado) e o
+  desfazer devolve a ligação junto com a entidade (o passo é um só, e o DXF volta byte a byte).
+- O aviso: `N cota(s) perderam a ligação; ficam no desenho (não se apagam junto).` Conta, sem repetir
+  a cota: as com ligação guardada (qualquer ponta e qualquer tipo) e, numa lista sem nenhuma ligação
+  de documento sem `DIMASSOC`, as lineares e alinhadas que seguiam pela posição. A cota que é apagada
+  junto não conta. É mais uma mensagem só que as duas do Pascal (`ApagarUma`: "Apagada. N cota(s)
+  ligada(s) a ela ficaram no desenho..." e `ApagarVarias`: um texto fixo), e continua com o `N cota`
+  que o `ApagarComDesfazer` procurava.
+- Custo: o lote (`cotas_ligadas_a_todas`) é uma passada pela lista (com associação) ou uma ordenação
+  das origens e busca binária (sem). Teste com 1 500 linhas e 1 500 cotas, nos dois modos, em
+  `cota_ligada_apagar::apagar_muitas_entidades_com_muitas_cotas_nao_e_quadratico` (limite 5 s; roda
+  em menos de 1 s em debug).
+
+### Contorno de janela
+
+Mover a alça de uma polilinha ou círculo que é contorno de recorte de janela da folha chama
+`ajustar_janelas_do_contorno` dentro da mesma edição (depois do redesenho das cotas, que é o único
+passo que pode recusar): o retângulo e a vista das janelas seguem, e as janelas entram em
+`ids_afetados`. O desfazer é o do passo (o `modelo` guarda o documento de antes). Contorno achatado
+ou janela sem escala: a janela fica como estava. Tolerância do polígono: `OpcoesExibicao::default()`
+(0,01 mm convertido para a unidade do desenho).
+
+### Casos C1 e C2 da especificação de comportamento
+
+| Caso | Teste (`casos_especificacao::`) | Resultado |
+|---|---|---|
+| **C1** cota alinhada entre pontas de linha de 100 (associatividade 2); mover a ponta para 120 | `caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta` | pela alça de verdade (`Ponta` 1 para 120;0): "1 cota ligada foi refeita.", a cota mostra **120** no texto, no desenho (bloco `*D`) e no DXF relido, continua ligada, e um desfazer devolve a linha e a cota (100) |
+| **C2** a mesma cota com associatividade 1 (cota **não ligada**) | `caso_c2_cota_nao_associada_continua_100` | num documento associativo (a cota solta, `tem_associacao`): a linha vai para 120, a cota não é marcada nem redesenhada e continua **100**, igual ao que era |
+| **C2, o outro lado** | `caso_c2_sem_nenhuma_associacao_vale_a_posicao` | **diferença registrada**: num documento sem nenhuma associação, a cota que tem as duas origens nas pontas da linha acompanha por posição (regra do original, etapa 11) e passa a mostrar 120; só fica parada se a origem não está em ponto da linha (testado com a origem 1 mm fora) |
+
+Em palavras: no nosso modelo "associatividade 1 do OpenCADStudio" (cota não ligada) corresponde a
+**cota sem ligação num documento que tem associação**. Sem nenhuma associação no documento a regra
+por posição do original vale, e o resultado do C2 é 120, não 100. Se o Felipe quiser a regra
+estrita do OpenCADStudio (nunca seguir pela posição), é trocar `associativa` por `true` em
+`mover_entidade_e_cotas`; não fiz porque o original (que o programa deve seguir) tem a regra por
+posição e o gravador já grava o `DIMASSOC` por ela.
+
+### Os 16 de `TTesteEdicao`, os "em parte" e os de `TTesteSelecao`
+
+Os fechamentos estão nas tabelas da 3A e da 3B (coluna "Rust"); aqui o resumo por arquivo:
+
+| Arquivo (`crates/cad2d/tests/`) | Testes | Pascal |
+|---|---|---|
+| `cota_ligada_posicao.rs` | 12 | `SemDimassocGravaLigacaoPelaPosicao`; regra de pertença, tolerância relativa, `ponto_da_ligacao` do cad22 (15 cotas), `cotas_ligadas_a` nos dois modos, empate de duas entidades |
+| `cota_ligada_mover.rs` | 12 | `CirculoComCotaDeRaioAvisa`, `LinhaECotaEmFolha`, `CotaVizinhaNaoEArrastada`, `MedidaZeroAoEditarEntidadeAvisa`, `CotaVizinhaSemDimassoc`, `CotaLinearGuardaDistanciaDaOrigemMaisProxima`, `ExemploCad16EditadoParaOAutoCad`, `CotasLigadasAMesmaPonta`, e os de recusa (sem rotina de redesenho, destino que estoura) |
+| `cota_ligada_dimassoc.rs` | 8 | `Cad22LidoComAsLigacoesDoAutoCad`, `Cad22EditadoComoAutoCad`, `Cad22IdaEVoltaMantemLigacoes`, `DimassocComHandlesCoerentes`, `DesfazerDevolveALigacao`, `ExemploCad22ParaOAutoCad`, `Cad22SalvoPeloAutoCadMantemLigacoes` |
+| `cota_ligada_apagar.rs` | 7 | `ApagarComDesfazer` (o aviso), `ApagarSoltaACotaEDesfazerDevolve` (e `ApagarVariasEDesfazer` com cota ligada), cota de raio, regra por posição, tempo |
+| `casos_especificacao.rs` | +1 | C1 e C2 completos, mais o outro lado do C2 |
+| `edicao_alcas.rs`, `edicao_desfazer.rs`, `edicao_texto_e_apagar.rs`, `selecao.rs`, `exibicao_folhas.rs` | 0 novos | `LinhaCotadaComoAutoCadCad16`, `DesfazerLinhaCotadaVoltaByteAByte`, `CotasQueDividemOBloco`, `ApagarContornoDaJanelaComOutras`, `MuitasEntidadesEmTempoLinear` e os três de contorno da 2B completados |
+| `leitor_dwg/tests/conversao_chamada.rs` | 4 | M4 |
+
+**Novos na 3C: 44 testes** (40 no `cad2d`: 12 + 12 + 8 + 7 + 1; 4 no `leitor_dwg`).
+
+DXF que os testes deixam em `target/tmp/cad2d-edicao` para a auditoria do ezdxf: `cad16-editado.dxf`,
+`cad22-editado.dxf`, `cad22-ida-volta.dxf`, `cad22-posicao-cad16.dxf`, `apagar-cad22-antes.dxf`,
+`apagar-cad22-depois.dxf` (e os da 3B).
+
+### Observações medidas
+
+- **cad16 tem DIMASSOC.** O briefing dizia que o cad16 não tinha; tem (`tem_associacao` verdadeiro
+  ao ler `autocad-2020-cad16-antes-r2018.dxf`). Os testes que precisam do cad16 "como de outro
+  programa" usam `cad16_sem_ligacoes()` (sem a associação e com as cotas soltas), que é o que o
+  original chamava `Cad16SemLigacoes`.
+- **Texto com alinhamento**: a inserção (osnap 7) é o ponto de alinhamento (a mesma escolha da alça
+  do original); o AutoCAD não foi medido para esse caso `[CONFERIR]`.
+- **Custo de `ligacao_da_posicao`** (gravar um documento sem associação, release, esta máquina): é
+  O(cotas x entidades) por chamada, sem estado entre chamadas. 500 cotas + 500 linhas: 22 ms (de 115
+  ms para gravar); 2 000 + 2 000: 0,46 s (de 1,65 s); 8 000 + 8 000: 5,9 s (de 15,1 s). Quadrático e
+  sem teto, mas só no gravador, e só em documento sem `DIMASSOC` (o que o AutoCAD grava tem). Fica
+  como pendência medida (abaixo); a correção é uma versão em lote do gancho (o `MapaDeOrigens` já
+  existe).
+- Habilitar a regra por posição em `gravar_dxf_com_cotas` não quebrou nenhum teste existente.
+- **Verificação de fechamento** (a 3C, no fim): `cargo fmt --all -- --check` e `cargo clippy --workspace --all-targets --locked -- -D warnings` saíram com 0; `cargo test --workspace --locked`, 0 (2 962 testes passaram, 0 falharam, 11 ignorados, os mesmos `#[ignore]` de antes); `cargo check -p cad2d --target wasm32-unknown-unknown`, 0 (o alvo foi instalado com `rustup target add`, que funcionou pelo proxy); ezdxf 1.4.5: 0 reprovados.
+
+### M4: LEADER no `leitor_dwg`
+
+Era pequeno, então foi feito: o conversor passa a ler a LEADER como `Forma2D::Chamada` com os mesmos
+campos do leitor de DXF (estilo, seta, caminho, tipo de anotação, direção e linha de gancho, altura e
+largura da anotação, vértices, cor, os três vetores 211 a 213 e a normal como extrusão). A
+anotação (handle do texto, tolerância ou bloco) vira a entidade da **mesma lista**, resolvida
+quando a lista inteira já foi convertida; sem ligação possível, a conversão avisa
+("N chamada(s) (LEADER) ficaram sem a anotação ligada...") como o leitor de DXF, e a LEADER com menos
+de 2 vértices tem o mesmo aviso do DXF. Testes: `conversao_chamada.rs` (campos e ligação ao texto,
+anotação que não existe, menos de 2 vértices e o **oráculo DWG x DXF** do mesmo desenho do R2000 ao
+R2018: iguais). Duas diferenças que são da `acadrust`, não da conversão: no DWG de 2000 em diante a
+**linha de gancho (75) é derivada da geometria** (último trecho a mais de 15 graus do horizontal) e
+não lida; e o DWG 2010 ou mais novo não grava a altura e a largura da caixa de texto (já em
+`leitor-dwg-achados.md`). MULTILEADER continua não lida (o leitor de DXF também não lê).
+
+### Etapa 4: como estender a ligação a um objeto do modelo (não implementado)
+
+O plano aprovado diz que a cota ligada vira ligação geral: a uma entidade 2D **ou a um objeto do
+modelo**. Hoje só existe a entidade 2D (a que o DXF e o `DIMASSOC` conhecem). Preparado, sem
+implementar nada e sem mudar o formato:
+
+1. **O tipo**: `edicao::AlvoDaLigacao` (`#[non_exhaustive]`) tem a variante `Entidade(Id<Entidade2D>)`.
+   Todo o código da edição passa por `alvo_da_ligacao(&LigacaoCota)`, `ponta_ligada_a` e
+   `alguma_ponta_ligada_a`, e **não** por `LigacaoCota::entidade`. A etapa 4 acrescenta
+   `Objeto(Id<...>)` (o `Id` do objeto do projeto) e o compilador aponta os `match` a completar:
+   `cotas_ligadas_a_todas` (quem segue o quê), `apagar_entidades` (soltar), `mover_entidade_e_cotas`
+   (o ponto novo da ligação: o objeto não é `Entidade2D`, então precisa de um gancho
+   `Ganchos::ponto_do_objeto(id, ligacao) -> Option<Ponto2D>`, como `ligacao_por_posicao`) e
+   `ponto_da_ligacao`. Por ser `non_exhaustive`, quem está fora do `cad2d` já escreve o braço `_`.
+2. **O formato**: acrescentar a `LigacaoCota` um campo `objeto: Option<Id<Objeto>>` com
+   `#[serde(default, skip_serializing_if = "Option::is_none")]`. Documento sem ligação a objeto sai
+   **byte a byte igual** (os ouros do v3 e o SHA-256 do `exemplo-v3.axarq` não mudam), e só
+   documento que usa a novidade ganha um ouro novo (como a chamada na I5). `entidade` e `objeto` são
+   exclusivos: `alvo_da_ligacao` devolve o que estiver preenchido, e a validação do projeto recusa os
+   dois juntos. `modelo` ignora campo desconhecido ao abrir (`lib.rs`: não há `deny_unknown_fields`),
+   então um programa antigo abre o arquivo novo **perdendo a ligação ao objeto sem avisar**: se isso
+   não for aceitável, a etapa 4 sobe o formato para v4 (decisão do Felipe).
+3. **O DXF**: o `DIMASSOC` não tem o que escrever para um objeto do modelo. O gravador trata a
+   ponta como não ligada (e a cota guarda só o ponto, como a ligação pela posição que não achou
+   entidade), com um aviso. A leitura de DXF nunca produz `Objeto`.
+4. **A validação**: o `Id` do objeto existir no projeto é verificação do projeto, não do
+   `Documento2D` (`cad2d` não vê o resto do projeto); entra onde a validação já confere
+   `Cota.ligacoes` e `Janela.contorno`.
+
+### Quadro geral da etapa 3 (testes do Pascal)
+
+| Unidade | Total | Por inteiro | Em parte ou não portado |
+|---|---|---|---|
+| `TTesteDxf` | 75 | 75 | 0 |
+| `TTesteExibicao` | 42 | 42 (os 3 de contorno completados na 3C) | 0 |
+| `TTesteSelecao` | 20 | 20 | 0 |
+| `TTesteEdicao` | 43 | 40 (5 de seleção e alças na 3A e na 3B; 35 na 3B e 3C) | 3 **não portados, com o motivo**: `GravarPorCimaDoOriginal` e `GravarPreservaAtributosEAnterior` (gravação atômica e `.anterior`: não são da edição, cobertos por `revisao_pr18::m2_*`) e `ExemploEditadoParaOAutoCad` (só gera arquivo para abrir à mão; a conferência é `cad15_editado_tem_as_setas_do_autocad`) |
+
+Dois dos "em parte" da 3B ficam **assim por decisão**, e não por falta de trabalho: `Modificado` e
+`MarcarSalvo` (`MaisDeCemPassosContinuaModificado`, `DesfazerVariosPassos`) são o estado de "salvo"
+do programa, da etapa 5.
+
+### O que ficou para depois (etapa 3 inteira)
+
+Com o Felipe:
+- **A posição vertical do texto empilhado** (`\S`) no AutoCAD: medida da etapa 2B, ainda `[CONFERIR]`.
+- **O `AUDIT` do AutoCAD 2020** nos DXF gravados (`cad16-editado.dxf`, `cad22-editado.dxf`,
+  `cad22-ida-volta.dxf` e os dos exemplos): o ezdxf 1.4.5 passou (0 erros e 0 correções nos 6 arquivos desta etapa, nos 53 de `gravar_referencias` e nos 4 de `gravar_cotas_do_programa`), mas o AutoCAD não foi usado nesta rodada. O CI audita só as duas pastas dos exemplos; a pasta `target/tmp/cad2d-edicao` dos testes de edição se audita à mão (`python3 -I crates/cad2d/tests/auditar_ezdxf.py target/tmp/cad2d-edicao`), e incluí-la no passo do CI é uma linha a mais no `ci.yml`.
+- A regra estrita do C2 (acima), se ele a quiser.
+- Se o formato sobe para v4 na etapa 4 (acima).
+
+Do código:
+- **Etapa 5**: a tela (mouse, mira), a captura de pontos, os comandos de edição, os grupos do
+  histórico no arrasto e `Modificado`.
+- **Custo do registro** do histórico (documento inteiro por passo): recomendação na 3B (registro
+  por diferença e validação incremental); nada mudou.
+- **`ligacao_por_posicao` em lote** no gravador (acima), para documento sem `DIMASSOC` com milhares
+  de cotas.
+- Arco por três pontos (`[CONFERIR]`), texto com alinhamento no osnap 7 (`[CONFERIR]`) e a altura da
+  linha de gancho da LEADER no DWG (da `acadrust`).
 
 ## Entidades que o leitor não lê
 

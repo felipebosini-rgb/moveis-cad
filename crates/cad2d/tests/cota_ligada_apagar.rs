@@ -71,7 +71,7 @@ fn apagar_linha_avisa_quantas_cotas_perderam_a_ligacao() {
     assert!(ligadas_a(c.doc(), l).is_empty());
 }
 
-/// `ApagarSoltaACotaEDesfazerDevolve`: uma entidade e depois várias (as duas pontas ligadas), com o
+/// `ApagarSoltaACotaEDesfazerDevolve` (e `ApagarVariasEDesfazer` com cota ligada): uma entidade e depois várias (as duas pontas ligadas), com o
 /// DXF gravado de antes e de depois do desfazer byte a byte igual.
 // Pascal: TTesteEdicao.ApagarSoltaACotaEDesfazerDevolve
 #[test]

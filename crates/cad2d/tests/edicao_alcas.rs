@@ -2,8 +2,8 @@
 //! medidas no AutoCAD 2020 pelo cad15, alças das entidades comuns) e os casos de entrada hostil.
 //!
 //! Sem cota ligada: o que depende dela (mover a ponta da linha refaz a cota, o cad16, o DIMASSOC)
-//! é da parte C da etapa 3 e está no rastreio. O desfazer pelo `modelo` está em
-//! `edicao_desfazer.rs`.
+//! é da etapa 3C e está em `cota_ligada_*.rs` (o cad16 editado pelas alças das cinco linhas está
+//! aqui, com as cotas ligadas). O desfazer pelo `modelo` está em `edicao_desfazer.rs`.
 
 mod comum;
 
@@ -1006,7 +1006,7 @@ fn aplicar_alca_de_outra_entidade_nao_serve() {
         Err(Recusa::RaioZero)
     );
     assert_eq!(circulo, antes);
-    // Os pontos que andaram (para a parte C): mover a linha leva as duas pontas.
+    // Os pontos que andaram (para as cotas ligadas): mover a linha leva as duas pontas.
     let mover = alcas_da_entidade(&d.modelo[0])[1];
     let mut l = d.modelo[0].clone();
     let pontos = aplicar_alca(&mut l, &mover, pt(5.0, 3.0)).unwrap();

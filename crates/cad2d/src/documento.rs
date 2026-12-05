@@ -37,7 +37,8 @@ pub struct ResultadoDoGancho {
 ///
 /// - **Etapa 2** (`Cad.Cotas` e `Cad.Setas` do programa original): [`redesenhar_cota`],
 ///   [`gerar_bloco_cota`] e [`garantir_bloco_de_seta`] (feitos em `GanchosCotas`).
-/// - **Etapa 3** (`Cad.Edicao`): [`ligacao_por_posicao`].
+/// - **Etapa 3C** (`Cad.Edicao`): [`ligacao_por_posicao`] (feito em `GanchosCotas`, pela regra de
+///   `cad2d::edicao::ligacao_da_posicao`).
 ///
 /// [`redesenhar_cota`]: Ganchos::redesenhar_cota
 /// [`gerar_bloco_cota`]: Ganchos::gerar_bloco_cota

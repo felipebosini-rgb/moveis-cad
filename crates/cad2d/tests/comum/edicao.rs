@@ -211,7 +211,7 @@ pub fn nova_linha(d: &mut Documento2D, x0: f64, y0: f64, x1: f64, y1: f64) -> Id
 }
 
 /// A pasta onde os testes deixam os DXF editados para auditar (o que o original chamava
-/// `bin\exemplos`): `target/tmp/cad2d-edicao`. O CI roda `auditar_ezdxf.py` nela.
+/// `bin\exemplos`): `target/tmp/cad2d-edicao`. A auditoria do ezdxf roda nela à mão (`auditar_ezdxf.py`); o CI audita só as pastas dos exemplos.
 pub fn pasta_dos_exemplos() -> std::path::PathBuf {
     let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cad2d-edicao");
     std::fs::create_dir_all(&p).expect("criar a pasta dos exemplos");

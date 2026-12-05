@@ -51,7 +51,7 @@ Propriedades comuns de toda entidade: camada, cor (ACI e `cor_rgb`), tipo de lin
 
 ## Não convertido (contado e avisado)
 
-LEADER, MULTILEADER, MLINE, TOLERANCE, IMAGE, WIPEOUT, TABLE, SHAPE, MESH, sólidos ACIS (3DSOLID, REGION, BODY), HELIX, camadas de fundo (UNDERLAY), OLE2FRAME, POLYLINE 3D/malha/ajustada, cota de comprimento de arco (`ARC_DIMENSION`) e radial grande (`LARGE_RADIAL_DIMENSION`), MPOLYGON, VIEWPORT fora do papel. É o que o leitor de DXF também não lê (LEADER fica para a etapa 2 do CAD 2D). Nos 7 desenhos reais de teste os não convertidos foram só LEADER, MULTILEADER, MLINE, POLYLINE 3D, 3DSOLID e OLE2FRAME (0,0% a 0,5% das entidades).
+MULTILEADER, MLINE, TOLERANCE, IMAGE, WIPEOUT, TABLE, SHAPE, MESH, sólidos ACIS (3DSOLID, REGION, BODY), HELIX, camadas de fundo (UNDERLAY), OLE2FRAME, POLYLINE 3D/malha/ajustada, cota de comprimento de arco (`ARC_DIMENSION`) e radial grande (`LARGE_RADIAL_DIMENSION`), MPOLYGON, VIEWPORT fora do papel. É o que o leitor de DXF também não lê. **A LEADER é lida desde a etapa 3C** (`Forma2D::Chamada`, `conversao/chamada.rs`; antes era contada aqui). Nos 7 desenhos reais de teste os não convertidos (medidos antes da 3C) foram só LEADER, MULTILEADER, MLINE, POLYLINE 3D, 3DSOLID e OLE2FRAME (0,0% a 0,5% das entidades).
 
 ## Diferenças conhecidas DWG x DXF (aceitas e documentadas)
 
@@ -67,7 +67,7 @@ LEADER, MULTILEADER, MLINE, TOLERANCE, IMAGE, WIPEOUT, TABLE, SHAPE, MESH, sóli
 
 ## Pendências
 
-- Chamadas (LEADER/MULTILEADER) e linhas múltiplas (MLINE): dependem de o documento representá-las (etapa 2 do CAD 2D).
+- Chamadas: a LEADER é lida (etapa 3C); a MULTILEADER e as linhas múltiplas (MLINE) dependem de o documento representá-las.
 - `Folha::grupos` com os dados de impressão (papel, escala, margens): quando a tela de impressão precisar.
 - Setas de R13 e R14 (`dimblk*_name`).
 - Leitura em processo filho para arquivo hostil (recomendação da etapa 0).

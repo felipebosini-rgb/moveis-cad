@@ -571,9 +571,10 @@ fn limite_de_alcas_e_unica_selecionada() {
     assert_eq!(t.unica(), Some(ids[0]));
 }
 
-/// 20 mil linhas: janela, somar e tirar em lote. O limite é folgado (só pega custo quadrático).
-/// teste.selecao.pas: `MuitasEntidadesEmTempoLinear` (a parte de apagar e desfazer é da parte B).
-// Pascal: TTesteSelecao.MuitasEntidadesEmTempoLinear (parte da seleção)
+/// 20 mil linhas: janela, somar e tirar em lote, apagar todas e desfazer. O limite é folgado (só
+/// pega custo quadrático).
+/// teste.selecao.pas: `MuitasEntidadesEmTempoLinear` (o apagar e o desfazer entram desde a 3C).
+// Pascal: TTesteSelecao.MuitasEntidadesEmTempoLinear
 #[test]
 fn muitas_entidades_em_tempo_linear() {
     const N: usize = 20_000;
@@ -604,6 +605,13 @@ fn muitas_entidades_em_tempo_linear() {
         s.clicar_na_mira(&cenario, pt(100.0, 2.0), 0.1, false)
             .is_some()
     );
+    // Apagar todas (um passo) e desfazer, pela edição de verdade.
+    let mut c = comum::edicao::Cena::nova(d.clone());
+    let r = c.editar("Apagar", |d| cad2d::edicao::apagar_entidades(d, &s));
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(c.doc().modelo.len(), 0);
+    assert!(c.desfazer());
+    assert_eq!(c.doc().modelo.len(), N);
     let ms = t.elapsed().as_millis();
     assert!(ms < 3000, "levou {ms} ms");
 }

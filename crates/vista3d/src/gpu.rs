@@ -988,6 +988,14 @@ impl Renderizador {
             .map_or(0, RenderRealista::conjuntos_gerados)
     }
 
+    /// Bytes de fotos do catálogo decodificadas que o modo Realista mantém na RAM da CPU (zero
+    /// depois de montar as texturas: as fotos ficam só na GPU).
+    pub fn imagens_realista_em_ram(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::imagens_em_ram)
+    }
+
     /// Quantas vezes o modo Realista calculou o agrupamento de luzes por região (um quadro parado
     /// ou a troca de qualidade reaproveitam o anterior). Zero se o modo nunca foi usado.
     pub fn agrupamentos_de_luzes_calculados(&self) -> u64 {

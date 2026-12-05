@@ -1315,6 +1315,76 @@ fn alternar_a_qualidade_nao_regenera_as_texturas() {
     assert_eq!(b1.dados, b2.dados);
 }
 
+/// A madeira de contraste máximo com outra semente (outro conteúdo, mesmo tamanho).
+fn madeira_com_semente(semente: u32) -> vista3d::realista::texturas::TexturaCena {
+    vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Madeira {
+        cor_clara: [255, 255, 255],
+        cor_escura: [0, 0, 0],
+        espacamento_mm: 12.0,
+        semente,
+    })
+}
+
+/// Editar o material (a textura muda) empurra o conjunto antigo para o guardado, mas só o mais
+/// recente fica (o "desfazer"): cada edição não empilha um conjunto inteiro de texturas na GPU. E
+/// desfazer a última edição volta ao conjunto guardado sem gerar nada.
+#[test]
+fn editar_o_material_so_guarda_o_conjunto_anterior_para_desfazer() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let mut r = Renderizador::novo(&device, &queue);
+    let cena = |semente| cena_da_placa(Some(madeira_com_semente(semente)), vista3d::EixoLocal::X);
+    r.definir_cena(cena(5), camera.alvo);
+    let antes = desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    for semente in 6..12 {
+        r.definir_cena(cena(semente), camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+        let m = r.memoria_realista().unwrap();
+        assert!(
+            m.texturas_guardadas <= m.texturas,
+            "semente {semente}: {} B guardados contra {} B em uso (só um conjunto)",
+            m.texturas_guardadas,
+            m.texturas
+        );
+    }
+    assert_eq!(r.conjuntos_de_textura_gerados(), 7);
+    assert!(r.memoria_realista().unwrap().texturas_guardadas > 0);
+    // Desfazer a última edição: volta do guardado, sem gerar.
+    r.definir_cena(cena(10), camera.alvo);
+    desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 7, "regenerou o desfazer");
+    // Já o conteúdo original, de 6 edições atrás, foi solto: gera de novo, com a mesma imagem.
+    r.definir_cena(cena(5), camera.alvo);
+    let depois = desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 8);
+    assert_eq!(antes.dados, depois.dados);
+}
+
+/// Sair do Realista (desenhar em outro modo) solta os conjuntos guardados; o em uso fica.
+#[test]
+fn sair_do_realista_solta_os_conjuntos_guardados() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut pequena = opcoes_de_textura();
+    pequena.qualidade.lado_textura = 128;
+    let mut grande = opcoes_de_textura();
+    grande.qualidade.lado_textura = 256;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    let m = r.memoria_realista().unwrap();
+    assert!(m.texturas_guardadas > 0 && m.texturas > 0);
+    r.desenhar(&camera, &OpcoesDesenho::default(), 96, 96);
+    let fora = r.memoria_realista().unwrap();
+    assert_eq!(fora.texturas_guardadas, 0, "o guardado ficou na GPU");
+    assert_eq!(fora.texturas, m.texturas, "o conjunto em uso deve ficar");
+}
+
 /// Só fotos (nenhuma textura com relevo): o array de normais é de 1 x 1 e a memória confere com a
 /// estimada.
 #[test]
@@ -1332,6 +1402,8 @@ fn so_com_fotos_o_array_de_normais_e_de_1_por_1() {
         camera.alvo,
     );
     desenhar_realista(&mut r, &camera, &opcoes, 64, 64);
+    // A foto decodificada não fica na RAM depois de subir para a GPU.
+    assert_eq!(r.imagens_realista_em_ram(), 0);
     let m = r.memoria_realista().unwrap();
     let esperado = vista3d::realista::texturas::bytes_dos_arrays(256, 1, 0);
     assert_eq!(m.texturas, esperado);

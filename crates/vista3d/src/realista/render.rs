@@ -336,6 +336,9 @@ pub struct RenderRealista {
     /// Conjuntos que saíram de uso e ficam na GPU para voltar sem gerar (do mais antigo ao mais
     /// recente).
     texturas_guardadas: Vec<TexturasGpu>,
+    /// O maior orçamento de texturas (MiB) que este renderizador já usou: o teto do que fica
+    /// guardado (uma máquina que trabalha sempre com 64 MiB não guarda 384).
+    maior_orcamento_mib: u32,
     /// A tabela de materiais precisa ser refeita (cena nova ou texturas novas).
     tabela_pendente: bool,
     /// Avisos para o usuário (textura que não pôde ser lida, orçamento reduzido...).
@@ -940,6 +943,7 @@ impl RenderRealista {
             cena_atual: None,
             texturas: None,
             texturas_guardadas: Vec::new(),
+            maior_orcamento_mib: 0,
             tabela_pendente: false,
             avisos: Vec::new(),
             cena: None,
@@ -1049,6 +1053,12 @@ impl RenderRealista {
         self.conjuntos_gerados
     }
 
+    /// RAM das fotos do catálogo decodificadas (zero depois de montar as texturas: ficam só na
+    /// GPU).
+    pub fn imagens_em_ram(&self) -> u64 {
+        self.imagens.bytes()
+    }
+
     /// Quantas vezes o agrupamento de luzes por região foi calculado (quadro parado, troca de
     /// qualidade e acúmulo reaproveitam o último, ver [`luzes::CacheDeAgrupamentos`]).
     pub fn agrupamentos_calculados(&self) -> u64 {
@@ -1121,7 +1131,7 @@ impl RenderRealista {
             .iter()
             .position(|t| t.lado == lado && t.chaves == chaves)
             .map(|i| self.texturas_guardadas.remove(i));
-        self.podar_texturas_guardadas(q);
+        self.podar_texturas_guardadas(q, &chaves);
         let mut conjunto = match guardado {
             Some(c) => c,
             None => self.gerar_texturas(&fontes, chaves, lado),
@@ -1157,27 +1167,38 @@ impl RenderRealista {
                 "A textura do material \"{nome}\" não pôde ser usada ({erro}); vale a cor do material."
             ));
         }
-        let imagens_em_uso: Vec<u64> = fontes
-            .iter()
-            .filter_map(|f| match f {
-                FonteTextura::Imagem(i) => Some(i.chave),
-                FonteTextura::Gerada(_) => None,
-            })
-            .collect();
-        self.imagens.podar(&imagens_em_uso);
+        // As fotos já estão na GPU: soltar as decodificadas (16 MiB de RAM cada a 2048). Um
+        // conjunto novo as decodifica de novo (0,1 a 0,7 s por foto), o que só acontece quando o
+        // conteúdo ou a resolução mudam; o que volta do guardado não decodifica nada.
+        self.imagens = CacheImagens::default();
         self.texturas = Some(conjunto);
         self.refazer_tabela(&cena);
     }
 
-    /// Solta os conjuntos guardados mais antigos até os que sobram caberem no teto: o maior
-    /// orçamento entre a qualidade atual e as duas predefinidas (navegação e imagem final), de
-    /// modo que alternar entre elas nunca descarta o conjunto da outra.
-    fn podar_texturas_guardadas(&mut self, q: &QualidadeRealista) {
-        let mib = q
-            .orcamento_texturas_mib
-            .max(QualidadeRealista::navegacao().orcamento_texturas_mib)
-            .max(QualidadeRealista::imagem_final().orcamento_texturas_mib);
-        let teto = u64::from(mib) * 1024 * 1024;
+    /// Decide o que fica guardado depois de uma troca de conjunto (`chaves` são as do conjunto que
+    /// entra em uso):
+    ///
+    /// - os de **mesmo conteúdo** (as mesmas `chaves`, outra qualidade) ficam: é o que alternar
+    ///   entre navegação e imagem final volta a pedir;
+    /// - dos de **outro conteúdo** (a cena ou um material mudou) fica só o mais recente, para o
+    ///   "desfazer"; os mais velhos saem, senão cada edição de material empilharia um conjunto
+    ///   inteiro (centenas de MiB) na GPU;
+    /// - o total guardado cabe no maior orçamento de texturas que este renderizador já usou (não
+    ///   o das duas qualidades predefinidas: numa máquina fraca que baixou o orçamento, o
+    ///   guardado também é pequeno); se passar, saem os mais antigos.
+    fn podar_texturas_guardadas(&mut self, q: &QualidadeRealista, chaves: &[u64]) {
+        self.maior_orcamento_mib = self.maior_orcamento_mib.max(q.orcamento_texturas_mib);
+        let mais_recente_de_outro = self
+            .texturas_guardadas
+            .iter()
+            .rposition(|t| t.chaves != chaves);
+        let mut i = 0;
+        self.texturas_guardadas.retain(|t| {
+            let manter = t.chaves == chaves || Some(i) == mais_recente_de_outro;
+            i += 1;
+            manter
+        });
+        let teto = u64::from(self.maior_orcamento_mib) * 1024 * 1024;
         while self
             .texturas_guardadas
             .iter()
@@ -1319,12 +1340,15 @@ impl RenderRealista {
     }
 
     /// Solta os recursos grandes que dependem do tamanho do quadro e da qualidade (alvos de tela e
-    /// mapas de sombra: de 50 a 110 MiB a 1080p). O que é barato de manter e caro de refazer
+    /// mapas de sombra: de 50 a 110 MiB a 1080p) e os conjuntos de textura guardados. O que é barato de manter e caro de refazer
     /// (pipelines, tabela BRDF, céu e a tabela de materiais) fica. Voltar ao Realista recria os
     /// alvos sozinho, no primeiro quadro.
     pub fn liberar_alvos(&mut self) {
         self.alvos = None;
         self.sombra = None;
+        // Os conjuntos de textura guardados (até centenas de MiB) só servem a quem alterna no
+        // Realista; o em uso fica.
+        self.texturas_guardadas.clear();
     }
 
     /// A memória que os recursos do Realista ocupam agora (soma do que foi alocado).

@@ -1786,3 +1786,126 @@ fn caso_c3_texto_com_marcador_mostra_25_tip() {
     assert_eq!(texto_do_bloco_da_cota(&v, cv), "25 TIP.");
     assert_eq!(texto_da_cota(&v, cv), "25 TIP.");
 }
+
+// ---------------------------------------------------------------------------------------
+// Casos C4, C5 e C7 (edição de camadas e da escala dos tipos de linha, etapa 3B)
+// ---------------------------------------------------------------------------------------
+
+use cad2d::documento::Camada;
+use cad2d::edicao::{
+    Recusa, apagar_camada, congelar_camada, definir_camada_atual, definir_escala_tipos_linha,
+    renomear_camada,
+};
+
+/// Documento com a camada 0 e a PAREDE (atual), uma linha na PAREDE.
+fn documento_com_camadas() -> Documento2D {
+    let mut d = Documento2D::novo();
+    if d.camada("0").is_none() {
+        d.camadas.push(Camada::nova("0"));
+    }
+    d.camadas.push(Camada::nova("PAREDE"));
+    d.camadas.push(Camada::nova("VAZIA"));
+    d
+}
+
+// Caso C4 da especificação de comportamento: tentar apagar ou renomear a camada 0 é recusado, e o
+// documento fica como estava. Em qualquer grafia (a comparação não diferencia maiúsculas).
+#[test]
+fn caso_c4_camada_zero_nao_se_apaga_nem_se_renomeia() {
+    let mut d = documento_com_camadas();
+    let antes = d.clone();
+    let r = apagar_camada(&mut d, "0");
+    assert!(!r.mudou, "apagar a 0 é recusado");
+    assert!(r.recusado_por(&Recusa::CamadaZero), "{:?}", r.recusa);
+    assert_eq!(d, antes, "nada mudou");
+    let r = renomear_camada(&mut d, "0", "ZERO");
+    assert!(!r.mudou, "renomear a 0 é recusado");
+    assert!(r.recusado_por(&Recusa::CamadaZero), "{:?}", r.recusa);
+    assert_eq!(d, antes, "nada mudou");
+    // Nem pelo nome com outra grafia, nem trocando outra camada para o nome 0.
+    assert!(!apagar_camada(&mut d, " 0".trim()).mudou);
+    let r = renomear_camada(&mut d, "PAREDE", "0");
+    assert!(!r.mudou, "{}", r.mensagem());
+    assert_eq!(d, antes, "nada mudou");
+    assert!(d.camada("0").is_some(), "a 0 continua");
+}
+
+// Caso C5 da especificação de comportamento: tentar congelar a camada atual é recusado (a atual
+// também não se apaga); a que não é a atual congela. Congelada não vira a atual.
+#[test]
+fn caso_c5_camada_atual_nao_se_congela() {
+    let mut d = documento_com_camadas();
+    // Sem escolher, a atual é a 0.
+    assert_eq!(d.nome_da_camada_atual(), "0");
+    let antes = d.clone();
+    let r = congelar_camada(&mut d, "0", true);
+    assert!(!r.mudou, "congelar a atual (0) é recusado");
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaAtual { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+    // Escolhe a PAREDE como atual: agora ela é a que não congela.
+    assert!(definir_camada_atual(&mut d, "PAREDE").mudou);
+    assert_eq!(d.nome_da_camada_atual(), "PAREDE");
+    let antes = d.clone();
+    let r = congelar_camada(&mut d, "parede", true);
+    assert!(
+        !r.mudou,
+        "congelar a atual (PAREDE) é recusado, em qualquer grafia"
+    );
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaAtual { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+    assert!(!d.camada("PAREDE").unwrap().congelada);
+    // A outra congela; e então ela não pode ser escolhida como atual.
+    assert!(congelar_camada(&mut d, "VAZIA", true).mudou);
+    assert!(d.camada("VAZIA").unwrap().congelada);
+    let antes = d.clone();
+    let r = definir_camada_atual(&mut d, "VAZIA");
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaCongelada { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+}
+
+// Caso C7 da especificação de comportamento: escala global de tipo de linha 0 ou negativa é
+// recusada (e a que não é um número também). A escala boa vale.
+#[test]
+fn caso_c7_escala_de_tipo_de_linha_zero_ou_negativa_e_recusada() {
+    let mut d = Documento2D::novo();
+    let antes = d.clone();
+    for ruim in [
+        0.0,
+        -0.0,
+        -1.0,
+        -1e-12,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let r = definir_escala_tipos_linha(&mut d, ruim);
+        assert!(!r.mudou, "escala {ruim} é recusada");
+        assert!(
+            r.recusado_por(&Recusa::EscalaInvalida),
+            "{ruim}: {:?}",
+            r.recusa
+        );
+        assert_eq!(d, antes, "escala {ruim}: nada mudou");
+    }
+    let r = definir_escala_tipos_linha(&mut d, 2.5);
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(d.escala_tipos_linha, 2.5);
+    // A mesma escala não muda nada.
+    let r = definir_escala_tipos_linha(&mut d, 2.5);
+    assert!(!r.mudou);
+    // A escala volta ao DXF: $LTSCALE.
+    let v = volta(&d).documento;
+    assert_eq!(v.escala_tipos_linha, 2.5);
+}

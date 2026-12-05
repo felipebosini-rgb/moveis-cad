@@ -36,6 +36,7 @@
 
 pub mod alcas;
 pub mod apagar;
+pub mod camadas;
 pub mod cota;
 pub mod entidades;
 pub mod geometria;
@@ -48,6 +49,10 @@ use modelo::{Entidade2D, Id};
 
 pub use alcas::{Alca, AlcaDeEntidade, TipoAlca, achar_alca, alcas_da_entidade, alcas_da_selecao};
 pub use apagar::{apagar_entidades, cotas_ligadas_a};
+pub use camadas::{
+    apagar_camada, congelar_camada, definir_camada_atual, definir_escala_tipos_linha,
+    renomear_camada,
+};
 pub use cota::{
     PontosDaCota, esboco_da_cota, mudar_texto_cota, pontos_depois_da_alca, texto_no_lugar_padrao,
 };

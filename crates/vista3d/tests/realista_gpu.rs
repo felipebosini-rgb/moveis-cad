@@ -501,6 +501,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         geometria: soma(grupos[5]),
         uniformes: soma(grupos[6]),
         texturas: soma(grupos[7]),
+        texturas_guardadas: 0,
         luzes: soma(grupos[8]),
         espelhos: soma(grupos[9]),
     })
@@ -1279,6 +1280,39 @@ fn png_metade_vermelha_metade_azul() -> Vec<u8> {
     let mut s = std::io::Cursor::new(Vec::new());
     img.write_to(&mut s, image::ImageFormat::Png).unwrap();
     s.into_inner()
+}
+
+/// Alternar entre duas qualidades (navegação ↔ imagem final) gera cada conjunto de textura uma
+/// vez só: o que sai de uso fica guardado na GPU e volta sem gerar nada, com a mesma imagem.
+#[test]
+fn alternar_a_qualidade_nao_regenera_as_texturas() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut pequena = opcoes_de_textura();
+    pequena.qualidade.lado_textura = 128;
+    let mut grande = opcoes_de_textura();
+    grande.qualidade.lado_textura = 256;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let a1 = desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 1);
+    assert_eq!(r.memoria_realista().unwrap().texturas_guardadas, 0);
+    let b1 = desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 2);
+    assert!(r.memoria_realista().unwrap().texturas_guardadas > 0);
+    // Voltar e ir de novo: nada é gerado, e as imagens são as mesmas.
+    let a2 = desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    let b2 = desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    assert_eq!(
+        r.conjuntos_de_textura_gerados(),
+        2,
+        "regenerou o que estava guardado"
+    );
+    assert_eq!(a1.dados, a2.dados);
+    assert_eq!(b1.dados, b2.dados);
 }
 
 #[test]

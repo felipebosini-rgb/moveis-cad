@@ -980,6 +980,14 @@ impl Renderizador {
         self.realista.as_ref().map(RenderRealista::memoria_alocada)
     }
 
+    /// Quantos conjuntos de textura o modo Realista gerou na GPU (os guardados que voltaram a
+    /// uso não contam). Zero se o modo nunca foi usado.
+    pub fn conjuntos_de_textura_gerados(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::conjuntos_gerados)
+    }
+
     /// Avisos do modo Realista para o usuário (textura que não pôde ser lida e caiu na cor do
     /// material, texturas reduzidas pelo orçamento de memória). Vazio se está tudo bem ou se o modo
     /// nunca foi usado.

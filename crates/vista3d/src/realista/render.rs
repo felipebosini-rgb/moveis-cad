@@ -54,13 +54,14 @@ use super::memoria::{
 };
 use super::opcoes::{ESPELHOS_MAXIMOS, OpcoesRealista, QualidadeRealista};
 use super::sol::iluminancia_do_sol;
-use super::texturas::{self, CacheTexturas, FonteTextura, TexturaCpu};
+use super::texturas::gpu::{
+    FORMATO_COR as FORMATO_TEX_COR, FORMATO_NORMAL as FORMATO_TEX_NORMAL, GeradorGpu, Tarefa,
+};
+use super::texturas::{self, CacheImagens, FonteTextura};
 
 const FORMATO_HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FORMATO_AO: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const FORMATO_TEX_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const FORMATO_TEX_NORMAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Camadas máximas por array de textura (o WebGL2 garante 256; sobra folga).
 pub const CAMADAS_MAXIMAS_TEXTURA: usize = 128;
 /// Cosseno do raio angular do disco do sol (0,2666°).
@@ -235,8 +236,21 @@ struct TexturasGpu {
     vista_normal: wgpu::TextureView,
     camadas_cor: u32,
     camadas_normal: u32,
-    /// Onde cada textura da cena (por índice) ficou.
+    /// Onde cada fonte (na ordem de `chaves`) ficou, e por que as que não puderam ser usadas
+    /// ficaram de fora (índice da fonte e o motivo).
+    por_fonte: Vec<Option<CamadasDaTextura>>,
+    erros: Vec<(usize, String)>,
+    /// Onde cada textura da cena (por índice) ficou: refeito cada vez que o conjunto entra em uso.
     camadas: Vec<Option<CamadasDaTextura>>,
+}
+
+impl TexturasGpu {
+    /// Bytes de GPU dos dois arrays (com os mipmaps).
+    fn bytes(&self) -> u64 {
+        let n = texturas::mips::niveis_da_cadeia(self.lado);
+        bytes_de_textura(self.lado, self.lado, self.camadas_cor, n, 4)
+            + bytes_de_textura(self.lado, self.lado, self.camadas_normal, n, 4)
+    }
 }
 
 /// O que o [`Renderizador`](crate::Renderizador) entrega a cada quadro.
@@ -290,7 +304,11 @@ pub struct RenderRealista {
     vista_tex_cor_vazia: wgpu::TextureView,
     vista_tex_normal_vazia: wgpu::TextureView,
     amostrador_textura: wgpu::Sampler,
-    cache_texturas: CacheTexturas,
+    /// Imagens do catálogo já decodificadas, e os pipelines do gerador (criados na 1ª textura).
+    imagens: CacheImagens,
+    gerador: Option<GeradorGpu>,
+    /// Quantos conjuntos de textura foram gerados na GPU (os que voltaram do guardado não contam).
+    conjuntos_gerados: u64,
     luzes: RecursosLuzes,
     /// Reflexo planar: o par (uniformes, grupo) de cada espelho, a camada vazia e os alvos.
     globais_espelho: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -298,6 +316,9 @@ pub struct RenderRealista {
     espelhos: Option<EspelhosGpu>,
     cena_atual: Option<Arc<CenaVista>>,
     texturas: Option<TexturasGpu>,
+    /// Conjuntos que saíram de uso e ficam na GPU para voltar sem gerar (do mais antigo ao mais
+    /// recente).
+    texturas_guardadas: Vec<TexturasGpu>,
     /// A tabela de materiais precisa ser refeita (cena nova ou texturas novas).
     tabela_pendente: bool,
     /// Avisos para o usuário (textura que não pôde ser lida, orçamento reduzido...).
@@ -891,13 +912,16 @@ impl RenderRealista {
             vista_tex_cor_vazia,
             vista_tex_normal_vazia,
             amostrador_textura,
-            cache_texturas: CacheTexturas::default(),
+            imagens: CacheImagens::default(),
+            gerador: None,
+            conjuntos_gerados: 0,
             luzes,
             globais_espelho,
             vista_espelho_vazio,
             espelhos: None,
             cena_atual: None,
             texturas: None,
+            texturas_guardadas: Vec::new(),
             tabela_pendente: false,
             avisos: Vec::new(),
             cena: None,
@@ -1001,14 +1025,23 @@ impl RenderRealista {
         materiais.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
+    /// Quantos conjuntos de textura foram gerados na GPU até agora (os reaproveitados do guardado
+    /// não contam): para os testes e a bancada.
+    pub fn conjuntos_gerados(&self) -> u64 {
+        self.conjuntos_gerados
+    }
+
     /// Avisos para o usuário sobre as texturas do último quadro (imagem que não pôde ser lida,
     /// resolução reduzida pelo orçamento, texturas que passaram do limite de camadas).
     pub fn avisos(&self) -> &[String] {
         &self.avisos
     }
 
-    /// Monta os arrays de textura da cena para a qualidade `q` (do cache da CPU, gerando o que
-    /// faltar) e refaz a tabela de materiais. Não faz nada se a cena e a resolução são as mesmas.
+    /// Monta os arrays de textura da cena para a qualidade `q` e refaz a tabela de materiais.
+    /// Não faz nada se a cena e a resolução são as mesmas. Os arrays saem de passes de fragmento
+    /// na GPU ([`texturas::gpu`]); o conjunto que sai de uso fica guardado na GPU (até o teto
+    /// das qualidades, ver [`Self::podar_texturas_guardadas`]), e voltar a ele (navegação ↔ imagem
+    /// final, desfazer) não gera nada.
     fn garantir_texturas(&mut self, q: &QualidadeRealista) {
         let Some(cena) = self.cena_atual.clone() else {
             return;
@@ -1055,6 +1088,24 @@ impl RenderRealista {
             }
             return;
         }
+        // O conjunto que sai de uso fica guardado; se há um igual ao que se pede, ele volta.
+        if let Some(atual) = self.texturas.take() {
+            self.texturas_guardadas.push(atual);
+        }
+        let guardado = self
+            .texturas_guardadas
+            .iter()
+            .position(|t| t.lado == lado && t.chaves == chaves)
+            .map(|i| self.texturas_guardadas.remove(i));
+        self.podar_texturas_guardadas(q);
+        let mut conjunto = match guardado {
+            Some(c) => c,
+            None => self.gerar_texturas(&fontes, chaves, lado),
+        };
+        conjunto.camadas = indice_da_fonte
+            .iter()
+            .map(|i| conjunto.por_fonte.get(*i).copied().flatten())
+            .collect();
         self.avisos.clear();
         if lado < pedido {
             self.avisos.push(format!(
@@ -1069,73 +1120,102 @@ impl RenderRealista {
                 fontes.len()
             ));
         }
-        // CPU: do cache ou gerando.
-        let mut prontas: Vec<Option<Arc<Result<TexturaCpu, texturas::ErroImagem>>>> = Vec::new();
-        for (i, f) in fontes.iter().enumerate() {
-            if i >= CAMADAS_MAXIMAS_TEXTURA {
-                prontas.push(None);
-                continue;
-            }
-            let t = self.cache_texturas.obter(f, lado);
-            if let Err(e) = t.as_ref() {
-                let nome = cena
-                    .aparencias
-                    .iter()
-                    .find(|a| {
-                        a.textura_cor
-                            .is_some_and(|k| indice_da_fonte.get(k as usize) == Some(&i))
-                    })
-                    .map_or("sem nome", |a| a.nome.as_str());
-                self.avisos.push(format!(
-                    "A textura do material \"{nome}\" não pôde ser usada ({e}); vale a cor do material."
-                ));
-            }
-            prontas.push(Some(t));
+        for (i, erro) in &conjunto.erros {
+            let nome = cena
+                .aparencias
+                .iter()
+                .find(|a| {
+                    a.textura_cor
+                        .is_some_and(|k| indice_da_fonte.get(k as usize) == Some(i))
+                })
+                .map_or("sem nome", |a| a.nome.as_str());
+            self.avisos.push(format!(
+                "A textura do material \"{nome}\" não pôde ser usada ({erro}); vale a cor do material."
+            ));
         }
-        let em_uso: Vec<texturas::ChaveTextura> = chaves
+        let imagens_em_uso: Vec<u64> = fontes
             .iter()
-            .map(|k| texturas::ChaveTextura { fonte: *k, lado })
+            .filter_map(|f| match f {
+                FonteTextura::Imagem(i) => Some(i.chave),
+                FonteTextura::Gerada(_) => None,
+            })
             .collect();
-        self.cache_texturas.podar(
-            &em_uso,
-            u64::from(q.orcamento_texturas_mib) * 1024 * 1024 * 2,
-        );
-        // Camadas.
-        let mut cor_de: Vec<&TexturaCpu> = Vec::new();
-        let mut normal_de: Vec<&TexturaCpu> = Vec::new();
-        let mut por_fonte: Vec<Option<CamadasDaTextura>> = Vec::new();
-        for p in &prontas {
-            match p.as_deref() {
-                Some(Ok(t)) => {
-                    let cor = cor_de.len() as u32;
-                    cor_de.push(t);
-                    let normal = t.normal.as_ref().map(|_| {
-                        normal_de.push(t);
-                        (normal_de.len() - 1) as u32
+        self.imagens.podar(&imagens_em_uso);
+        self.texturas = Some(conjunto);
+        self.refazer_tabela(&cena);
+    }
+
+    /// Solta os conjuntos guardados mais antigos até os que sobram caberem no teto: o maior
+    /// orçamento entre a qualidade atual e as duas predefinidas (navegação e imagem final), de
+    /// modo que alternar entre elas nunca descarta o conjunto da outra.
+    fn podar_texturas_guardadas(&mut self, q: &QualidadeRealista) {
+        let mib = q
+            .orcamento_texturas_mib
+            .max(QualidadeRealista::navegacao().orcamento_texturas_mib)
+            .max(QualidadeRealista::imagem_final().orcamento_texturas_mib);
+        let teto = u64::from(mib) * 1024 * 1024;
+        while self
+            .texturas_guardadas
+            .iter()
+            .map(TexturasGpu::bytes)
+            .sum::<u64>()
+            > teto
+        {
+            self.texturas_guardadas.remove(0);
+        }
+    }
+
+    /// Cria os arrays de `lado` para as fontes e os preenche na GPU (sem cópia grande na CPU: as
+    /// fotos passam uma de cada vez, já reamostradas, e saem da memória em seguida).
+    fn gerar_texturas(
+        &mut self,
+        fontes: &[&FonteTextura],
+        chaves: Vec<u64>,
+        lado: u32,
+    ) -> TexturasGpu {
+        self.conjuntos_gerados += 1;
+        // Quem fica com qual camada (as fotos ilegíveis ficam de fora).
+        let mut por_fonte: Vec<Option<CamadasDaTextura>> = vec![None; fontes.len()];
+        let mut erros: Vec<(usize, String)> = Vec::new();
+        let (mut n_cor, mut n_normal) = (0u32, 0u32);
+        for (i, f) in fontes.iter().enumerate().take(CAMADAS_MAXIMAS_TEXTURA) {
+            match f {
+                FonteTextura::Gerada(_) => {
+                    por_fonte[i] = Some(CamadasDaTextura {
+                        cor: n_cor,
+                        normal: Some(n_normal),
                     });
-                    por_fonte.push(Some(CamadasDaTextura { cor, normal }));
+                    n_cor += 1;
+                    n_normal += 1;
                 }
-                _ => por_fonte.push(None),
+                FonteTextura::Imagem(im) => match self.imagens.obter(im) {
+                    Ok(_) => {
+                        por_fonte[i] = Some(CamadasDaTextura {
+                            cor: n_cor,
+                            normal: None,
+                        });
+                        n_cor += 1;
+                    }
+                    Err(e) => erros.push((i, e.to_string())),
+                },
             }
         }
-        let camadas: Vec<Option<CamadasDaTextura>> = indice_da_fonte
-            .iter()
-            .map(|i| por_fonte.get(*i).copied().flatten())
-            .collect();
-        let niveis = super::texturas::mips::niveis_da_cadeia(lado);
-        let criar = |nome: &str, formato, n: usize| {
+        let niveis = texturas::mips::niveis_da_cadeia(lado);
+        let criar = |nome: &str, formato, n: u32| {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(nome),
                 size: wgpu::Extent3d {
                     width: lado,
                     height: lado,
-                    depth_or_array_layers: n.max(2) as u32,
+                    depth_or_array_layers: n.max(2),
                 },
                 mip_level_count: niveis,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: formato,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
             let v = t.create_view(&wgpu::TextureViewDescriptor {
@@ -1144,62 +1224,57 @@ impl RenderRealista {
             });
             (t, v)
         };
-        // Solta os arrays velhos antes de criar os novos (os dois juntos podem passar de 200 MiB).
-        self.texturas = None;
-        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, cor_de.len());
-        let (normal, vista_normal) = criar(
-            "realista texturas normal",
-            FORMATO_TEX_NORMAL,
-            normal_de.len(),
-        );
-        let enviar = |textura: &wgpu::Texture, camada: usize, cadeia: &[u8]| {
-            for n in 0..niveis {
-                let (l, bytes) = TexturaCpu::nivel_de(cadeia, lado, n);
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: textura,
-                        mip_level: n,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: camada as u32,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(l * 4),
-                        rows_per_image: Some(l),
-                    },
-                    wgpu::Extent3d {
-                        width: l,
-                        height: l,
-                        depth_or_array_layers: 1,
-                    },
+        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, n_cor);
+        let (normal, vista_normal) =
+            criar("realista texturas normal", FORMATO_TEX_NORMAL, n_normal);
+        let gerador = self
+            .gerador
+            .get_or_insert_with(|| GeradorGpu::novo(&self.device, &self.queue));
+        // As geradas, todas num comando.
+        let tarefas: Vec<Tarefa<'_>> = fontes
+            .iter()
+            .zip(&por_fonte)
+            .filter_map(|(f, c)| match (f, c) {
+                (FonteTextura::Gerada(padrao), Some(c)) => Some(Tarefa::Gerada {
+                    padrao,
+                    cor: c.cor,
+                    normal: c.normal.unwrap_or(0),
+                }),
+                _ => None,
+            })
+            .collect();
+        if !tarefas.is_empty() {
+            gerador.preencher(&cor, &normal, lado, &tarefas);
+        }
+        // As fotos, uma por vez (cada uma, 16 MiB a 2048, sai da memória logo depois).
+        for (f, c) in fontes.iter().zip(&por_fonte) {
+            if let (FonteTextura::Imagem(im), Some(c)) = (f, c)
+                && let Ok(img) = texturas::foto_quadrada(im, lado, &mut self.imagens)
+            {
+                gerador.preencher(
+                    &cor,
+                    &normal,
+                    lado,
+                    &[Tarefa::Foto {
+                        imagem: &img,
+                        cor: c.cor,
+                    }],
                 );
             }
-        };
-        for (i, t) in cor_de.iter().enumerate() {
-            enviar(&cor, i, &t.cor);
         }
-        for (i, t) in normal_de.iter().enumerate() {
-            if let Some(n) = &t.normal {
-                enviar(&normal, i, n);
-            }
-        }
-        self.texturas = Some(TexturasGpu {
+        TexturasGpu {
             chaves,
             lado,
             cor,
             vista_cor,
             normal,
             vista_normal,
-            camadas_cor: cor_de.len().max(2) as u32,
-            camadas_normal: normal_de.len().max(2) as u32,
-            camadas,
-        });
-        self.refazer_tabela(&cena);
+            camadas_cor: n_cor.max(2),
+            camadas_normal: n_normal.max(2),
+            por_fonte,
+            erros,
+            camadas: Vec::new(),
+        }
     }
 
     fn refazer_tabela(&mut self, cena: &CenaVista) {
@@ -1250,12 +1325,11 @@ impl RenderRealista {
                 + bytes_de_textura(c.equirret.width(), c.equirret.height(), 1, 1, BYTES_RGBA16F);
         }
         if let Some(t) = &self.texturas {
-            let n = texturas::mips::niveis_da_cadeia(t.lado);
-            m.texturas = bytes_de_textura(t.lado, t.lado, t.camadas_cor, n, 4)
-                + bytes_de_textura(t.lado, t.lado, t.camadas_normal, n, 4);
+            m.texturas = t.bytes();
             debug_assert_eq!(t.cor.size().depth_or_array_layers, t.camadas_cor);
             debug_assert_eq!(t.normal.size().depth_or_array_layers, t.camadas_normal);
         }
+        m.texturas_guardadas = self.texturas_guardadas.iter().map(TexturasGpu::bytes).sum();
         m.luzes = self.luzes.memoria();
         m.espelhos = super::memoria::BYTES_ESPELHO_VAZIO;
         if let Some(e) = &self.espelhos {

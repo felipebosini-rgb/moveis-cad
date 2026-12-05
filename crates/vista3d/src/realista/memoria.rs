@@ -105,6 +105,9 @@ pub struct MemoriaRealista {
     pub geometria: u64,
     /// Arrays de textura dos materiais (cor + normais, com mipmaps).
     pub texturas: u64,
+    /// Conjuntos de textura que saíram de uso e ficam guardados na GPU para voltar sem gerar de
+    /// novo (só depois de trocar de qualidade ou de cena; a estimativa não os conta).
+    pub texturas_guardadas: u64,
     /// Uniformes (globais e matrizes das cascatas e dos spots).
     pub uniformes: u64,
     /// Luzes: tabela, grade de regiões, lista e mapas de sombra dos spots.
@@ -123,6 +126,7 @@ impl MemoriaRealista {
             + self.materiais
             + self.geometria
             + self.texturas
+            + self.texturas_guardadas
             + self.uniformes
             + self.luzes
             + self.espelhos
@@ -254,6 +258,7 @@ pub fn memoria_estimada_completa(
             );
             super::texturas::bytes_dos_arrays(lado, texturas.0, texturas.1)
         },
+        texturas_guardadas: 0,
         uniformes: BYTES_UNIFORMES,
         espelhos: BYTES_ESPELHO_VAZIO
             + if com_espelho && q.espelhos_planares > 0 {

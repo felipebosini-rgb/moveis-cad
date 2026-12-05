@@ -39,7 +39,7 @@ struct Ponto {
     rugosidade: f32,
 }
 
-fn cor_de(c: [u8; 3]) -> [f32; 3] {
+pub(super) fn cor_de(c: [u8; 3]) -> [f32; 3] {
     [
         f32::from(c[0]) / 255.0,
         f32::from(c[1]) / 255.0,
@@ -70,7 +70,7 @@ fn passo(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Par de medidas do modelo (`f64`) para o gerador (`f32`).
-fn par_f32(p: [f64; 2]) -> [f32; 2] {
+pub(super) fn par_f32(p: [f64; 2]) -> [f32; 2] {
     [p[0] as f32, p[1] as f32]
 }
 
@@ -102,7 +102,7 @@ pub fn tamanho_padrao_mm(p: &PadraoMaterial) -> [f32; 2] {
 /// Tamanho coberto por um ladrilho: um número inteiro de peças (de 1 a 8 por lado, perto de
 /// 1,2 m), para a textura repetir sem emenda e ter variação de uma peça para outra. Devolve
 /// também `(peças em x, peças em y, passo em mm)`.
-fn tamanho_do_ladrilho(peca: [f32; 2], junta: f32) -> ([f32; 2], (u32, u32, [f32; 2])) {
+pub(super) fn tamanho_do_ladrilho(peca: [f32; 2], junta: f32) -> ([f32; 2], (u32, u32, [f32; 2])) {
     let junta = if junta.is_finite() {
         junta.max(0.0)
     } else {

@@ -1,6 +1,7 @@
-//! Texturas do modo Realista: **geradas por código** ([`geradas`]) ou **fotos do catálogo**
-//! ([`imagem`]), com cor, mapa de normais e rugosidade, mipmaps feitos na CPU ([`mips`]) e um
-//! cache por (fonte, resolução) para gerar cada uma uma vez só.
+//! Texturas do modo Realista: **geradas por código** (na GPU, [`gpu`]; o gerador em Rust
+//! [`geradas`] é a referência dos testes) ou **fotos do catálogo** ([`imagem`]), com cor, mapa de
+//! normais e rugosidade. Os mipmaps também saem de passes na GPU; as tabelas de [`mips`] (CPU) são
+//! a referência dos testes. Os conjuntos prontos ficam guardados na GPU (ver `render.rs`).
 //!
 //! # Formato
 //!
@@ -19,6 +20,7 @@
 //! ([`escolher_lado`]).
 
 pub mod geradas;
+pub mod gpu;
 pub mod imagem;
 pub mod mips;
 pub mod ruido;
@@ -111,85 +113,23 @@ impl TexturaCena {
     }
 }
 
-/// Uma textura pronta na CPU: a cadeia completa de mipmaps (níveis concatenados, do maior ao
-/// menor), cor com rugosidade no alfa e, se há relevo, o normal.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TexturaCpu {
-    pub lado: u32,
-    pub cor: Vec<u8>,
-    pub normal: Option<Vec<u8>>,
-}
-
-impl TexturaCpu {
-    /// Bytes de CPU (e de GPU: são os mesmos).
-    pub fn bytes(&self) -> u64 {
-        (self.cor.len() + self.normal.as_ref().map_or(0, Vec::len)) as u64
-    }
-
-    /// O nível `n` de uma cadeia concatenada: `(lado do nível, fatia de bytes)`.
-    pub fn nivel_de(cadeia: &[u8], lado: u32, n: u32) -> (u32, &[u8]) {
-        let mut inicio = 0usize;
-        for k in 0..n {
-            let l = (lado >> k).max(1) as usize;
-            inicio += l * l * 4;
-        }
-        let l = (lado >> n).max(1);
-        let tam = (l * l * 4) as usize;
-        (l, &cadeia[inicio..inicio + tam])
-    }
-}
-
-fn cadeia(base: Vec<u8>, lado: u32, normal: bool) -> Vec<u8> {
-    let niveis = mips::niveis_da_cadeia(lado);
-    let mut tudo = Vec::with_capacity(mips::bytes_da_cadeia(lado) as usize);
-    let mut atual = base;
-    let mut l = lado;
-    tudo.extend_from_slice(&atual);
-    for _ in 1..niveis {
-        atual = if normal {
-            mips::reduzir_normal(&atual, l)
-        } else {
-            mips::reduzir_cor(&atual, l)
-        };
-        l = (l / 2).max(1);
-        tudo.extend_from_slice(&atual);
-    }
-    tudo
-}
-
-/// Monta a textura de `lado` × `lado` (potência de dois) com mipmaps. Uma foto é reduzida (ou
-/// ampliada) para o quadrado, com o alfa em 128 (a rugosidade do material) e sem normal.
-pub fn construir(
-    fonte: &FonteTextura,
+/// A foto de `fonte` reamostrada para `lado` × `lado` (RGBA8 sRGB) com a rugosidade neutra no alfa
+/// (128 = a do material). O nível 0 da foto vai direto para a GPU, que faz os mipmaps.
+pub fn foto_quadrada(
+    imagem: &ImagemDoCatalogo,
     lado: u32,
     imagens: &mut CacheImagens,
-) -> Result<TexturaCpu, ErroImagem> {
+) -> Result<ImagemRgba8, ErroImagem> {
     let lado = lado
         .clamp(LADO_MINIMO, LADO_MAXIMO)
         .next_power_of_two()
         .min(LADO_MAXIMO);
-    match fonte {
-        FonteTextura::Gerada(p) => {
-            let m = gerar(p, lado);
-            Ok(TexturaCpu {
-                lado,
-                cor: cadeia(m.cor, lado, false),
-                normal: Some(cadeia(m.normal, lado, true)),
-            })
-        }
-        FonteTextura::Imagem(i) => {
-            let decodificada = imagens.obter(i)?;
-            let mut q = imagem::reamostrar(&decodificada, lado, lado);
-            for p in q.dados.chunks_mut(4) {
-                p[3] = 128;
-            }
-            Ok(TexturaCpu {
-                lado,
-                cor: cadeia(q.dados, lado, false),
-                normal: None,
-            })
-        }
+    let decodificada = imagens.obter(imagem)?;
+    let mut q = self::imagem::reamostrar(&decodificada, lado, lado);
+    for p in q.dados.chunks_mut(4) {
+        p[3] = 128;
     }
+    Ok(q)
 }
 
 /// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave.
@@ -217,81 +157,6 @@ impl CacheImagens {
             .filter_map(|r| r.as_ref().ok())
             .map(|i| i.dados.len() as u64)
             .sum()
-    }
-}
-
-/// Chave de uma textura pronta no cache.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ChaveTextura {
-    pub fonte: u64,
-    pub lado: u32,
-}
-
-/// Cache das texturas prontas (CPU): gera cada (padrão + parâmetros + resolução) uma vez só.
-#[derive(Default)]
-pub struct CacheTexturas {
-    mapa: HashMap<ChaveTextura, (u64, Arc<Result<TexturaCpu, ErroImagem>>)>,
-    imagens: CacheImagens,
-    contador: u64,
-    /// Quantas texturas foram de fato **geradas** (não vieram do cache): para os testes.
-    pub geracoes: u64,
-}
-
-impl CacheTexturas {
-    /// A textura da fonte com `lado`, do cache ou gerada agora.
-    pub fn obter(
-        &mut self,
-        fonte: &FonteTextura,
-        lado: u32,
-    ) -> Arc<Result<TexturaCpu, ErroImagem>> {
-        let chave = ChaveTextura {
-            fonte: fonte.chave(),
-            lado,
-        };
-        self.contador += 1;
-        let uso = self.contador;
-        if let Some((u, t)) = self.mapa.get_mut(&chave) {
-            *u = uso;
-            return Arc::clone(t);
-        }
-        self.geracoes += 1;
-        let t = Arc::new(construir(fonte, lado, &mut self.imagens));
-        self.mapa.insert(chave, (uso, Arc::clone(&t)));
-        t
-    }
-
-    /// Bytes que o cache segura (texturas e imagens decodificadas).
-    pub fn bytes(&self) -> u64 {
-        self.mapa
-            .values()
-            .filter_map(|(_, t)| t.as_ref().as_ref().ok())
-            .map(TexturaCpu::bytes)
-            .sum::<u64>()
-            + self.imagens.bytes()
-    }
-
-    /// Solta as entradas **fora de `em_uso`**, das menos usadas às mais usadas recentemente, até
-    /// o cache caber em `limite` bytes. O que está em uso nunca sai.
-    pub fn podar(&mut self, em_uso: &[ChaveTextura], limite: u64) {
-        while self.bytes() > limite {
-            let candidata = self
-                .mapa
-                .iter()
-                .filter(|(k, _)| !em_uso.contains(k))
-                .min_by_key(|(_, (u, _))| *u)
-                .map(|(k, _)| *k);
-            match candidata {
-                Some(k) => {
-                    self.mapa.remove(&k);
-                }
-                None => break,
-            }
-        }
-    }
-
-    /// Solta as imagens decodificadas que nenhuma fonte de `em_uso` usa.
-    pub fn podar_imagens(&mut self, em_uso: &[u64]) {
-        self.imagens.podar(em_uso);
     }
 }
 
@@ -352,89 +217,20 @@ mod testes {
     }
 
     #[test]
-    fn a_cadeia_de_mips_tem_todos_os_niveis_e_o_ultimo_e_um_texel() {
-        let mut imagens = CacheImagens::default();
-        let t = construir(&FonteTextura::Gerada(madeira()), 64, &mut imagens).unwrap();
-        assert_eq!(t.cor.len() as u64, mips::bytes_da_cadeia(64));
-        assert_eq!(
-            t.normal.as_ref().unwrap().len() as u64,
-            mips::bytes_da_cadeia(64)
-        );
-        let (l, ultimo) = TexturaCpu::nivel_de(&t.cor, 64, 6);
-        assert_eq!((l, ultimo.len()), (1, 4));
-        // O texel do último nível é a média da textura inteira: entre as duas cores do padrão.
-        assert!(ultimo[0] > 138 && ultimo[0] < 218, "{ultimo:?}");
-        // O nível 1 tem 32 x 32 e é a média em luz do nível 0: confere um texel à mão.
-        let (l1, n1) = TexturaCpu::nivel_de(&t.cor, 64, 1);
-        assert_eq!(l1, 32);
-        let mut esperado = [0.0f32; 3];
-        for (dx, dy) in [(0usize, 0usize), (1, 0), (0, 1), (1, 1)] {
-            let i = (dy * 64 + dx) * 4;
-            for (k, e) in esperado.iter_mut().enumerate() {
-                *e += mips::srgb8_para_linear(t.cor[i + k]) / 4.0;
-            }
-        }
-        for (k, e) in esperado.iter().enumerate() {
-            assert_eq!(n1[k], mips::linear_para_srgb8(*e));
-        }
-    }
-
-    #[test]
-    fn o_cache_gera_cada_padrao_uma_vez_e_distingue_parametros_e_resolucao() {
-        let mut c = CacheTexturas::default();
-        let f = FonteTextura::Gerada(madeira());
-        let a = c.obter(&f, 64);
-        let b = c.obter(&f, 64);
-        assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(c.geracoes, 1);
-        // Outra resolução e outra semente são entradas diferentes.
-        c.obter(&f, 128);
-        let mut outra = madeira();
-        if let PadraoMaterial::Madeira { semente, .. } = &mut outra {
-            *semente = 2;
-        }
-        c.obter(&FonteTextura::Gerada(outra), 64);
-        assert_eq!(c.geracoes, 3);
-    }
-
-    #[test]
-    fn podar_solta_o_menos_usado_fora_de_uso_e_nunca_o_que_esta_em_uso() {
-        let mut c = CacheTexturas::default();
-        let f1 = FonteTextura::Gerada(madeira());
-        let f2 = FonteTextura::Gerada(PadraoMaterial::Concreto {
-            cor: [100; 3],
-            semente: 0,
-        });
-        c.obter(&f1, 64);
-        c.obter(&f2, 64);
-        let k1 = ChaveTextura {
-            fonte: f1.chave(),
-            lado: 64,
-        };
-        // Limite zero: sai o que não está em uso, fica a textura em uso.
-        c.podar(&[k1], 0);
-        assert_eq!(c.mapa.len(), 1);
-        assert!(c.mapa.contains_key(&k1));
-        let g = c.geracoes;
-        c.obter(&f1, 64);
-        assert_eq!(c.geracoes, g, "a textura em uso continuou no cache");
-    }
-
-    #[test]
-    fn foto_do_catalogo_vira_textura_sem_normal_e_com_rugosidade_neutra() {
+    fn foto_do_catalogo_vira_textura_quadrada_com_rugosidade_neutra() {
         let mut png = std::io::Cursor::new(Vec::new());
         let mut img = image::RgbaImage::new(8, 4);
         for p in img.pixels_mut() {
             *p = image::Rgba([200, 100, 50, 255]);
         }
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let f = FonteTextura::Imagem(ImagemDoCatalogo::nova(png.into_inner()));
-        let t = construir(&f, 32, &mut CacheImagens::default()).unwrap();
-        assert!(t.normal.is_none());
-        assert_eq!(&t.cor[..4], &[200, 100, 50, 128]);
+        let f = ImagemDoCatalogo::nova(png.into_inner());
+        let t = foto_quadrada(&f, 32, &mut CacheImagens::default()).unwrap();
+        assert_eq!((t.largura, t.altura), (32, 32));
+        assert_eq!(&t.dados[..4], &[200, 100, 50, 128]);
         // Foto ruim: erro, sem pânico.
-        let ruim = FonteTextura::Imagem(ImagemDoCatalogo::nova(b"lixo".to_vec()));
-        assert!(construir(&ruim, 32, &mut CacheImagens::default()).is_err());
+        let ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
+        assert!(foto_quadrada(&ruim, 32, &mut CacheImagens::default()).is_err());
     }
 
     #[test]

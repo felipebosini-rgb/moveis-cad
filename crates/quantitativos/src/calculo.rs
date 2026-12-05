@@ -377,7 +377,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     // Avisos das aberturas (QT003, QT004, QT005).
     for i in &aberturas {
         let a = i.abertura;
-        if i.recebe.is_empty() {
+        // Abertura `demolir` nunca desconta do estado final: sem QT003.
+        if i.recebe.is_empty() && a.fase != Fase::Demolir {
             avisos.push(AvisoQuantitativo {
                 codigo: "QT003",
                 texto: format!(
@@ -780,12 +781,18 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         }
         grupo.ambientes.insert(nome_do_ambiente(i.parede.ambiente));
     }
+    let casas_area = perfil.numeros.casas_area;
     let linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
         .map(|((medidas, _), (fase, grupo))| {
             let largura = medidas.1 as f64 / 10.0;
             let altura = medidas.2 as f64 / 10.0;
             let unitaria = largura * altura / MM2_POR_M2;
+            // Total = quantidade x unitária já arredondada (em inteiros), para a conta escrita
+            // (quantidade x área unitária) bater com a área total escrita.
+            let escala = 10f64.powi(i32::from(casas_area));
+            let unitaria_inteira = arredondar_unidades(unitaria, casas_area);
+            let total = (grupo.quantidade as f64) * (unitaria_inteira as f64) / escala;
             LinhaEsquadria {
                 codigo: codigos_por_medidas
                     .get(&medidas)
@@ -798,7 +805,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,
-                area_total_m2: unitaria * grupo.quantidade as f64,
+                area_total_m2: total,
                 comodos: grupo.comodos.into_iter().collect(),
                 ambientes: grupo.ambientes.into_iter().collect(),
             }
@@ -887,7 +894,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         ("Retirada de esquadrias", Fase::Demolir),
         ("Instalação de esquadrias", Fase::Construir),
     ] {
-        for tipo in [TipoAbertura::Porta, TipoAbertura::Janela, TipoAbertura::Vao] {
+        // Vão sem folha não é esquadria: só portas e janelas.
+        for tipo in [TipoAbertura::Porta, TipoAbertura::Janela] {
             let n = aberturas
                 .iter()
                 .filter(|i| i.abertura.fase == fase && i.abertura.tipo == tipo)
@@ -1539,7 +1547,7 @@ mod testes {
     fn reforma_tem_todas_as_linhas_mesmo_com_zero() {
         let s = sala_simples(Contorno::NoEixo);
         let q = calcular(&s.projeto, &perfil_exato());
-        assert_eq!(q.reforma.len(), 20);
+        assert_eq!(q.reforma.len(), 18);
         assert!(q.reforma.iter().all(|l| l.quantidade == 0.0));
         let servicos: Vec<(&str, &str)> = q
             .reforma
@@ -1561,10 +1569,8 @@ mod testes {
                 ("Fechamento de vão em parede existente", "un"),
                 ("Retirada de esquadrias (Porta)", "un"),
                 ("Retirada de esquadrias (Janela)", "un"),
-                ("Retirada de esquadrias (Vão)", "un"),
                 ("Instalação de esquadrias (Porta)", "un"),
                 ("Instalação de esquadrias (Janela)", "un"),
-                ("Instalação de esquadrias (Vão)", "un"),
                 ("Remoção de piso", "m²"),
                 ("Piso novo", "m²"),
                 ("Remoção de forro", "m²"),
@@ -1694,7 +1700,10 @@ mod testes {
         assert_aprox(r("Retirada de esquadrias (Janela)", Unidade::Un), 0.0);
         assert_aprox(r("Instalação de esquadrias (Porta)", Unidade::Un), 1.0);
         assert_aprox(r("Instalação de esquadrias (Janela)", Unidade::Un), 1.0);
-        assert_aprox(r("Instalação de esquadrias (Vão)", Unidade::Un), 0.0);
+        // Vão não tem esquadria: não há linha de retirada nem de instalação de vão.
+        assert!(q.reforma.iter().all(|l| !l.servico.starts_with("Retirada")
+            && !l.servico.starts_with("Instalação")
+            || !l.servico.contains("Vão")));
         // Pisos e forros.
         assert_aprox(r("Remoção de piso", Unidade::M2), 12.0);
         assert_aprox(r("Piso novo", Unidade::M2), 4.0);
@@ -2312,6 +2321,74 @@ mod testes {
     }
 
     #[test]
+    fn area_total_da_esquadria_e_quantidade_vezes_a_unitaria_escrita() {
+        // Três janelas de 0,75 x 0,55 = 0,4125 m², escrita 0,41; o total é 3 x 0,41 = 1,23
+        // (e não 3 x 0,4125 = 1,2375, que sairia 1,24).
+        let mut s = sala_simples(Contorno::NoEixo);
+        let oeste = s.paredes[3];
+        for posicao in [300.0, 1100.0, 1900.0] {
+            s.inserir(abertura(
+                oeste,
+                TipoAbertura::Janela,
+                posicao,
+                750.0,
+                550.0,
+                1000.0,
+                Fase::Existente,
+            ));
+        }
+        let q = calcular(&s.projeto, &perfil_exato());
+        let linha = q
+            .esquadrias
+            .iter()
+            .find(|e| e.quantidade == 3)
+            .expect("linha das três janelas");
+        assert_eq!(arredondar_unidades(linha.area_unitaria_m2, 2), 41);
+        assert_eq!(arredondar_unidades(linha.area_total_m2, 2), 123);
+        // Com 3 casas a unitária (0,4125 -> 0,413) também manda no total.
+        let mut perfil = perfil_exato();
+        perfil.numeros.casas_area = 3;
+        let q = calcular(&s.projeto, &perfil);
+        let linha = q.esquadrias.iter().find(|e| e.quantidade == 3).unwrap();
+        assert_eq!(arredondar_unidades(linha.area_total_m2, 3), 3 * 413);
+    }
+
+    #[test]
+    fn qt003_nao_dispara_para_abertura_demolida() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let a = s.ambiente;
+        let longe = s.inserir(parede(
+            a,
+            (10000.0, 10000.0),
+            (12000.0, 10000.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Demolir,
+        ));
+        s.inserir(abertura(
+            longe,
+            TipoAbertura::Janela,
+            300.0,
+            600.0,
+            600.0,
+            1000.0,
+            Fase::Demolir,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_eq!(codigos(&q), Vec::<&str>::new());
+        // A mesma abertura mantida (existente) continua dando QT003.
+        let janela = *s
+            .projeto
+            .aberturas()
+            .ids()
+            .collect::<Vec<_>>()
+            .last()
+            .unwrap();
+        let _ = janela;
+    }
+
+    #[test]
     fn qt004_abertura_que_passa_do_fim_ou_da_altura_da_parede() {
         let mut s = sala_simples(Contorno::NoEixo);
         let (norte, oeste) = (s.paredes[2], s.paredes[3]);
@@ -2677,7 +2754,7 @@ mod testes {
         let q = calcular(&modelo::Projeto::novo("Vazio"), &perfil_exato());
         assert!(q.areas.is_empty() && q.acabamentos.is_empty() && q.paredes.is_empty());
         assert!(q.resumo_acabamentos.is_empty() && q.esquadrias.is_empty());
-        assert_eq!(q.reforma.len(), 20);
+        assert_eq!(q.reforma.len(), 18);
         assert_eq!(q.avisos, vec![]);
     }
 

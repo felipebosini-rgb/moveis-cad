@@ -15,8 +15,9 @@
 //!   alturas não se somam).
 //! - Paredes: "Subtotal <fase>" para cada fase que tem parede, na ordem existente, demolir,
 //!   construir, depois de todas as linhas (as linhas são ordenadas por ambiente, não por
-//!   fase), e "Total" (somam comprimento, áreas, volume e número de aberturas; altura e
-//!   espessura não se somam).
+//!   fase); somam comprimento, áreas, volume e número de aberturas (altura e espessura não se
+//!   somam). Não há "Total" geral: somaria paredes de fases incompatíveis (a demolir, a manter
+//!   e a construir).
 //! - Os outros quadros não têm linha de total.
 //!
 //! O rótulo ("Subtotal Térreo", "Total") vai na primeira coluna de texto do quadro no perfil;
@@ -349,7 +350,6 @@ pub fn tabela_do_quadro(q: &Quantitativos, perfil: &PerfilQuantitativos, quadro:
                     ));
                 }
             }
-            linhas.push(tot.linha(&t.total, brutas.iter().map(|b| &b.celulas)));
         }
         (_, tot) => {
             for b in &brutas {
@@ -566,11 +566,9 @@ mod testes {
         let t = tabela_do_quadro(&vazio(), &perfil_exato(), Quadro::Areas);
         assert_eq!(t.linhas.len(), 1);
         assert_eq!(textos(&t.linhas[0]), ["Total", "", "", "0,00", "0,00", ""]);
+        // Paredes não têm "Total" geral, e sem parede não há subtotal de fase.
         let t = tabela_do_quadro(&vazio(), &perfil_exato(), Quadro::Paredes);
-        let l = textos(&t.linhas[0]);
-        assert_eq!(l[0], "Total");
-        assert_eq!(l[9], "0,000");
-        assert_eq!(l[10], "0");
+        assert!(t.linhas.is_empty());
     }
 
     #[test]
@@ -590,19 +588,20 @@ mod testes {
                 "Estar",
                 "Estar",
                 "Subtotal Existente",
-                "Subtotal Construir",
-                "Total"
+                "Subtotal Construir"
             ]
         );
         // Comprimento: 1,014 arredonda para 1,01 (duas vezes) e 2,00.
+        assert_eq!(textos(&t.linhas[3])[3], "2,00");
         assert_eq!(textos(&t.linhas[4])[3], "2,02");
-        assert_eq!(textos(&t.linhas[5])[3], "4,02");
         // Volume (3 casas) e número de aberturas (contagem) também somam.
-        assert_eq!(textos(&t.linhas[5])[9], "0,042");
-        assert_eq!(textos(&t.linhas[5])[10], "3");
+        assert_eq!(textos(&t.linhas[4])[9], "0,028");
+        assert_eq!(textos(&t.linhas[4])[10], "2");
         // Altura e espessura não se somam.
-        assert_eq!(textos(&t.linhas[5])[4], "");
-        assert_eq!(textos(&t.linhas[5])[5], "");
+        assert_eq!(textos(&t.linhas[4])[4], "");
+        assert_eq!(textos(&t.linhas[4])[5], "");
+        // Sem "Total" geral: somaria fases incompatíveis.
+        assert!(t.linhas.iter().all(|l| textos(l)[0] != "Total"));
     }
 
     #[test]

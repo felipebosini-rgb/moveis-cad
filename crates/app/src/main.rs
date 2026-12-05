@@ -11,6 +11,7 @@
 mod arquivo_ui;
 mod catalogo_ui;
 mod configuracao_disco;
+mod exportacao_ui;
 mod formato;
 mod importacao_ui;
 mod inserir_ui;
@@ -32,7 +33,10 @@ use editor::{
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
+use vista3d::{
+    FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
+    VarianteMaquete,
+};
 
 slint::include_modules!();
 
@@ -47,6 +51,9 @@ struct Estado {
     projeto: ProjetoAberto,
     render: Option<Renderizador>,
     versao_da_cena: u64,
+    /// Quantas vezes o projeto aberto foi trocado (novo, abrir, fechar). A tela de exportação
+    /// descarta a conferência quando este número muda.
+    trocas_de_projeto: u64,
     sujo: bool,
     botoes: Botoes,
     cursor: (f64, f64),
@@ -58,6 +65,9 @@ struct Estado {
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
     chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
+    /// Opções do modo Realista (hora do sol, norte do projeto): preferência de vista, não do
+    /// projeto. Qualidade de navegação; a imagem final fica para o PR 3.
+    realista: OpcoesRealista,
     /// Configuração do pacote `arquivo` (relógio, recuperação, limites).
     cfg: arquivo::Configuracao,
     /// O diálogo de arquivo aberto (travado, recuperação, salvar alterações, erros).
@@ -104,6 +114,7 @@ fn modo_da_tela(i: i32) -> ModoVista {
         6 => ModoVista::Maquete {
             variante: VarianteMaquete::Esboco,
         },
+        7 => ModoVista::Realista,
         _ => ModoVista::SombreadoComArestas,
     }
 }
@@ -115,6 +126,18 @@ fn indice_do_modo(m: ModoVista) -> i32 {
         ModoVista::RaioX => 2,
         ModoVista::SoArestas => 3,
         ModoVista::Maquete { variante } => 4 + variante as i32,
+        ModoVista::Realista => 7,
+    }
+}
+
+/// "15:30" a partir da hora local do sol (a direção manual não tem hora: "manual").
+fn hora_em_texto(o: &OpcoesRealista) -> String {
+    match o.sol.origem {
+        OrigemDoSol::Geografica(l) => {
+            let minutos = (l.hora_local.rem_euclid(24.0) * 60.0).round() as i32 % 1440;
+            format!("{:02}:{:02}", minutos / 60, minutos % 60)
+        }
+        OrigemDoSol::Manual { .. } => "manual".to_string(),
     }
 }
 
@@ -322,6 +345,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_selecao_legenda(legenda_da_selecao(s).into());
     app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
+    app.set_realista_hora(hora_em_texto(&e.realista).into());
+    app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -801,6 +826,7 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
             selecionados,
             anotacoes: tela.anotacoes(),
             fundo: FUNDO_MAQUETE,
+            realista: None,
         },
         largura,
         altura,
@@ -929,6 +955,7 @@ fn main() {
         projeto,
         render: None,
         versao_da_cena: 0,
+        trocas_de_projeto: 0,
         sujo: true,
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
@@ -939,6 +966,7 @@ fn main() {
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
+        realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
         faixa: aviso_inicial.unwrap_or_default(),
@@ -1057,10 +1085,15 @@ fn main() {
     {
         let ctx = ctx.clone();
         app.on_tecla(move |texto, ctrl, shift| {
-            // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse).
+            // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
+            // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
             if ctx
                 .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
                 .unwrap_or(true)
+                || ctx
+                    .app
+                    .upgrade()
+                    .is_none_or(|app| app.global::<Exportacao>().get_visivel())
             {
                 return;
             }
@@ -1155,6 +1188,17 @@ fn main() {
         e.projeto.sessao.definir_modo_vista(modo_da_tela(i));
         redesenhar(&app, e);
     });
+    ligar!(on_ajustar_hora, |app, e, delta| {
+        if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
+            l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
+        }
+        redesenhar(&app, e);
+    });
+    ligar!(on_ajustar_norte, |app, e, delta| {
+        e.realista.sol.norte_graus =
+            (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        redesenhar(&app, e);
+    });
     ligar!(on_escolher_aba, |app, e, i| {
         e.projeto.sessao.abas_mut().selecionar(if i == 0 {
             editor::Aba::Planta
@@ -1227,6 +1271,7 @@ fn main() {
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);
     });
+    exportacao_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));
@@ -1293,6 +1338,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         render,
         versao_da_cena,
         sujo,
+        realista,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1319,6 +1365,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             selecionados: &selecionados,
             anotacoes: &anotacoes,
             fundo: FUNDO_MAQUETE,
+            realista: Some(realista),
         },
         largura,
         altura,

@@ -65,7 +65,7 @@ fn fb009_nao_trava_lista_nem_orcamento() {
         .unwrap_or_else(|erro| panic!("FB009 travou a exportação: {erro:?}"));
     assert_eq!(
         x.arquivos.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["lista.csv", "orcamento.csv", "resumo.txt"]
+        ["etiquetas.pdf", "lista.csv", "orcamento.csv", "resumo.txt"]
     );
     let resumo = texto(&x.arquivos["resumo.txt"]);
     assert!(resumo.contains("Erros"), "{resumo}");

@@ -415,7 +415,7 @@ fn formato_do_json_legivel() {
 
     let v = serde_json::to_value(exemplo()).unwrap();
     assert!(v["chapas"]["00000000-0000-0000-0000-00000000002a"].is_object());
-    assert_eq!(v["meta"]["versao_formato"], 2);
+    assert_eq!(v["meta"]["versao_formato"], 3);
     assert_eq!(
         v["meta"]["codigos_externos"],
         serde_json::json!({"marcenaria_app": "PRJ-0001"})
@@ -444,6 +444,29 @@ fn escareado_ausente_vale_falso() {
             ..
         }
     ));
+}
+
+#[test]
+fn documento_2d_ida_e_volta_e_json_legivel() {
+    let doc = documento_2d();
+    ida_e_volta(&doc);
+    let v = serde_json::to_value(&doc).unwrap();
+    // A forma vai no mesmo objeto da entidade, com a etiqueta em `forma`.
+    let linha = &v["modelo"][0];
+    assert_eq!(linha["forma"], "linha");
+    assert_eq!(linha["comuns"]["camada"], "Paredes");
+    assert_eq!(linha["fim"]["x"], 1000.5);
+    // `{}` é um documento novo; o texto legado só aparece quando existe.
+    let vazio: Documento2D = serde_json::from_str("{}").unwrap();
+    assert_eq!(vazio, Documento2D::novo());
+    assert!(v.get("legado_texto").is_none());
+    let mut com_legado = Documento2D::novo();
+    com_legado.legado_texto = Some("{\"reservado\":true}".into());
+    assert_eq!(
+        serde_json::to_value(&com_legado).unwrap()["legado_texto"],
+        "{\"reservado\":true}"
+    );
+    ida_e_volta(&com_legado);
 }
 
 /// Número `f64` finito qualquer (inclusive subnormais, extremos e −0).
@@ -512,6 +535,34 @@ proptest! {
         prop_assert_eq!(
             [lida.posicao, lida.largura, lida.altura, lida.peitoril].map(f64::to_bits),
             p.map(f64::to_bits)
+        );
+
+        // As entidades do desenho 2D (a forma vai achatada no objeto da entidade).
+        let mut doc = Documento2D::novo();
+        let v = Vetor3D::novo;
+        doc.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+            inicio: v(c[0], c[1], c[2]),
+            fim: v(t[0], t[1], t[2]),
+        })));
+        doc.modelo.push(Entidade2D::nova(Forma2D::Arco(Arco {
+            centro: v(r[0][0], r[0][1], r[0][2]),
+            raio: x,
+            angulo_inicio: p[0],
+            angulo_fim: p[1],
+        })));
+        let lido: Documento2D = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let (Forma2D::Linha(linha), Forma2D::Arco(arco)) = (&lido.modelo[0].forma, &lido.modelo[1].forma) else {
+            return Err(TestCaseError::fail("forma trocada"));
+        };
+        prop_assert_eq!(
+            [linha.inicio.x, linha.inicio.y, linha.inicio.z, linha.fim.x, linha.fim.y, linha.fim.z]
+                .map(f64::to_bits),
+            [c[0], c[1], c[2], t[0], t[1], t[2]].map(f64::to_bits)
+        );
+        prop_assert_eq!(
+            [arco.centro.x, arco.centro.y, arco.centro.z, arco.raio, arco.angulo_inicio, arco.angulo_fim]
+                .map(f64::to_bits),
+            [r[0][0], r[0][1], r[0][2], x, p[0], p[1]].map(f64::to_bits)
         );
 
         let mut amb = ambiente();

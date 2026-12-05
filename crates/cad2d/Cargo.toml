@@ -1,0 +1,14 @@
+[package]
+name = "cad2d"
+description = "CAD 2D: documento do desenho e leitura e gravação de DXF (R12 a R2018 lidos, R2000 gravado)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

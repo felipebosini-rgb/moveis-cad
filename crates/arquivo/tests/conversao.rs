@@ -1,6 +1,6 @@
 //! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira
-//! (1000, 1001 e 1002, bem acima das reais, para não colidir com a conversão real 1 → 2, que
-//! tem testes próprios nos fim deste arquivo e em `formato_v1.rs`).
+//! (1000, 1001 e 1002, bem acima das reais, para não colidir com as conversões reais 1 → 2 e
+//! 2 → 3, que têm testes próprios no fim deste arquivo e em `formato_v1.rs` e `formato_v2.rs`).
 
 mod comum;
 
@@ -100,10 +100,11 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_so_a_conversao_1_para_2() {
-    assert_eq!(VERSAO_FORMATO, 2);
-    assert_eq!(CONVERSOES.len(), 1);
+fn lista_real_tem_a_conversao_1_para_2_e_a_2_para_3() {
+    assert_eq!(VERSAO_FORMATO, 3);
+    assert_eq!(CONVERSOES.len(), 2);
     assert_eq!(CONVERSOES[0].de, 1);
+    assert_eq!(CONVERSOES[1].de, 2);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -418,5 +419,138 @@ fn conversao_real_que_falha_vira_erro_do_pacote() {
             assert!(motivo.contains("paredes"), "{motivo}");
         }
         outro => panic!("{outro:?}"),
+    }
+}
+
+// ---- A conversão real 2 → 3 ---------------------------------------------------------------
+
+use arquivo::conversao::de_2_para_3 as real_2_para_3;
+
+fn dados_v2(desenhos: Value) -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 2}),
+        projeto: json!({"meta": {"nome": "x", "versao_formato": 2}}),
+        desenhos: desenhos.as_object().unwrap().clone(),
+    }
+}
+
+fn desenho_v2(conteudo: Value) -> Value {
+    json!({"dono": {"tipo": "projeto"}, "nome": "d", "conteudo": conteudo})
+}
+
+#[test]
+fn conversao_real_2_para_3_troca_conteudo_por_documento() {
+    let mut d = dados_v2(json!({
+        "a": desenho_v2(json!("")),
+        "b": desenho_v2(json!("{\"reservado\":true}")),
+        "c": desenho_v2(json!("texto com acentuação: ção")),
+    }));
+    converter_em_cadeia(&mut d, 2, 3, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(3));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(3));
+    assert_eq!(d.desenhos["a"]["documento"], json!({}));
+    assert_eq!(
+        d.desenhos["b"]["documento"],
+        json!({"legado_texto": "{\"reservado\":true}"})
+    );
+    assert_eq!(
+        d.desenhos["c"]["documento"],
+        json!({"legado_texto": "texto com acentuação: ção"})
+    );
+    // O `documento` com o texto guardado abre como um documento novo mais o texto.
+    let doc: modelo::Documento2D =
+        serde_json::from_value(d.desenhos["b"]["documento"].clone()).unwrap();
+    assert_eq!(doc.legado_texto.as_deref(), Some("{\"reservado\":true}"));
+    assert_eq!(doc.camadas, modelo::Documento2D::novo().camadas);
+    for desenho in d.desenhos.values() {
+        assert!(desenho.get("conteudo").is_none());
+        // O resto do desenho fica como estava.
+        assert_eq!(desenho["nome"], "d");
+        assert_eq!(desenho["dono"], json!({"tipo": "projeto"}));
+    }
+}
+
+#[test]
+fn conversao_real_2_para_3_sem_desenhos_so_sobe_a_versao() {
+    let mut d = dados_v2(json!({}));
+    real_2_para_3(&mut d).unwrap();
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(3));
+    assert!(d.desenhos.is_empty());
+}
+
+#[test]
+fn conversao_real_2_para_3_falha_sem_deixar_o_json_pela_metade() {
+    let casos: Vec<(DadosJson, &str)> = vec![
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": json!([])})),
+            "o desenho b não é um objeto",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": desenho_v2(json!(7))})),
+            "o conteudo do desenho b não é texto",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": json!({"nome": "x"})})),
+            "o desenho b não tem conteudo",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": {"conteudo": "", "documento": {}}})),
+            "o desenho b já tem documento",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({"meta": {"versao_formato": 1}});
+                d
+            },
+            "projeto.json diz versão 1",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({"meta": {"nome": "x"}});
+                d
+            },
+            "não tem meta.versao_formato",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({});
+                d
+            },
+            "\"meta\"",
+        ),
+    ];
+    for (mut dados, trecho) in casos {
+        let antes = dados.clone();
+        let erro = real_2_para_3(&mut dados).unwrap_err();
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(dados, antes, "a conversão que falha não mexe em nada");
+    }
+}
+
+/// Um pacote que o manifesto diz ser da versão 2 mas cujo projeto diz outra é recusado pela
+/// conversão 2 → 3 (a cadeia não adivinha qual dos dois está certo).
+#[test]
+fn pacote_v2_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(2);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    // O projeto continua dizendo 3 em `meta.versao_formato`.
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 2, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
     }
 }

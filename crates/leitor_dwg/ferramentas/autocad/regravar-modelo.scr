@@ -1,0 +1,28 @@
+; Modelo de script do AutoCAD (.scr). NAO execute este arquivo direto:
+; o gerar-dwg-referencia.ps1 troca os marcadores e gera um .scr temporario por arquivo.
+;
+; Marcadores trocados pelo PowerShell:
+;   {FORMATO}  versao do DWG a gravar: 2000, 2004, 2007, 2010, 2013 ou 2018
+;   {SAIDA}    caminho completo do .dwg de saida (ja vai entre aspas aqui)
+;
+; Regras do AutoCAD para .scr (por isso o PowerShell apaga as linhas em branco e estes comentarios):
+;   - cada linha em branco equivale a apertar Enter: NUNCA deixar linha em branco;
+;   - espaco e Enter equivalem; cada resposta fica na sua linha por clareza;
+;   - caminho com espaco precisa de aspas;
+;   - a ultima linha precisa terminar com quebra de linha;
+;   - o desenho de entrada (DXF) e aberto pela linha de comando do accoreconsole (/i).
+;
+; Desliga janelas de dialogo (o accoreconsole nao tem tela).
+FILEDIA
+0
+; Grava como DWG na versao pedida. O prompt do AutoCAD 2020 pede primeiro o formato, depois o nome.
+_.SAVEAS
+{FORMATO}
+"{SAIDA}"
+; Devolve FILEDIA ao valor normal: e uma variavel gravada no registro e nao pode ficar em 0 no AutoCAD de uso.
+FILEDIA
+1
+; Sai descartando qualquer alteracao ("N" responde Nao a "salvar alteracoes?").
+; Depois do SAVEAS nao deve haver alteracao pendente; se o prompt nao aparecer, o "N" e inofensivo.
+_.QUIT
+_N

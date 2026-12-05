@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ambiente::Ambiente;
+use crate::desenho2d::Documento2D;
 use crate::id::Id;
 
 /// Etiqueta (camada). Qualquer objeto que tem o campo `etiquetas` pode levar várias.
@@ -54,13 +55,13 @@ pub enum DonoDesenho {
 
 /// Desenho 2D no estilo DXF (camadas, entidades, cotas, folhas).
 ///
-/// O conteúdo será definido pela reescrita do CAD 2D. Até lá, `conteudo` é um campo
-/// reservado: texto opaco que o modelo guarda e devolve sem interpretar (vazio por padrão).
-/// Quando o CAD 2D definir a estrutura, o campo vira um tipo próprio e a versão do formato
-/// sobe.
+/// O conteúdo é um [`Documento2D`]: tabelas, entidades do modelo, blocos e folhas do papel
+/// (ver o módulo `desenho2d`). Nas versões 1 e 2 do formato este campo era `conteudo`, um
+/// texto opaco reservado; a conversão para a versão 3 guarda esse texto em
+/// [`Documento2D::legado_texto`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Desenho2D {
     pub dono: DonoDesenho,
     pub nome: String,
-    pub conteudo: String,
+    pub documento: Documento2D,
 }

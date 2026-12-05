@@ -1,10 +1,10 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB014`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB015`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
 //! | --- | --- | --- |
-//! | FB001 | Peça menor que a mínima ou maior que a máxima do perfil | Erro |
-//! | FB002 | Peça maior que a chapa inteira menos o refilo | Erro |
+//! | FB001 | Peça menor que a mínima ou maior que a máxima do perfil, ou com medida de corte zero ou negativa | Erro |
+//! | FB002 | Peça que não cabe na chapa inteira menos o refilo, na medida de corte e **com o veio** (chapa com veio: a peça com veio não gira). Mesma regra do plano de corte ([`crate::plano_corte::orientacoes_que_cabem`]) | Erro |
 //! | FB003 | Espessura que o fornecedor não trabalha | Erro |
 //! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
 //! | FB005 | Profundidade (a que vai ao DXF, já com o desconto da fita) maior que a máxima da máquina | Erro só de usinagem |
@@ -17,26 +17,29 @@
 //! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
 //! | FB013 | Usinagem que o DXF não leva e que não é de bancada (rasgo ou rebaixo de borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada, geometria degenerada) | Aviso |
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
+//! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). `FB013` e `FB014` só valem com o DXF ligado. Quando a medida enviada é a final, `FB001`
-//! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho usam o lado
-//! maior e o lado menor, sem considerar giro e sem veio (o veio é assunto de `CH001`).
+//! a broca e a face da máquina não importam). `FB013` só vale com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
+//! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho do `FB001` usam o lado
+//! maior e o lado menor, sem considerar giro e sem veio; o `FB002` considera o veio (o da chapa
+//! corre ao longo do comprimento dela) como o plano de corte.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chapas::VERSAO_MOTOR;
 use modelo::{
     Borda, Chapa, Face, Id, ItemFerragem, Material, Medida, Movel, OrigemUsinagem, Projeto,
-    RefObjeto, TipoMaterial, Usinagem,
+    RefObjeto, TipoMaterial, Usinagem, Veio,
 };
 
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
 use crate::perfil::{CampoColuna, FitaComo, MedidaEnviada, Perfil, TamanhoPeca};
+use crate::plano_corte::orientacoes_que_cabem;
 use crate::plano_dxf::{Destino, planejar};
 
 /// Gravidade de uma verificação.
@@ -126,7 +129,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB014`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB015`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -244,12 +247,13 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB014` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB015` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
     fb001(perfil, pecas, &mut v);
     fb002(projeto, pecas, &mut v);
+    fb015(projeto, pecas, &mut v);
     fb003(perfil, pecas, &mut v);
     let usina = perfil.identificacao.saidas.dxf || perfil.identificacao.saidas.etiquetas;
     if usina {
@@ -257,9 +261,15 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb005(perfil, pecas, &mut v);
         fb006(perfil, pecas, &mut v);
     }
-    // O DXF só existe se o perfil o liga.
+    // O FB013 é do DXF. O FB014 (só furos: o círculo inteiro tem de caber no contorno de corte)
+    // roda com o DXF ligado ou com etiquetas com furos no croqui (furo fora não se desenha).
+    let furos_na_etiqueta = perfil.identificacao.saidas.etiquetas
+        && perfil.etiquetas.campos.furos
+        && perfil.etiquetas.campos.croqui;
     if perfil.identificacao.saidas.dxf {
         fb013(perfil, pecas, &mut v);
+    }
+    if perfil.identificacao.saidas.dxf || furos_na_etiqueta {
         fb014(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
@@ -274,6 +284,19 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
 fn fb001(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let m = &perfil.medidas;
     for p in pecas {
+        if p.comprimento_corte.um() <= 0 || p.largura_corte.um() <= 0 {
+            v.push(
+                Verificacao::nova(
+                    "FB001",
+                    Nivel::Erro,
+                    format!(
+                        "A peça {} ({}) tem medida de corte zero ou negativa ({} x {}): a fita ou o desconto do perfil consome a peça. Aumente a peça ou revise a fita.",
+                        p.numero, p.nome, mm(p.comprimento_corte), mm(p.largura_corte)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
         let (c, l) = medidas_enviadas(p, perfil);
         let (maior, menor) = lados(c, l);
         let fora = |limite: TamanhoPeca| limite.lados_ordenados();
@@ -318,6 +341,7 @@ fn fb002(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             comprimento,
             largura,
             refilo,
+            tem_veio,
             ..
         }) = projeto.materiais().obter(p.material).map(|m| &m.tipo)
         else {
@@ -325,21 +349,64 @@ fn fb002(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
         };
         let util_c = *comprimento - *refilo - *refilo;
         let util_l = *largura - *refilo - *refilo;
-        let (u_maior, u_menor) = lados(util_c, util_l);
-        let (maior, menor) = lados(p.comprimento_corte, p.largura_corte);
-        if maior > u_maior || menor > u_menor {
+        let cabe = orientacoes_que_cabem(
+            *tem_veio,
+            p.veio,
+            i64::from(p.comprimento_corte.um()),
+            i64::from(p.largura_corte.um()),
+            i64::from(util_c.um()),
+            i64::from(util_l.um()),
+        );
+        if cabe.is_empty() {
+            let veio = match (*tem_veio, p.veio) {
+                (true, Veio::Comprimento) => {
+                    " Com o veio ao longo do comprimento da chapa a peça não pode girar."
+                }
+                (true, Veio::Largura) => {
+                    " Com o veio na largura a peça fica girada na chapa (o veio corre ao longo do comprimento dela) e não pode girar de volta."
+                }
+                _ => "",
+            };
             v.push(
                 Verificacao::nova(
                     "FB002",
                     Nivel::Erro,
                     format!(
-                        "A peça {} ({}) mede {} x {} de corte e não cabe na chapa inteira de {} x {} (área útil {} x {}, descontado o refilo de {}). Divida a peça.",
+                        "A peça {} ({}) mede {} x {} de corte e não cabe na chapa inteira de {} x {} (área útil {} x {}, descontado o refilo de {}).{veio} Divida a peça.",
                         p.numero, p.nome, mm(p.comprimento_corte), mm(p.largura_corte),
-                        mm(*comprimento), mm(*largura), mm(u_maior), mm(u_menor), mm(*refilo)
+                        mm(*comprimento), mm(*largura), mm(util_c), mm(util_l), mm(*refilo)
                     ),
                 )
                 .da_peca(p),
             );
+        }
+    }
+}
+
+/// `FB015`: o veio da chapa corre ao longo do comprimento; chapa com veio cadastrada com o
+/// comprimento menor que a largura é quase sempre medida trocada (o veio ficaria invertido).
+fn fb015(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let usados: BTreeSet<Id<Material>> = pecas.iter().map(|p| p.material).collect();
+    for id in usados {
+        let Some(m) = projeto.materiais().obter(id) else {
+            continue;
+        };
+        if let TipoMaterial::Chapa {
+            comprimento,
+            largura,
+            tem_veio: true,
+            ..
+        } = &m.tipo
+            && comprimento < largura
+        {
+            v.push(Verificacao::nova(
+                "FB015",
+                Nivel::Aviso,
+                format!(
+                    "O material \"{}\" tem veio e está cadastrado com {} x {} (comprimento menor que a largura). O veio corre ao longo do comprimento da chapa: confira se as medidas não estão trocadas, senão o veio de todas as peças sai invertido.",
+                    m.nome, mm(*comprimento), mm(*largura)
+                ),
+            ));
         }
     }
 }
@@ -441,6 +508,13 @@ fn fb005(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 }
 
 fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    // A operação de bancada só sai na linha "Bancada: ..." da etiqueta; sem etiquetas não sai em
+    // arquivo nenhum (o DXF a omite).
+    let onde_sai_a_bancada = if perfil.identificacao.saidas.etiquetas {
+        "sai só na etiqueta, na linha \"Bancada\""
+    } else {
+        "não sai em arquivo nenhum (as etiquetas estão desligadas no perfil): anote-a à mão"
+    };
     for p in pecas {
         let mut faces: BTreeSet<Face> = BTreeSet::new();
         let mut operacoes = 0usize;
@@ -465,8 +539,9 @@ fn fb006(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 "FB006",
                 Nivel::Aviso,
                 format!(
-                    "A peça {} ({}) tem {} usinagem(ns) em face que a máquina do perfil não faz ({}): vira operação de bancada, só na etiqueta.",
-                    p.numero, p.nome, operacoes, nomes.join(", ")
+                    "A peça {} ({}) tem {} usinagem(ns) em face que a máquina do perfil não faz ({}): vira operação de bancada; {}.",
+                    p.numero, p.nome, operacoes, nomes.join(", "), onde_sai_a_bancada
+
                 ),
             )
             .da_peca(p),
@@ -506,7 +581,9 @@ fn fb013(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 
 /// Furo que sai do contorno de corte: no nesting ele furaria a peça vizinha. Erro que
 /// bloqueia só a usinagem; o escritor nem o desenha. Rasgo, rebaixo e recorte não entram: o
-/// plano os recorta pelo contorno (e, se somem inteiros, é o `FB013`).
+/// plano os recorta pelo contorno (e, se somem inteiros, é o `FB013`). Só furos contam (o círculo
+/// inteiro tem de caber no contorno de corte). Roda com o DXF ligado ou com etiquetas que mostram
+/// furos no croqui.
 fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     for p in pecas {
         let fora: Vec<String> = planejar(perfil, p)
@@ -846,6 +923,52 @@ mod testes {
         let r = rodar(&c, &perfil());
         assert_eq!(com_codigo(&r, "FB002").len(), 1);
         assert_eq!(com_codigo(&r, "FB002")[0].chapa, Some(id));
+    }
+
+    #[test]
+    fn fb015_chapa_com_veio_e_comprimento_menor_que_a_largura() {
+        let mut c = cena();
+        let mut m = crate::testes_comuns::chapa_mat("Freijó", 18.0);
+        if let TipoMaterial::Chapa {
+            tem_veio,
+            comprimento,
+            largura,
+            ..
+        } = &mut m.tipo
+        {
+            *tem_veio = true;
+            *comprimento = med(1850.0);
+            *largura = med(2750.0);
+        }
+        let mat = c.inserir(m);
+        let mut ch = c.chapa(1, 500.0, 300.0, 18.0, Fitas::default());
+        ch.material = mat;
+        c.inserir(ch);
+        let r = rodar(&c, &perfil());
+        let fb015 = com_codigo(&r, "FB015");
+        assert_eq!(fb015.len(), 1, "{r:?}");
+        assert_eq!(fb015[0].nivel, Nivel::Aviso);
+        assert!(fb015[0].mensagem.contains("Freijó"));
+        // Sem veio, ou com o comprimento maior, não avisa.
+        let mut c = cena();
+        peca_simples(&mut c, 500.0, 300.0, 18.0);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB015").is_empty());
+    }
+
+    #[test]
+    fn fb001_medida_de_corte_zero_ou_negativa() {
+        let mut c = cena();
+        let fitas = Fitas {
+            c1: None,
+            c2: None,
+            l1: Some(c.fita1),
+            l2: Some(c.fita1),
+        };
+        let ch = c.chapa(1, 1.0, 300.0, 18.0, fitas);
+        c.inserir(ch);
+        let r = rodar(&c, &perfil());
+        assert_eq!(com_codigo(&r, "FB001").len(), 1, "{r:?}");
+        assert_eq!(com_codigo(&r, "FB001")[0].nivel, Nivel::Erro);
     }
 
     #[test]
@@ -1418,10 +1541,18 @@ mod testes {
         // Ø35 com o centro a 20 mm da borda de corte: cabe.
         let c = cena_com(true, vec![Cena::furo(21.0, 100.0, 35.0, 13.0)]);
         assert!(com_codigo(&rodar(&c, &perfil_dxf()), "FB014").is_empty());
-        // Sem DXF ligado, nada a avisar.
+        // Sem DXF e sem furos no croqui da etiqueta, nada a avisar; só com etiquetas, vale.
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
         let mut sem_dxf = perfil_dxf();
         sem_dxf.identificacao.saidas.dxf = false;
-        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut sem_nada = sem_dxf.clone();
+        sem_nada.identificacao.saidas.etiquetas = false;
+        assert!(com_codigo(&rodar(&c, &sem_nada), "FB014").is_empty());
+        sem_dxf.identificacao.saidas.etiquetas = true;
+        sem_dxf.etiquetas.campos.furos = true;
+        sem_dxf.etiquetas.campos.croqui = true;
+        assert_eq!(com_codigo(&rodar(&c, &sem_dxf), "FB014").len(), 1);
+        sem_dxf.etiquetas.campos.croqui = false;
         assert!(com_codigo(&rodar(&c, &sem_dxf), "FB014").is_empty());
     }
 
@@ -1479,6 +1610,50 @@ mod testes {
             ],
         );
         assert!(com_codigo(&rodar(&c, &perfil_dxf()), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb014_roda_so_com_etiquetas_quando_ha_furo_fora_do_contorno() {
+        // Furo de face no vão da fita (ver o caso acima), DXF desligado, só etiquetas.
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut so_etiquetas = perfil_dxf();
+        so_etiquetas.identificacao.saidas.dxf = false;
+        so_etiquetas.identificacao.saidas.etiquetas = true;
+        let r = rodar(&c, &so_etiquetas);
+        assert_eq!(com_codigo(&r, "FB014").len(), 1, "{r:?}");
+        assert_eq!(saidas_bloqueadas(&r), Saidas::SO_USINAGEM);
+        // Furos desligados nas etiquetas (ou croqui desligado): nada a conferir.
+        let mut sem_furos = so_etiquetas.clone();
+        sem_furos.etiquetas.campos.furos = false;
+        assert!(com_codigo(&rodar(&c, &sem_furos), "FB014").is_empty());
+        let mut sem_croqui = so_etiquetas.clone();
+        sem_croqui.etiquetas.campos.croqui = false;
+        assert!(com_codigo(&rodar(&c, &sem_croqui), "FB014").is_empty());
+        // Só etiquetas: rasgo fora do contorno não bloqueia (a etiqueta não o desenha).
+        let c = cena_com(
+            true,
+            vec![rasgo(Face::Principal, (0.0, 100.0), (700.0, 100.0))],
+        );
+        assert!(com_codigo(&rodar(&c, &so_etiquetas), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb006_diz_onde_sai_a_bancada_conforme_o_perfil() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![rasgo(Face::Verso, (100.0, 100.0), (300.0, 100.0))];
+        c.inserir(chapa);
+        let mut p = perfil_dxf();
+        p.usinagem.faces_usinadas = vec![Face::Principal];
+        p.identificacao.saidas.etiquetas = true;
+        let r = rodar(&c, &p);
+        let m = &com_codigo(&r, "FB006")[0].mensagem;
+        assert!(m.contains("só na etiqueta") && m.contains("Bancada"), "{m}");
+        p.identificacao.saidas.etiquetas = false;
+        let r = rodar(&c, &p);
+        let m = &com_codigo(&r, "FB006")[0].mensagem;
+        assert!(m.contains("não sai em arquivo nenhum"), "{m}");
+        assert!(!m.contains("só na etiqueta"), "{m}");
     }
 
     #[test]

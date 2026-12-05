@@ -1,0 +1,150 @@
+  0
+SECTION
+  2
+TABLES
+  0
+TABLE
+  2
+STYLE
+ 70
+2
+  0
+STYLE
+  5
+11
+  2
+Standard
+ 70
+0
+ 40
+0
+ 41
+1
+ 50
+0
+ 71
+0
+ 42
+2.5
+  3
+txt
+  0
+STYLE
+  5
+2A
+  2
+ROMANS
+ 70
+0
+ 40
+0
+ 41
+1
+ 50
+0
+ 71
+0
+ 42
+2.5
+  3
+romans.shx
+  0
+ENDTAB
+  0
+TABLE
+  2
+DIMSTYLE
+ 70
+1
+  0
+DIMSTYLE
+105
+3C
+  2
+Standard
+ 70
+0
+340
+2A
+  0
+ENDTAB
+  0
+ENDSEC
+  0
+SECTION
+  2
+BLOCKS
+  0
+BLOCK
+  8
+0
+  2
+*D1
+ 70
+1
+ 10
+0
+ 20
+0
+ 30
+0
+  3
+*D1
+  1
+
+  0
+ENDBLK
+  8
+0
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+DIMENSION
+  8
+0
+  2
+*D1
+ 10
+50
+ 20
+20
+ 11
+25
+ 21
+22
+ 70
+32
+ 71
+5
+ 42
+50
+  3
+Standard
+ 13
+0
+ 23
+0
+ 14
+50
+ 24
+0
+1001
+ACAD
+1000
+DSTYLE
+1002
+{
+1070
+340
+1005
+11
+1002
+}
+  0
+ENDSEC
+  0
+EOF

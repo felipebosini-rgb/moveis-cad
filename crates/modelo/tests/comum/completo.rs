@@ -1,7 +1,7 @@
 //! O exemplo completo do formato: o [`exemplo`](super::exemplo) mais objetos que fazem
 //! aparecer no JSON **toda variante gravável de todo enum** (conferido pelo teste
-//! `formato_v2::exemplo_v2_tem_todas_as_variantes`). É o que fica gravado em
-//! `tests/dados/projeto-v2.json`.
+//! `formato_v3::exemplo_v3_tem_todas_as_variantes`). É o que fica gravado em
+//! `tests/dados/projeto-v3.json`.
 
 use modelo::*;
 
@@ -537,7 +537,7 @@ pub fn exemplo_completo() -> Projeto {
 }
 
 /// Um registro de exemplo do formato: altera os dados gerais e um objeto de cada tabela,
-/// insere e remove objetos (o que vai em `tests/dados/registro-v2.json`).
+/// insere e remove objetos (o que vai em `tests/dados/registro-v3.json`).
 pub fn registro_completo() -> Registro {
     let mut p = exemplo_completo();
     let ((), r) = p

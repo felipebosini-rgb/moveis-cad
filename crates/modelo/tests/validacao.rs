@@ -1398,6 +1398,97 @@ fn versao_do_formato() {
 }
 
 #[test]
+fn documento_2d_entidade_repetida_e_recusada() {
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            // A mesma entidade (mesmo identificador) no modelo e dentro de um bloco.
+            let repetida = d.documento.modelo[0].clone();
+            d.documento.blocos[0].entidades.push(repetida);
+        })
+        .map(drop)
+    });
+    assert_eq!(
+        e,
+        Erro::EntidadeRepetida {
+            desenho: id(FOLHA),
+            entidade: id(E_LINHA)
+        }
+    );
+}
+
+#[test]
+fn documento_2d_referencias_de_cota_e_janela() {
+    // A ponta da cota aponta para uma entidade que não existe.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            let Forma2D::Cota(c) = &mut d.documento.modelo[11].forma else {
+                panic!("a décima segunda entidade é a primeira cota");
+            };
+            c.ligacoes[1].entidade = Some(id(FALTA));
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ReferenciaDeDesenhoInvalida { campo, entidade, .. }
+            if campo == "documento.modelo[11].ligacoes[1].entidade" && *entidade == id(FALTA)),
+        "{e}"
+    );
+    // A ponta aponta para uma entidade de outra lista (a folha).
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            let Forma2D::Cota(c) = &mut d.documento.modelo[11].forma else {
+                panic!("a décima segunda entidade é a primeira cota");
+            };
+            c.ligacoes[0].entidade = Some(id(E_CONTORNO));
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ReferenciaDeDesenhoInvalida { .. }),
+        "{e}"
+    );
+    // O contorno da janela some da folha.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            d.documento.folhas[0].entidades.remove(1);
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ReferenciaDeDesenhoInvalida { campo, .. }
+            if campo == "documento.folhas[0].entidades[1].contorno"),
+        "{e}"
+    );
+}
+
+#[test]
+fn documento_2d_numero_invalido_e_recusado() {
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            let Forma2D::Linha(l) = &mut d.documento.modelo[0].forma else {
+                panic!("a primeira entidade é a linha");
+            };
+            l.fim.x = f64::NAN;
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::NumeroInvalido { campo, .. } if campo == "documento.modelo[0]"),
+        "{e}"
+    );
+    let e = recusa(|tx| {
+        tx.alterar(id::<Desenho2D>(FOLHA), |d| {
+            d.documento.escala_tipos_linha = f64::INFINITY;
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::NumeroInvalido { campo, .. } if campo == "documento.escala_tipos_linha"),
+        "{e}"
+    );
+}
+
+#[test]
 fn remover_ambiente_e_parede_referenciados_e_recusado() {
     let e = recusa(|tx| tx.remover(id::<Ambiente>(COZINHA)).map(drop));
     assert!(

@@ -2481,6 +2481,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifc"
+version = "0.1.0"
+dependencies = [
+ "chapas",
+ "modelo",
+ "quantitativos",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

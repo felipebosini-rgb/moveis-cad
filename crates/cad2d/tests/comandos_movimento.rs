@@ -613,7 +613,7 @@ fn i8_texto_alinhado_e_ajustado_espelhado_legivel_nao_fica_de_cabeca_para_baixo(
                 // A direção de leitura é a de antes (não a espelhada, nem a oposta).
                 let dif = (leitura - rotacao_do_texto).rem_euclid(360.0);
                 assert!(
-                    dif < 1e-6 || dif > 360.0 - 1e-6,
+                    !(1e-6..=360.0 - 1e-6).contains(&dif),
                     "h={alinhamento_h} rot={rotacao_do_texto} eixo={a:?}-{b:?}: desenhado a {leitura} graus"
                 );
                 // O comprimento entre os dois pontos não muda.

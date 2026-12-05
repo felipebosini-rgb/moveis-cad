@@ -257,12 +257,14 @@ fn rgbe_para_float(p: [u8; 4]) -> [f32; 3] {
     if p[3] == 0 {
         return [0.0; 3];
     }
-    // Potência de dois exata (o expoente vai de -135 a 119).
-    let f = 2.0f32.powi(i32::from(p[3]) - 136);
+    // Potência de dois exata (o expoente vai de -135 a 119). A conta é em f64: 2^-135 já é
+    // subnormal em f32, e `powi` em f32 não é exata nessa faixa (dependendo do que o compilador
+    // dobra como constante, dá 0). Em f64 ela é normal, e a mantissa de 8 bits cabe sem erro.
+    let f = 2.0f64.powi(i32::from(p[3]) - 136);
     [
-        f32::from(p[0]) * f,
-        f32::from(p[1]) * f,
-        f32::from(p[2]) * f,
+        (f64::from(p[0]) * f) as f32,
+        (f64::from(p[1]) * f) as f32,
+        (f64::from(p[2]) * f) as f32,
     ]
 }
 

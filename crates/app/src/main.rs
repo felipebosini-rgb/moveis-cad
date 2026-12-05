@@ -16,6 +16,7 @@ mod exportacao_ui;
 mod formato;
 mod imagem_ui;
 mod importacao_ui;
+mod indireta_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
@@ -58,6 +59,12 @@ struct Estado {
     /// descarta a conferência quando este número muda.
     trocas_de_projeto: u64,
     sujo: bool,
+    /// Luz indireta do Realista: a placa a permite, a câmera já parou, o último movimento e um
+    /// quadro a mais pedido pela parada (ver `indireta_ui`).
+    indireta_disponivel: bool,
+    camera_parada: bool,
+    ultimo_movimento: Instant,
+    quadro_extra: bool,
     botoes: Botoes,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
@@ -373,6 +380,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+    indireta_ui::atualizar_texto(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -998,6 +1006,10 @@ fn main() {
         versao_da_cena: 0,
         trocas_de_projeto: 0,
         sujo: true,
+        indireta_disponivel: abertura.indireta_disponivel,
+        camera_parada: false,
+        ultimo_movimento: Instant::now(),
+        quadro_extra: false,
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
@@ -1208,6 +1220,14 @@ fn main() {
             ctx.com_estado_e_janela(arquivo_ui::tique);
         });
     }
+    // A luz indireta: dá a câmera por parada e pede os quadros que acumulam.
+    let tique_da_indireta = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_indireta.start(slint::TimerMode::Repeated, indireta_ui::TIQUE, move || {
+            ctx.com_estado_e_janela(indireta_ui::tique);
+        });
+    }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
         if let Some(f) = formato::ferramenta_do_id(id.as_str()) {
@@ -1239,6 +1259,10 @@ fn main() {
         if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
             l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
         }
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_indireta, |app, e| {
+        indireta_ui::alternar(&app, e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_compatibilidade, |app, e| {
@@ -1392,6 +1416,9 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         sujo,
         realista,
         niveis,
+        camera_parada,
+        ultimo_movimento,
+        quadro_extra,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1403,9 +1430,16 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         render.definir_niveis(prontos);
         *sujo = true;
     }
-    if !*sujo && render.tamanho() == Some((largura, altura)) {
+    let mudou = *sujo || render.tamanho() != Some((largura, altura));
+    // A luz indireta: sem mudança, só desenha de novo para acumular (ou no quadro da parada).
+    if !mudou && !*quadro_extra && !render.pede_novo_quadro() {
         return;
     }
+    if mudou {
+        *camera_parada = false;
+        *ultimo_movimento = Instant::now();
+    }
+    render.definir_camera_parada(*camera_parada);
     sessao.definir_escala(f64::from(app.window().scale_factor()));
     sessao.definir_viewport(f64::from(largura), f64::from(altura));
     let camera = sessao.camera_vista();
@@ -1457,6 +1491,14 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+    *quadro_extra = false;
+    // Acumulando: o próximo quadro já (a montagem da BVH é acompanhada pelo relógio).
+    if matches!(
+        render.estado_da_indireta(),
+        vista3d::realista::EstadoDaIndireta::Acumulando { .. }
+    ) {
+        app.window().request_redraw();
+    }
 }
 
 #[cfg(test)]

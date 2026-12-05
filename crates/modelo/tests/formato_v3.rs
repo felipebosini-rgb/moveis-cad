@@ -204,6 +204,68 @@ fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3() {
     assert_eq!(serde_json::from_value::<Entidade2D>(json).unwrap(), e);
 }
 
+/// Ouro fixo de uma chamada (LEADER) e da anotação ligada a ela. O arquivo foi gravado uma vez
+/// e é independente de `projeto-v3.json` e do `exemplo-v3.axarq`, que seguem como estavam
+/// (decisão "manter v3": a chamada é variante acrescentada, não muda a versão do formato).
+/// Se o formato virar v4, este ouro é regravado junto com os demais.
+fn entidades_com_chamada_esperadas() -> Vec<Entidade2D> {
+    let mut texto = Entidade2D::nova(Forma2D::TextoMultilinha(TextoMultilinha {
+        valor: "Furo passante".into(),
+        altura: 2.5,
+        posicao: Vetor3D::novo(36.0, 15.0, 0.0),
+        ..TextoMultilinha::default()
+    }));
+    texto.id = id(0xa1);
+    let chamada = Chamada {
+        estilo: "Standard".into(),
+        seta: true,
+        caminho: 1,
+        tipo_anotacao: 0,
+        direcao_gancho: 1,
+        com_gancho: true,
+        altura_anotacao: 2.5,
+        largura_anotacao: 12.25,
+        vertices: vec![
+            Vetor3D::novo(0.0, 0.0, 0.0),
+            Vetor3D::novo(20.0, 15.0, 0.0),
+            Vetor3D::novo(35.0, 15.0, 0.0),
+        ],
+        cor_da_chamada: 3,
+        anotacao: Some(id(0xa1)),
+        direcao_horizontal: Vetor3D::novo(-1.0, 0.0, 0.0),
+        deslocamento_do_bloco: Vetor3D::novo(4.5, -2.0, 0.0),
+        deslocamento_da_anotacao: Vetor3D::novo(5.25, 1.5, 0.0),
+    };
+    let mut e = Entidade2D::nova(Forma2D::Chamada(chamada));
+    e.id = id(0xa2);
+    e.comuns.camada = "COTAS".into();
+    vec![texto, e]
+}
+
+#[test]
+fn ouro_da_chamada_abre_e_e_igual_ao_esperado() {
+    let texto = ler("entidades-com-chamada-v3.json");
+    let lido: Vec<Entidade2D> = serde_json::from_str(&texto).expect("o ouro da chamada abre");
+    assert_eq!(lido, entidades_com_chamada_esperadas());
+    assert!(matches!(&lido[1].forma, Forma2D::Chamada(c) if c.anotacao == Some(lido[0].id)));
+
+    // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
+    let gravado_hoje = serde_json::to_value(entidades_com_chamada_esperadas()).unwrap();
+    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(gravado_hoje, do_arquivo);
+}
+
+#[test]
+fn ouro_da_chamada_faz_ida_e_volta() {
+    let lido: Vec<Entidade2D> =
+        serde_json::from_str(&ler("entidades-com-chamada-v3.json")).unwrap();
+    let gravado = serde_json::to_string_pretty(&lido).unwrap();
+    let de_novo: Vec<Entidade2D> = serde_json::from_str(&gravado).unwrap();
+    assert_eq!(de_novo, lido);
+    // Gravar de novo reproduz o arquivo byte a byte (menos a quebra de linha final).
+    assert_eq!(gravado, ler("entidades-com-chamada-v3.json").trim_end());
+}
+
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
     let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();

@@ -1,13 +1,27 @@
-//! Cola da tela de exportação com o disco: onde ficam os perfis da empresa.
+//! Tela "Exportar para fabricação": a cola entre o Slint (`ui/exportacao.slint`), o disco e o
+//! pacote `fabricacao`.
 //!
-//! A lógica (catálogo de perfis e sessão de exportação) mora no pacote `fabricacao`; aqui só se
-//! decide a pasta, dentro da pasta de configuração do usuário (a mesma de `configuracao_disco`).
+//! A lógica de verdade (catálogo de perfis, travas, geração) mora em `fabricacao`. Aqui:
+//! - a pasta dos perfis da empresa, dentro da pasta de configuração (a de `configuracao_disco`);
+//! - [`TelaDeExportacao`], o estado da tela sem nada de Slint (testado);
+//! - as conversões para o modelo da interface (linhas, edição do perfil, brocas, data);
+//! - [`ligar`], que liga os callbacks da global `Exportacao` à janela e ao projeto aberto.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
 
-use fabricacao::perfis_da_empresa::CatalogoDePerfis;
+use arquivo::DataHora;
+use fabricacao::perfil::{ErroPerfil, Perfil, SeparadorColunas};
+use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
+use fabricacao::sessao_de_exportacao::{LinhaDaTela, ResultadoDaExportacao, SessaoDeExportacao};
+use fabricacao::verificacao::{Nivel, Saidas};
+use modelo::{Medida, Projeto};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::configuracao_disco;
+use crate::arquivo_ui::Ctx;
+use crate::{EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, configuracao_disco};
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
 pub const SUBPASTA_DOS_PERFIS: &str = "perfis";
@@ -28,6 +42,657 @@ pub fn carregar_catalogo() -> CatalogoDePerfis {
     match pasta_dos_perfis_da_empresa() {
         Some(pasta) => CatalogoDePerfis::carregar_de(&pasta),
         None => CatalogoDePerfis::novo(),
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Conversões e leitura de campos (sem Slint de pé: testadas abaixo).
+// ------------------------------------------------------------------------------------------
+
+/// Data `AAAA-MM-DD` (UTC) de um instante.
+///
+/// O app não tem pacote de datas nem de fuso horário, então a data do resumo e do nome da pasta
+/// é a de **UTC** (a de `arquivo::DataHora`), que no Brasil muda às 21h do horário de Brasília.
+pub fn data_aaaa_mm_dd(instante: DataHora) -> String {
+    instante
+        .para_iso()
+        .ok()
+        .and_then(|iso| iso.get(..10).map(str::to_owned))
+        .unwrap_or_else(|| "1970-01-01".to_owned())
+}
+
+/// A data de hoje (UTC) como `AAAA-MM-DD`.
+pub fn data_de_hoje() -> String {
+    data_aaaa_mm_dd(DataHora::de_system_time(SystemTime::now()))
+}
+
+/// 0 erro, 1 aviso, 2 informação (o que a tela espera em `nivel`).
+pub fn nivel_da_tela(n: Nivel) -> i32 {
+    match n {
+        Nivel::Erro => 0,
+        Nivel::Aviso => 1,
+        Nivel::Informacao => 2,
+    }
+}
+
+/// Uma linha da conferência no modelo da interface.
+pub fn linha_para_ui(l: &LinhaDaTela) -> LinhaExportacao {
+    LinhaExportacao {
+        nivel: nivel_da_tela(l.nivel),
+        codigo: l.codigo.into(),
+        numero_peca: l.numero_peca.clone().unwrap_or_default().into(),
+        mensagem: l.mensagem.as_str().into(),
+        pede_ciencia: l.pede_ciencia,
+        aceito: l.aceito,
+        tem_peca: l.chapa.is_some() && l.movel.is_some(),
+    }
+}
+
+/// Lê um número em milímetros escrito como `5`, `5,5` ou `5.5`.
+pub fn ler_mm(texto: &str, campo: &str) -> Result<Medida, String> {
+    let t = texto.trim().replace(',', ".");
+    let v: f64 = t
+        .parse()
+        .map_err(|_| format!("{campo}: \"{}\" não é um número", texto.trim()))?;
+    if !v.is_finite() || v < 0.0 {
+        return Err(format!("{campo}: use um número de zero para cima"));
+    }
+    Medida::de_mm(v).ok_or_else(|| format!("{campo}: valor grande demais"))
+}
+
+/// O número em milímetros como a tela o mostra (`5`, `5,5`).
+pub fn texto_de_mm(m: Medida) -> String {
+    format!("{}", m.mm()).replace('.', ",")
+}
+
+/// Lê a lista de brocas "5; 8; 15; 35" (também aceita vírgula entre números só se não houver
+/// ponto e vírgula, e decimal com vírgula ou ponto). Lista vazia = qualquer diâmetro.
+pub fn interpretar_brocas(texto: &str) -> Result<Vec<Medida>, String> {
+    let separador = if texto.contains(';') { ';' } else { ' ' };
+    let mut brocas = Vec::new();
+    for parte in texto
+        .split(separador)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let m = ler_mm(parte, "brocas")?;
+        if m <= Medida::ZERO {
+            return Err("brocas: o diâmetro precisa ser maior que zero".to_owned());
+        }
+        brocas.push(m);
+    }
+    Ok(brocas)
+}
+
+/// As brocas como "5; 8; 15; 35".
+pub fn texto_das_brocas(brocas: &[Medida]) -> String {
+    brocas
+        .iter()
+        .map(|b| texto_de_mm(*b))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn indice_do_separador(s: SeparadorColunas) -> i32 {
+    match s {
+        SeparadorColunas::PontoEVirgula => 0,
+        SeparadorColunas::Virgula => 1,
+        SeparadorColunas::Tabulacao => 2,
+    }
+}
+
+fn separador_do_indice(i: i32) -> SeparadorColunas {
+    match i {
+        1 => SeparadorColunas::Virgula,
+        2 => SeparadorColunas::Tabulacao,
+        _ => SeparadorColunas::PontoEVirgula,
+    }
+}
+
+/// Os campos principais de um perfil, como a tela os edita.
+pub fn edicao_do_perfil(p: &Perfil) -> EdicaoPerfil {
+    let s = &p.identificacao.saidas;
+    EdicaoPerfil {
+        nome: p.identificacao.nome.as_str().into(),
+        lista: s.lista,
+        etiquetas: s.etiquetas,
+        dxf: s.dxf,
+        plano: s.plano,
+        orcamento: s.orcamento,
+        casas: p.medidas.casas_decimais.to_string().into(),
+        separador: indice_do_separador(p.lista.separador),
+        serra: texto_de_mm(p.plano.espessura_serra).into(),
+        brocas: texto_das_brocas(&p.usinagem.brocas).into(),
+    }
+}
+
+/// Aplica a edição a uma cópia de `base`. Erro = textos para mostrar ao usuário (campos que não
+/// são número e problemas de `Perfil::validar`).
+pub fn perfil_da_edicao(base: &Perfil, e: &EdicaoPerfil) -> Result<Perfil, Vec<String>> {
+    let mut erros = Vec::new();
+    let mut p = base.clone();
+    p.identificacao.nome = e.nome.trim().to_owned();
+    p.identificacao.saidas.lista = e.lista;
+    p.identificacao.saidas.etiquetas = e.etiquetas;
+    p.identificacao.saidas.dxf = e.dxf;
+    p.identificacao.saidas.plano = e.plano;
+    p.identificacao.saidas.orcamento = e.orcamento;
+    match e.casas.trim().parse::<u8>() {
+        Ok(c) => p.medidas.casas_decimais = c,
+        Err(_) => erros.push("casas decimais: use um número inteiro de 0 a 3".to_owned()),
+    }
+    p.lista.separador = separador_do_indice(e.separador);
+    match ler_mm(&e.serra, "espessura da serra") {
+        Ok(m) => p.plano.espessura_serra = m,
+        Err(m) => erros.push(m),
+    }
+    match interpretar_brocas(&e.brocas) {
+        Ok(b) => p.usinagem.brocas = b,
+        Err(m) => erros.push(m),
+    }
+    if erros.is_empty() {
+        let problemas = p.validar();
+        if !problemas.is_empty() {
+            return Err(problemas.iter().map(ErroPerfil::to_string).collect());
+        }
+        Ok(p)
+    } else {
+        Err(erros)
+    }
+}
+
+fn plural(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
+}
+
+/// O que saiu, em palavras.
+pub fn descrever_saidas(s: Saidas) -> String {
+    let mut nomes = vec!["resumo"];
+    for (ligada, nome) in [
+        (s.lista, "lista de corte"),
+        (s.orcamento, "orçamento"),
+        (s.etiquetas, "etiquetas"),
+        (s.dxf, "DXF"),
+        (s.plano, "plano de corte"),
+    ] {
+        if ligada {
+            nomes.push(nome);
+        }
+    }
+    nomes.join(", ")
+}
+
+fn texto_do_erro_do_catalogo(e: &ErroCatalogo) -> String {
+    match e {
+        ErroCatalogo::Invalido(erros) => {
+            let linhas: Vec<String> = erros.iter().map(ErroPerfil::to_string).collect();
+            format!("Perfil inválido:\n{}", linhas.join("\n"))
+        }
+        outro => outro.to_string(),
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Estado da tela.
+// ------------------------------------------------------------------------------------------
+
+/// O estado da tela de exportação: o catálogo, a sessão de conferência e o último resultado.
+pub struct TelaDeExportacao {
+    catalogo: CatalogoDePerfis,
+    pasta: Option<PathBuf>,
+    sessao: SessaoDeExportacao,
+    linhas: Vec<LinhaDaTela>,
+    /// Texto do último resultado (exportação feita ou recusada).
+    pub resultado: String,
+}
+
+impl TelaDeExportacao {
+    /// Começa no primeiro perfil do catálogo. `pasta` é onde os perfis da empresa são gravados
+    /// (`None` = sem pasta de configuração: mudanças só valem nesta sessão).
+    pub fn nova(catalogo: CatalogoDePerfis, pasta: Option<PathBuf>) -> Self {
+        let primeiro = catalogo.todos()[0].clone();
+        TelaDeExportacao {
+            catalogo,
+            pasta,
+            sessao: SessaoDeExportacao::nova(primeiro),
+            linhas: Vec::new(),
+            resultado: String::new(),
+        }
+    }
+
+    pub fn do_disco() -> Self {
+        Self::nova(carregar_catalogo(), pasta_dos_perfis_da_empresa())
+    }
+
+    pub fn nome_do_perfil(&self) -> &str {
+        &self.sessao.perfil().identificacao.nome
+    }
+
+    pub fn perfil_e_de_fabrica(&self) -> bool {
+        self.catalogo.e_de_fabrica(self.nome_do_perfil())
+    }
+
+    /// Os nomes para o seletor: os de fábrica levam "(de fábrica)".
+    pub fn rotulos(&self) -> Vec<String> {
+        self.catalogo
+            .todos()
+            .iter()
+            .map(|p| {
+                let nome = &p.identificacao.nome;
+                if self.catalogo.e_de_fabrica(nome) {
+                    format!("{nome} (de fábrica)")
+                } else {
+                    nome.clone()
+                }
+            })
+            .collect()
+    }
+
+    pub fn indice_do_perfil(&self) -> usize {
+        let atual = self.nome_do_perfil();
+        self.catalogo
+            .todos()
+            .iter()
+            .position(|p| p.identificacao.nome == atual)
+            .unwrap_or(0)
+    }
+
+    /// Avisos sobre arquivos de perfil que não puderam ser lidos.
+    pub fn problemas_do_catalogo(&self) -> Option<String> {
+        let p = self.catalogo.problemas();
+        (!p.is_empty()).then(|| {
+            let itens: Vec<String> = p
+                .iter()
+                .map(|x| format!("{}: {}", x.arquivo, x.mensagem))
+                .collect();
+            format!("Perfis ignorados: {}", itens.join("; "))
+        })
+    }
+
+    pub fn escolher(&mut self, indice: usize) -> Result<(), String> {
+        let perfil = self
+            .catalogo
+            .todos()
+            .get(indice)
+            .map(|p| (*p).clone())
+            .ok_or_else(|| "perfil inexistente".to_owned())?;
+        self.usar(perfil)
+    }
+
+    fn usar(&mut self, perfil: Perfil) -> Result<(), String> {
+        self.sessao.escolher_perfil(perfil).map_err(|e| {
+            e.iter()
+                .map(ErroPerfil::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        self.linhas.clear();
+        self.resultado.clear();
+        Ok(())
+    }
+
+    pub fn verificar(&mut self, projeto: &Projeto) {
+        self.sessao.verificar(projeto);
+        self.linhas = self.sessao.linhas_para_tela();
+        self.resultado.clear();
+    }
+
+    pub fn linhas(&self) -> &[LinhaDaTela] {
+        &self.linhas
+    }
+
+    /// Dá (ou tira) a ciência do aviso da linha `i`.
+    pub fn ciente(&mut self, i: usize, valor: bool) {
+        let Some(l) = self.linhas.get(i) else { return };
+        if !l.pede_ciencia {
+            return;
+        }
+        let chave = l.chave.clone();
+        if valor {
+            self.sessao.aceitar_chave(&chave);
+        } else {
+            self.sessao.desfazer_aceite(&chave);
+        }
+        self.linhas = self.sessao.linhas_para_tela();
+    }
+
+    pub fn ciente_todos(&mut self) {
+        self.sessao.aceitar_todos();
+        self.linhas = self.sessao.linhas_para_tela();
+    }
+
+    /// "2 erros, 3 avisos, 1 informação. 3 avisos sem ciência."
+    pub fn resumo(&self) -> String {
+        if self.linhas.is_empty()
+            && self.sessao.pode_exportar().is_err_and(|m| {
+                matches!(m, fabricacao::sessao_de_exportacao::Motivo::NaoVerificado)
+            })
+        {
+            return "Escolha o perfil e use \"Verificar\" para conferir o projeto.".to_owned();
+        }
+        let n = |nivel| self.sessao.contagem(nivel);
+        let mut t = format!(
+            "{}, {}, {}.",
+            plural(n(Nivel::Erro), "erro", "erros"),
+            plural(n(Nivel::Aviso), "aviso", "avisos"),
+            plural(n(Nivel::Informacao), "informação", "informações"),
+        );
+        let pendentes = self.sessao.avisos_pendentes();
+        if pendentes > 0 {
+            t.push_str(&format!(
+                " {} sem ciência.",
+                plural(pendentes, "aviso", "avisos")
+            ));
+        }
+        t
+    }
+
+    /// Pode exportar, e o texto da situação (parcial, ou por que não).
+    pub fn situacao(&self) -> (bool, String) {
+        match self.sessao.pode_exportar() {
+            Ok(l) => (true, l.mensagem.unwrap_or_default()),
+            Err(m) => (false, m.to_string()),
+        }
+    }
+
+    /// Exporta para `<destino>/<obra>-<perfil>-<data>` e guarda o texto do resultado.
+    pub fn exportar(&mut self, projeto: &Projeto, destino: &Path, data: &str) {
+        self.resultado = match self.sessao.exportar(projeto, destino, data) {
+            Ok(r) => texto_do_resultado(&r),
+            Err(e) => format!("Não foi exportado: {e}"),
+        };
+    }
+
+    fn gravar(&mut self) -> Result<(), String> {
+        let pasta = self.pasta.clone().ok_or_else(|| {
+            "Não achei a pasta de configuração: a mudança vale só até fechar o programa.".to_owned()
+        })?;
+        self.catalogo
+            .gravar_em(&pasta)
+            .map_err(|e| texto_do_erro_do_catalogo(&e))
+    }
+
+    /// Duplica o perfil atual com `nome` e passa a usar a cópia. Devolve o aviso de gravação,
+    /// se falhou (a cópia existe na sessão de qualquer jeito).
+    pub fn duplicar(&mut self, nome: &str) -> Result<Option<String>, String> {
+        let origem = self.nome_do_perfil().to_owned();
+        let copia = self
+            .catalogo
+            .duplicar(&origem, nome)
+            .map_err(|e| texto_do_erro_do_catalogo(&e))?;
+        self.usar(copia)?;
+        Ok(self.gravar().err())
+    }
+
+    /// Renomeia o perfil atual (só da empresa).
+    pub fn renomear(&mut self, nome: &str) -> Result<Option<String>, String> {
+        let antigo = self.nome_do_perfil().to_owned();
+        let mut perfil = self.sessao.perfil().clone();
+        perfil.identificacao.nome = nome.to_owned();
+        self.trocar(&antigo, perfil)
+    }
+
+    /// Grava a edição dos campos principais no perfil atual (só da empresa).
+    pub fn salvar_edicao(&mut self, e: &EdicaoPerfil) -> Result<Option<String>, Vec<String>> {
+        if self.perfil_e_de_fabrica() {
+            return Err(vec![
+                "Perfil de fábrica não pode ser alterado: duplique-o e edite a cópia.".to_owned(),
+            ]);
+        }
+        let perfil = perfil_da_edicao(self.sessao.perfil(), e)?;
+        let antigo = self.nome_do_perfil().to_owned();
+        self.trocar(&antigo, perfil).map_err(|m| vec![m])
+    }
+
+    fn trocar(&mut self, antigo: &str, perfil: Perfil) -> Result<Option<String>, String> {
+        let novo = self
+            .catalogo
+            .substituir(antigo, perfil)
+            .map_err(|e| texto_do_erro_do_catalogo(&e))?;
+        self.usar(novo)?;
+        Ok(self.gravar().err())
+    }
+
+    /// Remove o perfil atual (só da empresa) e volta ao primeiro do catálogo.
+    pub fn remover(&mut self) -> Result<Option<String>, String> {
+        let nome = self.nome_do_perfil().to_owned();
+        self.catalogo
+            .remover(&nome)
+            .map_err(|e| texto_do_erro_do_catalogo(&e))?;
+        let primeiro = self.catalogo.todos()[0].clone();
+        self.usar(primeiro)?;
+        Ok(self.gravar().err())
+    }
+}
+
+fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
+    let mut t = format!(
+        "Exportado em {}: {} ({}).",
+        r.pasta.display(),
+        plural(r.arquivos, "arquivo", "arquivos"),
+        descrever_saidas(r.geradas)
+    );
+    if r.parcial {
+        t.push_str(" Exportação parcial: nem tudo que o perfil liga saiu.");
+    }
+    for f in &r.falhas {
+        t.push_str(&format!(" Não saiu: {f}"));
+    }
+    t
+}
+
+// ------------------------------------------------------------------------------------------
+// Ligação com a janela.
+// ------------------------------------------------------------------------------------------
+
+type Compartilhada = Rc<RefCell<Option<TelaDeExportacao>>>;
+
+/// Escreve na interface o que a conferência mostra (lista, resumo, botões, seletor).
+fn espelhar(app: &Janela, t: &TelaDeExportacao) {
+    let g = app.global::<Exportacao>();
+    let linhas: Vec<LinhaExportacao> = t.linhas().iter().map(linha_para_ui).collect();
+    g.set_linhas(ModelRc::new(VecModel::from(linhas)));
+    let rotulos: Vec<SharedString> = t.rotulos().into_iter().map(Into::into).collect();
+    g.set_perfis(ModelRc::new(VecModel::from(rotulos)));
+    g.set_perfil_indice(i32::try_from(t.indice_do_perfil()).unwrap_or(0));
+    g.set_perfil_de_fabrica(t.perfil_e_de_fabrica());
+    g.set_resumo(t.resumo().into());
+    let (pode, situacao) = t.situacao();
+    g.set_pode_exportar(pode);
+    let mut situacao = situacao;
+    if let Some(p) = t.problemas_do_catalogo() {
+        situacao = if situacao.is_empty() {
+            p
+        } else {
+            format!("{situacao} {p}")
+        };
+    }
+    g.set_situacao(situacao.into());
+    g.set_resultado(t.resultado.as_str().into());
+}
+
+/// Carrega os campos do editor com o perfil atual.
+fn carregar_edicao(app: &Janela, t: &TelaDeExportacao, mensagem: Option<(String, bool)>) {
+    let g = app.global::<Exportacao>();
+    g.set_ed(edicao_do_perfil(t.sessao.perfil()));
+    let (texto, erro) = mensagem.unwrap_or_default();
+    g.set_ed_mensagem(texto.into());
+    g.set_ed_erro(erro);
+    g.set_modo_nome("".into());
+    g.set_confirmar_remocao(false);
+}
+
+/// Roda `f` com a janela, a tela (criada na primeira vez) e o estado do editor.
+fn agir(
+    ctx: &Ctx,
+    tela: &Compartilhada,
+    f: impl FnOnce(&Janela, &mut TelaDeExportacao, &mut Estado),
+) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let (Ok(mut e), Ok(mut t)) = (ctx.estado.try_borrow_mut(), tela.try_borrow_mut()) else {
+        return;
+    };
+    let t = t.get_or_insert_with(TelaDeExportacao::do_disco);
+    f(&app, t, &mut e);
+    espelhar(&app, t);
+}
+
+/// Abre o diálogo do sistema para escolher a pasta de destino, sem travar o laço de eventos
+/// (ver `escolher_modelo` em `main.rs`). Nas compilações de teste, `AXIORDOS_TESTE_PASTA`
+/// responde no lugar do diálogo.
+async fn escolher_destino() -> Option<PathBuf> {
+    if cfg!(debug_assertions)
+        && let Some(c) = std::env::var_os("AXIORDOS_TESTE_PASTA").filter(|v| !v.is_empty())
+    {
+        return Some(PathBuf::from(c));
+    }
+    rfd::AsyncFileDialog::new()
+        .set_title("Pasta onde gravar a exportação")
+        .pick_folder()
+        .await
+        .map(|p| p.path().to_path_buf())
+}
+
+/// Liga os callbacks da global `Exportacao` (a tela fica em `ui/exportacao.slint`).
+pub fn ligar(ctx: &Ctx) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let tela: Compartilhada = Rc::new(RefCell::new(None));
+    let g = app.global::<Exportacao>();
+
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_abrir(move || {
+            agir(&ctx, &tela, |app, t, _| carregar_edicao(app, t, None));
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_escolher_perfil(move |i| {
+            agir(&ctx, &tela, |app, t, _| {
+                let r = t.escolher(usize::try_from(i).unwrap_or(0));
+                carregar_edicao(app, t, r.err().map(|m| (m, true)));
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_verificar(move || {
+            agir(&ctx, &tela, |_, t, e| {
+                t.verificar(e.projeto.sessao.projeto())
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_ciente(move |i, v| {
+            agir(&ctx, &tela, |_, t, _| {
+                t.ciente(usize::try_from(i).unwrap_or(usize::MAX), v);
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_ciente_todos(move || agir(&ctx, &tela, |_, t, _| t.ciente_todos()));
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // "Ver peça": seleciona a chapa no editor e fecha a tela para mostrá-la. Ao reabrir, a
+        // conferência continua como estava.
+        g.on_ver_peca(move |i| {
+            agir(&ctx, &tela, |app, t, e| {
+                let alvo = t
+                    .linhas()
+                    .get(usize::try_from(i).unwrap_or(usize::MAX))
+                    .and_then(|l| l.movel.zip(l.chapa));
+                if let Some((movel, chapa)) = alvo {
+                    e.projeto.sessao.selecionar_chapa(movel, chapa);
+                    app.global::<Exportacao>().set_visivel(false);
+                    crate::redesenhar(app, e);
+                }
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_exportar(move || {
+            if ctx.com_estado(|e| e.dialogo.is_some()).unwrap_or(true) || ctx.ocupado.replace(true)
+            {
+                return;
+            }
+            let (ctx2, tela2) = (ctx.clone(), tela.clone());
+            let lancado = slint::spawn_local(async move {
+                let destino = escolher_destino().await;
+                ctx2.ocupado.set(false);
+                if let Some(destino) = destino {
+                    agir(&ctx2, &tela2, |_, t, e| {
+                        t.exportar(e.projeto.sessao.projeto(), &destino, &data_de_hoje());
+                    });
+                }
+            });
+            if lancado.is_err() {
+                ctx.ocupado.set(false);
+            }
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_confirmar_nome(move |modo, nome| {
+            agir(&ctx, &tela, |app, t, _| {
+                let r = if modo == "duplicar" {
+                    t.duplicar(nome.trim())
+                } else {
+                    t.renomear(nome.trim())
+                };
+                let msg = match r {
+                    Ok(None) => (
+                        if modo == "duplicar" {
+                            "Cópia criada e gravada."
+                        } else {
+                            "Perfil renomeado."
+                        }
+                        .to_owned(),
+                        false,
+                    ),
+                    Ok(Some(aviso)) => (aviso, true),
+                    Err(m) => (m, true),
+                };
+                let falhou = msg.1;
+                carregar_edicao(app, t, Some(msg));
+                if falhou {
+                    // Mantém o pedido de nome aberto para tentar outro.
+                    let g = app.global::<Exportacao>();
+                    g.set_modo_nome(modo);
+                    g.set_novo_nome(nome);
+                }
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_remover(move || {
+            agir(&ctx, &tela, |app, t, _| {
+                let msg = match t.remover() {
+                    Ok(None) => ("Perfil removido.".to_owned(), false),
+                    Ok(Some(aviso)) => (aviso, true),
+                    Err(m) => (m, true),
+                };
+                carregar_edicao(app, t, Some(msg));
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_salvar_perfil(move |edicao| {
+            agir(&ctx, &tela, |app, t, _| match t.salvar_edicao(&edicao) {
+                Ok(None) => carregar_edicao(app, t, Some(("Perfil salvo.".to_owned(), false))),
+                Ok(Some(aviso)) => carregar_edicao(app, t, Some((aviso, true))),
+                Err(erros) => {
+                    let g = app.global::<Exportacao>();
+                    g.set_ed_mensagem(erros.join("\n").into());
+                    g.set_ed_erro(true);
+                }
+            });
+        });
     }
 }
 
@@ -60,5 +725,162 @@ mod testes {
         assert_eq!(lido.empresa().len(), 1);
         assert!(lido.problemas().is_empty());
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    fn pasta_temp(nome: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("axiordos-tela-{}-{nome}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn a_data_sai_em_aaaa_mm_dd_utc() {
+        assert_eq!(data_aaaa_mm_dd(DataHora::de_segundos(0)), "1970-01-01");
+        // 2000-02-29 00:00:00 UTC e o último segundo desse dia.
+        assert_eq!(
+            data_aaaa_mm_dd(DataHora::de_segundos(951_782_400)),
+            "2000-02-29"
+        );
+        assert_eq!(
+            data_aaaa_mm_dd(DataHora::de_segundos(951_868_799)),
+            "2000-02-29"
+        );
+        assert_eq!(
+            data_aaaa_mm_dd(DataHora::de_segundos(951_868_800)),
+            "2000-03-01"
+        );
+        let hoje = data_de_hoje();
+        assert_eq!(hoje.len(), 10);
+        assert_eq!(&hoje[4..5], "-");
+    }
+
+    #[test]
+    fn brocas_aceitam_lista_com_ponto_e_virgula() {
+        let b = interpretar_brocas("5; 8; 15; 35").expect("lê");
+        assert_eq!(b.len(), 4);
+        assert_eq!(b[3].mm(), 35.0);
+        assert_eq!(texto_das_brocas(&b), "5; 8; 15; 35");
+        assert_eq!(interpretar_brocas("5,5; 8").expect("lê")[0].mm(), 5.5);
+        assert_eq!(
+            texto_das_brocas(&interpretar_brocas("5,5").expect("lê")),
+            "5,5"
+        );
+        assert!(interpretar_brocas("  ").expect("vazio").is_empty());
+        assert!(interpretar_brocas("5; abc").is_err());
+        assert!(interpretar_brocas("0").is_err());
+        assert!(interpretar_brocas("-3").is_err());
+    }
+
+    #[test]
+    fn linha_vira_modelo_da_interface() {
+        let l = LinhaDaTela {
+            nivel: Nivel::Aviso,
+            codigo: "FB101",
+            mensagem: "texto".to_owned(),
+            numero_peca: Some("A-01-02".to_owned()),
+            chapa: None,
+            movel: None,
+            chave: "k".to_owned(),
+            pede_ciencia: true,
+            aceito: false,
+            bloqueia: Saidas::default(),
+        };
+        let u = linha_para_ui(&l);
+        assert_eq!(u.nivel, 1);
+        assert_eq!(u.numero_peca.as_str(), "A-01-02");
+        assert!(u.pede_ciencia && !u.aceito && !u.tem_peca);
+        assert_eq!(nivel_da_tela(Nivel::Erro), 0);
+        assert_eq!(nivel_da_tela(Nivel::Informacao), 2);
+    }
+
+    #[test]
+    fn rotulos_marcam_os_de_fabrica() {
+        let mut c = CatalogoDePerfis::novo();
+        let origem = c.fabrica()[0].identificacao.nome.clone();
+        c.duplicar(&origem, "Minha serraria").expect("duplica");
+        let t = TelaDeExportacao::nova(c, None);
+        let r = t.rotulos();
+        assert!(r[0].ends_with("(de fábrica)"));
+        assert_eq!(r.last().map(String::as_str), Some("Minha serraria"));
+        assert!(t.perfil_e_de_fabrica());
+    }
+
+    #[test]
+    fn edicao_de_ida_e_volta_e_erros_de_campo() {
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let p = t.sessao.perfil().clone();
+        let mut e = edicao_do_perfil(&p);
+        let igual = perfil_da_edicao(&p, &e).expect("sem mudar nada vale");
+        assert_eq!(igual, p);
+        e.casas = "9".into();
+        e.serra = "abc".into();
+        e.brocas = "x".into();
+        let erros = perfil_da_edicao(&p, &e).expect_err("campos ruins");
+        assert_eq!(erros.len(), 2, "{erros:?}");
+        e.serra = "3,2".into();
+        e.brocas = "5; 8".into();
+        e.separador = 2;
+        e.casas = "1".into();
+        let novo = perfil_da_edicao(&p, &e).expect("vale");
+        assert_eq!(novo.plano.espessura_serra.mm(), 3.2);
+        assert_eq!(novo.usinagem.brocas.len(), 2);
+        assert_eq!(novo.lista.separador, SeparadorColunas::Tabulacao);
+    }
+
+    #[test]
+    fn duplicar_salvar_renomear_e_remover_gravam_na_pasta() {
+        let raiz = pasta_temp("perfis");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta.clone()));
+        assert!(
+            t.salvar_edicao(&edicao_do_perfil(t.sessao.perfil()))
+                .is_err()
+        );
+        assert!(t.remover().is_err(), "fábrica não sai");
+        assert_eq!(t.duplicar("Minha serraria"), Ok(None));
+        assert_eq!(t.nome_do_perfil(), "Minha serraria");
+        let mut e = edicao_do_perfil(t.sessao.perfil());
+        e.brocas = "5; 8".into();
+        e.casas = "x".into();
+        assert!(t.salvar_edicao(&e).is_err());
+        e.casas = "2".into();
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert_eq!(
+            CatalogoDePerfis::carregar_de(&pasta).empresa()[0]
+                .usinagem
+                .brocas
+                .len(),
+            2
+        );
+        assert_eq!(t.renomear("Outro nome"), Ok(None));
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa().len(), 1);
+        assert_eq!(lido.empresa()[0].identificacao.nome, "Outro nome");
+        assert!(t.duplicar("Outro nome").is_err(), "nome repetido");
+        assert_eq!(t.remover(), Ok(None));
+        assert!(CatalogoDePerfis::carregar_de(&pasta).empresa().is_empty());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn sem_verificar_nao_exporta_e_o_resumo_pede_a_conferencia() {
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let (pode, texto) = t.situacao();
+        assert!(!pode);
+        assert!(texto.contains("confira"));
+        assert!(t.resumo().contains("Verificar"));
+    }
+
+    #[test]
+    fn verifica_o_projeto_de_exemplo_e_conta() {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        t.verificar(&editor::exemplo::projeto_de_exemplo());
+        let resumo = t.resumo();
+        assert!(
+            resumo.contains("erro") && resumo.contains("aviso"),
+            "{resumo}"
+        );
+        t.ciente_todos();
+        assert!(!t.resumo().contains("sem ciência"));
     }
 }

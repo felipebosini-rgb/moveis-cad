@@ -860,6 +860,7 @@ fn main() {
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);
     });
+    exportacao_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));

@@ -7,6 +7,8 @@ import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
 } from "estilo.slint";
+import { Exportacao, TelaExportacao } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 
 export struct CampoUi {
     rotulo: string,
@@ -233,6 +235,11 @@ export component Janela inherits Window {
                             texto: "Importar decoração… (glb, gltf, obj, dae, 3ds)";
                             habilitado: !root.somente-leitura;
                             ativado => { root.importar(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Exportar para fabricação…";
+                            ativado => { Exportacao.abrir(); Exportacao.visivel = true; }
                         }
                         SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
@@ -1389,4 +1396,7 @@ export component Janela inherits Window {
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+
+    // ---- exportar para fabricação (a tela está em exportacao.slint)
+    if Exportacao.visivel: TelaExportacao { }
 }

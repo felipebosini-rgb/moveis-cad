@@ -673,6 +673,11 @@ impl Sessao {
         }
     }
 
+    /// Seleciona uma chapa por id (entra no móvel dela), sem passar pelo mouse.
+    pub fn selecionar_chapa(&mut self, movel: Id<modelo::Movel>, chapa: Id<modelo::Chapa>) {
+        self.selecao.selecionar_chapa(movel, chapa);
+    }
+
     /// Esc: cancela a fita ou sai do contexto/limpa a seleção.
     pub fn tecla_esc(&mut self) {
         if self.ferramenta == Ferramenta::FitaMetrica {

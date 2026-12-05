@@ -120,8 +120,8 @@ Uma linha por cômodo, estado final (pisos e forros fora da fase `demolir`, aber
 - piso: acabamentos dos pisos, distintos, ordenados, unidos por `"; "`; área de piso (soma das áreas efetivas);
 - **comprimento de parede do cômodo** = soma dos trechos do contorno cobertos por parede (ver abaixo); só o contorno
   com parede entra em parede e rodapé, a divisa aberta (sala e cozinha integradas, varanda com guarda-corpo) não;
-- rodapé (m): comprimento de parede do cômodo menos a largura recebida das aberturas com `peitoril <= 1 mm` (portas
-  e vãos até o chão), nunca negativo;
+- rodapé (m): comprimento de parede do cômodo menos a largura recebida das aberturas com
+  `peitoril <= regras.peitoril_maximo_rodape_mm` (1 mm por padrão: portas e vãos até o chão), nunca negativo;
 - altura de parede (m) conforme a regra acima; parede bruta (m²) = comprimento de parede do cômodo × altura; vãos
   descontados (m²) pela `desconto_vaos_acabamento`, com a área de cada vão = largura recebida × parte vertical do vão
   dentro de `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
@@ -225,10 +225,23 @@ esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.
   `xlsx`);
 - `quadros`: para cada quadro, `colunas: [{campo, titulo}]` (ordem e títulos livres; campo de outro quadro é erro);
 - `regras`: `desconto_vaos_alvenaria`, `desconto_vaos_demolicao` (padrão `todos`), `desconto_vaos_acabamento`, `altura_parede_acabamento`,
-  `tolerancia_associacao_mm` (finita, 0 a 1000);
+  `tolerancia_associacao_mm` (finita, 0 a 1000), `peitoril_maximo_rodape_mm` (finito, 0 a 3000, padrão 1: peitoril
+  até o qual a abertura interrompe o rodapé; perfil sem o campo abre com o padrão);
 - `textos`: fases (`Existente`, `Demolir`, `Construir`), tipos de abertura (`Porta`, `Janela`, `Vão`), prefixos de
   código (`P`, `J`, `V`, não vazios e distintos), `total` ("Total"), `subtotal` ("Subtotal"), tipos de revestimento
-  (`Piso`, `Forro`).
+  (`Piso`, `Forro`) e `parede_modelo` (`"Parede {n}"`: `{n}` vira o número da parede no ambiente; sem `{n}` é erro).
+  Perfil sem `textos` abre com os padrões;
+- `servicos_reforma`: para cada um dos dez serviços do quadro de reforma (`demolicao_alvenaria`,
+  `construcao_alvenaria`, `abertura_de_vao`, `fechamento_de_vao`, `retirada_de_esquadrias`,
+  `instalacao_de_esquadrias`, `remocao_de_piso`, `piso_novo`, `remocao_de_forro`, `forro_novo`) um objeto
+  `{nome, codigo}`: o nome escrito (não vazio, sem repetir) e o código opcional da tabela de preço do escritório
+  (SINAPI, TCPO, própria; vazio = sem código). Retirada e instalação de esquadrias saem como `<nome> (<tipo>)`. O
+  código só sai na coluna `CodigoServico`, que existe só no quadro de reforma e não vem nas colunas de fábrica.
+  Perfil sem o campo abre com os nomes da tabela acima e sem código;
+- `planilha`: nomes das abas (`aba_areas`, `aba_acabamentos`, `aba_resumo_acabamentos`, `aba_paredes`,
+  `aba_esquadrias`, `aba_reforma`, `aba_avisos`, `aba_vazia`), válidos (1 a 31 caracteres, sem `[]:*?/\`, sem `'` nas
+  pontas) e distintos entre si sem diferenciar maiúsculas (a aba vazia sai sozinha e pode repetir), e os títulos
+  `titulo_aviso_codigo` e `titulo_aviso_texto` da aba de avisos. Perfil sem o campo abre com os nomes de sempre.
 
 `PerfilQuantitativos::validar() -> Vec<ErroPerfil>` roda ao salvar o perfil e no começo da exportação (perfil
 inválido é erro de exportação, nunca saída parcial). Separadores decimal e de colunas iguais são erro (vírgula com

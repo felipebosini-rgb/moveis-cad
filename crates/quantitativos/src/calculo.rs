@@ -2945,4 +2945,33 @@ mod testes {
             prop_assert_eq!(a.avisos.iter().filter(|x| x.codigo == "QT004").count(), 2);
         }
     }
+
+    #[test]
+    fn peitoril_do_rodape_e_configuravel() {
+        // Janela de 1,2 m na parede leste, a 1,1 m do chão ou no chão. A porta (0,80) sempre
+        // desconta. A janela só interrompe o rodapé quando o peitoril dela é menor ou igual ao
+        // peitoril máximo do perfil.
+        let rodape = |peitoril: f64, maximo: f64| {
+            let mut s = sala_simples(Contorno::NoEixo);
+            let leste = s.paredes[1];
+            s.projeto
+                .transacao("janela", |tx| {
+                    tx.alterar(s.janela, |a: &mut modelo::Abertura| {
+                        a.parede = leste;
+                        a.peitoril = peitoril;
+                    })
+                })
+                .unwrap();
+            let mut p = perfil_exato();
+            p.regras.peitoril_maximo_rodape_mm = maximo;
+            calcular(&s.projeto, &p).acabamentos[0].rodape_m
+        };
+        // Perímetro 14 m menos a porta (0,80) fica 13,20; a janela tira mais 1,20 quando conta.
+        assert_aprox(rodape(1100.0, 1.0), 13.2);
+        assert_aprox(rodape(1100.0, 1099.0), 13.2);
+        assert_aprox(rodape(1100.0, 1100.0), 12.0);
+        assert_aprox(rodape(0.0, 0.0), 12.0);
+        assert_aprox(rodape(0.0, 1.0), 12.0);
+        assert_aprox(rodape(1.5, 1.0), 13.2);
+    }
 }

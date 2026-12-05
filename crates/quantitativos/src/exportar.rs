@@ -434,4 +434,33 @@ mod testes {
             ["resumo.txt"]
         );
     }
+
+    #[test]
+    fn servico_renomeado_e_com_codigo_sai_no_csv_da_reforma() {
+        use crate::perfil::{Campo, Coluna};
+        let mut perfil = perfil_exato();
+        perfil.servicos_reforma.demolicao_alvenaria.nome = "Demolição de parede".to_owned();
+        perfil.servicos_reforma.demolicao_alvenaria.codigo = "97622".to_owned();
+        perfil.quadros.reforma.colunas.push(Coluna {
+            campo: Campo::CodigoServico,
+            titulo: "CodigoServico".to_owned(),
+        });
+        let e = exportar(&Projeto::novo("x"), &perfil).unwrap();
+        let csv = String::from_utf8(e.arquivos["reforma.csv"].clone()).unwrap();
+        let linhas: Vec<&str> = csv.lines().collect();
+        assert!(linhas[0].ends_with("CodigoServico"), "{}", linhas[0]);
+        assert!(
+            linhas
+                .iter()
+                .any(|l| l.starts_with("Demolição de parede;m²;") && l.ends_with(";97622")),
+            "{csv}"
+        );
+        assert!(!csv.contains("Demolição de alvenaria"));
+        // Serviço sem código sai com a coluna vazia.
+        assert!(
+            linhas
+                .iter()
+                .any(|l| l.starts_with("Piso novo;") && l.ends_with(';'))
+        );
+    }
 }

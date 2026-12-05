@@ -1399,4 +1399,80 @@ mod testes {
         assert_eq!(t.prefixo(TipoAbertura::Janela), "J");
         assert_eq!(t.revestimento(TipoRevestimento::Forro), "Forro");
     }
+
+    #[test]
+    fn recusa_codigo_de_servico_em_outro_quadro() {
+        let mut p = exato();
+        p.quadros.esquadrias.colunas.push(Coluna {
+            campo: Campo::CodigoServico,
+            titulo: "Código do serviço".to_owned(),
+        });
+        let n = p.quadros.esquadrias.colunas.len() - 1;
+        assert_eq!(
+            campos_do_erro(&p.validar()),
+            vec![format!("quadros.esquadrias.colunas[{n}].campo").as_str()]
+        );
+        // No quadro de reforma é aceito.
+        let mut p = exato();
+        p.quadros.reforma.colunas.push(Coluna {
+            campo: Campo::CodigoServico,
+            titulo: "Código do serviço".to_owned(),
+        });
+        assert_eq!(p.validar(), vec![]);
+    }
+
+    #[test]
+    fn recusa_rotulo_de_parede_sem_marca_do_numero() {
+        let mut p = exato();
+        p.textos.parede_modelo = "Parede".to_owned();
+        assert_eq!(campos_do_erro(&p.validar()), vec!["textos.parede_modelo"]);
+        p.textos.parede_modelo = "Muro {n}".to_owned();
+        assert_eq!(p.validar(), vec![]);
+        assert_eq!(p.textos.rotulo_da_parede(3), "Muro 3");
+    }
+
+    #[test]
+    fn recusa_nome_de_aba_invalido_ou_repetido() {
+        let mut p = exato();
+        p.planilha.aba_paredes = "Pare/des".to_owned();
+        p.planilha.aba_areas = "x".repeat(32);
+        p.planilha.aba_reforma = "ÁREAS ".trim_end().to_owned();
+        p.planilha.aba_esquadrias = String::new();
+        let erros = p.validar();
+        let campos = campos_do_erro(&erros);
+        assert!(campos.contains(&"planilha.aba_paredes"));
+        assert!(campos.contains(&"planilha.aba_areas"));
+        assert!(campos.contains(&"planilha.aba_esquadrias"));
+        // Repetido (sem diferenciar maiúsculas): "ÁREAS" contra "Áreas".
+        let mut p = exato();
+        p.planilha.aba_reforma = "ÁREAS".to_owned();
+        assert_eq!(campos_do_erro(&p.validar()), vec!["planilha.aba_reforma"]);
+        // A aba vazia pode repetir o nome de outra: sai sozinha.
+        let mut p = exato();
+        p.planilha.aba_vazia = p.planilha.aba_areas.clone();
+        assert_eq!(p.validar(), vec![]);
+    }
+
+    #[test]
+    fn perfil_antigo_sem_os_campos_do_i3_abre_com_os_padroes() {
+        let mut v: serde_json::Value = serde_json::from_str(&exato().para_json()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("servicos_reforma");
+        o.remove("planilha");
+        o.remove("textos");
+        o["regras"]
+            .as_object_mut()
+            .unwrap()
+            .remove("peitoril_maximo_rodape_mm");
+        let antigo: PerfilQuantitativos = serde_json::from_value(v).unwrap();
+        assert_eq!(antigo, exato());
+        assert_eq!(
+            antigo.regras.peitoril_maximo_rodape_mm,
+            PEITORIL_RODAPE_PADRAO_MM
+        );
+        assert_eq!(antigo.servicos_reforma.piso_novo.codigo, "");
+        // Serviço só com o nome: o código abre vazio.
+        let s: Servico = serde_json::from_str(r#"{"nome":"Piso"}"#).unwrap();
+        assert_eq!(s.codigo, "");
+    }
 }

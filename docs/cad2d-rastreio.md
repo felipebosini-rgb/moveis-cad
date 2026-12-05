@@ -1890,7 +1890,7 @@ da elevação, do corte e do detalhe: 0 erros, 0 correções.
   trivialmente seguro, fica para uma rodada própria.
 - **M3 (impressão do "antes")**: a alternativa a documentar é guardar na diferença uma impressão barata
   do "antes" (por exemplo, o `Id` dos vizinhos de cada inserção). Muda o formato em disco; não feito.
-- **M6**: o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
+- **M6** (resolvido na etapa 5A, ver abaixo): o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
   entidades, renomear bloco ou folha grande, importar ou substituir o documento e inserir ou remover
   desenho inteiro guardam o dobro do desenho por passo. Fazer antes da tela expor "selecionar tudo +
   enviar para trás".
@@ -1907,6 +1907,121 @@ da elevação, do corte e do detalhe: 0 erros, 0 correções.
 - **O7**: transação O(tamanho do desenho); lado de fora da fachada heurístico (sala em L); tetos das
   vistas lentos com 5 000 paredes idênticas ou em estrela (4 a 12 s em `opt-level 1`); medir em
   release antes da tela.
+
+## Etapa 5A: limite em bytes do Historico (M6), captura de pontos e coordenadas digitadas
+
+Branch `claude/project-thread-3qyx7u`, sobre a `main` 60cc408. Três commits locais (sem push):
+`a420995` (M6), `6943ac0` (coordenadas) e `cd96513` (captura). Escopo: seções 6 e 7 e casos P1 a P6
+da seção 12 da especificação de comportamento (só a especificação; nenhum código de outro CAD foi lido).
+
+### M6: `Historico` com limite em bytes (`modelo`)
+
+- `LIMITE_BYTES_PADRAO = 256 MiB`, ao lado de `LIMITE_PADRAO = 200` passos; vale o que estourar
+  primeiro. `Historico::com_limites`, `limite_bytes`, `definir_limite_bytes`, `bytes_desfazer`,
+  `bytes_refazer` e `passos_descartados_por_memoria` (a tela pode avisar "o desfazer mais antigo foi
+  perdido").
+- **Estimativa sem dependência nova**: `modelo::tamanho::bytes_estimados` é um `serde::Serializer`
+  que só soma bytes (cabeçalho de 24 por sequência/texto, 8 por indireção); a entidade conta o
+  tamanho da **maior forma** (`FOLGA_DA_ENTIDADE`), porque `Entidade2D` ocupa 760 bytes na memória
+  e a serialização enxuta subestimava ~3x. O custo é o de um passo de serialização, feito uma vez
+  ao registrar o passo.
+- **Política**: descarta os passos mais antigos primeiro; o passo mais novo **nunca** é descartado
+  (um passo maior que o limite é aceito e leva os anteriores embora: desfazer o último gesto sempre
+  funciona); grupo aberto só conta ao fechar; a pilha de refazer não é descartada (é limitada pelo
+  que o desfazer tinha).
+- **Medido** (release, `cargo test -p cad2d --release --test historico_capacidade
+  limite_em_bytes -- --ignored --nocapture`): inverter a ordem de 10 000 entidades: estimado 18,6 MB,
+  alocador 24,0 MB (razão 0,77); de 100 000: estimado 185,8 MB, alocador 192,2 MB (razão 0,97).
+  Com 256 MiB e passos de 185,8 MB, o 2.º passo já descarta o 1.º (1 passo guardado, 1 descartado, e
+  assim por diante). Um passo pequeno (mover 1 linha): estimado 2176 bytes, alocador 3189 bytes.
+  A estimativa **subestima** um pouco (0,77 a 0,97); o limite é um teto de ordem de grandeza, não
+  contabilidade exata.
+- Testes: `crates/modelo/tests/historico_bytes.rs` (14, entre eles um proptest de 300 casos contra
+  um modelo independente) e 3 em `tamanho.rs`.
+
+### Coordenadas digitadas (`cad2d::coordenadas`, seção 7)
+
+`interpretar(texto, contexto) -> Result<EntradaDeCoordenada, ErroDeCoordenada>`: `100,50` (absoluta),
+`@20,0` (relativa ao último ponto), `@50<30` (polar relativa, graus anti-horário), `#100,50`
+(absoluta forçada), distância direta (`50`, na direção do cursor) e `mm`. Erros tipados, com
+mensagem em português. **Regra da vírgula decimal (decisão a registrar)**: o ponto é sempre
+decimal; sem `;`, uma única vírgula separa X de Y (`100,50` é o ponto (100; 50)); com `;`, as vírgulas
+são decimais (`1,5;2,5`); em polar as vírgulas são decimais (`@1,5<30`); sem separador de milhar,
+sem expoente, sem `NaN`/`inf`. 13 testes no módulo.
+
+### Captura de pontos (`cad2d::captura`, seção 6)
+
+- **Tipos**: os 15 (`TipoCaptura::TODOS`), com sigla, nome em português, discreto/contínuo e ordem
+  clássica. `TiposLigados` é um conjunto pequeno (padrão de fábrica e `todos`); liga e desliga é dado.
+- **Raio**: 25 px por padrão, faixa 4 a 40 (`raio_valido`); a `Consulta` leva `escala` (unidades por
+  pixel), então a captura é a mesma em qualquer zoom.
+- **Regra de escolha**: grupo discreto vence o contínuo; dentro do grupo, o mais próximo; diferença
+  menor que 2 px (`TOLERANCIA_DE_EMPATE_PX`) desempata pela ordem clássica; Centro e Quadrante da
+  mesma entidade: o mais próximo vence (P2).
+- **Camadas**: travada **captura** (mas a seleção não pega: o teste S4 usa o `Cenario` para mostrar
+  as duas coisas); desligada e congelada **não** capturam (as regras da Exibição: congelada esconde
+  tudo, desligada esconde menos Insercao/Cota; camada "0" dentro de bloco herda a do inserto;
+  invisível; extrusão diferente de (0,0,1); POINT em Defpoints). Teste confere que o capturado está
+  contido no desenhado.
+- **Blocos**: expandidos pela matriz do inserto (aninhados, com teto de profundidade).
+- **Resultado**: `Captura { tipo, ponto, entidade: Id }` (e `None` se nada).
+- **Geometria do documento, não primitivas da Exibição** (decisão): linha tracejada vira vários
+  traços nas primitivas e geraria pontas falsas em cada traço; a captura lê a geometria do documento.
+- **Passe digitado** (`EntradaDePontos`, `Passe`): `mid`, `end`, `per` etc. valem **só para o
+  próximo clique**; `NON` desliga a captura **por um clique**. Passe desconhecido é `ErroDePasse`.
+- **Modos como dado** (`ModosDeEntrada`): ortogonal e polar são exclusivos (ligar um desliga o outro,
+  P6), grade, passo de snap e F3 (liga/desliga geral da captura). O salto de grade/ortogonal/polar
+  mora em `restringir`, depois da captura.
+- **Rastreio F11** (`captura::rastreio`): só a estrutura pura, sem relógio nem tela: adquire um ponto
+  pairando 250 ms parado (raio 8 px), guarda até 7, alinha nos eixos e em ângulos polares (5 graus de
+  tolerância). Quem põe o relógio é a tela.
+- **Índice espacial**: R-tree empacotada (STR) sem dependência; consulta limitada a 256 peças
+  próximas e 20 000 no raio; teto de 1 000 000 peças (`FonteDeCaptura::com_teto`, com aviso em
+  `avisos()` ao estourar).
+- **Testes** (`crates/cad2d/tests/captura.rs`, 44): `caso_p1_*` a `caso_p6_*` com os nomes dos casos
+  da especificação; um teste por tipo; regras de escolha; camadas e blocos; hostis (coordenadas NaN
+  e infinitas, raio absurdo, documento vazio, entidades degeneradas, 100 mil peças sobrepostas);
+  proptest contra força bruta; 2 de rastreio. Há ainda 75 testes unitários no `cad2d` (lib).
+
+### Medidas com 100 mil entidades (release, esta máquina; `captura_tempo.rs`, `--ignored`)
+
+Desenho de linha, círculo e polilinha com bojo em rodízio, grade de 1000 colunas; 1000 consultas
+por linha da tabela, raio 25 px.
+
+| entidades | peças | nós | montar a fonte | (montar a exibição) | consulta, tipos de fábrica (média / pior) | consulta, 15 tipos com ponto base (média / pior) |
+|---|---|---|---|---|---|---|
+| 10 000 | 29 998 | 2 002 | 5,4 ms | 3,4 ms | 0,083 / 0,209 ms | 0,87 / 2,62 ms |
+| 100 000 | 299 998 | 20 002 | 66,3 ms | 43,2 ms | 0,082 / 0,342 ms | 0,99 / 3,22 ms |
+| 300 000 | 900 000 | 60 001 | 242,7 ms | 131,8 ms | 0,102 / 0,157 ms | 1,30 / 1,47 ms |
+
+Pior caso construído: 100 mil linhas **idênticas** com o cursor em cima: 11,0 ms (fábrica) e 10,2 ms
+(15 tipos), por causa dos tetos de peças. A consulta não cresce com o tamanho do desenho (10 mil e
+100 mil respondem na mesma ordem); o teste `consulta_com_100_mil_entidades_nao_e_proporcional_ao_desenho`
+roda no CI. Memória das peças: não medida (não afirmo número).
+
+### Decisões técnicas desta etapa
+
+1. Estimativa de bytes por serializador contador, sem dependência nova (acima).
+2. Passo mais novo nunca descartado; limite padrão 256 MiB.
+3. Regra da vírgula decimal nas coordenadas (acima).
+4. Captura sobre a geometria do documento, não sobre as primitivas da Exibição (acima).
+5. Camada travada captura; desligada e congelada não.
+6. `TOLERANCIA_DE_EMPATE_PX = 2` (empate decidido pela ordem clássica) e `ALCANCE_DE_PROLONGAMENTO_PX
+   = 150` (prolongamento/aparente): valores meus, a conferir com o Felipe no AutoCAD.
+7. `#![allow(clippy::neg_cmp_op_on_partial_ord)]` no módulo `captura`: as comparações negadas são
+   intencionais (NaN não passa em nenhum filtro).
+
+### Pendências (5A)
+
+- Não rodado aqui: `cargo check -p cad2d --target wasm32-unknown-unknown` (o alvo não está instalado
+  neste ambiente; o código é Rust puro, sem sistema de arquivos nem relógio).
+- Rastreio F11 sem relógio e sem tela; ligar na etapa da tela.
+- Memória do índice de captura com 100 mil entidades: medir antes da tela.
+- Hachura, janela do papel, definição de atributo e entidade guardada sem interpretar (elipse,
+  spline etc., que o modelo ainda não tem) não têm ponto de captura; entram quando o modelo as
+  interpretar.
+- Arco ou círculo dentro de inserção com escala diferente nos dois eixos (viraria elipse) não vira
+  peça (com aviso).
 
 ## Entidades que o leitor não lê
 

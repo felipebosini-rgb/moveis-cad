@@ -16,6 +16,11 @@
 //!   pilha de desfazer própria).
 //! - [`vistas`]: planta, elevação, corte e detalhe de móvel **gerados do modelo** (`Projeto`),
 //!   com cotas automáticas ligadas aos objetos; nunca gravados no arquivo do projeto.
+//! - [`captura`]: captura de pontos (seção 6): 15 tipos, raio em pixels, regra de escolha, camadas,
+//!   blocos, passe digitado, modos de entrada (ortogonal, polar, grade, passo) e a estrutura do
+//!   rastreio (F11), sobre um índice espacial; nunca muda o documento.
+//! - [`coordenadas`]: coordenadas digitadas (seção 7): `100,50`, `@20,0`, `@50<30`, `#100,50` e
+//!   distância direta, com erros tipados em português.
 //! - [`setas`]: os 19 blocos de seta do AutoCAD e os nomes das setas.
 //! - [`cotas`]: cotas lineares e alinhadas (número, posição do texto, setas, bloco `*D`) e os
 //!   ganchos reais ([`GanchosCotas`]) que `gravar_dxf_com` usa para redesenhar.

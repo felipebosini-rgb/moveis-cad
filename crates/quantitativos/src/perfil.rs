@@ -933,6 +933,20 @@ impl PerfilQuantitativos {
                     campo,
                     format!("prefixo repetido: {prefixo} (os três precisam ser distintos)"),
                 ));
+            } else if !prefixo.is_empty()
+                && let Some((_, outro)) = prefixos[..i].iter().find(|(_, outro)| {
+                    !outro.is_empty()
+                        && (outro.starts_with(prefixo.as_str())
+                            || prefixo.starts_with(outro.as_str()))
+                })
+            {
+                // "P" + 11 e "P1" + 1 dariam o mesmo código "P11".
+                erros.push(erro(
+                    campo,
+                    format!(
+                        "prefixo {prefixo:?} é prefixo de {outro:?} ou o contrário: os códigos poderiam colidir"
+                    ),
+                ));
             }
         }
     }
@@ -1378,6 +1392,25 @@ mod testes {
             campos_do_erro(&erros),
             vec!["textos.prefixo_janela", "textos.prefixo_vao"]
         );
+    }
+
+    #[test]
+    fn recusa_prefixo_que_e_prefixo_de_outro() {
+        let mut p = exato();
+        p.textos.prefixo_porta = "P".to_owned();
+        p.textos.prefixo_janela = "P1".to_owned();
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.prefixo_janela"]);
+        // O contrário também.
+        let mut p = exato();
+        p.textos.prefixo_porta = "JAN".to_owned();
+        p.textos.prefixo_janela = "J".to_owned();
+        assert_eq!(campos_do_erro(&p.validar()), vec!["textos.prefixo_janela"]);
+        // Prefixos que não são prefixo um do outro passam.
+        let mut p = exato();
+        p.textos.prefixo_porta = "PT-".to_owned();
+        p.textos.prefixo_janela = "PJ-".to_owned();
+        assert_eq!(p.validar(), vec![]);
     }
 
     #[test]

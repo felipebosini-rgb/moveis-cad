@@ -156,7 +156,10 @@ de obra. Quem quiser a soma de uma obra usa Existente + Construir.
 ### 5. Esquadrias (`esquadrias.csv`, aba "Esquadrias")
 
 Código por tipo + medidas: prefixo do perfil (`P`, `J`, `V` por padrão) + número, dado na ordem
-`(tipo, largura, altura, peitoril)` com medidas comparadas em décimos de mm. Uma linha por `(código, fase)`:
+`(tipo, largura, altura, peitoril)` com medidas comparadas **já arredondadas às casas de comprimento do perfil**
+(duas larguras que se escrevem iguais, como 800,0 e 800,2 mm com 2 casas, são o mesmo código; as medidas e a área
+unitária escritas são as arredondadas, então largura × altura bate com a área unitária). O código, portanto,
+depende das casas de comprimento do perfil. Uma linha por `(código, fase)`:
 código, tipo, largura (m), altura (m), peitoril (m), fase, quantidade, área unitária (m²), área total (m²), cômodos
 que recebem essas aberturas (nomes distintos ordenados, `", "`), ambientes das paredes (idem).
 A área unitária é escrita arredondada com as casas do perfil e a **área total é quantidade × a área unitária já
@@ -231,7 +234,7 @@ esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.
   `tolerancia_associacao_mm` (finita, 0 a 1000), `peitoril_maximo_rodape_mm` (finito, 0 a 3000, padrão 1: peitoril
   até o qual a abertura interrompe o rodapé; perfil sem o campo abre com o padrão);
 - `textos`: fases (`Existente`, `Demolir`, `Construir`), tipos de abertura (`Porta`, `Janela`, `Vão`), prefixos de
-  código (`P`, `J`, `V`, não vazios e distintos), `total` ("Total"), `subtotal` ("Subtotal"), tipos de revestimento
+  código (`P`, `J`, `V`, não vazios, distintos e **nenhum prefixo de outro**: `P` com `P1` daria `P11` duas vezes), `total` ("Total"), `subtotal` ("Subtotal"), tipos de revestimento
   (`Piso`, `Forro`) e `parede_modelo` (`"Parede {n}"`: `{n}` vira o número da parede no ambiente; sem `{n}` é erro).
   Perfil sem `textos` abre com os padrões;
 - `servicos_reforma`: para cada um dos dez serviços do quadro de reforma (`demolicao_alvenaria`,

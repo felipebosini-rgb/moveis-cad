@@ -241,16 +241,18 @@ struct InfoAbertura<'a> {
     codigo: String,
 }
 
-/// Medidas do código de esquadria, em décimos de milímetro.
+/// Medidas do código de esquadria: tipo e largura, altura e peitoril já arredondados às
+/// casas de comprimento do perfil, em unidades de 10^-casas m. Duas medidas que se escrevem
+/// iguais no quadro caem no mesmo código.
 type MedidasDeCodigo = (u8, i64, i64, i64);
 
-fn medidas_de_codigo(a: &Abertura) -> MedidasDeCodigo {
-    let decimos = |v: f64| (v * 10.0).round() as i64;
+fn medidas_de_codigo(a: &Abertura, casas: u8) -> MedidasDeCodigo {
+    let unidades = |mm: f64| arredondar_unidades(mm / MM_POR_M, casas);
     (
         ordem_do_tipo(a.tipo),
-        decimos(a.largura),
-        decimos(a.altura),
-        decimos(a.peitoril),
+        unidades(a.largura),
+        unidades(a.altura),
+        unidades(a.peitoril),
     )
 }
 
@@ -328,12 +330,13 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         |id: Id<Ambiente>| nome_ou_vazio(projeto.obter(id).map(|a| a.nome.as_str()));
 
     // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
+    let casas_codigo = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let mut codigos_por_medidas: BTreeMap<MedidasDeCodigo, String> = BTreeMap::new();
     {
         let medidas: BTreeSet<MedidasDeCodigo> = projeto
             .aberturas()
             .iter()
-            .map(|(_, a)| medidas_de_codigo(a))
+            .map(|(_, a)| medidas_de_codigo(a, casas_codigo))
             .collect();
         let mut numero_por_tipo: BTreeMap<u8, usize> = BTreeMap::new();
         for m in medidas {
@@ -372,7 +375,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             comprimento_parede: eixo.comprimento(),
             recebe,
             codigo: codigos_por_medidas
-                .get(&medidas_de_codigo(a))
+                .get(&medidas_de_codigo(a, casas_codigo))
                 .cloned()
                 .unwrap_or_default(),
         });
@@ -785,7 +788,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     for i in &aberturas {
         let (_, grupo) = grupos
             .entry((
-                medidas_de_codigo(i.abertura),
+                medidas_de_codigo(i.abertura, casas_codigo),
                 ordem_da_fase(i.abertura.fase),
             ))
             .or_insert_with(|| (i.abertura.fase, Grupo::default()));
@@ -799,9 +802,11 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     let linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
         .map(|((medidas, _), (fase, grupo))| {
-            let largura = medidas.1 as f64 / 10.0;
-            let altura = medidas.2 as f64 / 10.0;
-            let unitaria = largura * altura / MM2_POR_M2;
+            // Medidas como escritas (já arredondadas); a área unitária é a das medidas escritas.
+            let escala_casas = 10f64.powi(i32::from(casas_codigo));
+            let largura_m = medidas.1 as f64 / escala_casas;
+            let altura_m = medidas.2 as f64 / escala_casas;
+            let unitaria = largura_m * altura_m;
             // Total = quantidade x unitária já arredondada (em inteiros), para a conta escrita
             // (quantidade x área unitária) bater com a área total escrita.
             let escala = 10f64.powi(i32::from(casas_area));
@@ -813,9 +818,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                     .cloned()
                     .unwrap_or_default(),
                 tipo: tipo_da_ordem(medidas.0),
-                largura_m: largura / MM_POR_M,
-                altura_m: altura / MM_POR_M,
-                peitoril_m: medidas.3 as f64 / 10.0 / MM_POR_M,
+                largura_m,
+                altura_m,
+                peitoril_m: medidas.3 as f64 / escala_casas,
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,
@@ -1413,6 +1418,50 @@ mod testes {
     }
 
     // ---- Quadro 5: esquadrias --------------------------------------------------------------
+
+    #[test]
+    fn medidas_que_se_escrevem_iguais_tem_o_mesmo_codigo() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let norte = s.paredes[2];
+        // 800,0 e 800,2 mm se escrevem "0,80" com 2 casas: um só código.
+        for (pos, larg) in [(500.0, 800.0), (2000.0, 800.2), (3500.0, 804.0)] {
+            s.inserir(abertura(
+                norte,
+                TipoAbertura::Porta,
+                pos,
+                larg,
+                2100.0,
+                0.0,
+                Fase::Existente,
+            ));
+        }
+        let mut perfil = perfil_exato();
+        perfil.numeros.casas_comprimento = 2;
+        let q = calcular(&s.projeto, &perfil);
+        let portas: Vec<(&str, usize, f64)> = q
+            .esquadrias
+            .iter()
+            .filter(|e| e.tipo == TipoAbertura::Porta)
+            .map(|e| (e.codigo.as_str(), e.quantidade, e.largura_m))
+            .collect();
+        // A sala já tem uma porta de 800 mm: as quatro caem em P1 (0,80).
+        assert_eq!(portas.len(), 1, "{portas:?}");
+        assert_eq!((portas[0].0, portas[0].1), ("P1", 4));
+        // Com 3 casas, 800,0 e 800,2 continuam iguais (0,800); 804 vira outro código.
+        perfil.numeros.casas_comprimento = 3;
+        let q = calcular(&s.projeto, &perfil);
+        let codigos: Vec<(&str, usize, f64)> = q
+            .esquadrias
+            .iter()
+            .filter(|e| e.tipo == TipoAbertura::Porta)
+            .map(|e| (e.codigo.as_str(), e.quantidade, e.largura_m))
+            .collect();
+        assert_eq!(codigos.len(), 2, "{codigos:?}");
+        assert_eq!((codigos[0].0, codigos[0].1), ("P1", 3));
+        assert_aprox(codigos[0].2, 0.8);
+        assert_eq!((codigos[1].0, codigos[1].1), ("P2", 1));
+        assert_aprox(codigos[1].2, 0.804);
+    }
 
     #[test]
     fn codigos_e_linhas_de_esquadria() {

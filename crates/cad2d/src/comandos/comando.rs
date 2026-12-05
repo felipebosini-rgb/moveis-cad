@@ -27,7 +27,12 @@ use super::cortar::{self, Arestas};
 use super::desenho::{self, PadraoDeHachura, PontoDaCota};
 use super::deslocar::{self, Distancia, OpcoesDeDeslocar};
 use super::esticar;
+use super::explodir;
 use super::movimento;
+use super::ordem::{self, Ordem};
+use super::propriedades::{self, CorDeEntidade, QuaisPropriedades};
+use super::quebrar::{self, ModoDeAlongar};
+use super::unir;
 
 // ---------------------------------------------------------------------------------------
 // Memória
@@ -132,6 +137,15 @@ pub enum NomeDoComando {
     Concordar,
     Chanfrar,
     Esticar,
+    Quebrar,
+    Alongar,
+    Unir,
+    Explodir,
+    OrdemDeDesenho,
+    IgualarPropriedades,
+    MudarCamada,
+    MudarCor,
+    MudarTipoDeLinha,
 }
 
 /// O tipo de resposta que um pedido espera (para a máquina de estados da 5C).
@@ -262,6 +276,15 @@ impl NomeDoComando {
         NomeDoComando::Concordar,
         NomeDoComando::Chanfrar,
         NomeDoComando::Esticar,
+        NomeDoComando::Quebrar,
+        NomeDoComando::Alongar,
+        NomeDoComando::Unir,
+        NomeDoComando::Explodir,
+        NomeDoComando::OrdemDeDesenho,
+        NomeDoComando::IgualarPropriedades,
+        NomeDoComando::MudarCamada,
+        NomeDoComando::MudarCor,
+        NomeDoComando::MudarTipoDeLinha,
     ];
 
     /// O nome em português (o que o histórico mostra).
@@ -293,6 +316,15 @@ impl NomeDoComando {
             Concordar => "Concordar",
             Chanfrar => "Chanfrar",
             Esticar => "Esticar",
+            Quebrar => "Quebrar",
+            Alongar => "Alongar",
+            Unir => "Unir",
+            Explodir => "Explodir",
+            OrdemDeDesenho => "Ordem de desenho",
+            IgualarPropriedades => "Igualar propriedades",
+            MudarCamada => "Mudar camada",
+            MudarCor => "Mudar cor",
+            MudarTipoDeLinha => "Mudar tipo de linha",
         }
     }
 
@@ -325,6 +357,15 @@ impl NomeDoComando {
             Concordar => "F",
             Chanfrar => "CHA",
             Esticar => "S",
+            Quebrar => "BR",
+            Alongar => "LEN",
+            Unir => "J",
+            Explodir => "X",
+            OrdemDeDesenho => "DR",
+            IgualarPropriedades => "MA",
+            MudarCamada => "CAMADA",
+            MudarCor => "COR",
+            MudarTipoDeLinha => "TIPOLINHA",
         }
     }
 
@@ -530,6 +571,47 @@ impl NomeDoComando {
                 Pedido::novo(T::Ponto, "Segundo ponto")
                     .com_valor("usar o primeiro ponto como deslocamento"),
             ],
+            Self::Quebrar => vec![
+                Pedido::novo(T::Selecao, "Selecione o objeto"),
+                Pedido::novo(T::Ponto, "Segundo ponto de quebra")
+                    .com_opcoes(&["Primeiro ponto"])
+                    .com_valor("@ quebra no próprio ponto"),
+            ],
+            Self::Alongar => vec![
+                Pedido::novo(T::Selecao, "Selecione o objeto").com_opcoes(&[
+                    "Delta",
+                    "Porcentagem",
+                    "Total",
+                ]),
+                Pedido::novo(T::Distancia, "Valor do alongamento"),
+                Pedido::novo(T::Ponto, "Ponta do objeto a alongar"),
+            ],
+            Self::Unir => vec![Pedido::novo(T::Selecao, "Selecione os objetos a unir")],
+            Self::Explodir => vec![Pedido::novo(T::Selecao, "Selecione os objetos a explodir")],
+            Self::OrdemDeDesenho => vec![
+                sel(),
+                Pedido::novo(T::Opcao, "Ordem de desenho")
+                    .com_opcoes(&["Frente", "Trás", "tExto", "Hachura"])
+                    .com_valor("Frente"),
+            ],
+            Self::IgualarPropriedades => vec![
+                Pedido::novo(T::Selecao, "Selecione o objeto de origem"),
+                Pedido::novo(T::Selecao, "Selecione os objetos de destino")
+                    .com_opcoes(&["Configurações"]),
+            ],
+            Self::MudarCamada => vec![sel(), Pedido::novo(T::Texto, "Nome da camada")],
+            Self::MudarCor => vec![
+                sel(),
+                Pedido::novo(T::Texto, "Cor")
+                    .com_opcoes(&["porCamada", "porBloco"])
+                    .com_valor("porCamada"),
+            ],
+            Self::MudarTipoDeLinha => vec![
+                sel(),
+                Pedido::novo(T::Texto, "Tipo de linha")
+                    .com_opcoes(&["porCamada", "porBloco"])
+                    .com_valor("porCamada"),
+            ],
             Self::Estender => vec![
                 Pedido::novo(T::Selecao, "Selecione as arestas limite")
                     .com_valor("selecionar tudo"),
@@ -708,6 +790,43 @@ pub enum Comando {
         base: Ponto2D,
         destino: Ponto2D,
     },
+    /// Sem `segundo`, quebra no ponto (`@`): divide em dois sem tirar nada.
+    Quebrar {
+        id: Id<Entidade2D>,
+        primeiro: Ponto2D,
+        segundo: Option<Ponto2D>,
+    },
+    Alongar {
+        alvos: Vec<(Id<Entidade2D>, Ponto2D)>,
+        modo: ModoDeAlongar,
+    },
+    Unir {
+        ids: Vec<Id<Entidade2D>>,
+    },
+    Explodir {
+        ids: Vec<Id<Entidade2D>>,
+    },
+    OrdemDeDesenho {
+        ids: Vec<Id<Entidade2D>>,
+        ordem: Ordem,
+    },
+    IgualarPropriedades {
+        origem: Id<Entidade2D>,
+        destinos: Vec<Id<Entidade2D>>,
+        quais: QuaisPropriedades,
+    },
+    MudarCamada {
+        ids: Vec<Id<Entidade2D>>,
+        nome: String,
+    },
+    MudarCor {
+        ids: Vec<Id<Entidade2D>>,
+        cor: CorDeEntidade,
+    },
+    MudarTipoDeLinha {
+        ids: Vec<Id<Entidade2D>>,
+        nome: String,
+    },
     /// `limites` vazio = todo objeto visível limita.
     Estender {
         limites: Vec<Id<Entidade2D>>,
@@ -749,6 +868,15 @@ impl Comando {
             Concordar { .. } => NomeDoComando::Concordar,
             Chanfrar { .. } => NomeDoComando::Chanfrar,
             Esticar { .. } => NomeDoComando::Esticar,
+            Quebrar { .. } => NomeDoComando::Quebrar,
+            Alongar { .. } => NomeDoComando::Alongar,
+            Unir { .. } => NomeDoComando::Unir,
+            Explodir { .. } => NomeDoComando::Explodir,
+            OrdemDeDesenho { .. } => NomeDoComando::OrdemDeDesenho,
+            IgualarPropriedades { .. } => NomeDoComando::IgualarPropriedades,
+            MudarCamada { .. } => NomeDoComando::MudarCamada,
+            MudarCor { .. } => NomeDoComando::MudarCor,
+            MudarTipoDeLinha { .. } => NomeDoComando::MudarTipoDeLinha,
         }
     }
 }
@@ -915,6 +1043,28 @@ pub fn aplicar(
             *arestas_estendidas,
             ctx,
         ),
+        Quebrar {
+            id,
+            primeiro,
+            segundo,
+        } => match segundo {
+            Some(q) => quebrar::quebrar(documento, *id, *primeiro, *q, ctx),
+            None => quebrar::quebrar_em_ponto(documento, *id, *primeiro, ctx),
+        },
+        Alongar { alvos, modo } => quebrar::alongar(documento, alvos, *modo, ctx),
+        Unir { ids } => unir::unir(documento, ids, ctx),
+        Explodir { ids } => explodir::explodir(documento, ids, ctx),
+        OrdemDeDesenho { ids, ordem } => ordem::ordem_de_desenho(documento, ids, *ordem, ctx),
+        IgualarPropriedades {
+            origem,
+            destinos,
+            quais,
+        } => propriedades::igualar_propriedades(documento, *origem, destinos, *quais, ctx),
+        MudarCamada { ids, nome } => propriedades::mudar_camada(documento, ids, nome, ctx),
+        MudarCor { ids, cor } => propriedades::mudar_cor(documento, ids, *cor, ctx),
+        MudarTipoDeLinha { ids, nome } => {
+            propriedades::mudar_tipo_de_linha(documento, ids, nome, ctx)
+        }
         Esticar {
             ids,
             janela,

@@ -295,10 +295,42 @@ fn o_nome_de_cada_comando_esta_na_lista() {
             aparar: true,
         },
         Comando::Esticar {
-            ids,
+            ids: ids.clone(),
             janela: (a, b),
             base: a,
             destino: b,
+        },
+        Comando::Quebrar {
+            id: cad2d::documento::Id::novo(),
+            primeiro: a,
+            segundo: None,
+        },
+        Comando::Alongar {
+            alvos: vec![],
+            modo: cad2d::comandos::quebrar::ModoDeAlongar::Acrescimo(1.0),
+        },
+        Comando::Unir { ids: ids.clone() },
+        Comando::Explodir { ids: ids.clone() },
+        Comando::OrdemDeDesenho {
+            ids: ids.clone(),
+            ordem: cad2d::comandos::ordem::Ordem::ParaFrente,
+        },
+        Comando::IgualarPropriedades {
+            origem: cad2d::documento::Id::novo(),
+            destinos: ids.clone(),
+            quais: Default::default(),
+        },
+        Comando::MudarCamada {
+            ids: ids.clone(),
+            nome: "0".into(),
+        },
+        Comando::MudarCor {
+            ids: ids.clone(),
+            cor: cad2d::comandos::propriedades::CorDeEntidade::Aci(1),
+        },
+        Comando::MudarTipoDeLinha {
+            ids,
+            nome: String::new(),
         },
     ];
     let nomes: HashSet<_> = todos.iter().map(Comando::nome).collect();

@@ -219,3 +219,75 @@ fn aparar_e_deslocar_nao_sao_quadraticos() {
     assert!(r1 < 12.0, "aparar 1: razão {r1}");
     assert!(rk < 12.0, "aparar n/5: razão {rk} (quadrático daria 16)");
 }
+
+/// "Selecionar tudo + enviar para trás" (M6): com todas selecionadas a ordem não muda (no-op); o
+/// caso que mexe em tudo é mandar para trás todas menos a primeira, o que desloca a posição de
+/// 99.999 entidades. Confere o desfazer em um passo e que o passo cabe no limite em bytes.
+#[test]
+fn enviar_para_tras_com_quase_todas_selecionadas_e_um_passo_que_desfaz() {
+    use cad2d::comandos::ordem::{Ordem, ordem_de_desenho};
+    let ctx = ctx();
+    let n = 20_000usize;
+    let (d, ids) = grade_de_linhas(n);
+    let original = d.clone();
+    let mut cena = Cena::nova(d);
+    let todas = cena.editar("Ordem", |dd| {
+        ordem_de_desenho(dd, &ids, Ordem::ParaTras, &ctx)
+    });
+    assert!(
+        !todas.mudou,
+        "selecionar tudo e enviar para trás é um no-op"
+    );
+    assert_eq!(cena.historico.passos_desfazer(), 0, "nada a registrar");
+    let r = cena.editar("Ordem", |dd| {
+        ordem_de_desenho(dd, &ids[1..], Ordem::ParaTras, &ctx)
+    });
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(cena.doc().modelo[0].id, ids[1]);
+    assert_eq!(cena.doc().modelo[n - 1].id, ids[0]);
+    assert!(cena.historico.bytes_desfazer() > 0);
+    assert_eq!(cena.historico.passos_desfazer(), 1);
+    assert!(cena.desfazer());
+    assert!(cena.doc() == &original);
+}
+
+#[test]
+#[ignore = "medida: rode com --release -- --ignored --nocapture"]
+fn medida_de_enviar_para_tras_com_100_mil_linhas_e_o_limite_de_bytes() {
+    use cad2d::comandos::ordem::{Ordem, ordem_de_desenho};
+    let ctx = ctx();
+    for n in [10_000usize, 100_000] {
+        let (d, ids) = grade_de_linhas(n);
+        let original = d.clone();
+        let mut cena = Cena::nova(d);
+        let (r, _) = medir(
+            &format!("{n}: selecionar tudo + para trás (no-op)"),
+            || {
+                cena.editar("Ordem", |dd| {
+                    ordem_de_desenho(dd, &ids, Ordem::ParaTras, &ctx)
+                })
+            },
+        );
+        assert!(!r.mudou);
+        let (r, _) = medir(
+            &format!("{n}: todas menos a primeira para trás, pelo editar_desenho"),
+            || {
+                cena.editar("Ordem", |dd| {
+                    ordem_de_desenho(dd, &ids[1..], Ordem::ParaTras, &ctx)
+                })
+            },
+        );
+        assert!(r.mudou);
+        println!(
+            "{n}: registro do passo = {} bytes estimados (limite {}), passos descartados por memória: {}",
+            cena.historico.bytes_desfazer(),
+            cena.historico.limite_bytes(),
+            cena.historico.passos_descartados_por_memoria()
+        );
+        let (ok, _) = medir(&format!("{n}: desfazer"), || cena.desfazer());
+        assert!(ok);
+        assert!(cena.doc() == &original);
+        let (ok, _) = medir(&format!("{n}: refazer"), || cena.refazer());
+        assert!(ok);
+    }
+}

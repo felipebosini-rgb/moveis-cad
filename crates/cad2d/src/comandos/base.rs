@@ -104,19 +104,6 @@ impl Regras {
             _ => Situacao::Livre,
         }
     }
-
-    /// A camada (pelo nome) está desligada ou congelada?
-    #[allow(dead_code)]
-    pub(crate) fn camada_oculta(&self, nome: &str) -> bool {
-        self.mapa.get(&nome.to_lowercase()).is_some_and(|&(_, o)| o)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn camada_travada(&self, nome: &str) -> bool {
-        self.mapa
-            .get(&nome.to_lowercase())
-            .is_some_and(|&(t, o)| t && !o)
-    }
 }
 
 /// As entidades que um comando vai usar, separadas pelas regras de camada.
@@ -244,7 +231,6 @@ impl Plano {
     }
 
     /// Como `trocar`, sem as cotas seguirem (propriedades, ordem).
-    #[allow(dead_code)]
     pub(crate) fn trocar_sem_seguir(&mut self, id: Id<Entidade2D>, depois: Entidade2D) {
         self.ids.push(id);
         self.substituir.insert(id, vec![depois]);

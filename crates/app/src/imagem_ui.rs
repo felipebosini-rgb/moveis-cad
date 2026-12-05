@@ -25,6 +25,10 @@
 //!   só quando todos foram gravados os temporários são renomeados para os nomes finais. Uma falha
 //!   (disco cheio, permissão) apaga os temporários e não altera nenhum arquivo existente: nunca
 //!   fica um PNG truncado nem um conjunto misto de passes novos e velhos.
+//! - **Renomeio**: a imagem principal é renomeada por **último** (se um passe falha, a imagem que o
+//!   usuário já tinha continua intacta); cada renomeio é repetido até 5 vezes com 100 ms de espera
+//!   (antivírus e indexador do Windows seguram o arquivo por instantes); se ainda assim falhar, a
+//!   mensagem diz quais arquivos já foram substituídos e quais não.
 //! - **Nomes**: o nome base é um caminho do sistema (`OsString`); o programa nunca o converte para
 //!   texto para montar os nomes, então os passes têm exatamente o nome da imagem, mesmo no Linux com
 //!   nomes que não são UTF-8.
@@ -277,16 +281,43 @@ fn temporario_de(destino: &Path) -> PathBuf {
     com_sufixo(destino, ".parcial")
 }
 
+/// Quantas vezes cada renomeio é tentado antes de desistir, e a espera entre as tentativas. No
+/// Windows o antivírus e o indexador seguram por instantes o arquivo recém-gravado, e o `rename`
+/// falha com "acesso negado" sem que nada esteja errado de verdade (o instalador do Rust faz o
+/// mesmo).
+const TENTATIVAS_DO_RENOMEIO: u32 = 5;
+const ESPERA_ENTRE_TENTATIVAS: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Grava o conjunto de arquivos **de uma vez só**: cada um vai primeiro para um temporário na mesma
 /// pasta (`nome.parcial`) e só quando todos foram gravados os temporários são renomeados para os
 /// nomes finais. Se algo falha antes dos renomeios (disco cheio, permissão), os temporários são
 /// apagados e **nenhum arquivo existente é alterado**: sem PNG truncado nem conjunto misto de
 /// passes novos e velhos. Devolve quantos dos arquivos já existiam (e foram substituídos).
 ///
-/// Um destino que é uma pasta é recusado antes de qualquer gravação. O renomeio em si só falha por
-/// condições raras (o arquivo ficou em uso, a pasta sumiu); nesse caso os temporários que sobraram
-/// são apagados e os arquivos já renomeados ficam.
+/// O **primeiro** da lista é a imagem principal e é renomeado **por último**: se um renomeio falha,
+/// a imagem que o usuário já tinha continua intacta (o conjunto novo só vira a "imagem" quando
+/// todos os passes já foram trocados). Cada renomeio é tentado até [`TENTATIVAS_DO_RENOMEIO`]
+/// vezes, com [`ESPERA_ENTRE_TENTATIVAS`] entre elas. Se mesmo assim falhar, a mensagem diz quais
+/// arquivos **já foram substituídos** pelos novos e quais não; os temporários que sobraram são
+/// apagados.
+///
+/// Um destino que é uma pasta é recusado antes de qualquer gravação.
 pub fn gravar_conjunto(arquivos: &[(PathBuf, Vec<u8>)]) -> Result<usize, String> {
+    gravar_conjunto_com(
+        arquivos,
+        |de, para| std::fs::rename(de, para),
+        TENTATIVAS_DO_RENOMEIO,
+        ESPERA_ENTRE_TENTATIVAS,
+    )
+}
+
+/// [`gravar_conjunto`] com o renomeio, o número de tentativas e a espera dados (para os testes).
+fn gravar_conjunto_com(
+    arquivos: &[(PathBuf, Vec<u8>)],
+    mut renomear: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    tentativas: u32,
+    espera: std::time::Duration,
+) -> Result<usize, String> {
     for (destino, _) in arquivos {
         if destino.is_dir() {
             return Err(format!(
@@ -296,14 +327,14 @@ pub fn gravar_conjunto(arquivos: &[(PathBuf, Vec<u8>)]) -> Result<usize, String>
         }
     }
     let temporarios: Vec<PathBuf> = arquivos.iter().map(|(d, _)| temporario_de(d)).collect();
-    let apagar = |lista: &[PathBuf]| {
-        for t in lista {
-            let _ = std::fs::remove_file(t);
+    let apagar = |indices: &[usize]| {
+        for &i in indices {
+            let _ = std::fs::remove_file(&temporarios[i]);
         }
     };
-    for ((destino, bytes), temporario) in arquivos.iter().zip(&temporarios) {
-        if let Err(e) = std::fs::write(temporario, bytes) {
-            apagar(&temporarios);
+    for (i, (destino, bytes)) in arquivos.iter().enumerate() {
+        if let Err(e) = std::fs::write(&temporarios[i], bytes) {
+            apagar(&(0..arquivos.len()).collect::<Vec<_>>());
             return Err(format!(
                 "Não foi possível gravar {}: {e}",
                 destino.display()
@@ -311,11 +342,40 @@ pub fn gravar_conjunto(arquivos: &[(PathBuf, Vec<u8>)]) -> Result<usize, String>
         }
     }
     let substituidos = arquivos.iter().filter(|(d, _)| d.exists()).count();
-    for (i, ((destino, _), temporario)) in arquivos.iter().zip(&temporarios).enumerate() {
-        if let Err(e) = std::fs::rename(temporario, destino) {
-            apagar(&temporarios[i..]);
+    // Do último ao primeiro: a imagem principal (a primeira) por último.
+    let ordem: Vec<usize> = (0..arquivos.len()).rev().collect();
+    for (posicao, &i) in ordem.iter().enumerate() {
+        let destino = &arquivos[i].0;
+        let mut resultado = renomear(&temporarios[i], destino);
+        for _ in 1..tentativas {
+            if resultado.is_ok() {
+                break;
+            }
+            std::thread::sleep(espera);
+            resultado = renomear(&temporarios[i], destino);
+        }
+        if let Err(e) = resultado {
+            apagar(&ordem[posicao..]);
+            let nomes = |indices: &[usize]| {
+                indices
+                    .iter()
+                    .map(|&k| arquivos[k].0.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let ja = &ordem[..posicao];
+            let resto = &ordem[posicao..];
+            let situacao = if ja.is_empty() {
+                "Nenhum arquivo foi substituído.".to_string()
+            } else {
+                format!(
+                    "Já foram substituídos pelos novos: {}. NÃO foram substituídos (continuam os antigos, se existiam): {}.",
+                    nomes(ja),
+                    nomes(resto)
+                )
+            };
             return Err(format!(
-                "Não foi possível gravar {}: {e}",
+                "Não foi possível gravar {}: {e}. {situacao}",
                 destino.display()
             ));
         }
@@ -682,6 +742,97 @@ mod testes {
         // Pasta que não existe: erro e nada criado.
         let sumida = vec![(pasta.0.join("nao-existe").join("a.png"), b"x".to_vec())];
         assert!(gravar_conjunto(&sumida).is_err());
+    }
+
+    #[test]
+    fn o_renomeio_repete_e_a_imagem_principal_vai_por_ultimo() {
+        let pasta = PastaDeTeste::nova("repete");
+        let base = pasta.0.join("c");
+        let arquivos = vec![
+            (caminho_da_imagem(&base), b"imagem".to_vec()),
+            (com_sufixo(&base, "-ids.png"), b"ids".to_vec()),
+            (com_sufixo(&base, "-medidas.json"), b"{}".to_vec()),
+        ];
+        // O -ids falha 2 vezes ("acesso negado") e na terceira passa; registra a ordem dos renomeios.
+        let mut falhas = 0;
+        let mut ordem: Vec<String> = Vec::new();
+        let r = gravar_conjunto_com(
+            &arquivos,
+            |de, para| {
+                if para.to_string_lossy().ends_with("-ids.png") && falhas < 2 {
+                    falhas += 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                ordem.push(para.file_name().unwrap().to_string_lossy().into_owned());
+                std::fs::rename(de, para)
+            },
+            5,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(r, Ok(0));
+        assert_eq!(falhas, 2);
+        assert_eq!(ordem, ["c-medidas.json", "c-ids.png", "c.png"]);
+        assert_eq!(pasta.arquivos(), ["c-ids.png", "c-medidas.json", "c.png"]);
+    }
+
+    #[test]
+    fn falha_no_renomeio_diz_o_que_ja_foi_substituido_e_preserva_a_imagem() {
+        let pasta = PastaDeTeste::nova("falha-renomeio");
+        let base = pasta.0.join("c");
+        let imagem = caminho_da_imagem(&base);
+        std::fs::write(&imagem, b"imagem antiga").unwrap();
+        std::fs::write(com_sufixo(&base, "-ids.png"), b"ids antigo").unwrap();
+        let arquivos = vec![
+            (imagem.clone(), b"imagem nova".to_vec()),
+            (com_sufixo(&base, "-ids.png"), b"ids novo".to_vec()),
+            (
+                com_sufixo(&base, "-medidas.json"),
+                b"medidas novas".to_vec(),
+            ),
+        ];
+        // O -ids nunca deixa renomear (o arquivo antigo está aberto em outro programa).
+        let mut tentativas_do_ids = 0;
+        let erro = gravar_conjunto_com(
+            &arquivos,
+            |de, para| {
+                if para.to_string_lossy().ends_with("-ids.png") {
+                    tentativas_do_ids += 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                std::fs::rename(de, para)
+            },
+            4,
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(tentativas_do_ids, 4);
+        // Dito na mensagem: o -medidas.json já foi trocado; o -ids e a imagem não.
+        assert!(erro.contains("c-ids.png"), "{erro}");
+        let (ja, nao) = erro.split_once("NÃO foram substituídos").unwrap();
+        assert!(ja.contains("Já foram substituídos"), "{erro}");
+        assert!(ja.contains("c-medidas.json"), "{erro}");
+        assert!(nao.contains("c-ids.png") && nao.contains("c.png"), "{erro}");
+        // A imagem que o usuário já tinha continua intacta, e nenhum temporário sobrou.
+        assert_eq!(std::fs::read(&imagem).unwrap(), b"imagem antiga");
+        assert_eq!(
+            std::fs::read(com_sufixo(&base, "-ids.png")).unwrap(),
+            b"ids antigo"
+        );
+        assert_eq!(
+            std::fs::read(com_sufixo(&base, "-medidas.json")).unwrap(),
+            b"medidas novas"
+        );
+        assert_eq!(pasta.arquivos(), ["c-ids.png", "c-medidas.json", "c.png"]);
+        // Falhando já no primeiro renomeio (o último arquivo da lista): nada foi substituído.
+        let erro = gravar_conjunto_com(
+            &arquivos,
+            |_, _| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            2,
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(erro.contains("Nenhum arquivo foi substituído"), "{erro}");
+        assert_eq!(pasta.arquivos(), ["c-ids.png", "c-medidas.json", "c.png"]);
     }
 
     #[test]

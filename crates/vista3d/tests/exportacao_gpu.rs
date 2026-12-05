@@ -1424,7 +1424,10 @@ fn exportar_imagem_devolve_erro_e_nao_panico_quando_o_wgpu_recusa_um_buffer() {
         Ok(Err(ErroExportacao::Gpu(texto) | ErroExportacao::MemoriaInsuficiente(texto))) => {
             assert!(!texto.is_empty());
         }
-        Ok(outro) => panic!("esperava um erro da GPU, veio {:?}", outro.map(|i| i.blocos)),
+        Ok(outro) => panic!(
+            "esperava um erro da GPU, veio {:?}",
+            outro.map(|i| i.blocos)
+        ),
         Err(_) => panic!("o erro do wgpu virou pânico: falta o escopo dentro de exportar_imagem"),
     }
     let depois = exportar(&mut r, &camera, &pequeno);

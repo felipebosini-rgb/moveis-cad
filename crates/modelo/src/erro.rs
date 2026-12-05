@@ -15,6 +15,27 @@ use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
 
+/// Por que a camada atual de um desenho 2D não vale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotivoCamadaAtual {
+    /// A camada não está na tabela de camadas do desenho.
+    Inexistente,
+    /// A camada está congelada (a camada atual não se congela).
+    Congelada,
+    /// É a `0`: a `0` é o padrão e se guarda como `None`, para o mesmo estado ter um valor só.
+    ZeroExplicita,
+}
+
+impl fmt::Display for MotivoCamadaAtual {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            MotivoCamadaAtual::Inexistente => "a camada não existe",
+            MotivoCamadaAtual::Congelada => "a camada está congelada",
+            MotivoCamadaAtual::ZeroExplicita => "a camada 0 é o padrão e se guarda como vazia",
+        })
+    }
+}
+
 /// Tipo de material que um campo exige.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TipoEsperado {
@@ -198,6 +219,13 @@ pub enum Erro {
         desenho: Id<Desenho2D>,
         campo: String,
         entidade: Id<Entidade2D>,
+    },
+    /// A camada atual (`camada_atual`) do desenho 2D não vale: não existe, está congelada, ou é a
+    /// `0` escrita em vez de `None`.
+    CamadaAtualInvalida {
+        desenho: Id<Desenho2D>,
+        nome: String,
+        motivo: MotivoCamadaAtual,
     },
     /// Ao fundir dois registros, o "antes" do seguinte não é o "depois" do anterior.
     RegistrosDesconexos { objeto: IdQualquer },
@@ -523,6 +551,14 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "desenho 2D {desenho}: {campo} aponta para a entidade {entidade}, que não está na mesma lista do desenho"
+            ),
+            Erro::CamadaAtualInvalida {
+                desenho,
+                nome,
+                motivo,
+            } => write!(
+                f,
+                "desenho 2D {desenho}: a camada atual {nome:?} não vale: {motivo}"
             ),
             Erro::RegistrosDesconexos { objeto } => write!(
                 f,

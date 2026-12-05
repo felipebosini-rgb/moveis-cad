@@ -146,6 +146,7 @@ impl Ctx<'_> {
             EntityType::Hatch(h) => (self.hachura(h)?, h.normal),
             EntityType::Dimension(d) => (self.cota(d)?, d.base().normal),
             EntityType::Viewport(v) => (self.janela(v), NORMAL_Z),
+            EntityType::Leader(l) => (self.chamada(l), l.normal),
             EntityType::Ellipse(el) => (self.elipse(el), el.normal),
             EntityType::Spline(s) => (self.spline(s), s.normal),
             EntityType::Face3D(f) => (self.face_3d(f), NORMAL_Z),

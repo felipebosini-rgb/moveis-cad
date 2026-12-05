@@ -97,7 +97,7 @@ pub use desenho2d::{
     Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
     mesmo_nome,
 };
-pub use erro::{Erro, TipoEsperado};
+pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
     TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,

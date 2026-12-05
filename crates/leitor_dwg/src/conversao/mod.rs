@@ -25,6 +25,7 @@
 //! - `blocos`: blocos, espaço do modelo, folhas (layouts) e janelas.
 
 mod blocos;
+mod chamada;
 mod cotas;
 mod entidades;
 mod estilos_cota;
@@ -98,6 +99,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) camada_por_handle: HashMap<Handle, String>,
     /// Janelas do papel com contorno de recorte: (handle da janela, handle do contorno).
     pub(crate) recortes: Vec<(Handle, Handle)>,
+    /// Chamadas (LEADER) com anotação: (handle da chamada, handle da anotação), resolvidos quando a
+    /// lista inteira já foi convertida.
+    pub(crate) anotacoes: Vec<(Handle, Handle)>,
     /// O DWG é anterior ao R2000 (AC1015): não tem espessura de linha.
     pub(crate) espessura_antiga: bool,
     /// Handle do BLOCK_RECORD -> registro (o primeiro com esse handle). Montado uma
@@ -120,6 +124,7 @@ impl<'a> Ctx<'a> {
             ids: HashMap::new(),
             camada_por_handle: HashMap::new(),
             recortes: Vec::new(),
+            anotacoes: Vec::new(),
             espessura_antiga: doc.version < acadrust::types::DxfVersion::AC1015,
             registro_por_handle: indice_de_registros(doc),
             nome_de_bloco: nomes_de_blocos(doc),
@@ -208,6 +213,7 @@ impl<'a> Ctx<'a> {
                 saida.push(convertida);
             }
         }
+        self.resolver_chamadas(&mut saida);
         saida
     }
 

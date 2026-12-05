@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use crate::indice::IndiceEntidades;
+
 pub use modelo::Id;
 pub use modelo::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -35,7 +37,8 @@ pub struct ResultadoDoGancho {
 ///
 /// - **Etapa 2** (`Cad.Cotas` e `Cad.Setas` do programa original): [`redesenhar_cota`],
 ///   [`gerar_bloco_cota`] e [`garantir_bloco_de_seta`] (feitos em `GanchosCotas`).
-/// - **Etapa 3** (`Cad.Edicao`): [`ligacao_por_posicao`].
+/// - **Etapa 3C** (`Cad.Edicao`): [`ligacao_por_posicao`] (feito em `GanchosCotas`, pela regra de
+///   `cad2d::edicao::ligacao_da_posicao`).
 ///
 /// [`redesenhar_cota`]: Ganchos::redesenhar_cota
 /// [`gerar_bloco_cota`]: Ganchos::gerar_bloco_cota
@@ -67,6 +70,22 @@ pub trait Ganchos {
             feito: self.redesenhar_cota(documento, cota),
             avisos: Vec::new(),
         }
+    }
+
+    /// Redesenha várias cotas (todas marcadas como desatualizadas), uma depois da outra, na
+    /// ordem dada, e devolve o resultado de cada uma (um por `Id`). Dá o mesmo resultado que
+    /// chamar [`Ganchos::redesenhar_cota_avisando`] em cada uma; quem implementa pode montar os
+    /// índices de busca uma vez para o lote todo (o redesenho de milhares de cotas não fica
+    /// quadrático). Chamado por [`atualizar_cotas`]. Padrão: um redesenho por cota.
+    fn redesenhar_cotas_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cotas: &[Id<Entidade2D>],
+    ) -> Vec<ResultadoDoGancho> {
+        cotas
+            .iter()
+            .map(|&cota| self.redesenhar_cota_avisando(documento, cota))
+            .collect()
     }
 
     /// Gera o bloco `*D` de uma cota que não tem bloco (só a linear e a alinhada, no programa
@@ -114,9 +133,28 @@ pub trait Ganchos {
     ) -> Option<LigacaoCota> {
         None
     }
+
+    /// [`Ganchos::ligacao_por_posicao`] para **todas** as cotas de `lista` de uma vez: uma entrada
+    /// por entidade da lista (`[ponta 0, ponta 1]`; `[None, None]` onde não é cota linear nem
+    /// alinhada). É o que o gravador chama (uma vez por lista): quem implementa pode montar os
+    /// índices de busca uma vez, e o gravador não fica quadrático no número de cotas. Padrão: chama
+    /// [`Ganchos::ligacao_por_posicao`] por cota e por ponta.
+    fn ligacoes_por_posicao(&self, lista: &[Entidade2D]) -> Vec<[Option<LigacaoCota>; 2]> {
+        lista
+            .iter()
+            .map(|e| match &e.forma {
+                Forma2D::Cota(c) if matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) => [
+                    self.ligacao_por_posicao(lista, c, 0),
+                    self.ligacao_por_posicao(lista, c, 1),
+                ],
+                _ => [None, None],
+            })
+            .collect()
+    }
 }
 
-/// A cota com o `Id` (no modelo, nas folhas ou nos blocos).
+/// A cota com o `Id` (no modelo, nas folhas ou nos blocos). É uma varredura linear: quem busca
+/// muitas cotas usa o [`IndiceEntidades`] (`indice.cota(documento, id)`), montado uma vez.
 pub fn cota_por_id(documento: &Documento2D, id: Id<Entidade2D>) -> Option<&Cota> {
     documento
         .listas()
@@ -128,7 +166,8 @@ pub fn cota_por_id(documento: &Documento2D, id: Id<Entidade2D>) -> Option<&Cota>
         })
 }
 
-/// A cota com o `Id`, para mudar (no modelo, nas folhas ou nos blocos).
+/// A cota com o `Id`, para mudar (no modelo, nas folhas ou nos blocos). Varredura linear; ver
+/// [`cota_por_id`] e [`IndiceEntidades::cota_mut`].
 pub fn cota_por_id_mut(documento: &mut Documento2D, id: Id<Entidade2D>) -> Option<&mut Cota> {
     let listas = std::iter::once(&mut documento.modelo)
         .chain(documento.folhas.iter_mut().map(|f| &mut f.entidades))
@@ -172,10 +211,24 @@ pub fn atualizar_cotas(documento: &mut Documento2D, ganchos: &dyn Ganchos) -> At
             r.avisos.push(texto);
         }
     };
-    for (id, tipo, bloco) in fila {
-        if let Some(c) = cota_por_id_mut(documento, id) {
+    if fila.is_empty() {
+        return r;
+    }
+    // Tira a marca de todas (refeitas ou não). O índice é montado uma vez: achar cada cota pelo
+    // `Id` numa varredura linear faria o conjunto quadrático (M5 da revisão do PR 32).
+    let indice = IndiceEntidades::novo(documento);
+    for (id, _, _) in &fila {
+        if let Some(c) = indice.cota_mut(documento, *id) {
             c.desatualizada = false;
         }
+    }
+    let ids: Vec<Id<Entidade2D>> = fila.iter().map(|(id, _, _)| *id).collect();
+    let resultados = if ganchos.redesenha_cotas() {
+        ganchos.redesenhar_cotas_avisando(documento, &ids)
+    } else {
+        Vec::new()
+    };
+    for (k, (_, tipo, bloco)) in fila.iter().enumerate() {
         if !ganchos.redesenha_cotas() {
             avisar(
                 &mut r,
@@ -183,29 +236,31 @@ pub fn atualizar_cotas(documento: &mut Documento2D, ganchos: &dyn Ganchos) -> At
                  (etapa 2 do CAD 2D); o desenho dela ficou o antigo."
                     .to_owned(),
             );
+            continue;
+        }
+        // Um gancho que devolve menos resultados que cotas (não deveria) conta o resto como
+        // não refeito.
+        let g = resultados.get(k).cloned().unwrap_or_default();
+        for a in g.avisos {
+            avisar(&mut r, a);
+        }
+        if g.feito {
+            r.refeitas += 1;
+        } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
+            avisar(
+                &mut r,
+                "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho \
+                 dela ficou o antigo."
+                    .to_owned(),
+            );
         } else {
-            let g = ganchos.redesenhar_cota_avisando(documento, id);
-            for a in g.avisos {
-                avisar(&mut r, a);
-            }
-            if g.feito {
-                r.refeitas += 1;
-            } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
-                avisar(
-                    &mut r,
-                    "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho \
-                     dela ficou o antigo."
-                        .to_owned(),
-                );
-            } else {
-                avisar(
-                    &mut r,
-                    format!(
-                        "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser \
-                         gerado; o desenho dela ficou o antigo."
-                    ),
-                );
-            }
+            avisar(
+                &mut r,
+                format!(
+                    "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser \
+                     gerado; o desenho dela ficou o antigo."
+                ),
+            );
         }
     }
     r

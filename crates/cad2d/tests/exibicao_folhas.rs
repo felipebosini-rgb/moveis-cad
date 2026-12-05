@@ -2,19 +2,19 @@
 //! camada congelada só na janela, recorte por contorno, vista girada e o contorno que muda.
 //! Portado de `TTesteExibicao` do original em Pascal (base 4bdf0eb).
 //!
-//! Os testes do original que usavam a edição (`TEdicao`: alças, apagar, desfazer) ficam na
-//! parte da exibição: o ajuste da janela ao contorno é a função pura
-//! `ajustar_janelas_do_contorno`, que a edição da etapa 3 vai chamar; as alças e o desfazer da
-//! edição são da etapa 3 (ver `docs/cad2d-rastreio.md`).
+//! Os testes do original que usavam a edição (`TEdicao`: alças, apagar, desfazer) usam aqui a edição
+//! de verdade (etapa 3C): a alça do contorno (`cad2d::edicao::mover_alca`) leva o retângulo e a vista
+//! da janela no mesmo passo (`ajustar_janelas_do_contorno`), apagar o contorno devolve a janela ao
+//! retângulo e o desfazer volta tudo (ver `docs/cad2d-rastreio.md`).
 
 mod comum;
 
 use cad2d::documento::{Documento2D, Entidade2D, Folha, Forma2D, Janela, Ponto2D, Vetor3D};
-use cad2d::exibicao::janelas::desfazer_ajuste_das_janelas;
+use cad2d::edicao::{TipoAlca, apagar_entidades};
 use cad2d::exibicao::{
-    Exibicao, FormaPrimitiva, Primitiva, ajustar_janelas_do_contorno, caixa_do_contorno,
-    dentro_do_recorte, poligono_do_contorno,
+    Exibicao, FormaPrimitiva, Primitiva, caixa_do_contorno, dentro_do_recorte, poligono_do_contorno,
 };
+use comum::edicao::{Cena, igual, mover, pt, so};
 use comum::vista::*;
 use comum::*;
 
@@ -310,16 +310,23 @@ fn contorno_da(d: &Documento2D, n: i32) -> Entidade2D {
 }
 
 // Pascal: TTesteExibicao.ContornoApagadoVoltaAoRetangulo
-// Apagar o círculo que recorta a janela 5: ela volta ao retângulo (sem ponteiro solto). As
-// partes de `TEdicao` (apagar pela seleção, gravar sem o 340, desfazer byte a byte) são da
-// etapa 3; aqui a edição é feita à mão no documento.
+// Apagar o círculo que recorta a janela 5 (a edição de verdade): ela volta ao retângulo (sem
+// ponteiro solto), o arquivo gravado não leva o 340, e o desfazer devolve o círculo e o recorte
+// (o DXF de antes e o de depois do desfazer são iguais, byte a byte).
 #[test]
 fn contorno_apagado_volta_ao_retangulo() {
-    let mut d = doc("autocad-2020-cad17-r2018.dxf");
-    let id = contorno_da(&d, 5).id;
-    // O programa apaga a entidade e solta a janela dela.
-    d.folhas[0].entidades.retain(|e| e.id != id);
-    janela_n_mut(&mut d.folhas[0], 5).contorno = None;
+    let original = doc("autocad-2020-cad17-r2018.dxf");
+    let bytes_antes = gravar(&original);
+    let id = contorno_da(&original, 5).id;
+    let mut c = Cena::nova(original.clone());
+    let r = c.editar("Apagar", |d| apagar_entidades(d, &so(id)));
+    assert!(r.mudou, "{}", r.mensagem());
+    let d = c.doc().clone();
+    assert!(
+        janela_n(&d.folhas[0], 5).contorno.is_none(),
+        "a janela soltou o contorno"
+    );
+    assert!(!d.folhas[0].entidades.iter().any(|e| e.id == id));
     let x = montar_folha(&d, 0);
     let j5 = janela_n(&d.folhas[0], 5);
     let mut n = 0;
@@ -341,6 +348,22 @@ fn contorno_apagado_volta_ao_retangulo() {
         !texto_dos_avisos(&x.avisos).contains("contorno"),
         "janela solta, sem aviso: {:?}",
         x.avisos
+    );
+    // O arquivo sem o contorno: relido, a janela 5 é um retângulo.
+    let v = volta(&d).documento;
+    assert!(janela_n(&v.folhas[0], 5).contorno.is_none());
+    // Desfazer devolve o círculo e o recorte, byte a byte.
+    assert!(c.desfazer());
+    igual("contorno apagado", c.doc(), &original);
+    assert!(janela_n(&c.doc().folhas[0], 5).contorno == Some(id));
+    assert_eq!(gravar(c.doc()), bytes_antes, "DXF igual ao de antes");
+    let x = montar_folha(c.doc(), 0);
+    let j5 = janela_n(&c.doc().folhas[0], 5);
+    assert!(
+        x.primitivas
+            .iter()
+            .any(|p| da_janela(p, j5) && p.recorte.as_ref().is_some_and(|r| r.poligono.is_some())),
+        "o recorte por polígono voltou"
     );
 }
 
@@ -364,30 +387,50 @@ fn contorno_que_sumiu_da_folha_recorta_pelo_retangulo_e_avisa() {
 }
 
 // Pascal: TTesteExibicao.ContornoEditadoAcompanhaAJanela
-// Mover o centro do círculo que recorta a janela 5 (290;75 para 320;75): o retângulo da janela
-// segue o contorno (centro 320;75, 130x130), o recorte novo acompanha, o conteúdo do modelo
-// fica parado na folha (o centro da vista compensa), a escala não muda. [CONFERIR] no
-// AutoCAD. A alça e o desfazer da edição são da etapa 3: aqui o círculo é movido à mão e a
-// função `ajustar_janelas_do_contorno` faz o que a edição fazia.
+// Mover o centro do círculo que recorta a janela 5 (290;75 para 320;75) pela alça de verdade: o
+// retângulo da janela segue o contorno (centro 320;75, 130x130), o recorte novo acompanha, o
+// conteúdo do modelo fica parado na folha (o centro da vista compensa), a escala não muda, e a
+// janela entra nos `ids_afetados`. Um desfazer devolve o círculo, o retângulo e a vista de antes.
+// [CONFERIR] no AutoCAD.
 #[test]
 fn contorno_editado_acompanha_a_janela() {
-    let mut d = doc("autocad-2020-cad17-r2018.dxf");
-    let id = contorno_da(&d, 5).id;
-    let (escala, cvx, cvy, centro_antes) = {
-        let j = janela_n(&d.folhas[0], 5);
+    let original = doc("autocad-2020-cad17-r2018.dxf");
+    let id = contorno_da(&original, 5).id;
+    let (escala, cvx, cvy, centro_antes, avista_antes) = {
+        let j = janela_n(&original.folhas[0], 5);
         perto(290.0, j.centro.x, 1e-9); // centro antes
-        (j.escala(), j.centro_vista.x, j.centro_vista.y, j.centro)
+        (
+            j.escala(),
+            j.centro_vista.x,
+            j.centro_vista.y,
+            j.centro,
+            j.altura_vista,
+        )
     };
-    // O círculo anda de 290;75 para 320;75.
-    let tol = opcoes().tolerancia_mm; // mm = unidade do desenho
-    if let Some(e) = d.folhas[0].entidades.iter_mut().find(|e| e.id == id)
-        && let Forma2D::Circulo(c) = &mut e.forma
-    {
-        perto(290.0, c.centro.x, 1e-9);
-        c.centro.x = 320.0;
-    }
-    let guardadas = ajustar_janelas_do_contorno(&mut d.folhas[0].entidades, id, tol);
-    assert_eq!(guardadas.len(), 1, "uma janela ajustada");
+    let id_janela = original.folhas[0]
+        .entidades
+        .iter()
+        .find(|e| matches!(&e.forma, Forma2D::Janela(j) if j.numero == 5))
+        .map(|e| e.id)
+        .expect("janela 5");
+    let mut c = Cena::nova(original.clone());
+    // O círculo anda de 290;75 para 320;75, pela alça do centro.
+    let r = c.editar("Mover contorno", |d| {
+        match &d.folhas[0]
+            .entidades
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .forma
+        {
+            Forma2D::Circulo(c) => perto(290.0, c.centro.x, 1e-9),
+            _ => panic!("o contorno da janela 5 é um círculo"),
+        }
+        mover(d, id, TipoAlca::Mover, 0, pt(320.0, 75.0))
+    });
+    assert!(r.mudou, "{}", r.mensagem());
+    assert!(r.ids_afetados.contains(&id_janela), "a janela mudou");
+    let d = c.doc().clone();
     {
         let j5 = janela_n(&d.folhas[0], 5);
         perto(320.0, j5.centro.x, 1e-9);
@@ -429,30 +472,33 @@ fn contorno_editado_acompanha_a_janela() {
     perto(130.0, v5.largura, 1e-9);
     perto(130.0, v5.altura, 1e-9);
     assert!(v5.contorno.is_some(), "DXF com contorno");
-    // Desfazer o ajuste da janela devolve o estado de antes.
-    desfazer_ajuste_das_janelas(&mut d.folhas[0].entidades, &guardadas);
-    let j5 = janela_n(&d.folhas[0], 5);
+    // Um desfazer devolve o círculo, o retângulo e a vista de antes.
+    assert!(c.desfazer());
+    assert!(!c.historico.pode_desfazer());
+    igual("contorno editado", c.doc(), &original);
+    let j5 = janela_n(&c.doc().folhas[0], 5);
     assert_eq!(j5.centro, centro_antes, "janela volta");
     assert_eq!(j5.centro_vista.x, cvx, "vista volta");
+    assert_eq!(j5.altura_vista, avista_antes, "altura da vista volta");
 }
 
 // Pascal: TTesteExibicao.ContornoAchatadoNaoMudaAJanela
-// Revisão da etapa 13: achatar o contorno da janela 4 (cad17) até altura 0 não pode zerar a
-// altura da janela (o DXF dava 4 erros no AUDIT e a escala virava 0,038462 em vez de 0,1). A
-// janela fica como estava; o DXF grava altura maior que zero; ao reabrir o contorno a escala
-// continua 0,1 e o conteúdo fica parado na folha. O desfazer da edição é da etapa 3.
+// Revisão da etapa 13: achatar o contorno da janela 4 (cad17) até altura 0, arrastando as alças dos
+// vértices, não pode zerar a altura da janela (o DXF dava 4 erros no AUDIT e a escala virava
+// 0,038462 em vez de 0,1). A janela fica como estava; o DXF grava altura maior que zero; ao reabrir
+// o contorno a escala continua 0,1 e o conteúdo fica parado na folha. Cada arrasto é um passo do
+// desfazer, e desfazer o que achata devolve o contorno **sem** mexer na janela.
 #[test]
 fn contorno_achatado_nao_muda_a_janela() {
-    let mut d = doc("autocad-2020-cad17-r2018.dxf");
-    let id = contorno_da(&d, 4).id;
-    let tol = opcoes().tolerancia_mm;
-    let j4 = janela_n(&d.folhas[0], 4).clone();
+    let original = doc("autocad-2020-cad17-r2018.dxf");
+    let id = contorno_da(&original, 4).id;
+    let j4 = janela_n(&original.folhas[0], 4).clone();
     perto(0.1, j4.escala(), 1e-9); // escala original
-    let n_vertices = |d: &Documento2D| match &contorno_da(d, 4).forma {
-        Forma2D::Polilinha(p) => p.vertices.len(),
-        _ => 0,
+    let vertices = |d: &Documento2D| match &contorno_da(d, 4).forma {
+        Forma2D::Polilinha(p) => p.vertices.clone(),
+        _ => Vec::new(),
     };
-    assert_eq!(n_vertices(&d), 4, "quatro vértices");
+    assert_eq!(vertices(&original).len(), 4, "quatro vértices");
     let (cx, cy) = (j4.alvo.x, j4.alvo.y);
     let na_folha = |d: &Documento2D, q: (f64, f64)| {
         let j = janela_n(&d.folhas[0], 4);
@@ -462,34 +508,40 @@ fn contorno_achatado_nao_muda_a_janela() {
         )
     };
     let m = [(cx, cy), (cx + 100.0, cy + 37.0), (cx - 250.0, cy + 11.0)];
-    let folha_antes: Vec<(f64, f64)> = m.iter().map(|q| na_folha(&d, *q)).collect();
-    let y_de = |d: &Documento2D, i: usize| match &contorno_da(d, 4).forma {
-        Forma2D::Polilinha(p) => p.vertices[i].y,
-        _ => f64::NAN,
+    let folha_antes: Vec<(f64, f64)> = m.iter().map(|q| na_folha(&original, *q)).collect();
+    let v0 = vertices(&original);
+    let (y0, y2, y3) = (v0[0].y, v0[2].y, v0[3].y);
+    let mut c = Cena::nova(original.clone());
+    // Arrastar a alça do vértice `i` para a altura `y` (o x fica).
+    let arrastar = |c: &mut Cena, i: usize, y: f64| {
+        let v = vertices(c.doc())[i];
+        let r = c.editar("Arrastar vértice", |d| {
+            mover(d, id, TipoAlca::Vertice, i, pt(v.x, y))
+        });
+        // O vértice 1 já está na altura do 0: soltar a alça onde ela está não muda nada (e não
+        // empilha passo).
+        assert_eq!(
+            r.mudou,
+            (v.y - y).abs() > 1e-9,
+            "vértice {i}: {}",
+            r.mensagem()
+        );
     };
-    let (y0, y2, y3) = (y_de(&d, 0), y_de(&d, 2), y_de(&d, 3));
-    // Equivalente de mover a alça do vértice: muda o y e a janela acompanha.
-    let mover = |d: &mut Documento2D, i: usize, y: f64| {
-        if let Some(e) = d.folhas[0].entidades.iter_mut().find(|e| e.id == id)
-            && let Forma2D::Polilinha(p) = &mut e.forma
-        {
-            p.vertices[i].y = y;
-        }
-        ajustar_janelas_do_contorno(&mut d.folhas[0].entidades, id, tol);
-    };
-    // O contorno da janela 4 tem um arco (a caixa dele inclui a barriga). Os dois primeiros
-    // passos já mudam a caixa e a janela os acompanha; o estado de antes do passo que achata é
-    // o que tem de ficar.
+    // O contorno da janela 4 tem um arco (a caixa dele inclui a barriga). Os dois primeiros passos
+    // já mudam a caixa e a janela os acompanha; o estado de antes do passo que achata é o que tem
+    // de ficar.
     for i in 1..=2 {
-        mover(&mut d, i, y0);
+        arrastar(&mut c, i, y0);
     }
-    let antes = janela_n(&d.folhas[0], 4).clone();
+    let antes = janela_n(&c.doc().folhas[0], 4).clone();
     assert!(antes.altura > 1.0, "ainda tem altura antes do último passo");
     perto(0.1, antes.escala(), 1e-9); // escala 0,1 antes do último passo
+    let documento_antes = c.doc().clone();
     // O último passo leva o vértice 3 para a altura do 0: o contorno fica com altura 0.
-    mover(&mut d, 3, y0);
+    arrastar(&mut c, 3, y0);
+    let d = c.doc().clone();
     let achatado = (1..4)
-        .map(|i| (y_de(&d, i) - y0).abs())
+        .map(|i| (vertices(&d)[i].y - y0).abs())
         .fold(0.0_f64, f64::max);
     perto(0.0, achatado, 1e-12); // contorno achatado
     let j = janela_n(&d.folhas[0], 4);
@@ -509,10 +561,15 @@ fn contorno_achatado_nao_muda_a_janela() {
     let v = volta(&d).documento;
     perto(antes.altura, janela_n(&v.folhas[0], 4).altura, 1e-9);
     perto(0.1, janela_n(&v.folhas[0], 4).escala(), 1e-9);
+    // Desfazer o passo que achata devolve só o vértice: a janela é a mesma.
+    assert!(c.desfazer());
+    igual("sem o passo que achata", c.doc(), &documento_antes);
+    arrastar(&mut c, 3, y0);
     // Reabre o contorno: volta à altura de antes; a escala continua a original e o conteúdo
     // fica parado.
-    mover(&mut d, 3, y3);
-    mover(&mut d, 2, y2);
+    arrastar(&mut c, 3, y3);
+    arrastar(&mut c, 2, y2);
+    let d = c.doc();
     let j = janela_n(&d.folhas[0], 4);
     perto(0.1, j.escala(), 1e-9); // reaberto: escala 0,1
     perto(antes.altura, j.altura, 1e-9); // reaberto: altura
@@ -520,11 +577,19 @@ fn contorno_achatado_nao_muda_a_janela() {
         .iter()
         .zip(&folha_antes)
         .map(|(q, a)| {
-            let b = na_folha(&d, *q);
+            let b = na_folha(d, *q);
             (b.0 - a.0).hypot(b.1 - a.1)
         })
         .fold(0.0_f64, f64::max);
     perto(0.0, desvio, 1e-9); // conteúdo parado na folha
+    // Ficam quatro passos (o vértice 1 não andou; o que achata foi desfeito e refeito); desfazer
+    // todos volta ao arquivo de antes.
+    let mut passos = 0;
+    while c.desfazer() {
+        passos += 1;
+    }
+    assert_eq!(passos, 4, "vértice 2, o que achata, e os dois que reabrem");
+    igual("tudo desfeito", c.doc(), &original);
 }
 
 // Pascal: TTesteExibicao.ContornoComExtrusaoNaoRecorta

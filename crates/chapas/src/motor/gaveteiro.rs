@@ -23,7 +23,7 @@
 
 use modelo::{Chave, Id, ItemFerragem, Medida, Papel, RegraFuracao, Sobreposicao, Tamanho};
 
-use crate::geometria::{Aabb, Eixo};
+use crate::geometria::Eixo;
 use crate::medidas::{arredondar, dividir, mm};
 use crate::motor::chaves::indice;
 use crate::motor::construcao::{Construcao, Fita};
@@ -69,7 +69,7 @@ impl Construcao<'_> {
                 Some(chave0),
                 format!(
                     "as frentes do gaveteiro sairiam com medida zero ou negativa ({} × {}): o \
-                     vão é estreito demais para as folgas; não foram geradas",
+                     vão é estreito ou baixo demais para as folgas; não foram geradas",
                     cf.x.1 - cf.x.0,
                     cf.z.1 - cf.z.0
                 ),
@@ -143,7 +143,7 @@ impl Construcao<'_> {
             let ok = self.nova_peca(
                 chave.clone(),
                 r.caixa.material_frente,
-                Aabb::de_faixas_exatas(cf.x, cf.y, fz),
+                (cf.x, cf.y, fz),
                 ori::FRENTE,
                 Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
                 Eixo::Z,
@@ -188,13 +188,18 @@ impl Construcao<'_> {
         );
         let z0 = (frente_z.0 + recuo_baixo).max(g.z.0 + folga_vao);
         let z1 = (frente_z.1 - recuo_cima).min(g.z.1 - folga_vao);
-        if z1 - z0 < altura_minima {
+        // Antes de gerar qualquer peça: com `altura_minima` zero, ou menor que o fundo, a
+        // altura que sobra podia só caber o fundo, que sairia sozinho (as laterais, a
+        // contrafrente e a traseira, com altura zero ou negativa, seriam recusadas).
+        if z1 - z0 < altura_minima || z1 - z0 <= ef {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
                 Some(Chave::nova(no, Papel::FrenteGaveta, indice(i))),
                 format!(
-                    "a frente é baixa demais para a caixa da gaveta (sobram {}; mínimo {})",
+                    "a frente é baixa demais para a caixa da gaveta (sobram {}; precisa de mais \
+                     que {}, a espessura do fundo, e de no mínimo {})",
                     z1 - z0,
+                    ef,
                     altura_minima
                 ),
             );
@@ -216,7 +221,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::FundoGaveta, indice(i)),
             r.caixa.material_fundo,
-            Aabb::de_faixas_exatas(x, y, (z0, z0 + ef)),
+            (x, y, (z0, z0 + ef)),
             ori::DEITADA,
             Fita::Nenhuma,
             Eixo::X,
@@ -227,7 +232,7 @@ impl Construcao<'_> {
         let ok_e = self.nova_peca(
             le.clone(),
             mat,
-            Aabb::de_faixas_exatas((x.0, x.0 + e), y, zl),
+            ((x.0, x.0 + e), y, zl),
             ori::LATERAL_GAVETA_ESQUERDA,
             fita,
             Eixo::Y,
@@ -235,7 +240,7 @@ impl Construcao<'_> {
         let ok_d = self.nova_peca(
             ld.clone(),
             mat,
-            Aabb::de_faixas_exatas((x.1 - e, x.1), y, zl),
+            ((x.1 - e, x.1), y, zl),
             ori::LATERAL_GAVETA_DIREITA,
             fita,
             Eixo::Y,
@@ -244,7 +249,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::ContrafrenteGaveta, indice(i)),
             mat,
-            Aabb::de_faixas_exatas(entre, (y.0, y.0 + e), zl),
+            (entre, (y.0, y.0 + e), zl),
             ori::PAINEL_FRONTAL,
             fita,
             Eixo::X,
@@ -252,7 +257,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::TraseiraGaveta, indice(i)),
             mat,
-            Aabb::de_faixas_exatas(entre, (y.1 - e, y.1), zl),
+            (entre, (y.1 - e, y.1), zl),
             ori::PAINEL_FRONTAL,
             fita,
             Eixo::X,

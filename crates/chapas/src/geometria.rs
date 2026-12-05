@@ -167,6 +167,10 @@ impl Orientacao {
     }
 }
 
+/// Faixas `(min, max)` em X, Y e Z, exatamente como o motor as calculou (sem pôr em ordem).
+/// Faixa invertida (`min > max`) tem extensão negativa e é recusada por `Construcao::nova_peca`.
+pub(crate) type Faixas = ((Medida, Medida), (Medida, Medida), (Medida, Medida));
+
 /// Caixa alinhada aos eixos do móvel, em medidas inteiras.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Aabb {
@@ -179,25 +183,6 @@ impl Aabb {
     pub fn de_faixas(x: (Medida, Medida), y: (Medida, Medida), z: (Medida, Medida)) -> Self {
         let ord = |(a, b): (Medida, Medida)| if a <= b { (a, b) } else { (b, a) };
         let (x, y, z) = (ord(x), ord(y), ord(z));
-        Aabb {
-            min: [x.0, y.0, z.0],
-            max: [x.1, y.1, z.1],
-        }
-    }
-
-    /// Caixa pelas faixas em X, Y e Z **sem ordenar**: faixa invertida (`min > max`) fica
-    /// invertida, com extensão negativa.
-    ///
-    /// É o construtor do motor de geração: toda peça passa por `Construcao::nova_peca`, que
-    /// recusa extensão menor ou igual a zero com `MedidaImpossivel`. Com [`Aabb::de_faixas`]
-    /// a faixa invertida (vão menor que as folgas, por exemplo) viraria uma peça válida
-    /// em outro lugar e a trava nunca dispararia; foi assim que uma lateral de gaveta
-    /// atravessou uma frente. Fora do motor (verificação, testes) use `de_faixas`.
-    pub(crate) fn de_faixas_exatas(
-        x: (Medida, Medida),
-        y: (Medida, Medida),
-        z: (Medida, Medida),
-    ) -> Self {
         Aabb {
             min: [x.0, y.0, z.0],
             max: [x.1, y.1, z.1],

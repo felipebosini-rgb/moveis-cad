@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use crate::catalogo::{Catalogo, dados_chapa};
-use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Orientacao};
+use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
@@ -191,17 +191,27 @@ impl<'a> Construcao<'a> {
         }
     }
 
-    /// Cria a peça que ocupa `caixa` com a orientação dada. Medida zero ou negativa vira
-    /// pendência e a peça não é gerada (devolve `false`).
+    /// Cria a peça que ocupa as faixas `(x, y, z)` com a orientação dada. Medida zero ou
+    /// negativa vira pendência e a peça não é gerada (devolve `false`).
+    ///
+    /// Recebe as faixas, e não um `Aabb`, de propósito: a caixa é montada aqui dentro **sem
+    /// pôr as faixas em ordem**. Uma faixa invertida (vão menor que as folgas, por exemplo)
+    /// fica com extensão negativa e é recusada; com `Aabb::de_faixas`, que ordena, ela
+    /// viraria uma peça válida em outro lugar e a trava nunca dispararia (foi assim que uma
+    /// lateral de gaveta atravessou uma frente).
     pub(crate) fn nova_peca(
         &mut self,
         chave: Chave,
         material: Id<Material>,
-        caixa: Aabb,
+        (x, y, z): Faixas,
         orientacao: Orientacao,
         fita: Fita,
         eixo_veio: Eixo,
     ) -> bool {
+        let caixa = Aabb {
+            min: [x.0, y.0, z.0],
+            max: [x.1, y.1, z.1],
+        };
         if Eixo::TODOS
             .iter()
             .any(|e| caixa.extensao(*e) <= Medida::ZERO)
@@ -398,7 +408,7 @@ mod testes {
         let ok = c.nova_peca(
             chave.clone(),
             chapa,
-            Aabb::de_faixas_exatas(x, y, z),
+            (x, y, z),
             ori::FRENTE,
             Fita::Nenhuma,
             Eixo::Z,
@@ -407,15 +417,5 @@ mod testes {
         assert!(c.pecas.is_empty());
         assert_eq!(c.pendencias.len(), 1);
         assert_eq!(c.pendencias[0].codigo, CodigoPendencia::MedidaImpossivel);
-
-        // `de_faixas` poria a faixa em ordem e a peça sairia, em silêncio, em outro lugar.
-        assert!(c.nova_peca(
-            chave,
-            chapa,
-            Aabb::de_faixas(x, y, z),
-            ori::FRENTE,
-            Fita::Nenhuma,
-            Eixo::Z,
-        ));
     }
 }

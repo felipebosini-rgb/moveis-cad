@@ -19,7 +19,7 @@
 
 use modelo::{Chave, Frente, LadoPorta, Medida, Papel, Sobreposicao, Tamanho, TipoFrente};
 
-use crate::geometria::{Aabb, Eixo};
+use crate::geometria::{Eixo, Faixas};
 use crate::medidas::{arredondar, dividir, meio, metade, mm};
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::{AlvoPuxador, Intencao, LadoDobradica};
@@ -36,8 +36,8 @@ pub(crate) struct CaixaFrente {
 }
 
 impl CaixaFrente {
-    pub(crate) fn aabb(&self) -> Aabb {
-        Aabb::de_faixas_exatas(self.x, self.y, self.z)
+    pub(crate) fn faixas(&self) -> Faixas {
+        (self.x, self.y, self.z)
     }
 }
 
@@ -141,7 +141,7 @@ impl Construcao<'_> {
                     Some(chave_frente),
                     format!(
                         "a frente sairia com medida zero ou negativa ({} × {}): o vão é estreito \
-                         demais para as folgas; não foi gerada",
+                         ou baixo demais para as folgas; não foi gerada",
                         cf.x.1 - cf.x.0,
                         cf.z.1 - cf.z.0
                     ),
@@ -155,7 +155,7 @@ impl Construcao<'_> {
                     self.nova_peca(
                         Chave::nova(f.no, Papel::FrenteFixa, 0),
                         r.caixa.material_frente,
-                        cf.aabb(),
+                        cf.faixas(),
                         ori::FRENTE,
                         Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
                         Eixo::Z,
@@ -217,7 +217,7 @@ impl Construcao<'_> {
         let ok = self.nova_peca(
             chave.clone(),
             r.caixa.material_frente,
-            cf.aabb(),
+            cf.faixas(),
             ori::FRENTE,
             Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
             Eixo::Z,

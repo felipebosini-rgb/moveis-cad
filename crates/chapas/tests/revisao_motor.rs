@@ -1155,16 +1155,33 @@ fn gaveteiro_em_vao_estreito_com_frente_embutida_e_pendencia() {
     };
     let ger = gerar_simples(&r, &[]);
 
-    // Pendência MedidaImpossivel na chave da frente da gaveta.
+    // Exatamente uma pendência MedidaImpossivel na chave da frente da gaveta, e é a da
+    // conferência do gaveteiro (não a da frente fora do lugar, nem a da caixa).
     let chave = Chave::nova(no_gaveteiro, Papel::FrenteGaveta, 0);
+    let da_chave: Vec<_> = ger
+        .pendencias
+        .iter()
+        .filter(|p| {
+            p.codigo == CodigoPendencia::MedidaImpossivel
+                && p.alvo == Some(Alvo::Chapa(chave.clone()))
+        })
+        .collect();
+    assert_eq!(da_chave.len(), 1, "{:?}", ger.pendencias);
     assert!(
-        ger.pendencias
-            .iter()
-            .any(|p| p.codigo == CodigoPendencia::MedidaImpossivel
-                && p.alvo == Some(Alvo::Chapa(chave.clone()))),
-        "{:?}",
-        ger.pendencias
+        da_chave[0].mensagem.contains("frentes do gaveteiro"),
+        "{}",
+        da_chave[0].mensagem
     );
+
+    // No projeto, a peça que não saiu vira erro `CH026` e o móvel não exporta.
+    let mut p = projeto_com(Some(r.clone()));
+    recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS)).expect("recalcula");
+    let achados = verificar(&p);
+    let ch026 = achados
+        .iter()
+        .find(|a| a.codigo == Codigo::ReceitaNaoGerada)
+        .unwrap_or_else(|| panic!("sem CH026: {achados:?}"));
+    assert_eq!(ch026.nivel, Nivel::Erro);
 
     // Nada do gaveteiro: nem frente, nem caixa, nem corrediça, nem puxador.
     let papeis_de_gaveta = [

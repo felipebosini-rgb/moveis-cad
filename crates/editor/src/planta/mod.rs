@@ -9,6 +9,7 @@
 //! |---|---|
 //! | [`visao`] | centro, zoom (unidades do desenho por pixel), ajustar à janela, zoom no cursor, deslocar, tela ↔ desenho com o eixo Y para cima |
 //! | [`vista`] | o seletor: desenho livre **ou** vista gerada (planta, elevação, corte, detalhe), com cache |
+//! | [`desenho2d`] | do [`Quadro`] às primitivas do renderizador 2D do `vista3d` (cores no papel, espessura em pixels, camadas estáticas por geração e dinâmicas por quadro) |
 //! | [`quadro`] | o que se desenha, por valor: as primitivas do `cad2d::exibicao` e as camadas de retorno visual |
 //! | [`verbos`] | a tabela de apelidos (AutoCAD, português, inglês) e a análise da linha digitada |
 //! | [`linha`] | a linha de comando como dados: mensagens, histórico, números, opções |
@@ -40,6 +41,7 @@
 //! - **Arrastar uma alça** aplica **uma vez**, ao soltar (um passo de desfazer); a prévia durante
 //!   o arrasto é o esboço do `cad2d`, que não toca no documento. Não é preciso grupo do histórico.
 
+pub mod desenho2d;
 pub mod ferramentas;
 pub mod linha;
 pub mod maquina;

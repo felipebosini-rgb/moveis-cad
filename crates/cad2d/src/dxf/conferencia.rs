@@ -5,8 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use modelo::Id;
-
 use super::Avisos;
 use super::grupos::{
     MotivoGrupo, TIPOS_GUARDADOS, ajuste_de_cota_valido, descrever, grupo_valido,
@@ -14,7 +12,7 @@ use super::grupos::{
 };
 use crate::documento::{
     Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, GrupoDxf,
-    Janela, TipoCota, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
+    Janela, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
 };
 
 /// Uma lista de entidades do documento.
@@ -277,45 +275,8 @@ impl Conferencia<'_> {
     /// Cota mudada pela API do documento: o bloco `*D` é refeito antes de gravar. Cota lida e
     /// não mudada não é tocada (a ida e volta continua igual byte a byte).
     fn atualizar_cotas(&mut self, d: &mut Documento2D) {
-        let mut fila: Vec<(Id<Entidade2D>, TipoCota, String)> = Vec::new();
-        let mut juntar = |lista: &[Entidade2D]| {
-            for e in lista {
-                if let Forma2D::Cota(c) = &e.forma
-                    && c.desatualizada
-                {
-                    fila.push((e.id, c.tipo, c.nome_bloco.clone()));
-                }
-            }
-        };
-        juntar(&d.modelo);
-        for f in &d.folhas {
-            juntar(&f.entidades);
-        }
-        for b in &d.blocos {
-            juntar(&b.entidades);
-        }
-        for (id, tipo, bloco) in fila {
-            if let Some(c) = achar_cota(d, id) {
-                c.desatualizada = false;
-            }
-            if !self.ganchos.redesenha_cotas() {
-                self.avisos.avisar(
-                    "Cota mudou e não foi redesenhada: o programa está sem a rotina de redesenho \
-                     (etapa 2 do CAD 2D); o desenho dela ficou o antigo.",
-                );
-            } else if self.ganchos.redesenhar_cota(d, id) {
-                // refeita
-            } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
-                self.avisos.avisar(
-                    "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho dela \
-                     ficou o antigo.",
-                );
-            } else {
-                self.avisos.avisar(format!(
-                    "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser gerado; \
-                     o desenho dela ficou o antigo."
-                ));
-            }
+        for a in crate::documento::atualizar_cotas(d, self.ganchos).avisos {
+            self.avisos.avisar(a);
         }
     }
 
@@ -648,20 +609,6 @@ impl Conferencia<'_> {
             }
         }
     }
-}
-
-fn achar_cota(d: &mut Documento2D, id: Id<Entidade2D>) -> Option<&mut crate::documento::Cota> {
-    let listas = std::iter::once(&mut d.modelo)
-        .chain(d.folhas.iter_mut().map(|f| &mut f.entidades))
-        .chain(d.blocos.iter_mut().map(|b| &mut b.entidades));
-    for lista in listas {
-        if let Some(e) = lista.iter_mut().find(|e| e.id == id)
-            && let Forma2D::Cota(c) = &mut e.forma
-        {
-            return Some(c);
-        }
-    }
-    None
 }
 
 /// Lista de folhas a gravar. Sem folha, cria a `Layout1` vazia. Folha com entidades e sem a

@@ -2,6 +2,8 @@
 //! construtores dos documentos de exemplo.
 #![allow(dead_code)]
 
+pub mod cotas;
+
 use std::path::PathBuf;
 
 use cad2d::documento::{

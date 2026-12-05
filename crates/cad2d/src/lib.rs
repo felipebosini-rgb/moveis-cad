@@ -5,18 +5,24 @@
 //!   limites, ligações de cota, texto simples do MTEXT e os ganchos das etapas seguintes.
 //! - [`dxf`]: leitura (R12 a R2018) e gravação (R2000) de DXF em texto, sobre bytes.
 //! - [`auditoria`]: `auditar` (só olha) e `consertar` (referências que não fecham).
+//! - [`fonte`]: a fonte do texto (Liberation Sans embutida): avanço, caixa e contorno das letras.
+//! - [`setas`]: os 19 blocos de seta do AutoCAD e os nomes das setas.
+//! - [`cotas`]: cotas lineares e alinhadas (número, posição do texto, setas, bloco `*D`) e os
+//!   ganchos reais ([`GanchosCotas`]) que `gravar_dxf_com` usa para redesenhar.
 //!
 //! O pacote não usa o sistema de arquivos além dos utilitários de caminho de [`dxf`], e compila
 //! para `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 
 pub mod auditoria;
+pub mod cotas;
 pub mod documento;
 pub mod dxf;
 pub mod fonte;
 pub mod setas;
 
+pub use cotas::{GanchosCotas, gravar_dxf_com_cotas};
 pub use dxf::{
     ErroDxf, Gravacao, Leitura, OpcoesLeitura, Sobrescrever, gravar_dxf, gravar_dxf_arquivo,
-    gravar_dxf_com, ler_dxf, ler_dxf_com,
+    gravar_dxf_arquivo_com, gravar_dxf_com, ler_dxf, ler_dxf_com,
 };

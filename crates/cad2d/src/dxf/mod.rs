@@ -34,6 +34,8 @@ use std::path::Path;
 
 use modelo::Documento2D;
 
+use crate::documento::{Ganchos, GanchosPadrao};
+
 pub use gravacao::{gravar_dxf, gravar_dxf_com};
 pub use leitura::{ler_dxf, ler_dxf_com};
 pub use texto::{cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi};
@@ -196,12 +198,23 @@ pub fn gravar_dxf_arquivo(
     caminho: &Path,
     sobrescrever: Sobrescrever,
 ) -> Result<Vec<String>, ErroDxf> {
+    gravar_dxf_arquivo_com(documento, caminho, sobrescrever, &GanchosPadrao)
+}
+
+/// [`gravar_dxf_arquivo`] com os ganchos dados (ver [`Ganchos`]; os das cotas são
+/// [`GanchosCotas`](crate::cotas::GanchosCotas)).
+pub fn gravar_dxf_arquivo_com(
+    documento: &Documento2D,
+    caminho: &Path,
+    sobrescrever: Sobrescrever,
+    ganchos: &dyn Ganchos,
+) -> Result<Vec<String>, ErroDxf> {
     if sobrescrever == Sobrescrever::Nao && caminho.exists() {
         return Err(ErroDxf::ArquivoExiste {
             caminho: caminho.display().to_string(),
         });
     }
-    let gravacao = gravar_dxf(documento)?;
+    let gravacao = gravar_dxf_com(documento, ganchos)?;
     let (temporario, mut arquivo) =
         criar_temporario(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
     let resultado = (|| {

@@ -41,6 +41,7 @@ export global Exportacao {
     in property <[LinhaExportacao]> linhas: [];
     in property <string> resumo: "Escolha o perfil e confira o projeto.";
     in property <string> situacao;
+    in property <string> data;
     in property <bool> pode-exportar: false;
     in property <string> resultado;
     // Editor de perfil.
@@ -397,6 +398,11 @@ export component TelaExportacao inherits Dialogo {
         font-weight: 500;
         color: Paleta.texto;
         wrap: word-wrap;
+    }
+    if Exportacao.data != "": Text {
+        text: "Data da exportação: " + Exportacao.data;
+        font-size: 12px;
+        color: Paleta.texto;
     }
     if Exportacao.situacao != "": Text {
         text: Exportacao.situacao;

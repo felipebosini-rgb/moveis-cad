@@ -66,6 +66,12 @@ pub fn data_de_hoje() -> String {
     data_aaaa_mm_dd(DataHora::de_system_time(SystemTime::now()))
 }
 
+/// A data que vai para o resumo e para o nome da pasta: `AAAA-MM-DD (UTC)`. O "(UTC)" avisa que
+/// no Brasil (UTC-3) a data vira às 21h; o pacote `fabricacao` escreve o texto como veio.
+pub fn data_da_exportacao() -> String {
+    format!("{} (UTC)", data_de_hoje())
+}
+
 /// 0 erro, 1 aviso, 2 informação (o que a tela espera em `nivel`).
 pub fn nivel_da_tela(n: Nivel) -> i32 {
     match n {
@@ -105,8 +111,9 @@ pub fn texto_de_mm(m: Medida) -> String {
     format!("{}", m.mm()).replace('.', ",")
 }
 
-/// Lê a lista de brocas "5; 8; 15; 35" (também aceita vírgula entre números só se não houver
-/// ponto e vírgula, e decimal com vírgula ou ponto). Lista vazia = qualquer diâmetro.
+/// Lê a lista de brocas "5; 8; 15; 35". Com `;` o separador é o `;`; sem `;` é o espaço. A
+/// vírgula **nunca** separa: é o decimal ("5,8" é uma broca de 5,8 mm; "5,8,15" é erro).
+/// Lista vazia = qualquer diâmetro.
 pub fn interpretar_brocas(texto: &str) -> Result<Vec<Medida>, String> {
     let separador = if texto.contains(';') { ';' } else { ' ' };
     let mut brocas = Vec::new();
@@ -122,6 +129,23 @@ pub fn interpretar_brocas(texto: &str) -> Result<Vec<Medida>, String> {
         brocas.push(m);
     }
     Ok(brocas)
+}
+
+/// Como a lista foi lida, para a tela mostrar: "2 brocas: 5 mm e 8 mm" / "qualquer diâmetro".
+pub fn descricao_das_brocas(brocas: &[Medida]) -> String {
+    match brocas {
+        [] => "nenhuma broca na lista: vale qualquer diâmetro".to_owned(),
+        [b] => format!("1 broca: {} mm", texto_de_mm(*b)),
+        _ => format!(
+            "{} brocas: {} mm",
+            brocas.len(),
+            brocas
+                .iter()
+                .map(|b| texto_de_mm(*b))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        ),
+    }
 }
 
 /// As brocas como "5; 8; 15; 35".
@@ -524,6 +548,7 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
     }
     g.set_situacao(situacao.into());
     g.set_resultado(t.resultado.as_str().into());
+    g.set_data(data_da_exportacao().into());
 }
 
 /// Carrega os campos do editor com o perfil atual.
@@ -656,7 +681,7 @@ pub fn ligar(ctx: &Ctx) {
                 ctx2.ocupado.set(false);
                 if let Some(destino) = destino {
                     agir(&ctx2, &tela2, |_, t, e| {
-                        t.exportar(e.projeto.sessao.projeto(), &destino, &data_de_hoje());
+                        t.exportar(e.projeto.sessao.projeto(), &destino, &data_da_exportacao());
                     });
                 }
             });
@@ -715,7 +740,11 @@ pub fn ligar(ctx: &Ctx) {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_salvar_perfil(move |edicao| {
             agir(&ctx, &tela, |app, t, _| match t.salvar_edicao(&edicao) {
-                Ok(None) => carregar_edicao(app, t, Some(("Perfil salvo.".to_owned(), false))),
+                Ok(None) => {
+                    let lidas = descricao_das_brocas(&t.sessao.perfil().usinagem.brocas);
+                    let msg = format!("Perfil salvo. Brocas lidas: {lidas}.");
+                    carregar_edicao(app, t, Some((msg, false)));
+                }
                 Ok(Some(aviso)) => carregar_edicao(app, t, Some((aviso, true))),
                 Err(erros) => {
                     let g = app.global::<Exportacao>();
@@ -783,6 +812,35 @@ mod testes {
         let hoje = data_de_hoje();
         assert_eq!(hoje.len(), 10);
         assert_eq!(&hoje[4..5], "-");
+        assert_eq!(data_da_exportacao(), format!("{hoje} (UTC)"));
+    }
+
+    #[test]
+    fn virgula_e_decimal_e_a_tela_descreve_como_leu() {
+        let b = interpretar_brocas("5,8").expect("lê");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].mm(), 5.8);
+        assert_eq!(descricao_das_brocas(&b), "1 broca: 5,8 mm");
+        assert!(interpretar_brocas("5,8,15").is_err());
+        let b = interpretar_brocas("5; 8").expect("lê");
+        assert_eq!(descricao_das_brocas(&b), "2 brocas: 5 / 8 mm");
+        assert!(descricao_das_brocas(&[]).contains("qualquer diâmetro"));
+    }
+
+    #[test]
+    fn troca_de_projeto_descarta_a_conferencia_e_a_ciencia() {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let p = editor::exemplo::projeto_de_exemplo();
+        t.projeto_trocou(0);
+        t.verificar(&p);
+        t.ciente_todos();
+        assert!(!t.linhas().is_empty());
+        t.projeto_trocou(0);
+        assert!(!t.linhas().is_empty(), "mesmo projeto: mantém");
+        t.projeto_trocou(1);
+        assert!(t.linhas().is_empty());
+        assert!(!t.situacao(&p).0);
+        assert!(t.situacao(&p).1.contains("confira"));
     }
 
     #[test]
@@ -868,6 +926,7 @@ mod testes {
                 .is_err()
         );
         assert!(t.remover().is_err(), "fábrica não sai");
+        assert!(t.renomear("Outro nome").is_err(), "fábrica não é renomeada");
         assert_eq!(t.duplicar("Minha serraria"), Ok(None));
         assert_eq!(t.nome_do_perfil(), "Minha serraria");
         let mut e = edicao_do_perfil(t.sessao.perfil());
@@ -896,22 +955,24 @@ mod testes {
     #[test]
     fn sem_verificar_nao_exporta_e_o_resumo_pede_a_conferencia() {
         let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
-        let (pode, texto) = t.situacao();
+        let p = editor::exemplo::projeto_de_exemplo();
+        let (pode, texto) = t.situacao(&p);
         assert!(!pode);
         assert!(texto.contains("confira"));
-        assert!(t.resumo().contains("Verificar"));
+        assert!(t.resumo(&p).contains("Verificar"));
     }
 
     #[test]
     fn verifica_o_projeto_de_exemplo_e_conta() {
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
-        t.verificar(&editor::exemplo::projeto_de_exemplo());
-        let resumo = t.resumo();
+        let p = editor::exemplo::projeto_de_exemplo();
+        t.verificar(&p);
+        let resumo = t.resumo(&p);
         assert!(
             resumo.contains("erro") && resumo.contains("aviso"),
             "{resumo}"
         );
         t.ciente_todos();
-        assert!(!t.resumo().contains("sem ciência"));
+        assert!(!t.resumo(&p).contains("sem ciência"));
     }
 }

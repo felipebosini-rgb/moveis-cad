@@ -189,6 +189,9 @@ fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String
             ErroExportacao::Cancelada => "Exportação interrompida.".to_string(),
             outro => outro.to_string(),
         })?;
+    // Os recursos de GPU do `Renderizador` (dezenas a centenas de MiB a 4K) saem agora, antes de
+    // codificar e gravar os PNG: numa placa integrada a memória é a mesma do processo.
+    drop(r);
     if t.parar.load(Ordering::Relaxed) {
         return Err("Exportação interrompida.".to_string());
     }

@@ -94,6 +94,17 @@ pub struct PassesBrutosDoBloco {
 }
 
 impl RenderRealista {
+    /// Solta os alvos de tela (HDR, acúmulo, profundidade e GTAO). O próximo quadro os recria. Os
+    /// passes não precisam deles (ver [`desenhar_passes`](Self::desenhar_passes)).
+    pub fn soltar_alvos_de_tela(&mut self) {
+        self.alvos = None;
+    }
+
+    /// Solta os alvos dos passes para a IA.
+    pub fn soltar_alvos_dos_passes(&mut self) {
+        self.alvos_passes = None;
+    }
+
     /// Bytes de GPU dos alvos dos passes (zero se ainda não foram criados).
     pub fn memoria_dos_passes(&self) -> u64 {
         self.alvos_passes.as_ref().map_or(0, AlvosPasses::bytes)
@@ -189,14 +200,28 @@ impl RenderRealista {
         if self.pipeline_passes.is_none() {
             self.pipeline_passes = Some(self.criar_pipeline_dos_passes());
         }
-        let (Some(alvos), Some(pipeline), Some(ao)) = (
-            self.alvos_passes.as_ref(),
-            self.pipeline_passes.as_ref(),
-            self.alvos.as_ref(),
-        ) else {
+        let (Some(alvos), Some(pipeline)) =
+            (self.alvos_passes.as_ref(), self.pipeline_passes.as_ref())
+        else {
             return Err("alvos dos passes indisponíveis".to_string());
         };
-        let v_ao = ao.ao_a.create_view(&wgpu::TextureViewDescriptor::default());
+        // Os passes não leem o GTAO: o grupo de cena recebe um de 1 x 1 (a 4K, o de tela já pode ter
+        // sido solto).
+        let ao_vazio = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("realista ao dos passes (vazio)"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMATO_AO,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let v_ao = ao_vazio.create_view(&wgpu::TextureViewDescriptor::default());
         let grupo = self
             .criar_grupo_cena(&v_ao, &self.vista_espelho_vazio, &self.luzes.vistas(0))
             .ok_or("sem céu ou sombras: desenhe um quadro antes dos passes")?;

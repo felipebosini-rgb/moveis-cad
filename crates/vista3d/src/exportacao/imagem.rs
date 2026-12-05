@@ -206,6 +206,24 @@ impl Renderizador {
         &mut self,
         camera: &CameraVista,
         pedido: &PedidoExportacao<'_>,
+        progresso: Option<&mut dyn FnMut(usize, usize) -> bool>,
+    ) -> Result<ImagemExportada, ErroExportacao> {
+        // Erros do wgpu (falta de memória, validação) viram `Err`, não pânico; e, com sucesso ou
+        // não, os alvos dos passes não ficam retidos.
+        let (resultado, erro_de_gpu) =
+            self.capturar_erros_de_gpu(|r| r.exportar_sem_escopo(camera, pedido, progresso));
+        self.soltar_alvos_dos_passes();
+        match erro_de_gpu {
+            Some((true, texto)) => Err(ErroExportacao::MemoriaInsuficiente(texto)),
+            Some((false, texto)) => Err(ErroExportacao::Gpu(texto)),
+            None => resultado,
+        }
+    }
+
+    fn exportar_sem_escopo(
+        &mut self,
+        camera: &CameraVista,
+        pedido: &PedidoExportacao<'_>,
         mut progresso: Option<&mut dyn FnMut(usize, usize) -> bool>,
     ) -> Result<ImagemExportada, ErroExportacao> {
         let (largura, altura) = validar_tamanho(pedido.largura, pedido.altura)?;
@@ -315,18 +333,31 @@ impl Renderizador {
         if let Some(b) = brutos {
             let conteudo = bloco.conteudo;
             let mut cancelada = false;
-            self.desenhar_passes_do_ultimo_quadro(camera, pedido.opcoes, regiao, &mut |y, p| {
-                // A faixa é um retângulo de largura inteira do conteúdo, `p.altura` linhas.
-                let r = super::blocos::Retangulo {
-                    x: conteudo.x,
-                    y: conteudo.y + y,
-                    largura: conteudo.largura,
-                    altura: p.altura,
-                };
-                b.guardar(&p, &r, largura);
-                cancelada = continuar(progresso, indice, total).is_err();
-                !cancelada
-            })
+            // Imagem de um bloco só: os alvos de tela (285 MiB a 4K) não servem mais aos passes e
+            // saem da memória antes de os alvos dos passes (158 MiB) existirem. Em blocos o
+            // próximo bloco precisa deles.
+            if inteira {
+                self.soltar_alvos_de_tela();
+            }
+            let tamanho = (bloco.alvo.largura, bloco.alvo.altura);
+            self.desenhar_passes_do_ultimo_quadro(
+                camera,
+                pedido.opcoes,
+                regiao,
+                tamanho,
+                &mut |y, p| {
+                    // A faixa é um retângulo de largura inteira do conteúdo, `p.altura` linhas.
+                    let r = super::blocos::Retangulo {
+                        x: conteudo.x,
+                        y: conteudo.y + y,
+                        largura: conteudo.largura,
+                        altura: p.altura,
+                    };
+                    b.guardar(&p, &r, largura);
+                    cancelada = continuar(progresso, indice, total).is_err();
+                    !cancelada
+                },
+            )
             .map_err(ErroExportacao::Gpu)?;
             if cancelada {
                 return Err(ErroExportacao::Cancelada);

@@ -12,6 +12,12 @@
 //! - alvos dos passes (4 × `Rgba8` + profundidade 32 bits): 20 B/px, só com passes;
 //! - leitura (buffer de cópia, uma região por vez): 4 B/px do conteúdo do bloco.
 //!
+//! **Imagem de um bloco só, com passes**: os alvos de tela (HDR, acúmulo, profundidade e GTAO do
+//! Realista, mais cor, id e profundidade do `Renderizador`) são soltos depois de a cor ser lida e
+//! antes de os passes serem desenhados (os passes não os usam), e os alvos dos passes saem no fim.
+//! O pico da GPU é então o **maior das duas fases** (cor; passes), não a soma. Em blocos os alvos
+//! de tela são reaproveitados no bloco seguinte e a soma continua valendo.
+//!
 //! CPU, por pixel da imagem inteira:
 //! - a cor: 3 B/px;
 //! - os passes: albedo 3 + profundidade 2 + normais 3 + ids 4 + materiais 2 + máscara 1 + grupos 1
@@ -54,6 +60,9 @@ pub struct MemoriaDaExportacao {
     pub gpu_passes: u64,
     /// O buffer de leitura do maior conteúdo.
     pub gpu_leitura: u64,
+    /// O pico da GPU: o maior entre a fase da cor e a dos passes (imagem de um bloco só, com
+    /// passes, que solta os alvos de tela entre as duas) ou a soma de tudo (os demais casos).
+    pub gpu_pico: u64,
     /// A imagem final no processo.
     pub cpu_cor: u64,
     /// Os passes no processo (zero sem passes).
@@ -65,8 +74,9 @@ pub struct MemoriaDaExportacao {
 }
 
 impl MemoriaDaExportacao {
+    /// O pico da memória de GPU da exportação (ver [`gpu_pico`](Self::gpu_pico)).
     pub fn gpu_total(&self) -> u64 {
-        self.gpu_realista.total() + self.gpu_renderizador + self.gpu_passes + self.gpu_leitura
+        self.gpu_pico
     }
 
     pub fn cpu_total(&self) -> u64 {
@@ -110,17 +120,29 @@ pub fn memoria_da_exportacao(
         .unwrap_or(0);
     let px_alvo = u64::from(maior_alvo.0) * u64::from(maior_alvo.1);
     let px = u64::from(largura) * u64::from(altura);
+    let gpu_realista = memoria_estimada_completa(maior_alvo.0, maior_alvo.1, opcoes, cena);
+    let gpu_renderizador = px_alvo * BYTES_POR_PIXEL_DO_RENDERIZADOR;
+    let gpu_passes = if passes {
+        px_alvo * BYTES_POR_PIXEL_DOS_PASSES
+    } else {
+        0
+    };
+    let gpu_leitura = maior_conteudo * BYTES_POR_PIXEL_DA_LEITURA;
+    let gpu_pico = if passes && blocos.len() == 1 {
+        let fase_da_cor = gpu_realista.total() + gpu_renderizador + gpu_leitura;
+        let fase_dos_passes = gpu_realista.total() - gpu_realista.alvos + gpu_passes + gpu_leitura;
+        fase_da_cor.max(fase_dos_passes)
+    } else {
+        gpu_realista.total() + gpu_renderizador + gpu_passes + gpu_leitura
+    };
     Ok(MemoriaDaExportacao {
         blocos: blocos.len(),
         maior_alvo,
-        gpu_realista: memoria_estimada_completa(maior_alvo.0, maior_alvo.1, opcoes, cena),
-        gpu_renderizador: px_alvo * BYTES_POR_PIXEL_DO_RENDERIZADOR,
-        gpu_passes: if passes {
-            px_alvo * BYTES_POR_PIXEL_DOS_PASSES
-        } else {
-            0
-        },
-        gpu_leitura: maior_conteudo * BYTES_POR_PIXEL_DA_LEITURA,
+        gpu_realista,
+        gpu_renderizador,
+        gpu_passes,
+        gpu_leitura,
+        gpu_pico,
         cpu_cor: px * BYTES_POR_PIXEL_DA_COR,
         cpu_passes: if passes {
             px * BYTES_POR_PIXEL_DOS_PASSES_NA_CPU
@@ -173,15 +195,13 @@ mod testes {
                     m.gpu_total() as f64 / MIB as f64
                 );
                 assert!(m.cpu_total() < 1024 * MIB);
-                // Somando as duas (a GPU integrada divide a RAM com o processo) cabe em 1 GB sem
-                // os passes e em blocos; com passes numa imagem só passa um pouco (ver a bancada).
-                if !passes || limite == 2048 {
-                    assert!(
-                        m.total() < 1024 * MIB,
-                        "limite {limite} passes {passes}: {:.0} MiB",
-                        m.total_mib()
-                    );
-                }
+                // Somando as duas (a GPU integrada divide a RAM com o processo) também cabe: com
+                // passes numa imagem só, os alvos de tela saem antes dos passes.
+                assert!(
+                    m.total() < 1024 * MIB,
+                    "limite {limite} passes {passes}: {:.0} MiB",
+                    m.total_mib()
+                );
             }
         }
     }
@@ -198,18 +218,47 @@ mod testes {
         assert_eq!(com.gpu_passes, 1920 * 1080 * 20);
         assert_eq!(com.cpu_passes, 1920 * 1080 * 17);
         assert_eq!(sem.cpu_cor, 1920 * 1080 * 3);
+        // Um bloco só com passes: o pico da GPU é o da fase da cor ou o da fase dos passes.
+        let fase_da_cor = com.gpu_realista.total() + com.gpu_renderizador + com.gpu_leitura;
+        let fase_dos_passes =
+            com.gpu_realista.total() - com.gpu_realista.alvos + com.gpu_passes + com.gpu_leitura;
+        assert_eq!(com.gpu_total(), fase_da_cor.max(fase_dos_passes));
+        assert!(com.gpu_total() < fase_da_cor + com.gpu_passes);
         assert_eq!(
             com.total(),
-            com.gpu_realista.total()
-                + com.gpu_renderizador
-                + com.gpu_passes
-                + com.gpu_leitura
-                + com.cpu_cor
-                + com.cpu_passes
-                + com.cpu_png
-                + com.cpu_leitura
+            com.gpu_total() + com.cpu_cor + com.cpu_passes + com.cpu_png + com.cpu_leitura
         );
         assert!(com.total() > sem.total());
+    }
+
+    /// O pico de GPU de 4K com passes numa imagem só é o da fase da cor (o dos passes é menor), e
+    /// em blocos os alvos de tela ficam e a soma vale.
+    #[test]
+    fn os_passes_de_uma_imagem_so_nao_somam_aos_alvos_de_tela() {
+        let o = OpcoesRealista::default();
+        let sem = memoria_da_exportacao(3840, 2160, 8192, &o, false, &cena()).unwrap();
+        let com = memoria_da_exportacao(3840, 2160, 8192, &o, true, &cena()).unwrap();
+        assert_eq!(com.blocos, 1);
+        assert_eq!(
+            com.gpu_total(),
+            sem.gpu_total(),
+            "o pico é o da fase da cor"
+        );
+        assert!(
+            com.gpu_total() < 700 * MIB,
+            "{:.0}",
+            com.gpu_total() as f64 / MIB as f64
+        );
+        // Em blocos: a soma de tudo.
+        let blocos = memoria_da_exportacao(3840, 2160, 2048, &o, true, &cena()).unwrap();
+        assert!(blocos.blocos > 1);
+        assert_eq!(
+            blocos.gpu_total(),
+            blocos.gpu_realista.total()
+                + blocos.gpu_renderizador
+                + blocos.gpu_passes
+                + blocos.gpu_leitura
+        );
     }
 
     #[test]

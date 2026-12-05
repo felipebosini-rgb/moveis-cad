@@ -144,6 +144,19 @@ fn ids_dos_passes_sao_os_do_passe_de_id_da_selecao() {
     let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
     let e = exportar(&mut r, &camera_da_cozinha(), &pedido(480, 270, &opcoes));
     let passes = e.passes.unwrap();
+    // A exportação solta os alvos de tela ao fim (memória): o passe de id da seleção vem de um
+    // quadro desenhado de novo, com a mesma câmera, as mesmas opções e o mesmo tamanho.
+    assert!(r.ler_imagem_id().is_none());
+    r.desenhar(
+        &camera_da_cozinha(),
+        &OpcoesDesenho {
+            modo: ModoVista::Realista,
+            realista: Some(&opcoes),
+            ..OpcoesDesenho::default()
+        },
+        480,
+        270,
+    );
     let id = r.ler_imagem_id().expect("imagem de id");
     let diferentes = id
         .dados
@@ -1226,4 +1239,67 @@ fn parar_cancela_em_qualquer_ponto_inclusive_com_um_bloco() {
             );
         }
     }
+}
+
+/// Um erro do wgpu dentro do escopo vira valor de retorno (no app, o dispositivo do Slint não tem
+/// tratador de erro e o erro viraria pânico na thread de exportação); sem erro, nada é relatado e a
+/// exportação segue igual.
+#[test]
+fn erros_do_wgpu_na_exportacao_viram_resultado_e_nao_panico() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    // Uma textura de largura zero é erro de validação: sem o escopo, o tratador padrão entra em
+    // pânico.
+    let (_, erro) = r.capturar_erros_de_gpu(|_| {
+        device.create_texture(&wgpu_::TextureDescriptor {
+            label: Some("inválida"),
+            size: wgpu_::Extent3d {
+                width: 0,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu_::TextureDimension::D2,
+            format: wgpu_::TextureFormat::Rgba8Unorm,
+            usage: wgpu_::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    });
+    let (e_memoria, texto) = erro.expect("o erro de validação foi capturado");
+    assert!(!e_memoria);
+    assert!(!texto.is_empty());
+    // Sem erro: nada capturado, e o valor volta.
+    let (v, erro) = r.capturar_erros_de_gpu(|_| 7);
+    assert_eq!((v, erro), (7, None));
+    // O escopo foi fechado: uma exportação normal logo depois funciona.
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let e = exportar(&mut r, &camera_da_cozinha(), &pedido(64, 36, &opcoes));
+    assert_eq!(e.cor.len(), 64 * 36 * 3);
+}
+
+/// Uma imagem de um bloco só com passes solta os alvos de tela antes dos passes e os alvos dos
+/// passes no fim (o pico de GPU a 4K cai de 753 para 595 MiB estimados): depois da exportação nada
+/// disso fica alocado, e a exportação seguinte dá os mesmos bytes.
+#[test]
+fn a_exportacao_solta_os_alvos_de_tela_e_dos_passes() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let p = pedido(320, 180, &opcoes);
+    let primeira = exportar(&mut r, &camera_da_cozinha(), &p);
+    assert_eq!(primeira.blocos, 1);
+    assert!(
+        r.tamanho().is_none(),
+        "os alvos de cor e id do Renderizador"
+    );
+    let realista = r.memoria_realista().expect("o Realista foi usado");
+    assert_eq!(realista.alvos, 0, "HDR, acúmulo, profundidade e GTAO");
+    assert_eq!(r.memoria_dos_passes(), 0, "alvos dos passes");
+    // O que fica (sombras, céu, tabelas) é o que torna a próxima exportação barata.
+    assert!(realista.total() > 0);
+    let segunda = exportar(&mut r, &camera_da_cozinha(), &p);
+    assert_eq!(primeira, segunda);
 }

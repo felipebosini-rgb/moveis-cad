@@ -999,29 +999,41 @@ impl Renderizador {
     /// Desenha os **passes para a IA** (albedo, id, normal, profundidade e aparência) do último
     /// quadro Realista desenhado, com a mesma câmera, as mesmas opções e a mesma janela, e entrega a
     /// região `(x, y, largura, altura)` do alvo em faixas de linhas. Ver [`crate::exportacao`].
+    ///
+    /// `tamanho` é o do alvo desenhado (o do bloco). Os passes **não leem** os alvos de tela (cor,
+    /// id, HDR, acúmulo, GTAO): eles podem já ter sido soltos
+    /// ([`soltar_alvos_de_tela`](Self::soltar_alvos_de_tela)) para o pico de memória não somá-los
+    /// aos alvos dos passes.
     pub(crate) fn desenhar_passes_do_ultimo_quadro(
         &mut self,
         camera: &CameraVista,
         opcoes: &OpcoesRealista,
         regiao: (u32, u32, u32, u32),
+        tamanho: (u32, u32),
         faixa: &mut dyn FnMut(u32, crate::realista::render::PassesBrutosDoBloco) -> bool,
     ) -> Result<(), String> {
-        let (largura, altura) = self
-            .alvos
-            .as_ref()
-            .map(|a| (a.largura, a.altura))
-            .ok_or("nenhum quadro desenhado")?;
+        let (largura, altura) = tamanho;
         let caixa = self
             .cena
             .as_ref()
             .map(|c| c.caixa())
             .unwrap_or(crate::matematica::Caixa3::VAZIA);
         let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
-        let destino = self
-            .alvos
-            .as_ref()
-            .map(|a| &a.cor)
-            .ok_or("nenhum quadro desenhado")?;
+        // O `ContextoRealista` pede um destino de cor, mas os passes não desenham nele.
+        let destino = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("destino dos passes (não usado)"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMATO_COR,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         let r = self
             .realista
             .as_mut()
@@ -1034,13 +1046,57 @@ impl Renderizador {
                 origem: self.origem,
                 caixa,
                 geometria,
-                destino,
+                destino: &destino,
                 opcoes,
                 janela: self.ultima_janela,
             },
             regiao,
             faixa,
         )
+    }
+
+    /// Roda `f` com dois **escopos de erro** do wgpu na thread de quem chama: um de falta de memória
+    /// e um de validação. Sem eles um erro do wgpu (por exemplo, a falta de memória ao criar os
+    /// alvos de 4K numa placa integrada) cai no tratador de erros não capturados do dispositivo,
+    /// que no app (o dispositivo é do Slint, sem tratador) vira **pânico**. Devolve o resultado de
+    /// `f` e o primeiro erro capturado: `(é falta de memória, descrição)`.
+    ///
+    /// Os escopos do wgpu são por thread; o do desenho da interface (outra thread) não é afetado.
+    /// Onde o `pop` não resolve na hora (navegador), não há erro a relatar.
+    pub fn capturar_erros_de_gpu<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Option<(bool, String)>) {
+        let validacao = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let memoria = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let resultado = f(self);
+        // Fecha na ordem inversa da abertura.
+        let erro_de_memoria = resolvido_na_hora(memoria.pop()).flatten();
+        let erro_de_validacao = resolvido_na_hora(validacao.pop()).flatten();
+        let erro = erro_de_memoria
+            .map(|e| (true, e.to_string()))
+            .or_else(|| erro_de_validacao.map(|e| (false, e.to_string())));
+        (resultado, erro)
+    }
+
+    /// Solta os alvos de tela (cor, id e profundidade do `Renderizador`; HDR, acúmulo, profundidade
+    /// e GTAO do Realista) do último quadro. A exportação chama isto depois de ler a cor e antes de
+    /// desenhar os passes (que não os usam): a 4K são 285 MiB que não precisam coexistir com os
+    /// 158 MiB dos passes. O próximo [`desenhar`](Self::desenhar) os recria. Depois disto
+    /// [`ler_imagem_cor`](Self::ler_imagem_cor), [`ler_imagem_id`](Self::ler_imagem_id) e
+    /// [`ler_id_em`](Self::ler_id_em) não têm o que ler até o próximo quadro.
+    pub(crate) fn soltar_alvos_de_tela(&mut self) {
+        self.alvos = None;
+        if let Some(r) = self.realista.as_mut() {
+            r.soltar_alvos_de_tela();
+        }
+    }
+
+    /// Solta os alvos dos passes para a IA (20 B/px).
+    pub(crate) fn soltar_alvos_dos_passes(&mut self) {
+        if let Some(r) = self.realista.as_mut() {
+            r.soltar_alvos_dos_passes();
+        }
     }
 
     /// A cena desenhada agora (a última passada a [`definir_cena`](Self::definir_cena)).
@@ -1258,5 +1314,16 @@ impl Renderizador {
             altura,
         )
         .unwrap_or_else(|_| vec![0; (largura * bytes_por_pixel * altura) as usize])
+    }
+}
+
+/// O resultado de um futuro que já está pronto (o `pop` de um escopo de erro no wgpu nativo), ou
+/// `None` se ele não resolve na hora. Sem executor e sem dependência.
+fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::Output> {
+    let mut futuro = std::pin::pin!(futuro);
+    let mut contexto = std::task::Context::from_waker(std::task::Waker::noop());
+    match futuro.as_mut().poll(&mut contexto) {
+        std::task::Poll::Ready(v) => Some(v),
+        std::task::Poll::Pending => None,
     }
 }

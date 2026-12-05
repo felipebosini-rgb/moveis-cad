@@ -337,6 +337,85 @@ fn objeto_que_sumiu_solta_a_ligacao_com_aviso_e_a_cota_fica() {
     assert_eq!(cotas(&planta(&p, amb)).len(), antes - 2);
 }
 
+/// Revisão do PR 36, M4: quando o problema é a **projeção** (a parede da elevação não existe, o
+/// desenho é de outro tipo de vista) e não o objeto, religar não solta as ligações para sempre:
+/// avisa que não pôde avaliar e deixa o documento como está; com a projeção certa, religa.
+#[test]
+fn religar_com_projecao_que_nao_vale_mantem_as_ligacoes_e_avisa() {
+    let (mut p, amb, ps) = sala_simples();
+    abertura(&mut p, ps[0], TipoAbertura::Janela, 1500.0, 1200.0, None);
+    let par = ParametrosVista::default();
+    let v = planta(&p, amb);
+    let ligadas = |d: &modelo::Documento2D| -> usize {
+        d.modelo
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Cota(c) => Some(c),
+                _ => None,
+            })
+            .flat_map(|c| c.ligacoes.iter())
+            .filter(|l| l.objeto.is_some())
+            .count()
+    };
+    let total = ligadas(&v.documento);
+    assert!(total >= 20, "{total}");
+
+    let fantasma: Id<Parede> = Id::de_uuid(modelo::Uuid::from_u128(5));
+    let projecoes = [
+        Projecao::Elevacao {
+            parede: fantasma,
+            olhar: Olhar::ParaEsquerda,
+        },
+        // A planta religada como detalhe de móvel: o objeto é parede, não há caixa de móvel.
+        Projecao::Detalhe,
+        // Corte de comprimento zero.
+        Projecao::Corte {
+            de: modelo::PontoPlanta::novo(100.0, 100.0),
+            ate: modelo::PontoPlanta::novo(100.0, 100.0),
+            olhar: Olhar::ParaEsquerda,
+        },
+    ];
+    for projecao in &projecoes {
+        let mut doc = v.documento.clone();
+        let avisos = religar_cotas(&p, &mut doc, projecao, &par);
+        assert_eq!(doc, v.documento, "{projecao:?}: o documento não muda");
+        assert_eq!(ligadas(&doc), total, "{projecao:?}: nenhuma ligação solta");
+        assert_eq!(avisos.len(), total, "{projecao:?}: um aviso por ponta");
+        assert!(
+            avisos
+                .iter()
+                .all(|a| a.codigo == CodigoDeAviso::LigacaoNaoAvaliavel),
+            "{projecao:?}: {:?}",
+            avisos.first()
+        );
+        assert!(avisos.iter().all(|a| a.objeto.is_some()));
+    }
+
+    // Com a projeção certa as ligações seguem valendo (e continuam seguindo o modelo).
+    let mut doc = v.documento.clone();
+    alterar_parede(&mut p, ps[1], |x| {
+        x.inicio.x = 4600.0;
+        x.fim.x = 4600.0;
+    });
+    alterar_parede(&mut p, ps[0], |x| x.fim.x = 4600.0);
+    alterar_parede(&mut p, ps[2], |x| x.inicio.x = 4600.0);
+    let avisos = religar_cotas(&p, &mut doc, &Projecao::Planta, &par);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(ligadas(&doc), total);
+
+    // Objeto que sumiu continua soltando (é outra situação): a janela some.
+    let janela = p.aberturas().iter().next().map(|(id, _)| id).unwrap();
+    remover_abertura(&mut p, janela);
+    let avisos = religar_cotas(&p, &mut doc, &Projecao::Planta, &par);
+    assert!(!avisos.is_empty());
+    assert!(
+        avisos
+            .iter()
+            .all(|a| a.codigo == CodigoDeAviso::LigacaoSolta)
+    );
+    assert_eq!(ligadas(&doc), total - avisos.len());
+}
+
 #[test]
 fn ligacao_inconsistente_com_a_tabela_e_solta_sem_panico() {
     let (mut p, amb, ps) = sala_simples();

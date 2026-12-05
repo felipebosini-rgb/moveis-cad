@@ -45,6 +45,18 @@ pub(crate) struct Ponto3 {
     pub local: [f64; 3],
 }
 
+/// O resultado de avaliar uma ligação num desenho.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NoDesenho {
+    /// O ponto no desenho.
+    Ponto(P),
+    /// O objeto não existe (mais), não tem corpo ou a referência não combina com ele.
+    ObjetoSumiu,
+    /// O objeto vale, mas a projeção não: parede da elevação inexistente, corte sem comprimento,
+    /// desenho de outro tipo de vista, resultado fora do limite.
+    ProjecaoInvalida,
+}
+
 /// Arredonda a 1e-6 mm: tira o ruído de ponto flutuante das contas de projeção sem mexer na
 /// geometria, e dá números exatos nas vistas.
 pub(crate) fn limpar(v: f64) -> f64 {
@@ -186,8 +198,22 @@ impl<'a> Avaliador<'a> {
 
     /// Onde a ligação cai no desenho da `projecao` (na `vista` dela, que só importa no detalhe).
     pub(crate) fn no_desenho(&mut self, projecao: &Projecao, l: &LigacaoObjeto) -> Option<P> {
-        let p = self.ponto(l)?;
-        self.projetar(projecao, l, &p)
+        match self.avaliar(projecao, l) {
+            NoDesenho::Ponto(p) => Some(p),
+            NoDesenho::ObjetoSumiu | NoDesenho::ProjecaoInvalida => None,
+        }
+    }
+
+    /// Como [`no_desenho`](Self::no_desenho), mas distingue o objeto que sumiu (ou perdeu o
+    /// corpo, ou não combina com a ligação) da projeção que não vale agora.
+    pub(crate) fn avaliar(&mut self, projecao: &Projecao, l: &LigacaoObjeto) -> NoDesenho {
+        let Some(p) = self.ponto(l) else {
+            return NoDesenho::ObjetoSumiu;
+        };
+        match self.projetar(projecao, l, &p) {
+            Some(r) => NoDesenho::Ponto(r),
+            None => NoDesenho::ProjecaoInvalida,
+        }
     }
 
     pub(crate) fn projetar(

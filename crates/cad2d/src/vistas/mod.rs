@@ -176,6 +176,10 @@ pub enum CodigoDeAviso {
     /// Ligação de cota a um objeto que não existe mais (ou ponto que não se calcula): a ponta
     /// ficou solta.
     LigacaoSolta,
+    /// Ligação de cota que não se pôde avaliar **agora** porque a projeção do desenho não vale
+    /// (a parede da elevação não existe, o corte não tem comprimento, o desenho é de outro tipo
+    /// de vista): o objeto pode estar lá, então a ligação **foi mantida** e a cota não mexeu.
+    LigacaoNaoAvaliavel,
     /// Cota que não pôde ser gerada.
     CotaNaoGerada,
 }

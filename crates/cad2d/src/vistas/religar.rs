@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, Projeto, Vetor3D};
 
-use super::avaliador::{Avaliador, Projecao};
+use super::avaliador::{Avaliador, NoDesenho, Projecao};
 use super::construtor::rederivar_ids_dos_blocos;
 use super::ids::{Ids, TipoDeVista};
 use super::{AvisoDaVista, CodigoDeAviso, ParametrosVista};
@@ -24,6 +24,10 @@ use crate::edicao::completar_cota_ligada;
 ///   Nunca há pânico.
 /// - A linha de cota acompanha as pontas mantendo a distância dela às origens (a regra da cota
 ///   ligada a uma entidade 2D); o texto movido à mão anda junto.
+/// - Ponta cujo objeto existe mas a **projeção** não vale agora (parede da elevação inexistente,
+///   corte sem comprimento, desenho de outro tipo de vista): a ligação **é mantida**, a cota não
+///   mexe e sai um aviso [`CodigoDeAviso::LigacaoNaoAvaliavel`]. Uma falha passageira (a parede
+///   apagada e depois desfeita) não destrói as ligações do desenho guardado.
 /// - Cota sem ligação a objeto, e entidade que não é cota, ficam como estão.
 ///
 /// A `projecao` é a da vista em que o documento foi gerado (a planta, a elevação da mesma
@@ -50,15 +54,30 @@ pub fn religar_cotas(
             if c.ligacoes[ponta].entidade.is_some() {
                 continue; // a entidade tem precedência: não é ligação a objeto
             }
-            match av.no_desenho(projecao, &l) {
-                Some(p) => {
+            match av.avaliar(projecao, &l) {
+                NoDesenho::Ponto(p) => {
                     let atual = if ponta == 0 { c.ponto13 } else { c.ponto14 };
                     if (atual.x - p.0).abs() > 1e-9 || (atual.y - p.1).abs() > 1e-9 {
                         *novo = Some(Vetor3D::novo(p.0, p.1, atual.z));
                         moveu = true;
                     }
                 }
-                None => {
+                NoDesenho::ProjecaoInvalida => {
+                    // O problema é a projeção, não o objeto (a parede da elevação sumiu e
+                    // volta ao desfazer, o desenho é de outro tipo de vista...): a ligação
+                    // fica, a cota não mexe e o aviso conta.
+                    avisos.push(AvisoDaVista {
+                        codigo: CodigoDeAviso::LigacaoNaoAvaliavel,
+                        objeto: Some(l.objeto),
+                        mensagem: format!(
+                            "A ponta {ponta} da cota não pôde ser religada ao objeto {} porque a \
+                             projeção deste desenho não vale agora (parede da vista inexistente \
+                             ou desenho de outro tipo de vista): a ligação foi mantida.",
+                            l.objeto
+                        ),
+                    });
+                }
+                NoDesenho::ObjetoSumiu => {
                     c.ligacoes[ponta].objeto = None;
                     avisos.push(AvisoDaVista {
                         codigo: CodigoDeAviso::LigacaoSolta,

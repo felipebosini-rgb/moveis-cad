@@ -983,7 +983,7 @@ fn validacao_incremental_com_diferenca_adulterada_nunca_aceita_o_que_a_completa_
         let existentes: Vec<Id<Entidade2D>> =
             antes.documento.listas().flatten().map(|e| e.id).collect();
         let novo = id(prox + 5_000);
-        let mut escolhe = |rng: &mut Rng| {
+        let escolhe = |rng: &mut Rng| {
             if !existentes.is_empty() && rng.um_em(2) {
                 existentes[rng.ate(existentes.len())]
             } else {

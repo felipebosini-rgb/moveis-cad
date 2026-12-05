@@ -431,6 +431,12 @@ impl<T: Elemento> DiferencaLista<T> {
     /// própria diferença é coerente? Confere tamanhos, posições em ordem, o valor de cada
     /// removido e o estado de cada alterado nas posições. Depois de `true`,
     /// [`aplicar`](Self::aplicar) não falha. Diferença vazia confere com qualquer lista.
+    ///
+    /// A conferência é **local**: ela vê as posições e os valores que a diferença toca, não a
+    /// lista toda. Um passo aplicado **fora de ordem** que só insere passa se o tamanho bater
+    /// (revisão do PR 36, M3). Invariante da interface: toda mudança do desenho passa pelo
+    /// `Historico`, que aplica os passos na ordem; o diário só se aplica com o cabeçalho e o `seq`
+    /// certos.
     pub fn conferir(&self, lista: &[T], direto: bool) -> bool {
         if self.e_vazia() {
             return true;

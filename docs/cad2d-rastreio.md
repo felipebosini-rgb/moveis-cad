@@ -1815,6 +1815,99 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   o cache de compilação incremental foi apagado e os testes rodaram com `CARGO_INCREMENTAL=0`.
 - O `.axarq` não ganha nada com a 4B; a **tela** (mostrar a vista no editor) é a parte seguinte.
 
+## Correções da revisão do PR 36
+
+Revisão do Opus ao PR 36 (etapa 4, 4A e 4B): aprova com correções, um bloqueador (B1). Uma correção por
+commit, cada uma com teste que falha antes e passa depois. Relatório e sondas do revisor ficam fora do
+repositório; o que serviu virou teste do repositório.
+
+### O que foi corrigido
+
+- **B1 (bloqueador): "alterado" que troca a chave.** O "alterado" por troca (entidade 2D, camada, tipo
+  de linha, estilo de texto e de cota) só conferia o lado do registro que valia (`antes` ou `depois`).
+  Uma diferença adulterada (diário, sincronização futura) que trocasse o `Id` no `depois` passava pela
+  validação incremental, que olha as chaves só dos inseridos e dos removidos: `Id` repetido ou cota
+  órfã aceitos, e o projeto não reabria. Agora `delta_por_troca::confere` exige
+  `antes.mesma_chave(depois)` (e `compor` também); bloco e folha já eram seguros (a chave não está no
+  delta). Testes: registros adulterados aplicados por `Projeto::aplicar` (modelo, bloco, folha,
+  camada, cota órfã; a recusa não muda o projeto) e um diferencial novo
+  (`validacao_incremental_com_diferenca_adulterada_nunca_aceita_o_que_a_completa_recusa`, 12 000
+  rodadas) que adultera a chave de alterados sorteados e confere que a conferência recusa sempre, e
+  que, no que ela aceita, a incremental e a completa dão o mesmo veredito.
+- **I1: ouro do JSON das listas de diferença.** Arquivo novo
+  `crates/modelo/tests/dados/registro-v3-diferenca-listas.json` (nenhum existente foi regravado) com
+  um registro que insere, remove, altera e reordena entidades do modelo, de um bloco e de uma folha,
+  muda camada, estilo e `camada_atual`, e cria e remove bloco e folha. O teste `diferenca_ouro`
+  compara o registro de hoje com o arquivo (ida e volta), aplica, desfaz e confere que dá o mesmo da
+  forma antiga. O gravador é `#[ignore]` e se recusa a regravar.
+- **I2: custo quadrático no `Avaliador`.** Cada ponta ligada a abertura varria todas as aberturas do
+  projeto (`vaos_por_parede`) e achava a parede por `find` linear. Agora há, por nível, o índice das
+  paredes por `Id` e os vãos de todas as paredes, calculados uma vez. Teste novo
+  `vistas_capacidade_aberturas` (400, 800 e 1 600 paredes, 3 aberturas por parede): a razão ao dobrar
+  fica em ~2 (teto do teste 3,5).
+
+  | 1 600 paredes, 4 800 aberturas | antes | depois |
+  |---|---|---|
+  | gerar, `opt-level 0` (perfil de teste) | 9,8 s | 1,5 s |
+  | religar, `opt-level 0` | 16,5 s | 0,04 s |
+  | gerar, `opt-level 1` (o do revisor: 1,1 s) | | 0,29 s |
+  | religar, `opt-level 1` (o do revisor: 1,7 s) | | 0,010 s |
+
+  Razões ao dobrar (`opt-level 0`): gerar x1,9 e x2,1; religar x1,8 e x2,1. Antes: x3,4 e x4,1 só
+  de 400 para 800.
+- **M1: soma que estoura.** `origem + por.len() != destino + tirar.len()` em `DiferencaLista::conferir`
+  entrava em pânico (depuração) com tamanhos hostis; agora é `checked_add` e a diferença é recusada.
+  Testes: unidade (tamanhos no máximo, direto e inverso) e registro JSON hostil pela transação (recusa
+  sem pânico, projeto intacto, o inverso também).
+- **M4: `religar_cotas` e a projeção.** O avaliador agora distingue `ObjetoSumiu` (solta a ligação,
+  aviso `LigacaoSolta`, como antes) de `ProjecaoInvalida` (parede da elevação inexistente, corte sem
+  comprimento, desenho de outro tipo de vista): nesse caso a ligação **fica**, a cota não mexe e sai o
+  aviso novo `CodigoDeAviso::LigacaoNaoAvaliavel`. Uma falha passageira (parede apagada e depois
+  desfeita) não destrói mais as ligações do desenho guardado.
+- **M5: móvel do outro lado da parede.** A elevação não desenha (contorno, nome e cotas) o móvel
+  encostado cujo centro está além do eixo no sentido em que o observador olha. Dois testes antigos
+  usavam o olhar errado para um balcão de dentro (`ParaEsquerda`, que olha para o lado +n) e foram
+  trocados para `ParaDireita`; o teste "frentes só do lado da frente" agora confere que de fora o
+  móvel não aparece, e um teste novo cobre o móvel de costas para o observador (contorno sem frentes).
+- **O4: nome duplicado.** `cad2d::vistas::Projecao` virou `ProjecaoDaVista` (colidia com
+  `modelo::Projecao`); só o `cad2d` o usava.
+- **M3: documentado como invariante** (comentário em `DiferencaLista::conferir`): a conferência do
+  `antes` é local; toda mudança do desenho passa pelo `Historico`, que aplica os passos em ordem.
+
+### Verificação
+
+`cargo fmt --all -- --check`, 0; `cargo clippy --workspace --all-targets --locked -- -D warnings`, 0;
+`cargo test --workspace --locked`, 0 (3 287 passaram, 0 falharam, 21 ignorados); o mesmo com pilha
+reduzida (`RUST_MIN_STACK=524288` só pelo `runner` do cargo, sem `leitor_dwg`), 0;
+`cargo check -p cad2d --target wasm32-unknown-unknown --locked`, 0; ezdxf 1.4.5 nos DXF da planta,
+da elevação, do corte e do detalhe: 0 erros, 0 correções.
+
+### O que ficou pendente
+
+- **M2**: `compor` não cancela "removido + inserido do mesmo valor na mesma posição"; um arrasto que
+  leva uma entidade para o fim e a traz de volta vira um passo vazio no histórico (Ctrl+Z não faz
+  nada). Exige cancelar pares pelo tradutor de posições ou ensinar `e_nula`; não é barato nem
+  trivialmente seguro, fica para uma rodada própria.
+- **M3 (impressão do "antes")**: a alternativa a documentar é guardar na diferença uma impressão barata
+  do "antes" (por exemplo, o `Id` dos vizinhos de cada inserção). Muda o formato em disco; não feito.
+- **M6**: o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
+  entidades, renomear bloco ou folha grande, importar ou substituir o documento e inserir ou remover
+  desenho inteiro guardam o dobro do desenho por passo. Fazer antes da tela expor "selecionar tudo +
+  enviar para trás".
+- **O1**: sinal do zero (`0.0` → `-0.0`) depois de desfazer muda os bytes do `.axarq` (o DXF não
+  muda). Aceito e documentado.
+- **O2**: `VERSAO_RECUPERACAO` não subiu (programa antigo com diário novo para na primeira linha de
+  diferença e guarda o original de lado). Falha segura; registrar na nota de versão.
+- **O3**: variante nova de `ReferenciaObjeto` (ou tabela nova em `IdQualquer`) num arquivo v3 faz o
+  projeto inteiro não abrir. Considerar uma variante "Desconhecida" que vira ligação solta.
+- **O5** (gravador DXF, pré-existente): caractere fora do plano básico sai `\U+XXXXX` (5 dígitos) e
+  volta errado, sem aviso; trocar por `?` com aviso.
+- **O6**: parede solta (sem junção) ganha duas cotas iguais (externa e interna); não gerar a interna
+  quando coincide. Mexe nas contagens de cota de vários testes.
+- **O7**: transação O(tamanho do desenho); lado de fora da fachada heurístico (sala em L); tetos das
+  vistas lentos com 5 000 paredes idênticas ou em estrela (4 a 12 s em `opt-level 1`); medir em
+  release antes da tela.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

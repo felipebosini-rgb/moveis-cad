@@ -137,7 +137,6 @@ pub fn calcular(
         return None;
     }
     let inv = inversa(&camera.matriz_visao_projecao(aspecto))?;
-    let frente = camera.direcao_de_visao();
     let n_ndc = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
     let cantos = |z: f64| -> [V3; 4] {
         let mut r = [[0.0; 3]; 4];

@@ -1161,7 +1161,7 @@ histórico em bytes (e não só em passos) evita estourar a memória nos desenho
   (ver a seção seguinte).
 - A tela (etapa 5), os grupos do histórico no arrasto e `Modificado` (comparar com o estado
   gravado): continuam para a etapa 5.
-- O custo do registro (acima): continua, sem mudança (a 3C não mudou o registro: a edição com cotas ligadas é uma transação como as outras).
+- O custo do registro (acima): continua, sem mudança (a 3C não mudou o registro: a edição com cotas ligadas é uma transação como as outras). **Resolvido na 4A** (registro por diferença).
 
 ## Etapa 3C: cota ligada (DIMASSOC, mover e apagar com cotas, contorno de janela, M4)
 
@@ -1472,6 +1472,160 @@ escopo desta correção.
 - **Pendências**: AutoCAD para I5 e para a marca do I4; a gravação ainda é superlinear (acima); o
   leitor de DWG e o `CLAYER`; as observações 4 e 5.
 
+## Etapa 4A: Historico por diferença
+
+Decisão do Felipe (card): fazer o **registro por diferença com validação incremental já na etapa 4**,
+em vez de limitar o histórico em bytes ou só encolher o JSON. Esta parte (4A) é só o `modelo`: o
+`Historico`, o `Registro`, a `Tx` e a validação. A tela e os grupos do arrasto na interface são a
+parte B. Nenhuma dependência nova; o formato do `.axarq` continua o v3.
+
+### Decisão técnica
+
+**O que o registro guarda.** Um desenho que continua existindo agora vai no `Registro` como
+`Alteracao::DiferencaDesenho(AlteracaoDesenho)` (JSON `"tabela": "diferenca_desenho"`), no lugar do
+`Desenho2D` inteiro antes e depois. A `AlteracaoDesenho` tem o `Id`, a troca de `dono`/`nome`, se
+mudaram, e a `DiferencaDocumento`: cada campo solto do `Documento2D` (`unidade`, `camada_atual`...)
+como `Troca{antes, depois}` **só se mudou**, e cada lista como uma `DiferencaLista`:
+
+- `removidos` (valor inteiro e posição em `antes`), `inseridos` (valor inteiro e posição em
+  `depois`) e `alterados` (posição nas duas listas e a mudança), todos em ordem de posição;
+- `modelo` e as demais listas de entidades: por `Id` da entidade. As tabelas pequenas (camadas,
+  tipos de linha, estilos): pelo nome, com o valor inteiro da linha alterada;
+- `blocos` e `folhas` são elementos de lista que **têm listas de entidades dentro**: a mudança de um
+  bloco ou de uma folha carrega a diferença das entidades dele (mover 1 entidade de uma folha de 500
+  não copia a folha).
+
+Inserir e remover um desenho inteiro continuam sendo a `Entrada` com o desenho completo de um lado
+só (é o que a operação é). O desenho inserido numa transação também é validado por inteiro.
+
+**Algoritmo da diferença** (`modelo/src/diferenca/lista.rs`). `DiferencaLista::calcular` anda as duas
+listas juntas; onde as chaves coincidem compara o valor (`==`) e, se mudou, anota um alterado; onde
+não coincidem, olha até 32 posições à frente de cada lado para decidir remoção ou inserção (sem
+tabela hash), e só em mudança grande ou espalhada monta as tabelas `chave -> posição`. É **total**: para
+quaisquer duas listas, até com chave repetida, dá uma diferença que aplicada a `antes` resulta em
+`depois`; só o tamanho depende do caso (uma entidade que mudou de lugar vira um removido e um
+inserido). `conferir` verifica tudo o que a aplicação supõe (tamanhos, posições em ordem, o valor de
+cada removido, o estado de cada alterado nas posições e a tradução das posições), então aplicar nunca
+falha nem corrompe; `aplicar` mexe só nas posições tocadas (alterar é no lugar; remover e inserir
+movem o resto da lista uma vez só).
+
+**`fundir` e os grupos.** `DiferencaLista::compor` junta `A -> B` com `B -> C` em `A -> C` por
+junção das posições em `B`, em tempo linear nas mudanças, e **recusa** (`RegistrosDesconexos`) o que não
+se segue: tamanho de lista que não encaixa, removido com outro valor, alterado que não parte do estado a
+que o anterior chegou. `Registro::fundir` agora calcula todas as fusões antes de gravar (o registro
+fica como estava no erro). A regra "cada registro continua o anterior" vale para diferenças; o
+`Historico` não mudou.
+
+**Transação.** `tx.alterar(desenho, ...)` continua sendo o caminho do `editar_desenho` (a API não
+mudou): o fecho edita o documento como sempre; no fim a `Tx` compara com a cópia do "antes" e guarda a
+diferença, e a cópia some (antes eram duas cópias do desenho no registro). Aplicar um registro
+(desfazer, refazer, recuperação) com diferença **não copia o desenho**: confere e aplica nas
+posições (`Tx::aplicar_diferenca_desenho`).
+
+**Validação incremental** (`validacao::validar_incremental`). A transação valida as tabelas por
+inteiro (como antes), o `dono` de todos os desenhos, e do documento dos desenhos tocados só o que
+mudou: números finitos nas entidades inseridas e alteradas, nas tabelas e nos campos que mudaram;
+a camada atual; `Id` único só das entidades inseridas (uma passada pelo desenho, só quando há
+inserção); ligação de cota e contorno de janela das entidades inseridas ou alteradas e de quem
+apontava para uma entidade removida da lista. Parte da invariante de que o desenho era válido antes.
+A completa continua em `Projeto::validar` e ao abrir arquivo. Mover uma linha que não é cota nem janela
+custa o número da própria linha e a camada atual.
+
+**Teste diferencial** (`modelo/src/diferenca/testes.rs`): a incremental **nunca aceita o que a
+completa recusa** e nunca recusa o que a completa aceita (e dá o mesmo erro quando há uma só
+violação). 12 mil rodadas de um documento válido (modelo, cotas ligadas, blocos, folhas com janela e
+contorno) com mutações sorteadas, muitas hostis: `Id` repetido na lista, entre listas e por
+cópia, `Id` trocado pelo de outra entidade, camada atual inexistente, `0` escrita, congelada, camada
+atual congelada ou apagada depois, cota ligada a entidade removida, a entidade de outra lista ou
+inexistente, contorno de janela que falta, NaN e infinito em entidade, bloco, tipo de linha, estilo
+e escala, bloco e folha criados, apagados, renomeados e trocados de lugar, entidade levada de uma
+lista para outra. Mais 29 casos nomeados e um teste pela transação (4 mil rodadas) que confere que
+`Projeto::transacao` aceita exatamente o que a validação completa aceita, que o aceito deixa o
+projeto válido e que desfazer e refazer pelo registro voltam o projeto `==`.
+
+**Compatibilidade.** O registro antigo (`{"tabela": "desenhos", "antes": {...}, "depois": {...}}`)
+continua sendo lido, aplicado (vira diferença no registro devolvido), invertido e fundido com o novo
+nos dois sentidos. `registro-v3.json`, os `projeto-v*.json` e os fixtures do pacote `arquivo` não
+foram tocados (`registro_completo()` dos testes do `modelo` converte a diferença de volta para a forma
+antiga, que é a do arquivo). Exemplo novo, da forma por diferença:
+`modelo/tests/dados/registro-v3-desenho-por-diferenca.json`.
+`Alteracao` ganhou uma variante: quem faz `match` sem `_` precisa tratá-la (só o
+`chapas::verificacao::afetados` fazia; já tratado).
+
+### Medidas, antes e depois
+
+`--release`, 4 núcleos, a mesma máquina das seções anteriores (o "antes" é o `main` desta etapa, medido
+com a mesma sonda). Linhas simples, mover 1 linha do meio. Sonda:
+`cargo test -p cad2d --release --test historico_capacidade -- --ignored --nocapture --test-threads=1`
+(com um alocador que conta os bytes vivos).
+
+| Medida (100 mil linhas) | Antes | Depois |
+|---|---|---|
+| registro de mover 1 linha na memória | **132,9 MB** | **3,0 KB** (3 061 bytes) |
+| memória por passo no `Historico` (média de 20) | 132,9 MB | 3,1 KB |
+| registro em JSON (o que vai ao diário) compacto | 58,3 MB | 805 bytes |
+| registro em JSON "pretty" | 154,3 MB | 2,2 KB |
+| transação que não toca no desenho | 10,4 ms | 0,0 ms |
+| transação que toca no desenho e não muda nada | 106,1 ms | 49 a 58 ms |
+| transação que move 1 linha (à mão) | 95,9 ms | 52 ms |
+| `editar_desenho` que move 1 linha pelas alças | 152,6 ms | 102 a 103 ms |
+| desfazer 1 passo | 267 ms | 0,7 ms |
+| refazer 1 passo | 157 ms | 0,0 ms |
+| desfazer 20 passos | 4 979 ms | 0,7 ms |
+| apagar 1 linha do meio: registro, desfazer, refazer | (um desenho inteiro) | 495 bytes, 4,2 ms, 3,1 ms |
+| arrasto de 30 movimentos: passos / fusão mais lenta | 30 passos | 1 passo / 0,8 ms |
+| pico de memória durante a transação | 133 MB | 66,5 MB |
+
+Com 10 mil linhas: registro 13,3 MB -> 3,0 KB, JSON 5,8 MB -> 797 bytes, transação à mão 3,0 -> 2 a
+2,8 ms, `editar_desenho` 6,9 -> 4,4 a 6,1 ms, desfazer 11,3 -> 0,0 ms. O tamanho do registro **não
+depende do tamanho do desenho** (teste de CI `registro_de_mover_uma_linha_e_pequeno`: 2 mil e 20 mil
+linhas dão o mesmo registro, menos de 8 KB).
+
+A transação que sobra (50 ms com 100 mil linhas) é, quase toda, **a cópia do desenho "antes"**
+(40 a 48 ms) mais a comparação com ele (11 ms). Nesta máquina a cópia é limitada pela memória:
+tocar 70 MB de páginas novas leva 30 ms só em Python puro (medido), e a cópia tem 66 MB. Os 100
+ms do `editar_desenho` pelas alças são esses 50 ms mais os ~50 ms da própria edição (o
+`IndiceEntidades::novo` do `cad2d`, que faz um mapa de 100 mil `Id` a cada alça), que não mudaram.
+
+### Limites e pendências
+
+- **A cópia do "antes" e a comparação seguem O(tamanho do desenho)** por transação (50 ms com 100 mil
+  linhas, 2 ms com 10 mil; não é o "≪ 103 ms" inteiro: é metade). Para ir a O(mudanças) o fecho
+  precisa avisar o que mexe: ou **rastreio de mutação** (uma `Edicao` que dá `&mut Entidade2D` por
+  posição e anota o "antes" só da entidade tocada; exige mudar as funções do `cad2d/edicao` de
+  `&mut Documento2D` para essa interface) ou um **espelho** do desenho mantido pela `Tx` (dobra a memória
+  do desenho aberto). Não feito: muda a interface das edições, que esta etapa não pedia. Fica como
+  pendência da etapa 4B, junto do `IndiceEntidades` guardado entre alças (o outro O(n) por edição).
+- **Sinal do zero.** A diferença é por `==`: uma entidade que só trocou `-0.0` por `0.0` não conta
+  como alterada. Já era assim no `Alteracao::e_nula` (registro inteiro igual não entrava); a
+  diferença só deixa de gravar esse zero **se a entidade não mudou em mais nada**.
+- **Reordenar** (trazer à frente, enviar para trás, levar entidade para outra lista), **renomear
+  bloco ou folha** (a chave é o nome) e **trocar o `Id`** viram removido + inserido, com o valor
+  inteiro dos dois lados: 1 entidade são poucos KB, mas reordenar 50 mil de uma vez guarda 100 mil
+  entidades. Não há teto; um limite do `Historico` em bytes continua sendo um bom freio para esse
+  caso e para inserir/remover um desenho grande inteiro (o registro continua o desenho inteiro).
+- **Remover e inserir movem o resto da lista** uma vez por chamada (apagar uma linha do meio em
+  100 mil: desfazer 4,2 ms, refazer 3,1 ms).
+- **A validação das demais tabelas continua completa** a cada transação (0,0 ms nos testes; com
+  dezenas de milhares de chapas ainda não foi medida). Só a do desenho 2D é incremental.
+- **Conferência do `antes` na aplicação é local**: aplicar uma diferença confere as posições e os
+  valores que ela toca, não o desenho todo (o registro antigo conferia o objeto inteiro). Um diário
+  que não é deste projeto, mas bate nas posições tocadas, passaria pela conferência; a validação
+  incremental depois dela ainda confere o que mudou. O diário só é aplicado se o cabeçalho (projeto e
+  gravação) bate, o que já protegia contra isso.
+- **Diário `versao: 2` com linhas novas.** A versão do arquivo de recuperação não mudou (a linha nova é
+  só uma variante a mais do registro). Um programa **anterior** a esta etapa que lesse esse diário
+  pararia na primeira linha de desenho por diferença ("linha estragada no meio para ali") e
+  recuperaria só os passos de antes dela. Programa novo lê os diários antigos normalmente
+  (`edicao_de_desenho_grande_grava_so_a_diferenca_no_diario` e o `registro-completo.json` do pacote
+  `arquivo` conferem os dois).
+- `cargo check -p cad2d --target wasm32-unknown-unknown` não foi rodado (o alvo não está instalado
+  nesta máquina); o código novo é Rust puro, sem `std::time`, arquivos nem threads.
+- O arrasto da interface (`iniciar_grupo`/`registrar_no_grupo` a cada movimento do mouse) agora custa
+  a transação (50 ms com 100 mil linhas, a cópia do "antes") mais 1 ms da fusão: a tela (parte B) deve
+  atualizar a prévia por `esboco_da_alca` (que não grava) e só gravar ao soltar, ou usar o rastreio
+  acima.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são
@@ -1632,6 +1786,10 @@ Opções (nada foi implementado):
 
 Medidas da etapa 3B (edição pelo `Historico`, com memória por passo e a recomendação): ver "Etapa 3B:
 edição", seção "Capacidade: custo do registro do documento inteiro".
+
+**Resolvido na etapa 4A** (registro por diferença e validação incremental do desenho 2D): ver "Etapa
+4A: Historico por diferença". O JSON "pretty" do desenho inteiro no `.axarq` (o limite de 64 MiB por
+entrada) continua como está.
 
 ### Segunda revisão do PR 34 (menores deixados)
 

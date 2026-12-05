@@ -4,8 +4,8 @@ use modelo::{Documento2D, Forma2D, Ponto2D};
 
 use super::acompanhar::mover_entidade_e_cotas;
 use super::alcas::{
-    AlcaDeEntidade, alcas_da_selecao_com_indice, cota_com_alcas, entidade_editavel,
-    recusa_se_travada,
+    AlcaDeEntidade, alcas_da_entidade, alcas_da_selecao_com_indice, cota_com_alcas,
+    entidade_editavel, recusa_se_travada,
 };
 use super::cota::{esboco_da_cota, mover_alca_da_cota};
 use super::entidades::esboco_da_entidade;
@@ -63,6 +63,10 @@ pub fn mover_alca(
 
 /// Move a alça `alca` (de [`super::alcas_da_selecao`]) para `para`. É o que [`mover_alca`] faz depois
 /// de achar a alça.
+///
+/// A alça tem de vir de `alcas_da_selecao` **do documento atual**: ela é conferida contra as alças
+/// da entidade como está agora, e uma alça velha (lida antes de outra edição) ou montada à mão é
+/// recusada ([`Recusa::AlcaDesatualizada`]) sem mudar nada.
 pub fn mover_alca_de(
     documento: &mut Documento2D,
     alca: &AlcaDeEntidade,
@@ -90,6 +94,12 @@ fn mover_com_pontos(
     // A camada travada não se altera.
     if let Some(r) = recusa_se_travada(documento, e) {
         return ResultadoEdicao::recusado(r);
+    }
+    // A alça tem de ser uma das alças da entidade **como ela está agora**: a conta da edição parte
+    // de `alca.ponto` (a translação, por exemplo), e uma alça velha ou montada à mão moveria a
+    // entidade pela diferença errada (observação 2 da revisão do PR 34).
+    if !alcas_da_entidade(e).contains(&alca.alca) {
+        return ResultadoEdicao::recusado(Recusa::AlcaDesatualizada);
     }
     let e_cota = matches!(e.forma, Forma2D::Cota(_));
     drop(indice);

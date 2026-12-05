@@ -4,6 +4,8 @@
 //!   (a transação do `modelo` guarda o documento de antes; desfazer devolve cada uma na mesma
 //!   posição da lista, com o mesmo `Id`).
 //! - **As janelas da folha nunca se apagam** (aviso); o conteúdo de janela não é selecionável.
+//! - **`Id` repetido** (modelo e folha com a mesma `Id`: só acontece fora de um projeto, a validação
+//!   o recusa): apagar uma apaga as duas, porque a seleção e o apagar trabalham por `Id`.
 //! - **A camada travada não se altera** (M1 da revisão do PR 34): as selecionadas de camada travada
 //!   ficam, com aviso ("N entidade(s) de camada travada não se apagam."); se todas são travadas,
 //!   a edição é recusada ([`Recusa::CamadaTravada`]).

@@ -87,6 +87,9 @@ pub enum Recusa {
     EntidadeForaDoDocumento,
     /// Não há alça com esse número.
     AlcaInexistente { indice: usize },
+    /// A alça dada não é uma alça da entidade como ela está agora (alça velha, de antes de outra
+    /// edição, ou montada à mão): use as de [`alcas_da_selecao`].
+    AlcaDesatualizada,
     /// A cota selecionada (raio, diâmetro, angular ou ordenada) não tem alças: só o texto muda.
     CotaSemAlcas,
     /// A entidade não tem alças (hachura, spline, elipse, fora do plano XY...).
@@ -164,6 +167,10 @@ impl fmt::Display for Recusa {
                 f.write_str("Esta entidade não está no modelo nem numa folha; não se edita.")
             }
             Recusa::AlcaInexistente { .. } => f.write_str("Alça inexistente."),
+            Recusa::AlcaDesatualizada => f.write_str(
+                "Esta alça não é uma alça da entidade como ela está agora (a entidade mudou \
+                 depois de a alça ser lida): leia as alças de novo.",
+            ),
             Recusa::CotaSemAlcas => f.write_str(
                 "Esta cota (raio, diâmetro, angular ou ordenada) não tem alças: o programa \
                  ainda não sabe redesenhar este tipo. Só o texto pode ser mudado.",

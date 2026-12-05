@@ -845,7 +845,7 @@ fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 "FB012",
                 Nivel::Erro,
                 format!(
-                    "O ambiente \"{}\" ainda não tem código fixo e o número das peças ({}) não vale. Abra o projeto de novo no programa para numerar, ou salve-o.",
+                    "O ambiente \"{}\" ainda não tem código fixo e o número das peças ({}) não vale. Abra o arquivo no programa (a abertura numera os arquivos antigos) e salve.",
                     p.nome_ambiente, p.numero
                 ),
             ));
@@ -874,7 +874,7 @@ fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             "FB012",
             Nivel::Erro,
             format!(
-                "O móvel \"{nome}\" tem {quantas} peça(s) sem número fixo e o número delas não vale. Numere o projeto antes de exportar."
+                "O móvel \"{nome}\" tem {quantas} peça(s) sem número fixo e o número delas não vale. Abra o arquivo no programa (a abertura numera os arquivos antigos) e salve."
             ),
         );
         achado.movel = Some(movel);

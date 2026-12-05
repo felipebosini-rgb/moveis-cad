@@ -34,6 +34,19 @@ impl Projeto {
         nome: &str,
         f: impl FnOnce(&mut Tx<'_>) -> Result<R, Erro>,
     ) -> Result<(R, Registro), Erro> {
+        self.transacao_com(nome, true, f)
+    }
+
+    /// A transação de [`Projeto::transacao`]; `numerar` liga a numeração fixa do fim. Reaplicar
+    /// um registro ([`Projeto::aplicar`]: desfazer, refazer, recuperação) **não** numera: o
+    /// registro já traz os números e os contadores, e o "antes" do passo seguinte precisa
+    /// conferir com o que o passo anterior deixou.
+    pub(crate) fn transacao_com<R>(
+        &mut self,
+        nome: &str,
+        numerar: bool,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<R, Erro>,
+    ) -> Result<(R, Registro), Erro> {
         let mut tx = Tx {
             projeto: self,
             diario: Vec::new(),
@@ -42,7 +55,9 @@ impl Projeto {
         };
         let r = f(&mut tx)?;
         tx.apagar_conferencias_vencidas();
-        tx.numerar_tocados();
+        if numerar {
+            tx.numerar_tocados();
+        }
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
@@ -238,9 +253,9 @@ impl Tx<'_> {
     ///
     /// - Objeto trocado (por [`Tx::substituir`]) que volta com número `0` mantém o que tinha.
     /// - Chapa que passou para outro móvel é renumerada no móvel novo (o número é do móvel).
-    /// - Objeto **novo** que traz um número que não vale (já é de outro do mesmo móvel ou
-    ///   projeto, ou não é menor que o contador), como a cópia de uma chapa, é renumerado: o
-    ///   número é do objeto, não se copia.
+    /// - Objeto **novo** que traz número (a cópia de uma chapa, por exemplo) é renumerado: o
+    ///   número vem sempre do contador, nunca se copia nem se escolhe, e por isso nunca
+    ///   reaproveita o de um objeto removido.
     fn numerar_tocados(&mut self) {
         let mut ambientes: Vec<Id<Ambiente>> = Vec::new();
         let mut chapas: Vec<Id<Chapa>> = Vec::new();
@@ -265,16 +280,9 @@ impl Tx<'_> {
             let Some(atual) = self.projeto.obter(id).map(|a| a.codigo) else {
                 continue;
             };
-            let proximo = self.projeto.dados.meta.proximo_codigo_ambiente;
-            let repetido = || {
-                self.projeto
-                    .ambientes()
-                    .iter()
-                    .any(|(outro, a)| outro != id && a.codigo == atual)
-            };
             let novo = match antes {
                 Some(anterior) if atual == 0 => anterior,
-                None if atual != 0 && (atual >= proximo || repetido()) => 0,
+                None if atual != 0 => 0,
                 _ => atual,
             };
             if novo != atual {
@@ -285,20 +293,11 @@ impl Tx<'_> {
             let Some((movel, atual)) = self.projeto.obter(id).map(|c| (c.movel, c.numero)) else {
                 continue;
             };
-            let proximo = self
-                .projeto
-                .obter(movel)
-                .map_or(1, |m| m.proximo_numero_peca);
-            let repetido = || {
-                self.projeto
-                    .chapas_do_movel(movel)
-                    .any(|(outra, c)| outra != id && c.numero == atual)
-            };
             let novo = match antes {
                 // Passou para outro móvel: o número era do móvel de antes.
                 Some((movel_antes, _)) if movel_antes != movel => 0,
                 Some((_, anterior)) if atual == 0 => anterior,
-                None if atual != 0 && (atual >= proximo || repetido()) => 0,
+                None if atual != 0 => 0,
                 _ => atual,
             };
             if novo != atual {

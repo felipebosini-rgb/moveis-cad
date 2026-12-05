@@ -238,10 +238,11 @@ impl Projeto {
 
     /// Reaplica um registro (refazer, recuperação, sincronização), dentro de uma transação
     /// com o mesmo nome: cada objeto precisa estar no estado "antes" do registro, senão nada
-    /// muda e o erro é [`Erro::RegistroNaoConfere`]. O resultado passa pela validação.
+    /// muda e o erro é [`Erro::RegistroNaoConfere`]. O resultado passa pela validação. Não numera
+    /// nada (ver `Projeto::transacao_com`): os números vêm no registro.
     /// Devolve o registro da transação feita.
     pub fn aplicar(&mut self, registro: &Registro) -> Result<Registro, Erro> {
-        self.transacao(&registro.nome, |tx| {
+        self.transacao_com(&registro.nome, false, |tx| {
             for alteracao in &registro.alteracoes {
                 alteracao.aplicar(tx)?;
             }

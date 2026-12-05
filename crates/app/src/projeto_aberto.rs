@@ -894,7 +894,7 @@ pub fn texto_ha(passou: Duration) -> String {
     }
 }
 
-/// `dd/mm/aaaa hh:mm UTC` (o fuso do usuário exigiria uma dependência nova).
+/// `dd/mm/aaaa hh:mm UTC`. Fica em UTC de propósito: só a data da exportação usa o fuso local.
 pub fn texto_da_data(d: DataHora) -> String {
     match d.para_iso() {
         Ok(iso) if iso.len() >= 16 => format!(

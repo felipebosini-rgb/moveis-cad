@@ -245,8 +245,10 @@ fn entidade_sem_cota_ligada_nao_avisa_ao_apagar() {
     assert_eq!(r.mensagem(), "");
 }
 
-/// Muitas entidades e muitas cotas: apagar todas as linhas continua rápido (a conta não é
-/// quadrática) e o desfazer volta igual.
+/// Muitas entidades e muitas cotas: apagar todas as linhas continua rápido (teto absoluto). Este
+/// teste sozinho **não** pega um custo quadrático (1 500 entidades, sem blocos `*D`, sem razão de
+/// crescimento; M7 da revisão do PR 34): a prova do custo linear, com blocos `*D`, origens no mesmo
+/// X e a razão N -> 4N, está em `revisao_pr34_tempo.rs`.
 #[test]
 fn apagar_muitas_entidades_com_muitas_cotas_nao_e_quadratico() {
     for associativo in [false, true] {

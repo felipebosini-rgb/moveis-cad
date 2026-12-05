@@ -213,6 +213,49 @@ fn i1_apagar_linhas_com_coluna_de_cotas_nao_e_quadratico() {
     }
 }
 
+/// I2 e M7: apagar todas as cotas de um desenho com o bloco `*D` de cada uma e as origens no
+/// mesmo X.
+#[test]
+fn i2_apagar_cotas_com_blocos_d_nao_e_quadratico() {
+    conferir("apagar as cotas com blocos *D", 2500, 20_000.0, |n| {
+        let (mut d, _) = desenho(n, true, false, false);
+        let ids = ids_cotas(&d);
+        let sel = selecao_de(&ids);
+        let t = Instant::now();
+        let r = apagar_entidades(&mut d, &sel);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(r.mudou, "{}", r.mensagem());
+        assert_eq!(d.modelo.len(), n);
+        assert!(
+            d.blocos.iter().all(|b| !b.nome.starts_with("*D")),
+            "os blocos *D das cotas apagadas saem junto"
+        );
+        ms
+    });
+}
+
+/// I2 e M7: apagar todas as linhas de um desenho com blocos `*D` e origens no mesmo X.
+#[test]
+fn i2_apagar_linhas_com_blocos_d_e_mesmo_x_nao_e_quadratico() {
+    for ligado in [false, true] {
+        conferir(
+            &format!("apagar as linhas com blocos *D (ligado={ligado})"),
+            2500,
+            20_000.0,
+            |n| {
+                let (mut d, linhas) = desenho(n, true, false, ligado);
+                let sel = selecao_de(&linhas);
+                let t = Instant::now();
+                let r = apagar_entidades(&mut d, &sel);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                assert!(r.mudou, "{}", r.mensagem());
+                assert_eq!(d.modelo.len(), n);
+                ms
+            },
+        );
+    }
+}
+
 /// A cota solta sobra no desenho: confere só que o auxiliar monta o que o nome diz.
 #[test]
 fn o_desenho_de_prova_tem_n_linhas_e_n_cotas() {

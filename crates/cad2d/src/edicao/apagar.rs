@@ -20,7 +20,7 @@
 //! - O aviso diz quantas cotas ficaram sem a ligação: "N cota(s) perderam a ligação ...". A cota
 //!   nunca é apagada junto, e `Documento2D.tem_associacao` não muda.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, LigacaoCota};
 
@@ -76,9 +76,18 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
     // As cotas que acompanhavam as apagadas **só pela posição** (lista sem nenhuma ligação e
     // documento sem DIMASSOC): contadas aqui, antes de a geometria mudar. As que têm ligação
     // guardada são contadas ao soltar (abaixo); as duas contas são de listas diferentes.
+    //
+    // Só o modelo e as folhas: são as listas que o laço de soltar (abaixo) percorre e as únicas
+    // onde uma entidade se apaga. Os blocos não entram: a conta por bloco, com um `*D` por cota,
+    // custava (blocos x selecionadas) e não achava nada (I2 da revisão do PR 34).
     let mut pela_posicao: HashSet<Id<Entidade2D>> = HashSet::new();
-    for lista in documento.listas() {
-        if !documento.tem_associacao && !lista_tem_ligacao(lista) {
+    if !documento.tem_associacao {
+        for lista in
+            std::iter::once(&documento.modelo).chain(documento.folhas.iter().map(|f| &f.entidades))
+        {
+            if lista_tem_ligacao(lista) {
+                continue;
+            }
             for (_, cota) in cotas_ligadas_a_todas(lista, &conjunto, false) {
                 if !conjunto.contains(&cota) {
                     pela_posicao.insert(cota);
@@ -126,18 +135,29 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         lista.retain(|e| !conjunto.contains(&e.id));
     }
 
-    // O bloco `*D` sai com a última cota que o usa (e só se nenhuma inserção o usa).
+    // O bloco `*D` sai com a última cota que o usa (e só se nenhuma inserção o usa). Os blocos a
+    // tirar são marcados por posição e saem de uma vez: tirar um a um (`position` + `remove`) custa
+    // (blocos x cotas apagadas).
     if !blocos_das_cotas.is_empty() {
         let usos = UsoDeBlocos::novo(documento);
+        let mut primeiro_de: HashMap<String, usize> = HashMap::new();
+        for (k, b) in documento.blocos.iter().enumerate() {
+            primeiro_de.entry(b.nome.to_ascii_lowercase()).or_insert(k);
+        }
+        let mut sai: HashSet<usize> = HashSet::new();
         for nome in &blocos_das_cotas {
             if usos.usos(nome) == 0
-                && let Some(k) = documento
-                    .blocos
-                    .iter()
-                    .position(|b| b.nome.eq_ignore_ascii_case(nome))
+                && let Some(&k) = primeiro_de.get(&nome.to_ascii_lowercase())
             {
-                documento.blocos.remove(k);
+                sai.insert(k);
             }
+        }
+        if !sai.is_empty() {
+            let mut k = 0usize;
+            documento.blocos.retain(|_| {
+                k += 1;
+                !sai.contains(&(k - 1))
+            });
         }
     }
 

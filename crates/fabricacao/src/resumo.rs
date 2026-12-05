@@ -18,6 +18,14 @@ use sha2::{Digest, Sha256};
 use crate::perfil::Perfil;
 use crate::verificacao::{Nivel, Saidas, Verificacao};
 
+/// O que o resumo diz do DXF.
+pub struct ResumoDxf {
+    /// Arquivos `dxf/...` gerados.
+    pub arquivos: usize,
+    /// Uma linha "- <peças>: <observação>" por ocorrência.
+    pub linhas: Vec<String>,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -38,6 +46,9 @@ pub struct DadosDoResumo<'a> {
     pub verificacoes: &'a [Verificacao],
     /// Saídas bloqueadas por erro **e** ligadas no perfil (saída desligada não é "bloqueada").
     pub saidas_bloqueadas: Saidas,
+    /// DXF gerado (`None` = DXF não gerado): quantos arquivos e as linhas "- ..." (peças
+    /// iguais, bancada, avisos do desenho).
+    pub dxf: Option<&'a ResumoDxf>,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -172,6 +183,13 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             .filter(|v| v.nivel == Nivel::Informacao)
             .collect(),
     );
+    if let Some(dxf) = d.dxf {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "DXF: {} arquivo(s)", dxf.arquivos);
+        for linha in &dxf.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -218,6 +236,7 @@ mod testes {
                 ferragens_por_unidade: &BTreeMap::new(),
                 verificacoes: &[],
                 saidas_bloqueadas: Saidas::NENHUMA,
+                dxf: None,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

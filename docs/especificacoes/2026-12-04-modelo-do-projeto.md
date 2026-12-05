@@ -3,8 +3,12 @@
 Aprovado pelo Felipe em 4 de dezembro de 2026. Documento de origem:
 https://claude.ai/artifact/36kpSLwXRKjeUU3oqzA8Cn
 
-O projeto é um conjunto de tabelas de objetos com identificador fixo (ambientes, paredes, aberturas, móveis, chapas,
-ferragens, materiais e desenhos 2D). Toda alteração passa por um registro único, que serve ao desfazer, ao salvamento
+Atualização (etapa 1 do Modo Arquitetura): a versão 2 do formato acrescenta níveis, cômodos, pisos e forros, a fase
+da obra em paredes e aberturas e o nível opcional do ambiente. Detalhes em
+[objetos de construção](2026-12-04-objetos-de-construcao.md).
+
+O projeto é um conjunto de tabelas de objetos com identificador fixo (níveis, ambientes, paredes, aberturas, cômodos,
+pisos, forros, móveis, chapas, ferragens, materiais e desenhos 2D). Toda alteração passa por um registro único, que serve ao desfazer, ao salvamento
 automático e ao redesenho das vistas. O arquivo é um pacote único e aberto. Este documento é a base dos módulos de
 chapas, CAD 2D, vista 3D e fabricação.
 
@@ -60,9 +64,13 @@ identificador, nunca por posição na lista. É isso que permite desfazer, salva
 | Objeto | O que guarda | Pertence a |
 | --- | --- | --- |
 | Projeto | Nome, cliente, referências externas (sistema e código, por exemplo o Marcenaria App), versão do formato | Raiz |
-| Ambiente | Nome (etiqueta do orçamento), pé-direito, ordem de exibição | Projeto |
-| Parede | Eixo (dois pontos na planta), espessura, altura, lado de referência | Ambiente |
-| Abertura | Tipo (porta, janela, vão), posição ao longo da parede, largura, altura, peitoril, sentido de abertura | Parede |
+| Nível | Nome, elevação do piso acabado, pé-direito, ordem de exibição (versão 2 do formato; ver [objetos de construção](2026-12-04-objetos-de-construcao.md)) | Projeto |
+| Ambiente | Nome (etiqueta do orçamento), pé-direito, ordem de exibição, nível (opcional) | Projeto |
+| Parede | Eixo (dois pontos na planta), espessura, altura, lado de referência, fase da obra (existente, demolir, construir) | Ambiente |
+| Abertura | Tipo (porta, janela, vão), posição ao longo da parede, largura, altura, peitoril, sentido de abertura, fase da obra | Parede |
+| Cômodo | Nome, nível, ambiente da marcenaria (opcional), contorno na planta, pé-direito próprio (opcional). Área e perímetro saem do contorno | Nível |
+| Piso | Cômodo, acabamento, material, espessura, região própria (opcional), fase da obra | Cômodo |
+| Forro | Cômodo, acabamento, material, altura, espessura, região própria (opcional), fase da obra | Cômodo |
 | Móvel | Posição e rotação, receita paramétrica com os parâmetros, ajustes manuais, parede em que encosta (opcional) | Ambiente |
 | Chapa | Papel (lateral, base, porta), comprimento, largura, espessura, material, sentido do veio, fita em cada uma das 4 bordas, posição dentro do móvel, origem (gerada ou manual) | Móvel |
 | Usinagem | Furo, rasgo, rebaixo ou recorte, com face, posição, diâmetro ou largura e profundidade | Chapa |
@@ -198,9 +206,13 @@ pub struct Id<T>(Uuid, PhantomData<T>);
 
 pub struct Projeto {
     pub meta: Meta,
+    pub niveis: Tabela<Nivel>,
     pub ambientes: Tabela<Ambiente>,
     pub paredes: Tabela<Parede>,
     pub aberturas: Tabela<Abertura>,
+    pub comodos: Tabela<Comodo>,
+    pub pisos: Tabela<Piso>,
+    pub forros: Tabela<Forro>,
     pub moveis: Tabela<Movel>,
     pub chapas: Tabela<Chapa>,
     pub ferragens: Tabela<FerragemAplicada>,

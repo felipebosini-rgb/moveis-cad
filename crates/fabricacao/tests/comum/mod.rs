@@ -2,6 +2,8 @@
 //! `src/testes_comuns.rs`, que não é visível daqui).
 #![allow(dead_code)]
 
+pub mod leitor_dxf;
+
 use modelo::{
     Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,
     Movel, Origem, OrigemUsinagem, Papel, Projeto, RegraFuracao, TipoMaterial, Transformacao, Tx,
@@ -177,12 +179,14 @@ pub fn exemplo() -> Exemplo {
             });
 
             let cozinha = tx.inserir(Ambiente {
+                nivel: None,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 0,
                 etiquetas: vec![],
             });
             let quarto = tx.inserir(Ambiente {
+                nivel: None,
                 nome: "Quarto".into(),
                 pe_direito: 2600.0,
                 ordem: 1,

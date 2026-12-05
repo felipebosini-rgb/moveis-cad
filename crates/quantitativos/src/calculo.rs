@@ -36,6 +36,12 @@ const TOLERANCIA_SEM_PAREDE_MM: f64 = 1.0;
 /// como o `ARRED` do Excel.
 const FOLGA_DE_METADE_DECIMAL: f64 = 1e-11;
 
+/// Teto absoluto da folga, em unidades da última casa. Sem ele a folga relativa passaria de
+/// 1e-3 unidade acima de 1e8 unidades escaladas e empurraria um valor como 1 000 000,00004
+/// (4 casas) para a unidade seguinte; 1e-6 ainda é maior que o erro de ponto flutuante até
+/// cerca de 1e10 unidades.
+const FOLGA_MAXIMA_ABSOLUTA: f64 = 1e-6;
+
 /// Arredonda `v` a `casas` casas decimais e devolve o valor em unidades de 10^-casas:
 /// `(v * 10^casas).round() as i64` (metade para longe do zero, inclusive nas metades decimais
 /// exatas: 1,005 com 2 casas dá 101). Totais e subtotais somam estes inteiros, para que a
@@ -43,7 +49,8 @@ const FOLGA_DE_METADE_DECIMAL: f64 = 1e-11;
 /// enorme satura, sem pânico. `casas` acima de [`CASAS_MAXIMAS_DE_SAIDA`] é limitado a ele.
 pub fn arredondar_unidades(v: f64, casas: u8) -> i64 {
     let escalado = v * 10f64.powi(i32::from(casas.min(CASAS_MAXIMAS_DE_SAIDA)));
-    (escalado * (1.0 + FOLGA_DE_METADE_DECIMAL)).round() as i64
+    let folga = (escalado.abs() * FOLGA_DE_METADE_DECIMAL).min(FOLGA_MAXIMA_ABSOLUTA);
+    (escalado + escalado.signum() * folga).round() as i64
 }
 
 /// Maior número de casas decimais que as funções públicas de arredondamento e de formatação
@@ -1222,6 +1229,11 @@ mod testes {
         assert_eq!(arredondar_unidades(-1.005, 2), -101);
         assert_eq!(arredondar_unidades(1005.0 * 1000.0 / MM2_POR_M2, 2), 101);
         assert_eq!(arredondar_unidades(0.125, 2), 13);
+        // Folga limitada em termos absolutos: valores grandes não sobem uma unidade.
+        assert_eq!(arredondar_unidades(1_000_000.000_04, 4), 10_000_000_000);
+        assert_eq!(arredondar_unidades(123_456_789.004, 2), 12_345_678_900);
+        assert_eq!(arredondar_unidades(12_345_678.123_44, 4), 123_456_781_234);
+        assert_eq!(arredondar_unidades(-1_000_000.000_04, 4), -10_000_000_000);
         assert_eq!(arredondar_unidades(-0.125, 2), -13);
         assert_eq!(arredondar_unidades(2.675, 2), 268);
         assert_eq!(arredondar_unidades(0.285, 2), 29);

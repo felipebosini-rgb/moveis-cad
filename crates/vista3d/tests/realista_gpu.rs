@@ -169,7 +169,7 @@ fn pixel_de(camera: &CameraVista, p: [f64; 3], l: u32, a: u32) -> (u32, u32) {
 }
 
 #[test]
-fn a_sombra_do_sol_cai_do_lado_certo_e_o_chao_iluminado_nao_tem_acne() {
+fn a_sombra_do_sol_cai_do_lado_certo() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let camera = camera_da_chapa();
     let cena = cena_da_chapa();
@@ -186,28 +186,87 @@ fn a_sombra_do_sol_cai_do_lado_certo_e_o_chao_iluminado_nao_tem_acne() {
     let luz = media(&img, xl, yl, 3);
     assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
     assert!(luz > 0.15, "o chão iluminado ficou escuro demais: {luz}");
-    // Sem acne: o chão iluminado é uniforme (distância da câmera muda pouco entre os pontos).
-    let mut minimo = f32::MAX;
-    let mut maximo = f32::MIN;
-    for dx in [250.0, 350.0, 450.0, 600.0, 800.0] {
-        for dy in [-300.0, 0.0, 300.0] {
-            let (px, py) = pixel_de(&camera, [dx, dy, 0.0], l, a);
-            let v = media(&img, px, py, 1);
-            minimo = minimo.min(v);
-            maximo = maximo.max(v);
+    // A sombra acaba onde deve: 900 mm atrás da chapa (além dos 714 mm) o chão já está iluminado.
+    let (xf, yf) = pixel_de(&camera, [-900.0, 0.0, 0.0], l, a);
+    let alem = media(&img, xf, yf, 3);
+    assert!(
+        alem > 0.8 * luz,
+        "o chão além da sombra: {alem} (luz {luz})"
+    );
+}
+
+#[test]
+fn sem_acne_o_chao_iluminado_tem_o_brilho_da_referencia_sem_sombra() {
+    // O chão iluminado, longe da chapa, precisa ter o MESMO brilho que o do mesmo quadro com as
+    // sombras fora de alcance (`alcance_sombra_mm` mínimo = nenhuma sombra). Acne (o chão
+    // sombreando a si mesmo) escurece o chão iluminado: sem o viés do receptor ele perde 3 a 5 %
+    // aqui. Medir contra a referência pega isso; "o chão é uniforme" não pega, porque a acne é
+    // uniforme.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (1280, 720);
+    for altura in [10.0, 35.0] {
+        let mut opcoes = opcoes_manual(90.0, altura);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.oclusao_ambiente = false;
+        let com = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        opcoes.alcance_sombra_mm = 1.0;
+        let sem = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        let mut pior = 0.0f32;
+        for dx in [250.0, 450.0, 800.0] {
+            for dy in [-300.0, 0.0, 300.0] {
+                let (x, y) = pixel_de(&camera, [dx, dy, 0.0], l, a);
+                let (c, s) = (media(&com, x, y, 1), media(&sem, x, y, 1));
+                assert!(s > 0.05, "a referência ficou escura: {s}");
+                pior = pior.max((s - c) / s);
+            }
         }
+        assert!(
+            pior < 0.01,
+            "acne a {altura} graus: o chão iluminado perde {:.2} % contra a referência sem sombra",
+            pior * 100.0
+        );
     }
-    assert!(
-        maximo - minimo < 0.06 * maximo,
-        "chão iluminado irregular (acne?): {minimo}..{maximo}"
-    );
-    // Sem "peter panning": a sombra encosta na chapa (25 mm do pé da chapa já está escuro).
-    let (xp, yp) = pixel_de(&camera, [-9.0 - 25.0, 0.0, 0.0], l, a);
-    let encostada = media(&img, xp, yp, 0);
-    assert!(
-        encostada < sombra + 0.25 * (luz - sombra),
-        "sombra descolada da chapa: {encostada} (sombra {sombra}, luz {luz})"
-    );
+}
+
+#[test]
+fn sem_peter_panning_a_sombra_encosta_na_chapa() {
+    // A sombra tem de começar no pé da chapa. Perto, com texel de 1 a 2 mm, 25 mm do pé já seria
+    // escuro até com um viés exagerado; por isso o teste mede a 8 mm do pé (a chapa tem 18 mm) numa
+    // vista longe (câmera a 6 m, na última cascata, com texel de alguns mm): ali um viés 4 vezes
+    // maior empurra o ponto para o outro lado da chapa e a luz vaza.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = CameraVista {
+        olho: [0.0, -6000.0, 2500.0],
+        alvo: [0.0, 0.0, 100.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 14.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (1920, 1080);
+    let mut opcoes = opcoes_manual(90.0, 35.0);
+    opcoes.exposicao_ev = 15.5;
+    opcoes.oclusao_ambiente = false;
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+    let (sombra, luz) = (media(&img, xs, ys, 2), media(&img, xl, yl, 2));
+    assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
+    for distancia_do_pe in [8.0, 10.0, 14.0] {
+        let (x, y) = pixel_de(&camera, [-9.0 - distancia_do_pe, 0.0, 0.0], l, a);
+        let junto_ao_pe = media(&img, x, y, 0);
+        assert!(
+            junto_ao_pe < sombra + 0.25 * (luz - sombra),
+            "sombra descolada da chapa a {distancia_do_pe} mm do pé: {junto_ao_pe} (sombra {sombra}, luz {luz})"
+        );
+    }
 }
 
 #[test]
@@ -530,7 +589,11 @@ fn um_hdr_mais_alto_que_largo_nao_derruba_o_programa() {
             desenhar_realista(&mut r, &camera_da_chapa(), &opcoes, 64, 64)
         }))
         .expect("o desenho com o HDR fora de proporção entrou em pânico");
-        assert!(img.dados.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
+        assert!(
+            img.dados
+                .chunks(4)
+                .any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0)
+        );
         // A textura de céu cabe no limite e a memória estimada é a da alocada.
         let m = r.memoria_realista().expect("o Realista foi usado");
         let e = memoria_estimada(64, 64, &opcoes, 24, 1);
@@ -566,7 +629,10 @@ fn um_hdr_montado_a_mao_e_invalido_cai_no_ceu_procedural_sem_panico() {
         let mut opcoes = opcoes_manual(0.0, 40.0);
         opcoes.ceu = Ceu::Hdr(Arc::new(imagem));
         let img = desenhar_realista(&mut r, &camera_do_ceu(), &opcoes, 32, 32);
-        assert!(img == procedural, "o HDR inválido deveria virar o céu procedural");
+        assert!(
+            img == procedural,
+            "o HDR inválido deveria virar o céu procedural"
+        );
     }
 }
 
@@ -592,7 +658,11 @@ fn trocar_o_hdr_de_arquivo_sempre_troca_o_ceu() {
         opcoes.ceu = Ceu::Hdr(Arc::new(hdr_uniforme(64, 32, cor)));
         let img = desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
         let azul = img.dados[i + 2] > img.dados[i];
-        assert_eq!(azul, k % 2 == 1, "k={k}: o céu não acompanhou a troca do HDR");
+        assert_eq!(
+            azul,
+            k % 2 == 1,
+            "k={k}: o céu não acompanhou a troca do HDR"
+        );
     }
     // O renderizador mantém o HDR vivo enquanto ele é o céu atual (é isso que impede o reuso do
     // endereço) e o solta quando o céu muda.
@@ -601,7 +671,100 @@ fn trocar_o_hdr_de_arquivo_sempre_troca_o_ceu() {
     opcoes.ceu = Ceu::Hdr(hdr);
     desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
     opcoes.ceu = Ceu::default();
-    assert!(fraca.upgrade().is_some(), "a chave do céu devia segurar o HDR");
+    assert!(
+        fraca.upgrade().is_some(),
+        "a chave do céu devia segurar o HDR"
+    );
     desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
-    assert!(fraca.upgrade().is_none(), "o HDR devia ser solto ao trocar o céu");
+    assert!(
+        fraca.upgrade().is_none(),
+        "o HDR devia ser solto ao trocar o céu"
+    );
+}
+
+#[test]
+fn o_reflexo_do_ceu_nos_eixos_z_e_y() {
+    // Convenção do cubo nos três eixos (o teste do eixo X está acima). Z: um espelho horizontal
+    // visto de cima reflete o céu (claro) e visto de baixo reflete o chão (escuro). Y: um espelho
+    // voltado para o norte reflete o norte, onde está o sol baixo, e fica mais claro que voltado
+    // para o sul. Trocar Y e Z no `reflect`, ou inverter o Y, derruba estes testes.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let espelho = |t: Transformacao, c: f64, l: f64, e: f64| {
+        let mut cena = CenaVista::vazia();
+        let m = cena.adicionar_aparencia(Aparencia::opaca("metal", [230; 3], 0.08, 1.0));
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "espelho".into(),
+            MalhaMundo::caixa_orientada(&t, c, l, e, [230; 4]).com_aparencia(m),
+        );
+        Arc::new(cena)
+    };
+    let mut opcoes = opcoes_manual(0.0, 8.0);
+    opcoes.sol.ligado = false;
+    opcoes.oclusao_ambiente = false;
+    let camera = |olho: [f64; 3], alvo: [f64; 3]| CameraVista {
+        olho,
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 20.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    // Z: chapa horizontal de 2 x 2 m em z = 0.
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        espelho(
+            Transformacao::translacao(-1000.0, -1000.0, -5.0),
+            2000.0,
+            2000.0,
+            10.0,
+        ),
+        [0.0; 3],
+    );
+    let de_cima = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, 3000.0], [0.0; 3]),
+        &opcoes,
+        64,
+        64,
+    );
+    let de_baixo = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, -3000.0], [0.0; 3]),
+        &opcoes,
+        64,
+        64,
+    );
+    let (c, b) = (media(&de_cima, 32, 32, 4), media(&de_baixo, 32, 32, 4));
+    // Certo: cerca de 4 vezes; com Y e Z trocados no `reflect`, cerca de 1,3.
+    assert!(c > 2.0 * b, "de cima {c}, de baixo {b}");
+    // Y: chapa vertical em y = 0 (normal ±Y); o sol está ao norte (+Y com norte 0).
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        espelho(
+            Transformacao::translacao(-1000.0, -5.0, 0.0),
+            2000.0,
+            10.0,
+            2000.0,
+        ),
+        [0.0; 3],
+    );
+    let do_norte = desenhar_realista(
+        &mut r,
+        &camera([0.0, 3000.0, 1000.0], [0.0, 0.0, 1000.0]),
+        &opcoes,
+        64,
+        64,
+    );
+    let do_sul = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, 1000.0], [0.0, 0.0, 1000.0]),
+        &opcoes,
+        64,
+        64,
+    );
+    let (n, s) = (media(&do_norte, 32, 32, 4), media(&do_sul, 32, 32, 4));
+    assert!(n > 1.25 * s, "do norte {n}, do sul {s}");
 }

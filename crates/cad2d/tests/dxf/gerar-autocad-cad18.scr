@@ -1,0 +1,52 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+-LAYER N T,TB
+
+(setq bs (chr 92) yy 0.0)
+(defun mt (x y s a) (entmake (list '(0 . "MTEXT") '(100 . "AcDbEntity") '(8 . "T") '(100 . "AcDbMText") (list 10 x y 0.0) '(40 . 10.0) (cons 71 a) '(7 . "Standard") (cons 1 s))))
+(defun tb (nome s / b) (setq b (textbox (list (cons 1 s) '(40 . 10.0) '(7 . "Standard"))) yy (- yy 20.0)) (entmake (list '(0 . "TEXT") '(8 . "TB") (list 10 -2000.0 yy 0.0) '(40 . 1.0) '(7 . "Standard") (cons 1 (strcat "TB;" nome ";" (rtos (car (car b)) 2 8) ";" (rtos (cadr (car b)) 2 8) ";" (rtos (car (cadr b)) 2 8) ";" (rtos (cadr (cadr b)) 2 8))))))
+(foreach c '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "." "," "-" "+" "=" "m" "x" "R" "L" "A" "B" "X" "00" "11" "22" "12" "345" "45" "90" "mm" "+0,1" "-0,2" "+0.1" "-0.2") (tb c c))
+(tb "d" "%%d")
+(tb "p" "%%p")
+(tb "c" "%%c")
+(tb "0d" "0%%d")
+(tb "d0" "%%d0")
+(tb "0d0" "0%%d0")
+(tb "0p" "0%%p")
+(tb "p0" "%%p0")
+(tb "0p0" "0%%p0")
+(tb "0c" "0%%c")
+(tb "c0" "%%c0")
+(tb "0c0" "0%%c0")
+(tb "45d" "45%%d")
+(tb "90d" "90%%d")
+(mt 0.0 0.0 (strcat bs "S%%d/%%p;") 1)
+(mt 100.0 0.0 (strcat bs "S%%c^%%d;") 1)
+(mt 200.0 0.0 (strcat bs "S%%p#%%c;") 1)
+(mt 300.0 0.0 (strcat bs "S45%%d/90%%d;") 1)
+(mt 400.0 0.0 (strcat bs "S%%D/%%P;") 1)
+(mt 500.0 0.0 (strcat "0" bs "S%%c/0;0") 1)
+(mt 0.0 -100.0 (strcat bs "S1/2;X") 1)
+(mt 100.0 -100.0 (strcat "X" bs "S1/2;X") 1)
+(mt 200.0 -100.0 (strcat bs "S1/22;X") 1)
+(mt 300.0 -100.0 (strcat bs "S11/2;X") 1)
+(mt 400.0 -100.0 (strcat "A" bs "S1#2;B") 1)
+(mt 500.0 -100.0 (strcat bs "S+0,1^-0,2;X") 1)
+(mt 600.0 -100.0 (strcat "10" bs "S+0.1^-0.2;mm") 1)
+(mt 700.0 -100.0 (strcat bs "S1/2;" bs "S3/4;") 1)
+(mt 800.0 -100.0 (strcat "2 " bs "S1/2; x") 1)
+(mt 900.0 -100.0 (strcat bs "S1#22;X") 1)
+(mt 1000.0 -100.0 (strcat bs "S1^ 2;X") 1)
+(mt 1100.0 -100.0 (strcat bs "S12/345;X") 1)
+(mt 0.0 -200.0 (strcat "1" bs "S1/2;") 2)
+(mt 100.0 -200.0 (strcat "1" bs "S1/2;") 3)
+(mt 200.0 -200.0 (strcat "X" bs "S1/22;X") 2)
+(mt 300.0 -200.0 (strcat "X" bs "S11/2;X") 3)
+(mt 400.0 -200.0 (strcat "10" bs "S+0.1^-0.2;") 3)
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad18-r2018.dxf"
+(setq ss (ssget "X" '((0 . "MTEXT"))) i 0)
+(repeat (sslength ss) (command "_.EXPLODE" (ssname ss i)) (setq i (1+ i)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad18-explodido-r2018.dxf"
+QUIT Y

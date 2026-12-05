@@ -10,7 +10,8 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 2
+        "versao_formato": 3,
+        "proximo_numero_movel": 4
       },
       "depois": {
         "nome": "Apartamento 101",
@@ -19,7 +20,8 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 2
+        "versao_formato": 3,
+        "proximo_numero_movel": 4
       }
     },
     {
@@ -365,7 +367,9 @@
                 }
               ],
               "largura_maxima_porta": 600.0,
-              "medida_minima_peca": null
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
             },
             "puxador": {
               "porta": "canto_oposto_a_dobradica",
@@ -391,7 +395,8 @@
         "encostado_em": null,
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "numero": 2
       },
       "depois": {
         "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -509,7 +514,9 @@
                 }
               ],
               "largura_maxima_porta": 600.0,
-              "medida_minima_peca": null
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
             },
             "puxador": {
               "porta": "canto_oposto_a_dobradica",
@@ -535,7 +542,8 @@
         "encostado_em": null,
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "numero": 2
       }
     },
     {
@@ -872,14 +880,3860 @@
           "tipo": "projeto"
         },
         "nome": "Folha A3",
-        "conteudo": "{\"reservado\":true}"
+        "documento": {
+          "unidade": 4,
+          "escala_tipos_linha": 1.0,
+          "camadas": [
+            {
+              "nome": "0",
+              "cor": 7,
+              "cor_rgb": null,
+              "tipo_linha": "Continuous",
+              "espessura": -3,
+              "ligada": true,
+              "congelada": false,
+              "travada": false,
+              "imprime": true
+            },
+            {
+              "nome": "Paredes",
+              "cor": 7,
+              "cor_rgb": 686280,
+              "tipo_linha": "Continuous",
+              "espessura": -3,
+              "ligada": true,
+              "congelada": false,
+              "travada": false,
+              "imprime": true
+            }
+          ],
+          "tipos_linha": [
+            {
+              "nome": "Continuous",
+              "descricao": "Solid line",
+              "elementos": []
+            },
+            {
+              "nome": "TRACO",
+              "descricao": "Traço __ __",
+              "elementos": [
+                12.7,
+                -6.35
+              ]
+            }
+          ],
+          "estilos_texto": [
+            {
+              "nome": "Standard",
+              "fonte": "arial.ttf",
+              "fonte_grande": "",
+              "altura": 0.0,
+              "fator_largura": 1.0,
+              "inclinacao": 0.0,
+              "geracao": 0,
+              "ultima_altura": 2.5
+            }
+          ],
+          "estilos_cota": [
+            {
+              "nome": "Standard",
+              "variaveis": [
+                {
+                  "codigo": 73,
+                  "valor": "0"
+                },
+                {
+                  "codigo": 74,
+                  "valor": "0"
+                },
+                {
+                  "codigo": 77,
+                  "valor": "1"
+                },
+                {
+                  "codigo": 41,
+                  "valor": "2.5"
+                },
+                {
+                  "codigo": 42,
+                  "valor": "0.625"
+                },
+                {
+                  "codigo": 44,
+                  "valor": "1.25"
+                },
+                {
+                  "codigo": 78,
+                  "valor": "8"
+                },
+                {
+                  "codigo": 140,
+                  "valor": "2.5"
+                },
+                {
+                  "codigo": 147,
+                  "valor": "0.625"
+                },
+                {
+                  "codigo": 271,
+                  "valor": "2"
+                },
+                {
+                  "codigo": 278,
+                  "valor": "46"
+                },
+                {
+                  "codigo": 342,
+                  "valor": "_ArchTick"
+                }
+              ]
+            }
+          ],
+          "blocos": [
+            {
+              "nome": "*D1",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000406",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D2",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000407",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D3",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000408",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D4",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000409",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D5",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040a",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D6",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040b",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D7",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040c",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "VÁLVULA",
+              "ponto_base": {
+                "x": 5.0,
+                "y": 5.0,
+                "z": 0.0
+              },
+              "anonimo": false,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000410",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "definicao_atributo",
+                  "texto": {
+                    "posicao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "ponto_alinhamento": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "altura": 1.0,
+                    "rotacao": 0.0,
+                    "fator_largura": 1.0,
+                    "inclinacao": 0.0,
+                    "valor": "V-01",
+                    "estilo": "Standard",
+                    "alinhamento_h": 0,
+                    "alinhamento_v": 0,
+                    "espelho": 0
+                  },
+                  "etiqueta": "TAG",
+                  "opcoes": 0,
+                  "pergunta": "Tag da válvula"
+                }
+              ]
+            }
+          ],
+          "modelo": [
+            {
+              "id": "00000000-0000-0000-0000-0000000003e9",
+              "comuns": {
+                "camada": "Paredes",
+                "cor": 1,
+                "cor_rgb": 16744448,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "linha",
+              "inicio": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "fim": {
+                "x": 1000.5,
+                "y": 250.25,
+                "z": 0.0
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ea",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "polilinha",
+              "vertices": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "largura_inicio": 0.0,
+                  "largura_fim": 0.0,
+                  "bojo": 0.0
+                },
+                {
+                  "x": 100.0,
+                  "y": 0.0,
+                  "largura_inicio": 0.0,
+                  "largura_fim": 0.0,
+                  "bojo": 1.0
+                },
+                {
+                  "x": 100.0,
+                  "y": 100.0,
+                  "largura_inicio": 2.0,
+                  "largura_fim": 0.0,
+                  "bojo": 0.0
+                }
+              ],
+              "fechada": true,
+              "largura_constante": 2.0,
+              "elevacao": 0.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ec",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "circulo",
+              "centro": {
+                "x": 50.0,
+                "y": 50.0,
+                "z": 0.0
+              },
+              "raio": 25.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ed",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "arco",
+              "centro": {
+                "x": -100.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "raio": 10.0,
+              "angulo_inicio": 45.0,
+              "angulo_fim": 270.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ee",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "texto",
+              "posicao": {
+                "x": 0.0,
+                "y": -50.0,
+                "z": 0.0
+              },
+              "ponto_alinhamento": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "altura": 5.0,
+              "rotacao": 0.0,
+              "fator_largura": 1.0,
+              "inclinacao": 0.0,
+              "valor": "Válvula Ø50",
+              "estilo": "Standard",
+              "alinhamento_h": 0,
+              "alinhamento_v": 0,
+              "espelho": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ef",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "insercao",
+              "nome_bloco": "VÁLVULA",
+              "posicao": {
+                "x": 200.0,
+                "y": 200.0,
+                "z": 0.0
+              },
+              "escala": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+              },
+              "rotacao": 90.0,
+              "atributos": [
+                {
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "texto": {
+                    "posicao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "ponto_alinhamento": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "altura": 1.0,
+                    "rotacao": 0.0,
+                    "fator_largura": 1.0,
+                    "inclinacao": 0.0,
+                    "valor": "V-12",
+                    "estilo": "Standard",
+                    "alinhamento_h": 0,
+                    "alinhamento_v": 0,
+                    "espelho": 0
+                  },
+                  "etiqueta": "TAG",
+                  "opcoes": 0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f0",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "texto_multilinha",
+              "posicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "altura": 2.5,
+              "largura_caixa": 2000.0,
+              "anexo": 1,
+              "direcao": 1,
+              "rotacao": 0.0,
+              "valor": "Memorial\\Psegunda linha",
+              "estilo": "Standard",
+              "estilo_espacamento": 1,
+              "fator_espacamento": 1.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f1",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "hachura",
+              "nome_padrao": "_USER",
+              "solida": false,
+              "associativa": false,
+              "estilo": 1,
+              "tipo_padrao": 0,
+              "angulo": 45.0,
+              "escala": 50.0,
+              "dupla": true,
+              "elevacao": 0.0,
+              "contornos": [
+                {
+                  "flags": 3,
+                  "vertices": [
+                    {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.0
+                    },
+                    {
+                      "x": 100.0,
+                      "y": 0.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.5
+                    },
+                    {
+                      "x": 100.0,
+                      "y": 100.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.0
+                    }
+                  ],
+                  "fechado": true,
+                  "bordas": []
+                },
+                {
+                  "flags": 0,
+                  "vertices": [],
+                  "fechado": false,
+                  "bordas": [
+                    {
+                      "tipo": "arco",
+                      "centro": {
+                        "x": 50.0,
+                        "y": 50.0
+                      },
+                      "raio": 20.0,
+                      "angulo_inicio": 0.0,
+                      "angulo_fim": 360.0,
+                      "anti_horario": true
+                    }
+                  ]
+                },
+                {
+                  "flags": 0,
+                  "vertices": [],
+                  "fechado": true,
+                  "bordas": [
+                    {
+                      "tipo": "linha",
+                      "inicio": {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      "fim": {
+                        "x": 10.0,
+                        "y": 0.0
+                      }
+                    },
+                    {
+                      "tipo": "elipse",
+                      "centro": {
+                        "x": 5.0,
+                        "y": 5.0
+                      },
+                      "eixo_maior": {
+                        "x": -3.0,
+                        "y": 0.0
+                      },
+                      "razao": 0.6666666666666666,
+                      "angulo_inicio": 0.0,
+                      "angulo_fim": 360.0,
+                      "anti_horario": true
+                    },
+                    {
+                      "tipo": "spline",
+                      "grau": 3,
+                      "racional": true,
+                      "periodica": false,
+                      "nos": [
+                        0.0,
+                        0.0,
+                        1.0,
+                        1.0
+                      ],
+                      "controle": [
+                        {
+                          "x": 0.0,
+                          "y": 0.0
+                        },
+                        {
+                          "x": 1.0,
+                          "y": 1.0
+                        }
+                      ],
+                      "pesos": [
+                        1.0,
+                        1.0
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "linhas": [
+                {
+                  "angulo": 45.0,
+                  "base": {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "deslocamento": {
+                    "x": -35.35533905932737,
+                    "y": 35.35533905932738
+                  },
+                  "tracos": []
+                },
+                {
+                  "angulo": 135.0,
+                  "base": {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "deslocamento": {
+                    "x": -35.35533905932738,
+                    "y": -35.35533905932737
+                  },
+                  "tracos": []
+                }
+              ],
+              "sementes": [
+                {
+                  "x": 10.0,
+                  "y": 10.0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f2",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "ponto",
+              "posicao": {
+                "x": 1.0,
+                "y": 2.0,
+                "z": 3.0
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f3",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "solido",
+              "cantos": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 1.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 0.0,
+                  "y": 1.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 1.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f4",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "guardada",
+              "tipo": "ELLIPSE",
+              "grupos": [
+                {
+                  "codigo": 100,
+                  "valor": "AcDbEllipse"
+                },
+                {
+                  "codigo": 10,
+                  "valor": "0.0"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fc",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "linear",
+              "nome_bloco": "*D1",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [
+                {
+                  "codigo": 140,
+                  "valor": "80"
+                }
+              ],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": "00000000-0000-0000-0000-0000000003e9",
+                  "osnap": 1,
+                  "subentidade": 2,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 1,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fd",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "alinhada",
+              "nome_bloco": "*D2",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fe",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "angular2_linhas",
+              "nome_bloco": "*D3",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ff",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "diametro",
+              "nome_bloco": "*D4",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000400",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "raio",
+              "nome_bloco": "*D5",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000401",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "angular3_pontos",
+              "nome_bloco": "*D6",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000402",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "ordenada",
+              "nome_bloco": "*D7",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            }
+          ],
+          "folhas": [
+            {
+              "nome": "Layout1",
+              "ordem": 1,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000041a",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "janela",
+                  "centro": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "largura": 420.0,
+                  "altura": 297.0,
+                  "estado": 1,
+                  "numero": 1,
+                  "centro_vista": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "direcao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  },
+                  "alvo": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura_vista": 0.0,
+                  "giro": 0.0,
+                  "grupos": [],
+                  "camadas_congeladas": [],
+                  "contorno": null
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000003eb",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "polilinha",
+                  "vertices": [],
+                  "fechada": false,
+                  "largura_constante": 0.0,
+                  "elevacao": 0.0
+                },
+                {
+                  "id": "00000000-0000-0000-0000-00000000041c",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "janela",
+                  "centro": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "largura": 130.0,
+                  "altura": 160.0,
+                  "estado": 1,
+                  "numero": 2,
+                  "centro_vista": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "direcao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  },
+                  "alvo": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura_vista": 3200.0,
+                  "giro": 0.0,
+                  "grupos": [
+                    {
+                      "codigo": 100,
+                      "valor": "AcDbViewport"
+                    }
+                  ],
+                  "camadas_congeladas": [
+                    "Paredes"
+                  ],
+                  "contorno": "00000000-0000-0000-0000-0000000003eb"
+                }
+              ],
+              "grupos": [
+                {
+                  "codigo": 100,
+                  "valor": "AcDbLayout"
+                }
+              ]
+            }
+          ],
+          "folha_ativa": 0,
+          "tem_associacao": true,
+          "versao_lida": "AC1032"
+        }
       },
       "depois": {
         "dono": {
           "tipo": "projeto"
         },
         "nome": "Folha A2",
-        "conteudo": "{\"reservado\":true}"
+        "documento": {
+          "unidade": 4,
+          "escala_tipos_linha": 1.0,
+          "camadas": [
+            {
+              "nome": "0",
+              "cor": 7,
+              "cor_rgb": null,
+              "tipo_linha": "Continuous",
+              "espessura": -3,
+              "ligada": true,
+              "congelada": false,
+              "travada": false,
+              "imprime": true
+            },
+            {
+              "nome": "Paredes",
+              "cor": 7,
+              "cor_rgb": 686280,
+              "tipo_linha": "Continuous",
+              "espessura": -3,
+              "ligada": true,
+              "congelada": false,
+              "travada": false,
+              "imprime": true
+            }
+          ],
+          "tipos_linha": [
+            {
+              "nome": "Continuous",
+              "descricao": "Solid line",
+              "elementos": []
+            },
+            {
+              "nome": "TRACO",
+              "descricao": "Traço __ __",
+              "elementos": [
+                12.7,
+                -6.35
+              ]
+            }
+          ],
+          "estilos_texto": [
+            {
+              "nome": "Standard",
+              "fonte": "arial.ttf",
+              "fonte_grande": "",
+              "altura": 0.0,
+              "fator_largura": 1.0,
+              "inclinacao": 0.0,
+              "geracao": 0,
+              "ultima_altura": 2.5
+            }
+          ],
+          "estilos_cota": [
+            {
+              "nome": "Standard",
+              "variaveis": [
+                {
+                  "codigo": 73,
+                  "valor": "0"
+                },
+                {
+                  "codigo": 74,
+                  "valor": "0"
+                },
+                {
+                  "codigo": 77,
+                  "valor": "1"
+                },
+                {
+                  "codigo": 41,
+                  "valor": "2.5"
+                },
+                {
+                  "codigo": 42,
+                  "valor": "0.625"
+                },
+                {
+                  "codigo": 44,
+                  "valor": "1.25"
+                },
+                {
+                  "codigo": 78,
+                  "valor": "8"
+                },
+                {
+                  "codigo": 140,
+                  "valor": "2.5"
+                },
+                {
+                  "codigo": 147,
+                  "valor": "0.625"
+                },
+                {
+                  "codigo": 271,
+                  "valor": "2"
+                },
+                {
+                  "codigo": 278,
+                  "valor": "46"
+                },
+                {
+                  "codigo": 342,
+                  "valor": "_ArchTick"
+                }
+              ]
+            }
+          ],
+          "blocos": [
+            {
+              "nome": "*D1",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000406",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D2",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000407",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D3",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000408",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D4",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000409",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D5",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040a",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D6",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040b",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "*D7",
+              "ponto_base": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "anonimo": true,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000040c",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                }
+              ]
+            },
+            {
+              "nome": "VÁLVULA",
+              "ponto_base": {
+                "x": 5.0,
+                "y": 5.0,
+                "z": 0.0
+              },
+              "anonimo": false,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000410",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "definicao_atributo",
+                  "texto": {
+                    "posicao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "ponto_alinhamento": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "altura": 1.0,
+                    "rotacao": 0.0,
+                    "fator_largura": 1.0,
+                    "inclinacao": 0.0,
+                    "valor": "V-01",
+                    "estilo": "Standard",
+                    "alinhamento_h": 0,
+                    "alinhamento_v": 0,
+                    "espelho": 0
+                  },
+                  "etiqueta": "TAG",
+                  "opcoes": 0,
+                  "pergunta": "Tag da válvula"
+                }
+              ]
+            }
+          ],
+          "modelo": [
+            {
+              "id": "00000000-0000-0000-0000-0000000003e9",
+              "comuns": {
+                "camada": "Paredes",
+                "cor": 1,
+                "cor_rgb": 16744448,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "linha",
+              "inicio": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "fim": {
+                "x": 1000.5,
+                "y": 250.25,
+                "z": 0.0
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ea",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "polilinha",
+              "vertices": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "largura_inicio": 0.0,
+                  "largura_fim": 0.0,
+                  "bojo": 0.0
+                },
+                {
+                  "x": 100.0,
+                  "y": 0.0,
+                  "largura_inicio": 0.0,
+                  "largura_fim": 0.0,
+                  "bojo": 1.0
+                },
+                {
+                  "x": 100.0,
+                  "y": 100.0,
+                  "largura_inicio": 2.0,
+                  "largura_fim": 0.0,
+                  "bojo": 0.0
+                }
+              ],
+              "fechada": true,
+              "largura_constante": 2.0,
+              "elevacao": 0.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ec",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "circulo",
+              "centro": {
+                "x": 50.0,
+                "y": 50.0,
+                "z": 0.0
+              },
+              "raio": 25.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ed",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "arco",
+              "centro": {
+                "x": -100.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "raio": 10.0,
+              "angulo_inicio": 45.0,
+              "angulo_fim": 270.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ee",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "texto",
+              "posicao": {
+                "x": 0.0,
+                "y": -50.0,
+                "z": 0.0
+              },
+              "ponto_alinhamento": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "altura": 5.0,
+              "rotacao": 0.0,
+              "fator_largura": 1.0,
+              "inclinacao": 0.0,
+              "valor": "Válvula Ø50",
+              "estilo": "Standard",
+              "alinhamento_h": 0,
+              "alinhamento_v": 0,
+              "espelho": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ef",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "insercao",
+              "nome_bloco": "VÁLVULA",
+              "posicao": {
+                "x": 200.0,
+                "y": 200.0,
+                "z": 0.0
+              },
+              "escala": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+              },
+              "rotacao": 90.0,
+              "atributos": [
+                {
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "texto": {
+                    "posicao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "ponto_alinhamento": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "altura": 1.0,
+                    "rotacao": 0.0,
+                    "fator_largura": 1.0,
+                    "inclinacao": 0.0,
+                    "valor": "V-12",
+                    "estilo": "Standard",
+                    "alinhamento_h": 0,
+                    "alinhamento_v": 0,
+                    "espelho": 0
+                  },
+                  "etiqueta": "TAG",
+                  "opcoes": 0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f0",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "texto_multilinha",
+              "posicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "altura": 2.5,
+              "largura_caixa": 2000.0,
+              "anexo": 1,
+              "direcao": 1,
+              "rotacao": 0.0,
+              "valor": "Memorial\\Psegunda linha",
+              "estilo": "Standard",
+              "estilo_espacamento": 1,
+              "fator_espacamento": 1.0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f1",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "hachura",
+              "nome_padrao": "_USER",
+              "solida": false,
+              "associativa": false,
+              "estilo": 1,
+              "tipo_padrao": 0,
+              "angulo": 45.0,
+              "escala": 50.0,
+              "dupla": true,
+              "elevacao": 0.0,
+              "contornos": [
+                {
+                  "flags": 3,
+                  "vertices": [
+                    {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.0
+                    },
+                    {
+                      "x": 100.0,
+                      "y": 0.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.5
+                    },
+                    {
+                      "x": 100.0,
+                      "y": 100.0,
+                      "largura_inicio": 0.0,
+                      "largura_fim": 0.0,
+                      "bojo": 0.0
+                    }
+                  ],
+                  "fechado": true,
+                  "bordas": []
+                },
+                {
+                  "flags": 0,
+                  "vertices": [],
+                  "fechado": false,
+                  "bordas": [
+                    {
+                      "tipo": "arco",
+                      "centro": {
+                        "x": 50.0,
+                        "y": 50.0
+                      },
+                      "raio": 20.0,
+                      "angulo_inicio": 0.0,
+                      "angulo_fim": 360.0,
+                      "anti_horario": true
+                    }
+                  ]
+                },
+                {
+                  "flags": 0,
+                  "vertices": [],
+                  "fechado": true,
+                  "bordas": [
+                    {
+                      "tipo": "linha",
+                      "inicio": {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      "fim": {
+                        "x": 10.0,
+                        "y": 0.0
+                      }
+                    },
+                    {
+                      "tipo": "elipse",
+                      "centro": {
+                        "x": 5.0,
+                        "y": 5.0
+                      },
+                      "eixo_maior": {
+                        "x": -3.0,
+                        "y": 0.0
+                      },
+                      "razao": 0.6666666666666666,
+                      "angulo_inicio": 0.0,
+                      "angulo_fim": 360.0,
+                      "anti_horario": true
+                    },
+                    {
+                      "tipo": "spline",
+                      "grau": 3,
+                      "racional": true,
+                      "periodica": false,
+                      "nos": [
+                        0.0,
+                        0.0,
+                        1.0,
+                        1.0
+                      ],
+                      "controle": [
+                        {
+                          "x": 0.0,
+                          "y": 0.0
+                        },
+                        {
+                          "x": 1.0,
+                          "y": 1.0
+                        }
+                      ],
+                      "pesos": [
+                        1.0,
+                        1.0
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "linhas": [
+                {
+                  "angulo": 45.0,
+                  "base": {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "deslocamento": {
+                    "x": -35.35533905932737,
+                    "y": 35.35533905932738
+                  },
+                  "tracos": []
+                },
+                {
+                  "angulo": 135.0,
+                  "base": {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "deslocamento": {
+                    "x": -35.35533905932738,
+                    "y": -35.35533905932737
+                  },
+                  "tracos": []
+                }
+              ],
+              "sementes": [
+                {
+                  "x": 10.0,
+                  "y": 10.0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f2",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "ponto",
+              "posicao": {
+                "x": 1.0,
+                "y": 2.0,
+                "z": 3.0
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f3",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "solido",
+              "cantos": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 1.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 0.0,
+                  "y": 1.0,
+                  "z": 0.0
+                },
+                {
+                  "x": 1.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003f4",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "guardada",
+              "tipo": "ELLIPSE",
+              "grupos": [
+                {
+                  "codigo": 100,
+                  "valor": "AcDbEllipse"
+                },
+                {
+                  "codigo": 10,
+                  "valor": "0.0"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fc",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "linear",
+              "nome_bloco": "*D1",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [
+                {
+                  "codigo": 140,
+                  "valor": "80"
+                }
+              ],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": "00000000-0000-0000-0000-0000000003e9",
+                  "osnap": 1,
+                  "subentidade": 2,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 1,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fd",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "alinhada",
+              "nome_bloco": "*D2",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003fe",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "angular2_linhas",
+              "nome_bloco": "*D3",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-0000000003ff",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "diametro",
+              "nome_bloco": "*D4",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000400",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "raio",
+              "nome_bloco": "*D5",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000401",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "angular3_pontos",
+              "nome_bloco": "*D6",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000402",
+              "comuns": {
+                "camada": "0",
+                "cor": 256,
+                "cor_rgb": null,
+                "tipo_linha": "",
+                "escala_tipo": 1.0,
+                "espessura": -1,
+                "invisivel": false,
+                "extrusao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                }
+              },
+              "forma": "cota",
+              "tipo": "ordenada",
+              "nome_bloco": "*D7",
+              "estilo": "Standard",
+              "texto": "",
+              "ponto_definicao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto_texto": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto13": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto14": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto15": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "ponto16": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "medida": 1000.0,
+              "rotacao": 0.0,
+              "rotacao_texto": 0.0,
+              "comprimento_guia": 0.0,
+              "anexo": 5,
+              "ordenada_em_x": false,
+              "texto_movido": false,
+              "ajustes": [],
+              "desatualizada": false,
+              "ligacoes": [
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                },
+                {
+                  "entidade": null,
+                  "osnap": 0,
+                  "subentidade": 0,
+                  "marcador": 0,
+                  "parametro": 0.0,
+                  "ponto": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ultimo": 0
+                }
+              ],
+              "ligacao_espaco": 0,
+              "ligacao_rotacao": 0
+            }
+          ],
+          "folhas": [
+            {
+              "nome": "Layout1",
+              "ordem": 1,
+              "entidades": [
+                {
+                  "id": "00000000-0000-0000-0000-00000000041a",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "janela",
+                  "centro": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "largura": 420.0,
+                  "altura": 297.0,
+                  "estado": 1,
+                  "numero": 1,
+                  "centro_vista": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "direcao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  },
+                  "alvo": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura_vista": 0.0,
+                  "giro": 0.0,
+                  "grupos": [],
+                  "camadas_congeladas": [],
+                  "contorno": null
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000003eb",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "polilinha",
+                  "vertices": [],
+                  "fechada": false,
+                  "largura_constante": 0.0,
+                  "elevacao": 0.0
+                },
+                {
+                  "id": "00000000-0000-0000-0000-00000000041c",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "janela",
+                  "centro": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "largura": 130.0,
+                  "altura": 160.0,
+                  "estado": 1,
+                  "numero": 2,
+                  "centro_vista": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "direcao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  },
+                  "alvo": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura_vista": 3200.0,
+                  "giro": 0.0,
+                  "grupos": [
+                    {
+                      "codigo": 100,
+                      "valor": "AcDbViewport"
+                    }
+                  ],
+                  "camadas_congeladas": [
+                    "Paredes"
+                  ],
+                  "contorno": "00000000-0000-0000-0000-0000000003eb"
+                }
+              ],
+              "grupos": [
+                {
+                  "codigo": 100,
+                  "valor": "AcDbLayout"
+                }
+              ]
+            }
+          ],
+          "folha_ativa": 0,
+          "tem_associacao": true,
+          "versao_lida": "AC1032"
+        }
       }
     },
     {

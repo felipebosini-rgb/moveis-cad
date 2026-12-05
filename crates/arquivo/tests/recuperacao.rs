@@ -364,6 +364,32 @@ fn recuperacao_da_versao_1_e_guardada_e_nao_convertida() {
     assert_eq!(b.projeto.meta().nome, "Original");
 }
 
+/// O diário de uma gravação da versão 2 (antes do documento do desenho 2D) não é convertido:
+/// continua sendo guardado ao lado, intacto, e nunca aplicado.
+#[test]
+fn recuperacao_da_versao_2_e_guardada_e_nao_convertida() {
+    let (pasta, relogio, mut a) = preparar("versao-2", Projeto::novo("Original"));
+    mexer(&mut a, 2);
+    queda(a);
+    let versao = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
+    mexer_no_cabecalho(&rec(&pasta), &versao, "\"versao_formato\":2");
+    let velha = fs::read(rec(&pasta)).unwrap();
+
+    let b = aberto(reabrir(&pasta, &relogio));
+    match &b.recuperacao {
+        SituacaoRecuperacao::DeOutraVersaoDoFormato {
+            versao_formato,
+            movido_para,
+        } => {
+            assert_eq!(*versao_formato, 2);
+            assert_eq!(fs::read(movido_para).unwrap(), velha, "guardada intacta");
+        }
+        outro => panic!("{outro:?}"),
+    }
+    assert!(!rec(&pasta).exists());
+    assert_eq!(b.projeto.meta().nome, "Original");
+}
+
 #[test]
 fn registro_que_nao_aplica_para_e_relata() {
     let (pasta, relogio, mut a) = preparar("nao-aplica", Projeto::novo("Original"));

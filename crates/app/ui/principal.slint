@@ -7,6 +7,8 @@ import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
 } from "estilo.slint";
+import { Exportacao, TelaExportacao } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
 
 // A tela de importação conversa com o Rust por esta global.
@@ -52,8 +54,11 @@ export component Janela inherits Window {
     in property <image> textura;
     in-out property <string> medida-texto;
     // 0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4/5/6 Maquete
-    // (colorida, branca, esboço).
+    // (colorida, branca, esboço), 7 Realista.
     in property <int> modo-vista;
+    // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
+    in property <string> realista-hora: "15:00";
+    in property <string> realista-norte: "0°";
     in property <string> ferramenta-id: "selecionar";
     in property <string> ferramenta-nome;
     in property <string> ferramenta-dica;
@@ -108,7 +113,8 @@ export component Janela inherits Window {
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
-    property <bool> em-maquete: root.modo-vista >= 4;
+    property <bool> em-maquete: root.modo-vista >= 4 && root.modo-vista <= 6;
+    property <bool> em-realista: root.modo-vista == 7;
 
     // ---- chamadas para o Rust
     callback ponteiro(int, int, float, float, bool, bool, bool);
@@ -120,6 +126,9 @@ export component Janela inherits Window {
     callback enquadrar-tudo();
     callback enquadrar-selecao();
     callback escolher-modo(int);
+    // Realista: soma horas à hora do sol / graus ao norte do projeto.
+    callback ajustar-hora(float);
+    callback ajustar-norte(float);
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
@@ -244,6 +253,11 @@ export component Janela inherits Window {
                             ativado => { root.importar(); }
                         }
                         SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Exportar para fabricação…";
+                            ativado => { Exportacao.abrir(); Exportacao.visivel = true; }
+                        }
+                        SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
                     }
                     MenuCab {
@@ -302,6 +316,12 @@ export component Janela inherits Window {
                             texto: "Maquete esboço";
                             marcado: root.modo-vista == 6;
                             ativado => { root.escolher-modo(6); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Realista";
+                            marcado: root.modo-vista == 7;
+                            ativado => { root.escolher-modo(7); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -494,6 +514,7 @@ export component Janela inherits Window {
                     Botao { texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
                     Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
                     Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
+                    Botao { texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
@@ -934,6 +955,50 @@ export component Janela inherits Window {
                             ativo: root.modo-vista == 6;
                             clicado => { root.escolher-modo(6); }
                         }
+                    }
+                    // Controles mínimos do Realista: hora do sol e norte do projeto. A vista estreita
+                    // (a dividida) desce a linha, como nas variantes do Maquete.
+                    if root.em-realista: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 32px;
+                        x: parent.width - self.width - 12px;
+                        y: parent.width < 760px ? 44px : 8px;
+                        spacing: 4px;
+                        Text {
+                            text: "Hora";
+                            font-size: 13px;
+                            color: Paleta.texto-suave;
+                            vertical-alignment: center;
+                        }
+                        Botao { altura: 32px; texto: "−"; clicado => { root.ajustar-hora(-0.5); } }
+                        Text {
+                            text: root.realista-hora;
+                            font-family: Paleta.mono;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            min-width: 44px;
+                        }
+                        Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-hora(0.5); } }
+                        Rectangle { width: 10px; }
+                        Text {
+                            text: "Norte";
+                            font-size: 13px;
+                            color: Paleta.texto-suave;
+                            vertical-alignment: center;
+                        }
+                        Botao { altura: 32px; texto: "−"; clicado => { root.ajustar-norte(-15); } }
+                        Text {
+                            text: root.realista-norte;
+                            font-family: Paleta.mono;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            min-width: 44px;
+                        }
+                        Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-norte(15); } }
                     }
                     Text {
                         x: 12px;
@@ -1405,4 +1470,7 @@ export component Janela inherits Window {
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+
+    // ---- exportar para fabricação (a tela está em exportacao.slint)
+    if Exportacao.visivel: TelaExportacao { }
 }

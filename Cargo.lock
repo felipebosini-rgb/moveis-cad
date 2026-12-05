@@ -258,6 +258,7 @@ version = "0.1.0"
 dependencies = [
  "arquivo",
  "editor",
+ "fabricacao",
  "importador",
  "modelo",
  "rfd",
@@ -705,6 +706,15 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
+name = "cad2d"
+version = "0.1.0"
+dependencies = [
+ "modelo",
+ "proptest",
+ "serde_json",
+]
 
 [[package]]
 name = "calloop"
@@ -4046,6 +4056,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "render-cena"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "modelo",
+ "serde",
+ "serde_json",
+ "vista3d",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5219,6 +5240,7 @@ name = "vista3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "importador",
  "modelo",
  "pollster 0.4.0",

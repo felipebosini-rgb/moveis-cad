@@ -1,0 +1,11 @@
+quarry_01_1k.hdr
+
+Título:   Quarry 01
+Autor:    Poly Haven (https://polyhaven.com)
+Licença:  CC0 1.0 Universal (domínio público), https://creativecommons.org/publicdomain/zero/1.0/
+Origem:   https://polyhaven.com/a/quarry_01
+Cópia:    obtida do repositório mrdoob/three.js, examples/textures/equirectangular/quarry_01_1k.hdr
+Formato:  Radiance RGBE (RLE), projeção equirretangular, 1024 x 512
+
+Uso no Axiordos Arq: céu embutido do modo Realista (`vista3d::realista::Ceu::HdrEmbutido`).
+Como é CC0, não há obrigação de atribuição; esta nota registra a origem.

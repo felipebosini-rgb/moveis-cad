@@ -14,6 +14,8 @@
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
+//! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
 
 pub(crate) mod code128;
@@ -24,10 +26,12 @@ pub mod lista;
 pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;
+pub mod perfis_da_empresa;
 pub mod plano_corte;
 pub(crate) mod plano_dxf;
 pub(crate) mod plano_pdf;
 pub mod resumo;
+pub mod sessao_de_exportacao;
 pub mod verificacao;
 
 #[cfg(test)]
@@ -36,6 +40,7 @@ mod testes_comuns;
 pub use dxf::{DxfDaPeca, SaidaDxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
+    verificar_exportacao,
 };
 pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
 pub use peca::{

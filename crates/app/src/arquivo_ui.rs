@@ -353,6 +353,7 @@ pub fn substituir(
         .definir_modo_vista(e.projeto.sessao.modo_vista());
     // Uma perda de trava guardada era do projeto que está saindo.
     e.trava_perdida_pendente = None;
+    e.trocas_de_projeto += 1;
     let mut antigo = std::mem::replace(&mut e.projeto, novo);
     if let Err(erro) = antigo.encerrar(descartar) {
         textos.push(format!(

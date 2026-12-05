@@ -9,6 +9,8 @@
 //!   caixas; decorações importadas viram malhas), com um id numérico por objeto.
 //! - [`montagem`]: vértices para a GPU, **relativos a uma origem perto da câmera** (conversão
 //!   `f64` → `f32` relativa, para nada tremer em obra grande). Código puro, sem GPU.
+//! - `exemplos` (feature de mesmo nome, ligada por padrão no pacote): cenas de exemplo (a cozinha de
+//!   teste do render realista). O app e o editor não a ligam.
 //! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
 //!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
@@ -19,20 +21,29 @@
 
 pub mod camera;
 pub mod cena;
+#[cfg(feature = "exemplos")]
+pub mod exemplos;
 pub mod gpu;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
+pub mod realista;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
-    ANGULO_ARESTA_GRAUS, CenaVista, CenasImportadas, ChaveCena, MalhaMundo, ObjetoVista,
-    ParteImportada, PartesOcultas, ReferenciaObjeto, caixa_da_decoracao, impressao_confere,
-    impressao_da_parte, partes_da_importada, partes_ocultas_validas, rotacao_do_eixo_para_cima,
+    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, IdAparencia, MalhaMundo,
+    ObjetoVista, ParteImportada, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA,
+    RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, VeioAparencia, caixa_da_decoracao,
+    impressao_confere, impressao_da_parte, partes_da_importada, partes_ocultas_validas,
+    rotacao_do_eixo_para_cima,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;
+pub use realista::{
+    Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,
+    memoria_estimada,
+};
 pub use wgpu;

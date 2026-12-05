@@ -24,7 +24,7 @@ jobs:
             target
           key: wasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
-        run: cargo check --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor
+        run: cargo check --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d
 
   # Os testes de GPU do vista3d pulam (com aviso) quando não há adaptador. Aqui o lavapipe
   # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.

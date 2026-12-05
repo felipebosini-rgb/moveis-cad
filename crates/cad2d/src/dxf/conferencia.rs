@@ -3,13 +3,14 @@
 //! ganchos das etapas seguintes (desenho das cotas, blocos de seta). Trabalha numa cópia do
 //! documento, então o documento do chamador nunca muda; cada ajuste vira um aviso.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use modelo::Id;
 
 use super::Avisos;
 use super::grupos::{
-    MotivoGrupo, TIPOS_GUARDADOS, descrever, grupo_valido, variavel_de_cota_valida,
+    MotivoGrupo, TIPOS_GUARDADOS, ajuste_de_cota_valido, descrever, grupo_valido,
+    variavel_de_cota_valida,
 };
 use crate::documento::{
     Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, GrupoDxf,
@@ -47,7 +48,7 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
         avisou_rgb: false,
     };
     c.conferir_nomes(d);
-    c.conferir_blocos_circulares(d);
+    c.tirar_insercoes_circulares(d);
     c.conferir_variaveis_de_cota(d);
     c.atualizar_cotas(d);
     c.conferir_setas(d);
@@ -170,9 +171,74 @@ impl Conferencia<'_> {
         }
     }
 
-    /// Bloco que se insere a si mesmo, direta ou indiretamente: o AutoCAD recusa na auditoria.
-    /// A gravação segue (as medidas cortam a volta), com aviso.
-    fn conferir_blocos_circulares(&mut self, d: &Documento2D) {
+    /// Bloco que se insere a si mesmo, direta ou indiretamente: o AutoCAD e o ezdxf recusam o
+    /// arquivo ("referência circular de bloco"). A inserção que fecha o ciclo (a aresta de
+    /// volta de uma busca em profundidade, na ordem dos blocos e das entidades) não é
+    /// gravada, com aviso; o resto do bloco fica. O que sobrar de ciclo (por bloco de cota,
+    /// que não se pode tirar) só avisa, e as medidas cortam a volta.
+    fn tirar_insercoes_circulares(&mut self, d: &mut Documento2D) {
+        let mut indice: HashMap<String, usize> = HashMap::new();
+        for (k, b) in d.blocos.iter().enumerate() {
+            indice.entry(b.nome.to_lowercase()).or_insert(k);
+        }
+        // Para cada bloco, as inserções (posição na lista, bloco de destino).
+        let arestas: Vec<Vec<(usize, usize)>> = d
+            .blocos
+            .iter()
+            .map(|b| {
+                b.entidades
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, e)| match &e.forma {
+                        Forma2D::Insercao(i) => indice
+                            .get(&i.nome_bloco.to_lowercase())
+                            .map(|&destino| (pos, destino)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        // 0 = não visitado, 1 = na pilha da busca, 2 = terminado. Busca sem recursão: a cadeia
+        // de blocos pode ser longa e a pilha da thread, curta.
+        let mut cor = vec![0u8; d.blocos.len()];
+        let mut a_tirar: Vec<(usize, usize, usize)> = Vec::new();
+        for raiz in 0..d.blocos.len() {
+            if cor[raiz] != 0 {
+                continue;
+            }
+            cor[raiz] = 1;
+            let mut pilha: Vec<(usize, usize)> = vec![(raiz, 0)];
+            while let Some(topo) = pilha.last_mut() {
+                let u = topo.0;
+                let Some(&(pos, v)) = arestas[u].get(topo.1) else {
+                    cor[u] = 2;
+                    pilha.pop();
+                    continue;
+                };
+                topo.1 += 1;
+                match cor[v] {
+                    0 => {
+                        cor[v] = 1;
+                        pilha.push((v, 0));
+                    }
+                    1 => a_tirar.push((u, pos, v)),
+                    _ => {}
+                }
+            }
+        }
+        // Do fim para o começo, para as posições continuarem valendo.
+        a_tirar.sort_unstable_by_key(|x| std::cmp::Reverse((x.0, x.1)));
+        for (u, pos, v) in a_tirar {
+            self.avisos.avisar(format!(
+                "Inserção do bloco {} no bloco {} não gravada: fecharia um ciclo de blocos (o \
+                 AutoCAD recusa um bloco que se insere a si mesmo, direta ou indiretamente).",
+                d.blocos[v].nome, d.blocos[u].nome
+            ));
+            let lista = &mut d.blocos[u].entidades;
+            let id = lista[pos].id;
+            soltar_ligacoes(lista, id);
+            lista.remove(pos);
+        }
         for nome in crate::documento::blocos_com_referencia_circular(d) {
             self.avisos.avisar(aviso_de_bloco_circular(&nome));
         }
@@ -408,6 +474,31 @@ impl Conferencia<'_> {
                     lista.remove(k);
                     continue;
                 }
+                // Valor que não bate com o tipo do código: sem o grupo a entidade ficaria
+                // malformada (uma ELLIPSE sem o centro muda a geometria), então ela sai inteira,
+                // com aviso. Grupo de estrutura (handle, dono, 0...) sai sozinho: o gravador
+                // refaz esses.
+                let ruim = match &lista_mut(d, l)[k].forma {
+                    Forma2D::Guardada { grupos, .. } => {
+                        grupos
+                            .iter()
+                            .find_map(|g| match grupo_valido(g.codigo, &g.valor) {
+                                Err(m) if m != MotivoGrupo::Estrutural => Some((g.codigo, m)),
+                                _ => None,
+                            })
+                    }
+                    _ => None,
+                };
+                if let Some((codigo, motivo)) = ruim {
+                    self.avisos.avisar(format!(
+                        "Entidade guardada {tipo} {onde} não gravada: grupo {codigo} com {}.",
+                        descrever(motivo)
+                    ));
+                    let lista = lista_mut(d, l);
+                    soltar_ligacoes(lista, id);
+                    lista.remove(k);
+                    continue;
+                }
                 if let Forma2D::Guardada { grupos, .. } = &mut lista_mut(d, l)[k].forma {
                     let mut g = std::mem::take(grupos);
                     self.limpar_grupos(&mut g, &format!("entidade {tipo} {onde}"));
@@ -418,6 +509,22 @@ impl Conferencia<'_> {
                 let mut g = std::mem::take(&mut j.grupos);
                 self.limpar_grupos(&mut g, &format!("janela {onde}"));
                 j.grupos = g;
+            }
+            if let Forma2D::Cota(c) = &mut lista_mut(d, l)[k].forma {
+                // Ajuste inválido (vindo da API ou do JSON) sai com aviso, em vez de sumir calado
+                // no gravador.
+                c.ajustes
+                    .retain(|v| match ajuste_de_cota_valido(v.codigo, &v.valor) {
+                        Ok(()) => true,
+                        Err(m) => {
+                            self.avisos.avisar(aviso_de_grupo(
+                                &format!("ajuste de cota {onde}"),
+                                v.codigo,
+                                m,
+                            ));
+                            false
+                        }
+                    });
             }
             if let Forma2D::Cota(c) = &lista_mut(d, l)[k].forma {
                 let estilo = c.estilo.clone();

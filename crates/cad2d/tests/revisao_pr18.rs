@@ -196,10 +196,11 @@ fn b2_bloco_que_se_insere_a_si_mesmo_grava_rapido_e_avisa() {
             "K={k}: {:?}",
             t.elapsed()
         );
+        // Segunda passada (M-N6): a inserção que fecha o ciclo não é gravada, com aviso.
         assert!(
             g.avisos
                 .iter()
-                .any(|a| a.contains("Bloco A se insere a si mesmo")),
+                .any(|a| a.contains("Inserção do bloco A no bloco A não gravada")),
             "K={k}: {:?}",
             g.avisos
         );
@@ -232,9 +233,14 @@ fn b2_dxf_com_bloco_que_se_insere_avisa_na_leitura_e_grava() {
         gravar_dxf(&doc).expect("grava")
     });
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
-    // O que foi gravado relê com o mesmo aviso e as mesmas entidades.
+    // O que foi gravado relê sem ciclo: as quatro inserções circulares saíram (M-N6), com aviso.
+    assert!(
+        g.avisos
+            .iter()
+            .any(|a| a.contains("fecharia um ciclo de blocos"))
+    );
     let l2 = ler_dxf(&g.bytes).expect("relê");
-    assert_eq!(contar(&l2.documento.blocos[0].entidades, "INSERT"), 4);
+    assert_eq!(contar(&l2.documento.blocos[0].entidades, "INSERT"), 0);
     assert_eq!(contar(&l2.documento.blocos[0].entidades, "LINE"), 1);
 }
 
@@ -542,25 +548,28 @@ fn i2_grupos_de_handle_dono_e_dados_estendidos_nao_vao_para_o_arquivo() {
 
 // Valor que não bate com o tipo do código (API): descartado com aviso, e o arquivo relê.
 #[test]
-fn i2_valor_que_nao_bate_com_o_tipo_do_codigo_e_descartado_com_aviso() {
-    let mut d = Documento2D::novo();
-    let mut grupos = ELIPSE_BOA.to_vec();
-    grupos[0] = (10, "abc");
-    grupos.push((70, "1.5"));
-    d.modelo.push(elipse_com(&grupos));
-    let g = gravar_dxf(&d).unwrap();
-    assert!(!texto_de(&g.bytes).contains("abc"));
-    assert!(
-        g.avisos
-            .iter()
-            .any(|a| a.contains("Grupo 10") && a.contains("não é número real"))
-    );
-    assert!(
-        g.avisos
-            .iter()
-            .any(|a| a.contains("Grupo 70") && a.contains("não é número inteiro"))
-    );
-    assert!(ler_dxf(&g.bytes).is_ok());
+fn i2_valor_que_nao_bate_com_o_tipo_do_codigo_tira_a_entidade_com_aviso() {
+    // Segunda passada (M-N2): a entidade sai inteira em vez de ficar sem o grupo ruim.
+    for (grupo, trecho) in [
+        ((10, "abc"), "grupo 10 com valor que não é número real"),
+        ((70, "1.5"), "grupo 70 com valor que não é número inteiro"),
+    ] {
+        let mut d = Documento2D::novo();
+        let mut grupos = ELIPSE_BOA.to_vec();
+        grupos.push(grupo);
+        d.modelo.push(elipse_com(&grupos));
+        let g = gravar_dxf(&d).unwrap();
+        assert!(!texto_de(&g.bytes).contains("abc"));
+        assert!(
+            g.avisos
+                .iter()
+                .any(|a| a.contains("Entidade guardada ELLIPSE") && a.contains(trecho)),
+            "{trecho}: {:?}",
+            g.avisos
+        );
+        let volta = ler_dxf(&g.bytes).unwrap();
+        assert_eq!(contar(&volta.documento.modelo, "ELLIPSE"), 0);
+    }
 }
 
 #[test]

@@ -78,6 +78,27 @@ pub(super) fn variavel_de_cota_valida(codigo: i32, valor: &str) -> Result<(), Mo
     grupo_valido(codigo, valor)
 }
 
+/// O mesmo para um ajuste de cota (XDATA DSTYLE): texto (DIMPOST, DIMAPOST), nome de bloco de
+/// seta e de estilo de texto só não podem ter quebra de linha; os demais são números, e o
+/// gravador aceita real onde o DXF pede inteiro (arredonda).
+pub(super) fn ajuste_de_cota_valido(codigo: i32, valor: &str) -> Result<(), MotivoGrupo> {
+    if valor.contains(['\r', '\n']) {
+        return Err(MotivoGrupo::QuebraDeLinha);
+    }
+    if codigo == 340
+        || crate::documento::codigo_de_seta(codigo)
+        || crate::documento::tipo_xdata_de_cota(codigo) == 1000
+    {
+        return Ok(());
+    }
+    let erro = if crate::documento::tipo_xdata_de_cota(codigo) == 1040 {
+        MotivoGrupo::NaoReal
+    } else {
+        MotivoGrupo::NaoInteiro
+    };
+    real_valido(valor.trim()).then_some(()).ok_or(erro)
+}
+
 /// Só o valor contra o tipo do código (para a leitura, que já descarta os códigos de estrutura).
 pub(super) fn valor_valido(codigo: i32, valor: &str) -> Result<(), MotivoGrupo> {
     if estrutural(codigo) {
@@ -159,6 +180,24 @@ mod testes {
         assert_eq!(grupo_valido(8, "Camada 1"), Ok(()));
         assert_eq!(grupo_valido(8, "a\nb"), Err(MotivoGrupo::QuebraDeLinha));
         assert_eq!(grupo_valido(1, "a\rb"), Err(MotivoGrupo::QuebraDeLinha));
+    }
+
+    #[test]
+    fn ajuste_de_cota_aceita_real_onde_o_dxf_pede_inteiro() {
+        assert_eq!(ajuste_de_cota_valido(144, "0.5"), Ok(()));
+        assert_eq!(ajuste_de_cota_valido(144, "abc"), Err(MotivoGrupo::NaoReal));
+        assert_eq!(ajuste_de_cota_valido(271, "2.0"), Ok(()));
+        assert_eq!(
+            ajuste_de_cota_valido(271, "dois"),
+            Err(MotivoGrupo::NaoInteiro)
+        );
+        assert_eq!(ajuste_de_cota_valido(3, "mm"), Ok(()));
+        assert_eq!(
+            ajuste_de_cota_valido(3, "a\r\n  0\r\nLINE"),
+            Err(MotivoGrupo::QuebraDeLinha)
+        );
+        assert_eq!(ajuste_de_cota_valido(340, "Standard"), Ok(()));
+        assert_eq!(ajuste_de_cota_valido(341, "_DOT"), Ok(()));
     }
 
     #[test]

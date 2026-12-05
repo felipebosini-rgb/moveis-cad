@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auditoria;
+pub mod captura;
 pub mod coordenadas;
 pub mod cotas;
 pub mod documento;

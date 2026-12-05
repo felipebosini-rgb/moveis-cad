@@ -1,4 +1,5 @@
-//! Leitura de uma região de uma textura para a CPU (bloqueia até terminar).
+//! Leitura de uma região de uma textura para a CPU (bloqueia a thread que chama até terminar, mas
+//! sem segurar a trava do dispositivo: ver o laço de espera).
 
 /// Copia a região `(x, y, largura × altura)` de `textura` (nível 0, camada 0) para a CPU e devolve
 /// as linhas seguidas, sem o preenchimento de alinhamento da cópia. `bytes_por_pixel` é o do
@@ -52,11 +53,29 @@ pub(crate) fn ler_regiao(
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    match rx.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(e) => return Err(e.to_string()),
+    // Espera sem bloquear: `poll(wait_indefinitely)` segura o `snatchable_lock` do dispositivo
+    // (leitura) durante toda a espera, e o `present` da superfície do Slint, que o pede para
+    // escrita, ficaria parado até a GPU terminar (segundos num 4K numa integrada): a janela
+    // congelaria. Com `poll(Poll)` o trava é solto entre as consultas. O resultado é o mesmo.
+    let mut voltas = 0u32;
+    loop {
+        let _ = device.poll(wgpu::PollType::Poll);
+        match rx.try_recv() {
+            Ok(Ok(())) => break,
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("a leitura da GPU não terminou".to_string());
+            }
+        }
+        // Uma leitura curta (a seleção por clique) termina em microssegundos: cede a vez; uma
+        // longa dorme 1 ms entre as consultas.
+        voltas = voltas.saturating_add(1);
+        if voltas < 64 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     let vista = buffer
         .slice(..)

@@ -78,7 +78,7 @@ pub struct Quadro {
     pub alcas: Vec<AlcaVisivel>,
     pub campos: Vec<CampoDinamico>,
     pub grade: Option<GradeVisivel>,
-    /// O pedido de agora ("Próximo ponto ou [Desfazer]:").
+    /// O pedido de agora (`Próximo ponto ou [Desfazer]:`).
     pub prompt: String,
     pub cursor: Option<Ponto2D>,
     /// O que a geração da vista avisou (limites, ligações soltas...).

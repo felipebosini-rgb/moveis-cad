@@ -9,7 +9,7 @@
 //! # Escolhas onde o AutoCAD tem outra letra
 //!
 //! - `D` abre o gerenciador de estilos de cota no AutoCAD; aqui **`D` é `DIM`** (cota linear), e
-//!   `DLI`/`DAL` são a linear e a alinhada. [CONFERIR] com o Felipe.
+//!   `DLI`/`DAL` são a linear e a alinhada. `CONFERIR` com o Felipe.
 //! - `LA` e `CAMADA` mudam a camada dos objetos escolhidos (não há gerenciador de camadas aqui);
 //!   `COL`/`COR` mudam a cor; `LT`/`TIPOLINHA` o tipo de linha.
 //! - `P` é `PAN` (como no AutoCAD); dentro de "Selecione objetos", `P` é a seleção anterior.

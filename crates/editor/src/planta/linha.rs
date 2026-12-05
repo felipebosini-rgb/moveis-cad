@@ -23,7 +23,7 @@ pub const LIMITE_DE_NUMERO: f64 = 1e9;
 pub enum TipoDeLinha {
     /// O que o usuário digitou (ou o botão que ele apertou).
     Eco,
-    /// O pedido do comando ("Próximo ponto ou [Desfazer]:").
+    /// O pedido do comando (`Próximo ponto ou [Desfazer]:`).
     Pedido,
     /// Informação do programa.
     Info,

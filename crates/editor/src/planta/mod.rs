@@ -216,7 +216,7 @@ impl Planta {
         &self.linha
     }
 
-    /// O pedido de agora ("Comando:", "Próximo ponto ou [Desfazer]:").
+    /// O pedido de agora (`Comando:`, `Próximo ponto ou [Desfazer]:`).
     pub fn prompt(&self) -> &str {
         self.linha.prompt()
     }

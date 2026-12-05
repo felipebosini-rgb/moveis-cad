@@ -33,8 +33,9 @@ pub struct QualidadeRealista {
     pub resolucao_ceu: u32,
     /// Alcance das cascatas de sombra que não depende do azimute da câmera: girar em órbita em
     /// torno do alvo não muda o tamanho do texel, e as bordas das sombras não saltam (ver
-    /// [`super::cascatas::ConfigCascatas::alcance_estavel`]). Custa um texel uns 1,8 vez maior
-    /// quando o alvo está na parede do fundo de uma sala; a imagem final, que não gira, o desliga.
+    /// [`super::cascatas::ConfigCascatas::alcance_estavel`]). Custa um texel de 1,8 a 3,7
+    /// vezes maior que o do alcance justo (1,8 a 2 com o alvo na parede do fundo de uma sala, até
+    /// 3,7 com a câmera perto de um móvel); a imagem final, que não gira, o desliga.
     pub alcance_estavel: bool,
 }
 
@@ -166,6 +167,22 @@ mod testes {
         assert!(f.tamanho_sombra > n.tamanho_sombra && f.cascatas > n.cascatas);
         assert!(f.amostras_antisserrilhado > n.amostras_antisserrilhado);
         assert_eq!(QualidadeRealista::default(), n);
+    }
+
+    #[test]
+    fn so_a_navegacao_usa_o_alcance_estavel_das_cascatas() {
+        // A navegação gira em órbita e não pode ter as bordas das sombras saltando; a imagem
+        // final não gira e usa o alcance justo (texel menor). Vale também depois de validar.
+        assert!(QualidadeRealista::navegacao().alcance_estavel);
+        assert!(QualidadeRealista::navegacao().validada(2048).alcance_estavel);
+        assert!(!QualidadeRealista::imagem_final().alcance_estavel);
+        assert!(OpcoesRealista::default().qualidade.alcance_estavel);
+        assert!(
+            !OpcoesRealista::default()
+                .para_imagem_final()
+                .qualidade
+                .alcance_estavel
+        );
     }
 
     #[test]

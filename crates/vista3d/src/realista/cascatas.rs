@@ -88,8 +88,8 @@ pub struct ConfigCascatas {
 /// altura, mesma distância) o alcance fica constante e o raio das cascatas não muda, então as
 /// bordas das sombras não saltam; ao aproximar, afastar ou inclinar a câmera ele só muda aos
 /// saltos de 0,5 m. O preço é pagar o pior azimute: com o alvo na parede do fundo de uma sala, o
-/// alcance cobre a sala toda "atrás" do alvo, e o texel das cascatas sai uns 1,8 vezes maior que
-/// o do alcance justo.
+/// alcance cobre a sala toda "atrás" do alvo, e o texel das cascatas sai de 1,8 a 2 vezes maior
+/// que o do alcance justo; com a câmera perto de um móvel (olho a 1 m) chega a 3,7 vezes.
 fn alcance_estavel(camera: &CameraVista, caixa: &Caixa3) -> (f64, f64) {
     let frente = camera.direcao_de_visao();
     let a = dot(subtrair(camera.alvo, camera.olho), frente);

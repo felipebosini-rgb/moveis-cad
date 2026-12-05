@@ -40,7 +40,7 @@ renderizador.desenhar(&camera, &OpcoesDesenho { modo: ModoVista::Realista, reali
 | Antisserrilhado | FXAA, 1 amostra | 4 quadros subpixel, sem FXAA |
 | GTAO | 2 fatias x 4 passos | 4 fatias x 8 passos |
 | Cubo do céu (lado) | 32 | 64 |
-| Alcance das cascatas | estável na órbita (texel ~1,8 vez maior) | justo (texel menor, não pensado para girar) |
+| Alcance das cascatas | estável na órbita (texel de ~1,8 a ~3,7 vezes maior; o maior valor é com a câmera perto de um móvel) | justo (texel menor, não pensado para girar) |
 
 Comuns: sol ligado, data 20/03/2026 15h, fuso -3, São Paulo (ponto de partida, o produto é generalista; troque ou use a direção manual); norte 0 graus; `intensidade_ceu` 1,0; `exposicao_ev` 13,0 (céu aberto de dia, procedural); GTAO ligado, raio 600 mm, intensidade 1,0; alcance da sombra 40 m. `validada(limite)` traz tamanhos fora da faixa para ela (o limite de textura 2D é o do dispositivo; o mapa de sombra e a equirretangular do céu ficam em até 2048 de lado de qualquer modo, o piso do WebGL2 e dos testes).
 

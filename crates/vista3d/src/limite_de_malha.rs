@@ -91,14 +91,16 @@ fn lista_de_nomes(nomes: &[String]) -> String {
 /// Quantos nomes o aviso cita antes de dizer "e mais N".
 const NOMES_NO_AVISO: usize = 3;
 
-impl fmt::Display for ExcessoDeMalha {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ExcessoDeMalha {
+    /// O aviso sem o conselho final: quanto a cena tem, quanto cabe e o que ficou de fora.
+    pub fn resumo(&self) -> String {
+        let mut t = String::new();
+        self.escrever_resumo(&mut t).expect("escrever em String");
+        t
+    }
+
+    fn escrever_resumo(&self, f: &mut impl fmt::Write) -> fmt::Result {
         let n = self.omitidos.len();
-        let tail = if self.decoracoes_omitidas == n {
-            "as decorações mais pesadas"
-        } else {
-            "os objetos mais pesados"
-        };
         write!(
             f,
             "A cena tem {}, acima do que a placa de vídeo aceita ({}). ",
@@ -130,6 +132,18 @@ impl fmt::Display for ExcessoDeMalha {
         } else {
             write!(f, " ({triangulos} no total).")?;
         }
+        Ok(())
+    }
+}
+
+impl fmt::Display for ExcessoDeMalha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tail = if self.decoracoes_omitidas == self.omitidos.len() {
+            "as decorações mais pesadas"
+        } else {
+            "os objetos mais pesados"
+        };
+        self.escrever_resumo(f)?;
         write!(f, " Oculte ou troque {tail} para ver a cena inteira.")
     }
 }
@@ -344,6 +358,15 @@ mod testes {
              (2,8 milhões de triângulos). Ficaram de fora do desenho: Escultura da sala e Sofá \
              importado (1,3 milhão de triângulos no total). Oculte ou troque as decorações \
              mais pesadas para ver a cena inteira."
+        );
+        // O resumo é a mesma frase sem o conselho final (a prévia da importação usa só ele).
+        assert!(!e.resumo().contains("Oculte"));
+        assert_eq!(
+            t,
+            format!(
+                "{} Oculte ou troque as decorações mais pesadas para ver a cena inteira.",
+                e.resumo()
+            )
         );
         // Uma só: singular e a contagem dela.
         let um = ExcessoDeMalha {

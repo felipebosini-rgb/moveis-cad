@@ -843,6 +843,15 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
     if *versao_da_previa != tela.versao_da_cena() {
         render.definir_cena(tela.cena(), camera.alvo);
         *versao_da_previa = tela.versao_da_cena();
+        // Um arquivo acima do que a placa aceita (mais de ~2,8 milhões de triângulos num objeto só)
+        // aparece sem a parte pesada: a prévia diz o que ficou de fora em vez de sair vazia.
+        ui.set_previa_aviso(
+            render
+                .malha_acima_do_limite()
+                .map(|e| format!("{} A prévia não mostra essa parte.", e.resumo()))
+                .unwrap_or_default()
+                .into(),
+        );
     }
     let selecionados = tela.ids_destacados();
     let textura = render.desenhar(

@@ -547,3 +547,78 @@ fn pan_e_zoom_nao_reenviam_a_estatica_para_a_gpu() {
     let a2 = desenhar(&mut r, &mut conv, &q0, 1.0);
     assert_eq!(a.dados, a2.dados);
 }
+
+/// Medida do caminho inteiro com 100 mil linhas no desenho livre: montar o quadro (5C), convertê-lo
+/// em primitivas, subir para a GPU e desenhar. Rodar:
+/// `cargo test -p editor --release --test planta_desenho2d -- --ignored --nocapture`.
+#[test]
+#[ignore = "medida de desempenho: rode em release com --ignored --nocapture"]
+fn desempenho_cem_mil_linhas_do_quadro_a_textura() {
+    use modelo::{Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Linha, Vetor3D};
+    use std::time::Instant;
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador2D::novo(&device, &queue);
+    let mut conv = ConversorDeQuadro::novo();
+    let mut b = Banca {
+        projeto: modelo::Projeto::novo("Carga"),
+        historico: Historico::default(),
+        planta: Planta::nova(),
+    };
+    b.planta
+        .definir_tamanho(f64::from(LARGURA), f64::from(ALTURA));
+    let mut doc = Documento2D::novo();
+    for j in 0..250 {
+        for i in 0..400 {
+            let (x, y) = (f64::from(i) * 20.0, f64::from(j) * 20.0);
+            doc.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+                inicio: Vetor3D::novo(x, y, 0.0),
+                fim: Vetor3D::novo(x + 15.0, y + 5.0, 0.0),
+            })));
+        }
+    }
+    b.projeto
+        .transacao("carga", |tx| {
+            Ok(tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "Carga".into(),
+                documento: doc,
+            }))
+        })
+        .unwrap();
+    let t = Instant::now();
+    let q = b.quadro(QueMostrar::Desenho);
+    println!("quadro (exibição, captura e índice): {:?}", t.elapsed());
+    let t = Instant::now();
+    let (cena, janela) = conv.converter(&q, &OpcoesDoDesenho::default());
+    println!(
+        "converter o quadro ({} segmentos): {:?}",
+        cena.estatica
+            .iter()
+            .map(|c| c.segmentos.len())
+            .sum::<usize>(),
+        t.elapsed()
+    );
+    let (l, a) = q.visao.tamanho();
+    let t = Instant::now();
+    let _ = r.desenhar(&cena, &janela, l as u32, a as u32);
+    let _ = r.ler_imagem_cor();
+    println!(
+        "primeiro desenho (envio + desenho + leitura): {:?}",
+        t.elapsed()
+    );
+    // Pan: o mesmo quadro, só o uniforme muda.
+    let mut q2 = q.clone();
+    let t = Instant::now();
+    for k in 0..10 {
+        q2.visao.deslocar_px(7.0, f64::from(k));
+        let (cena, janela) = conv.converter(&q2, &OpcoesDoDesenho::default());
+        let _ = r.desenhar(&cena, &janela, l as u32, a as u32);
+        let _ = r.ler_imagem_cor();
+    }
+    println!(
+        "quadro de pan (converter + desenhar + ler), média de 10: {:?}",
+        t.elapsed() / 10
+    );
+    assert_eq!(r.estatisticas().envios_da_estatica, 1);
+    assert_eq!(conv.estaticas_refeitas(), 1);
+}

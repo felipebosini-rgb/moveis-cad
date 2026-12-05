@@ -456,6 +456,13 @@ fn desempenho_de_100_mil_segmentos() {
     let _ = r.desenhar(&cena1, &janela, 1000, 700);
     let _ = r.ler_imagem_cor();
     let primeiro = t.elapsed();
+    // Quadro sem mudança nenhuma: a mesma cena e a mesma janela.
+    let t = Instant::now();
+    for _ in 0..5 {
+        let _ = r.desenhar(&cena1, &janela, 1000, 700);
+        let _ = r.ler_imagem_cor();
+    }
+    let identico = t.elapsed() / 5;
     let t = Instant::now();
     for k in 0..5 {
         let j = Janela2D::nova([4000.0 + f64::from(k) * 100.0, 2500.0], 8.0);
@@ -465,7 +472,8 @@ fn desempenho_de_100_mil_segmentos() {
     let seguintes = t.elapsed() / 5;
     println!(
         "100 mil segmentos, 1000x700: primeiro quadro (envio + desenho + leitura) {primeiro:?}; \
-         quadro seguinte (só desenho + leitura) {seguintes:?}; bytes na GPU {}",
+         quadro sem mudança {identico:?}; quadro de pan (só desenho + leitura) {seguintes:?}; \
+         bytes na GPU {}",
         r.estatisticas().bytes_na_gpu
     );
     assert_eq!(r.estatisticas().envios_da_estatica, 1);

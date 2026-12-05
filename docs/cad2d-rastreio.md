@@ -1890,7 +1890,7 @@ da elevação, do corte e do detalhe: 0 erros, 0 correções.
   trivialmente seguro, fica para uma rodada própria.
 - **M3 (impressão do "antes")**: a alternativa a documentar é guardar na diferença uma impressão barata
   do "antes" (por exemplo, o `Id` dos vizinhos de cada inserção). Muda o formato em disco; não feito.
-- **M6**: o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
+- **M6** (resolvido na etapa 5A, ver abaixo): o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
   entidades, renomear bloco ou folha grande, importar ou substituir o documento e inserir ou remover
   desenho inteiro guardam o dobro do desenho por passo. Fazer antes da tela expor "selecionar tudo +
   enviar para trás".
@@ -1907,6 +1907,394 @@ da elevação, do corte e do detalhe: 0 erros, 0 correções.
 - **O7**: transação O(tamanho do desenho); lado de fora da fachada heurístico (sala em L); tetos das
   vistas lentos com 5 000 paredes idênticas ou em estrela (4 a 12 s em `opt-level 1`); medir em
   release antes da tela.
+
+## Etapa 5A: limite em bytes do Historico (M6), captura de pontos e coordenadas digitadas
+
+Branch `claude/project-thread-3qyx7u`, sobre a `main` 60cc408. Três commits locais (sem push):
+`a420995` (M6), `6943ac0` (coordenadas) e `cd96513` (captura). Escopo: seções 6 e 7 e casos P1 a P6
+da seção 12 da especificação de comportamento (só a especificação; nenhum código de outro CAD foi lido).
+
+### M6: `Historico` com limite em bytes (`modelo`)
+
+- `LIMITE_BYTES_PADRAO = 256 MiB`, ao lado de `LIMITE_PADRAO = 200` passos; vale o que estourar
+  primeiro. `Historico::com_limites`, `limite_bytes`, `definir_limite_bytes`, `bytes_desfazer`,
+  `bytes_refazer` e `passos_descartados_por_memoria` (a tela pode avisar "o desfazer mais antigo foi
+  perdido").
+- **Estimativa sem dependência nova**: `modelo::tamanho::bytes_estimados` é um `serde::Serializer`
+  que só soma bytes (cabeçalho de 24 por sequência/texto, 8 por indireção); a entidade conta o
+  tamanho da **maior forma** (`FOLGA_DA_ENTIDADE`), porque `Entidade2D` ocupa 760 bytes na memória
+  e a serialização enxuta subestimava ~3x. O custo é o de um passo de serialização, feito uma vez
+  ao registrar o passo.
+- **Política**: descarta os passos mais antigos primeiro; o passo mais novo **nunca** é descartado
+  (um passo maior que o limite é aceito e leva os anteriores embora: desfazer o último gesto sempre
+  funciona); grupo aberto só conta ao fechar; a pilha de refazer não é descartada (é limitada pelo
+  que o desfazer tinha).
+- **Medido** (release, `cargo test -p cad2d --release --test historico_capacidade
+  limite_em_bytes -- --ignored --nocapture`): inverter a ordem de 10 000 entidades: estimado 18,6 MB,
+  alocador 24,0 MB (razão 0,77); de 100 000: estimado 185,8 MB, alocador 192,2 MB (razão 0,97).
+  Com 256 MiB e passos de 185,8 MB, o 2.º passo já descarta o 1.º (1 passo guardado, 1 descartado, e
+  assim por diante). Um passo pequeno (mover 1 linha): estimado 2176 bytes, alocador 3189 bytes.
+  A estimativa **subestima** um pouco (0,77 a 0,97); o limite é um teto de ordem de grandeza, não
+  contabilidade exata.
+- Testes: `crates/modelo/tests/historico_bytes.rs` (14, entre eles um proptest de 300 casos contra
+  um modelo independente) e 3 em `tamanho.rs`.
+
+### Coordenadas digitadas (`cad2d::coordenadas`, seção 7)
+
+`interpretar(texto, contexto) -> Result<EntradaDeCoordenada, ErroDeCoordenada>`: `100,50` (absoluta),
+`@20,0` (relativa ao último ponto), `@50<30` (polar relativa, graus anti-horário), `#100,50`
+(absoluta forçada), distância direta (`50`, na direção do cursor) e `mm`. Erros tipados, com
+mensagem em português. **Regra da vírgula decimal (decisão a registrar)**: o ponto é sempre
+decimal; sem `;`, uma única vírgula separa X de Y (`100,50` é o ponto (100; 50)); com `;`, as vírgulas
+são decimais (`1,5;2,5`); em polar as vírgulas são decimais (`@1,5<30`); sem separador de milhar,
+sem expoente, sem `NaN`/`inf`. 13 testes no módulo.
+
+### Captura de pontos (`cad2d::captura`, seção 6)
+
+- **Tipos**: os 15 (`TipoCaptura::TODOS`), com sigla, nome em português, discreto/contínuo e ordem
+  clássica. `TiposLigados` é um conjunto pequeno (padrão de fábrica e `todos`); liga e desliga é dado.
+- **Raio**: 25 px por padrão, faixa 4 a 40 (`raio_valido`); a `Consulta` leva `escala` (unidades por
+  pixel), então a captura é a mesma em qualquer zoom.
+- **Regra de escolha**: grupo discreto vence o contínuo; dentro do grupo, o mais próximo; diferença
+  menor que 2 px (`TOLERANCIA_DE_EMPATE_PX`) desempata pela ordem clássica; Centro e Quadrante da
+  mesma entidade: o mais próximo vence (P2).
+- **Camadas**: travada **captura** (mas a seleção não pega: o teste S4 usa o `Cenario` para mostrar
+  as duas coisas); desligada e congelada **não** capturam (as regras da Exibição: congelada esconde
+  tudo, desligada esconde menos Insercao/Cota; camada "0" dentro de bloco herda a do inserto;
+  invisível; extrusão diferente de (0,0,1); POINT em Defpoints). Teste confere que o capturado está
+  contido no desenhado.
+- **Blocos**: expandidos pela matriz do inserto (aninhados, com teto de profundidade).
+- **Resultado**: `Captura { tipo, ponto, entidade: Id }` (e `None` se nada).
+- **Geometria do documento, não primitivas da Exibição** (decisão): linha tracejada vira vários
+  traços nas primitivas e geraria pontas falsas em cada traço; a captura lê a geometria do documento.
+- **Passe digitado** (`EntradaDePontos`, `Passe`): `mid`, `end`, `per` etc. valem **só para o
+  próximo clique**; `NON` desliga a captura **por um clique**. Passe desconhecido é `ErroDePasse`.
+- **Modos como dado** (`ModosDeEntrada`): ortogonal e polar são exclusivos (ligar um desliga o outro,
+  P6), grade, passo de snap e F3 (liga/desliga geral da captura). O salto de grade/ortogonal/polar
+  mora em `restringir`, depois da captura.
+- **Rastreio F11** (`captura::rastreio`): só a estrutura pura, sem relógio nem tela: adquire um ponto
+  pairando 250 ms parado (raio 8 px), guarda até 7, alinha nos eixos e em ângulos polares (5 graus de
+  tolerância). Quem põe o relógio é a tela.
+- **Índice espacial**: R-tree empacotada (STR) sem dependência; consulta limitada a 256 peças
+  próximas e 20 000 no raio; teto de 1 000 000 peças (`FonteDeCaptura::com_teto`, com aviso em
+  `avisos()` ao estourar).
+- **Testes** (`crates/cad2d/tests/captura.rs`, 44): `caso_p1_*` a `caso_p6_*` com os nomes dos casos
+  da especificação; um teste por tipo; regras de escolha; camadas e blocos; hostis (coordenadas NaN
+  e infinitas, raio absurdo, documento vazio, entidades degeneradas, 100 mil peças sobrepostas);
+  proptest contra força bruta; 2 de rastreio. Há ainda 75 testes unitários no `cad2d` (lib).
+
+### Medidas com 100 mil entidades (release, esta máquina; `captura_tempo.rs`, `--ignored`)
+
+Desenho de linha, círculo e polilinha com bojo em rodízio, grade de 1000 colunas; 1000 consultas
+por linha da tabela, raio 25 px.
+
+| entidades | peças | nós | montar a fonte | (montar a exibição) | consulta, tipos de fábrica (média / pior) | consulta, 15 tipos com ponto base (média / pior) |
+|---|---|---|---|---|---|---|
+| 10 000 | 29 998 | 2 002 | 5,4 ms | 3,4 ms | 0,083 / 0,209 ms | 0,87 / 2,62 ms |
+| 100 000 | 299 998 | 20 002 | 66,3 ms | 43,2 ms | 0,082 / 0,342 ms | 0,99 / 3,22 ms |
+| 300 000 | 900 000 | 60 001 | 242,7 ms | 131,8 ms | 0,102 / 0,157 ms | 1,30 / 1,47 ms |
+
+Pior caso construído: 100 mil linhas **idênticas** com o cursor em cima: 11,0 ms (fábrica) e 10,2 ms
+(15 tipos), por causa dos tetos de peças. A consulta não cresce com o tamanho do desenho (10 mil e
+100 mil respondem na mesma ordem); o teste `consulta_com_100_mil_entidades_nao_e_proporcional_ao_desenho`
+roda no CI. Memória das peças: não medida (não afirmo número).
+
+### Decisões técnicas desta etapa
+
+1. Estimativa de bytes por serializador contador, sem dependência nova (acima).
+2. Passo mais novo nunca descartado; limite padrão 256 MiB.
+3. Regra da vírgula decimal nas coordenadas (acima).
+4. Captura sobre a geometria do documento, não sobre as primitivas da Exibição (acima).
+5. Camada travada captura; desligada e congelada não.
+6. `TOLERANCIA_DE_EMPATE_PX = 2` (empate decidido pela ordem clássica) e `ALCANCE_DE_PROLONGAMENTO_PX
+   = 150` (prolongamento/aparente): valores meus, a conferir com o Felipe no AutoCAD.
+7. `#![allow(clippy::neg_cmp_op_on_partial_ord)]` no módulo `captura`: as comparações negadas são
+   intencionais (NaN não passa em nenhum filtro).
+
+### Pendências (5A)
+
+- Não rodado aqui: `cargo check -p cad2d --target wasm32-unknown-unknown` (o alvo não está instalado
+  neste ambiente; o código é Rust puro, sem sistema de arquivos nem relógio).
+- Rastreio F11 sem relógio e sem tela; ligar na etapa da tela.
+- Memória do índice de captura com 100 mil entidades: medir antes da tela.
+- Hachura, janela do papel, definição de atributo e entidade guardada sem interpretar (elipse,
+  spline etc., que o modelo ainda não tem) não têm ponto de captura; entram quando o modelo as
+  interpretar.
+- Arco ou círculo dentro de inserção com escala diferente nos dois eixos (viraria elipse) não vira
+  peça (com aviso).
+
+## Etapa 5B: comandos do CAD 2D (`cad2d::comandos`)
+
+Branch `claude/project-thread-3qyx7u`, sobre a 5A (`1dce943`). Commits locais (sem push):
+`43a360d` (infraestrutura, desenho e movimento), `25b68d0` (aparar e estender), `75b4ec5`
+(deslocar), `699f717` (concordância, chanfro e esticar), `5326d3c` (quebrar, alongar e unir),
+`2d2b93f` (explodir, ordem de desenho e propriedades), `7d3a963` (propriedades de desfazer, números
+hostis, geometria). Escopo: só a especificação de comportamento (seções 8, 10 e 12) e conhecimento
+geral de AutoCAD; nenhum código de outro CAD foi lido. Sem UI, sem GPU, compila para `wasm32`.
+
+### Módulos
+
+Cada comando é uma **função pura** sobre o `Documento2D` mais parâmetros já resolvidos (pontos,
+distâncias, `Id`). Devolve `ResultadoEdicao` (recusa tipada em `Recusa::Comando(MotivoDeComando)`,
+avisos, documento **idêntico** na recusa). Todo comando monta um `Plano` (o que muda, calculado
+antes de tocar no documento) e o `efetivar` aplica de uma vez, refazendo as cotas ligadas e
+revertendo tudo se o redesenho falhar. `executar` roda o comando dentro de `editar_desenho`: **um
+passo de desfazer por comando** (E13).
+
+| módulo | conteúdo |
+|---|---|
+| `comando` | enum `Comando` (34 nomes de comando), `NomeDoComando` (nome, apelido do AutoCAD, `pedidos`), `Pedido`, `MemoriaDosComandos` (serde), `aplicar`, `executar` |
+| `base` | `Contexto`, regras de camada (`Regras`, `resolver_alvos`), `Plano`, `efetivar`, cotas seguem (`seguir_cotas`) |
+| `geo` | `Trecho`/`Caminho` (linha, arco, círculo e polilinha como trechos com bojo), interseções, `extrair`, `para_forma`, tolerâncias |
+| `transformacao` | `Similaridade` (refletir, escalar, girar, transladar) sobre todas as formas |
+| `desenho` | linha, polilinha com bojo, círculo (centro e raio, 2P, 3P), arco (3 pontos, centro-início-fim), retângulo (canto concordado), texto, MTEXT, ponto, cota linear e alinhada ligadas à captura, hachura (sólido, usuário, ANSI31, ANSI37) |
+| `movimento` | mover, copiar (múltiplo), girar e escalar (cópia e referência), espelhar (E14), arranjo retangular e polar |
+| `apagar`, `cortar`, `deslocar`, `concordar`, `esticar`, `quebrar`, `unir`, `explodir`, `ordem`, `propriedades` | o que o nome diz; `quebrar` também tem o alongar; `propriedades` tem igualar, camada, cor e tipo de linha |
+
+Apelidos (para a 5C): L, PL, C, A, REC, DT, MT, PO, DLI, DAL, H, M, CO, RO, SC, MI, E, TR, EX,
+O, F, CHA, S, BR, LEN, J, X, DR, MA; sem apelido curto no AutoCAD: `ARRAYRECT`, `ARRAYPOLAR`,
+`CAMADA`, `COR`, `TIPOLINHA` (nomes meus). Pedidos no formato da seção 10: "Distância de
+deslocamento ou [Passando/Apagar/Camada] <18>:" (opções entre `[ ]`, o atalho é a única letra
+maiúscula do rótulo, valor atual entre `< >`); teste confere que nenhum comando repete atalho.
+
+### Decisões técnicas
+
+1. **Plano e transação**: nada toca o documento antes de o plano estar completo; uma transação,
+   um passo de desfazer; recusa nunca registra passo (proptest).
+2. **Camadas**: camada **travada** nunca é alterada (E16), mas pode ser **copiada**, ser **origem
+   do deslocamento sem apagar**, **origem do igualar**, **aresta de corte ou limite** (como no
+   AutoCAD, a aresta não muda) e entrar na concordância sem aparar. **Desligada, congelada e
+   entidade invisível**: nada (não se altera, não se copia, não corta). Mistura: o que pode, faz; o
+   resto vira aviso.
+3. **Criar** em camada atual congelada ou inexistente recusa; desligada ou travada cria com aviso.
+4. **Cotas ligadas** seguem em mover, girar, escalar, espelhar, esticar, aparar, estender,
+   alongar, concordar, chanfrar, quebrar e unir (o "antes" vai em `Plano.pares`; mesmo `Id`; se a
+   contagem de pontos muda, como na polilinha que perde vértices, a ligação não segue). A
+   **cópia** de uma cota é cota nova, sem ligação, com o desenho próprio refeito. Quando o aparar
+   divide uma linha em duas, só a primeira parte guarda o `Id`, e a cota segue essa.
+5. **Tolerâncias** (mm): `1e-9` relativa à coordenada (mínimo `1e-9`) para pontos; `1e-9` no
+   parâmetro do caminho; `1e-9` rad nos ângulos; `BOJO_MAXIMO = 1e6`; unir junta extremos a
+   `1e-9` relativo (tabela com célula de `1e-6`); cópias limitadas a 1 000 000 por comando.
+   Degenerado, NaN, infinito, comprimento zero, arco de 360° (vira círculo no `Caminho`), bojo
+   extremo e raio gigante: recusa tipada, sem pânico nem laço (laços têm teto).
+6. **Texto no espelho**: legível (MIRRTEXT 0, o padrão) mantém rotação e bandeiras e só leva o
+   ponto de inserção; com `texto_legivel = false` a rotação vira `2θ − rot − 180` e o bit 2 de
+   `espelho` troca. MTEXT é sempre legível.
+7. **Arranjos** são cópias comuns (**não associativos**), até 1 000 000 de entidades.
+8. **Deslocar**: linha, arco, círculo e polilinha. Polilinha: cada trecho é deslocado e os vizinhos
+   se ligam pela **interseção das curvas prolongadas** (`OFFSETGAPTYPE` 0, canto em ponta, limitado
+   a 10 000 vezes a distância; além disso vira um trecho reto). Trecho que o deslocamento inverte
+   ou apaga sai; a polilinha fechada que inverte a área some (`DeslocamentoSome`). **Não portado**:
+   cortar os laços que o deslocamento deixa nos cantos côncavos de polilinhas complexas. O **modo
+   múltiplo** desloca em cadeia (cada clique desloca o resultado anterior). Camada nova: da
+   origem (padrão) ou a atual.
+9. **Concordância e chanfro só entre linhas** (E1, E2). Raio 0 (e chanfro 0 e 0) aparam ou
+   prolongam até o canto **mesmo com "não aparar"**; sem aparar e com raio, as linhas ficam. A
+   linha que fica é a do lado do clique. **Não portado**: arco, círculo e polilinha como objetos
+   da concordância, a concordância de todos os vértices da polilinha, o chanfro por ângulo, o
+   modo múltiplo. O arco (ou a linha do chanfro) nasce na **camada e com as propriedades da
+   primeira linha**.
+10. **Esticar**: linha, polilinha (bojo e largura dos vértices ficam), círculo (centro dentro),
+    texto, MTEXT, ponto e inserção (ponto de inserção dentro). Arco com só uma parte dentro **não
+    estica** (aviso; o AutoCAD recalcula o centro). Cota não é esticada direto (segue as ligações).
+11. **Unir**: linhas colineares (com folga ou não) viram **uma linha** (E4, E5); o resto encadeia
+    pelos extremos que se tocam (E6, E7); só junta num ponto onde chegam **exatamente dois**
+    extremos (ramificação não junta); o objeto mais antigo na seleção guarda o `Id`. **Não
+    portado**: arcos do mesmo círculo **com folga**, círculos, elipses e splines. Larguras dos
+    vértices se perdem.
+12. **Aparar e estender**: alvos são linha, arco, círculo e polilinha; arestas são as mesmas
+    quatro formas. **Hachura não é alvo** (aparar preenchimento) e **bloco não corta**. O objeto
+    não corta a si mesmo. Várias seleções usam as arestas **de antes** de todas. Aresta estendida
+    (`Aresta`): reta infinita e arco como círculo inteiro. Círculo precisa de duas interseções e vira
+    arco com o mesmo `Id`. Larguras de polilinha não se preservam (aparar, quebrar, unir, deslocar,
+    explodir).
+13. **Explodir**: polilinha → linhas e arcos (os horários viram arcos anti-horários; a soma dos
+    comprimentos se mantém, E15); inserção → entidades do bloco transformadas, **um nível**, só com
+    escala uniforme e sem espelho (camada 0 e cor "por bloco" herdam da inserção; atributos não vão);
+    cota → entidades do `*D` dela (o bloco fica órfão no documento). **Hachura não explode** (sem
+    caminho limpo do padrão para linhas), nem linha, arco, círculo e texto.
+14. **Ordem de desenho** é a posição na lista: **partição estável** em `O(n)`. Texto e cotas para a
+    frente e hachuras para trás valem para o espaço todo. Camada travada nunca reordena.
+15. **API**: `MemoriaDosComandos` (serde) guarda raio de concordância, distância de deslocamento,
+    apagar origem, camada, modo de aparar, distâncias do chanfro, MIRRTEXT, altura do texto,
+    raio do círculo, itens e linhas do arranjo. `crates/cad2d/Cargo.toml` ganhou
+    `serde.workspace = true` (já existia no workspace; só para a memória): **sinalizar ao Felipe**.
+
+### Testes (todos passam; `cargo test -p cad2d -p modelo`: 1038 passaram, 11 ignorados, 0 falharam)
+
+- Casos da especificação, com o nome do caso: `caso_e1_*` a `caso_e16_*` (E14 em
+  `comandos_movimento.rs`; os outros em `comandos_concordar`, `comandos_deslocar`, `comandos_unir`,
+  `comandos_quebrar`, `comandos_cortar` e `comandos_explodir`).
+- 122 testes de integração (`comandos_*.rs`) e 8 unitários em `geo.rs`. Cada comando tem um teste
+  de **desfazer e refazer em um passo** (documento inteiro igual, `==` e DXF byte a byte), de
+  **camada travada** e de **cota ligada** onde se aplica.
+- Propriedades pedidas: espelhar duas vezes = identidade; girar 360° = identidade; mover e voltar;
+  escalar e desescalar; **deslocar ida e volta** (círculo e retângulo); **aparar + desfazer =
+  documento igual** (proptest 300 casos, rodado também com 20 000 por teste em release);
+  `comandos_propriedades.rs` aplica aparar, estender, deslocar, quebrar, alongar, unir, explodir,
+  ordem, cor, concordar, chanfrar e esticar a desenhos aleatórios: ou recusa e o documento fica
+  idêntico, ou muda em **um** passo e desfazer/refazer devolvem o documento. Teste de números hostis
+  (0, -0, 1e-300, 1e300, NaN, infinito, `f64::MAX`) em 11 comandos de edição: 30 000 casos (release)
+  sem pânico nem laço infinito.
+- O proptest achou um defeito real: `quebrar` com os dois pontos além da mesma ponta devolvia
+  "mudou" sem mudar nada (passo vazio). Corrigido e coberto por teste direto.
+
+### Medidas (release, esta máquina, `--test-threads=1`, `comandos_tempo.rs --ignored`)
+
+Grade de linhas de 8 mm (mais uma linha de corte por linha, nas medidas de aparar). "Pura" =
+função sobre o documento; "projeto" = pelo `editar_desenho` (transação, validação, registro).
+
+| operação | 10 000 linhas | 100 000 linhas |
+|---|---|---|
+| clonar o desenho (referência) | 6,6 ms | 44,3 ms |
+| mover 1 linha, pura / projeto | 5,2 / 5,6 ms | 29,1 / 98,6 ms |
+| mover todas, pura / projeto | 35,0 / 53,2 ms | 315,7 / 580,1 ms |
+| desfazer (mover todas) | 26,7 ms | 320,2 ms |
+| girar / escalar / espelhar (apagando) / copiar todas | 28,1 / 28,6 / 25,5 / 30,5 ms | 293,7 / 304,3 / 434,6 / 345,3 ms |
+| aparar 1 / 100 / 1000 alvos (modo rápido) | 6,1 / 6,6 / 7,4 ms | 73,0 / 76,0 / 79,5 ms |
+| estender 1 / 100 / 1000 alvos | 14,5 / 10,9 / 16,3 ms | 128,3 / 131,3 / 117,0 ms |
+| deslocar 1 linha | 4,5 ms | 57,8 ms |
+| esticar todas | 13,7 ms | 212,0 ms |
+
+Aparar não é `O(n²)`: o custo é dominado pela passada pelas caixas (`O(n)`) e pelo índice; 1 ou 1000
+alvos custam quase o mesmo (grade de caixas). Teste no CI `aparar_e_deslocar_nao_sao_quadraticos`
+(razão do tempo menor que 12 para 4 vezes mais linhas; quadrático daria 16). O **estender** custa
+o dobro porque as arestas não se filtram por região (uma semirreta não tem caixa): `O(alvos x
+arestas)`, medido com até 1000 alvos sem problema, mas é o ponto a olhar se a tela estender
+dezenas de milhares de objetos de uma vez.
+
+**M6 com ordem de desenho** (`medida_de_enviar_para_tras_*`, ignorado). "Selecionar tudo + enviar
+para trás" é um **no-op** (a ordem já é essa): 90,0 ms para decidir com 100 mil linhas, nenhum passo
+registrado. Para mexer de verdade, três casos, todos em um passo pelo `editar_desenho`:
+
+| caso (100 mil linhas) | tempo do comando | passo no `Historico` (bytes estimados) | desfazer / refazer |
+|---|---|---|---|
+| todas menos a primeira para trás (a diferença da 4A vê só **um** elemento fora de lugar) | 210,4 ms | 2 194 | 9,3 / 8,9 ms |
+| as de índice par para trás (**intercalada**, metade das entidades muda de lugar relativo) | 320,8 ms | 97 402 440 (cerca de 97 MB) | 205,4 / 167,6 ms |
+
+Com 10 mil linhas: 16,0 ms e 2 194 bytes; intercalada 12,2 ms e 9 742 440 bytes (desfazer 12,2 ms,
+refazer 4,8 ms). Limite padrão 268 435 456 bytes: **dois** passos intercalados de 100 mil cabem
+(cerca de 195 MB); o terceiro descartaria o mais antigo (regra da M6: o passo mais novo nunca é
+descartado). Conclusão: o custo do registro depende de **quantas entidades mudam de lugar
+relativo**, não do tamanho do desenho; o caso comum (trazer poucos objetos para a frente) custa
+alguns KB e o pior caso (cerca de 1 KB por entidade deslocada) cabe no limite e é descartável pela
+regra dos bytes. Pendência: nenhuma para a ordem de desenho; a M6 está resolvida.
+
+### O que NÃO foi portado (e por quê)
+
+- Elipse (pedido: não). Arranjo associativo (as cópias são comuns). Modo dinâmico do alongar,
+  cerca/cruzamento/projeção do aparar (são seleção e interface, da 5C).
+- Concordância e chanfro com arco, círculo ou polilinha; chanfro por ângulo; `Multiple`.
+- Aparar ou estender hachura; hachura e bloco como aresta; explodir hachura; explodir MTEXT.
+- Cortar os laços do deslocamento nos cantos côncavos de polilinhas complexas.
+- Unir arcos com folga; unir círculos, elipses e splines.
+- Esticar arco só com uma ponta dentro; esticar cota direto.
+- Preservar larguras dos vértices da polilinha (aparar, quebrar, unir, deslocar, explodir).
+
+### [CONFERIR] com o Felipe no AutoCAD
+
+1. Texto espelhado com MIRRTEXT 0: posição, rotação e justificação do texto e do MTEXT.
+2. Camada do arco da concordância e da linha do chanfro (adotada: a da primeira linha).
+3. Criar objeto com a camada atual **travada ou desligada** (adotado: cria com aviso).
+4. Deslocar a partir de objeto em camada **travada** sem apagar (adotado: permite).
+5. Deslocamento **múltiplo**: cada clique desloca o objeto novo anterior (adotado) ou sempre a
+   origem.
+6. ANSI31 e ANSI37 com o espaçamento 3,175 e a escala; "ponto base" do arranjo polar.
+7. Unir linha e arco: a polilinha leva as propriedades do primeiro selecionado (adotado).
+8. Ordem de desenho: camada travada não reordena (adotado).
+9. Regra herdada da 3C: criar cota **ligada** faz a lista passar a seguir só por ligação.
+10. `serde` no `cad2d` (dependência já do workspace; só `MemoriaDosComandos`).
+
+### Pendências (5B)
+
+- Ligar tudo à linha de comando (5C): máquina de estados dos pedidos, atalhos, repetição com Enter.
+- Os itens "não portado" acima, na ordem em que a tela pedir.
+- Verificação: `cargo check -p cad2d --target wasm32-unknown-unknown` passa (o alvo está instalado
+  nesta máquina; na 5A não estava).
+
+## Correções da revisão do PR 38
+
+Revisão do Opus ao PR 38 (etapa 5: comandos de edição, captura e `Historico` em bytes): mesclar após
+correções, dois bloqueios (B1, B2). Um commit por achado, cada um com teste que falha antes e passa
+depois (provado rodando o teste contra o código anterior). O relatório e as sondas do revisor ficam
+fora do repositório; o que serviu virou teste do repositório, e **todas as sondas dele passam** com
+estas correções, salvo o que está marcado [CONFERIR] (M12, que não foi mexido).
+
+### O que mudou
+
+| Achado | O que foi feito | Teste |
+|---|---|---|
+| **B1** unir colineares dependia da escala | Uma só tolerância para o lote (`1e-9` relativo à maior coordenada do lote, no mínimo `1e-9` mm), células iguais para todas as linhas e vizinhas consultadas; o ângulo vai para `[0, π)` e a grade dá a volta em `π` (a distância com sinal à origem troca de sinal do outro lado do corte, a busca espelha a vizinha); a confirmação é sempre `colinear` com a tolerância real | `comandos_unir`: E4 e E5 em y = 3, -3, 1200, 1e5 e x0 = 1e5, retas inclinadas longe da origem, vertical e horizontal com ruído de ±1e-13, paralelas a 0,01 mm que não unem, 40 retas de uma vez |
+| **B2** estender/aparar com Shift e 5 ou mais alvos | A grade é de **arestas** e era consultada com a caixa do alvo. Agora, no estender, a busca usa o **prolongamento** da ponta (semirreta até a borda da grade, em trechos que crescem de 4 em 4 e param no primeiro limite que cabe no trecho visto) ou o círculo inteiro do arco | `comandos_cortar_varios`: os casos das sondas, **diferencial 1 alvo × N alvos** (40 cenários aleatórios × aparar, aparar com Shift, estender e estender com Shift, com 0 ou 6 000 linhas de fundo para afinar a grade) |
+| **I3** Z e elevação perdidos | `geo::Elevacao` leva o Z da entidade de origem até `para_forma`: centro (arco, círculo), elevação (polilinha), Z de cada extremo e **interpolado** no ponto novo (linha inclinada em Z). Vale para aparar, estender, quebrar, alongar, unir, deslocar, concordar, chanfrar, explodir e **esticar** (que também zerava o Z do extremo que anda; achado fora do relatório) | `comandos_elevacao` (7 testes, um por comando) |
+| **I4** cota ligada pula para o ponto de corte | Regra em `base::religar`: **a ligação segue a ponta que a cota mede, não o `Id`**. Entidade dividida em partes: a ponta passa para a parte que ainda tem o ponto (início, fim, centro; mesmo tipo de ponto); se o ponto foi cortado fora, a ligação é **solta com aviso**. Entidade que continua inteira (uma parte só) acompanha a ponta que andou, como antes (aparar/estender, E-casos). A regra por posição (sem associação) não arrasta mais a cota até o corte | `comandos_ligacoes` (3) |
+| **I5** ligações órfãs | `efetivar` trata as entidades que o plano **tira** (unir, explodir, deslocar apagando a origem): ponta de cota religada à entidade do plano que tem o mesmo ponto, senão solta; contorno de janela e anotação de chamada soltos, como o apagar faz. Aviso ao usuário, mesmo passo de desfazer. A auditoria não aponta nada depois. Antes, com o desfazer, a validação do projeto recusava a transação | `comandos_orfas` (5, com auditoria limpa) |
+| **I6** unir arcos depende da ordem | `como_arco_unico` aceita o caminho todo horário (é o mesmo arco anti-horário de trás para frente); sinais misturados continuam não sendo um arco | `comandos_unir`: dois e três arcos em todas as ordens, semicírculos viram círculo |
+| **I7** rosca na captura | `fechada = p.fechada && n >= 2`, como o montador | `captura`: os dois quadrantes e as pontas da rosca |
+| **I8** texto alinhado/ajustado espelhado | No caminho legível os dois pontos ficam centrados onde o espelho os levou, com o vetor de antes: a direção de leitura é a de antes para qualquer eixo (o "trocar os dois pontos" do relatório erraria no espelho horizontal) | `comandos_movimento`: alinhado e ajustado, rotação 0 e 35 graus, 3 eixos; espelho "de verdade" não muda |
+| **I9** testes que não conferiam | `comandos_tempo` agora afirma o resultado de cada alvo (aparar e estender, 10 mil e 100 mil linhas); E4/E5/E7 em várias alturas, ordens e sentidos, com controles negativos (não colineares, paralelas, círculos diferentes, volta maior que 360) | `comandos_tempo` (ignorado, rodado em release), `comandos_unir` |
+| **M10** | Concordar com raio 0 (ou chanfro 0, 0) em canto já feito só troca a linha que muda; se nenhuma muda, recusa com "nada mudou", sem passo vazio | `comandos_concordar` |
+| **M11** | Espaço entre pedaços de número é `ErroDeCoordenada::EspacoNoNumero` (`100 50` não é mais 10050); só o espaço de enfeite nas bordas e junto de `, ; < @ #` sai | `coordenadas` (unidade) |
+| **M13** | Decisão: o empate de 2 px é **entre os pontos capturados** ("no mesmo lugar"), não entre as distâncias ao cursor. Pontos em lugares diferentes não empatam: ganha o mais perto. Documentado em `captura/mod.rs`; a propriedade contra a força bruta segue a regra nova | `captura` (m13 e a propriedade) |
+| **M14** | O teste hostil confere raio e distância ao pivô a cada giro, que há giros que mudam, e o raio do arco depois de escalar por 1e-300 | `comandos_robustez` |
+| **M15** | `mudar_camada` grava o nome canônico da camada (caixa da que existe, sem espaços nas pontas); explodir a cota: partes com cor PorBloco herdam a da cota; estender sem grade descarta as arestas que o prolongamento não toca (teste das placas, exato) | `comandos_ordem`, `comandos_explodir`, `comandos_cortar_varios` (conta direta do raio contra os segmentos, 400 casos) |
+| **M16** | Canto externo entre arcos cujos deslocados não se cruzam: junta redonda (arco de raio `|d|` centrado no vértice, OFFSETGAPTYPE 1) em vez da reta a `d cos(θ/2)`. Só quando há arco, o canto é externo e as pontas estão a `|d|` do vértice; o resto ficou como era | `comandos_deslocar` (a junta fica a `d` exatos; antes 0,65 para d = 1,66) |
+
+### Decisões e [CONFERIR]
+
+- **M12 ([CONFERIR] no AutoCAD, comportamento NÃO mudado).** Perpendicular e tangente usam, na escolha, a
+  distância do cursor **à peça**, e não ao ponto capturado: com a linha (0,0)-(1000,0) e o cursor em (5,3),
+  a perpendicular (500,0) vence a ponta (0,0), que está a 5,8 px. O AutoCAD calcula os pontos "derivados"
+  (perpendicular, tangente) a partir da peça sob a abertura e, entre vários candidatos, prefere os
+  pontos "diretos"; não sei se a abertura os mede até o ponto ou à peça, e nenhum arquivo do AutoCAD que
+  temos mede isso. Para conferir: linha longa, ponto base fora dela, ponta e perpendicular ligadas, cursor
+  perto da ponta; ver se o AutoCAD mostra a ponta ou a perpendicular. Opções se for a ponta: medir esses
+  tipos pela distância ao ponto capturado, ou dar a eles prioridade menor.
+- **M16 ([CONFERIR] no AutoCAD).** O que `OFFSETGAPTYPE 0` faz quando os arcos deslocados não se encontram
+  (estender até o encontro não existe). A junta redonda é a do `OFFSETGAPTYPE 1`; a reta anterior estava
+  claramente errada (menos que `d` do vértice), por isso foi corrigida. Pode ser que o AutoCAD use um
+  chanfro com bico; conferir com dois arcos de giro grande.
+- **I8 ([CONFERIR] no AutoCAD).** A regra "a direção de leitura do texto alinhado/ajustado não muda
+  com MIRRTEXT 0" é a do texto simples ("fica como era"); item 1 da lista da 5B continua aberto.
+- **I3**: o 2D continua sendo plano por contrato (`no_plano` pela extrusão), mas o **Z não se perde**
+  mais ao editar. Unir fica com a elevação do primeiro da seleção e avisa se os membros diferem.
+- **I4/I5**: a regra é uma só (`base::religar`): a ligação segue o **ponto** que a cota mede; se o ponto
+  deixa de existir num objeto novo, solta com aviso. Nunca fica `Id` que não existe.
+- **B1**: a tolerância de colinearidade de Unir é por lote, não por linha: `1e-9 x a maior coordenada do
+  lote` em mm (no mínimo `1e-9` mm), por exemplo 1e-7 mm com coordenadas perto de 100 mm e 1e-4 mm com
+  coordenadas de 1e5 mm.
+
+### Números (release, esta máquina, `comandos_tempo.rs --ignored`, agora com o resultado conferido)
+
+| Linhas (mais as de corte) | aparar 1 / 100 / 1000 alvos | estender 1 / 100 / 1000 alvos |
+|---|---|---|
+| 10 mil | 5,7 / 5,2 / 10,9 ms | 11,6 / 10,5 / 23,8 ms |
+| 100 mil | 67 / 75 / 82 ms | 151 / 129 / 131 ms |
+
+Antes da correção do B2 o estender de 1 000 alvos "passava" com 957 de 1 000 linhas estendidas (a
+medida não conferia); com o resultado certo e a busca pela grade inteira custava 380 ms com 10 mil
+linhas, e o prolongamento em trechos crescentes baixou para 24 ms.
+
+### Verificação
+
+`cargo fmt --all -- --check`, 0; `cargo clippy -p cad2d -p modelo --all-targets -- -D warnings`, 0;
+`cargo test -p cad2d -p modelo`, 0 (1 078 passaram, 0 falharam, 11 ignorados; eram 1 038 e 11);
+`cargo check -p cad2d --target wasm32-unknown-unknown`, 0. As sondas do revisor (s01 a s14) rodadas
+contra o código novo: todas passam (M12 só imprime, é o [CONFERIR]).
+
+### O que ficou pendente
+
+- **M12** (acima): depende do AutoCAD.
+- **Unir e ligação ao extremo que deixa de ser extremo**: a cota ligada ao fim da linha `a` que, unida a `b`,
+  passa a ter o ponto no meio da linha nova segue o novo fim (regra do "mesmo `Id` que anda": aparar,
+  estender e unir se comportam igual). Se o AutoCAD solta a ligação nesse caso, trocar pela regra de
+  solta com aviso.
+- **Chamada (anotação)**: o tratamento das órfãs cobre a chamada pelo mesmo código da janela, mas só a
+  janela tem teste próprio (a chamada só aponta para texto, que nenhum comando de edição remove).
+- **Estender de arco** com grade usa o círculo inteiro como caixa de busca (correto, mas não afina para
+  arcos longos); não medido.
+- **Tolerância de Unir** em desenhos de coordenadas muito diferentes no mesmo lote (1e-9 da maior): o lote
+  com uma linha em 1e9 mm afrouxa a tolerância das outras; documentado, não observado.
 
 ## Entidades que o leitor não lê
 

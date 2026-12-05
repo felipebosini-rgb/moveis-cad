@@ -75,6 +75,7 @@ mod projeto;
 mod receita;
 mod registro;
 mod tabela;
+mod tamanho;
 mod transacao;
 pub mod usinagem;
 mod validacao;
@@ -109,7 +110,7 @@ pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
     TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
 };
-pub use historico::{Historico, LIMITE_PADRAO};
+pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{
     DicasChapa, Eixo, ImpressaoDaParte, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,

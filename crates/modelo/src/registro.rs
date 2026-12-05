@@ -89,6 +89,14 @@ impl Registro {
         self.alteracoes.is_empty()
     }
 
+    /// Estimativa de quanto este registro pesa **na memória**, em bytes (ver o módulo
+    /// `tamanho`): o que o limite em bytes do [`Historico`](crate::Historico) usa. É uma
+    /// passada por todo o registro, proporcional ao tamanho dele; não conta o preenchimento das
+    /// structs nem a capacidade a mais dos `Vec`.
+    pub fn bytes_estimados(&self) -> usize {
+        crate::tamanho::bytes_estimados(self)
+    }
+
     /// O registro que desfaz este: alterações invertidas, em ordem contrária.
     pub fn inverso(&self) -> Registro {
         Registro {

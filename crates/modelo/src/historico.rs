@@ -9,6 +9,24 @@ use crate::registro::Registro;
 /// Limite padrão de passos de desfazer.
 pub const LIMITE_PADRAO: usize = 200;
 
+/// Limite padrão de memória da pilha de desfazer: 256 MiB (estimados, ver
+/// [`Registro::bytes_estimados`]).
+pub const LIMITE_BYTES_PADRAO: usize = 256 * 1024 * 1024;
+
+/// Um passo guardado e o que ele pesa (estimado uma vez, quando entra na pilha).
+#[derive(Clone, Debug)]
+struct Passo {
+    registro: Registro,
+    bytes: usize,
+}
+
+impl Passo {
+    fn novo(registro: Registro) -> Self {
+        let bytes = registro.bytes_estimados();
+        Passo { registro, bytes }
+    }
+}
+
 /// Pilhas de desfazer e refazer feitas de [`Registro`]s. Só em memória (não é gravado);
 /// navegar a câmera e selecionar não entram aqui.
 ///
@@ -28,11 +46,45 @@ pub const LIMITE_PADRAO: usize = 200;
 /// seja vazio ou que o grupo comece logo depois de um desfazer. Grupo que termina sem mudar
 /// nada não vira passo. Enquanto o grupo está aberto ele já conta como o próximo passo a
 /// desfazer; `registrar`, `desfazer` e `refazer` encerram o grupo aberto antes de agir.
+///
+/// # Limites: passos e bytes
+///
+/// A pilha de desfazer tem **dois** limites, e vale o que estourar primeiro:
+///
+/// - **passos** ([`limite`](Self::limite), padrão [`LIMITE_PADRAO`] = 200);
+/// - **memória** ([`limite_bytes`](Self::limite_bytes), padrão [`LIMITE_BYTES_PADRAO`] = 256 MiB):
+///   cada passo pesa [`Registro::bytes_estimados`], estimado **uma vez**, quando entra na pilha.
+///
+/// Passando de qualquer um, os passos **mais antigos** são descartados (e só eles). Regras do
+/// limite em bytes:
+///
+/// 1. nunca se descarta o **passo mais novo** (o próximo a desfazer): um passo sozinho maior que
+///    o limite continua aceito, e leva consigo o descarte de **todos os anteriores** (a pilha fica
+///    com ele só). A memória então passa do limite pelo tamanho desse passo; é a escolha de
+///    não perder o trabalho que o usuário acabou de fazer (desfazer o último passo sempre
+///    funciona);
+/// 2. o **grupo aberto** não conta nem é descartado: só entra na conta quando se encerra e vira
+///    passo (um arrasto de mil movimentos pesa o que a diferença fundida pesa, não mil vezes);
+/// 3. a pilha de **refazer** não entra na conta: ela só tem passos que saíram da de desfazer, que
+///    já respeitava o limite, e é esvaziada ao registrar algo novo. Por isso desfazer + refazer
+///    nunca passam do que a pilha de desfazer já pesou. (Baixar o limite com
+///    [`definir_limite_bytes`](Self::definir_limite_bytes) só corta a de desfazer.)
+///
+/// Quantos passos o limite em bytes já levou fica em
+/// [`passos_descartados_por_memoria`](Self::passos_descartados_por_memoria), para a tela avisar
+/// "o histórico foi cortado". O histórico não é gravado no `.axarq`.
 #[derive(Clone, Debug)]
 pub struct Historico {
-    desfazer: VecDeque<Registro>,
-    refazer: Vec<Registro>,
+    desfazer: VecDeque<Passo>,
+    refazer: Vec<Passo>,
     limite: usize,
+    limite_bytes: usize,
+    /// Soma dos `bytes` de `desfazer` (mantida junto, nunca recalculada).
+    bytes_desfazer: usize,
+    /// Soma dos `bytes` de `refazer`.
+    bytes_refazer: usize,
+    /// Passos que o limite em bytes já descartou (não conta o corte por número de passos).
+    descartados_por_memoria: usize,
     /// O grupo aberto, com os registros já fundidos.
     grupo: Option<Registro>,
 }
@@ -44,14 +96,59 @@ impl Default for Historico {
 }
 
 impl Historico {
-    /// Histórico vazio com o limite de passos dado (zero = não guarda nada).
+    /// Histórico vazio com o limite de passos dado (zero = não guarda nada) e o limite de bytes
+    /// padrão ([`LIMITE_BYTES_PADRAO`]).
     pub fn novo(limite: usize) -> Self {
+        Self::com_limites(limite, LIMITE_BYTES_PADRAO)
+    }
+
+    /// Histórico vazio com o limite de passos e o de bytes dados. Bytes zero: guarda só o passo
+    /// mais novo (ver as regras do limite em bytes na descrição do tipo).
+    pub fn com_limites(limite: usize, limite_bytes: usize) -> Self {
         Historico {
             desfazer: VecDeque::new(),
             refazer: Vec::new(),
             limite,
+            limite_bytes,
+            bytes_desfazer: 0,
+            bytes_refazer: 0,
+            descartados_por_memoria: 0,
             grupo: None,
         }
+    }
+
+    /// O limite de memória da pilha de desfazer, em bytes estimados.
+    pub fn limite_bytes(&self) -> usize {
+        self.limite_bytes
+    }
+
+    /// Muda o limite de memória; se a pilha de desfazer passar dele, os passos mais antigos são
+    /// descartados (o mais novo fica sempre). `usize::MAX` desliga o limite em bytes.
+    pub fn definir_limite_bytes(&mut self, limite_bytes: usize) {
+        self.limite_bytes = limite_bytes;
+        self.cortar();
+    }
+
+    /// Memória estimada dos passos de desfazer, em bytes (sem o grupo aberto).
+    pub fn bytes_desfazer(&self) -> usize {
+        self.bytes_desfazer
+    }
+
+    /// Memória estimada dos passos de refazer, em bytes.
+    pub fn bytes_refazer(&self) -> usize {
+        self.bytes_refazer
+    }
+
+    /// Memória estimada do grupo aberto, em bytes (calculada na hora: uma passada pelo grupo;
+    /// zero sem grupo).
+    pub fn bytes_do_grupo(&self) -> usize {
+        self.grupo.as_ref().map_or(0, Registro::bytes_estimados)
+    }
+
+    /// Quantos passos o limite em bytes já descartou desde que o histórico foi criado (ou
+    /// [`limpar`](Self::limpar)).
+    pub fn passos_descartados_por_memoria(&self) -> usize {
+        self.descartados_por_memoria
     }
 
     pub fn limite(&self) -> usize {
@@ -72,7 +169,7 @@ impl Historico {
         if registro.e_vazio() {
             return;
         }
-        self.refazer.clear();
+        self.limpar_refazer();
         self.empilhar(registro);
     }
 
@@ -101,7 +198,7 @@ impl Historico {
             return Ok(());
         }
         grupo.fundir(registro)?;
-        self.refazer.clear();
+        self.limpar_refazer();
         Ok(())
     }
 
@@ -147,13 +244,13 @@ impl Historico {
         }
         match &self.grupo {
             Some(g) if !g.e_vazio() => Some(g.nome.as_str()),
-            _ => self.desfazer.back().map(|r| r.nome.as_str()),
+            _ => self.desfazer.back().map(|p| p.registro.nome.as_str()),
         }
     }
 
     /// Nome do passo que `refazer` refaria.
     pub fn proximo_refazer(&self) -> Option<&str> {
-        self.refazer.last().map(|r| r.nome.as_str())
+        self.refazer.last().map(|p| p.registro.nome.as_str())
     }
 
     /// Desfaz o último passo. Devolve o [`Registro`] **efetivamente aplicado** ao projeto (o
@@ -163,16 +260,18 @@ impl Historico {
     /// estado esperado, nada muda e o passo continua na pilha. Encerra o grupo aberto antes.
     pub fn desfazer(&mut self, projeto: &mut Projeto) -> Result<Option<Registro>, Erro> {
         self.encerrar_grupo();
-        let Some(registro) = self.desfazer.pop_back() else {
+        let Some(passo) = self.desfazer.pop_back() else {
             return Ok(None);
         };
-        match projeto.aplicar(&registro.inverso()) {
+        match projeto.aplicar(&passo.registro.inverso()) {
             Ok(aplicado) => {
-                self.refazer.push(registro);
+                self.bytes_desfazer -= passo.bytes;
+                self.bytes_refazer += passo.bytes;
+                self.refazer.push(passo);
                 Ok(Some(aplicado))
             }
             Err(e) => {
-                self.desfazer.push_back(registro);
+                self.desfazer.push_back(passo);
                 Err(e)
             }
         }
@@ -185,16 +284,17 @@ impl Historico {
     /// antes (um grupo que mudou algo limpa a pilha de refazer, e então não há o que refazer).
     pub fn refazer(&mut self, projeto: &mut Projeto) -> Result<Option<Registro>, Erro> {
         self.encerrar_grupo();
-        let Some(registro) = self.refazer.pop() else {
+        let Some(passo) = self.refazer.pop() else {
             return Ok(None);
         };
-        match projeto.aplicar(&registro) {
+        match projeto.aplicar(&passo.registro) {
             Ok(aplicado) => {
-                self.empilhar(registro);
+                self.bytes_refazer -= passo.bytes;
+                self.empilhar_passo(passo);
                 Ok(Some(aplicado))
             }
             Err(e) => {
-                self.refazer.push(registro);
+                self.refazer.push(passo);
                 Err(e)
             }
         }
@@ -204,18 +304,41 @@ impl Historico {
     pub fn limpar(&mut self) {
         self.desfazer.clear();
         self.refazer.clear();
+        self.bytes_desfazer = 0;
+        self.bytes_refazer = 0;
+        self.descartados_por_memoria = 0;
         self.grupo = None;
     }
 
-    /// Põe o passo no topo de desfazer e corta pelo limite.
+    fn limpar_refazer(&mut self) {
+        self.refazer.clear();
+        self.bytes_refazer = 0;
+    }
+
+    /// Põe o passo no topo de desfazer e corta pelos limites.
     fn empilhar(&mut self, registro: Registro) {
-        self.desfazer.push_back(registro);
+        self.empilhar_passo(Passo::novo(registro));
+    }
+
+    fn empilhar_passo(&mut self, passo: Passo) {
+        self.bytes_desfazer = self.bytes_desfazer.saturating_add(passo.bytes);
+        self.desfazer.push_back(passo);
         self.cortar();
     }
 
+    /// Descarta os passos mais antigos até caber nos dois limites. O limite em bytes nunca
+    /// descarta o passo mais novo.
     fn cortar(&mut self) {
         while self.desfazer.len() > self.limite {
-            self.desfazer.pop_front();
+            if let Some(p) = self.desfazer.pop_front() {
+                self.bytes_desfazer -= p.bytes;
+            }
+        }
+        while self.bytes_desfazer > self.limite_bytes && self.desfazer.len() > 1 {
+            if let Some(p) = self.desfazer.pop_front() {
+                self.bytes_desfazer -= p.bytes;
+                self.descartados_por_memoria += 1;
+            }
         }
     }
 }

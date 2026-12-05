@@ -34,7 +34,7 @@
 //! - `camadas`: apagar, renomear e congelar camada, camada atual e escala dos tipos de linha;
 //! - `projeto`: [`editar_desenho`], o registro no desfazer do `modelo`.
 
-mod acompanhar;
+pub(crate) mod acompanhar;
 pub(crate) use acompanhar::completar_cota_ligada;
 pub mod alcas;
 pub mod apagar;
@@ -45,7 +45,7 @@ pub mod geometria;
 pub mod ligacao;
 pub mod mover;
 pub mod projeto;
-mod redesenho;
+pub(crate) mod redesenho;
 
 use std::fmt;
 
@@ -146,6 +146,8 @@ pub enum Recusa {
     /// A entidade está numa camada travada: a camada travada não se seleciona **nem se altera**
     /// (mover, apagar, mudar o texto). `nome` é a camada da entidade.
     CamadaTravada { nome: String },
+    /// Um comando de desenho ou edição (`cad2d::comandos`) recusou o pedido: o motivo.
+    Comando(crate::comandos::MotivoDeComando),
 }
 
 impl fmt::Display for Recusa {
@@ -243,6 +245,7 @@ impl fmt::Display for Recusa {
                 "A entidade está na camada {nome}, que está travada: a camada travada não se \
                  altera. Destrave a camada antes."
             ),
+            Recusa::Comando(m) => write!(f, "{m}"),
         }
     }
 }

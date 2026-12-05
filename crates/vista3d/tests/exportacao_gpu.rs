@@ -517,6 +517,198 @@ fn o_json_da_cozinha_traz_as_medidas_da_cena_de_teste() {
     }
 }
 
+/// Diferença entre duas imagens RGB: (média absoluta por canal, pixels com diferença > 8 em algum
+/// canal) em todo o quadro e só nas faixas de `raio` pixels ao redor das emendas `(xs, ys)`.
+struct Diferenca {
+    media: f64,
+    ruins: usize,
+    media_nas_emendas: f64,
+    ruins_nas_emendas: usize,
+    pixels_nas_emendas: usize,
+}
+
+fn comparar(a: &[u8], b: &[u8], l: u32, h: u32, xs: &[u32], ys: &[u32], raio: u32) -> Diferenca {
+    let perto = |v: u32, cortes: &[u32]| cortes.iter().any(|&c| v + raio >= c && v < c + raio);
+    let (mut soma, mut ruins, mut soma_e, mut ruins_e, mut n_e) = (0u64, 0, 0u64, 0, 0);
+    for y in 0..h {
+        for x in 0..l {
+            let i = ((y * l + x) * 3) as usize;
+            let d: Vec<i32> = (0..3)
+                .map(|k| (i32::from(a[i + k]) - i32::from(b[i + k])).abs())
+                .collect();
+            let s: i32 = d.iter().sum();
+            let ruim = d.iter().any(|&v| v > 8);
+            soma += s as u64;
+            ruins += usize::from(ruim);
+            if perto(x, xs) || perto(y, ys) {
+                n_e += 1;
+                soma_e += s as u64;
+                ruins_e += usize::from(ruim);
+            }
+        }
+    }
+    let n = f64::from(l * h);
+    Diferenca {
+        media: soma as f64 / (n * 3.0),
+        ruins,
+        media_nas_emendas: soma_e as f64 / (n_e.max(1) as f64 * 3.0),
+        ruins_nas_emendas: ruins_e,
+        pixels_nas_emendas: n_e,
+    }
+}
+
+/// As emendas (x e y de início de cada bloco depois do primeiro) do plano de blocos.
+fn emendas(l: u32, h: u32, limite: u32, margem: u32) -> (Vec<u32>, Vec<u32>) {
+    let blocos = vista3d::exportacao::planejar_blocos(l, h, limite, margem).unwrap();
+    let mut xs: Vec<u32> = blocos
+        .iter()
+        .map(|b| b.conteudo.x)
+        .filter(|&x| x > 0)
+        .collect();
+    let mut ys: Vec<u32> = blocos
+        .iter()
+        .map(|b| b.conteudo.y)
+        .filter(|&y| y > 0)
+        .collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    (xs, ys)
+}
+
+fn blocos_contra_inteira(
+    qualidade: QualidadeRealista,
+    (l, h): (u32, u32),
+    limite: u32,
+) -> (
+    Diferenca,
+    Diferenca,
+    usize,
+    usize,
+    ImagemExportada,
+    ImagemExportada,
+) {
+    let (_g, device, queue) = precisa_de_gpu_ou_none().expect("gpu");
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade);
+    let camera = camera_da_cozinha();
+    let inteira = exportar(&mut r, &camera, &pedido(l, h, &opcoes));
+    assert_eq!(inteira.blocos, 1);
+    let mut p = pedido(l, h, &opcoes);
+    p.limite_de_textura = Some(limite);
+    let em_blocos = exportar(&mut r, &camera, &p);
+    let margem = em_blocos.margem;
+    let (xs, ys) = emendas(l, h, limite, margem);
+    let com_margem = comparar(&inteira.cor, &em_blocos.cor, l, h, &xs, &ys, 3);
+    // Controle: os mesmos blocos sem margem.
+    let mut p0 = pedido(l, h, &opcoes);
+    p0.limite_de_textura = Some(limite);
+    p0.margem_forcada = Some(0);
+    let sem_margem = exportar(&mut r, &camera, &p0);
+    let (xs0, ys0) = emendas(l, h, limite, 0);
+    let sem = comparar(&inteira.cor, &sem_margem.cor, l, h, &xs0, &ys0, 3);
+    (
+        com_margem,
+        sem,
+        em_blocos.blocos,
+        sem_margem.blocos,
+        inteira,
+        em_blocos,
+    )
+}
+
+fn precisa_de_gpu_ou_none() -> Option<(MutexGuard<'static, ()>, wgpu_::Device, wgpu_::Queue)> {
+    let guarda = trava_de_gpu();
+    match dispositivo() {
+        Some((d, q)) => Some((guarda, d, q)),
+        None => {
+            if exigir_gpu() {
+                panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+            }
+            None
+        }
+    }
+}
+
+#[test]
+fn imagem_em_blocos_e_igual_a_imagem_inteira_na_navegacao() {
+    if precisa_de_gpu_ou_none().is_none() {
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    }
+    let (b, sem, n_blocos, n_sem, inteira, em_blocos) =
+        blocos_contra_inteira(QualidadeRealista::navegacao(), (768, 432), 512);
+    let (l, h) = (768usize, 432usize);
+    assert!(n_blocos >= 4, "{n_blocos} blocos");
+    eprintln!(
+        "navegação, {n_blocos} blocos: média {:.4}, ruins {}, emendas: média {:.4}, ruins {} de {}; sem margem ({n_sem} blocos): média {:.4}, ruins {}, emendas: média {:.4}, ruins {}",
+        b.media,
+        b.ruins,
+        b.media_nas_emendas,
+        b.ruins_nas_emendas,
+        b.pixels_nas_emendas,
+        sem.media,
+        sem.ruins,
+        sem.media_nas_emendas,
+        sem.ruins_nas_emendas
+    );
+    // A diferença é desprezível no quadro todo e, em particular, nas emendas.
+    assert!(b.media < 0.05, "média {}", b.media);
+    assert!(b.ruins * 2000 <= l * h, "{} pixels ruins", b.ruins);
+    assert!(b.media_nas_emendas < 0.1, "emendas {}", b.media_nas_emendas);
+    assert!(
+        b.ruins_nas_emendas * 1000 <= b.pixels_nas_emendas.max(1),
+        "{}",
+        b.ruins_nas_emendas
+    );
+    // O controle: sem a margem as emendas aparecem (o teste enxerga o defeito).
+    assert!(
+        sem.media_nas_emendas > 5.0 * b.media_nas_emendas.max(0.01),
+        "controle fraco: {} contra {}",
+        sem.media_nas_emendas,
+        b.media_nas_emendas
+    );
+    // Os passes também: ids iguais, a menos de pixels de borda.
+    let (pi, pb) = (inteira.passes.unwrap(), em_blocos.passes.unwrap());
+    let dif = pi.ids.iter().zip(&pb.ids).filter(|(a, b)| a != b).count();
+    assert!(dif * 1000 <= l * h, "{dif} ids diferentes");
+    let dif_prof = pi
+        .profundidade
+        .iter()
+        .zip(&pb.profundidade)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert!(
+        dif_prof * 1000 <= l * h,
+        "{dif_prof} profundidades diferentes"
+    );
+}
+
+#[test]
+fn imagem_em_blocos_e_igual_a_imagem_inteira_na_imagem_final() {
+    if precisa_de_gpu_ou_none().is_none() {
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    }
+    let (b, sem, n_blocos, _, _, _) =
+        blocos_contra_inteira(QualidadeRealista::imagem_final(), (640, 360), 448);
+    eprintln!(
+        "final, {n_blocos} blocos: média {:.4}, ruins {}, emendas: média {:.4}, ruins {}; sem margem: emendas média {:.4}",
+        b.media, b.ruins, b.media_nas_emendas, b.ruins_nas_emendas, sem.media_nas_emendas
+    );
+    assert!(n_blocos >= 4);
+    assert!(b.media < 0.08, "média {}", b.media);
+    assert!(b.ruins * 1000 <= 640 * 360, "{} pixels ruins", b.ruins);
+    assert!(
+        b.media_nas_emendas < 0.15,
+        "emendas {}",
+        b.media_nas_emendas
+    );
+    assert!(sem.media_nas_emendas > 5.0 * b.media_nas_emendas.max(0.01));
+}
+
 #[test]
 #[ignore]
 fn depuracao_grava_pngs() {

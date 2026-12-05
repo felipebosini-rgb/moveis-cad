@@ -42,6 +42,10 @@ pub struct PedidoExportacao<'a> {
     /// menor força os blocos (testes; placas com pouca memória); um maior que o do dispositivo é
     /// ignorado.
     pub limite_de_textura: Option<u32>,
+    /// Margem dos blocos em pixels no lugar da calculada por
+    /// [`margem_necessaria`](super::blocos::margem_necessaria) (testes: com 0 as emendas
+    /// aparecem; não use no programa).
+    pub margem_forcada: Option<u32>,
 }
 
 impl<'a> PedidoExportacao<'a> {
@@ -54,6 +58,7 @@ impl<'a> PedidoExportacao<'a> {
             regras: RegrasDeClasse::default(),
             ordem_dos_grupos: Vec::new(),
             limite_de_textura: None,
+            margem_forcada: None,
         }
     }
 
@@ -206,7 +211,9 @@ impl Renderizador {
             .limite_de_textura
             .map_or(limite_do_dispositivo, |l| l.min(limite_do_dispositivo));
         let qualidade = pedido.opcoes.qualidade.validada(limite);
-        let margem = margem_necessaria(&qualidade, pedido.opcoes.oclusao_ambiente, altura);
+        let margem = pedido.margem_forcada.unwrap_or_else(|| {
+            margem_necessaria(&qualidade, pedido.opcoes.oclusao_ambiente, altura)
+        });
         let blocos = planejar_blocos(largura, altura, limite, margem)?;
         let total = blocos.len();
         let n_pixels = largura as usize * altura as usize;

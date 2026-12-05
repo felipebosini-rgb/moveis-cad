@@ -60,6 +60,7 @@ impl Ferramenta {
 pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 
 mod importar;
+mod movel;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]

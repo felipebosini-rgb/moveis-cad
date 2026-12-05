@@ -39,7 +39,7 @@ use super::ligacao::{
     alguma_ponta_ligada_a, cotas_ligadas_a_todas, lista_tem_ligacao, ponta_ligada_a,
     ponto_da_ligacao,
 };
-use super::redesenho::{Salvaguarda, redesenhar_cotas_marcadas};
+use super::redesenho::{Redesenho, Salvaguarda, redesenhar_cotas_marcadas};
 use super::{Recusa, ResultadoEdicao};
 use crate::documento::{CotaExt, Ganchos};
 use crate::exibicao::{OpcoesExibicao, ajustar_janelas_do_contorno, mm_por_unidade};
@@ -238,6 +238,44 @@ fn ajustar_janelas(
         .collect()
 }
 
+/// A recusa de uma edição cuja cota ligada não pôde ser redesenhada (o documento já voltou ao
+/// que era): diz **qual** cota (o `Id` na recusa; a medida e as origens, nos avisos) e **por quê**
+/// (os ganchos que não redesenham, ou o que o redesenho avisou).
+fn recusa_da_cota_ligada(
+    documento: &Documento2D,
+    indice: &IndiceEntidades,
+    ids: &[Id<Entidade2D>],
+    desenho: &Redesenho,
+    ganchos: &dyn Ganchos,
+) -> ResultadoEdicao {
+    let Some(k) = desenho.resultados.iter().position(|r| !r.feito) else {
+        // Não acontece (só se chama com falha); sem cota para apontar, a recusa genérica.
+        return ResultadoEdicao::recusado(Recusa::CotaLigadaNaoRedesenhada {
+            cota: ids.first().copied().unwrap_or_else(Id::novo),
+        });
+    };
+    let cota = ids[k];
+    let mut r = ResultadoEdicao::recusado(Recusa::CotaLigadaNaoRedesenhada { cota });
+    if let Some(c) = indice.cota(documento, cota) {
+        r.avisar(format!(
+            "A cota que falhou tem medida {} e origens ({}, {}) e ({}, {}).",
+            c.medida, c.ponto13.x, c.ponto13.y, c.ponto14.x, c.ponto14.y
+        ));
+    }
+    if !ganchos.redesenha_cotas() {
+        r.avisar("Motivo: os ganchos desta edição não redesenham cotas.");
+    } else if desenho.resultados[k].avisos.is_empty() {
+        r.avisar(
+            "Motivo: o desenho da cota não pôde ser refeito (número fora do limite ou desenho \
+             que o programa não refaz).",
+        );
+    }
+    for a in desenho.resultados.iter().flat_map(|x| x.avisos.iter()) {
+        r.avisar(a.clone());
+    }
+    r
+}
+
 /// Move a alça `alca` da entidade comum `alca.entidade` para `para` e leva junto as cotas ligadas
 /// (ver o módulo). `ganchos` redesenha as cotas.
 pub(crate) fn mover_entidade_e_cotas(
@@ -389,7 +427,7 @@ pub(crate) fn mover_entidade_e_cotas(
         if !desenho.todas_feitas() {
             salva.restaurar(documento);
             desfazer_entidade(documento, &indice);
-            return ResultadoEdicao::recusado(Recusa::CotaLigadaNaoRedesenhada);
+            return recusa_da_cota_ligada(documento, &indice, &ids, &desenho, ganchos);
         }
         avisos_do_desenho = desenho.avisos();
         zeradas = ids

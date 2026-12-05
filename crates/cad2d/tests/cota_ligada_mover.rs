@@ -494,7 +494,10 @@ fn sem_a_rotina_de_redesenho_a_edicao_com_cota_ligada_e_recusada() {
     let n = numero_da_alca(&d, &sel, TipoAlca::Ponta, 1).unwrap();
     let r = mover_alca(&mut d, &sel, n, pt(120.0, 10.0), &GanchosPadrao);
     assert!(!r.mudou);
-    assert!(r.recusado_por(&Recusa::CotaLigadaNaoRedesenhada), "{r:?}");
+    assert!(
+        matches!(r.recusa, Some(Recusa::CotaLigadaNaoRedesenhada { .. })),
+        "{r:?}"
+    );
     assert!(
         r.mensagem()
             .contains("Uma cota ligada não pôde ser redesenhada")

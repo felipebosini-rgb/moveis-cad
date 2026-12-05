@@ -106,8 +106,9 @@ pub enum Recusa {
     ArcoPorPontosAlinhados,
     /// A cota mudou mas o desenho dela não pôde ser refeito (a cota fica como estava).
     CotaNaoRedesenhada,
-    /// Uma cota ligada à entidade que mudou não pôde ser redesenhada: nada mudou.
-    CotaLigadaNaoRedesenhada,
+    /// Uma cota ligada à entidade que mudou não pôde ser redesenhada: nada mudou. `cota` é a
+    /// primeira que falhou; os avisos do resultado dizem qual é (medida e origens) e o motivo.
+    CotaLigadaNaoRedesenhada { cota: Id<Entidade2D> },
     /// A cota (raio, diâmetro...) não tem texto no desenho para trocar.
     CotaSemTextoNoDesenho,
     /// Trocar o texto no desenho da cota mudaria também o de outra entidade que usa o mesmo bloco,
@@ -183,7 +184,7 @@ impl fmt::Display for Recusa {
             Recusa::CotaNaoRedesenhada => {
                 f.write_str("A cota não pôde ser redesenhada; nada mudou.")
             }
-            Recusa::CotaLigadaNaoRedesenhada => {
+            Recusa::CotaLigadaNaoRedesenhada { .. } => {
                 f.write_str("Uma cota ligada não pôde ser redesenhada; nada mudou.")
             }
             Recusa::CotaSemTextoNoDesenho => {

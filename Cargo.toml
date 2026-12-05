@@ -36,6 +36,9 @@ arquivo = { path = "crates/arquivo" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"
+# Data local da exportação (fuso do computador, com horário de verão). Já vem dentro do Slint;
+# só o relógio local (`clock`), sem serde, sem nomes de fuso.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

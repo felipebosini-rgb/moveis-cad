@@ -20,6 +20,7 @@ importador.workspace = true
 fabricacao.workspace = true
 slint.workspace = true
 rfd.workspace = true
+chrono.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

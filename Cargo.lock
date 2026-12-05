@@ -257,6 +257,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "arquivo",
+ "chrono",
  "editor",
  "fabricacao",
  "importador",

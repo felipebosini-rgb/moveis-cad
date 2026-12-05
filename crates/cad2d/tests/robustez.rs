@@ -381,15 +381,19 @@ fn texto_qualquer() -> impl Strategy<Value = String> {
     .prop_map(|v| v.into_iter().collect::<String>().trim().to_owned())
 }
 
+/// Cada alternativa vai numa caixa (`boxed`): sem isso a árvore de valores da união é um tipo
+/// enorme e o `new_tree` estoura a pilha de 512 KiB dos testes em debug (CI de pilha reduzida).
 fn entidade() -> impl Strategy<Value = Entidade2D> {
     use cad2d::documento::{Arco, Circulo, Linha, Polilinha, Texto};
     prop_oneof![
         (ponto(), ponto())
-            .prop_map(|(a, b)| em_camada(Forma2D::Linha(Linha { inicio: a, fim: b }), "0")),
+            .prop_map(|(a, b)| em_camada(Forma2D::Linha(Linha { inicio: a, fim: b }), "0"))
+            .boxed(),
         (ponto(), 0.001..1.0e5f64)
-            .prop_map(|(c, r)| em_camada(Forma2D::Circulo(Circulo { centro: c, raio: r }), "0")),
-        (ponto(), 0.001..1.0e4f64, 0.0..360.0f64, 0.0..360.0f64).prop_map(
-            |(c, r, a, b)| em_camada(
+            .prop_map(|(c, r)| em_camada(Forma2D::Circulo(Circulo { centro: c, raio: r }), "0"))
+            .boxed(),
+        (ponto(), 0.001..1.0e4f64, 0.0..360.0f64, 0.0..360.0f64)
+            .prop_map(|(c, r, a, b)| em_camada(
                 Forma2D::Arco(Arco {
                     centro: c,
                     raio: r,
@@ -397,8 +401,8 @@ fn entidade() -> impl Strategy<Value = Entidade2D> {
                     angulo_fim: b,
                 }),
                 "0"
-            )
-        ),
+            ))
+            .boxed(),
         (
             proptest::collection::vec((numero(), numero(), -2.0..2.0f64), 2..8),
             any::<bool>()
@@ -412,22 +416,25 @@ fn entidade() -> impl Strategy<Value = Entidade2D> {
                     p.acrescentar(x, y, b);
                 }
                 em_camada(Forma2D::Polilinha(p), "0")
-            }),
-        (ponto(), 0.1..100.0f64, texto_qualquer()).prop_map(|(p, h, t)| em_camada(
-            // Sem alinhamento, o leitor põe o ponto de alinhamento na posição.
-            Forma2D::Texto(Texto {
-                posicao: p,
-                ponto_alinhamento: p,
-                altura: h,
-                valor: t,
-                ..Texto::default()
-            }),
-            "0"
-        )),
-        hachura(),
-        insercao(),
-        cota_linear(),
-        guardada_elipse(),
+            })
+            .boxed(),
+        (ponto(), 0.1..100.0f64, texto_qualquer())
+            .prop_map(|(p, h, t)| em_camada(
+                // Sem alinhamento, o leitor põe o ponto de alinhamento na posição.
+                Forma2D::Texto(Texto {
+                    posicao: p,
+                    ponto_alinhamento: p,
+                    altura: h,
+                    valor: t,
+                    ..Texto::default()
+                }),
+                "0"
+            ))
+            .boxed(),
+        hachura().boxed(),
+        insercao().boxed(),
+        cota_linear().boxed(),
+        guardada_elipse().boxed(),
     ]
 }
 

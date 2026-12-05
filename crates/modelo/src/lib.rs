@@ -96,9 +96,9 @@ pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
     ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
-    Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
-    Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
-    mesmo_nome,
+    Insercao, Janela, LigacaoCota, LigacaoObjeto, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad,
+    Propriedades, ReferenciaObjeto, Solido, Texto, TextoMultilinha, TipoCota, TipoLinha,
+    VariavelCota, VerticePoli, Vetor3D, mesmo_nome,
 };
 pub use diferenca::{
     AlteracaoDesenho, Alterado, DeltaBloco, DeltaFolha, DiferencaDocumento, DiferencaLista,

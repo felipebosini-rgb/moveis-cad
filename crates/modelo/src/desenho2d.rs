@@ -828,6 +828,50 @@ pub struct LigacaoCota {
     pub ponto: Vetor3D,
     /// Grupo 75.
     pub ultimo: i32,
+    /// A ponta ligada a um ponto de um objeto do projeto (parede, abertura ou móvel), em vez de
+    /// uma entidade 2D (etapa 4B). Fica fora do JSON quando não existe: o arquivo de quem não usa
+    /// a novidade não muda. Vale só se `entidade` está vazia (a entidade tem precedência). O DXF
+    /// não tem como gravar isto: a ponta sai sem ligação (o gravador usa a regra por posição).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objeto: Option<LigacaoObjeto>,
+}
+
+/// Qual ponto de um objeto do projeto a ponta de uma cota segue. Os pontos são dados no sistema
+/// do próprio objeto (a parede por eixo e face, o móvel por caixa local), de modo que a posição
+/// no desenho sai da geometria **atual** do projeto, e não de uma coordenada guardada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ReferenciaObjeto {
+    /// Parede: a ponta do eixo (`fim`: a final), a face (0 ou 1, `f[0] < f[1]` ao longo da
+    /// normal à esquerda) e a altura (`topo`: no alto da parede; senão, no piso). A ponta já
+    /// leva a junção (esquadria ou encosto) com as paredes vizinhas.
+    Parede { fim: bool, face: u8, topo: bool },
+    /// Abertura: a borda do vão (`fim`: a de maior distância ao início da parede), a face da
+    /// parede dona e a altura (`topo`: o alto do vão; senão, a base dele).
+    Abertura { fim: bool, face: u8, topo: bool },
+    /// Móvel: um canto da caixa das chapas, em eixos do móvel (`x_max`: o lado de maior X, e
+    /// assim por diante). A frente fica em Y mínimo.
+    Movel {
+        x_max: bool,
+        y_max: bool,
+        z_max: bool,
+    },
+}
+
+/// A ligação de uma ponta de cota a um ponto de um objeto do projeto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LigacaoObjeto {
+    /// O objeto (a tabela e o `Id`). Se ele deixa de existir a ligação é solta, com aviso.
+    pub objeto: crate::objeto::IdQualquer,
+    pub referencia: ReferenciaObjeto,
+    /// Qual vista do desenho a ponta está: 0 na planta, na elevação e no corte; no detalhe do
+    /// móvel, 0 = frontal, 1 = superior, 2 = lateral esquerda.
+    #[serde(default, skip_serializing_if = "vista_zero")]
+    pub vista: u8,
+}
+
+fn vista_zero(v: &u8) -> bool {
+    *v == 0
 }
 
 /// Cota (DIMENSION). O desenho dela (linhas, setas, texto) fica num bloco anônimo `*Dn`; a

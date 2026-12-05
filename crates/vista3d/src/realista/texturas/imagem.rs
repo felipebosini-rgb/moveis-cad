@@ -3,6 +3,12 @@
 //! O arquivo é dado não confiável: o decodificador roda com limites (lado e memória), qualquer
 //! falha vira um [`ErroImagem`] (nunca pânico) e o chamador cai na cor do material e avisa. A
 //! imagem decodificada é reduzida a no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado.
+//!
+//! **Pico de memória**: as dimensões são lidas do cabeçalho antes de decodificar (a imagem grande
+//! demais é recusada sem alocar) e a redução lê o RGB decodificado **direto**, sem cópia para RGBA,
+//! e **linha a linha** (um buffer de uma linha, não um intermediário do tamanho da imagem). Uma
+//! foto de 8192 x 8192 pesa só o RGB decodificado (192 MiB) mais a saída de 2048 x 2048 (16 MiB),
+//! cerca de 215 MiB, contra ~540 MiB antes.
 
 use std::fmt;
 use std::io::Cursor;
@@ -40,6 +46,10 @@ impl fmt::Display for ErroImagem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ilegivel(m) => write!(f, "imagem ilegível: {m}"),
+            Self::GrandeDemais { largura, altura } if *largura == 0 || *altura == 0 => write!(
+                f,
+                "imagem grande demais (o máximo é {LADO_MAXIMO_LIDO} de lado)"
+            ),
             Self::GrandeDemais { largura, altura } => write!(
                 f,
                 "imagem grande demais ({largura} x {altura}; o máximo é {LADO_MAXIMO_LIDO} de lado)"
@@ -56,9 +66,22 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
     if bytes.is_empty() {
         return Err(ErroImagem::Vazia);
     }
-    let mut leitor = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
+    let leitor = || {
+        image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| ErroImagem::Ilegivel(e.to_string()))
+    };
+    // As dimensões vêm do cabeçalho: a imagem grande demais é recusada antes de decodificar.
+    let (largura, altura) = leitor()?
+        .into_dimensions()
         .map_err(|e| ErroImagem::Ilegivel(e.to_string()))?;
+    if largura == 0 || altura == 0 {
+        return Err(ErroImagem::Vazia);
+    }
+    if largura > LADO_MAXIMO_LIDO || altura > LADO_MAXIMO_LIDO {
+        return Err(ErroImagem::GrandeDemais { largura, altura });
+    }
+    let mut leitor = leitor()?;
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(LADO_MAXIMO_LIDO);
     limites.max_image_height = Some(LADO_MAXIMO_LIDO);
@@ -66,23 +89,31 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
     leitor.limits(limites);
     // Só PNG e JPEG (as `features` ligadas); outro formato dá erro aqui.
     let img = leitor.decode().map_err(|e| match e {
-        image::ImageError::Limits(_) => ErroImagem::GrandeDemais {
-            largura: 0,
-            altura: 0,
-        },
+        image::ImageError::Limits(_) => ErroImagem::GrandeDemais { largura, altura },
         outro => ErroImagem::Ilegivel(outro.to_string()),
     })?;
-    let rgba = img.to_rgba8();
-    let (largura, altura) = rgba.dimensions();
+    let (largura, altura) = (img.width(), img.height());
     if largura == 0 || altura == 0 {
         return Err(ErroImagem::Vazia);
     }
-    let imagem = ImagemRgba8 {
-        largura,
-        altura,
-        dados: rgba.into_raw(),
-    };
-    Ok(reduzida_para(&imagem, LADO_MAXIMO_IMAGEM))
+    let maior = largura.max(altura);
+    let f = (LADO_MAXIMO_IMAGEM as f32 / maior as f32).min(1.0);
+    let l = ((largura as f32 * f).round() as u32).clamp(1, LADO_MAXIMO_IMAGEM);
+    let a = ((altura as f32 * f).round() as u32).clamp(1, LADO_MAXIMO_IMAGEM);
+    // RGB e RGBA 8 bits são lidos direto (sem cópia); outros formatos (cinza, 16 bits) passam por
+    // uma conversão que só acontece em imagens que já são pequenas ou raras.
+    Ok(match img {
+        image::DynamicImage::ImageRgb8(i) => {
+            reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a))
+        }
+        image::DynamicImage::ImageRgba8(i) => {
+            reamostrar_de(i.as_raw(), 4, (largura, altura), (l, a))
+        }
+        outra => {
+            let rgba = outra.to_rgba8();
+            reamostrar_de(rgba.as_raw(), 4, (largura, altura), (l, a))
+        }
+    })
 }
 
 /// Pesos de uma dimensão: para cada destino, `(índice inicial na origem, pesos)`.
@@ -123,45 +154,77 @@ pub fn reamostrar(origem: &ImagemRgba8, largura: u32, altura: u32) -> ImagemRgba
     if origem.largura == largura && origem.altura == altura {
         return origem.clone();
     }
-    let (sw, sh) = (origem.largura as usize, origem.altura as usize);
-    let (dw, dh) = (largura as usize, altura as usize);
-    let (px, py) = (pesos(origem.largura, largura), pesos(origem.altura, altura));
-    // Passe horizontal: sh linhas × dw colunas, f32 por canal (linear; alfa direto).
-    let mut meio = vec![0.0f32; sh * dw * 4];
-    for y in 0..sh {
+    reamostrar_de(
+        &origem.dados,
+        4,
+        (origem.largura, origem.altura),
+        (largura, altura),
+    )
+}
+
+/// A reamostragem sobre os bytes de uma imagem de 3 (RGB, alfa 255) ou 4 canais. Duas passadas por
+/// linha de destino: cada linha da origem é reduzida na horizontal para um buffer de **uma linha**
+/// (`largura × 4` floats) e somada, com o peso vertical, na linha de destino; nenhuma cópia da
+/// imagem inteira em ponto flutuante.
+fn reamostrar_de(
+    dados: &[u8],
+    canais: usize,
+    (sw, sh): (u32, u32),
+    (dw, dh): (u32, u32),
+) -> ImagemRgba8 {
+    let (sw, sh, dw, dh) = (
+        sw as usize,
+        sh as usize,
+        dw.max(1) as usize,
+        dh.max(1) as usize,
+    );
+    let (px, py) = (pesos(sw as u32, dw as u32), pesos(sh as u32, dh as u32));
+    let linha_horizontal = |y: usize, saida: &mut [f32]| {
         for (x, (i0, w)) in px.iter().enumerate() {
             let mut acc = [0.0f32; 4];
             for (k, peso) in w.iter().enumerate() {
-                let i = (y * sw + *i0 as usize + k) * 4;
+                let i = (y * sw + *i0 as usize + k) * canais;
                 for (c, a) in acc.iter_mut().enumerate().take(3) {
-                    *a += srgb8_para_linear(origem.dados[i + c]) * peso;
+                    *a += srgb8_para_linear(dados[i + c]) * peso;
                 }
-                acc[3] += f32::from(origem.dados[i + 3]) * peso;
+                acc[3] += if canais == 4 {
+                    f32::from(dados[i + 3])
+                } else {
+                    255.0
+                } * peso;
             }
-            meio[(y * dw + x) * 4..(y * dw + x) * 4 + 4].copy_from_slice(&acc);
+            saida[x * 4..x * 4 + 4].copy_from_slice(&acc);
         }
-    }
-    let mut dados = vec![0u8; dw * dh * 4];
+    };
+    let mut saida = vec![0u8; dw * dh * 4];
+    let mut linha = vec![0.0f32; dw * 4];
+    let mut soma = vec![0.0f32; dw * 4];
+    // Cache da última linha da origem reduzida (as linhas das pontas se repetem entre destinos).
+    let mut em_cache: Option<usize> = None;
     for (y, (j0, w)) in py.iter().enumerate() {
-        for x in 0..dw {
-            let mut acc = [0.0f32; 4];
-            for (k, peso) in w.iter().enumerate() {
-                let i = ((*j0 as usize + k) * dw + x) * 4;
-                for c in 0..4 {
-                    acc[c] += meio[i + c] * peso;
-                }
+        soma.iter_mut().for_each(|v| *v = 0.0);
+        for (k, peso) in w.iter().enumerate() {
+            let fonte = *j0 as usize + k;
+            if em_cache != Some(fonte) {
+                linha_horizontal(fonte, &mut linha);
+                em_cache = Some(fonte);
             }
+            for (s, v) in soma.iter_mut().zip(&linha) {
+                *s += v * peso;
+            }
+        }
+        for x in 0..dw {
             let o = (y * dw + x) * 4;
             for c in 0..3 {
-                dados[o + c] = linear_para_srgb8(acc[c]);
+                saida[o + c] = linear_para_srgb8(soma[x * 4 + c]);
             }
-            dados[o + 3] = (acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+            saida[o + 3] = (soma[x * 4 + 3] + 0.5).clamp(0.0, 255.0) as u8;
         }
     }
     ImagemRgba8 {
-        largura,
-        altura,
-        dados,
+        largura: dw as u32,
+        altura: dh as u32,
+        dados: saida,
     }
 }
 
@@ -264,6 +327,110 @@ mod testes {
         assert!(r.dados.iter().all(|v| *v == 200));
         // Imagem que já cabe não muda.
         assert_eq!(reduzida_para(&img, 2048), img);
+    }
+
+    /// Referência simples (e lenta): duas passadas com o intermediário inteiro, como antes.
+    fn referencia(origem: &ImagemRgba8, dw: usize, dh: usize) -> Vec<u8> {
+        let (sw, sh) = (origem.largura as usize, origem.altura as usize);
+        let (px, py) = (pesos(sw as u32, dw as u32), pesos(sh as u32, dh as u32));
+        let mut meio = vec![0.0f32; sh * dw * 4];
+        for y in 0..sh {
+            for (x, (i0, w)) in px.iter().enumerate() {
+                for (k, peso) in w.iter().enumerate() {
+                    let i = (y * sw + *i0 as usize + k) * 4;
+                    for c in 0..3 {
+                        meio[(y * dw + x) * 4 + c] += srgb8_para_linear(origem.dados[i + c]) * peso;
+                    }
+                    meio[(y * dw + x) * 4 + 3] += f32::from(origem.dados[i + 3]) * peso;
+                }
+            }
+        }
+        let mut dados = vec![0u8; dw * dh * 4];
+        for (y, (j0, w)) in py.iter().enumerate() {
+            for x in 0..dw {
+                let mut acc = [0.0f32; 4];
+                for (k, peso) in w.iter().enumerate() {
+                    let i = ((*j0 as usize + k) * dw + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += meio[i + c] * peso;
+                    }
+                }
+                let o = (y * dw + x) * 4;
+                for c in 0..3 {
+                    dados[o + c] = linear_para_srgb8(acc[c]);
+                }
+                dados[o + 3] = (acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+            }
+        }
+        dados
+    }
+
+    #[test]
+    fn a_reducao_por_linhas_da_os_mesmos_bytes_da_referencia_em_duas_passadas() {
+        let origem = ImagemRgba8 {
+            largura: 97,
+            altura: 61,
+            dados: (0..97 * 61 * 4)
+                .map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
+                .collect(),
+        };
+        for (dw, dh) in [(32, 20), (48, 61), (97, 7), (130, 90), (97, 61)] {
+            let r = reamostrar(&origem, dw as u32, dh as u32);
+            assert_eq!(r.dados, referencia(&origem, dw, dh), "{dw} x {dh}");
+        }
+    }
+
+    #[test]
+    fn rgb_e_rgba_dao_o_mesmo_resultado_e_a_imagem_grande_diz_o_tamanho_real() {
+        let rgb = {
+            let mut img = image::RgbImage::new(40, 30);
+            for (x, y, p) in img.enumerate_pixels_mut() {
+                *p = image::Rgb([x as u8 * 6, y as u8 * 8, 77]);
+            }
+            let mut saida = Cursor::new(Vec::new());
+            img.write_to(&mut saida, image::ImageFormat::Png).unwrap();
+            saida.into_inner()
+        };
+        let rgba = png_de(40, 30, |x, y| [x as u8 * 6, y as u8 * 8, 77, 255]);
+        assert_eq!(decodificar(&rgb).unwrap(), decodificar(&rgba).unwrap());
+        // O cabeçalho dá o tamanho real da imagem recusada.
+        let grande = png_de(9000, 4, |_, _| [1, 2, 3, 255]);
+        assert_eq!(
+            decodificar(&grande),
+            Err(ErroImagem::GrandeDemais {
+                largura: 9000,
+                altura: 4
+            })
+        );
+        let msg = decodificar(&grande).unwrap_err().to_string();
+        assert!(msg.contains("9000 x 4"), "{msg}");
+    }
+
+    /// Medição manual do pico de memória (Linux): `cargo test -p vista3d --release --lib
+    /// pico_de_ram -- --ignored --nocapture --test-threads=1`. O primeiro teste grava um JPEG de
+    /// 8192 x 8192 em `/tmp`; o segundo (num processo à parte) o decodifica e imprime o pico
+    /// (`VmHWM`) do processo, que inclui os 192 MiB do RGB decodificado.
+    #[test]
+    #[ignore = "medição manual"]
+    fn pico_de_ram_1_grava_um_jpeg_de_8k() {
+        let mut img = image::RgbImage::new(8192, 8192);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x / 32) as u8, (y / 32) as u8, ((x ^ y) / 64) as u8]);
+        }
+        img.save_with_format("/tmp/axiordos-8k.jpg", image::ImageFormat::Jpeg)
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "medição manual"]
+    fn pico_de_ram_2_decodifica_o_jpeg_de_8k() {
+        let bytes = std::fs::read("/tmp/axiordos-8k.jpg").expect("rode o teste 1 antes");
+        let t = std::time::Instant::now();
+        let i = decodificar(&bytes).unwrap();
+        let ms = t.elapsed().as_millis();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let hwm = status.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+        eprintln!("{} x {} em {ms} ms; {hwm}", i.largura, i.altura);
     }
 
     #[test]

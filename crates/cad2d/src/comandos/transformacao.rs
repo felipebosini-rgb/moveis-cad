@@ -151,6 +151,7 @@ impl Similaridade {
 }
 
 fn texto(t: &mut Texto, s: &Similaridade) {
+    let (antes_a, antes_b) = (t.posicao, t.ponto_alinhamento);
     t.posicao = s.v3(t.posicao);
     if t.usa_ponto_alinhamento() {
         t.ponto_alinhamento = s.v3(t.ponto_alinhamento);
@@ -158,6 +159,22 @@ fn texto(t: &mut Texto, s: &Similaridade) {
     t.altura *= s.escala;
     if s.reflete && s.texto_legivel {
         // Fica como era: só a posição foi para o outro lado.
+        if matches!(t.alinhamento_h, 3 | 5) {
+            // Texto alinhado ou ajustado: a exibição tira a rotação dos dois pontos. Espelhados,
+            // eles dariam a rotação refletida (de cabeça para baixo). Os dois pontos ficam
+            // centrados onde o espelho os levou, mas com o vetor de antes (só a escala muda),
+            // então a direção de leitura continua a de antes (revisão do PR 38, I8).
+            let meio_x = (t.posicao.x + t.ponto_alinhamento.x) / 2.0;
+            let meio_y = (t.posicao.y + t.ponto_alinhamento.y) / 2.0;
+            let (vx, vy) = (
+                (antes_b.x - antes_a.x) * s.escala / 2.0,
+                (antes_b.y - antes_a.y) * s.escala / 2.0,
+            );
+            t.posicao.x = meio_x - vx;
+            t.posicao.y = meio_y - vy;
+            t.ponto_alinhamento.x = meio_x + vx;
+            t.ponto_alinhamento.y = meio_y + vy;
+        }
         return;
     }
     if s.reflete {

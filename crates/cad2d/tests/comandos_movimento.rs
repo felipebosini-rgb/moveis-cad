@@ -566,3 +566,94 @@ fn apagar_e_um_passo_e_respeita_as_camadas() {
     igual("apagar", c.doc(), &original);
     assert!(!c.desfazer());
 }
+
+/// Revisão do PR 38, I8: texto ALINHADO (grupo 72 = 3) ou AJUSTADO (5) espelhado com MIRRTEXT 0
+/// (`texto_legivel`) mantém a direção de leitura. A exibição recalcula a rotação pelos dois
+/// pontos; se só as posições fossem espelhadas, o texto sairia de cabeça para baixo.
+#[test]
+fn i8_texto_alinhado_e_ajustado_espelhado_legivel_nao_fica_de_cabeca_para_baixo() {
+    use cad2d::exibicao::mtexto::trecho_do_texto_simples;
+    let ctx = ctx();
+    // Eixos de espelho: vertical (inverte a esquerda e a direita), horizontal e a 30 graus.
+    let eixos = [
+        (p(20.0, 0.0), p(20.0, 10.0)),
+        (p(0.0, 7.0), p(10.0, 7.0)),
+        (
+            p(0.0, 0.0),
+            p(30f64.to_radians().cos(), 30f64.to_radians().sin()),
+        ),
+    ];
+    for alinhamento_h in [3, 5] {
+        for rotacao_do_texto in [0.0f64, 35.0] {
+            for (a, b) in eixos {
+                let mut d = Documento2D::novo();
+                let (c, s) = (
+                    rotacao_do_texto.to_radians().cos(),
+                    rotacao_do_texto.to_radians().sin(),
+                );
+                let t = Texto {
+                    posicao: Vetor3D::novo(1.0, 2.0, 0.0),
+                    ponto_alinhamento: Vetor3D::novo(1.0 + 10.0 * c, 2.0 + 10.0 * s, 0.0),
+                    altura: 2.5,
+                    valor: "ABC".into(),
+                    alinhamento_h,
+                    rotacao: rotacao_do_texto,
+                    ..Texto::default()
+                };
+                let e = Entidade2D::nova(Forma2D::Texto(t));
+                let id = e.id;
+                d.modelo.push(e);
+                let r = espelhar(&mut d, &[id], a, b, true, true, &ctx);
+                assert!(r.mudou, "{}", r.mensagem());
+                let Forma2D::Texto(n) = &d.modelo[0].forma else {
+                    panic!()
+                };
+                let tr = trecho_do_texto_simples(n);
+                let leitura = tr.rotacao.rem_euclid(360.0);
+                // A direção de leitura é a de antes (não a espelhada, nem a oposta).
+                let dif = (leitura - rotacao_do_texto).rem_euclid(360.0);
+                assert!(
+                    dif < 1e-6 || dif > 360.0 - 1e-6,
+                    "h={alinhamento_h} rot={rotacao_do_texto} eixo={a:?}-{b:?}: desenhado a {leitura} graus"
+                );
+                // O comprimento entre os dois pontos não muda.
+                let comp = (n.ponto_alinhamento.x - n.posicao.x)
+                    .hypot(n.ponto_alinhamento.y - n.posicao.y);
+                assert!((comp - 10.0).abs() < 1e-9, "{comp}");
+            }
+        }
+    }
+}
+
+/// Com a opção de espelhar o texto (`texto_legivel` falso) o texto é refletido de verdade e
+/// continua como estava: este caso não muda.
+#[test]
+fn i8_texto_alinhado_espelhado_de_verdade_continua_refletido() {
+    let ctx = ctx();
+    let mut d = Documento2D::novo();
+    let t = Texto {
+        posicao: Vetor3D::novo(0.0, 0.0, 0.0),
+        ponto_alinhamento: Vetor3D::novo(10.0, 0.0, 0.0),
+        altura: 2.5,
+        valor: "ABC".into(),
+        alinhamento_h: 3,
+        ..Texto::default()
+    };
+    let e = Entidade2D::nova(Forma2D::Texto(t));
+    let id = e.id;
+    d.modelo.push(e);
+    let r = espelhar(
+        &mut d,
+        &[id],
+        p(20.0, 0.0),
+        p(20.0, 10.0),
+        true,
+        false,
+        &ctx,
+    );
+    assert!(r.mudou);
+    let Forma2D::Texto(n) = &d.modelo[0].forma else {
+        panic!()
+    };
+    assert!((n.posicao.x - 40.0).abs() < 1e-9 && (n.ponto_alinhamento.x - 30.0).abs() < 1e-9);
+}

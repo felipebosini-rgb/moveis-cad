@@ -272,12 +272,12 @@ fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Pont
     };
     let (si, co) = t.rotacao.to_radians().sin_cos();
     let cima = if t.espelhado { -1.0 } else { 1.0 };
-    // Curvas: quanto maior o texto em relação à tolerância, mais retas.
-    let passos = if tolerancia > 0.0 && tolerancia.is_finite() {
-        ((t.altura / tolerancia).sqrt().ceil() as usize).clamp(3, 16)
-    } else {
-        6
-    };
+    // Curvas: a flecha de cada curva da letra (em múltiplos da altura) é a tolerância dividida
+    // pela maior escala da letra (altura e largura esticada). Cada curva tem as retas de que
+    // precisa: um contorno de letra de 2,5 mm com 0,01 mm de flecha tem cerca de 4 retas por
+    // curva forte e 1 por curva quase reta (antes, 16 em todas, e cerca de 600 triângulos por
+    // letra).
+    let flecha = tolerancia / (t.altura * sx.max(1.0));
     let mut pena = 0.0;
     let mut pontos = 0usize;
     for (c, m) in letras.iter().zip(&medidas) {
@@ -286,7 +286,7 @@ fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Pont
             // Posição da origem da letra em x (altura 1), a partir do começo da tinta.
             let dx = pena - inicio_da_tinta;
             let mut aneis_da_letra: Vec<Vec<Ponto2D>> = Vec::new();
-            for pol in ct.poligonos(passos, 1.0, 0.0, 0.0) {
+            for pol in ct.poligonos_com_flecha(flecha, 1.0, 0.0, 0.0) {
                 let anel: Vec<Ponto2D> = pol
                     .iter()
                     .map(|&(x, y)| {

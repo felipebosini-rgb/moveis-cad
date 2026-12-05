@@ -65,7 +65,13 @@
 //! | traços de um tipo de linha por entidade ([`OpcoesExibicao::teto_de_tracos`]) | 20 000 | | desenha contínua, avisa |
 //! | letras de um texto | 10 000 letras e [`TETO_DE_PONTOS_DE_TEXTO`] = 200 000 pontos de contorno | 3 MB (passageiro) | as letras que faltam não são desenhadas, avisa |
 //! | caracteres de texto por montagem ([`OpcoesExibicao::teto_de_caracteres`]) | [`TETO_DE_CARACTERES`] = 4 000 000 | 4 MB | o texto não é desenhado, avisa |
-//! | segmentos e triângulos de um [`Desenho`] | [`TETO_DE_SAIDA`] = 1 000 000 | 144 MB | para, avisa |
+//! | segmentos e triângulos de um [`Desenho`] (parâmetro de [`Desenho::montar_com_teto`], não é campo de [`OpcoesExibicao`]) | [`TETO_DE_SAIDA`] = 1 000 000 | 144 MB | para, avisa |
+//!
+//! As letras do [`Desenho`] ligam cada curva em tantas retas quantas a tolerância pede (uma curva
+//! quase reta fica com 1 reta, uma curva forte de letra de 2,5 mm com 0,01 mm de flecha, com 4 a
+//! 6), e não 16 em todas. Assim os desenhos de referência do AutoCAD (`tests/dxf`, o maior com
+//! 5 379 letras) saem com cerca de 500 mil triângulos, metade do teto, e nenhum é cortado
+//! (`exibicao_desenho_referencias.rs`); antes, 2,7 milhões.
 //!
 //! No pior caso, então, a [`Exibicao`] passa pouco de 120 MB (primitivas, pontos e texto) e o
 //! [`Desenho`] de 144 MB, **qualquer que seja a entrada**: antes, 4 000 vértices com bojo de um

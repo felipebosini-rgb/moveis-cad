@@ -102,6 +102,60 @@ impl Contorno {
     /// do texto; `dx`, `dy` o ponto da origem da letra).
     pub fn poligonos(&self, passos: usize, escala: f64, dx: f64, dy: f64) -> Vec<Vec<(f64, f64)>> {
         let passos = passos.max(1);
+        self.ligar(|_| passos, escala, dx, dy)
+    }
+
+    /// Os contornos fechados com cada curva em tantas retas quantas a `flecha` pede: a corda de
+    /// uma curva de segundo grau dividida em `n` partes iguais se afasta dela, no máximo,
+    /// `M / (4 n²)` e a de terceiro grau, `3 M / (4 n²)`, com `M` a maior diferença segunda
+    /// dos pontos de controle. A flecha é medida nas mesmas unidades dos comandos (múltiplos da
+    /// altura do texto) e vale para cada curva, então uma curva quase reta fica com 1 reta e só
+    /// as curvas fortes ganham mais (no máximo [`MAXIMO_DE_PASSOS_POR_CURVA`]). Flecha que não é
+    /// um número positivo usa 6 retas por curva.
+    pub fn poligonos_com_flecha(
+        &self,
+        flecha: f64,
+        escala: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Vec<Vec<(f64, f64)>> {
+        if !(flecha > 0.0 && flecha.is_finite()) {
+            return self.ligar(|_| 6, escala, dx, dy);
+        }
+        let por_flecha = |segunda: f64, fator: f64| -> usize {
+            let n = (fator * segunda / flecha).sqrt().ceil();
+            if n.is_finite() {
+                (n as usize).clamp(1, MAXIMO_DE_PASSOS_POR_CURVA)
+            } else {
+                MAXIMO_DE_PASSOS_POR_CURVA
+            }
+        };
+        self.ligar(
+            |curva| match *curva {
+                Curva::Quadratica(p0, c, p1) => por_flecha(
+                    distancia((p0.0 - 2.0 * c.0 + p1.0, p0.1 - 2.0 * c.1 + p1.1)),
+                    0.25,
+                ),
+                Curva::Cubica(p0, c1, c2, p1) => {
+                    let a = (p0.0 - 2.0 * c1.0 + c2.0, p0.1 - 2.0 * c1.1 + c2.1);
+                    let b = (c1.0 - 2.0 * c2.0 + p1.0, c1.1 - 2.0 * c2.1 + p1.1);
+                    por_flecha(distancia(a).max(distancia(b)), 0.75)
+                }
+            },
+            escala,
+            dx,
+            dy,
+        )
+    }
+
+    /// Percorre os comandos; `passos` diz em quantas retas cada curva é ligada.
+    fn ligar(
+        &self,
+        passos: impl Fn(&Curva) -> usize,
+        escala: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Vec<Vec<(f64, f64)>> {
         let mut saida: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut atual: Vec<(f64, f64)> = Vec::new();
         let mut ultimo = (0.0, 0.0);
@@ -121,8 +175,9 @@ impl Contorno {
                     ultimo = (x, y);
                 }
                 Comando::Quadratica(cx, cy, x, y) => {
-                    for k in 1..=passos {
-                        let t = k as f64 / passos as f64;
+                    let n = passos(&Curva::Quadratica(ultimo, (cx, cy), (x, y))).max(1);
+                    for k in 1..=n {
+                        let t = k as f64 / n as f64;
                         let u = 1.0 - t;
                         atual.push(p(
                             u * u * ultimo.0 + 2.0 * u * t * cx + t * t * x,
@@ -132,8 +187,9 @@ impl Contorno {
                     ultimo = (x, y);
                 }
                 Comando::Cubica(c1x, c1y, c2x, c2y, x, y) => {
-                    for k in 1..=passos {
-                        let t = k as f64 / passos as f64;
+                    let n = passos(&Curva::Cubica(ultimo, (c1x, c1y), (c2x, c2y), (x, y))).max(1);
+                    for k in 1..=n {
+                        let t = k as f64 / n as f64;
                         let u = 1.0 - t;
                         atual.push(p(
                             u * u * u * ultimo.0
@@ -161,6 +217,19 @@ impl Contorno {
         }
         saida
     }
+}
+
+/// Máximo de retas por curva de uma letra ([`Contorno::poligonos_com_flecha`]).
+pub const MAXIMO_DE_PASSOS_POR_CURVA: usize = 32;
+
+/// Uma curva do contorno com os pontos de controle, para escolher em quantas retas ligá-la.
+enum Curva {
+    Quadratica((f64, f64), (f64, f64), (f64, f64)),
+    Cubica((f64, f64), (f64, f64), (f64, f64), (f64, f64)),
+}
+
+fn distancia(v: (f64, f64)) -> f64 {
+    v.0.hypot(v.1)
 }
 
 /// Como as cotas medem o texto.
@@ -585,6 +654,75 @@ mod testes {
             assert!(y0 >= m.y_min - 1e-9 && y1 <= m.y_max + 1e-9, "{c} y");
             assert!((x1 - x0) > 0.5 * (m.x_max - m.x_min), "{c} largura");
         }
+    }
+
+    /// Distância de um ponto a um segmento.
+    fn distancia_ao_segmento(q: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 {
+            (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (q.0 - (a.0 + t * dx)).hypot(q.1 - (a.1 + t * dy))
+    }
+
+    // Revisão do PR 32 (segunda), N2: as retas de cada curva vêm da flecha pedida, e não de um
+    // número fixo por letra. A letra fica dentro da flecha e com bem menos pontos que as 16 retas
+    // por curva de antes.
+    #[test]
+    fn letra_ligada_pela_flecha_respeita_a_flecha_e_usa_poucos_pontos() {
+        let f = Fonte::padrao();
+        let flecha = 0.004; // 0,01 mm numa letra de 2,5 mm
+        let (mut pontos, mut pontos_antigos) = (0usize, 0usize);
+        for c in "OSQ&@g8aeRB%Ø".chars() {
+            let ct = f.contorno(c).expect("tem contorno");
+            let fino = ct.poligonos(400, 1.0, 0.0, 0.0);
+            let grosso = ct.poligonos_com_flecha(flecha, 1.0, 0.0, 0.0);
+            assert_eq!(fino.len(), grosso.len(), "{c}: anéis");
+            pontos += grosso.iter().map(Vec::len).sum::<usize>();
+            pontos_antigos += ct
+                .poligonos(16, 1.0, 0.0, 0.0)
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>();
+            for (pf, pg) in fino.iter().zip(&grosso) {
+                let n = pg.len();
+                let mut pior = 0.0_f64;
+                for q in pf {
+                    let d = (0..n)
+                        .map(|i| distancia_ao_segmento(*q, pg[i], pg[(i + 1) % n]))
+                        .fold(f64::MAX, f64::min);
+                    pior = pior.max(d);
+                }
+                // A referência fina também tem erro (muito menor que a flecha).
+                assert!(pior <= flecha * 1.01, "{c}: flecha {pior} > {flecha}");
+            }
+        }
+        assert!(
+            pontos * 2 < pontos_antigos,
+            "{pontos} contra {pontos_antigos}"
+        );
+    }
+
+    #[test]
+    fn flecha_que_nao_e_positiva_usa_retas_fixas() {
+        let f = Fonte::padrao();
+        let ct = f.contorno('O').expect("tem contorno");
+        let fixo = ct.poligonos(6, 1.0, 0.0, 0.0);
+        for ruim in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(ct.poligonos_com_flecha(ruim, 1.0, 0.0, 0.0), fixo, "{ruim}");
+        }
+        // Flecha minúscula: nunca passa do máximo de retas por curva.
+        let muito = ct.poligonos_com_flecha(1e-30, 1.0, 0.0, 0.0);
+        let curvas = ct
+            .comandos
+            .iter()
+            .filter(|c| matches!(c, Comando::Quadratica(..) | Comando::Cubica(..)))
+            .count();
+        let total: usize = muito.iter().map(Vec::len).sum();
+        assert!(total <= curvas * MAXIMO_DE_PASSOS_POR_CURVA + 2 * ct.comandos.len());
     }
 
     #[test]

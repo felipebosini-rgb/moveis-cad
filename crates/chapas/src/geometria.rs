@@ -167,6 +167,10 @@ impl Orientacao {
     }
 }
 
+/// Faixas `(min, max)` em X, Y e Z, exatamente como o motor as calculou (sem pôr em ordem).
+/// Faixa invertida (`min > max`) tem extensão negativa e é recusada por `Construcao::nova_peca`.
+pub(crate) type Faixas = ((Medida, Medida), (Medida, Medida), (Medida, Medida));
+
 /// Caixa alinhada aos eixos do móvel, em medidas inteiras.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Aabb {

@@ -176,6 +176,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
                 nome: nome.clone(),
                 pe_direito: 2600.0,
                 ordem: 0,
+                nivel: None,
                 etiquetas: vec![],
             });
             Ok(())

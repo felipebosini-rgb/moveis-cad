@@ -840,6 +840,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
+                nivel: None,
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {
@@ -850,6 +851,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             });
             let de_pe = Transformacao {
                 translacao: [0.0; 3],

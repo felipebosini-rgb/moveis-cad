@@ -22,8 +22,8 @@ use super::uso::{itens_usados, materiais_usados};
 ///   ajustes) e os móveis das chapas que as ferragens desse item unem (uma dobradiça de outro
 ///   móvel presa à porta muda o `CH012` da porta).
 /// - **Aviso aceito** inserido, alterado ou removido: os móveis das peças que ele cita.
-/// - Ambiente, parede, abertura, malha, desenho, cena, etiqueta, recurso e dados gerais não
-///   entram nas verificações e não afetam móvel nenhum.
+/// - Nível, ambiente, parede, abertura, cômodo, piso, forro, malha, desenho, cena, etiqueta,
+///   recurso e dados gerais não entram nas verificações e não afetam móvel nenhum.
 ///
 /// Móvel que o registro removeu não aparece (não existe mais); o móvel que perdeu uma chapa
 /// aparece pela chapa removida.
@@ -77,9 +77,13 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
                 }
             }
             Alteracao::Meta { .. }
+            | Alteracao::Niveis(_)
             | Alteracao::Ambientes(_)
             | Alteracao::Paredes(_)
             | Alteracao::Aberturas(_)
+            | Alteracao::Comodos(_)
+            | Alteracao::Pisos(_)
+            | Alteracao::Forros(_)
             | Alteracao::Malhas(_)
             | Alteracao::Desenhos(_)
             | Alteracao::Cenas(_)

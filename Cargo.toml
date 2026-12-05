@@ -2,6 +2,7 @@
 members = [
     "crates/modelo",
     "crates/chapas",
+    "crates/fabricacao",
     "crates/importador",
     "crates/arquivo",
     "crates/leitor_dwg",
@@ -24,10 +25,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
 chapas = { path = "crates/chapas" }
+fabricacao = { path = "crates/fabricacao" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 vista3d = { path = "crates/vista3d" }
 editor = { path = "crates/editor" }
+arquivo = { path = "crates/arquivo" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"

@@ -256,8 +256,10 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "arquivo",
  "editor",
  "importador",
+ "modelo",
  "rfd",
  "slint",
  "slint-build",
@@ -1253,6 +1255,7 @@ dependencies = [
  "pollster 0.4.0",
  "serde",
  "serde_json",
+ "sha2",
  "vista3d",
 ]
 
@@ -1352,6 +1355,18 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "fabricacao"
+version = "0.1.0"
+dependencies = [
+ "chapas",
+ "modelo",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

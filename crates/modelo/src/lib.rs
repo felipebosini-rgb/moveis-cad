@@ -57,6 +57,7 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod construcao;
 mod erro;
 mod geometria;
 mod historico;
@@ -79,14 +80,18 @@ pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, 
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    FaixaQuantidade, ItemFerragem, Material, ProfundidadeTambor, RegraCavilha,
+    Conferencia, FaixaQuantidade, ItemFerragem, Material, ProfundidadeTambor, RegraCavilha,
     RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
     RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
+pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
 pub use erro::{Erro, TipoEsperado};
-pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
+pub use geometria::{
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
+    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
+};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};

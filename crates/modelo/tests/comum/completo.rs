@@ -1,7 +1,7 @@
 //! O exemplo completo do formato: o [`exemplo`](super::exemplo) mais objetos que fazem
 //! aparecer no JSON **toda variante gravável de todo enum** (conferido pelo teste
-//! `formato_v1::exemplo_v1_tem_todas_as_variantes`). É o que fica gravado em
-//! `tests/dados/projeto-v1.json`.
+//! `formato_v2::exemplo_v2_tem_todas_as_variantes`). É o que fica gravado em
+//! `tests/dados/projeto-v2.json`.
 
 use modelo::*;
 
@@ -20,6 +20,12 @@ pub const LIVRE: u128 = 130;
 pub const CHAPA_LIVRE: u128 = 131;
 pub const CORREDICA_MANUAL: u128 = 132;
 pub const AVISO_DO_AEREO: u128 = 140;
+pub const NIVEL_SUBSOLO: u128 = 160;
+pub const COMODO_ADEGA: u128 = 161;
+pub const PISO_DA_ADEGA: u128 = 162;
+pub const PISO_DEMOLIR: u128 = 163;
+pub const FORRO_DA_ADEGA: u128 = 164;
+pub const FORRO_REGIAO: u128 = 165;
 
 fn papel_nota(no: u32, papel: Papel) -> Ajuste {
     Ajuste {
@@ -175,6 +181,7 @@ pub fn aereo() -> Movel {
         ajustes,
         encostado_em: Some(id(PAREDE_CENTRO)),
         etiquetas: vec![],
+        numero: 1,
     }
 }
 
@@ -217,6 +224,7 @@ pub fn torre() -> Movel {
         ajustes: vec![],
         encostado_em: None,
         etiquetas: vec![id(ETIQUETA)],
+        numero: 2,
     }
 }
 
@@ -231,6 +239,7 @@ pub fn movel_livre() -> Movel {
         ajustes: vec![],
         encostado_em: Some(id(PAREDE_DIREITA)),
         etiquetas: vec![],
+        numero: 3,
     }
 }
 
@@ -315,23 +324,44 @@ pub fn exemplo_completo() -> Projeto {
     p.transacao("completar exemplo", |tx| {
         tx.alterar_meta(|m| {
             m.codigos_externos.insert("erp".into(), "OBRA-77".into());
+            // Três móveis numerados (1, 2, 3); o balcão do exemplo base ficou sem número.
+            m.proximo_numero_movel = 4;
         });
-        let parede_com = |lado, inicio: (f64, f64), fim: (f64, f64)| Parede {
+        // Corrediça vendida em par (duas por unidade) e com a regra conferida.
+        tx.alterar(id::<ItemFerragem>(CORREDICA), |i| {
+            i.pecas_por_unidade = 2;
+            i.conferido_em = Some(Conferencia {
+                data: "2026-12-04".into(),
+                por: "Maria".into(),
+            });
+        })?;
+        let parede_com = |lado, fase, inicio: (f64, f64), fim: (f64, f64)| Parede {
             ambiente: id(COZINHA),
             inicio: PontoPlanta::novo(inicio.0, inicio.1),
             fim: PontoPlanta::novo(fim.0, fim.1),
             espessura: 120.0,
             altura: 2600.0,
             lado_referencia: lado,
+            fase,
             etiquetas: vec![],
         };
         tx.inserir_com_id(
             id(PAREDE_CENTRO),
-            parede_com(LadoReferencia::Centro, (3200.5, 0.0), (3200.5, 2800.0)),
+            parede_com(
+                LadoReferencia::Centro,
+                Fase::Demolir,
+                (3200.5, 0.0),
+                (3200.5, 2800.0),
+            ),
         )?;
         tx.inserir_com_id(
             id(PAREDE_DIREITA),
-            parede_com(LadoReferencia::Direito, (0.0, 0.0), (0.0, 2800.0)),
+            parede_com(
+                LadoReferencia::Direito,
+                Fase::Construir,
+                (0.0, 0.0),
+                (0.0, 2800.0),
+            ),
         )?;
         tx.inserir_com_id(
             id(PORTA_DA_COZINHA),
@@ -346,6 +376,7 @@ pub fn exemplo_completo() -> Projeto {
                     dobradica: LadoPorta::Esquerda,
                     abre_para_referencia: false,
                 }),
+                fase: Fase::Construir,
                 etiquetas: vec![id(ETIQUETA)],
             },
         )?;
@@ -359,6 +390,94 @@ pub fn exemplo_completo() -> Projeto {
                 altura: 2400.0,
                 peitoril: 0.0,
                 sentido: None,
+                fase: Fase::Demolir,
+                etiquetas: vec![],
+            },
+        )?;
+        tx.inserir_com_id(
+            id(NIVEL_SUBSOLO),
+            Nivel {
+                nome: "Subsolo".into(),
+                elevacao: -2800.0,
+                pe_direito: 2500.0,
+                ordem: 1,
+                etiquetas: vec![],
+            },
+        )?;
+        // Retângulo no sentido horário, sem ambiente da marcenaria e com pé-direito próprio.
+        tx.inserir_com_id(
+            id(COMODO_ADEGA),
+            Comodo {
+                nome: "Adega".into(),
+                nivel: id(NIVEL_SUBSOLO),
+                ambiente: None,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(0.0, 3000.0),
+                    PontoPlanta::novo(4000.0, 3000.0),
+                    PontoPlanta::novo(4000.0, 0.0),
+                ],
+                pe_direito: Some(2400.0),
+                etiquetas: vec![],
+            },
+        )?;
+        tx.inserir_com_id(
+            id(PISO_DA_ADEGA),
+            Piso {
+                comodo: id(COMODO_ADEGA),
+                acabamento: "Cimento queimado".into(),
+                material: Some(id(MDF15)),
+                espessura: 0.0,
+                contorno: Some(vec![
+                    PontoPlanta::novo(500.0, 500.0),
+                    PontoPlanta::novo(3500.0, 500.0),
+                    PontoPlanta::novo(3500.0, 2500.0),
+                    PontoPlanta::novo(500.0, 2500.0),
+                ]),
+                fase: Fase::Existente,
+                etiquetas: vec![id(ETIQUETA)],
+            },
+        )?;
+        tx.inserir_com_id(
+            id(PISO_DEMOLIR),
+            Piso {
+                comodo: id(COMODO),
+                acabamento: "Piso antigo".into(),
+                material: None,
+                espessura: 8.0,
+                contorno: None,
+                fase: Fase::Demolir,
+                etiquetas: vec![],
+            },
+        )?;
+        tx.inserir_com_id(
+            id(FORRO_DA_ADEGA),
+            Forro {
+                comodo: id(COMODO_ADEGA),
+                acabamento: "Laje aparente".into(),
+                material: None,
+                altura: 2400.0,
+                espessura: 0.0,
+                contorno: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            },
+        )?;
+        tx.inserir_com_id(
+            id(FORRO_REGIAO),
+            Forro {
+                comodo: id(COMODO),
+                acabamento: "Sanca de gesso".into(),
+                material: Some(id(MDF6)),
+                altura: 2500.0,
+                espessura: 15.0,
+                contorno: Some(vec![
+                    PontoPlanta::novo(100.0, 100.0),
+                    PontoPlanta::novo(900.0, 100.0),
+                    PontoPlanta::novo(900.0, 1900.0),
+                    PontoPlanta::novo(100.0, 1900.0),
+                ]),
+                fase: Fase::Construir,
                 etiquetas: vec![],
             },
         )?;
@@ -418,14 +537,20 @@ pub fn exemplo_completo() -> Projeto {
 }
 
 /// Um registro de exemplo do formato: altera os dados gerais e um objeto de cada tabela,
-/// insere e remove objetos (o que vai em `tests/dados/registro-v1.json`).
+/// insere e remove objetos (o que vai em `tests/dados/registro-v2.json`).
 pub fn registro_completo() -> Registro {
     let mut p = exemplo_completo();
     let ((), r) = p
         .transacao("editar um pouco de tudo", |tx| {
             tx.alterar_meta(|m| m.cliente = None);
+            tx.alterar(id::<Nivel>(NIVEL), |n| n.pe_direito = 2800.0)?;
             tx.alterar(id::<Ambiente>(COZINHA), |a| a.ordem = 2)?;
             tx.alterar(id::<Parede>(PAREDE), |p| p.altura = 2700.0)?;
+            tx.alterar(id::<Comodo>(COMODO), |c| {
+                c.nome = "Cozinha integrada".into()
+            })?;
+            tx.alterar(id::<Piso>(PISO), |p| p.fase = Fase::Existente)?;
+            tx.alterar(id::<Forro>(FORRO), |f| f.altura = 2500.0)?;
             tx.remover(id::<Abertura>(VAO_DA_COZINHA))?;
             tx.alterar(id::<Movel>(TORRE), |m| m.nome = "Torre quente".into())?;
             tx.alterar(id::<Chapa>(NICHO), |c| c.veio = Veio::Comprimento)?;

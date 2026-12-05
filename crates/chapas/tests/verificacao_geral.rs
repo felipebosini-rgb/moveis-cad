@@ -254,6 +254,7 @@ fn dois_moveis() -> (Projeto, Id<Movel>, Id<Movel>) {
                     ajustes: vec![],
                     encostado_em: None,
                     etiquetas: vec![],
+                    numero: 0,
                 },
             )?;
             let mut p = chapa_alinhada(

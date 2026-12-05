@@ -32,6 +32,9 @@
 //! - A rugosidade e o metálico de cada material são **estimados** (a referência não os tem).
 //! - Sem as linhas de aresta pretas do modo de referência (elas existem nos modos de modelagem).
 
+mod apartamento;
+pub use apartamento::*;
+
 use modelo::{Id, Transformacao};
 
 use crate::camera::CameraVista;

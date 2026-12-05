@@ -111,7 +111,9 @@ pub struct Bloco {
 }
 
 /// Quantos pixels de margem os efeitos de tela pedem: o GTAO olha até `0,3 · altura` pixels (o
-/// teto do raio na tela) mais 1 (a normal vem dos vizinhos), os dois desfoques somam 4 + 4, e o FXAA
+/// teto do raio na tela; no modo de compatibilidade, o menor entre esse e
+/// [`QualidadeRealista::teto_raio_ao_px`], que não depende da altura: é o que deixa uma imagem
+/// de 4K sair em blocos com textura de 2048) mais 1 (a normal vem dos vizinhos), os dois desfoques somam 4 + 4, e o FXAA
 /// 9 (alcance de 8 pixels mais 1). Arredondado para cima a múltiplo de [`ALINHAMENTO_PX`].
 /// Sem GTAO nem FXAA a margem é 0.
 ///
@@ -125,7 +127,11 @@ pub fn margem_necessaria(
 ) -> u32 {
     let mut m = 0.0f64;
     if oclusao_ambiente {
-        m += (0.3 * f64::from(altura_total)).ceil() + 1.0 + 8.0;
+        let mut alcance = (0.3 * f64::from(altura_total)).ceil();
+        if qualidade.teto_raio_ao_px > 0 {
+            alcance = alcance.min(f64::from(qualidade.teto_raio_ao_px));
+        }
+        m += alcance + 1.0 + 8.0;
     }
     if qualidade.fxaa {
         m += 9.0;
@@ -310,6 +316,27 @@ mod testes {
         q.fxaa = true;
         assert_eq!(margem_necessaria(&q, false, 2160), 32);
         assert_eq!(margem_necessaria(&q, true, 2160), 672);
+    }
+
+    #[test]
+    fn o_teto_do_raio_do_gtao_em_pixels_encurta_a_margem_e_libera_a_altura() {
+        let mut q = QualidadeRealista::imagem_final();
+        let sem_teto = margem_necessaria(&q, true, 3840);
+        q.teto_raio_ao_px = 96;
+        // 96 + 1 + 8 = 105 -> 128, não importa a altura; imagem pequena (0,3 x 100 = 30) não muda.
+        assert_eq!(margem_necessaria(&q, true, 3840), 128);
+        assert_eq!(margem_necessaria(&q, true, 2160), 128);
+        assert!(margem_necessaria(&q, true, 3840) < sem_teto);
+        let mut curta = q;
+        curta.teto_raio_ao_px = 1000;
+        assert_eq!(margem_necessaria(&curta, true, 100), 64);
+        // Com textura de 2048 a altura máxima sem teto fica em 3276; com o teto, qualquer uma.
+        let sem = QualidadeRealista::imagem_final();
+        assert_eq!(maior_altura_exportavel(2048, &sem, true), Some(3276));
+        assert_eq!(
+            maior_altura_exportavel(2048, &q, true),
+            Some(LIMITE_MAIOR_LADO)
+        );
     }
 
     #[test]

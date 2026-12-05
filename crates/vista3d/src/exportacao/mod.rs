@@ -48,6 +48,9 @@ pub enum ErroExportacao {
     MemoriaInsuficiente(String),
     /// O chamador mandou parar (o `progresso` devolveu `false`).
     Cancelada,
+    /// A cena não cabe nos buffers da placa e parte dela não é desenhada: a imagem final não seria
+    /// fiel ao modelo, então não é gerada (ver [`crate::limite_de_malha`]).
+    CenaAcimaDoLimite(crate::ExcessoDeMalha),
 }
 
 impl std::fmt::Display for ErroExportacao {
@@ -66,6 +69,10 @@ impl std::fmt::Display for ErroExportacao {
                 "Memória da placa de vídeo insuficiente para exportar a imagem neste tamanho (tente um tamanho menor): {m}"
             ),
             ErroExportacao::Cancelada => write!(f, "Exportação cancelada."),
+            ErroExportacao::CenaAcimaDoLimite(e) => write!(
+                f,
+                "Não é possível exportar a imagem: {e} A imagem final tem de mostrar o modelo inteiro."
+            ),
         }
     }
 }

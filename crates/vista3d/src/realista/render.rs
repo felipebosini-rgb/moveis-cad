@@ -31,10 +31,12 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 
 use crate::camera::CameraVista;
 use crate::cena::CenaVista;
+use crate::desenho::{EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
+use super::compat::{self, Capacidades};
 use super::espelhos::{self, PlanoEspelho, VistaEspelhada};
 use super::hdr::ImagemHdr;
 use super::ibl::{
@@ -50,7 +52,7 @@ use super::materiais::{
 };
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
-    BYTES_UNIFORMES, MemoriaRealista, bytes_de_textura, bytes_dos_alvos, camadas_de_sombra,
+    BYTES_UNIFORMES, MemoriaRealista, bytes_de_textura, camadas_de_sombra,
     dimensoes_da_equirretangular, niveis_do_cubo,
 };
 use super::opcoes::{ESPELHOS_MAXIMOS, OpcoesRealista, QualidadeRealista};
@@ -293,6 +295,12 @@ pub struct ContextoRealista<'a> {
     pub caixa: Caixa3,
     /// Buffer de vértices do passe de cor (32 bytes por vértice) e a quantidade de vértices.
     pub geometria: Option<(&'a wgpu::Buffer, u32)>,
+    /// Onde cada objeto está no buffer (para o recorte pela visão e os níveis); `None` = desenha
+    /// tudo de uma vez.
+    pub layout: Option<&'a LayoutDeMalhas>,
+    /// Os níveis simplificados (vértices e dados por vértice) a usar neste quadro, ou `None` para
+    /// a malha completa (imagem final, exportação).
+    pub niveis: Option<NiveisParaDesenho<'a>>,
     /// Textura de cor de destino (`FORMATO_COR`).
     pub destino: &'a wgpu::Texture,
     pub opcoes: &'a OpcoesRealista,
@@ -300,6 +308,14 @@ pub struct ContextoRealista<'a> {
     /// imagem inteira. Com janela, `largura` e `altura` são as do **alvo** e a proporção da câmera
     /// é a da imagem inteira.
     pub janela: Option<JanelaImagem>,
+}
+
+/// Os buffers dos níveis simplificados: vértices (como o buffer principal) e os dados por vértice
+/// do Realista (aparência e UV).
+#[derive(Clone, Copy)]
+pub struct NiveisParaDesenho<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub dados: &'a wgpu::Buffer,
 }
 
 impl ContextoRealista<'_> {
@@ -321,6 +337,10 @@ impl ContextoRealista<'_> {
 pub struct RenderRealista {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// O que a placa deixa fazer e os formatos de alvo que saíram disso.
+    capacidades: Capacidades,
+    formato_hdr: wgpu::TextureFormat,
+    formato_ao: wgpu::TextureFormat,
     globais: wgpu::Buffer,
     grupo_globais: wgpu::BindGroup,
     buffer_cascatas: wgpu::Buffer,
@@ -387,6 +407,18 @@ pub struct RenderRealista {
     alvos_passes: Option<passes::AlvosPasses>,
     /// Tamanho e janela do último quadro desenhado (os passes só valem para ele).
     ultimo_quadro: Option<(u32, u32, Option<JanelaImagem>)>,
+    /// O que a passada da câmera do último quadro desenhou (recorte e níveis).
+    estatisticas: Option<EstatisticasDeDesenho>,
+}
+
+/// Bytes por texel dos formatos de alvo que o Realista escolhe.
+fn bytes_do_formato(f: wgpu::TextureFormat) -> u64 {
+    match f {
+        wgpu::TextureFormat::Rgba16Float => BYTES_RGBA16F,
+        wgpu::TextureFormat::R16Float => super::memoria::BYTES_R16F,
+        wgpu::TextureFormat::R8Unorm => 1,
+        _ => 4,
+    }
 }
 
 fn sequencia_de_halton(mut i: u32, base: u32) -> f64 {
@@ -441,9 +473,20 @@ fn eixos_da_imagem(camera: &CameraVista) -> (V3, V3) {
 }
 
 impl RenderRealista {
-    pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue, capacidades: &Capacidades) -> Self {
         let device = device.clone();
         let queue = queue.clone();
+        // Sem ponto flutuante renderizável: alvos de 8 bits (ver `compat`).
+        let formato_hdr = if capacidades.hdr_renderizavel {
+            FORMATO_HDR
+        } else {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        };
+        let formato_ao = if capacidades.ao_renderizavel {
+            FORMATO_AO
+        } else {
+            wgpu::TextureFormat::R8Unorm
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("realista"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
@@ -532,14 +575,11 @@ impl RenderRealista {
         });
         let layout_ao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista ao"),
-            entries: &[textura(9, wgpu::TextureSampleType::Depth, d2)],
+            entries: &[textura(9, nao_flt, d2)],
         });
         let layout_desfoque = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista desfoque"),
-            entries: &[
-                textura(2, nao_flt, d2),
-                textura(9, wgpu::TextureSampleType::Depth, d2),
-            ],
+            entries: &[textura(2, nao_flt, d2), textura(9, nao_flt, d2)],
         });
         let layout_tom = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista tom"),
@@ -669,7 +709,7 @@ impl RenderRealista {
             &pl_ao,
             "vs_tela",
             "fs_ao",
-            alvo(FORMATO_AO, None),
+            alvo(formato_ao, None),
             None,
         );
         let pipeline_desfoque_h = tela(
@@ -677,7 +717,7 @@ impl RenderRealista {
             &pl_desfoque,
             "vs_tela",
             "fs_desfoque_h",
-            alvo(FORMATO_AO, None),
+            alvo(formato_ao, None),
             None,
         );
         let pipeline_desfoque_v = tela(
@@ -685,7 +725,7 @@ impl RenderRealista {
             &pl_desfoque,
             "vs_tela",
             "fs_desfoque_v",
-            alvo(FORMATO_AO, None),
+            alvo(formato_ao, None),
             None,
         );
         let pipeline_ceu = tela(
@@ -693,7 +733,7 @@ impl RenderRealista {
             &pl_cena,
             "vs_ceu",
             "fs_ceu",
-            alvo(FORMATO_HDR, None),
+            alvo(formato_hdr, None),
             profundidade(false, wgpu::CompareFunction::LessEqual),
         );
         let pipeline_tom = tela(
@@ -701,7 +741,7 @@ impl RenderRealista {
             &pl_tom,
             "vs_tela",
             "fs_tom",
-            alvo(FORMATO_HDR, mistura_aditiva),
+            alvo(formato_hdr, mistura_aditiva),
             None,
         );
         let pipeline_final = tela(
@@ -725,7 +765,7 @@ impl RenderRealista {
                 module: &shader,
                 entry_point: Some("fs_principal"),
                 compilation_options: Default::default(),
-                targets: &[alvo(FORMATO_HDR, None)],
+                targets: &[alvo(formato_hdr, None)],
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
@@ -749,7 +789,7 @@ impl RenderRealista {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[alvo(FORMATO_HDR, Some(mistura))],
+                    targets: &[alvo(formato_hdr, Some(mistura))],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
@@ -956,6 +996,10 @@ impl RenderRealista {
         RenderRealista {
             device,
             queue,
+            estatisticas: None,
+            capacidades: capacidades.clone(),
+            formato_hdr,
+            formato_ao,
             globais,
             grupo_globais,
             buffer_cascatas,
@@ -1102,6 +1146,17 @@ impl RenderRealista {
             },
         );
         materiais.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// O que a passada da câmera do último quadro desenhou.
+    pub fn estatisticas(&self) -> Option<EstatisticasDeDesenho> {
+        self.estatisticas
+    }
+
+    /// O formato dos alvos de cor HDR (16 bits de ponto flutuante, ou 8 bits sRGB no modo de
+    /// compatibilidade sem ponto flutuante renderizável) e o do GTAO.
+    pub fn formatos_dos_alvos(&self) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+        (self.formato_hdr, self.formato_ao)
     }
 
     /// Quantos conjuntos de textura foram gerados na GPU até agora (os reaproveitados do guardado
@@ -1425,7 +1480,12 @@ impl RenderRealista {
             ..Default::default()
         };
         if let Some(a) = &self.alvos {
-            m.alvos = bytes_dos_alvos(a.largura, a.altura);
+            m.alvos = super::memoria::bytes_dos_alvos_com(
+                a.largura,
+                a.altura,
+                bytes_do_formato(self.formato_hdr),
+                bytes_do_formato(self.formato_ao),
+            );
         }
         if let Some(s) = &self.sombra {
             m.sombra = bytes_de_textura(s.tamanho, s.tamanho, s.camadas, 1, BYTES_PROFUNDIDADE);
@@ -1497,11 +1557,11 @@ impl RenderRealista {
         self.alvos = Some(AlvosRealista {
             largura,
             altura,
-            hdr: criar("realista hdr", FORMATO_HDR),
+            hdr: criar("realista hdr", self.formato_hdr),
             profundidade: criar("realista profundidade", FORMATO_PROFUNDIDADE),
-            ao_a: criar("realista ao a", FORMATO_AO),
-            ao_b: criar("realista ao b", FORMATO_AO),
-            acumulado: criar("realista acumulado", FORMATO_HDR),
+            ao_a: criar("realista ao a", self.formato_ao),
+            ao_b: criar("realista ao b", self.formato_ao),
+            acumulado: criar("realista acumulado", self.formato_hdr),
         });
     }
 
@@ -1842,8 +1902,12 @@ impl RenderRealista {
             } else {
                 0.0
             },
-            0.0,
-            0.0,
+            if self.capacidades.hdr_renderizavel {
+                0.0
+            } else {
+                1.0
+            },
+            q.teto_raio_ao_px as f32,
         ];
         for (i, sp) in luzes.sombras.iter().enumerate().take(4) {
             g.luz_sombra[i] = para_f32(&sp.matriz);
@@ -2094,6 +2158,20 @@ impl RenderRealista {
             };
             &corrigido
         };
+        // Modo de compatibilidade: as opções efetivas trazem os limites dele.
+        let resolvido = compat::resolver(c.opcoes.compatibilidade, &self.capacidades);
+        let opcoes_compat;
+        let contexto_compat;
+        let c = if resolvido.compativel {
+            opcoes_compat = compat::efetivas(c.opcoes, &resolvido);
+            contexto_compat = ContextoRealista {
+                opcoes: &opcoes_compat,
+                ..*c
+            };
+            &contexto_compat
+        } else {
+            c
+        };
         let limite = self.device.limits().max_texture_dimension_2d;
         let q = c.opcoes.qualidade.validada(limite);
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
@@ -2163,14 +2241,55 @@ impl RenderRealista {
         // Luzes: ordenadas, com sombra para os spots mais fortes, agrupadas por região da tela:
         // uma grade para a câmera e uma para a vista refletida de cada espelho (a luz que só o
         // reflexo enxerga também precisa acender o que está nele).
-        let luzes_prep = luzes::preparar_com_limiar(
+        let mut luzes_prep = luzes::preparar_com_limiar(
             &c.opcoes.luzes,
             luzes::limiar_para_ev(f64::from(c.opcoes.exposicao_ev)),
         );
+        // As mais intensas (a lista já vem ordenada); o modo compatível limita.
+        luzes_prep.luzes.truncate(q.luzes_maximas as usize);
         let sombras_spot = luzes_prep.sombras(&q, c.origem);
         let vp_sem_deslocamento =
             c.na_janela(&c.camera.matriz_visao_projecao_relativa(c.origem, aspecto));
         let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
+
+        // O que desenhar em cada passe: recorte pela pirâmide de visão (a caixa de cada objeto) e,
+        // na navegação, o nível de detalhe de cada objeto pesado (o mesmo em todos os passes do
+        // quadro, para a profundidade, a sombra e o sombreamento verem a mesma superfície).
+        let altura_da_imagem = c.janela.map_or(altura, |j| j.altura_total);
+        let escolhas: Vec<u8> = match (c.layout, c.niveis.is_some()) {
+            (Some(l), true) => crate::desenho::escolher_niveis(
+                l,
+                c.camera,
+                altura_da_imagem,
+                crate::simplificacao::TOLERANCIA_PADRAO_PX,
+            ),
+            _ => Vec::new(),
+        };
+        let plano_para = |planos: Planos, matriz: &Mat4| -> Option<PlanoDeDesenho> {
+            let l = c.layout?;
+            Some(if q.recorte_pela_visao {
+                let v = Volume::novo(matriz, c.origem, planos, 2.0, largura.min(altura));
+                l.listar(&escolhas, &|b| v.pode_ver(b))
+            } else {
+                l.listar(&escolhas, &|_| true)
+            })
+        };
+        let plano_camera = plano_para(Planos::TODOS, &vp_sem_deslocamento);
+        self.estatisticas = plano_camera
+            .as_ref()
+            .map(|p| p.estatisticas(c.layout.is_some_and(|l| l.com_vidro)));
+        let plano_cascata: Vec<Option<PlanoDeDesenho>> = cascatas
+            .iter()
+            .map(|casc| plano_para(Planos::LATERAIS, &casc.matriz))
+            .collect();
+        let plano_spot: Vec<Option<PlanoDeDesenho>> = sombras_spot
+            .iter()
+            .map(|sp| plano_para(Planos::LATERAIS, &sp.matriz))
+            .collect();
+        let plano_espelho: Vec<Option<PlanoDeDesenho>> = vistas_espelho
+            .iter()
+            .map(|v| plano_para(Planos::SEM_PERTO, &c.na_janela(&v.vp_sem_corte)))
+            .collect();
         let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
             self.agrupamentos.obter(
                 0,
@@ -2316,22 +2435,27 @@ impl RenderRealista {
         let com_vidro = materiais.is_some_and(|m| m.com_vidro);
         let indices_opacos = materiais.and_then(|m| m.indices_opacos.as_ref());
         let indices_vidro = materiais.and_then(|m| m.indices_vidro.as_ref());
+        let niveis_gpu = c.niveis;
         // `vidro`: só os triângulos de vidro; senão, os opacos (todos, se a cena não tem vidro).
-        let desenhar_malha_de =
-            |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool, vidro: bool| {
-                let Some((buf, n)) = geometria else {
+        // `plano`: o que o passe desenha (recorte e níveis); `None` = tudo, como antes do recorte.
+        let desenhar_malha_de = |p: &mut wgpu::RenderPass<'_>,
+                                 plano: Option<&PlanoDeDesenho>,
+                                 com_aparencias: bool,
+                                 vidro: bool| {
+            let Some((buf, n)) = geometria else {
+                return;
+            };
+            p.set_vertex_buffer(0, buf.slice(..));
+            if com_aparencias {
+                if let Some(a) = aparencias {
+                    p.set_vertex_buffer(1, a.slice(..));
+                } else {
+                    // Cena sem tabela: o índice 0 de um buffer zerado não existe; desenha sem
+                    // aparência é impossível (o layout pede o buffer), então não desenha.
                     return;
-                };
-                p.set_vertex_buffer(0, buf.slice(..));
-                if com_aparencias {
-                    if let Some(a) = aparencias {
-                        p.set_vertex_buffer(1, a.slice(..));
-                    } else {
-                        // Cena sem tabela: o índice 0 de um buffer zerado não existe; desenha sem
-                        // aparência é impossível (o layout pede o buffer), então não desenha.
-                        return;
-                    }
                 }
+            }
+            let Some(plano) = plano else {
                 if vidro || com_vidro {
                     let lista = if vidro { indices_vidro } else { indices_opacos };
                     if let Some((ind, k)) = lista {
@@ -2341,16 +2465,48 @@ impl RenderRealista {
                 } else {
                     p.draw(0..n, 0..1);
                 }
+                return;
             };
-        let desenhar_malha = |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool| {
-            desenhar_malha_de(p, com_aparencias, false);
+            if vidro || com_vidro {
+                let (lista, intervalos) = if vidro {
+                    (indices_vidro, &plano.vidro)
+                } else {
+                    (indices_opacos, &plano.opacos)
+                };
+                if let Some((ind, _)) = lista
+                    && !intervalos.is_empty()
+                {
+                    p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                    for r in intervalos {
+                        p.draw_indexed(r.clone(), 0, 0..1);
+                    }
+                }
+            } else {
+                for r in &plano.completo {
+                    p.draw(r.clone(), 0..1);
+                }
+            }
+            // Os objetos pesados em nível simplificado (nunca vidro: não ganham níveis).
+            if !vidro
+                && !plano.niveis.is_empty()
+                && let Some(nv) = niveis_gpu
+            {
+                p.set_vertex_buffer(0, nv.vertices.slice(..));
+                if com_aparencias {
+                    p.set_vertex_buffer(1, nv.dados.slice(..));
+                }
+                for r in &plano.niveis {
+                    p.draw(r.clone(), 0..1);
+                }
+            }
         };
         let passe_profundidade = |enc: &mut wgpu::CommandEncoder,
                                   nome: &str,
                                   vista: &wgpu::TextureView,
                                   pipeline: &wgpu::RenderPipeline,
                                   grupo: &wgpu::BindGroup,
-                                  deslocamento: &[u32]| {
+                                  deslocamento: &[u32],
+                                  plano: Option<&PlanoDeDesenho>| {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(nome),
                 color_attachments: &[],
@@ -2368,7 +2524,7 @@ impl RenderRealista {
             });
             p.set_pipeline(pipeline);
             p.set_bind_group(0, grupo, deslocamento);
-            desenhar_malha(&mut p, false);
+            desenhar_malha_de(&mut p, plano, false, false);
         };
         let passe_tela = |enc: &mut wgpu::CommandEncoder,
                           nome: &str,
@@ -2412,6 +2568,7 @@ impl RenderRealista {
                     &self.pipeline_pre,
                     &self.grupo_globais,
                     &[],
+                    plano_camera.as_ref(),
                 );
             }
             // O reflexo de cada espelho: a cena vista pela câmera refletida, sem GTAO.
@@ -2424,6 +2581,7 @@ impl RenderRealista {
                         &self.pipeline_pre,
                         &self.globais_espelho[i].1,
                         &[],
+                        plano_espelho.get(i).and_then(Option::as_ref),
                     );
                     let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("reflexo"),
@@ -2448,7 +2606,12 @@ impl RenderRealista {
                     p.set_bind_group(0, &self.globais_espelho[i].1, &[]);
                     p.set_bind_group(1, &g_cena_espelho[i], &[]);
                     p.set_pipeline(&self.pipeline_principal);
-                    desenhar_malha(&mut p, true);
+                    desenhar_malha_de(
+                        &mut p,
+                        plano_espelho.get(i).and_then(Option::as_ref),
+                        true,
+                        false,
+                    );
                     p.set_pipeline(&self.pipeline_ceu);
                     p.draw(0..3, 0..1);
                 }
@@ -2477,7 +2640,7 @@ impl RenderRealista {
                 p.set_bind_group(0, &self.grupo_globais, &[]);
                 p.set_bind_group(1, &g_cena, &[]);
                 p.set_pipeline(&self.pipeline_principal);
-                desenhar_malha(&mut p, true);
+                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, false);
                 p.set_pipeline(&self.pipeline_ceu);
                 p.draw(0..3, 0..1);
             }
@@ -2505,9 +2668,9 @@ impl RenderRealista {
                 p.set_bind_group(0, &self.grupo_globais, &[]);
                 p.set_bind_group(1, &g_cena, &[]);
                 p.set_pipeline(&self.pipeline_vidro_filtro);
-                desenhar_malha_de(&mut p, true, true);
+                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
                 p.set_pipeline(&self.pipeline_vidro_soma);
-                desenhar_malha_de(&mut p, true, true);
+                desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
             }
             passe_tela(
                 enc,
@@ -2554,6 +2717,7 @@ impl RenderRealista {
                     &self.pipeline_sombra,
                     &self.grupo_cascata,
                     &[(i as u64 * PASSO_CASCATA) as u32],
+                    plano_cascata.get(i).and_then(Option::as_ref),
                 );
             }
         }
@@ -2571,6 +2735,7 @@ impl RenderRealista {
                 &self.pipeline_sombra,
                 &self.grupo_cascata,
                 &[((PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA) as u32],
+                plano_spot.get(i).and_then(Option::as_ref),
             );
         }
         if c.opcoes.oclusao_ambiente {
@@ -2581,6 +2746,7 @@ impl RenderRealista {
                 &self.pipeline_pre,
                 &self.grupo_globais,
                 &[],
+                plano_camera.as_ref(),
             );
             passe_tela(&mut enc, "gtao", &v_ao_a, limpa, &self.pipeline_ao, &g_ao);
             passe_tela(

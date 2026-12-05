@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::cena::CenaVista;
 use crate::matematica::{V3, distancia, relativo_f32};
+use crate::simplificacao::NiveisDaCena;
 
 /// Vértice de triângulo: posição relativa, normal da face, cor RGBA (sRGB, 0..255) e id.
 #[repr(C)]
@@ -60,6 +61,33 @@ pub fn montar_vertices(cena: &CenaVista, origem: V3) -> Vec<Vertice> {
             }
         }
     }
+    v
+}
+
+/// Vértices dos níveis simplificados, relativos a `origem`, na ordem de
+/// [`NiveisDaCena::para_cada_nivel`] (a do [`crate::desenho::LayoutDeMalhas`]). Os `niveis` já
+/// devem ter passado por [`NiveisDaCena::validar`].
+pub fn montar_vertices_dos_niveis(
+    cena: &CenaVista,
+    niveis: &NiveisDaCena,
+    origem: V3,
+) -> Vec<Vertice> {
+    let mut v = Vec::new();
+    niveis.para_cada_nivel(cena, |i, _, malha| {
+        let id = cena.objetos[i].id;
+        for (t, tri) in malha.triangulos.iter().enumerate() {
+            let n = malha.normal_do_triangulo(t);
+            let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
+            for k in tri {
+                v.push(Vertice {
+                    posicao: relativo_f32(malha.posicoes[*k as usize], origem),
+                    normal,
+                    cor: malha.cores[t],
+                    id,
+                });
+            }
+        }
+    });
     v
 }
 

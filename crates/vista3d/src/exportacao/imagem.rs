@@ -223,10 +223,20 @@ impl Renderizador {
         pedido: &PedidoExportacao<'_>,
         progresso: Option<&mut dyn FnMut(usize, usize) -> bool>,
     ) -> Result<ImagemExportada, ErroExportacao> {
+        // Uma cena que não coube nos buffers da placa tem objetos fora do desenho: a imagem (e o
+        // JSON de medidas) ficariam incompletos, então a exportação recusa em vez de entregar um
+        // arquivo infiel.
+        if let Some(excesso) = self.malha_acima_do_limite() {
+            return Err(ErroExportacao::CenaAcimaDoLimite(excesso.clone()));
+        }
         // Erros do wgpu (falta de memória, validação) viram `Err`, não pânico; e, com sucesso ou
         // não, os alvos dos passes não ficam retidos.
+        // A exportação usa sempre a malha completa (o render é fiel ao modelo): os níveis de
+        // detalhe da navegação ficam de fora.
+        self.definir_exportando(true);
         let (resultado, erro_de_gpu) =
             self.capturar_erros_de_gpu(|r| r.exportar_sem_escopo(camera, pedido, progresso));
+        self.definir_exportando(false);
         self.soltar_alvos_dos_passes();
         match erro_de_gpu {
             Some((true, texto)) => Err(ErroExportacao::MemoriaInsuficiente(texto)),
@@ -246,10 +256,13 @@ impl Renderizador {
         let limite = pedido
             .limite_de_textura
             .map_or(limite_do_dispositivo, |l| l.min(limite_do_dispositivo));
-        let qualidade = pedido.opcoes.qualidade.validada(limite);
-        let margem = pedido.margem_forcada.unwrap_or_else(|| {
-            margem_necessaria(&qualidade, pedido.opcoes.oclusao_ambiente, altura)
-        });
+        // A margem depende do que o render faz de fato: no modo de compatibilidade o teto do raio
+        // do GTAO é em pixels fixos, e o FXAA é obrigatório sem alvo de ponto flutuante.
+        let efetivas = self.opcoes_efetivas(pedido.opcoes);
+        let qualidade = efetivas.qualidade.validada(limite);
+        let margem = pedido
+            .margem_forcada
+            .unwrap_or_else(|| margem_necessaria(&qualidade, efetivas.oclusao_ambiente, altura));
         let blocos = planejar_blocos(largura, altura, limite, margem)?;
         let total = blocos.len();
         let n_pixels = largura as usize * altura as usize;

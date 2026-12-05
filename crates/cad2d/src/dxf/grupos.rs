@@ -43,6 +43,12 @@ fn tipo_do_codigo(codigo: i32) -> Tipo {
     }
 }
 
+/// O código pede um número inteiro (a leitura aceita `8.0` e guarda `8`: ver
+/// [`normalizar_valor`]).
+pub(super) fn codigo_inteiro(codigo: i32) -> bool {
+    tipo_do_codigo(codigo) == Tipo::Inteiro
+}
+
 fn estrutural(codigo: i32) -> bool {
     matches!(codigo, 0 | 5 | 102 | 105 | 480 | 481)
         || (330..=369).contains(&codigo)

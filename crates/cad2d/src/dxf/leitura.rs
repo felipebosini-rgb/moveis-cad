@@ -9,7 +9,10 @@ use std::collections::HashMap;
 
 use modelo::Id;
 
-use super::grupos::{MotivoGrupo, TIPOS_GUARDADOS, valor_valido};
+use super::grupos::{
+    MotivoGrupo, TIPOS_GUARDADOS, codigo_inteiro, inteiro_valido, valor_valido,
+    variavel_de_cota_valida,
+};
 use super::texto::{cp1252_para_utf8, decodificar_u, utf8_valido_com_acento};
 use super::{Avisos, ErroDxf, Leitura, OpcoesLeitura};
 use crate::documento::{
@@ -80,6 +83,21 @@ fn val_inteiro_ou_real(b: &[u8]) -> Option<i32> {
         let d = val_real(b)?;
         (d.abs() <= f64::from(i32::MAX)).then(|| d.round_ties_even() as i32)
     })
+}
+
+/// O valor de um grupo cru guardado (sem interpretar), sem espaços nas pontas. Em código de
+/// inteiro, o inteiro escrito como real (`8.0`, `1e1`) vira o inteiro (`8`), como `val_inteiro_ou_real`
+/// o aceita em qualquer outra entidade; o que nem assim é número fica como veio, para a
+/// conferência recusar.
+fn normalizar_valor(codigo: i32, b: &[u8]) -> String {
+    let t = para_texto(aparar(b));
+    if codigo_inteiro(codigo)
+        && !inteiro_valido(&t)
+        && let Some(n) = val_inteiro_ou_real(b)
+    {
+        return n.to_string();
+    }
+    t
 }
 
 /// O texto do tipo da entidade (`0 LINE`): sem espaços e em maiúsculas.
@@ -751,7 +769,16 @@ impl<'a> Leitor<'a> {
                 if codigo == 3 || codigo == 4 {
                     ec.definir(codigo, self.texto(k));
                 } else {
-                    ec.definir(codigo, para_texto(aparar(self.pares[k].valor)));
+                    // Inteiro escrito como real ("271 / 2.0") vira o inteiro; valor que não é
+                    // número é descartado, com aviso (o gravador não o levaria de volta).
+                    let valor = normalizar_valor(codigo, self.pares[k].valor);
+                    match variavel_de_cota_valida(codigo, &valor) {
+                        Ok(()) => ec.definir(codigo, valor),
+                        Err(_) => self.avisar(format!(
+                            "Estilo de cota {nome}: valor \"{valor}\" do grupo {codigo} não é um \
+                             número válido; variável ignorada."
+                        )),
+                    }
                 }
             } else if codigo_de_seta(codigo) {
                 match self.nome_do_bloco(self.pares[k].valor) {
@@ -1400,6 +1427,9 @@ impl<'a> Leitor<'a> {
                         Some(n) => i32::from(n != 0).to_string(),
                         None => self.texto(k),
                     }
+                } else if codigo_inteiro(c) {
+                    // Inteiro escrito como real ("70 / 8.0"): guardado como inteiro.
+                    normalizar_valor(c, self.pares[k].valor)
                 } else {
                     self.texto(k)
                 };
@@ -1410,17 +1440,16 @@ impl<'a> Leitor<'a> {
         r
     }
 
-    /// Grupos de uma entidade guardada: o que vem depois do bloco comum (`100 AcDbEntity`), sem
-    /// os grupos que já são propriedades comuns. Em DXF antigo, sem marcadores de subclasse, são
-    /// todos os grupos que não são comuns.
     /// Os valores que a entidade guardada leva para o arquivo de volta precisam bater com o
     /// tipo do código (número onde o DXF pede número): a guardada não é interpretada, e um
     /// valor ruim passaria direto para a gravação. No modo estrito é erro; no de recuperação a
-    /// entidade é pulada (pelo `tolerar` de quem chama).
+    /// entidade é pulada (pelo `tolerar` de quem chama). Inteiro escrito como real é aceito,
+    /// como em qualquer outra entidade (ver [`normalizar_valor`]); `grupos_guardados` guarda o
+    /// valor já normalizado.
     fn conferir_valores_da_guardada(&self, a: usize, b: usize) -> Result<(), ErroDxf> {
         for k in a..b {
             let p = &self.pares[k];
-            let valor = para_texto(aparar(p.valor));
+            let valor = normalizar_valor(p.codigo, p.valor);
             match valor_valido(p.codigo, &valor) {
                 Ok(()) => {}
                 Err(MotivoGrupo::NaoInteiro) => {
@@ -1442,6 +1471,9 @@ impl<'a> Leitor<'a> {
         Ok(())
     }
 
+    /// Grupos de uma entidade guardada: o que vem depois do bloco comum (`100 AcDbEntity`), sem
+    /// os grupos que já são propriedades comuns. Em DXF antigo, sem marcadores de subclasse, são
+    /// todos os grupos que não são comuns.
     fn grupos_da_entidade(&self, a: usize, b: usize) -> Vec<GrupoDxf> {
         let todos = self.grupos_guardados(a, b);
         // Fase 0: antes de qualquer marcador; 1: dentro de AcDbEntity; 2: nas subclasses.

@@ -1174,15 +1174,17 @@ especificação de sala limpa (casos C1 e C2). O formato `.axarq` v3 **não mudo
 
 Commits (um por assunto): `09f5f0e` (ligação pela posição e ponto da ligação), `94caca1` (mover a
 alça com as cotas ligadas e os casos C1 e C2), `11b0845` (apagar), `fae9e2b` (contorno de janela),
-`33484ed` (M4, `leitor_dwg`); esta seção vai no commit de documentação.
+`33484ed` (M4, `leitor_dwg`); esta seção vai no commit de documentação. A revisão Opus desta etapa
+(PR 34) achou erros nas frases de custo e na regra por posição; as correções estão em "Correções da
+revisão do PR 34", mais abaixo, e as frases erradas daqui foram trocadas.
 
 ### Módulos: Pascal e Rust
 
 | Pascal (`Cad.Edicao`) | Rust | Observação |
 |---|---|---|
-| `ListaTemLigacao`, `CotasLigadas`, `CotasLigadasModo`, `ToleranciaAssociacao` | `edicao::ligacao`: `lista_tem_ligacao`, `cotas_ligadas_a(lista, entidade, doc_associativo)`, `tolerancia_associacao` | `cotas_ligadas_a` devolve as cotas lineares e alinhadas, na ordem da lista; a versão em lote (`cotas_ligadas_a_todas`, privada) serve ao apagar sem custo quadrático |
+| `ListaTemLigacao`, `CotasLigadas`, `CotasLigadasModo`, `ToleranciaAssociacao` | `edicao::ligacao`: `lista_tem_ligacao`, `cotas_ligadas_a(lista, entidade, doc_associativo)`, `tolerancia_associacao` | `cotas_ligadas_a` devolve as cotas lineares e alinhadas, na ordem da lista; a versão em lote (`cotas_ligadas_a_todas(lista, alvos, associativa)`, privada) serve ao apagar e ao mover; só olha as cotas candidatas (origem em cima de um ponto de uma entidade do conjunto), com árvore de origens (ver "Correções da revisão do PR 34", I1) |
 | `PontoDaLigacao` | `ponto_da_ligacao(entidade, ligacao)` | osnap 1 fim, 2 meio, 3 centro, 4 nó, 5 quadrante (ângulo em `parametro`), 7 inserção, 13 início; `None` para o que não é tratado (a edição usa então o ponto que andou) |
-| `LigacaoDaPosicao` | `ligacao_da_posicao(lista, cota, ponta)` e o gancho `GanchosCotas::ligacao_por_posicao` | o gravador chama o gancho para escrever o `DIMASSOC` de um documento sem associação |
+| `LigacaoDaPosicao` | `ligacao_da_posicao(lista, cota, ponta)`, o gancho `GanchosCotas::ligacao_por_posicao` e, em lote, `ligacoes_da_posicao_em_lote(lista)` (gancho `ligacoes_por_posicao`) | o gravador chama o gancho em lote, uma vez por lista, para escrever o `DIMASSOC` de um documento sem associação |
 | `MoverAlcaEntidade`, `RefazerCotas`, `AjustarJanelasDoContorno` | `edicao::acompanhar` (`mover_entidade_e_cotas`, `completar_cota_ligada`) | a entidade, as cotas ligadas e as janelas do contorno mudam **num passo só** (uma transação do `modelo`) |
 | `MoverAlcaCota` (soltar a ligação ao arrastar a origem) | `cota::mover_alca_da_cota` | solta só a ponta daquela origem |
 | `ApagarUma`, `ApagarVarias`, `SoltarCotasDe` | `apagar::apagar_entidades` | conta e avisa as cotas que perderam a ligação |
@@ -1199,11 +1201,17 @@ alça com as cotas ligadas e os casos C1 e C2), `11b0845` (apagar), `fae9e2b` (c
   de pertença deixa: uma cota cujas duas origens estão na **mesma** entidade pertence a ela, e só
   ela a leva (a vizinha que encosta numa ponta não a arrasta); se as origens estão em entidades
   diferentes, vale a coincidência simples. Ponto em cima de duas entidades: fica a mais próxima, e
-  no empate a primeira.
+  no empate a primeira (**só na ligação que se grava**, `ligacao_da_posicao`; o Pascal fica com a
+  primeira da lista; ver M6 na seção das correções do PR 34; quem decide se a cota *segue* uma
+  entidade é a regra de pertença acima, que não escolhe: a cota segue **toda** entidade com um ponto
+  na origem que a regra deixa).
 - **Sutileza herdada do Pascal** (`ListaTemLigacao` é calculada a cada edição): quando a última
   ligação de uma lista é solta (apagar a entidade ligada, arrastar a origem), a lista deixa de ser
   associativa **e as outras cotas passam à regra por posição**. `Documento2D::tem_associacao` nunca é
-  mudado pela edição: um documento que veio com `DIMASSOC` continua associativo para o gravador.
+  mudado pela edição: um documento que veio com `DIMASSOC` continua associativo para o gravador. Até
+  o PR 34 isso só valia na memória: ao gravar, o DXF de um documento associativo **sem nenhuma
+  ligação** voltava sem `DIMASSOC`, sem como saber que era associativo, e a releitura o tratava como
+  de outro programa (I4, abaixo; a marca `AXIORDOS_DIMASSOC` resolve).
 - Cota de **folha** só acompanha entidade da **mesma folha** (a ligação e o contorno de janela já
   eram da mesma lista pela validação).
 - Só as cotas **linear e alinhada** são refeitas. As de raio, diâmetro, angular e ordenada presas à
@@ -1239,10 +1247,14 @@ alça com as cotas ligadas e os casos C1 e C2), `11b0845` (apagar), `fae9e2b` (c
   junto não conta. É mais uma mensagem só que as duas do Pascal (`ApagarUma`: "Apagada. N cota(s)
   ligada(s) a ela ficaram no desenho..." e `ApagarVarias`: um texto fixo), e continua com o `N cota`
   que o `ApagarComDesfazer` procurava.
-- Custo: o lote (`cotas_ligadas_a_todas`) é uma passada pela lista (com associação) ou uma ordenação
-  das origens e busca binária (sem). Teste com 1 500 linhas e 1 500 cotas, nos dois modos, em
-  `cota_ligada_apagar::apagar_muitas_entidades_com_muitas_cotas_nao_e_quadratico` (limite 5 s; roda
-  em menos de 1 s em debug).
+- Custo: o lote (`cotas_ligadas_a_todas`) é uma passada pela lista (com associação) ou uma árvore
+  das origens nos dois eixos (sem) e só calcula "de quem é" cada origem para as cotas candidatas.
+  **A primeira versão desta frase estava errada**: a ordenação só por X e a busca binária ficavam
+  quadráticas com as origens no mesmo X (uma coluna de cotas), e o laço do apagar percorria também
+  os blocos (I1 e I2 da revisão do PR 34, abaixo, com os números). O teste antigo
+  `cota_ligada_apagar::apagar_muitas_entidades_com_muitas_cotas_nao_e_quadratico` (1 500 linhas, sem
+  bloco `*D`, teto de 5 s) não pegava nada disso e fica só como teste de correção; a garantia de
+  tempo é a de `revisao_pr34_tempo.rs` (razão N → 4N).
 
 ### Contorno de janela
 
@@ -1299,9 +1311,10 @@ DXF que os testes deixam em `target/tmp/cad2d-edicao` para a auditoria do ezdxf:
 - **Custo de `ligacao_da_posicao`** (gravar um documento sem associação, release, esta máquina): é
   O(cotas x entidades) por chamada, sem estado entre chamadas. 500 cotas + 500 linhas: 22 ms (de 115
   ms para gravar); 2 000 + 2 000: 0,46 s (de 1,65 s); 8 000 + 8 000: 5,9 s (de 15,1 s). Quadrático e
-  sem teto, mas só no gravador, e só em documento sem `DIMASSOC` (o que o AutoCAD grava tem). Fica
-  como pendência medida (abaixo); a correção é uma versão em lote do gancho (o `MapaDeOrigens` já
-  existe).
+  sem teto. **Corrigido na revisão do PR 34 (I3)**: o gravador usa a versão em lote
+  (`ligacoes_da_posicao_em_lote`). A frase "só em documento sem `DIMASSOC`" também estava errada:
+  como a gravação é um ponto fixo (grava, relê, grava), um documento associativo sem ligação nenhuma
+  voltava sem `tem_associacao` na segunda passada e pagava o mesmo custo (I4 resolveu a causa).
 - Habilitar a regra por posição em `gravar_dxf_com_cotas` não quebrou nenhum teste existente.
 - **Verificação de fechamento** (a 3C, no fim): `cargo fmt --all -- --check` e `cargo clippy --workspace --all-targets --locked -- -D warnings` saíram com 0; `cargo test --workspace --locked`, 0 (2 962 testes passaram, 0 falharam, 11 ignorados, os mesmos `#[ignore]` de antes); `cargo check -p cad2d --target wasm32-unknown-unknown`, 0 (o alvo foi instalado com `rustup target add`, que funcionou pelo proxy); ezdxf 1.4.5: 0 reprovados.
 
@@ -1376,10 +1389,88 @@ Do código:
   histórico no arrasto e `Modificado`.
 - **Custo do registro** do histórico (documento inteiro por passo): recomendação na 3B (registro
   por diferença e validação incremental); nada mudou.
-- **`ligacao_por_posicao` em lote** no gravador (acima), para documento sem `DIMASSOC` com milhares
-  de cotas.
+- ~~`ligacao_por_posicao` em lote~~ no gravador: feito na revisão do PR 34 (I3).
 - Arco por três pontos (`[CONFERIR]`), texto com alinhamento no osnap 7 (`[CONFERIR]`) e a altura da
   linha de gancho da LEADER no DWG (da `acadrust`).
+
+## Correções da revisão do PR 34
+
+A revisão Opus do PR 34 (`revisao-pr34.md`, com sondas em `sondas-pr34/`) achou cinco importantes
+(I1 a I5), sete menores (M1 a M7) e cinco observações. Tudo abaixo foi corrigido em commits locais
+temáticos, um por achado, cada um com teste **permanente que falha antes e passa depois** (os de
+tempo medem N e 4N, exigem razão abaixo de 10x e um teto absoluto folgado, como `indice_tempo.rs`).
+Nada foi enviado ao GitHub. Os testes novos são 38 (`crates/cad2d/tests/revisao_pr34_*.rs`, 33, e
+`crates/modelo/tests/camada_atual_validacao.rs`, 5).
+
+Commits: `92cfa51` (I1), `5cbe12a` (I2 e M7), `566e93e` (I3), `a7e4277` (I4), `62bb0da` (I5),
+`07d5583` (M1), `0dae41f` (M2), `6ebd336` (M3), `3b9769a` (M4), `9a32d7d` (M5), `ea2040c`
+(observações 1 e 2); M6 e as observações 3 a 5 só estão registradas aqui; esta seção vai no commit
+de documentação.
+
+| Achado | O que mudou | Teste que cobre |
+|---|---|---|
+| **I1** a regra por posição é quadrática quando as origens das cotas dividem o X (mover UMA alça com 20 000 cotas: 2,6 s) | o `MapaDeOrigens` agora é uma árvore k-d implícita (eixos X e Y alternados, `select_nth_unstable`, sem dependência nova): `em_cima_de` desce pela caixa da tolerância nos dois eixos. `cotas_ligadas_a_todas(lista, alvos, associativa)` recebe o **conjunto** de alvos, acha as cotas **candidatas** (origem em cima de ponto de alvo) e só para elas monta o mapa e calcula "de quem é" cada origem (`donas`); antes o `donas` rodava para todas as entidades da lista | `revisao_pr34_tempo::i1_mover_uma_alca_com_coluna_de_cotas_nao_e_quadratico`, `i1_apagar_linhas_com_coluna_de_cotas_nao_e_quadratico` (os dois falhavam antes: 2 500 -> 10 000 linhas, 124 -> 1 389 ms e 204 -> 2 742 ms); `revisao_pr34_posicao::cotas_ligadas_pela_arvore_das_origens_igual_a_definicao_direta` (conjuntos aleatórios, a árvore contra a definição direta O(n m)) |
+| **I2** `apagar_entidades` é quadrático em blocos x selecionadas (20 000 cotas com `*D`: 10,4 s) | o apagar só olha o modelo e as folhas (as listas em que as ligações são soltas, as mesmas do laço que solta); os blocos não entram no cálculo; os `*D` das cotas apagadas saem de uma vez (mapa nome -> primeiro bloco, um conjunto de saída e um só `retain`); o conjunto de alvos é montado uma vez | `revisao_pr34_tempo::i2_apagar_cotas_com_blocos_d_nao_e_quadratico` (antes, na árvore `8a6f7ba`: 2 500 -> 10 000 cotas, 1,47 s -> 25,4 s), `i2_apagar_linhas_com_blocos_d_e_mesmo_x_nao_e_quadratico` (1,60 s -> 27,5 s antes). **Observação honesta**: depois de I1 (a assinatura que recebe o conjunto) o teste de I2 já passaria sozinho; o que o I2 acrescentou é o laço só do modelo e das folhas e a retirada dos `*D` de uma vez |
+| **I3** gravar ficou 4,8x mais lento e quadrático (8 000 cotas: 2,35 s em `main` e 10,7 s no PR) | (a) o gancho em lote `Ganchos::ligacoes_por_posicao(lista) -> Vec<[Option<LigacaoCota>; 2]>` (o padrão chama o gancho por ponta; `GanchosCotas` usa `ligacoes_da_posicao_em_lote`, uma passada pela lista com a árvore e as donas) e o gravador o chama **uma vez por lista**; (b) o `eh_cota` do gravador é um mapa `Id -> bool` por lista, e não uma varredura por ponta ligada. O resultado é igual ao de chamar `ligacao_da_posicao` ponta a ponta (mais próxima, empate para a primeira) | `revisao_pr34_tempo::i3_gravar_sem_dimassoc_nao_e_quadratico` e `i3_gravar_com_x_espalhado_nao_e_quadratico` (N = 1 000 -> 4 000 com um único `*D` vazio compartilhado; antes 15x, depois 3,6x); `revisao_pr34_posicao::ligacoes_da_posicao_em_lote_igual_a_ligacao_da_posicao_por_ponta` e `gancho_em_lote_padrao_usa_o_gancho_por_ponta` |
+| **I4** documento associativo sem nenhuma ligação ganha ligações pela posição ao gravar e a cota passa a seguir a linha (a regra C5 só se mantinha por acaso) | a gravação escreve uma marca: `XRECORD` `AXIORDOS_DIMASSOC` (grupo 1) no dicionário raiz (`NAMED OBJECT DICTIONARY`), **só** quando o documento é associativo e nenhuma cota ligou; a leitura vê a marca e põe `tem_associacao`. A escolha foi a solução mais simples e segura: não mexe nos objetos do AutoCAD (`DIMASSOC` real continua sendo o que o AutoCAD grava e lê) e ignorar uma entrada a mais no dicionário raiz é o que qualquer leitor faz. **Nenhum dos 47 DXF de referência muda de bytes**: a marca não aparece em nenhum (conferido), porque todos ou têm `DIMASSOC` ou não são associativos | `revisao_pr34_gravacao::documento_associativo_sem_ligacao_grava_abre_e_edita_do_mesmo_jeito` (grava -> abre -> mesma edição -> mesma medida; C2 depois de gravar continua 100), `documento_associativo_sem_ligacao_regrava_os_mesmos_bytes`, `documento_sem_associacao_continua_ganhando_dimassoc_pela_posicao` |
+| **I5** arco por três pontos que inverte o sentido troca início por fim e as cotas ligadas acompanham a ponta errada | quando a edição inverte o sentido do arco (`arco_inverteu`), as ligações das cotas trocam entre o osnap 13 (início) e o 1 (fim), e o `parametro` do quadrante ou do centro passa a ser o ângulo novo; as origens das cotas são calculadas com a troca e as ligações novas valem **no mesmo passo** e no mesmo desfazer (`ids_afetados` cresce) | `revisao_pr34_arco` (5): cota ligada à ponta que não andou fica nela, à ponta arrastada acompanha, alça do meio que inverte troca as ligações e não move as cotas, arco que não inverte mantém, desfazer devolve tudo. **[CONFERIR] AutoCAD**: se o `DIMASSOC` do AutoCAD fica com o ponto que "andou" ou com a ponta do arco depois de um arco por três pontos que inverte não foi medido; a escolha é que a cota fica na **mesma ponta física** |
+| **M1** camada travada: a edição mexia na entidade | `mover_alca_de` e a edição de texto/alça da cota recusam entidade de camada travada (`Recusa::CamadaTravada { nome }`); o apagar de uma seleção mista apaga só as livres e avisa "N entidade(s) de camada travada não se apagam."; se **todas** são travadas, recusa; `Selecao::filtrar_travadas(documento)` e `filtrar_com_cenario` tiram as travadas da seleção. As cotas que acompanham a entidade movida ou apagada **seguem** (e perdem a ligação, no apagar) mesmo numa camada travada: não são o que o usuário editou, e a ligação é do arquivo | `revisao_pr34_camada_travada` (6): mover, apagar só travada, apagar misto, cota travada (texto e alça), `filtrar_travadas`, `filtrar_com_cenario` |
+| **M2** congelar a camada 0 se perdia ao gravar | **opção escolhida: gravar e ler o `$CLAYER`** (a camada atual), em vez de recusar o congelamento da 0. A razão: o gravador escrevia sempre `$CLAYER = 0` e por isso nunca podia gravar a 0 congelada (a camada atual não se congela no DXF); gravando a camada atual de verdade, qualquer camada que **não** é a atual, a 0 inclusive, sai congelada se foi congelada, e a camada atual do documento também sobrevive ao arquivo (o que a revisão já listava como pendência). Recusar o congelamento da 0 era a alternativa mais curta, mas deixaria o desenho menos capaz sem necessidade. O gravador não grava congelada a camada atual; a leitura põe `camada_atual` só se o nome existe, não é `0` e a camada não está congelada. **9 dos 47 DXF de referência têm `$CLAYER` diferente de `0`** (EIXOS 2, FOLHA 2, HACH 3, JANELA 2): agora a leitura leva isso para `camada_atual`, e a regravação escreve o mesmo `$CLAYER` que veio; nenhum teste nem DXF dourado mudou | `revisao_pr34_camadas::camada_zero_congelada_e_camada_atual_sobrevivem_ao_dxf`, `sem_camada_atual_o_clayer_continua_zero_e_a_atual_nao_sai_congelada`, `camada_atual_invalida_vira_zero_no_arquivo`, `leitura_do_clayer` |
+| **M3** a validação do `modelo` não conferia a `camada_atual` | `validacao::documento_2d` recusa `camada_atual` que não existe, congelada, ou `Some("0")` explícita (`Erro::CamadaAtualInvalida { desenho, nome, motivo }`, motivo `Inexistente`, `Congelada` ou `ZeroExplicita`); a leitura do JSON normaliza `"0"` para `None` (`deserialize_with`); `projeto-v3` e o ouro seguem passando | `modelo/tests/camada_atual_validacao.rs` (5) |
+| **M4** `Defpoints` aceito como nome de camada nova | `renomear_camada` recusa o nome (`Recusa::CamadaReservada`, a mensagem agora diz que o nome é do programa para as cotas); a criação já recusava | `revisao_pr34_camadas::nao_se_renomeia_para_defpoints` |
+| **M5** `CotaLigadaNaoRedesenhada` não dizia qual cota nem por quê | a variante agora é `CotaLigadaNaoRedesenhada { cota: Id<Entidade2D> }` (**muda a forma da variante**: quem fazia `match` sem campo ajusta; só os testes do repositório usavam) e a recusa leva os avisos: a medida e as origens da cota e "Motivo: ..." (os avisos do redesenho, ou "sem a rotina de redesenho") | `revisao_pr34_recusa::recusa_da_cota_ligada_diz_qual_cota_e_o_motivo`, `sem_a_rotina_de_redesenho_o_motivo_diz_isso` |
+| **M6** diferenças da regra por posição em relação ao Pascal (só registro) | **sem mudar o comportamento.** (a) `ligacao_da_posicao` (a ligação que se **grava**) fica com a entidade mais próxima da origem, e o empate com a primeira da lista; o Pascal fica com a primeira da lista que tem um ponto ali. Só difere com duas entidades em cima da origem a menos da tolerância (e não coincidentes), caso raro. (b) Ao **mover**, a cota segue qualquer entidade com um ponto na origem (a regra de pertença deixa), e não só a "dona"; com duas entidades encostadas na origem, as duas levam a cota. O C2 e os ensaios do AutoCAD (cad16, cad22) não pegam essas diferenças | |
+| **M7** o teste de apagar não media o que o comentário prometia | o teste antigo é só de correção, com o comentário apontando para `revisao_pr34_tempo`; o comentário de `cotas_ligadas_a_todas` e o rastreio (acima) foram corrigidos | os de I1 e I2 |
+| **Obs. 1** `Id` repetido (modelo e folha com a mesma `Id`) | **só documentado** (o comportamento não mudou): a seleção e o apagar trabalham por `Id`, então apagar uma apaga as duas; só acontece fora de um projeto, porque a validação do `modelo` recusa `Id` repetido. O doc do módulo `apagar` diz isso | |
+| **Obs. 2** `mover_alca_de` aceita alça velha | a alça tem de vir de `alcas_da_selecao` do documento **atual**; como era barato, `mover_alca_de` confere a alça contra `alcas_da_entidade` e recusa a velha (`Recusa::AlcaDesatualizada`, nada muda); o doc da função diz isso | `revisao_pr34_alca::alca_velha_e_recusada_e_a_atual_vale`, `alca_montada_a_mao_e_recusada` |
+| **Obs. 3** | a mesma conferência cobre a alça montada à mão (acima) | |
+| **Obs. 4** `resolver_chamadas` do leitor DXF faz busca linear por chamada | **só registrado** (leitor, fora do escopo); quadrático em DXF com muitas chamadas, ainda sem medida | |
+| **Obs. 5** capacidade do histórico | **só registrado**: o registro do documento inteiro por passo (3B) não mudou | |
+
+### Números antes e depois (release, esta máquina, 4 núcleos, sondas da revisão)
+
+| Caso | Antes (PR 34 como estava) | Depois |
+|---|---|---|
+| mover UMA ponta, 20 000 cotas no mesmo X (`s3h`) | 2,65 s | 36 ms (X espalhado: 34 ms) |
+| apagar 20 000 linhas, cotas no mesmo X, sem `*D` (`s3g`) | 5,71 s | 0,20 s |
+| apagar 40 000 linhas, cotas no mesmo X (`s3g`) | 25,76 s | 0,57 s |
+| apagar 20 000 cotas com `*D` (`s3b`) | 10,44 s | 0,13 s |
+| apagar 8 000 cotas com `*D` (`s3b`) | 1,75 s | 39 ms |
+| apagar 20 000 linhas com X espalhado e `*D` (`s3d`) | 7,29 s | 79 ms |
+| `gravar_dxf_com_cotas`, 4 000 + 4 000 (`s3a`) | 2,38 s (`main`: 0,68 s) | 0,63 s |
+| `gravar_dxf_com_cotas`, 8 000 + 8 000 (`s3a`) | 10,68 s (`main`: 2,32 s) | 2,01 s (com `tem_associacao`: 1,79 s; antes 11,5 s) |
+
+As medidas de `main` (3bd0471) foram refeitas nesta máquina com `base_main_3bd0471_t.rs`. A
+gravação ficou no nível de `main`, e **não** abaixo: ela ainda cresce mais que o linear (cerca de
+3x ao dobrar o N, em `main` também), por causa da conferência da leitura (as buscas de bloco por
+nome do leitor e do gravador, que já eram assim antes do PR 34); fica como observação, fora do
+escopo desta correção.
+
+### Decisões e dúvidas desta rodada
+
+- **I4, a marca no dicionário raiz.** A escolha foi a mais simples e segura que não muda o DXF dos
+  documentos que já têm ligação. O `XRECORD` é o objeto padrão do DXF para dado de aplicação; a
+  **aceitação pelo AutoCAD (AUDIT e abrir) não foi medida** `[CONFERIR]` (o ezdxf audita sem erro,
+  ver a verificação de fechamento abaixo). Se o AutoCAD recusar, a alternativa é guardar o fato fora
+  do DXF (o `.axarq` já guarda `tem_associacao`) e aceitar que o DXF de um documento associativo sem
+  ligação volte como de outro programa.
+- **M2.** A primeira ideia, recusar congelar a camada 0, mudaria o comportamento que a 3B já
+  documentou (congelar a 0 é permitido quando ela não é a atual). Gravar o `$CLAYER` faz o DXF
+  dizer a mesma coisa que o documento e **não muda nenhum DXF dourado**.
+- **M1, as cotas.** A cota de camada travada que é ligada a uma entidade livre **segue** a entidade
+  (senão a ligação ficaria mentirosa). Só a edição **direta** da cota (texto, alça) é recusada.
+- **Leitor de DWG.** `leitor_dwg` não preenche `camada_atual` com o CLAYER do DWG; um mesmo desenho
+  lido do DWG e do DXF pode ter `camada_atual` diferente quando o CLAYER não é `0`. Os testes de
+  oráculo continuam passando; fica como pendência pequena.
+- **Verificação de fechamento** (esta rodada): `cargo fmt --all -- --check`, 0;
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, 0; `cargo test --workspace --locked`,
+  0 (3 000 testes passaram, 0 falharam, 11 ignorados: os 2 962 de antes mais os 38 novos);
+  `cargo check -p cad2d --target wasm32-unknown-unknown --locked`, 0; ezdxf 1.4.5 (`auditar_ezdxf.py`):
+  0 reprovados nos 6 de `target/tmp/cad2d-edicao`, nos 53 de `gravar_referencias`, nos 4 de
+  `gravar_cotas_do_programa` e em 2 DXF gerados à parte (um com a marca `AXIORDOS_DIMASSOC`, outro
+  com `$CLAYER` PAREDE e a camada 0 congelada).
+- **Pendências**: AutoCAD para I5 e para a marca do I4; a gravação ainda é superlinear (acima); o
+  leitor de DWG e o `CLAYER`; as observações 4 e 5.
 
 ## Entidades que o leitor não lê
 

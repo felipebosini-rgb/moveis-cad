@@ -405,8 +405,72 @@ fn o_maquete_nao_muda_por_causa_do_realista() {
     assert!(novo.memoria_realista().is_none());
 }
 
+/// Memória de GPU que o alocador do dispositivo reservou para cada grupo de recursos do Realista,
+/// somando as alocações pelo rótulo (só o Vulkan informa; nos outros backends, `None`). Uma
+/// alocação com rótulo `realista ...` que não está em nenhum grupo derruba o teste: um recurso novo
+/// precisa entrar na conta de `memoria_estimada`.
+fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::MemoriaRealista> {
+    let relatorio = device.generate_allocator_report()?;
+    let soma = |rotulos: &[&str]| -> u64 {
+        relatorio
+            .allocations
+            .iter()
+            .filter(|a| rotulos.contains(&a.name.as_str()))
+            .map(|a| a.size)
+            .sum()
+    };
+    let grupos: [&[&str]; 7] = [
+        &[
+            "realista hdr",
+            "realista profundidade",
+            "realista ao a",
+            "realista ao b",
+            "realista acumulado",
+        ],
+        &["realista sombras"],
+        &["realista ceu cubo", "realista ceu equirretangular"],
+        &["realista tabela brdf"],
+        &["realista materiais", "realista materiais vazios"],
+        &["realista aparencias por vertice"],
+        &["realista globais", "realista cascatas"],
+    ];
+    for a in &relatorio.allocations {
+        if a.name.starts_with("realista ") {
+            assert!(
+                grupos.iter().any(|g| g.contains(&a.name.as_str())),
+                "recurso do Realista fora da conta de memória: {}",
+                a.name
+            );
+        }
+    }
+    Some(vista3d::realista::MemoriaRealista {
+        alvos: soma(grupos[0]),
+        sombra: soma(grupos[1]),
+        ceu: soma(grupos[2]),
+        tabela_brdf: soma(grupos[3]),
+        materiais: soma(grupos[4]),
+        geometria: soma(grupos[5]),
+        uniformes: soma(grupos[6]),
+    })
+}
+
+/// O alocado (que inclui o preenchimento do driver) nunca é menor que o estimado e, nos grupos
+/// grandes, passa dele em até 5 %; nos pequenos, em até 256 KiB (o lavapipe arredonda tudo para
+/// cima).
+fn confere_grupo(nome: &str, estimado: u64, alocado: u64) {
+    let folga = if estimado > 4 << 20 {
+        estimado / 20
+    } else {
+        256 << 10
+    };
+    assert!(
+        alocado >= estimado.saturating_sub(estimado / 100) && alocado <= estimado + folga,
+        "{nome}: estimado {estimado} B, alocado pelo driver {alocado} B"
+    );
+}
+
 #[test]
-fn a_memoria_estimada_bate_com_a_alocada() {
+fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let cena = Arc::new(cozinha_de_teste());
     let camera = camera_da_cozinha();
@@ -420,11 +484,84 @@ fn a_memoria_estimada_bate_com_a_alocada() {
         let mut opcoes = opcoes_da_cozinha(15.0, qualidade);
         opcoes.ceu = ceu;
         desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
-        let alocada = r.memoria_realista().expect("o Realista foi usado");
+        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+        let rastreada = r.memoria_realista().expect("o Realista foi usado");
         let estimada = memoria_estimada(400, 225, &opcoes, triangulos, cena.aparencias.len());
-        assert_eq!(alocada, estimada);
-        assert!(alocada.total() > 1_000_000);
+        // Por baixo, o que o próprio renderizador soma dos descritores que criou.
+        assert_eq!(rastreada, estimada);
+        assert!(rastreada.total() > 1_000_000);
+        // O que o driver reservou de fato (Vulkan).
+        match alocado_pelo_driver(&device) {
+            Some(d) => {
+                confere_grupo("alvos", estimada.alvos, d.alvos);
+                confere_grupo("sombra", estimada.sombra, d.sombra);
+                confere_grupo("céu", estimada.ceu, d.ceu);
+                confere_grupo("tabela BRDF", estimada.tabela_brdf, d.tabela_brdf);
+                confere_grupo("materiais", estimada.materiais, d.materiais);
+                confere_grupo("geometria", estimada.geometria, d.geometria);
+                confere_grupo("uniformes", estimada.uniformes, d.uniformes);
+            }
+            None => eprintln!(
+                "AVISO: o backend não informa as alocações; só a soma interna foi conferida"
+            ),
+        }
     }
+}
+
+#[test]
+fn sem_cena_a_tabela_de_materiais_vazia_e_criada_uma_vez_so() {
+    // Antes, cada quadro sem cena criava uma textura nova ("materiais vazios").
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let camera = camera_da_chapa();
+    for _ in 0..4 {
+        desenhar_realista(&mut r, &camera, &opcoes_manual(90.0, 35.0), 64, 64);
+        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+    }
+    let m = r.memoria_realista().expect("o Realista foi usado");
+    assert_eq!(m.geometria, 0);
+    assert_eq!(
+        m.materiais,
+        vista3d::realista::memoria::BYTES_MATERIAIS_VAZIOS
+    );
+    if let Some(rel) = device.generate_allocator_report() {
+        let vazias = rel
+            .allocations
+            .iter()
+            .filter(|a| a.name == "realista materiais vazios")
+            .count();
+        assert_eq!(
+            vazias, 1,
+            "uma textura de materiais vazios por quadro vaza memória"
+        );
+    }
+}
+
+#[test]
+fn uma_cascata_tem_sombra_e_a_textura_tem_ao_menos_duas_camadas() {
+    // Com uma camada só, o wgpu cria no GL/WebGL uma textura 2D simples e a vista em array não
+    // casa; por isso a textura de sombra tem sempre 2 camadas ou mais.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (640, 360);
+    let mut opcoes = opcoes_manual(90.0, 35.0);
+    opcoes.exposicao_ev = 15.5;
+    opcoes.qualidade.cascatas = 1;
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+    let (sombra, luz) = (media(&img, xs, ys, 3), media(&img, xl, yl, 3));
+    assert!(luz > 1.35 * sombra, "1 cascata: sombra {sombra} luz {luz}");
+    let m = r.memoria_realista().expect("o Realista foi usado");
+    let lado = u64::from(opcoes.qualidade.tamanho_sombra);
+    assert_eq!(m.sombra, 2 * lado * lado * 4);
+    assert_eq!(
+        m,
+        memoria_estimada(l, a, &opcoes, 24, 1),
+        "a estimativa conta as 2 camadas"
+    );
 }
 
 #[test]

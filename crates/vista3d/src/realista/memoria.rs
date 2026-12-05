@@ -1,9 +1,11 @@
 //! Memória de GPU do modo Realista: a conta, sem GPU.
 //!
 //! [`memoria_estimada`] soma o que o [`super::render::RenderRealista`] cria (texturas e buffers),
-//! com as mesmas fórmulas; um teste de GPU confere que a soma bate com o que foi alocado de
-//! verdade. É a **memória dos recursos**: o driver ainda acrescenta preenchimento e estruturas
-//! internas (algo como 10 a 25 %, não medido aqui).
+//! com as mesmas fórmulas. Um teste de GPU compara cada grupo com o que o alocador da GPU
+//! (`Device::generate_allocator_report`, só no Vulkan) de fato reservou para cada recurso, pelo
+//! rótulo: o alocado é o estimado mais o preenchimento do driver (no lavapipe, de 0 a 3 % nos
+//! alvos grandes). É a **memória dos recursos**; o buffer de vértices é do `Renderizador` e fica
+//! de fora (ver [`BYTES_VERTICE_DO_RENDERIZADOR`]).
 
 use super::ceu::Ceu;
 use super::hdr::{dimensoes_reduzidas, fator_de_reducao};
@@ -21,9 +23,24 @@ pub const BYTES_PROFUNDIDADE: u64 = 4;
 pub const BYTES_R16F: u64 = 2;
 /// Bytes por texel: `Rg16Float`.
 pub const BYTES_RG16F: u64 = 4;
-/// Bytes por vértice: o do passe de cor (32, compartilhado com o passe de id) mais o índice de
-/// aparência (4).
-pub const BYTES_POR_VERTICE: u64 = 36;
+/// Bytes por vértice que o Realista cria: o índice de aparência (`u32`, num buffer só dele). Os 32
+/// bytes de posição, normal e cor (`BYTES_VERTICE_DO_RENDERIZADOR`) ficam no buffer de vértices do
+/// [`Renderizador`](crate::Renderizador), que existe em todos os modos e o Realista só lê.
+pub const BYTES_POR_VERTICE: u64 = 4;
+/// Bytes por vértice do buffer do `Renderizador` (compartilhado, **não** contado em
+/// [`MemoriaRealista`]): some `triângulos × 3 × 32` ao orçamento de uma cena grande.
+pub const BYTES_VERTICE_DO_RENDERIZADOR: u64 = 32;
+/// Camadas mínimas da textura de sombra, qualquer que seja o número de cascatas. Com uma só camada
+/// o wgpu cria, no backend GL/WebGL, uma textura 2D simples, e a vista em array (`D2Array`) do
+/// shader deixaria de casar; com duas camadas a textura é sempre um array.
+pub const CAMADAS_MINIMAS_DE_SOMBRA: u32 = 2;
+/// Bytes da tabela de materiais de uma textura de 1024 x 1 `Rgba32Float`, usada quando não há cena.
+pub const BYTES_MATERIAIS_VAZIOS: u64 = 1024 * BYTES_RGBA32F;
+
+/// Camadas da textura de sombra para `cascatas` cascatas.
+pub fn camadas_de_sombra(cascatas: u32) -> u32 {
+    cascatas.max(CAMADAS_MINIMAS_DE_SOMBRA)
+}
 /// Largura da equirretangular do céu procedural.
 pub const EQUIRRET_PROCEDURAL: (u32, u32) = (512, 256);
 /// Maior lado (largura ou altura) da equirretangular de um HDR: 2048, o limite de textura mais
@@ -80,9 +97,9 @@ pub struct MemoriaRealista {
     pub ceu: u64,
     /// Tabela BRDF.
     pub tabela_brdf: u64,
-    /// Tabela de materiais.
+    /// Tabela de materiais (mais a tabela vazia de 16 KiB, criada uma vez).
     pub materiais: u64,
-    /// Vértices (cor e aparência).
+    /// Índice de aparência por vértice (o buffer de vértices em si é do `Renderizador`).
     pub geometria: u64,
     /// Uniformes (globais e matrizes das cascatas).
     pub uniformes: u64,
@@ -132,7 +149,7 @@ pub fn memoria_estimada(
         sombra: bytes_de_textura(
             q.tamanho_sombra,
             q.tamanho_sombra,
-            q.cascatas,
+            camadas_de_sombra(q.cascatas),
             1,
             BYTES_PROFUNDIDADE,
         ),
@@ -145,7 +162,7 @@ pub fn memoria_estimada(
             1,
             BYTES_RG16F,
         ),
-        materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F),
+        materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F) + BYTES_MATERIAIS_VAZIOS,
         geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE,
         uniformes: BYTES_UNIFORMES,
     }
@@ -175,6 +192,15 @@ mod testes {
         assert_eq!(m.alvos, 1920 * 1080 * 24);
         // 4 mapas de 2048: 64 MiB.
         assert_eq!(m.sombra, 4 * 2048 * 2048 * 4);
+        // Uma cascata só aloca 2 camadas (a vista em array precisa de uma textura em array).
+        let mut uma = o.clone();
+        uma.qualidade.cascatas = 1;
+        assert_eq!(
+            memoria_estimada(1920, 1080, &uma, 1, 1).sombra,
+            2 * 2048 * 2048 * 4
+        );
+        assert_eq!(camadas_de_sombra(0), 2);
+        assert_eq!(camadas_de_sombra(3), 3);
         assert!(
             m.total_mib() > 100.0 && m.total_mib() < 400.0,
             "{}",

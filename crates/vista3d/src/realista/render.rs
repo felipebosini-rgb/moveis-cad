@@ -42,9 +42,9 @@ use super::ibl::{
 };
 use super::materiais::{aparencia_por_vertice, dimensoes_da_textura, texels_da_tabela};
 use super::memoria::{
-    BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F, BYTES_UNIFORMES,
-    MemoriaRealista, bytes_de_textura, bytes_dos_alvos, dimensoes_da_equirretangular,
-    niveis_do_cubo,
+    BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
+    BYTES_UNIFORMES, MemoriaRealista, bytes_de_textura, bytes_dos_alvos, camadas_de_sombra,
+    dimensoes_da_equirretangular, niveis_do_cubo,
 };
 use super::opcoes::{OpcoesRealista, QualidadeRealista};
 use super::sol::iluminancia_do_sol;
@@ -192,6 +192,8 @@ pub struct RenderRealista {
     amostrador_linear: wgpu::Sampler,
     amostrador_equirret: wgpu::Sampler,
     vista_tabela_brdf: wgpu::TextureView,
+    /// Tabela de materiais de 1024 x 1 texels, para o quadro sem cena (criada uma vez).
+    vista_materiais_vazios: wgpu::TextureView,
     cena: Option<CenaGpu>,
     ceu: Option<CeuGpu>,
     sombra: Option<SombraGpu>,
@@ -580,7 +582,7 @@ impl RenderRealista {
         // Tabela BRDF (gerada uma vez por processo): Rg16Float.
         let lado = LADO_TABELA_BRDF as u32;
         let tabela = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("tabela brdf"),
+            label: Some("realista tabela brdf"),
             size: wgpu::Extent3d {
                 width: lado,
                 height: lado,
@@ -613,6 +615,21 @@ impl RenderRealista {
             },
         );
         let vista_tabela_brdf = tabela.create_view(&wgpu::TextureViewDescriptor::default());
+        let vazios = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("realista materiais vazios"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let vista_materiais_vazios = vazios.create_view(&wgpu::TextureViewDescriptor::default());
 
         RenderRealista {
             device,
@@ -639,6 +656,7 @@ impl RenderRealista {
             amostrador_linear,
             amostrador_equirret,
             vista_tabela_brdf,
+            vista_materiais_vazios,
             cena: None,
             ceu: None,
             sombra: None,
@@ -653,14 +671,14 @@ impl RenderRealista {
         let aparencias = (!por_vertice.is_empty()).then(|| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("aparencias por vertice"),
+                    label: Some("realista aparencias por vertice"),
                     contents: cast_slice(&por_vertice),
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         let materiais = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("materiais"),
+            label: Some("realista materiais"),
             size: wgpu::Extent3d {
                 width: largura,
                 height: altura,
@@ -707,6 +725,7 @@ impl RenderRealista {
                 BYTES_RG16F,
             ),
             uniformes: BYTES_UNIFORMES,
+            materiais: BYTES_MATERIAIS_VAZIOS,
             ..Default::default()
         };
         if let Some(a) = &self.alvos {
@@ -721,7 +740,7 @@ impl RenderRealista {
                 + bytes_de_textura(c.equirret.width(), c.equirret.height(), 1, 1, BYTES_RGBA16F);
         }
         if let Some(c) = &self.cena {
-            m.materiais = c.bytes_materiais;
+            m.materiais += c.bytes_materiais;
             m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE;
         }
         m
@@ -765,16 +784,18 @@ impl RenderRealista {
     fn garantir_sombra(&mut self, q: &QualidadeRealista) {
         if let Some(s) = &self.sombra
             && s.tamanho == q.tamanho_sombra
-            && s.camadas == q.cascatas
+            && s.camadas == camadas_de_sombra(q.cascatas)
         {
             return;
         }
+        // Sempre um array de 2 camadas ou mais (ver `CAMADAS_MINIMAS_DE_SOMBRA`).
+        let camadas = camadas_de_sombra(q.cascatas);
         let textura = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("realista sombras"),
             size: wgpu::Extent3d {
                 width: q.tamanho_sombra,
                 height: q.tamanho_sombra,
-                depth_or_array_layers: q.cascatas,
+                depth_or_array_layers: camadas,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -787,7 +808,7 @@ impl RenderRealista {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let vistas = (0..q.cascatas)
+        let vistas = (0..camadas)
             .map(|i| {
                 textura.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -799,7 +820,7 @@ impl RenderRealista {
             .collect();
         self.sombra = Some(SombraGpu {
             tamanho: q.tamanho_sombra,
-            camadas: q.cascatas,
+            camadas,
             vista_array,
             vistas,
         });
@@ -891,8 +912,7 @@ impl RenderRealista {
                 // A luz de ambiente sai de uma cópia reduzida (sem cintilar ao girar o céu) e o
                 // fundo, de outra, com o maior lado dentro do limite de textura.
                 let fonte = ceu::fonte_ibl_hdr(imagem, res, rot);
-                let reduzida =
-                    imagem.reduzida_para(super::memoria::EQUIRRET_LADO_MAXIMO as usize);
+                let reduzida = imagem.reduzida_para(super::memoria::EQUIRRET_LADO_MAXIMO as usize);
                 let px: Vec<[f32; 3]> = reduzida
                     .pixels
                     .iter()
@@ -912,8 +932,11 @@ impl RenderRealista {
         let sh9 = projetar_sh(&fonte, res);
         let cubo_cpu = prefiltrar(&fonte, res, niveis);
 
+        // Solta o céu velho antes de criar o novo: sem isto os dois existiriam ao mesmo tempo (o
+        // equirretangular de um HDR chega a 16 MiB) até o fim da função.
+        self.ceu = None;
         let cubo = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ceu cubo"),
+            label: Some("realista ceu cubo"),
             size: wgpu::Extent3d {
                 width: q.resolucao_ceu,
                 height: q.resolucao_ceu,
@@ -964,7 +987,7 @@ impl RenderRealista {
             ..Default::default()
         });
         let equirret = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ceu equirretangular"),
+            label: Some("realista ceu equirretangular"),
             size: wgpu::Extent3d {
                 width: eq_l,
                 height: eq_a,
@@ -1188,28 +1211,10 @@ impl RenderRealista {
             return;
         };
         let materiais = self.cena.as_ref();
-        // Materiais vazios (nenhuma cena definida): uma tabela de um texel, criada na hora.
-        let vazio;
+        // Sem cena definida, a tabela de materiais é a vazia (criada uma vez, em `novo`).
         let vista_materiais = match materiais {
             Some(m) => &m.vista_materiais,
-            None => {
-                let t = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("materiais vazios"),
-                    size: wgpu::Extent3d {
-                        width: 1024,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba32Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                vazio = t.create_view(&wgpu::TextureViewDescriptor::default());
-                &vazio
-            }
+            None => &self.vista_materiais_vazios,
         };
 
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());

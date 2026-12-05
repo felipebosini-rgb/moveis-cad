@@ -162,7 +162,7 @@ fn sombra_do_sol(pos: vec3<f32>, n: vec3<f32>, n_l: f32) -> f32 {
     // Mistura com a cascata seguinte nos últimos 8% da cascata.
     if (i < total - 1) {
         let fim = g.divisoes[i];
-        let inicio = select(0.0, g.divisoes[i - 1], i > 0);
+        let inicio = select(0.0, g.divisoes[max(i - 1, 0)], i > 0);
         let t = clamp((profundidade_visao - (fim - 0.08 * (fim - inicio))) / (0.08 * (fim - inicio)), 0.0, 1.0);
         if (t > 0.0) {
             let desloca2 = desloca_receptor(g.texel_sombra[i + 1], n, l, n_l);
@@ -524,13 +524,16 @@ fn agx(cor: vec3<f32>) -> vec3<f32> {
     return min(pow(max(o, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(1.0));
 }
 
-// Curva de tom + codificação sRGB, somada (com o peso do quadro) ao buffer acumulado.
+// Curva de tom, somada (com o peso do quadro) ao buffer acumulado. A soma é em **linear** (a saída
+// do AgX é linear, 0..1): a média dos quadros do antisserrilhado tem de ser feita em luz, não em
+// valores já codificados em sRGB, que escureceriam as bordas. A codificação sRGB é feita em
+// `fs_final`, depois da soma.
 @fragment
 fn fs_tom(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     var c = textureLoad(hdr, vec2<i32>(p.xy), 0).rgb;
     // Proteção contra NaN e infinito.
     c = select(vec3<f32>(0.0), c, c == c);
-    let exibicao = linear_para_srgb(agx(c));
+    let exibicao = agx(c);
     return vec4<f32>(exibicao * g.p3.x, g.p3.x);
 }
 
@@ -538,18 +541,31 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-// Passe final: FXAA (opcional) sobre a imagem já em sRGB e um dither fixo de 1/255.
+// O acumulado (linear) codificado em sRGB, amostrado com filtro bilinear em `uv`.
+fn acumulado_srgb(uv: vec2<f32>) -> vec3<f32> {
+    return linear_para_srgb(textureSampleLevel(acumulado, amostrador, uv, 0.0).rgb);
+}
+
+// Passe final: codifica o acumulado (linear) em sRGB, aplica o FXAA (opcional) já no espaço
+// codificado e soma um dither fixo de 1/255.
+//
+// O FXAA é a ideia de Timothy Lottes (NVIDIA, "FXAA", 2009-2011): detectar a borda pelo contraste
+// de luma dos vizinhos, achar a direção dela e misturar amostras ao longo dessa direção. A forma
+// usada é a simplificada, de 4 amostras de luma nos cantos e 4 ao longo da direção, difundida
+// como "glsl-fxaa" (as constantes de redução 1/8 e 1/128 e o alcance de 8 texels vêm dessa
+// variante; o limiar de contraste é o de relativo 1/8 e absoluto 1/32 do FXAA 3.11). O código é
+// escrito aqui em WGSL a partir da descrição do algoritmo, sem copiar o de nenhum projeto.
 @fragment
 fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(p.xy);
-    var cor = textureLoad(acumulado, px, 0).rgb;
+    var cor = linear_para_srgb(textureLoad(acumulado, px, 0).rgb);
     if (g.p3.z > 0.5) {
         let uv = p.xy * g.p1.zw;
         let o = g.p1.zw;
-        let nw = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(-1.0, -1.0) * o, 0.0).rgb;
-        let ne = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(1.0, -1.0) * o, 0.0).rgb;
-        let sw = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(-1.0, 1.0) * o, 0.0).rgb;
-        let se = textureSampleLevel(acumulado, amostrador, uv + vec2<f32>(1.0, 1.0) * o, 0.0).rgb;
+        let nw = acumulado_srgb(uv + vec2<f32>(-1.0, -1.0) * o);
+        let ne = acumulado_srgb(uv + vec2<f32>(1.0, -1.0) * o);
+        let sw = acumulado_srgb(uv + vec2<f32>(-1.0, 1.0) * o);
+        let se = acumulado_srgb(uv + vec2<f32>(1.0, 1.0) * o);
         let lnw = luma(nw);
         let lne = luma(ne);
         let lsw = luma(sw);
@@ -562,10 +578,9 @@ fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
             let reducao = max((lnw + lne + lsw + lse) * 0.25 * 0.125, 1.0 / 128.0);
             let rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reducao);
             dir = clamp(dir * rcp, vec2<f32>(-8.0), vec2<f32>(8.0)) * o;
-            let a = 0.5 * (textureSampleLevel(acumulado, amostrador, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb
-                + textureSampleLevel(acumulado, amostrador, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
-            let b = a * 0.5 + 0.25 * (textureSampleLevel(acumulado, amostrador, uv + dir * -0.5, 0.0).rgb
-                + textureSampleLevel(acumulado, amostrador, uv + dir * 0.5, 0.0).rgb);
+            let a = 0.5 * (acumulado_srgb(uv + dir * (1.0 / 3.0 - 0.5))
+                + acumulado_srgb(uv + dir * (2.0 / 3.0 - 0.5)));
+            let b = a * 0.5 + 0.25 * (acumulado_srgb(uv + dir * -0.5) + acumulado_srgb(uv + dir * 0.5));
             let lb = luma(b);
             cor = select(b, a, lb < lmin || lb > lmax);
         }

@@ -947,3 +947,103 @@ fn o_reflexo_do_ceu_nos_eixos_z_e_y() {
     let (n, s) = (media(&do_norte, 32, 32, 4), media(&do_sul, 32, 32, 4));
     assert!(n > 1.25 * s, "do norte {n}, do sul {s}");
 }
+
+fn srgb_para_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[test]
+fn o_antisserrilhado_da_imagem_final_soma_em_luz_linear() {
+    // A média dos quadros do acúmulo é feita em linear, e só depois vem a codificação sRGB. Num
+    // pixel de borda meio coberto por um objeto claro sobre um fundo escuro, a média em luz dá um
+    // valor mais alto que a média dos valores já codificados em sRGB (que escurece a borda).
+    // Referência: a mesma cena com o dobro da resolução (1 amostra, sem FXAA), reduzida por blocos
+    // 2 x 2 em luz linear e em sRGB; nos pixels de borda a imagem final tem de ficar bem mais
+    // perto da primeira.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Um bloco escuro de 1 x 1 m, de frente para a câmera, diante do céu claro e do chão.
+    let mut cena = CenaVista::vazia();
+    let escuro = cena.adicionar_aparencia(Aparencia::opaca("escuro", [20, 20, 20], 0.9, 0.0));
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "bloco".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(-500.0, -50.0, 200.0),
+            1000.0,
+            100.0,
+            1000.0,
+            [20; 4],
+        )
+        .com_aparencia(escuro),
+    );
+    let camera = CameraVista {
+        olho: [300.0, -3500.0, 700.0],
+        alvo: [0.0, 0.0, 700.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 30.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(cena), camera.alvo);
+    let mut final_ = opcoes_manual(90.0, 35.0);
+    final_.qualidade = QualidadeRealista::imagem_final();
+    final_.exposicao_ev = 14.0;
+    let (l, a) = (240u32, 135u32);
+    let boa = desenhar_realista(&mut r, &camera, &final_, l, a);
+    let mut grande = final_.clone();
+    grande.qualidade.amostras_antisserrilhado = 1;
+    grande.qualidade.fxaa = false;
+    let ref2x = desenhar_realista(&mut r, &camera, &grande, 2 * l, 2 * a);
+    let (mut vies_lin, mut vies_srgb, mut bordas) = (0.0f32, 0.0f32, 0u32);
+    for y in 0..a {
+        for x in 0..l {
+            let sub: Vec<f32> = (0..4)
+                .map(|k| {
+                    let (xx, yy) = (2 * x + (k & 1), 2 * y + (k >> 1));
+                    luminancia(&ref2x, xx, yy)
+                })
+                .collect();
+            let (mn, mx) = sub
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(p, q), v| (p.min(*v), q.max(*v)));
+            if mx - mn < 0.3 {
+                continue;
+            }
+            bordas += 1;
+            let i = ((y * l + x) * 4 + 1) as usize;
+            let obtido = f32::from(boa.dados[i]) / 255.0;
+            let (mut soma_lin, mut soma_srgb) = (0.0f32, 0.0f32);
+            for k in 0..4u32 {
+                let j = (((2 * y + (k >> 1)) * 2 * l + 2 * x + (k & 1)) * 4 + 1) as usize;
+                soma_lin += srgb_para_linear(ref2x.dados[j]);
+                soma_srgb += f32::from(ref2x.dados[j]) / 255.0;
+            }
+            let ref_lin = {
+                let v = soma_lin / 4.0;
+                if v <= 0.003_130_8 {
+                    v * 12.92
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                }
+            };
+            vies_lin += obtido - ref_lin;
+            vies_srgb += obtido - soma_srgb / 4.0;
+        }
+    }
+    assert!(bordas >= 20, "poucos pixels de borda: {bordas}");
+    let (vies_lin, vies_srgb) = (vies_lin / bordas as f32, vies_srgb / bordas as f32);
+    // Média em luz: o viés contra a referência linear fica perto de zero (+0,02 aqui). Média em sRGB:
+    // as bordas escurecem (−0,06) e ficam perto da referência em sRGB.
+    assert!(
+        vies_lin > -0.03 && vies_lin.abs() < 0.5 * vies_srgb.abs(),
+        "bordas ({bordas} pixels): viés contra a média em luz {vies_lin}, contra a média em sRGB {vies_srgb}"
+    );
+}

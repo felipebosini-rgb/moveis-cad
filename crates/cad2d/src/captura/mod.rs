@@ -33,8 +33,9 @@
 //!    *contínuos* (tangente, paralelo, extensão, mais próximo, grade) só ganham sem nenhum
 //!    discreto no raio. Ligar "mais próximo" nunca esconde uma ponta (caso P3).
 //! 2. **Distância.** No grupo, ganha o candidato mais perto do cursor (em pixels).
-//! 3. **Empate.** Os candidatos a **menos de 2 pixels de distância do melhor** (a diferença das
-//!    distâncias ao cursor, [`TOLERANCIA_DE_EMPATE_PX`]) estão "no mesmo lugar", e entre eles vale
+//! 3. **Empate.** Os candidatos cujo **ponto capturado está a menos de 2 pixels do ponto do
+//!    melhor** ([`TOLERANCIA_DE_EMPATE_PX`], medida entre os pontos, não entre as distâncias ao
+//!    cursor: decisão da revisão do PR 38, M13) estão "no mesmo lugar", e entre eles vale
 //!    a ordem clássica: ponta, interseção, interseção aparente, meio, centro, centro geométrico,
 //!    nó, quadrante, inserção, perpendicular, tangente, paralelo, extensão, mais próximo, grade.
 //!    Ponta de linha em cima de uma interseção resulta em "ponta" (caso P1).
@@ -104,8 +105,9 @@ pub const RAIO_PADRAO_PX: f64 = 25.0;
 pub const RAIO_MINIMO_PX: f64 = 4.0;
 /// Maior raio de captura configurável, em pixels.
 pub const RAIO_MAXIMO_PX: f64 = 40.0;
-/// Dois candidatos cujas distâncias ao cursor diferem por menos que isto, em pixels, estão "no
-/// mesmo lugar": vale a ordem clássica entre eles.
+/// Dois candidatos cujos **pontos** estão a menos que isto um do outro, em pixels, estão "no
+/// mesmo lugar": vale a ordem clássica entre eles. Pontos em lugares diferentes não empatam, nem
+/// a distâncias parecidas do cursor: ganha o mais perto.
 pub const TOLERANCIA_DE_EMPATE_PX: f64 = 2.0;
 /// Até onde (em pixels) extensão, paralelo e interseção aparente olham as peças em volta do
 /// cursor.

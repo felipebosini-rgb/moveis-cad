@@ -424,9 +424,15 @@ fn escolher(candidatos: Vec<Candidato>, escala: f64) -> Option<Candidato> {
             .then(a.ao_ponto.total_cmp(&b.ao_ponto))
     };
     let melhor = grupo.iter().copied().min_by(menor)?;
-    // 3. Os que estão "no mesmo lugar" (a menos de 2 pixels do melhor).
-    let limite = melhor.dist + TOLERANCIA_DE_EMPATE_PX * escala;
-    let mut empate: Vec<Candidato> = grupo.into_iter().filter(|c| c.dist <= limite).collect();
+    // 3. Os que estão "no mesmo lugar": o ponto capturado a menos de 2 pixels do ponto do melhor
+    //    (revisão do PR 38, M13). Antes valia a diferença das distâncias ao cursor, e dois pontos
+    //    em lugares diferentes, a distâncias parecidas do cursor, empatavam e a prioridade do
+    //    tipo escolhia o mais longe. Os de pontos distintos não empatam: ganha o mais perto.
+    let limite = TOLERANCIA_DE_EMPATE_PX * escala;
+    let mut empate: Vec<Candidato> = grupo
+        .into_iter()
+        .filter(|c| dist(c.ponto, melhor.ponto) <= limite)
+        .collect();
     // 4. O centro não esconde o quadrante da mesma entidade: dos dois, fica o mais perto.
     let mut fora = vec![false; empate.len()];
     for i in 0..empate.len() {

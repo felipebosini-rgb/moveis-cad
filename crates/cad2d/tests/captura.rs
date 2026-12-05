@@ -942,6 +942,33 @@ fn empate_de_menos_de_2_px_usa_a_ordem_classica() {
     perto(r.ponto, 3.0, 0.0);
 }
 
+/// M13 (revisão do PR 38): o empate é "no mesmo lugar" (pontos a menos de 2 px um do outro), não
+/// "a distâncias parecidas do cursor". Dois pontos em lugares diferentes não empatam, então a
+/// prioridade do tipo não escolhe o mais longe.
+#[test]
+fn m13_pontos_em_lugares_diferentes_nao_empatam_pela_distancia_ao_cursor() {
+    // Ponta em (0,0) e nó em (3.5, 0): 3,5 px um do outro. Cursor em (2.5, 0): o nó a 1 px e a
+    // ponta a 2,5 px (diferença de 1,5 px, que antes "empatava" e dava a ponta, pela ordem).
+    let d = doc_com(vec![linha(0.0, 0.0, 100.0, 0.0), ponto_cad(3.5, 0.0)]);
+    let f = FonteDeCaptura::do_modelo(&d);
+    let r = f.capturar(&consulta(2.5, 0.0)).unwrap();
+    assert_eq!(r.tipo, TipoCaptura::No);
+    perto(r.ponto, 3.5, 0.0);
+    // No mesmo lugar (a 1 px um do outro) a ordem clássica ainda vale.
+    let d = doc_com(vec![linha(0.0, 0.0, 100.0, 0.0), ponto_cad(1.0, 0.0)]);
+    let f = FonteDeCaptura::do_modelo(&d);
+    assert_eq!(
+        f.capturar(&consulta(1.4, 0.0)).unwrap().tipo,
+        TipoCaptura::Ponta
+    );
+    // Com escala diferente a tolerância acompanha os pixels: a 2 unidades por pixel, 3,5 unidades
+    // são 1,75 px e voltam a ser "o mesmo lugar".
+    let d = doc_com(vec![linha(0.0, 0.0, 100.0, 0.0), ponto_cad(3.5, 0.0)]);
+    let f = FonteDeCaptura::do_modelo(&d);
+    let r = f.capturar(&Consulta::nova(pt(2.5, 0.0), 2.0)).unwrap();
+    assert_eq!(r.tipo, TipoCaptura::Ponta);
+}
+
 #[test]
 fn grupo_discreto_vence_o_continuo_mesmo_mais_longe() {
     // Cursor sobre a linha, a 20 px da ponta: "mais próximo" está a 0 px, mas a ponta (discreto)
@@ -1689,8 +1716,18 @@ proptest! {
                 && (p.x - obtido.ponto.x).abs() < 1e-9 && (p.y - obtido.ponto.y).abs() < 1e-9),
             "o capturado não é um ponto da conta: {obtido:?}"
         );
-        // Se ninguém estava no empate e o melhor é único, é o melhor.
-        let empatados: Vec<_> = dentro.iter().filter(|(_, p, _)| dist(*p) <= melhor + tol).collect();
+        // Se ninguém estava no empate e o melhor é único, é o melhor. O empate é "no mesmo lugar":
+        // os pontos a menos de 2 px do ponto mais perto do cursor (M13 da revisão do PR 38).
+        let mais_perto = dentro
+            .iter()
+            .min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))
+            .map(|(_, p, _)| *p)
+            .expect("há candidato");
+        let entre = |a: Ponto2D, b: Ponto2D| (a.x - b.x).hypot(a.y - b.y);
+        let empatados: Vec<_> = dentro
+            .iter()
+            .filter(|(_, p, _)| entre(*p, mais_perto) <= tol)
+            .collect();
         if empatados.len() == 1 {
             prop_assert!((d_obtido - melhor).abs() < 1e-9);
         }

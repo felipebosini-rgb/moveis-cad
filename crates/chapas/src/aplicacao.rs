@@ -420,6 +420,7 @@ pub(crate) fn recalculo_muda(
         let mut nova = cg.chapa.clone();
         nova.etiquetas.clone_from(&antes.etiquetas);
         nova.nome.clone_from(&antes.nome);
+        nova.numero = antes.numero;
         let sem_usinagens = |c: &Chapa| Chapa {
             usinagens: Vec::new(),
             ..c.clone()
@@ -547,6 +548,7 @@ pub fn recalcular_movel(
                 Some(antes) => {
                     nova.etiquetas = antes.etiquetas.clone();
                     nova.nome = antes.nome.clone();
+                    nova.numero = antes.numero;
                     tx.substituir(cg.id, nova)?;
                 }
                 None => tx.inserir_com_id(cg.id, nova)?,

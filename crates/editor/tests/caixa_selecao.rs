@@ -34,6 +34,7 @@ fn chapa(
     posicao: Transformacao,
 ) -> Chapa {
     Chapa {
+        numero: 0,
         movel,
         nome: None,
         origem: Origem::Manual,
@@ -79,6 +80,7 @@ fn cenario() -> Cenario {
                 textura: None,
             });
             let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
@@ -86,6 +88,7 @@ fn cenario() -> Cenario {
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {
+                proximo_numero_peca: 1,
                 ambiente,
                 nome: "Girado".into(),
                 posicao: Transformacao::rotacao_z(40.0),

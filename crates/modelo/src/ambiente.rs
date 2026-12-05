@@ -6,6 +6,7 @@ use crate::apresentacao::Etiqueta;
 use crate::construcao::{Fase, Nivel};
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
+use crate::movel::numero_zero;
 use crate::receita::LadoPorta;
 
 /// Ambiente da obra (cozinha, quarto...). O nome é também o rótulo que sistemas externos de
@@ -20,6 +21,15 @@ pub struct Ambiente {
     /// Nível onde o ambiente está. `None`: o nível implícito de elevação zero.
     pub nivel: Option<Id<Nivel>>,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Código fixo do ambiente (1 = A, 2 = B, ... 27 = AA), a letra da etiqueta das peças
+    /// (`C-03-12`). Vem do contador
+    /// [`Meta::proximo_codigo_ambiente`](crate::Meta::proximo_codigo_ambiente), que só cresce:
+    /// o código **nunca é reaproveitado** e **não muda** quando a [`ordem`](Self::ordem) de
+    /// exibição muda. A transação dá o código a todo ambiente novo. `0` = ainda sem código
+    /// (arquivo antigo); [`Tx::numerar_pendentes`](crate::Tx::numerar_pendentes) dá o código.
+    /// Ausente no JSON vale `0`, e `0` não é gravado.
+    #[serde(default, skip_serializing_if = "numero_zero")]
+    pub codigo: u32,
 }
 
 /// De que lado do eixo fica a espessura da parede, olhando do início para o fim.

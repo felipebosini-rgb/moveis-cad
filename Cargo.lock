@@ -258,6 +258,7 @@ version = "0.1.0"
 dependencies = [
  "arquivo",
  "catalogo",
+ "chrono",
  "editor",
  "fabricacao",
  "importador",

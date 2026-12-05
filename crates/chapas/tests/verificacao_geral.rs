@@ -247,6 +247,7 @@ fn dois_moveis() -> (Projeto, Id<Movel>, Id<Movel>) {
             tx.inserir_com_id(
                 outro,
                 Movel {
+                    proximo_numero_peca: 1,
                     ambiente: id(AMBIENTE),
                     nome: "Livre".into(),
                     posicao: Transformacao::identidade(),

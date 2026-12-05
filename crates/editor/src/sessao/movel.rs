@@ -377,6 +377,7 @@ impl Sessao {
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {
+                        codigo: 0,
                         nome: "Ambiente 1".into(),
                         pe_direito: 2700.0,
                         ordem: 0,
@@ -385,6 +386,7 @@ impl Sessao {
                     }),
                 };
                 Ok(tx.inserir_movel(Movel {
+                    proximo_numero_peca: 1,
                     ambiente,
                     nome: nome.clone(),
                     posicao,

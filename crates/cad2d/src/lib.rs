@@ -6,6 +6,14 @@
 //! - [`dxf`]: leitura (R12 a R2018) e gravação (R2000) de DXF em texto, sobre bytes.
 //! - [`auditoria`]: `auditar` (só olha) e `consertar` (referências que não fecham).
 //! - [`fonte`]: a fonte do texto (Liberation Sans embutida): avanço, caixa e contorno das letras.
+//! - [`indice`]: o índice `Id` → posição das entidades (busca em tempo constante, montado uma
+//!   vez) e a contagem de quem usa cada bloco `*D`.
+//! - [`selecao`]: seleção por clique (mira, ciclo de cliques repetidos), por janela e por
+//!   cruzamento, sobre as primitivas da exibição; respeita as camadas (travada, desligada,
+//!   congelada) e nunca muda o documento.
+//! - [`edicao`]: o núcleo de edição sobre o documento: alças, mover alça, apagar, texto da cota,
+//!   camadas e escala dos tipos de linha, e o registro no desfazer do `modelo` (sem tela e sem
+//!   pilha de desfazer própria).
 //! - [`setas`]: os 19 blocos de seta do AutoCAD e os nomes das setas.
 //! - [`cotas`]: cotas lineares e alinhadas (número, posição do texto, setas, bloco `*D`) e os
 //!   ganchos reais ([`GanchosCotas`]) que `gravar_dxf_com` usa para redesenhar.
@@ -18,8 +26,11 @@ pub mod auditoria;
 pub mod cotas;
 pub mod documento;
 pub mod dxf;
+pub mod edicao;
 pub mod exibicao;
 pub mod fonte;
+pub mod indice;
+pub mod selecao;
 pub mod setas;
 
 pub use cotas::{GanchosCotas, gravar_dxf_com_cotas};

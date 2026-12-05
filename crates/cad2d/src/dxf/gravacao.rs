@@ -6,7 +6,7 @@
 //! O `$HANDSEED` só é conhecido no fim, por isso o cabeçalho é escrito por último e posto na
 //! frente.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use modelo::Id;
 
@@ -45,6 +45,12 @@ fn gravar_uma_vez(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Grav
         avisos: g.avisos.para_lista(),
     })
 }
+
+/// Texto do XRECORD que marca o documento associativo gravado sem nenhum `DIMASSOC` (revisão do
+/// PR 34, I4): sem a marca, a releitura o veria como "sem associação", e a regra por posição ligaria
+/// as cotas soltas. O programa a escreve e a lê; para o AutoCAD é um XRECORD qualquer da
+/// aplicação, que pertence ao dicionário raiz (o dicionário é o dono dele).
+pub(super) const MARCA_ASSOCIATIVA: &str = "AXIORDOS_DIMASSOC";
 
 /// Quantas gravações no máximo para chegar ao ponto fixo.
 const PASSADAS_MAXIMAS: usize = 6;
@@ -155,6 +161,9 @@ struct Gravador<'a> {
     h_marcador: String,
     h_dic_variaveis: String,
     h_var_dimassoc: String,
+    /// Handle do XRECORD da marca de documento associativo ([`MARCA_ASSOCIATIVA`]); vazio quando
+    /// não há marca (o comum).
+    h_marca_associativa: String,
     h_blocos: Vec<String>,
     /// Posição de cada bloco pelo nome em minúsculas.
     indice_blocos: HashMap<String, usize>,
@@ -324,6 +333,7 @@ impl<'a> Gravador<'a> {
             h_marcador: vazio(),
             h_dic_variaveis: vazio(),
             h_var_dimassoc: vazio(),
+            h_marca_associativa: vazio(),
             h_blocos: Vec::new(),
             indice_blocos,
             avisou_padrao: false,
@@ -546,7 +556,8 @@ impl<'a> Gravador<'a> {
         self.g(9, "$LTSCALE");
         self.gr(40, d.escala_tipos_linha);
         self.g(9, "$CLAYER");
-        self.g(8, "0");
+        let atual = nome_da_camada_atual_gravada(d).to_owned();
+        self.gt(8, &atual);
         self.g(9, "$INSUNITS");
         self.gi(70, d.unidade);
         self.g(9, "$MEASUREMENT");
@@ -717,12 +728,13 @@ impl<'a> Gravador<'a> {
         let h_tab_layer = self.h_tab_layer.clone();
         self.inicio_tabela("LAYER", &h_tab_layer, d.camadas.len());
         let h_marcador = self.h_marcador.clone();
+        let atual_gravada = nome_da_camada_atual_gravada(d).to_owned();
         for c in &d.camadas {
             let h = self.novo_handle();
             self.h_camada.insert(c.nome.to_uppercase(), h.clone());
             self.inicio_registro("LAYER", &h, &h_tab_layer, "AcDbLayerTableRecord");
             self.gt(2, &c.nome);
-            self.gi(70, flags_da_camada(c));
+            self.gi(70, flags_da_camada(c, &atual_gravada));
             self.gi(62, if c.ligada { c.cor } else { -c.cor });
             self.gt(6, &c.tipo_linha);
             if !c.imprime {
@@ -1003,8 +1015,20 @@ impl<'a> Gravador<'a> {
             });
         }
         for lista in listas {
-            let na_lista: HashSet<Id<Entidade2D>> = lista.iter().map(|e| e.id).collect();
-            for e in lista {
+            // Para cada `Id` da lista: é cota? (A ligação a uma cota não vale; o `Id` fora da lista
+            // também não.) Um mapa por lista: procurar o alvo na lista a cada ponta é quadrático.
+            let mut eh_cota_o_id: HashMap<Id<Entidade2D>, bool> =
+                HashMap::with_capacity(lista.len());
+            for x in lista {
+                *eh_cota_o_id.entry(x.id).or_insert(false) |= matches!(x.forma, Forma2D::Cota(_));
+            }
+            // A regra por posição das cotas da lista, de uma vez (gancho em lote).
+            let por_posicao = if com_ligacao {
+                Vec::new()
+            } else {
+                self.ganchos.ligacoes_por_posicao(lista)
+            };
+            for (n, e) in lista.iter().enumerate() {
                 let Forma2D::Cota(c) = &e.forma else { continue };
                 let mut a = AssocGravar {
                     cota: e.id,
@@ -1020,17 +1044,15 @@ impl<'a> Gravador<'a> {
                         c.ligacoes[k]
                     } else if k <= 1
                         && matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada)
-                        && let Some(l) = self.ganchos.ligacao_por_posicao(lista, c, k)
+                        && let Some(l) = por_posicao.get(n).and_then(|p| p[k])
                     {
                         l
                     } else {
                         LigacaoCota::default()
                     };
                     let Some(alvo) = l.entidade else { continue };
-                    let eh_cota = lista
-                        .iter()
-                        .any(|x| x.id == alvo && matches!(x.forma, Forma2D::Cota(_)));
-                    if eh_cota || !na_lista.contains(&alvo) {
+                    // Só vale o alvo que está na lista e não é cota.
+                    if eh_cota_o_id.get(&alvo).is_none_or(|&cota| cota) {
                         continue;
                     }
                     a.pontas[k] = l;
@@ -1068,6 +1090,12 @@ impl<'a> Gravador<'a> {
                 self.assoc_da_cota.insert(e.id, self.assocs.len());
                 self.assocs.push(a);
             }
+        }
+        // Documento associativo (as ligações valem) que não tem nenhuma cota associativa a
+        // gravar: sem `DIMASSOC` no arquivo a releitura o veria sem associação. Uma marca (um
+        // XRECORD) o conserva associativo ao abrir (I4 da revisão do PR 34).
+        if com_ligacao && self.assocs.is_empty() {
+            self.h_marca_associativa = self.novo_handle();
         }
     }
 
@@ -1968,6 +1996,11 @@ impl<'a> Gravador<'a> {
         self.g(350, &estilos);
         self.g(3, "AcDbVariableDictionary");
         self.g(350, &variaveis);
+        let marca = self.h_marca_associativa.clone();
+        if !marca.is_empty() {
+            self.g(3, MARCA_ASSOCIATIVA);
+            self.g(350, &marca);
+        }
 
         for h in [&grupos, &layouts] {
             self.g(0, "DICTIONARY");
@@ -2046,6 +2079,18 @@ impl<'a> Gravador<'a> {
         self.gi(280, 0);
         self.g(1, "2");
 
+        if !marca.is_empty() {
+            self.g(0, "XRECORD");
+            self.g(5, &marca);
+            self.g(102, "{ACAD_REACTORS");
+            self.g(330, &raiz);
+            self.g(102, "}");
+            self.g(330, &raiz);
+            self.g(100, "AcDbXrecord");
+            self.gi(280, 1);
+            self.g(1, MARCA_ASSOCIATIVA);
+        }
+
         for k in 0..self.assocs.len() {
             self.associacao(k);
         }
@@ -2065,9 +2110,22 @@ impl<'a> Gravador<'a> {
     }
 }
 
-fn flags_da_camada(c: &Camada) -> i32 {
+/// A camada que o `$CLAYER` grava: a atual do documento, se ela está na tabela e não está
+/// congelada (a camada atual não se congela, C5); senão a `0`.
+fn nome_da_camada_atual_gravada(d: &Documento2D) -> &str {
+    let atual = d.nome_da_camada_atual();
+    d.camadas
+        .iter()
+        .find(|c| c.nome.eq_ignore_ascii_case(atual) && !c.congelada)
+        .map_or("0", |c| c.nome.as_str())
+}
+
+/// As bandeiras da camada: congelada (1) e travada (4). A camada **atual** nunca sai congelada (o
+/// AutoCAD não abre assim): é a `0` quando o documento não tem outra camada atual, e então a `0`
+/// só sai congelada se a atual é outra (M2 da revisão do PR 34).
+fn flags_da_camada(c: &Camada, atual: &str) -> i32 {
     let mut flags = 0;
-    if c.congelada && c.nome != "0" {
+    if c.congelada && !c.nome.eq_ignore_ascii_case(atual) {
         flags |= 1;
     }
     if c.travada {

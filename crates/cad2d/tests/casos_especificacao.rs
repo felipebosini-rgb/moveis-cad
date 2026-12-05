@@ -1643,12 +1643,10 @@ fn caso_a11_fonte_ausente_usa_a_substituta_e_avisa() {
 // C1 a C7: cotas e camadas
 // ---------------------------------------------------------------------------------------
 //
-// Da etapa 2 só entram C1, C2 e C3, no que é redesenho e cálculo da cota (o que a edição
-// interativa faz com o mouse é da etapa 3: mover a ponta da linha arrastando, a regra de
-// associatividade 1 e 2, a escolha da ponta). C4, C5 e C7 são regras de edição de camada e de
-// escala global (recusar apagar a camada 0, congelar a atual, escala de tipo de linha <= 0) e
-// ficam para a etapa 3; C6 (objeto da camada 0 num bloco herda as propriedades da camada da
-// inserção) é de exibição e fica para a etapa 2 parte B.
+// C1 e C2 (a ponta da linha arrastada e a cota ligada ou não) são da edição da etapa 3C: movem a
+// alça de verdade (`cad2d::edicao`). C3 é do redesenho (etapa 2). C4, C5 e C7 são regras de edição
+// de camada e de escala global (etapa 3B); C6 (objeto da camada 0 num bloco herda as propriedades
+// da camada da inserção) é de exibição (etapa 2B).
 
 use cad2d::cotas::{atualizar_cotas, gravar_dxf_com_cotas, nova_cota_alinhada, texto_da_cota};
 use cad2d::documento::CotaExt;
@@ -1679,66 +1677,85 @@ fn cota_entre_as_pontas_da_linha() -> (Documento2D, modelo::Id<Entidade2D>, mode
     (d, id_linha, n.id)
 }
 
-// Caso C1 da especificação de comportamento (parte da etapa 2: o redesenho). Cota alinhada entre
-// as pontas de uma linha de 100; a ponta vai para 120 e a cota segue (associatividade 2: o
-// editor, na etapa 3, é quem decide mover o ponto 14 junto com a ponta); a cota marcada é
-// redesenhada e passa a mostrar 120.
+// Caso C1 da especificação de comportamento. Cota alinhada entre as pontas de uma linha de 100,
+// ligada a elas (associatividade 2); a alça da ponta da linha vai para 120 e a cota acompanha, no
+// mesmo passo: "1 cota ligada foi refeita.", a cota mostra 120 (no texto, no desenho e no arquivo),
+// e um desfazer só devolve a linha e a cota (100).
 #[test]
 fn caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta() {
-    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    use comum::edicao::{Cena, igual, mover, pt};
+    let (d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
     assert_eq!(cota_de(&d, id_cota).medida, 100.0);
     assert_eq!(texto_do_bloco_da_cota(&d, &cota_de(&d, id_cota)), "100");
     assert!(
         cota_de(&d, id_cota).ligada_a(1, id_linha),
         "ponta 14 ligada à linha"
     );
-    // A ponta da linha vai para 120 e a cota, ligada a ela, acompanha.
-    if let Forma2D::Linha(l) = &mut d
-        .modelo
-        .iter_mut()
-        .find(|e| e.id == id_linha)
-        .expect("linha")
-        .forma
-    {
-        l.fim = v3(120.0, 0.0);
-    }
-    assert!(
-        cad2d::documento::cota_por_id_mut(&mut d, id_cota)
-            .expect("cota")
-            .mudar_ponto(14, v3(120.0, 0.0))
-    );
-    let r = atualizar_cotas(&mut d);
-    assert_eq!(r.refeitas, 1, "{:?}", r.avisos);
-    let c = cota_de(&d, id_cota);
-    perto(120.0, c.medida, 1e-9);
-    assert_eq!(texto_da_cota(&d, &c), "120");
+    let original = d.clone();
+    let mut c = Cena::nova(d);
+    // A alça da ponta (o fim) da linha vai para 120.
+    let r = c.editar("Mover ponta", |d| {
+        mover(
+            d,
+            id_linha,
+            cad2d::edicao::TipoAlca::Ponta,
+            1,
+            pt(120.0, 0.0),
+        )
+    });
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(r.mensagem(), "1 cota ligada foi refeita.");
+    let d = c.doc().clone();
+    let cota_depois = cota_de(&d, id_cota);
+    perto(120.0, cota_depois.medida, 1e-9);
+    assert_eq!(texto_da_cota(&d, &cota_depois), "120");
     assert_eq!(
-        texto_do_bloco_da_cota(&d, &c),
+        texto_do_bloco_da_cota(&d, &cota_depois),
         "120",
         "o desenho mostra 120"
     );
+    assert!(cota_depois.ligada_a(1, id_linha), "continua ligada");
     // E é isso que vai para o arquivo.
     let v = volta_com_cotas(&d).documento;
     let cv = cota(achar(&v.modelo, "DIMENSION", 0));
     assert_eq!(texto_do_bloco_da_cota(&v, cv), "120");
+    // Um desfazer só devolve a linha e a cota.
+    assert!(c.desfazer());
+    assert!(!c.historico.pode_desfazer());
+    igual("C1 desfeito", c.doc(), &original);
+    perto(100.0, cota_de(c.doc(), id_cota).medida, 1e-9);
 }
 
-// Caso C2 da especificação de comportamento (parte da etapa 2: o redesenho). Com associatividade
-// 1 a cota não segue a linha: não é marcada, não é redesenhada e continua mostrando 100, e o
-// arquivo é o mesmo byte a byte.
+// Caso C2 da especificação de comportamento. A associatividade 1 do OpenCADStudio é a cota **não
+// ligada**; no nosso modelo, cota sem ligação não acompanha **quando o documento é associativo**
+// (veio de um DXF com DIMASSOC, ou alguma cota tem ligação): a alça da linha vai para 120 e a cota
+// não é marcada nem redesenhada, continua mostrando 100, e o arquivo da cota é o mesmo. Ver
+// `caso_c2_sem_nenhuma_associacao_vale_a_posicao` para o documento sem nenhuma associação.
 #[test]
 fn caso_c2_cota_nao_associada_continua_100() {
+    use comum::edicao::{Cena, igual, mover, pt};
     let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    // Cota não ligada, num documento que tem associação (como a c4 do cad16).
+    cad2d::documento::cota_por_id_mut(&mut d, id_cota)
+        .expect("cota")
+        .soltar_de(None);
+    d.tem_associacao = true;
     let antes = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
-    if let Forma2D::Linha(l) = &mut d
-        .modelo
-        .iter_mut()
-        .find(|e| e.id == id_linha)
-        .expect("linha")
-        .forma
-    {
-        l.fim = v3(120.0, 0.0);
-    }
+    let original = d.clone();
+    let mut c = Cena::nova(d);
+    let r = c.editar("Mover ponta", |d| {
+        mover(
+            d,
+            id_linha,
+            cad2d::edicao::TipoAlca::Ponta,
+            1,
+            pt(120.0, 0.0),
+        )
+    });
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(r.mensagem(), "", "nenhuma cota refeita");
+    assert!(r.cotas_a_redesenhar.is_empty());
+    let mut d = c.doc().clone();
     assert!(
         !cota_de(&d, id_cota).desatualizada,
         "a cota não foi marcada"
@@ -1746,9 +1763,14 @@ fn caso_c2_cota_nao_associada_continua_100() {
     let r = atualizar_cotas(&mut d);
     assert_eq!(r.refeitas, 0, "nada refeito");
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
-    let c = cota_de(&d, id_cota);
-    perto(100.0, c.medida, 1e-9);
-    assert_eq!(texto_do_bloco_da_cota(&d, &c), "100", "continua 100");
+    let cota_depois = cota_de(&d, id_cota);
+    perto(100.0, cota_depois.medida, 1e-9);
+    assert_eq!(cota_depois, cota_de(&original, id_cota), "a cota é a mesma");
+    assert_eq!(
+        texto_do_bloco_da_cota(&d, &cota_depois),
+        "100",
+        "continua 100"
+    );
     // A linha mudou no arquivo e a cota não: só a linha difere (o texto da cota é o mesmo).
     let depois = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
     assert_ne!(antes, depois, "a linha mudou");
@@ -1757,6 +1779,49 @@ fn caso_c2_cota_nao_associada_continua_100() {
         texto_do_bloco_da_cota(&v, cota(achar(&v.modelo, "DIMENSION", 0))),
         "100"
     );
+    assert!(c.desfazer());
+    igual("C2 desfeito", c.doc(), &original);
+}
+
+// Caso C2, o outro lado (diferença registrada no rastreio): documento **sem nenhuma associação**
+// (sem DIMASSOC e nenhuma cota ligada). Ali vale a regra por posição do programa original
+// (etapa 11), e a cota que tem as duas origens nas pontas da linha acompanha a linha: mostra 120.
+// A cota só fica parada em documento associativo (teste acima) ou quando a origem dela não está
+// em ponto nenhum da linha.
+#[test]
+fn caso_c2_sem_nenhuma_associacao_vale_a_posicao() {
+    use comum::edicao::{mover_ok, pt};
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    cad2d::documento::cota_por_id_mut(&mut d, id_cota)
+        .expect("cota")
+        .soltar_de(None);
+    assert!(!d.tem_associacao);
+    let r = mover_ok(
+        &mut d,
+        id_linha,
+        cad2d::edicao::TipoAlca::Ponta,
+        1,
+        pt(120.0, 0.0),
+        "C2 sem associação",
+    );
+    assert_eq!(r.mensagem(), "1 cota ligada foi refeita.");
+    perto(120.0, cota_de(&d, id_cota).medida, 1e-9);
+    // A origem fora da linha (1 mm de folga): não acompanha, nem por posição.
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    {
+        let c = cad2d::documento::cota_por_id_mut(&mut d, id_cota).expect("cota");
+        c.soltar_de(None);
+        c.ponto14 = v3(101.0, 0.0);
+    }
+    let r = mover_ok(
+        &mut d,
+        id_linha,
+        cad2d::edicao::TipoAlca::Ponta,
+        1,
+        pt(120.0, 0.0),
+        "C2 fora da linha",
+    );
+    assert_eq!(r.mensagem(), "");
 }
 
 // Caso C3 da especificação de comportamento. Texto da cota `<> TIP.` numa medida de 25: mostra
@@ -1785,4 +1850,127 @@ fn caso_c3_texto_com_marcador_mostra_25_tip() {
     );
     assert_eq!(texto_do_bloco_da_cota(&v, cv), "25 TIP.");
     assert_eq!(texto_da_cota(&v, cv), "25 TIP.");
+}
+
+// ---------------------------------------------------------------------------------------
+// Casos C4, C5 e C7 (edição de camadas e da escala dos tipos de linha, etapa 3B)
+// ---------------------------------------------------------------------------------------
+
+use cad2d::documento::Camada;
+use cad2d::edicao::{
+    Recusa, apagar_camada, congelar_camada, definir_camada_atual, definir_escala_tipos_linha,
+    renomear_camada,
+};
+
+/// Documento com a camada 0 e a PAREDE (atual), uma linha na PAREDE.
+fn documento_com_camadas() -> Documento2D {
+    let mut d = Documento2D::novo();
+    if d.camada("0").is_none() {
+        d.camadas.push(Camada::nova("0"));
+    }
+    d.camadas.push(Camada::nova("PAREDE"));
+    d.camadas.push(Camada::nova("VAZIA"));
+    d
+}
+
+// Caso C4 da especificação de comportamento: tentar apagar ou renomear a camada 0 é recusado, e o
+// documento fica como estava. Em qualquer grafia (a comparação não diferencia maiúsculas).
+#[test]
+fn caso_c4_camada_zero_nao_se_apaga_nem_se_renomeia() {
+    let mut d = documento_com_camadas();
+    let antes = d.clone();
+    let r = apagar_camada(&mut d, "0");
+    assert!(!r.mudou, "apagar a 0 é recusado");
+    assert!(r.recusado_por(&Recusa::CamadaZero), "{:?}", r.recusa);
+    assert_eq!(d, antes, "nada mudou");
+    let r = renomear_camada(&mut d, "0", "ZERO");
+    assert!(!r.mudou, "renomear a 0 é recusado");
+    assert!(r.recusado_por(&Recusa::CamadaZero), "{:?}", r.recusa);
+    assert_eq!(d, antes, "nada mudou");
+    // Nem pelo nome com outra grafia, nem trocando outra camada para o nome 0.
+    assert!(!apagar_camada(&mut d, " 0".trim()).mudou);
+    let r = renomear_camada(&mut d, "PAREDE", "0");
+    assert!(!r.mudou, "{}", r.mensagem());
+    assert_eq!(d, antes, "nada mudou");
+    assert!(d.camada("0").is_some(), "a 0 continua");
+}
+
+// Caso C5 da especificação de comportamento: tentar congelar a camada atual é recusado (a atual
+// também não se apaga); a que não é a atual congela. Congelada não vira a atual.
+#[test]
+fn caso_c5_camada_atual_nao_se_congela() {
+    let mut d = documento_com_camadas();
+    // Sem escolher, a atual é a 0.
+    assert_eq!(d.nome_da_camada_atual(), "0");
+    let antes = d.clone();
+    let r = congelar_camada(&mut d, "0", true);
+    assert!(!r.mudou, "congelar a atual (0) é recusado");
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaAtual { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+    // Escolhe a PAREDE como atual: agora ela é a que não congela.
+    assert!(definir_camada_atual(&mut d, "PAREDE").mudou);
+    assert_eq!(d.nome_da_camada_atual(), "PAREDE");
+    let antes = d.clone();
+    let r = congelar_camada(&mut d, "parede", true);
+    assert!(
+        !r.mudou,
+        "congelar a atual (PAREDE) é recusado, em qualquer grafia"
+    );
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaAtual { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+    assert!(!d.camada("PAREDE").unwrap().congelada);
+    // A outra congela; e então ela não pode ser escolhida como atual.
+    assert!(congelar_camada(&mut d, "VAZIA", true).mudou);
+    assert!(d.camada("VAZIA").unwrap().congelada);
+    let antes = d.clone();
+    let r = definir_camada_atual(&mut d, "VAZIA");
+    assert!(
+        matches!(r.recusa, Some(Recusa::CamadaCongelada { .. })),
+        "{:?}",
+        r.recusa
+    );
+    assert_eq!(d, antes);
+}
+
+// Caso C7 da especificação de comportamento: escala global de tipo de linha 0 ou negativa é
+// recusada (e a que não é um número também). A escala boa vale.
+#[test]
+fn caso_c7_escala_de_tipo_de_linha_zero_ou_negativa_e_recusada() {
+    let mut d = Documento2D::novo();
+    let antes = d.clone();
+    for ruim in [
+        0.0,
+        -0.0,
+        -1.0,
+        -1e-12,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let r = definir_escala_tipos_linha(&mut d, ruim);
+        assert!(!r.mudou, "escala {ruim} é recusada");
+        assert!(
+            r.recusado_por(&Recusa::EscalaInvalida),
+            "{ruim}: {:?}",
+            r.recusa
+        );
+        assert_eq!(d, antes, "escala {ruim}: nada mudou");
+    }
+    let r = definir_escala_tipos_linha(&mut d, 2.5);
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(d.escala_tipos_linha, 2.5);
+    // A mesma escala não muda nada.
+    let r = definir_escala_tipos_linha(&mut d, 2.5);
+    assert!(!r.mudou);
+    // A escala volta ao DXF: $LTSCALE.
+    let v = volta(&d).documento;
+    assert_eq!(v.escala_tipos_linha, 2.5);
 }

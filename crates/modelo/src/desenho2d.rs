@@ -1390,6 +1390,26 @@ pub struct Documento2D {
     /// quando existe; o programa não o interpreta nem o altera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legado_texto: Option<String>,
+    /// A camada atual (`$CLAYER`): onde o programa põe as entidades novas, e a única que não se
+    /// congela nem se apaga. `None` = a camada `0`. Só aparece no JSON quando existe, então
+    /// documento sem ela continua igual ao do formato v3 de antes (decisão "manter v3"). O leitor
+    /// e o gravador de DXF leem e gravam o `$CLAYER` (a atual que não é a `0`, existe e não está
+    /// congelada); com isso a `0` congelada pela edição (C5) sobrevive ao arquivo. Ver o
+    /// rastreio ("Correções da revisão do PR 34", M2).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "camada_atual_sem_zero"
+    )]
+    pub camada_atual: Option<String>,
+}
+
+/// Lê a camada atual: a `0` é o padrão e se guarda como `None` (o mesmo estado com um valor só).
+fn camada_atual_sem_zero<'de, D: serde::Deserializer<'de>>(
+    leitor: D,
+) -> Result<Option<String>, D::Error> {
+    let lido = Option::<String>::deserialize(leitor)?;
+    Ok(lido.filter(|nome| !mesmo_nome(nome, "0")))
 }
 
 impl Default for Documento2D {
@@ -1412,6 +1432,7 @@ impl Default for Documento2D {
             tem_associacao: false,
             versao_lida: String::new(),
             legado_texto: None,
+            camada_atual: None,
         }
     }
 }
@@ -1420,6 +1441,11 @@ impl Documento2D {
     /// Documento novo (o mesmo que [`Default`]).
     pub fn novo() -> Self {
         Self::default()
+    }
+
+    /// O nome da camada atual: [`Documento2D::camada_atual`], ou `0` se não foi escolhida.
+    pub fn nome_da_camada_atual(&self) -> &str {
+        self.camada_atual.as_deref().unwrap_or("0")
     }
 
     /// A camada com o nome (sem diferença de maiúsculas).

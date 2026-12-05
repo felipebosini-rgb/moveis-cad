@@ -291,7 +291,9 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         caminho => {
             let bytes = std::fs::read(caminho)
                 .map_err(|e| format!("Não foi possível ler {caminho}: {e}"))?;
-            Ceu::Hdr(Arc::new(ler_hdr(&bytes).map_err(|e| format!("{caminho}: {e}"))?))
+            Ceu::Hdr(Arc::new(
+                ler_hdr(&bytes).map_err(|e| format!("{caminho}: {e}"))?,
+            ))
         }
     };
     let cena = Arc::new(cozinha_de_teste());
@@ -456,7 +458,10 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
 
     // Referência: o modo Maquete (o mais leve dos modos de sólido) no mesmo quadro.
     linha!(saida, "");
-    linha!(saida, "== Referência: modo Maquete, mesma cena e tamanho ==");
+    linha!(
+        saida,
+        "== Referência: modo Maquete, mesma cena e tamanho =="
+    );
     let maquete = |r: &mut Renderizador| -> f64 {
         let t = Instant::now();
         r.desenhar(
@@ -572,9 +577,8 @@ fn main() {
         }
     }));
     let mut saida = Saida::default();
-    let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executar(&mut saida, &args)
-    }));
+    let resultado =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executar(&mut saida, &args)));
     let mut falhou = false;
     match resultado {
         Ok(Ok(_)) => {}

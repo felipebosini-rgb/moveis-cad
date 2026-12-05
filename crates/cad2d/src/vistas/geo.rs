@@ -1,0 +1,498 @@
+//! Geometria 2D de apoio das vistas: vetores, grade de busca e contorno da união de polígonos
+//! convexos. Tudo em `f64`, em milímetros, sem alocar nada que dependa de ordem de tabela
+//! hash (a saída é determinística).
+
+use std::collections::HashMap;
+
+/// Tolerância geométrica das vistas, em mm (1 µm, a mesma do `modelo`).
+pub(crate) const TOL: f64 = modelo::TOLERANCIA_POLIGONO;
+
+pub(crate) type P = (f64, f64);
+
+pub(crate) fn sub(a: P, b: P) -> P {
+    (a.0 - b.0, a.1 - b.1)
+}
+
+pub(crate) fn soma(a: P, b: P) -> P {
+    (a.0 + b.0, a.1 + b.1)
+}
+
+pub(crate) fn mul(a: P, k: f64) -> P {
+    (a.0 * k, a.1 * k)
+}
+
+pub(crate) fn dot(a: P, b: P) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+/// Produto vetorial (componente z).
+pub(crate) fn cruz(a: P, b: P) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+pub(crate) fn norma(a: P) -> f64 {
+    a.0.hypot(a.1)
+}
+
+pub(crate) fn dist(a: P, b: P) -> f64 {
+    norma(sub(a, b))
+}
+
+pub(crate) fn finito(p: P) -> bool {
+    p.0.is_finite() && p.1.is_finite()
+}
+
+/// Área com sinal (positiva no sentido anti-horário).
+pub(crate) fn area_com_sinal(pts: &[P]) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let o = pts[0];
+    (0..n)
+        .map(|i| {
+            let (p, q) = (sub(pts[i], o), sub(pts[(i + 1) % n], o));
+            cruz(p, q)
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+pub(crate) fn caixa_dos_pontos(pts: &[P]) -> [f64; 4] {
+    let mut c = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for p in pts {
+        c[0] = c[0].min(p.0);
+        c[1] = c[1].min(p.1);
+        c[2] = c[2].max(p.0);
+        c[3] = c[3].max(p.1);
+    }
+    c
+}
+
+pub(crate) fn caixas_se_tocam(a: &[f64; 4], b: &[f64; 4], folga: f64) -> bool {
+    a[0] <= b[2] + folga && b[0] <= a[2] + folga && a[1] <= b[3] + folga && b[1] <= a[3] + folga
+}
+
+/// Distância de `p` ao segmento `a`-`b` e o parâmetro (0 a 1) do pé da perpendicular.
+pub(crate) fn ponto_a_segmento(p: P, a: P, b: P) -> (f64, f64) {
+    let ab = sub(b, a);
+    let l2 = dot(ab, ab);
+    let t = if l2 <= 0.0 {
+        0.0
+    } else {
+        (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0)
+    };
+    (dist(p, soma(a, mul(ab, t))), t)
+}
+
+// ---------------------------------------------------------------------------------------
+// Grade de busca por caixa
+// ---------------------------------------------------------------------------------------
+
+/// Máximo de células que uma caixa ocupa na grade; acima disso o item vai para a lista dos
+/// "grandes" (comparados com todos), para uma parede de 1 000 km não gerar milhões de células.
+const CELULAS_POR_ITEM: i64 = 64;
+
+/// Grade uniforme de caixas: `candidatos` devolve, em ordem crescente e sem repetição, os itens
+/// cuja caixa pode tocar a pedida (um item pode vir a mais, nunca a menos).
+pub(crate) struct Grade {
+    celula: f64,
+    mapa: HashMap<(i64, i64), Vec<u32>>,
+    grandes: Vec<u32>,
+    total: u32,
+}
+
+impl Grade {
+    pub(crate) fn nova(caixas: &[[f64; 4]], celula: f64) -> Self {
+        let mut g = Grade {
+            celula: celula.max(1.0),
+            mapa: HashMap::new(),
+            grandes: Vec::new(),
+            total: u32::try_from(caixas.len()).unwrap_or(u32::MAX),
+        };
+        for (i, c) in caixas.iter().enumerate() {
+            let i = i as u32;
+            match g.celulas(c) {
+                Some(((x0, y0), (x1, y1))) => {
+                    for x in x0..=x1 {
+                        for y in y0..=y1 {
+                            g.mapa.entry((x, y)).or_default().push(i);
+                        }
+                    }
+                }
+                None => g.grandes.push(i),
+            }
+        }
+        g
+    }
+
+    /// A faixa de células da caixa, ou `None` se são células demais (ou a caixa não é finita).
+    fn celulas(&self, c: &[f64; 4]) -> Option<((i64, i64), (i64, i64))> {
+        if !c.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let f = |v: f64| (v / self.celula).floor();
+        let (x0, y0, x1, y1) = (f(c[0]), f(c[1]), f(c[2]), f(c[3]));
+        if (x1 - x0 + 1.0) * (y1 - y0 + 1.0) > CELULAS_POR_ITEM as f64 {
+            return None;
+        }
+        Some(((x0 as i64, y0 as i64), (x1 as i64, y1 as i64)))
+    }
+
+    pub(crate) fn candidatos(&self, caixa: &[f64; 4], folga: f64, saida: &mut Vec<u32>) {
+        saida.clear();
+        let c = [
+            caixa[0] - folga,
+            caixa[1] - folga,
+            caixa[2] + folga,
+            caixa[3] + folga,
+        ];
+        match self.celulas(&c) {
+            Some(((x0, y0), (x1, y1))) => {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        if let Some(v) = self.mapa.get(&(x, y)) {
+                            saida.extend_from_slice(v);
+                        }
+                    }
+                }
+                saida.extend_from_slice(&self.grandes);
+            }
+            None => saida.extend(0..self.total),
+        }
+        saida.sort_unstable();
+        saida.dedup();
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Contorno da união de polígonos convexos
+// ---------------------------------------------------------------------------------------
+
+/// Polígono convexo no sentido anti-horário.
+#[derive(Clone, Debug)]
+pub(crate) struct Poligono {
+    pub pts: Vec<P>,
+    pub caixa: [f64; 4],
+}
+
+impl Poligono {
+    /// Põe no sentido anti-horário; `None` se tem menos de 3 vértices distintos ou área nula.
+    pub(crate) fn novo(mut pts: Vec<P>) -> Option<Self> {
+        let mut limpo: Vec<P> = Vec::with_capacity(pts.len());
+        for p in pts.drain(..) {
+            if !finito(p) {
+                return None;
+            }
+            if limpo.last().is_none_or(|&q| dist(p, q) > TOL) {
+                limpo.push(p);
+            }
+        }
+        while limpo.len() > 1 && dist(limpo[0], limpo[limpo.len() - 1]) <= TOL {
+            limpo.pop();
+        }
+        if limpo.len() < 3 {
+            return None;
+        }
+        let a = area_com_sinal(&limpo);
+        if a.is_nan() || a.abs() <= TOL * TOL {
+            return None;
+        }
+        if a < 0.0 {
+            limpo.reverse();
+        }
+        let caixa = caixa_dos_pontos(&limpo);
+        Some(Poligono { pts: limpo, caixa })
+    }
+
+    fn aresta(&self, k: usize) -> (P, P) {
+        (self.pts[k], self.pts[(k + 1) % self.pts.len()])
+    }
+
+    /// Normal para fora da aresta `k` (unitária).
+    fn normal_de(&self, k: usize) -> P {
+        let (a, b) = self.aresta(k);
+        let d = sub(b, a);
+        let l = norma(d);
+        (d.1 / l, -d.0 / l)
+    }
+
+    /// Distância com sinal ao polígono convexo: negativa dentro, positiva fora; junto com a
+    /// aresta mais próxima da fronteira.
+    fn distancia_com_sinal(&self, p: P) -> (f64, usize) {
+        let mut melhor = (f64::NEG_INFINITY, 0usize);
+        for k in 0..self.pts.len() {
+            let (a, _) = self.aresta(k);
+            let d = dot(sub(p, a), self.normal_de(k));
+            if d > melhor.0 {
+                melhor = (d, k);
+            }
+        }
+        melhor
+    }
+}
+
+/// Um pedaço do contorno: parte de uma aresta de um polígono que não fica dentro de outro.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pedaco {
+    pub a: P,
+    pub b: P,
+    /// Índice do polígono dono.
+    pub poligono: usize,
+    /// Índice da aresta no polígono.
+    pub aresta: usize,
+    /// Índice do pedaço dentro da aresta.
+    pub parte: usize,
+}
+
+/// Interseção própria de dois segmentos: o parâmetro `t` em `a`-`b` (estritamente dentro).
+fn cruzamento(a: P, b: P, c: P, d: P) -> Option<f64> {
+    let (r, s) = (sub(b, a), sub(d, c));
+    let den = cruz(r, s);
+    let (lr, ls) = (norma(r), norma(s));
+    if den.abs() <= 1e-9 * lr * ls {
+        return None;
+    }
+    let ac = sub(c, a);
+    let t = cruz(ac, s) / den;
+    let u = cruz(ac, r) / den;
+    let (et, eu) = (TOL / lr, TOL / ls);
+    (t > et && t < 1.0 - et && u > -eu && u < 1.0 + eu).then_some(t)
+}
+
+/// O contorno da união dos polígonos: cada aresta é cortada nos pontos onde outro polígono a
+/// toca ou cruza, e ficam os pedaços que não estão dentro de outro polígono. Pedaço sobre uma
+/// aresta de outro polígono: com sentidos opostos (as duas paredes se encostam de frente) é
+/// interno e some; com o mesmo sentido (sobreposição) fica o do polígono de menor índice.
+///
+/// `trabalho` é o orçamento de comparações aresta x aresta: ao acabar, o resto das arestas sai
+/// inteiro (sem cortar) e o retorno diz `false`. Determinístico.
+pub(crate) fn contorno_da_uniao(
+    polis: &[Poligono],
+    trabalho: &mut u64,
+    celula: f64,
+) -> (Vec<Pedaco>, bool) {
+    let caixas: Vec<[f64; 4]> = polis.iter().map(|p| p.caixa).collect();
+    let grade = Grade::nova(&caixas, celula);
+    let mut saida = Vec::new();
+    let mut completo = true;
+    let mut vizinhos: Vec<u32> = Vec::new();
+    let mut cortes: Vec<f64> = Vec::new();
+    for (i, pol) in polis.iter().enumerate() {
+        grade.candidatos(&pol.caixa, TOL, &mut vizinhos);
+        vizinhos.retain(|&j| j as usize != i);
+        let custo = (vizinhos
+            .iter()
+            .map(|&j| polis[j as usize].pts.len() as u64)
+            .sum::<u64>()
+            + 1)
+            * pol.pts.len() as u64;
+        let sem_orcamento = *trabalho < custo;
+        if sem_orcamento {
+            completo = false;
+        } else {
+            *trabalho -= custo;
+        }
+        for k in 0..pol.pts.len() {
+            let (a, b) = pol.aresta(k);
+            let comp = dist(a, b);
+            if sem_orcamento {
+                saida.push(Pedaco {
+                    a,
+                    b,
+                    poligono: i,
+                    aresta: k,
+                    parte: 0,
+                });
+                continue;
+            }
+            let dir = mul(sub(b, a), 1.0 / comp);
+            cortes.clear();
+            cortes.extend([0.0, 1.0]);
+            for &j in &vizinhos {
+                let outro = &polis[j as usize];
+                if !caixas_se_tocam(&pol.caixa, &outro.caixa, TOL) {
+                    continue;
+                }
+                for m in 0..outro.pts.len() {
+                    let (c, d) = outro.aresta(m);
+                    if let Some(t) = cruzamento(a, b, c, d) {
+                        cortes.push(t);
+                    }
+                    // Vértice do outro sobre esta aresta.
+                    let (dc, tc) = ponto_a_segmento(c, a, b);
+                    if dc <= TOL && tc * comp > TOL && (1.0 - tc) * comp > TOL {
+                        cortes.push(tc);
+                    }
+                }
+            }
+            cortes.sort_by(f64::total_cmp);
+            let mut anterior = cortes[0];
+            let mut parte = 0usize;
+            let mut pedacos: Vec<(f64, f64)> = Vec::new();
+            for &t in &cortes[1..] {
+                if (t - anterior) * comp > TOL {
+                    pedacos.push((anterior, t));
+                    anterior = t;
+                } else if t >= 1.0 {
+                    // Fecha o último pedaço no fim da aresta.
+                    if let Some(u) = pedacos.last_mut() {
+                        u.1 = 1.0;
+                    }
+                }
+            }
+            for (t0, t1) in pedacos {
+                let (pa, pb) = (soma(a, mul(dir, t0 * comp)), soma(a, mul(dir, t1 * comp)));
+                let meio = mul(soma(pa, pb), 0.5);
+                let mut fica = true;
+                for &j in &vizinhos {
+                    let outro = &polis[j as usize];
+                    if !caixas_se_tocam(&pol.caixa, &outro.caixa, TOL) {
+                        continue;
+                    }
+                    let (d, m) = outro.distancia_com_sinal(meio);
+                    if d < -TOL {
+                        fica = false;
+                        break;
+                    }
+                    if d <= TOL {
+                        // Na fronteira do outro: só conta se for a mesma reta (aresta paralela).
+                        let (c, e) = outro.aresta(m);
+                        let paralela = cruz(dir, sub(e, c)).abs() <= 1e-6 * dist(c, e);
+                        if paralela {
+                            let oposta = dot(dir, sub(e, c)) < 0.0;
+                            if oposta || (j as usize) < i {
+                                fica = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if fica {
+                    saida.push(Pedaco {
+                        a: pa,
+                        b: pb,
+                        poligono: i,
+                        aresta: k,
+                        parte,
+                    });
+                    parte += 1;
+                }
+            }
+        }
+    }
+    (saida, completo)
+}
+
+/// A parte do segmento `a`-`b` que fica dentro do polígono convexo (anti-horário), como
+/// intervalo `(t0, t1)` do parâmetro 0 a 1 (Cyrus-Beck). `None` se não entra, ou se toca só num
+/// ponto.
+pub(crate) fn intervalo_no_poligono(a: P, b: P, pol: &Poligono) -> Option<(f64, f64)> {
+    let d = sub(b, a);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for k in 0..pol.pts.len() {
+        let (c, _) = pol.aresta(k);
+        let n = pol.normal_de(k);
+        let num = dot(sub(c, a), n); // dentro: dot(p - c, n) <= 0  <=>  t*dn <= num
+        let den = dot(d, n);
+        if den.abs() <= 1e-12 {
+            if num < -TOL {
+                return None;
+            }
+            continue;
+        }
+        let t = num / den;
+        if den > 0.0 {
+            t1 = t1.min(t);
+        } else {
+            t0 = t0.max(t);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    let comp = norma(d);
+    ((t1 - t0) * comp > TOL).then_some((t0, t1))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn quadrado(x: f64, y: f64, l: f64) -> Poligono {
+        Poligono::novo(vec![(x, y), (x + l, y), (x + l, y + l), (x, y + l)]).unwrap()
+    }
+
+    #[test]
+    fn poligono_horario_vira_anti_horario_e_degenerado_some() {
+        let p = Poligono::novo(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]).unwrap();
+        assert!(area_com_sinal(&p.pts) > 0.0);
+        assert!(Poligono::novo(vec![(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)]).is_none());
+        assert!(Poligono::novo(vec![(0.0, 0.0), (f64::NAN, 0.0), (2.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn uniao_de_dois_quadrados_lado_a_lado_some_com_a_aresta_comum() {
+        let polis = [quadrado(0.0, 0.0, 10.0), quadrado(10.0, 0.0, 10.0)];
+        let (ped, ok) = contorno_da_uniao(&polis, &mut { u64::MAX }, 100.0);
+        assert!(ok);
+        let total: f64 = ped.iter().map(|p| dist(p.a, p.b)).sum();
+        // Perímetro do retângulo 20 x 10 = 60 (a aresta comum de 10 sai dos dois).
+        assert!((total - 60.0).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn uniao_com_sobreposicao_corta_o_que_fica_dentro() {
+        let polis = [quadrado(0.0, 0.0, 10.0), quadrado(5.0, 5.0, 10.0)];
+        let (ped, _) = contorno_da_uniao(&polis, &mut { u64::MAX }, 100.0);
+        let total: f64 = ped.iter().map(|p| dist(p.a, p.b)).sum();
+        // Dois quadrados de 10 se sobrepõem em 5x5: perímetro da união = 40 + 40 - 20 = 60.
+        assert!((total - 60.0).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn aresta_igual_de_mesmo_sentido_sai_uma_vez() {
+        let polis = [quadrado(0.0, 0.0, 10.0), quadrado(0.0, 0.0, 10.0)];
+        let (ped, _) = contorno_da_uniao(&polis, &mut { u64::MAX }, 100.0);
+        let total: f64 = ped.iter().map(|p| dist(p.a, p.b)).sum();
+        assert!((total - 40.0).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn sem_orcamento_as_arestas_saem_inteiras() {
+        let polis = [quadrado(0.0, 0.0, 10.0), quadrado(10.0, 0.0, 10.0)];
+        let (ped, ok) = contorno_da_uniao(&polis, &mut 0, 100.0);
+        assert!(!ok);
+        assert_eq!(ped.len(), 8);
+    }
+
+    #[test]
+    fn intervalo_do_segmento_no_poligono() {
+        let q = quadrado(0.0, 0.0, 10.0);
+        let (t0, t1) = intervalo_no_poligono((-5.0, 5.0), (15.0, 5.0), &q).unwrap();
+        assert!((t0 - 0.25).abs() < 1e-12 && (t1 - 0.75).abs() < 1e-12);
+        assert!(intervalo_no_poligono((-5.0, 20.0), (15.0, 20.0), &q).is_none());
+        // Segmento que só encosta num canto.
+        assert!(intervalo_no_poligono((10.0, 10.0), (20.0, 20.0), &q).is_none());
+    }
+
+    #[test]
+    fn grade_acha_vizinhos_e_nao_perde_item_grande() {
+        let caixas = [
+            [0.0, 0.0, 10.0, 10.0],
+            [5000.0, 5000.0, 5010.0, 5010.0],
+            [-1e9, -1e9, 1e9, 1e9],
+        ];
+        let g = Grade::nova(&caixas, 1000.0);
+        let mut v = Vec::new();
+        g.candidatos(&[1.0, 1.0, 2.0, 2.0], 0.0, &mut v);
+        assert_eq!(v, vec![0, 2]);
+        g.candidatos(&[5005.0, 5005.0, 5006.0, 5006.0], 0.0, &mut v);
+        assert_eq!(v, vec![1, 2]);
+    }
+}

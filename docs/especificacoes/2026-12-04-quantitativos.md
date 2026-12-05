@@ -6,8 +6,8 @@ de quantitativos** (JSON versionado), no mesmo espírito do perfil de fabricaç�
 perfis de fábrica são pontos de partida que a empresa duplica e ajusta.
 
 Pacote novo `crates/quantitativos` (depende só de `modelo`, `serde`, `serde_json`, `sha2` e `zip`, todos já no
-espaço de trabalho). **Não muda o modelo nem o formato `.axarq`** (continua na versão 2; o CAD 2D sobe para a 3 sem
-conflito com este pacote).
+espaço de trabalho). **Não muda o modelo nem o formato `.axarq`** (só lê o projeto; o `resumo.txt` registra a versão do
+formato em uso, hoje a 3, do CAD 2D).
 
 Plano aprovado: "Axiordos Arq para arquitetos: plano" (Modo Arquitetura, etapa 3). Objetos usados:
 [objetos de construção](2026-12-04-objetos-de-construcao.md).

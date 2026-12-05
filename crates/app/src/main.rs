@@ -10,6 +10,8 @@
 
 mod arquivo_ui;
 mod configuracao_disco;
+#[allow(dead_code)] // até a tela de exportação ligar estas funções (sem uso ainda)
+mod exportacao_ui;
 mod formato;
 mod projeto_aberto;
 

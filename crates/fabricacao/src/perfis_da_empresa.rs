@@ -1,0 +1,648 @@
+//! Catálogo de perfis de saída: os de fábrica (somente leitura) e os da empresa (editáveis),
+//! guardados em disco um JSON por perfil. Lógica pura: o app só diz em que pasta.
+//!
+//! # Regras
+//!
+//! - O nome do perfil é único no catálogo inteiro, sem distinguir maiúsculas de minúsculas nem
+//!   espaços nas pontas (o nome vira nome de arquivo, e o Windows não os distingue).
+//! - Perfil de fábrica nunca é sobrescrito nem removido: para mudar um, [`CatalogoDePerfis::duplicar`].
+//! - [`CatalogoDePerfis::salvar`] valida o perfil antes ([`Perfil::validar`]).
+//! - Ordem determinística: fábrica (na ordem de [`perfis_de_fabrica`]), depois os da empresa por
+//!   nome (sem distinguir maiúsculas), desempate pelo nome exato.
+//! - [`CatalogoDePerfis::carregar_de`] nunca falha: arquivo ilegível, JSON quebrado, perfil
+//!   inválido ou nome repetido é ignorado e vai para [`CatalogoDePerfis::problemas`].
+//! - [`CatalogoDePerfis::gravar_em`] escreve cada perfil num temporário (`.tmp`) e renomeia, então
+//!   um corte de energia não deixa JSON pela metade. Só apaga arquivos de perfis que o próprio
+//!   catálogo conhecia e que saíram dele (removidos ou renomeados); nunca arquivos com problema.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use crate::exportar::sanear_nome;
+use crate::perfil::{ErroPerfil, Perfil, perfis_de_fabrica};
+
+/// Arquivo da pasta de perfis que o catálogo não aceitou.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemaDePerfil {
+    /// Nome do arquivo (sem a pasta).
+    pub arquivo: String,
+    pub mensagem: String,
+}
+
+/// Por que uma operação do catálogo não foi feita.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroCatalogo {
+    NomeVazio,
+    /// Já existe um perfil com esse nome (de fábrica ou da empresa).
+    NomeJaExiste(String),
+    /// O perfil é de fábrica: não pode ser sobrescrito nem removido.
+    DeFabrica(String),
+    /// Não há perfil com esse nome.
+    Inexistente(String),
+    /// O perfil não passa em [`Perfil::validar`].
+    Invalido(Vec<ErroPerfil>),
+    /// Falha ao gravar em disco.
+    Disco(String),
+}
+
+impl fmt::Display for ErroCatalogo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroCatalogo::NomeVazio => write!(f, "o perfil precisa de um nome"),
+            ErroCatalogo::NomeJaExiste(n) => write!(f, "já existe um perfil chamado \"{n}\""),
+            ErroCatalogo::DeFabrica(n) => write!(
+                f,
+                "\"{n}\" é um perfil de fábrica e não pode ser alterado: duplique-o e edite a cópia"
+            ),
+            ErroCatalogo::Inexistente(n) => write!(f, "não existe o perfil \"{n}\""),
+            ErroCatalogo::Invalido(e) => write!(f, "perfil inválido ({} problema(s))", e.len()),
+            ErroCatalogo::Disco(m) => write!(f, "não foi possível gravar os perfis: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroCatalogo {}
+
+/// Perfis de fábrica (somente leitura) e perfis da empresa (editáveis).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogoDePerfis {
+    fabrica: Vec<Perfil>,
+    empresa: Vec<Perfil>,
+    problemas: Vec<ProblemaDePerfil>,
+    /// Arquivo de cada perfil da empresa que existe (ou existiu) em disco, pela chave do nome.
+    arquivos: BTreeMap<String, String>,
+}
+
+impl Default for CatalogoDePerfis {
+    fn default() -> Self {
+        Self::novo()
+    }
+}
+
+/// Chave de comparação do nome: sem espaços nas pontas e sem distinguir maiúsculas.
+fn chave(nome: &str) -> String {
+    nome.trim().to_lowercase()
+}
+
+fn eh_json(nome: &str) -> bool {
+    nome.to_lowercase().ends_with(".json")
+}
+
+impl CatalogoDePerfis {
+    /// Só os perfis de fábrica.
+    pub fn novo() -> Self {
+        CatalogoDePerfis {
+            fabrica: perfis_de_fabrica(),
+            empresa: Vec::new(),
+            problemas: Vec::new(),
+            arquivos: BTreeMap::new(),
+        }
+    }
+
+    pub fn fabrica(&self) -> &[Perfil] {
+        &self.fabrica
+    }
+
+    /// Os da empresa, em ordem de nome.
+    pub fn empresa(&self) -> &[Perfil] {
+        &self.empresa
+    }
+
+    /// Arquivos que `carregar_de` ignorou, em ordem de nome de arquivo.
+    pub fn problemas(&self) -> &[ProblemaDePerfil] {
+        &self.problemas
+    }
+
+    /// Todos, na ordem do catálogo: fábrica e depois empresa.
+    pub fn todos(&self) -> Vec<&Perfil> {
+        self.fabrica.iter().chain(self.empresa.iter()).collect()
+    }
+
+    pub fn nomes(&self) -> Vec<String> {
+        self.todos()
+            .into_iter()
+            .map(|p| p.identificacao.nome.clone())
+            .collect()
+    }
+
+    /// Procura pelo nome (sem distinguir maiúsculas nem espaços nas pontas).
+    pub fn buscar(&self, nome: &str) -> Option<&Perfil> {
+        let k = chave(nome);
+        self.todos()
+            .into_iter()
+            .find(|p| chave(&p.identificacao.nome) == k)
+    }
+
+    pub fn e_de_fabrica(&self, nome: &str) -> bool {
+        let k = chave(nome);
+        self.fabrica
+            .iter()
+            .any(|p| chave(&p.identificacao.nome) == k)
+    }
+
+    fn ordenar(&mut self) {
+        self.empresa.sort_by(|a, b| {
+            (chave(&a.identificacao.nome), &a.identificacao.nome)
+                .cmp(&(chave(&b.identificacao.nome), &b.identificacao.nome))
+        });
+    }
+
+    fn indice_da_empresa(&self, nome: &str) -> Option<usize> {
+        let k = chave(nome);
+        self.empresa
+            .iter()
+            .position(|p| chave(&p.identificacao.nome) == k)
+    }
+
+    /// Copia o perfil `nome_origem` (de fábrica ou da empresa) com outro nome, na empresa. A cópia
+    /// ainda não está em disco: chame [`gravar_em`](Self::gravar_em).
+    pub fn duplicar(&mut self, nome_origem: &str, nome_novo: &str) -> Result<Perfil, ErroCatalogo> {
+        let mut copia = self
+            .buscar(nome_origem)
+            .cloned()
+            .ok_or_else(|| ErroCatalogo::Inexistente(nome_origem.to_owned()))?;
+        copia.identificacao.nome = nome_novo.to_owned();
+        self.salvar_novo(copia)
+    }
+
+    fn conferir(perfil: &Perfil) -> Result<String, ErroCatalogo> {
+        let nome = perfil.identificacao.nome.trim().to_owned();
+        if nome.is_empty() {
+            return Err(ErroCatalogo::NomeVazio);
+        }
+        let erros = perfil.validar();
+        if !erros.is_empty() {
+            return Err(ErroCatalogo::Invalido(erros));
+        }
+        Ok(nome)
+    }
+
+    /// Só inclui perfil novo: o nome não pode existir.
+    fn salvar_novo(&mut self, mut perfil: Perfil) -> Result<Perfil, ErroCatalogo> {
+        let nome = Self::conferir(&perfil)?;
+        if self.buscar(&nome).is_some() {
+            return Err(ErroCatalogo::NomeJaExiste(nome));
+        }
+        perfil.identificacao.nome = nome;
+        self.empresa.push(perfil.clone());
+        self.ordenar();
+        Ok(perfil)
+    }
+
+    /// Grava o perfil na empresa: cria, ou substitui o da empresa que tem o mesmo nome. Perfil
+    /// de fábrica não pode ser sobrescrito. Valida antes. Devolve o perfil como ficou (nome sem
+    /// espaços nas pontas).
+    pub fn salvar(&mut self, perfil: Perfil) -> Result<Perfil, ErroCatalogo> {
+        let nome = Self::conferir(&perfil)?;
+        if self.e_de_fabrica(&nome) {
+            return Err(ErroCatalogo::DeFabrica(nome));
+        }
+        match self.indice_da_empresa(&nome) {
+            Some(i) => {
+                let mut perfil = perfil;
+                perfil.identificacao.nome = nome;
+                self.empresa[i] = perfil.clone();
+                self.ordenar();
+                Ok(perfil)
+            }
+            None => self.salvar_novo(perfil),
+        }
+    }
+
+    /// Como [`salvar`](Self::salvar), mas para quem editou o perfil `nome_anterior` e pode ter
+    /// mudado o nome: o perfil antigo sai e o novo entra. Se o nome novo já é de outro perfil,
+    /// nada muda.
+    pub fn substituir(
+        &mut self,
+        nome_anterior: &str,
+        perfil: Perfil,
+    ) -> Result<Perfil, ErroCatalogo> {
+        if self.e_de_fabrica(nome_anterior) {
+            return Err(ErroCatalogo::DeFabrica(nome_anterior.to_owned()));
+        }
+        let Some(antigo) = self.indice_da_empresa(nome_anterior) else {
+            return Err(ErroCatalogo::Inexistente(nome_anterior.to_owned()));
+        };
+        let nome = Self::conferir(&perfil)?;
+        if chave(&nome) != chave(nome_anterior) && self.buscar(&nome).is_some() {
+            return Err(ErroCatalogo::NomeJaExiste(nome));
+        }
+        let mut perfil = perfil;
+        perfil.identificacao.nome = nome;
+        self.empresa[antigo] = perfil.clone();
+        self.ordenar();
+        Ok(perfil)
+    }
+
+    /// Tira um perfil da empresa (o arquivo some em [`gravar_em`](Self::gravar_em)).
+    pub fn remover(&mut self, nome: &str) -> Result<(), ErroCatalogo> {
+        if self.e_de_fabrica(nome) {
+            return Err(ErroCatalogo::DeFabrica(nome.to_owned()));
+        }
+        match self.indice_da_empresa(nome) {
+            Some(i) => {
+                self.empresa.remove(i);
+                Ok(())
+            }
+            None => Err(ErroCatalogo::Inexistente(nome.to_owned())),
+        }
+    }
+
+    /// Lê os perfis da empresa da pasta (um `.json` por perfil). Pasta inexistente = catálogo só
+    /// com os de fábrica. Nunca falha: o que não presta vai para [`problemas`](Self::problemas).
+    pub fn carregar_de(pasta: &Path) -> Self {
+        let mut c = Self::novo();
+        let entradas = match fs::read_dir(pasta) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return c,
+            Err(e) => {
+                c.problemas.push(ProblemaDePerfil {
+                    arquivo: pasta.display().to_string(),
+                    mensagem: format!("não foi possível ler a pasta de perfis: {e}"),
+                });
+                return c;
+            }
+        };
+        let mut nomes: Vec<String> = entradas
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| eh_json(n))
+            .collect();
+        nomes.sort();
+        for arquivo in nomes {
+            match Self::ler_perfil(&pasta.join(&arquivo)) {
+                Ok(perfil) => {
+                    let k = chave(&perfil.identificacao.nome);
+                    if c.buscar(&perfil.identificacao.nome).is_some() {
+                        c.problemas.push(ProblemaDePerfil {
+                            arquivo,
+                            mensagem: format!(
+                                "já existe um perfil chamado \"{}\"",
+                                perfil.identificacao.nome
+                            ),
+                        });
+                    } else {
+                        c.arquivos.insert(k, arquivo);
+                        c.empresa.push(perfil);
+                    }
+                }
+                Err(mensagem) => c.problemas.push(ProblemaDePerfil { arquivo, mensagem }),
+            }
+        }
+        c.ordenar();
+        c
+    }
+
+    fn ler_perfil(caminho: &Path) -> Result<Perfil, String> {
+        let texto =
+            fs::read_to_string(caminho).map_err(|e| format!("não foi possível ler: {e}"))?;
+        let mut perfil: Perfil =
+            serde_json::from_str(&texto).map_err(|e| format!("JSON inválido: {e}"))?;
+        let nome = perfil.identificacao.nome.trim().to_owned();
+        if nome.is_empty() {
+            return Err("o perfil não tem nome".to_owned());
+        }
+        perfil.identificacao.nome = nome;
+        let erros = perfil.validar();
+        if let Some(primeiro) = erros.first() {
+            return Err(format!(
+                "perfil inválido ({} problema(s)); primeiro: {primeiro}",
+                erros.len()
+            ));
+        }
+        Ok(perfil)
+    }
+
+    /// Grava os perfis da empresa na pasta, um `<nome saneado>.json` cada, de forma atômica por
+    /// arquivo (temporário + renomear). Apaga os arquivos de perfis que saíram do catálogo
+    /// (removidos ou renomeados). Nome de arquivo repetido ou igual ao de um arquivo com
+    /// problema ganha `-2`, `-3`...
+    pub fn gravar_em(&mut self, pasta: &Path) -> Result<(), ErroCatalogo> {
+        let disco = |e: io::Error| ErroCatalogo::Disco(e.to_string());
+        fs::create_dir_all(pasta).map_err(disco)?;
+        let mut usados: BTreeSet<String> = self
+            .problemas
+            .iter()
+            .map(|p| p.arquivo.to_lowercase())
+            .collect();
+        let mut novos: BTreeMap<String, String> = BTreeMap::new();
+        for perfil in &self.empresa {
+            let base = sanear_nome(&perfil.identificacao.nome);
+            let mut n = 1u32;
+            let arquivo = loop {
+                let candidato = if n == 1 {
+                    format!("{base}.json")
+                } else {
+                    format!("{base}-{n}.json")
+                };
+                if usados.insert(candidato.to_lowercase()) {
+                    break candidato;
+                }
+                n += 1;
+            };
+            let temporario = pasta.join(format!("{arquivo}.tmp"));
+            let escrever = || -> io::Result<()> {
+                fs::write(&temporario, perfil.para_json())?;
+                fs::rename(&temporario, pasta.join(&arquivo))
+            };
+            if let Err(e) = escrever() {
+                let _ = fs::remove_file(&temporario);
+                return Err(disco(e));
+            }
+            novos.insert(chave(&perfil.identificacao.nome), arquivo);
+        }
+        let mantidos: BTreeSet<String> = novos.values().map(|a| a.to_lowercase()).collect();
+        for antigo in self.arquivos.values() {
+            if !mantidos.contains(&antigo.to_lowercase()) {
+                match fs::remove_file(pasta.join(antigo)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(disco(e)),
+                }
+            }
+        }
+        self.arquivos = novos;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn pasta_de_teste(nome: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("axiordos-perfis-{}-{nome}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    fn nome_de_fabrica() -> String {
+        perfis_de_fabrica()[0].identificacao.nome.clone()
+    }
+
+    #[test]
+    fn comeca_so_com_os_de_fabrica() {
+        let c = CatalogoDePerfis::novo();
+        assert_eq!(c.fabrica().len(), 3);
+        assert!(c.empresa().is_empty());
+        assert_eq!(c.nomes()[0], nome_de_fabrica());
+        assert!(c.e_de_fabrica(&nome_de_fabrica().to_uppercase()));
+    }
+
+    #[test]
+    fn duplicar_cria_copia_na_empresa() {
+        let mut c = CatalogoDePerfis::novo();
+        let copia = c
+            .duplicar(&nome_de_fabrica(), "  Meu fornecedor ")
+            .expect("duplica");
+        assert_eq!(copia.identificacao.nome, "Meu fornecedor");
+        assert_eq!(c.empresa().len(), 1);
+        assert!(!c.e_de_fabrica("Meu fornecedor"));
+        // A cópia é igual ao original, fora o nome.
+        let mut igual = c.fabrica()[0].clone();
+        igual.identificacao.nome = "Meu fornecedor".into();
+        assert_eq!(c.empresa()[0], igual);
+        // Nome repetido (também sem distinguir maiúsculas), vazio e origem inexistente.
+        assert_eq!(
+            c.duplicar(&nome_de_fabrica(), "meu FORNECEDOR"),
+            Err(ErroCatalogo::NomeJaExiste("meu FORNECEDOR".into()))
+        );
+        assert!(matches!(
+            c.duplicar(&nome_de_fabrica(), &nome_de_fabrica()),
+            Err(ErroCatalogo::NomeJaExiste(_))
+        ));
+        assert_eq!(
+            c.duplicar(&nome_de_fabrica(), "   "),
+            Err(ErroCatalogo::NomeVazio)
+        );
+        assert!(matches!(
+            c.duplicar("não existe", "X"),
+            Err(ErroCatalogo::Inexistente(_))
+        ));
+        // Dá para duplicar um da empresa.
+        c.duplicar("Meu fornecedor", "Outro")
+            .expect("duplica da empresa");
+        assert_eq!(c.empresa().len(), 2);
+    }
+
+    #[test]
+    fn salvar_valida_e_nao_sobrescreve_fabrica() {
+        let mut c = CatalogoDePerfis::novo();
+        let mut p = perfis_de_fabrica().remove(0);
+        // De fábrica: recusa, mesmo com outra caixa.
+        assert!(matches!(
+            c.salvar(p.clone()),
+            Err(ErroCatalogo::DeFabrica(_))
+        ));
+        p.identificacao.nome = nome_de_fabrica().to_uppercase();
+        assert!(matches!(
+            c.salvar(p.clone()),
+            Err(ErroCatalogo::DeFabrica(_))
+        ));
+        // Inválido.
+        p.identificacao.nome = "Novo".into();
+        p.lista.colunas.clear();
+        assert!(matches!(
+            c.salvar(p.clone()),
+            Err(ErroCatalogo::Invalido(_))
+        ));
+        assert!(c.empresa().is_empty());
+        // Bom: cria, e salvar de novo substitui (não duplica).
+        p = perfis_de_fabrica().remove(0);
+        p.identificacao.nome = "Novo".into();
+        c.salvar(p.clone()).expect("cria");
+        p.plano.espessura_serra = crate::perfil::ConfigPlano::default().espessura_serra;
+        p.medidas.casas_decimais = 0;
+        c.salvar(p.clone()).expect("substitui");
+        assert_eq!(c.empresa().len(), 1);
+        assert_eq!(c.empresa()[0].medidas.casas_decimais, 0);
+        p.identificacao.nome = " ".into();
+        assert_eq!(c.salvar(p), Err(ErroCatalogo::NomeVazio));
+    }
+
+    #[test]
+    fn substituir_renomeia_sem_colidir() {
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "A").expect("a");
+        c.duplicar(&nome_de_fabrica(), "B").expect("b");
+        let mut a = c.buscar("a").expect("a").clone();
+        a.identificacao.nome = "B".into();
+        assert!(matches!(
+            c.substituir("A", a.clone()),
+            Err(ErroCatalogo::NomeJaExiste(_))
+        ));
+        a.identificacao.nome = "C".into();
+        c.substituir("A", a).expect("renomeia");
+        assert_eq!(
+            c.nomes()[3..],
+            ["B".to_owned(), "C".to_owned()],
+            "ordem por nome"
+        );
+        assert!(c.buscar("A").is_none());
+        assert!(matches!(
+            c.substituir(&nome_de_fabrica(), c.fabrica()[0].clone()),
+            Err(ErroCatalogo::DeFabrica(_))
+        ));
+        assert!(matches!(
+            c.substituir("Z", c.fabrica()[0].clone()),
+            Err(ErroCatalogo::Inexistente(_))
+        ));
+    }
+
+    #[test]
+    fn remover_so_da_empresa() {
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "A").expect("a");
+        assert!(matches!(
+            c.remover(&nome_de_fabrica()),
+            Err(ErroCatalogo::DeFabrica(_))
+        ));
+        assert!(matches!(c.remover("Z"), Err(ErroCatalogo::Inexistente(_))));
+        c.remover("a").expect("remove");
+        assert!(c.empresa().is_empty());
+    }
+
+    #[test]
+    fn ordem_e_deterministica() {
+        let mut c = CatalogoDePerfis::novo();
+        for n in ["zeta", "Beta", "alfa", "Álamo"] {
+            c.duplicar(&nome_de_fabrica(), n).expect("dup");
+        }
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["alfa", "Beta", "zeta", "Álamo"]);
+        assert_eq!(c.nomes()[..3], CatalogoDePerfis::novo().nomes()[..3]);
+    }
+
+    #[test]
+    fn gravar_e_carregar_fazem_ida_e_volta() {
+        let pasta = pasta_de_teste("ida-volta");
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "Serraria: Silva/Lima")
+            .expect("a");
+        c.duplicar(&nome_de_fabrica(), "Outra").expect("b");
+        c.gravar_em(&pasta).expect("grava");
+        let mut arquivos: Vec<String> = fs::read_dir(&pasta)
+            .expect("lê")
+            .map(|e| e.expect("e").file_name().into_string().expect("nome"))
+            .collect();
+        arquivos.sort();
+        assert_eq!(arquivos, ["Outra.json", "Serraria_ Silva_Lima.json"]);
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert_eq!(lido.empresa(), c.empresa());
+        assert_eq!(lido, c);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn remover_e_renomear_apagam_o_arquivo_antigo() {
+        let pasta = pasta_de_teste("apaga");
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "A").expect("a");
+        c.duplicar(&nome_de_fabrica(), "B").expect("b");
+        c.gravar_em(&pasta).expect("grava");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        c.remover("A").expect("remove");
+        let mut b = c.buscar("B").expect("b").clone();
+        b.identificacao.nome = "B2".into();
+        c.substituir("B", b).expect("renomeia");
+        c.gravar_em(&pasta).expect("regrava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.nomes()[3..], ["B2".to_owned()]);
+        assert!(!pasta.join("A.json").exists());
+        assert!(!pasta.join("B.json").exists());
+        assert!(pasta.join("B2.json").exists());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn arquivo_invalido_e_ignorado_e_listado() {
+        let pasta = pasta_de_teste("invalido");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let mut bom = perfis_de_fabrica().remove(0);
+        bom.identificacao.nome = "Bom".into();
+        fs::write(pasta.join("bom.json"), bom.para_json()).expect("bom");
+        fs::write(pasta.join("quebrado.json"), "{ não é json").expect("q");
+        // Perfil que não passa na validação.
+        let mut ruim = bom.clone();
+        ruim.identificacao.nome = "Ruim".into();
+        ruim.lista.colunas.clear();
+        fs::write(pasta.join("ruim.json"), ruim.para_json()).expect("r");
+        // Nome igual ao de fábrica e nome repetido.
+        let mut fab = bom.clone();
+        fab.identificacao.nome = nome_de_fabrica();
+        fs::write(pasta.join("fab.json"), fab.para_json()).expect("f");
+        fs::write(pasta.join("bom2.json"), bom.para_json()).expect("b2");
+        fs::write(pasta.join("leia-me.txt"), "ignorado").expect("txt");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["Bom"]);
+        let arquivos: Vec<&str> = c.problemas().iter().map(|p| p.arquivo.as_str()).collect();
+        assert_eq!(
+            arquivos,
+            ["bom2.json", "fab.json", "quebrado.json", "ruim.json"]
+        );
+        assert!(c.problemas().iter().all(|p| !p.mensagem.is_empty()));
+        // Gravar não toca nos arquivos com problema nem sobrescreve o nome deles.
+        c.duplicar("Bom", "quebrado").expect("dup");
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(
+            fs::read_to_string(pasta.join("quebrado.json")).expect("q"),
+            "{ não é json"
+        );
+        assert!(pasta.join("quebrado-2.json").exists());
+        assert!(pasta.join("ruim.json").exists());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn pasta_inexistente_da_catalogo_de_fabrica() {
+        let pasta = pasta_de_teste("nao-existe");
+        let c = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(c, CatalogoDePerfis::novo());
+    }
+
+    #[test]
+    fn nomes_que_saneiam_igual_nao_se_sobrescrevem() {
+        let pasta = pasta_de_teste("saneia");
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "a/b").expect("1");
+        c.duplicar(&nome_de_fabrica(), "a_b").expect("2");
+        c.gravar_em(&pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa().len(), 2);
+        assert!(lido.problemas().is_empty());
+        // Regravar não deixa sobra.
+        let mut lido = lido;
+        lido.gravar_em(&pasta).expect("regrava");
+        assert_eq!(fs::read_dir(&pasta).expect("lê").count(), 2);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn gravar_nao_deixa_temporario() {
+        let pasta = pasta_de_teste("tmp");
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "A").expect("a");
+        c.gravar_em(&pasta).expect("grava");
+        assert!(fs::read_dir(&pasta).expect("lê").all(|e| {
+            !e.expect("e")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+        let _ = fs::remove_dir_all(&pasta);
+    }
+}

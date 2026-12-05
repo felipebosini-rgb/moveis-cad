@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "arquivo",
  "editor",
+ "fabricacao",
  "importador",
  "modelo",
  "rfd",

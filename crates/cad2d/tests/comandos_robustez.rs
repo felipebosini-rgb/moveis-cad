@@ -186,16 +186,54 @@ fn geometria_degenerada_e_gigante_nao_da_panico() {
     let g = faz_poli(&mut d, &[(0.0, 0.0, 0.0)], true);
     let ids = [a, b, c, e, f, g];
     let ctx = ctx();
+    let mut giros_que_mudaram = 0;
     for graus in [0.0, 45.0, 90.0, 180.0, 360.0, 1e18, -1e18] {
         let antes = d.clone();
         let r = girar(&mut d, &ids, p(1.0, 1.0), graus, false, &ctx);
+        giros_que_mudaram += usize::from(r.mudou);
         if !r.mudou {
-            assert!(d == antes);
+            assert!(d == antes, "girar {graus}: recusou mas mudou");
         } else {
-            assert!(d.primeiro_numero_invalido().is_none());
+            assert!(
+                d.primeiro_numero_invalido().is_none(),
+                "girar {graus}: número inválido"
+            );
+            // Girar é uma isometria: o raio não muda e o centro continua à mesma distância do
+            // pivô (1, 1) (revisão do PR 38, M14: antes só se olhava que algo mudou).
+            for (id, raio) in [(b, 1e300), (e, 10.0)] {
+                let (centro, r_novo) = match &entidade(&d, id).forma {
+                    Forma2D::Circulo(c) => (c.centro, c.raio),
+                    Forma2D::Arco(x) => (x.centro, x.raio),
+                    o => panic!("{o:?}"),
+                };
+                assert_eq!(r_novo, raio, "girar {graus}: o raio mudou");
+                let dist = (centro.x - 1.0).hypot(centro.y - 1.0);
+                assert!(
+                    (dist - 2f64.sqrt()).abs() < 1e-6,
+                    "girar {graus}: o centro andou para {dist} do pivô"
+                );
+            }
         }
     }
+    assert!(
+        giros_que_mudaram >= 3,
+        "só {giros_que_mudaram} giros mudaram o desenho"
+    );
+    let antes = d.clone();
     let r = escalar(&mut d, &ids, p(0.0, 0.0), 1e-300, false, &ctx);
     assert!(r.mudou || r.recusa.is_some());
     assert!(d.primeiro_numero_invalido().is_none());
+    if r.mudou {
+        // O raio do arco (10) vira 10e-300 (ou o objeto não se escala e o documento é o de antes).
+        let Forma2D::Arco(x) = &entidade(&d, e).forma else {
+            panic!()
+        };
+        assert!(
+            (x.raio - 10.0e-300).abs() <= 1e-9 * 10.0e-300,
+            "escalar: o raio ficou {}",
+            x.raio
+        );
+    } else {
+        assert!(d == antes, "escalar recusou mas mudou");
+    }
 }

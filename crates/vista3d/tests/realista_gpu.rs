@@ -1832,3 +1832,83 @@ fn o_espelho_vale_na_imagem_acumulada_e_e_deterministico() {
         "vermelho no espelho: {c:?}"
     );
 }
+
+#[test]
+fn o_mapa_de_normais_da_relevo_a_luz_rasante_mesmo_com_a_cor_lisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Azulejo cuja peça e cujo rejunte têm a MESMA cor: a cor é lisa, só o mapa de normais
+    // (rejunte afundado) muda a luz. Uma luz baixa, de lado, realça o relevo.
+    let relevo =
+        vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Azulejo {
+            cor_peca: [128; 3],
+            cor_rejunte: [128; 3],
+            peca_mm: [188.0, 188.0],
+            rejunte_mm: 12.0,
+            semente: 4,
+        });
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_so_luzes(vec![Luz::pontual([-900.0, 0.0, 60.0], 3000.0, 4000.0)]);
+    opcoes.qualidade.lado_textura = 512;
+    let desenhar = |textura: Option<vista3d::realista::texturas::TexturaCena>| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_placa(textura, vista3d::EixoLocal::X), camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, 256, 256)
+    };
+    let com = desenhar(Some(relevo));
+    let sem = desenhar(None);
+    let (gx, gy) = gradientes(&com, 100, 100, 64);
+    let (sx, sy) = gradientes(&sem, 100, 100, 64);
+    assert!(
+        gx + gy > 3.0 * (sx + sy),
+        "o relevo do rejunte devia aparecer: com {gx}+{gy}, sem {sx}+{sy}"
+    );
+}
+
+#[test]
+fn o_vidro_reflete_o_ceu_alem_de_filtrar() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Placa preta e fosca (quase não reflete) com uma vidraça sobre a metade de +X: só o reflexo do
+    // céu (Fresnel x IBL) da vidraça pode clarear essa metade.
+    let cena = {
+        let mut c = CenaVista::vazia();
+        let placa = c.adicionar_aparencia(Aparencia::opaca("placa", [0, 0, 0], 1.0, 0.0));
+        let mut v = Aparencia::opaca("vidraca", [255, 255, 255], 0.05, 0.0);
+        v.transparencia = 0.9;
+        let vidro = c.adicionar_aparencia(v);
+        for (nome, t, d, id) in [
+            (
+                "placa",
+                Transformacao::translacao(-500.0, -500.0, 0.0),
+                [1000.0, 1000.0, 18.0],
+                placa,
+            ),
+            (
+                "vidraca",
+                Transformacao::translacao(0.0, -500.0, 80.0),
+                [500.0, 1000.0, 4.0],
+                vidro,
+            ),
+        ] {
+            c.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                nome.into(),
+                MalhaMundo::caixa_orientada(&t, d[0], d[1], d[2], [0, 0, 0, 255]).com_aparencia(id),
+            );
+        }
+        Arc::new(c)
+    };
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_so_luzes(Vec::new());
+    opcoes.intensidade_ceu = 1.0;
+    opcoes.exposicao_ev = 11.0;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 256);
+    let (x_sem, x_com, y) = (60, 180, 128);
+    let sem = media(&img, x_sem, y, 12);
+    let com = media(&img, x_com, y, 12);
+    assert!(
+        com > 1.2 * sem + 0.005,
+        "a vidraça devia refletir o céu: com {com}, sem {sem}"
+    );
+}

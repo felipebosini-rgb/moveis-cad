@@ -1,6 +1,6 @@
-# Render Realista (PR 1 da fase A, "Realista rápido")
+# Render Realista (PR 1 e PR 2 da fase A, "Realista rápido")
 
-Origem: o plano de render próprio do Axiordos Arq. Este é o primeiro de quatro PRs. Ele entrega o modo de vista **Realista**, que desenha o projeto com luz física, sol com hora do dia, céu, sombras, oclusão de ambiente e curva de tom, tudo em wgpu 30, sem ray tracing e sem recursos opcionais do adaptador. Estado: implementado na branch `claude/project-thread-gaebxx`, para revisão.
+Origem: o plano de render próprio do Axiordos Arq. O PR 1 entregou o modo de vista **Realista**, que desenha o projeto com luz física, sol com hora do dia, céu, sombras, oclusão de ambiente e curva de tom, tudo em wgpu 30, sem ray tracing e sem recursos opcionais do adaptador. O PR 2 (seção "PR 2", mais abaixo) acrescenta texturas com veio, luzes artificiais, vidro e espelho. Estado: implementado na branch `claude/project-thread-gaebxx`, para revisão.
 
 ## O que faz
 
@@ -11,7 +11,7 @@ Origem: o plano de render próprio do Axiordos Arq. Este é o primeiro de quatro
 - **Luz de ambiente do céu (IBL).** Irradiância difusa em harmônicos esféricos de ordem 2 (SH9, convolução do cosseno); especular pré-filtrada por rugosidade num cubemap (GGX, importância); tabela BRDF de soma dividida de Karis (64x64). Tudo é calculado na CPU e só é refeito quando o céu, o sol, a rotação do HDR ou a resolução mudam. Num HDR de arquivo a fonte do IBL sai de uma cópia reduzida por média de blocos (cerca de 4 vezes o lado do cubo), o que evita o cintilar do especular ao girar o céu.
 - **Sombras do sol em cascata.** De 3 a 4 cascatas em um array de texturas `Depth32Float` (sempre com 2 camadas ou mais, ver "Escolhas"), PCF com sampler de comparação, esfera envolvente e snap ao texel (estáveis ao mover a câmera e, na navegação, ao orbitar), viés no receptor.
 - **Oclusão de ambiente.** GTAO a partir da profundidade, com ruído fixo por pixel e desfoque bilateral (respeita profundidade) em dois passes.
-- **Materiais metal-rugosidade.** Tabela de aparências na `CenaVista` (cor base, metálico, rugosidade, emissão) lida na GPU por `textureLoad` de uma textura `Rgba32Float`. Há espaço reservado (ver "PR 2") para textura, veio, transparência e reflexo.
+- **Materiais metal-rugosidade.** Tabela de aparências na `CenaVista` (cor base, metálico, rugosidade, emissão) lida na GPU por `textureLoad` de uma textura `Rgba32Float`. Textura, veio, transparência e reflexo entraram no PR 2 (seção abaixo).
 - **Exposição e tom.** Exposição manual em EV (determinística; sem auto-exposição) e AgX. Saída no `FORMATO_COR` que o Slint mostra.
 - **Antisserrilhado.** FXAA na navegação; acúmulo de quadros com deslocamentos subpixel fixos (Halton 2,3) na imagem final. O acúmulo soma a saída linear do AgX, e a codificação sRGB vem depois da soma.
 - **Duas qualidades**, em `QualidadeRealista::navegacao()` e `::imagem_final()`.
@@ -25,7 +25,7 @@ renderizador.definir_cena(cena, centro);
 renderizador.desenhar(&camera, &OpcoesDesenho { modo: ModoVista::Realista, realista: Some(&opcoes), ..Default::default() }, largura, altura);
 ```
 
-- `vista3d::exemplos::cozinha_de_teste()` monta a cozinha de referência (a de `teste-render-ia/cena.html`: medidas, câmera e cores médias; 66 objetos, 16 aparências, 1488 triângulos). `camera_da_cozinha()` e `opcoes_da_cozinha(hora, qualidade)` completam o conjunto.
+- `vista3d::exemplos::cozinha_de_teste()` monta a cozinha de referência (a de `teste-render-ia/cena.html`: medidas, câmera, cores médias e, desde o PR 2, as texturas; 67 objetos, 18 aparências, 5 texturas, 1500 triângulos). `camera_da_cozinha()` e `opcoes_da_cozinha(hora, qualidade)` completam o conjunto.
 - `vista3d::memoria_estimada(largura, altura, &opcoes, triangulos, aparencias)` devolve a memória de GPU do Realista por categoria. A estimativa é **consistente com os descritores** que o `RenderRealista` cria (`Renderizador::memoria_realista` soma os mesmos tamanhos) e, no Vulkan, o teste de GPU compara cada grupo com o que o alocador do driver reservou de fato (`Device::generate_allocator_report`, por rótulo): o alocado nunca é menor que o estimado e passa dele em até 5 % nos alvos, sombras e céu (o preenchimento do driver). O buffer de vértices (32 bytes por vértice) é do `Renderizador` e não entra na conta do Realista.
 - Bancada: `cargo run --release -p vista3d --example bancada_realista -- --quadros 10 --qualidade ambas --salvar PASTA`. Opções: `--qualidade navegacao|final|ambas`, `--hora H`, `--ev EV`, `--ceu procedural|hdr|arquivo.hdr`, `--largura`, `--altura`, `--adaptador padrao|baixo|alto|software`, `--limites app|webgl2`, `--relatorio ARQUIVO`, `--pausa|--sem-pausa`. Mede o primeiro quadro (compila shaders e calcula o céu na CPU), um quadro com o céu refeito (hora +0,5 h), e média, mínimo e máximo de N quadros parados, **com espera real da GPU** (`device.poll(wait)` dentro do tempo medido). Imprime a memória estimada, a alocada e a do alocador do driver, o modo Maquete como referência e um resumo com as metas.
 - **Bancada para o Windows, sem instalar Rust.** O fluxo `.github/workflows/bancada.yml` (disparo só manual, pela aba Actions, e só depois que o arquivo estiver na `main`: o GitHub só oferece "Run workflow" para fluxos da branch padrão; os minutos do Actions acabaram, por isso o `push` não dispara mais) compila a bancada em release para Windows x86_64 e publica o `.exe` (com um `LEIAME.txt`) como artefato do Actions. Aberta com dois cliques, ela roda sozinha com os padrões, mostra o adaptador e o backend, os tempos e a memória, grava `relatorio-bancada-realista.txt` ao lado do `.exe` e espera o Enter antes de fechar. Não abre janela: o dispositivo é criado sem superfície, pedido como o Slint 1.19 pede no app (backends do ambiente sem GL, preferência de energia do ambiente, funcionalidades não experimentais do adaptador, limites `downlevel_webgl2` **com as dimensões de textura do adaptador**, `MemoryHints::MemoryUsage`).
@@ -84,6 +84,58 @@ Tempo por quadro, **lavapipe (CPU, só referência, não representa uma GPU)**, 
 
 Para comparar, o modo Maquete na mesma cena e tamanho leva cerca de 41 ms. A imagem final é uma soma de 4 quadros subpixel e já está inclusa nos 611 ms. Mesmo em CPU a meta de 2 s por imagem final fica cumprida com folga; **o número do Intel UHD/Iris Xe ainda não foi medido** (não há essa GPU aqui). O Felipe mede no notebook dele com o `.exe` do fluxo `bancada.yml` (ver "Como usar") e o relatório `relatorio-bancada-realista.txt` traz o adaptador, o backend, os tempos e a memória; o resultado entra aqui. O custo dominante é preenchimento de pixel (GTAO e o passe principal), que numa iGPU costuma ser muito mais rápido do que o lavapipe, mas isso é estimativa, não medida.
 
+## PR 2: texturas, veio, luzes, vidro e espelho
+
+Tudo nesta seção vale só para o Realista; os outros modos não mudaram (os testes de Maquete e de seleção seguem iguais). O código novo está em `crates/vista3d/src/realista/{texturas,luzes,luzes_gpu,espelhos}`, no `shader.wgsl` e no `render.rs`.
+
+### O que entrou
+
+- **Aparência do material.** `modelo::Material.aparencia` (opcional, serializada só quando existe, então os arquivos antigos abrem e regravam sem diferença e não houve mudança de versão do formato) guarda um `PadraoMaterial` gerado por código (madeira, pedra, azulejo, piso, concreto, metal escovado, laminado) e tamanho, rugosidade, metálico, transparência e reflexo. Sem ela, vale uma regra pelo nome do material (`padrao_pelo_nome`: carvalho, granito, azulejo, inox...). Ver `crates/modelo/src/catalogo.rs`.
+- **Texturas geradas (sem arquivos baixados).** Ruído de valor **periódico** (a textura repete sem emenda) e mipmaps calculados na CPU **em luz linear**. Cada padrão gera cor (sRGB), rugosidade (no canal alfa; 128 = a rugosidade do material) e mapa de normais. Determinísticas (mesma semente, mesmos bytes). Cache por (fonte, lado). O lado (64 a 2048) vem da qualidade (1024 na navegação, 2048 na imagem final) e **cai sozinho** até a memória de texturas caber no orçamento (`orcamento_texturas_mib`: 128 MiB na navegação, 384 na imagem final); o mesmo lado quadrado vale para todas as camadas.
+- **Foto do catálogo.** `Material.textura` decodificada com a crate `image` (PNG e JPEG; limites de 8192 por lado e 384 MiB de pixels decodificados), reduzida para no máximo 2048 com mipmaps; o tamanho físico padrão é **a chapa inteira**. Imagem ilegível, grande demais ou vazia **cai na cor do material e avisa** (`Renderizador::avisos_realista`), sem pânico.
+- **Veio da chapa.** `MalhaMundo` ganhou UV em mm no sistema local da peça (`u` ao longo do veio). `Chapa::veio` escolhe o eixo local do veio (`Indiferente` vale X); as bordas (fita) levam o veio contínuo da face vizinha. O shader divide o UV pelo tamanho físico da textura e usa `textureSampleGrad` (derivadas calculadas em fluxo uniforme). A normal vem do mapa com referencial tangente calculado das derivadas do UV (sem tangentes por vértice); a geométrica segue valendo para o viés da sombra.
+- **Luzes artificiais** (`OpcoesRealista.luzes`, `Luz`): pontual, spot (abertura total, suavidade) e fita de LED (segmento com direção de emissão), em **lúmens** (lm/m na fita; ou watts com a eficácia em lm/W, 100 por padrão para LED) e **temperatura de cor em kelvin** (Krystek 1985, com a curva de Planck). Fotometria real: lúmens para candelas (pontual `lm / 4pi`; spot `lm / (2pi (1 - cos(meio-angulo)))`), `E = I cos / d^2` em lux, **a mesma escala do sol**. O alcance é onde a luz cai a 0,5 lux (limitado a 50 m), com uma janela suave nos últimos 20 %. A fita é a integral sobre 12 pontos do segmento (Lambert, `J0 = fluxo por metro / pi`). Até 1024 luzes por quadro (as mais intensas).
+- **Luzes por região da tela, na CPU.** Cada luz entra na lista das regiões de 32 x 32 px que a esfera de alcance cobre (máximo de 64 luzes por região, na ordem de intensidade; o que passa disso é contado e descartado). A tabela de luzes (`Rgba32Float`, 4 texels por luz), a grade de regiões (`R32Uint`: `deslocamento << 8 | quantidade`) e a lista de índices (`R16Uint`) são **texturas lidas com `textureLoad`** (sem buffers de armazenamento, sem compute: vale no `downlevel_webgl2`). O shader soma só as luzes da região do pixel.
+- **Sombra dos spots.** Os spots mais intensos com `sombra` ligada (até `sombras_spot`: 2 na navegação, 4 na imagem final; no máximo 4) têm um mapa de profundidade cada (512 / 1024 texels), num array de 2 camadas no mínimo, com PCF 3x3 e viés no receptor em múltiplos do texel. Pontuais e fitas **não têm sombra** (a luz atravessa a geometria; documentado).
+- **Vidro.** Triângulos de aparência com `transparencia` > 0,02 saem dos passes de profundidade, sombra e sombreamento (listas de índices próprias, criadas só se há vidro) e são desenhados **depois do opaco** em duas subpassadas: o filtro multiplica o fundo por `(1 - Fresnel) x transparência x cor`, e a soma acrescenta o reflexo (Fresnel x IBL, mais o brilho do sol e das luzes). **Sem refração.** Multiplicar e somar não dependem da ordem entre vidraças.
+- **Espelho plano.** Triângulos coplanares de aparência com `reflexo` > 0,5 formam os planos de espelho (achados uma vez por cena). Por quadro, os maiores visíveis (`espelhos_planares`: 1 na navegação, 2 na imagem final) ganham uma passada própria: a cena desenhada com a **câmera refletida** pelo plano, com o plano próximo trocado pelo plano do espelho (**corte oblíquo de Lengyel**, adaptado à profundidade 0 a 1, 1 mm à frente do espelho), sem GTAO, com o mesmo deslocamento subpixel do quadro. O reflexo fica numa camada de um array HDR; o pixel do espelho lê o texel da própria posição. Os demais espelhos (e os fora do quadro) refletem só o ambiente (IBL, como um metal liso). Só vale em perspectiva.
+- **Cozinha de teste** (`vista3d::exemplos`): as texturas de `cena.html` geradas por código (carvalho com veio vertical nos aéreos e no painel, granito, azulejo 210 x 104 mm, piso 596 x 596 mm, inox escovado), cada peça com um trecho próprio da textura; **fita de LED** sob os aéreos (800 lm/m, 3000 K, de x = 980 a 3920 mm, a 330 mm do fundo, y = 1445 mm) e **2 spots** no teto (900 lm, 3000 K, 70 graus, x = 1700 e 3200 mm, a 900 mm da parede do fundo, apontados para a bancada) com posições **estimadas**; **vidro do forno**; `opcoes_da_cozinha_noite` (21 h, sem sol, só as luzes). `sala_do_espelho()`: sala de 2,4 x 2,6 m com espelho, vidraça na janela, porta azul, bancada de carvalho com granito e um spot, para o espelho ter o que mostrar.
+
+### Decisões técnicas
+
+- **Luzes em `OpcoesRealista`, não em `CenaVista`.** A cena é refeita a cada edição do projeto; as luzes não devem refazer geometria nem texturas, e a gravação delas no arquivo do projeto fica para depois. Uma luz muda sem custo de cena.
+- **Variáveis em textura, não em buffer.** O `downlevel_webgl2` não garante buffers de armazenamento nem compute; tabela, grade e lista de luzes são texturas (por isso o agrupamento é na CPU). No máximo 13 texturas de amostragem no passe principal (o piso do WebGL2 é 16).
+- **Tabela de aparências inalterada.** Os campos de textura, transparência e reflexo já tinham lugar no PR 1.
+- **Vidro sem ordenação por objeto** (o brief pedia "ordenado de trás para frente"): filtro multiplicativo e reflexo aditivo **comutam**, então a ordem não muda o resultado e o vidro não precisa de ordenação, nem de mistura de duas fontes (`dual-source`, que o WebGL2 não tem). O preço: o reflexo de uma vidraça não é atenuado pela que está na frente dela.
+- **Espelho por câmera refletida** (e não reflexo em espaço de tela): é exato para um plano, não falha nas bordas da tela e custa um desenho extra da cena por espelho; só com espelho visível.
+- **UV em mm no sistema local da peça**, com o tamanho físico da textura no shader: a mesma textura serve a peças de qualquer tamanho e o veio acompanha `Chapa::veio`.
+- **Tudo é determinístico**: texturas por semente fixa, sem relógio. Os testes de GPU comparam bytes de duas renderizações (texturas, luzes, espelho).
+
+### Orçamento
+
+A 1920x1080 (lavapipe, CPU, só referência; arquivo `/mnt/project-files/render-realista/pr2-bench-lavapipe-1080p.txt`; 3 quadros parados, 4 núcleos; a memória é a alocada, igual à estimada):
+
+| Cena | Qualidade | Média | Memória | Texturas | Luzes | Espelho |
+|---|---|---|---|---|---|---|
+| Cozinha de dia (sem luzes) | Navegação | 351 ms | 114,0 MiB | 53,3 MiB | 0,02 MiB | 0 |
+| Cozinha de dia (sem luzes) | Imagem final | 1043 ms | 326,2 MiB | 213,3 MiB | 0,02 MiB | 0 |
+| Cozinha à noite (fita + 2 spots) | Navegação | 402 ms | 116,3 MiB | 53,3 MiB | 2,3 MiB | 0 |
+| Cozinha à noite (fita + 2 spots) | Imagem final | 1153 ms | 334,5 MiB | 213,3 MiB | 8,3 MiB | 0 |
+| Sala do espelho | Navegação | 382 ms | 134,4 MiB | 32,0 MiB | 2,1 MiB | 9,9 MiB |
+| Sala do espelho | Imagem final | 1427 ms | 288,6 MiB | 128,0 MiB | 8,3 MiB | 39,6 MiB |
+
+Referência do PR 1 (cozinha sem texturas): 239 ms na navegação e 611 ms na imagem final; o PR 2 a leva a 351 e 1043 ms (as texturas e o mapa de normais custam amostragens por pixel, e o vidro do forno um passe a mais). A meta (imagem final < 2 s e < 1 GB) segue atendida nas três cenas **em CPU**; o número do Intel UHD / Iris Xe continua sem medida (a bancada do Windows precisa ser regenerada e rodada pelo Felipe). Maior consumo: as texturas de 2048 (213 MiB na imagem final da cozinha, dentro dos 384 MiB do orçamento; 5 texturas de cor e 5 de normais com mipmaps). Na máquina fraca, `lado_textura` e `orcamento_texturas_mib` reduzem isso sozinhos.
+
+### O que não entrou e limitações (pendências)
+
+- **Textura de decoração importada** (item 5 do brief). O importador de decoração não lê os bytes das imagens do arquivo, então não há o que decodificar; fica para quando o importador trouxer as imagens.
+- **Ligação do editor e do app às fotos do catálogo.** `montar_com_imagens` recebe os bytes por recurso, mas o editor ainda não os mantém (hoje só chama `montar`, sem imagens): `Material.textura` funciona na API e nos testes, mas não chega ao app. Também faltam a interface das luzes (ponto, spot, fita) e a gravação delas no projeto.
+- **Vazamentos de luz.** O sol e o IBL não conhecem o ambiente fechado (já era assim); pontuais e fitas não têm sombra, então atravessam paredes. Os spots só têm sombra até o limite da qualidade.
+- **Vidro**: não projeta sombra, não aparece no reflexo do espelho, sem refração, a ordem entre vidraças é aproximada (ver acima).
+- **Espelho**: só em perspectiva; no reflexo o sol usa as cascatas da câmera real (a sombra pode faltar em pontos que a câmera refletida vê e a real não); espelho sobre espelho reflete só o IBL; o fundo de uma chapa-espelho (plano paralelo a menos de 60 mm) não conta como outro espelho.
+- **Custo do espelho**: um par de passadas (profundidade e sombreamento da cena) a mais por espelho visível e **por amostra do acúmulo**: na imagem final, 2 espelhos e 4 amostras são 16 passadas extras.
+- **Luzes**: até 1024 por quadro e 64 por região de 32 px (as menos intensas somem em regiões muito cheias; `Agrupamento::regioes_cheias` conta quantas).
+
 ## Igualdade de bytes entre GPUs
 
 Garantida **no lavapipe** (mesma cena e opções, mesmos bytes, entre duas renderizações e entre dois `Renderizador`). **Entre GPUs diferentes não se exige igualdade de bytes**: o arredondamento de ponto flutuante, a filtragem e a precisão de `f16` mudam de um driver para outro. Os testes que comparam números usam tolerâncias.
@@ -95,7 +147,7 @@ Garantida **no lavapipe** (mesma cena e opções, mesmos bytes, entre duas rende
 - **HDR embutido: o sol dele é recortado.** O disco solar do `.hdr` passa de 30 mil nits e é limitado (`BRILHO_MAXIMO_AMBIENTE`) antes do IBL; o sol "de verdade" vem da luz direcional do `OpcoesSol`, que o usuário tem de alinhar com o sol do HDR à mão (no embutido: azimute 36 graus, altura 10 graus). Não há ainda um auxiliar que ache a direção do sol no HDR.
 - **O Preetham é mais escuro e menos azul que um céu real** perto do horizonte; vale como luz, não como foto.
 - **Peter-panning residual.** O viés no receptor (alguns texels da primeira cascata) é invisível a 1080p em chapas de 15 mm, mas pode aparecer em vistas muito próximas das cascatas distantes.
-- **Sem textura, veio, transparência e reflexo** (PR 2). **Sem várias luzes** (PR 2).
+- **Texturas, luzes, vidro e espelho**: entraram no PR 2, com as limitações da seção "PR 2".
 - **Seleção/contorno no Realista**: usa o passe de ids antigo; não foi refeito para o look realista.
 - **Imagem final automática no app**: ainda não. O app mostra a qualidade de navegação; a imagem final só sai pela API e pela bancada.
 - **Limite de 2048 nos recursos do Realista**: os alvos de tela seguem o tamanho da vista (que no app pode ir até o limite de textura da GPU, 16384 nas placas comuns), mas o mapa de sombra e a equirretangular do céu ficam em até 2048 de lado. No navegador (WebGL2) e nos testes o limite do dispositivo é 2048 e uma vista maior que isso não cabe (vale para todos os modos). Para 4K (PR 3), usar as dimensões de textura do adaptador (como o Slint já pede) ou renderizar em blocos.
@@ -106,12 +158,12 @@ Os alvos `Rgba16Float` (cor HDR e acúmulo) e `R16Float` (GTAO), e a mistura adi
 
 ## O que fica para os PRs seguintes
 
-- **PR 2**: texturas do catálogo com veio (os campos de textura, veio, transparência e reflexo já existem na tabela de aparências, sem uso; a `Rgba32Float` tem espaço), várias luzes e LED com potência e temperatura de cor, vidro e espelho (reflexo em espaço de tela e/ou sonda), luz do céu limitada pela abertura das janelas.
 - **PR 3**: PNG até 4K (limites de dispositivo ou blocos) e passes para IA (cor, albedo, máscara, ids, profundidade, normais), imagem final automática no app.
-- **PR 4**: simplificação de malhas pesadas e modo de compatibilidade (sem GTAO e com sombra mais simples, para GPUs fracas e navegador).
+- **PR 4**: simplificação de malhas pesadas e modo de compatibilidade (sem GTAO e com sombra mais simples, para GPUs fracas e navegador), incluindo os alvos de ponto flutuante do WebGL2 (seção acima) e o reflexo planar e as luzes nesse modo.
+- **Pendências do PR 2** (listadas na seção "PR 2", em "O que não entrou e limitações").
 
 ## Dúvidas que ficaram e o caminho escolhido
 
-- **Cubemap do IBL calculado na CPU versus GPU.** Escolhida a CPU (determinismo e sem compute). Se o tempo de refazer o céu incomodar numa GPU fraca, o PR 2 pode mover o pré-filtro para passes de fragmento.
+- **Cubemap do IBL calculado na CPU versus GPU.** Escolhida a CPU (determinismo e sem compute). Se o tempo de refazer o céu incomodar numa GPU fraca, um PR futuro pode mover o pré-filtro para passes de fragmento.
 - **Hora padrão e lugar.** São Paulo, 20/03/2026 15h, só como ponto de partida; a cozinha de teste usa 15h30.
 - **EV padrão 13.** Para o céu procedural de dia visto de fora ou por uma janela. Ao ar livre ao sol pleno, a regra do "sunny 16" dá EV 15; um interior com o sol entrando pela janela pede 12 a 13 (a cozinha de teste usa 12,5); o HDR embutido a EV 11,5 fica bom (capturas). Os textos de `opcoes.rs` e desta seção dizem o mesmo.

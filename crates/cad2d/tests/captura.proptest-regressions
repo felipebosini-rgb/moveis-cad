@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2eb670cc457f3a1136c45be49a48d07a91930f92860f71ac58c41e1b5c826ca1 # shrinks to formas = [Circulo(14.0, 26.0, 15.0)], cx = 0.0, cy = 0.0, escala = 1.0

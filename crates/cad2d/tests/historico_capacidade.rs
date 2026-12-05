@@ -338,3 +338,61 @@ fn medir(n: usize) {
     }
     println!("desfazer os 20 passos: {:.1} ms", ms(t));
 }
+
+/// Etapa 5A (M6): a estimativa de bytes do registro contra o que o alocador conta de verdade, e o
+/// limite em bytes agindo no pior caso do desenho ("selecionar tudo + enviar para trás": toda a
+/// lista vira removido + inserido). Rode em release:
+/// `cargo test -p cad2d --release --test historico_capacidade -- --ignored --nocapture
+/// --test-threads=1 limite_em_bytes`.
+#[test]
+#[ignore = "medida de memória com 100 mil linhas: rode em release, à mão"]
+fn limite_em_bytes_contra_o_alocador() {
+    for n in [10_000usize, 100_000] {
+        println!("=== {n} linhas ===");
+        let (mut projeto, desenho) = projeto_com(documento_de_linhas(n));
+
+        // 1. Mover 1 linha: o registro é pequeno.
+        let base = vivos();
+        let r = mover_a_mao(&mut projeto, desenho, n / 2, 3.0);
+        let real = vivos().saturating_sub(base);
+        println!(
+            "mover 1 linha: estimado {} bytes; alocador {real} bytes",
+            r.bytes_estimados()
+        );
+
+        // 2. Enviar tudo para trás (inverte a ordem da lista): removidos + inseridos de tudo.
+        let base = vivos();
+        let (_, r) = projeto
+            .transacao("enviar para trás", |tx| {
+                tx.alterar(desenho, |d: &mut Desenho2D| d.documento.modelo.reverse())
+            })
+            .expect("reordenar");
+        let real = vivos().saturating_sub(base);
+        let estimado = r.bytes_estimados();
+        println!(
+            "inverter a ordem de {n} entidades: estimado {:.1} MB; alocador {:.1} MB (razão {:.2})",
+            mb(estimado),
+            mb(real),
+            estimado as f64 / real.max(1) as f64
+        );
+
+        // 3. O limite em bytes: com o padrão (256 MiB) cabem poucos passos assim.
+        let mut historico = Historico::default();
+        let mut projeto2 = projeto.clone();
+        for j in 0..6 {
+            let (_, r) = projeto2
+                .transacao("enviar para trás", |tx| {
+                    tx.alterar(desenho, |d: &mut Desenho2D| d.documento.modelo.reverse())
+                })
+                .expect("reordenar");
+            historico.registrar(r);
+            println!(
+                "  passo {}: {} passos guardados, {:.1} MB estimados, {} descartados por memória",
+                j + 1,
+                historico.passos_desfazer(),
+                mb(historico.bytes_desfazer()),
+                historico.passos_descartados_por_memoria()
+            );
+        }
+    }
+}

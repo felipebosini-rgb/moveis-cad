@@ -28,6 +28,7 @@ pub mod exemplos;
 pub mod exportacao;
 pub mod gpu;
 mod leitura;
+pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
@@ -43,6 +44,7 @@ pub use cena::{
     partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
+pub use limite_de_malha::ExcessoDeMalha;
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;

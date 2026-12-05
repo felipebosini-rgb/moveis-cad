@@ -9,7 +9,7 @@ use vista3d::exemplos::{
     apartamento_com, camera_da_cozinha, camera_do_apartamento, camera_do_quarto_do_apartamento,
     cozinha_de_teste, opcoes_da_cozinha, opcoes_do_apartamento,
 };
-use vista3d::exportacao::PedidoExportacao;
+use vista3d::exportacao::{ErroExportacao, PedidoExportacao};
 use vista3d::realista::{Capacidades, ModoCompatibilidade};
 use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::wgpu as wgpu_;
@@ -370,6 +370,192 @@ fn trocar_a_cena_descarta_os_niveis_do_que_mudou() {
     assert_eq!(r.objetos_com_niveis(), 11);
     let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
     desenhar(&mut r, &camera, &opcoes, 160, 90);
+}
+
+// ---------------------------------------------------------------------------------------------
+// O1: cena maior que o `max_buffer_size` da placa
+// ---------------------------------------------------------------------------------------------
+
+/// Um dispositivo com um limite de buffer pequeno (como uma placa fraca), para a cena não caber.
+fn criar_dispositivo_com_buffer_pequeno(bytes: u64) -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let instancia =
+        wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
+    let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
+        power_preference: wgpu_::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .ok()?;
+    let mut limites = wgpu_::Limits::downlevel_webgl2_defaults();
+    limites.max_buffer_size = bytes;
+    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
+        required_limits: limites,
+        ..Default::default()
+    }))
+    .ok()
+}
+
+/// Uma cena acima do limite do buffer não derruba o programa: nada é criado acima do limite, o
+/// aviso diz o que ficou de fora (a decoração pesada, não a mobília), todos os modos desenham, a
+/// seleção continua com os ids da cena inteira e a exportação recusa em vez de entregar uma
+/// imagem incompleta. Com a cena dentro do limite o aviso some. (Sem o ajuste, o `create_buffer_init`
+/// do wgpu entra em pânico: conferido.)
+#[test]
+fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = criar_dispositivo_com_buffer_pequeno(4 << 20) else {
+        if exigir_gpu() {
+            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+        }
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    };
+    let limite_de_triangulos = (4u64 << 20) / vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
+    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil, e só 43 690 cabem.
+    let cena = Arc::new(apartamento_com(12 * 5000));
+    let total: u64 = cena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u64)
+        .sum();
+    assert!(
+        total > limite_de_triangulos,
+        "a cena precisa passar do limite"
+    );
+    let antes = (*cena).clone();
+    let camera = camera_do_apartamento();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (_, erro) = r.capturar_erros_de_gpu(|r| {
+        r.definir_cena(cena.clone(), camera.alvo);
+        for modo in [
+            ModoVista::default(),
+            ModoVista::Maquete {
+                variante: vista3d::VarianteMaquete::Colorida,
+            },
+        ] {
+            r.desenhar(
+                &camera,
+                &OpcoesDesenho {
+                    modo,
+                    ..OpcoesDesenho::default()
+                },
+                160,
+                90,
+            );
+        }
+        let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+        desenhar(r, &camera, &opcoes, 160, 90);
+    });
+    assert_eq!(erro, None, "erro da placa com a cena grande");
+    let e = r
+        .malha_acima_do_limite()
+        .expect("o aviso de que a cena não coube")
+        .clone();
+    assert_eq!(e.triangulos, total);
+    assert_eq!(e.limite_de_triangulos, limite_de_triangulos);
+    assert!(!e.omitidos.is_empty());
+    assert!(e.triangulos_omitidos >= total - limite_de_triangulos);
+    // Só decoração pesada ficou de fora, e o buffer da malha cabe no limite.
+    assert_eq!(e.decoracoes_omitidas, e.omitidos.len());
+    assert!(r.memoria_da_malha() > 0 && r.memoria_da_malha() <= 4 << 20);
+    for id in &e.omitidos {
+        assert!(matches!(
+            cena.objeto(*id).unwrap().referencia,
+            vista3d::ReferenciaObjeto::Decoracao { .. }
+        ));
+    }
+    // A mobília continua desenhada: a imagem de ids ainda tem objetos, e nenhum é um omitido.
+    let ids = r.ler_imagem_id().expect("ids");
+    assert!(ids.dados.iter().any(|&i| i != 0));
+    assert!(ids.dados.iter().all(|i| !e.omitidos.contains(i)));
+    // A cena do app (seleção, medida) é a mesma: nada foi esvaziado nela.
+    assert!(*cena == antes);
+    // A exportação não entrega uma imagem sem a decoração.
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    match r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None) {
+        Err(ErroExportacao::CenaAcimaDoLimite(x)) => assert_eq!(x, e),
+        outro => panic!(
+            "esperava recusar a exportação, veio {:?}",
+            outro.map(|i| i.blocos)
+        ),
+    }
+    // A miniatura (que troca a cena por um instante) devolve o aviso como estava.
+    let projeto = modelo::Projeto::novo("teste");
+    let _ = r.desenhar_miniatura_com(&projeto, &vista3d::CenasImportadas::default(), 32, 32);
+    assert_eq!(r.malha_acima_do_limite(), Some(&e));
+    // Uma cena que cabe tira o aviso, e a exportação volta a funcionar.
+    let pequena = Arc::new(cozinha_de_teste());
+    r.definir_cena(pequena, camera_da_cozinha().alvo);
+    assert!(r.malha_acima_do_limite().is_none());
+    let o = opcoes_da_cozinha_rapida(15.5, QualidadeRealista::navegacao());
+    r.exportar_imagem(
+        &camera_da_cozinha(),
+        &PedidoExportacao::nova(64, 36, &o),
+        None,
+    )
+    .expect("exportação da cena que cabe");
+}
+
+// ---------------------------------------------------------------------------------------------
+// O2: os níveis só existem na GPU no Realista
+// ---------------------------------------------------------------------------------------------
+
+/// O buffer dos níveis nasce no primeiro quadro do Realista na navegação e é solto ao sair dele;
+/// o Sombreado e o Maquete nunca o têm, mesmo com os níveis já entregues. E a chegada dos níveis
+/// (`definir_niveis`) não refaz o buffer da malha completa.
+#[test]
+fn os_niveis_so_ocupam_a_gpu_no_realista_na_navegacao() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, niveis) = apartamento_com_niveis();
+    let camera = camera_do_apartamento();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let envios = r.envios_da_malha();
+    r.definir_niveis(niveis);
+    assert_eq!(r.objetos_com_niveis(), 12);
+    assert_eq!(
+        r.envios_da_malha(),
+        envios,
+        "definir_niveis refez o buffer da malha completa"
+    );
+    assert_eq!(
+        r.memoria_dos_niveis(),
+        0,
+        "os níveis subiram sem o Realista"
+    );
+    let sombreado = OpcoesDesenho {
+        modo: ModoVista::Sombreado,
+        ..OpcoesDesenho::default()
+    };
+    r.desenhar(&camera, &sombreado, 160, 90);
+    assert_eq!(r.memoria_dos_niveis(), 0, "níveis na GPU no Sombreado");
+    // Realista na navegação: criados.
+    let nav = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    desenhar(&mut r, &camera, &nav, 160, 90);
+    assert!(r.memoria_dos_niveis() > 0);
+    assert!(r.estatisticas_realista().unwrap().com_nivel > 0);
+    assert_eq!(r.envios_da_malha(), envios);
+    // Os modos antigos soltam.
+    r.desenhar(&camera, &sombreado, 160, 90);
+    assert_eq!(
+        r.memoria_dos_niveis(),
+        0,
+        "os níveis ficaram ao sair do Realista"
+    );
+    let maquete = OpcoesDesenho {
+        modo: ModoVista::Maquete {
+            variante: vista3d::VarianteMaquete::Colorida,
+        },
+        ..OpcoesDesenho::default()
+    };
+    desenhar(&mut r, &camera, &nav, 160, 90);
+    assert!(r.memoria_dos_niveis() > 0);
+    r.desenhar(&camera, &maquete, 160, 90);
+    assert_eq!(r.memoria_dos_niveis(), 0);
+    // E voltam, iguais, ao reentrar no Realista.
+    let a = desenhar(&mut r, &camera, &nav, 160, 90);
+    assert!(r.memoria_dos_niveis() > 0);
+    let b = desenhar(&mut r, &camera, &nav, 160, 90);
+    assert!(a == b);
 }
 
 // ---------------------------------------------------------------------------------------------

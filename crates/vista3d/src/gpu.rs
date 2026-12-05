@@ -31,6 +31,7 @@ use wgpu::util::DeviceExt as _;
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::limite_de_malha::{ExcessoDeMalha, ajustar_ao_limite};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
@@ -178,11 +179,10 @@ struct Geometria {
 }
 
 /// Os vértices dos níveis simplificados (32 bytes, como o buffer principal) e os dados por vértice
-/// do Realista deles (criados na primeira vez que o Realista os pede).
+/// do Realista deles. Criados no primeiro quadro do Realista na navegação e soltos ao sair dele.
 pub(crate) struct NiveisNaGpu {
     pub vertices: wgpu::Buffer,
     pub dados: Option<wgpu::Buffer>,
-    pub n_vertices: u32,
 }
 
 /// Desenha a cena. Ver o [módulo](self).
@@ -211,6 +211,11 @@ pub struct Renderizador {
     niveis: Option<Arc<NiveisDaCena>>,
     /// Onde cada objeto está nos buffers (e os níveis dele).
     layout: Arc<LayoutDeMalhas>,
+    /// A cena não coube nos buffers da placa: o que ficou de fora do desenho (ver
+    /// [`crate::limite_de_malha`]).
+    excesso: Option<ExcessoDeMalha>,
+    /// Quantas vezes a malha completa subiu para a GPU (a medida do trabalho de `definir_cena`).
+    envios_da_malha: u32,
     /// Uma exportação está em curso: usa sempre a malha completa.
     exportando: bool,
     /// O que a placa sabe fazer (formatos renderizáveis, adaptador).
@@ -512,6 +517,8 @@ impl Renderizador {
             niveis_dados: None,
             niveis: None,
             layout: Arc::new(LayoutDeMalhas::default()),
+            excesso: None,
+            envios_da_malha: 0,
             exportando: false,
             capacidades,
             origem: [0.0; 3],
@@ -541,7 +548,14 @@ impl Renderizador {
 
     /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
+    ///
+    /// Uma cena maior que o `max_buffer_size` da placa **não derruba o programa**: os objetos mais
+    /// pesados (decorações primeiro) ficam de fora do desenho e [`malha_acima_do_limite`]
+    /// (Self::malha_acima_do_limite) diz quais (ver [`crate::limite_de_malha`]). A exportação de
+    /// imagem recusa uma cena assim (o render tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
+        let (cena, excesso) = ajustar_ao_limite(cena, self.device.limits().max_buffer_size);
+        self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
         // Os níveis de antes só valem para os objetos que não mudaram.
         self.niveis = self
@@ -568,8 +582,16 @@ impl Renderizador {
         self.niveis_dados = Some(niveis);
         self.niveis = Some(Arc::new(validos));
         self.refazer_layout();
-        let origem = self.origem;
-        self.reenviar(origem);
+        // Só os níveis mudam: o buffer da malha completa (centenas de MiB) não é refeito. O dos
+        // níveis sai no próximo quadro do Realista na navegação (e só nele).
+        self.geometria.niveis = None;
+    }
+
+    /// A cena não coube nos buffers da placa (`max_buffer_size`): o que ficou de fora do desenho.
+    /// `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
+    /// a mensagem).
+    pub fn malha_acima_do_limite(&self) -> Option<&ExcessoDeMalha> {
+        self.excesso.as_ref()
     }
 
     /// O que a passada da câmera do último quadro Realista desenhou: objetos, recortados pela
@@ -629,15 +651,22 @@ impl Renderizador {
         self.origem
     }
 
+    /// Sobe a malha completa e as arestas para a GPU, relativas a `origem`. Os níveis simplificados
+    /// **não** sobem aqui: só o Realista na navegação os usa, e eles são criados nesse quadro
+    /// ([`garantir_niveis_na_gpu`](Self::garantir_niveis_na_gpu)).
     fn reenviar(&mut self, origem: V3) {
         self.origem = origem;
         let Some(cena) = self.cena.as_ref() else {
             return;
         };
+        self.envios_da_malha += 1;
+        let limite = self.device.limits().max_buffer_size;
         let v = montar_vertices(cena, origem);
         let a = montar_arestas(cena, origem);
+        // Nunca cria um buffer acima do limite da placa (o wgpu entraria em pânico dentro de
+        // `create_buffer_init`): a cena já foi ajustada em `definir_cena`, isto é a segunda trava.
         let buffer = |nome: &str, dados: &[u8], n: usize| {
-            (n > 0).then(|| {
+            (n > 0 && dados.len() as u64 <= limite).then(|| {
                 self.device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some(nome),
@@ -649,48 +678,61 @@ impl Renderizador {
         let triangulos = buffer("triangulos", cast_slice(&v), v.len()).map(|b| (b, v.len() as u32));
         let arestas = buffer("arestas", cast_slice(&a), a.len()).map(|b| (b, a.len() as u32));
         drop((v, a));
-        let niveis = self
-            .niveis
-            .as_deref()
-            .filter(|_| self.layout.tem_niveis())
-            .and_then(|n| {
-                let nv = montar_vertices_dos_niveis(cena, n, origem);
-                buffer("niveis", cast_slice(&nv), nv.len()).map(|b| NiveisNaGpu {
-                    vertices: b,
-                    // Os dados por vértice do Realista saem na primeira vez que ele os pede.
-                    dados: None,
-                    n_vertices: nv.len() as u32,
-                })
-            });
         self.geometria = Geometria {
             triangulos,
             arestas,
-            niveis,
+            niveis: None,
         };
     }
 
-    /// Cria os dados por vértice (aparência e UV) dos níveis, se ainda não existem.
-    fn garantir_dados_dos_niveis(&mut self) {
-        let (Some(cena), Some(niveis), Some(g)) = (
-            self.cena.as_ref(),
-            self.niveis.as_ref(),
-            self.geometria.niveis.as_mut(),
-        ) else {
-            return;
-        };
-        if g.dados.is_some() {
+    /// Cria o buffer de vértices dos níveis e os dados por vértice do Realista (aparência e UV),
+    /// se ainda não existem. Só o Realista na navegação chama (ver `desenhar_em_janela`): nos
+    /// outros modos os níveis não ocupam nada na GPU. Um buffer acima do `max_buffer_size` não é
+    /// criado (a navegação desenha então a malha completa).
+    fn garantir_niveis_na_gpu(&mut self) {
+        use wgpu::util::DeviceExt as _;
+        if self.geometria.niveis.is_some() || !self.layout.tem_niveis() {
             return;
         }
+        let (Some(cena), Some(niveis)) = (self.cena.as_ref(), self.niveis.as_ref()) else {
+            return;
+        };
+        let limite = self.device.limits().max_buffer_size;
+        let n_vertices: u64 = niveis
+            .por_objeto
+            .iter()
+            .flatten()
+            .map(|n| {
+                n.niveis
+                    .iter()
+                    .map(|k| k.malha.triangulos.len() as u64 * 3)
+                    .sum::<u64>()
+            })
+            .sum();
+        if n_vertices == 0 || n_vertices * size_of::<Vertice>() as u64 > limite {
+            return;
+        }
+        let nv = montar_vertices_dos_niveis(cena, niveis, self.origem);
         let dados = crate::realista::materiais::dados_por_vertice_dos_niveis(cena, niveis);
-        debug_assert_eq!(dados.len() as u32, g.n_vertices);
-        g.dados = Some(
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("niveis dados por vertice"),
-                    contents: cast_slice(&dados),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-        );
+        debug_assert_eq!(dados.len(), nv.len());
+        let vertices = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("niveis"),
+                contents: cast_slice(&nv),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let dados_gpu = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("niveis dados por vertice"),
+                contents: cast_slice(&dados),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.geometria.niveis = Some(NiveisNaGpu {
+            vertices,
+            dados: Some(dados_gpu),
+        });
     }
 
     fn garantir_alvos(&mut self, largura: u32, altura: u32) {
@@ -931,7 +973,10 @@ impl Renderizador {
                 |o| o.qualidade.simplificar_malhas,
             );
         if usa_niveis {
-            self.garantir_dados_dos_niveis();
+            self.garantir_niveis_na_gpu();
+        } else if !em_realista {
+            // Fora do Realista os níveis não ocupam nada na GPU (nem foram criados).
+            self.geometria.niveis = None;
         }
         let Some(alvos) = self.alvos.as_ref() else {
             unreachable!("os alvos foram criados acima");
@@ -1351,6 +1396,12 @@ impl Renderizador {
         })
     }
 
+    /// Quantas vezes o buffer da malha completa foi refeito (`definir_cena` e a origem que se
+    /// afastou). `definir_niveis` **não** o refaz: só os níveis mudam.
+    pub fn envios_da_malha(&self) -> u32 {
+        self.envios_da_malha
+    }
+
     /// Bytes do buffer de vértices da malha completa.
     pub fn memoria_da_malha(&self) -> u64 {
         self.geometria
@@ -1464,6 +1515,7 @@ impl Renderizador {
     ) -> ImagemCor {
         let (largura, altura) = (largura.max(1), altura.max(1));
         let anterior = self.cena.clone();
+        let excesso_anterior = self.excesso.clone();
         let origem_anterior = self.origem;
         // Os alvos da janela saem de cena: o `desenhar` abaixo cria os da miniatura (320 × 240,
         // por exemplo) e eles são descartados no fim.
@@ -1507,6 +1559,8 @@ impl Renderizador {
                 self.layout = Arc::new(LayoutDeMalhas::default());
             }
         }
+        // `anterior` já era a cena ajustada ao limite: o aviso dela volta como estava.
+        self.excesso = excesso_anterior;
         imagem
     }
 

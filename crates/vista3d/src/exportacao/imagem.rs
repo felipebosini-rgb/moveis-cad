@@ -223,6 +223,12 @@ impl Renderizador {
         pedido: &PedidoExportacao<'_>,
         progresso: Option<&mut dyn FnMut(usize, usize) -> bool>,
     ) -> Result<ImagemExportada, ErroExportacao> {
+        // Uma cena que não coube nos buffers da placa tem objetos fora do desenho: a imagem (e o
+        // JSON de medidas) ficariam incompletos, então a exportação recusa em vez de entregar um
+        // arquivo infiel.
+        if let Some(excesso) = self.malha_acima_do_limite() {
+            return Err(ErroExportacao::CenaAcimaDoLimite(excesso.clone()));
+        }
         // Erros do wgpu (falta de memória, validação) viram `Err`, não pânico; e, com sucesso ou
         // não, os alvos dos passes não ficam retidos.
         // A exportação usa sempre a malha completa (o render é fiel ao modelo): os níveis de

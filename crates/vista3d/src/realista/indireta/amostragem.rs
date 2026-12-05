@@ -9,17 +9,23 @@
 //! uma vez, e o WGSL do B2 repete a conta com os mesmos `u32` (a multiplicação e a soma de `u32`
 //! dão a volta nas duas linguagens; o resultado do hash é igual bit a bit).
 //!
-//! O hash é o PCG de saída `RXS-M-XS` de 32 bits (O'Neill, 2014), na forma de uma passada só (a
-//! que Jarzynski e Olano, 2020, recomendam como hash de GPU). `aleatorio` encadeia quatro
-//! passadas, uma por inteiro:
+//! O hash é o **`pcg4d`** de Jarzynski e Olano (2020, "Hash Functions for GPU Rendering"): recebe
+//! os quatro inteiros de uma vez (`pixel, amostra, rebatimento, dimensão`) e mistura todos entre si,
+//! só com multiplicações e somas de `u32` (com volta) e um deslocamento de 16. Fica o primeiro
+//! componente da saída:
 //!
 //! ```text
-//! h = pcg(pixel)
-//! h = pcg(h + amostra)
-//! h = pcg(h + rebatimento)
-//! h = pcg(h + dimensao)
-//! u = (h >> 8) · 2⁻²⁴            // em [0, 1), exato em f32
+//! v = (pixel, amostra, rebatimento, dimensao)
+//! v = v · 1664525 + 1013904223                 // por componente
+//! v.x += v.y·v.w;  v.y += v.z·v.x;  v.z += v.x·v.y;  v.w += v.y·v.z
+//! v ^= v >> 16
+//! v.x += v.y·v.w;  v.y += v.z·v.x;  v.z += v.x·v.y;  v.w += v.y·v.z
+//! u = (v.x >> 8) · 2⁻²⁴                        // em [0, 1), exato em f32
 //! ```
+//!
+//! (A primeira versão encadeava `pcg(pcg(pixel) + amostra)…`; a revisão do PR 39 mediu que essa
+//! cadeia repete a sequência inteira de 63 451 pares de pixels do 1080p com a amostra deslocada. O
+//! `pcg4d` não tem essa soma linear entre as entradas.)
 //!
 //! O `pixel` é `y · largura + x` na imagem **inteira** (não no bloco).
 //!
@@ -58,21 +64,30 @@ pub const DIM_PIXEL_X: u32 = 9;
 /// Deslocamento do raio da câmera dentro do pixel, em y (só com `rebatimento` 0).
 pub const DIM_PIXEL_Y: u32 = 10;
 
-/// O hash PCG de uma passada (ver o [módulo](self)).
+/// O `pcg4d` (ver o [módulo](self)): quatro `u32` entram, quatro saem.
 #[inline(always)]
-pub fn pcg(v: u32) -> u32 {
-    let s = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277_803_737);
-    (w >> 22) ^ w
+pub fn pcg4d(entrada: [u32; 4]) -> [u32; 4] {
+    let [mut x, mut y, mut z, mut w] =
+        entrada.map(|v| v.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+    x = x.wrapping_add(y.wrapping_mul(w));
+    y = y.wrapping_add(z.wrapping_mul(x));
+    z = z.wrapping_add(x.wrapping_mul(y));
+    w = w.wrapping_add(y.wrapping_mul(z));
+    x ^= x >> 16;
+    y ^= y >> 16;
+    z ^= z >> 16;
+    w ^= w >> 16;
+    x = x.wrapping_add(y.wrapping_mul(w));
+    y = y.wrapping_add(z.wrapping_mul(x));
+    z = z.wrapping_add(x.wrapping_mul(y));
+    w = w.wrapping_add(y.wrapping_mul(z));
+    [x, y, z, w]
 }
 
-/// O hash de quatro inteiros (ver o [módulo](self)).
+/// O hash de quatro inteiros (ver o [módulo](self)): o primeiro componente do `pcg4d`.
 #[inline(always)]
 pub fn hash(pixel: u32, amostra: u32, rebatimento: u32, dimensao: u32) -> u32 {
-    let mut h = pcg(pixel);
-    h = pcg(h.wrapping_add(amostra));
-    h = pcg(h.wrapping_add(rebatimento));
-    pcg(h.wrapping_add(dimensao))
+    pcg4d([pixel, amostra, rebatimento, dimensao])[0]
 }
 
 /// Número em `[0, 1)` de `(pixel, amostra, rebatimento, dimensão)`.
@@ -142,10 +157,18 @@ mod testes {
     fn o_hash_tem_valores_fixos_para_o_wgsl_repetir() {
         // Se algum destes mudar, o WGSL do B2 tem de mudar junto (e as imagens de referência).
         // Conferidos com uma implementação independente (Python, aritmética de 32 bits).
-        assert_eq!(pcg(0), 0x07bb_2fe2);
-        assert_eq!(pcg(1), 0xa8be_ea3c);
-        assert_eq!(hash(0, 0, 0, 0), 0x8d32_4821);
-        assert_eq!(hash(1919 + 1080 * 1920, 63, 3, DIM_PIXEL_Y), 0x5865_e8ce);
+        assert_eq!(
+            pcg4d([0, 0, 0, 0]),
+            [0x0f02_f829, 0x2d56_8769, 0x32b0_c43b, 0xd325_48ea]
+        );
+        assert_eq!(
+            pcg4d([1, 2, 3, 4]),
+            [0x3622_cd16, 0xf114_71d8, 0xe110_9b3f, 0x02b9_4c2f]
+        );
+        assert_eq!(hash(0, 0, 0, 0), 0x0f02_f829);
+        assert_eq!(hash(1, 0, 0, 0), 0x0b3c_efc3);
+        assert_eq!(hash(0, 1, 0, 0), 0x2a9d_71a8);
+        assert_eq!(hash(1919 + 1080 * 1920, 63, 3, DIM_PIXEL_Y), 0xeaef_b8e4);
     }
 
     #[test]
@@ -173,6 +196,23 @@ mod testes {
                 "{baldes:?}"
             );
         }
+    }
+
+    #[test]
+    fn nenhum_par_de_pixels_do_1080p_repete_o_comeco_da_sequencia() {
+        // A cadeia antiga (`pcg(pcg(pixel) + amostra)`) fazia 63 451 pares de pixels do 1080p
+        // repetirem a sequência inteira com a amostra deslocada (medido na revisão do PR 39). Aqui:
+        // os pares (amostra 0, amostra 1) de todos os pixels são distintos (chance de coincidência
+        // por acaso entre 2 milhões de pares de 64 bits: ~1e-7).
+        let n = 1920u32 * 1080;
+        let mut chaves: Vec<u64> = (0..n)
+            .map(|p| {
+                u64::from(hash(p, 0, 1, DIM_DIRECAO_U)) << 32
+                    | u64::from(hash(p, 1, 1, DIM_DIRECAO_U))
+            })
+            .collect();
+        chaves.sort_unstable();
+        assert!(chaves.windows(2).all(|w| w[0] != w[1]));
     }
 
     #[test]

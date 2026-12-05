@@ -8,7 +8,8 @@
 //! placa; ver [`crate::limite_de_malha`]). Para decorações pesadas, com os níveis de detalhe do
 //! PR 37 ([`NiveisDaCena`]) a BVH usa o nível mais grosso cujo erro cabe em
 //! [`OpcoesBvh::tolerancia_de_nivel_mm`] (a luz indireta é de baixa frequência: não precisa dos
-//! milhões de triângulos de um sofá, e a BVH de 2,8 milhões custa ~0,3 GiB). Sem níveis, a malha
+//! milhões de triângulos de um sofá, e a BVH de 2,8 milhões ocupa 183 MiB nos buffers planos, com
+//! um pico de ~0,85 GiB só durante a montagem). Sem níveis, a malha
 //! completa. **Vidro** (`transparencia` > [`LIMIAR_VIDRO`]) **não entra**: a fase A não o põe nas
 //! sombras nem na profundidade, e a luz o atravessa sem refração.
 //!
@@ -136,6 +137,23 @@ pub struct MaterialPlano {
     pub metalico: f32,
 }
 
+// O layout que o WGSL (std430) assume, conferido **em tempo de compilação**: se alguém mexer num
+// campo, o build quebra aqui (o naga, o compilador de WGSL do wgpu, deu os mesmos spans, offsets e
+// strides: 32/48/32; ver a especificação).
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<NoBvh>() == 32 && align_of::<NoBvh>() == 4);
+    assert!(offset_of!(NoBvh, minimo) == 0 && offset_of!(NoBvh, contagem) == 12);
+    assert!(offset_of!(NoBvh, maximo) == 16 && offset_of!(NoBvh, primeiro) == 28);
+    assert!(size_of::<TrianguloBvh>() == 48 && align_of::<TrianguloBvh>() == 4);
+    assert!(offset_of!(TrianguloBvh, v0) == 0 && offset_of!(TrianguloBvh, aparencia) == 12);
+    assert!(offset_of!(TrianguloBvh, e1) == 16 && offset_of!(TrianguloBvh, cor) == 28);
+    assert!(offset_of!(TrianguloBvh, e2) == 32 && offset_of!(TrianguloBvh, objeto) == 44);
+    assert!(size_of::<MaterialPlano>() == 32 && align_of::<MaterialPlano>() == 4);
+    assert!(offset_of!(MaterialPlano, base) == 0 && offset_of!(MaterialPlano, rugosidade) == 12);
+    assert!(offset_of!(MaterialPlano, emissao) == 16 && offset_of!(MaterialPlano, metalico) == 28);
+};
+
 /// Quanto tempo gastar na árvore (mais tempo, travessia mais rápida).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QualidadeBvh {
@@ -143,8 +161,10 @@ pub enum QualidadeBvh {
     Rapida,
     /// `obvhs::BvhBuildParams::medium_build`.
     Media,
-    /// `obvhs::BvhBuildParams::slow_build`: divide triângulos grandes (um triângulo pode estar em
-    /// mais de uma folha; a BVH fica maior).
+    /// `obvhs::BvhBuildParams::slow_build`: busca mais larga na construção e mais reinserção (a
+    /// árvore sai melhor e demora mais). **Não divide triângulos**: o `build_bvh2` do `obvhs` 0.4.0
+    /// recebe só caixas e ignora o `pre_split` desses parâmetros, então cada triângulo está em uma
+    /// folha só, em qualquer qualidade.
     Lenta,
 }
 
@@ -177,7 +197,8 @@ impl OpcoesBvh {
             QualidadeBvh::Lenta => BvhBuildParams::slow_build(),
         };
         p.max_prims_per_leaf = self.triangulos_por_folha.clamp(1, 8);
-        // A ordenação por Morton de 64 bits basta (a de 128 é para cenas enormes).
+        // A ordenação por Morton de 64 bits basta (a de 128, que a `slow_build` pediria, é para
+        // cenas enormes).
         p.sort_precision = SortPrecision::U64;
         p
     }
@@ -222,7 +243,7 @@ pub struct EstatisticasBvh {
     pub objetos_em_nivel: usize,
     pub nos: usize,
     pub folhas: usize,
-    /// Triângulos guardados nas folhas (maior que `triangulos` só com a qualidade `Lenta`).
+    /// Triângulos guardados nas folhas (igual a `triangulos`: nenhum é dividido nem repetido).
     pub triangulos_nas_folhas: usize,
     pub profundidade: u32,
     /// Conversão da cena para triângulos planos.
@@ -297,7 +318,8 @@ impl BvhPlana {
         normalizar(cruz(t.e1, t.e2))
     }
 
-    /// O acerto mais perto de `origem + t · direcao`, `0 < t < t_max`, ou `None`. `direcao` não
+    /// O acerto mais perto de `origem + t · direcao`, `0 < t < t_max`, ou `None` (as caixas dos nós
+    /// valem até `t <= t_max`; o triângulo, só abaixo: um acerto em `t == t_max` não conta). `direcao` não
     /// precisa ser unitária, mas `t` está na escala dela.
     pub fn interseccao(&self, origem: V, direcao: V, t_max: f32) -> Option<Acerto> {
         self.percorrer(origem, direcao, t_max, false)
@@ -334,7 +356,7 @@ impl BvhPlana {
         let mut no = 0u32;
         let mut t_no = t_raiz;
         loop {
-            if t_no < t_melhor {
+            if t_no <= t_melhor {
                 let n = &self.nos[no as usize];
                 if n.contagem > 0 {
                     let ini = n.primeiro as usize;
@@ -418,8 +440,7 @@ impl BvhPlana {
         melhor
     }
 
-    /// Confere a estrutura: cada triângulo está em uma folha (em uma ou mais, com a qualidade
-    /// `Lenta`), a caixa de cada nó envolve os filhos e os triângulos da folha, e a profundidade
+    /// Confere a estrutura: cada triângulo está em uma folha, a caixa de cada nó envolve os filhos e os triângulos da folha, e a profundidade
     /// cabe na pilha. `Err` descreve o primeiro defeito.
     pub fn validar(&self) -> Result<(), String> {
         if self.nos.is_empty() {
@@ -494,7 +515,7 @@ fn entrada_na_caixa(n: &NoBvh, o: V, inv: V, t_max: f32) -> Option<f32> {
     let t1z = (n.maximo[2] - o[2]) * inv[2];
     let entra = t0x.min(t1x).max(t0y.min(t1y)).max(t0z.min(t1z)).max(0.0);
     let sai = t0x.max(t1x).min(t0y.max(t1y)).min(t0z.max(t1z)) * (1.0 + 4.0 * f32::EPSILON);
-    (entra <= sai && entra < t_max).then_some(entra)
+    (entra <= sai && entra <= t_max).then_some(entra)
 }
 
 /// Möller-Trumbore, as duas faces. Devolve `(t, u, v)` se acerta com `0 < t < t_max`.
@@ -741,20 +762,25 @@ pub fn montar_cancelavel(
         if parar() {
             return Err(ErroBvh::Cancelada);
         }
-        // Os triângulos na ordem das folhas.
-        let ordenados: Vec<TrianguloBvh> = bvh
-            .primitive_indices
-            .iter()
-            .map(|&i| planos[i as usize])
-            .collect();
-        drop(planos);
+        // Os triângulos na ordem das folhas, **no lugar** (sem uma segunda cópia de 48 B por
+        // triângulo: o pico da montagem cai ~130 MiB nos 2,8 milhões). O `obvhs` não divide
+        // triângulos, então `primitive_indices` é uma permutação; se não for, cai na cópia.
+        let mut ordenados = planos;
+        if !permutar_no_lugar(&mut ordenados, &bvh.primitive_indices) {
+            let copia: Vec<TrianguloBvh> = bvh
+                .primitive_indices
+                .iter()
+                .map(|&i| ordenados[i as usize])
+                .collect();
+            ordenados = copia;
+        }
         let nos: Vec<NoBvh> = bvh
             .nodes
             .iter()
             .map(|n| NoBvh {
-                minimo: n.aabb.min.to_array(),
+                minimo: caixa_conservadora(n.aabb.min.to_array(), -1.0),
                 contagem: n.prim_count,
-                maximo: n.aabb.max.to_array(),
+                maximo: caixa_conservadora(n.aabb.max.to_array(), 1.0),
                 primeiro: n.first_index,
             })
             .collect();
@@ -781,6 +807,55 @@ pub fn montar_cancelavel(
     bvh.estatisticas.nos = nos_alcancados;
     bvh.estatisticas.tempo_total = inicio.elapsed();
     Ok(bvh)
+}
+
+/// Afasta um canto da caixa de um nó para fora (`sinal` = -1 no mínimo, +1 no máximo) em
+/// `|c| · 2⁻²⁰ + 1e-4 mm`. As caixas do `obvhs` são justas (os planos são exatamente as
+/// coordenadas dos vértices) e a travessia é por lâminas com `1/direção`: com a origem **no plano**
+/// de uma caixa e a direção paralela a ele, a lâmina dá `0 · ∞` e o nó inteiro seria descartado
+/// (o raio atravessaria a emenda entre dois triângulos). A folga de ~1 ulp relativo (a ordem de
+/// grandeza de `f32`·8) tira esses planos do contato exato. Só `f32`, sem nada que o WGSL não faça.
+fn caixa_conservadora(canto: [f32; 3], sinal: f32) -> [f32; 3] {
+    let f = |c: f32| c + sinal * (c.abs() * (1.0 / 1_048_576.0) + 1e-4);
+    [f(canto[0]), f(canto[1]), f(canto[2])]
+}
+
+/// Reordena `v` de modo que `v_novo[j] = v_velho[indices[j]]`, sem alocar outro vetor de `T`
+/// (só um bitmap de 1 bit por elemento). Devolve `false`, sem mexer em `v`, se `indices` não é
+/// uma permutação de `0..v.len()`.
+fn permutar_no_lugar<T: Copy>(v: &mut [T], indices: &[u32]) -> bool {
+    let n = v.len();
+    if indices.len() != n {
+        return false;
+    }
+    let mut visto = vec![0u64; n.div_ceil(64)];
+    for &i in indices {
+        let i = i as usize;
+        if i >= n || (visto[i / 64] >> (i % 64)) & 1 == 1 {
+            return false;
+        }
+        visto[i / 64] |= 1 << (i % 64);
+    }
+    visto.fill(0);
+    for inicio in 0..n {
+        if (visto[inicio / 64] >> (inicio % 64)) & 1 == 1 {
+            continue;
+        }
+        // Segue o ciclo: v[j] ← v[indices[j]], até voltar ao começo.
+        let guardado = v[inicio];
+        let mut j = inicio;
+        loop {
+            visto[j / 64] |= 1 << (j % 64);
+            let k = indices[j] as usize;
+            if k == inicio {
+                v[j] = guardado;
+                break;
+            }
+            v[j] = v[k];
+            j = k;
+        }
+    }
+    true
 }
 
 /// Profundidade, folhas, nós alcançáveis e triângulos nas folhas.
@@ -914,10 +989,37 @@ impl ReconstrutorDaBvh {
         let f = travar(&self.estado.fila);
         f.rodando || f.proxima.is_some()
     }
+
+    /// Há um pedido na fila que a thread ainda **não começou** a atender (os testes usam para
+    /// saber quando uma montagem já está em curso).
+    pub fn em_espera(&self) -> bool {
+        travar(&self.estado.fila).proxima.is_some()
+    }
+}
+
+impl Drop for ReconstrutorDaBvh {
+    /// Fechar a vista cancela: a montagem órfã vê a época passar na próxima conferência, termina
+    /// sem entregar e solta a memória (o pico dela é de ~0,85 GiB nas cenas grandes).
+    fn drop(&mut self) {
+        self.cancelar();
+    }
+}
+
+/// Guarda da thread de montagem: se ela sair por pânico (a malha, ou o `avisar`), a fila não fica
+/// com `rodando = true` para sempre (o que impediria qualquer pedido novo de lançar outra thread).
+struct SaidaDaThread<'a>(&'a Estado);
+
+impl Drop for SaidaDaThread<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            travar(&self.0.fila).rodando = false;
+        }
+    }
 }
 
 /// O corpo da thread: atende os pedidos até a fila esvaziar.
 fn trabalhar(estado: &Estado) {
+    let _guarda = SaidaDaThread(estado);
     loop {
         let pedido = {
             let mut f = travar(&estado.fila);
@@ -945,8 +1047,78 @@ fn trabalhar(estado: &Estado) {
             if !parar() {
                 f.entrega = Some(Arc::new(bvh));
                 drop(f);
-                (estado.avisar)();
+                // Um `avisar` que entra em pânico não derruba a thread nem trava a fila.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (estado.avisar)();
+                }));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_internos {
+    use super::*;
+
+    /// Um embaralhamento fixo de `0..n`.
+    fn permutacao(n: u32, semente: u64) -> Vec<u32> {
+        let mut v: Vec<u32> = (0..n).collect();
+        let mut s = semente;
+        for i in (1..v.len()).rev() {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            v.swap(i, ((s >> 33) as usize) % (i + 1));
+        }
+        v
+    }
+
+    #[test]
+    fn permutar_no_lugar_da_o_mesmo_que_copiar_pelos_indices() {
+        for n in [0u32, 1, 2, 3, 100, 1000, 4097] {
+            for semente in [1u64, 2, 3] {
+                let indices = permutacao(n, semente);
+                let original: Vec<u32> = (0..n).map(|i| i * 3 + 1).collect();
+                let esperado: Vec<u32> = indices.iter().map(|&i| original[i as usize]).collect();
+                let mut v = original.clone();
+                assert!(permutar_no_lugar(&mut v, &indices));
+                assert_eq!(v, esperado, "n = {n}");
+            }
+        }
+        // A identidade e um único ciclo grande.
+        let mut v: Vec<u32> = (0..50).collect();
+        assert!(permutar_no_lugar(&mut v, &(0..50).collect::<Vec<_>>()));
+        assert_eq!(v, (0..50).collect::<Vec<_>>());
+        let ciclo: Vec<u32> = (0..50).map(|i| (i + 1) % 50).collect();
+        let mut v: Vec<u32> = (0..50).collect();
+        assert!(permutar_no_lugar(&mut v, &ciclo));
+        assert_eq!(v, ciclo);
+    }
+
+    #[test]
+    fn permutar_no_lugar_recusa_o_que_nao_e_permutacao_sem_mexer() {
+        for indices in [
+            vec![0u32, 0, 1],
+            vec![0, 1],
+            vec![0, 1, 3],
+            vec![0, 1, 2, 3],
+        ] {
+            let mut v = vec![10u32, 20, 30];
+            assert!(!permutar_no_lugar(&mut v, &indices), "{indices:?}");
+            assert_eq!(v, [10, 20, 30]);
+        }
+    }
+
+    #[test]
+    fn a_caixa_conservadora_envolve_o_canto_com_folga_relativa_e_absoluta() {
+        let min = caixa_conservadora([-1000.0, 0.0, 2.0], -1.0);
+        let max = caixa_conservadora([-1000.0, 0.0, 2.0], 1.0);
+        for e in 0..3 {
+            assert!(min[e] < [-1000.0f32, 0.0, 2.0][e]);
+            assert!(max[e] > [-1000.0f32, 0.0, 2.0][e]);
+        }
+        // Em 0 vale a folga absoluta (1e-4 mm); em 1000 mm, a relativa (~1e-3 mm).
+        assert!((max[1] - 1e-4).abs() < 1e-9);
+        assert!((min[0] + 1000.0) < -9.0e-4 && (min[0] + 1000.0) > -1.1e-3);
     }
 }

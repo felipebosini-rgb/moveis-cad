@@ -14,6 +14,8 @@
 //! - [`amostragem`]: o sorteio por hash de `(pixel, amostra, rebatimento, dimensão)` e as
 //!   transformações para direções.
 //! - [`caminho`]: o caminho de luz (raio da câmera, rebatimentos, raios de sombra, roleta russa).
+//! - [`composicao`]: como os canais (direta, `ceu_visivel`, `indireta`) viram uma imagem, e o que
+//!   vira do ambiente da fase A (decisão pendente de confirmação do Felipe).
 //! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
 //!   PNG.
 
@@ -22,6 +24,7 @@ pub mod ambiente;
 pub mod amostragem;
 pub mod bvh;
 pub mod caminho;
+pub mod composicao;
 mod vetor;
 
 #[cfg(test)]
@@ -34,3 +37,4 @@ pub use bvh::{
     QualidadeBvh, ReconstrutorDaBvh, TrianguloBvh, materiais_da_cena, montar, montar_cancelavel,
 };
 pub use caminho::{AmostraDoPixel, ContextoDoCaminho, GeradorDeRaios, OpcoesCaminho};
+pub use composicao::{CanaisDoPixel, ModoDaComposicao, compor};

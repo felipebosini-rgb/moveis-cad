@@ -166,7 +166,7 @@ fn a_bvh_confere_com_a_forca_bruta_em_raios_aleatorios() {
 }
 
 #[test]
-fn a_qualidade_lenta_com_triangulos_divididos_tambem_confere() {
+fn a_qualidade_lenta_tambem_confere_e_nao_divide_triangulos() {
     let cena = cena_aleatoria(1500, 3);
     let bvh = montar(
         &cena,
@@ -179,6 +179,11 @@ fn a_qualidade_lenta_com_triangulos_divididos_tambem_confere() {
     )
     .expect("monta");
     bvh.validar().expect("estrutura");
+    // O `obvhs` não divide triângulos: cada um está em uma folha só, em qualquer qualidade.
+    assert_eq!(
+        bvh.estatisticas.triangulos_nas_folhas,
+        bvh.estatisticas.triangulos
+    );
     let mut r = Lcg(5);
     for _ in 0..2000 {
         let (o, d) = raio_aleatorio(&mut r, &bvh);
@@ -229,6 +234,66 @@ fn raios_paralelos_aos_eixos_e_com_origem_na_caixa_nao_dao_nan() {
     // A de trás para a frente (as duas faces valem).
     let o2 = bvh.para_a_bvh([500.0, 300.0, 300.0]);
     assert!(bvh.interseccao(o2, [-1.0, 0.0, 0.0], 1e30).is_some());
+}
+
+#[test]
+fn a_origem_no_plano_da_caixa_com_direcao_paralela_acerta_o_triangulo_da_emenda() {
+    // O defeito que a revisão do PR 39 achou (O1): com a caixa justa do nó e a origem **exatamente**
+    // no plano dela (aqui `y = 1000`, a aresta de cima do quadrado), com a direção paralela ao
+    // plano (`dy = ±0`), a lâmina dava saída em `t = 0` e o nó inteiro era descartado: o raio
+    // atravessava a emenda. Um quadrado de dois triângulos, raios que descem sobre as arestas
+    // alinhadas aos eixos, nas duas orientações do zero.
+    let mut cena = CenaVista::vazia();
+    let malha = MalhaMundo::de_sopa([
+        (
+            [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], [1000.0, 1000.0, 0.0]],
+            [9, 9, 9, 255],
+        ),
+        (
+            [[0.0, 0.0, 0.0], [1000.0, 1000.0, 0.0], [0.0, 1000.0, 0.0]],
+            [9, 9, 9, 255],
+        ),
+    ]);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "quadrado".into(),
+        malha,
+    );
+    for folha in [1, 4] {
+        let bvh = montar(
+            &cena,
+            None,
+            &OpcoesBvh {
+                triangulos_por_folha: folha,
+                ..OpcoesBvh::default()
+            },
+        )
+        .expect("monta");
+        // (origem no mundo, direção): nas quatro arestas do quadrado e na diagonal.
+        let casos: [([f64; 3], V); 10] = [
+            ([500.0, 1000.0, 500.0], [0.0, 0.0, -1.0]),
+            ([500.0, 1000.0, 500.0], [0.0, -0.0, -1.0]),
+            ([500.0, 0.0, 500.0], [0.0, 0.0, -1.0]),
+            ([500.0, 0.0, 500.0], [-0.0, -0.0, -1.0]),
+            ([0.0, 500.0, 500.0], [0.0, 0.0, -1.0]),
+            ([1000.0, 500.0, 500.0], [-0.0, 0.0, -1.0]),
+            ([500.0, 500.0, 500.0], [0.0, 0.0, -1.0]),
+            ([1000.0, 1000.0, 500.0], [0.0, 0.0, -1.0]),
+            ([500.0, 1000.0, -500.0], [0.0, -0.0, 1.0]),
+            ([500.0, 1000.0, 500.0], [1e-20, 0.0, -1.0]),
+        ];
+        for (o, d) in casos {
+            let o = bvh.para_a_bvh(o);
+            let a = bvh
+                .interseccao(o, d, 1e30)
+                .unwrap_or_else(|| panic!("folha {folha}: o raio {o:?} {d:?} atravessou a emenda"));
+            assert!((a.t - 500.0).abs() < 1e-2, "{a:?}");
+            assert!(
+                bvh.ocluido(o, d, 1e30),
+                "folha {folha}: oclusão {o:?} {d:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -386,6 +451,93 @@ fn o_reconstrutor_entrega_so_o_pedido_mais_novo() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(r.receber().is_none());
+}
+
+/// Espera `condicao` por até 60 s.
+fn esperar(mut condicao: impl FnMut() -> bool) -> bool {
+    let inicio = Instant::now();
+    while !condicao() {
+        if inicio.elapsed() > Duration::from_secs(60) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+#[test]
+fn a_montagem_vencida_depois_de_montar_nao_e_entregue() {
+    // O descarte **depois de montar**: o pedido grande já está em curso (a thread o pegou) quando o
+    // pequeno chega; ao terminar, a grande vê que a época passou e não entrega nem avisa.
+    let avisos = Arc::new(AtomicUsize::new(0));
+    let a = Arc::clone(&avisos);
+    let r = ReconstrutorDaBvh::novo(move || {
+        a.fetch_add(1, Ordering::SeqCst);
+    });
+    let grande = Arc::new(cena_aleatoria(90_000, 4));
+    let pequena = Arc::new(cena_aleatoria(300, 5));
+    let n_pequena: usize = pequena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len())
+        .sum();
+    r.pedir(Arc::clone(&grande), None, OpcoesBvh::default());
+    assert!(
+        esperar(|| !r.em_espera()),
+        "a thread não pegou o pedido grande"
+    );
+    r.pedir(Arc::clone(&pequena), None, OpcoesBvh::default());
+    let mut entregues = Vec::new();
+    assert!(esperar(|| {
+        if let Some(b) = r.receber() {
+            entregues.push(b);
+        }
+        !r.ocupado()
+    }));
+    entregues.extend(r.receber());
+    assert_eq!(entregues.len(), 1, "só a do pedido mais novo");
+    assert_eq!(entregues[0].estatisticas.triangulos, n_pequena);
+    assert_eq!(avisos.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn um_aviso_que_entra_em_panico_nao_trava_o_reconstrutor() {
+    let chamadas = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&chamadas);
+    let r = ReconstrutorDaBvh::novo(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        panic!("o aviso da interface falhou (de propósito, no teste)");
+    });
+    let cena = Arc::new(cena_aleatoria(300, 5));
+    for rodada in 1..=3 {
+        r.pedir(Arc::clone(&cena), None, OpcoesBvh::default());
+        assert!(
+            esperar(|| !r.ocupado()),
+            "rodada {rodada}: o reconstrutor travou"
+        );
+        assert!(r.receber().is_some(), "rodada {rodada}: sem entrega");
+    }
+    assert_eq!(chamadas.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn fechar_o_reconstrutor_cancela_a_montagem_em_curso() {
+    // `Drop` cancela: a montagem órfã termina sem entregar e solta a cena (a thread guardava um
+    // `Arc` dela) em vez de segurar a memória até o fim.
+    let avisos = Arc::new(AtomicUsize::new(0));
+    let a = Arc::clone(&avisos);
+    let r = ReconstrutorDaBvh::novo(move || {
+        a.fetch_add(1, Ordering::SeqCst);
+    });
+    let cena = Arc::new(cena_aleatoria(90_000, 4));
+    r.pedir(Arc::clone(&cena), None, OpcoesBvh::default());
+    assert!(esperar(|| !r.em_espera()));
+    drop(r);
+    assert!(
+        esperar(|| Arc::strong_count(&cena) == 1),
+        "a montagem órfã não terminou"
+    );
+    assert_eq!(avisos.load(Ordering::SeqCst), 0, "ninguém deve ser avisado");
 }
 
 #[test]

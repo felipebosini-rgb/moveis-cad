@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{
     APARENCIA_BRANCA, apartamento_com, camera_da_cozinha, camera_do_cornell, cornell_com,
-    cornell_de_teste, cozinha_de_teste, opcoes_da_cozinha, opcoes_do_cornell,
+    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha, opcoes_do_cornell,
 };
-use vista3d::realista::QualidadeRealista;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular, gravar_png};
 use vista3d::realista::indireta::{
-    BvhPlana, ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, QualidadeBvh, TabelaDoCeu,
-    montar,
+    BvhPlana, ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, QualidadeBvh, SolPlano,
+    TabelaDoCeu, montar,
 };
+use vista3d::realista::{Luz, OpcoesRealista, QualidadeRealista};
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, ReferenciaObjeto};
 
 /// Gerador congruencial fixo (os testes não dependem de sorte).
@@ -678,7 +678,7 @@ fn forno_branco_do_ceu_a_radiancia_nunca_passa_da_do_ceu_e_chega_perto() {
         ..FontesDeLuz::apagada()
     };
     // Pontos de um piso branco (ρ = 1): aberto, ao pé do cubo e no vão estreito entre o cubo e a
-    // parede baixa. Radiância total = direta (o céu visto do ponto) + indireta.
+    // parede baixa. Radiância total = o céu que o ponto vê direto (`ceu_visivel`) + indireta.
     let pontos: [([f64; 3], [f32; 3]); 4] = [
         ([-5000.0, -5000.0, 0.0], [0.0, 0.0, 1.0]),
         ([650.0, 850.0, 500.0], [0.0, 0.0, 1.0]),
@@ -696,13 +696,12 @@ fn forno_branco_do_ceu_a_radiancia_nunca_passa_da_do_ceu_e_chega_perto() {
             OpcoesCaminho {
                 rebatimentos,
                 so_difuso: true,
-                com_direta: true,
                 ..OpcoesCaminho::default()
             },
         );
         for (i, (p, n)) in pontos.iter().enumerate() {
             let a = ctx.amostrar_ponto(*p, *n, *n, [1.0; 3], 1.0, 0.0, 4000);
-            let total = a.direta[1] + a.indireta[1];
+            let total = a.ceu_visivel[1] + a.indireta[1];
             assert!(
                 total <= ceu * 1.0005,
                 "ponto {i}, K = {rebatimentos}: {total} passa de {ceu}"
@@ -733,6 +732,868 @@ fn forno_branco_do_ceu_a_radiancia_nunca_passa_da_do_ceu_e_chega_perto() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// O1: raios hostis (paralelos a eixo, com a origem nos planos das caixas)
+// ---------------------------------------------------------------------------------------------
+
+/// O cômodo fechado da revisão, com uma caixa dentro (todas as bordas alinhadas aos eixos).
+fn comodo_com_caixa() -> CenaVista {
+    let mut cena = comodo_fechado(Aparencia::opaca("b", [200; 3], 0.9, 0.0));
+    let id = 1;
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(500.0, 500.0, 0.0),
+        500.0,
+        500.0,
+        500.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "caixa".into(),
+        malha,
+    );
+    cena
+}
+
+/// Um acerto na "folga" do Möller-Trumbore (`u`, `v` ou `u + v` fora do triângulo por até 1e-6):
+/// a BVH e a força bruta podem discordar sobre ele sem que haja defeito (a caixa do nó não é
+/// obrigada a conter o que está fora do triângulo).
+fn na_folga(a: &vista3d::realista::indireta::Acerto) -> bool {
+    a.u < 0.0 || a.v < 0.0 || a.u + a.v > 1.0
+}
+
+/// Compara a BVH com a força bruta num raio (e no raio de sombra). `true` se há acerto.
+fn comparar(bvh: &BvhPlana, o: [f32; 3], d: [f32; 3], t_max: f32, ruins: &mut Vec<String>) -> bool {
+    let a = bvh.interseccao(o, d, t_max);
+    let b = bvh.forca_bruta(o, d, t_max);
+    let ok = match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a.t - b.t).abs() <= 1e-5 * b.t.max(1.0),
+        // Só a força bruta acerta, e dentro da folga: não é defeito.
+        (None, Some(b)) => na_folga(&b),
+        (Some(a), None) => na_folga(&a),
+    };
+    let oclusao_ok = match (bvh.ocluido(o, d, t_max), b) {
+        (oc, Some(b)) => oc || na_folga(&b),
+        (oc, None) => !oc,
+    };
+    if !ok || !oclusao_ok {
+        ruins.push(format!(
+            "o={o:?} d={d:?} t_max={t_max} bvh={a:?} força bruta={b:?}"
+        ));
+    }
+    b.is_some()
+}
+
+#[test]
+fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
+    // Os raios que a revisão do PR 39 mostrou que a travessia errava: origem **exatamente** num
+    // plano de caixa de nó (as coordenadas dos vértices) com a direção alinhada a um eixo (com
+    // ±0), raios mirando vértices e arestas, origem em vértice, e `t_max` grande, igual ao
+    // acerto, 1 ulp acima do acerto. Antes da correção (caixas conservadoras) havia centenas de
+    // divergências por cena e configuração; agora tem de ser 0.
+    let cenas = [
+        ("cozinha", cozinha_de_teste()),
+        ("cornell", cornell_de_teste()),
+        ("cômodo", comodo_com_caixa()),
+    ];
+    let eixos: [[f32; 3]; 12] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, -0.0, -0.0],
+        [-0.0, -1.0, 0.0],
+        [-0.0, -0.0, -1.0],
+        [1e-20, 0.0, 1.0],
+        [-1e-38, 1.0, -1e-30],
+        [0.707_106_77, 0.707_106_77, 0.0],
+    ];
+    for (nome, cena) in cenas {
+        for (qualidade, folha) in [
+            (QualidadeBvh::Rapida, 1),
+            (QualidadeBvh::Media, 4),
+            (QualidadeBvh::Lenta, 8),
+        ] {
+            let bvh = montar(
+                &cena,
+                None,
+                &OpcoesBvh {
+                    qualidade,
+                    triangulos_por_folha: folha,
+                    tolerancia_de_nivel_mm: None,
+                },
+            )
+            .expect("monta");
+            let vertices: Vec<[f32; 3]> = (0..bvh.triangulos.len() as u32)
+                .flat_map(|i| bvh.vertices(i))
+                .collect();
+            let (mn, mx) = (bvh.para_a_bvh(bvh.caixa.min), bvh.para_a_bvh(bvh.caixa.max));
+            let mut r = Lcg(42);
+            let dentro = |r: &mut Lcg| -> [f32; 3] {
+                std::array::from_fn(|e| r.entre(f64::from(mn[e]), f64::from(mx[e])) as f32)
+            };
+            let sorteio_de = |r: &mut Lcg, n: usize| ((r.proximo() * n as f64) as usize).min(n - 1);
+            let mut ruins = Vec::new();
+            let mut acertos = 0usize;
+            for _ in 0..3000 {
+                let tipo = sorteio_de(&mut r, 5);
+                let mut o = dentro(&mut r);
+                let d: [f32; 3];
+                match tipo {
+                    // Mira exatamente num vértice (arestas e cantos).
+                    0 => {
+                        let v = vertices[sorteio_de(&mut r, vertices.len())];
+                        let w = [v[0] - o[0], v[1] - o[1], v[2] - o[2]];
+                        let c = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+                        if c < 1e-3 {
+                            continue;
+                        }
+                        d = [w[0] / c, w[1] / c, w[2] / c];
+                    }
+                    // Origem num plano de caixa (coordenada de vértice), direção alinhada a eixo;
+                    // o tipo 2 põe a origem em dois planos (numa aresta).
+                    1 | 2 => {
+                        let p = vertices[sorteio_de(&mut r, vertices.len())];
+                        let e = sorteio_de(&mut r, 3);
+                        o[e] = p[e];
+                        if tipo == 2 {
+                            let e2 = (e + 1 + sorteio_de(&mut r, 2)) % 3;
+                            o[e2] = p[e2];
+                        }
+                        d = eixos[sorteio_de(&mut r, eixos.len())];
+                    }
+                    // Origem num vértice, direção qualquer.
+                    3 => {
+                        o = vertices[sorteio_de(&mut r, vertices.len())];
+                        let v = [
+                            r.entre(-1.0, 1.0) as f32,
+                            r.entre(-1.0, 1.0) as f32,
+                            r.entre(-1.0, 1.0) as f32,
+                        ];
+                        let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+                        d = [v[0] / c, v[1] / c, v[2] / c];
+                    }
+                    // Direção alinhada a eixo, origem qualquer.
+                    _ => d = eixos[sorteio_de(&mut r, eixos.len())],
+                }
+                let acertou = comparar(&bvh, o, d, 1e30, &mut ruins);
+                if acertou && let Some(b) = bvh.forca_bruta(o, d, 1e30) {
+                    acertos += 1;
+                    // `t_max` exatamente no acerto (não conta), 1 ulp depois (conta) e 1e-5 depois.
+                    comparar(&bvh, o, d, b.t, &mut ruins);
+                    comparar(&bvh, o, d, b.t.next_up(), &mut ruins);
+                    comparar(&bvh, o, d, b.t * (1.0 + 1e-5), &mut ruins);
+                }
+            }
+            assert!(
+                ruins.is_empty(),
+                "{nome} {qualidade:?}/{folha}: {} divergências reais em 3000 raios, por exemplo\n{}",
+                ruins.len(),
+                ruins.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+            );
+            assert!(
+                acertos > 300,
+                "{nome} {qualidade:?}/{folha}: {acertos} acertos"
+            );
+        }
+    }
+}
+
+#[test]
+fn o_comodo_fechado_nao_vaza_nem_pelas_emendas() {
+    // Raios de dentro mirando vértices (arestas e cantos): nenhum escapa, e a BVH concorda com a
+    // força bruta nos que escapam (se escapar algum por uma folga, escapa nos dois).
+    let cena = comodo_com_caixa();
+    for folha in [1, 4, 8] {
+        let bvh = montar(
+            &cena,
+            None,
+            &OpcoesBvh {
+                triangulos_por_folha: folha,
+                ..opcoes_bvh()
+            },
+        )
+        .expect("monta");
+        let vertices: Vec<[f32; 3]> = (0..bvh.triangulos.len() as u32)
+            .flat_map(|i| bvh.vertices(i))
+            .collect();
+        let mut r = Lcg(7);
+        let (mut escapes, mut escapes_da_forca_bruta) = (0, 0);
+        for k in 0..20_000usize {
+            let p = bvh.para_a_bvh([
+                r.entre(1.0, 1999.0),
+                r.entre(1.0, 1999.0),
+                r.entre(1.0, 1999.0),
+            ]);
+            let v = vertices[(k * 7919) % vertices.len()];
+            let w = [v[0] - p[0], v[1] - p[1], v[2] - p[2]];
+            let c = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+            let d = [w[0] / c, w[1] / c, w[2] / c];
+            escapes += usize::from(bvh.interseccao(p, d, 1e30).is_none());
+            escapes_da_forca_bruta += usize::from(bvh.forca_bruta(p, d, 1e30).is_none());
+        }
+        assert_eq!(escapes, escapes_da_forca_bruta, "folha {folha}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// O2: o céu em canais (físico, com oclusão) e a composição
+// ---------------------------------------------------------------------------------------------
+
+/// Um chão grande (um piso só), sem nada em volta.
+fn chao_aberto() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("chão", [200; 3], 0.9, 0.0));
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-1.0e6, -1.0e6, -50.0),
+        2.0e6,
+        2.0e6,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "chão".into(),
+        malha,
+    );
+    cena
+}
+
+fn contexto_do_chao<'a>(
+    bvh: &'a BvhPlana,
+    fontes: &'a FontesDeLuz,
+    opcoes: OpcoesCaminho,
+) -> ContextoDoCaminho<'a> {
+    contexto(bvh, fontes, &camera_do_cornell(), 8, 8, opcoes)
+}
+
+#[test]
+fn o_ceu_sobre_o_chao_aberto_vai_so_para_o_ceu_visivel_e_e_fisico() {
+    // Chão infinito sob um céu uniforme: nada para rebater, então a indireta é **exatamente** 0 e o
+    // céu que o ponto vê (difuso branco, ρ = 1: peso 1 em toda amostra) é exatamente o do céu,
+    // **sem** a `intensidade_ceu` (aqui 0,35: se ela entrasse, daria 350 em vez de 1000). Mata a
+    // mutação "o céu do ponto visível entra na indireta" e a de multiplicar pelo fator da fase A.
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1000.0; 3]),
+        intensidade_ceu: 0.35,
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(
+        &bvh,
+        &fontes,
+        OpcoesCaminho {
+            so_difuso: true,
+            com_direta: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let a = ctx.amostrar_ponto(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [1.0; 3],
+        1.0,
+        0.0,
+        500,
+    );
+    assert_eq!(a.indireta, [0.0; 3], "nada para rebater");
+    assert_eq!(
+        a.direta, [0.0; 3],
+        "nenhuma luz direta (sem sol e sem luzes)"
+    );
+    for c in a.ceu_visivel {
+        assert!((c / 1000.0 - 1.0).abs() < 1e-4, "{:?}", a.ceu_visivel);
+    }
+}
+
+#[test]
+fn o_ceu_visivel_tem_oclusao_e_sem_luz_o_rebatimento_e_zero() {
+    // Um piso e um telhado enormes (1 km), 600 mm um sobre o outro, sem nenhuma luz além do céu:
+    // o céu que o ponto do piso vê é bloqueado (só entraria pela borda, a 500 m) e o rebatimento
+    // entre as duas placas não tem de onde tirar luz. O `ceu_visivel` e a `indireta` são 0.
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [255; 3], 1.0, 0.0));
+    let mut caixa = |mn: [f64; 3], mx: [f64; 3]| {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "c".into(),
+            malha,
+        );
+    };
+    caixa([-5.0e5, -5.0e5, -50.0], [5.0e5, 5.0e5, 0.0]);
+    caixa([-5.0e5, -5.0e5, 600.0], [5.0e5, 5.0e5, 650.0]);
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(
+        &bvh,
+        &fontes,
+        OpcoesCaminho {
+            so_difuso: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let a = ctx.amostrar_ponto(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [1.0; 3],
+        1.0,
+        0.0,
+        2000,
+    );
+    assert_eq!(a.ceu_visivel, [0.0; 3], "o telhado tapa o céu");
+    assert_eq!(
+        a.indireta, [0.0; 3],
+        "e ele (sem luz, sem céu por baixo) não rebate nada"
+    );
+}
+
+#[test]
+fn a_composicao_da_inspecao_e_direta_mais_ceu_visivel_mais_indireta() {
+    let (bvh, fontes) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let ctx = contexto(
+        &bvh,
+        &fontes,
+        &camera_da_cozinha(),
+        24,
+        14,
+        OpcoesCaminho {
+            com_direta: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let mut acc = Acumulador::novo(24, 14, true);
+    acumular(&ctx, &mut acc, 3, 2, &|| false);
+    let (soma, d, c, i) = (
+        acc.imagem_soma().expect("com direta"),
+        acc.imagem_direta().expect("com direta"),
+        acc.imagem_ceu_visivel(),
+        acc.imagem_indireta(),
+    );
+    let mut algum_ceu = false;
+    for k in 0..soma.len() {
+        for e in 0..3 {
+            assert_eq!(soma[k][e], (d[k][e] + c[k][e]) + i[k][e], "pixel {k}");
+        }
+        algum_ceu |= c[k][1] > 0.0;
+    }
+    assert!(
+        algum_ceu,
+        "a janela da cozinha deixa entrar céu em algum pixel"
+    );
+    assert_eq!(acc.amostras_invalidas(), 0, "uma cena sã não gera NaN");
+}
+
+#[test]
+fn amostras_nao_finitas_sao_zeradas_e_contadas() {
+    // Um céu com NaN: o caminho não pode propagá-lo para a imagem, mas tem de contar.
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([f32::NAN; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, OpcoesCaminho::default());
+    let a = ctx.amostrar_ponto(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.8; 3],
+        0.5,
+        0.0,
+        50,
+    );
+    assert!(a.invalida);
+    assert_eq!(a.ceu_visivel, [0.0; 3]);
+    let mut acc = Acumulador::novo(8, 8, false);
+    acumular(&ctx, &mut acc, 4, 1, &|| false);
+    assert!(acc.amostras_invalidas() > 0, "{}", acc.amostras_invalidas());
+    assert!(
+        acc.imagem_ceu_visivel()
+            .iter()
+            .chain(&acc.imagem_indireta())
+            .all(|p| p.iter().all(|c| c.is_finite()))
+    );
+    acc.reiniciar();
+    assert_eq!(acc.amostras_invalidas(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// O3: testes que matam as mutações que sobreviviam à revisão do PR 39
+// ---------------------------------------------------------------------------------------------
+
+/// BRDF da fase A, **independente** (f64), para a referência numérica.
+fn brdf_da_fase_a(n_l: f64, n_v: f64, n_h: f64, v_h: f64, base: f64, rug: f64, metal: f64) -> f64 {
+    let rug = rug.clamp(0.045, 1.0);
+    let alfa = rug * rug;
+    let a2 = alfa * alfa;
+    let d = {
+        let x = n_h * n_h * (a2 - 1.0) + 1.0;
+        a2 / (std::f64::consts::PI * x * x)
+    };
+    let gv = n_l * (n_v * n_v * (1.0 - a2) + a2).sqrt();
+    let gl = n_v * (n_l * n_l * (1.0 - a2) + a2).sqrt();
+    let vis = 0.5 / (gv + gl).max(1e-5);
+    let f0 = 0.04 + (base - 0.04) * metal;
+    let f = f0 + (1.0 - f0) * (1.0 - v_h).powi(5);
+    base * (1.0 - metal) / std::f64::consts::PI + d * vis * f
+}
+
+/// O albedo direcional `∫ f · cos dω` pela quadratura numérica (μ = cos θ uniforme × φ).
+fn albedo_numerico(theta_o: f64, base: f64, rug: f64, metal: f64) -> f64 {
+    let wo = [theta_o.sin(), 0.0, theta_o.cos()];
+    let (nt, nf) = (1500usize, 750usize);
+    let mut soma = 0.0;
+    for i in 0..nt {
+        let mu = (i as f64 + 0.5) / nt as f64;
+        let st = (1.0 - mu * mu).max(0.0).sqrt();
+        for j in 0..nf {
+            // Simetria em φ: só [0, π], vezes 2 no fim.
+            let fi = (j as f64 + 0.5) / nf as f64 * std::f64::consts::PI;
+            let l = [st * fi.cos(), st * fi.sin(), mu];
+            let h = {
+                let x = [l[0] + wo[0], l[1] + wo[1], l[2] + wo[2]];
+                let c = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+                [x[0] / c, x[1] / c, x[2] / c]
+            };
+            let v_h = (wo[0] * h[0] + wo[1] * h[1] + wo[2] * h[2]).clamp(0.0, 1.0);
+            soma += brdf_da_fase_a(
+                mu,
+                wo[2].max(1e-4),
+                h[2].clamp(0.0, 1.0),
+                v_h,
+                base,
+                rug,
+                metal,
+            ) * mu;
+        }
+    }
+    soma * (1.0 / nt as f64) * (std::f64::consts::PI / nf as f64) * 2.0
+}
+
+#[test]
+fn o_albedo_do_sorteio_misto_confere_com_a_integral_da_brdf_da_fase_a() {
+    // Sob um céu uniforme de radiância 1, o `ceu_visivel` de um ponto num chão aberto é o albedo
+    // direcional ∫ f · cos dω da BRDF da fase A: o sorteio misto (GGX + cosseno) tem de ser sem
+    // viés, e o Fresnel de Schlick tem de estar na BRDF (sem ele o metal em ângulo rasante erra
+    // vários %). A indireta é exatamente 0 (nada para rebater), com e sem sol.
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let sol = SolPlano {
+        direcao: [0.3, 0.2, 0.932_737_9],
+        lux: [50_000.0; 3],
+        cos_raio: 0.999_989_2,
+    };
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1.0; 3]),
+        sol: Some(sol),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, OpcoesCaminho::default());
+    let mut pior: f64 = 0.0;
+    for &(theta_graus, base, rug, metal) in &[
+        (0.0, 0.8, 0.3, 0.0),
+        (45.0, 0.8, 0.3, 0.0),
+        (75.0, 0.8, 0.3, 0.0),
+        (0.0, 0.9, 0.3, 1.0),
+        (45.0, 0.9, 0.3, 1.0),
+        (75.0, 0.9, 0.5, 1.0),
+        (60.0, 0.5, 0.6, 0.5),
+        (30.0, 0.2, 1.0, 0.0),
+    ] {
+        let t: f64 = f64::to_radians(theta_graus);
+        let wo = [t.sin() as f32, 0.0, t.cos() as f32];
+        let a = ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            wo,
+            [base as f32; 3],
+            rug as f32,
+            metal as f32,
+            200_000,
+        );
+        let esperado = albedo_numerico(t, base, rug, metal);
+        let erro = (f64::from(a.ceu_visivel[1]) / esperado - 1.0).abs();
+        pior = pior.max(erro);
+        assert!(
+            erro < 0.02,
+            "θo {theta_graus}°, base {base}, rug {rug}, metal {metal}: estimado {} contra {esperado} (erro {erro})",
+            a.ceu_visivel[1]
+        );
+        assert_eq!(a.indireta, [0.0; 3], "nada para rebater (com sol e céu)");
+    }
+    assert!(pior < 0.02);
+}
+
+#[test]
+fn o_sol_num_chao_aberto_e_rho_sobre_pi_vezes_o_lux_vezes_o_cosseno() {
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        sol: Some(SolPlano {
+            direcao: [0.3, 0.2, 0.932_737_9],
+            lux: [50_000.0; 3],
+            cos_raio: 0.999_989_2,
+        }),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(
+        &bvh,
+        &fontes,
+        OpcoesCaminho {
+            com_direta: true,
+            so_difuso: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let a = ctx.amostrar_ponto(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.5; 3],
+        0.9,
+        0.0,
+        2000,
+    );
+    let esperado = 0.5 / std::f32::consts::PI * 50_000.0 * 0.932_737_9;
+    assert!(
+        (a.direta[0] / esperado - 1.0).abs() < 1e-3,
+        "{} {esperado}",
+        a.direta[0]
+    );
+    assert_eq!(a.indireta, [0.0; 3]);
+}
+
+/// Integral (f64) da fita de LED da fase A (difuso, Lambert nos dois lados) num ponto.
+fn fita_numerica(l: &[[f32; 4]; 4], p: [f32; 3], n: [f32; 3]) -> [f64; 3] {
+    let [t0, t1, t2, t3] = *l;
+    let comp = f64::from(t2[3]);
+    let v3 = |t: [f32; 4]| [f64::from(t[0]), f64::from(t[1]), f64::from(t[2])];
+    let (u, e, pos) = (v3(t3), v3(t2), v3(t0));
+    let p = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+    let n = [f64::from(n[0]), f64::from(n[1]), f64::from(n[2])];
+    let w = [pos[0] - p[0], pos[1] - p[1], pos[2] - p[2]];
+    let s_perto = (-(w[0] * u[0] + w[1] * u[1] + w[2] * u[2])).clamp(0.0, comp);
+    let q = [
+        w[0] + u[0] * s_perto,
+        w[1] + u[1] * s_perto,
+        w[2] + u[2] * s_perto,
+    ];
+    let d_perto = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt().max(8.0);
+    let alcance = f64::from(t1[3]) + 0.5 * comp;
+    let tt = ((1.0 - d_perto / alcance.max(1.0)) / 0.2).clamp(0.0, 1.0);
+    let janela = tt * tt * (3.0 - 2.0 * tt);
+    let passos = 20_000;
+    let mut soma = 0.0;
+    for k in 0..passos {
+        let s = (k as f64 + 0.5) / passos as f64 * comp;
+        let d = [w[0] + u[0] * s, w[1] + u[1] * s, w[2] + u[2] * s];
+        let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let ce = (-(e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / r).max(0.0);
+        let cn = ((n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / r).max(0.0);
+        soma += ce * cn / (r * r) * (comp / passos as f64);
+    }
+    let k = soma * 1000.0 * janela;
+    [
+        f64::from(t1[0]) * k,
+        f64::from(t1[1]) * k,
+        f64::from(t1[2]) * k,
+    ]
+}
+
+/// Pontual ou spot da fase A (difuso), sem sombra: lux · cos.
+fn ponto_da_fase_a(l: &[[f32; 4]; 4], p: [f32; 3], n: [f32; 3]) -> [f64; 3] {
+    let [t0, t1, t2, t3] = *l;
+    let w = [
+        f64::from(t0[0] - p[0]),
+        f64::from(t0[1] - p[1]),
+        f64::from(t0[2] - p[2]),
+    ];
+    let dist = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+    let d = dist.max(8.0);
+    let ld = [w[0] / dist, w[1] / dist, w[2] / dist];
+    let n_l =
+        (f64::from(n[0]) * ld[0] + f64::from(n[1]) * ld[1] + f64::from(n[2]) * ld[2]).max(0.0);
+    let mut cone = 1.0;
+    if (t0[3] + 0.5) as i32 == 1 {
+        let c = -(ld[0] * f64::from(t2[0]) + ld[1] * f64::from(t2[1]) + ld[2] * f64::from(t2[2]));
+        if c <= f64::from(t2[3]) {
+            return [0.0; 3];
+        }
+        let t = ((c - f64::from(t2[3])) / (f64::from(t3[0]) - f64::from(t2[3])).max(1e-4))
+            .clamp(0.0, 1.0);
+        cone = t * t * (3.0 - 2.0 * t);
+    }
+    let tt = ((1.0 - d / f64::from(t1[3]).max(1.0)) / 0.2).clamp(0.0, 1.0);
+    let janela = tt * tt * (3.0 - 2.0 * tt);
+    let k = cone * janela / (d * d * 1e-6) * n_l;
+    [
+        f64::from(t1[0]) * k,
+        f64::from(t1[1]) * k,
+        f64::from(t1[2]) * k,
+    ]
+}
+
+#[test]
+fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
+    // A NEE das três luzes da cozinha (a fita de LED e dois spots; escolha proporcional à
+    // contribuição e peso 1/p) estima a soma das luzes da fase A: a fita pela integral e os spots
+    // pelo cone. Num chão sem obstáculos (um teto baixo no lugar do forro). Mata a mutação
+    // "escolha de luz sem 1/p".
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("b", [200; 3], 0.9, 0.0));
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-1.0e5, -1.0e5, 850.0),
+        2.0e5,
+        2.0e5,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "forro".into(),
+        malha,
+    );
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let mut opcoes = opcoes_da_cozinha(21.0, QualidadeRealista::navegacao());
+    opcoes.luzes = luzes_da_cozinha();
+    opcoes.sol.ligado = false;
+    let mut fontes = FontesDeLuz::de_opcoes(&opcoes, bvh.origem, 32);
+    fontes.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+    assert!(fontes.luzes.len() >= 3, "a fita e os dois spots");
+    let ctx = contexto(
+        &bvh,
+        &fontes,
+        &camera_da_cozinha(),
+        8,
+        8,
+        OpcoesCaminho {
+            com_direta: true,
+            so_difuso: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let rho = 0.6f64;
+    for (x, y) in [(1000.0, 3000.0), (2500.0, 3200.0), (3900.0, 2700.0)] {
+        // O ponto fica na face de baixo do forro (z = 850), com a normal para baixo.
+        let pm = [x, y, 850.0];
+        let normal = [0.0f32, 0.0, -1.0];
+        let p = bvh.para_a_bvh(pm);
+        let mut esperado = [0.0f64; 3];
+        for l in &fontes.luzes {
+            let c = if (l[0][3] + 0.5) as i32 == 2 {
+                fita_numerica(l, p, normal)
+            } else {
+                ponto_da_fase_a(l, p, normal)
+            };
+            for k in 0..3 {
+                esperado[k] += c[k] * rho / std::f64::consts::PI;
+            }
+        }
+        if esperado[1] <= 1.0 {
+            continue; // fora do alcance das luzes: nada a conferir aqui
+        }
+        let a = ctx.amostrar_ponto(pm, normal, normal, [rho as f32; 3], 0.9, 0.0, 60_000);
+        let erro = (f64::from(a.direta[1]) / esperado[1] - 1.0).abs();
+        assert!(
+            erro < 0.03,
+            "({x}, {y}): CPU {} contra a fase A {} (erro {erro})",
+            a.direta[1],
+            esperado[1]
+        );
+    }
+}
+
+/// Um piso grande com um bloco de 600 x 600 mm a 1 m de altura.
+fn piso_com_bloco() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    for (mn, mx) in [
+        ([-1.0e5, -1.0e5, -50.0], [1.0e5, 1.0e5, 0.0]),
+        ([-300.0, -300.0, 1000.0], [300.0, 300.0, 1100.0]),
+    ] {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "c".into(),
+            malha,
+        );
+    }
+    cena
+}
+
+#[test]
+fn um_bloco_entre_a_luz_e_o_ponto_zera_a_direta_do_sol_e_da_lampada() {
+    // O ponto sob o bloco não recebe nem o sol (a pino) nem a lâmpada (acima do bloco): a direta
+    // é **exatamente** 0; fora da sombra é > 0 (controle). Mata as mutações "sol sem raio de
+    // sombra" e "luzes artificiais sem raio de sombra".
+    let bvh = montar(&piso_com_bloco(), None, &opcoes_bvh()).expect("monta");
+    let origem = bvh.origem;
+    let sol = SolPlano {
+        direcao: [0.0, 0.0, 1.0],
+        lux: [80_000.0; 3],
+        cos_raio: 0.999_989_2,
+    };
+    let lampada = OpcoesRealista {
+        luzes: vec![Luz::pontual([0.0, 0.0, 2000.0], 20_000.0, 3000.0)],
+        ..OpcoesRealista::default()
+    };
+    let mut so_a_lampada = FontesDeLuz::de_opcoes(&lampada, origem, 32);
+    so_a_lampada.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+    so_a_lampada.sol = None;
+    let so_o_sol = FontesDeLuz {
+        sol: Some(sol),
+        ..FontesDeLuz::apagada()
+    };
+    for (nome, fontes) in [("a lâmpada", &so_a_lampada), ("o sol", &so_o_sol)] {
+        let ctx = contexto_do_chao(
+            &bvh,
+            fontes,
+            OpcoesCaminho {
+                com_direta: true,
+                so_difuso: true,
+                ..OpcoesCaminho::default()
+            },
+        );
+        let n = [0.0f32, 0.0, 1.0];
+        let a = ctx.amostrar_ponto([0.0; 3], n, n, [0.8; 3], 0.9, 0.0, 2000);
+        assert_eq!(a.direta, [0.0; 3], "sob o bloco, {nome} não pode iluminar");
+        let c = ctx.amostrar_ponto([900.0, 0.0, 0.0], n, n, [0.8; 3], 0.9, 0.0, 2000);
+        assert!(
+            c.direta[1] > 1.0,
+            "fora da sombra {nome} ilumina: {:?}",
+            c.direta
+        );
+    }
+}
+
+#[test]
+fn o_sol_de_fora_nao_entra_num_comodo_fechado() {
+    // Cômodo fechado, sol e céu fortes lá fora: dentro não chega nada (direta e indireta 0, céu
+    // visível 0), nem pelos pontos de rebatimento (cada um tem o seu raio de sombra). Como controle,
+    // o mesmo sol num piso aberto ilumina.
+    let cena = comodo_fechado(Aparencia::opaca("b", [220; 3], 0.9, 0.0));
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        sol: Some(SolPlano {
+            direcao: [0.3, 0.2, 0.932_737_9],
+            lux: [100_000.0; 3],
+            cos_raio: 0.999_989_2,
+        }),
+        ceu: TabelaDoCeu::uniforme([1000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto(
+        &bvh,
+        &fontes,
+        &camera_do_comodo(),
+        8,
+        8,
+        OpcoesCaminho {
+            com_direta: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    for (p, n) in [
+        ([1000.0, 1000.0, 1.0], [0.0f32, 0.0, 1.0]),
+        ([300.0, 700.0, 1999.0], [0.0, 0.0, -1.0]),
+        ([1.0, 900.0, 800.0], [1.0, 0.0, 0.0]),
+        ([1999.0, 400.0, 1500.0], [-1.0, 0.0, 0.0]),
+    ] {
+        let a = ctx.amostrar_ponto(p, n, n, [0.8; 3], 0.5, 0.0, 3000);
+        assert_eq!(a.direta, [0.0; 3], "{p:?}");
+        assert_eq!(a.indireta, [0.0; 3], "{p:?}");
+        assert_eq!(a.ceu_visivel, [0.0; 3], "{p:?}");
+    }
+    let chao = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let ctx = contexto_do_chao(
+        &chao,
+        &fontes,
+        OpcoesCaminho {
+            com_direta: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let n = [0.0f32, 0.0, 1.0];
+    assert!(
+        ctx.amostrar_ponto([0.0; 3], n, n, [0.8; 3], 0.5, 0.0, 500)
+            .direta[1]
+            > 1.0
+    );
+}
+
+/// A mesma cena com o enrolamento de todos os triângulos invertido (a normal pela regra da mão
+/// direita aponta para o outro lado).
+fn com_o_enrolamento_invertido(mut cena: CenaVista) -> CenaVista {
+    for o in &mut cena.objetos {
+        for t in &mut o.malha.triangulos {
+            t.swap(1, 2);
+        }
+    }
+    cena
+}
+
+#[test]
+fn a_imagem_nao_depende_do_enrolamento_dos_triangulos() {
+    // A normal da face vira para quem chega, qualquer que seja o enrolamento. Se não virasse, uma
+    // das duas cenas (a original ou a invertida) ficaria com as normais para dentro das paredes e
+    // a imagem sairia diferente. Mata a mutação "a normal não vira para o lado de quem chega".
+    let rodar = |cena: &CenaVista| {
+        let bvh = montar(cena, None, &opcoes_bvh()).expect("monta");
+        let fontes = FontesDeLuz::de_opcoes(
+            &opcoes_do_cornell(QualidadeRealista::navegacao()),
+            bvh.origem,
+            64,
+        );
+        let ctx = contexto(
+            &bvh,
+            &fontes,
+            &camera_do_cornell(),
+            24,
+            14,
+            OpcoesCaminho {
+                com_direta: true,
+                ..OpcoesCaminho::default()
+            },
+        );
+        let mut acc = Acumulador::novo(24, 14, true);
+        acumular(&ctx, &mut acc, 16, 0, &|| false);
+        acc.imagem_soma().expect("com direta")
+    };
+    let a = rodar(&cornell_de_teste());
+    let b = rodar(&com_o_enrolamento_invertido(cornell_de_teste()));
+    let media =
+        a.iter().map(|p| f64::from(p[0] + p[1] + p[2])).sum::<f64>() / (3.0 * a.len() as f64);
+    assert!(media > 1.0, "a imagem tem luz: {media}");
+    let diferenca = rmse(&a, &b);
+    assert!(
+        diferenca < 0.02 * media,
+        "enrolamento invertido muda a imagem: RMSE {diferenca} contra média {media}"
+    );
 }
 
 /// Grava os PNG da cozinha e da caixa de Cornell (direta + indireta da CPU, só indireta) em

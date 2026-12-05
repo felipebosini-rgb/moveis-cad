@@ -4,7 +4,10 @@
 //! # O contrato
 //!
 //! - [`Acumulador`] guarda a **soma** (não a média) das amostras de cada pixel (cd/m², sem
-//!   exposição) e a contagem [`amostras`](Acumulador::amostras), igual para todos os pixels.
+//!   exposição) em **canais separados** (a `indireta` e o `ceu_visivel`, sempre; a `direta` da CPU,
+//!   só se pedida: ver [`super::caminho`] e [`super::composicao`]) e a contagem
+//!   [`amostras`](Acumulador::amostras), igual para todos os pixels. Conta também as amostras
+//!   **inválidas** (NaN ou infinito, zeradas pelo caminho): um número que cresce é sinal de defeito.
 //! - [`acumular`] soma até `n` amostras por pixel, **uma amostra de cada vez, em toda a imagem**
 //!   (uma "passada"): cada passada é calculada num bloco à parte e só entra na soma se terminou
 //!   inteira. Cancelar no meio de uma passada a descarta, e o acumulador continua consistente
@@ -25,7 +28,8 @@
 
 use std::sync::Mutex;
 
-use super::caminho::ContextoDoCaminho;
+use super::caminho::{AmostraDoPixel, ContextoDoCaminho};
+use super::composicao::{CanaisDoPixel, ModoDaComposicao, compor};
 use super::vetor::{V, somar};
 use crate::realista::tom::{agx, codificar_srgb, fator_de_exposicao};
 
@@ -39,7 +43,10 @@ pub struct Acumulador {
     altura: u32,
     primeira_amostra: u32,
     amostras: u32,
+    /// Amostras (de pixel) que tinham um canal NaN ou infinito, zeradas pelo caminho.
+    amostras_invalidas: u64,
     indireta: Vec<V>,
+    ceu_visivel: Vec<V>,
     direta: Option<Vec<V>>,
 }
 
@@ -53,7 +60,9 @@ impl Acumulador {
             altura: altura.max(1),
             primeira_amostra: 0,
             amostras: 0,
+            amostras_invalidas: 0,
             indireta: vec![[0.0; 3]; n],
+            ceu_visivel: vec![[0.0; 3]; n],
             direta: com_direta.then(|| vec![[0.0; 3]; n]),
         }
     }
@@ -78,6 +87,12 @@ impl Acumulador {
         self.amostras
     }
 
+    /// Quantas amostras de pixel tinham um canal NaN ou infinito (e foram zeradas em silêncio pelo
+    /// caminho). Em uma cena sã é 0.
+    pub fn amostras_invalidas(&self) -> u64 {
+        self.amostras_invalidas
+    }
+
     /// O índice da primeira amostra (ver [`a_partir_da_amostra`](Self::a_partir_da_amostra)).
     pub fn primeira_amostra(&self) -> u32 {
         self.primeira_amostra
@@ -86,7 +101,9 @@ impl Acumulador {
     /// Esvazia (a câmera ou a cena mudou): zera as somas e a contagem.
     pub fn reiniciar(&mut self) {
         self.amostras = 0;
+        self.amostras_invalidas = 0;
         self.indireta.fill([0.0; 3]);
+        self.ceu_visivel.fill([0.0; 3]);
         if let Some(d) = &mut self.direta {
             d.fill([0.0; 3]);
         }
@@ -95,6 +112,11 @@ impl Acumulador {
     /// A soma bruta de cada pixel (linha por linha).
     pub fn soma_indireta(&self) -> &[V] {
         &self.indireta
+    }
+
+    /// A soma bruta do céu visível de cada pixel (linha por linha).
+    pub fn soma_ceu_visivel(&self) -> &[V] {
+        &self.ceu_visivel
     }
 
     fn media(soma: &[V], amostras: u32) -> Vec<V> {
@@ -109,18 +131,36 @@ impl Acumulador {
         Self::media(&self.indireta, self.amostras)
     }
 
+    /// O céu que cada pixel recebe diretamente (com oclusão), média (cd/m², sem exposição).
+    pub fn imagem_ceu_visivel(&self) -> Vec<V> {
+        Self::media(&self.ceu_visivel, self.amostras)
+    }
+
     /// A luz direta média da CPU, se foi pedida.
     pub fn imagem_direta(&self) -> Option<Vec<V>> {
         self.direta.as_ref().map(|d| Self::media(d, self.amostras))
     }
 
-    /// Direta + indireta (a imagem de inspeção da CPU), se a direta foi pedida.
+    /// A imagem de inspeção da CPU, se a direta foi pedida: a composição
+    /// [`ComLuzIndireta`](ModoDaComposicao::ComLuzIndireta) (direta da CPU + `ceu_visivel` +
+    /// `indireta`; ver [`super::composicao`]). A direta da CPU não tem o ambiente da fase A, então
+    /// não há nada a tirar dela.
     pub fn imagem_soma(&self) -> Option<Vec<V>> {
-        let d = self.imagem_direta()?;
+        let direta = self.imagem_direta()?;
+        let (ceu, ind) = (self.imagem_ceu_visivel(), self.imagem_indireta());
         Some(
-            d.iter()
-                .zip(self.imagem_indireta())
-                .map(|(a, b)| somar(*a, b))
+            (0..direta.len())
+                .map(|i| {
+                    compor(
+                        ModoDaComposicao::ComLuzIndireta,
+                        &CanaisDoPixel {
+                            direta_sem_ambiente: direta[i],
+                            ceu_visivel: ceu[i],
+                            indireta: ind[i],
+                            ..CanaisDoPixel::default()
+                        },
+                    )
+                })
                 .collect(),
         )
     }
@@ -152,42 +192,24 @@ pub fn acumular(
         ctx.largura,
         ctx.altura
     );
-    let com_direta = acc.direta.is_some();
     let fios = if fios == 0 { fios_automaticos() } else { fios };
-    let mut passe_ind = vec![[0.0f32; 3]; acc.indireta.len()];
-    let mut passe_dir = if com_direta {
-        vec![[0.0f32; 3]; acc.indireta.len()]
-    } else {
-        Vec::new()
-    };
+    let mut passe = vec![AmostraDoPixel::default(); acc.indireta.len()];
     let mut feitas = 0;
     while feitas < amostras {
         if parar() {
             break;
         }
         let amostra = acc.primeira_amostra.wrapping_add(acc.amostras);
-        let completa = passada(
-            ctx,
-            amostra,
-            fios,
-            parar,
-            &mut passe_ind,
-            if com_direta {
-                Some(&mut passe_dir)
-            } else {
-                None
-            },
-        );
-        if !completa {
+        if !passada(ctx, amostra, fios, parar, &mut passe) {
             break;
         }
-        for (a, p) in acc.indireta.iter_mut().zip(&passe_ind) {
-            *a = somar(*a, *p);
-        }
-        if let Some(d) = &mut acc.direta {
-            for (a, p) in d.iter_mut().zip(&passe_dir) {
-                *a = somar(*a, *p);
+        for (i, p) in passe.iter().enumerate() {
+            acc.indireta[i] = somar(acc.indireta[i], p.indireta);
+            acc.ceu_visivel[i] = somar(acc.ceu_visivel[i], p.ceu_visivel);
+            if let Some(d) = &mut acc.direta {
+                d[i] = somar(d[i], p.direta);
             }
+            acc.amostras_invalidas += u64::from(p.invalida);
         }
         acc.amostras += 1;
         feitas += 1;
@@ -195,25 +217,18 @@ pub fn acumular(
     feitas
 }
 
-/// Uma passada: a amostra `amostra` de todos os pixels, em `saida_ind` (e `saida_dir`). `false` se
-/// cancelada no meio (as saídas ficam pela metade e devem ser descartadas).
+/// Uma passada: a amostra `amostra` de todos os pixels, em `saida`. `false` se cancelada no meio
+/// (a saída fica pela metade e deve ser descartada).
 fn passada(
     ctx: &ContextoDoCaminho<'_>,
     amostra: u32,
     fios: usize,
     parar: &(dyn Fn() -> bool + Sync),
-    saida_ind: &mut [V],
-    saida_dir: Option<&mut Vec<V>>,
+    saida: &mut [AmostraDoPixel],
 ) -> bool {
     let largura = ctx.largura as usize;
     let faixa = largura * LINHAS_POR_FAIXA;
-    // As faixas das duas saídas andam juntas (a mesma linha em cada uma).
-    let faixas_ind = saida_ind.chunks_mut(faixa);
-    let faixas_dir: Vec<Option<&mut [V]>> = match saida_dir {
-        Some(d) => d.chunks_mut(faixa).map(Some).collect(),
-        None => (0..faixas_ind.len()).map(|_| None).collect(),
-    };
-    let fila = Mutex::new(faixas_ind.zip(faixas_dir).enumerate());
+    let fila = Mutex::new(saida.chunks_mut(faixa).enumerate());
     let cancelada = std::sync::atomic::AtomicBool::new(false);
     let fios = fios.clamp(1, 256);
     let trabalho = || {
@@ -225,18 +240,13 @@ fn passada(
                 cancelada.store(true, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
-            let Some((i, (ind, mut dir))) = fila.lock().unwrap_or_else(|e| e.into_inner()).next()
-            else {
+            let Some((i, pixels)) = fila.lock().unwrap_or_else(|e| e.into_inner()).next() else {
                 return;
             };
             let y0 = i * LINHAS_POR_FAIXA;
-            for (k, pixel) in ind.iter_mut().enumerate() {
+            for (k, pixel) in pixels.iter_mut().enumerate() {
                 let (x, y) = ((k % largura) as u32, (y0 + k / largura) as u32);
-                let a = ctx.amostra(x, y, amostra);
-                *pixel = a.indireta;
-                if let Some(d) = dir.as_deref_mut() {
-                    d[k] = a.direta;
-                }
+                *pixel = ctx.amostra(x, y, amostra);
             }
         }
     };

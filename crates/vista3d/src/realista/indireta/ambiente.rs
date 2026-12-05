@@ -10,7 +10,9 @@
 //!   assa para o fundo (`EQUIRRET_PROCEDURAL`, 512 x 256; céu procedural de Preetham ou HDR, com o
 //!   giro e o corte de brilho do ambiente). A tabela existe para o B2: o WGSL a lê com
 //!   `textureSampleLevel` bilinear, e a CPU a amostra com a mesma conta ([`TabelaDoCeu::amostrar`]).
-//!   A `intensidade_ceu` das opções multiplica a radiância (como na luz de ambiente da fase A).
+//!   A tabela é a radiância **física** do céu: o caminho **não** aplica a `intensidade_ceu` das
+//!   opções (ela compensa a falta de iluminação global na fase A; ver "O céu" em
+//!   [`caminho`](super::caminho) e [`composicao`](super::composicao)).
 //! - **Luzes**: a tabela de 4 vetores por luz que a fase A sobe para a GPU
 //!   ([`LuzesPreparadas::texels`](crate::realista::luzes::LuzesPreparadas::texels)), com as posições
 //!   relativas à origem da BVH. A CPU a decodifica como o WGSL (`luz_da_tabela`), então o B2 sobe
@@ -114,7 +116,9 @@ impl TabelaDoCeu {
 pub struct FontesDeLuz {
     pub sol: Option<SolPlano>,
     pub ceu: TabelaDoCeu,
-    /// Multiplicador da radiância do céu (`OpcoesRealista::intensidade_ceu`).
+    /// `OpcoesRealista::intensidade_ceu`: a compensação da **fase A** (a luz de ambiente dela, sem
+    /// oclusão e sem iluminação global). O caminho de luz **não a usa** (o céu traçado é físico);
+    /// fica aqui para o B2 compor o ambiente da fase A (modo em movimento) com os mesmos números.
     pub intensidade_ceu: f32,
     pub luzes: Vec<LuzDaTabela>,
 }
@@ -196,10 +200,10 @@ impl FontesDeLuz {
         }
     }
 
-    /// A radiância do céu vista na direção `d` (com a `intensidade_ceu`).
+    /// A radiância **física** do céu vista na direção `d` (sem a `intensidade_ceu`).
     #[inline]
     pub fn ceu_na_direcao(&self, d: V) -> V {
-        escalar(self.ceu.amostrar(d), self.intensidade_ceu)
+        self.ceu.amostrar(d)
     }
 }
 

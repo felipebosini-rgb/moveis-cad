@@ -3,27 +3,53 @@
 //!
 //! # O que se calcula
 //!
-//! A saída principal é a radiância **indireta** do ponto visível em direção à câmera: a luz que
-//! chega a ele **depois de ter batido em pelo menos uma outra superfície**, multiplicada pela BRDF
-//! dele. A luz que chega direto (sol, luzes artificiais, o céu visto de frente) é da fase A, e a
-//! imagem final é `direta (fase A) + indireta`.
+//! Cada amostra de um pixel devolve **canais separados** (a composição, que decide como somá-los
+//! numa imagem, está em [`super::composicao`] e pode ser trocada sem mexer aqui):
+//!
+//! - [`indireta`](AmostraDoPixel::indireta): a luz que o ponto visível recebe **depois de ter
+//!   batido em pelo menos uma outra superfície**, vezes a BRDF dele. Não tem a luz direta do ponto
+//!   visível (sol e luzes artificiais: são da fase A) nem o céu que ele vê direto (vai no canal
+//!   seguinte).
+//! - [`ceu_visivel`](AmostraDoPixel::ceu_visivel): o céu que o ponto visível recebe **diretamente**,
+//!   com oclusão: o raio sorteado pelo hemisfério (cosseno ou GGX) que escapa da cena sem bater em
+//!   nada. É o que a fase A aproxima, sem oclusão, pela luz de ambiente (SH × `intensidade_ceu` ×
+//!   AO, mais a cubemap especular): ver "O céu" abaixo.
+//! - [`direta`](AmostraDoPixel::direta), só com [`OpcoesCaminho::com_direta`] e **só para a imagem
+//!   de inspeção da CPU**: a emissão do ponto visível e a luz direta dele (sol e luzes artificiais,
+//!   com raio de sombra), mais o céu do fundo nos pixels que não acertam nada. Não é a luz direta
+//!   da fase A (essa é a da GPU, com sombras em cascata e GTAO).
 //!
 //! Um caminho `x0 → y1 → y2 → y3` (até [`OpcoesCaminho::rebatimentos`] superfícies `y`) soma, para
-//! cada `y_k` atingido por um raio sorteado a partir da superfície anterior:
+//! cada `y_k` atingido por um raio sorteado a partir da superfície anterior, na **indireta**:
 //!
-//! - a **emissão** de `y_k` (materiais com emissão iluminam, como área de luz, só por sorteio);
+//! - a **emissão** de `y_k`: é a luz **direta de um emissor** vista por `x0` por um rebatimento (a
+//!   fase A não ilumina com emissão), mas conta aqui, na indireta, por ser luz que chega a `x0`
+//!   vinda de outra superfície. Cuidado: uma luminária com malha emissiva **e** uma
+//!   [`Luz`](crate::realista::luzes::Luz) no mesmo lugar conta **duas vezes** (a `Luz` ilumina a
+//!   cena toda e a malha emissiva, por sorteio, também);
 //! - a luz **direta** em `y_k`: o sol (um ponto sorteado no disco, com raio de sombra) e uma luz
 //!   artificial (escolhida entre as da cena com probabilidade proporcional à contribuição
 //!   estimada, com raio de sombra; pontual, spot e fita, com as mesmas fórmulas e o mesmo alcance
 //!   da fase A);
-//! - o **céu** que o raio sorteado de `y_k` enxerga ao escapar da cena (rebatimento 2 em diante: o
-//!   céu visto direto de `x0` é da fase A). Um raio a mais, depois de `y3`, só confere o céu.
+//! - o **céu** que o raio sorteado de `y_k` enxerga ao escapar da cena (a partir do rebatimento 2:
+//!   o do primeiro raio, o que sai de `x0`, é o `ceu_visivel`). Um raio a mais, depois de `y3`, só
+//!   confere o céu.
 //!
 //! Tudo ponderado por `f · cos / pdf` (a BRDF da fase A, ver abaixo) e pela **roleta russa** a
 //! partir do 2º rebatimento (sobrevive com probabilidade `min(1, maior canal do peso)`; o peso é
 //! dividido por ela, então não há viés). É uma estimativa **não enviesada** de um caminho de
 //! no máximo `rebatimentos + 1` segmentos: a luz de ordem maior que isso é cortada (energia a menos,
 //! nunca a mais).
+//!
+//! # O céu
+//!
+//! O céu que o caminho traça é **físico**: a radiância da tabela do céu, **sem** o fator
+//! `intensidade_ceu` das opções. Aquele fator é a compensação que a fase A aplica à luz de ambiente
+//! **por não ter iluminação global** (a cozinha usa 0,35); aplicá-lo ao céu traçado de verdade
+//! (com oclusão) tiraria ~65 % da luz que entra pela janela. E a luz de ambiente da fase A, que não
+//! tem oclusão, já ilumina o interior com o céu: somar a indireta a ela contaria o céu duas vezes.
+//! Por isso `ceu_visivel` e `indireta` saem em canais separados e a composição troca o ambiente da
+//! fase A por eles quando a luz indireta está ligada (ver [`super::composicao`]).
 //!
 //! # A BRDF
 //!
@@ -88,9 +114,9 @@ pub struct OpcoesCaminho {
     /// Sem o lobo especular (só o difuso `cor / π`): para o teste do forno e para quem quer só a
     /// luz difusa. Padrão: desligado (a BRDF completa da fase A).
     pub so_difuso: bool,
-    /// Calcula também a luz **direta** no ponto visível (sol, luzes, emissão e o céu visto de
-    /// frente), para a imagem de inspeção "direta + indireta" só da CPU: não é a luz direta da fase
-    /// A (essa é a da GPU, com sombras em cascata e GTAO).
+    /// Calcula também a luz **direta** no ponto visível (sol, luzes e emissão; e o céu do fundo nos
+    /// pixels que não acertam nada), para a imagem de inspeção da CPU ([`super::composicao`]): não é
+    /// a luz direta da fase A (essa é a da GPU, com sombras em cascata e GTAO).
     pub com_direta: bool,
     /// Teto de cada componente de uma amostra, em cd/m² (para domar "vagalumes" de caminhos raros,
     /// com viés para baixo). Padrão: sem teto.
@@ -109,12 +135,19 @@ impl Default for OpcoesCaminho {
     }
 }
 
-/// A valor de uma amostra de um pixel (cd/m², sem exposição).
+/// O valor de uma amostra de um pixel, em canais (cd/m², sem exposição). Ver "O que se calcula"
+/// no [módulo](self).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AmostraDoPixel {
+    /// O rebatimento: a luz que chega depois de bater em outra superfície.
     pub indireta: V,
-    /// Só com [`OpcoesCaminho::com_direta`].
+    /// O céu que o ponto visível recebe diretamente (com oclusão).
+    pub ceu_visivel: V,
+    /// Só com [`OpcoesCaminho::com_direta`] (a imagem de inspeção da CPU).
     pub direta: V,
+    /// Algum dos canais não era um número finito e foi zerado (ver o contador de amostras
+    /// inválidas do [`Acumulador`](super::acumulador::Acumulador)).
+    pub invalida: bool,
 }
 
 /// Raios da câmera, com a inversa da matriz calculada uma vez (a de
@@ -230,15 +263,15 @@ impl<'a> ContextoDoCaminho<'a> {
             return AmostraDoPixel::default();
         };
         let Some(a) = self.bvh.interseccao(o, d, LONGE) else {
-            // O fundo: o céu (só entra na imagem de inspeção; o da fase A é o dela).
+            // O fundo: o céu físico (só entra na imagem de inspeção; o da fase A é o dela).
             let direta = if self.opcoes.com_direta {
                 self.fontes.ceu.amostrar(d)
             } else {
                 [0.0; 3]
             };
             return AmostraDoPixel {
-                indireta: [0.0; 3],
                 direta,
+                ..AmostraDoPixel::default()
             };
         };
         let s = self.superficie(&a, d);
@@ -270,7 +303,8 @@ impl<'a> ContextoDoCaminho<'a> {
             emissao: [0.0; 3],
         };
         let wo = normalizar(para_o_observador);
-        let (mut ind, mut dir) = ([0.0f32; 3], [0.0f32; 3]);
+        let (mut ind, mut dir, mut ceu) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
+        let mut invalida = false;
         for i in 0..amostras {
             let a = self.caminho(
                 s,
@@ -282,11 +316,15 @@ impl<'a> ContextoDoCaminho<'a> {
             );
             ind = somar(ind, a.indireta);
             dir = somar(dir, a.direta);
+            ceu = somar(ceu, a.ceu_visivel);
+            invalida |= a.invalida;
         }
         let k = 1.0 / amostras.max(1) as f32;
         AmostraDoPixel {
             indireta: escalar(ind, k),
+            ceu_visivel: escalar(ceu, k),
             direta: escalar(dir, k),
+            invalida,
         }
     }
 
@@ -359,6 +397,7 @@ impl<'a> ContextoDoCaminho<'a> {
     fn caminho(&self, s0: Superficie, wo0: V, sorteio: &Sorteio) -> AmostraDoPixel {
         let o = &self.opcoes;
         let mut indireta = [0.0f32; 3];
+        let mut ceu_visivel = [0.0f32; 3];
         let mut direta = [0.0f32; 3];
         if o.com_direta {
             direta = somar(s0.emissao, self.luz_direta(&s0, wo0, sorteio, 0));
@@ -382,11 +421,13 @@ impl<'a> ContextoDoCaminho<'a> {
             let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
             match self.bvh.interseccao(origem, wi, LONGE) {
                 None => {
+                    // O céu físico (sem `intensidade_ceu`). O raio 1 sai do ponto visível: é o céu
+                    // que ele vê direto (canal próprio). Os seguintes são rebatimento.
                     let c = multiplicar(peso, self.fontes.ceu_na_direcao(wi));
                     if k >= 2 {
                         indireta = somar(indireta, c);
-                    } else if o.com_direta {
-                        direta = somar(direta, c);
+                    } else {
+                        ceu_visivel = somar(ceu_visivel, c);
                     }
                     break;
                 }
@@ -403,15 +444,20 @@ impl<'a> ContextoDoCaminho<'a> {
                 }
             }
         }
+        let mut invalida = false;
         AmostraDoPixel {
-            indireta: self.sanear(indireta),
-            direta: self.sanear(direta),
+            indireta: self.sanear(indireta, &mut invalida),
+            ceu_visivel: self.sanear(ceu_visivel, &mut invalida),
+            direta: self.sanear(direta, &mut invalida),
+            invalida,
         }
     }
 
-    /// Zera o que não é número e aplica o teto de brilho.
-    fn sanear(&self, c: V) -> V {
+    /// Zera o que não é número (e marca `invalida`: é contado, não escondido) e aplica o teto de
+    /// brilho.
+    fn sanear(&self, c: V, invalida: &mut bool) -> V {
         if !finito(c) {
+            *invalida = true;
             return [0.0; 3];
         }
         let t = self.opcoes.teto_de_brilho;
@@ -509,32 +555,30 @@ impl<'a> ContextoDoCaminho<'a> {
         j: u32,
     ) -> V {
         let luzes = &self.fontes.luzes;
-        let mut soma = 0.0f32;
-        // Soma acumulada dos pesos (até 1024 luzes: 4 KiB na pilha).
-        let mut acumulado = [0.0f32; crate::realista::luzes::MAX_LUZES];
-        for (k, l) in luzes.iter().enumerate() {
-            soma += peso_da_luz(l, s.p);
-            acumulado[k] = soma;
-        }
+        // Duas passadas pelas luzes, sem vetor de pesos (qualquer número de luzes, sem pânico): a
+        // primeira soma os pesos; a segunda anda até a soma acumulada passar de `alvo`. As duas
+        // somam na mesma ordem, então dão os mesmos números. No WGSL do B2 vale a mesma ideia (ou a
+        // escolha por reservatório em uma passada só), sem um array por invocação.
+        let soma: f32 = luzes.iter().map(|l| peso_da_luz(l, s.p)).sum();
         if soma <= 0.0 {
             return [0.0; 3];
         }
         let alvo = sorteio.u(j, DIM_LUZ) * soma;
-        let mut escolhida = luzes.len() - 1;
-        for (k, &a) in acumulado.iter().enumerate() {
-            if a > alvo {
-                escolhida = k;
-                break;
+        let (mut acumulado, mut escolhida) = (0.0f32, None);
+        for (k, l) in luzes.iter().enumerate() {
+            let p = peso_da_luz(l, s.p);
+            acumulado += p;
+            if p > 0.0 {
+                // Se o arredondamento deixar `alvo` passar do total, vale a última com peso.
+                escolhida = Some((k, p));
+                if acumulado > alvo {
+                    break;
+                }
             }
         }
-        // Se a última tem peso nulo (o arredondamento deixou `alvo` passar), anda para trás.
-        while escolhida > 0 && peso_da_luz(&luzes[escolhida], s.p) <= 0.0 {
-            escolhida -= 1;
-        }
-        let peso = peso_da_luz(&luzes[escolhida], s.p);
-        if peso <= 0.0 {
+        let Some((escolhida, peso)) = escolhida else {
             return [0.0; 3];
-        }
+        };
         let p_escolha = peso / soma;
         let Some((l, distancia, lux)) = amostrar_luz(
             &luzes[escolhida],

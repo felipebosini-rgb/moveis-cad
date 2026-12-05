@@ -83,7 +83,9 @@ pub fn finito(a: V) -> bool {
 /// trigonometria; é a que o WGSL usará).
 #[inline(always)]
 pub fn base_ortonormal(n: V) -> (V, V) {
-    let sinal = 1.0f32.copysign(n[2]);
+    // `-0.0` conta como positivo (o `select(-1, 1, n.z >= 0)` do WGSL; `copysign` o trataria como
+    // negativo e espelharia a base, dando caminhos diferentes para a mesma normal).
+    let sinal = if n[2] >= 0.0 { 1.0f32 } else { -1.0 };
     let a = -1.0 / (sinal + n[2]);
     let b = n[0] * n[1] * a;
     (
@@ -112,6 +114,7 @@ mod testes {
         for n in [
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
+            [1.0, -0.0, -0.0],
             [1.0, 0.0, 0.0],
             [0.0, -1.0, 0.0],
             normalizar([1.0, 2.0, 3.0]),
@@ -121,6 +124,14 @@ mod testes {
             assert!((comprimento(t) - 1.0).abs() < 1e-5, "{n:?}");
             assert!((comprimento(b) - 1.0).abs() < 1e-5, "{n:?}");
             assert!(dot(t, b).abs() < 1e-5 && dot(t, n).abs() < 1e-5 && dot(b, n).abs() < 1e-5);
+            // A mesma base para `-0.0` e `+0.0` (a normal de uma parede vertical tem os dois, conforme
+            // o enrolamento do triângulo).
+            let zero_negativo = [
+                n[0],
+                if n[1] == 0.0 { -0.0 } else { n[1] },
+                if n[2] == 0.0 { -0.0 } else { n[2] },
+            ];
+            assert_eq!(base_ortonormal(zero_negativo), (t, b), "{n:?}");
             // Mão direita: t × b = n.
             let c = cruz(t, b);
             assert!(comprimento(subtrair(c, n)) < 1e-5, "{n:?}");

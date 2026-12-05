@@ -35,11 +35,16 @@
 //!
 //! # Tempo
 //!
-//! Linear no número de colapsos vezes o grau dos vértices (heap com revalidação preguiçosa). Em
-//! release, ~2 a 4 s por milhão de triângulos (os números medidos estão na bancada e na
-//! especificação). Roda em etapas: [`GeradorDeNiveis::avancar`] aceita um orçamento de colapsos,
-//! para o navegador (sem threads) dividir o trabalho em fatias; no desktop o programa o roda numa
-//! thread.
+//! Linear no número de colapsos vezes o grau dos vértices (heap com revalidação preguiçosa). Medido
+//! em release, numa CPU de 4 núcleos (lavapipe), nas 12 decorações de ~160 mil triângulos do
+//! apartamento de teste (4 níveis cada, com a medida do desvio): **~43 s por milhão de triângulos
+//! em uma thread** (82 s para 1,9 milhão) e ~16 s por milhão com 3 threads
+//! ([`NiveisDaCena::gerar_em_paralelo`]). Por objeto de 160 mil triângulos: ~0,4 s montando os
+//! quádricos, 3,5 s nos colapsos dos 4 níveis e 1,7 s medindo o desvio (a medida era 14 s antes das
+//! podas exatas de [`GradeDeTriangulos::distancia`]). Roda em etapas:
+//! [`GeradorDeNiveis::avancar`] aceita um orçamento de colapsos, para o navegador (sem threads)
+//! dividir o trabalho em fatias; no desktop o programa o roda numa thread, fora da interface, e a
+//! vista usa a malha completa até os níveis ficarem prontos.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};

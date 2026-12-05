@@ -353,6 +353,10 @@ struct Resultado {
     media_ms: f64,
     max_ms: f64,
     memoria_mib: f64,
+    /// Tudo o que o driver alocou no dispositivo (inclui o buffer de vértices): `None` se o
+    /// backend não informa.
+    driver_mib: Option<f64>,
+    pesada: bool,
 }
 
 fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
@@ -625,6 +629,10 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 .map_err(|e| format!("Não foi possível gravar {nome_arquivo}: {e}"))?;
                 linha!(saida, "PNG: {nome_arquivo}");
             }
+            let driver_mib_depois = d
+                .device
+                .generate_allocator_report()
+                .map(|r| mib(r.total_allocated_bytes));
             resultados.push(Resultado {
                 cenario: cenario.nome,
                 nome,
@@ -633,6 +641,8 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 media_ms: media,
                 max_ms: max,
                 memoria_mib: alocada.total_mib(),
+                driver_mib: driver_mib_depois,
+                pesada: cenario.pesada,
             });
         }
     }
@@ -686,33 +696,54 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
     for res in &resultados {
         linha!(
             saida,
-            "{:8} {:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória {:6.1} MiB",
+            "{:8} {:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória do Realista {:6.1} MiB | tudo no dispositivo (alocador) {}",
             res.cenario,
             res.nome,
             res.primeiro_ms,
             res.ceu_refeito_ms,
             res.media_ms,
             res.max_ms,
-            res.memoria_mib
+            res.memoria_mib,
+            res.driver_mib
+                .map_or("não informado".to_string(), |m| format!("{m:.1} MiB"))
         );
     }
     for f in resultados.iter().filter(|x| x.nome == "imagem final") {
         let situacao = |ok: bool| if ok { "ATENDIDA" } else { "NÃO atendida" };
+        // A memória que vale é a de tudo o que o driver alocou no dispositivo (inclui o buffer de
+        // vértices da cena e os alvos de id), quando o backend informa.
+        let total = f.driver_mib.unwrap_or(f.memoria_mib);
+        let memoria = format!(
+            "meta de memória (< {:.0} MiB, {:.0} MiB no dispositivo): {}",
+            META_MEMORIA_MIB,
+            total,
+            situacao(total < META_MEMORIA_MIB)
+        );
+        if f.pesada {
+            // A meta de 2 s é da cozinha (1500 triângulos); numa cena de ~2 milhões de triângulos
+            // o tempo é informativo.
+            linha!(
+                saida,
+                "Cena {}: tempo da imagem final: primeiro quadro {:.0} ms, média parada {:.0} ms (a meta de 2 s não se aplica: cena de ~2 milhões de triângulos) | {memoria}",
+                f.cenario,
+                f.primeiro_ms,
+                f.media_ms
+            );
+            continue;
+        }
         // O tempo só é atendido se o primeiro quadro frio **e** a média dos parados ficam abaixo.
         let frio = f.primeiro_ms < META_TEMPO_MS;
         let parado = f.media_ms < META_TEMPO_MS;
         linha!(
             saida,
-            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | meta de memória (< {:.0} MiB): {}",
+            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | {memoria}",
             f.cenario,
             META_TEMPO_MS / 1000.0,
             situacao(frio && parado),
             f.primeiro_ms,
             situacao(frio),
             f.media_ms,
-            situacao(parado),
-            META_MEMORIA_MIB,
-            situacao(f.memoria_mib < META_MEMORIA_MIB)
+            situacao(parado)
         );
     }
     if resultados.iter().any(|x| x.nome == "imagem final") {
@@ -852,6 +883,14 @@ fn medir_niveis(
         mib(r.memoria_dos_niveis()),
         mib(r.memoria_da_malha())
     );
+    if let Some(rel) = d.device.generate_allocator_report() {
+        linha!(
+            saida,
+            "  alocador do driver com os níveis: {:.1} MiB em uso, {:.1} MiB reservados",
+            mib(rel.total_allocated_bytes),
+            mib(rel.total_reserved_bytes)
+        );
+    }
 }
 
 /// Uma linha de `/proc/self/status` em KiB (Linux; 0 nos outros sistemas).

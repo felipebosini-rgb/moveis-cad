@@ -57,4 +57,4 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// Versão do motor de caixa. Sobe sempre que uma mudança no programa puder alterar as
 /// chapas, ferragens ou usinagens geradas para uma mesma receita. É gravada em
 /// `Receita::motor`; nada é recalculado sozinho quando ela muda.
-pub const VERSAO_MOTOR: u32 = 1;
+pub const VERSAO_MOTOR: u32 = 2;

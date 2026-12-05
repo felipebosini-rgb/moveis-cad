@@ -17,7 +17,7 @@
 
 use modelo::{Base, Chave, Fundo, Medida, Papel, Tampo};
 
-use crate::geometria::{Aabb, Eixo};
+use crate::geometria::Eixo;
 use crate::medidas::{arredondar, mm};
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::Intencao;
@@ -54,7 +54,7 @@ impl Construcao<'_> {
         let le = self.nova_peca(
             k(Papel::LateralEsquerda),
             mat,
-            Aabb::de_faixas((mm(0), e), y_caixa, (z0, z1)),
+            ((mm(0), e), y_caixa, (z0, z1)),
             ori::LATERAL_ESQUERDA,
             fita_lateral(cx.lateral_a_vista[0]),
             Eixo::Z,
@@ -62,7 +62,7 @@ impl Construcao<'_> {
         let ld = self.nova_peca(
             k(Papel::LateralDireita),
             mat,
-            Aabb::de_faixas((l - e, l), y_caixa, (z0, z1)),
+            ((l - e, l), y_caixa, (z0, z1)),
             ori::LATERAL_DIREITA,
             fita_lateral(cx.lateral_a_vista[1]),
             Eixo::Z,
@@ -82,7 +82,7 @@ impl Construcao<'_> {
             let ok = s.nova_peca(
                 chave.clone(),
                 mat,
-                Aabb::de_faixas(entre, y, z),
+                (entre, y, z),
                 ori::DEITADA,
                 Fita::Regra(pd.fita.caixa, fita),
                 Eixo::X,
@@ -177,9 +177,9 @@ impl Construcao<'_> {
                     }
                     Tampo::Nenhum => z1,
                 };
-                Aabb::de_faixas((e - entra, l - e + entra), y, (z0 + e - entra, topo))
+                ((e - entra, l - e + entra), y, (z0 + e - entra, topo))
             }
-            Fundo::Sobreposto => Aabb::de_faixas((mm(0), l), (m.p - m.ef, m.p), (z0, z1)),
+            Fundo::Sobreposto => ((mm(0), l), (m.p - m.ef, m.p), (z0, z1)),
         };
         if m.yf <= mm(0) {
             self.pendencia(
@@ -214,7 +214,7 @@ impl Construcao<'_> {
         self.nova_peca(
             chave,
             r.caixa.material_frente,
-            Aabb::de_faixas((mm(0), m.l), (recuo, recuo + m.efr), (mm(0), m.zb)),
+            ((mm(0), m.l), (recuo, recuo + m.efr), (mm(0), m.zb)),
             ori::PAINEL_FRONTAL,
             Fita::Painel(r.padrao.fita.rodape, r.caixa.material_fita_frente),
             Eixo::X,

@@ -81,6 +81,15 @@ use selecionar::Pendente;
 use visao::VistasAnteriores;
 use vista::{ChaveGerada, ChaveLivre, DesenhoEmCache, VistaGeradaPronta};
 
+/// Uma opção do pedido de agora (a palavra entre colchetes), para a tela mostrar como botão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpcaoDoPedido {
+    /// O rótulo como o pedido o mostra (`Desfazer`, `cOnverter`).
+    pub rotulo: &'static str,
+    /// A letra maiúscula do rótulo: o que se digita para escolher a opção.
+    pub atalho: char,
+}
+
 /// Um botão do mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BotaoDoMouse {

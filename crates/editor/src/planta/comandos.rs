@@ -12,7 +12,7 @@ use super::maquina::{
     Acao, ContextoDaMaquina, Evento, Fim, Maquina, ModoDePedido, PedidoDeZoom, Saida,
 };
 use super::verbos::{Analise, MAXIMO_DA_LINHA, ModoAlternavel, Verbo, analisar, normalizar};
-use super::{Mundo, Planta, executar_lote};
+use super::{Mundo, OpcaoDoPedido, Planta, executar_lote};
 
 /// O contexto da máquina, montado direto dos campos (assim o `&mut` da máquina e os `&` da memória
 /// convivem).
@@ -39,6 +39,45 @@ impl Planta {
             self.alimentar(mundo, Evento::Esc);
         }
         self.linha_enter(mundo, f.atalho());
+    }
+
+    // ------------------------------------------------------------------ o que a tela pergunta
+
+    /// As opções do pedido de agora (`[Desfazer/Fechar]`), para a tela mostrar como botões. Clicar
+    /// numa opção é digitar a letra dela: [`Planta::linha_enter`] com [`OpcaoDoPedido::atalho`].
+    /// Vazio sem comando ativo.
+    pub fn opcoes_do_pedido(&self) -> Vec<OpcaoDoPedido> {
+        let Some(m) = self.maquina.as_ref() else {
+            return Vec::new();
+        };
+        let ctx = contexto!(self);
+        m.pergunta(&ctx)
+            .pedido
+            .opcoes
+            .iter()
+            .map(|o| OpcaoDoPedido {
+                rotulo: o.rotulo,
+                atalho: o.atalho(),
+            })
+            .collect()
+    }
+
+    /// O pedido de agora é um texto livre (o Espaço, aí, é parte do texto e não termina a linha)?
+    pub fn pedindo_texto(&self) -> bool {
+        matches!(self.modo_atual(), Some(ModoDePedido::Texto))
+    }
+
+    /// Há um ponto base (o pedido mede a partir de um ponto)? Com ele, a entrada dinâmica mostra o
+    /// comprimento e o ângulo junto do cursor.
+    pub fn tem_ponto_base(&self) -> bool {
+        self.base_do_pedido().is_some()
+    }
+
+    /// Põe a planta em dia depois de o projeto mudar por fora dela (desfazer pela barra, pelo
+    /// menu ou pelo 3D): tira da seleção o que não existe mais e refaz os caches.
+    pub fn sincronizar(&mut self, mundo: &Mundo<'_>) {
+        self.mudancas += 1;
+        self.filtrar_selecao(mundo);
     }
 
     // ------------------------------------------------------------------ texto digitado

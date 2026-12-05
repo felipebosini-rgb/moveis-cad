@@ -95,7 +95,7 @@ impl Planta {
         }
     }
 
-    fn base_do_pedido(&self) -> Option<Ponto2D> {
+    pub(super) fn base_do_pedido(&self) -> Option<Ponto2D> {
         let m = self.maquina.as_ref()?;
         let ctx = contexto!(self);
         m.base(&ctx)

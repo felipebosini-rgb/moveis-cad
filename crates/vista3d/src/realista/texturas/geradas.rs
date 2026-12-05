@@ -69,6 +69,11 @@ fn passo(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Par de medidas do modelo (`f64`) para o gerador (`f32`).
+fn par_f32(p: [f64; 2]) -> [f32; 2] {
+    [p[0] as f32, p[1] as f32]
+}
+
 /// Distância periódica em `[-0,5; 0,5]` (a textura repete).
 fn volta(d: f32) -> f32 {
     d - d.round()
@@ -84,10 +89,10 @@ pub fn tamanho_padrao_mm(p: &PadraoMaterial) -> [f32; 2] {
             peca_mm,
             rejunte_mm,
             ..
-        } => tamanho_do_ladrilho(*peca_mm, *rejunte_mm).0,
+        } => tamanho_do_ladrilho(par_f32(*peca_mm), *rejunte_mm as f32).0,
         PadraoMaterial::Piso {
             peca_mm, junta_mm, ..
-        } => tamanho_do_ladrilho(*peca_mm, *junta_mm).0,
+        } => tamanho_do_ladrilho(par_f32(*peca_mm), *junta_mm as f32).0,
         PadraoMaterial::Concreto { .. } => [1000.0, 1000.0],
         PadraoMaterial::MetalEscovado { .. } => [600.0, 600.0],
         PadraoMaterial::Laminado { .. } => [600.0, 600.0],
@@ -133,7 +138,7 @@ pub fn gerar(padrao: &PadraoMaterial, lado: u32) -> MapasBase {
             tam,
             cor_de(*cor_clara),
             cor_de(*cor_escura),
-            *espacamento_mm,
+            *espacamento_mm as f32,
             *semente,
         ),
         PadraoMaterial::Pedra {
@@ -146,7 +151,7 @@ pub fn gerar(padrao: &PadraoMaterial, lado: u32) -> MapasBase {
             lado,
             tam,
             [cor_de(*cor_base), cor_de(*cor_clara), cor_de(*cor_escura)],
-            *grao_mm,
+            *grao_mm as f32,
             *semente,
         ),
         PadraoMaterial::Azulejo {
@@ -159,7 +164,7 @@ pub fn gerar(padrao: &PadraoMaterial, lado: u32) -> MapasBase {
             lado,
             cor_de(*cor_peca),
             cor_de(*cor_rejunte),
-            (*peca_mm, *rejunte_mm),
+            (par_f32(*peca_mm), *rejunte_mm as f32),
             Acabamento {
                 variacao_peca: 0.035,
                 manchas: 0.015,
@@ -177,7 +182,7 @@ pub fn gerar(padrao: &PadraoMaterial, lado: u32) -> MapasBase {
             lado,
             cor_de(*cor),
             cor_de(*cor_junta),
-            (*peca_mm, *junta_mm),
+            (par_f32(*peca_mm), *junta_mm as f32),
             Acabamento {
                 variacao_peca: 0.05,
                 manchas: 0.05,
@@ -654,8 +659,8 @@ mod testes {
             &PadraoMaterial::Azulejo {
                 cor_peca: [1; 3],
                 cor_rejunte: [2; 3],
-                peca_mm: [f32::NAN, f32::INFINITY],
-                rejunte_mm: f32::NAN,
+                peca_mm: [f64::NAN, f64::INFINITY],
+                rejunte_mm: f64::NAN,
                 semente: 0,
             },
             64,

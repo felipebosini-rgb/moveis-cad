@@ -29,7 +29,9 @@ pub struct Material {
     /// Aparência para o render realista (padrão gerado pelo programa, rugosidade, metal,
     /// transparência). **Opcional e compatível**: arquivos antigos não têm o campo (vira `None`) e
     /// um material sem aparência não grava nada, então o arquivo regravado é o mesmo de antes.
-    /// Ver [`AparenciaMaterial`].
+    /// Um programa **anterior** a este campo ignora a chave ao abrir (campos desconhecidos são
+    /// ignorados) e, portanto, a descarta ao regravar: a versão do formato não muda. Ver
+    /// [`AparenciaMaterial`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aparencia: Option<AparenciaMaterial>,
 }
@@ -50,30 +52,33 @@ pub struct AparenciaMaterial {
     pub tamanho_mm: Option<[f64; 2]>,
     /// 0 = espelho, 1 = fosco. Sem valor: o padrão do tipo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rugosidade: Option<f32>,
+    pub rugosidade: Option<f64>,
     /// 0 = dielétrico, 1 = metal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metalico: Option<f32>,
+    pub metalico: Option<f64>,
     /// 0 = opaco, 1 = totalmente transparente (vidro).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transparencia: Option<f32>,
+    pub transparencia: Option<f64>,
     /// 0 = só o reflexo do ambiente, 1 = espelho.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reflexo: Option<f32>,
+    pub reflexo: Option<f64>,
 }
 
 /// Padrão de textura **gerado pelo programa** (sem baixar nada nem pesar no instalador), com os
 /// parâmetros que o usuário pode ajustar. O gerador (determinístico, com semente) fica no
 /// `vista3d`. O veio da madeira corre ao longo do lado `comprimento` da chapa (ver [`Veio`](crate::Veio)).
+///
+/// Formato no JSON, como nos demais enums do modelo: objeto com a etiqueta `tipo` e os campos ao
+/// lado (`{"tipo": "madeira", "cor_clara": [..], "espacamento_mm": 6.0}`); medidas em mm são `f64`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "padrao", rename_all = "snake_case")]
+#[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum PadraoMaterial {
     /// Madeira com veio contínuo, nós e variação de tom.
     Madeira {
         cor_clara: [u8; 3],
         cor_escura: [u8; 3],
         /// Distância média entre os veios, em mm.
-        espacamento_mm: f32,
+        espacamento_mm: f64,
         #[serde(default)]
         semente: u32,
     },
@@ -83,7 +88,7 @@ pub enum PadraoMaterial {
         cor_clara: [u8; 3],
         cor_escura: [u8; 3],
         /// Tamanho médio do grão, em mm.
-        grao_mm: f32,
+        grao_mm: f64,
         #[serde(default)]
         semente: u32,
     },
@@ -91,8 +96,8 @@ pub enum PadraoMaterial {
     Azulejo {
         cor_peca: [u8; 3],
         cor_rejunte: [u8; 3],
-        peca_mm: [f32; 2],
-        rejunte_mm: f32,
+        peca_mm: [f64; 2],
+        rejunte_mm: f64,
         #[serde(default)]
         semente: u32,
     },
@@ -100,8 +105,8 @@ pub enum PadraoMaterial {
     Piso {
         cor: [u8; 3],
         cor_junta: [u8; 3],
-        peca_mm: [f32; 2],
-        junta_mm: f32,
+        peca_mm: [f64; 2],
+        junta_mm: f64,
         #[serde(default)]
         semente: u32,
     },
@@ -697,14 +702,14 @@ mod testes {
             ..AparenciaMaterial::default()
         });
         let json = serde_json::to_string(&m).unwrap();
-        assert!(json.contains("\"padrao\":\"madeira\""), "{json}");
+        assert!(json.contains("\"tipo\":\"madeira\""), "{json}");
         // Os campos que não foram dados não são gravados.
         assert!(!json.contains("transparencia") && !json.contains("metalico"));
         let volta: Material = serde_json::from_str(&json).unwrap();
         assert_eq!(volta, m);
         // Um padrão sem `semente` no arquivo abre com 0 (campo opcional).
         let p: PadraoMaterial =
-            serde_json::from_str(r#"{"padrao":"concreto","cor":[160,160,158]}"#).unwrap();
+            serde_json::from_str(r#"{"tipo":"concreto","cor":[160,160,158]}"#).unwrap();
         assert_eq!(
             p,
             PadraoMaterial::Concreto {

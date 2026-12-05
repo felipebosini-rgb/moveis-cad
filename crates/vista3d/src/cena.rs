@@ -823,16 +823,16 @@ fn aparencia_do_material(
     }
     if let Some(x) = ap {
         if let Some(v) = x.rugosidade {
-            a.rugosidade = v.clamp(0.0, 1.0);
+            a.rugosidade = (v as f32).clamp(0.0, 1.0);
         }
         if let Some(v) = x.metalico {
-            a.metalico = v.clamp(0.0, 1.0);
+            a.metalico = (v as f32).clamp(0.0, 1.0);
         }
         if let Some(v) = x.transparencia {
-            a.transparencia = v.clamp(0.0, 1.0);
+            a.transparencia = (v as f32).clamp(0.0, 1.0);
         }
         if let Some(v) = x.reflexo {
-            a.reflexo = v.clamp(0.0, 1.0);
+            a.reflexo = (v as f32).clamp(0.0, 1.0);
         }
     }
     a

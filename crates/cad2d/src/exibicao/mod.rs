@@ -71,8 +71,8 @@
 //! [`Desenho`] de 144 MB, **qualquer que seja a entrada**: antes, 4 000 vértices com bojo de um
 //! contorno de hachura geravam 230 MB e 40 000 abortavam o processo. Uma entrada que só cresce
 //! com o tamanho do arquivo (uma lista de vértices retos, por exemplo) custa uns poucos bytes por
-//! vértice e não é multiplicada pelos tetos acima. Os testes `exibicao_tetos.rs` fixam os valores
-//! e medem o pico de memória (`VmHWM`) e o tempo de cada caso hostil.
+//! vértice e não é multiplicada pelos tetos acima. Os testes `exibicao_robustez.rs` (valores,
+//! avisos e tempo) e `exibicao_memoria.rs` (pico de memória, `VmHWM`) fixam tudo isto.
 
 // Os `!(x > 0.0)` abaixo são de propósito: valem também para NaN (entrada ruim não desenha).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

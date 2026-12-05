@@ -471,7 +471,9 @@ nada foi traduzido linha a linha e o OpenCADStudio (GPL) não foi aberto.
 
 Commits (um por assunto): `99037b3` LEADER (caso A5), `515dfe5` módulo, `94c2135` testes de cota,
 texto, entidades e C6, `7d4ebd4` testes de hachura, folhas e benchmark, `6497bf1` proptest de
-robustez (e duas correções que ele achou). O commit desta documentação vem depois.
+robustez (e duas correções que ele achou), `f2ab032` teste do desenho da chamada (LEADER: retas e
+seta cheia) e `a1ef6be` esta documentação. As correções da revisão do PR 32 vêm depois, na seção
+"Correções da revisão do PR 32".
 
 ### Módulos: Pascal e Rust
 
@@ -594,7 +596,9 @@ cada) não existem no Pascal; ficam com o limite folgado de 8 s e levam menos de
 3. **Hachura por ilhas contadas geometricamente.** A linha que passa pela borda de uma ilha não é
    desenhada onde está sobre a borda (só se subtrai esse pedaço, o resto da linha fica).
 4. **Tetos de trabalho** (o Pascal só tinha o das linhas de hachura): `teto_de_primitivas`
-   (5 000 000), `teto_de_tracos` (20 000), `teto_de_linhas_de_hachura` (50 000) e um teto de
+   (500 000 depois da revisão do PR 32; eram 5 000 000), `teto_de_tracos` (20 000),
+   `teto_de_linhas_de_hachura` (50 000), os tetos de pontos, de trabalho da hachura e de texto
+   (tabela em `exibicao/mod.rs` e na seção "Correções da revisão do PR 32") e um teto de
    visitas de bloco (4 x o de primitivas). Ao chegar a um teto a montagem **para com aviso**, não
    dá pânico nem fica sem fim. Nível de aninhamento máximo 16 (`NIVEL_MAXIMO`).
 5. **Número não finito**: entidade com NaN ou infinito é descartada, a montagem continua. Se um
@@ -605,8 +609,9 @@ cada) não existem no Pascal; ficam com o limite folgado de 8 s e levam menos de
 7. **Cotas só pelo bloco `*D`**: a exibição não redesenha a cota; desenha o bloco que o arquivo
    (ou `atualizar_cotas`) deixou. A troca de `%%c` por `Ø` é feita na hora de desenhar.
 8. **Chamada (LEADER)** desenhada como retas e seta cheia na primeira ponta (comprimento DIMASZ
-   x DIMSCALE, largura 1/3). Caminho curvo (spline) vira retas, com aviso; a cor DIMCLRD da chamada
-   não é aplicada (usa a da entidade).
+   x DIMSCALE, largura 1/3; DIMASZ ausente vale 0,18 e DIMLDRBLK simples, cheia ou `_None`, é
+   respeitado: ver M2 na seção da revisão). Caminho curvo (spline) vira retas, com aviso; a cor
+   DIMCLRD da chamada não é aplicada (usa a da entidade).
 9. **`#![allow(clippy::neg_cmp_op_on_partial_ord)]`** em `exibicao/mod.rs`: o `!(x > 0.0)` é o
    jeito de rejeitar NaN junto com o zero e o negativo; trocar por `x <= 0.0` deixaria o NaN passar.
 
@@ -649,6 +654,73 @@ cada) não existem no Pascal; ficam com o limite folgado de 8 s e levam menos de
   `rustc` (e o rustdoc, dos doctests) estoura a pilha e pode contaminar o `target/`. Foi o que
   aconteceu uma vez nesta etapa (o `rustc` deu SIGSEGV até o `target/.rustc_info.json` ser
   refeito); não é problema do código.
+
+## Correções da revisão do PR 32
+
+A revisão Opus do PR 32 (`revisao-pr32.md`, com 25 sondas) achou um bloqueador (B1), cinco
+importantes (I1 a I5) e seis menores (M1 a M6). Tudo abaixo foi corrigido em commits locais
+temáticos, na ordem do relatório, cada achado com teste que **falhava antes** e passa depois (as
+sondas viraram testes permanentes nos arquivos de teste que já existiam). Nada foi enviado ao
+GitHub.
+
+Commits: `5a401e9` (B1 e I4), `f3f617c` (I1), `6ad620d` (I2, I3 e M1), `5310ba8` (M2 e M3),
+`cfb02b7` (I5); esta seção e a linha de M6 em `docs/fonte-liberation-sans.md` vão no commit de
+documentação.
+
+| Achado | O que mudou | Teste que cobre |
+|---|---|---|
+| **B1** memória e tempo da exibição com entrada hostil (40 mil vértices com bojo abortavam o processo com 2,6 GB; 4 mil geravam 230 MB) | tetos globais de pontos por montagem e por entidade, orçamento de lados repartido entre os arcos com mínimo de qualidade por volta (`OrcamentoDeLados`), tetos de caracteres e de pontos de texto, de segmentos e triângulos do `Desenho`; ao estourar, simplifica (arco com menos lados, nunca menos que o mínimo) ou omite **com aviso**; nunca aborta. Garantia escrita em `exibicao/mod.rs` com os valores reais | `exibicao_memoria::entradas_hostis_ficam_nos_tetos_de_memoria` (pico `VmHWM`, arquivo de um só teste); em `exibicao_robustez`: `tetos_padrao_sao_os_documentados`, `hachura_solida_com_bojos_enormes_tem_teto_de_pontos`, `polilinha_larga_com_bojos_enormes_tem_teto_de_pontos`, `polilinha_fina_com_bojos_sob_escala_nao_uniforme_tem_teto`, `contorno_de_janela_com_bojos_enormes_tem_teto_de_pontos`, `arco_perde_lados_mas_guarda_o_minimo_de_qualidade`, `teto_de_pontos_da_montagem_vale_para_o_desenho_todo`, `texto_enorme_tem_teto_de_segmentos_e_triangulos`, `texto_de_muitas_letras_tem_teto_de_pontos_por_trecho`, `texto_normal_nao_multiplica_triangulos_pelo_numero_de_letras`, `texto_grande_inserido_muitas_vezes_tem_teto_de_caracteres`; unidade `geometria::orcamento_reparte_e_respeita_o_minimo` e `desenho::triangulos_alem_do_maximo_dao_falha_de_teto` |
+| **I1** LEADER com 0 ou 1 vértice gravada como entidade que o ezdxf apaga | a leitura avisa e descarta; a gravação não escreve a entidade e avisa; a conferência remove a LEADER inválida | `casos_especificacao::caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada` (ida e volta com bytes estáveis; a auditoria do ezdxf sobre o DXF gravado foi rodada à parte e não acusa `Deleted entity`) e a fixture `tests/dxf/casos/a5-leader-com-0-1-e-2-vertices.dxf` |
+| **I2** `redesenhar_bloco_cota_no_modo` sobrescrevia bloco que não era `*D` da cota | só redesenha bloco exclusivo da cota (nome `*D` e sem outra cota ou inserção que o use); caso contrário cria bloco novo | `cotas_programa::redesenho_nao_sobrescreve_bloco_de_usuario`, `redesenho_nao_mexe_em_bloco_usado_por_insercao`, `redesenho_de_cota_que_divide_o_bloco_nao_muda_a_outra` (os casos s08 e s09) |
+| **I3** `nova_cota_*` com NaN ou infinito | devolve `ErroCota::NumeroInvalido`; o proptest de `cotas_robustez` passou a exigir que a cota aceita seja gravada e relida | `cotas_robustez::cota_nova_com_numero_nao_finito_e_recusada`, `redesenho_de_cota_com_numero_nao_finito_e_recusado` e o proptest estrito |
+| **I4** padrão de hachura: trabalho = linhas x pedaços do contorno (50 mil lados com espaçamento 0,01 levavam 14,5 s) | varredura por família de retas (cada reta olha só os pedaços que cruza, lista ativa) e teto de trabalho de 20 000 000 visitas, com aviso | `exibicao_hachura::padrao_denso_em_contorno_de_muitos_lados_nao_e_linhas_vezes_pedacos`, `padrao_com_trabalho_demais_corta_com_aviso`, `padrao_com_espacamento_negativo_da_as_mesmas_retas`; as saídas das hachuras antigas seguem iguais (`exibicao_hachura` inteiro) |
+| **I5** chamada fora dos fixtures do formato | decisão assumida **manter v3**: ouro novo `crates/modelo/tests/dados/entidades-com-chamada-v3.json`, nenhum fixture existente regravado, SHA-256 do `exemplo-v3.axarq` intacto (`74e5689b573ec89fea397d99212a582042ac9fece2caddd980f0a8f2f15cab91`) | `modelo/tests/formato_v3.rs::ouro_da_chamada_abre_e_e_igual_ao_esperado` e `ouro_da_chamada_faz_ida_e_volta` |
+| **M1** DIMRND minúsculo dava "inf" | o arredondamento ignora passo não utilizável | `cotas_robustez::dimrnd_minusculo_nao_vira_inf` |
+| **M2** seta da chamada sem DIMASZ | usa o padrão 0,18; DIMLDRBLK vazio (cheia) e `_None` (sem seta) são respeitados; outro tipo vira seta cheia com aviso | `exibicao_entidades::seta_da_chamada_usa_o_dimasz_padrao_e_o_dimldrblk` |
+| **M3** chamada ligada a anotação fora de `soltar_ligacoes` e da auditoria; aviso enganoso na chamada ligada a si mesma | `soltar_ligacoes` solta a anotação da chamada; a auditoria acha e conserta (`Acao::SoltarAnotacao`); a chamada ligada a si mesma tem aviso próprio | `casos_especificacao::caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada`, `caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada`, `caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio` |
+| **M4** o `leitor_dwg` não lê LEADER (DXF e DWG dão documentos diferentes) | só registrado, **pendência do `leitor_dwg`** | |
+| **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice | |
+| **M6** origem da tabela `CALIBRACAO_AUTOCAD` | uma seção em `docs/fonte-liberation-sans.md` (são medidas, sem código nem fonte copiados) | |
+
+### Os tetos da exibição, com números reais
+
+Valores padrão (a tabela completa, com a memória no teto, está em `exibicao/mod.rs`, e o teste
+`tetos_padrao_sao_os_documentados` os fixa): primitivas 500 000 (eram 5 000 000); pontos de
+polígono por montagem 2 000 000; pontos por entidade 500 000; no máximo 4096 lados por arco e no
+mínimo 16 por volta; 200 000 pedaços de contorno por hachura; trabalho do padrão de hachura
+20 000 000 visitas; texto: 10 000 letras e 200 000 pontos de contorno por trecho, 4 000 000
+caracteres por montagem; `Desenho` com no máximo 1 000 000 segmentos e triângulos. No pior caso a
+`Exibicao` passa pouco de 120 MB e o `Desenho` de 144 MB.
+
+Medidos neste ambiente (Linux, `cargo test --release`):
+
+| Caso | Antes | Depois |
+|---|---|---|
+| hachura sólida, 40 000 vértices com bojo 1e6 | aborto (2,6 GB pedidos) | pico do processo 90 MB |
+| polilinha larga, 40 000 vértices com bojo | centenas de MB | pico 90 MB |
+| 100 hachuras de 4 000 vértices com bojo | 230 MB cada | pico 90 MB (teto de pontos da montagem toda) |
+| `Desenho` no teto de 1 milhão de segmentos | sem teto | pico 157 MB (limite do teste: 300 MB) |
+| padrão 0,01 em 10 000 / 50 000 lados | 1 s / 14,5 s | 8,2 ms / 12,7 ms |
+| 100 / 500 / 1000 ilhas circulares (estilo 1) | 0,25 / 1,46 / 3,36 ms | 0,19 / 0,82 / 2,30 ms |
+| 100 / 300 / 500 anéis concêntricos (estilo 1) | 2,8 / 13,4 / 26,9 ms | 2,7 / 13,3 / 19,6 ms |
+
+O benchmark de ilhas não piorou (a tabela "Benchmark de ilhas de hachura" acima segue valendo).
+O custo do texto é de uns 1 µs por caractere; com o teto de 4 milhões de caracteres por montagem,
+um MTEXT único de 2 MB ainda é desenhado, mas vários grandes inseridos muitas vezes são cortados
+com aviso.
+
+### Pendências e observações desta rodada
+
+- **M4**: o `leitor_dwg` não lê LEADER; DXF e DWG do mesmo desenho dão documentos diferentes.
+- **M5**: `atualizar_cotas` quadrático; índice `Id -> (lista, posição)` fica para antes da etapa 3.
+- **DIMLDRBLK**: só a seta cheia e a `_None` são tratadas; as outras formas de seta da chamada
+  (`_Open`, `_Dot` etc.) saem como seta cheia, com aviso.
+- **Auditoria**: confere a anotação da chamada, mas **não** confere o estilo (`estilo`) dela.
+- **Tetos**: com 120 MB da `Exibicao` mais 144 MB do `Desenho` no pior caso, um desenho que
+  precise de mais que isso é cortado com aviso; se a tela real precisar de mais, os tetos são
+  campos de `OpcoesExibicao` e podem subir (o custo em memória está na tabela de `exibicao/mod.rs`).
+- **I5**: se o Felipe escolher o formato **v4** em vez de manter v3, o ouro da chamada é
+  regravado junto com os demais exemplos.
 
 ## Entidades que o leitor não lê
 

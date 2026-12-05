@@ -1195,6 +1195,7 @@ impl RenderRealista {
                     tamanho: q.tamanho_sombra,
                     lambda: 0.6,
                     distancia_maxima_mm: c.opcoes.alcance_sombra_mm,
+                    alcance_estavel: q.alcance_estavel,
                 },
             )
             .unwrap_or_default()

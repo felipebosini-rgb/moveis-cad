@@ -7,16 +7,18 @@
 //! # Estabilidade (sem tremor)
 //!
 //! - O raio da esfera depende só da forma da fatia (campo de visão, proporção e divisões), nunca da
-//!   orientação da câmera: girar a câmera não muda o tamanho do texel.
+//!   orientação da câmera: girar a câmera não muda o tamanho do texel. As divisões dependem do
+//!   alcance da cena; com `alcance_estavel` elas também não mudam numa órbita em torno do alvo.
 //! - O centro da esfera, no plano da luz, é **encaixado na grade de texels**: o mapa só anda em
 //!   múltiplos inteiros de texel, então uma aresta de sombra não "nada" quando a câmera anda.
 //!
 //! # Profundidade
 //!
 //! O plano próximo da luz fica no ponto da caixa da cena mais próximo do sol (todo objeto entre a
-//! cena e o sol projeta sombra, mesmo fora da fatia visível). O viés contra acne é aplicado no
-//! desenho (viés de inclinação do pipeline) e no sombreamento (deslocamento ao longo da normal,
-//! proporcional ao texel), ver `shader.wgsl`.
+//! cena e o sol projeta sombra, mesmo fora da fatia visível). O passe de sombra **não** usa viés de
+//! profundidade (o pipeline tem `DepthBiasState::default()`): o viés contra acne é todo aplicado no
+//! sombreamento, deslocando o ponto receptor ao longo da normal e em direção ao sol, em múltiplos do
+//! texel (`desloca_receptor` em `shader.wgsl`); a chapa de 15 a 18 mm não "descola" da sombra.
 
 use crate::camera::CameraVista;
 use crate::matematica::{
@@ -71,6 +73,53 @@ pub struct ConfigCascatas {
     pub lambda: f64,
     /// Alcance máximo das sombras a partir da câmera, em mm.
     pub distancia_maxima_mm: f64,
+    /// `true`: o alcance não depende do azimute da câmera, então girar em órbita em torno do alvo
+    /// não muda o raio das cascatas (navegação). `false`: o alcance acompanha o que a cena ocupa
+    /// na direção de visão (texel menor; para a imagem final, que não gira).
+    pub alcance_estavel: bool,
+}
+
+/// Profundidades de visão (`mín`, `máx`) que a caixa da cena pode ter, **sem depender do azimute**
+/// da câmera (alcance "estável", para navegar).
+///
+/// A profundidade de um ponto `p` é `(p − olho)·f = (alvo − olho)·f + (p − alvo)·f` (`f` é a
+/// direção de visão), e a maior projeção de `p − alvo` sobre um `f` de inclinação `θ` fixa,
+/// girando o azimute, é `|horizontal| cosθ + vertical sinθ`. Numa órbita em torno do alvo (mesma
+/// altura, mesma distância) o alcance fica constante e o raio das cascatas não muda, então as
+/// bordas das sombras não saltam; ao aproximar, afastar ou inclinar a câmera ele só muda aos
+/// saltos de 0,5 m. O preço é pagar o pior azimute: com o alvo na parede do fundo de uma sala, o
+/// alcance cobre a sala toda "atrás" do alvo, e o texel das cascatas sai uns 1,8 vezes maior que
+/// o do alcance justo.
+fn alcance_estavel(camera: &CameraVista, caixa: &Caixa3) -> (f64, f64) {
+    let frente = camera.direcao_de_visao();
+    let a = dot(subtrair(camera.alvo, camera.olho), frente);
+    let sen = frente[2].clamp(-1.0, 1.0);
+    let cos = (1.0 - sen * sen).sqrt();
+    let (mut maior_frente, mut maior_tras) = (0.0f64, 0.0f64);
+    for p in caixa.cantos() {
+        let (dx, dy, dz) = (
+            p[0] - camera.alvo[0],
+            p[1] - camera.alvo[1],
+            p[2] - camera.alvo[2],
+        );
+        let horizontal = dx.hypot(dy);
+        maior_frente = maior_frente.max(horizontal * cos + dz * sen);
+        maior_tras = maior_tras.max(horizontal * cos - dz * sen);
+    }
+    (a - maior_tras, a + maior_frente)
+}
+
+/// Profundidades de visão (`mín`, `máx`) que a caixa da cena ocupa **nesta** direção de visão
+/// (alcance "justo", para a imagem final: texel menor, mas muda com a orientação da câmera).
+fn alcance_justo(camera: &CameraVista, caixa: &Caixa3) -> (f64, f64) {
+    let frente = camera.direcao_de_visao();
+    let (mut d_min, mut d_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in caixa.cantos() {
+        let d = dot(subtrair(p, camera.olho), frente);
+        d_min = d_min.min(d);
+        d_max = d_max.max(d);
+    }
+    (d_min, d_max)
 }
 
 /// Cascatas de uma câmera para um sol. `origem` é a origem da malha na GPU (as matrizes saem
@@ -99,15 +148,13 @@ pub fn calcular(
     };
     let (perto_c, longe_c) = (cantos(0.0), cantos(1.0));
 
-    // Alcance em profundidade de visão: o que a cena ocupa, dentro dos planos da câmera. O fim é
-    // arredondado para cima em degraus de 0,5 m, e o começo da perspectiva é o plano próximo (não
-    // depende da cena): assim o tamanho do texel só muda aos saltos, nunca a cada passo da câmera.
-    let (mut d_min, mut d_max) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in caixa.cantos() {
-        let d = dot(subtrair(p, camera.olho), frente);
-        d_min = d_min.min(d);
-        d_max = d_max.max(d);
-    }
+    // Alcance em profundidade de visão. O fim é arredondado para cima em degraus de 0,5 m, e o
+    // começo da perspectiva é o plano próximo (não depende da cena).
+    let (d_min, d_max) = if cfg.alcance_estavel {
+        alcance_estavel(camera, caixa)
+    } else {
+        alcance_justo(camera, caixa)
+    };
     let degrau = |x: f64| (x / DEGRAU_DO_ALCANCE_MM).ceil() * DEGRAU_DO_ALCANCE_MM;
     let d_perto = if camera.perto > 0.0 {
         camera.perto.max(MENOR_PERTO_MM)
@@ -240,6 +287,7 @@ mod testes {
             tamanho: 2048,
             lambda: 0.6,
             distancia_maxima_mm: 30_000.0,
+            alcance_estavel: false,
         }
     }
 
@@ -364,6 +412,99 @@ mod testes {
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.fim_mm, y.fim_mm);
             assert_eq!(x.raio_mm, y.raio_mm);
+        }
+    }
+
+    /// Câmera numa órbita de `passo` graus em torno do alvo, na mesma altura e distância.
+    fn camera_em_orbita(passo: f64) -> CameraVista {
+        let base = camera([2550.0, 3320.0, 1500.0], [2150.0, 600.0, 1080.0]);
+        let (dx, dy) = (base.olho[0] - base.alvo[0], base.olho[1] - base.alvo[1]);
+        let a = passo.to_radians();
+        CameraVista {
+            olho: [
+                base.alvo[0] + dx * a.cos() - dy * a.sin(),
+                base.alvo[1] + dx * a.sin() + dy * a.cos(),
+                base.olho[2],
+            ],
+            ..base
+        }
+    }
+
+    #[test]
+    fn numa_orbita_o_raio_e_as_divisoes_das_cascatas_nao_mudam_com_o_alcance_estavel() {
+        let mut c = cfg(4);
+        c.alcance_estavel = true;
+        let o = [2000.0, 1000.0, 1000.0];
+        let referencia = calcular(&camera_em_orbita(0.0), 16.0 / 9.0, o, sol(), &cena(), &c)
+            .expect("referência");
+        for passo in 0..360 {
+            let k = calcular(
+                &camera_em_orbita(f64::from(passo)),
+                16.0 / 9.0,
+                o,
+                sol(),
+                &cena(),
+                &c,
+            )
+            .expect("cascatas");
+            for (a, b) in referencia.iter().zip(&k) {
+                assert_eq!(a.raio_mm, b.raio_mm, "o raio mudou no passo {passo}");
+                assert_eq!(a.fim_mm, b.fim_mm, "a divisão mudou no passo {passo}");
+                assert_eq!(a.texel_mm, b.texel_mm);
+            }
+        }
+        // O alcance justo, que segue a projeção da cena, muda ao longo da mesma órbita (é o que o
+        // alcance estável evita).
+        c.alcance_estavel = false;
+        let mut mudancas = 0;
+        let mut anterior: Option<Vec<f64>> = None;
+        for passo in 0..360 {
+            let k = calcular(
+                &camera_em_orbita(f64::from(passo)),
+                16.0 / 9.0,
+                o,
+                sol(),
+                &cena(),
+                &c,
+            )
+            .expect("cascatas");
+            let raios: Vec<f64> = k.iter().map(|x| x.raio_mm).collect();
+            if anterior.as_ref().is_some_and(|r| *r != raios) {
+                mudancas += 1;
+            }
+            anterior = Some(raios);
+        }
+        assert!(mudancas > 5, "o alcance justo mudou só {mudancas} vezes");
+    }
+
+    #[test]
+    fn o_alcance_estavel_cobre_a_cena_em_qualquer_azimute_e_inclinacao() {
+        let caixa = cena();
+        // Câmeras de várias inclinações (de baixo, de cima, a pino) em órbita.
+        for (altura, alvo_z) in [
+            (1500.0, 1000.0),
+            (6000.0, 0.0),
+            (-800.0, 1500.0),
+            (9000.0, 1000.0),
+        ] {
+            for passo in (0..360).step_by(7) {
+                let a = f64::from(passo).to_radians();
+                let cam = camera(
+                    [2100.0 + 3500.0 * a.cos(), 1700.0 + 3500.0 * a.sin(), altura],
+                    [2100.0, 1700.0, alvo_z],
+                );
+                let frente = cam.direcao_de_visao();
+                let (d_min, d_max) = alcance_estavel(&cam, &caixa);
+                let (j_min, j_max) = alcance_justo(&cam, &caixa);
+                assert!(d_min <= j_min + 1e-6 && d_max >= j_max - 1e-6, "{cam:?}");
+                for p in caixa.cantos() {
+                    let d = dot(subtrair(p, cam.olho), frente);
+                    assert!(
+                        d >= d_min - 1e-6 && d <= d_max + 1e-6,
+                        "{d} fora de {d_min}..{d_max}"
+                    );
+                }
+            }
         }
     }
 

@@ -31,6 +31,11 @@ pub struct QualidadeRealista {
     pub ao_passos: u32,
     /// Lado das faces da cubemap do céu (potência de 2, 16 a 256).
     pub resolucao_ceu: u32,
+    /// Alcance das cascatas de sombra que não depende do azimute da câmera: girar em órbita em
+    /// torno do alvo não muda o tamanho do texel, e as bordas das sombras não saltam (ver
+    /// [`super::cascatas::ConfigCascatas::alcance_estavel`]). Custa um texel uns 1,8 vez maior
+    /// quando o alvo está na parede do fundo de uma sala; a imagem final, que não gira, o desliga.
+    pub alcance_estavel: bool,
 }
 
 impl QualidadeRealista {
@@ -46,6 +51,7 @@ impl QualidadeRealista {
             ao_fatias: 2,
             ao_passos: 4,
             resolucao_ceu: 32,
+            alcance_estavel: true,
         }
     }
 
@@ -62,6 +68,7 @@ impl QualidadeRealista {
             ao_fatias: 4,
             ao_passos: 8,
             resolucao_ceu: 64,
+            alcance_estavel: false,
         }
     }
 
@@ -80,6 +87,7 @@ impl QualidadeRealista {
             ao_fatias: self.ao_fatias.clamp(1, 8),
             ao_passos: self.ao_passos.clamp(1, 16),
             resolucao_ceu: potencia(self.resolucao_ceu, 16, 256),
+            alcance_estavel: self.alcance_estavel,
         }
     }
 }
@@ -168,6 +176,7 @@ mod testes {
             ao_fatias: 0,
             ao_passos: 1000,
             resolucao_ceu: 3,
+            alcance_estavel: true,
         }
         .validada(2048);
         assert_eq!(q.tamanho_sombra, 2048);

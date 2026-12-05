@@ -135,6 +135,57 @@ fn n1_frente_baixa_demais_para_a_caixa_vira_erro() {
     );
 }
 
+/// Com `altura_minima` zero, uma frente cuja caixa só cabe o fundo da gaveta (sobra menor ou
+/// igual à espessura do fundo) não gera nenhuma peça da caixa: antes o fundo saía sozinho e as
+/// laterais, a contrafrente e a traseira eram recusadas.
+#[test]
+fn caixa_de_gaveta_que_so_cabe_o_fundo_nao_gera_peca_nenhuma() {
+    let mut r = exemplo_especificacao();
+    r.padrao.gaveta.altura_minima = mm(0.0);
+    if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+        && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
+        && let Item::Gaveteiro { frentes, .. } = &mut itens[0]
+    {
+        // Frente de 50 mm: com recuos de 20 e 25 mm sobram 5 mm, menos que o fundo.
+        *frentes = vec![Tamanho::Fixo(mm(50.0)), Tamanho::Proporcao(1)];
+    } else {
+        panic!("o exemplo mudou: o primeiro item não é o gaveteiro");
+    }
+    let ger = gerar_simples(&r, &[]);
+    assert!(
+        ger.pendencias
+            .iter()
+            .any(|x| x.codigo == CodigoPendencia::MedidaImpossivel
+                && x.mensagem.contains("baixa demais para a caixa da gaveta")),
+        "{:?}",
+        ger.pendencias
+    );
+    // Nenhuma peça da caixa da primeira gaveta (índice 0 nas peças por gaveta; 0 e 1 nas
+    // laterais); a frente dela existe, e a caixa da segunda gaveta sai normalmente.
+    let caixa_da_primeira = |c: &&chapas::motor::ChapaGerada| match c.chapa.papel {
+        Papel::FundoGaveta | Papel::ContrafrenteGaveta | Papel::TraseiraGaveta => {
+            c.chapa.chave().is_some_and(|k| k.indice == 0)
+        }
+        Papel::LateralGaveta => c.chapa.chave().is_some_and(|k| k.indice <= 1),
+        _ => false,
+    };
+    let orfas: Vec<_> = ger.chapas.iter().filter(caixa_da_primeira).collect();
+    assert!(orfas.is_empty(), "peças da caixa geradas: {}", orfas.len());
+    assert!(
+        ger.chapas
+            .iter()
+            .any(|c| c.chapa.papel == Papel::FrenteGaveta),
+        "a frente da gaveta devia existir"
+    );
+    assert!(
+        ger.chapas
+            .iter()
+            .any(|c| c.chapa.papel == Papel::FundoGaveta
+                && c.chapa.chave().is_some_and(|k| k.indice == 1)),
+        "a caixa da segunda gaveta devia existir"
+    );
+}
+
 /// Cada código de pendência tem destino, e só as três informativas não viram erro.
 #[test]
 fn n1_tabela_de_destinos() {

@@ -10,6 +10,7 @@
 
 mod arquivo_ui;
 mod configuracao_disco;
+mod exportacao_ui;
 mod formato;
 mod importacao_ui;
 mod projeto_aberto;
@@ -44,6 +45,9 @@ struct Estado {
     projeto: ProjetoAberto,
     render: Option<Renderizador>,
     versao_da_cena: u64,
+    /// Quantas vezes o projeto aberto foi trocado (novo, abrir, fechar). A tela de exportação
+    /// descarta a conferência quando este número muda.
+    trocas_de_projeto: u64,
     sujo: bool,
     botoes: Botoes,
     cursor: (f64, f64),
@@ -919,6 +923,7 @@ fn main() {
         projeto,
         render: None,
         versao_da_cena: 0,
+        trocas_de_projeto: 0,
         sujo: true,
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
@@ -1039,10 +1044,15 @@ fn main() {
     {
         let ctx = ctx.clone();
         app.on_tecla(move |texto, ctrl, shift| {
-            // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse).
+            // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
+            // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
             if ctx
                 .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
                 .unwrap_or(true)
+                || ctx
+                    .app
+                    .upgrade()
+                    .is_none_or(|app| app.global::<Exportacao>().get_visivel())
             {
                 return;
             }
@@ -1209,6 +1219,7 @@ fn main() {
         app.set_mostrar_escolha(false);
         sincronizar(&app, e);
     });
+    exportacao_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));

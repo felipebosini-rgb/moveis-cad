@@ -17,6 +17,7 @@ modelo.workspace = true
 arquivo.workspace = true
 vista3d.workspace = true
 importador.workspace = true
+fabricacao.workspace = true
 slint.workspace = true
 rfd.workspace = true
 

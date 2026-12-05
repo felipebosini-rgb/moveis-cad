@@ -270,7 +270,7 @@ Medido no lavapipe (release; `bancada_realista --exportar`, o relatório está e
 | 1920 x 1080 | não | 2,7 s | 1,1 s | 1,1 s |
 | 1920 x 1080 | sim | 3,1 s | 1,3 s | 1,3 s |
 | 3840 x 2160 | não | 6,6 s | 4,4 s | 4,5 s |
-| 3840 x 2160 | sim (depois da correção de memória; antes 7,9 / 5,2 / 5,4 s) | 7,5 s | 5,4 s | 5,6 s |
+| 3840 x 2160 | sim (depois da correção de memória; antes 7,9 / 5,2 / 5,4 s) | 7,8 s | 5,6 s | 5,8 s |
 | 3840 x 2160, em 24 blocos (limite 2048) | não / sim | 37 / 39 s | 34 / 36 s | |
 
 Os passes custam cerca de 20 % a mais (um desenho a mais, leitura e PNG). **Em blocos o custo é de 7 a 8 vezes o da imagem inteira**: a margem de 672 px multiplica por 10 os pixels desenhados e as sombras das cascatas são refeitas em cada bloco. No app (limite de textura da GPU, 8192 ou mais) o 4K é desenhado **inteiro**; os blocos só valem para GPUs de limite pequeno e para o navegador. Não medido: Intel UHD 620 / Iris Xe.

@@ -49,9 +49,10 @@ use vista3d::exportacao::{
     ErroExportacao, MemoriaDaExportacao, PedidoExportacao, ProporcaoDaImagem, SUFIXOS_DOS_PASSES,
     TAMANHOS_PREDEFINIDOS, memoria_da_exportacao, tamanho_pelo_maior_lado,
 };
-use vista3d::realista::ConteudoDaCena;
+use vista3d::realista::compat::opcoes_efetivas;
 use vista3d::realista::materiais::triangulos_de_vidro;
 use vista3d::realista::texturas::camadas_necessarias;
+use vista3d::realista::{Capacidades, ConteudoDaCena};
 use vista3d::wgpu;
 use vista3d::{CameraVista, CenaVista, OpcoesRealista, QualidadeRealista, Renderizador};
 
@@ -90,6 +91,7 @@ pub fn resumo(
     limite: u32,
     opcoes: &OpcoesRealista,
     cena: &CenaVista,
+    capacidades: &Capacidades,
 ) -> String {
     let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
     let conteudo = ConteudoDaCena {
@@ -104,6 +106,8 @@ pub fn resumo(
     };
     let mut o = opcoes.clone();
     o.qualidade = QualidadeRealista::imagem_final();
+    // No modo de compatibilidade a margem dos blocos é menor (teto do raio do GTAO em pixels).
+    let o = opcoes_efetivas(&o, capacidades);
     match memoria_da_exportacao(largura, altura, limite, &o, passes, &conteudo) {
         Ok(m) => texto_do_resumo(largura, altura, passes, &m),
         Err(e) => e.to_string(),
@@ -501,7 +505,12 @@ fn atualizar_resumo(
         .as_ref()
         .map_or(2048, |(d, _)| d.limits().max_texture_dimension_2d);
     let cena = e.projeto.sessao.cena();
-    app.set_imagem_resumo(resumo(l, a, passes, limite, &e.realista, &cena).into());
+    let capacidades = e
+        .render
+        .as_ref()
+        .map(|r| r.capacidades().clone())
+        .unwrap_or_default();
+    app.set_imagem_resumo(resumo(l, a, passes, limite, &e.realista, &cena, &capacidades).into());
 }
 
 /// Liga os callbacks da janela.

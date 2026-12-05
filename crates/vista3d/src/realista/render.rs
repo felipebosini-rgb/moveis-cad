@@ -575,14 +575,11 @@ impl RenderRealista {
         });
         let layout_ao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista ao"),
-            entries: &[textura(9, wgpu::TextureSampleType::Depth, d2)],
+            entries: &[textura(9, nao_flt, d2)],
         });
         let layout_desfoque = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista desfoque"),
-            entries: &[
-                textura(2, nao_flt, d2),
-                textura(9, wgpu::TextureSampleType::Depth, d2),
-            ],
+            entries: &[textura(2, nao_flt, d2), textura(9, nao_flt, d2)],
         });
         let layout_tom = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("realista tom"),

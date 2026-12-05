@@ -62,6 +62,8 @@ export component Janela inherits Window {
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
     in property <string> realista-norte: "0°";
+    // Realista: o modo de compatibilidade ("Compat.: auto", "Compat.: normal" ou "Compat.: ligado").
+    in property <string> realista-compat: "Compat.: auto";
     // Exportar imagem (Realista): o diálogo de tamanho, o resumo e a faixa de andamento.
     in-out property <bool> imagem-dialogo;
     in-out property <int> imagem-tamanho: 1;
@@ -142,6 +144,8 @@ export component Janela inherits Window {
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
     callback ajustar-norte(float);
+    // Realista: troca o modo de compatibilidade (automático, normal, compatível).
+    callback alternar-compatibilidade();
     // Exportar imagem: abrir o diálogo, recalcular o resumo, confirmar (abre o "Salvar como"),
     // parar a exportação em andamento e dispensar a faixa.
     callback imagem-abrir();
@@ -1073,6 +1077,12 @@ export component Janela inherits Window {
                         }
                         Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-norte(15); } }
                         Rectangle { width: 10px; }
+                        Botao {
+                            altura: 32px;
+                            texto: root.realista-compat;
+                            clicado => { root.alternar-compatibilidade(); }
+                        }
+                        Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
                             texto: "Exportar imagem";

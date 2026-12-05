@@ -35,6 +35,8 @@
 //!   --compatibilidade M  automatico (padrão), normal ou compativel: o modo de compatibilidade do
 //!                        Realista (sem GTAO na navegação, uma cascata, PCF pequeno, sem espelho
 //!                        planar, luzes limitadas e, sem float renderizável, alvos de 8 bits)
+//!   --sem-float          simula uma placa que não desenha em ponto flutuante (alvos de 8 bits): o
+//!                        modo de compatibilidade é forçado, como no WebGL2 sem `EXT_color_buffer_float`
 //!   --exportar           mede a EXPORTAÇÃO de imagem (PR 3) em vez dos quadros: uma exportação fria e N
 //!                        com a cena parada, no tamanho de --largura/--altura (a cena de --cena, a
 //!                        qualidade final); mostra o número de blocos, o pico de memória do processo
@@ -103,6 +105,7 @@ struct Args {
     passes: bool,
     triangulos: usize,
     compatibilidade: ModoCompatibilidade,
+    sem_float: bool,
 }
 
 fn ler_args() -> Args {
@@ -124,6 +127,7 @@ fn ler_args() -> Args {
         passes: false,
         triangulos: TRIANGULOS_DO_APARTAMENTO,
         compatibilidade: ModoCompatibilidade::Automatico,
+        sem_float: false,
     };
     let argumentos: Vec<String> = std::env::args().skip(1).collect();
     // Sem argumentos: aberto por duplo clique (ou pelo atalho). Espera o Enter no fim.
@@ -146,6 +150,7 @@ fn ler_args() -> Args {
             "--relatorio" => a.relatorio = Some(PathBuf::from(v())),
             "--exportar" => a.exportar = true,
             "--passes" => a.passes = true,
+            "--sem-float" => a.sem_float = true,
             "--triangulos" => {
                 a.triangulos = v().parse().unwrap_or(TRIANGULOS_DO_APARTAMENTO).max(12)
             }
@@ -267,6 +272,24 @@ fn criar_dispositivo(args: &Args) -> Result<Dispositivo, String> {
         queue,
         todos,
     })
+}
+
+/// Um `Renderizador` novo: com as capacidades reais da placa, ou com as de uma placa sem float
+/// renderizável (`--sem-float`).
+fn novo_renderizador(args: &Args, d: &Dispositivo) -> Renderizador {
+    if args.sem_float {
+        Renderizador::novo_com_capacidades(
+            &d.device,
+            &d.queue,
+            vista3d::realista::Capacidades {
+                hdr_renderizavel: false,
+                ao_renderizavel: false,
+                nome: "simulada (--sem-float)".into(),
+            },
+        )
+    } else {
+        Renderizador::novo(&d.device, &d.queue)
+    }
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -397,7 +420,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         exportar_bancada(saida, args, &d, &ceu)?;
         return Ok(Vec::new());
     }
-    let mut r = Renderizador::novo(&d.device, &d.queue);
+    let mut r = novo_renderizador(args, &d);
     linha!(
         saida,
         "Metas: imagem final < {:.0} s e memória de GPU < {:.0} MiB",
@@ -440,7 +463,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         for (nome, qualidade) in qualidades.clone() {
             // Um `Renderizador` novo para cada qualidade: o primeiro quadro é sempre **frio**
             // (pipelines, céu e texturas feitos agora), como o primeiro clique em "imagem final".
-            r = Renderizador::novo(&d.device, &d.queue);
+            r = novo_renderizador(args, &d);
             r.definir_cena(cena.clone(), camera.alvo);
             let mut opcoes: OpcoesRealista = (cenario.opcoes)(args.hora, qualidade);
             opcoes.ceu = ceu.clone();
@@ -548,6 +571,13 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                     saida,
                     "  alocador do driver: este backend não informa (vale a conta acima)"
                 ),
+            }
+            if let Some((hdr, ao)) = r.formatos_dos_alvos_realista() {
+                linha!(
+                    saida,
+                    "  modo de compatibilidade pedido: {:?} | alvos de cor {hdr:?}, de oclusão {ao:?}",
+                    args.compatibilidade
+                );
             }
             linha!(
                 saida,
@@ -912,7 +942,7 @@ fn exportar_bancada(
         mib(est.cpu_leitura),
         est.total_mib()
     );
-    let mut r = Renderizador::novo(&d.device, &d.queue);
+    let mut r = novo_renderizador(args, d);
     r.definir_cena(cena.clone(), cenario.camera.alvo);
     let rss_antes = kib_do_processo("VmRSS:");
     let mut pedido = PedidoExportacao::nova(args.largura, args.altura, &opcoes);

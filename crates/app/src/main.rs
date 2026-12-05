@@ -17,11 +17,13 @@ mod imagem_ui;
 mod importacao_ui;
 mod inserir_ui;
 mod movel_ui;
+mod niveis_ui;
 mod projeto_aberto;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{Pedido, TelaDeImportacao};
@@ -34,6 +36,7 @@ use editor::{
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use vista3d::realista::ModoCompatibilidade;
 use vista3d::{
     FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
     VarianteMaquete,
@@ -99,6 +102,8 @@ struct Estado {
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
     imagem: imagem_ui::EstadoDaImagem,
+    /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
+    niveis: niveis_ui::EstadoDosNiveis,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -141,6 +146,24 @@ fn hora_em_texto(o: &OpcoesRealista) -> String {
             format!("{:02}:{:02}", minutos / 60, minutos % 60)
         }
         OrigemDoSol::Manual { .. } => "manual".to_string(),
+    }
+}
+
+/// O texto do botão do modo de compatibilidade do Realista.
+fn compatibilidade_em_texto(m: ModoCompatibilidade) -> &'static str {
+    match m {
+        ModoCompatibilidade::Automatico => "Compat.: auto",
+        ModoCompatibilidade::Normal => "Compat.: normal",
+        ModoCompatibilidade::Compativel => "Compat.: ligado",
+    }
+}
+
+/// O próximo modo de compatibilidade na ordem automático, normal, ligado.
+fn proxima_compatibilidade(m: ModoCompatibilidade) -> ModoCompatibilidade {
+    match m {
+        ModoCompatibilidade::Automatico => ModoCompatibilidade::Normal,
+        ModoCompatibilidade::Normal => ModoCompatibilidade::Compativel,
+        ModoCompatibilidade::Compativel => ModoCompatibilidade::Automatico,
     }
 }
 
@@ -350,6 +373,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
+    app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -986,6 +1010,7 @@ fn main() {
         painel_movel: movel_ui::EstadoDoPainel::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
+        niveis: niveis_ui::EstadoDosNiveis::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1201,6 +1226,11 @@ fn main() {
         }
         redesenhar(&app, e);
     });
+    ligar!(on_alternar_compatibilidade, |app, e| {
+        e.realista.compatibilidade = proxima_compatibilidade(e.realista.compatibilidade);
+        app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+        redesenhar(&app, e);
+    });
     ligar!(on_ajustar_norte, |app, e, delta| {
         e.realista.sol.norte_graus =
             (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
@@ -1346,12 +1376,18 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         versao_da_cena,
         sujo,
         realista,
+        niveis,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
     let Some(render) = render.as_mut() else {
         return;
     };
+    // Os níveis de detalhe que a thread de geração acabou de entregar.
+    if let Some(prontos) = niveis.receber() {
+        render.definir_niveis(prontos);
+        *sujo = true;
+    }
     if !*sujo && render.tamanho() == Some((largura, altura)) {
         return;
     }
@@ -1360,7 +1396,10 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();
     if versao != *versao_da_cena {
-        render.definir_cena(sessao.cena(), camera.alvo);
+        let cena = sessao.cena();
+        render.definir_cena(Arc::clone(&cena), camera.alvo);
+        // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano.
+        niveis.pedir(app, cena);
         *versao_da_cena = versao;
     }
     let selecionados = sessao.ids_destacados();
@@ -1386,6 +1425,19 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_botao_de_compatibilidade_passa_pelos_tres_modos_e_volta() {
+        let a = ModoCompatibilidade::Automatico;
+        let b = proxima_compatibilidade(a);
+        let c = proxima_compatibilidade(b);
+        assert_eq!(b, ModoCompatibilidade::Normal);
+        assert_eq!(c, ModoCompatibilidade::Compativel);
+        assert_eq!(proxima_compatibilidade(c), a);
+        let textos = [a, b, c].map(compatibilidade_em_texto);
+        assert_eq!(textos[0], "Compat.: auto");
+        assert!(textos[0] != textos[1] && textos[1] != textos[2]);
+    }
 
     #[test]
     fn caps_lock_nao_troca_o_zoom_pelo_zoom_extensoes() {

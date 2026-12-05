@@ -77,7 +77,10 @@ struct GR {
 @group(1) @binding(6) var materiais: texture_2d<f32>;
 @group(1) @binding(7) var equirret: texture_2d<f32>;
 @group(1) @binding(8) var amostrador_eq: sampler;
-@group(1) @binding(9) var profundidade: texture_depth_2d;
+// A profundidade da cena como `texture_2d<f32>` (não filtrável) e não `texture_depth_2d`: o GLSL
+// (backend GL/WebGL2) não tem `textureLoad` em textura de profundidade; um `Depth32Float` liga-se
+// como float não filtrável nos dois casos e o valor lido é o mesmo.
+@group(1) @binding(9) var profundidade: texture_2d<f32>;
 @group(1) @binding(10) var hdr: texture_2d<f32>;
 @group(1) @binding(11) var acumulado: texture_2d<f32>;
 // Texturas dos materiais: cor sRGB + rugosidade (alfa), e normais (só as que têm relevo).
@@ -789,7 +792,7 @@ fn fs_ceu(e: SaidaTela) -> @location(0) vec4<f32> {
 fn pos_vista(px: vec2<i32>) -> vec3<f32> {
     let dim = vec2<i32>(textureDimensions(profundidade));
     let c = clamp(px, vec2<i32>(0), dim - vec2<i32>(1));
-    let d = textureLoad(profundidade, c, 0);
+    let d = textureLoad(profundidade, c, 0).x;
     let ndc = vec2<f32>((f32(c.x) + 0.5) * g.p1.z * 2.0 - 1.0, 1.0 - (f32(c.y) + 0.5) * g.p1.w * 2.0);
     let h = g.proj_inv * vec4<f32>(ndc, d, 1.0);
     return h.xyz / h.w;
@@ -797,7 +800,7 @@ fn pos_vista(px: vec2<i32>) -> vec3<f32> {
 
 fn profundidade_em(px: vec2<i32>) -> f32 {
     let dim = vec2<i32>(textureDimensions(profundidade));
-    return textureLoad(profundidade, clamp(px, vec2<i32>(0), dim - vec2<i32>(1)), 0);
+    return textureLoad(profundidade, clamp(px, vec2<i32>(0), dim - vec2<i32>(1)), 0).x;
 }
 
 @fragment

@@ -28,6 +28,11 @@
 //!   --limites L          app (padrão: os do Slint, texturas até o limite do adaptador) ou webgl2
 //!                        (os "downlevel" puros, texturas até 2048, o caso do navegador)
 //!   --relatorio ARQUIVO  onde gravar o relatório (padrão: ao lado do executável)
+//!   --exportar           mede a EXPORTAÇÃO de imagem (PR 3) em vez dos quadros: uma exportação fria e N
+//!                        com a cena parada, no tamanho de --largura/--altura (a cena de --cena, a
+//!                        qualidade final); mostra o número de blocos, o pico de memória do processo
+//!                        (VmHWM, Linux), o que o alocador da GPU reservou e a estimativa
+//!   --passes             com --exportar: junto com os passes para a IA e os PNG de tudo
 //!   --pausa / --sem-pausa  espera (ou não) o Enter no fim; sem argumentos o padrão é esperar
 //! ```
 //!
@@ -84,6 +89,8 @@ struct Args {
     limites: String,
     relatorio: Option<PathBuf>,
     pausa: bool,
+    exportar: bool,
+    passes: bool,
 }
 
 fn ler_args() -> Args {
@@ -101,6 +108,8 @@ fn ler_args() -> Args {
         limites: "app".into(),
         relatorio: None,
         pausa: false,
+        exportar: false,
+        passes: false,
     };
     let argumentos: Vec<String> = std::env::args().skip(1).collect();
     // Sem argumentos: aberto por duplo clique (ou pelo atalho). Espera o Enter no fim.
@@ -121,6 +130,8 @@ fn ler_args() -> Args {
             "--adaptador" => a.adaptador = v(),
             "--limites" => a.limites = v(),
             "--relatorio" => a.relatorio = Some(PathBuf::from(v())),
+            "--exportar" => a.exportar = true,
+            "--passes" => a.passes = true,
             "--pausa" => a.pausa = true,
             "--sem-pausa" => a.pausa = false,
             outro => eprintln!("opção desconhecida: {outro}"),
@@ -345,6 +356,10 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             ))
         }
     };
+    if args.exportar {
+        exportar_bancada(saida, args, &d, &ceu)?;
+        return Ok(Vec::new());
+    }
     let mut r = Renderizador::novo(&d.device, &d.queue);
     linha!(
         saida,
@@ -622,6 +637,182 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         inicio.elapsed().as_secs_f64()
     );
     Ok(resultados)
+}
+
+/// Uma linha de `/proc/self/status` em KiB (Linux; 0 nos outros sistemas).
+fn kib_do_processo(campo: &str) -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find(|l| l.starts_with(campo))
+                .and_then(|l| l.split_whitespace().nth(1).and_then(|n| n.parse().ok()))
+        })
+        .unwrap_or(0)
+}
+
+/// `--exportar`: o tempo e a memória de exportar a imagem final (com ou sem os passes).
+fn exportar_bancada(
+    saida: &mut Saida,
+    args: &Args,
+    d: &Dispositivo,
+    ceu: &Ceu,
+) -> Result<(), String> {
+    use vista3d::exportacao::{PedidoExportacao, memoria_da_exportacao};
+    let cenario = cenarios(if args.cena == "todas" {
+        "cozinha"
+    } else {
+        &args.cena
+    })
+    .into_iter()
+    .next()
+    .ok_or("cena desconhecida")?;
+    let cena = &cenario.cena;
+    let mut opcoes = (cenario.opcoes)(args.hora, QualidadeRealista::imagem_final());
+    opcoes.ceu = ceu.clone();
+    let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
+    let conteudo = ConteudoDaCena {
+        triangulos,
+        aparencias: cena.aparencias.len(),
+        texturas: camadas_necessarias(
+            &cena.texturas,
+            vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
+        ),
+        com_espelho: cenario.nome == "espelho",
+        triangulos_de_vidro: triangulos_de_vidro(cena),
+    };
+    let limite = d.device.limits().max_texture_dimension_2d;
+    let est = memoria_da_exportacao(
+        args.largura,
+        args.altura,
+        limite,
+        &opcoes,
+        args.passes,
+        &conteudo,
+    )
+    .map_err(|e| e.to_string())?;
+    linha!(
+        saida,
+        "\n##### EXPORTAÇÃO da cena {} ({} objetos, {} triângulos): {}x{} {} | limite de textura {} | {} bloco(s), maior alvo {}x{}",
+        cenario.nome,
+        cena.objetos.len(),
+        triangulos,
+        args.largura,
+        args.altura,
+        if args.passes {
+            "COM passes"
+        } else {
+            "SEM passes"
+        },
+        limite,
+        est.blocos,
+        est.maior_alvo.0,
+        est.maior_alvo.1
+    );
+    linha!(
+        saida,
+        "estimativa: GPU {:.1} MiB (Realista {:.1} + Renderizador {:.1} + passes {:.1} + leitura {:.1}) | processo {:.1} MiB (cor {:.1} + passes {:.1} + PNG, pior caso {:.1} + leitura {:.1}) | total {:.1} MiB",
+        mib(est.gpu_total()),
+        est.gpu_realista.total_mib(),
+        mib(est.gpu_renderizador),
+        mib(est.gpu_passes),
+        mib(est.gpu_leitura),
+        mib(est.cpu_total()),
+        mib(est.cpu_cor),
+        mib(est.cpu_passes),
+        mib(est.cpu_png),
+        mib(est.cpu_leitura),
+        est.total_mib()
+    );
+    let mut r = Renderizador::novo(&d.device, &d.queue);
+    r.definir_cena(cena.clone(), cenario.camera.alvo);
+    let rss_antes = kib_do_processo("VmRSS:");
+    let mut pedido = PedidoExportacao::nova(args.largura, args.altura, &opcoes);
+    if args.passes {
+        pedido = pedido.com_passes();
+    }
+    if cenario.nome != "espelho" {
+        // A ordem dos grupos do protótipo (cinza = índice · 20): a cozinha de teste.
+        pedido.ordem_dos_grupos = vista3d::exemplos::GRUPOS_DO_PROTOTIPO
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    let exportar = |r: &mut Renderizador, gravar: bool| -> Result<(f64, f64, usize), String> {
+        let t = Instant::now();
+        let img = r
+            .exportar_imagem(&cenario.camera, &pedido, None)
+            .map_err(|e| e.to_string())?;
+        let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
+        let ms_imagem = t.elapsed().as_secs_f64() * 1000.0;
+        // O que o app grava: o PNG da imagem e, com passes, os 8 arquivos (PNG + JSON).
+        let mut bytes = img.png_da_cor(&[]).map_err(|e| e.to_string())?.len();
+        if let Some(p) = &img.passes {
+            for a in p.arquivos("bancada", &[]).map_err(|e| e.to_string())? {
+                bytes += a.bytes.len();
+                if gravar && let Some(pasta) = &args.salvar {
+                    let _ = std::fs::create_dir_all(pasta);
+                    let _ = std::fs::write(format!("{pasta}/{}", a.nome), &a.bytes);
+                }
+            }
+        }
+        if gravar && let Some(pasta) = &args.salvar {
+            let _ = std::fs::create_dir_all(pasta);
+            let _ = std::fs::write(
+                format!("{pasta}/bancada.png"),
+                img.png_da_cor(&[]).map_err(|e| e.to_string())?,
+            );
+        }
+        Ok((ms_imagem, t.elapsed().as_secs_f64() * 1000.0, bytes))
+    };
+    let (frio_img, frio_tudo, bytes) = exportar(&mut r, true)?;
+    linha!(
+        saida,
+        "exportação FRIA: imagem{} {frio_img:8.0} ms | com a codificação dos PNG {frio_tudo:8.0} ms | arquivos {:.1} MiB",
+        if args.passes { " e passes" } else { "" },
+        mib(bytes as u64)
+    );
+    let (mut imgs, mut tudos) = (Vec::new(), Vec::new());
+    for _ in 0..args.quadros.min(5) {
+        let (a, b, _) = exportar(&mut r, false)?;
+        imgs.push(a);
+        tudos.push(b);
+    }
+    let media = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    linha!(
+        saida,
+        "{} exportações com a cena pronta: imagem{} média {:8.0} ms (máx {:.0}) | com os PNG média {:8.0} ms",
+        imgs.len(),
+        if args.passes { " e passes" } else { "" },
+        media(&imgs),
+        imgs.iter().copied().fold(0.0, f64::max),
+        media(&tudos)
+    );
+    let alocada = r.memoria_realista().unwrap_or_default();
+    linha!(
+        saida,
+        "memória de GPU medida: Realista {:.1} MiB (alvos {:.1}) | alvos dos passes {:.1} MiB (agora; soltos ao fim)",
+        alocada.total_mib(),
+        mib(alocada.alvos),
+        mib(r.memoria_dos_passes())
+    );
+    match d.device.generate_allocator_report() {
+        Some(rel) => linha!(
+            saida,
+            "alocador do driver (tudo no dispositivo): {:.1} MiB em uso, {:.1} MiB reservados",
+            mib(rel.total_allocated_bytes),
+            mib(rel.total_reserved_bytes)
+        ),
+        None => linha!(saida, "alocador do driver: este backend não informa"),
+    }
+    linha!(
+        saida,
+        "memória do processo: RSS antes {:.0} MiB | RSS agora {:.0} MiB | PICO (VmHWM) {:.0} MiB",
+        rss_antes as f64 / 1024.0,
+        kib_do_processo("VmRSS:") as f64 / 1024.0,
+        kib_do_processo("VmHWM:") as f64 / 1024.0
+    );
+    Ok(())
 }
 
 /// Mensagem do último pânico (para o relatório; o programa não fecha sem mostrá-la).

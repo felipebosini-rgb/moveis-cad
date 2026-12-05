@@ -41,6 +41,7 @@ use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
 };
+use super::janela::{JanelaImagem, com_janela};
 use super::luzes::{self, SombraSpot};
 use super::luzes_gpu::{self, RecursosLuzes};
 use super::materiais::{
@@ -58,6 +59,11 @@ use super::texturas::gpu::{
     FORMATO_COR as FORMATO_TEX_COR, FORMATO_NORMAL as FORMATO_TEX_NORMAL, GeradorGpu, Tarefa,
 };
 use super::texturas::{self, CacheImagens, FonteTextura};
+
+pub mod passes;
+pub use passes::{
+    BYTES_POR_PIXEL_DOS_PASSES, FORMATO_PASSES, LINHAS_POR_FAIXA, PassesBrutosDoBloco,
+};
 
 const FORMATO_HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FORMATO_AO: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
@@ -105,6 +111,13 @@ struct GlobaisRealista {
     espelho_plano: [[f32; 4]; 2],
     /// x: quantos espelhos planares o quadro tem (0 na passada que desenha o reflexo).
     p7: [f32; 4],
+    /// Direção da imagem para a direita, no mundo relativo (os passes da IA).
+    cam_direita: [f32; 4],
+    /// Direção da imagem para cima, no mundo relativo (os passes da IA).
+    cam_cima: [f32; 4],
+    /// Janela do bloco: x e y do canto do alvo na imagem inteira (px), z e w: tamanho da imagem
+    /// inteira (px). `w = 0`: sem janela (o alvo é a imagem inteira).
+    janela: [f32; 4],
 }
 
 /// Quanto a cena se estende a partir do olho (distância ao canto mais longe da caixa), para limitar
@@ -283,6 +296,25 @@ pub struct ContextoRealista<'a> {
     /// Textura de cor de destino (`FORMATO_COR`).
     pub destino: &'a wgpu::Texture,
     pub opcoes: &'a OpcoesRealista,
+    /// Onde o alvo fica dentro de uma imagem maior (exportação em blocos); `None` = o alvo é a
+    /// imagem inteira. Com janela, `largura` e `altura` são as do **alvo** e a proporção da câmera
+    /// é a da imagem inteira.
+    pub janela: Option<JanelaImagem>,
+}
+
+impl ContextoRealista<'_> {
+    /// A proporção (largura / altura) da imagem inteira: a da câmera.
+    fn aspecto(&self) -> f64 {
+        match &self.janela {
+            Some(j) => f64::from(j.largura_total.max(1)) / f64::from(j.altura_total.max(1)),
+            None => f64::from(self.largura.max(1)) / f64::from(self.altura.max(1)),
+        }
+    }
+
+    /// Uma matriz da imagem inteira levada para o alvo.
+    fn na_janela(&self, m: &Mat4) -> Mat4 {
+        com_janela(m, self.janela.as_ref(), self.largura, self.altura)
+    }
 }
 
 /// Desenha o modo Realista. Ver o [módulo](self).
@@ -347,6 +379,14 @@ pub struct RenderRealista {
     ceu: Option<CeuGpu>,
     sombra: Option<SombraGpu>,
     alvos: Option<AlvosRealista>,
+    /// O módulo de shader e o layout de pipeline da cena, guardados para criar o pipeline dos
+    /// passes da IA só quando eles forem pedidos.
+    shader: wgpu::ShaderModule,
+    layout_pipeline_cena: wgpu::PipelineLayout,
+    pipeline_passes: Option<wgpu::RenderPipeline>,
+    alvos_passes: Option<passes::AlvosPasses>,
+    /// Tamanho e janela do último quadro desenhado (os passes só valem para ele).
+    ultimo_quadro: Option<(u32, u32, Option<JanelaImagem>)>,
 }
 
 fn sequencia_de_halton(mut i: u32, base: u32) -> f64 {
@@ -360,6 +400,12 @@ fn sequencia_de_halton(mut i: u32, base: u32) -> f64 {
 }
 
 /// Deslocamento subpixel (em pixels, −0,5..0,5) da amostra `k` de `n`: nenhum se `n == 1`.
+///
+/// A sequência de Halton (2, 3) menos 0,5 **não tem média zero** (com 4 amostras a média é
+/// (−0,094; −0,111) px): a imagem final de várias amostras fica deslocada cerca de 0,1 px para cima
+/// e para a esquerda em relação aos passes da IA, que são desenhados no **centro do pixel**, sem
+/// deslocamento. É desprezível para a IA e não foi corrigido porque centralizar a sequência mudaria
+/// os bytes da imagem final (ver "Deslocamento de 0,1 px" na especificação).
 pub fn deslocamento_subpixel(k: u32, n: u32) -> (f64, f64) {
     if n <= 1 {
         return (0.0, 0.0);
@@ -386,6 +432,12 @@ fn com_deslocamento(vp: &Mat4, dx_px: f64, dy_px: f64, largura: u32, altura: u32
 
 fn vec4(v: [f32; 3], w: f32) -> [f32; 4] {
     [v[0], v[1], v[2], w]
+}
+
+/// Os eixos da imagem no mundo (direita, cima): as linhas 0 e 1 da rotação da matriz de visão.
+fn eixos_da_imagem(camera: &CameraVista) -> (V3, V3) {
+    let m = camera.matriz_visao();
+    ([m[0], m[4], m[8]], [m[1], m[5], m[9]])
 }
 
 impl RenderRealista {
@@ -950,6 +1002,11 @@ impl RenderRealista {
             ceu: None,
             sombra: None,
             alvos: None,
+            shader,
+            layout_pipeline_cena: pl_cena,
+            pipeline_passes: None,
+            alvos_passes: None,
+            ultimo_quadro: None,
         }
     }
 
@@ -1346,6 +1403,8 @@ impl RenderRealista {
     pub fn liberar_alvos(&mut self) {
         self.alvos = None;
         self.sombra = None;
+        self.alvos_passes = None;
+        self.ultimo_quadro = None;
         // Os conjuntos de textura guardados (até centenas de MiB) só servem a quem alterna no
         // Realista; o em uso fica.
         self.texturas_guardadas.clear();
@@ -1708,12 +1767,12 @@ impl RenderRealista {
         luzes: &LuzesDoQuadro<'_>,
     ) -> GlobaisRealista {
         let camera = c.camera;
-        let aspecto = f64::from(c.largura) / f64::from(c.altura);
-        let vp_f64 = camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let aspecto = c.aspecto();
+        let vp_f64 = c.na_janela(&camera.matriz_visao_projecao_relativa(c.origem, aspecto));
         let vp = com_deslocamento(&vp_f64, deslocamento.0, deslocamento.1, c.largura, c.altura);
         let identidade = crate::matematica::IDENTIDADE;
         let vp_inv = inversa(&vp).unwrap_or(identidade);
-        let projecao = camera.matriz_projecao(aspecto);
+        let projecao = c.na_janela(&camera.matriz_projecao(aspecto));
         let proj_inv = inversa(&projecao).unwrap_or(identidade);
         let rel = |p: V3| {
             [
@@ -1794,6 +1853,20 @@ impl RenderRealista {
             g.espelho_plano[i] = [n[0] as f32, n[1] as f32, n[2] as f32, d as f32];
         }
         g.p7[0] = luzes.espelhos.len().min(2) as f32;
+        let (direita, cima) = eixos_da_imagem(camera);
+        g.cam_direita = vec4(
+            [direita[0] as f32, direita[1] as f32, direita[2] as f32],
+            0.0,
+        );
+        g.cam_cima = vec4([cima[0] as f32, cima[1] as f32, cima[2] as f32], 0.0);
+        if let Some(j) = &c.janela {
+            g.janela = [
+                j.x as f32,
+                j.y as f32,
+                j.largura_total as f32,
+                j.altura_total as f32,
+            ];
+        }
         g.p6 = [
             luzes.regioes_x as f32,
             luzes.n as f32,
@@ -1812,9 +1885,15 @@ impl RenderRealista {
         deslocamento: (f64, f64),
     ) -> GlobaisRealista {
         let mut g = *base;
-        let vp = com_deslocamento(&v.vp, deslocamento.0, deslocamento.1, c.largura, c.altura);
+        let vp = com_deslocamento(
+            &c.na_janela(&v.vp),
+            deslocamento.0,
+            deslocamento.1,
+            c.largura,
+            c.altura,
+        );
         let vp_ceu = com_deslocamento(
-            &v.vp_sem_corte,
+            &c.na_janela(&v.vp_sem_corte),
             deslocamento.0,
             deslocamento.1,
             c.largura,
@@ -1892,6 +1971,100 @@ impl RenderRealista {
         });
     }
 
+    /// O grupo 1 (cena) dos passes que sombreiam ou leem materiais: sombras, ambiente, tabela de
+    /// materiais, texturas e luzes. `ao` é a textura de oclusão, `reflexo` a do espelho. `None` se o
+    /// quadro ainda não criou as sombras ou o céu.
+    fn criar_grupo_cena(
+        &self,
+        ao: &wgpu::TextureView,
+        reflexo: &wgpu::TextureView,
+        vistas_luzes: &luzes_gpu::VistasLuzes<'_>,
+    ) -> Option<wgpu::BindGroup> {
+        let (sombra, ceu) = (self.sombra.as_ref()?, self.ceu.as_ref()?);
+        let vista_materiais = match self.cena.as_ref() {
+            Some(m) => &m.vista_materiais,
+            None => &self.vista_materiais_vazios,
+        };
+        let (vista_tex_cor, vista_tex_normal) = match &self.texturas {
+            Some(t) => (&t.vista_cor, &t.vista_normal),
+            None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
+        };
+        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("realista cena"),
+            layout: &self.layout_cena,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&sombra.vista_array),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.amostrador_comparacao),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(ao),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.vista_tabela_brdf),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&ceu.vista_cubo),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.amostrador_linear),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(vista_materiais),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&ceu.vista_equirret),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&self.amostrador_equirret),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(vista_tex_cor),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::TextureView(vista_tex_normal),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::Sampler(&self.amostrador_textura),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(vistas_luzes.tabela),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(vistas_luzes.grade),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::TextureView(vistas_luzes.lista),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(vistas_luzes.sombra),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(reflexo),
+                },
+            ],
+        }))
+    }
+
     /// Desenha um quadro Realista na textura de destino.
     ///
     /// Entradas fora do que o desenho aguenta são corrigidas, sem pânico: largura ou altura zero
@@ -1924,6 +2097,7 @@ impl RenderRealista {
         let limite = self.device.limits().max_texture_dimension_2d;
         let q = c.opcoes.qualidade.validada(limite);
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
+        self.ultimo_quadro = Some((largura, altura, c.janela));
         self.garantir_alvos(largura, altura);
         self.garantir_sombra(&q);
         self.garantir_texturas(&q);
@@ -1943,7 +2117,7 @@ impl RenderRealista {
             lux_cru[1] * intensidade,
             lux_cru[2] * intensidade,
         ];
-        let aspecto = f64::from(largura) / f64::from(altura);
+        let aspecto = c.aspecto();
         let cascatas: Vec<Cascata> = if c.opcoes.sol.sol_visivel() && c.geometria.is_some() {
             cascatas::calcular(
                 c.camera,
@@ -1994,7 +2168,8 @@ impl RenderRealista {
             luzes::limiar_para_ev(f64::from(c.opcoes.exposicao_ev)),
         );
         let sombras_spot = luzes_prep.sombras(&q, c.origem);
-        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let vp_sem_deslocamento =
+            c.na_janela(&c.camera.matriz_visao_projecao_relativa(c.origem, aspecto));
         let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
         let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
             self.agrupamentos.obter(
@@ -2019,7 +2194,7 @@ impl RenderRealista {
                         i + 1,
                         &luzes_prep,
                         c.origem,
-                        &v.vp_sem_corte,
+                        &c.na_janela(&v.vp_sem_corte),
                         (largura, altura),
                         fundo_da_cena(v.olho, &c.caixa, c.origem, c.camera.longe),
                     )
@@ -2050,22 +2225,11 @@ impl RenderRealista {
         };
 
         let n_amostras = q.amostras_antisserrilhado;
-        let (Some(alvos), Some(sombra), Some(ceu)) =
-            (self.alvos.as_ref(), self.sombra.as_ref(), self.ceu.as_ref())
-        else {
+        let (Some(alvos), Some(sombra)) = (self.alvos.as_ref(), self.sombra.as_ref()) else {
             return;
         };
         let materiais = self.cena.as_ref();
-        // Sem cena definida, a tabela de materiais é a vazia (criada uma vez, em `novo`).
-        let vista_materiais = match materiais {
-            Some(m) => &m.vista_materiais,
-            None => &self.vista_materiais_vazios,
-        };
 
-        let (vista_tex_cor, vista_tex_normal) = match &self.texturas {
-            Some(t) => (&t.vista_cor, &t.vista_normal),
-            None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
-        };
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let v_hdr = vista(&alvos.hdr);
         let v_prof = vista(&alvos.profundidade);
@@ -2077,91 +2241,20 @@ impl RenderRealista {
         let grupo_cena = |ao: &wgpu::TextureView,
                           reflexo: &wgpu::TextureView,
                           vistas_luzes: &luzes_gpu::VistasLuzes<'_>| {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("realista cena"),
-                layout: &self.layout_cena,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&sombra.vista_array),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.amostrador_comparacao),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(ao),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.vista_tabela_brdf),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&ceu.vista_cubo),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&self.amostrador_linear),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(vista_materiais),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(&ceu.vista_equirret),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::Sampler(&self.amostrador_equirret),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: wgpu::BindingResource::TextureView(vista_tex_cor),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 13,
-                        resource: wgpu::BindingResource::TextureView(vista_tex_normal),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 14,
-                        resource: wgpu::BindingResource::Sampler(&self.amostrador_textura),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 15,
-                        resource: wgpu::BindingResource::TextureView(vistas_luzes.tabela),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 16,
-                        resource: wgpu::BindingResource::TextureView(vistas_luzes.grade),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 17,
-                        resource: wgpu::BindingResource::TextureView(vistas_luzes.lista),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 18,
-                        resource: wgpu::BindingResource::TextureView(vistas_luzes.sombra),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 19,
-                        resource: wgpu::BindingResource::TextureView(reflexo),
-                    },
-                ],
-            })
+            self.criar_grupo_cena(ao, reflexo, vistas_luzes)
         };
         // O GTAO termina no `ao_a` (h: a → b, v: b → a).
         let vista_reflexo = match &self.espelhos {
             Some(e) if !vistas_espelho.is_empty() => &e.vista_array,
             _ => &self.vista_espelho_vazio,
         };
-        let g_cena = grupo_cena(&v_ao_a, vista_reflexo, &self.luzes.vistas(0));
+        let Some(g_cena) = grupo_cena(&v_ao_a, vista_reflexo, &self.luzes.vistas(0)) else {
+            return;
+        };
         // A passada do reflexo não lê o que ela mesma escreve: usa a camada vazia, e a grade de
         // luzes da vista refletida de cada espelho.
         let g_cena_espelho: Vec<wgpu::BindGroup> = (0..vistas_espelho.len())
-            .map(|i| {
+            .filter_map(|i| {
                 grupo_cena(
                     &v_ao_a,
                     &self.vista_espelho_vazio,

@@ -52,6 +52,12 @@ struct GR {
     espelho_plano: array<vec4<f32>, 2>,
     // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo).
     p7: vec4<f32>,
+    // Direcoes da imagem (para a direita e para cima), no mundo relativo (passes da IA).
+    cam_direita: vec4<f32>,
+    cam_cima: vec4<f32>,
+    // Janela do bloco: xy = canto do alvo na imagem inteira (px); zw = tamanho da imagem inteira
+    // (px); w = 0: sem janela.
+    janela: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GR;
@@ -812,10 +818,14 @@ fn fs_ao(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if (g.olho.w > 0.5) {
         escala_px = escala_px / max(-pc.z, 1.0);
     }
-    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * g.p1.y);
+    // O teto do raio acompanha a altura da imagem INTEIRA (num bloco, `janela.w`).
+    let altura_total = select(g.p1.y, g.janela.w, g.janela.w > 0.5);
+    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * altura_total);
 
-    let ruido1 = ruido_ign(p.xy);
-    let ruido2 = ruido_ign(p.xy + vec2<f32>(37.0, 17.0));
+    // Ruído fixo por pixel DA IMAGEM INTEIRA: num bloco, o deslocamento (`janela.xy`) o faz igual.
+    let pixel_global = p.xy + g.janela.xy;
+    let ruido1 = ruido_ign(pixel_global);
+    let ruido2 = ruido_ign(pixel_global + vec2<f32>(37.0, 17.0));
     var visibilidade = 0.0;
     for (var f = 0; f < fatias; f = f + 1) {
         let ang = (f32(f) + ruido1) / f32(fatias) * PI;
@@ -993,6 +1003,95 @@ fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
             cor = select(b, a, lb < lmin || lb > lmax);
         }
     }
-    let ruido = (ruido_ign(p.xy) - 0.5) / 255.0;
+    let ruido = (ruido_ign(p.xy + g.janela.xy) - 0.5) / 255.0;
     return vec4<f32>(clamp(cor + vec3<f32>(ruido), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// ---- Passes para a IA (um desenho só, sem luz) ----
+//
+// Quatro alvos `Rgba8Unorm`:
+//   0: albedo (cor do material sem luz, com a textura, codificada em sRGB);
+//   1: id do objeto em 24 bits (R = byte menos significativo);
+//   2: normal geometrica no espaco da camera, (n + 1) / 2;
+//   3: R, G = profundidade (mm, 16 bits: alto e baixo), B, A = aparencia (16 bits: alto e baixo).
+// Os bytes sao exatos: `k / 255` num alvo Unorm de 8 bits volta `k`.
+
+struct EntradaPasse {
+    @location(0) posicao: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) cor: vec4<f32>,
+    @location(3) id: u32,
+    @location(4) aparencia: u32,
+    @location(5) uv: vec2<f32>,
+};
+
+struct SaidaPasse {
+    @builtin(position) posicao: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) cor: vec4<f32>,
+    @location(2) @interpolate(flat) aparencia: u32,
+    @location(3) rel: vec3<f32>,
+    @location(4) uv: vec2<f32>,
+    @location(5) @interpolate(flat) id: u32,
+};
+
+@vertex
+fn vs_passes(e: EntradaPasse) -> SaidaPasse {
+    var s: SaidaPasse;
+    s.posicao = g.vp * vec4<f32>(e.posicao, 1.0);
+    s.normal = e.normal;
+    s.cor = e.cor;
+    s.aparencia = e.aparencia;
+    s.rel = e.posicao;
+    s.uv = e.uv;
+    s.id = e.id;
+    return s;
+}
+
+struct SaidaPasses {
+    @location(0) albedo: vec4<f32>,
+    @location(1) id: vec4<f32>,
+    @location(2) normal: vec4<f32>,
+    @location(3) extra: vec4<f32>,
+};
+
+fn byte_unorm(k: u32) -> f32 {
+    return f32(k & 255u) / 255.0;
+}
+
+@fragment
+fn fs_passes(s: SaidaPasse) -> SaidaPasses {
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
+
+    // Normal geometrica virada para a camera, no espaco da imagem (x direita, y cima, z camera).
+    var n = normalize(s.normal);
+    var v = g.para_olho.xyz;
+    if (g.olho.w > 0.5) {
+        v = normalize(g.olho.xyz - s.rel);
+    }
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let n_camera = vec3<f32>(dot(n, g.cam_direita.xyz), dot(n, g.cam_cima.xyz), dot(n, -g.frente.xyz));
+
+    // Distancia ao plano da camera (mm), arredondada, de 1 a 65534.
+    let z = dot(s.rel - g.olho.xyz, g.frente.xyz);
+    let profundidade = u32(clamp(round(z), 1.0, 65534.0));
+    let aparencia = min(s.aparencia, 65535u);
+
+    var o: SaidaPasses;
+    o.albedo = vec4<f32>(linear_para_srgb(mat.base), 1.0);
+    o.id = vec4<f32>(byte_unorm(s.id), byte_unorm(s.id >> 8u), byte_unorm(s.id >> 16u), 1.0);
+    o.normal = vec4<f32>(clamp(n_camera, vec3<f32>(-1.0), vec3<f32>(1.0)) * 0.5 + vec3<f32>(0.5), 1.0);
+    o.extra = vec4<f32>(
+        byte_unorm(profundidade >> 8u),
+        byte_unorm(profundidade),
+        byte_unorm(aparencia >> 8u),
+        byte_unorm(aparencia),
+    );
+    return o;
 }

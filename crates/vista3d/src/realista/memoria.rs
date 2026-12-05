@@ -145,7 +145,7 @@ pub fn bytes_dos_alvos(largura: u32, altura: u32) -> u64 {
 
 /// Bytes dos uniformes (o struct de globais e 8 matrizes alinhadas em 256: 4 cascatas do sol e 4
 /// spots com sombra).
-pub const BYTES_UNIFORMES: u64 = 3 * 1120 + 8 * 256;
+pub const BYTES_UNIFORMES: u64 = 3 * 1168 + 8 * 256;
 /// Camadas do reflexo dos espelhos planares: sempre 2 (uma textura em array precisa de ao menos 2
 /// camadas no GL; ver [`CAMADAS_MINIMAS_DE_SOMBRA`]) e é o máximo de espelhos por quadro.
 pub const CAMADAS_DE_ESPELHO: u32 = 2;

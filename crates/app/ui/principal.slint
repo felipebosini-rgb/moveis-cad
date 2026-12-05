@@ -2,7 +2,7 @@
 // ferramentas, vista, bandejas e rodapé). O estilo está em `estilo.slint`.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
-import { AboutSlint } from "std-widgets.slint";
+import { AboutSlint, CheckBox } from "std-widgets.slint";
 import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
@@ -62,6 +62,16 @@ export component Janela inherits Window {
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
     in property <string> realista-norte: "0°";
+    // Exportar imagem (Realista): o diálogo de tamanho, o resumo e a faixa de andamento.
+    in-out property <bool> imagem-dialogo;
+    in-out property <int> imagem-tamanho: 1;
+    in-out property <bool> imagem-passes;
+    in-out property <bool> imagem-proporcao-vista;
+    in property <string> imagem-resumo;
+    // Faixa no rodapé: o andamento da exportação ou o resultado dela ("" = escondida).
+    in property <string> imagem-faixa;
+    in property <bool> imagem-exportando;
+    in property <float> imagem-andamento;
     in property <string> ferramenta-id: "selecionar";
     in property <string> ferramenta-nome;
     in property <string> ferramenta-dica;
@@ -132,6 +142,13 @@ export component Janela inherits Window {
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
     callback ajustar-norte(float);
+    // Exportar imagem: abrir o diálogo, recalcular o resumo, confirmar (abre o "Salvar como"),
+    // parar a exportação em andamento e dispensar a faixa.
+    callback imagem-abrir();
+    callback imagem-escolhas(int, bool, bool);
+    callback imagem-confirmar(int, bool, bool);
+    callback imagem-parar();
+    callback imagem-dispensar();
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
@@ -560,6 +577,57 @@ export component Janela inherits Window {
                             ativo: root.dividida;
                             clicado => { root.alternar-divisao(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- faixa do rodapé da exportação de imagem: andamento (com "Parar") ou resultado
+        if root.imagem-faixa != "": Rectangle {
+            height: 36px;
+            background: Paleta.papel;
+            Rectangle {
+                height: 1px;
+                background: Paleta.borda-forte;
+            }
+            if root.imagem-exportando: Rectangle {
+                x: 0px;
+                y: parent.height - 3px;
+                height: 3px;
+                width: parent.width * root.imagem-andamento;
+                background: Paleta.petroleo;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 12px;
+                Text {
+                    text: root.imagem-faixa;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.imagem-exportando: Botao {
+                    altura: 26px;
+                    texto: "Parar";
+                    clicado => { root.imagem-parar(); }
+                }
+                if !root.imagem-exportando: Rectangle {
+                    width: 28px;
+                    Text {
+                        text: "×";
+                        font-size: 18px;
+                        color: Paleta.texto-suave;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    accessible-role: button;
+                    accessible-label: "Dispensar aviso";
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.imagem-dispensar(); }
                     }
                 }
             }
@@ -1004,6 +1072,13 @@ export component Janela inherits Window {
                             min-width: 44px;
                         }
                         Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-norte(15); } }
+                        Rectangle { width: 10px; }
+                        Botao {
+                            altura: 32px;
+                            texto: "Exportar imagem";
+                            habilitado: !root.imagem-exportando;
+                            clicado => { root.imagem-abrir(); }
+                        }
                     }
                     Text {
                         x: 12px;
@@ -1477,6 +1552,54 @@ export component Janela inherits Window {
         HorizontalLayout {
             alignment: start;
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
+        }
+    }
+
+    // ---- exportar imagem (Realista): tamanho e passes para a IA
+    if root.imagem-dialogo: Dialogo {
+        largura: 520px;
+        altura: 400px;
+        Text {
+            text: "Exportar imagem";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "Tamanho";
+            font-size: 13px;
+            color: Paleta.rotulo;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Botao { altura: 36px; texto: "HD"; ativo: root.imagem-tamanho == 0; clicado => { root.imagem-tamanho = 0; root.imagem-escolhas(0, root.imagem-passes, root.imagem-proporcao-vista); } }
+            Botao { altura: 36px; texto: "Full HD"; ativo: root.imagem-tamanho == 1; clicado => { root.imagem-tamanho = 1; root.imagem-escolhas(1, root.imagem-passes, root.imagem-proporcao-vista); } }
+            Botao { altura: 36px; texto: "QHD"; ativo: root.imagem-tamanho == 2; clicado => { root.imagem-tamanho = 2; root.imagem-escolhas(2, root.imagem-passes, root.imagem-proporcao-vista); } }
+            Botao { altura: 36px; texto: "4K"; ativo: root.imagem-tamanho == 3; clicado => { root.imagem-tamanho = 3; root.imagem-escolhas(3, root.imagem-passes, root.imagem-proporcao-vista); } }
+        }
+        CheckBox {
+            text: "Usar a proporção da vista (em vez de 16:9)";
+            checked <=> root.imagem-proporcao-vista;
+            toggled => { root.imagem-escolhas(root.imagem-tamanho, root.imagem-passes, root.imagem-proporcao-vista); }
+        }
+        CheckBox {
+            text: "Salvar também os passes para a IA";
+            checked <=> root.imagem-passes;
+            toggled => { root.imagem-escolhas(root.imagem-tamanho, root.imagem-passes, root.imagem-proporcao-vista); }
+        }
+        Text {
+            text: root.imagem-resumo;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Botao { texto: "Escolher o arquivo…"; ativo: true; clicado => { root.imagem-confirmar(root.imagem-tamanho, root.imagem-passes, root.imagem-proporcao-vista); } }
+            Botao { texto: "Cancelar"; clicado => { root.imagem-dialogo = false; } }
         }
     }
 

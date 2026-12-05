@@ -27,6 +27,7 @@ impl Ctx<'_> {
         self.saida.escala_tipos_linha = self.doc.header.linetype_scale;
         if !self.saida.escala_tipos_linha.is_finite() {
             self.saida.escala_tipos_linha = 1.0;
+            self.avisar("$LTSCALE com número inválido: usado 1.");
         }
     }
 

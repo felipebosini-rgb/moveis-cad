@@ -209,19 +209,11 @@ impl Ctx<'_> {
 
     /// Nome do estilo de texto com esse handle.
     fn nome_do_estilo_de_texto_da_cota(&self, handle: Handle) -> Option<String> {
-        self.doc
-            .text_styles
-            .iter()
-            .find(|t| t.handle == handle && !t.name.is_empty())
-            .map(|t| t.name.clone())
+        self.nome_de_estilo_de_texto.get(&handle).cloned()
     }
 
     /// Nome do bloco com esse handle (o registro da tabela de blocos).
     fn nome_do_bloco_de_seta(&self, handle: Handle) -> Option<String> {
-        self.doc
-            .block_records
-            .iter()
-            .find(|b| b.handle == handle && !b.name.is_empty())
-            .map(|b| b.name.clone())
+        self.nome_de_bloco.get(&handle).cloned()
     }
 }

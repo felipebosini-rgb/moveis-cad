@@ -15,7 +15,7 @@ desenho.relatorio   // contagens e tempos da leitura (etapa 0)
 let c = leitor_dwg::converter(&cad_document); // Conversao { documento, avisos }
 ```
 
-A conversão roda dentro de `catch_unwind`: um panic inesperado vira `Erro::Danificado` (detalhe começando por `conversão:`), nunca derruba o programa. A leitura continua limitada a uma por vez, com tempo máximo (README do pacote).
+`ler_desenho_arquivo` e `ler_desenho_bytes` rodam a conversão dentro de `catch_unwind`: um panic inesperado vira `Erro::Danificado` (detalhe começando por `conversão:`), nunca derruba o programa. `converter` e `converter_com_versao` **não** têm esse `catch_unwind`: quem as chama direto (com um `CadDocument` próprio) trata o panic. A conversão roda na thread de quem chamou, **fora do tempo máximo e fora da trava de uma leitura por vez**: o tempo máximo e a trava valem só para a leitura do arquivo (README do pacote). Em um desenho de 12 mil cotas associativas a conversão leva cerca de 0,1 s em build de release (era quadrática: 8 s com 32 mil cotas) (as buscas por handle e por entidade usam tabelas montadas uma vez).
 
 ## Garantias
 
@@ -58,6 +58,11 @@ LEADER, MULTILEADER, MLINE, TOLERANCE, IMAGE, WIPEOUT, TABLE, SHAPE, MESH, sóli
 - `Folha::grupos` e `Janela::grupos` (configuração de impressão e grupos do viewport em DXF) ficam **vazios**: o DWG não traz grupos de DXF e a conversão não inventa. O gravador de DXF do `cad2d` usa os campos já convertidos.
 - DWG R13 e R14 não têm espessura de linha: toda entidade vira "por camada" e a camada "padrão". O DWG desses tempos também não guarda a medida da cota: a conversão usa a medida geométrica.
 - Em R13 e R14 as setas personalizadas dos estilos de cota se perdem (o gravador de DXF da acadrust só as escreve como nomes que o leitor de DXF ignora); do R2000 em diante entram (341 a 344).
+- Cota ordenada (R2000 em diante): a `acadrust` 0.6.9 descarta a medida guardada no DWG e a recalcula pela geometria. A conversão multiplica pelo DIMLFAC (o AutoCAD guarda a medida com o fator); o DXF gravado pela própria `acadrust` leva a medida sem o fator, então o oráculo só confere a ordenada com DIMLFAC 1.
+- Em R13 e R14 o fator de espaçamento de linha do MTEXT não é lido pela `acadrust`.
+- Hachura com gradiente vira hachura sólida, sem aviso (o leitor de DXF faz o mesmo).
+- Número não finito: o desenho que o tem é descartado (contado); ponto base de bloco vira a origem, e ajuste de cota, `$LTSCALE` e ligação de cota com número inválido são descartados, todos com aviso.
+- Um LAYOUT que aponta para um bloco comum converte as entidades duas vezes (só em arquivo hostil).
 - A cota sem bloco (`nome_bloco` vazio) é convertida, mas **não é gravada** no DXF do `cad2d` (regra do documento, `Cota::nome_bloco`).
 
 ## Pendências
@@ -66,6 +71,12 @@ LEADER, MULTILEADER, MLINE, TOLERANCE, IMAGE, WIPEOUT, TABLE, SHAPE, MESH, sóli
 - `Folha::grupos` com os dados de impressão (papel, escala, margens): quando a tela de impressão precisar.
 - Setas de R13 e R14 (`dimblk*_name`).
 - Leitura em processo filho para arquivo hostil (recomendação da etapa 0).
+- **Oráculo independente**: os dois lados do oráculo saem do mesmo `CadDocument` da `acadrust`, então ele não vê quando a biblioteca lê errado o sentido de um campo do DWG (a medida da ordenada é um exemplo). Falta confirmar com pares DWG + DXF gerados no AutoCAD (roteiro em `crates/leitor_dwg/ferramentas/autocad/`), começando pela elipse da hachura, a ordem dos grupos 10 e 15 do diâmetro, a rotação do MTEXT, a ordenada e as setas de R13/R14. É pré-requisito para dizer "mesmo resultado do leitor de DXF" para arquivos de verdade.
+
+## Decisões técnicas
+
+- `serde_json` entrou como dependência de desenvolvimento do `leitor_dwg` (testes do oráculo); já era do workspace (aprovado na revisão do PR).
+- O oráculo cobre dois desenhos: o básico (`documento_de_teste`, R13 a 2018) e o "rico" (`comum/rico.rs`: texto girado/inclinado/espelhado, alinhamentos, atributos, camadas desligada e congelada, hachura com elipse, POLYLINE antiga, janelas com giro; R2000 a 2018), com conferência do alvo do contorno das janelas por posição.
 
 ## Como rodar
 

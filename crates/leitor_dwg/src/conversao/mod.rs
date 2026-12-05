@@ -91,8 +91,8 @@ pub(crate) struct Ctx<'a> {
     nao_convertidas: BTreeMap<String, usize>,
     /// Entidades com número não finito, descartadas.
     nao_finitas: usize,
-    /// Handle da entidade do DWG -> `Id` da entidade convertida (para contornos de janela e,
-    /// no futuro, ligações de cota).
+    /// Handle da entidade do DWG -> `Id` da entidade convertida (para contornos de janela e
+    /// ligações de cota).
     pub(crate) ids: HashMap<Handle, Id<Entidade2D>>,
     /// Handle da camada -> nome.
     pub(crate) camada_por_handle: HashMap<Handle, String>,
@@ -100,6 +100,13 @@ pub(crate) struct Ctx<'a> {
     pub(crate) recortes: Vec<(Handle, Handle)>,
     /// O DWG é anterior ao R2000 (AC1015): não tem espessura de linha.
     pub(crate) espessura_antiga: bool,
+    /// Handle do BLOCK_RECORD -> registro (o primeiro com esse handle). Montado uma
+    /// vez: procurar na tabela a cada cota ou folha seria quadrático.
+    pub(crate) registro_por_handle: HashMap<Handle, &'a acadrust::tables::BlockRecord>,
+    /// Handle do BLOCK_RECORD -> nome (só os de nome não vazio).
+    pub(crate) nome_de_bloco: HashMap<Handle, String>,
+    /// Handle do estilo de texto -> nome (só os de nome não vazio).
+    pub(crate) nome_de_estilo_de_texto: HashMap<Handle, String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -114,6 +121,9 @@ impl<'a> Ctx<'a> {
             camada_por_handle: HashMap::new(),
             recortes: Vec::new(),
             espessura_antiga: doc.version < acadrust::types::DxfVersion::AC1015,
+            registro_por_handle: indice_de_registros(doc),
+            nome_de_bloco: nomes_de_blocos(doc),
+            nome_de_estilo_de_texto: nomes_de_estilos_de_texto(doc),
         }
     }
 
@@ -216,6 +226,30 @@ impl<'a> Ctx<'a> {
 /// `Vector3` da `acadrust` -> `Vetor3D`.
 pub(crate) fn v3(v: &Vector3) -> Vetor3D {
     Vetor3D::novo(v.x, v.y, v.z)
+}
+
+fn indice_de_registros(doc: &CadDocument) -> HashMap<Handle, &acadrust::tables::BlockRecord> {
+    let mut m = HashMap::new();
+    for b in doc.block_records.iter() {
+        m.entry(b.handle).or_insert(b);
+    }
+    m
+}
+
+fn nomes_de_blocos(doc: &CadDocument) -> HashMap<Handle, String> {
+    let mut m = HashMap::new();
+    for b in doc.block_records.iter().filter(|b| !b.name.is_empty()) {
+        m.entry(b.handle).or_insert_with(|| b.name.clone());
+    }
+    m
+}
+
+fn nomes_de_estilos_de_texto(doc: &CadDocument) -> HashMap<Handle, String> {
+    let mut m = HashMap::new();
+    for s in doc.text_styles.iter().filter(|s| !s.name.is_empty()) {
+        m.entry(s.handle).or_insert_with(|| s.name.clone());
+    }
+    m
 }
 
 /// `Vector2` -> `Ponto2D`.

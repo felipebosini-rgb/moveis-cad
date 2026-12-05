@@ -14,7 +14,7 @@
 //!   medida sem o fator;
 //! - ARC_DIMENSION e LARGE_RADIAL_DIMENSION o documento não representa: são contadas.
 //!
-//! A associatividade (DIMASSOC) ainda não é convertida: a cota sai sem ligações.
+//! A associatividade (DIMASSOC) é convertida em `associacoes`, no fim da conversão.
 
 use acadrust::entities::{Dimension, DimensionBase};
 use acadrust::types::{DxfVersion, Handle};
@@ -95,10 +95,18 @@ impl Ctx<'_> {
             // gravador de DXF faria com o mesmo desenho.
             c.medida = d.stored_measurement();
         } else if let Dimension::Ordinate(x) = d {
-            // O gravador de DXF grava a medida calculada na ordenada, não a guardada.
+            // O leitor de DWG da `acadrust` 0.6.9 descarta o 42 guardado da ordenada e o
+            // recalcula pela geometria (sem o DIMLFAC). O AutoCAD guarda a medida com o fator:
+            // multiplica-se por ele abaixo, depois dos ajustes da cota.
             c.medida = x.measurement();
         }
         self.ajustes_da_cota(&mut c, &d.base().common.extended_data);
+        if matches!(d, Dimension::Ordinate(_)) && self.doc.version >= DxfVersion::AC1015 {
+            let com_fator = c.medida * fator_de_escala_linear(&self.saida, &c);
+            if com_fator.is_finite() {
+                c.medida = com_fator;
+            }
+        }
         self.medida_sem_fator(&mut c);
         Some(Forma2D::Cota(c))
     }
@@ -177,6 +185,7 @@ impl Ctx<'_> {
                 },
                 _ if !codigo_de_estilo_cota(codigo) => descartou = true,
                 XDataValue::String(s) => c.ajustar(codigo, s.clone()),
+                XDataValue::Real(r) if !r.is_finite() => descartou = true,
                 XDataValue::Real(r) => c.ajustar(codigo, real_como_no_dxf(*r)),
                 XDataValue::Integer16(i) => c.ajustar(codigo, i.to_string()),
                 _ => descartou = true,
@@ -196,11 +205,7 @@ impl Ctx<'_> {
         if handle.is_null() {
             return Some(String::new());
         }
-        self.doc
-            .block_records
-            .iter()
-            .find(|b| b.handle == handle && !b.name.is_empty())
-            .map(|b| b.name.clone())
+        self.nome_de_bloco.get(&handle).cloned()
     }
 
     /// Nome do estilo de texto pelo handle. Handle nulo = `Standard`. `None`: nenhum estilo com
@@ -209,21 +214,14 @@ impl Ctx<'_> {
         if handle.is_null() {
             return Some("Standard".to_owned());
         }
-        self.doc
-            .text_styles
-            .iter()
-            .find(|s| s.handle == handle && !s.name.is_empty())
-            .map(|s| s.name.clone())
+        self.nome_de_estilo_de_texto.get(&handle).cloned()
     }
 }
 
 /// O número como o gravador de DXF da `acadrust` o escreve (o leitor de DXF guarda esse texto):
 /// o menor texto que volta ao mesmo valor, com `.0` se for inteiro; notação científica nos
-/// extremos; não finito vira `0.0`.
+/// extremos. Quem chama já descartou o não finito (o gravador o escreveria como `0.0`).
 fn real_como_no_dxf(v: f64) -> String {
-    if !v.is_finite() {
-        return "0.0".to_owned();
-    }
     let a = v.abs();
     if a != 0.0 && !(1e-15..1e15).contains(&a) {
         return format!("{v:.16e}");
@@ -241,6 +239,7 @@ fn real_como_no_dxf(v: f64) -> String {
 
 use acadrust::objects::{AssocDimensionReference, AssociativeData, ObjectType};
 use modelo::{Entidade2D, Id, LigacaoCota};
+use std::collections::HashMap;
 
 /// Onde uma entidade ficou no documento: no modelo ou na folha de índice dado.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,17 +249,19 @@ enum Lista {
 }
 
 impl Ctx<'_> {
-    fn lista_de(&self, id: Id<Entidade2D>) -> Option<(Lista, usize)> {
-        if let Some(p) = self.saida.modelo.iter().position(|e| e.id == id) {
-            return Some((Lista::Modelo, p));
+    /// Onde cada entidade ficou (lista e posição), montado uma vez: procurar uma por uma seria
+    /// quadrático em desenho com milhares de cotas. As posições não mudam durante a ligação.
+    fn indice_de_entidades(&self) -> HashMap<Id<Entidade2D>, (Lista, usize)> {
+        let mut m = HashMap::new();
+        for (p, e) in self.saida.modelo.iter().enumerate() {
+            m.entry(e.id).or_insert((Lista::Modelo, p));
         }
-        self.saida.folhas.iter().enumerate().find_map(|(f, folha)| {
-            folha
-                .entidades
-                .iter()
-                .position(|e| e.id == id)
-                .map(|p| (Lista::Folha(f), p))
-        })
+        for (f, folha) in self.saida.folhas.iter().enumerate() {
+            for (p, e) in folha.entidades.iter().enumerate() {
+                m.entry(e.id).or_insert((Lista::Folha(f), p));
+            }
+        }
+        m
     }
 
     fn entidade_em(&self, lista: Lista, posicao: usize) -> Option<&Entidade2D> {
@@ -302,12 +303,13 @@ impl Ctx<'_> {
             return;
         }
         self.saida.tem_associacao = true;
+        let indice = self.indice_de_entidades();
         let mut soltas = 0usize;
         for (_, assoc) in objetos {
             let Some(id_cota) = self.ids.get(&assoc.dimension).copied() else {
                 continue;
             };
-            let Some((lista, pos)) = self.lista_de(id_cota) else {
+            let Some((lista, pos)) = indice.get(&id_cota).copied() else {
                 continue;
             };
             if !matches!(
@@ -338,7 +340,7 @@ impl Ctx<'_> {
                 let alvo = referencia
                     .and_then(|r| r.xrefs.first())
                     .and_then(|h| self.ids.get(h).copied())
-                    .and_then(|id| self.lista_de(id).map(|(l, p)| (id, l, p)))
+                    .and_then(|id| indice.get(&id).map(|(l, p)| (id, *l, *p)))
                     .filter(|(_, l, p)| {
                         *l == lista
                             && !matches!(
@@ -390,6 +392,14 @@ fn referencia_tratada(r: Option<&AssocDimensionReference>) -> Option<LigacaoCota
         || !r.intersection_objects.is_empty()
         || !r.intersection_xref_paths.is_empty()
     {
+        return None;
+    }
+    if !r.osnap_distance.is_finite()
+        || !(r.osnap_point.x.is_finite()
+            && r.osnap_point.y.is_finite()
+            && r.osnap_point.z.is_finite())
+    {
+        // Número inválido: a ponta fica solta (e contada), nunca com NaN no documento.
         return None;
     }
     let guarda_principal =

@@ -1,11 +1,11 @@
 //! Blocos, espaço do modelo, folhas (layouts) e janelas do papel.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use acadrust::entities::Viewport;
 use acadrust::objects::ObjectType;
 use acadrust::types::Handle;
-use modelo::{Bloco, Entidade2D, Folha, Forma2D, Janela, Vetor3D};
+use modelo::{Bloco, Entidade2D, Folha, Forma2D, Id, Janela, Vetor3D};
 
 use super::{Ctx, graus, v3};
 
@@ -51,14 +51,27 @@ impl Ctx<'_> {
             }
             let mut entidades = self.converter_lista(&registro.entity_handles);
             self.sem_janelas(&mut entidades);
+            let ponto_base = self.ponto_base_do_bloco(nome, &registro.base_point);
             self.saida.blocos.push(Bloco {
                 nome: nome.to_owned(),
                 descricao: registro.description.clone(),
-                ponto_base: v3(&registro.base_point),
+                ponto_base,
                 anonimo: registro.flags.anonymous,
                 entidades,
             });
         }
+    }
+
+    /// Ponto base do bloco; não finito vira a origem, com aviso (o documento não aceita número
+    /// não finito).
+    fn ponto_base_do_bloco(&mut self, nome: &str, p: &acadrust::types::Vector3) -> Vetor3D {
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            return v3(p);
+        }
+        self.avisar(format!(
+            "Bloco {nome}: ponto base com número inválido; usada a origem."
+        ));
+        Vetor3D::novo(0.0, 0.0, 0.0)
     }
 
     /// Janela só vale no papel: fora dele é descartada e contada.
@@ -90,7 +103,7 @@ impl Ctx<'_> {
         let mut usados: HashSet<Handle> = HashSet::new();
         let mut ativa: Option<usize> = None;
         for lida in lidas {
-            let Some(registro) = doc.block_records.iter().find(|b| b.handle == lida.bloco) else {
+            let Some(registro) = self.registro_por_handle.get(&lida.bloco).copied() else {
                 self.avisar(format!(
                     "Folha (LAYOUT) \"{}\" sem bloco do papel achado no arquivo: não lida.",
                     lida.nome
@@ -188,20 +201,33 @@ impl Ctx<'_> {
     /// mesma folha; senão a janela fica retangular e a conversão avisa.
     fn resolver_janelas(&mut self, entidades: &mut [Entidade2D]) {
         let pendentes = std::mem::take(&mut self.recortes);
+        if pendentes.is_empty() {
+            return;
+        }
+        // Posição de cada entidade da folha, montada uma vez (a busca linear por janela seria
+        // quadrática).
+        let posicoes: HashMap<Id<Entidade2D>, usize> = entidades
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id, i))
+            .collect();
         let mut avisar_recorte = false;
         for (handle_janela, handle_contorno) in pendentes {
             let Some(id_janela) = self.ids.get(&handle_janela).copied() else {
                 continue;
             };
-            let Some(posicao) = entidades.iter().position(|e| e.id == id_janela) else {
+            let Some(posicao) = posicoes.get(&id_janela).copied() else {
                 continue;
             };
-            let contorno = self
-                .ids
-                .get(&handle_contorno)
-                .copied()
-                .filter(|id| entidades.iter().any(|e| e.id == *id))
-                .filter(|id| cad2d::documento::contorno_valido(entidades, *id));
+            let contorno = self.ids.get(&handle_contorno).copied().filter(|id| {
+                // Mesma regra de `cad2d::documento::contorno_valido`, sem a busca linear.
+                posicoes.get(id).is_some_and(|p| {
+                    matches!(
+                        entidades[*p].forma,
+                        Forma2D::Polilinha(_) | Forma2D::Circulo(_)
+                    )
+                })
+            });
             if contorno.is_none() {
                 avisar_recorte = true;
             }

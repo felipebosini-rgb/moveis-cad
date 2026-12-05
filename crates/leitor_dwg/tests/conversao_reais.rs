@@ -41,6 +41,14 @@ fn por_forma(doc: &Documento2D) -> (BTreeMap<String, usize>, usize) {
     (mapa, total)
 }
 
+/// Cotas sem bloco: o `cad2d` não as grava no DXF (regra do documento).
+fn cotas_sem_bloco(doc: &Documento2D) -> usize {
+    doc.listas()
+        .flat_map(|l| l.iter())
+        .filter(|e| matches!(&e.forma, modelo::Forma2D::Cota(c) if c.nome_bloco.is_empty()))
+        .count()
+}
+
 #[test]
 #[ignore = "lê arquivos reais; depende de LEITOR_DWG_REAIS"]
 fn desenhos_reais_convertem_e_voltam_pelo_dxf() {
@@ -103,10 +111,11 @@ fn desenhos_reais_convertem_e_voltam_pelo_dxf() {
                         g.avisos.len(),
                         volta.avisos.len()
                     );
-                    // A gravação pode descartar cotas sem bloco; o resto precisa voltar.
-                    if total_volta + 1 < total / 2 {
+                    // Só as cotas sem bloco deixam de ser gravadas; o resto precisa voltar inteiro.
+                    let esperado = total - cotas_sem_bloco(&desenho.documento);
+                    if total_volta != esperado {
                         problemas.push(format!(
-                            "arquivo {n}: voltou com {total_volta} de {total} entidades"
+                            "arquivo {n}: voltou com {total_volta} entidades, esperado {esperado} (de {total})"
                         ));
                     }
                 }

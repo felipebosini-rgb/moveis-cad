@@ -7,11 +7,13 @@
 //! - [`png`]: PNG com `image` (8 bits sRGB, 16 bits cinza), com textos de metadados.
 //! - [`passes`]: a codificação de cada passe e a regra travado/livre.
 //! - [`medidas`] e [`json`]: o JSON de medidas por objeto.
+//! - [`memoria`]: a conta de memória de uma exportação (GPU e processo).
 
 pub mod blocos;
 pub mod imagem;
 pub mod json;
 pub mod medidas;
+pub mod memoria;
 pub mod passes;
 pub mod png;
 
@@ -20,6 +22,7 @@ pub use blocos::{
     margem_necessaria, planejar_blocos, tamanho_pelo_maior_lado, validar_tamanho,
 };
 pub use imagem::{ArquivoExportado, ImagemExportada, PassesIa, PedidoExportacao};
+pub use memoria::{MemoriaDaExportacao, memoria_da_exportacao};
 pub use passes::{ClasseIa, RegrasDeClasse};
 
 /// Por que uma exportação não pôde ser feita.

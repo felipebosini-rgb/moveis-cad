@@ -709,7 +709,6 @@ fn imagem_em_blocos_e_igual_a_imagem_inteira_na_imagem_final() {
     assert!(sem.media_nas_emendas > 5.0 * b.media_nas_emendas.max(0.01));
 }
 
-
 const PASTA_PROTOTIPO: &str = "/mnt/project-files/teste-render-ia/";
 
 fn imagem_do_prototipo(nome: &str) -> Option<image::DynamicImage> {

@@ -53,13 +53,61 @@ pub(crate) fn ler_regiao(
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    // Espera sem bloquear: `poll(wait_indefinitely)` segura o `snatchable_lock` do dispositivo
-    // (leitura) durante toda a espera, e o `present` da superfície do Slint, que o pede para
-    // escrita, ficaria parado até a GPU terminar (segundos num 4K numa integrada): a janela
-    // congelaria. Com `poll(Poll)` o trava é solto entre as consultas. O resultado é o mesmo.
-    // Atenção (wasm): `std::thread::sleep` entra em pânico no wasm32-unknown-unknown. Hoje nenhum
-    // caminho do navegador chama `ler_regiao`; se um dia chamar, esta espera precisa de outra
-    // forma (a leitura assíncrona do navegador).
+    esperar_o_mapeamento(device, &rx)?;
+    let vista = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?;
+    let mut saida = Vec::with_capacity((linha * altura) as usize);
+    for l in 0..altura as usize {
+        let ini = l * alinhada as usize;
+        saida.extend_from_slice(&vista[ini..ini + linha as usize]);
+    }
+    drop(vista);
+    buffer.unmap();
+    Ok(saida)
+}
+
+/// Copia `bytes` do começo de `origem` (que precisa ter `COPY_SRC`) para a CPU. Bloqueia a thread
+/// que chama até terminar (ver [`ler_regiao`]).
+pub(crate) fn ler_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    origem: &wgpu::Buffer,
+    bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("leitura de buffer"),
+        size: bytes,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("leitura de buffer"),
+    });
+    enc.copy_buffer_to_buffer(origem, 0, &buffer, 0, bytes);
+    queue.submit(Some(enc.finish()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    esperar_o_mapeamento(device, &rx)?;
+    let vista = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?;
+    let saida = vista.to_vec();
+    drop(vista);
+    buffer.unmap();
+    Ok(saida)
+}
+
+/// Espera o mapeamento de `buffer` (já pedido com `map_async`, cujo resultado chega em `rx`) sem
+/// segurar a trava do dispositivo.
+fn esperar_o_mapeamento(
+    device: &wgpu::Device,
+    rx: &std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) -> Result<(), String> {
     let mut voltas = 0u32;
     loop {
         let _ = device.poll(wgpu::PollType::Poll);
@@ -80,16 +128,5 @@ pub(crate) fn ler_regiao(
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
-    let vista = buffer
-        .slice(..)
-        .get_mapped_range()
-        .map_err(|e| e.to_string())?;
-    let mut saida = Vec::with_capacity((linha * altura) as usize);
-    for l in 0..altura as usize {
-        let ini = l * alinhada as usize;
-        saida.extend_from_slice(&vista[ini..ini + linha as usize]);
-    }
-    drop(vista);
-    buffer.unmap();
-    Ok(saida)
+    Ok(())
 }

@@ -1,0 +1,940 @@
+// O caminho de luz em compute (B2): porte fiel de `caminho.rs`, `bvh.rs` (travessia), `amostragem.rs`
+// e `ambiente.rs`. A CPU é a referência; cada função abaixo diz de qual função da CPU ela vem.
+//
+// Unidades: milímetros, eixo Z para cima, radiância em cd/m² (sem exposição). As coordenadas são
+// relativas à origem da BVH (`BvhPlana::origem`).
+//
+// Os pontos que a CPU e a GPU NÃO repetem bit a bit: sin, cos, pow, atan2, asin, sqrt e a contração
+// em FMA do compilador (a comparação é estatística, ver a especificação). O hash é idêntico.
+
+const PI: f32 = 3.14159265358979;
+const TAU: f32 = 6.28318530717959;
+const FRAC_1_PI: f32 = 0.31830988618379;
+const LONGE: f32 = 1.0e30;
+const SEM_ACERTO: u32 = 0xffffffffu;
+const PILHA_MAXIMA: u32 = 96u;
+const RUGOSIDADE_MINIMA: f32 = 0.045;
+const DISTANCIA_MINIMA_DA_LUZ_MM: f32 = 8.0;
+const B_MINIMO_FITA: f32 = 8.0;
+// 1 + 4 · f32::EPSILON (a folga de arredondamento da saída da caixa).
+const FOLGA_DA_CAIXA: f32 = 1.0000004768371582;
+
+// Dimensões do sorteio (as `DIM_*` de `amostragem.rs`).
+const DIM_LOBO: u32 = 0u;
+const DIM_DIRECAO_U: u32 = 1u;
+const DIM_DIRECAO_V: u32 = 2u;
+const DIM_ROLETA: u32 = 3u;
+const DIM_SOL_U: u32 = 4u;
+const DIM_SOL_V: u32 = 5u;
+const DIM_LUZ: u32 = 6u;
+const DIM_LUZ_U: u32 = 7u;
+const DIM_LUZ_V: u32 = 8u;
+const DIM_PIXEL_X: u32 = 9u;
+const DIM_PIXEL_Y: u32 = 10u;
+
+struct NoBvh {
+    minimo: vec3<f32>,
+    contagem: u32,
+    maximo: vec3<f32>,
+    primeiro: u32,
+};
+
+struct Tri {
+    v0: vec3<f32>,
+    aparencia: u32,
+    e1: vec3<f32>,
+    cor: u32,
+    e2: vec3<f32>,
+    objeto: u32,
+};
+
+struct Material {
+    base: vec3<f32>,
+    rugosidade: f32,
+    emissao: vec3<f32>,
+    metalico: f32,
+};
+
+// Uma passada. Os campos que mudam de uma passada para outra (só `dims.z`, a amostra) vão num
+// uniforme de deslocamento dinâmico: várias passadas num comando só.
+struct Params {
+    // Recorte (NDC) -> sistema da BVH (modo da câmera).
+    inv_vp: mat4x4<f32>,
+    // Recorte -> mundo relativo à origem da vista (modo do G-buffer, para a profundidade).
+    inv_vp_vista: mat4x4<f32>,
+    // xyz: olho no sistema da BVH; w: 1 perspectiva, 0 paralela.
+    olho: vec4<f32>,
+    // xyz: direção do ponto para o olho (projeção paralela).
+    para_olho: vec4<f32>,
+    // xyz: origem da vista menos origem da BVH; w: viés dos raios (mm).
+    desloc: vec4<f32>,
+    // xyz: direção PARA o sol; w: 1 = há sol.
+    sol_dir: vec4<f32>,
+    // rgb: iluminância do sol (lux); w: cosseno do raio do disco.
+    sol_lux: vec4<f32>,
+    // x: largura; y: altura; z: amostra; w: número de luzes.
+    dims: vec4<u32>,
+    // x: rebatimentos; y: roleta a partir de; z: bit 0 = só difuso, bit 1 = modo do G-buffer,
+    // bit 2 = demodular pelo albedo; w: triângulos no primeiro binding.
+    cfg: vec4<u32>,
+    // x: largura do céu; y: altura do céu; z: deslocamento das luzes em `fontes` (em vec4);
+    // w: número de nós.
+    ceu: vec4<u32>,
+    // x: teto de brilho; y: viés extra do ponto do G-buffer, relativo à distância ao olho.
+    limites: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read> nos: array<NoBvh>;
+@group(0) @binding(2) var<storage, read> tris_a: array<Tri>;
+@group(0) @binding(3) var<storage, read> tris_b: array<Tri>;
+@group(0) @binding(4) var<storage, read> materiais: array<Material>;
+// A tabela do céu (largura x altura vec4) e, depois dela, as luzes (4 vec4 por luz).
+@group(0) @binding(5) var<storage, read> fontes: array<vec4<f32>>;
+// Seis floats por pixel: indireta (rgb) e ceu_visivel (rgb), somados.
+@group(0) @binding(6) var<storage, read_write> acc: array<f32>;
+@group(0) @binding(7) var<storage, read_write> invalidas: array<atomic<u32>>;
+// O G-buffer da fase A: profundidade, (normal, rugosidade) e (base, metálico; -1 = espelho planar).
+@group(0) @binding(8) var gb_prof: texture_2d<f32>;
+@group(0) @binding(9) var gb_a: texture_2d<f32>;
+@group(0) @binding(10) var gb_b: texture_2d<f32>;
+// Só os pontos de entrada de teste.
+@group(0) @binding(11) var<storage, read_write> t_saida: array<vec4<u32>>;
+@group(0) @binding(12) var<storage, read> t_in_u: array<vec4<u32>>;
+@group(0) @binding(13) var<storage, read> t_in_f: array<vec4<f32>>;
+
+// ---- Vetores ----
+
+fn comprimento(a: vec3<f32>) -> f32 {
+    return sqrt(dot(a, a));
+}
+
+// `vetor::normalizar`: o vetor nulo volta como está.
+fn normalizar(a: vec3<f32>) -> vec3<f32> {
+    let c = comprimento(a);
+    if (c > 1e-30) {
+        return a * (1.0 / c);
+    }
+    return a;
+}
+
+fn maximo3(a: vec3<f32>) -> f32 {
+    return max(max(a.x, a.y), a.z);
+}
+
+fn luminancia(a: vec3<f32>) -> f32 {
+    return 0.2126 * a.x + 0.7152 * a.y + 0.0722 * a.z;
+}
+
+// Os bits do expoente todos em 1: infinito ou NaN (o WGSL não tem `isNan`/`isInf`).
+fn nao_finito(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u;
+}
+
+fn finito3(a: vec3<f32>) -> bool {
+    return !(nao_finito(a.x) || nao_finito(a.y) || nao_finito(a.z));
+}
+
+// `vetor::base_ortonormal`: `n.z >= 0` (e não `sign`/`copysign`): -0.0 conta como positivo.
+fn do_espaco_tangente(v: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let sinal = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (sinal + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + sinal * n.x * n.x * a, sinal * b, -sinal * n.x);
+    let bb = vec3<f32>(b, sinal + n.y * n.y * a, -n.y);
+    return t * v.x + bb * v.y + n * v.z;
+}
+
+// ---- Hash (amostragem.rs): pcg4d, bit a bit igual ao da CPU ----
+
+fn pcg4d(entrada: vec4<u32>) -> vec4<u32> {
+    var v = entrada * 1664525u + vec4<u32>(1013904223u);
+    v.x = v.x + v.y * v.w;
+    v.y = v.y + v.z * v.x;
+    v.z = v.z + v.x * v.y;
+    v.w = v.w + v.y * v.z;
+    v = v ^ (v >> vec4<u32>(16u));
+    v.x = v.x + v.y * v.w;
+    v.y = v.y + v.z * v.x;
+    v.z = v.z + v.x * v.y;
+    v.w = v.w + v.y * v.z;
+    return v;
+}
+
+fn aleatorio(pixel: u32, amostra: u32, rebatimento: u32, dimensao: u32) -> f32 {
+    let h = pcg4d(vec4<u32>(pixel, amostra, rebatimento, dimensao)).x;
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// ---- Sorteio de direções (amostragem.rs, ibl.rs) ----
+
+fn cosseno_no_hemisferio(u1: f32, u2: f32) -> vec3<f32> {
+    let r = sqrt(u1);
+    let fi = TAU * u2;
+    return vec3<f32>(r * cos(fi), r * sin(fi), sqrt(max(1.0 - u1, 0.0)));
+}
+
+fn dentro_do_cone(centro: vec3<f32>, cos_raio: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let c = 1.0 - u1 * (1.0 - cos_raio);
+    let s = sqrt(max(1.0 - c * c, 0.0));
+    let fi = TAU * u2;
+    return do_espaco_tangente(vec3<f32>(s * cos(fi), s * sin(fi), c), centro);
+}
+
+// `ibl::amostra_ggx` + `do_espaco_tangente`.
+fn meio_vetor_ggx(n: vec3<f32>, alfa: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let fi = 2.0 * PI * u1;
+    let cos_t = sqrt((1.0 - u2) / (1.0 + (alfa * alfa - 1.0) * u2));
+    let sen_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+    return do_espaco_tangente(vec3<f32>(sen_t * cos(fi), sen_t * sin(fi), cos_t), n);
+}
+
+fn d_ggx(n_h: f32, alfa: f32) -> f32 {
+    let a2 = alfa * alfa;
+    let d = n_h * n_h * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-12);
+}
+
+fn densidade_da_ggx(n_h: f32, v_h: f32, alfa: f32) -> f32 {
+    return d_ggx(n_h, alfa) * n_h / max(4.0 * v_h, 1e-8);
+}
+
+fn densidade_do_cosseno(n_l: f32) -> f32 {
+    return max(n_l, 0.0) / PI;
+}
+
+// ---- Travessia da BVH (bvh.rs) ----
+
+fn tri_em(i: u32) -> Tri {
+    if (i < P.cfg.w) {
+        return tris_a[i];
+    }
+    return tris_b[i - P.cfg.w];
+}
+
+// `seguro`: componente nulo vira um número minúsculo (com o sinal, inclusive -0.0).
+fn seguro(c: f32) -> f32 {
+    if (abs(c) < 1e-12) {
+        return select(1e-12, -1e-12, (bitcast<u32>(c) >> 31u) == 1u);
+    }
+    return c;
+}
+
+// `entrada_na_caixa`: a distância de entrada, ou -1 se erra a caixa ou ela começa depois de `t_max`.
+fn entrada_na_caixa(n: NoBvh, o: vec3<f32>, inv: vec3<f32>, t_max: f32) -> f32 {
+    let t0 = (n.minimo - o) * inv;
+    let t1 = (n.maximo - o) * inv;
+    let menor = min(t0, t1);
+    let maior = max(t0, t1);
+    let entra = max(max(max(menor.x, menor.y), menor.z), 0.0);
+    let sai = min(min(maior.x, maior.y), maior.z) * FOLGA_DA_CAIXA;
+    if (entra <= sai && entra <= t_max) {
+        return entra;
+    }
+    return -1.0;
+}
+
+struct Acerto {
+    t: f32,
+    triangulo: u32,
+    u: f32,
+    v: f32,
+};
+
+// `interseccao_com_triangulo` (Möller-Trumbore, as duas faces). `t < 0` = não acertou.
+fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -> vec4<f32> {
+    let folga = 1e-6;
+    let p = cross(d, tri.e2);
+    let det = dot(tri.e1, p);
+    if (abs(det) < 1e-12) {
+        return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    }
+    let inv_det = 1.0 / det;
+    let s = o - tri.v0;
+    let u = dot(s, p) * inv_det;
+    if (!(u >= -folga && u <= 1.0 + folga)) {
+        return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    }
+    let q = cross(s, tri.e1);
+    let v = dot(d, q) * inv_det;
+    if (v < -folga || u + v > 1.0 + folga) {
+        return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    }
+    let t = dot(tri.e2, q) * inv_det;
+    if (t > 0.0 && t < t_max) {
+        return vec4<f32>(t, u, v, 0.0);
+    }
+    return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+}
+
+// `BvhPlana::percorrer`. A pilha guarda só o índice do nó (`u32`): a distância de entrada do nó
+// que sai da pilha se recalcula (é uma função pura do nó e do raio, então o resultado é o mesmo
+// que o da pilha com `f32` da CPU).
+fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
+    var r: Acerto;
+    r.t = t_max;
+    r.triangulo = SEM_ACERTO;
+    r.u = 0.0;
+    r.v = 0.0;
+    if (P.ceu.w == 0u) {
+        return r;
+    }
+    let inv = vec3<f32>(1.0 / seguro(d.x), 1.0 / seguro(d.y), 1.0 / seguro(d.z));
+    var pilha: array<u32, 96>;
+    var sp = 0u;
+    let t_raiz = entrada_na_caixa(nos[0], o, inv, r.t);
+    if (t_raiz < 0.0) {
+        return r;
+    }
+    var no = 0u;
+    var t_no = t_raiz;
+    loop {
+        if (t_no <= r.t) {
+            let n = nos[no];
+            if (n.contagem > 0u) {
+                for (var k = n.primeiro; k < n.primeiro + n.contagem; k = k + 1u) {
+                    let h = interseccao_com_triangulo(tri_em(k), o, d, r.t);
+                    if (h.x >= 0.0) {
+                        r.t = h.x;
+                        r.triangulo = k;
+                        r.u = h.y;
+                        r.v = h.z;
+                        if (qualquer) {
+                            return r;
+                        }
+                    }
+                }
+            } else {
+                let a = n.primeiro;
+                let b = n.primeiro + 1u;
+                let ta = entrada_na_caixa(nos[a], o, inv, r.t);
+                let tb = entrada_na_caixa(nos[b], o, inv, r.t);
+                let acerta_a = ta >= 0.0;
+                let acerta_b = tb >= 0.0;
+                if (acerta_a && acerta_b) {
+                    if (ta <= tb) {
+                        pilha[sp] = b;
+                        no = a;
+                        t_no = ta;
+                    } else {
+                        pilha[sp] = a;
+                        no = b;
+                        t_no = tb;
+                    }
+                    sp = min(sp + 1u, PILHA_MAXIMA - 1u);
+                    continue;
+                }
+                if (acerta_a) {
+                    no = a;
+                    t_no = ta;
+                    continue;
+                }
+                if (acerta_b) {
+                    no = b;
+                    t_no = tb;
+                    continue;
+                }
+            }
+        }
+        if (sp == 0u) {
+            break;
+        }
+        sp = sp - 1u;
+        no = pilha[sp];
+        let te = entrada_na_caixa(nos[no], o, inv, r.t);
+        t_no = select(3.0e38, te, te >= 0.0);
+    }
+    if (r.triangulo == SEM_ACERTO) {
+        r.t = t_max;
+    }
+    return r;
+}
+
+fn ocluido(o: vec3<f32>, d: vec3<f32>, t_max: f32) -> bool {
+    return percorrer(o, d, t_max, true).triangulo != SEM_ACERTO;
+}
+
+// ---- Céu e luzes (ambiente.rs) ----
+
+// `TabelaDoCeu::amostrar`: bilinear, com a volta em `u` e a borda em `v`.
+fn ceu_na_direcao(d: vec3<f32>) -> vec3<f32> {
+    let largura = P.ceu.x;
+    let altura = P.ceu.y;
+    let az = atan2(d.x, d.y);
+    var u = 0.5 + az / TAU;
+    u = u - floor(u);
+    let v = 0.5 - asin(clamp(d.z, -1.0, 1.0)) / PI;
+    let fx = u * f32(largura) - 0.5;
+    let fy = clamp(v * f32(altura) - 0.5, 0.0, f32(altura - 1u));
+    let x0 = floor(fx);
+    let y0 = floor(fy);
+    let tx = fx - x0;
+    let ty = fy - y0;
+    let l = i32(largura);
+    let xi = i32(x0);
+    let xa = u32(((xi % l) + l) % l);
+    let xb = u32((((xi + 1) % l) + l) % l);
+    let ya = u32(y0);
+    let yb = min(ya + 1u, altura - 1u);
+    let c00 = fontes[ya * largura + xa].xyz;
+    let c10 = fontes[ya * largura + xb].xyz;
+    let c01 = fontes[yb * largura + xa].xyz;
+    let c11 = fontes[yb * largura + xb].xyz;
+    let a = c00 * (1.0 - tx) + c10 * tx;
+    let b = c01 * (1.0 - tx) + c11 * tx;
+    return a * (1.0 - ty) + b * ty;
+}
+
+fn luz_t(k: u32, j: u32) -> vec4<f32> {
+    return fontes[P.ceu.z + 4u * k + j];
+}
+
+fn janela_de_alcance(d: f32, alcance: f32) -> f32 {
+    let t = clamp((1.0 - d / max(alcance, 1.0)) / 0.2, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn rampa_do_cone(c: f32, corte: f32, interno: f32) -> f32 {
+    let t = clamp((c - corte) / max(interno - corte, 1e-4), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// `peso_da_luz`.
+fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
+    let t0 = luz_t(k, 0u);
+    let t1 = luz_t(k, 1u);
+    let t2 = luz_t(k, 2u);
+    let t3 = luz_t(k, 3u);
+    let pos = t0.xyz;
+    let intensidade = luminancia(t1.xyz);
+    let tipo = i32(t0.w + 0.5);
+    if (tipo == 2) {
+        let comp = t2.w;
+        let u = t3.xyz;
+        let w = pos - p;
+        let s = clamp(-dot(w, u), 0.0, comp);
+        let perto = w + u * s;
+        let d = max(comprimento(perto), B_MINIMO_FITA);
+        let janela = janela_de_alcance(d, t1.w + 0.5 * comp);
+        return intensidade * (comp / 1000.0) * janela / (d * d * 1e-6);
+    }
+    let para_luz = pos - p;
+    let d = max(comprimento(para_luz), DISTANCIA_MINIMA_DA_LUZ_MM);
+    var cone = 1.0;
+    if (tipo == 1) {
+        let c = dot(-(para_luz * (1.0 / d)), t2.xyz);
+        if (c <= t2.w) {
+            return 0.0;
+        }
+        cone = rampa_do_cone(c, t2.w, t3.x);
+    }
+    return intensidade * cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
+}
+
+struct AmostraDeLuz {
+    ok: bool,
+    l: vec3<f32>,
+    distancia: f32,
+    lux: vec3<f32>,
+};
+
+// `amostrar_luz`.
+fn amostrar_luz(k: u32, p: vec3<f32>, u1: f32) -> AmostraDeLuz {
+    var r: AmostraDeLuz;
+    r.ok = false;
+    r.l = vec3<f32>(0.0);
+    r.distancia = 0.0;
+    r.lux = vec3<f32>(0.0);
+    let t0 = luz_t(k, 0u);
+    let t1 = luz_t(k, 1u);
+    let t2 = luz_t(k, 2u);
+    let t3 = luz_t(k, 3u);
+    let pos = t0.xyz;
+    let cor = t1.xyz;
+    let tipo = i32(t0.w + 0.5);
+    if (tipo == 2) {
+        let comp = t2.w;
+        let u = t3.xyz;
+        let e = t2.xyz;
+        let w = pos - p;
+        let s_perto = clamp(-dot(w, u), 0.0, comp);
+        let d_perto = max(comprimento(w + u * s_perto), B_MINIMO_FITA);
+        let janela = janela_de_alcance(d_perto, t1.w + 0.5 * comp);
+        if (janela <= 0.0) {
+            return r;
+        }
+        let ponto = pos + u * (u1 * comp);
+        let delta = ponto - p;
+        let dist = comprimento(delta);
+        if (dist < 1e-3) {
+            return r;
+        }
+        let l_dir = delta * (1.0 / dist);
+        let cos_e = dot(e, -l_dir);
+        if (cos_e <= 0.0) {
+            return r;
+        }
+        let rr = max(dist, B_MINIMO_FITA);
+        let kk = cos_e * comp * 1000.0 * janela / (rr * rr);
+        r.ok = true;
+        r.l = l_dir;
+        r.distancia = dist;
+        r.lux = cor * kk;
+        return r;
+    }
+    let para_luz = pos - p;
+    let dist = comprimento(para_luz);
+    if (dist < 1e-3) {
+        return r;
+    }
+    let d = max(dist, DISTANCIA_MINIMA_DA_LUZ_MM);
+    let l_dir = para_luz * (1.0 / dist);
+    var cone = 1.0;
+    if (tipo == 1) {
+        let c = dot(-l_dir, t2.xyz);
+        if (c <= t2.w) {
+            return r;
+        }
+        cone = rampa_do_cone(c, t2.w, t3.x);
+    }
+    let kk = cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
+    if (kk > 0.0) {
+        r.ok = true;
+        r.l = l_dir;
+        r.distancia = dist;
+        r.lux = cor * kk;
+    }
+    return r;
+}
+
+// ---- BRDF (caminho.rs) ----
+
+struct Sup {
+    p: vec3<f32>,
+    n: vec3<f32>,
+    base: vec3<f32>,
+    rugosidade: f32,
+    metalico: f32,
+    emissao: vec3<f32>,
+};
+
+struct Lobos {
+    alfa: f32,
+    f0: vec3<f32>,
+    difusa: vec3<f32>,
+    n_v: f32,
+};
+
+fn so_difuso() -> bool {
+    return (P.cfg.z & 1u) != 0u;
+}
+
+fn lobos_de(s: Sup, wo: vec3<f32>) -> Lobos {
+    let rug = clamp(s.rugosidade, RUGOSIDADE_MINIMA, 1.0);
+    let metalico = clamp(s.metalico, 0.0, 1.0);
+    var lb: Lobos;
+    lb.alfa = rug * rug;
+    lb.f0 = vec3<f32>(0.04) + (s.base - vec3<f32>(0.04)) * metalico;
+    lb.difusa = s.base * (1.0 - metalico);
+    lb.n_v = max(dot(s.n, wo), 1e-4);
+    return lb;
+}
+
+fn v_smith(n_v: f32, n_l: f32, alfa: f32) -> f32 {
+    let a2 = alfa * alfa;
+    let gv = n_l * sqrt(n_v * n_v * (1.0 - a2) + a2);
+    let gl = n_v * sqrt(n_l * n_l * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+fn schlick(f0: vec3<f32>, v_h: f32) -> vec3<f32> {
+    let f = pow(1.0 - v_h, 5.0);
+    return f0 + (vec3<f32>(1.0) - f0) * f;
+}
+
+fn brdf(l: vec3<f32>, wo: vec3<f32>, n: vec3<f32>, lb: Lobos) -> vec3<f32> {
+    let n_l = dot(n, l);
+    let difusa = lb.difusa * FRAC_1_PI;
+    if (so_difuso() || n_l <= 0.0) {
+        return difusa;
+    }
+    let h = normalizar(l + wo);
+    let n_h = clamp(dot(n, h), 0.0, 1.0);
+    let v_h = clamp(dot(wo, h), 0.0, 1.0);
+    let k = d_ggx(n_h, lb.alfa) * v_smith(lb.n_v, n_l, lb.alfa);
+    return difusa + schlick(lb.f0, v_h) * k;
+}
+
+// A superfície atingida por `a`, vista por quem vem na direção `d` (`ContextoDoCaminho::superficie`).
+fn superficie_de(a: Acerto, d: vec3<f32>) -> Sup {
+    let tri = tri_em(a.triangulo);
+    var n = normalizar(cross(tri.e1, tri.e2));
+    if (dot(n, d) > 0.0) {
+        n = -n;
+    }
+    var s: Sup;
+    s.p = tri.v0 + tri.e1 * a.u + tri.e2 * a.v;
+    s.n = n;
+    let m = materiais[tri.aparencia];
+    if (tri.aparencia == 0u) {
+        let c = vec3<f32>(
+            f32(tri.cor & 255u),
+            f32((tri.cor >> 8u) & 255u),
+            f32((tri.cor >> 16u) & 255u),
+        ) / 255.0;
+        let baixo = c / 12.92;
+        let alto = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+        s.base = select(alto, baixo, c <= vec3<f32>(0.04045));
+    } else {
+        s.base = m.base;
+    }
+    s.rugosidade = m.rugosidade;
+    s.metalico = m.metalico;
+    s.emissao = m.emissao;
+    return s;
+}
+
+struct Direcao {
+    ok: bool,
+    wi: vec3<f32>,
+    w: vec3<f32>,
+};
+
+// `sortear_direcao`: a mistura difuso + GGX.
+fn sortear_direcao(s: Sup, lb: Lobos, wo: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> Direcao {
+    var r: Direcao;
+    r.ok = false;
+    r.wi = vec3<f32>(0.0);
+    r.w = vec3<f32>(0.0);
+    var peso_do_especular = 0.0;
+    if (!so_difuso()) {
+        peso_do_especular = luminancia(schlick(lb.f0, lb.n_v));
+    }
+    let peso_do_difuso = luminancia(lb.difusa);
+    var ps = 0.0;
+    if (peso_do_especular <= 0.0) {
+        ps = 0.0;
+    } else if (peso_do_difuso <= 1e-6) {
+        ps = 1.0;
+    } else {
+        ps = clamp(peso_do_especular / (peso_do_especular + peso_do_difuso), 0.05, 0.95);
+    }
+    if (ps == 0.0 && peso_do_difuso <= 1e-6) {
+        return r;
+    }
+    let u1 = aleatorio(pixel, amostra, j, DIM_DIRECAO_U);
+    let u2 = aleatorio(pixel, amostra, j, DIM_DIRECAO_V);
+    var wi: vec3<f32>;
+    if (aleatorio(pixel, amostra, j, DIM_LOBO) < ps) {
+        let h = meio_vetor_ggx(s.n, lb.alfa, u1, u2);
+        let v_h = dot(wo, h);
+        if (v_h <= 0.0) {
+            return r;
+        }
+        wi = -wo + h * (2.0 * v_h);
+    } else {
+        wi = do_espaco_tangente(cosseno_no_hemisferio(u1, u2), s.n);
+    }
+    let n_l = dot(s.n, wi);
+    if (n_l <= 1e-6) {
+        return r;
+    }
+    let h = normalizar(wi + wo);
+    let pdf_especular = densidade_da_ggx(clamp(dot(s.n, h), 0.0, 1.0), max(dot(wo, h), 1e-6), lb.alfa);
+    let pdf = ps * pdf_especular + (1.0 - ps) * densidade_do_cosseno(n_l);
+    if (pdf <= 1e-12) {
+        return r;
+    }
+    let f = brdf(wi, wo, s.n, lb);
+    let w = f * (n_l / pdf);
+    if (!finito3(w)) {
+        return r;
+    }
+    r.ok = true;
+    r.wi = wi;
+    r.w = w;
+    return r;
+}
+
+// `luz_artificial`: as duas passadas pelas luzes (sem vetor de pesos).
+fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, origem: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> vec3<f32> {
+    let n_luzes = P.dims.w;
+    var soma = 0.0;
+    for (var k = 0u; k < n_luzes; k = k + 1u) {
+        soma = soma + peso_da_luz(k, s.p);
+    }
+    if (soma <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let alvo = aleatorio(pixel, amostra, j, DIM_LUZ) * soma;
+    var acumulado = 0.0;
+    var escolhida = SEM_ACERTO;
+    var peso = 0.0;
+    for (var k = 0u; k < n_luzes; k = k + 1u) {
+        let pk = peso_da_luz(k, s.p);
+        acumulado = acumulado + pk;
+        if (pk > 0.0) {
+            escolhida = k;
+            peso = pk;
+            if (acumulado > alvo) {
+                break;
+            }
+        }
+    }
+    if (escolhida == SEM_ACERTO) {
+        return vec3<f32>(0.0);
+    }
+    let p_escolha = peso / soma;
+    let am = amostrar_luz(escolhida, s.p, aleatorio(pixel, amostra, j, DIM_LUZ_U));
+    if (!am.ok) {
+        return vec3<f32>(0.0);
+    }
+    let n_l = dot(s.n, am.l);
+    if (n_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let t_max = max(am.distancia * (1.0 - 1e-4) - P.desloc.w, 0.0);
+    if (t_max <= 0.0 || ocluido(origem, am.l, t_max)) {
+        return vec3<f32>(0.0);
+    }
+    return brdf(am.l, wo, s.n, lb) * am.lux * (n_l / p_escolha);
+}
+
+// `luz_direta`: o sol e uma luz artificial, com raio de sombra.
+fn luz_direta(s: Sup, wo: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> vec3<f32> {
+    let lb = lobos_de(s, wo);
+    var total = vec3<f32>(0.0);
+    let origem = s.p + s.n * P.desloc.w;
+    if (P.sol_dir.w > 0.5) {
+        let l = dentro_do_cone(
+            P.sol_dir.xyz,
+            P.sol_lux.w,
+            aleatorio(pixel, amostra, j, DIM_SOL_U),
+            aleatorio(pixel, amostra, j, DIM_SOL_V),
+        );
+        let n_l = dot(s.n, l);
+        if (n_l > 0.0 && !ocluido(origem, l, LONGE)) {
+            total = total + brdf(l, wo, s.n, lb) * (P.sol_lux.xyz * n_l);
+        }
+    }
+    if (P.dims.w > 0u) {
+        total = total + luz_artificial(s, wo, lb, origem, pixel, amostra, j);
+    }
+    return total;
+}
+
+struct Canais {
+    indireta: vec3<f32>,
+    ceu_visivel: vec3<f32>,
+    invalida: bool,
+};
+
+// `sanear`.
+fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
+    if (!finito3(c)) {
+        *invalida = true;
+        return vec3<f32>(0.0);
+    }
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(P.limites.x));
+}
+
+// `caminho` (sem a luz direta do ponto visível: a fase A a calcula). `vies0` é o viés do primeiro
+// raio (o do ponto do G-buffer é maior).
+fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Canais {
+    var indireta = vec3<f32>(0.0);
+    var ceu_visivel = vec3<f32>(0.0);
+    var s = s0;
+    var wo = wo0;
+    var peso = vec3<f32>(1.0);
+    let rebatimentos = P.cfg.x;
+    let roleta_a_partir_de = P.cfg.y;
+    for (var k = 1u; k <= rebatimentos + 1u; k = k + 1u) {
+        let j = k - 1u;
+        let lb = lobos_de(s, wo);
+        let dir = sortear_direcao(s, lb, wo, pixel, amostra, j);
+        if (!dir.ok) {
+            break;
+        }
+        peso = peso * dir.w;
+        if (k >= roleta_a_partir_de) {
+            let q = clamp(maximo3(peso), 0.0, 1.0);
+            if (q <= 0.0 || aleatorio(pixel, amostra, j, DIM_ROLETA) >= q) {
+                break;
+            }
+            peso = peso * (1.0 / q);
+        }
+        let vies = select(P.desloc.w, vies0, j == 0u);
+        let origem = s.p + s.n * vies;
+        let a = percorrer(origem, dir.wi, LONGE, false);
+        if (a.triangulo == SEM_ACERTO) {
+            let c = peso * ceu_na_direcao(dir.wi);
+            if (k >= 2u) {
+                indireta = indireta + c;
+            } else {
+                ceu_visivel = ceu_visivel + c;
+            }
+            break;
+        }
+        if (k > rebatimentos) {
+            break;
+        }
+        let y = superficie_de(a, dir.wi);
+        let wo_y = -dir.wi;
+        let luz = y.emissao + luz_direta(y, wo_y, pixel, amostra, k);
+        indireta = indireta + peso * luz;
+        s = y;
+        wo = wo_y;
+    }
+    var invalida = false;
+    var r: Canais;
+    r.indireta = sanear(indireta, &invalida);
+    r.ceu_visivel = sanear(ceu_visivel, &invalida);
+    r.invalida = invalida;
+    return r;
+}
+
+fn gravar(pixel: u32, c: Canais, divisor: vec3<f32>) {
+    let i = pixel * 6u;
+    let ind = c.indireta / divisor;
+    let ceu = c.ceu_visivel / divisor;
+    acc[i] = acc[i] + ind.x;
+    acc[i + 1u] = acc[i + 1u] + ind.y;
+    acc[i + 2u] = acc[i + 2u] + ind.z;
+    acc[i + 3u] = acc[i + 3u] + ceu.x;
+    acc[i + 4u] = acc[i + 4u] + ceu.y;
+    acc[i + 5u] = acc[i + 5u] + ceu.z;
+    if (c.invalida) {
+        atomicAdd(&invalidas[0], 1u);
+    }
+}
+
+// A passada de 1 amostra por pixel.
+@compute @workgroup_size(8, 8, 1)
+fn caminho_principal(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let largura = P.dims.x;
+    let altura = P.dims.y;
+    if (gid.x >= largura || gid.y >= altura) {
+        return;
+    }
+    let pixel = gid.y * largura + gid.x;
+    let amostra = P.dims.z;
+    if ((P.cfg.z & 2u) == 0u) {
+        // Modo (a): o raio da câmera na BVH, como a CPU (`ContextoDoCaminho::amostra`).
+        let jx = aleatorio(pixel, amostra, 0u, DIM_PIXEL_X);
+        let jy = aleatorio(pixel, amostra, 0u, DIM_PIXEL_Y);
+        let ndc_x = 2.0 * (f32(gid.x) + jx) / f32(largura) - 1.0;
+        let ndc_y = 1.0 - 2.0 * (f32(gid.y) + jy) / f32(altura);
+        let perto4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+        let longe4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 1.0, 1.0);
+        let perto = perto4.xyz / perto4.w;
+        let longe = longe4.xyz / longe4.w;
+        let d = normalizar(longe - perto);
+        if (!finito3(d)) {
+            return;
+        }
+        let a = percorrer(perto, d, LONGE, false);
+        if (a.triangulo == SEM_ACERTO) {
+            return;
+        }
+        let s = superficie_de(a, d);
+        gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
+        return;
+    }
+    // Modo (b): o ponto primário vem do G-buffer da fase A (profundidade, normal, albedo).
+    let px = vec2<i32>(i32(gid.x), i32(gid.y));
+    let prof = textureLoad(gb_prof, px, 0).x;
+    if (prof >= 1.0) {
+        return;
+    }
+    let ga = textureLoad(gb_a, px, 0);
+    let gb = textureLoad(gb_b, px, 0);
+    if (gb.w < -0.5) {
+        // Espelho planar: o reflexo planar da fase A fica (nem `ceu_visivel` nem indireta).
+        return;
+    }
+    let ndc = vec2<f32>(
+        (f32(gid.x) + 0.5) / f32(largura) * 2.0 - 1.0,
+        1.0 - (f32(gid.y) + 0.5) / f32(altura) * 2.0,
+    );
+    let h = P.inv_vp_vista * vec4<f32>(ndc, prof, 1.0);
+    let p = h.xyz / h.w + P.desloc.xyz;
+    var n = normalizar(ga.xyz);
+    var wo = P.para_olho.xyz;
+    if (P.olho.w > 0.5) {
+        wo = normalizar(P.olho.xyz - p);
+    }
+    if (dot(n, wo) < 0.0) {
+        n = -n;
+    }
+    var s: Sup;
+    s.p = p;
+    s.n = n;
+    s.base = gb.xyz;
+    s.rugosidade = ga.w;
+    s.metalico = gb.w;
+    s.emissao = vec3<f32>(0.0);
+    // A posição vem da profundidade (32 bits, mas perspectiva): o viés cresce com a distância.
+    let vies0 = max(P.desloc.w, P.limites.y * comprimento(p - P.olho.xyz));
+    var divisor = vec3<f32>(1.0);
+    if ((P.cfg.z & 4u) != 0u) {
+        divisor = max(s.base, vec3<f32>(1e-3));
+    }
+    gravar(pixel, caminho(s, wo, pixel, amostra, vies0), divisor);
+}
+
+// ---- Pontos de entrada de teste ----
+
+// Os hashes e o número em [0, 1) de cada quádrupla de entrada.
+@compute @workgroup_size(8, 1, 1)
+fn hash_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= arrayLength(&t_in_u)) {
+        return;
+    }
+    let v = t_in_u[i];
+    t_saida[2u * i] = pcg4d(v);
+    t_saida[2u * i + 1u] = vec4<u32>(bitcast<u32>(aleatorio(v.x, v.y, v.z, v.w)), 0u, 0u, 0u);
+}
+
+// A travessia de cada raio de entrada: (o, t_max), (d, qualquer) -> (t, triângulo, u, v) em bits.
+@compute @workgroup_size(8, 1, 1)
+fn raios_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (2u * i + 1u >= arrayLength(&t_in_f)) {
+        return;
+    }
+    let a = t_in_f[2u * i];
+    let b = t_in_f[2u * i + 1u];
+    let r = percorrer(a.xyz, b.xyz, a.w, b.w > 0.5);
+    t_saida[i] = vec4<u32>(bitcast<u32>(r.t), r.triangulo, bitcast<u32>(r.u), bitcast<u32>(r.v));
+}
+
+// A base ortonormal e as direções sorteadas: (n, 0), (u1, u2, alfa, 0) -> t, b, cosseno, GGX.
+@compute @workgroup_size(8, 1, 1)
+fn amostragem_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (2u * i + 1u >= arrayLength(&t_in_f)) {
+        return;
+    }
+    let n = t_in_f[2u * i].xyz;
+    let q = t_in_f[2u * i + 1u];
+    let t = do_espaco_tangente(vec3<f32>(1.0, 0.0, 0.0), n);
+    let b = do_espaco_tangente(vec3<f32>(0.0, 1.0, 0.0), n);
+    let c = do_espaco_tangente(cosseno_no_hemisferio(q.x, q.y), n);
+    let h = meio_vetor_ggx(n, q.z, q.x, q.y);
+    t_saida[4u * i] = bitcast<vec4<u32>>(vec4<f32>(t, 0.0));
+    t_saida[4u * i + 1u] = bitcast<vec4<u32>>(vec4<f32>(b, 0.0));
+    t_saida[4u * i + 2u] = bitcast<vec4<u32>>(vec4<f32>(c, 0.0));
+    t_saida[4u * i + 3u] = bitcast<vec4<u32>>(vec4<f32>(h, 0.0));
+}
+
+// O céu em direções dadas (a tabela bilinear).
+@compute @workgroup_size(8, 1, 1)
+fn ceu_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= arrayLength(&t_in_f)) {
+        return;
+    }
+    let c = ceu_na_direcao(normalizar(t_in_f[i].xyz));
+    t_saida[i] = bitcast<vec4<u32>>(vec4<f32>(c, 0.0));
+}

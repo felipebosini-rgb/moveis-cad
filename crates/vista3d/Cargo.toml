@@ -50,3 +50,8 @@ required-features = ["exemplos"]
 [[test]]
 name = "indireta"
 required-features = ["exemplos"]
+
+# Os testes de GPU da luz indireta (compute WGSL contra a CPU) usam a cozinha e o Cornell de teste.
+[[test]]
+name = "indireta_gpu"
+required-features = ["exemplos"]

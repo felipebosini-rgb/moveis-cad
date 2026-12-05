@@ -5,19 +5,10 @@ name: bancada
 # máquina dele (Windows, GPU integrada Intel) sem instalar Rust: baixa o zip, dá dois cliques no
 # .exe, e a bancada roda sozinha, grava o relatório .txt ao lado do .exe e espera o Enter.
 #
-# Dispara à mão (workflow_dispatch, na aba Actions, escolhendo a branch) e em todo push da branch
-# do render Realista que mexe no vista3d.
+# Dispara só à mão (workflow_dispatch, na aba Actions, escolhendo a branch), para não gastar
+# minutos do Actions a cada push.
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/project-thread-gaebxx]
-    paths:
-      - "crates/vista3d/**"
-      - "crates/modelo/**"
-      - "crates/importador/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/bancada.yml"
 
 permissions:
   contents: read

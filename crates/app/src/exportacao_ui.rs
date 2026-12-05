@@ -558,11 +558,22 @@ pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
     let tela: Compartilhada = Rc::new(RefCell::new(None));
     let g = app.global::<Exportacao>();
+    // Só nas compilações de teste: `AXIORDOS_TESTE_EXPORTACAO` abre a tela já conferida (para
+    // tirar captura sob Xvfb, onde não há mouse).
+    let abrir_ja = cfg!(debug_assertions)
+        && std::env::var_os("AXIORDOS_TESTE_EXPORTACAO").is_some_and(|v| !v.is_empty());
 
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_abrir(move || {
             agir(&ctx, &tela, |app, t, _| carregar_edicao(app, t, None));
+        });
+    }
+    if abrir_ja {
+        agir(ctx, &tela, |app, t, e| {
+            carregar_edicao(app, t, None);
+            t.verificar(e.projeto.sessao.projeto());
+            app.global::<Exportacao>().set_visivel(true);
         });
     }
     {

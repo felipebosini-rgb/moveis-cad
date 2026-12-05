@@ -478,7 +478,7 @@ export component TelaImportacao inherits Dialogo {
                             spacing: 6px;
                             RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
                             if ImportacaoUi.entrar-como == 0: Text {
-                                text: "Em \"Decoração\" nada vira chapa. Escolha \"Chapas livres\" abaixo para marcar peças.";
+                                text: "Em \"Decoração\" nada vira chapa. Para marcar peças, escolha \"Chapas livres\".";
                                 font-family: Paleta.sans;
                                 font-size: 12px;
                                 color: Paleta.texto-suave;
@@ -493,7 +493,8 @@ export component TelaImportacao inherits Dialogo {
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: Paleta.borda;
-                        height: 290px;
+                        // Mais alto só quando o aviso da peça aparece.
+                        height: (!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 296px : 244px;
                         if !ImportacaoUi.tem-detalhe: Text {
                             x: 12px;
                             width: parent.width - 24px;

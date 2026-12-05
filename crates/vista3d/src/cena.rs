@@ -360,6 +360,18 @@ impl MalhaMundo {
         }
     }
 
+    /// A mesma malha com `(du, dv)` mm somados ao UV de todos os triângulos que têm UV próprio:
+    /// peças iguais (as portas de um armário) deixam de mostrar o mesmo trecho da textura.
+    pub fn com_deslocamento_de_uv(mut self, du: f32, dv: f32) -> Self {
+        for tri in &mut self.uvs {
+            for uv in tri.iter_mut() {
+                uv[0] += du;
+                uv[1] += dv;
+            }
+        }
+        self
+    }
+
     /// A mesma malha com todos os triângulos na aparência `id`.
     pub fn com_aparencia(mut self, id: IdAparencia) -> Self {
         self.aparencias = vec![id; self.triangulos.len()];

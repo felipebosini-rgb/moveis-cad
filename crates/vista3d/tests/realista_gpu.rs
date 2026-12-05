@@ -5,14 +5,22 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use modelo::{Id, Transformacao};
-use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
-use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada, memoria_estimada_com_texturas};
+use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste};
+use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
     Aparencia, CameraVista, CenaVista, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho,
     OpcoesRealista, OpcoesSol, OrigemDoSol, Projecao, QualidadeRealista, ReferenciaObjeto,
     Renderizador, VarianteMaquete,
 };
+
+/// As opções da cozinha com texturas pequenas: a geração em CPU de uma textura de 2048 é lenta em
+/// build de depuração, e estes testes não olham a textura (os de textura têm os próprios).
+fn opcoes_da_cozinha_rapida(hora: f64, qualidade: QualidadeRealista) -> OpcoesRealista {
+    let mut o = vista3d::exemplos::opcoes_da_cozinha(hora, qualidade);
+    o.qualidade.lado_textura = 128;
+    o
+}
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     let instancia =
@@ -351,7 +359,7 @@ fn a_mesma_cena_e_as_mesmas_opcoes_dao_os_mesmos_bytes() {
         QualidadeRealista::navegacao(),
         QualidadeRealista::imagem_final(),
     ] {
-        let opcoes = opcoes_da_cozinha(16.0, qualidade);
+        let opcoes = opcoes_da_cozinha_rapida(16.0, qualidade);
         let mut a = Renderizador::novo(&device, &queue);
         a.definir_cena(cena.clone(), camera.alvo);
         let primeira = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
@@ -366,7 +374,7 @@ fn a_mesma_cena_e_as_mesmas_opcoes_dao_os_mesmos_bytes() {
         let terceira = desenhar_realista(&mut b, &camera, &opcoes, 320, 180);
         assert!(primeira == terceira, "dois Renderizadores diferem");
         // Entre um quadro com o céu mudado e a volta à hora original, nada fica para trás.
-        let outra = opcoes_da_cozinha(9.0, qualidade);
+        let outra = opcoes_da_cozinha_rapida(9.0, qualidade);
         let diferente = desenhar_realista(&mut a, &camera, &outra, 320, 180);
         assert!(diferente != primeira);
         let de_volta = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
@@ -403,7 +411,7 @@ fn o_maquete_nao_muda_por_causa_do_realista() {
     let _ = desenhar_realista(
         &mut r,
         &camera,
-        &opcoes_da_cozinha(12.0, QualidadeRealista::navegacao()),
+        &opcoes_da_cozinha_rapida(12.0, QualidadeRealista::navegacao()),
         320,
         180,
     );
@@ -443,7 +451,11 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         &["realista ceu cubo", "realista ceu equirretangular"],
         &["realista tabela brdf"],
         &["realista materiais", "realista materiais vazios"],
-        &["realista dados por vertice"],
+        &[
+            "realista dados por vertice",
+            "realista indices opacos",
+            "realista indices vidro",
+        ],
         &[
             "realista globais",
             "realista globais espelho",
@@ -521,7 +533,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
     ] {
         let mut r = Renderizador::novo(&device, &queue);
         r.definir_cena(cena.clone(), camera.alvo);
-        let mut opcoes = opcoes_da_cozinha(15.0, qualidade);
+        let mut opcoes = opcoes_da_cozinha_rapida(15.0, qualidade);
         opcoes.ceu = ceu;
         // Com luzes (uma pontual e dois spots com sombra): a tabela, a grade, a lista e os mapas
         // de sombra dos spots entram na conta.
@@ -547,16 +559,20 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
         desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
         let _ = device.poll(wgpu_::PollType::wait_indefinitely());
         let rastreada = r.memoria_realista().expect("o Realista foi usado");
-        let estimada = memoria_estimada_com_texturas(
+        let estimada = vista3d::realista::memoria_estimada_completa(
             400,
             225,
             &opcoes,
-            triangulos,
-            cena.aparencias.len(),
-            vista3d::realista::texturas::camadas_necessarias(
-                &cena.texturas,
-                vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
-            ),
+            &vista3d::realista::ConteudoDaCena {
+                triangulos,
+                aparencias: cena.aparencias.len(),
+                texturas: vista3d::realista::texturas::camadas_necessarias(
+                    &cena.texturas,
+                    vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
+                ),
+                com_espelho: false,
+                triangulos_de_vidro: vista3d::realista::materiais::triangulos_de_vidro(&cena),
+            },
         );
         // Por baixo, o que o próprio renderizador soma dos descritores que criou.
         assert_eq!(rastreada, estimada);
@@ -645,7 +661,7 @@ fn sair_do_realista_solta_os_alvos_e_as_sombras() {
     let camera = camera_da_cozinha();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
-    let opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::imagem_final());
+    let opcoes = opcoes_da_cozinha_rapida(15.0, QualidadeRealista::imagem_final());
     let antes = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
     let usada = r.memoria_realista().expect("o Realista foi usado");
     assert!(usada.alvos > 0 && usada.sombra > 0);
@@ -732,7 +748,7 @@ fn o_hdr_embutido_ilumina_e_aparece_no_fundo() {
     let camera = camera_da_cozinha();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
-    let mut opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::navegacao());
+    let mut opcoes = opcoes_da_cozinha_rapida(15.0, QualidadeRealista::navegacao());
     opcoes.ceu = Ceu::HdrEmbutido;
     opcoes.sol.origem = OrigemDoSol::Manual {
         azimute_graus: 36.0,

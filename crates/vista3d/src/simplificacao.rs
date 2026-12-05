@@ -1669,6 +1669,19 @@ pub fn cena_precisa_de_niveis(cena: &CenaVista, config: &ConfigNiveis) -> bool {
     total > 0 && total >= config.triangulos_de_decoracao_para_gerar
 }
 
+/// Por que a geração de níveis de uma cena pode parar. Há dois tipos de motivo:
+///
+/// - **imediato** (outro projeto, a vista saiu do Realista): conferido a cada fatia de trabalho;
+/// - **cena velha** (a cena mudou e já há uma mais nova esperando): conferido só **entre objetos**,
+///   e o objeto em curso só é abandonado se `objeto_dispensado(chave)` disser que a cena nova não
+///   o tem mais. Editar uma chapa não joga fora o minuto de CPU gasto numa decoração que não
+///   mudou: ela termina, vai para o cache e a geração da cena nova a encontra pronta.
+pub struct Cancelamento<'a> {
+    pub imediato: &'a (dyn Fn() -> bool + Sync),
+    pub cena_velha: &'a (dyn Fn() -> bool + Sync),
+    pub objeto_dispensado: &'a (dyn Fn(u64) -> bool + Sync),
+}
+
 /// Os níveis de todos os objetos de uma cena (índice = posição em `cena.objetos`).
 #[derive(Clone, Debug, Default)]
 pub struct NiveisDaCena {
@@ -1707,7 +1720,9 @@ impl NiveisDaCena {
     /// entre as fatias de cada um ([`gerar_niveis_cancelavel`]): se ele devolver `true`, as threads
     /// param e o resultado é `None` (o que já foi feito fica no cache, para a próxima vez). Termina
     /// um objeto de uma fatia de cada vez, então a latência do cancelamento é de décimos de
-    /// segundo, não a do objeto inteiro (um de 2 milhões de triângulos leva ~70 s).
+    /// segundo para objetos de até ~160 mil triângulos; num de milhões, o preparo do simplificador
+    /// e das grades da medida não confere `parar` e a latência chega a alguns segundos (medido: até
+    /// ~4,5 s num objeto de 2 milhões; um desses leva ~60 s inteiro).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn gerar_em_paralelo_cancelavel(
         cena: &CenaVista,
@@ -1715,6 +1730,26 @@ impl NiveisDaCena {
         config: &ConfigNiveis,
         fios: usize,
         parar: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Self> {
+        let cancelamento = Cancelamento {
+            imediato: parar,
+            cena_velha: &|| false,
+            objeto_dispensado: &|_| false,
+        };
+        Self::gerar_em_paralelo_com(cena, cache, config, fios, &cancelamento)
+    }
+
+    /// Como [`gerar_em_paralelo_cancelavel`](Self::gerar_em_paralelo_cancelavel), com os dois
+    /// motivos de parada separados ([`Cancelamento`]): uma cena nova só interrompe o objeto em
+    /// curso se ele deixou de existir nela; do contrário o objeto termina (e vai para o cache) e a
+    /// geração para **entre** objetos.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gerar_em_paralelo_com(
+        cena: &CenaVista,
+        cache: &CacheDeNiveis,
+        config: &ConfigNiveis,
+        fios: usize,
+        cancelamento: &Cancelamento<'_>,
     ) -> Option<Self> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let n = cena.objetos.len();
@@ -1743,7 +1778,10 @@ impl NiveisDaCena {
             for _ in 0..fios {
                 escopo.spawn(|| {
                     loop {
-                        if abandonada.load(Ordering::Relaxed) || parar() {
+                        if abandonada.load(Ordering::Relaxed)
+                            || (cancelamento.imediato)()
+                            || (cancelamento.cena_velha)()
+                        {
                             abandonada.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -1754,7 +1792,11 @@ impl NiveisDaCena {
                         if cache.obter(chave).is_some() {
                             continue;
                         }
-                        let parada = || abandonada.load(Ordering::Relaxed) || parar();
+                        let parada = || {
+                            abandonada.load(Ordering::Relaxed)
+                                || (cancelamento.imediato)()
+                                || (cancelamento.objeto_dispensado)(chave)
+                        };
                         let Some(feitos) =
                             gerar_niveis_cancelavel(&cena.objetos[i].malha, config, &parada)
                         else {

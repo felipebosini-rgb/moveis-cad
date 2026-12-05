@@ -1,5 +1,6 @@
 use super::*;
 use crate::cena::MalhaMundo;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // --- geradores de malha -----------------------------------------------------------------------
 
@@ -992,6 +993,130 @@ fn a_geracao_da_cena_em_paralelo_cancelada_devolve_none_e_a_nao_cancelada_o_mesm
     let sequencial = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);
     assert_eq!(paralelo.chaves, sequencial.chaves);
     assert_eq!(paralelo.objetos_com_niveis(), 3);
+}
+
+// --- N1: cena nova só para entre objetos (ou se o objeto em curso saiu da cena) ---------------
+
+#[test]
+fn cena_nova_nao_joga_fora_o_objeto_em_curso_e_para_entre_objetos() {
+    let cena = cena_de_decoracoes(3, 90, 130);
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    // A cena mudou desde o começo e o objeto continua nela: o primeiro termina e vai para o
+    // cache; a geração para antes do segundo.
+    let cache = CacheDeNiveis::default();
+    let r = NiveisDaCena::gerar_em_paralelo_com(
+        &cena,
+        &cache,
+        &config,
+        1,
+        &Cancelamento {
+            imediato: &|| false,
+            cena_velha: &|| true,
+            objeto_dispensado: &|_| false,
+        },
+    );
+    // O primeiro conferido passa pela porta da frente (cena velha antes de começar): nada feito.
+    assert!(r.is_none());
+    assert_eq!(cache.len(), 0, "a cena velha já valia antes do 1º objeto");
+    // A cena muda no meio do 1º objeto (depois de 3 conferências do cancelamento imediato).
+    let n = AtomicUsize::new(0);
+    let cache = CacheDeNiveis::default();
+    let r = NiveisDaCena::gerar_em_paralelo_com(
+        &cena,
+        &cache,
+        &config,
+        1,
+        &Cancelamento {
+            imediato: &|| false,
+            cena_velha: &|| n.fetch_add(1, Ordering::SeqCst) >= 1,
+            objeto_dispensado: &|_| false,
+        },
+    );
+    assert!(r.is_none(), "para antes do 2º objeto");
+    assert_eq!(
+        cache.len(),
+        1,
+        "o objeto em curso terminou e ficou no cache"
+    );
+}
+
+#[test]
+fn cena_nova_sem_o_objeto_em_curso_abandona_o_objeto_na_proxima_fatia() {
+    let cena = cena_de_decoracoes(3, 90, 130);
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let cache = CacheDeNiveis::default();
+    let conferidas = AtomicUsize::new(0);
+    let r = NiveisDaCena::gerar_em_paralelo_com(
+        &cena,
+        &cache,
+        &config,
+        1,
+        &Cancelamento {
+            imediato: &|| false,
+            cena_velha: &|| true,
+            objeto_dispensado: &|_| {
+                conferidas.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        },
+    );
+    // `cena_velha` já é verdadeiro na entrada do 1º objeto: nem começa. Para o objeto ser
+    // abandonado no meio, a cena só muda depois que ele começou.
+    assert!(r.is_none());
+    assert_eq!(conferidas.load(Ordering::SeqCst), 0);
+    let mudou = AtomicBool::new(false);
+    let r = NiveisDaCena::gerar_em_paralelo_com(
+        &cena,
+        &cache,
+        &config,
+        1,
+        &Cancelamento {
+            imediato: &|| false,
+            cena_velha: &|| mudou.load(Ordering::SeqCst),
+            objeto_dispensado: &|_| {
+                // A cena muda quando o objeto já está em curso; ele não existe mais na nova.
+                mudou.store(true, Ordering::SeqCst);
+                conferidas.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        },
+    );
+    assert!(r.is_none());
+    assert_eq!(conferidas.load(Ordering::SeqCst), 1);
+    assert!(cache.is_empty(), "o objeto que saiu da cena não é guardado");
+}
+
+#[test]
+fn o_cancelamento_imediato_continua_valendo_no_meio_do_objeto() {
+    let cena = cena_de_decoracoes(2, 90, 130);
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let cache = CacheDeNiveis::default();
+    let n = AtomicUsize::new(0);
+    let r = NiveisDaCena::gerar_em_paralelo_com(
+        &cena,
+        &cache,
+        &config,
+        1,
+        &Cancelamento {
+            imediato: &|| n.fetch_add(1, Ordering::SeqCst) >= 3,
+            cena_velha: &|| false,
+            objeto_dispensado: &|_| false,
+        },
+    );
+    assert!(r.is_none());
+    assert!(cache.is_empty());
 }
 
 fn niveis_de_teste(triangulos: usize) -> Arc<NiveisDaMalha> {

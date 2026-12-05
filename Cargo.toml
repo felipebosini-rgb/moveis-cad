@@ -3,6 +3,7 @@ members = [
     "crates/modelo",
     "crates/chapas",
     "crates/fabricacao",
+    "crates/quantitativos",
     "crates/importador",
     "crates/arquivo",
     "crates/vista3d",
@@ -25,6 +26,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
 chapas = { path = "crates/chapas" }
 fabricacao = { path = "crates/fabricacao" }
+quantitativos = { path = "crates/quantitativos" }
 importador = { path = "crates/importador" }
 vista3d = { path = "crates/vista3d" }
 editor = { path = "crates/editor" }

@@ -2,7 +2,8 @@
 //! da cota ligada. O desfazer pelo `modelo` está em `edicao_desfazer.rs`.
 //!
 //! O que depende da cota ligada (apagar a linha e a cota ligada a ela ser solta e avisada, o
-//! DIMASSOC, a cota que acompanha a ponta da linha) é da parte C e está no rastreio.
+//! DIMASSOC, a cota que acompanha a ponta da linha) foi para a etapa 3C: `cota_ligada_apagar.rs`,
+//! `cota_ligada_mover.rs` e `cota_ligada_dimassoc.rs`.
 
 mod comum;
 
@@ -310,7 +311,7 @@ fn apagar_varias_tira_so_as_selecionadas_e_os_blocos_das_cotas() {
 
 /// Teste.edicao.pas: `ApagarComDesfazer` (a parte do documento). A linha sai e a cota que era ligada
 /// a ela fica (sem ligação para uma entidade que não existe); a cota apagada leva o bloco `*D`.
-/// Avisar quantas cotas ficaram ligadas é da parte C ([`cotas_ligadas_a`]).
+/// O aviso de quantas cotas perderam a ligação está em `cota_ligada_apagar.rs`.
 // Pascal: TTesteEdicao.ApagarComDesfazer (parte do documento)
 #[test]
 fn apagar_linha_e_apagar_cota_do_cad16() {

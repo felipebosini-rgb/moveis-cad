@@ -10,29 +10,25 @@
 //! - A cota (e a chamada) que ficava ligada a uma entidade apagada perde a ligação: a validação do
 //!   projeto não aceita ligação para entidade que não existe. A cota **não** é apagada junto.
 //!
-//! # Parte C
+//! # Cotas ligadas (etapa 3C)
 //!
-//! O que falta é da cota ligada: achar as cotas ligadas (pela ligação do DIMASSOC ou, num documento
-//! sem DIMASSOC, pela posição) para contar e avisar quantas ficaram no desenho; ver
-//! [`super::cotas_ligadas_a`]. As ligações em si já são soltas aqui.
+//! - A cota ligada pelo `DIMASSOC` (qualquer ponta, de qualquer tipo) perde a ligação com a
+//!   entidade apagada; o desfazer devolve a ligação junto com a entidade (o passo é um só).
+//! - Num documento sem associação, as cotas de linear e alinhada que acompanhavam a entidade pela
+//!   posição (regra do original, ver [`super::cotas_ligadas_a`]) também são contadas: não guardam
+//!   ligação nenhuma, mas ficam no desenho sem a entidade.
+//! - O aviso diz quantas cotas ficaram sem a ligação: "N cota(s) perderam a ligação ...". A cota
+//!   nunca é apagada junto, e `Documento2D.tem_associacao` não muda.
 
 use std::collections::HashSet;
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, LigacaoCota};
 
 use super::alcas::entidade_editavel;
+use super::ligacao::{cotas_ligadas_a_todas, lista_tem_ligacao};
 use super::{Recusa, ResultadoEdicao};
 use crate::indice::{IndiceEntidades, UsoDeBlocos, nome_de_bloco_de_cota};
 use crate::selecao::Selecao;
-
-/// As cotas ligadas às entidades `alvos` (pela ligação do DIMASSOC ou, num documento sem DIMASSOC,
-/// pela regra por posição).
-///
-/// **PARTE C da etapa 3: hoje devolve vazio.** É o ponto de extensão: [`apagar_entidades`] usa o
-/// resultado para avisar quantas cotas ficaram no desenho sem a entidade.
-fn ligadas_do_apagar(_documento: &Documento2D, _alvos: &[Id<Entidade2D>]) -> Vec<Id<Entidade2D>> {
-    Vec::new()
-}
 
 /// Apaga as entidades selecionadas (que estão no modelo ou numa folha). Quem chama esvazia a seleção
 /// depois (`Selecao::limpar`).
@@ -77,8 +73,19 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         })
         .collect();
 
-    // PARTE C: as cotas ligadas (para o aviso); as ligações em si são soltas logo abaixo.
-    let ligadas = ligadas_do_apagar(documento, &apagar);
+    // As cotas que acompanhavam as apagadas **só pela posição** (lista sem nenhuma ligação e
+    // documento sem DIMASSOC): contadas aqui, antes de a geometria mudar. As que têm ligação
+    // guardada são contadas ao soltar (abaixo); as duas contas são de listas diferentes.
+    let mut pela_posicao: HashSet<Id<Entidade2D>> = HashSet::new();
+    for lista in documento.listas() {
+        if !documento.tem_associacao && !lista_tem_ligacao(lista) {
+            for (_, cota) in cotas_ligadas_a_todas(lista, &apagar, false) {
+                if !conjunto.contains(&cota) {
+                    pela_posicao.insert(cota);
+                }
+            }
+        }
+    }
 
     let mut alteradas: Vec<Id<Entidade2D>> = Vec::new();
     let mut cotas_soltas = 0usize;
@@ -142,8 +149,11 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
             "{janelas} janela(s) da folha não se apagam nesta versão."
         ));
     }
-    if cotas_soltas > 0 || !ligadas.is_empty() {
-        r.avisar("Cotas ligadas às entidades apagadas não se apagam junto.");
+    let perderam = cotas_soltas + pela_posicao.len();
+    if perderam > 0 {
+        r.avisar(format!(
+            "{perderam} cota(s) perderam a ligação; ficam no desenho (não se apagam junto)."
+        ));
     }
     r
 }

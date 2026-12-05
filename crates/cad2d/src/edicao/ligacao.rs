@@ -294,8 +294,7 @@ pub fn ligacao_da_posicao(lista: &[Entidade2D], cota: &Cota, ponta: usize) -> Op
 /// têm uma origem em cima de um ponto dela e que a regra de pertença deixa seguir. Na ordem da
 /// lista. `CotasLigadas` do original.
 ///
-/// As cotas de raio, diâmetro, angular e ordenada não entram (o programa não as redesenha); quem
-/// precisa contá-las usa [`cotas_presas_a`].
+/// As cotas de raio, diâmetro, angular e ordenada não entram (o programa não as redesenha).
 pub fn cotas_ligadas_a(
     lista: &[Entidade2D],
     entidade: &Entidade2D,

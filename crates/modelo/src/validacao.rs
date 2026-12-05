@@ -6,7 +6,8 @@
 //! geradas únicas e só em móvel com receita, usinagem de ferragem só nas chapas que a
 //! ferragem une, usinagem extra só manual, regras de furação e padrão construtivo coerentes
 //! (passos e diâmetros positivos, tabelas de quantidade não vazias, em ordem e com a última
-//! faixa aberta), recursos sem conteúdo repetido. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
+//! faixa aberta), recursos sem conteúdo repetido, contornos de cômodo, piso e forro que são polígonos simples e forro que
+//! não passa do pé-direito. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
 //! furo que sai da peça, ferragem sem as duas chapas, ajuste órfão...) fica para as
 //! verificações do pacote `chapas`, que avisam sem impedir a edição.
 //!
@@ -16,17 +17,20 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
+use crate::apresentacao::Desenho2D;
 use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
+use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
 use crate::erro::{Erro, TipoEsperado};
-use crate::geometria::Transformacao;
+use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
+use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
 use crate::padrao::{Fundo, PadraoConstrutivo};
-use crate::projeto::{Dados, VERSAO_FORMATO};
+use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
     Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
 };
@@ -42,9 +46,13 @@ pub(crate) fn validar(d: &Dados) -> R {
         });
     }
     let v = Validador { d };
+    v.niveis()?;
     v.ambientes()?;
     v.paredes()?;
     v.aberturas()?;
+    v.comodos()?;
+    v.pisos()?;
+    v.forros()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -153,6 +161,61 @@ fn obra(objeto: IdQualquer, campo: &str, valor: f64) -> R {
     }
 }
 
+/// Medida de obra (`f64`, mm): finita e maior que zero.
+fn obra_positiva(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    finito(objeto, campo, valor)?;
+    if valor > 0.0 {
+        Ok(())
+    } else {
+        Err(Erro::NumeroNaoPositivo {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    }
+}
+
+/// Contorno de polígono fechado simples (ver [`poligono_simples`]).
+fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
+    let campo_proprio = campo.to_owned();
+    poligono_simples(pontos).map_err(|defeito| match defeito {
+        DefeitoPoligono::PoucosPontos { quantidade } => Erro::ContornoComPoucosPontos {
+            objeto,
+            campo: campo_proprio,
+            quantidade,
+        },
+        DefeitoPoligono::PontosDemais { quantidade } => Erro::ContornoComPontosDemais {
+            objeto,
+            campo: campo_proprio,
+            quantidade,
+        },
+        DefeitoPoligono::PontoNaoFinito { ponto } => Erro::NumeroInvalido {
+            objeto,
+            campo: format!("{campo}[{ponto}]"),
+        },
+        DefeitoPoligono::CoordenadaGrande { ponto } => Erro::CoordenadaForaDoLimite {
+            objeto,
+            campo: format!("{campo}[{ponto}]"),
+        },
+        DefeitoPoligono::ArestaZero { aresta } => Erro::ContornoComArestaZero {
+            objeto,
+            campo: campo_proprio,
+            aresta,
+            fecha_sobre_o_primeiro: aresta + 1 == pontos.len(),
+        },
+        DefeitoPoligono::ArestasSeTocam { a, b } => Erro::ContornoComArestasQueSeTocam {
+            objeto,
+            campo: campo_proprio,
+            a,
+            b,
+        },
+        DefeitoPoligono::SemArea => Erro::ContornoSemArea {
+            objeto,
+            campo: campo_proprio,
+        },
+    })
+}
+
 /// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
 fn positiva(objeto: IdQualquer, campo: &str, valor: Medida) -> R {
     if valor > Medida::ZERO {
@@ -179,6 +242,42 @@ fn finitos(objeto: IdQualquer, campo: &str, valores: &[f64]) -> R {
             campo: campo.to_owned(),
         })
     }
+}
+
+/// As partes ocultas de um objeto de malha e as impressões delas: com teto de tamanho (um
+/// arquivo hostil não pode encher a lista) e sem repetição (cada parte aparece uma vez).
+fn partes_ocultas(o: IdQualquer, m: &ObjetoMalha) -> R {
+    let tamanho = |campo: &str, n: usize| {
+        if n > MAX_PARTES_OCULTAS {
+            return Err(Erro::ListaGrandeDemais {
+                objeto: o,
+                campo: campo.to_owned(),
+                maximo: MAX_PARTES_OCULTAS,
+            });
+        }
+        Ok(())
+    };
+    tamanho("partes_ocultas", m.partes_ocultas.len())?;
+    tamanho("impressoes_das_partes", m.impressoes_das_partes.len())?;
+    let mut vistas = HashSet::with_capacity(m.partes_ocultas.len());
+    for p in &m.partes_ocultas {
+        if !vistas.insert(*p) {
+            return Err(Erro::ElementoRepetido {
+                objeto: o,
+                campo: "partes_ocultas".to_owned(),
+            });
+        }
+    }
+    let mut vistas = HashSet::with_capacity(m.impressoes_das_partes.len());
+    for i in &m.impressoes_das_partes {
+        if !vistas.insert(i.parte) {
+            return Err(Erro::ElementoRepetido {
+                objeto: o,
+                campo: "impressoes_das_partes".to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn transformacao(objeto: IdQualquer, campo: &str, t: &Transformacao) -> R {
@@ -431,6 +530,17 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
         l.largura_maxima_porta,
     )?;
     opcional_nao_negativa(o, &c("limites.medida_minima_peca"), l.medida_minima_peca)?;
+    positiva(
+        o,
+        &c("limites.espessura_minima_chapa"),
+        l.espessura_minima_chapa,
+    )?;
+    if l.espessura_maxima_chapa < l.espessura_minima_chapa {
+        return Err(Erro::MaximoMenorQueMinimo {
+            objeto: o,
+            campo: c("limites.espessura_maxima_chapa"),
+        });
+    }
     nao_negativa(
         o,
         &c("puxador.distancia_da_borda"),
@@ -472,10 +582,86 @@ fn tamanho(objeto: IdQualquer, campo: &str, t: &Tamanho) -> R {
 }
 
 impl Validador<'_> {
+    fn niveis(&self) -> R {
+        for (id, n) in self.d.niveis.iter() {
+            let o = IdQualquer::de(id);
+            finito(o, "elevacao", n.elevacao)?;
+            obra_positiva(o, "pe_direito", n.pe_direito)?;
+            referencias(self.d, o, "etiquetas", &n.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn comodos(&self) -> R {
+        let d = self.d;
+        for (id, c) in d.comodos.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", c.nivel)?;
+            if let Some(ambiente) = c.ambiente {
+                referencia(d, o, "ambiente", ambiente)?;
+            }
+            contorno(o, "contorno", &c.contorno)?;
+            if let Some(pe) = c.pe_direito {
+                obra_positiva(o, "pe_direito", pe)?;
+            }
+            referencias(d, o, "etiquetas", &c.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn pisos(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.pisos.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "comodo", p.comodo)?;
+            if let Some(m) = p.material {
+                referencia(d, o, "material", m)?;
+            }
+            obra(o, "espessura", p.espessura)?;
+            if let Some(pontos) = &p.contorno {
+                contorno(o, "contorno", pontos)?;
+            }
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn forros(&self) -> R {
+        let d = self.d;
+        for (id, f) in d.forros.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "comodo", f.comodo)?;
+            if let Some(m) = f.material {
+                referencia(d, o, "material", m)?;
+            }
+            obra_positiva(o, "altura", f.altura)?;
+            obra(o, "espessura", f.espessura)?;
+            if let Some(pontos) = &f.contorno {
+                contorno(o, "contorno", pontos)?;
+            }
+            referencias(d, o, "etiquetas", &f.etiquetas)?;
+            // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).
+            if let Some(pe_direito) = VistaProjeto::de(d).pe_direito_efetivo(f.comodo)
+                && f.altura + f.espessura > pe_direito
+            {
+                return Err(Erro::ForroAcimaDoPeDireito {
+                    objeto: o,
+                    altura: f.altura,
+                    espessura: f.espessura,
+                    pe_direito,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn ambientes(&self) -> R {
         for (id, a) in self.d.ambientes.iter() {
             let o = IdQualquer::de(id);
             obra(o, "pe_direito", a.pe_direito)?;
+            if let Some(nivel) = a.nivel {
+                referencia(self.d, o, "nivel", nivel)?;
+            }
             referencias(self.d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())
@@ -511,8 +697,28 @@ impl Validador<'_> {
 
     fn moveis(&self) -> R {
         let d = self.d;
+        let proximo = d.meta.proximo_numero_movel;
+        if proximo == 0 {
+            return Err(Erro::ContadorDeMoveisZerado);
+        }
+        let mut numeros: HashSet<u32> = HashSet::new();
         for (id, m) in d.moveis.iter() {
             let o = IdQualquer::de(id);
+            if m.numero != 0 {
+                if m.numero >= proximo {
+                    return Err(Erro::NumeroDeMovelForaDoContador {
+                        movel: id,
+                        numero: m.numero,
+                        proximo,
+                    });
+                }
+                if !numeros.insert(m.numero) {
+                    return Err(Erro::NumeroDeMovelRepetido {
+                        movel: id,
+                        numero: m.numero,
+                    });
+                }
+            }
             referencia(d, o, "ambiente", m.ambiente)?;
             transformacao(o, "posicao", &m.posicao)?;
             if let Some(parede) = m.encostado_em {
@@ -797,6 +1003,23 @@ impl Validador<'_> {
             referencia(d, o, "ambiente", m.ambiente)?;
             referencia(d, o, "recurso", m.recurso)?;
             transformacao(o, "posicao", &m.posicao)?;
+            if let Some(u) = m.mm_por_unidade {
+                if !u.is_finite() {
+                    return Err(Erro::NumeroInvalido {
+                        objeto: o,
+                        campo: "mm_por_unidade".to_owned(),
+                    });
+                }
+                if !(MM_POR_UNIDADE_MINIMO..=MM_POR_UNIDADE_MAXIMO).contains(&u) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "mm_por_unidade".to_owned(),
+                        minimo: MM_POR_UNIDADE_MINIMO,
+                        maximo: MM_POR_UNIDADE_MAXIMO,
+                    });
+                }
+            }
+            partes_ocultas(o, m)?;
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;
@@ -841,6 +1064,11 @@ impl Validador<'_> {
 
     fn itens_ferragem(&self) -> R {
         for (id, item) in self.d.itens_ferragem.iter() {
+            if item.pecas_por_unidade == 0 {
+                return Err(Erro::PecasPorUnidadeZero {
+                    objeto: IdQualquer::de(id),
+                });
+            }
             regra(IdQualquer::de(id), &item.regra)?;
         }
         Ok(())
@@ -865,6 +1093,7 @@ impl Validador<'_> {
             if let crate::apresentacao::DonoDesenho::Ambiente { ambiente } = desenho.dono {
                 referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
             }
+            documento_2d(id, &desenho.documento)?;
         }
         Ok(())
     }
@@ -905,6 +1134,68 @@ impl Validador<'_> {
         }
         Ok(())
     }
+}
+
+/// Integridade do documento de um desenho 2D: números finitos (senão o JSON não volta),
+/// identificadores de entidade únicos no desenho todo, e as referências por identificador (a
+/// ponta de uma cota ligada, o contorno que recorta uma janela) apontando para uma entidade
+/// da mesma lista (modelo ou a mesma folha), que é o que o DXF permite.
+fn documento_2d(id: Id<Desenho2D>, doc: &Documento2D) -> R {
+    if let Some(caminho) = doc.primeiro_numero_invalido() {
+        return Err(Erro::NumeroInvalido {
+            objeto: IdQualquer::de(id),
+            campo: format!("documento.{caminho}"),
+        });
+    }
+    let mut vistos: HashSet<Id<Entidade2D>> = HashSet::new();
+    for lista in doc.listas() {
+        for e in lista {
+            if !vistos.insert(e.id) {
+                return Err(Erro::EntidadeRepetida {
+                    desenho: id,
+                    entidade: e.id,
+                });
+            }
+        }
+    }
+    let confere = |lista: &[Entidade2D], onde: String| -> R {
+        let na_lista: HashSet<Id<Entidade2D>> = lista.iter().map(|e| e.id).collect();
+        for (i, e) in lista.iter().enumerate() {
+            let invalida = |campo: String, entidade| Erro::ReferenciaDeDesenhoInvalida {
+                desenho: id,
+                campo,
+                entidade,
+            };
+            match &e.forma {
+                Forma2D::Cota(c) => {
+                    for (k, l) in c.ligacoes.iter().enumerate() {
+                        if let Some(alvo) = l.entidade
+                            && !na_lista.contains(&alvo)
+                        {
+                            return Err(invalida(
+                                format!("documento.{onde}[{i}].ligacoes[{k}].entidade"),
+                                alvo,
+                            ));
+                        }
+                    }
+                }
+                Forma2D::Janela(j) => {
+                    if let Some(alvo) = j.contorno
+                        && !na_lista.contains(&alvo)
+                    {
+                        return Err(invalida(format!("documento.{onde}[{i}].contorno"), alvo));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    confere(&doc.modelo, "modelo".to_owned())?;
+    for (f, folha) in doc.folhas.iter().enumerate() {
+        confere(&folha.entidades, format!("folhas[{f}].entidades"))?;
+    }
+    Ok(())
 }
 
 /// Chapa ou ferragem com chave (gerada pela receita) só em móvel que tem receita.

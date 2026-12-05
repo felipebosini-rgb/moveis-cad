@@ -32,6 +32,10 @@ pub struct Material {
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum TipoMaterial {
     /// Chapa: espessura e tamanho da chapa inteira; refilo perdido em cada borda.
+    ///
+    /// **O veio da chapa corre ao longo do `comprimento`** (a convenção do `CH001` e do plano de
+    /// corte): cadastre a chapa do fornecedor com o lado do veio em `comprimento`. Chapa com veio
+    /// e `comprimento < largura` provoca o aviso `FB015` (medidas provavelmente trocadas).
     Chapa {
         espessura: Medida,
         comprimento: Medida,
@@ -78,10 +82,68 @@ pub struct ItemFerragem {
     pub tipo: String,
     /// Unidade de compra (por exemplo "un", "par").
     pub unidade: String,
+    /// Quantas ferragens aplicadas (uma por lado, por furo...) formam **um kit indivisível**
+    /// vendido junto: 2 para a corrediça comprada em "par" com uma aplicada por lado da gaveta;
+    /// 1 (o padrão) quando se compra uma a uma.
+    ///
+    /// **Não é para pacote ou caixa de venda** (por exemplo "cavilha, pacote de 100"): isso é
+    /// preço por unidade e embalagem, assunto do orçamento no Marcenaria App, que cadastra a
+    /// cavilha a preço unitário. Por isso a lista de compras arredonda **por ambiente**,
+    /// `ceil(aplicadas / pecas_por_unidade)`: um kit não se divide entre ambientes, e cada
+    /// ambiente leva os seus pares inteiros.
+    ///
+    /// Ausente no JSON vale 1, e 1 não é gravado (arquivos antigos abrem iguais). A validação
+    /// do modelo recusa zero ([`Erro::PecasPorUnidadeZero`](crate::Erro::PecasPorUnidadeZero)).
+    #[serde(
+        default = "um_por_unidade",
+        skip_serializing_if = "ItemFerragem::e_um_por_unidade"
+    )]
+    pub pecas_por_unidade: u32,
     /// Códigos do item em sistemas externos, por nome do sistema. Ver
     /// [`Meta::codigos_externos`](crate::Meta::codigos_externos).
     pub codigos_externos: BTreeMap<String, String>,
     pub regra: RegraFuracao,
+    /// Quando e por quem a regra de furação foi conferida com a ficha técnica do fabricante.
+    /// `None` = não conferida: a exportação de usinagem (DXF, furação na etiqueta) é bloqueada
+    /// pela verificação `FB009` do pacote `fabricacao`. **Mudar qualquer medida da regra apaga
+    /// a conferência** (ver [`ItemFerragem::sem_conferencia_se_regra_mudou`]; a transação faz
+    /// isso sozinha). Ausente no JSON vale `None`, e `None` não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conferido_em: Option<Conferencia>,
+}
+
+/// Conferência da regra de furação de um item de ferragem com a ficha técnica.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Conferencia {
+    /// Data da conferência, no formato `AAAA-MM-DD`.
+    pub data: String,
+    /// Quem conferiu (nome livre).
+    pub por: String,
+}
+
+fn um_por_unidade() -> u32 {
+    1
+}
+
+impl ItemFerragem {
+    fn e_um_por_unidade(n: &u32) -> bool {
+        *n == 1
+    }
+
+    /// Apaga a conferência se a regra de furação é diferente da de `anterior` e a conferência
+    /// não foi renovada (continua igual à de `anterior`): quem muda uma medida precisa
+    /// conferir de novo. Devolve se apagou. Conferência nova, posta junto com a regra
+    /// nova, é respeitada. A transação chama esta função para todo item alterado.
+    pub fn sem_conferencia_se_regra_mudou(&mut self, anterior: &ItemFerragem) -> bool {
+        if self.conferido_em.is_some()
+            && self.conferido_em == anterior.conferido_em
+            && self.regra != anterior.regra
+        {
+            self.conferido_em = None;
+            return true;
+        }
+        false
+    }
 }
 
 /// Uma faixa de uma tabela de quantidade: até `ate` (inclusive), `quantidade`; `ate = None`

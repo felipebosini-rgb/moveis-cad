@@ -131,6 +131,13 @@ fn recurso_novo_vai_para_o_arquivo_e_o_mesmo_conteudo_e_um_so() {
             .iter()
             .any(|n| n.starts_with("recursos/"))
     );
+    // O recurso que nenhuma linha citava foi solto ao salvar: quem o quer de novo o entrega
+    // outra vez (o mesmo conteúdo dá o mesmo recurso).
+    assert!(doc.recursos().is_empty());
+    let de_novo = doc
+        .adicionar_recurso(b"test".to_vec(), "png", "um.png")
+        .unwrap();
+    assert_eq!(de_novo, a);
     // Com a linha: vai, uma vez só.
     assert_eq!(procurar_recurso(&p, &a.hash), None);
     let registro = inserir_recurso(&mut p, a.clone());
@@ -504,7 +511,7 @@ fn descartar_leva_a_pasta_de_recursos_junto() {
 }
 
 #[test]
-fn recurso_solto_continua_protegido_depois_de_salvar_e_some_ao_fechar() {
+fn recurso_que_o_projeto_nao_cita_e_solto_ao_salvar_da_memoria_e_da_pasta() {
     let pasta = PastaTemp::nova("recurso-solto");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("obra.axarq");
@@ -514,17 +521,196 @@ fn recurso_solto_continua_protegido_depois_de_salvar_e_some_ao_fechar() {
         .adicionar_recurso(b"test".to_vec(), "png", "solto.png")
         .unwrap();
     let pasta_rec = pasta.caminho("obra.axarq.recuperacao.recursos");
+    // Antes de salvar, o recurso está na memória e protegido na pasta da recuperação.
     assert!(pasta_rec.join(nome_do_recurso(&r)).exists());
-    // Nenhuma linha cita o recurso: a gravação não o leva, e a pasta o mantém.
+    assert!(a.documento.recursos().contains_key(&nome_do_recurso(&r)));
+    // Nenhuma linha cita o recurso: a gravação não o leva, e agora também o solta.
     a.documento.salvar(&a.projeto).unwrap();
     assert!(
         !nomes_no_zip(&caminho)
             .iter()
             .any(|n| n.starts_with("recursos/"))
     );
-    assert!(pasta_rec.join(nome_do_recurso(&r)).exists());
+    assert!(a.documento.recursos().is_empty());
+    assert!(!pasta_rec.join(nome_do_recurso(&r)).exists());
     // Fechar sem alteração não deixa pasta para trás.
     a.documento.fechar().unwrap();
     assert!(!pasta_rec.exists(), "{:?}", pasta.listar());
     assert_eq!(pasta.listar(), ["obra.axarq", "obra.axarq.bak"]);
+}
+
+#[test]
+fn soltar_ao_salvar_libera_o_total_e_o_recurso_volta_ao_ser_entregue_de_novo() {
+    // Importar, desfazer, salvar: o total é liberado; refazer, entregar de novo e salvar: o
+    // recurso entra no arquivo e abre.
+    let pasta = PastaTemp::nova("recurso-liberar");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut cfg = cfg_zip(&relogio);
+    cfg.limites.max_total = 64 * 1024;
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg);
+    let mut p = a.projeto.clone();
+
+    // Importa (40 KiB), desfaz (a linha sai da tabela; o documento ainda tem os bytes).
+    let bytes = vec![7u8; 40 * 1024];
+    let r = a
+        .documento
+        .adicionar_recurso(bytes.clone(), "png", "grande.png")
+        .unwrap();
+    let (_, inserir) = p
+        .transacao("importar", |tx| {
+            tx.inserir(r.clone());
+            Ok(())
+        })
+        .unwrap();
+    a.documento.registrar(&inserir).unwrap();
+    let desfazer = p.aplicar(&inserir.inverso()).unwrap();
+    a.documento.registrar(&desfazer).unwrap();
+    // Os bytes do desfeito ainda contam: outro de 40 KiB não cabe em 64 KiB.
+    let outro = vec![9u8; 40 * 1024];
+    assert!(matches!(
+        a.documento
+            .adicionar_recurso(outro.clone(), "png", "outro.png"),
+        Err(Erro::RecursoPassaDoTotal { .. })
+    ));
+    assert_eq!(a.documento.recursos().len(), 1);
+
+    // Salvar solta o que o projeto não cita: o total é liberado.
+    a.documento.salvar(&p).unwrap();
+    assert!(a.documento.recursos().is_empty());
+    let pasta_rec = pasta.caminho("obra.axarq.recuperacao.recursos");
+    assert!(!pasta_rec.join(nome_do_recurso(&r)).exists());
+    let r2 = a
+        .documento
+        .adicionar_recurso(outro, "png", "outro.png")
+        .expect("depois de salvar o total está livre");
+    assert_ne!(nome_do_recurso(&r), nome_do_recurso(&r2));
+    // O outro foi só uma prova de espaço: não entra em linha nenhuma e sai no próximo salvar.
+    a.documento.salvar(&p).unwrap();
+    assert!(a.documento.recursos().is_empty());
+
+    // Refazer depois de salvar: a linha volta à tabela, o programa entrega os bytes de novo
+    // (o mesmo conteúdo dá o mesmo recurso), registra e salva.
+    let refeito = p.aplicar(&inserir).unwrap();
+    let r3 = a
+        .documento
+        .adicionar_recurso(bytes, "png", "grande.png")
+        .unwrap();
+    assert_eq!(r3.hash, r.hash);
+    a.documento.registrar(&refeito).unwrap();
+    a.documento.salvar(&p).unwrap();
+    assert!(
+        nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n == &format!("recursos/{}", nome_do_recurso(&r))),
+        "{:?}",
+        nomes_no_zip(&caminho)
+    );
+    a.documento.fechar().unwrap();
+    let reaberto = abrir(&caminho, &relogio);
+    assert!(
+        reaberto
+            .documento
+            .recursos()
+            .contains_key(&nome_do_recurso(&r))
+    );
+    assert_eq!(reaberto.projeto.recursos().len(), 1);
+}
+
+#[test]
+fn salvar_como_tambem_solta_os_recursos_que_o_projeto_nao_cita() {
+    let pasta = PastaTemp::nova("recurso-solto-como");
+    let relogio = RelogioFalso::novo();
+    let mut a = criar_e_abrir(
+        &pasta.caminho("obra.axarq"),
+        &Projeto::novo("Obra"),
+        cfg_zip(&relogio),
+    );
+    let r = a
+        .documento
+        .adicionar_recurso(b"test".to_vec(), "png", "solto.png")
+        .unwrap();
+    let destino = pasta.caminho("outra.axarq");
+    a.documento.salvar_como(&destino, &a.projeto).unwrap();
+    assert!(a.documento.recursos().is_empty());
+    assert!(
+        !pasta
+            .caminho("outra.axarq.recuperacao.recursos")
+            .join(nome_do_recurso(&r))
+            .exists()
+    );
+    a.documento.fechar().unwrap();
+}
+
+/// Contrato de `adicionar_recurso` (R5): um recurso adicionado e ainda não citado é solto por
+/// qualquer gravação. Se a linha que o cita só entra depois, o arquivo sai sem o recurso e sem
+/// aviso na gravação; ao reabrir, vem `RecursosAusentes`. O comportamento é este, documentado:
+/// o chamador registra a transação que cita o recurso ANTES de salvar.
+#[test]
+fn contrato_salvar_entre_adicionar_e_citar_solta_o_recurso() {
+    let pasta = PastaTemp::nova("contrato-solto");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r = a
+        .documento
+        .adicionar_recurso(b"conteudo".to_vec(), "png", "textura.png")
+        .unwrap();
+    // Um salvar antes de a linha existir: o recurso ainda não é citado e é solto.
+    assert!(a.documento.recursos().contains_key(&nome_do_recurso(&r)));
+    a.documento.salvar(&p).unwrap();
+    assert!(
+        !a.documento.recursos().contains_key(&nome_do_recurso(&r)),
+        "o recurso não citado foi solto da memória"
+    );
+    // A linha entra agora: registrar não reclama (não confere o recurso na memória) ...
+    let registro = inserir_recurso(&mut p, r.clone());
+    a.documento.registrar(&registro).unwrap();
+    assert!(a.documento.tomar_avisos().is_empty());
+    // ... e a gravação seguinte grava o projeto citando um recurso que o arquivo não tem.
+    let avisos = a.documento.salvar(&p).unwrap();
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(
+        !nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.ends_with(&format!("{}.png", r.hash))),
+        "o recurso não foi para o arquivo"
+    );
+    a.documento.fechar().unwrap();
+    let reaberto = abrir(&caminho, &relogio);
+    assert!(
+        reaberto
+            .avisos
+            .iter()
+            .any(|a| matches!(a, Aviso::RecursosAusentes { .. })),
+        "ao reabrir, o recurso ausente é acusado: {:?}",
+        reaberto.avisos
+    );
+}
+
+/// O uso certo do contrato: citar (registrar) primeiro, salvar depois. O recurso vai para o
+/// arquivo e a reabertura não tem aviso.
+#[test]
+fn contrato_citar_e_registrar_antes_de_salvar_leva_o_recurso_ao_arquivo() {
+    let pasta = PastaTemp::nova("contrato-certo");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    let mut a = criar_e_abrir(&caminho, &Projeto::novo("Obra"), cfg_zip(&relogio));
+    let mut p = a.projeto.clone();
+    let r = a
+        .documento
+        .adicionar_recurso(b"conteudo".to_vec(), "png", "textura.png")
+        .unwrap();
+    let registro = inserir_recurso(&mut p, r.clone());
+    a.documento.registrar(&registro).unwrap();
+    a.documento.salvar(&p).unwrap();
+    assert!(
+        nomes_no_zip(&caminho)
+            .iter()
+            .any(|n| n.ends_with(&format!("{}.png", r.hash)))
+    );
+    a.documento.fechar().unwrap();
+    let reaberto = abrir(&caminho, &relogio);
+    assert!(reaberto.avisos.is_empty(), "{:?}", reaberto.avisos);
 }

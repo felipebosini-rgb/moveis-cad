@@ -1,5 +1,6 @@
-//! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira:
-//! a lista real hoje é vazia.
+//! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira
+//! (1000, 1001 e 1002, bem acima das reais, para não colidir com as conversões reais 1 → 2 e
+//! 2 → 3, que têm testes próprios no fim deste arquivo e em `formato_v1.rs` e `formato_v2.rs`).
 
 mod comum;
 
@@ -11,7 +12,12 @@ use comum::*;
 use modelo::VERSAO_FORMATO;
 use serde_json::{Value, json};
 
-/// Um "arquivo da versão 1 de mentira": o nome do projeto ficava em `meta.titulo` e os
+/// Versões de mentira, acima das reais.
+const V1: u32 = 1000;
+const V2: u32 = 1001;
+const V3: u32 = 1002;
+
+/// Um "arquivo da versão 1000 de mentira": o nome do projeto ficava em `meta.titulo` e os
 /// desenhos moravam dentro de `projeto.json`.
 fn entradas_antigas() -> Vec<Entrada> {
     let pacote = Pacote {
@@ -37,8 +43,13 @@ fn entradas_antigas() -> Vec<Entrada> {
         }
     }
     projeto["desenhos"] = Value::Object(desenhos);
+    let mut manifesto: Value = serde_json::from_slice(&atuais[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(V1);
     vec![
-        atuais[0].clone(),
+        Entrada {
+            nome: atuais[0].nome.clone(),
+            bytes: serde_json::to_vec_pretty(&manifesto).unwrap(),
+        },
         Entrada {
             nome: "projeto.json".into(),
             bytes: serde_json::to_vec_pretty(&projeto).unwrap(),
@@ -46,7 +57,7 @@ fn entradas_antigas() -> Vec<Entrada> {
     ]
 }
 
-/// 1 → 2: `meta.titulo` vira `meta.nome`.
+/// 1000 → 1001: `meta.titulo` vira `meta.nome`.
 fn de_1_para_2(d: &mut DadosJson) -> Result<(), String> {
     let meta = d
         .projeto
@@ -58,7 +69,7 @@ fn de_1_para_2(d: &mut DadosJson) -> Result<(), String> {
     Ok(())
 }
 
-/// 2 → 3: os desenhos saem de `projeto.json` para entradas próprias.
+/// 1001 → 1002: os desenhos saem de `projeto.json` para entradas próprias.
 fn de_2_para_3(d: &mut DadosJson) -> Result<(), String> {
     let desenhos = d
         .projeto
@@ -79,29 +90,38 @@ fn falha(_: &mut DadosJson) -> Result<(), String> {
 const CADEIA: &[Conversao] = &[
     // Fora de ordem de propósito: a cadeia é montada pelo `de`.
     Conversao {
-        de: 2,
+        de: V2,
         converter: de_2_para_3,
     },
     Conversao {
-        de: 1,
+        de: V1,
         converter: de_1_para_2,
     },
 ];
 
 #[test]
-fn lista_real_hoje_e_vazia() {
-    assert!(CONVERSOES.is_empty());
-    assert_eq!(VERSAO_FORMATO, 1);
+fn lista_real_tem_a_conversao_1_para_2_e_a_2_para_3() {
+    assert_eq!(VERSAO_FORMATO, 3);
+    assert_eq!(CONVERSOES.len(), 2);
+    assert_eq!(CONVERSOES[0].de, 1);
+    assert_eq!(CONVERSOES[1].de, 2);
+    // Uma conversão para cada versão antiga, sem buraco até a atual.
+    for versao in 1..VERSAO_FORMATO {
+        assert!(
+            CONVERSOES.iter().any(|c| c.de == versao),
+            "falta a {versao}"
+        );
+    }
 }
 
 #[test]
 fn cadeia_de_mentira_converte_antes_do_modelo() {
     let lido =
-        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), 3, CADEIA)
+        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), V3, CADEIA)
             .unwrap();
     assert_eq!(lido.projeto, projeto_completo());
     // O manifesto lido já fala da versão de destino.
-    assert_eq!(lido.manifesto.versao_formato, 3);
+    assert_eq!(lido.manifesto.versao_formato, V3);
     assert_eq!(lido.manifesto.id_projeto, manifesto_fixo().id_projeto);
 }
 
@@ -109,7 +129,7 @@ fn cadeia_de_mentira_converte_antes_do_modelo() {
 fn sem_conversao_o_arquivo_antigo_de_mentira_nao_abre() {
     // Prova de que a conversão é que conserta: sem ela o modelo recusa.
     assert!(matches!(
-        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), 1, &[]),
+        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), V1, &[]),
         Err(ErroPacote::ProjetoInvalido { .. } | ErroPacote::DesenhoInvalido { .. })
     ));
 }
@@ -121,10 +141,10 @@ fn elo_faltando_na_cadeia() {
         Pacote::de_entradas_com_conversoes(
             entradas_antigas(),
             &Limites::default(),
-            3,
+            V3,
             so_o_primeiro
         ),
-        Err(ErroPacote::ConversaoAusente { de: 2 })
+        Err(ErroPacote::ConversaoAusente { de: V2 })
     ));
 }
 
@@ -132,17 +152,17 @@ fn elo_faltando_na_cadeia() {
 fn conversao_que_falha() {
     let cadeia = [
         Conversao {
-            de: 1,
+            de: V1,
             converter: de_1_para_2,
         },
         Conversao {
-            de: 2,
+            de: V2,
             converter: falha,
         },
     ];
-    match Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), 3, &cadeia) {
+    match Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), V3, &cadeia) {
         Err(ErroPacote::ConversaoFalhou { de, motivo }) => {
-            assert_eq!(de, 2);
+            assert_eq!(de, V2);
             assert_eq!(motivo, "conversão de mentira falhou");
         }
         outro => panic!("{outro:?}"),
@@ -151,13 +171,16 @@ fn conversao_que_falha() {
 
 #[test]
 fn mais_nova_que_o_destino_e_recusada() {
-    assert!(matches!(
-        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), 0, CADEIA),
-        Err(ErroPacote::VersaoMaisNova {
-            arquivo: 1,
-            programa: 0
-        })
-    ));
+    let erro =
+        Pacote::de_entradas_com_conversoes(entradas_antigas(), &Limites::default(), V1 - 1, CADEIA);
+    assert!(
+        matches!(
+            erro,
+            Err(ErroPacote::VersaoMaisNova { arquivo, programa })
+                if arquivo == V1 && programa == V1 - 1
+        ),
+        "{erro:?}"
+    );
 }
 
 #[test]
@@ -191,4 +214,343 @@ fn converter_em_cadeia_atualiza_a_versao_a_cada_passo() {
     assert_eq!(d.manifesto["versao_formato"], json!(3));
     // Já na versão: nada a fazer.
     converter_em_cadeia(&mut d, 3, 3, &[]).unwrap();
+}
+
+// ---- A conversão real 1 → 2 ---------------------------------------------------------------
+
+use arquivo::conversao::de_1_para_2 as real_1_para_2;
+
+fn dados_v1(projeto: Value) -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 1}),
+        projeto,
+        desenhos: serde_json::Map::new(),
+    }
+}
+
+fn projeto_v1_minimo() -> Value {
+    json!({
+        "meta": {"nome": "x", "cliente": null, "codigos_externos": {}, "versao_formato": 1},
+        "ambientes": {"a1": {"nome": "Sala", "pe_direito": 2600.0, "ordem": 0, "etiquetas": []}},
+        "paredes": {"p1": {"ambiente": "a1", "espessura": 100.0}, "p2": {"ambiente": "a1"}},
+        "aberturas": {"b1": {"parede": "p1", "posicao": 10.0}},
+        "chapas": {}
+    })
+}
+
+#[test]
+fn conversao_real_acrescenta_tabelas_fase_e_nivel() {
+    let mut d = dados_v1(projeto_v1_minimo());
+    converter_em_cadeia(&mut d, 1, 2, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(2));
+    let p = &d.projeto;
+    for tabela in ["niveis", "comodos", "pisos", "forros"] {
+        assert_eq!(p[tabela], json!({}), "{tabela}");
+    }
+    assert_eq!(p["paredes"]["p1"]["fase"], "existente");
+    assert_eq!(p["paredes"]["p2"]["fase"], "existente");
+    assert_eq!(p["aberturas"]["b1"]["fase"], "existente");
+    assert_eq!(p["ambientes"]["a1"]["nivel"], Value::Null);
+    assert!(
+        p["ambientes"]["a1"]
+            .as_object()
+            .unwrap()
+            .contains_key("nivel")
+    );
+    // O resto fica como estava.
+    assert_eq!(p["paredes"]["p1"]["espessura"], json!(100.0));
+    assert_eq!(p["ambientes"]["a1"]["nome"], "Sala");
+    assert_eq!(p["chapas"], json!({}));
+    assert_eq!(p["meta"]["versao_formato"], json!(2));
+}
+
+#[test]
+fn conversao_real_falha_com_texto_claro_se_a_forma_nao_e_a_esperada() {
+    let casos: Vec<(Value, &str)> = vec![
+        (json!([1, 2]), "o projeto não é um objeto JSON"),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p.as_object_mut().unwrap().remove("meta");
+                p
+            },
+            "\"meta\"",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p.as_object_mut().unwrap().remove("paredes");
+                p
+            },
+            "a tabela \"paredes\" não existe",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["aberturas"] = json!([]);
+                p
+            },
+            "a tabela \"aberturas\" não existe ou não é um objeto",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["ambientes"]["a1"] = json!("texto");
+                p
+            },
+            "o objeto a1 da tabela \"ambientes\" não é um objeto",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["pisos"] = json!({});
+                p
+            },
+            "a tabela \"pisos\" já existe",
+        ),
+    ];
+    for (projeto, trecho) in casos {
+        let mut d = dados_v1(projeto);
+        let antes = d.clone();
+        let erro = real_1_para_2(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(
+            d, antes,
+            "a conversão que falha não deixa o JSON pela metade"
+        );
+    }
+}
+
+#[test]
+fn conversao_real_exige_versao_1_no_projeto() {
+    // Divergente (7), de outro tipo, ou ausente: manifesto e projeto discordam, sem mexer em nada.
+    let mut sem = projeto_v1_minimo();
+    sem["meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("versao_formato");
+    for (projeto, trecho) in [
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!(7);
+                p
+            },
+            "projeto.json diz versão 7",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!(2);
+                p
+            },
+            "projeto.json diz versão 2",
+        ),
+        (
+            {
+                let mut p = projeto_v1_minimo();
+                p["meta"]["versao_formato"] = json!("1");
+                p
+            },
+            "não tem meta.versao_formato",
+        ),
+        (sem, "não tem meta.versao_formato"),
+    ] {
+        let mut d = dados_v1(projeto);
+        let antes = d.clone();
+        let erro = real_1_para_2(&mut d).unwrap_err();
+        assert!(erro.contains("manifesto e projeto discordam"), "{erro}");
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(d, antes, "falhou antes de mexer");
+    }
+}
+
+#[test]
+fn pacote_v1_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(1);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    let mut projeto: Value = serde_json::from_slice(&entradas[1].bytes).unwrap();
+    for tabela in ["niveis", "comodos", "pisos", "forros"] {
+        projeto.as_object_mut().unwrap().remove(tabela);
+    }
+    projeto["meta"]["versao_formato"] = json!(7);
+    entradas[1].bytes = serde_json::to_vec(&projeto).unwrap();
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 1, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
+    }
+}
+
+#[test]
+fn conversao_real_que_falha_vira_erro_do_pacote() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    // Um "v1" sem a tabela de paredes.
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(1);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    let mut projeto: Value = serde_json::from_slice(&entradas[1].bytes).unwrap();
+    for tabela in ["paredes", "niveis", "comodos", "pisos", "forros"] {
+        projeto.as_object_mut().unwrap().remove(tabela);
+    }
+    projeto["meta"]["versao_formato"] = json!(1);
+    entradas[1].bytes = serde_json::to_vec(&projeto).unwrap();
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 1, motivo }) => {
+            assert!(motivo.contains("paredes"), "{motivo}");
+        }
+        outro => panic!("{outro:?}"),
+    }
+}
+
+// ---- A conversão real 2 → 3 ---------------------------------------------------------------
+
+use arquivo::conversao::de_2_para_3 as real_2_para_3;
+
+fn dados_v2(desenhos: Value) -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 2}),
+        projeto: json!({"meta": {"nome": "x", "versao_formato": 2}}),
+        desenhos: desenhos.as_object().unwrap().clone(),
+    }
+}
+
+fn desenho_v2(conteudo: Value) -> Value {
+    json!({"dono": {"tipo": "projeto"}, "nome": "d", "conteudo": conteudo})
+}
+
+#[test]
+fn conversao_real_2_para_3_troca_conteudo_por_documento() {
+    let mut d = dados_v2(json!({
+        "a": desenho_v2(json!("")),
+        "b": desenho_v2(json!("{\"reservado\":true}")),
+        "c": desenho_v2(json!("texto com acentuação: ção")),
+    }));
+    converter_em_cadeia(&mut d, 2, 3, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(3));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(3));
+    assert_eq!(d.desenhos["a"]["documento"], json!({}));
+    assert_eq!(
+        d.desenhos["b"]["documento"],
+        json!({"legado_texto": "{\"reservado\":true}"})
+    );
+    assert_eq!(
+        d.desenhos["c"]["documento"],
+        json!({"legado_texto": "texto com acentuação: ção"})
+    );
+    // O `documento` com o texto guardado abre como um documento novo mais o texto.
+    let doc: modelo::Documento2D =
+        serde_json::from_value(d.desenhos["b"]["documento"].clone()).unwrap();
+    assert_eq!(doc.legado_texto.as_deref(), Some("{\"reservado\":true}"));
+    assert_eq!(doc.camadas, modelo::Documento2D::novo().camadas);
+    for desenho in d.desenhos.values() {
+        assert!(desenho.get("conteudo").is_none());
+        // O resto do desenho fica como estava.
+        assert_eq!(desenho["nome"], "d");
+        assert_eq!(desenho["dono"], json!({"tipo": "projeto"}));
+    }
+}
+
+#[test]
+fn conversao_real_2_para_3_sem_desenhos_so_sobe_a_versao() {
+    let mut d = dados_v2(json!({}));
+    real_2_para_3(&mut d).unwrap();
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(3));
+    assert!(d.desenhos.is_empty());
+}
+
+#[test]
+fn conversao_real_2_para_3_falha_sem_deixar_o_json_pela_metade() {
+    let casos: Vec<(DadosJson, &str)> = vec![
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": json!([])})),
+            "o desenho b não é um objeto",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": desenho_v2(json!(7))})),
+            "o conteudo do desenho b não é texto",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": json!({"nome": "x"})})),
+            "o desenho b não tem conteudo",
+        ),
+        (
+            dados_v2(json!({"a": desenho_v2(json!("")), "b": {"conteudo": "", "documento": {}}})),
+            "o desenho b já tem documento",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({"meta": {"versao_formato": 1}});
+                d
+            },
+            "projeto.json diz versão 1",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({"meta": {"nome": "x"}});
+                d
+            },
+            "não tem meta.versao_formato",
+        ),
+        (
+            {
+                let mut d = dados_v2(json!({}));
+                d.projeto = json!({});
+                d
+            },
+            "\"meta\"",
+        ),
+    ];
+    for (mut dados, trecho) in casos {
+        let antes = dados.clone();
+        let erro = real_2_para_3(&mut dados).unwrap_err();
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(dados, antes, "a conversão que falha não mexe em nada");
+    }
+}
+
+/// Um pacote que o manifesto diz ser da versão 2 mas cujo projeto diz outra é recusado pela
+/// conversão 2 → 3 (a cadeia não adivinha qual dos dois está certo).
+#[test]
+fn pacote_v2_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(2);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    // O projeto continua dizendo 3 em `meta.versao_formato`.
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 2, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
+    }
 }

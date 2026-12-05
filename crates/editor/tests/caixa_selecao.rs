@@ -82,6 +82,7 @@ fn cenario() -> Cenario {
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
+                nivel: None,
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {
@@ -92,6 +93,7 @@ fn cenario() -> Cenario {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             });
             let fina = tx.inserir(chapa(movel, material, 1000, 600, de_pe()));
             let pequena = tx.inserir(chapa(

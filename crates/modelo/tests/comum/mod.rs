@@ -38,6 +38,10 @@ pub const CORREDICA: u128 = 24;
 pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
 pub const COZINHA: u128 = 30;
+pub const NIVEL: u128 = 33;
+pub const COMODO: u128 = 34;
+pub const PISO: u128 = 35;
+pub const FORRO: u128 = 36;
 pub const PAREDE: u128 = 31;
 pub const JANELA: u128 = 32;
 pub const BALCAO: u128 = 40;
@@ -100,12 +104,14 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: [
             ("marcenaria_app".to_owned(), format!("MA-{codigo}")),
             ("erp".to_owned(), format!("ERP-{codigo}")),
         ]
         .into(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -114,7 +120,62 @@ pub fn ambiente() -> Ambiente {
         nome: "Cozinha".into(),
         pe_direito: 2600.0,
         ordem: 1,
+        nivel: Some(id(NIVEL)),
         etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn nivel() -> Nivel {
+    Nivel {
+        nome: "Térreo".into(),
+        elevacao: 0.0,
+        pe_direito: 2700.0,
+        ordem: 0,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+/// Cômodo em L (6 pontos): 3200 × 2000 mais um braço de 1000 × 1500, área 8 900 000 mm².
+pub fn comodo() -> Comodo {
+    Comodo {
+        nome: "Cozinha".into(),
+        nivel: id(NIVEL),
+        ambiente: Some(id(COZINHA)),
+        contorno: vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(3200.5, 0.0),
+            PontoPlanta::novo(3200.5, 2000.0),
+            PontoPlanta::novo(1000.0, 2000.0),
+            PontoPlanta::novo(1000.0, 3500.0),
+            PontoPlanta::novo(0.0, 3500.0),
+        ],
+        pe_direito: None,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn piso() -> Piso {
+    Piso {
+        comodo: id(COMODO),
+        acabamento: "Porcelanato 90x90".into(),
+        material: None,
+        espessura: 12.5,
+        contorno: None,
+        fase: Fase::Construir,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn forro() -> Forro {
+    Forro {
+        comodo: id(COMODO),
+        acabamento: "Gesso liso".into(),
+        material: None,
+        altura: 2600.0,
+        espessura: 12.5,
+        contorno: None,
+        fase: Fase::Existente,
+        etiquetas: vec![],
     }
 }
 
@@ -126,6 +187,7 @@ pub fn parede() -> Parede {
         espessura: 150.0,
         altura: 2600.0,
         lado_referencia: LadoReferencia::Esquerdo,
+        fase: Fase::Existente,
         etiquetas: vec![id(ETIQUETA)],
     }
 }
@@ -142,6 +204,7 @@ pub fn janela() -> Abertura {
             dobradica: LadoPorta::Direita,
             abre_para_referencia: true,
         }),
+        fase: Fase::Existente,
         etiquetas: vec![],
     }
 }
@@ -324,6 +387,7 @@ pub fn movel() -> Movel {
         ajustes: ajustes(),
         encostado_em: Some(id(PAREDE)),
         etiquetas: vec![id(ETIQUETA)],
+        numero: 0,
     }
 }
 
@@ -465,6 +529,9 @@ pub fn objeto_malha() -> ObjetoMalha {
             eixo_espessura: Eixo::Z,
         }),
         etiquetas: vec![id(ETIQUETA)],
+        partes_ocultas: vec![],
+        mm_por_unidade: None,
+        impressoes_das_partes: vec![],
     }
 }
 
@@ -585,9 +652,13 @@ pub fn exemplo() -> Projeto {
             id(PUXADOR),
             item("Puxador 128", "PX128", RegraFuracao::puxador()),
         )?;
+        tx.inserir_com_id(id(NIVEL), nivel())?;
         tx.inserir_com_id(id(COZINHA), ambiente())?;
         tx.inserir_com_id(id(PAREDE), parede())?;
         tx.inserir_com_id(id(JANELA), janela())?;
+        tx.inserir_com_id(id(COMODO), comodo())?;
+        tx.inserir_com_id(id(PISO), piso())?;
+        tx.inserir_com_id(id(FORRO), forro())?;
         tx.inserir_com_id(id(BALCAO), movel())?;
         tx.inserir_com_id(id(LATERAL), lateral())?;
         tx.inserir_com_id(id(PORTA), porta())?;
@@ -601,7 +672,7 @@ pub fn exemplo() -> Projeto {
                     ambiente: id(COZINHA),
                 },
                 nome: "Planta da cozinha".into(),
-                conteudo: String::new(),
+                documento: Documento2D::novo(),
             },
         )?;
         tx.inserir_com_id(
@@ -609,7 +680,7 @@ pub fn exemplo() -> Projeto {
             Desenho2D {
                 dono: DonoDesenho::Projeto,
                 nome: "Folha A3".into(),
-                conteudo: "{\"reservado\":true}".into(),
+                documento: documento_2d(),
             },
         )?;
         tx.inserir_com_id(id(CENA), cena())?;
@@ -618,6 +689,266 @@ pub fn exemplo() -> Projeto {
     })
     .expect("o exemplo é válido");
     p
+}
+
+/// Identificadores das entidades do documento 2D de exemplo.
+pub const E_LINHA: u128 = 1001;
+pub const E_POLILINHA: u128 = 1002;
+pub const E_CONTORNO: u128 = 1003;
+
+/// Documento 2D de exemplo com pelo menos uma entidade de cada forma, uma borda de hachura
+/// de cada tipo, uma cota de cada tipo (uma delas ligada a uma linha), um bloco, uma folha com
+/// janelas (uma recortada por um contorno) e identificadores fixos.
+pub fn documento_2d() -> Documento2D {
+    let v = Vetor3D::novo;
+    let ent = |n: u128, forma: Forma2D| Entidade2D {
+        id: id(n),
+        comuns: Propriedades::default(),
+        forma,
+    };
+    let mut doc = Documento2D::novo();
+    doc.versao_lida = "AC1032".into();
+    doc.tem_associacao = true;
+    doc.folha_ativa = Some(0);
+    doc.camadas.push(Camada {
+        cor_rgb: Some(0x0A_78C8),
+        ..Camada::nova("Paredes")
+    });
+    doc.tipos_linha.push(TipoLinha {
+        nome: "TRACO".into(),
+        descricao: "Traço __ __".into(),
+        elementos: vec![12.7, -6.35],
+    });
+    doc.estilos_cota[0].definir(342, "_ArchTick");
+
+    let mut linha = ent(
+        E_LINHA,
+        Forma2D::Linha(Linha {
+            inicio: v(0.0, 0.0, 0.0),
+            fim: v(1000.5, 250.25, 0.0),
+        }),
+    );
+    linha.comuns.camada = "Paredes".into();
+    linha.comuns.cor = 1;
+    linha.comuns.cor_rgb = Some(0x00FF_8000);
+    doc.modelo.push(linha);
+    doc.modelo.push(ent(
+        E_POLILINHA,
+        Forma2D::Polilinha(Polilinha {
+            vertices: vec![
+                VerticePoli::novo(0.0, 0.0, 0.0),
+                VerticePoli::novo(100.0, 0.0, 1.0),
+                VerticePoli {
+                    largura_inicio: 2.0,
+                    ..VerticePoli::novo(100.0, 100.0, 0.0)
+                },
+            ],
+            fechada: true,
+            largura_constante: 2.0,
+            elevacao: 0.0,
+        }),
+    ));
+    doc.modelo.push(ent(
+        1004,
+        Forma2D::Circulo(Circulo {
+            centro: v(50.0, 50.0, 0.0),
+            raio: 25.0,
+        }),
+    ));
+    doc.modelo.push(ent(
+        1005,
+        Forma2D::Arco(Arco {
+            centro: v(-100.0, 0.0, 0.0),
+            raio: 10.0,
+            angulo_inicio: 45.0,
+            angulo_fim: 270.0,
+        }),
+    ));
+    doc.modelo.push(ent(
+        1006,
+        Forma2D::Texto(Texto {
+            posicao: v(0.0, -50.0, 0.0),
+            altura: 5.0,
+            valor: "Válvula Ø50".into(),
+            ..Texto::default()
+        }),
+    ));
+    doc.modelo.push(ent(
+        1007,
+        Forma2D::Insercao(Insercao {
+            nome_bloco: "VÁLVULA".into(),
+            posicao: v(200.0, 200.0, 0.0),
+            rotacao: 90.0,
+            atributos: vec![Atributo {
+                comuns: Propriedades::default(),
+                texto: Texto {
+                    valor: "V-12".into(),
+                    ..Texto::default()
+                },
+                etiqueta: "TAG".into(),
+                opcoes: 0,
+            }],
+            ..Insercao::default()
+        }),
+    ));
+    doc.modelo.push(ent(
+        1008,
+        Forma2D::TextoMultilinha(TextoMultilinha {
+            valor: "Memorial\\Psegunda linha".into(),
+            largura_caixa: 2000.0,
+            ..TextoMultilinha::default()
+        }),
+    ));
+    let mut hachura = Hachura::default();
+    hachura.definir_usuario(45.0, 50.0, true);
+    hachura.acrescentar_polilinha(
+        &Polilinha {
+            vertices: vec![
+                VerticePoli::novo(0.0, 0.0, 0.0),
+                VerticePoli::novo(100.0, 0.0, 0.5),
+                VerticePoli::novo(100.0, 100.0, 0.0),
+            ],
+            ..Polilinha::default()
+        },
+        true,
+    );
+    hachura.acrescentar_circulo(Ponto2D::novo(50.0, 50.0), 20.0, false);
+    hachura.contornos.push(ContornoHachura {
+        flags: 0,
+        vertices: Vec::new(),
+        fechado: true,
+        bordas: vec![
+            BordaHachura::Linha {
+                inicio: Ponto2D::novo(0.0, 0.0),
+                fim: Ponto2D::novo(10.0, 0.0),
+            },
+            BordaHachura::Elipse {
+                centro: Ponto2D::novo(5.0, 5.0),
+                eixo_maior: Ponto2D::novo(-3.0, 0.0),
+                razao: 2.0 / 3.0,
+                angulo_inicio: 0.0,
+                angulo_fim: 360.0,
+                anti_horario: true,
+            },
+            BordaHachura::Spline {
+                grau: 3,
+                racional: true,
+                periodica: false,
+                nos: vec![0.0, 0.0, 1.0, 1.0],
+                controle: vec![Ponto2D::novo(0.0, 0.0), Ponto2D::novo(1.0, 1.0)],
+                pesos: vec![1.0, 1.0],
+            },
+        ],
+    });
+    hachura.sementes.push(Ponto2D::novo(10.0, 10.0));
+    doc.modelo.push(ent(1009, Forma2D::Hachura(hachura)));
+    doc.modelo.push(ent(
+        1010,
+        Forma2D::Ponto(PontoCad {
+            posicao: v(1.0, 2.0, 3.0),
+        }),
+    ));
+    doc.modelo.push(ent(
+        1011,
+        Forma2D::Solido(Solido {
+            cantos: [
+                v(0.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(0.0, 1.0, 0.0),
+                v(1.0, 1.0, 0.0),
+            ],
+        }),
+    ));
+    doc.modelo.push(ent(
+        1012,
+        Forma2D::Guardada {
+            tipo: "ELLIPSE".into(),
+            grupos: vec![
+                GrupoDxf::novo(100, "AcDbEllipse"),
+                GrupoDxf::novo(10, "0.0"),
+            ],
+        },
+    ));
+    for (k, tipo) in [
+        TipoCota::Linear,
+        TipoCota::Alinhada,
+        TipoCota::Angular2Linhas,
+        TipoCota::Diametro,
+        TipoCota::Raio,
+        TipoCota::Angular3Pontos,
+        TipoCota::Ordenada,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut cota = Cota {
+            tipo,
+            nome_bloco: format!("*D{}", k + 1),
+            medida: 1000.0,
+            ..Cota::default()
+        };
+        if k == 0 {
+            cota.ligacoes[0] = LigacaoCota {
+                entidade: Some(id(E_LINHA)),
+                osnap: 1,
+                subentidade: 2,
+                ..LigacaoCota::default()
+            };
+            cota.ajustar(140, "80");
+            cota.ligacao_espaco = 1;
+        }
+        doc.modelo.push(ent(1020 + k as u128, Forma2D::Cota(cota)));
+        let mut bloco = Bloco::novo(format!("*D{}", k + 1));
+        bloco
+            .entidades
+            .push(ent(1030 + k as u128, Forma2D::Linha(Linha::default())));
+        doc.blocos.push(bloco);
+    }
+    let mut bloco = Bloco::novo("VÁLVULA");
+    bloco.ponto_base = v(5.0, 5.0, 0.0);
+    bloco.entidades.push(ent(
+        1040,
+        Forma2D::DefinicaoAtributo(DefinicaoAtributo {
+            texto: Texto {
+                valor: "V-01".into(),
+                ..Texto::default()
+            },
+            etiqueta: "TAG".into(),
+            opcoes: 0,
+            pergunta: "Tag da válvula".into(),
+        }),
+    ));
+    doc.blocos.push(bloco);
+
+    let mut folha = Folha::nova("Layout1");
+    folha.ordem = 1;
+    folha.grupos.push(GrupoDxf::novo(100, "AcDbLayout"));
+    folha.entidades.push(ent(
+        1050,
+        Forma2D::Janela(Janela {
+            numero: 1,
+            largura: 420.0,
+            altura: 297.0,
+            ..Janela::default()
+        }),
+    ));
+    folha
+        .entidades
+        .push(ent(E_CONTORNO, Forma2D::Polilinha(Polilinha::default())));
+    folha.entidades.push(ent(
+        1052,
+        Forma2D::Janela(Janela {
+            largura: 130.0,
+            altura: 160.0,
+            altura_vista: 3200.0,
+            camadas_congeladas: vec!["Paredes".into()],
+            contorno: Some(id(E_CONTORNO)),
+            grupos: vec![GrupoDxf::novo(100, "AcDbViewport")],
+            ..Janela::default()
+        }),
+    ));
+    doc.folhas.push(folha);
+    doc
 }
 
 /// Serialização compacta (para comparar estados byte a byte).

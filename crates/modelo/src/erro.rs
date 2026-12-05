@@ -4,7 +4,10 @@ use std::fmt;
 
 use crate::ajuste::Alvo;
 use crate::ambiente::Parede;
+use crate::apresentacao::Desenho2D;
 use crate::catalogo::Material;
+use crate::desenho2d::Entidade2D;
+use crate::geometria::{COORDENADA_MAXIMA, MAX_PONTOS_CONTORNO};
 use crate::id::Id;
 use crate::malha::Recurso;
 use crate::medida::Medida;
@@ -78,6 +81,57 @@ pub enum Erro {
         campo: String,
         valor: f64,
     },
+    /// Medida de obra (decimal, em mm) que precisa ser maior que zero (pé-direito, altura do
+    /// forro).
+    NumeroNaoPositivo {
+        objeto: IdQualquer,
+        campo: String,
+        valor: f64,
+    },
+    /// Contorno de polígono com menos de 3 pontos.
+    ContornoComPoucosPontos {
+        objeto: IdQualquer,
+        campo: String,
+        quantidade: usize,
+    },
+    /// Contorno com uma aresta de comprimento zero (dois pontos consecutivos iguais, contando
+    /// do último ao primeiro). `aresta` é o índice do ponto de partida dela.
+    ContornoComArestaZero {
+        objeto: IdQualquer,
+        campo: String,
+        aresta: usize,
+        /// A aresta é a do fechamento (do último ponto ao primeiro): o último ponto repete o
+        /// primeiro.
+        fecha_sobre_o_primeiro: bool,
+    },
+    /// Contorno com mais pontos que [`MAX_PONTOS_CONTORNO`](crate::MAX_PONTOS_CONTORNO).
+    ContornoComPontosDemais {
+        objeto: IdQualquer,
+        campo: String,
+        quantidade: usize,
+    },
+    /// Ponto do contorno com coordenada fora do limite
+    /// ([`COORDENADA_MAXIMA`](crate::COORDENADA_MAXIMA)). `campo` aponta o ponto
+    /// (`contorno[2]`, a partir de 0).
+    CoordenadaForaDoLimite { objeto: IdQualquer, campo: String },
+    /// Contorno que não é polígono simples: as arestas `a` e `b` (índices dos pontos de
+    /// partida) se cruzam, se tocam ou se sobrepõem.
+    ContornoComArestasQueSeTocam {
+        objeto: IdQualquer,
+        campo: String,
+        a: usize,
+        b: usize,
+    },
+    /// Contorno sem área (pontos alinhados).
+    ContornoSemArea { objeto: IdQualquer, campo: String },
+    /// Forro que não cabe sob a laje: `altura + espessura` passa do pé-direito efetivo do
+    /// cômodo.
+    ForroAcimaDoPeDireito {
+        objeto: IdQualquer,
+        altura: f64,
+        espessura: f64,
+        pe_direito: f64,
+    },
     /// Lista que precisa ter pelo menos um elemento (tabela de quantidade, profundidades do
     /// tambor).
     TabelaVazia { objeto: IdQualquer, campo: String },
@@ -89,6 +143,24 @@ pub enum Erro {
     UltimaFaixaFechada { objeto: IdQualquer, campo: String },
     /// Faixa de comprimentos da corrediça com o mínimo maior que o máximo.
     ComprimentosIncoerentes { objeto: IdQualquer, campo: String },
+    /// Limite máximo menor que o mínimo (por exemplo, a espessura máxima de chapa abaixo da
+    /// mínima).
+    MaximoMenorQueMinimo { objeto: IdQualquer, campo: String },
+    /// Número finito, mas fora da faixa que o campo aceita (`minimo` a `maximo`).
+    ForaDaFaixa {
+        objeto: IdQualquer,
+        campo: String,
+        minimo: f64,
+        maximo: f64,
+    },
+    /// Lista com mais elementos que o máximo aceito (`maximo`).
+    ListaGrandeDemais {
+        objeto: IdQualquer,
+        campo: String,
+        maximo: usize,
+    },
+    /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
+    ElementoRepetido { objeto: IdQualquer, campo: String },
     /// Matriz de rotação que não é rotação (não ortonormal ou com determinante diferente de
     /// +1, além de [`TOLERANCIA_ROTACAO`](crate::TOLERANCIA_ROTACAO)).
     RotacaoInvalida { objeto: IdQualquer, campo: String },
@@ -113,6 +185,18 @@ pub enum Erro {
     RecursoRepetido {
         objeto: IdQualquer,
         igual_a: Id<Recurso>,
+    },
+    /// Duas entidades do mesmo desenho 2D com o mesmo identificador.
+    EntidadeRepetida {
+        desenho: Id<Desenho2D>,
+        entidade: Id<Entidade2D>,
+    },
+    /// Ligação de cota ou contorno de janela que aponta para uma entidade que não está na
+    /// mesma lista (modelo ou folha) do desenho 2D. `campo` é o caminho da referência.
+    ReferenciaDeDesenhoInvalida {
+        desenho: Id<Desenho2D>,
+        campo: String,
+        entidade: Id<Entidade2D>,
     },
     /// Ao fundir dois registros, o "antes" do seguinte não é o "depois" do anterior.
     RegistrosDesconexos { objeto: IdQualquer },
@@ -149,6 +233,18 @@ pub enum Erro {
         movel: Id<Movel>,
         parede: Id<Parede>,
     },
+    /// Dois móveis com o mesmo número fixo.
+    NumeroDeMovelRepetido { movel: Id<Movel>, numero: u32 },
+    /// Móvel com número igual ou maior que o contador `proximo_numero_movel`.
+    NumeroDeMovelForaDoContador {
+        movel: Id<Movel>,
+        numero: u32,
+        proximo: u32,
+    },
+    /// Contador de números de móvel zerado (o primeiro número é 1).
+    ContadorDeMoveisZerado,
+    /// Item de ferragem com `pecas_por_unidade` igual a zero (o mínimo é 1).
+    PecasPorUnidadeZero { objeto: IdQualquer },
     /// Versão do formato diferente da que este programa entende.
     VersaoDeFormato { encontrada: u32, esperada: u32 },
     /// Ao aplicar um registro, o estado atual de um objeto não era o "antes" do registro.
@@ -169,10 +265,21 @@ impl Erro {
             | Erro::NumeroInvalido { campo, .. }
             | Erro::MedidaNaoPositiva { campo, .. }
             | Erro::NumeroNegativo { campo, .. }
+            | Erro::NumeroNaoPositivo { campo, .. }
+            | Erro::ContornoComPoucosPontos { campo, .. }
+            | Erro::ContornoComArestaZero { campo, .. }
+            | Erro::ContornoComPontosDemais { campo, .. }
+            | Erro::CoordenadaForaDoLimite { campo, .. }
+            | Erro::ContornoComArestasQueSeTocam { campo, .. }
+            | Erro::ContornoSemArea { campo, .. }
             | Erro::TabelaVazia { campo, .. }
             | Erro::FaixasForaDeOrdem { campo, .. }
             | Erro::UltimaFaixaFechada { campo, .. }
             | Erro::ComprimentosIncoerentes { campo, .. }
+            | Erro::MaximoMenorQueMinimo { campo, .. }
+            | Erro::ForaDaFaixa { campo, .. }
+            | Erro::ListaGrandeDemais { campo, .. }
+            | Erro::ElementoRepetido { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
             | Erro::UsinagemForaDaFerragem { campo, .. } => {
@@ -245,6 +352,78 @@ impl fmt::Display for Erro {
                 f,
                 "{objeto}: o campo {campo} não pode ser negativo ({valor} mm)"
             ),
+            Erro::NumeroNaoPositivo {
+                objeto,
+                campo,
+                valor,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa ser maior que zero ({valor} mm)"
+            ),
+            Erro::ContornoComPoucosPontos {
+                objeto,
+                campo,
+                quantidade,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa de pelo menos 3 pontos (tem {quantidade})"
+            ),
+            Erro::ContornoComPontosDemais {
+                objeto,
+                campo,
+                quantidade,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} tem pontos demais ({quantidade}); o máximo é {MAX_PONTOS_CONTORNO}"
+            ),
+            Erro::CoordenadaForaDoLimite { objeto, campo } => write!(
+                f,
+                "{objeto}: o ponto {campo} passa do limite de coordenada (1.000 km, ou {COORDENADA_MAXIMA} mm, em x e em y)"
+            ),
+            Erro::ContornoComArestaZero {
+                objeto,
+                campo,
+                aresta,
+                fecha_sobre_o_primeiro,
+            } => {
+                if *fecha_sobre_o_primeiro {
+                    write!(
+                        f,
+                        "{objeto}: no campo {campo}, o último ponto (ponto {}) repete o primeiro; o contorno já é fechado sozinho, sem repetir o primeiro ponto no fim",
+                        aresta + 1
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{objeto}: no campo {campo}, a aresta que sai do ponto {} tem comprimento zero (o ponto {} está no mesmo lugar)",
+                        aresta + 1,
+                        aresta + 2
+                    )
+                }
+            }
+            Erro::ContornoComArestasQueSeTocam {
+                objeto,
+                campo,
+                a,
+                b,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} não é um polígono simples: as arestas que saem dos pontos {} e {} se cruzam, se tocam ou se sobrepõem",
+                a + 1,
+                b + 1
+            ),
+            Erro::ContornoSemArea { objeto, campo } => {
+                write!(f, "{objeto}: o campo {campo} não tem área")
+            }
+            Erro::ForroAcimaDoPeDireito {
+                objeto,
+                altura,
+                espessura,
+                pe_direito,
+            } => write!(
+                f,
+                "{objeto}: o forro não cabe sob a laje: altura ({altura} mm) mais espessura ({espessura} mm) passa do pé-direito do cômodo ({pe_direito} mm)"
+            ),
             Erro::TabelaVazia { objeto, campo } => {
                 write!(f, "{objeto}: a tabela {campo} não pode ficar vazia")
             }
@@ -260,6 +439,30 @@ impl fmt::Display for Erro {
                 f,
                 "{objeto}: em {campo}, o comprimento mínimo é maior que o máximo"
             ),
+            Erro::MaximoMenorQueMinimo { objeto, campo } => write!(
+                f,
+                "{objeto}: o campo {campo} (limite máximo) é menor que o limite mínimo"
+            ),
+            Erro::ForaDaFaixa {
+                objeto,
+                campo,
+                minimo,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} precisa estar entre {minimo} e {maximo}"
+            ),
+            Erro::ListaGrandeDemais {
+                objeto,
+                campo,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a lista {campo} tem elementos demais (no máximo {maximo})"
+            ),
+            Erro::ElementoRepetido { objeto, campo } => {
+                write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
+            }
             Erro::RotacaoInvalida { objeto, campo } => write!(
                 f,
                 "{objeto}: a matriz de {campo} não é uma rotação (precisa ser ortonormal com determinante 1)"
@@ -287,6 +490,18 @@ impl fmt::Display for Erro {
             Erro::RecursoRepetido { objeto, igual_a } => write!(
                 f,
                 "{objeto} tem o mesmo conteúdo (hash) do recurso {igual_a}"
+            ),
+            Erro::EntidadeRepetida { desenho, entidade } => write!(
+                f,
+                "desenho 2D {desenho}: a entidade {entidade} aparece mais de uma vez"
+            ),
+            Erro::ReferenciaDeDesenhoInvalida {
+                desenho,
+                campo,
+                entidade,
+            } => write!(
+                f,
+                "desenho 2D {desenho}: {campo} aponta para a entidade {entidade}, que não está na mesma lista do desenho"
             ),
             Erro::RegistrosDesconexos { objeto } => write!(
                 f,
@@ -327,6 +542,25 @@ impl fmt::Display for Erro {
             Erro::ParedeDeOutroAmbiente { movel, parede } => write!(
                 f,
                 "móvel {movel}: a parede {parede} em que ele encosta é de outro ambiente"
+            ),
+            Erro::NumeroDeMovelRepetido { movel, numero } => {
+                write!(f, "móvel {movel}: o número {numero} já é de outro móvel")
+            }
+            Erro::NumeroDeMovelForaDoContador {
+                movel,
+                numero,
+                proximo,
+            } => write!(
+                f,
+                "móvel {movel}: o número {numero} não é menor que o contador de números de móvel ({proximo})"
+            ),
+            Erro::ContadorDeMoveisZerado => write!(
+                f,
+                "dados do projeto: o contador de números de móvel precisa ser pelo menos 1"
+            ),
+            Erro::PecasPorUnidadeZero { objeto } => write!(
+                f,
+                "{objeto}: o número de peças por unidade do item de ferragem precisa ser pelo menos 1"
             ),
             Erro::VersaoDeFormato {
                 encontrada,

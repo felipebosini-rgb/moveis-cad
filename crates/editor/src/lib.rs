@@ -11,11 +11,17 @@
 //! - [`medida`]: leitura de "1200", "1200mm", "1,2m" em milímetros.
 //! - [`abas`]: abas Planta e 3D, e o estado dividido.
 //! - [`bandejas`]: o que as bandejas da direita mostram (móvel selecionado, chapas, estrutura).
+//! - [`importacao`]: ler um modelo 3D e sugerir as chapas (a tela de importação), sem mudar
+//!   o projeto até a confirmação.
+//! - [`recurso_arquivo`]: como um modelo importado e os seus externos viram um recurso só
+//!   para o pacote `arquivo` (e o hash SHA-256 dele).
 //! - [`sessao`]: junta tudo em torno de um [`modelo::Projeto`].
 //! - [`exemplo`]: projeto de demonstração.
 //!
-//! Nada aqui sabe de janela, de GPU ou do sistema operacional: o arquivo chega como bytes e a
-//! configuração como texto.
+//! Nada aqui sabe de janela, de GPU, do sistema operacional **nem do pacote `arquivo`**: o
+//! arquivo chega como `Projeto` e bytes de recursos, e sai como uma fila de `Registro`s
+//! aplicados ([`Sessao::tomar_registros`]) mais os bytes dos recursos importados; a
+//! configuração chega como texto.
 #![forbid(unsafe_code)]
 
 pub mod abas;
@@ -24,8 +30,10 @@ pub mod camera;
 pub mod configuracao;
 pub mod exemplo;
 pub mod fita;
+pub mod importacao;
 pub mod medida;
 pub mod mouse;
+pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
 
@@ -33,7 +41,14 @@ pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
+pub use importacao::{
+    ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
+    ResultadoDaImportacao, Sugestao, UNIDADES,
+};
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
-pub use sessao::{ArquivosDoRecurso, ErroImportar, Ferramenta, PIXELS_POR_PASSO_DE_ZOOM, Sessao};
+pub use sessao::{
+    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,
+    PIXELS_POR_PASSO_DE_ZOOM, Sessao,
+};

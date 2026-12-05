@@ -1,0 +1,106 @@
+//! Fabricação: do projeto (chapas, usinagens, ferragens) para o que sai da serra e da máquina.
+//!
+//! Produto genérico para vários fornecedores de corte e vários tipos de CNC: tudo que varia
+//! é campo do [`Perfil`]. OpenCutList + DXF genérico é só o perfil padrão que vem pronto
+//! ([`perfis_de_fabrica`]).
+//!
+//! - [`perfil`]: o perfil de saída (JSON versionado), validação e nomes de camada.
+//! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
+//!   corte, número) e as ferragens por ambiente.
+//! - [`verificacao`]: as travas `FB001`..`FB015` e as `CH` do pacote `chapas` num relatório só.
+//! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
+//! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
+//! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
+//! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
+//!   escritos pelo pacote (módulos internos `pdf` e `code128`).
+//! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
+//! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
+//! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
+
+pub(crate) mod code128;
+pub mod dxf;
+pub mod etiquetas;
+pub mod exportar;
+pub mod lista;
+pub(crate) mod pdf;
+pub mod peca;
+pub mod perfil;
+pub mod perfis_da_empresa;
+pub mod plano_corte;
+pub(crate) mod plano_dxf;
+pub(crate) mod plano_pdf;
+pub mod resumo;
+pub mod sessao_de_exportacao;
+pub mod verificacao;
+
+#[cfg(test)]
+mod testes_comuns;
+
+pub use dxf::{DxfDaPeca, SaidaDxf};
+pub use exportar::{
+    ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
+    verificar_exportacao,
+};
+pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
+pub use peca::{
+    FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao, ferragens_do_projeto,
+    letra_do_ambiente, limite_de_desconto, medida_de_corte, numero_da_peca, pecas_do_projeto,
+    usinagem_em_coordenadas_de_corte,
+};
+pub use perfil::{
+    CamposDaEtiqueta, ConfigEtiquetas, ConfigPlano, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
+    NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
+    perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
+};
+pub use plano_corte::{
+    ChapaDoPlano, ErroPlano, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
+};
+pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
+pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
+
+/// **Só para testes.** O escritor de DXF sem as travas: nada aqui confere `FB004`, `FB005`,
+/// `FB009`, `FB013` ou `FB014`. O código de produção usa [`exportar`], que as roda antes de
+/// gerar qualquer arquivo. Escondido da documentação de propósito.
+#[doc(hidden)]
+pub mod para_testes {
+    use crate::dxf::{DxfDaPeca, SaidaDxf};
+    use crate::etiquetas::gerar_etiquetas;
+    use crate::peca::PecaFabricacao;
+    use crate::perfil::Perfil;
+
+    /// DXF de uma peça, sem travas. Só para testes.
+    pub fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfDaPeca, String> {
+        crate::dxf::dxf_da_peca(perfil, peca)
+    }
+
+    /// O `etiquetas.pdf` de uma lista de peças, sem travas (`material` dá o texto do material
+    /// de cada peça). Só para testes.
+    pub fn etiquetas_pdf(
+        perfil: &Perfil,
+        obra: &str,
+        pecas: &[PecaFabricacao],
+        material: &dyn Fn(&PecaFabricacao) -> String,
+        furacao_liberada: bool,
+    ) -> Vec<u8> {
+        tentar_etiquetas_pdf(perfil, obra, pecas, material, furacao_liberada)
+            .expect("etiquetas devem caber")
+    }
+
+    /// Como [`etiquetas_pdf`], mas devolve o erro quando algo não cabe na etiqueta. Só para
+    /// testes.
+    pub fn tentar_etiquetas_pdf(
+        perfil: &Perfil,
+        obra: &str,
+        pecas: &[PecaFabricacao],
+        material: &dyn Fn(&PecaFabricacao) -> String,
+        furacao_liberada: bool,
+    ) -> Result<Vec<u8>, String> {
+        gerar_etiquetas(obra, perfil, pecas, material, furacao_liberada)
+    }
+
+    /// Os `dxf/...` de uma lista de peças, sem travas. Só para testes.
+    pub fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<SaidaDxf, String> {
+        crate::dxf::gerar_dxf(perfil, pecas)
+    }
+}

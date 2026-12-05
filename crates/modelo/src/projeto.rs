@@ -10,6 +10,7 @@ use crate::apresentacao::{Cena, Desenho2D, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
+use crate::construcao::{Comodo, Forro, Nivel, Piso};
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
@@ -21,7 +22,7 @@ use crate::validacao;
 
 /// Versão do formato que este programa grava e abre. Sobe a cada mudança de estrutura; a
 /// conversão de arquivos antigos é do pacote `arquivo`, antes de chegar ao modelo.
-pub const VERSAO_FORMATO: u32 = 1;
+pub const VERSAO_FORMATO: u32 = 3;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,6 +36,22 @@ pub struct Meta {
     pub codigos_externos: BTreeMap<String, String>,
     /// Precisa ser igual a [`VERSAO_FORMATO`].
     pub versao_formato: u32,
+    /// Próximo número fixo de móvel livre (ver [`Movel::numero`](crate::Movel::numero)). Só
+    /// cresce: número de móvel nunca é reaproveitado. A validação exige `>= 1` e maior que o
+    /// número de todo móvel. Ausente no JSON vale `1`, e `1` não é gravado.
+    #[serde(
+        default = "contador_inicial_de_moveis",
+        skip_serializing_if = "contador_de_moveis_inicial"
+    )]
+    pub proximo_numero_movel: u32,
+}
+
+fn contador_inicial_de_moveis() -> u32 {
+    1
+}
+
+fn contador_de_moveis_inicial(contador: &u32) -> bool {
+    *contador == 1
 }
 
 /// O conteúdo do projeto. Fica escondido atrás de [`Projeto`] para que nada mude fora de uma
@@ -43,9 +60,13 @@ pub struct Meta {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dados {
     pub(crate) meta: Meta,
+    pub(crate) niveis: Tabela<Nivel>,
     pub(crate) ambientes: Tabela<Ambiente>,
     pub(crate) paredes: Tabela<Parede>,
     pub(crate) aberturas: Tabela<Abertura>,
+    pub(crate) comodos: Tabela<Comodo>,
+    pub(crate) pisos: Tabela<Piso>,
+    pub(crate) forros: Tabela<Forro>,
     pub(crate) moveis: Tabela<Movel>,
     pub(crate) chapas: Tabela<Chapa>,
     pub(crate) ferragens: Tabela<FerragemAplicada>,
@@ -83,10 +104,15 @@ impl Projeto {
                     cliente: None,
                     codigos_externos: BTreeMap::new(),
                     versao_formato: VERSAO_FORMATO,
+                    proximo_numero_movel: contador_inicial_de_moveis(),
                 },
+                niveis: Tabela::default(),
                 ambientes: Tabela::default(),
                 paredes: Tabela::default(),
                 aberturas: Tabela::default(),
+                comodos: Tabela::default(),
+                pisos: Tabela::default(),
+                forros: Tabela::default(),
                 moveis: Tabela::default(),
                 chapas: Tabela::default(),
                 ferragens: Tabela::default(),
@@ -112,6 +138,9 @@ impl Projeto {
     pub fn meta(&self) -> &Meta {
         &self.dados.meta
     }
+    pub fn niveis(&self) -> &Tabela<Nivel> {
+        &self.dados.niveis
+    }
     pub fn ambientes(&self) -> &Tabela<Ambiente> {
         &self.dados.ambientes
     }
@@ -120,6 +149,15 @@ impl Projeto {
     }
     pub fn aberturas(&self) -> &Tabela<Abertura> {
         &self.dados.aberturas
+    }
+    pub fn comodos(&self) -> &Tabela<Comodo> {
+        &self.dados.comodos
+    }
+    pub fn pisos(&self) -> &Tabela<Piso> {
+        &self.dados.pisos
+    }
+    pub fn forros(&self) -> &Tabela<Forro> {
+        &self.dados.forros
     }
     pub fn moveis(&self) -> &Tabela<Movel> {
         &self.dados.moveis
@@ -232,6 +270,9 @@ impl<'a> VistaProjeto<'a> {
     pub fn meta(self) -> &'a Meta {
         &self.dados.meta
     }
+    pub fn niveis(self) -> &'a Tabela<Nivel> {
+        &self.dados.niveis
+    }
     pub fn ambientes(self) -> &'a Tabela<Ambiente> {
         &self.dados.ambientes
     }
@@ -240,6 +281,15 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn aberturas(self) -> &'a Tabela<Abertura> {
         &self.dados.aberturas
+    }
+    pub fn comodos(self) -> &'a Tabela<Comodo> {
+        &self.dados.comodos
+    }
+    pub fn pisos(self) -> &'a Tabela<Piso> {
+        &self.dados.pisos
+    }
+    pub fn forros(self) -> &'a Tabela<Forro> {
+        &self.dados.forros
     }
     pub fn moveis(self) -> &'a Tabela<Movel> {
         &self.dados.moveis

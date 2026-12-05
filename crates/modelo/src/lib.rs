@@ -57,6 +57,8 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod construcao;
+mod desenho2d;
 mod erro;
 mod geometria;
 mod historico;
@@ -79,17 +81,32 @@ pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, 
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    FaixaQuantidade, ItemFerragem, Material, ProfundidadeTambor, RegraCavilha,
+    Conferencia, FaixaQuantidade, ItemFerragem, Material, ProfundidadeTambor, RegraCavilha,
     RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
     RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
+pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
+pub use desenho2d::{
+    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
+    ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
+    ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
+    Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
+    Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
+    mesmo_nome,
+};
 pub use erro::{Erro, TipoEsperado};
-pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
+pub use geometria::{
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
+    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
+};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
-pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};
+pub use malha::{
+    DicasChapa, Eixo, ImpressaoDaParte, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
+    MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Recurso,
+};
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};

@@ -1,0 +1,439 @@
+// Tela "Exportar para fabricação": escolha do perfil, conferência do projeto, ciência dos
+// avisos, exportação e um editor simples dos perfis da empresa. Usa o estilo de `estilo.slint`.
+// A lógica mora em `src/exportacao_ui.rs`; aqui só há o desenho e o estado trocado com o Rust
+// (a global `Exportacao`, também usada pela janela principal para abrir a tela).
+
+import { ComboBox, LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Selo, Dialogo, Divisor } from "estilo.slint";
+
+// Uma linha da lista de achados. `nivel`: 0 erro, 1 aviso, 2 informação.
+export struct LinhaExportacao {
+    nivel: int,
+    codigo: string,
+    numero-peca: string,
+    mensagem: string,
+    pede-ciencia: bool,
+    aceito: bool,
+    tem-peca: bool,
+}
+
+// Os campos principais de um perfil. O resto fica no arquivo JSON do perfil.
+export struct EdicaoPerfil {
+    nome: string,
+    lista: bool,
+    etiquetas: bool,
+    dxf: bool,
+    plano: bool,
+    orcamento: bool,
+    casas: string,
+    separador: int,
+    serra: string,
+    brocas: string,
+}
+
+export global Exportacao {
+    in-out property <bool> visivel: false;
+    // Perfil.
+    in property <[string]> perfis: [];
+    in-out property <int> perfil-indice: 0;
+    in property <bool> perfil-de-fabrica: true;
+    // Conferência.
+    in property <[LinhaExportacao]> linhas: [];
+    in property <string> resumo: "Escolha o perfil e confira o projeto.";
+    in property <string> situacao;
+    in property <string> data;
+    in property <bool> pode-exportar: false;
+    in property <string> resultado;
+    // Editor de perfil.
+    in-out property <bool> editando: false;
+    in-out property <EdicaoPerfil> ed;
+    in property <string> ed-mensagem;
+    in property <bool> ed-erro: false;
+    in-out property <string> modo-nome: "";
+    in-out property <string> novo-nome;
+    in-out property <bool> confirmar-remocao: false;
+
+    callback abrir();
+    callback escolher-perfil(int);
+    callback verificar();
+    callback ciente(int, bool);
+    callback ciente-todos();
+    callback ver-peca(int);
+    callback exportar();
+    callback confirmar-nome(string, string);
+    callback remover();
+    callback salvar-perfil(EdicaoPerfil);
+}
+
+component Campo inherits HorizontalLayout {
+    in property <string> rotulo;
+    in-out property <string> valor;
+    in property <length> largura-rotulo: 190px;
+    in property <bool> habilitado: true;
+    spacing: 8px;
+    Text {
+        text: root.rotulo;
+        width: root.largura-rotulo;
+        font-size: 14px;
+        color: Paleta.texto-suave;
+        vertical-alignment: center;
+    }
+    LineEdit {
+        text <=> root.valor;
+        enabled: root.habilitado;
+        font-size: 14px;
+    }
+}
+
+component LinhaDeAchado inherits Rectangle {
+    in property <LinhaExportacao> linha;
+    in property <int> indice;
+    callback ciente(bool);
+    callback ver-peca();
+    // A altura acompanha o texto da mensagem (mínimo de 56px): nada fica cortado.
+    height: max(56px, msg.preferred-height + 16px);
+    background: root.linha.nivel == 0 ? #f8e4e0 : root.linha.nivel == 1 ? Paleta.ambar-fundo : Paleta.papel;
+    border-width: 1px;
+    border-color: Paleta.linha-tabela;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Selo {
+                texto: root.linha.nivel == 0 ? "ERRO" : root.linha.nivel == 1 ? "AVISO" : "INFO";
+                fundo: root.linha.nivel == 0 ? #9b2c24 : root.linha.nivel == 1 ? Paleta.ambar-borda : Paleta.petroleo;
+                cor-texto: Paleta.papel;
+                tamanho: 11px;
+                peso: 600;
+                width: 64px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 150px;
+            Text {
+                text: root.linha.codigo;
+                font-family: Paleta.mono;
+                font-size: 13px;
+                color: Paleta.texto;
+            }
+            Text {
+                text: root.linha.numero-peca;
+                font-family: Paleta.mono;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            padding-top: 8px;
+            alignment: start;
+            horizontal-stretch: 1;
+            msg := Text {
+                text: root.linha.mensagem;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.linha.pede-ciencia: CheckBox {
+                text: "Ciente";
+                checked: root.linha.aceito;
+                toggled => { root.ciente(self.checked); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.linha.tem-peca: Botao {
+                texto: "Ver peça";
+                altura: 34px;
+                clicado => { root.ver-peca(); }
+            }
+        }
+    }
+}
+
+component PainelDoPerfil inherits ScrollView {
+    VerticalLayout {
+        spacing: 8px;
+        padding-right: 12px;
+        Text {
+            text: Exportacao.perfil-de-fabrica
+                ? "Perfil de fábrica: não pode ser alterado. Use \"Duplicar\" e edite a cópia."
+                : "Perfil da empresa.";
+            font-size: 13px;
+            color: Exportacao.perfil-de-fabrica ? Paleta.ambar-texto : Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Campo {
+            rotulo: "Nome";
+            valor <=> Exportacao.ed.nome;
+            habilitado: !Exportacao.perfil-de-fabrica;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Saídas ligadas";
+                width: 190px;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            CheckBox { text: "Lista"; checked <=> Exportacao.ed.lista; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "Orçamento"; checked <=> Exportacao.ed.orcamento; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "DXF"; checked <=> Exportacao.ed.dxf; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "Etiquetas"; checked <=> Exportacao.ed.etiquetas; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "Plano de corte"; checked <=> Exportacao.ed.plano; enabled: !Exportacao.perfil-de-fabrica; }
+        }
+        Campo {
+            rotulo: "Casas decimais (0 a 3)";
+            valor <=> Exportacao.ed.casas;
+            habilitado: !Exportacao.perfil-de-fabrica;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Separador de colunas";
+                width: 190px;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: ["Ponto e vírgula ( ; )", "Vírgula ( , )", "Tabulação"];
+                current-index <=> Exportacao.ed.separador;
+                enabled: !Exportacao.perfil-de-fabrica;
+            }
+        }
+        Campo {
+            rotulo: "Espessura da serra (mm)";
+            valor <=> Exportacao.ed.serra;
+            habilitado: !Exportacao.perfil-de-fabrica;
+        }
+        Campo {
+            rotulo: "Brocas (mm, ex.: 5; 8; 15; 35)";
+            valor <=> Exportacao.ed.brocas;
+            habilitado: !Exportacao.perfil-de-fabrica;
+        }
+        Text {
+            text: "Os campos avançados (colunas, camadas do DXF, etiquetas, textos) ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
+            font-size: 12px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        if Exportacao.ed-mensagem != "": Text {
+            text: Exportacao.ed-mensagem;
+            font-size: 13px;
+            color: Exportacao.ed-erro ? #9b2c24 : Paleta.petroleo;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component TelaExportacao inherits Dialogo {
+    largura: 960px;
+    altura: 680px;
+
+    // Título e fechar.
+    HorizontalLayout {
+        Text {
+            text: "Exportar para fabricação";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Botao {
+            texto: "Fechar";
+            altura: 36px;
+            clicado => { Exportacao.visivel = false; }
+        }
+    }
+
+    // Perfil.
+    HorizontalLayout {
+        spacing: 10px;
+        height: 40px;
+        Text {
+            text: "Perfil";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            vertical-alignment: center;
+        }
+        ComboBox {
+            model: Exportacao.perfis;
+            current-index <=> Exportacao.perfil-indice;
+            width: 360px;
+            selected(_) => { Exportacao.escolher-perfil(self.current-index); }
+        }
+        Botao {
+            texto: Exportacao.editando ? "Ver conferência" : "Editar perfil";
+            altura: 36px;
+            clicado => { Exportacao.editando = !Exportacao.editando; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Botao {
+            texto: "Verificar";
+            altura: 36px;
+            ativo: true;
+            clicado => { Exportacao.verificar(); }
+        }
+    }
+
+    // Corpo: conferência ou editor do perfil.
+    if !Exportacao.editando: Rectangle {
+        height: 300px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.creme;
+        if Exportacao.linhas.length == 0: Text {
+            text: "Nenhum achado para mostrar. Use \"Verificar\" para conferir o projeto.";
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ListView {
+            for linha[i] in Exportacao.linhas: LinhaDeAchado {
+                linha: linha;
+                indice: i;
+                ciente(v) => { Exportacao.ciente(i, v); }
+                ver-peca => { Exportacao.ver-peca(i); }
+            }
+        }
+    }
+    if Exportacao.editando: Rectangle {
+        height: 300px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.papel;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            PainelDoPerfil { vertical-stretch: 1; }
+            // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
+            if Exportacao.modo-nome != "": HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; }
+                Botao {
+                    texto: "Confirmar";
+                    altura: 34px;
+                    ativo: true;
+                    clicado => { Exportacao.confirmar-nome(Exportacao.modo-nome, Exportacao.novo-nome); }
+                }
+                Botao {
+                    texto: "Cancelar";
+                    altura: 34px;
+                    clicado => { Exportacao.modo-nome = ""; }
+                }
+            }
+            if Exportacao.confirmar-remocao: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Remover este perfil da empresa? O arquivo dele será apagado.";
+                    font-size: 14px;
+                    color: #9b2c24;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Botao {
+                    texto: "Remover";
+                    altura: 34px;
+                    clicado => { Exportacao.confirmar-remocao = false; Exportacao.remover(); }
+                }
+                Botao {
+                    texto: "Manter";
+                    altura: 34px;
+                    clicado => { Exportacao.confirmar-remocao = false; }
+                }
+            }
+            if Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    texto: "Duplicar…";
+                    altura: 34px;
+                    clicado => { Exportacao.novo-nome = ""; Exportacao.modo-nome = "duplicar"; }
+                }
+                Botao {
+                    texto: "Renomear…";
+                    altura: 34px;
+                    habilitado: !Exportacao.perfil-de-fabrica;
+                    clicado => { Exportacao.novo-nome = Exportacao.ed.nome; Exportacao.modo-nome = "renomear"; }
+                }
+                Botao {
+                    texto: "Remover…";
+                    altura: 34px;
+                    habilitado: !Exportacao.perfil-de-fabrica;
+                    clicado => { Exportacao.confirmar-remocao = true; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Botao {
+                    texto: "Salvar";
+                    altura: 34px;
+                    ativo: !Exportacao.perfil-de-fabrica;
+                    habilitado: !Exportacao.perfil-de-fabrica;
+                    clicado => { Exportacao.salvar-perfil(Exportacao.ed); }
+                }
+            }
+        }
+    }
+
+    // Resumo e situação da exportação.
+    Text {
+        text: Exportacao.resumo;
+        font-size: 14px;
+        font-weight: 500;
+        color: Paleta.texto;
+        wrap: word-wrap;
+    }
+    if Exportacao.data != "": Text {
+        text: "Data da exportação: " + Exportacao.data;
+        font-size: 12px;
+        color: Paleta.texto;
+    }
+    if Exportacao.situacao != "": Text {
+        text: Exportacao.situacao;
+        font-size: 13px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+        overflow: elide;
+        max-height: 52px;
+    }
+    if Exportacao.resultado != "": Text {
+        text: Exportacao.resultado;
+        font-size: 13px;
+        color: Paleta.petroleo;
+        wrap: word-wrap;
+        overflow: elide;
+        max-height: 70px;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+        Botao {
+            texto: "Dar ciência a todos os avisos";
+            altura: 40px;
+            clicado => { Exportacao.ciente-todos(); }
+        }
+        Botao {
+            texto: "Exportar…";
+            altura: 40px;
+            ativo: Exportacao.pode-exportar;
+            habilitado: Exportacao.pode-exportar;
+            clicado => { Exportacao.exportar(); }
+        }
+    }
+}

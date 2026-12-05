@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arquivo::*;
-use modelo::{Desenho2D, DonoDesenho, Projeto, Registro, Uuid, VERSAO_FORMATO};
+use modelo::{
+    Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Projeto, Registro, Texto, Uuid,
+    VERSAO_FORMATO,
+};
 
 /// Contêiner trivial, só para os testes (os de ZIP real usam `ConteinerZip`):
 ///
@@ -195,6 +198,41 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
+/// O projeto de exemplo da versão 1 do formato, como o JSON gravado na época (não abre
+/// direto no modelo: passa pela conversão do pacote).
+pub fn projeto_completo_v1_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v1.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// O projeto de exemplo da versão 2 do formato (Modo Arquitetura, ainda com o desenho 2D em
+/// `conteudo`), como o JSON gravado na época: não abre direto no modelo.
+pub fn projeto_completo_v2_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v2.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// A conversão 2 → 3 feita à mão sobre o JSON de um projeto (de propósito sem usar o código
+/// do pacote, para os testes de conversão não conferirem o código com ele mesmo): a versão do
+/// `meta` sobe para 3 e, em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
+/// `{"legado_texto": <o texto>}`).
+pub fn projeto_v2_json_para_v3(mut v: serde_json::Value) -> Projeto {
+    v["meta"]["versao_formato"] = serde_json::json!(3);
+    for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
+        let objeto = desenho.as_object_mut().unwrap();
+        let conteudo = objeto.remove("conteudo").unwrap();
+        objeto.insert(
+            "documento".into(),
+            if conteudo == "" {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({ "legado_texto": conteudo })
+            },
+        );
+    }
+    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+}
+
 /// O registro de exemplo do `modelo`, que se aplica ao projeto completo.
 pub fn registro_completo() -> Registro {
     let texto = std::fs::read_to_string(dados("registro-completo.json")).unwrap();
@@ -217,7 +255,14 @@ pub fn novo_desenho(p: &mut Projeto, nome: &str) -> Registro {
         tx.inserir(Desenho2D {
             dono: DonoDesenho::Projeto,
             nome: nome.into(),
-            conteudo: format!("conteúdo de {nome}"),
+            documento: {
+                let mut d = Documento2D::novo();
+                d.modelo.push(Entidade2D::nova(Forma2D::Texto(Texto {
+                    valor: format!("conteúdo de {nome}"),
+                    ..Texto::default()
+                })));
+                d
+            },
         });
         Ok(())
     })

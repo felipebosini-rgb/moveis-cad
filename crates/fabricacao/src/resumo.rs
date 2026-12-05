@@ -1,0 +1,323 @@
+//! `resumo.txt`: o registro do que foi exportado.
+//!
+//! Texto UTF-8 sem BOM, fim de linha LF. Nada vem do relógio nem do ambiente: a data entra
+//! como parâmetro, então mesmo projeto + mesmo perfil + mesma data = mesmos bytes.
+//!
+//! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
+//! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
+//! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, saídas
+//! bloqueadas (só as ligadas no perfil) e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
+//! não entra na lista (um arquivo não consegue conter o próprio hash).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use chapas::VERSAO_MOTOR;
+use sha2::{Digest, Sha256};
+
+use crate::perfil::Perfil;
+use crate::verificacao::{Nivel, Saidas, Verificacao};
+
+/// O que o resumo diz do DXF.
+pub struct ResumoDxf {
+    /// Arquivos `dxf/...` gerados.
+    pub arquivos: usize,
+    /// Uma linha "- <peças>: <observação>" por ocorrência.
+    pub linhas: Vec<String>,
+}
+
+/// O que o resumo diz das etiquetas.
+pub struct ResumoEtiquetas {
+    /// Etiquetas (uma por peça física).
+    pub etiquetas: usize,
+    /// Páginas do PDF.
+    pub paginas: usize,
+    /// O que os furos têm na etiqueta.
+    pub furos: FurosNaEtiqueta,
+    /// Por que as etiquetas não saíram (algo não coube; ver [`crate::etiquetas`]).
+    pub erro: Option<String>,
+}
+
+/// Os furos nas etiquetas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FurosNaEtiqueta {
+    /// Marcados no croqui.
+    Marcados,
+    /// Não saem porque a furação não foi liberada pelas travas (a etiqueta traz o aviso).
+    NaoLiberada,
+    /// Não saem porque o perfil os desliga nas etiquetas (ou desliga o croqui).
+    DesligadosNoPerfil,
+}
+
+/// O que o resumo diz do plano de corte.
+pub struct ResumoPlano {
+    /// Chapas inteiras do plano.
+    pub chapas: usize,
+    /// Uma linha "- ..." por material e espessura, o total, ou o erro.
+    pub linhas: Vec<String>,
+}
+
+/// Tudo que o resumo registra.
+pub struct DadosDoResumo<'a> {
+    pub obra: &'a str,
+    pub perfil: &'a Perfil,
+    /// Data escrita como veio (por exemplo `2026-12-04`).
+    pub data: &'a str,
+    /// Peças físicas (antes de agrupar).
+    pub pecas: usize,
+    /// Linhas de dados da lista (`None` = lista não gerada).
+    pub linhas_lista: Option<usize>,
+    /// Linhas de dados do orçamento (`None` = orçamento não gerado).
+    pub linhas_orcamento: Option<usize>,
+    /// Linhas de ferragem (item por ambiente).
+    pub ferragens_linhas: usize,
+    /// Ferragens somadas por unidade de compra ("un", "par"...), em ordem de unidade:
+    /// unidades diferentes não se somam.
+    pub ferragens_por_unidade: &'a BTreeMap<String, u32>,
+    pub verificacoes: &'a [Verificacao],
+    /// Saídas bloqueadas por erro **e** ligadas no perfil (saída desligada não é "bloqueada").
+    pub saidas_bloqueadas: Saidas,
+    /// DXF gerado (`None` = DXF não gerado): quantos arquivos e as linhas "- ..." (peças
+    /// iguais, bancada, avisos do desenho).
+    pub dxf: Option<&'a ResumoDxf>,
+    /// Etiquetas geradas (`None` = etiquetas não geradas).
+    pub etiquetas: Option<&'a ResumoEtiquetas>,
+    /// Plano de corte gerado (`None` = plano não gerado).
+    pub plano: Option<&'a ResumoPlano>,
+    /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
+    pub arquivos: &'a BTreeMap<String, Vec<u8>>,
+}
+
+/// SHA-256 em hexadecimal minúsculo.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in Sha256::digest(bytes).iter() {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+/// SHA-256 (hexadecimal minúsculo) do JSON do perfil ([`Perfil::para_json`]): com ele se
+/// reproduz a exportação com o mesmo perfil, mesmo que o nome tenha sido reaproveitado.
+pub fn sha256_do_perfil(perfil: &Perfil) -> String {
+    sha256_hex(perfil.para_json().as_bytes())
+}
+
+fn nomes_das_saidas(s: Saidas) -> String {
+    let mut nomes = Vec::new();
+    for (ativa, nome) in [
+        (s.lista, "lista"),
+        (s.orcamento, "orçamento"),
+        (s.etiquetas, "etiquetas"),
+        (s.furacao_na_etiqueta, "furação na etiqueta"),
+        (s.dxf, "DXF"),
+        (s.plano, "plano de corte"),
+    ] {
+        if ativa {
+            nomes.push(nome);
+        }
+    }
+    if nomes.is_empty() {
+        "nenhuma".to_owned()
+    } else {
+        nomes.join(", ")
+    }
+}
+
+fn linha_de_verificacao(v: &Verificacao) -> String {
+    match &v.numero_peca {
+        Some(n) => format!("- {} [{}] {}", v.codigo, n, v.mensagem),
+        None => format!("- {} {}", v.codigo, v.mensagem),
+    }
+}
+
+/// Escreve o `resumo.txt` (ver o módulo). Avisos só entram como "aceitos" se
+/// [`Verificacao::aceito`] estiver marcado; avisos pendentes não deveriam chegar aqui (a
+/// exportação recusa) e saem sob "Avisos não aceitos" para não sumirem em silêncio.
+pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
+    let mut t = String::new();
+    let _ = writeln!(t, "Resumo da exportação");
+    let _ = writeln!(t, "Obra: {}", d.obra);
+    let _ = writeln!(t, "Data: {}", d.data);
+    let _ = writeln!(
+        t,
+        "Perfil: {} (formato versão {})",
+        d.perfil.identificacao.nome, d.perfil.versao_formato
+    );
+    let _ = writeln!(t, "SHA-256 do perfil: {}", sha256_do_perfil(d.perfil));
+    let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
+    let _ = writeln!(t);
+    let _ = writeln!(t, "Contagens");
+    let _ = writeln!(t, "Peças: {}", d.pecas);
+    if let Some(n) = d.linhas_lista {
+        let _ = writeln!(t, "Linhas da lista: {n}");
+    }
+    if let Some(n) = d.linhas_orcamento {
+        let _ = writeln!(t, "Linhas do orçamento: {n}");
+    }
+    let por_unidade: Vec<String> = d
+        .ferragens_por_unidade
+        .iter()
+        .map(|(unidade, n)| format!("{n} {unidade}"))
+        .collect();
+    let _ = writeln!(
+        t,
+        "Ferragens: {} em {} linha(s)",
+        if por_unidade.is_empty() {
+            "nenhuma".to_owned()
+        } else {
+            por_unidade.join(", ")
+        },
+        d.ferragens_linhas
+    );
+
+    let mut ordenadas: Vec<&Verificacao> = d.verificacoes.iter().collect();
+    ordenadas.sort_by(|a, b| {
+        (a.codigo, &a.numero_peca, &a.mensagem).cmp(&(b.codigo, &b.numero_peca, &b.mensagem))
+    });
+    let secao = |t: &mut String, titulo: &str, itens: Vec<&Verificacao>| {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "{titulo}: {}", itens.len());
+        for v in itens {
+            let _ = writeln!(t, "{}", linha_de_verificacao(v));
+        }
+    };
+    secao(
+        &mut t,
+        "Erros",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Erro)
+            .collect(),
+    );
+    secao(
+        &mut t,
+        "Avisos aceitos",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Aviso && v.aceito)
+            .collect(),
+    );
+    secao(
+        &mut t,
+        "Avisos não aceitos",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Aviso && !v.aceito)
+            .collect(),
+    );
+    secao(
+        &mut t,
+        "Informações",
+        ordenadas
+            .iter()
+            .copied()
+            .filter(|v| v.nivel == Nivel::Informacao)
+            .collect(),
+    );
+    if let Some(dxf) = d.dxf {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "DXF: {} arquivo(s)", dxf.arquivos);
+        for linha in &dxf.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
+    if let Some(e) = d.etiquetas {
+        let _ = writeln!(t);
+        if let Some(erro) = &e.erro {
+            let _ = writeln!(t, "Etiquetas: ERRO: as etiquetas não foram geradas: {erro}");
+        } else {
+            let _ = writeln!(t, "Etiquetas: {} em {} página(s)", e.etiquetas, e.paginas);
+            match e.furos {
+                FurosNaEtiqueta::Marcados => {}
+                FurosNaEtiqueta::NaoLiberada => {
+                    let _ = writeln!(t, "- sem furos: furação não liberada");
+                }
+                FurosNaEtiqueta::DesligadosNoPerfil => {
+                    let _ = writeln!(t, "- sem furos: desligados no perfil");
+                }
+            }
+        }
+    }
+    if let Some(pl) = d.plano {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "Plano de corte: {} chapa(s) inteira(s)", pl.chapas);
+        for linha in &pl.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
+    let _ = writeln!(t);
+    let _ = writeln!(
+        t,
+        "Saídas bloqueadas: {}",
+        nomes_das_saidas(d.saidas_bloqueadas)
+    );
+    let _ = writeln!(t);
+    let _ = writeln!(t, "SHA-256 dos arquivos");
+    for (nome, bytes) in d.arquivos {
+        let _ = writeln!(t, "{}  {}", sha256_hex(bytes), nome);
+    }
+    t.into_bytes()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn sha256_de_valores_conhecidos() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn resumo_traz_o_sha256_do_json_do_perfil() {
+        use crate::perfil::perfis_de_fabrica;
+        let arquivos = BTreeMap::new();
+        let escrever = |perfil: &Perfil| {
+            let d = DadosDoResumo {
+                obra: "Obra",
+                perfil,
+                data: "2026-12-04",
+                pecas: 0,
+                linhas_lista: None,
+                linhas_orcamento: None,
+                ferragens_linhas: 0,
+                ferragens_por_unidade: &BTreeMap::new(),
+                verificacoes: &[],
+                saidas_bloqueadas: Saidas::NENHUMA,
+                dxf: None,
+                etiquetas: None,
+                plano: None,
+                arquivos: &arquivos,
+            };
+            String::from_utf8(escrever_resumo(&d)).unwrap()
+        };
+        let mut perfil = perfis_de_fabrica().remove(0);
+        let esperado = format!(
+            "SHA-256 do perfil: {}\n",
+            sha256_hex(perfil.para_json().as_bytes())
+        );
+        let texto = escrever(&perfil);
+        assert!(texto.contains(&esperado), "{texto}");
+        assert_eq!(sha256_do_perfil(&perfil).len(), 64);
+        // Fica logo depois da linha do perfil.
+        let linhas: Vec<&str> = texto.lines().collect();
+        assert!(linhas[3].starts_with("Perfil: "), "{linhas:?}");
+        assert!(linhas[4].starts_with("SHA-256 do perfil: "), "{linhas:?}");
+        // Mudar qualquer campo do perfil muda o hash.
+        let antes = sha256_do_perfil(&perfil);
+        perfil.medidas.casas_decimais = 2;
+        assert_ne!(sha256_do_perfil(&perfil), antes);
+        assert_ne!(escrever(&perfil), texto);
+    }
+}

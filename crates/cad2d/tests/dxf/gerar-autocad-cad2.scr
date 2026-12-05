@@ -1,0 +1,52 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+HPASSOC 0
+INSUNITS 4
+RECTANG 0,0 1000,1000
+-HATCH P SOLID S L
+
+
+RECTANG 1500,0 2500,1000
+-HATCH P ANSI31 10 0 S L
+
+
+RECTANG 3000,0 4000,1000
+-HATCH P U 45 50 Y S L
+
+
+CIRCLE 5000,500 400
+-HATCH P ANSI37 5 15 S L
+
+
+RECTANG 6000,0 8000,2000
+CIRCLE 7000,1000 400
+-HATCH P ANSI31 20 0 S C 5990,-10 8010,2010
+
+
+PLINE 9000,0 10000,0 A 10000,1000 L 9000,1000 C
+-HATCH P SOLID S L
+
+
+ELLIPSE 11000,500 11600,500 200
+-HATCH P SOLID S L
+
+
+SPLINE 13000,0 13500,800 14000,0 13500,-500 C
+
+-HATCH P SOLID S L
+
+
+-MTEXT 0,-1000 H 100 W 2000
+Memorial descritivo ação nº 2
+Segunda linha com Ø 50 mm
+
+-MTEXT 3000,-1000 H 80 R 30 W 1500
+Texto girado 30 graus
+
+-MTEXT 0,-3000 H 50 W 5000
+Linha longa para passar de duzentos e cinquenta caracteres no mesmo grupo do DXF, e assim obrigar a divisão em grupos 3 seguidos de um grupo 1 no fim: tubulação de água gelada, retorno paralelo, bomba centrífuga, trocador de placas, tanque pulmão, válvula de três vias, termômetro e manômetro na saída.
+
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad2-r2018.dxf"
+SAVEAS DXF V 2000 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad2-r2000.dxf"
+QUIT Y

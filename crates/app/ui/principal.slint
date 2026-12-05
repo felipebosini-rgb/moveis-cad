@@ -7,6 +7,12 @@ import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
 } from "estilo.slint";
+import { Exportacao, TelaExportacao } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
+import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
+
+// A tela de importação conversa com o Rust por esta global.
+export { ImportacaoUi, LinhaImpUi }
 
 export struct CampoUi {
     rotulo: string,
@@ -35,7 +41,7 @@ export struct EstruturaUi {
 }
 
 export component Janela inherits Window {
-    title: "Axiordos Arq";
+    title: root.titulo-janela;
     preferred-width: 1440px;
     preferred-height: 900px;
     min-width: 1360px;
@@ -77,6 +83,20 @@ export component Janela inherits Window {
     in property <length> caixa-altura;
     in property <string> texto-planta: "Planta 2D em breve";
     in property <string> nome-projeto;
+    // arquivo do projeto: cabeçalho, título da janela e menu
+    in property <string> estado-arquivo;
+    in property <string> titulo-janela: "Axiordos Arq";
+    in property <bool> pode-salvar;
+    in property <bool> somente-leitura;
+    in property <string> faixa-aviso;
+    // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
+    in property <bool> dlg-visivel;
+    in property <string> dlg-titulo;
+    in property <string> dlg-texto;
+    in property <string> dlg-detalhe;
+    in property <[string]> dlg-botoes;
+    in property <int> dlg-principal;
+    in property <length> dlg-altura: 380px;
     in property <string> camera-legenda;
     in property <string> selecao-legenda;
     // Bandejas da direita.
@@ -112,6 +132,17 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
+    public function focar-vista() {
+        foco.focus();
+    }
+    callback novo();
+    callback abrir();
+    callback salvar();
+    callback salvar-como();
+    callback fechar-projeto();
+    callback dialogo-botao(int);
+    callback fechar-faixa();
     callback desfazer();
     callback refazer();
     callback escolher-esquema(int);
@@ -195,13 +226,36 @@ export component Janela inherits Window {
                     spacing: 2px;
                     MenuCab {
                         titulo: "Arquivo";
-                        ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; habilitado: false; }
-                        ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; habilitado: false; }
-                        ItemMenu { texto: "Salvar"; atalho: "Ctrl+S"; habilitado: false; }
+                        largura-menu: 400px;
+                        ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; ativado => { root.novo(); } }
+                        ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; ativado => { root.abrir(); } }
+                        ItemMenu {
+                            texto: "Salvar";
+                            atalho: "Ctrl+S";
+                            habilitado: root.pode-salvar;
+                            ativado => { root.salvar(); }
+                        }
+                        ItemMenu {
+                            texto: "Salvar como…";
+                            atalho: "Ctrl+Shift+S";
+                            ativado => { root.salvar-como(); }
+                        }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: "Importar decoração… (glb, gltf, obj, dae, 3ds)";
+                            texto: "Fechar projeto";
+                            atalho: "Ctrl+W";
+                            ativado => { root.fechar-projeto(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
+                            habilitado: !root.somente-leitura;
                             ativado => { root.importar(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Exportar para fabricação…";
+                            ativado => { Exportacao.abrir(); Exportacao.visivel = true; }
                         }
                         SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
@@ -483,7 +537,7 @@ export component Janela inherits Window {
                 Aba { num: "02"; texto: "3D"; ativa: root.aba-ativa == 1; clicado => { root.escolher-aba(1); } }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: root.nome-projeto + " · sem arquivo";
+                    text: root.estado-arquivo;
                     font-family: Paleta.mono;
                     font-size: 13px;
                     color: Paleta.texto-suave;
@@ -501,6 +555,47 @@ export component Janela inherits Window {
                             ativo: root.dividida;
                             clicado => { root.alternar-divisao(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- faixa de aviso discreta (arquivo): some quando não há o que dizer
+        if root.faixa-aviso != "": Rectangle {
+            height: 36px;
+            background: Paleta.ambar-fundo;
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Paleta.ambar-borda;
+                opacity: 0.4;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 12px;
+                Text {
+                    text: root.faixa-aviso;
+                    font-size: 13px;
+                    color: Paleta.ambar-texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    Text {
+                        text: "×";
+                        font-size: 18px;
+                        color: Paleta.ambar-texto;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    accessible-role: button;
+                    accessible-label: "Dispensar aviso";
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.fechar-faixa(); }
                     }
                 }
             }
@@ -1238,6 +1333,63 @@ export component Janela inherits Window {
         }
     }
 
+    // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
+    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. Os diálogos genéricos logo abaixo
+    // (salvar alterações ao fechar a janela, trava perdida, recuperação, erros) têm de aparecer
+    // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
+    // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
+    if ImportacaoUi.aberta: TelaImportacao { }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
+    if root.dlg-visivel: Dialogo {
+        largura: 560px;
+        altura: root.dlg-altura;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Text {
+                text: root.dlg-titulo;
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.dlg-texto;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            if root.dlg-detalhe != "": Rectangle {
+                border-radius: 6px;
+                background: Paleta.campo;
+                height: detalhe.preferred-height + 20px;
+                detalhe := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: root.dlg-detalhe;
+                    font-family: Paleta.mono;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                for rotulo[i] in root.dlg-botoes: Botao {
+                    texto: rotulo;
+                    ativo: i == root.dlg-principal;
+                    clicado => { root.dialogo-botao(i); }
+                }
+            }
+    
+        }
+    }
+
     // ---- primeira abertura: qual programa a pessoa usava?
     if root.mostrar-escolha: Dialogo {
         altura: 404px;
@@ -1318,4 +1470,7 @@ export component Janela inherits Window {
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+
+    // ---- exportar para fabricação (a tela está em exportacao.slint)
+    if Exportacao.visivel: TelaExportacao { }
 }

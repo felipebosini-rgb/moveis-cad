@@ -1,0 +1,64 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+DIMTXT 2.5
+DIMASZ 2.5
+DIMEXO 0.625
+DIMEXE 1.25
+DIMGAP 0.625
+DIMTAD 0
+DIMJUST 0
+DIMTIH 1
+DIMTOH 1
+DIMSCALE 1
+DIMDEC 2
+DIMZIN 0
+DIMDSEP .
+DIMRND 0
+DIMLFAC 1
+DIMTOL 0
+DIMLIM 0
+DIMALT 0
+DIMTMOVE 0
+-DIMSTYLE S COTA-15
+-DIMSTYLE R COTA-15
+(setq c1 (progn (command "_.DIMLINEAR" "0,0" "100,0" "50,30") (entlast)))
+(setq c2 (progn (command "_.DIMLINEAR" "200,0" "300,0" "250,30") (entlast)))
+(setq c3 (progn (command "_.DIMLINEAR" "400,0" "500,0" "450,30") (entlast)))
+(setq c4 (progn (command "_.DIMLINEAR" "600,0" "700,0" "650,30") (entlast)))
+(setq c5 (progn (command "_.DIMLINEAR" "800,0" "900,0" "850,30") (entlast)))
+(setq c6 (progn (command "_.DIMLINEAR" "1000,0" "1100,0" "1050,30") (entlast)))
+(setq c7 (progn (command "_.DIMLINEAR" "1200,0" "1300,0" "1250,30") (entlast)))
+(setq c8 (progn (command "_.DIMLINEAR" "1400,0" "1500,0" "1450,30") (entlast)))
+(setq c9 (progn (command "_.DIMLINEAR" "1600,0" "1700,0" "1650,30") (entlast)))
+(setq c10 (progn (command "_.DIMALIGNED" "1800,0" "1880,60" "1820,50") (entlast)))
+(setq c11 (progn (command "_.DIMALIGNED" "2000,0" "2080,60" "2020,50") (entlast)))
+(setq c12 (progn (command "_.DIMLINEAR" "2200,0" "2200,100" "2230,50") (entlast)))
+DIMTAD 1
+(setq c13 (progn (command "_.DIMLINEAR" "0,-300" "100,-300" "50,-270") (entlast)))
+(setq c14 (progn (command "_.DIMLINEAR" "200,-300" "300,-300" "250,-270") (entlast)))
+(setq c15 (progn (command "_.DIMLINEAR" "400,-300" "500,-300" "450,-270") (entlast)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad15-antes-r2018.dxf"
+ZOOM E
+(command "_.STRETCH" "_C" "195,-5" "205,5" "" "0,0" "-20,10")
+(command "_.STRETCH" "_C" "495,-5" "505,5" "" "0,0" "30,-10")
+(command "_.STRETCH" "_C" "695,25" "705,35" "" "0,0" "0,20")
+(command "_.DIMTEDIT" c5 "870,60")
+(command "_.DIMTEDIT" c6 "950,60")
+(command "_.DIMTEDIT" c7 "1270,60")
+(command "_.DIMTEDIT" c7 "_H")
+(command "_.DIMTEDIT" c8 "1470,60")
+(command "_.STRETCH" "_C" "1395,-5" "1405,5" "" "0,0" "-20,0")
+(command "_.DIMTEDIT" c9 "1670,60")
+(setq p10 (cdr (assoc 10 (entget c9))))
+(command "_.STRETCH" "_C" (list (- (car p10) 5) (- (cadr p10) 5)) (list (+ (car p10) 5) (+ (cadr p10) 5)) "" "0,0" "0,30")
+(command "_.DIMTEDIT" c10 "1860,70")
+(command "_.STRETCH" "_C" "1995,-5" "2005,5" "" "0,0" "-10,-20")
+(command "_.DIMTEDIT" c12 "2250,70")
+(command "_.DIMTEDIT" c13 "70,-240")
+(command "_.DIMTEDIT" c14 "150,-240")
+(command "_.STRETCH" "_C" "495,-275" "505,-265" "" "0,0" "0,-50")
+(foreach c (list c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15) (print (list (cdr (assoc 70 (entget c))) (cdr (assoc 10 (entget c))) (cdr (assoc 11 (entget c))) (cdr (assoc 13 (entget c))) (cdr (assoc 14 (entget c))) (cdr (assoc 42 (entget c))))))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad15-depois-r2018.dxf"
+QUIT Y

@@ -103,8 +103,10 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: Default::default(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -357,6 +359,7 @@ impl Cenario {
                 ajustes: vec![],
                 encostado_em: None,
                 etiquetas: vec![],
+                numero: 0,
             },
         );
 
@@ -556,6 +559,7 @@ impl Cenario {
                     nome: "Cozinha".into(),
                     pe_direito: 2600.0,
                     ordem: 1,
+                    nivel: None,
                     etiquetas: vec![],
                 },
             )?;

@@ -1,8 +1,8 @@
-//! Os arquivos de exemplo da versão 1 do formato (projeto e registro) continuam abrindo, são
+//! Os arquivos de exemplo da versão 3 do formato (projeto e registro) continuam abrindo, são
 //! iguais ao esperado e cobrem toda variante gravável de todo enum.
 //!
 //! Para regravar os arquivos (só ao criar uma versão nova do formato, nunca para "consertar"
-//! este teste): `GRAVAR_EXEMPLO=1 cargo test -p modelo --test formato_v1 -- --ignored`.
+//! este teste): `GRAVAR_EXEMPLO=1 cargo test -p modelo --test formato_v3 -- --ignored`.
 
 mod comum;
 
@@ -21,15 +21,15 @@ fn caminho(nome: &str) -> PathBuf {
 }
 
 fn ler(nome: &str) -> String {
-    std::fs::read_to_string(caminho(nome)).expect("arquivo de exemplo v1")
+    std::fs::read_to_string(caminho(nome)).expect("arquivo de exemplo v3")
 }
 
 #[test]
-fn exemplo_v1_abre_e_e_igual_ao_esperado() {
-    let texto = ler("projeto-v1.json");
-    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v1 abre");
+fn exemplo_v3_abre_e_e_igual_ao_esperado() {
+    let texto = ler("projeto-v3.json");
+    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v3 abre");
     assert_eq!(lido, exemplo_completo());
-    assert_eq!(lido.meta().versao_formato, 1);
+    assert_eq!(lido.meta().versao_formato, 3);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
@@ -38,16 +38,16 @@ fn exemplo_v1_abre_e_e_igual_ao_esperado() {
 }
 
 #[test]
-fn registro_v1_abre_e_e_igual_ao_esperado() {
-    let texto = ler("registro-v1.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v1 abre");
+fn registro_v3_abre_e_e_igual_ao_esperado() {
+    let texto = ler("registro-v3.json");
+    let lido: Registro = serde_json::from_str(&texto).expect("o registro v3 abre");
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
-    let mut p: Projeto = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+    let mut p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
     p.aplicar(&lido).unwrap();
     assert_ne!(p, exemplo_completo());
     p.aplicar(&lido.inverso()).unwrap();
@@ -56,20 +56,37 @@ fn registro_v1_abre_e_e_igual_ao_esperado() {
 
 #[test]
 fn versao_diferente_e_recusada() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
-    v["meta"]["versao_formato"] = serde_json::json!(2);
+    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    v["meta"]["versao_formato"] = serde_json::json!(4);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 2 diferente da que este programa abre (1)"),
+        erro.starts_with("versão do formato 4 diferente da que este programa abre (3)"),
         "{erro}"
     );
 }
 
+/// Os exemplos das versões 1 e 2 continuam guardados (quem os abre é a conversão em cadeia do
+/// pacote `arquivo`), mas o modelo, que só lê a versão atual, os recusa: o desenho 2D de antes
+/// tem `conteudo` em vez de `documento`, e o da versão 1 não tem as tabelas da versão 2.
+#[test]
+fn exemplos_v1_e_v2_antigos_sao_recusados_pelo_modelo() {
+    for (nome, versao) in [("projeto-v1.json", 1), ("projeto-v2.json", 2)] {
+        let texto = std::fs::read_to_string(caminho(nome)).expect("exemplo antigo guardado");
+        let erro = serde_json::from_str::<Projeto>(&texto)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            erro.starts_with("missing field") || erro.contains("versão do formato"),
+            "versão {versao}: {erro}"
+        );
+    }
+}
+
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -124,7 +141,7 @@ fn assinatura_da_variante<T: Serialize>(sufixo: &str, variante: &T) -> String {
     match serde_json::to_value(variante).unwrap() {
         serde_json::Value::String(s) => format!("{sufixo}={s}"),
         serde_json::Value::Object(mapa) => {
-            let (etiqueta, valor) = ["tipo", "modelo", "tabela"]
+            let (etiqueta, valor) = ["forma", "tipo", "modelo", "tabela"]
                 .iter()
                 .find_map(|k| mapa.get(*k).map(|v| (*k, v)))
                 .expect("objeto com etiqueta");
@@ -170,8 +187,8 @@ fn conferir<T: Serialize + std::fmt::Debug>(
 }
 
 #[test]
-fn exemplo_v1_tem_todas_as_variantes() {
-    let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v1.json")).unwrap();
+fn exemplo_v3_tem_todas_as_variantes() {
+    let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
     let a = assinaturas(&projeto);
     let m = Medida::ZERO;
     let ch = || Chave::nova(0, Papel::Base, 0);
@@ -556,6 +573,21 @@ fn exemplo_v1_tem_todas_as_variantes() {
     conferir(
         &a,
         &mut falta,
+        &[
+            "paredes.fase",
+            "aberturas.fase",
+            "pisos.fase",
+            "forros.fase",
+        ],
+        variantes![Fase:
+            Fase::Existente => Fase::Existente,
+            Fase::Demolir => Fase::Demolir,
+            Fase::Construir => Fase::Construir,
+        ],
+    );
+    conferir(
+        &a,
+        &mut falta,
         &["aberturas.tipo"],
         variantes![TipoAbertura:
             TipoAbertura::Porta => TipoAbertura::Porta,
@@ -613,6 +645,62 @@ fn exemplo_v1_tem_todas_as_variantes() {
     conferir(
         &a,
         &mut falta,
+        &["documento.modelo", "documento.entidades", "entidades"],
+        variantes![Forma2D:
+            Forma2D::Linha(Linha::default()) => Forma2D::Linha(_),
+            Forma2D::Polilinha(Polilinha::default()) => Forma2D::Polilinha(_),
+            Forma2D::Circulo(Circulo::default()) => Forma2D::Circulo(_),
+            Forma2D::Arco(Arco::default()) => Forma2D::Arco(_),
+            Forma2D::Texto(Texto::default()) => Forma2D::Texto(_),
+            Forma2D::DefinicaoAtributo(DefinicaoAtributo::default()) => Forma2D::DefinicaoAtributo(_),
+            Forma2D::Insercao(Insercao::default()) => Forma2D::Insercao(_),
+            Forma2D::TextoMultilinha(TextoMultilinha::default()) => Forma2D::TextoMultilinha(_),
+            Forma2D::Hachura(Hachura::default()) => Forma2D::Hachura(_),
+            Forma2D::Ponto(PontoCad::default()) => Forma2D::Ponto(_),
+            Forma2D::Solido(Solido::default()) => Forma2D::Solido(_),
+            Forma2D::Cota(Cota::default()) => Forma2D::Cota(_),
+            Forma2D::Janela(Janela::default()) => Forma2D::Janela(_),
+            Forma2D::Guardada { tipo: String::new(), grupos: vec![] } => Forma2D::Guardada { .. },
+        ],
+    );
+    conferir(
+        &a,
+        &mut falta,
+        &["contornos.bordas"],
+        variantes![BordaHachura:
+            BordaHachura::Linha { inicio: Ponto2D::default(), fim: Ponto2D::default() }
+                => BordaHachura::Linha { .. },
+            BordaHachura::Arco {
+                centro: Ponto2D::default(), raio: 1.0, angulo_inicio: 0.0, angulo_fim: 1.0,
+                anti_horario: true,
+            } => BordaHachura::Arco { .. },
+            BordaHachura::Elipse {
+                centro: Ponto2D::default(), eixo_maior: Ponto2D::default(), razao: 1.0,
+                angulo_inicio: 0.0, angulo_fim: 1.0, anti_horario: true,
+            } => BordaHachura::Elipse { .. },
+            BordaHachura::Spline {
+                grau: 3, racional: false, periodica: false, nos: vec![], controle: vec![],
+                pesos: vec![],
+            } => BordaHachura::Spline { .. },
+        ],
+    );
+    conferir(
+        &a,
+        &mut falta,
+        &["documento.modelo.tipo", "modelo.tipo"],
+        variantes![TipoCota:
+            TipoCota::Linear => TipoCota::Linear,
+            TipoCota::Alinhada => TipoCota::Alinhada,
+            TipoCota::Angular2Linhas => TipoCota::Angular2Linhas,
+            TipoCota::Diametro => TipoCota::Diametro,
+            TipoCota::Raio => TipoCota::Raio,
+            TipoCota::Angular3Pontos => TipoCota::Angular3Pontos,
+            TipoCota::Ordenada => TipoCota::Ordenada,
+        ],
+    );
+    conferir(
+        &a,
+        &mut falta,
         &["avisos_aceitos.objetos"],
         variantes![RefObjeto:
             RefObjeto::Chapa(id(1)) => RefObjeto::Chapa(_),
@@ -622,7 +710,7 @@ fn exemplo_v1_tem_todas_as_variantes() {
     );
 
     // O registro de exemplo: uma alteração de cada tabela e dos dados gerais.
-    let registro: serde_json::Value = serde_json::from_str(&ler("registro-v1.json")).unwrap();
+    let registro: serde_json::Value = serde_json::from_str(&ler("registro-v3.json")).unwrap();
     let r = assinaturas(&registro);
     conferir(
         &r,
@@ -630,9 +718,13 @@ fn exemplo_v1_tem_todas_as_variantes() {
         &["alteracoes"],
         variantes![NomeTabela:
             NomeTabela::Meta => NomeTabela::Meta,
+            NomeTabela::Niveis => NomeTabela::Niveis,
             NomeTabela::Ambientes => NomeTabela::Ambientes,
             NomeTabela::Paredes => NomeTabela::Paredes,
             NomeTabela::Aberturas => NomeTabela::Aberturas,
+            NomeTabela::Comodos => NomeTabela::Comodos,
+            NomeTabela::Pisos => NomeTabela::Pisos,
+            NomeTabela::Forros => NomeTabela::Forros,
             NomeTabela::Moveis => NomeTabela::Moveis,
             NomeTabela::Chapas => NomeTabela::Chapas,
             NomeTabela::Ferragens => NomeTabela::Ferragens,
@@ -652,7 +744,7 @@ fn exemplo_v1_tem_todas_as_variantes() {
 
     assert!(
         falta.is_empty(),
-        "variantes que faltam no exemplo v1:\n{}",
+        "variantes que faltam no exemplo v3:\n{}",
         falta.join("\n")
     );
 }
@@ -673,14 +765,14 @@ fn conferidor_acusa_variante_que_falta() {
 
 #[test]
 #[ignore = "regrava os arquivos de exemplo; usar só ao criar versão nova do formato"]
-fn gravar_exemplo_v1() {
+fn gravar_exemplo_v3() {
     if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
         return;
     }
     let mut texto = serde_json::to_string_pretty(&exemplo_completo()).unwrap();
     texto.push('\n');
-    std::fs::write(caminho("projeto-v1.json"), texto).unwrap();
+    std::fs::write(caminho("projeto-v3.json"), texto).unwrap();
     let mut texto = serde_json::to_string_pretty(&registro_completo()).unwrap();
     texto.push('\n');
-    std::fs::write(caminho("registro-v1.json"), texto).unwrap();
+    std::fs::write(caminho("registro-v3.json"), texto).unwrap();
 }

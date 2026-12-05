@@ -19,6 +19,11 @@ use std::path::Path;
 use arquivo::*;
 use comum::*;
 
+/// SHA-256 de `exemplo-v3.axarq`. Se mudar, alguém regravou o arquivo (proibido). A versão 3 é a
+/// deste PR (CAD 2D etapa 1); o exemplo ficou fixo quando o PR passou a ser revisado.
+const SHA256_DO_EXEMPLO_V3: &str =
+    "b4aab4bf808b9b1c12f714a6ac398516cec4ebd9e93ee4356a15ce58e4546123";
+
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -129,6 +134,12 @@ fn exemplo_v3_abre_como_documento() {
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.miniatura, esperado().miniatura);
     assert_eq!(relido.recursos, esperado().recursos);
+}
+
+#[test]
+fn exemplo_v3_axarq_nao_foi_regravado() {
+    let bytes = fs::read(dados("exemplo-v3.axarq")).expect("o exemplo da versão 3 existe");
+    assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V3);
 }
 
 #[test]

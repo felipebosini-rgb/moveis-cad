@@ -82,8 +82,8 @@ fn ponto_fixo(
             Ok(r) => r,
             Err(e) => {
                 avisos.avisar(format!(
-                    "A releitura do arquivo gravado falhou ({e}); o arquivo é o da primeira \
-                     gravação, sem a conferência de ponto fixo."
+                    "A releitura do arquivo gravado falhou ({e}); o arquivo é o da última \
+                     passada boa, sem a conferência de ponto fixo."
                 ));
                 break;
             }
@@ -2047,14 +2047,15 @@ mod testes {
             "{:?}",
             g.avisos
         );
-        // Releitura que falha: aviso, e o arquivo é o da primeira passada.
+        // Releitura que falha: aviso, e o arquivo é o da última passada boa.
         let primeira = gravar_uma_vez(&d, &GanchosPadrao).unwrap();
         let g = ponto_fixo(&d, &GanchosPadrao, |_| Err(ErroDxf::Vazio)).unwrap();
         assert_eq!(g.bytes, primeira.bytes);
         assert!(
             g.avisos
                 .iter()
-                .any(|a| a.contains("A releitura do arquivo gravado falhou")),
+                .any(|a| a.contains("A releitura do arquivo gravado falhou")
+                    && a.contains("o arquivo é o da última passada boa")),
             "{:?}",
             g.avisos
         );

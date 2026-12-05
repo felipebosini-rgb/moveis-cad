@@ -40,7 +40,9 @@ use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
 };
-use super::materiais::{aparencia_por_vertice, dimensoes_da_textura, texels_da_tabela};
+use super::materiais::{
+    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura, texels_da_tabela,
+};
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
     BYTES_UNIFORMES, MemoriaRealista, bytes_de_textura, bytes_dos_alvos, camadas_de_sombra,
@@ -48,10 +50,15 @@ use super::memoria::{
 };
 use super::opcoes::{OpcoesRealista, QualidadeRealista};
 use super::sol::iluminancia_do_sol;
+use super::texturas::{self, CacheTexturas, FonteTextura, TexturaCpu};
 
 const FORMATO_HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FORMATO_AO: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const FORMATO_TEX_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const FORMATO_TEX_NORMAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Camadas máximas por array de textura (o WebGL2 garante 256; sobra folga).
+pub const CAMADAS_MAXIMAS_TEXTURA: usize = 128;
 /// Cosseno do raio angular do disco do sol (0,2666°).
 const COS_RAIO_DO_SOL: f32 = 0.999_989_2;
 /// Espaçamento das matrizes das cascatas no buffer (alinhamento de deslocamento dinâmico do
@@ -149,6 +156,21 @@ struct CenaGpu {
     bytes_materiais: u64,
 }
 
+/// Os arrays de textura dos materiais (cor + rugosidade, normais) e o que se sabe deles.
+struct TexturasGpu {
+    /// Chaves (das fontes) na ordem das camadas de cor, e o lado: iguais = não refaz.
+    chaves: Vec<u64>,
+    lado: u32,
+    cor: wgpu::Texture,
+    vista_cor: wgpu::TextureView,
+    normal: wgpu::Texture,
+    vista_normal: wgpu::TextureView,
+    camadas_cor: u32,
+    camadas_normal: u32,
+    /// Onde cada textura da cena (por índice) ficou.
+    camadas: Vec<Option<CamadasDaTextura>>,
+}
+
 /// O que o [`Renderizador`](crate::Renderizador) entrega a cada quadro.
 #[derive(Clone, Copy)]
 pub struct ContextoRealista<'a> {
@@ -194,6 +216,17 @@ pub struct RenderRealista {
     vista_tabela_brdf: wgpu::TextureView,
     /// Tabela de materiais de 1024 x 1 texels, para o quadro sem cena (criada uma vez).
     vista_materiais_vazios: wgpu::TextureView,
+    /// Arrays de 2 camadas 1 x 1 para quando a cena não tem textura (o layout pede o recurso).
+    vista_tex_cor_vazia: wgpu::TextureView,
+    vista_tex_normal_vazia: wgpu::TextureView,
+    amostrador_textura: wgpu::Sampler,
+    cache_texturas: CacheTexturas,
+    cena_atual: Option<Arc<CenaVista>>,
+    texturas: Option<TexturasGpu>,
+    /// A tabela de materiais precisa ser refeita (cena nova ou texturas novas).
+    tabela_pendente: bool,
+    /// Avisos para o usuário (textura que não pôde ser lida, orçamento reduzido...).
+    avisos: Vec<String>,
     cena: Option<CenaGpu>,
     ceu: Option<CeuGpu>,
     sombra: Option<SombraGpu>,
@@ -313,6 +346,9 @@ impl RenderRealista {
                 textura(6, nao_flt, d2),
                 textura(7, flt, d2),
                 amostrador(8, wgpu::SamplerBindingType::Filtering),
+                textura(12, flt, wgpu::TextureViewDimension::D2Array),
+                textura(13, flt, wgpu::TextureViewDimension::D2Array),
+                amostrador(14, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let layout_ao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -357,7 +393,7 @@ impl RenderRealista {
 
         let attr_pos = wgpu::vertex_attr_array![0 => Float32x3];
         let attr_cor = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4];
-        let attr_aparencia = wgpu::vertex_attr_array![4 => Uint32];
+        let attr_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
         let passo_vertice = std::mem::size_of::<crate::montagem::Vertice>() as u64;
         let buf_pos = wgpu::VertexBufferLayout {
             array_stride: passo_vertice,
@@ -370,7 +406,7 @@ impl RenderRealista {
             attributes: &attr_cor,
         };
         let buf_aparencia = wgpu::VertexBufferLayout {
-            array_stride: 4,
+            array_stride: std::mem::size_of::<DadosVertice>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attr_aparencia,
         };
@@ -579,6 +615,42 @@ impl RenderRealista {
             ..Default::default()
         });
 
+        // Anisotrópico (8x) e com repetição: as texturas cobrem um tamanho em mm e repetem.
+        let amostrador_textura = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("texturas dos materiais"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let vazio_array = |nome: &str, formato| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(nome),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 2,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: formato,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                })
+        };
+        let vista_tex_cor_vazia = vazio_array("realista textura cor vazia", FORMATO_TEX_COR);
+        let vista_tex_normal_vazia =
+            vazio_array("realista textura normal vazia", FORMATO_TEX_NORMAL);
+
         // Tabela BRDF (gerada uma vez por processo): Rg16Float.
         let lado = LADO_TABELA_BRDF as u32;
         let tabela = device.create_texture(&wgpu::TextureDescriptor {
@@ -657,6 +729,14 @@ impl RenderRealista {
             amostrador_equirret,
             vista_tabela_brdf,
             vista_materiais_vazios,
+            vista_tex_cor_vazia,
+            vista_tex_normal_vazia,
+            amostrador_textura,
+            cache_texturas: CacheTexturas::default(),
+            cena_atual: None,
+            texturas: None,
+            tabela_pendente: false,
+            avisos: Vec::new(),
             cena: None,
             ceu: None,
             sombra: None,
@@ -664,18 +744,39 @@ impl RenderRealista {
         }
     }
 
-    /// Prepara as aparências da cena (índice por vértice e tabela de materiais).
-    pub fn definir_cena(&mut self, cena: &CenaVista) {
+    /// Prepara a cena (dados por vértice: aparência e UV). A tabela de materiais e as texturas são
+    /// montadas no próximo quadro, quando a qualidade (e com ela a resolução das texturas) é
+    /// conhecida; as texturas já geradas vêm do cache.
+    pub fn definir_cena(&mut self, cena: Arc<CenaVista>) {
         use wgpu::util::DeviceExt as _;
-        let por_vertice = aparencia_por_vertice(cena);
+        let por_vertice = dados_por_vertice(&cena);
         let aparencias = (!por_vertice.is_empty()).then(|| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("realista aparencias por vertice"),
+                    label: Some("realista dados por vertice"),
                     contents: cast_slice(&por_vertice),
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
+        let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
+        // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
+        let vista_materiais = self.escrever_tabela(&cena, &[]);
+        self.cena = Some(CenaGpu {
+            aparencias,
+            n_vertices: por_vertice.len() as u32,
+            vista_materiais,
+            bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
+        });
+        self.cena_atual = Some(cena);
+        self.tabela_pendente = true;
+    }
+
+    /// Cria a textura de materiais com `camadas` e a envia.
+    fn escrever_tabela(
+        &self,
+        cena: &CenaVista,
+        camadas: &[Option<CamadasDaTextura>],
+    ) -> wgpu::TextureView {
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         let materiais = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("realista materiais"),
@@ -693,7 +794,7 @@ impl RenderRealista {
         });
         self.queue.write_texture(
             materiais.as_image_copy(),
-            cast_slice(&texels_da_tabela(cena)),
+            cast_slice(&texels_da_tabela(cena, camadas)),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(largura * 16),
@@ -705,13 +806,221 @@ impl RenderRealista {
                 depth_or_array_layers: 1,
             },
         );
-        let vista_materiais = materiais.create_view(&wgpu::TextureViewDescriptor::default());
-        self.cena = Some(CenaGpu {
-            aparencias,
-            n_vertices: por_vertice.len() as u32,
-            vista_materiais,
-            bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
+        materiais.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// Avisos para o usuário sobre as texturas do último quadro (imagem que não pôde ser lida,
+    /// resolução reduzida pelo orçamento, texturas que passaram do limite de camadas).
+    pub fn avisos(&self) -> &[String] {
+        &self.avisos
+    }
+
+    /// Monta os arrays de textura da cena para a qualidade `q` (do cache da CPU, gerando o que
+    /// faltar) e refaz a tabela de materiais. Não faz nada se a cena e a resolução são as mesmas.
+    fn garantir_texturas(&mut self, q: &QualidadeRealista) {
+        let Some(cena) = self.cena_atual.clone() else {
+            return;
+        };
+        if cena.texturas.is_empty() {
+            // Sem textura: nenhum array (os de 1 x 1 do `novo` bastam para o layout).
+            if self.texturas.take().is_some() {
+                self.avisos.clear();
+            }
+            if self.tabela_pendente {
+                self.refazer_tabela(&cena);
+            }
+            return;
+        }
+        // Fontes únicas na ordem em que aparecem na cena.
+        let mut chaves: Vec<u64> = Vec::new();
+        let mut fontes: Vec<&FonteTextura> = Vec::new();
+        let mut indice_da_fonte: Vec<usize> = Vec::with_capacity(cena.texturas.len());
+        for t in &cena.texturas {
+            let k = t.fonte.chave();
+            let i = chaves.iter().position(|c| *c == k).unwrap_or_else(|| {
+                chaves.push(k);
+                fontes.push(&t.fonte);
+                chaves.len() - 1
+            });
+            indice_da_fonte.push(i);
+        }
+        let limite_dispositivo = self.device.limits().max_texture_dimension_2d;
+        let (n_cor, n_normal) =
+            texturas::camadas_necessarias(&cena.texturas, CAMADAS_MAXIMAS_TEXTURA);
+        let teto = u64::from(q.orcamento_texturas_mib) * 1024 * 1024;
+        let pedido = q
+            .lado_textura
+            .min(limite_dispositivo.max(64))
+            .min(texturas::LADO_MAXIMO);
+        let lado = texturas::escolher_lado(pedido, n_cor, n_normal, teto);
+        let mesma = self
+            .texturas
+            .as_ref()
+            .is_some_and(|t| t.lado == lado && t.chaves == chaves);
+        if mesma {
+            if self.tabela_pendente {
+                self.refazer_tabela(&cena);
+            }
+            return;
+        }
+        self.avisos.clear();
+        if lado < pedido {
+            self.avisos.push(format!(
+                "As texturas foram reduzidas de {pedido} para {lado} pixels de lado para caber \
+                 no orçamento de {} MiB.",
+                q.orcamento_texturas_mib
+            ));
+        }
+        if fontes.len() > CAMADAS_MAXIMAS_TEXTURA {
+            self.avisos.push(format!(
+                "A cena tem {} texturas diferentes; só as primeiras {CAMADAS_MAXIMAS_TEXTURA} são usadas.",
+                fontes.len()
+            ));
+        }
+        // CPU: do cache ou gerando.
+        let mut prontas: Vec<Option<Arc<Result<TexturaCpu, texturas::ErroImagem>>>> = Vec::new();
+        for (i, f) in fontes.iter().enumerate() {
+            if i >= CAMADAS_MAXIMAS_TEXTURA {
+                prontas.push(None);
+                continue;
+            }
+            let t = self.cache_texturas.obter(f, lado);
+            if let Err(e) = t.as_ref() {
+                let nome = cena
+                    .aparencias
+                    .iter()
+                    .find(|a| {
+                        a.textura_cor
+                            .is_some_and(|k| indice_da_fonte.get(k as usize) == Some(&i))
+                    })
+                    .map_or("sem nome", |a| a.nome.as_str());
+                self.avisos.push(format!(
+                    "A textura do material \"{nome}\" não pôde ser usada ({e}); vale a cor do material."
+                ));
+            }
+            prontas.push(Some(t));
+        }
+        let em_uso: Vec<texturas::ChaveTextura> = chaves
+            .iter()
+            .map(|k| texturas::ChaveTextura { fonte: *k, lado })
+            .collect();
+        self.cache_texturas.podar(
+            &em_uso,
+            u64::from(q.orcamento_texturas_mib) * 1024 * 1024 * 2,
+        );
+        // Camadas.
+        let mut cor_de: Vec<&TexturaCpu> = Vec::new();
+        let mut normal_de: Vec<&TexturaCpu> = Vec::new();
+        let mut por_fonte: Vec<Option<CamadasDaTextura>> = Vec::new();
+        for p in &prontas {
+            match p.as_deref() {
+                Some(Ok(t)) => {
+                    let cor = cor_de.len() as u32;
+                    cor_de.push(t);
+                    let normal = t.normal.as_ref().map(|_| {
+                        normal_de.push(t);
+                        (normal_de.len() - 1) as u32
+                    });
+                    por_fonte.push(Some(CamadasDaTextura { cor, normal }));
+                }
+                _ => por_fonte.push(None),
+            }
+        }
+        let camadas: Vec<Option<CamadasDaTextura>> = indice_da_fonte
+            .iter()
+            .map(|i| por_fonte.get(*i).copied().flatten())
+            .collect();
+        let niveis = super::texturas::mips::niveis_da_cadeia(lado);
+        let criar = |nome: &str, formato, n: usize| {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(nome),
+                size: wgpu::Extent3d {
+                    width: lado,
+                    height: lado,
+                    depth_or_array_layers: n.max(2) as u32,
+                },
+                mip_level_count: niveis,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: formato,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let v = t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            (t, v)
+        };
+        // Solta os arrays velhos antes de criar os novos (os dois juntos podem passar de 200 MiB).
+        self.texturas = None;
+        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, cor_de.len());
+        let (normal, vista_normal) = criar(
+            "realista texturas normal",
+            FORMATO_TEX_NORMAL,
+            normal_de.len(),
+        );
+        let enviar = |textura: &wgpu::Texture, camada: usize, cadeia: &[u8]| {
+            for n in 0..niveis {
+                let (l, bytes) = TexturaCpu::nivel_de(cadeia, lado, n);
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: textura,
+                        mip_level: n,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: camada as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(l * 4),
+                        rows_per_image: Some(l),
+                    },
+                    wgpu::Extent3d {
+                        width: l,
+                        height: l,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        };
+        for (i, t) in cor_de.iter().enumerate() {
+            enviar(&cor, i, &t.cor);
+        }
+        for (i, t) in normal_de.iter().enumerate() {
+            if let Some(n) = &t.normal {
+                enviar(&normal, i, n);
+            }
+        }
+        self.texturas = Some(TexturasGpu {
+            chaves,
+            lado,
+            cor,
+            vista_cor,
+            normal,
+            vista_normal,
+            camadas_cor: cor_de.len().max(2) as u32,
+            camadas_normal: normal_de.len().max(2) as u32,
+            camadas,
         });
+        self.refazer_tabela(&cena);
+    }
+
+    fn refazer_tabela(&mut self, cena: &CenaVista) {
+        let camadas = self
+            .texturas
+            .as_ref()
+            .map(|t| t.camadas.clone())
+            .unwrap_or_default();
+        let vista = self.escrever_tabela(cena, &camadas);
+        if let Some(c) = self.cena.as_mut() {
+            c.vista_materiais = vista;
+        }
+        self.tabela_pendente = false;
     }
 
     /// Solta os recursos grandes que dependem do tamanho do quadro e da qualidade (alvos de tela e
@@ -747,6 +1056,13 @@ impl RenderRealista {
             let res = c.cubo.width();
             m.ceu = bytes_de_textura(res, res, 6, c.niveis, BYTES_RGBA16F)
                 + bytes_de_textura(c.equirret.width(), c.equirret.height(), 1, 1, BYTES_RGBA16F);
+        }
+        if let Some(t) = &self.texturas {
+            let n = texturas::mips::niveis_da_cadeia(t.lado);
+            m.texturas = bytes_de_textura(t.lado, t.lado, t.camadas_cor, n, 4)
+                + bytes_de_textura(t.lado, t.lado, t.camadas_normal, n, 4);
+            debug_assert_eq!(t.cor.size().depth_or_array_layers, t.camadas_cor);
+            debug_assert_eq!(t.normal.size().depth_or_array_layers, t.camadas_normal);
         }
         if let Some(c) = &self.cena {
             m.materiais += c.bytes_materiais;
@@ -1166,6 +1482,7 @@ impl RenderRealista {
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
         self.garantir_alvos(largura, altura);
         self.garantir_sombra(&q);
+        self.garantir_texturas(&q);
 
         // Sol.
         let (_, altura_sol) = c.opcoes.sol.azimute_e_altura();
@@ -1227,6 +1544,10 @@ impl RenderRealista {
             None => &self.vista_materiais_vazios,
         };
 
+        let (vista_tex_cor, vista_tex_normal) = match &self.texturas {
+            Some(t) => (&t.vista_cor, &t.vista_normal),
+            None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
+        };
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let v_hdr = vista(&alvos.hdr);
         let v_prof = vista(&alvos.profundidade);
@@ -1275,6 +1596,18 @@ impl RenderRealista {
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: wgpu::BindingResource::Sampler(&self.amostrador_equirret),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(vista_tex_cor),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(vista_tex_normal),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::Sampler(&self.amostrador_textura),
                     },
                 ],
             })

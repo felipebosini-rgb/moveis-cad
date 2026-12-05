@@ -295,6 +295,25 @@ impl CacheTexturas {
     }
 }
 
+/// Quantas camadas os arrays de uma cena pedem: `(cor, normal)`, contando cada fonte uma vez (as
+/// repetidas dividem a camada) e só as geradas têm normal. Acima de `maximo` camadas de cor o
+/// resto fica sem textura.
+pub fn camadas_necessarias(texturas: &[TexturaCena], maximo: usize) -> (u32, u32) {
+    let mut vistas: Vec<u64> = Vec::new();
+    let mut normais = 0u32;
+    for t in texturas {
+        let k = t.fonte.chave();
+        if vistas.contains(&k) || vistas.len() >= maximo {
+            continue;
+        }
+        vistas.push(k);
+        if matches!(t.fonte, FonteTextura::Gerada(_)) {
+            normais += 1;
+        }
+    }
+    (vistas.len() as u32, normais)
+}
+
 /// Bytes de GPU de um conjunto de texturas de `lado`: `camadas_cor` + `camadas_normal` (cada array
 /// tem no mínimo 2 camadas, ver `memoria::CAMADAS_MINIMAS_DE_SOMBRA` para o motivo).
 pub fn bytes_dos_arrays(lado: u32, camadas_cor: u32, camadas_normal: u32) -> u64 {

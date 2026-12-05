@@ -37,6 +37,11 @@ pub struct QualidadeRealista {
     /// vezes maior que o do alcance justo (1,8 a 2 com o alvo na parede do fundo de uma sala, até
     /// 3,7 com a câmera perto de um móvel); a imagem final, que não gira, o desliga.
     pub alcance_estavel: bool,
+    /// Lado (potência de 2, 64 a 2048) das texturas dos materiais. Cai sozinho até caber em
+    /// [`orcamento_texturas_mib`](Self::orcamento_texturas_mib).
+    pub lado_textura: u32,
+    /// Teto da memória de GPU das texturas dos materiais (cor + normais, com mipmaps), em MiB.
+    pub orcamento_texturas_mib: u32,
 }
 
 impl QualidadeRealista {
@@ -53,6 +58,8 @@ impl QualidadeRealista {
             ao_passos: 4,
             resolucao_ceu: 32,
             alcance_estavel: true,
+            lado_textura: 1024,
+            orcamento_texturas_mib: 128,
         }
     }
 
@@ -70,6 +77,8 @@ impl QualidadeRealista {
             ao_passos: 8,
             resolucao_ceu: 64,
             alcance_estavel: false,
+            lado_textura: 2048,
+            orcamento_texturas_mib: 384,
         }
     }
 
@@ -89,6 +98,8 @@ impl QualidadeRealista {
             ao_passos: self.ao_passos.clamp(1, 16),
             resolucao_ceu: potencia(self.resolucao_ceu, 16, 256),
             alcance_estavel: self.alcance_estavel,
+            lado_textura: potencia(self.lado_textura, 64, 2048.min(limite_textura.max(64))),
+            orcamento_texturas_mib: self.orcamento_texturas_mib.clamp(8, 4096),
         }
     }
 }
@@ -201,8 +212,11 @@ mod testes {
             ao_passos: 1000,
             resolucao_ceu: 3,
             alcance_estavel: true,
+            lado_textura: 100_000,
+            orcamento_texturas_mib: 0,
         }
         .validada(2048);
+        assert_eq!((q.lado_textura, q.orcamento_texturas_mib), (2048, 8));
         assert_eq!(q.tamanho_sombra, 2048);
         assert_eq!(
             (q.cascatas, q.raio_pcf, q.amostras_antisserrilhado),

@@ -63,6 +63,10 @@ struct GR {
 @group(1) @binding(9) var profundidade: texture_depth_2d;
 @group(1) @binding(10) var hdr: texture_2d<f32>;
 @group(1) @binding(11) var acumulado: texture_2d<f32>;
+// Texturas dos materiais: cor sRGB + rugosidade (alfa), e normais (só as que têm relevo).
+@group(1) @binding(12) var tex_cor: texture_2d_array<f32>;
+@group(1) @binding(13) var tex_normal: texture_2d_array<f32>;
+@group(1) @binding(14) var amostrador_tex: sampler;
 
 // ---- Vértices da malha ----
 
@@ -71,6 +75,7 @@ struct EntradaMalha {
     @location(1) normal: vec3<f32>,
     @location(2) cor: vec4<f32>,
     @location(4) aparencia: u32,
+    @location(5) uv: vec2<f32>,
 };
 
 struct SaidaMalha {
@@ -79,6 +84,7 @@ struct SaidaMalha {
     @location(1) cor: vec4<f32>,
     @location(2) @interpolate(flat) aparencia: u32,
     @location(3) rel: vec3<f32>,
+    @location(4) uv: vec2<f32>,
 };
 
 @vertex
@@ -99,6 +105,7 @@ fn vs_principal(e: EntradaMalha) -> SaidaMalha {
     s.cor = e.cor;
     s.aparencia = e.aparencia;
     s.rel = e.posicao;
+    s.uv = e.uv;
     return s;
 }
 
@@ -184,10 +191,31 @@ struct Material {
     rugosidade: f32,
     metalico: f32,
     emissao: vec3<f32>,
+    // Normal da textura no espaço tangente (0,0,1 = sem relevo).
+    normal_tex: vec3<f32>,
+    tem_normal: bool,
+    // Derivadas do UV no espaço da textura (já girado e dividido pelo tamanho), para o referencial.
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
 };
 
-fn carrega_material(id: u32, cor_vertice: vec3<f32>) -> Material {
+// Gradientes (em mm) do UV da superfície, calculados em fluxo uniforme (fora de qualquer `if`).
+struct GradUv {
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+};
+
+fn gira(v: vec2<f32>, c: f32, s: f32) -> vec2<f32> {
+    return vec2<f32>(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
     var m: Material;
+    m.normal_tex = vec3<f32>(0.0, 0.0, 1.0);
+    m.tem_normal = false;
+    m.duv1 = gu.dx;
+    m.duv2 = gu.dy;
     if (id == 0u) {
         m.base = srgb_para_linear(cor_vertice);
         m.rugosidade = 0.6;
@@ -201,11 +229,48 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>) -> Material {
     let t0 = textureLoad(materiais, vec2<i32>(x, y), 0);
     let t1 = textureLoad(materiais, vec2<i32>(x + 1, y), 0);
     let t2 = textureLoad(materiais, vec2<i32>(x + 2, y), 0);
+    let t3 = textureLoad(materiais, vec2<i32>(x + 3, y), 0);
     m.base = t0.rgb;
     m.rugosidade = t1.x;
     m.metalico = t1.y;
     m.emissao = t2.rgb;
+    if (t3.x > 0.5) {
+        // Textura: o UV em mm gira (rotação extra do veio) e divide pelo tamanho físico.
+        let c = cos(t2.w);
+        let sn = sin(t2.w);
+        let tam = max(t3.yz, vec2<f32>(1.0));
+        let uv = gira(gu.uv, c, sn) / tam;
+        let dx = gira(gu.dx, c, sn) / tam;
+        let dy = gira(gu.dy, c, sn) / tam;
+        m.duv1 = dx;
+        m.duv2 = dy;
+        let camada = i32(t3.x + 0.5) - 1;
+        let amostra = textureSampleGrad(tex_cor, amostrador_tex, uv, camada, dx, dy);
+        m.base = amostra.rgb;
+        // O alfa guarda o fator de rugosidade (128/255 = a rugosidade do material).
+        m.rugosidade = clamp(m.rugosidade * amostra.a * (255.0 / 128.0), 0.0, 1.0);
+        if (t3.w > 0.5) {
+            let cn = i32(t3.w + 0.5) - 1;
+            let nm = textureSampleGrad(tex_normal, amostrador_tex, uv, cn, dx, dy).xyz * 2.0 - vec3<f32>(1.0);
+            m.normal_tex = normalize(nm);
+            m.tem_normal = true;
+        }
+    }
     return m;
+}
+
+// Normal perturbada pelo mapa de normais, com o referencial tangente tirado das derivadas do UV
+// (sem tangentes por vértice). `dp1`, `dp2`: derivadas da posição; `uv1`, `uv2`: do UV (em mm, o
+// escalonamento comum não importa porque o resultado é normalizado, mas o sinal sim).
+fn perturba_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, uv1: vec2<f32>, uv2: vec2<f32>, nt: vec3<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * uv1.x + dp1perp * uv2.x;
+    let b = dp2perp * uv1.y + dp1perp * uv2.y;
+    // Cada eixo é normalizado sozinho: o UV tem escalas diferentes em U e V (tamanho em mm).
+    let tn = t * inverseSqrt(max(dot(t, t), 1e-20));
+    let bn = b * inverseSqrt(max(dot(b, b), 1e-20));
+    return normalize(tn * nt.x + bn * nt.y + n * nt.z);
 }
 
 // ---- BRDF ----
@@ -257,7 +322,14 @@ fn oclusao_especular(n_v: f32, ao: f32, rugosidade: f32) -> f32 {
 
 @fragment
 fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
-    let mat = carrega_material(s.aparencia, s.cor.rgb);
+    // Derivadas em fluxo uniforme (a amostragem das texturas fica dentro de `if`).
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let dp1 = dpdx(s.rel);
+    let dp2 = dpdy(s.rel);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
     var n = normalize(s.normal);
     var v = g.para_olho.xyz;
     if (g.olho.w > 0.5) {
@@ -266,6 +338,11 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Duas faces: a normal sempre olha para a câmera.
     if (dot(n, v) < 0.0) {
         n = -n;
+    }
+    // Normal geométrica (para o viés da sombra) e normal com relevo (para a luz).
+    let ng = n;
+    if (mat.tem_normal) {
+        n = perturba_normal(n, dp1, dp2, mat.duv1, mat.duv2, mat.normal_tex);
     }
     let n_v = max(dot(n, v), 1e-4);
     let rug = clamp(mat.rugosidade, 0.045, 1.0);
@@ -280,7 +357,7 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
         let l = g.sol_dir.xyz;
         let n_l = dot(n, l);
         if (n_l > 0.0) {
-            let sombra = sombra_do_sol(s.rel, n, n_l);
+            let sombra = sombra_do_sol(s.rel, ng, max(dot(ng, l), 0.0));
             if (sombra > 0.0) {
                 let h = normalize(l + v);
                 let n_h = clamp(dot(n, h), 0.0, 1.0);

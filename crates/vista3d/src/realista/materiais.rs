@@ -8,13 +8,30 @@
 //! |---|---|
 //! | 0 | cor base **linear** (rgb) e opacidade |
 //! | 1 | rugosidade, metálico, reflexo (PR 2), transparência (PR 2) |
-//! | 2 | emissão: cor linear × luminância em cd/m² |
-//! | 3 | reservado ao PR 2: textura (índice + 1; 0 = sem), direção do veio, escala do veio, 0 |
+//! | 2 | emissão: cor linear × luminância em cd/m², e a rotação extra do padrão (rad) em `w` |
+//! | 3 | textura: camada de cor + 1 (0 = sem textura), tamanho U e V em mm, camada de normal + 1 (0 = sem) |
 //!
-//! Cada **vértice** leva só o índice da aparência (`u32`, 0 = "só a cor do vértice"); os
-//! índices acima da capacidade da textura viram 0.
+//! Cada **vértice** leva o índice da aparência (`u32`, 0 = "só a cor do vértice") e o UV em mm
+//! ([`DadosVertice`], 12 bytes); os índices acima da capacidade da textura viram 0.
 
 use crate::cena::CenaVista;
+
+/// Onde uma textura da cena ficou nos arrays da GPU (camadas), ou `None` se não pôde ser usada
+/// (imagem ruim, fora do orçamento): a aparência cai na cor do material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CamadasDaTextura {
+    pub cor: u32,
+    pub normal: Option<u32>,
+}
+
+/// Dados por vértice do Realista (buffer próprio, 12 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DadosVertice {
+    pub aparencia: u32,
+    /// UV em mm (`u` ao longo do veio), no sistema local da peça.
+    pub uv: [f32; 2],
+}
 
 /// Aparências por linha da textura.
 pub const MATERIAIS_POR_LINHA: usize = 256;
@@ -39,8 +56,9 @@ pub fn dimensoes_da_textura(n: usize) -> (u32, u32) {
     ((MATERIAIS_POR_LINHA * 4) as u32, linhas as u32)
 }
 
-/// Os texels `Rgba32Float` da tabela (4 `f32` por texel), na ordem da textura.
-pub fn texels_da_tabela(cena: &CenaVista) -> Vec<f32> {
+/// Os texels `Rgba32Float` da tabela (4 `f32` por texel), na ordem da textura. `camadas[i]` diz
+/// onde ficou a textura `i` da cena (`None` = sem textura).
+pub fn texels_da_tabela(cena: &CenaVista, camadas: &[Option<CamadasDaTextura>]) -> Vec<f32> {
     let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
     let mut v = vec![0.0f32; (largura * altura * 4) as usize];
     for (k, a) in cena.aparencias.iter().take(CAPACIDADE).enumerate() {
@@ -63,14 +81,26 @@ pub fn texels_da_tabela(cena: &CenaVista) -> Vec<f32> {
             a.emissao[0].max(0.0) * lum,
             a.emissao[1].max(0.0) * lum,
             a.emissao[2].max(0.0) * lum,
-            0.0,
+            a.veio.map_or(0.0, |v| v.direcao_graus.to_radians()),
         ];
-        let t3 = [
-            a.textura_cor.map_or(0.0, |t| t as f32 + 1.0),
-            a.veio.map_or(0.0, |v| v.direcao_graus),
-            a.veio.map_or(0.0, |v| v.escala_mm),
-            0.0,
-        ];
+        let textura = a.textura_cor.and_then(|i| {
+            let c = (*camadas.get(i as usize)?)?;
+            let t = cena.texturas.get(i as usize)?;
+            Some((c, t))
+        });
+        let t3 = match textura {
+            Some((c, t)) => {
+                let (u, v) = (t.tamanho_mm[0], t.tamanho_mm[1]);
+                let escala = a.veio.map_or(0.0, |v| v.escala_mm);
+                [
+                    c.cor as f32 + 1.0,
+                    if escala > 0.0 { escala } else { u.max(1.0) },
+                    v.max(1.0),
+                    c.normal.map_or(0.0, |n| n as f32 + 1.0),
+                ]
+            }
+            None => [0.0; 4],
+        };
         for (i, t) in [t0, t1, t2, t3].iter().enumerate() {
             v[base + i * 4..base + i * 4 + 4].copy_from_slice(t);
         }
@@ -78,9 +108,10 @@ pub fn texels_da_tabela(cena: &CenaVista) -> Vec<f32> {
     v
 }
 
-/// O índice de aparência de cada vértice, na ordem de [`crate::montagem::montar_vertices`]
-/// (objeto a objeto, triângulo a triângulo, três vértices por triângulo).
-pub fn aparencia_por_vertice(cena: &CenaVista) -> Vec<u32> {
+/// Os dados de cada vértice (índice de aparência e UV em mm), na ordem de
+/// [`crate::montagem::montar_vertices`] (objeto a objeto, triângulo a triângulo, três vértices por
+/// triângulo).
+pub fn dados_por_vertice(cena: &CenaVista) -> Vec<DadosVertice> {
     let total: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
     let mut v = Vec::with_capacity(total * 3);
     for o in &cena.objetos {
@@ -91,7 +122,13 @@ pub fn aparencia_por_vertice(cena: &CenaVista) -> Vec<u32> {
             } else {
                 0
             };
-            v.extend_from_slice(&[id; 3]);
+            let uv = o.malha.uv_do_triangulo(i, o.caixa.min);
+            for u in uv {
+                v.push(DadosVertice {
+                    aparencia: id,
+                    uv: u,
+                });
+            }
         }
     }
     v
@@ -101,7 +138,8 @@ pub fn aparencia_por_vertice(cena: &CenaVista) -> Vec<u32> {
 mod testes {
     use super::*;
     use crate::cena::{Aparencia, MalhaMundo, ReferenciaObjeto, VeioAparencia};
-    use modelo::{Id, Transformacao};
+    use crate::realista::texturas::TexturaCena;
+    use modelo::{Id, PadraoMaterial, Transformacao};
 
     fn cena() -> CenaVista {
         let mut c = CenaVista::vazia();
@@ -112,7 +150,11 @@ mod testes {
             direcao_graus: 90.0,
             escala_mm: 300.0,
         });
-        inox.textura_cor = Some(4);
+        inox.textura_cor = Some(0);
+        c.adicionar_textura(TexturaCena::gerada(PadraoMaterial::MetalEscovado {
+            cor: [200; 3],
+            semente: 0,
+        }));
         let a = c.adicionar_aparencia(inox);
         c.adicionar(
             ReferenciaObjeto::Decoracao { malha: Id::novo() },
@@ -133,25 +175,35 @@ mod testes {
         let c = cena();
         let (l, a) = dimensoes_da_textura(c.aparencias.len());
         assert_eq!((l, a), (1024, 1));
-        let t = texels_da_tabela(&c);
+        let camadas = [Some(CamadasDaTextura {
+            cor: 4,
+            normal: Some(2),
+        })];
+        let t = texels_da_tabela(&c, &camadas);
         assert_eq!(t.len(), 1024 * 4);
         // Cor base 200/255 em sRGB vale ~0,578 em linear.
         assert!((t[0] - 0.578).abs() < 0.002, "{}", t[0]);
         assert_eq!(t[3], 1.0);
         assert_eq!((t[4], t[5]), (0.3, 1.0));
         assert_eq!(&t[8..11], &[100.0, 50.0, 0.0]);
-        assert_eq!(&t[12..15], &[5.0, 90.0, 300.0]);
+        // Rotação extra do veio (90 graus) em t2.w; textura: camada de cor + 1, tamanho em mm
+        // (o `escala_mm` do veio troca o U) e camada de normal + 1.
+        assert!((t[11] - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!(&t[12..16], &[5.0, 300.0, 600.0, 3.0]);
         // As demais posições ficam zeradas.
         assert!(t[16..].iter().all(|v| *v == 0.0));
+        // Textura que não coube na GPU: a aparência fica sem textura.
+        let t = texels_da_tabela(&c, &[None]);
+        assert_eq!(&t[12..16], &[0.0; 4]);
     }
 
     #[test]
     fn cada_vertice_leva_o_indice_da_aparencia_do_seu_triangulo() {
         let c = cena();
-        let v = aparencia_por_vertice(&c);
+        let v = dados_por_vertice(&c);
         assert_eq!(v.len(), 2 * 12 * 3);
-        assert!(v[..36].iter().all(|i| *i == 1));
-        assert!(v[36..].iter().all(|i| *i == 0));
+        assert!(v[..36].iter().all(|d| d.aparencia == 1));
+        assert!(v[36..].iter().all(|d| d.aparencia == 0));
         // Mesma contagem que a montagem de vértices.
         assert_eq!(
             v.len(),
@@ -163,7 +215,7 @@ mod testes {
     fn indice_fora_da_tabela_vira_zero_e_tabela_grande_ganha_linhas() {
         let mut c = cena();
         c.objetos[0].malha = c.objetos[0].malha.clone().com_aparencia(99);
-        assert!(aparencia_por_vertice(&c)[..36].iter().all(|i| *i == 0));
+        assert!(dados_por_vertice(&c)[..36].iter().all(|d| d.aparencia == 0));
         assert_eq!(dimensoes_da_textura(0), (1024, 1));
         assert_eq!(dimensoes_da_textura(256), (1024, 1));
         assert_eq!(dimensoes_da_textura(257), (1024, 2));

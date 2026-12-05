@@ -23,10 +23,10 @@ pub const BYTES_PROFUNDIDADE: u64 = 4;
 pub const BYTES_R16F: u64 = 2;
 /// Bytes por texel: `Rg16Float`.
 pub const BYTES_RG16F: u64 = 4;
-/// Bytes por vértice que o Realista cria: o índice de aparência (`u32`, num buffer só dele). Os 32
-/// bytes de posição, normal e cor (`BYTES_VERTICE_DO_RENDERIZADOR`) ficam no buffer de vértices do
+/// Bytes por vértice que o Realista cria: o índice de aparência (`u32`) e o UV em mm (2 `f32`),
+/// num buffer só dele. Os 32 bytes de posição, normal e cor (`BYTES_VERTICE_DO_RENDERIZADOR`) ficam no buffer de vértices do
 /// [`Renderizador`](crate::Renderizador), que existe em todos os modos e o Realista só lê.
-pub const BYTES_POR_VERTICE: u64 = 4;
+pub const BYTES_POR_VERTICE: u64 = 12;
 /// Bytes por vértice do buffer do `Renderizador` (compartilhado, **não** contado em
 /// [`MemoriaRealista`]): some `triângulos × 3 × 32` ao orçamento de uma cena grande.
 pub const BYTES_VERTICE_DO_RENDERIZADOR: u64 = 32;
@@ -99,8 +99,10 @@ pub struct MemoriaRealista {
     pub tabela_brdf: u64,
     /// Tabela de materiais (mais a tabela vazia de 16 KiB, criada uma vez).
     pub materiais: u64,
-    /// Índice de aparência por vértice (o buffer de vértices em si é do `Renderizador`).
+    /// Aparência e UV por vértice (o buffer de vértices em si é do `Renderizador`).
     pub geometria: u64,
+    /// Arrays de textura dos materiais (cor + normais, com mipmaps).
+    pub texturas: u64,
     /// Uniformes (globais e matrizes das cascatas).
     pub uniformes: u64,
 }
@@ -113,6 +115,7 @@ impl MemoriaRealista {
             + self.tabela_brdf
             + self.materiais
             + self.geometria
+            + self.texturas
             + self.uniformes
     }
 
@@ -140,6 +143,20 @@ pub fn memoria_estimada(
     triangulos: usize,
     aparencias: usize,
 ) -> MemoriaRealista {
+    memoria_estimada_com_texturas(largura, altura, opcoes, triangulos, aparencias, (0, 0))
+}
+
+/// Como [`memoria_estimada`], com `texturas = (camadas de cor, camadas de normal)` (texturas
+/// diferentes na cena; só as geradas têm normal). O lado das texturas é o da qualidade, reduzido
+/// até caber no orçamento (`escolher_lado`).
+pub fn memoria_estimada_com_texturas(
+    largura: u32,
+    altura: u32,
+    opcoes: &OpcoesRealista,
+    triangulos: usize,
+    aparencias: usize,
+    texturas: (u32, u32),
+) -> MemoriaRealista {
     let q = opcoes.qualidade.validada(2048);
     let (eq_l, eq_a) = dimensoes_da_equirretangular(&opcoes.ceu);
     let niveis = niveis_do_cubo(q.resolucao_ceu);
@@ -164,6 +181,17 @@ pub fn memoria_estimada(
         ),
         materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F) + BYTES_MATERIAIS_VAZIOS,
         geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE,
+        texturas: if texturas.0 == 0 {
+            0
+        } else {
+            let lado = super::texturas::escolher_lado(
+                q.lado_textura,
+                texturas.0,
+                texturas.1,
+                u64::from(q.orcamento_texturas_mib) * 1024 * 1024,
+            );
+            super::texturas::bytes_dos_arrays(lado, texturas.0, texturas.1)
+        },
         uniformes: BYTES_UNIFORMES,
     }
 }
@@ -208,7 +236,14 @@ mod testes {
         );
         assert_eq!(
             m.total(),
-            m.alvos + m.sombra + m.ceu + m.tabela_brdf + m.materiais + m.geometria + m.uniformes
+            m.alvos
+                + m.sombra
+                + m.ceu
+                + m.tabela_brdf
+                + m.materiais
+                + m.geometria
+                + m.texturas
+                + m.uniformes
         );
     }
 

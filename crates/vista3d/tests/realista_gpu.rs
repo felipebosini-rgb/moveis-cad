@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
-use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada};
+use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada, memoria_estimada_com_texturas};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
     Aparencia, CameraVista, CenaVista, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho,
@@ -431,7 +431,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             .map(|a| a.size)
             .sum()
     };
-    let grupos: [&[&str]; 7] = [
+    let grupos: [&[&str]; 8] = [
         &[
             "realista hdr",
             "realista profundidade",
@@ -443,8 +443,14 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         &["realista ceu cubo", "realista ceu equirretangular"],
         &["realista tabela brdf"],
         &["realista materiais", "realista materiais vazios"],
-        &["realista aparencias por vertice"],
+        &["realista dados por vertice"],
         &["realista globais", "realista cascatas"],
+        &[
+            "realista texturas cor",
+            "realista texturas normal",
+            "realista textura cor vazia",
+            "realista textura normal vazia",
+        ],
     ];
     for a in &relatorio.allocations {
         if a.name.starts_with("realista ") {
@@ -463,6 +469,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         materiais: soma(grupos[4]),
         geometria: soma(grupos[5]),
         uniformes: soma(grupos[6]),
+        texturas: soma(grupos[7]),
     })
 }
 
@@ -498,7 +505,17 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
         desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
         let _ = device.poll(wgpu_::PollType::wait_indefinitely());
         let rastreada = r.memoria_realista().expect("o Realista foi usado");
-        let estimada = memoria_estimada(400, 225, &opcoes, triangulos, cena.aparencias.len());
+        let estimada = memoria_estimada_com_texturas(
+            400,
+            225,
+            &opcoes,
+            triangulos,
+            cena.aparencias.len(),
+            vista3d::realista::texturas::camadas_necessarias(
+                &cena.texturas,
+                vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
+            ),
+        );
         // Por baixo, o que o próprio renderizador soma dos descritores que criou.
         assert_eq!(rastreada, estimada);
         assert!(rastreada.total() > 1_000_000);
@@ -511,6 +528,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
                 confere_grupo("tabela BRDF", estimada.tabela_brdf, d.tabela_brdf);
                 confere_grupo("materiais", estimada.materiais, d.materiais);
                 confere_grupo("geometria", estimada.geometria, d.geometria);
+                confere_grupo("texturas", estimada.texturas, d.texturas);
                 confere_grupo("uniformes", estimada.uniformes, d.uniformes);
             }
             None => eprintln!(
@@ -1058,4 +1076,190 @@ fn o_antisserrilhado_da_imagem_final_soma_em_luz_linear() {
         vies_lin > -0.03 && vies_lin.abs() < 0.5 * vies_srgb.abs(),
         "bordas ({bordas} pixels): viés contra a média em luz {vies_lin}, contra a média em sRGB {vies_srgb}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Texturas e veio
+// ---------------------------------------------------------------------------------------------
+
+/// Uma placa de 1 m x 1 m x 18 mm no chão, vista de cima, com a aparência dada.
+fn cena_da_placa(
+    textura: Option<vista3d::realista::texturas::TexturaCena>,
+    eixo: vista3d::EixoLocal,
+) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca("placa", [128, 128, 128], 0.9, 0.0);
+    if let Some(t) = textura {
+        a.textura_cor = Some(c.adicionar_textura(t));
+    }
+    let id = c.adicionar_aparencia(a);
+    let placa = MalhaMundo::caixa_orientada_veio(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+        eixo,
+    )
+    .com_aparencia(id);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "placa".into(),
+        placa,
+    );
+    Arc::new(c)
+}
+
+fn camera_de_cima() -> CameraVista {
+    CameraVista {
+        olho: [0.0, 0.0, 1500.0],
+        alvo: [0.0, 0.0, 0.0],
+        // Para cima na imagem = +Y do mundo.
+        cima: [0.0, 1.0, 0.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 10_000.0,
+    }
+}
+
+/// Qualidade barata, com texturas pequenas (a geração em CPU de uma 2048 é lenta em debug).
+fn opcoes_de_textura() -> OpcoesRealista {
+    let mut o = opcoes_manual(0.0, 90.0);
+    o.exposicao_ev = 13.5;
+    o.qualidade.lado_textura = 256;
+    o.oclusao_ambiente = false;
+    o
+}
+
+/// Madeira de contraste máximo (listras brancas e pretas): o veio corre ao longo de U.
+fn madeira_preto_e_branco() -> vista3d::realista::texturas::TexturaCena {
+    vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Madeira {
+        cor_clara: [255, 255, 255],
+        cor_escura: [0, 0, 0],
+        espacamento_mm: 12.0,
+        semente: 5,
+    })
+}
+
+/// Energia dos gradientes horizontal e vertical (soma de |diferença| entre vizinhos) de um bloco
+/// da imagem.
+fn gradientes(img: &ImagemCor, x0: u32, y0: u32, lado: u32) -> (f32, f32) {
+    let (mut gx, mut gy) = (0.0, 0.0);
+    for y in y0..y0 + lado {
+        for x in x0..x0 + lado {
+            let l = luminancia(img, x, y);
+            gx += (luminancia(img, x + 1, y) - l).abs();
+            gy += (luminancia(img, x, y + 1) - l).abs();
+        }
+    }
+    (gx, gy)
+}
+
+#[test]
+fn a_textura_aparece_na_placa_e_so_nela_e_desligada_fica_lisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    let desenhar = |cena: Arc<CenaVista>| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena, camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, l, a)
+    };
+    let com = desenhar(cena_da_placa(
+        Some(madeira_preto_e_branco()),
+        vista3d::EixoLocal::X,
+    ));
+    let sem = desenhar(cena_da_placa(None, vista3d::EixoLocal::X));
+    // No miolo da placa: com textura há muito contraste; sem ela a placa é lisa.
+    let (cx, cy, lado) = (96, 96, 64);
+    let (gx, gy) = gradientes(&com, cx, cy, lado);
+    let (sx, sy) = gradientes(&sem, cx, cy, lado);
+    assert!(gx + gy > 8.0 * (sx + sy), "com {gx}+{gy}, sem {sx}+{sy}");
+    // Fora da placa (o canto da imagem, onde só há céu) não há listras: o céu é liso.
+    let (ex, ey) = gradientes(&com, 2, 2, 24);
+    assert!(ex + ey < 0.25 * (gx + gy), "fora {ex}+{ey}");
+}
+
+#[test]
+fn o_veio_gira_com_o_eixo_da_chapa_listras_horizontais_ou_verticais() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    let medir = |eixo| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(
+            cena_da_placa(Some(madeira_preto_e_branco()), eixo),
+            camera.alvo,
+        );
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        gradientes(&img, 96, 96, 64)
+    };
+    // Veio ao longo de X (a tela, com +Y para cima, mostra X na horizontal): listras horizontais,
+    // então o brilho muda ao descer (gradiente vertical forte, horizontal fraco).
+    let (hx, hy) = medir(vista3d::EixoLocal::X);
+    assert!(hy > 3.0 * hx, "veio em X: gx {hx} gy {hy}");
+    // Veio ao longo de Y: listras verticais.
+    let (vx, vy) = medir(vista3d::EixoLocal::Y);
+    assert!(vx > 3.0 * vy, "veio em Y: gx {vx} gy {vy}");
+}
+
+fn png_metade_vermelha_metade_azul() -> Vec<u8> {
+    let mut img = image::RgbaImage::new(64, 32);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        *p = if x < 32 {
+            image::Rgba([230, 20, 20, 255])
+        } else {
+            image::Rgba([20, 20, 230, 255])
+        };
+    }
+    let mut s = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut s, image::ImageFormat::Png).unwrap();
+    s.into_inner()
+}
+
+#[test]
+fn a_foto_do_catalogo_cobre_o_tamanho_pedido_e_a_ruim_cai_na_cor_e_avisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    // A foto de 2000 x 1000 mm: a placa de 1000 x 1000 mostra só a metade esquerda (vermelha).
+    let foto = vista3d::realista::texturas::TexturaCena::foto(
+        png_metade_vermelha_metade_azul(),
+        [2000.0, 1000.0],
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(foto), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let px = |x: u32, y: u32| {
+        let i = ((y * img.largura + x) * 4) as usize;
+        [img.dados[i], img.dados[i + 1], img.dados[i + 2]]
+    };
+    let c = px(128, 128);
+    assert!(c[0] > c[2] + 40, "esperava vermelho no meio: {c:?}");
+    assert!(r.avisos_realista().is_empty());
+    // Foto estragada: a placa fica na cor cinza do material e o aviso diz o material.
+    let ruim =
+        vista3d::realista::texturas::TexturaCena::foto(b"nao e png".to_vec(), [1000.0, 1000.0]);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(ruim), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let i = ((128 * img.largura + 128) * 4) as usize;
+    let c = [img.dados[i], img.dados[i + 1], img.dados[i + 2]];
+    assert!(
+        (i32::from(c[0]) - i32::from(c[2])).abs() < 12,
+        "cinza esperado: {c:?}"
+    );
+    let avisos = r.avisos_realista();
+    assert!(avisos.iter().any(|a| a.contains("placa")), "{avisos:?}");
 }

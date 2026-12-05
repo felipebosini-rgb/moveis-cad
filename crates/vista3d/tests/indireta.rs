@@ -758,11 +758,53 @@ fn comodo_com_caixa() -> CenaVista {
     cena
 }
 
-/// Um acerto na "folga" do Möller-Trumbore (`u`, `v` ou `u + v` fora do triângulo por até 1e-6):
-/// a BVH e a força bruta podem discordar sobre ele sem que haja defeito (a caixa do nó não é
-/// obrigada a conter o que está fora do triângulo).
-fn na_folga(a: &vista3d::realista::indireta::Acerto) -> bool {
-    a.u < 0.0 || a.v < 0.0 || a.u + a.v > 1.0
+/// Um acerto que a **geometria exata** não confirma: o raio passa fora do triângulo (baricêntricas
+/// recalculadas em `f64`) ou o `t` exato fica depois do `t_max`. O Möller-Trumbore em `f32` erra
+/// perto das arestas e dos vértices (o `u` e o `v` em `f32` erram na 5ª casa), então a força bruta
+/// pode "acertar" um raio que passa uns micrômetros fora do triângulo, e a BVH, cuja caixa é
+/// geometria exata e inflada, está certa em descartá-lo. Classificar pelo `u, v` em `f32` do próprio
+/// acerto repetiria o erro que se quer descontar.
+fn na_folga(
+    bvh: &BvhPlana,
+    a: &vista3d::realista::indireta::Acerto,
+    o: [f32; 3],
+    d: [f32; 3],
+    t_max: f32,
+) -> bool {
+    let v = |x: [f32; 3]| x.map(f64::from);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cruz = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let ponto = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let tri = &bvh.triangulos[a.triangulo as usize];
+    let (v0, e1, e2) = (v(tri.v0), v(tri.e1), v(tri.e2));
+    let (o, d) = (v(o), v(d));
+    let p = cruz(d, e2);
+    let det = ponto(e1, p);
+    if det == 0.0 {
+        return true;
+    }
+    let s = sub(o, v0);
+    let u = ponto(s, p) / det;
+    let q = cruz(s, e1);
+    let w = ponto(d, q) / det;
+    let t = ponto(e2, q) / det;
+    if u < 0.0 || w < 0.0 || u + w > 1.0 {
+        return true;
+    }
+    // Dentro do triângulo, mas com o `t` exato logo depois do `t_max`: o `t` em `f32` do
+    // Möller-Trumbore erra para menos, e o erro cresce com `1 / cos` do ângulo entre o raio e a
+    // normal (raio rasante), de modo que um `t_max` colado no acerto (1 ulp depois) cai do outro
+    // lado do `t` exato. Só se tolera até ~16 épsilons de `f32` por `1 / cos`.
+    let n = cruz(e1, e2);
+    let cos = (ponto(d, n) / ponto(n, n).sqrt()).abs() / ponto(d, d).sqrt();
+    let t_max = f64::from(t_max);
+    t > t_max && t - t_max <= 1e-6 * t / cos.max(1e-9)
 }
 
 /// Compara a BVH com a força bruta num raio (e no raio de sombra). `true` se há acerto.
@@ -771,13 +813,18 @@ fn comparar(bvh: &BvhPlana, o: [f32; 3], d: [f32; 3], t_max: f32, ruins: &mut Ve
     let b = bvh.forca_bruta(o, d, t_max);
     let ok = match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => (a.t - b.t).abs() <= 1e-5 * b.t.max(1.0),
-        // Só a força bruta acerta, e dentro da folga: não é defeito.
-        (None, Some(b)) => na_folga(&b),
-        (Some(a), None) => na_folga(&a),
+        (Some(a), Some(b)) => {
+            (a.t - b.t).abs() <= 1e-5 * b.t.max(1.0)
+                // Os dois acertam triângulos diferentes porque um deles é falso em `f64`.
+                || na_folga(bvh, &a, o, d, t_max)
+                || na_folga(bvh, &b, o, d, t_max)
+        }
+        // Só um dos dois acerta, e a geometria exata não confirma: não é defeito.
+        (None, Some(b)) => na_folga(bvh, &b, o, d, t_max),
+        (Some(a), None) => na_folga(bvh, &a, o, d, t_max),
     };
     let oclusao_ok = match (bvh.ocluido(o, d, t_max), b) {
-        (oc, Some(b)) => oc || na_folga(&b),
+        (oc, Some(b)) => oc || na_folga(bvh, &b, o, d, t_max),
         (oc, None) => !oc,
     };
     if !ok || !oclusao_ok {
@@ -841,7 +888,7 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
             let sorteio_de = |r: &mut Lcg, n: usize| ((r.proximo() * n as f64) as usize).min(n - 1);
             let mut ruins = Vec::new();
             let mut acertos = 0usize;
-            for _ in 0..3000 {
+            for _ in 0..20_000 {
                 let tipo = sorteio_de(&mut r, 5);
                 let mut o = dentro(&mut r);
                 let d: [f32; 3];
@@ -893,12 +940,12 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
             }
             assert!(
                 ruins.is_empty(),
-                "{nome} {qualidade:?}/{folha}: {} divergências reais em 3000 raios, por exemplo\n{}",
+                "{nome} {qualidade:?}/{folha}: {} divergências reais em 20000 raios, por exemplo\n{}",
                 ruins.len(),
                 ruins.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
             );
             assert!(
-                acertos > 300,
+                acertos > 2000,
                 "{nome} {qualidade:?}/{folha}: {acertos} acertos"
             );
         }
@@ -1101,6 +1148,97 @@ fn a_composicao_da_inspecao_e_direta_mais_ceu_visivel_mais_indireta() {
         "a janela da cozinha deixa entrar céu em algum pixel"
     );
     assert_eq!(acc.amostras_invalidas(), 0, "uma cena sã não gera NaN");
+}
+
+#[test]
+fn reiniciar_zera_todos_os_canais_inclusive_o_ceu_visivel() {
+    // A cozinha às 10 h tem céu entrando pela janela: depois de acumular, o céu e a indireta têm
+    // luz; depois de `reiniciar`, nenhum. Mata a mutação "reiniciar sem zerar o `ceu_visivel`".
+    let (bvh, fontes) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let opcoes = OpcoesCaminho {
+        com_direta: true,
+        ..OpcoesCaminho::default()
+    };
+    let ctx = contexto(&bvh, &fontes, &camera_da_cozinha(), 24, 14, opcoes);
+    let mut acc = Acumulador::novo(24, 14, true);
+    acumular(&ctx, &mut acc, 3, 2, &|| false);
+    let tem_luz = |img: &[[f32; 3]]| img.iter().any(|p| p.iter().any(|&c| c > 0.0));
+    assert!(tem_luz(&acc.imagem_ceu_visivel()), "há céu visível");
+    assert!(tem_luz(&acc.imagem_indireta()), "há indireta");
+    acc.reiniciar();
+    assert_eq!(acc.amostras(), 0);
+    let zero = |img: &[[f32; 3]]| img.iter().all(|p| *p == [0.0; 3]);
+    assert!(zero(&acc.imagem_ceu_visivel()), "ceu_visivel");
+    assert!(zero(&acc.imagem_indireta()), "indireta");
+    assert!(zero(&acc.imagem_direta().expect("com direta")), "direta");
+    assert!(zero(acc.soma_indireta()), "soma bruta da indireta");
+}
+
+#[test]
+fn a_emissao_do_ponto_visivel_fica_na_direta_e_nao_na_indireta() {
+    // Uma placa emissiva enorme vista de cima, sob céu preto e sem luzes: a emissão do próprio
+    // ponto visível é luz **direta** (a fase A já a tem em `direta_sem_ambiente`); se fosse para a
+    // `indireta`, o B2 a contaria duas vezes. A indireta e o `ceu_visivel` são exatamente 0 (o
+    // raio que sai da placa escapa para um céu preto). Mata a mutação "emissão na indireta".
+    let mut cena = CenaVista::vazia();
+    let mut a = Aparencia::opaca("placa", [200; 3], 0.9, 0.0);
+    a.emissao = [1.0; 3];
+    a.intensidade_emissao = 300.0;
+    let id = cena.adicionar_aparencia(a);
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-1.0e6, -1.0e6, -50.0),
+        2.0e6,
+        2.0e6,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "placa".into(),
+        malha,
+    );
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::apagada();
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 1000.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 50.0,
+        longe: 10_000.0,
+    };
+    let ctx = contexto(
+        &bvh,
+        &fontes,
+        &camera,
+        8,
+        8,
+        OpcoesCaminho {
+            com_direta: true,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let mut acc = Acumulador::novo(8, 8, true);
+    acumular(&ctx, &mut acc, 4, 1, &|| false);
+    let (direta, indireta, ceu) = (
+        acc.imagem_direta().expect("com direta"),
+        acc.imagem_indireta(),
+        acc.imagem_ceu_visivel(),
+    );
+    for k in 0..direta.len() {
+        assert_eq!(indireta[k], [0.0; 3], "indireta do pixel {k}");
+        assert_eq!(ceu[k], [0.0; 3], "ceu_visivel do pixel {k}");
+        for e in 0..3 {
+            assert!(
+                (direta[k][e] / 300.0 - 1.0).abs() < 1e-4,
+                "direta do pixel {k}: {:?}",
+                direta[k]
+            );
+        }
+    }
 }
 
 #[test]
@@ -1602,8 +1740,8 @@ fn a_imagem_nao_depende_do_enrolamento_dos_triangulos() {
     );
 }
 
-/// Grava os PNG da cozinha e da caixa de Cornell (direta + indireta da CPU, só indireta) em
-/// `$PASTA_PNG` (padrão: `target/indireta-png`). Para olhar:
+/// Grava os PNG da cozinha e da caixa de Cornell (a soma da CPU, só a indireta e só o
+/// `ceu_visivel`) em `$PASTA_PNG` (padrão: `target/indireta-png`). Para olhar:
 /// `cargo test -p vista3d --features exemplos --test indireta -- --ignored gravar_os_png`.
 #[test]
 #[ignore = "grava arquivos; serve para olhar o resultado"]
@@ -1645,7 +1783,11 @@ fn gravar_os_png() {
         acumular(&ctx, &mut acc, 64, 0, &|| false);
         let ev = opcoes.exposicao_ev;
         let soma = acc.imagem_soma().expect("com direta");
-        for (sufixo, img) in [("soma", soma), ("indireta", acc.imagem_indireta())] {
+        for (sufixo, img) in [
+            ("soma", soma),
+            ("indireta", acc.imagem_indireta()),
+            ("ceu-visivel", acc.imagem_ceu_visivel()),
+        ] {
             let arquivo = pasta.join(format!("{nome}-{sufixo}.png"));
             gravar_png(&arquivo, l, a, &img, ev).expect("grava");
             assert!(arquivo.metadata().expect("existe").len() > 500);

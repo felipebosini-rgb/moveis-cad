@@ -286,12 +286,14 @@ fn renderizar(args: &Args, c: &Cenario, bvh: &BvhPlana, fontes: &FontesDeLuz) {
         std::fs::create_dir_all(pasta).expect("cria a pasta");
         let ev = args.ev.unwrap_or(c.opcoes.exposicao_ev);
         let indireta = acc.imagem_indireta();
+        let ceu_visivel = acc.imagem_ceu_visivel();
         let (direta, soma) = (
             acc.imagem_direta().unwrap_or_default(),
             acc.imagem_soma().unwrap_or_default(),
         );
         for (sufixo, imagem, ev) in [
             ("direta", &direta, ev),
+            ("ceu-visivel", &ceu_visivel, ev),
             ("indireta", &indireta, ev),
             ("indireta-mais-2ev", &indireta, ev - 2.0),
             ("soma", &soma, ev),

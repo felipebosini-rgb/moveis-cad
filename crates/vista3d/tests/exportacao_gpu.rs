@@ -840,6 +840,86 @@ fn depuracao_grava_pngs() {
     }
 }
 
+/// Os vãos da cozinha de teste batem com as medidas da cena (`teste-render-ia/cena.html`, metros
+/// para mm): geladeira de 0,12 a 0,87 m em X, balcão de 0,95 a 3,95, bancada de 0,94 a 3,96 e de
+/// 0,87 a 0,91 de altura, aéreos a partir de 1,45 m, painel em 3,962 m, cooktop até 0,92 m e a
+/// torneira da cuba até 1,213 m.
+#[test]
+fn os_vaos_da_cozinha_batem_com_a_cena_de_teste() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let e = exportar(&mut r, &camera_da_cozinha(), &pedido(640, 360, &opcoes));
+    let j = analisar(&e.passes.unwrap().medidas).expect("JSON válido");
+    assert_eq!(
+        j.chave("vao_maximo_mm").unwrap().como_numero(),
+        Some(1500.0)
+    );
+    let vaos = j.chave("vaos").unwrap().como_lista().unwrap();
+    let texto = |v: &Valor, k: &str| v.chave(k).unwrap().como_texto().unwrap().to_string();
+    let achar = |eixo: &str, a: &str, b: &str| -> Option<&Valor> {
+        vaos.iter().find(|v| {
+            texto(v, "eixo") == eixo && texto(v, "nome_a") == a && texto(v, "nome_b") == b
+        })
+    };
+    let esperados = [
+        // Horizontais (eixo X): geladeira com o que está ao lado dela.
+        ("x", "Geladeira", "Balcão", 80.0),
+        ("x", "Geladeira", "Bancada", 70.0),
+        ("x", "Geladeira", "Aéreos", 80.0),
+        // O painel de 18 mm na ponta direita.
+        ("x", "Balcão", "Painel", 12.0),
+        ("x", "Bancada", "Painel", 2.0),
+        ("x", "Aéreos", "Painel", 12.0),
+        // Cooktop e cuba lado a lado na bancada.
+        ("x", "Cooktop", "Cuba", 190.0),
+        // Verticais (eixo Z): bancada e aéreo, e os objetos sobre a bancada.
+        ("z", "Bancada", "Aéreos", 540.0),
+        ("z", "Cooktop", "Aéreos", 530.0),
+        ("z", "Cuba", "Aéreos", 237.0),
+        // O balcão sob a bancada.
+        ("z", "Balcão", "Bancada", 0.0),
+    ];
+    for (eixo, a, b, mm) in esperados {
+        let v = achar(eixo, a, b).unwrap_or_else(|| panic!("falta o vão {a} - {b} em {eixo}"));
+        let medido = numero(v, "vao_mm");
+        assert!(
+            (medido - mm).abs() <= 3.0,
+            "vão {a} - {b}: {medido} mm, esperado {mm}"
+        );
+        // Os dois grupos estão no JSON e o vão fecha: fim - início = vão.
+        for k in ["grupo_a", "grupo_b"] {
+            let indice = numero(v, k);
+            assert!(
+                j.chave("grupos")
+                    .unwrap()
+                    .como_lista()
+                    .unwrap()
+                    .iter()
+                    .any(|g| numero(g, "indice") == indice)
+            );
+        }
+        assert!((numero(v, "fim_mm") - numero(v, "inicio_mm") - medido).abs() < 0.01);
+        assert_eq!(v.chave("aproximado"), Some(&Valor::Booleano(false)));
+        let tipo = if eixo == "z" {
+            "vertical"
+        } else {
+            "horizontal"
+        };
+        assert_eq!(texto(v, "tipo"), tipo);
+    }
+    // O balcão não tem vão com o aéreo: a bancada está no meio. E o ambiente não participa.
+    assert!(achar("z", "Balcão", "Aéreos").is_none());
+    for v in vaos {
+        for k in ["nome_a", "nome_b"] {
+            assert!(!["Parede", "Piso", "Azulejo", "Janela"].contains(&texto(v, k).as_str()));
+        }
+        let mm = numero(v, "vao_mm");
+        assert!((0.0..=1500.0).contains(&mm), "{mm}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Medidas do móvel de um Projeto real (CenaVista::montar), ponta a ponta na GPU.
 // ---------------------------------------------------------------------------------------------
@@ -1062,6 +1142,19 @@ fn movel_girado_tem_no_json_as_medidas_do_movel() {
                 numero(peca, "espessura"),
             );
             assert!(reais.contains(&medida), "peça {medida:?}");
+        }
+        // O vão entre os dois móveis: exato com os móveis alinhados (800 mm de largura de um e o
+        // outro a partir de 2200); com um girado fora de 90 graus a caixa do mundo é só uma
+        // envolvente e o vão sai marcado como aproximado.
+        let vaos = j.chave("vaos").unwrap().como_lista().unwrap();
+        if g1 == 0.0 {
+            assert_eq!(vaos.len(), 1, "{vaos:?}");
+            assert_eq!(numero(&vaos[0], "vao_mm"), 1400.0);
+            assert_eq!(vaos[0].chave("aproximado"), Some(&Valor::Booleano(false)));
+        } else {
+            for v in vaos {
+                assert_eq!(v.chave("aproximado"), Some(&Valor::Booleano(true)));
+            }
         }
         // O retângulo de cada grupo é a caixa exata dos pixels dos objetos dele.
         let p = e.passes.as_ref().unwrap();

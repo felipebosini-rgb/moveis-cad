@@ -25,6 +25,7 @@ use super::passes::{
     ChaveDoGrupo, ClasseIa, RegrasDeClasse, chave_do_grupo, passo_dos_grupos, rotulo_base,
     texto_do_tipo, tipo_do_objeto,
 };
+use super::vaos::{CaixaDoGrupo, VAO_MAXIMO_MM, calcular_vaos};
 use crate::camera::CameraVista;
 use crate::cena::{CenaVista, MalhaMundo};
 use crate::matematica::{Caixa3, Mat4, recortar};
@@ -477,6 +478,10 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         ]));
     }
 
+    // Vãos entre grupos vizinhos: calculados sobre TODOS os grupos da cena (um móvel escondido
+    // atrás de outro ainda está no meio) e publicados só se os dois estão no JSON.
+    let vaos_json = vaos_em_json(e.cena, &grupos, &grupo_do_id, &por_grupo);
+
     let raiz = Valor::objeto([
         ("formato", Valor::texto("axiordos-medidas")),
         ("versao", Valor::inteiro(VERSAO_DO_FORMATO)),
@@ -495,6 +500,8 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         ("camera", camera_em_json(e.camera, e.largura, e.altura)),
         ("passes", passes_em_json(passo)),
         ("grupos", Valor::Lista(grupos_json)),
+        ("vao_maximo_mm", Valor::Numero(VAO_MAXIMO_MM)),
+        ("vaos", Valor::Lista(vaos_json)),
         ("objetos", Valor::Lista(objetos)),
     ]);
     Medidas {
@@ -503,6 +510,83 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         grupo_do_id,
         passo_dos_grupos: passo,
     }
+}
+
+/// A lista `"vaos"` do JSON (ver [`super::vaos`] para a regra).
+fn vaos_em_json(
+    cena: &CenaVista,
+    grupos: &[GrupoDaCena],
+    grupo_do_id: &[u32],
+    visiveis: &BTreeMap<u32, (u64, [u32; 4], Vec<u32>)>,
+) -> Vec<Valor> {
+    let mut caixas: Vec<CaixaDoGrupo> = Vec::new();
+    for g in grupos {
+        let membros: Vec<_> = cena
+            .objetos
+            .iter()
+            .filter(|o| grupo_do_id.get(o.id as usize) == Some(&g.indice))
+            .collect();
+        let Some(primeiro) = membros.first() else {
+            continue;
+        };
+        if tipo_do_objeto(primeiro) == crate::cena::TipoIa::Ambiente {
+            continue;
+        }
+        let caixa = membros
+            .iter()
+            .fold(Caixa3::VAZIA, |acc, o| acc.uniao(o.caixa));
+        // Um móvel com medidas próprias cuja caixa do mundo tem outras medidas (girado fora dos
+        // múltiplos de 90 graus) só tem uma envolvente.
+        let exata = match g
+            .com_papel
+            .then(|| cena.dimensoes_dos_grupos.get(&g.nome))
+            .flatten()
+        {
+            Some(proprias) => {
+                let mut mundo = [
+                    caixa.max[0] - caixa.min[0],
+                    caixa.max[1] - caixa.min[1],
+                    caixa.max[2] - caixa.min[2],
+                ];
+                let mut proprias = *proprias;
+                mundo.sort_by(f64::total_cmp);
+                proprias.sort_by(f64::total_cmp);
+                mundo
+                    .iter()
+                    .zip(&proprias)
+                    .all(|(a, b)| (a - b).abs() <= 1.0)
+            }
+            None => true,
+        };
+        caixas.push(CaixaDoGrupo {
+            indice: g.indice,
+            caixa,
+            exata,
+        });
+    }
+    let nome = |indice: u32| {
+        grupos
+            .get(indice as usize - 1)
+            .map_or_else(String::new, |g| g.nome.clone())
+    };
+    calcular_vaos(&caixas)
+        .into_iter()
+        .filter(|v| visiveis.contains_key(&v.grupo_a) && visiveis.contains_key(&v.grupo_b))
+        .map(|v| {
+            Valor::objeto([
+                ("tipo", Valor::texto(v.tipo.texto())),
+                ("eixo", Valor::texto(v.nome_do_eixo())),
+                ("grupo_a", Valor::inteiro(v.grupo_a)),
+                ("grupo_b", Valor::inteiro(v.grupo_b)),
+                ("nome_a", Valor::texto(nome(v.grupo_a))),
+                ("nome_b", Valor::texto(nome(v.grupo_b))),
+                ("vao_mm", Valor::Numero(v.vao_mm)),
+                ("inicio_mm", Valor::Numero(v.inicio_mm)),
+                ("fim_mm", Valor::Numero(v.fim_mm)),
+                ("aproximado", Valor::Booleano(v.aproximado)),
+            ])
+        })
+        .collect()
 }
 
 /// Rasteriza na CPU, sem teste de profundidade, para contar os pixels que um objeto cobriria se

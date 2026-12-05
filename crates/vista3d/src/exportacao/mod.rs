@@ -7,6 +7,7 @@
 //! - [`png`]: PNG com `image` (8 bits sRGB, 16 bits cinza), com textos de metadados.
 //! - [`passes`]: a codificação de cada passe e a regra travado/livre.
 //! - [`medidas`] e [`json`]: o JSON de medidas por objeto.
+//! - [`vaos`]: os vãos (folgas em mm) entre grupos vizinhos, no JSON.
 //! - [`memoria`]: a conta de memória de uma exportação (GPU e processo).
 
 pub mod blocos;
@@ -16,6 +17,7 @@ pub mod medidas;
 pub mod memoria;
 pub mod passes;
 pub mod png;
+pub mod vaos;
 
 pub use blocos::{
     Bloco, LIMITE_MAIOR_LADO, ProporcaoDaImagem, Retangulo, TAMANHOS_PREDEFINIDOS,

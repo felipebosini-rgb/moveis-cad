@@ -1445,6 +1445,80 @@ mod testes {
     }
 
     #[test]
+    fn recusa_campo_repetido_no_mesmo_quadro() {
+        let mut p = exato();
+        p.quadros.areas.colunas.push(Coluna {
+            campo: Campo::Area,
+            titulo: "Área de novo".to_owned(),
+        });
+        let erros = p.validar();
+        assert_eq!(
+            campos_do_erro(&erros),
+            vec!["quadros.areas.colunas[6].campo"]
+        );
+        assert!(erros[0].mensagem.contains("repetido"));
+        // O mesmo campo em quadros diferentes continua valendo (Nivel em areas e em paredes).
+        assert_eq!(exato().validar(), vec![]);
+    }
+
+    #[test]
+    fn recusa_texto_de_fase_vazio_ou_repetido() {
+        let mut p = exato();
+        p.textos.fase_existente = "  ".to_owned();
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.fase_existente"]);
+
+        let mut p = exato();
+        p.textos.fase_construir = p.textos.fase_demolir.clone();
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.fase_construir"]);
+        assert!(erros[0].mensagem.contains("repetido"));
+
+        // Espaços nas pontas não disfarçam a repetição.
+        let mut p = exato();
+        p.textos.fase_demolir = format!(" {} ", p.textos.fase_existente);
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.fase_demolir"]);
+    }
+
+    #[test]
+    fn recusa_texto_de_tipo_vazio_ou_repetido() {
+        let mut p = exato();
+        p.textos.tipo_porta = String::new();
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.tipo_porta"]);
+
+        let mut p = exato();
+        p.textos.tipo_vao = p.textos.tipo_janela.clone();
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["textos.tipo_vao"]);
+        assert!(erros[0].mensagem.contains("repetido"));
+    }
+
+    #[test]
+    fn total_exige_coluna_de_texto_so_com_linhas_de_total_ligado() {
+        let coluna = |campo: Campo| Coluna {
+            campo,
+            titulo: campo.titulo_padrao().to_owned(),
+        };
+        let mut p = exato();
+        p.quadros.areas.colunas = vec![coluna(Campo::Area), coluna(Campo::Perimetro)];
+        assert!(p.arquivo.linhas_de_total);
+        let erros = p.validar();
+        assert_eq!(campos_do_erro(&erros), vec!["quadros.areas.colunas"]);
+        assert!(erros[0].mensagem.contains("coluna de texto"));
+
+        // Sem linhas de total o quadro só numérico é aceito.
+        p.arquivo.linhas_de_total = false;
+        assert_eq!(p.validar(), vec![]);
+
+        // Com uma coluna de texto, o total volta a ser aceito.
+        p.arquivo.linhas_de_total = true;
+        p.quadros.areas.colunas.insert(0, coluna(Campo::Comodo));
+        assert_eq!(p.validar(), vec![]);
+    }
+
+    #[test]
     fn recusa_prefixos_vazios_ou_repetidos() {
         let mut p = exato();
         p.textos.prefixo_janela = "P".to_owned();

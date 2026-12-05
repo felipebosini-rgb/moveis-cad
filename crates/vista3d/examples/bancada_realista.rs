@@ -1,6 +1,15 @@
 //! Bancada do modo Realista: desenha a cozinha de teste a 1920 x 1080 e mede o tempo por quadro e a
 //! memória de GPU.
 //!
+//! # Dois jeitos de usar
+//!
+//! **Duplo clique** (o `.exe` do Windows, sem argumentos): a bancada roda sozinha com os padrões,
+//! mostra o adaptador e o backend, os tempos e a memória, grava o relatório
+//! `relatorio-bancada-realista.txt` na mesma pasta do `.exe` e espera a tecla Enter antes de
+//! fechar (para a janela não sumir). Não abre janela gráfica: o dispositivo é criado sem superfície.
+//!
+//! **Linha de comando**:
+//!
 //! ```text
 //! cargo run --release -p vista3d --example bancada_realista -- [opções]
 //!
@@ -11,22 +20,45 @@
 //!   --ceu C              procedural (padrão), hdr (o HDR embutido) ou arquivo.hdr
 //!   --largura L --altura A   tamanho do quadro (padrão 1920 1080)
 //!   --salvar PASTA       grava um PNG de cada qualidade (nome com a hora e o céu)
-//!   --adaptador A        baixo (padrão: o que o wgpu escolher), alto ou software
+//!   --adaptador A        padrao (o mesmo critério do app), baixo (economia de energia, em geral a
+//!                        integrada), alto (a dedicada) ou software
+//!   --limites L          app (padrão: os do Slint, texturas até o limite do adaptador) ou webgl2
+//!                        (os "downlevel" puros, texturas até 2048, o caso do navegador)
+//!   --relatorio ARQUIVO  onde gravar o relatório (padrão: ao lado do executável)
+//!   --pausa / --sem-pausa  espera (ou não) o Enter no fim; sem argumentos o padrão é esperar
 //! ```
 //!
 //! O tempo é de relógio de parede e **inclui a espera real da GPU** (`device.poll` até o fim do
 //! trabalho). Os números impressos são: o primeiro quadro (compila os shaders e calcula o céu na
 //! CPU), um quadro com o céu mudado (a hora muda e o IBL é refeito) e depois a média, o mínimo e o
 //! máximo de N quadros com a cena parada. Roda em qualquer sistema que o wgpu suporte (Vulkan,
-//! DX12, Metal). Os limites do dispositivo são os "downlevel" que o Slint pede, para medir o que o
-//! programa de verdade encontra.
+//! DX12, Metal).
+//!
+//! # O dispositivo é o do app
+//!
+//! A instância, o adaptador e o dispositivo são pedidos como o Slint 1.19 pede no app
+//! (`i-slint-core`, `graphics/wgpu_30.rs`): backends do ambiente ou todos, menos GL (e, fora do
+//! Windows, DX12; fora da Apple, Metal); preferência de energia do ambiente (ou nenhuma); todas as
+//! funcionalidades não experimentais que o adaptador tem; limites `downlevel_webgl2` com as
+//! dimensões de textura do adaptador; dica de memória `MemoryUsage`. A única diferença é que não
+//! há superfície (janela). Assim o que se mede é o que o programa encontra na máquina.
 
-use std::sync::Arc;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
 use vista3d::realista::{Ceu, ler_hdr, memoria_estimada};
-use vista3d::{ModoVista, OpcoesDesenho, OpcoesRealista, QualidadeRealista, Renderizador, wgpu};
+use vista3d::{
+    ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, QualidadeRealista, Renderizador,
+    VarianteMaquete, wgpu,
+};
+
+const NOME_DO_RELATORIO: &str = "relatorio-bancada-realista.txt";
+/// Meta da fase A: imagem final de 1080p em menos de 2 s e menos de 1 GB de memória de GPU.
+const META_TEMPO_MS: f64 = 2000.0;
+const META_MEMORIA_MIB: f64 = 1024.0;
 
 struct Args {
     quadros: u32,
@@ -38,6 +70,9 @@ struct Args {
     altura: u32,
     salvar: Option<String>,
     adaptador: String,
+    limites: String,
+    relatorio: Option<PathBuf>,
+    pausa: bool,
 }
 
 fn ler_args() -> Args {
@@ -51,8 +86,14 @@ fn ler_args() -> Args {
         altura: 1080,
         salvar: None,
         adaptador: "padrao".into(),
+        limites: "app".into(),
+        relatorio: None,
+        pausa: false,
     };
-    let mut it = std::env::args().skip(1);
+    let argumentos: Vec<String> = std::env::args().skip(1).collect();
+    // Sem argumentos: aberto por duplo clique (ou pelo atalho). Espera o Enter no fim.
+    a.pausa = argumentos.is_empty();
+    let mut it = argumentos.into_iter();
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_default();
         match k.as_str() {
@@ -61,72 +102,222 @@ fn ler_args() -> Args {
             "--hora" => a.hora = v().replace(',', ".").parse().unwrap_or(15.5),
             "--ev" => a.ev = v().replace(',', ".").parse().ok(),
             "--ceu" => a.ceu = v(),
-            "--largura" => a.largura = v().parse().unwrap_or(1920),
-            "--altura" => a.altura = v().parse().unwrap_or(1080),
+            "--largura" => a.largura = v().parse().unwrap_or(1920).max(1),
+            "--altura" => a.altura = v().parse().unwrap_or(1080).max(1),
             "--salvar" => a.salvar = Some(v()),
             "--adaptador" => a.adaptador = v(),
+            "--limites" => a.limites = v(),
+            "--relatorio" => a.relatorio = Some(PathBuf::from(v())),
+            "--pausa" => a.pausa = true,
+            "--sem-pausa" => a.pausa = false,
             outro => eprintln!("opção desconhecida: {outro}"),
         }
     }
     a
 }
 
-fn main() {
-    let args = ler_args();
-    let instancia =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+/// Escreve na tela e guarda o texto para o relatório.
+#[derive(Default)]
+struct Saida {
+    texto: String,
+}
+
+impl Saida {
+    fn linha(&mut self, s: impl AsRef<str>) {
+        println!("{}", s.as_ref());
+        let _ = std::io::stdout().flush();
+        self.texto.push_str(s.as_ref());
+        self.texto.push('\n');
+    }
+}
+
+macro_rules! linha {
+    ($saida:expr, $($arg:tt)*) => {
+        $saida.linha(format!($($arg)*))
+    };
+}
+
+/// Um dispositivo wgpu do jeito do Slint no app, mas sem superfície.
+struct Dispositivo {
+    adaptador: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// Os adaptadores que o wgpu enxerga com os backends do app (para o relatório).
+    todos: Vec<wgpu::AdapterInfo>,
+}
+
+fn backends_do_app() -> wgpu::Backends {
+    // `default_backends_to_avoid` e `mask_backends` do Slint 1.19.
+    let pedidos = wgpu::Backends::from_env().unwrap_or_default();
+    let mut evitar = wgpu::Backends::GL;
+    if !cfg!(target_vendor = "apple") {
+        evitar.insert(wgpu::Backends::METAL);
+    }
+    if !cfg!(target_family = "windows") {
+        evitar.insert(wgpu::Backends::DX12);
+    }
+    let sem_evitados = pedidos & !evitar;
+    if sem_evitados.is_empty() {
+        pedidos
+    } else {
+        sem_evitados
+    }
+}
+
+fn criar_dispositivo(args: &Args) -> Result<Dispositivo, String> {
+    let backends = backends_do_app();
+    let instancia = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        flags: wgpu::InstanceFlags::from_build_config().with_env(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        backend_options: wgpu::BackendOptions::from_env_or_default(),
+        display: None,
+    });
+    let todos: Vec<wgpu::AdapterInfo> = pollster::block_on(instancia.enumerate_adapters(backends))
+        .iter()
+        .map(wgpu::Adapter::get_info)
+        .collect();
+
     let preferencia = match args.adaptador.as_str() {
         "alto" => wgpu::PowerPreference::HighPerformance,
         "baixo" => wgpu::PowerPreference::LowPower,
-        _ => wgpu::PowerPreference::None,
+        _ => wgpu::PowerPreference::from_env().unwrap_or_default(),
     };
-    let adaptador =
-        match pollster::block_on(instancia.request_adapter(&wgpu::RequestAdapterOptions {
+    // O Slint tenta antes as variáveis de ambiente (WGPU_ADAPTER_NAME) e depois pede um adaptador.
+    let do_ambiente = if args.adaptador == "padrao" {
+        pollster::block_on(wgpu::util::initialize_adapter_from_env(&instancia, None)).ok()
+    } else {
+        None
+    };
+    let adaptador = match do_ambiente {
+        Some(a) => a,
+        None => pollster::block_on(instancia.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: preferencia,
             force_fallback_adapter: args.adaptador == "software",
-            ..Default::default()
-        })) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("Sem adaptador wgpu: {e}");
-                std::process::exit(1);
-            }
-        };
-    let info = adaptador.get_info();
-    println!(
-        "Adaptador: {} | tipo {:?} | backend {:?} | driver {} {}",
-        info.name, info.device_type, info.backend, info.driver, info.driver_info
-    );
+            compatible_surface: None,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|e| format!("Nenhum adaptador de GPU encontrado: {e}"))?,
+    };
+    let limites = if args.limites == "webgl2" {
+        wgpu::Limits::downlevel_webgl2_defaults()
+    } else {
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adaptador.limits())
+    };
     let (device, queue) = pollster::block_on(adaptador.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
-        ..Default::default()
+        label: None,
+        required_features: adaptador.features() - wgpu::Features::all_experimental_mask(),
+        required_limits: limites,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        trace: wgpu::Trace::default(),
     }))
-    .expect("dispositivo wgpu");
+    .map_err(|e| format!("Não foi possível criar o dispositivo wgpu: {e}"))?;
+    Ok(Dispositivo {
+        adaptador,
+        device,
+        queue,
+        todos,
+    })
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / 1_048_576.0
+}
+
+/// O que ficou medido de uma qualidade, para o resumo.
+struct Resultado {
+    nome: &'static str,
+    primeiro_ms: f64,
+    ceu_refeito_ms: f64,
+    media_ms: f64,
+    max_ms: f64,
+    memoria_mib: f64,
+}
+
+fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
+    let inicio = Instant::now();
+    linha!(saida, "Bancada do modo Realista (Axiordos Arq)");
+    linha!(
+        saida,
+        "Sistema: {} {} | {} núcleos de CPU | versão do vista3d {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
+        env!("CARGO_PKG_VERSION")
+    );
+    linha!(saida, "Criando o dispositivo de GPU (sem janela) ...");
+    let d = criar_dispositivo(args)?;
+    let info = d.adaptador.get_info();
+    linha!(saida, "");
+    linha!(
+        saida,
+        "ADAPTADOR: {} | tipo {:?} | BACKEND {:?}",
+        info.name,
+        info.device_type,
+        info.backend
+    );
+    linha!(
+        saida,
+        "Driver: {} {} | fornecedor {:#06x} | dispositivo {:#06x}",
+        info.driver,
+        info.driver_info,
+        info.vendor,
+        info.device
+    );
+    let outros: Vec<String> = d
+        .todos
+        .iter()
+        .map(|i| format!("{} ({:?}, {:?})", i.name, i.device_type, i.backend))
+        .collect();
+    linha!(saida, "Adaptadores vistos: {}", outros.join("; "));
+    let lim = d.device.limits();
+    linha!(
+        saida,
+        "Limites pedidos ({}): textura 2D até {}, buffer uniforme até {} B, {} cores por passe",
+        if args.limites == "webgl2" {
+            "downlevel_webgl2 puro"
+        } else {
+            "como o Slint: downlevel_webgl2 e texturas do adaptador"
+        },
+        lim.max_texture_dimension_2d,
+        lim.max_uniform_buffer_binding_size,
+        lim.max_color_attachments
+    );
 
     let ceu = match args.ceu.as_str() {
         "procedural" => Ceu::default(),
         "hdr" => Ceu::HdrEmbutido,
         caminho => {
-            let bytes = std::fs::read(caminho).expect("ler o arquivo .hdr");
-            Ceu::Hdr(Arc::new(ler_hdr(&bytes).expect(".hdr válido")))
+            let bytes = std::fs::read(caminho)
+                .map_err(|e| format!("Não foi possível ler {caminho}: {e}"))?;
+            Ceu::Hdr(Arc::new(ler_hdr(&bytes).map_err(|e| format!("{caminho}: {e}"))?))
         }
     };
     let cena = Arc::new(cozinha_de_teste());
     let camera = camera_da_cozinha();
     let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
-    println!(
-        "Cena: cozinha de teste, {} objetos, {} triângulos, {} aparências | quadro {}x{}",
+    linha!(
+        saida,
+        "Cena: cozinha de teste, {} objetos, {} triângulos, {} aparências | quadro {}x{} | céu {}",
         cena.objetos.len(),
         triangulos,
         cena.aparencias.len(),
         args.largura,
-        args.altura
+        args.altura,
+        args.ceu
+    );
+    linha!(
+        saida,
+        "Metas: imagem final < {:.0} s e memória de GPU < {:.0} MiB",
+        META_TEMPO_MS / 1000.0,
+        META_MEMORIA_MIB
     );
 
-    let mut r = Renderizador::novo(&device, &queue);
+    let mut r = Renderizador::novo(&d.device, &d.queue);
     r.definir_cena(cena.clone(), camera.alvo);
 
-    let qualidades: Vec<(&str, QualidadeRealista)> = match args.qualidade.as_str() {
+    let qualidades: Vec<(&'static str, QualidadeRealista)> = match args.qualidade.as_str() {
         "navegacao" => vec![("navegação", QualidadeRealista::navegacao())],
         "final" => vec![("imagem final", QualidadeRealista::imagem_final())],
         _ => vec![
@@ -134,6 +325,7 @@ fn main() {
             ("imagem final", QualidadeRealista::imagem_final()),
         ],
     };
+    let mut resultados = Vec::new();
     for (nome, qualidade) in qualidades {
         let mut opcoes: OpcoesRealista = opcoes_da_cozinha(args.hora, qualidade);
         opcoes.ceu = ceu.clone();
@@ -142,7 +334,7 @@ fn main() {
         }
         if !matches!(ceu, Ceu::Procedural { .. }) {
             // O HDR embutido tem o sol a 36° do norte e 10° de altura.
-            opcoes.sol.origem = vista3d::OrigemDoSol::Manual {
+            opcoes.sol.origem = OrigemDoSol::Manual {
                 azimute_graus: 36.0,
                 altura_graus: 10.0,
             };
@@ -159,18 +351,25 @@ fn main() {
                 args.largura,
                 args.altura,
             );
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
             t.elapsed().as_secs_f64() * 1000.0
         };
-        println!("\n== Qualidade: {nome} ==");
+        linha!(saida, "");
+        linha!(saida, "== Qualidade: {nome} ==");
         let primeiro = desenhar(&opcoes);
-        println!("primeiro quadro (shaders + céu na CPU): {primeiro:8.1} ms");
+        linha!(
+            saida,
+            "primeiro quadro (shaders + céu na CPU): {primeiro:8.1} ms"
+        );
         let mut outra = opcoes.clone();
-        if let vista3d::OrigemDoSol::Geografica(l) = &mut outra.sol.origem {
+        if let OrigemDoSol::Geografica(l) = &mut outra.sol.origem {
             l.hora_local += 0.5;
         }
         let ceu_novo = desenhar(&outra);
-        println!("quadro com o céu refeito (hora +0,5 h): {ceu_novo:8.1} ms");
+        linha!(
+            saida,
+            "quadro com o céu refeito (hora +0,5 h): {ceu_novo:8.1} ms"
+        );
         // Volta à hora pedida (refaz o céu de novo) e mede com a cena parada.
         desenhar(&opcoes);
         let mut tempos = Vec::new();
@@ -180,7 +379,8 @@ fn main() {
         let media = tempos.iter().sum::<f64>() / tempos.len() as f64;
         let max = tempos.iter().copied().fold(0.0, f64::max);
         let min = tempos.iter().copied().fold(f64::MAX, f64::min);
-        println!(
+        linha!(
+            saida,
             "{} quadros parados: média {media:8.1} ms | mínimo {min:8.1} ms | máximo {max:8.1} ms",
             tempos.len()
         );
@@ -192,22 +392,37 @@ fn main() {
             cena.aparencias.len(),
         );
         let alocada = r.memoria_realista().unwrap_or_default();
-        println!(
+        linha!(
+            saida,
             "memória de GPU (recursos do Realista): estimada {:.1} MiB | alocada {:.1} MiB",
             estimada.total_mib(),
             alocada.total_mib()
         );
-        println!(
-            "  alvos {:.1} | sombras {:.1} | céu {:.1} | materiais+BRDF {:.3} | geometria {:.2} (MiB)",
-            alocada.alvos as f64 / 1048576.0,
-            alocada.sombra as f64 / 1048576.0,
-            alocada.ceu as f64 / 1048576.0,
-            (alocada.materiais + alocada.tabela_brdf) as f64 / 1048576.0,
-            alocada.geometria as f64 / 1048576.0
+        linha!(
+            saida,
+            "  alvos {:.1} | sombras {:.1} | céu {:.1} | materiais+BRDF {:.3} | aparência por vértice {:.2} (MiB)",
+            mib(alocada.alvos),
+            mib(alocada.sombra),
+            mib(alocada.ceu),
+            mib(alocada.materiais + alocada.tabela_brdf),
+            mib(alocada.geometria)
         );
+        match d.device.generate_allocator_report() {
+            Some(rel) => linha!(
+                saida,
+                "  alocador do driver (tudo no dispositivo, inclui o buffer de vértices e os alvos de id): {:.1} MiB em uso, {:.1} MiB reservados",
+                mib(rel.total_allocated_bytes),
+                mib(rel.total_reserved_bytes)
+            ),
+            None => linha!(
+                saida,
+                "  alocador do driver: este backend não informa (vale a conta acima)"
+            ),
+        }
         if let Some(pasta) = &args.salvar {
-            let img = r.ler_imagem_cor().expect("imagem de cor");
-            std::fs::create_dir_all(pasta).expect("criar a pasta");
+            let img = r.ler_imagem_cor().ok_or("sem imagem de cor para salvar")?;
+            std::fs::create_dir_all(pasta)
+                .map_err(|e| format!("Não foi possível criar a pasta {pasta}: {e}"))?;
             let nome_arquivo = format!(
                 "{pasta}/cozinha-{}-{}-{:02}h{:02}.png",
                 if nome == "navegação" {
@@ -215,7 +430,7 @@ fn main() {
                 } else {
                     "final"
                 },
-                args.ceu.rsplit('/').next().unwrap_or("ceu"),
+                args.ceu.rsplit(['/', '\\']).next().unwrap_or("ceu"),
                 args.hora.floor() as i32,
                 (args.hora.fract() * 60.0).round() as i32
             );
@@ -226,8 +441,162 @@ fn main() {
                 img.altura,
                 image::ColorType::Rgba8,
             )
-            .expect("gravar o PNG");
-            println!("PNG: {nome_arquivo}");
+            .map_err(|e| format!("Não foi possível gravar {nome_arquivo}: {e}"))?;
+            linha!(saida, "PNG: {nome_arquivo}");
         }
+        resultados.push(Resultado {
+            nome,
+            primeiro_ms: primeiro,
+            ceu_refeito_ms: ceu_novo,
+            media_ms: media,
+            max_ms: max,
+            memoria_mib: alocada.total_mib(),
+        });
+    }
+
+    // Referência: o modo Maquete (o mais leve dos modos de sólido) no mesmo quadro.
+    linha!(saida, "");
+    linha!(saida, "== Referência: modo Maquete, mesma cena e tamanho ==");
+    let maquete = |r: &mut Renderizador| -> f64 {
+        let t = Instant::now();
+        r.desenhar(
+            &camera,
+            &OpcoesDesenho {
+                modo: ModoVista::Maquete {
+                    variante: VarianteMaquete::Colorida,
+                },
+                ..OpcoesDesenho::default()
+            },
+            args.largura,
+            args.altura,
+        );
+        let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    maquete(&mut r);
+    let tempos: Vec<f64> = (0..args.quadros).map(|_| maquete(&mut r)).collect();
+    linha!(
+        saida,
+        "{} quadros: média {:.1} ms | máximo {:.1} ms",
+        tempos.len(),
+        tempos.iter().sum::<f64>() / tempos.len() as f64,
+        tempos.iter().copied().fold(0.0, f64::max)
+    );
+    linha!(
+        saida,
+        "Depois do Maquete, a memória do Realista caiu para {:.1} MiB (alvos e sombras soltos).",
+        r.memoria_realista().unwrap_or_default().total_mib()
+    );
+
+    linha!(saida, "");
+    linha!(saida, "== RESUMO ==");
+    linha!(
+        saida,
+        "Adaptador: {} | backend {:?} | {:?}",
+        info.name,
+        info.backend,
+        info.device_type
+    );
+    for res in &resultados {
+        linha!(
+            saida,
+            "{:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória {:6.1} MiB",
+            res.nome,
+            res.primeiro_ms,
+            res.ceu_refeito_ms,
+            res.media_ms,
+            res.max_ms,
+            res.memoria_mib
+        );
+    }
+    if let Some(f) = resultados.iter().find(|x| x.nome == "imagem final") {
+        let tempo = if f.media_ms < META_TEMPO_MS {
+            "ATENDIDA"
+        } else {
+            "NÃO atendida"
+        };
+        let memoria = if f.memoria_mib < META_MEMORIA_MIB {
+            "ATENDIDA"
+        } else {
+            "NÃO atendida"
+        };
+        linha!(
+            saida,
+            "Meta de tempo (imagem final < {:.0} s, média dos quadros parados): {tempo}",
+            META_TEMPO_MS / 1000.0
+        );
+        linha!(
+            saida,
+            "Meta de memória (< {:.0} MiB): {memoria}",
+            META_MEMORIA_MIB
+        );
+        linha!(
+            saida,
+            "O primeiro quadro inclui compilar os shaders e calcular o céu na CPU; a média é a de uma imagem final com a cena já pronta."
+        );
+    }
+    linha!(
+        saida,
+        "Duração total da bancada: {:.1} s",
+        inicio.elapsed().as_secs_f64()
+    );
+    Ok(resultados)
+}
+
+/// Mensagem do último pânico (para o relatório; o programa não fecha sem mostrá-la).
+static PANICO: Mutex<String> = Mutex::new(String::new());
+
+fn grava_relatorio(args: &Args, texto: &str) {
+    let destino = args.relatorio.clone().unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.join(NOME_DO_RELATORIO)))
+            .unwrap_or_else(|| PathBuf::from(NOME_DO_RELATORIO))
+    });
+    // BOM de UTF-8: o Bloco de Notas mais antigo do Windows abre o arquivo com os acentos certos.
+    let conteudo = format!("\u{feff}{texto}");
+    match std::fs::write(&destino, conteudo) {
+        Ok(()) => println!("\nRelatório gravado em: {}", destino.display()),
+        Err(e) => println!(
+            "\nNão foi possível gravar o relatório em {}: {e}\n(copie o texto acima e envie)",
+            destino.display()
+        ),
+    }
+}
+
+fn main() {
+    let args = ler_args();
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(mut m) = PANICO.lock() {
+            *m = info.to_string();
+        }
+    }));
+    let mut saida = Saida::default();
+    let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executar(&mut saida, &args)
+    }));
+    let mut falhou = false;
+    match resultado {
+        Ok(Ok(_)) => {}
+        Ok(Err(erro)) => {
+            falhou = true;
+            linha!(saida, "");
+            linha!(saida, "ERRO: {erro}");
+        }
+        Err(_) => {
+            falhou = true;
+            let msg = PANICO.lock().map(|m| m.clone()).unwrap_or_default();
+            linha!(saida, "");
+            linha!(saida, "ERRO INESPERADO (a bancada parou): {msg}");
+        }
+    }
+    grava_relatorio(&args, &saida.texto);
+    if args.pausa {
+        println!("\nPressione Enter para fechar ...");
+        let mut resto = String::new();
+        let _ = std::io::stdin().read_line(&mut resto);
+    }
+    if falhou {
+        std::process::exit(1);
     }
 }

@@ -127,13 +127,89 @@ fn elevacao_mostra_os_moveis_encostados_e_as_frentes_so_do_lado_da_frente() {
         vec![[2000.0, 0.0, 3000.0, 900.0]]
     );
     assert_eq!(por_camada(&de_dentro, camadas::CHAPA).count(), 1, "a porta");
-    // De fora o observador não vê a frente.
+    // De fora o móvel está atrás da parede: não aparece (ver o teste do móvel do outro lado).
     let de_fora = gerar_elevacao(&p, sul, Olhar::ParaEsquerda, &par);
+    assert_eq!(de_fora.moveis, 0);
+    assert_eq!(retangulos(&de_fora, camadas::MOVEL), Vec::<[f64; 4]>::new());
+    assert_eq!(por_camada(&de_fora, camadas::CHAPA).count(), 0);
+}
+
+/// Móvel do lado do observador com a frente virada para a parede (de costas para quem olha): o
+/// contorno aparece e as frentes não.
+#[test]
+fn elevacao_do_movel_de_costas_para_o_observador_mostra_o_contorno_sem_as_frentes() {
+    let (mut p, amb, sul) = projeto_com_parede();
+    // Sem rotação a frente aponta para o sul, isto é, para a parede.
+    let m = movel(
+        &mut p,
+        amb,
+        "De costas",
+        Transformacao::translacao(2000.0, 750.0, 0.0),
+        (1000.0, 600.0, 900.0),
+    );
+    encostar(&mut p, m, sul);
+    let par = ParametrosVista::default();
+    let v = gerar_elevacao(&p, sul, Olhar::ParaDireita, &par);
+    assert_eq!(v.moveis, 1);
     assert_eq!(
-        retangulos(&de_fora, camadas::MOVEL),
+        retangulos(&v, camadas::MOVEL),
         vec![[1000.0, 0.0, 2000.0, 900.0]]
     );
-    assert_eq!(por_camada(&de_fora, camadas::CHAPA).count(), 0);
+    assert_eq!(por_camada(&v, camadas::CHAPA).count(), 0);
+}
+
+/// Revisão do PR 36, M5: o móvel encostado do **outro lado** da parede (atrás de quem olha) não
+/// é desenhado: nem o contorno, nem o nome, nem as cotas dele. Do lado do observador, aparece.
+#[test]
+fn elevacao_nao_desenha_o_movel_encostado_do_outro_lado_da_parede() {
+    let (mut p, amb, sul) = projeto_com_parede();
+    // Dentro (y > 0, o lado +n) e fora (y < 0, o lado -n), os dois encostados na parede sul.
+    let dentro = movel_em(&mut p, amb, "Dentro", 1000.0, 75.0, (1200.0, 600.0, 900.0));
+    let fora = movel_em(&mut p, amb, "Fora", 2500.0, -675.0, (800.0, 600.0, 700.0));
+    encostar(&mut p, dentro, sul);
+    encostar(&mut p, fora, sul);
+    let par = ParametrosVista::default();
+    let textos = |v: &Vista| -> Vec<String> {
+        v.documento
+            .modelo
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Texto(t) => Some(t.valor.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let medidas = |v: &Vista| -> Vec<i64> {
+        v.documento
+            .modelo
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Cota(c) => Some(c.medida.round() as i64),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Observador de dentro (olha para o lado -n): só o móvel de dentro.
+    let de_dentro = gerar_elevacao(&p, sul, Olhar::ParaDireita, &par);
+    assert_eq!(de_dentro.moveis, 1);
+    assert_eq!(retangulos(&de_dentro, camadas::MOVEL).len(), 1);
+    assert!(textos(&de_dentro).iter().any(|t| t == "Dentro"));
+    assert!(!textos(&de_dentro).iter().any(|t| t == "Fora"));
+    assert!(medidas(&de_dentro).contains(&1200));
+    assert!(!medidas(&de_dentro).contains(&800));
+
+    // Observador de fora (olha para o lado +n): só o móvel de fora.
+    let de_fora = gerar_elevacao(&p, sul, Olhar::ParaEsquerda, &par);
+    assert_eq!(de_fora.moveis, 1);
+    assert_eq!(
+        retangulos(&de_fora, camadas::MOVEL),
+        vec![[2500.0, 0.0, 3300.0, 700.0]]
+    );
+    assert!(textos(&de_fora).iter().any(|t| t == "Fora"));
+    assert!(!textos(&de_fora).iter().any(|t| t == "Dentro"));
+    assert!(medidas(&de_fora).contains(&800));
+    assert!(!medidas(&de_fora).contains(&1200));
 }
 
 #[test]

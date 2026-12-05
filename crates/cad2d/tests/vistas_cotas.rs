@@ -660,7 +660,8 @@ fn elevacao_cota_comprimento_vaos_e_alturas_com_numeros_exatos() {
     let m = movel_em(&mut p, amb, "Balcão", 1000.0, 75.0, (1200.0, 600.0, 900.0));
     encostar(&mut p, m, sul);
     let par = ParametrosVista::default();
-    let v = gerar_elevacao(&p, sul, Olhar::ParaEsquerda, &par);
+    // O balcão está dentro (y > 0, o lado +n): o observador que o vê olha para o lado -n.
+    let v = gerar_elevacao(&p, sul, Olhar::ParaDireita, &par);
     assert!(v.avisos.is_empty(), "{:?}", v.avisos);
     let mut esperado = vec![
         // Em cima: 0..100, porta, 1000..2000, janela, 3500..4000 e o total.

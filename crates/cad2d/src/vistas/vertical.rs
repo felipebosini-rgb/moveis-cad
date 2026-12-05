@@ -245,7 +245,8 @@ pub fn gerar_elevacao(
     }
 }
 
-/// `(h mínimo, z mínimo, h máximo, z máximo, frente visível)` do móvel na elevação da parede.
+/// `(h mínimo, z mínimo, h máximo, z máximo, frente visível)` do móvel na elevação da parede, ou
+/// `None` se ele não entra (sem corpo, ou do outro lado da parede para quem olha).
 fn movel_na_elevacao(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
@@ -260,6 +261,7 @@ fn movel_na_elevacao(
     let caixa = caixa_do_movel(projeto, id)?;
     let mut h = (f64::INFINITY, f64::NEG_INFINITY);
     let mut z = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut centro = (0.0, 0.0);
     for k in 0..8 {
         let q = m
             .posicao
@@ -268,6 +270,12 @@ fn movel_na_elevacao(
         let hh = olhar.h(s, g.comprimento);
         h = (h.0.min(hh), h.1.max(hh));
         z = (z.0.min(q[2]), z.1.max(q[2]));
+        centro = (centro.0 + q[0] / 8.0, centro.1 + q[1] / 8.0);
+    }
+    // O móvel do outro lado da parede (o centro dele está além do eixo, no sentido em que o
+    // observador olha) fica atrás da parede para quem olha: não se desenha.
+    if dot(sub(centro, g.inicio), direcao) > TOL {
+        return None;
     }
     // A frente fica do lado do observador se ela aponta contra a direção do olhar.
     let frente = super::movel::frente_na_planta(&m.posicao);

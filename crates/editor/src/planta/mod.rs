@@ -1,0 +1,290 @@
+//! A lógica **completa** da tela "Planta" do CAD 2D, sem janela e sem GPU (etapa 5C).
+//!
+//! A tela desenha o que [`Planta::quadro`] devolve e repassa o mouse, o teclado e o texto da linha
+//! de comando; tudo o que decide fica aqui, e é testável sem tela.
+//!
+//! # As partes
+//!
+//! | Módulo | O quê |
+//! |---|---|
+//! | [`visao`] | centro, zoom (unidades do desenho por pixel), ajustar à janela, zoom no cursor, deslocar, tela ↔ desenho com o eixo Y para cima |
+//! | [`vista`] | o seletor: desenho livre **ou** vista gerada (planta, elevação, corte, detalhe), com cache |
+//! | [`quadro`] | o que se desenha, por valor: as primitivas do `cad2d::exibicao` e as camadas de retorno visual |
+//! | [`verbos`] | a tabela de apelidos (AutoCAD, português, inglês) e a análise da linha digitada |
+//! | [`linha`] | a linha de comando como dados: mensagens, histórico, números, opções |
+//! | [`maquina`] | a máquina de estados de cada comando (pura, dirigida por eventos) |
+//! | [`modos`] | ortogonal, polar, captura, grade, salto, entrada dinâmica, mira, teclas |
+//! | [`ferramentas`] | os botões ([`Ferramenta2D`]) |
+//! | [`mundo`] | o projeto e o histórico emprestados, e a execução de um lote em **um passo** |
+//!
+//! # Fluxo
+//!
+//! 1. O mouse chega em pixels ([`Planta::mover_mouse`], [`Planta::botao_baixo`],
+//!    [`Planta::botao_cima`], [`Planta::roda`]); o teclado em [`TeclaDeComando`]
+//!    ([`Planta::tecla`]); o texto da linha de comando em [`Planta::linha_enter`]; os botões em
+//!    [`Planta::acionar`]. **O botão e a linha de comando passam pelo mesmo caminho.**
+//! 2. A planta traduz o que chegou num [`maquina::Evento`] conforme o pedido de agora (um ponto
+//!    capturado, um objeto, a seleção, um número, um texto, uma opção, Enter, Esc) e o entrega à
+//!    [`maquina::Maquina`] do comando.
+//! 3. A máquina responde com o próximo pedido ou com [`maquina::Acao`]s; a planta as executa:
+//!    **uma operação, um passo de desfazer** (ver [`mundo`]).
+//!
+//! # Decisões
+//!
+//! - **Vista gerada é de leitura** ([`vista`]): o desenho livre é editado por cima dela.
+//! - **Unidade**: 1 unidade do desenho = 1 mm (`$INSUNITS` 4). As coordenadas digitadas valem em
+//!   mm e convertem pela unidade do documento.
+//! - **Seleção**: como o AutoCAD com `PICKADD = 2`: clicar soma; Shift tira; clicar no vazio
+//!   limpa; arrastar para a direita é janela, para a esquerda é cruzamento; Esc limpa.
+//! - **Botão direito** com comando ativo é Enter. Sem comando, a tela mostra o menu dela.
+//! - **Arrastar uma alça** aplica **uma vez**, ao soltar (um passo de desfazer); a prévia durante
+//!   o arrasto é o esboço do `cad2d`, que não toca no documento. Não é preciso grupo do histórico.
+
+pub mod ferramentas;
+pub mod linha;
+pub mod maquina;
+pub mod modos;
+pub mod mundo;
+pub mod quadro;
+pub mod verbos;
+pub mod visao;
+pub mod vista;
+
+mod alcas;
+mod comandos;
+mod construcao;
+mod entrada;
+mod selecionar;
+
+use cad2d::comandos::MemoriaDosComandos;
+use cad2d::selecao::Selecao;
+use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Ponto2D};
+
+pub use ferramentas::Ferramenta2D;
+pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
+pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
+pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
+pub use mundo::{Executado, Mundo, executar_lote};
+pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
+pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
+pub use visao::{PontoDaTela, Visao};
+pub use vista::{Cardinal, QueMostrar};
+
+use crate::mouse::EsquemaMouse;
+use maquina::Maquina;
+use selecionar::Pendente;
+use visao::VistasAnteriores;
+use vista::{ChaveGerada, ChaveLivre, DesenhoEmCache, VistaGeradaPronta};
+
+/// Um botão do mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotaoDoMouse {
+    Esquerdo,
+    Meio,
+    Direito,
+}
+
+/// O que o botão esquerdo apertado está fazendo.
+#[derive(Clone, Debug)]
+enum Gesto {
+    Nenhum,
+    /// Apertado, ainda sem saber se é clique ou arrasto.
+    Esquerdo {
+        inicio_px: PontoDaTela,
+        inicio: Ponto2D,
+        mods: crate::mouse::Modificadores,
+        arrastou: bool,
+    },
+    /// Arrastando uma alça.
+    Alca {
+        alca: cad2d::edicao::AlcaDeEntidade,
+        destino: Ponto2D,
+    },
+}
+
+/// O quanto o mouse precisa andar, em pixels, para o clique virar arrasto.
+pub const LIMIAR_DE_ARRASTO_PX: f64 = 4.0;
+
+/// A tela Planta: estado e lógica, sem janela.
+pub struct Planta {
+    visao: Visao,
+    vistas: VistasAnteriores,
+    modos: Modos,
+    dinamica: EntradaDinamica,
+    linha: LinhaDeComando,
+    selecao: Selecao,
+    /// A seleção que o último comando usou (a palavra `P` do "Selecione objetos").
+    anterior: Vec<Id<Entidade2D>>,
+    /// O que o último comando criou ou alterou (a palavra `L`).
+    ultimo_criado: Vec<Id<Entidade2D>>,
+    memoria: MemoriaDosComandos,
+    construcao: ParametrosDeConstrucao,
+    esquema: EsquemaMouse,
+    que_mostrar: QueMostrar,
+    desenho_escolhido: Option<Id<Desenho2D>>,
+    ambiente: Option<Id<Ambiente>>,
+    maquina: Option<Maquina>,
+    pendente: Pendente,
+    consumiu_selecao: bool,
+    ultimo_verbo: Option<Verbo>,
+    ultimo_ponto: Option<Ponto2D>,
+    cursor: Option<Ponto2D>,
+    cursor_px: Option<PontoDaTela>,
+    gesto: Gesto,
+    botoes: crate::mouse::Botoes,
+    ultimo_px_do_pan: Option<PontoDaTela>,
+    marcador: Option<MarcadorDeCaptura>,
+    /// O ponto sob o cursor depois da captura, do ortogonal e do polar (o que um clique marcaria).
+    ponto_corrente: Option<Ponto2D>,
+    destaque: Option<Id<Entidade2D>>,
+    /// Sobe a cada mudança que a própria planta fez no projeto (invalida os caches).
+    mudancas: u64,
+    cache_livre: Option<(ChaveLivre, DesenhoEmCache)>,
+    cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
+    erro_da_vista: Option<String>,
+}
+
+impl Default for Planta {
+    fn default() -> Self {
+        Self::nova()
+    }
+}
+
+impl Planta {
+    pub fn nova() -> Self {
+        let mut p = Planta {
+            visao: Visao::default(),
+            vistas: VistasAnteriores::default(),
+            modos: Modos::default(),
+            dinamica: EntradaDinamica::default(),
+            linha: LinhaDeComando::default(),
+            selecao: Selecao::nova(),
+            anterior: Vec::new(),
+            ultimo_criado: Vec::new(),
+            memoria: MemoriaDosComandos::default(),
+            construcao: ParametrosDeConstrucao::default(),
+            esquema: EsquemaMouse::AutoCad,
+            que_mostrar: QueMostrar::Desenho,
+            desenho_escolhido: None,
+            ambiente: None,
+            maquina: None,
+            pendente: Pendente::default(),
+            consumiu_selecao: false,
+            ultimo_verbo: None,
+            ultimo_ponto: None,
+            cursor: None,
+            cursor_px: None,
+            gesto: Gesto::Nenhum,
+            botoes: crate::mouse::Botoes::NENHUM,
+            ultimo_px_do_pan: None,
+            marcador: None,
+            ponto_corrente: None,
+            destaque: None,
+            mudancas: 0,
+            cache_livre: None,
+            cache_gerada: None,
+            erro_da_vista: None,
+        };
+        p.linha
+            .info("Planta: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra.");
+        p
+    }
+
+    // ------------------------------------------------------------------ leitura
+
+    pub fn visao(&self) -> &Visao {
+        &self.visao
+    }
+
+    pub fn visao_mut(&mut self) -> &mut Visao {
+        &mut self.visao
+    }
+
+    pub fn modos(&self) -> &Modos {
+        &self.modos
+    }
+
+    pub fn modos_mut(&mut self) -> &mut Modos {
+        &mut self.modos
+    }
+
+    pub fn dinamica(&self) -> &EntradaDinamica {
+        &self.dinamica
+    }
+
+    pub fn linha_de_comando(&self) -> &LinhaDeComando {
+        &self.linha
+    }
+
+    /// O pedido de agora ("Comando:", "Próximo ponto ou [Desfazer]:").
+    pub fn prompt(&self) -> &str {
+        self.linha.prompt()
+    }
+
+    pub fn selecao(&self) -> &Selecao {
+        &self.selecao
+    }
+
+    pub fn memoria(&self) -> &MemoriaDosComandos {
+        &self.memoria
+    }
+
+    pub fn construcao(&self) -> &ParametrosDeConstrucao {
+        &self.construcao
+    }
+
+    pub fn construcao_mut(&mut self) -> &mut ParametrosDeConstrucao {
+        &mut self.construcao
+    }
+
+    /// Há um comando em andamento?
+    pub fn comando_ativo(&self) -> Option<Verbo> {
+        self.maquina.as_ref().map(Maquina::verbo)
+    }
+
+    pub fn ultimo_comando(&self) -> Option<Verbo> {
+        self.ultimo_verbo
+    }
+
+    pub fn esquema_do_mouse(&self) -> EsquemaMouse {
+        self.esquema
+    }
+
+    /// O esquema de mouse que a pessoa escolheu na primeira abertura vale também na planta.
+    pub fn definir_esquema_do_mouse(&mut self, esquema: EsquemaMouse) {
+        self.esquema = esquema;
+    }
+
+    pub fn cursor(&self) -> Option<Ponto2D> {
+        self.cursor
+    }
+
+    /// O ambiente onde as paredes novas entram (`None`: o primeiro por ordem).
+    pub fn ambiente_de_construcao(&self) -> Option<Id<Ambiente>> {
+        self.ambiente
+    }
+
+    pub fn definir_ambiente_de_construcao(&mut self, ambiente: Option<Id<Ambiente>>) {
+        self.ambiente = ambiente;
+    }
+
+    /// Avisa que a planta tem de mostrar de novo (depois de mudar o projeto por fora dela).
+    pub fn modelo_mudou(&mut self) {
+        self.mudancas += 1;
+    }
+
+    /// Há objetos selecionados no desenho livre?
+    pub fn tem_selecao(&self) -> bool {
+        !self.selecao.esta_vazia()
+    }
+
+    /// O botão está habilitado agora? (Precisa de seleção; modifica o desenho e o projeto está
+    /// somente leitura; já há outro comando em andamento: os botões ficam acesos, porque o botão
+    /// durante um comando o cancela e começa o dele, como no AutoCAD.)
+    pub fn habilitada(&self, f: Ferramenta2D, so_leitura: bool) -> bool {
+        if so_leitura && f.verbo().modifica() {
+            return false;
+        }
+        !(f.precisa_de_selecao() && self.selecao.esta_vazia() && self.maquina.is_none())
+    }
+}

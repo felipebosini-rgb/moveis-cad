@@ -36,6 +36,7 @@ pub mod importacao;
 pub mod medida;
 pub mod mouse;
 pub mod movel;
+pub mod planta;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;

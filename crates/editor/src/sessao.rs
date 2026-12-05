@@ -301,6 +301,8 @@ pub struct Sessao {
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
+    /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
+    planta: crate::planta::Planta,
 }
 
 impl Sessao {
@@ -332,6 +334,7 @@ impl Sessao {
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
             padrao_da_empresa: PadraoConstrutivo::default(),
+            planta: crate::planta::Planta::nova(),
         };
         s.enquadrar_tudo();
         s
@@ -1125,6 +1128,46 @@ impl Sessao {
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
         self.passo_do_historico(true)
+    }
+
+    /// A tela Planta, sem emprestar o projeto: para ler o estado dela (a linha de comando, os modos,
+    /// a seleção). Para agir, [`Sessao::planta_com`].
+    pub fn planta(&self) -> &crate::planta::Planta {
+        &self.planta
+    }
+
+    /// Roda `f` com a [`Planta`](crate::planta::Planta) e o [`Mundo`](crate::planta::Mundo) da
+    /// sessão (o projeto e o histórico emprestados). Os registros que a planta aplicou (um por
+    /// operação) entram na fila de [`Sessao::tomar_registros`], o projeto passa a contar como
+    /// alterado, a cena 3D é refeita e a seleção 3D perde o que sumiu. O esquema de mouse da
+    /// configuração vale na planta.
+    pub fn planta_com<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
+    ) -> R {
+        let mut planta = std::mem::take(&mut self.planta);
+        if let Some(e) = self.configuracao.esquema_mouse {
+            planta.definir_esquema_do_mouse(e);
+        }
+        let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
+            .com_versao(self.versao_do_projeto)
+            .somente_leitura(self.somente_leitura);
+        let r = f(&mut planta, &mut mundo);
+        let aplicados = std::mem::take(&mut mundo.aplicados);
+        self.planta = planta;
+        if !aplicados.is_empty() {
+            for registro in &aplicados {
+                self.registrar_aplicado(registro);
+            }
+            self.invalidar_cena();
+            let projeto = &self.projeto;
+            self.selecao.manter_so(|i| match i {
+                Item::Movel(m) => projeto.moveis().contem(m),
+                Item::Chapa(c) => projeto.chapas().contem(c),
+                Item::Decoracao(d) => projeto.malhas().contem(d),
+            });
+        }
+        r
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem

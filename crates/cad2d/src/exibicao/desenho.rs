@@ -79,6 +79,10 @@ impl Desenho {
     }
 
     fn segmento(&mut self, p: &Primitiva, a: Ponto2D, b: Ponto2D) {
+        // Escala enorme pode estourar para infinito mesmo com a entrada finita.
+        if !(ponto_finito(a) && ponto_finito(b)) {
+            return;
+        }
         self.segmentos.push(SegmentoDesenhado {
             a,
             b,
@@ -94,6 +98,9 @@ impl Desenho {
         match triangular(aneis) {
             Some(ts) => {
                 for pontos in ts {
+                    if !pontos.iter().all(|q| ponto_finito(*q)) {
+                        continue;
+                    }
                     self.triangulos.push(TrianguloDesenhado {
                         pontos,
                         camada: p.camada.clone(),
@@ -150,6 +157,10 @@ impl Desenho {
             }
         }
     }
+}
+
+fn ponto_finito(p: Ponto2D) -> bool {
+    p.x.is_finite() && p.y.is_finite()
 }
 
 fn separar_aneis<'a>(pontos: &'a [Ponto2D], inicio: &[usize]) -> Vec<&'a [Ponto2D]> {

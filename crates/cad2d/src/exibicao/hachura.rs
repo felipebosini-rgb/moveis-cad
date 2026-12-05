@@ -838,8 +838,8 @@ fn tracos_da_hachura(
             b = a + 4.0 * teto as f64;
             limitada = true;
         }
-        let kmin = a.floor() as i64 - 1;
-        let kmax = b.ceil() as i64 + 1;
+        let kmin = (a.floor() as i64).saturating_sub(1);
+        let kmax = (b.ceil() as i64).saturating_add(1);
         let faixas: Vec<(f64, f64)> = lacos.iter().map(|la| faixa_do_laco(la, nr)).collect();
         let mut k = kmin;
         while k <= kmax && saida.len() < teto {
@@ -921,7 +921,11 @@ fn tracos_da_hachura(
                     }
                 }
             }
-            k += 1;
+            // `kmax` pode ser `i64::MAX` com escala minúscula: não deixa o contador estourar.
+            let Some(proximo) = k.checked_add(1) else {
+                break;
+            };
+            k = proximo;
         }
         if saida.len() >= teto {
             limitada = true;

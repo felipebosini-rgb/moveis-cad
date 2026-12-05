@@ -377,7 +377,6 @@ fn padrao_do_usuario_horizontal_num_quadrado() {
 fn ilha_do_padrao_parte_a_linha() {
     let mut d = Documento2D::novo();
     let mut h = Hachura::default();
-    h.estilo = 0;
     h.definir_usuario(0.0, 1.0, false);
     h.acrescentar_polilinha(&quadrado(0.0, 0.0, 10.0, 10.0), true);
     h.acrescentar_polilinha(&quadrado(4.0, 4.0, 6.0, 6.0), false);
@@ -489,15 +488,17 @@ fn contorno_de_arco_com_bojo_e_borda_de_linha() {
 #[test]
 fn padrao_com_tracos_e_pontos() {
     use cad2d::documento::LinhaPadrao;
-    let mut h = Hachura::default();
-    h.solida = false;
-    h.nome_padrao = "TRACEJADO".into();
-    h.linhas = vec![LinhaPadrao {
-        angulo: 0.0,
-        base: Ponto2D::novo(0.0, 0.0),
-        deslocamento: Ponto2D::novo(0.0, 5.0),
-        tracos: vec![2.0, -1.0, 0.0, -1.0],
-    }];
+    let mut h = Hachura {
+        solida: false,
+        nome_padrao: "TRACEJADO".into(),
+        linhas: vec![LinhaPadrao {
+            angulo: 0.0,
+            base: Ponto2D::novo(0.0, 0.0),
+            deslocamento: Ponto2D::novo(0.0, 5.0),
+            tracos: vec![2.0, -1.0, 0.0, -1.0],
+        }],
+        ..Hachura::default()
+    };
     h.acrescentar_polilinha(&quadrado(0.0, 0.0, 12.0, 8.0), true);
     let mut d = Documento2D::novo();
     hachura_em(&mut d, h);
@@ -518,14 +519,16 @@ fn espacamento_zero_e_so_espaco_nao_desenham_e_avisam() {
         (Ponto2D::novo(0.0, 1.0), vec![-2.0], "só com espaços"),
         (Ponto2D::novo(0.0, 1.0), vec![0.0, 0.0], "comprimento zero"),
     ] {
-        let mut h = Hachura::default();
-        h.solida = false;
-        h.linhas = vec![LinhaPadrao {
-            angulo: 0.0,
-            base: Ponto2D::default(),
-            deslocamento: desloc,
-            tracos,
-        }];
+        let mut h = Hachura {
+            solida: false,
+            linhas: vec![LinhaPadrao {
+                angulo: 0.0,
+                base: Ponto2D::default(),
+                deslocamento: desloc,
+                tracos,
+            }],
+            ..Hachura::default()
+        };
         h.acrescentar_polilinha(&quadrado(0.0, 0.0, 10.0, 10.0), true);
         let mut d = Documento2D::novo();
         hachura_em(&mut d, h);

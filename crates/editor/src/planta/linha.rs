@@ -237,6 +237,10 @@ const SINONIMOS: &[(&str, &str)] = &[
     ("REFERENCE", "REFERENCIA"),
     ("DIAMETER", "DIAMETRO"),
     ("DISPLACEMENT", "DESLOCAMENTO"),
+    // No `CHAMFER` e no `FILLET` do AutoCAD, `D` é Distance e `T` é Trim.
+    ("D", "DISTANCIA"),
+    ("DISTANCE", "DISTANCIA"),
+    ("T", "APARAR"),
     ("CENTER", "CENTRO"),
     ("END", "FIM"),
     ("PATTERN", "PADRAO"),

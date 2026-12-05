@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use crate::catalogo::{Catalogo, dados_chapa};
-use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Orientacao};
+use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
@@ -191,17 +191,27 @@ impl<'a> Construcao<'a> {
         }
     }
 
-    /// Cria a peça que ocupa `caixa` com a orientação dada. Medida zero ou negativa vira
-    /// pendência e a peça não é gerada (devolve `false`).
+    /// Cria a peça que ocupa as faixas `(x, y, z)` com a orientação dada. Medida zero ou
+    /// negativa vira pendência e a peça não é gerada (devolve `false`).
+    ///
+    /// Recebe as faixas, e não um `Aabb`, de propósito: a caixa é montada aqui dentro **sem
+    /// pôr as faixas em ordem**. Uma faixa invertida (vão menor que as folgas, por exemplo)
+    /// fica com extensão negativa e é recusada; com `Aabb::de_faixas`, que ordena, ela
+    /// viraria uma peça válida em outro lugar e a trava nunca dispararia (foi assim que uma
+    /// lateral de gaveta atravessou uma frente).
     pub(crate) fn nova_peca(
         &mut self,
         chave: Chave,
         material: Id<Material>,
-        caixa: Aabb,
+        (x, y, z): Faixas,
         orientacao: Orientacao,
         fita: Fita,
         eixo_veio: Eixo,
     ) -> bool {
+        let caixa = Aabb {
+            min: [x.0, y.0, z.0],
+            max: [x.1, y.1, z.1],
+        };
         if Eixo::TODOS
             .iter()
             .any(|e| caixa.extensao(*e) <= Medida::ZERO)
@@ -341,4 +351,71 @@ pub(crate) fn construir<'a>(
     }
     c.frentes();
     Ok(c)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::catalogo::CatalogoMapa;
+    use crate::medidas::{dmm, mm};
+    use crate::motor::orientacoes as ori;
+    use crate::pontos_de_partida::{FerragensPartida, MateriaisPartida, balcao};
+    use modelo::{Papel, TipoMaterial};
+    use uuid::Uuid;
+
+    #[test]
+    fn faixa_invertida_nao_vira_peca() {
+        let chapa = Id::<Material>::de_uuid(Uuid::from_u128(1));
+        let catalogo = CatalogoMapa {
+            materiais: [(
+                chapa,
+                Material {
+                    nome: "MDF 15".into(),
+                    codigo: "MDF15".into(),
+                    revisao: 1,
+                    codigos_externos: BTreeMap::new(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: mm(15),
+                        comprimento: mm(2750),
+                        largura: mm(1850),
+                        tem_veio: false,
+                        refilo: mm(10),
+                    },
+                    cor: None,
+                    textura: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            itens: BTreeMap::new(),
+        };
+        let materiais = MateriaisPartida {
+            caixa: chapa,
+            fundo: chapa,
+            frente: chapa,
+            fita_caixa: None,
+            fita_frente: None,
+        };
+        let receita = balcao(&materiais, &FerragensPartida::default());
+        let movel = Id::<Movel>::de_uuid(Uuid::from_u128(2));
+        let mut c = construir(movel, &receita, &catalogo).expect("construção");
+        c.pecas.clear();
+        c.pendencias.clear();
+
+        // x de 16,5 a 14,9: a faixa que o gaveteiro calculava no vão de 1,4 mm.
+        let (x, y, z) = ((dmm(165), dmm(149)), (mm(0), mm(18)), (mm(100), mm(300)));
+        let chave = Chave::nova(7, Papel::FrenteGaveta, 0);
+        let ok = c.nova_peca(
+            chave.clone(),
+            chapa,
+            (x, y, z),
+            ori::FRENTE,
+            Fita::Nenhuma,
+            Eixo::Z,
+        );
+        assert!(!ok);
+        assert!(c.pecas.is_empty());
+        assert_eq!(c.pendencias.len(), 1);
+        assert_eq!(c.pendencias[0].codigo, CodigoPendencia::MedidaImpossivel);
+    }
 }

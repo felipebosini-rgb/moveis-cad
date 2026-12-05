@@ -1110,3 +1110,122 @@ fn prateleiras_fixas_que_se_cruzam_sao_pendencia() {
         .count();
     assert_eq!(fixas, 1);
 }
+
+/// Semente `451087a2…` de `propriedades.proptest-regressions`: largura de 440,1 mm com caixa
+/// de 15 mm e divisão vertical `[Proporcao(1), Fixo(374,4), Proporcao(3)]` deixam o primeiro
+/// vão com 1,4 mm. Ali há um gaveteiro de 1 gaveta, e a porta esquerda embutida sobre o vão
+/// empresta a sobreposição embutida ao gaveteiro. As bordas da frente da gaveta saíam
+/// invertidas (x 16,5 a 14,9), a faixa era posta em ordem em silêncio e a lateral esquerda
+/// atravessava a frente da gaveta.
+#[test]
+fn gaveteiro_em_vao_estreito_com_frente_embutida_e_pendencia() {
+    use comum::receitas::{ItemGen, ReceitaGen, montar};
+
+    let g = ReceitaGen {
+        largura: 4401,
+        altura: 3000,
+        profundidade: 2800,
+        caixa18: false,
+        tampo: 0,
+        base: 0,
+        divisao: Some((
+            true,
+            vec![
+                Tamanho::Proporcao(1),
+                Tamanho::Fixo(mm(374.4)),
+                Tamanho::Proporcao(3),
+            ],
+        )),
+        itens: vec![ItemGen::Gaveteiro(1), ItemGen::Nada, ItemGen::Nada],
+        frente: 0,
+        sobreposicao: 0,
+        por_parte: Some(vec![(1, 2), (0, 0), (0, 0)]),
+    };
+    let r = montar(&g);
+    // O nó do gaveteiro, lido da receita (a numeração é do gerador).
+    let no_gaveteiro = match &r.interior.conteudo {
+        Conteudo::Dividido { partes, .. } => match &partes[0].vao.conteudo {
+            Conteudo::Livre(itens) => match itens.as_slice() {
+                [Item::Gaveteiro { no, .. }] => *no,
+                outros => panic!("esperava um gaveteiro: {outros:?}"),
+            },
+            outro => panic!("esperava vão livre: {outro:?}"),
+        },
+        outro => panic!("esperava vão dividido: {outro:?}"),
+    };
+    let ger = gerar_simples(&r, &[]);
+
+    // Exatamente uma pendência MedidaImpossivel na chave da frente da gaveta, e é a da
+    // conferência do gaveteiro (não a da frente fora do lugar, nem a da caixa).
+    let chave = Chave::nova(no_gaveteiro, Papel::FrenteGaveta, 0);
+    let da_chave: Vec<_> = ger
+        .pendencias
+        .iter()
+        .filter(|p| {
+            p.codigo == CodigoPendencia::MedidaImpossivel
+                && p.alvo == Some(Alvo::Chapa(chave.clone()))
+        })
+        .collect();
+    assert_eq!(da_chave.len(), 1, "{:?}", ger.pendencias);
+    assert!(
+        da_chave[0].mensagem.contains("frentes do gaveteiro"),
+        "{}",
+        da_chave[0].mensagem
+    );
+
+    // No projeto, a peça que não saiu vira erro `CH026` e o móvel não exporta.
+    let mut p = projeto_com(Some(r.clone()));
+    recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS)).expect("recalcula");
+    let achados = verificar(&p);
+    let ch026 = achados
+        .iter()
+        .find(|a| a.codigo == Codigo::ReceitaNaoGerada)
+        .unwrap_or_else(|| panic!("sem CH026: {achados:?}"));
+    assert_eq!(ch026.nivel, Nivel::Erro);
+
+    // Nada do gaveteiro: nem frente, nem caixa, nem corrediça, nem puxador.
+    let papeis_de_gaveta = [
+        Papel::FrenteGaveta,
+        Papel::FundoGaveta,
+        Papel::LateralGaveta,
+        Papel::ContrafrenteGaveta,
+        Papel::TraseiraGaveta,
+    ];
+    let de_gaveta: Vec<_> = ger
+        .chapas
+        .iter()
+        .filter(|c| papeis_de_gaveta.contains(&c.chapa.papel))
+        .map(|c| c.chapa.papel.clone())
+        .collect();
+    assert!(
+        de_gaveta.is_empty(),
+        "peças de gaveta geradas: {de_gaveta:?}"
+    );
+    let ferragens: Vec<_> = ger
+        .ferragens
+        .iter()
+        .filter_map(|f| f.ferragem.chave().map(|k| k.tipo))
+        .filter(|t| matches!(t, TipoFerragem::Corredica | TipoFerragem::Puxador))
+        .collect();
+    assert!(ferragens.is_empty(), "ferragens geradas: {ferragens:?}");
+
+    // Nenhum par de chapas se atravessa, exceto o fundo dentro do rasgo.
+    let caixas: Vec<_> = ger
+        .chapas
+        .iter()
+        .map(|c| {
+            (
+                c.chapa.papel.clone(),
+                caixa_envolvente(&c.chapa).expect("caixa"),
+            )
+        })
+        .collect();
+    for (i, (pa, a)) in caixas.iter().enumerate() {
+        for (pb, b) in &caixas[i + 1..] {
+            if *pa == Papel::Fundo || *pb == Papel::Fundo {
+                continue;
+            }
+            assert!(!a.se_atravessam(b), "{pa:?} atravessa {pb:?}: {a:?} {b:?}");
+        }
+    }
+}

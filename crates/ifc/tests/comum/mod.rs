@@ -37,6 +37,7 @@ pub fn nivel(nome: &str, ordem: u32, elevacao: f64, pe_direito: f64) -> Nivel {
 
 pub fn ambiente(nome: &str, ordem: u32, nivel: Option<Id<Nivel>>) -> Ambiente {
     Ambiente {
+        codigo: 0,
         nome: nome.to_owned(),
         pe_direito: 2700.0,
         ordem,
@@ -399,6 +400,7 @@ pub fn projeto_completo() -> Projeto {
         let (movel, _): (Id<Movel>, _) = p
             .transacao(&format!("Inserir {nome}"), |tx| {
                 Ok(tx.inserir_movel(Movel {
+                    proximo_numero_peca: 1,
                     ambiente: amb_terreo,
                     nome: nome.into(),
                     posicao,

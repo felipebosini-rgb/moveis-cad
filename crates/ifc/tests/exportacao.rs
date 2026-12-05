@@ -434,6 +434,7 @@ fn texto_com_acento_apostrofo_e_contrabarra_sai_em_ascii_e_o_arquivo_continua_be
     let (m, _) = p
         .transacao("movel", |tx| {
             Ok(tx.inserir_movel(Movel {
+                proximo_numero_peca: 1,
                 ambiente: amb,
                 nome: "Armário d'água \\ ção — 😀".into(),
                 posicao: Transformacao::identidade(),
@@ -712,6 +713,7 @@ fn objeto_com_medida_enorme_sai_de_fora_com_aviso_e_o_resto_sai() {
     );
     p.transacao("móvel longe", |tx| {
         tx.inserir_movel(Movel {
+            proximo_numero_peca: 1,
             ambiente: amb,
             nome: "Longe".into(),
             posicao: Transformacao::translacao(5e15, 0.0, 0.0),

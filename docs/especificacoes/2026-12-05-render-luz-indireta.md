@@ -1,18 +1,27 @@
 # Render Realista: luz indireta (fase B, PR B1: BVH e caminho de luz de referência na CPU)
 
-Origem: o plano da fase B do render próprio ("Realista fiel"). O B1 entrega a **base** da luz indireta, sem tela e sem GPU: uma BVH da mesma malha que o Realista desenha e um caminho de luz de **referência na CPU**, com testes físicos. Os PRs seguintes (B2: compute em WGSL; B3: materiais e texturas; B4: remoção de ruído com OIDN; B5: exportação) **não** foram feitos aqui. Estado: implementado na branch `claude/project-thread-mba2ff`, para revisão.
+Origem: o plano da fase B do render próprio ("Realista fiel"). O B1 entrega a **base** da luz indireta, sem tela e sem GPU: uma BVH da mesma malha que o Realista desenha e um caminho de luz de **referência na CPU**, com testes físicos. Os PRs seguintes (B2: compute em WGSL; B3: materiais e texturas; B4: remoção de ruído com OIDN; B5: exportação) **não** foram feitos aqui. Estado: implementado na branch `claude/project-thread-mba2ff`; as correções da revisão do PR 39 (travessia, céu contado duas vezes, testes fracos e os recomendados) estão nos commits seguintes ao primeiro. **A composição com a fase A (seção própria abaixo) está pendente de confirmação do Felipe.**
 
 ## O que faz
 
 O módulo `vista3d::realista::indireta` (`crates/vista3d/src/realista/indireta/`) tem:
 
 - **`bvh`**: monta a BVH com a biblioteca `obvhs` (versão 0.4.0) a partir da `CenaVista` que o Realista desenha, converte-a no **layout plano** que o B2 sobe para a GPU e a percorre na CPU com uma pilha (a travessia que o WGSL repetirá). Reconstrução **cancelável** numa thread (`ReconstrutorDaBvh`, padrão do PR 37) e uma função síncrona (`montar`, `montar_cancelavel`).
-- **`ambiente`**: sol, céu e luzes artificiais, das mesmas `OpcoesRealista` da fase A e **nas mesmas unidades** (lux, cd/m², tabela de luzes de 4 vetores).
+- **`ambiente`**: sol, céu e luzes artificiais, das mesmas `OpcoesRealista` da fase A e **nas mesmas unidades** (lux, cd/m², tabela de luzes de 4 vetores). O céu traçado é **físico** (sem `intensidade_ceu`).
+- **`composicao`**: a função isolada que soma os canais numa imagem (`compor`, `ModoDaComposicao`). É onde se troca a decisão do Felipe, se for outra.
 - **`amostragem`**: o sorteio por hash de `(pixel, amostra, rebatimento, dimensão)` e as transformações de número em direção.
-- **`caminho`**: o caminho de luz (raio da câmera, amostragem por cosseno e GGX, luz direta explícita no sol, no céu e nas luzes, até 3 rebatimentos por padrão, roleta russa a partir do 2º).
-- **`acumulador`**: acumulação progressiva (por passadas de 1 amostra em todos os pixels), em várias threads por faixas de linhas, cancelável, e a gravação de PNG com a exposição e o AgX de `tom.rs`.
+- **`caminho`**: o caminho de luz (raio da câmera, amostragem por cosseno e GGX, luz direta explícita no sol e nas luzes, o céu por sorteio de direção, até 3 rebatimentos por padrão, roleta russa a partir do 2º).
+- **`acumulador`**: acumulação progressiva (por passadas de 1 amostra em todos os pixels), em várias threads por faixas de linhas, cancelável, com o contador de amostras inválidas, e a gravação de PNG com a exposição e o AgX de `tom.rs`.
 
-A saída principal é a radiância **indireta** (linear, HDR, `f32` RGB, cd/m², **sem exposição**) do ponto visível: a luz que chega a ele depois de bater em pelo menos uma outra superfície, vezes a BRDF dele. A imagem final do render completo será `direta (fase A) + indireta`. Para inspeção existe também a imagem "direta + indireta" **só da CPU** (`OpcoesCaminho::com_direta`), sem sombras em cascata nem GTAO.
+A saída é em **canais separados por pixel** (linear, HDR, `f32` RGB, cd/m², **sem exposição**, soma no acumulador):
+
+| canal | o que é |
+|---|---|
+| `indireta` | o rebatimento: a luz que chega ao ponto visível **depois de bater em pelo menos uma outra superfície**, vezes a BRDF dele. Sem a luz direta do ponto visível (sol e luzes: da fase A) e sem o céu que ele vê direto |
+| `ceu_visivel` | o céu que o ponto visível recebe **diretamente, com oclusão** (o raio sorteado pelo hemisfério que escapa da cena sem bater em nada), físico |
+| `direta` (só `OpcoesCaminho::com_direta`) | **só para a imagem de inspeção da CPU**: emissão e luz direta (sol e luzes, com raio de sombra) do ponto visível, e o céu do fundo; sem sombras em cascata nem GTAO, não é a direta da fase A |
+
+Como os canais viram uma imagem é a seção "Composição com a fase A" abaixo.
 
 Unidades: milímetros, eixo Z para cima.
 
@@ -25,6 +34,8 @@ let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, largura, altura, Opcoe
 let mut acc = Acumulador::novo(largura, altura, false);
 acumular(&ctx, &mut acc, 64, 0 /* 0 = todos os núcleos */, &|| cancelado());
 let hdr = acc.imagem_indireta();                                    // média: cd/m²
+let ceu = acc.imagem_ceu_visivel();                                 // o céu direto, com oclusão
+assert_eq!(acc.amostras_invalidas(), 0);                            // NaN/infinito zerados, contados
 gravar_png(caminho, largura, altura, &hdr, opcoes_realista.exposicao_ev)?;
 ```
 
@@ -56,12 +67,48 @@ Três vetores de structs `#[repr(C)]` e `bytemuck::Pod`, sem ponteiros, só índ
 - **A mesma malha que o Realista desenha.** A BVH entra pela `CenaVista` que o `Renderizador` devolve em `cena_desenhada()` (já sem as decorações que o limite do buffer da placa deixou de fora). Para decorações pesadas, com os níveis do PR 37 a BVH usa o nível mais grosso cujo erro cabe em `tolerancia_de_nivel_mm` (padrão 10 mm; `None` = sempre a malha completa; `Some(0)` = nunca um nível). Objetos omitidos (o que o limite do buffer deixou de fora) não entram, e é essa a cena que a fase A também mostra.
 - **Vidro fora da BVH.** A fase A não o põe nas sombras nem na profundidade, e a luz o atravessa sem refração (o raio primário também). **Espelho = metal liso** (rugosidade de no máximo 0,08), como a fase A faz sem o reflexo planar.
 - **BRDF igual à da fase A** (`brdf_direta` do shader): `difusa/π + D · V · F`, `alfa = rugosidade²`, `f0 = mix(0,04; cor; metálico)`, rugosidade limitada a [0,045; 1]. A direção sai de uma **mistura** (GGX por meio-vetor e cosseno) com a densidade da mistura no peso: sem viés. `ggx` (`amostra_ggx`, `d_ggx`) e `COS_RAIO_DO_SOL` passaram a `pub(crate)` para serem **reaproveitados**, não copiados.
-- **Luz direta explícita (NEE)** em cada ponto do caminho: o sol (ponto sorteado no disco, com raio de sombra), o céu (por sorteio da direção do rebatimento; o céu visto de frente do ponto visível é da fase A, **não entra** na indireta) e uma luz artificial escolhida com probabilidade proporcional à contribuição estimada (pontual, spot e fita com as fórmulas, o alcance suave e o cone da fase A). Emissão de material ilumina por sorteio (não vira luz de área).
+- **Luz direta explícita (NEE)** em cada ponto do caminho: o sol (ponto sorteado no disco, com raio de sombra), o céu (por sorteio da direção do rebatimento) e uma luz artificial escolhida com probabilidade proporcional à contribuição estimada (pontual, spot e fita com as fórmulas, o alcance suave e o cone da fase A). A escolha percorre as luzes **duas vezes** (soma dos pesos, depois a soma acumulada até o sorteio), sem vetor de pesos: serve para qualquer número de luzes (antes entrava em pânico acima de 1024, o `MAX_LUZES` da fase A). **Para o WGSL do B2**: o mesmo laço de duas passadas, ou a escolha por **reservatório** em uma passada só (um número sorteado por luz), sem array por invocação.
+- **Semântica da emissão.** A emissão de uma superfície `y1` que chega ao ponto visível é luz **direta de um emissor** (a fase A não ilumina a vizinhança com emissão), mas entra no canal `indireta` por ser luz que chega por outra superfície. Cuidado: uma luminária com malha emissiva **e** uma `Luz` no mesmo lugar conta **duas vezes** (a `Luz` ilumina a cena toda; a malha emissiva, por sorteio, também). A emissão do **próprio** ponto visível vai no canal `direta` da CPU.
 - **Até 3 rebatimentos** (`OpcoesCaminho::rebatimentos`, 1 a 8), **roleta russa a partir do 2º** (`q = min(1, maior canal do peso)`, peso dividido por `q`: sem viés). Um raio a mais depois do último só confere o céu. Estimador não enviesado de caminhos de até `rebatimentos + 1` segmentos: a luz de ordem maior é **cortada** (energia a menos, nunca a mais).
-- **Céu em tabela equirretangular** de 512 x 256, assada como a da fase A (Preetham ou HDR, giro e corte de brilho do ambiente), multiplicada por `intensidade_ceu`. O B2 lê a mesma tabela; a CPU a amostra com a mesma conta. As luzes artificiais usam a tabela de 4 vetores que a fase A já sobe para a GPU (`LuzesPreparadas::texels`), com as posições relativas à origem da BVH.
-- **Determinismo.** Todo número sorteado vem de um PCG de 32 bits encadeado em quatro passadas sobre `(pixel, amostra, rebatimento, dimensão)` (`amostragem::aleatorio`). O resultado de um pixel não depende de mais nada: é **idêntico com 1 ou N threads**, repetido, e continuando a acumulação. Os valores do hash estão fixados em teste (conferidos em Python independente) para o WGSL repetir a conta bit a bit.
+- **Céu em tabela equirretangular** de 512 x 256, assada como a da fase A (Preetham ou HDR, giro e corte de brilho do ambiente), **sem** o fator `intensidade_ceu` (ver a composição abaixo). O B2 lê a mesma tabela; a CPU a amostra com a mesma conta. As luzes artificiais usam a tabela de 4 vetores que a fase A já sobe para a GPU (`LuzesPreparadas::texels`), com as posições relativas à origem da BVH.
+- **Determinismo.** Todo número sorteado vem do **`pcg4d`** (Jarzynski e Olano, 2020) sobre `(pixel, amostra, rebatimento, dimensão)`, o primeiro componente da saída (`amostragem::aleatorio`); só `u32` (multiplicação e soma com volta, um deslocamento de 16). A primeira versão encadeava `pcg(pcg(pixel) + amostra)…`, e a revisão mediu que essa cadeia repete a sequência inteira de 63 451 pares de pixels do 1080p com a amostra deslocada; o `pcg4d` não tem isso (teste: nenhum par de pixels do 1080p repete as duas primeiras amostras). O resultado de um pixel não depende de mais nada: é **idêntico com 1 ou N threads**, repetido, e continuando a acumulação. Os valores do hash estão fixados em teste (conferidos em Python independente) para o WGSL repetir a conta bit a bit. A base ortonormal da normal (Duff) trata `-0.0` como positivo (`n.z >= 0`, o `select` do WGSL): com `copysign` a mesma normal de uma parede vertical, conforme o enrolamento do triângulo, dava bases espelhadas e caminhos diferentes.
+- **Caixas conservadoras.** O layout plano guarda cada caixa de nó **inflada** em `|c| · 2⁻²⁰ + 1e-4 mm` por canto. As caixas do `obvhs` são justas (os planos são as coordenadas dos vértices) e a travessia por lâminas troca direção nula por `±1e-12`: com a origem **exatamente** num plano de caixa e a direção paralela a ele, a lâmina dava saída em `t = 0` e o nó inteiro era descartado, e o raio atravessava a emenda entre triângulos (a revisão mediu 526 a 2115 divergências em 20 mil raios hostis por cena, na câmera ortográfica de topo, em sombras alinhadas a eixo e em coordenadas redondas de móveis). Com a folga, 0 divergências; só `f32`, sem nada que o WGSL não faça. As caixas valem até `t <= t_max` (e `t_no <= t_melhor`), porque a entrada na caixa arredonda para cima do `t` do triângulo; o triângulo continua valendo só abaixo de `t_max`.
+- **`QualidadeBvh::Lenta` não divide triângulos.** O `build_bvh2` do `obvhs` 0.4.0 recebe só caixas e ignora o `pre_split`; `Lenta` é só a busca mais larga e mais reinserção. Cada triângulo está em uma folha só em qualquer qualidade (`triangulos_nas_folhas == triangulos`), e a ordenação por Morton fica em 64 bits (a `slow_build` pediria 128).
+- **Montagem sem a segunda cópia dos triângulos.** Os triângulos vão para a ordem das folhas **no lugar** (permutação por ciclos, com um bitmap de 1 bit por triângulo), e não numa segunda cópia de 48 B por triângulo; se os índices do `obvhs` não fossem uma permutação, cai na cópia. O pico do processo na montagem do apartamento **não muda** (863 MiB): ele acontece **dentro** do `obvhs` (as listas do PLOC), antes dessa etapa. O que se ganha é a etapa seguinte, que deixou de somar ~127 MiB a mais.
+- **`ReconstrutorDaBvh`.** Tem `Drop` que cancela (fechar a vista deixa a montagem órfã terminar sem entregar e soltar a memória, em vez de segurá-la até o fim); um `avisar` que entra em pânico não derruba a thread nem deixa `rodando = true` para sempre (a fila continua atendendo); e `em_espera()` diz se um pedido ainda não foi pego (os testes usam para saber que a montagem está em curso).
 - **Cancelamento consistente.** Cada passada escreve num buffer de rascunho que só é somado ao acumulador se a passada termina. O `obvhs` não é interrompível por dentro (a árvore de 2,8 milhões de triângulos leva ~2 s): por isso o `ReconstrutorDaBvh` roda **uma só thread** por vez e descarta o resultado vencido.
+- **Sem `(1 − F)` no difuso.** A difusa da fase A não tira o Fresnel do lobo difuso (`difusa/π`), e o caminho repete isso de propósito (é a mesma BRDF): em ângulo rasante o albedo passa de 1 (1,0028 com base 0,8 a 75°). Anotado para o **B3** (conservação de energia).
+- **Amostras inválidas.** O caminho zera em silêncio uma amostra NaN ou infinita; agora ela é **contada** (`AmostraDoPixel::invalida`, `Acumulador::amostras_invalidas`): numa cena sã o número é 0, e um número que cresce é defeito (ou céu HDR com NaN). O B2 deve ter o mesmo contador.
 - **Texturas.** Vale a `cor_base` (a cor de reserva que a fase A guarda como média da textura nos exemplos). A cor média real por textura é do B3.
+
+## Composição com a fase A (O2): decisão pendente do Felipe
+
+**O problema** (medido na revisão do PR 39). O plano aprovado dizia "B soma só o rebatimento: `imagem = direta (fase A) + indireta`". Mas a luz de ambiente da fase A (`shader.wgsl`: SH de irradiância × `intensidade_ceu` × `ao_multibounce`, mais a cubemap especular) **não tem oclusão** além do GTAO de tela, e `intensidade_ceu` (0,35 na cozinha) é, nas palavras da própria opção, a **compensação de a fase A não ter iluminação global**. Somar a indireta traçada a esse ambiente conta duas vezes a luz que entra no cômodo. Na cozinha às 10 h, só difuso, cd/m²:
+
+| ponto | indireta do B1 (antes) | céu visto de verdade (×0,35) | ambiente da fase A ≈ céu aberto ×0,35 (antes do GTAO) |
+|---|---|---|---|
+| azulejo sob o armário | 271 | 270 | 953 |
+| parede direita | 407 | 499 | 1865 |
+| piso no meio | 379 | 400 | 2125 |
+
+O ambiente da fase A é de 3,5 a 5,3 vezes o céu que o ponto de fato vê e de 2,3 a 5,6 vezes a indireta que seria somada por cima. E o B1 original multiplicava o céu traçado de verdade (com oclusão) pelo mesmo 0,35, o que tirava ~65 % da luz que entra pela janela.
+
+**O que o B1 faz agora** (a opção recomendada ao Felipe):
+
+1. O céu traçado é **físico**: sem `intensidade_ceu`.
+2. O caminho devolve **canais separados**: `indireta` (rebatimento) e `ceu_visivel` (o céu que o ponto visível recebe direto, com oclusão), os dois no acumulador e determinísticos.
+3. A composição, em `composicao::compor`:
+
+```text
+em movimento (câmera andando):   imagem = direta_sem_ambiente + ambiente_da_fase_a              (a fase A, como hoje)
+luz indireta ligada (parada):    imagem = direta_sem_ambiente + ceu_visivel + indireta
+```
+
+onde `direta_sem_ambiente` é a luz direta da fase A **sem o termo de ambiente sem oclusão** (sol com as sombras, luzes artificiais, emissão; sem SH × `intensidade_ceu` × AO e sem a cubemap difusa). `ceu_visivel` e `indireta` **substituem** o ambiente da fase A, que é a aproximação de ambos.
+
+Neste PR a fórmula vale para a **imagem de inspeção da CPU** (`Acumulador::imagem_soma`: direta da CPU + `ceu_visivel` + `indireta`) e para esta especificação; a **fase A na GPU só muda no B2**.
+
+**Pendente:** o Felipe confirma por card. A composição está isolada em `composicao.rs` (uma função de dez linhas e um teste) e `FontesDeLuz::intensidade_ceu` continua guardado, para trocar sem mexer no caminho. Alternativas já discutidas: manter o ambiente da fase A e somar só o rebatimento com um fator próprio no céu traçado (volta a contar o céu duas vezes, atenuado); ou um parâmetro próprio de intensidade do céu na luz indireta.
 
 ## Medidas
 
@@ -75,9 +122,11 @@ CPU de 4 núcleos, `--release`, `CARGO_INCREMENTAL=0`, qualidade de BVH `Media`,
 | caixa de Cornell | 84 | < 10 ms | 59 (30) | 9 | < 0,1 MiB | 113 MiB (a cena: 113 MiB) |
 | apartamento | 2.777.268 | 2,37 s (0,10 s + 2,08 s do `obvhs`) | 1.819.933 (909.967) | 46 | **182,7 MiB** (nós 55,5 + triângulos 127,1; 69,0 B/triângulo) | 863 MiB (a cena inteira, sem BVH: 96 MiB; depois da montagem 315 MiB) |
 
-O pico de 863 MiB é do `obvhs` durante a construção (listas intermediárias do PLOC); depois dela ficam só os 182,7 MiB dos buffers planos e a cena. É a memória da **CPU**; no B2 os 182,7 MiB sobem para a GPU, fora do orçamento atual do Realista (a conferir lá).
+O pico de 863 MiB é do `obvhs` durante a construção (listas intermediárias do PLOC); depois dela ficam só os 182,7 MiB dos buffers planos e a cena (**medido de novo depois das correções da revisão: 863 MiB, igual**, porque o pico está dentro do `obvhs`; a permutação no lugar tira ~127 MiB só da etapa seguinte). É a memória da **CPU**; no B2 os 182,7 MiB sobem para a GPU, fora do orçamento atual do Realista (a conferir lá). O "~0,3 GiB" que a primeira versão do código dizia para a BVH de 2,8 milhões estava errado: são **182,7 MiB** nos buffers planos (e ~0,85 GiB só durante a montagem).
 
-**Caminho de luz da CPU** (4 threads, 3 rebatimentos, BRDF completa, sem a luz direta da CPU):
+**Com os níveis do PR 37** (medida do revisor, tolerância de 10 mm): o apartamento cai para **201 172 triângulos, 9,2 MiB de triângulos + 4,2 MiB de nós**. A geração dos níveis leva ~90 s, e até lá vale a malha completa.
+
+**Caminho de luz da CPU** (4 threads, 3 rebatimentos, BRDF completa, sem a luz direta da CPU; medidas da primeira versão. **Depois das correções da revisão** a cozinha mediu 2,09 Mamostras/s a 540p e 2,26 a 1080p (de 9 a 12 % menos: o `pcg4d`, o canal a mais, a escolha de luz em duas passadas; as medidas variam ~5 % de uma execução à outra):
 
 | cena | 960 x 540 (540p) | 1920 x 1080 (1080p) |
 |---|---|---|
@@ -89,10 +138,15 @@ Ou seja, 64 amostras por pixel a 540p levam ~15 s na cozinha: a CPU serve de **r
 
 ## Testes (e se reprovam sem a função)
 
-23 testes unitários em `realista/indireta/` e 12 de integração (+1 ignorado, que grava PNG) em `crates/vista3d/tests/indireta.rs`. As conferências físicas usam a cozinha de teste, uma caixa de Cornell (`vista3d::exemplos::cornell_de_teste`, nova) e cômodos fechados e ao ar livre montados no teste.
+32 testes unitários em `realista/indireta/` e 24 de integração (+1 ignorado, que grava PNG) em `crates/vista3d/tests/indireta.rs` (a primeira versão tinha 23 e 12; os 9 e 12 novos vêm da revisão do PR 39). As conferências físicas usam a cozinha de teste, uma caixa de Cornell (`vista3d::exemplos::cornell_de_teste`, nova) e cômodos fechados e ao ar livre montados no teste.
 
-- **BVH = força bruta**: raios aleatórios (3000 na cozinha, com `Rapida` e `Media`; 1500 num apartamento reduzido), a grade de pixels da câmera da cozinha, a qualidade `Lenta` (triângulos divididos); `ocluido` concorda com `interseccao`. Raios paralelos aos eixos e com origem dentro da caixa não dão NaN. Níveis do PR 37: a malha completa, o nível grosso (menos triângulos) e a tolerância zero (volta à completa).
-- **Layout**: tamanhos e deslocamentos do `std430` conferidos, `validar()` (cobertura de todos os triângulos, caixas que envolvem o que há abaixo, índices). Precisão longe da origem do mundo. Vidro, triângulos degenerados e aparências inválidas ficam de fora.
+- **BVH = força bruta**: raios aleatórios (3000 na cozinha, com `Rapida` e `Media`; 1500 num apartamento reduzido), a grade de pixels da câmera da cozinha, a qualidade `Lenta` (sem divisão de triângulos); `ocluido` concorda com `interseccao`. Raios paralelos aos eixos e com origem dentro da caixa não dão NaN.
+- **Raios hostis (O1)**: 3000 raios por cena (cozinha, Cornell, cômodo fechado com uma caixa) e por configuração (`Rapida`/1, `Media`/4, `Lenta`/8) com a origem **exatamente nos planos das caixas** (coordenadas de vértices, também em duas coordenadas ao mesmo tempo), direções alinhadas a eixo com `±0`, quase alinhadas (`1e-20`, `-1e-38`), mirando vértices e arestas, e `t_max` = 1e30, = o acerto, 1 ulp acima, +1e-5: **0 divergências** contra a força bruta (só se tolera o acerto na folga `1e-6` do Möller-Trumbore, que a BVH não precisa achar). Sem as caixas conservadoras, 326 divergências na cozinha `Rapida`/1 (e o teste da emenda de dois triângulos falha). Cômodo fechado: 20 mil raios mirando vértices não vazam, e BVH e força bruta escapam igual. Níveis do PR 37: a malha completa, o nível grosso (menos triângulos) e a tolerância zero (volta à completa).
+- **Layout**: tamanhos e deslocamentos do `std430` conferidos **em tempo de compilação** (`const _: () = assert!(...)`, com `size_of`, `align_of` e `offset_of`) e por teste (o naga, o compilador de WGSL do wgpu, deu os mesmos spans e offsets na revisão), `validar()` (cobertura de todos os triângulos, caixas que envolvem o que há abaixo, índices). Precisão longe da origem do mundo. Vidro, triângulos degenerados e aparências inválidas ficam de fora.
+- **Canais e composição (O2)**: num chão aberto sob um céu uniforme a `indireta` é **exatamente 0** e o `ceu_visivel` é o céu físico (1000, **sem** o 0,35 de `intensidade_ceu`); sob um telhado, o `ceu_visivel` é 0; a imagem de inspeção é `(direta + ceu_visivel) + indireta` em cada pixel; `compor` troca o ambiente da fase A por `ceu_visivel + indireta`. NaN no céu: a amostra é zerada e **contada**.
+- **Antes sobreviviam 6 mutações (O3)**: o **albedo direcional** do sorteio misto contra a integral numérica independente da BRDF da fase A em 8 combinações de ângulo, rugosidade e metal (erro < 2 %; mata Fresnel sem Schlick e a pdf errada); o **sol** num chão aberto é `ρ/π · E · cos θ`; a NEE das **três luzes da cozinha** (fita pela integral, spots pelo cone da fase A) a 3 %; **sombras**: o ponto sob um bloco recebe **exatamente 0** do sol e da lâmpada (e fora da sombra, não); um **cômodo fechado** com sol e céu fortes lá fora não recebe nada (direta, indireta e `ceu_visivel` 0); a **mesma cena com o enrolamento dos triângulos invertido** dá a mesma imagem (mata a normal que não vira).
+
+**Mutações** (as 12 do `mutacoes.py` da revisão, adaptadas ao código novo, mais 6 que cobrem as correções; uma linha cada, com `cargo test -p vista3d --lib realista::indireta` e `--test indireta`): **todas mortas**, exceto a M18 (a escolha de luz sem o fallback da "última com peso": mutante equivalente, porque a soma acumulada final é exatamente a soma total e `alvo < soma`; o fallback é só defesa). Mortas: M1 céu do ponto visível na indireta (3 testes), M2 direta do ponto visível na indireta, M3 pdf sem a mistura GGX, M4 NEE sem `1/p` (o teste das luzes da cozinha), M5 sol sem sombra, M6 roleta sem `1/q`, M7 folha com `t_max`, M8 luzes sem sombra, M9 hash sem o rebatimento, M10 normal que não vira (o teste do enrolamento invertido), M11 Fresnel sem Schlick (o albedo direcional), M12 roleta desde o 1º, M13 caixas sem a folga conservadora, M14 céu com `intensidade_ceu`, M15 base ortonormal com `copysign`, M16 caixa só com `t < t_max`, M17 amostra inválida sem contar. (As 12 da revisão: M1, M4, M5, M8, M10 e M11 eram as que sobreviviam.)
 - **Determinismo**: a imagem é **idêntica** com 1, 4 e 7 threads, repetida, e em 2 + 4 amostras contra 6 de uma vez. O cancelamento no meio deixa o acumulador igual a ter pedido o mesmo número de amostras (e se pode continuar); cancelar antes de começar não soma nada.
 - **Convergência**: contra uma referência de 1024 amostras, o erro cai ao subir as amostras (4, 16, 64) e o ruído entre metades independentes cai ~2x a cada 4x de amostras.
 - **Caixa de Cornell**: a parede branca do fundo perto da vermelha fica mais avermelhada (R/G ≥ 1,2x o controle) e perto da verde, mais esverdeada (≤ 0,85x). O controle com as duas paredes brancas é simétrico (a lâmpada de 4000 K deixa o branco um pouco quente, por isso a tinta se mede contra o controle).
@@ -108,3 +162,13 @@ Ou seja, 64 amostras por pixel a 540p levam ~15 s na cozinha: a CPU serve de **r
 - **A BVH do apartamento** de 2,8 milhões de triângulos custa ~182,7 MiB na GPU e um pico de ~0,86 GiB na CPU na montagem; a bancada mediu a malha completa (sem níveis de detalhe); com os níveis do PR 37 (tolerância padrão de 10 mm) o número de triângulos deve cair, mas essa medida não foi feita.
 - **A imagem "direta + indireta" da CPU** não tem sombras em cascata nem GTAO: serve para inspecionar, a fase A continua sendo a luz direta do render.
 - **Sem teste de GPU** neste PR (não há GPU nele).
+
+### Pendências obrigatórias para o B2 (da revisão do PR 39)
+
+1. **Limite de `storage binding`.** O buffer de triângulos do apartamento sem níveis tem 127,1 MiB (2 777 268 × 48 B): **99,3 %** dos 128 MiB do `max_storage_buffer_binding_size` padrão (97,7 % com 2,73 M triângulos na sonda). Qualquer cena um pouco maior falha na validação, e a fase A só limita a cena pelo `max_buffer_size` (256 MiB), então aceita cenas cuja BVH não cabe num binding. O Slint abre o dispositivo com `downlevel_webgl2_defaults` (sem storage). O B2 tem de: na **abertura manual**, pedir o limite que o adaptador oferece; se não couber, **dividir o buffer** (por exemplo geometria de 36 B e atributos de 12 B, ou dois bindings) ou cair para os **níveis** (com os do PR 37 a 10 mm o apartamento tem 201 172 triângulos: 9,2 MiB + 4,2 MiB de nós) ou para a CPU. A decisão de não dividir no B1 se justifica por depender dos limites que o B2 negociar.
+2. **Ponto primário.** Tirá-lo do **G-buffer ou da profundidade da fase A**, não do raio na BVH: a navegação da fase A usa nível de detalhe por erro de tela, a imagem final usa a malha completa e a BVH usa 10 mm, então a silhueta difere. Devolver a indireta **demodulada** (dividida pelo albedo do ponto) e multiplicar pelo albedo com textura da fase A (hoje vale a `cor_base`). Com **vidro na frente**, a indireta da superfície de trás tem de passar pela transmissão do vidro (ou entrar antes do passe de vidro).
+3. **Pilha da travessia em WGSL.** A pilha de 96 `u32` + 96 `f32` por invocação (768 B privados) pesa na ocupação: considerar pilha curta ou só `u32` (a distância de entrada se recalcula). Evitar o vetor de luzes (a escolha da luz já é sem vetor: duas passadas, ou reservatório).
+4. **Comparação GPU × CPU estatística.** O hash é idêntico bit a bit, mas `sin`, `cos`, `pow` e FMA diferem: comparar estatisticamente, não pixel a pixel. A travessia depende do ulp (daí o `<=` e as caixas conservadoras). Usar `n.z >= 0` (e não `sign`) na base ortonormal, como a CPU.
+5. **Composição (O2).** Ao ligar a indireta, desligar o ambiente difuso por SH e o `ao_multibounce` e rever a cubemap especular no interior, conforme a decisão do Felipe (seção da composição).
+6. **Latência do cancelamento.** O `obvhs` não para por dentro: a montagem vencida vai até o fim antes da nova (~0,43 s num apartamento de 1,5 M triângulos; até ~2,1 s em 2,8 M). A interface deve manter a indireta anterior. Memória transitória: a BVH antiga (183 MiB) + o pico da nova (~0,85 GiB) + a cena.
+7. **Para o B3 e o B5.** B3: cor média das texturas, conservação de energia (o difuso sem `(1 − F)`) e teto de brilho padrão só para `k ≥ 2` (metal liso com sol dá vagalumes). B5: exportação em blocos: o índice do pixel é o da imagem inteira e o `ContextoDoCaminho` não tem deslocamento de janela.

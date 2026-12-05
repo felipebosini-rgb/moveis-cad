@@ -54,10 +54,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # (dev-dependency); vira dependência normal no PR 2 (texturas do catálogo).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # BVH (árvore de volumes envolventes) e travessia de raios para a luz indireta do Realista (fase B do
-# render; MIT/Apache-2.0). Traz glam, rdst, log e static_assertions. Só o `vista3d` a usa, para montar a
-# BVH da malha que o Realista desenha; a travessia em si segue o layout plano próprio (ver
-# `realista/indireta`), o mesmo que o compute da GPU lerá. FIXADA na 0.4.0: biblioteca jovem; subir de
-# versão é uma decisão. Aprovada pelo Felipe.
+# render; MIT/Apache-2.0). Compila, ao todo: glam, rdst (com arbitrary-chunks e partition), log,
+# static_assertions e o half (que já existia); todas MIT/Apache-2.0, sem rayon (o `rdst` entra com
+# `default-features = false`). O `Cargo.lock` ganha também criterion, tikv-jemallocator, nanorand
+# (Zlib), voracious_radix_sort e outras: são dependências opcionais do `rdst`/benchmarks (`cfg`
+# de bench e tuning) e NUNCA são compiladas nem entram no binário (`cargo tree -p vista3d` não
+# as lista). Só o `vista3d` a usa, para montar a BVH da malha que o Realista desenha; a travessia em
+# si segue o layout plano próprio (ver `realista/indireta`), o mesmo que o compute da GPU lerá. FIXADA
+# na 0.4.0: biblioteca jovem; subir de versão é uma decisão. Aprovada pelo Felipe.
 obvhs = "0.4.0"
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e

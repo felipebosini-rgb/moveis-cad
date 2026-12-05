@@ -602,6 +602,13 @@ impl Renderizador {
             }
             self.realista = Some(r);
         }
+        // Fora do Realista, solta os alvos e as sombras dele (dezenas de MiB; numa integrada a
+        // memória é compartilhada com o sistema). Os outros modos não pagam nada por isto.
+        if opcoes.modo != ModoVista::Realista
+            && let Some(r) = self.realista.as_mut()
+        {
+            r.liberar_alvos();
+        }
         if self.cena.is_some() && origem_precisa_mudar(self.origem, camera) {
             self.reenviar(origem_para(camera));
         }
@@ -957,6 +964,14 @@ impl Renderizador {
 
         self.queue.submit(Some(enc.finish()));
         alvos.cor.clone()
+    }
+
+    /// Solta **todos** os recursos do modo Realista (alvos, sombras, céu, pipelines): a memória
+    /// volta ao que era antes do primeiro uso, e o modo é recriado (com os shaders recompilados
+    /// e o céu refeito) quando for desenhado de novo. Sem chamar isto, desenhar em outro modo já
+    /// solta os alvos e as sombras (ver [`RenderRealista::liberar_alvos`]).
+    pub fn liberar_realista(&mut self) {
+        self.realista = None;
     }
 
     /// A memória de GPU que os recursos do modo Realista ocupam agora (`None` se o modo nunca

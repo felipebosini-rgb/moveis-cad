@@ -714,6 +714,15 @@ impl RenderRealista {
         });
     }
 
+    /// Solta os recursos grandes que dependem do tamanho do quadro e da qualidade (alvos de tela e
+    /// mapas de sombra: de 50 a 110 MiB a 1080p). O que é barato de manter e caro de refazer
+    /// (pipelines, tabela BRDF, céu e a tabela de materiais) fica. Voltar ao Realista recria os
+    /// alvos sozinho, no primeiro quadro.
+    pub fn liberar_alvos(&mut self) {
+        self.alvos = None;
+        self.sombra = None;
+    }
+
     /// A memória que os recursos do Realista ocupam agora (soma do que foi alocado).
     pub fn memoria_alocada(&self) -> MemoriaRealista {
         let mut m = MemoriaRealista {

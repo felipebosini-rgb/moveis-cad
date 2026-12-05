@@ -565,6 +565,48 @@ fn uma_cascata_tem_sombra_e_a_textura_tem_ao_menos_duas_camadas() {
 }
 
 #[test]
+fn sair_do_realista_solta_os_alvos_e_as_sombras() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::imagem_final());
+    let antes = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    let usada = r.memoria_realista().expect("o Realista foi usado");
+    assert!(usada.alvos > 0 && usada.sombra > 0);
+    // Um quadro em outro modo solta o que é grande e depende do tamanho do quadro.
+    r.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Maquete {
+                variante: VarianteMaquete::Colorida,
+            },
+            ..OpcoesDesenho::default()
+        },
+        320,
+        180,
+    );
+    let fora = r.memoria_realista().expect("o Realista continua criado");
+    assert_eq!((fora.alvos, fora.sombra), (0, 0));
+    // O que é pequeno e caro de refazer (céu, materiais, tabela BRDF) fica.
+    assert_eq!(fora.ceu, usada.ceu);
+    assert_eq!(fora.materiais, usada.materiais);
+    // Voltar ao Realista recria tudo e dá a mesma imagem.
+    let depois = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    assert!(antes == depois, "a imagem mudou depois de sair e voltar");
+    assert_eq!(r.memoria_realista(), Some(usada));
+    // `liberar_realista` solta tudo, e o modo nunca usado volta a "não criado".
+    r.liberar_realista();
+    assert!(r.memoria_realista().is_none());
+    let de_novo = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    assert!(
+        antes == de_novo,
+        "a imagem mudou depois de recriar o Realista"
+    );
+}
+
+#[test]
 fn o_reflexo_do_ceu_vem_da_direcao_certa() {
     // Convenção das faces da cubemap (CPU) contra a da GPU: uma chapa de metal liso olhando
     // para o leste reflete o céu do leste, onde está o sol baixo, e fica bem mais clara que a

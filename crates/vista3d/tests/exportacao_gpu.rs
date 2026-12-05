@@ -23,6 +23,15 @@ use vista3d::{
 };
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    criar_dispositivo_com(|_| {})
+}
+
+/// Como [`criar_dispositivo`], com os limites ajustados por `ajustar`.
+fn criar_dispositivo_com(
+    ajustar: impl FnOnce(&mut wgpu_::Limits),
+) -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let mut limites = wgpu_::Limits::downlevel_webgl2_defaults();
+    ajustar(&mut limites);
     let instancia =
         wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
     let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
@@ -31,7 +40,7 @@ fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     }))
     .ok()?;
     pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
-        required_limits: wgpu_::Limits::downlevel_webgl2_defaults(),
+        required_limits: limites,
         ..Default::default()
     }))
     .ok()
@@ -1384,6 +1393,42 @@ fn erros_do_wgpu_na_exportacao_viram_resultado_e_nao_panico() {
     let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
     let e = exportar(&mut r, &camera_da_cozinha(), &pedido(64, 36, &opcoes));
     assert_eq!(e.cor.len(), 64 * 36 * 3);
+}
+
+/// O escopo de erro está DENTRO de `exportar_imagem` (não só em `capturar_erros_de_gpu`): num
+/// dispositivo cujo `max_buffer_size` é de 4 MiB, a exportação de 1920 x 1080 com passes pede um
+/// buffer de leitura de 8,3 MB, e o erro de validação do wgpu volta como `Err`, sem pânico (no app
+/// seria o pânico da thread de exportação). Sem o escopo, este teste entra em pânico. O
+/// `Renderizador` continua usável: uma exportação pequena depois é igual à de antes.
+#[test]
+fn exportar_imagem_devolve_erro_e_nao_panico_quando_o_wgpu_recusa_um_buffer() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = criar_dispositivo_com(|l| l.max_buffer_size = 4 << 20) else {
+        if exigir_gpu() {
+            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+        }
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(QualidadeRealista::navegacao());
+    let camera = camera_da_cozinha();
+    let pequeno = pedido(320, 180, &opcoes);
+    let antes = exportar(&mut r, &camera, &pequeno);
+    let grande = pedido(1920, 1080, &opcoes);
+    let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        r.exportar_imagem(&camera, &grande, None)
+    }));
+    match resultado {
+        Ok(Err(ErroExportacao::Gpu(texto) | ErroExportacao::MemoriaInsuficiente(texto))) => {
+            assert!(!texto.is_empty());
+        }
+        Ok(outro) => panic!("esperava um erro da GPU, veio {:?}", outro.map(|i| i.blocos)),
+        Err(_) => panic!("o erro do wgpu virou pânico: falta o escopo dentro de exportar_imagem"),
+    }
+    let depois = exportar(&mut r, &camera, &pequeno);
+    assert!(antes == depois, "a exportação seguinte mudou");
 }
 
 /// Uma imagem de um bloco só com passes solta os alvos de tela antes dos passes e os alvos dos

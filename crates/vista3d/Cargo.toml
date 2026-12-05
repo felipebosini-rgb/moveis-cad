@@ -21,12 +21,19 @@ wgpu.workspace = true
 bytemuck.workspace = true
 # Só PNG e JPEG (a dependência aprovada): decodifica as fotos do catálogo e grava os PNG da bancada.
 image.workspace = true
+# Monta a BVH da luz indireta (fase B do render).
+obvhs.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
 
 [[example]]
 name = "bancada_realista"
+required-features = ["exemplos"]
+
+# A bancada da luz indireta (BVH e caminho de luz da CPU) usa a cozinha e o apartamento de teste.
+[[example]]
+name = "bancada_indireta"
 required-features = ["exemplos"]
 
 # O teste de GPU do Realista usa a cozinha de teste.
@@ -37,4 +44,9 @@ required-features = ["exemplos"]
 # O teste de exportação e passes também usa a cozinha de teste.
 [[test]]
 name = "exportacao_gpu"
+required-features = ["exemplos"]
+
+# Os testes da luz indireta (BVH e caminho de luz da CPU, sem GPU) usam a cozinha de teste.
+[[test]]
+name = "indireta"
 required-features = ["exemplos"]

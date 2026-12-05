@@ -33,7 +33,9 @@
 //! - Sem as linhas de aresta pretas do modo de referência (elas existem nos modos de modelagem).
 
 mod apartamento;
+mod cornell;
 pub use apartamento::*;
+pub use cornell::*;
 
 use modelo::{Id, Transformacao};
 

@@ -6,6 +6,7 @@
 //!
 //! - [`sol`]: posição do sol (NOAA), direção manual, luz do sol em lux.
 //! - [`ceu`], [`hdr`], [`ibl`]: céu de Preetham ou HDR, e a luz de ambiente (CPU).
+//! - [`indireta`]: a luz indireta (fase B): BVH e caminho de luz de referência na CPU.
 //! - [`luzes`]: luzes pontuais, spots e fitas de LED (lúmens, kelvin, agrupamento por região).
 //! - [`compat`]: o modo de compatibilidade (GPUs fracas, drivers antigos, navegador).
 //! - [`janela`]: a janela de um bloco dentro de uma imagem maior (exportação em blocos).
@@ -24,6 +25,7 @@ pub mod compat;
 pub mod espelhos;
 pub mod hdr;
 pub mod ibl;
+pub mod indireta;
 pub mod janela;
 pub mod luzes;
 pub mod luzes_gpu;

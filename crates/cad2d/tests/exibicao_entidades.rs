@@ -5,7 +5,7 @@
 mod comum;
 
 use cad2d::documento::{
-    Arco, Bloco, Circulo, Documento2D, Entidade2D, EstiloTexto, Forma2D, Insercao, Linha,
+    Arco, Bloco, Chamada, Circulo, Documento2D, Entidade2D, EstiloTexto, Forma2D, Insercao, Linha,
     Polilinha, Propriedades, Solido, TipoLinha, Vetor3D,
 };
 use cad2d::exibicao::{Exibicao, FormaPrimitiva, OpcoesExibicao, TipoPrimitiva, rgb_do_aci};
@@ -642,4 +642,52 @@ fn escala_diferente_em_x_e_y_vira_retas() {
     assert_eq!(x.quantos(TipoPrimitiva::Arco), 0, "elipse não é arco");
     assert!(x.quantos(TipoPrimitiva::Segmento) >= 8);
     let _ = Propriedades::default();
+}
+
+// Caso A5 (desenho): a chamada vira uma reta por trecho e uma seta cheia na primeira ponta, de
+// comprimento DIMASZ x DIMSCALE (2,5 e 1 sem estilo) e largura de 1/3 do comprimento. Sem seta,
+// só as retas. Caminho curvo é desenhado em retas, com aviso.
+#[test]
+fn chamada_vira_retas_e_seta_cheia() {
+    let chamada = |seta: bool, caminho: i32| {
+        Entidade2D::nova(Forma2D::Chamada(Chamada {
+            estilo: "Standard".into(),
+            seta,
+            caminho,
+            vertices: vec![v3(0.0, 0.0), v3(10.0, 0.0), v3(10.0, 5.0)],
+            ..Chamada::default()
+        }))
+    };
+    let mut d = Documento2D::novo();
+    d.modelo.push(chamada(true, 0));
+    let x = montar(&d);
+    assert_eq!(x.quantos(TipoPrimitiva::Segmento), 2);
+    let pol = poligonos(&x);
+    assert_eq!(pol.len(), 1, "uma seta");
+    let t = pol[0].1;
+    assert_eq!(t.len(), 3);
+    assert!(
+        perto_de(t[0], 0.0, 0.0),
+        "a ponta da seta é a primeira ponta"
+    );
+    // A base da seta está a 2,5 da ponta, em cima da reta, com 2,5/3 de largura.
+    assert!((t[1].x - 2.5).abs() < 1e-9 && (t[2].x - 2.5).abs() < 1e-9);
+    assert!(((t[1].y - t[2].y).abs() - 2.5 / 3.0).abs() < 1e-9);
+    assert!(x.avisos.is_empty(), "{:?}", x.avisos);
+
+    let mut d = Documento2D::novo();
+    d.modelo.push(chamada(false, 0));
+    let x = montar(&d);
+    assert_eq!(x.quantos(TipoPrimitiva::Segmento), 2);
+    assert!(poligonos(&x).is_empty(), "sem seta");
+
+    let mut d = Documento2D::novo();
+    d.modelo.push(chamada(true, 1));
+    let x = montar(&d);
+    assert!(
+        x.avisos.iter().any(|a| a.contains("caminho curvo")),
+        "{:?}",
+        x.avisos
+    );
+    assert_eq!(x.quantos(TipoPrimitiva::Segmento), 2);
 }

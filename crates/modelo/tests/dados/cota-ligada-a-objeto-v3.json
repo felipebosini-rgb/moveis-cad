@@ -1,0 +1,144 @@
+[
+  {
+    "id": "00000000-0000-0000-0000-0000000000c1",
+    "comuns": {
+      "camada": "AX-COTA",
+      "cor": 256,
+      "cor_rgb": null,
+      "tipo_linha": "",
+      "escala_tipo": 1.0,
+      "espessura": -1,
+      "invisivel": false,
+      "extrusao": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+      }
+    },
+    "forma": "cota",
+    "tipo": "linear",
+    "nome_bloco": "",
+    "estilo": "AX-COTA",
+    "texto": "",
+    "ponto_definicao": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "ponto_texto": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "ponto13": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "ponto14": {
+      "x": 1500.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "ponto15": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "ponto16": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "medida": 0.0,
+    "rotacao": 0.0,
+    "rotacao_texto": 0.0,
+    "comprimento_guia": 0.0,
+    "anexo": 5,
+    "ordenada_em_x": false,
+    "texto_movido": false,
+    "ajustes": [],
+    "desatualizada": false,
+    "ligacoes": [
+      {
+        "entidade": null,
+        "osnap": 0,
+        "subentidade": 0,
+        "marcador": 0,
+        "parametro": 0.0,
+        "ponto": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ultimo": 0,
+        "objeto": {
+          "objeto": {
+            "tabela": "paredes",
+            "id": "00000000-0000-0000-0000-0000000000b1"
+          },
+          "referencia": {
+            "tipo": "parede",
+            "fim": true,
+            "face": 1,
+            "topo": false
+          }
+        }
+      },
+      {
+        "entidade": null,
+        "osnap": 0,
+        "subentidade": 0,
+        "marcador": 0,
+        "parametro": 0.0,
+        "ponto": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ultimo": 0,
+        "objeto": {
+          "objeto": {
+            "tabela": "moveis",
+            "id": "00000000-0000-0000-0000-0000000000b2"
+          },
+          "referencia": {
+            "tipo": "movel",
+            "x_max": true,
+            "y_max": false,
+            "z_max": true
+          },
+          "vista": 2
+        }
+      },
+      {
+        "entidade": null,
+        "osnap": 0,
+        "subentidade": 0,
+        "marcador": 0,
+        "parametro": 0.0,
+        "ponto": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ultimo": 0
+      },
+      {
+        "entidade": null,
+        "osnap": 0,
+        "subentidade": 0,
+        "marcador": 0,
+        "parametro": 0.0,
+        "ponto": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ultimo": 0
+      }
+    ],
+    "ligacao_espaco": 0,
+    "ligacao_rotacao": 0
+  }
+]

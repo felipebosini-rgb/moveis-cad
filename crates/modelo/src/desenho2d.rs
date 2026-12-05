@@ -62,7 +62,7 @@ impl Vetor3D {
         Vetor3D { x, y, z }
     }
 
-    fn finito(&self) -> bool {
+    pub(crate) fn finito(&self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 }
@@ -187,7 +187,7 @@ impl Entidade2D {
         self.finito().is_none()
     }
 
-    fn finito(&self) -> Option<&'static str> {
+    pub(crate) fn finito(&self) -> Option<&'static str> {
         if !self.comuns.finito() {
             return Some("comuns");
         }
@@ -828,6 +828,54 @@ pub struct LigacaoCota {
     pub ponto: Vetor3D,
     /// Grupo 75.
     pub ultimo: i32,
+    /// A ponta ligada a um ponto de um objeto do projeto (parede, abertura ou móvel), em vez de
+    /// uma entidade 2D (etapa 4B). Fica fora do JSON quando não existe: o arquivo de quem não usa
+    /// a novidade não muda. Vale só se `entidade` está vazia (a entidade tem precedência). O DXF
+    /// não tem como gravar isto: a ponta sai sem ligação (o gravador usa a regra por posição).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objeto: Option<LigacaoObjeto>,
+}
+
+/// Qual ponto de um objeto do projeto a ponta de uma cota segue. Os pontos são dados no sistema
+/// do próprio objeto (a parede por eixo e face, o móvel por caixa local), de modo que a posição
+/// no desenho sai da geometria **atual** do projeto, e não de uma coordenada guardada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ReferenciaObjeto {
+    /// Parede: a ponta do eixo (`fim`: a final), a face (0 ou 1, `f[0] < f[1]` ao longo da
+    /// normal à esquerda; 2 = o próprio eixo) e a altura (`topo`: no alto da parede; senão, no
+    /// piso). Nas faces 0 e 1 a ponta já leva a junção (esquadria ou encosto) com as paredes
+    /// vizinhas; no eixo (2) é o ponto exato do começo ou do fim.
+    Parede { fim: bool, face: u8, topo: bool },
+    /// Parede: o meio do comprimento do eixo, numa das faces (0 ou 1), **sem** a junção: serve
+    /// para medir a espessura (os dois pontos, um em cada face, ficam frente a frente).
+    ParedeNoMeio { face: u8 },
+    /// Abertura: a borda do vão (`fim`: a de maior distância ao início da parede), a face da
+    /// parede dona (0, 1 ou 2 = o eixo) e a altura (`topo`: o alto do vão; senão, a base dele).
+    Abertura { fim: bool, face: u8, topo: bool },
+    /// Móvel: um canto da caixa das chapas, em eixos do móvel (`x_max`: o lado de maior X, e
+    /// assim por diante). A frente fica em Y mínimo.
+    Movel {
+        x_max: bool,
+        y_max: bool,
+        z_max: bool,
+    },
+}
+
+/// A ligação de uma ponta de cota a um ponto de um objeto do projeto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LigacaoObjeto {
+    /// O objeto (a tabela e o `Id`). Se ele deixa de existir a ligação é solta, com aviso.
+    pub objeto: crate::objeto::IdQualquer,
+    pub referencia: ReferenciaObjeto,
+    /// Qual vista do desenho a ponta está: 0 na planta, na elevação e no corte; no detalhe do
+    /// móvel, 0 = frontal, 1 = superior, 2 = lateral esquerda.
+    #[serde(default, skip_serializing_if = "vista_zero")]
+    pub vista: u8,
+}
+
+fn vista_zero(v: &u8) -> bool {
+    *v == 0
 }
 
 /// Cota (DIMENSION). O desenho dela (linhas, setas, texto) fica num bloco anônimo `*Dn`; a
@@ -1504,28 +1552,48 @@ impl Documento2D {
             .chain(self.folhas.iter().map(|f| f.entidades.as_slice()))
     }
 
-    /// Caminho (para mensagens) do primeiro número não finito (NaN ou infinito) do documento,
-    /// que não cabe no JSON. `None` se todos são finitos.
-    pub fn primeiro_numero_invalido(&self) -> Option<String> {
+    /// O primeiro número não finito dos campos soltos (`escala_tipos_linha`, `unidade`).
+    pub(crate) fn escalar_invalido(&self) -> Option<String> {
         let numeros = [
             ("escala_tipos_linha", self.escala_tipos_linha),
             ("unidade", f64::from(self.unidade)),
         ];
-        for (nome, v) in numeros {
-            if !v.is_finite() {
-                return Some(nome.to_owned());
-            }
+        numeros
+            .into_iter()
+            .find(|(_, v)| !v.is_finite())
+            .map(|(nome, _)| nome.to_owned())
+    }
+
+    /// O primeiro tipo de linha com número não finito.
+    pub(crate) fn tipo_linha_invalido(&self) -> Option<String> {
+        let i = self
+            .tipos_linha
+            .iter()
+            .position(|t| t.elementos.iter().any(|e| !e.is_finite()))?;
+        Some(format!("tipos_linha[{i}]"))
+    }
+
+    /// O primeiro estilo de texto com número não finito.
+    pub(crate) fn estilo_texto_invalido(&self) -> Option<String> {
+        let i = self.estilos_texto.iter().position(|e| {
+            [e.altura, e.fator_largura, e.inclinacao, e.ultima_altura]
+                .iter()
+                .any(|v| !v.is_finite())
+        })?;
+        Some(format!("estilos_texto[{i}]"))
+    }
+
+    /// Caminho (para mensagens) do primeiro número não finito (NaN ou infinito) do documento,
+    /// que não cabe no JSON. `None` se todos são finitos.
+    pub fn primeiro_numero_invalido(&self) -> Option<String> {
+        if let Some(c) = self.escalar_invalido() {
+            return Some(c);
         }
-        for (i, t) in self.tipos_linha.iter().enumerate() {
-            if t.elementos.iter().any(|e| !e.is_finite()) {
-                return Some(format!("tipos_linha[{i}]"));
-            }
+        if let Some(c) = self.tipo_linha_invalido() {
+            return Some(c);
         }
-        for (i, e) in self.estilos_texto.iter().enumerate() {
-            let todos = [e.altura, e.fator_largura, e.inclinacao, e.ultima_altura];
-            if todos.iter().any(|v| !v.is_finite()) {
-                return Some(format!("estilos_texto[{i}]"));
-            }
+        if let Some(c) = self.estilo_texto_invalido() {
+            return Some(c);
         }
         for (i, b) in self.blocos.iter().enumerate() {
             if !b.ponto_base.finito() {

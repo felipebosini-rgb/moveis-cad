@@ -1,0 +1,673 @@
+//! As vistas verticais: elevação de parede, corte simples e detalhe de móvel.
+//!
+//! Em todas, o eixo horizontal do desenho é `h` (mm) e o vertical é a altura `z` (mm, a partir do
+//! piso do nível: a elevação do nível não entra). O observador de uma vista vertical olha na
+//! direção de `d` e tem à direita o sentido `+h`.
+//!
+//! - **Elevação de parede**: a parede de frente (contorno fino, sem hachura: não é cortada),
+//!   as aberturas (porta com o triângulo de giro, janela com a moldura) e os móveis encostados
+//!   nela (`Movel::encostado_em`), com as frentes (porta e frente de gaveta) quando o observador
+//!   está do lado da frente.
+//! - **Corte simples**: o plano vertical que passa pelos dois pontos dados na planta. Só aparece
+//!   o que o plano **corta**: paredes (contorno grosso e hachura, com a soleira e a verga onde
+//!   o plano passa por uma abertura), móveis (contorno, sem hachura), o piso e a laje (o
+//!   pé-direito). O que está além do plano não é desenhado.
+//! - **Detalhe de móvel**: três vistas do móvel no 1º diedro (NBR 10067): frontal, superior (abaixo
+//!   da frontal) e lateral esquerda (à direita da frontal), cada uma com o contorno de cada
+//!   chapa. As vistas são no sistema do móvel (sem a posição dele no ambiente).
+
+use std::collections::HashSet;
+
+use modelo::{Ambiente, Id, IdQualquer, LadoPorta, Movel, Papel, Parede, Projeto, TipoAbertura};
+
+use super::construtor::{Construtor, camadas};
+use super::geo::{P, Poligono, TOL, contorno_da_uniao, dist, dot, intervalo_no_poligono, mul, sub};
+use super::ids::TipoDeVista;
+use super::movel::{caixa_do_movel, cantos_da_chapa};
+use super::parede::{
+    ParedeGeo, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
+};
+use super::planta::{movel_na_planta, padrao_da_parede, resolver_escopo, vista_vazia};
+use super::{CodigoDeAviso, Escopo, ParametrosVista, Vista};
+
+/// Para onde o observador olha, em relação à linha que define a vista (o eixo da parede, ou o
+/// segmento do corte, do primeiro ponto ao segundo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Olhar {
+    /// O observador olha para a esquerda da linha (o lado `+n`): vê a linha crescer para a direita
+    /// (`h` = distância ao longo da linha).
+    ParaEsquerda,
+    /// O observador olha para a direita da linha (o lado `-n`): a linha cresce para a esquerda no
+    /// desenho (`h` = comprimento menos a distância).
+    ParaDireita,
+}
+
+impl Olhar {
+    /// `h` de um ponto a `s` mm do início de uma linha de comprimento `c`.
+    pub(crate) fn h(self, s: f64, c: f64) -> f64 {
+        match self {
+            Olhar::ParaEsquerda => s,
+            Olhar::ParaDireita => c - s,
+        }
+    }
+
+    /// A direção em que o observador olha, dada a normal à esquerda `n` da linha.
+    fn direcao(self, n: P) -> P {
+        match self {
+            Olhar::ParaEsquerda => n,
+            Olhar::ParaDireita => mul(n, -1.0),
+        }
+    }
+}
+
+fn texto_do_titulo(c: &mut Construtor<'_>, base: modelo::Uuid, x: f64, y: f64, titulo: &str) {
+    let altura = 3.5 * c.p.escala_valida();
+    let id = c.id(base, "titulo", 0);
+    c.texto(id, (x, y), altura, titulo, 0.0, (1, 0));
+    let id = c.id(base, "escala", 0);
+    let escala = format!("ESC. 1:{}", formatar_escala(c.p.escala_valida()));
+    c.texto(
+        id,
+        (x, y - 1.6 * altura),
+        2.5 * c.p.escala_valida(),
+        &escala,
+        0.0,
+        (1, 0),
+    );
+}
+
+fn formatar_escala(e: f64) -> String {
+    if (e - e.round()).abs() < 1e-9 {
+        format!("{}", e.round() as i64)
+    } else {
+        format!("{e:.1}")
+    }
+}
+
+fn retangulo(x0: f64, z0: f64, x1: f64, z1: f64) -> [P; 4] {
+    [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+}
+
+// ---------------------------------------------------------------------------------------
+// Elevação de parede
+// ---------------------------------------------------------------------------------------
+
+/// Gera a elevação de uma parede: ela vista de frente, do lado indicado por `olhar`, com as
+/// aberturas dela e os móveis encostados nela.
+pub fn gerar_elevacao(
+    projeto: &Projeto,
+    parede: Id<Parede>,
+    olhar: Olhar,
+    parametros: &ParametrosVista,
+) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Elevacao);
+    let Some(p) = projeto.obter(parede) else {
+        c.aviso(
+            CodigoDeAviso::ObjetoInexistente,
+            Some(IdQualquer::de(parede)),
+            "A parede pedida não existe no projeto.",
+        );
+        return vista_vazia(c);
+    };
+    let nivel = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+    // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
+    let paredes = paredes_do_nivel(
+        projeto,
+        nivel,
+        Some(&[p.ambiente]),
+        &parametros.limites,
+        &mut c.avisos,
+    );
+    let Some(g) = paredes.iter().find(|g| g.id == parede) else {
+        // Parede sem corpo (o aviso já foi dado) ou cortada pelo teto.
+        if !c
+            .avisos
+            .iter()
+            .any(|a| a.objeto == Some(IdQualquer::de(parede)))
+        {
+            c.aviso(
+                CodigoDeAviso::LimiteDeObjetos,
+                Some(IdQualquer::de(parede)),
+                "A parede ficou de fora pelo teto de paredes do nível.",
+            );
+        }
+        return vista_vazia(c);
+    };
+    let l = g.comprimento;
+    let h = |s: f64| olhar.h(s, l);
+    let base = parede.uuid();
+    let ref_ = vec![g];
+    let vaos = vaos_por_parede(projeto, &ref_, &mut c.avisos);
+    let lista = vaos.get(&parede).cloned().unwrap_or_default();
+
+    // Parede: contorno fino (é a face, não o corte).
+    let id = c.id(base, "face", 0);
+    c.polilinha(id, camadas::PAREDE, &retangulo(0.0, 0.0, l, g.altura), true);
+    // Piso e laje.
+    let pe = projeto.obter(p.ambiente).map_or(g.altura, |a| a.pe_direito);
+    let folga = 6.0 * parametros.escala_valida();
+    let id = c.id(base, "piso", 0);
+    c.linha(id, camadas::PISO, (-folga, 0.0), (l + folga, 0.0));
+    if pe.is_finite() && pe > TOL {
+        let id = c.id(base, "laje", 0);
+        c.linha(id, camadas::LAJE, (-folga, pe), (l + folga, pe));
+    }
+    // Aberturas.
+    for v in &lista {
+        let (x0, x1) = {
+            let (a, b) = (h(v.s0), h(v.s1));
+            (a.min(b), a.max(b))
+        };
+        let (z0, z1) = (v.base, v.topo.max(v.base));
+        let ab = v.abertura;
+        if z1 - z0 <= TOL {
+            continue;
+        }
+        let ident = c.id(v.id.uuid(), "vao", 0);
+        c.polilinha(ident, camadas::ABERTURA, &retangulo(x0, z0, x1, z1), true);
+        match ab.tipo {
+            TipoAbertura::Janela => {
+                let r = 50.0f64.min((x1 - x0) / 4.0).min((z1 - z0) / 4.0);
+                let ident = c.id(v.id.uuid(), "moldura", 0);
+                c.polilinha(
+                    ident,
+                    camadas::ABERTURA,
+                    &retangulo(x0 + r, z0 + r, x1 - r, z1 - r),
+                    true,
+                );
+            }
+            TipoAbertura::Porta => {
+                // Dobradiça pelo mesmo critério da planta; o triângulo de giro converge nela.
+                let (dobradica, _) = ab.sentido.map_or((LadoPorta::Esquerda, true), |s| {
+                    (s.dobradica, s.abre_para_referencia)
+                });
+                let no_fim = (dobradica == LadoPorta::Esquerda) == g.referencia_positiva();
+                let s_h = if no_fim { v.s1 } else { v.s0 };
+                let (xh, xl) = (h(s_h), h(if no_fim { v.s0 } else { v.s1 }));
+                let zm = (z0 + z1) / 2.0;
+                for (k, zc) in [z0, z1].into_iter().enumerate() {
+                    let ident = c.id(v.id.uuid(), "giro", k as u32);
+                    c.linha(ident, camadas::GIRO, (xl, zc), (xh, zm));
+                }
+            }
+            TipoAbertura::Vao => {}
+        }
+    }
+    // Móveis encostados.
+    let direcao = olhar.direcao(g.n);
+    let mut n_moveis = 0usize;
+    let mut mostrados: Vec<Id<Movel>> = Vec::new();
+    for (id, m) in projeto.moveis().iter() {
+        if m.encostado_em != Some(parede) {
+            continue;
+        }
+        if n_moveis >= parametros.limites.max_moveis {
+            c.aviso(
+                CodigoDeAviso::LimiteDeObjetos,
+                None,
+                "Móveis demais encostados na parede; o resto ficou de fora.",
+            );
+            break;
+        }
+        let Some((x0, z0, x1, z1, visivel)) =
+            movel_na_elevacao(&mut c, projeto, id, m, g, olhar, direcao)
+        else {
+            continue;
+        };
+        n_moveis += 1;
+        mostrados.push(id);
+        let ident = c.id(id.uuid(), "contorno", 0);
+        c.polilinha(ident, camadas::MOVEL, &retangulo(x0, z0, x1, z1), true);
+        if visivel {
+            frentes_na_elevacao(&mut c, projeto, id, m, g, olhar);
+        }
+        if parametros.nomes_dos_moveis && !m.nome.is_empty() {
+            let ident = c.id(id.uuid(), "nome", 0);
+            let alt = 2.0 * parametros.escala_valida();
+            c.texto_centrado(ident, ((x0 + x1) / 2.0, z1 + alt), alt, &m.nome, 0.0);
+        }
+    }
+    texto_do_titulo(
+        &mut c,
+        base,
+        l / 2.0,
+        -24.0 * parametros.escala_valida(),
+        "ELEVAÇÃO",
+    );
+    let cotas = super::cotagem::cotas_da_elevacao(&mut c, projeto, g, &lista, olhar, &mostrados);
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: 1,
+        aberturas: lista.len(),
+        moveis: n_moveis,
+        cotas,
+    }
+}
+
+/// `(h mínimo, z mínimo, h máximo, z máximo, frente visível)` do móvel na elevação da parede, ou
+/// `None` se ele não entra (sem corpo, ou do outro lado da parede para quem olha).
+fn movel_na_elevacao(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    id: Id<Movel>,
+    m: &Movel,
+    g: &ParedeGeo,
+    olhar: Olhar,
+    direcao: P,
+) -> Option<(f64, f64, f64, f64, bool)> {
+    // Reaproveita as conferências da planta (números, chapas); o contorno em si não é usado.
+    movel_na_planta(c, projeto, id, m)?;
+    let caixa = caixa_do_movel(projeto, id)?;
+    let mut h = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut z = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut centro = (0.0, 0.0);
+    for k in 0..8 {
+        let q = m
+            .posicao
+            .aplicar(caixa.canto([k & 1 != 0, k & 2 != 0, k & 4 != 0]));
+        let s = dot(sub((q[0], q[1]), g.inicio), g.u);
+        let hh = olhar.h(s, g.comprimento);
+        h = (h.0.min(hh), h.1.max(hh));
+        z = (z.0.min(q[2]), z.1.max(q[2]));
+        centro = (centro.0 + q[0] / 8.0, centro.1 + q[1] / 8.0);
+    }
+    // O móvel do outro lado da parede (o centro dele está além do eixo, no sentido em que o
+    // observador olha) fica atrás da parede para quem olha: não se desenha.
+    if dot(sub(centro, g.inicio), direcao) > TOL {
+        return None;
+    }
+    // A frente fica do lado do observador se ela aponta contra a direção do olhar.
+    let frente = super::movel::frente_na_planta(&m.posicao);
+    let visivel = dot(frente, direcao) < -1e-9;
+    Some((h.0, z.0, h.1, z.1, visivel))
+}
+
+fn e_frente(p: &Papel) -> bool {
+    matches!(p, Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa)
+}
+
+/// As frentes (porta, frente de gaveta e frente fixa) do móvel na elevação, em contorno fino.
+fn frentes_na_elevacao(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    id: Id<Movel>,
+    m: &Movel,
+    g: &ParedeGeo,
+    olhar: Olhar,
+) {
+    for (idc, ch) in projeto.chapas_do_movel(id) {
+        if !e_frente(&ch.papel) {
+            continue;
+        }
+        let mut h = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut z = (f64::INFINITY, f64::NEG_INFINITY);
+        for canto in cantos_da_chapa(ch) {
+            let q = m.posicao.aplicar(canto);
+            let hh = olhar.h(dot(sub((q[0], q[1]), g.inicio), g.u), g.comprimento);
+            h = (h.0.min(hh), h.1.max(hh));
+            z = (z.0.min(q[2]), z.1.max(q[2]));
+        }
+        if !(h.0.is_finite() && z.0.is_finite()) {
+            continue;
+        }
+        let ident = c.id(idc.uuid(), "frente", 0);
+        c.polilinha(ident, camadas::CHAPA, &retangulo(h.0, z.0, h.1, z.1), true);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Corte simples
+// ---------------------------------------------------------------------------------------
+
+/// Gera o corte simples pelo plano vertical que passa por `de` e `ate` (na planta), no escopo
+/// dado, olhando para o lado `olhar`. Plano de dois pontos iguais (ou que não são finitos) dá um
+/// documento vazio com aviso.
+pub fn gerar_corte(
+    projeto: &Projeto,
+    escopo: Escopo,
+    de: modelo::PontoPlanta,
+    ate: modelo::PontoPlanta,
+    olhar: Olhar,
+    parametros: &ParametrosVista,
+) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Corte);
+    let (a, b) = ((de.x, de.y), (ate.x, ate.y));
+    let lim = modelo::COORDENADA_MAXIMA;
+    if !(super::geo::finito(a) && super::geo::finito(b))
+        || a.0.abs() > lim
+        || a.1.abs() > lim
+        || b.0.abs() > lim
+        || b.1.abs() > lim
+        || dist(a, b) <= TOL
+    {
+        c.aviso(
+            CodigoDeAviso::NumeroNaoFinito,
+            None,
+            "O plano de corte precisa de dois pontos distintos, finitos e dentro de 1.000 km.",
+        );
+        return vista_vazia(c);
+    }
+    let (nivel, ambientes) = match resolver_escopo(projeto, escopo) {
+        Ok(r) => r,
+        Err(av) => {
+            c.avisos.push(av);
+            return vista_vazia(c);
+        }
+    };
+    let conjunto: HashSet<Id<Ambiente>> = ambientes.iter().copied().collect();
+    let todas = paredes_do_nivel(
+        projeto,
+        nivel,
+        Some(&ambientes),
+        &parametros.limites,
+        &mut c.avisos,
+    );
+    let desenhadas: Vec<&ParedeGeo> = todas
+        .iter()
+        .filter(|g| conjunto.contains(&g.ambiente))
+        .collect();
+    let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
+    let comp = dist(a, b);
+    // Arredonda a 1e-6 mm: tira o ruído de `t * comp` sem mexer na geometria (e dá números exatos).
+    let h = |t: f64| (olhar.h(t * comp, comp) * 1e6).round() / 1e6;
+
+    // As partes cortadas das paredes: um retângulo (h, z) por peça cortada, por soleira e por
+    // verga. `fonte` diz de que parede veio (para a camada e o `Id`).
+    struct Corte {
+        poligono: Poligono,
+        parede: usize,
+        papel: String,
+    }
+    let mut cortes: Vec<Corte> = Vec::new();
+    for (i, g) in desenhadas.iter().enumerate() {
+        let lista = vaos.get(&g.id).map(Vec::as_slice).unwrap_or(&[]);
+        let intervalos = intervalos_dos_vaos(lista);
+        for (k, pts) in pecas_da_parede(g, &intervalos).into_iter().enumerate() {
+            let Some(pol) = Poligono::novo(pts) else {
+                continue;
+            };
+            if let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) {
+                let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+                if let Some(r) = Poligono::novo(retangulo(x0, 0.0, x1, g.altura).to_vec()) {
+                    cortes.push(Corte {
+                        poligono: r,
+                        parede: i,
+                        papel: format!("peca{k}"),
+                    });
+                }
+            }
+        }
+        for v in lista {
+            // O vão atravessado pelo plano deixa a soleira (do piso à base) e a verga (do topo ao
+            // alto da parede).
+            let pts = vec![
+                g.ponto(v.s0, g.f[0]),
+                g.ponto(v.s1, g.f[0]),
+                g.ponto(v.s1, g.f[1]),
+                g.ponto(v.s0, g.f[1]),
+            ];
+            let Some(slot) = Poligono::novo(pts) else {
+                continue;
+            };
+            let Some((t0, t1)) = intervalo_no_poligono(a, b, &slot) else {
+                continue;
+            };
+            let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+            for (nome, z0, z1) in [("soleira", 0.0, v.base), ("verga", v.topo, g.altura)] {
+                if z1 - z0 > TOL
+                    && let Some(r) = Poligono::novo(retangulo(x0, z0, x1, z1).to_vec())
+                {
+                    cortes.push(Corte {
+                        poligono: r,
+                        parede: i,
+                        papel: format!("{nome}.{}", v.id.uuid()),
+                    });
+                }
+            }
+        }
+    }
+    let polis: Vec<Poligono> = cortes.iter().map(|x| x.poligono.clone()).collect();
+    let mut trabalho = parametros.limites.max_trabalho;
+    let (pedacos, completo) = contorno_da_uniao(&polis, &mut trabalho, 2000.0);
+    if !completo {
+        c.aviso(
+            CodigoDeAviso::LimiteDeTrabalho,
+            None,
+            "O contorno do corte passou do teto de trabalho: parte dele saiu sem o corte das \
+             junções.",
+        );
+    }
+    for pd in &pedacos {
+        let corte = &cortes[pd.poligono];
+        let g = desenhadas[corte.parede];
+        let camada = match g.fase {
+            modelo::Fase::Existente => camadas::PAREDE,
+            modelo::Fase::Demolir => camadas::PAREDE_DEMOLIR,
+            modelo::Fase::Construir => camadas::PAREDE_CONSTRUIR,
+        };
+        let id = c.id(
+            g.id.uuid(),
+            &format!("corte.{}.{}", corte.papel, pd.aresta),
+            u32::try_from(pd.parte).unwrap_or(u32::MAX),
+        );
+        c.linha(id, camada, pd.a, pd.b);
+    }
+    for (i, g) in desenhadas.iter().enumerate() {
+        let Some(padrao) = padrao_da_parede(parametros, g.fase) else {
+            continue;
+        };
+        let contornos: Vec<Vec<P>> = cortes
+            .iter()
+            .filter(|x| x.parede == i)
+            .map(|x| x.poligono.pts.clone())
+            .collect();
+        let id = c.id(g.id.uuid(), "corte.hachura", 0);
+        c.hachura(id, camadas::HACHURA, &contornos, padrao);
+    }
+    // Móveis cortados, em contorno.
+    let mut n_moveis = 0usize;
+    for (id, m) in projeto.moveis().iter() {
+        if !conjunto.contains(&m.ambiente) {
+            continue;
+        }
+        if n_moveis >= parametros.limites.max_moveis {
+            c.aviso(
+                CodigoDeAviso::LimiteDeObjetos,
+                None,
+                "Móveis demais no corte; o resto ficou de fora.",
+            );
+            break;
+        }
+        // Os avisos de móvel ruim só valem para quem o plano corta.
+        let n_avisos = c.avisos.len();
+        let Some((cantos, _, z)) = movel_na_planta(&mut c, projeto, id, m) else {
+            continue;
+        };
+        let Some(pol) = Poligono::novo(cantos.to_vec()) else {
+            c.avisos.truncate(n_avisos);
+            continue;
+        };
+        let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) else {
+            c.avisos.truncate(n_avisos);
+            continue;
+        };
+        n_moveis += 1;
+        let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+        let ident = c.id(id.uuid(), "corte", 0);
+        c.polilinha(ident, camadas::MOVEL, &retangulo(x0, z.0, x1, z.1), true);
+    }
+    // Piso e laje ao longo do plano.
+    let base = modelo::Uuid::from_u128(u128::from(a.0.to_bits()) << 64 | u128::from(b.1.to_bits()));
+    let folga = 6.0 * parametros.escala_valida();
+    let id = c.id(base, "piso", 0);
+    c.linha(id, camadas::PISO, (-folga, 0.0), (comp + folga, 0.0));
+    let pe = ambientes
+        .iter()
+        .filter_map(|&x| projeto.obter(x))
+        .map(|x| x.pe_direito)
+        .filter(|v| v.is_finite())
+        .fold(0.0f64, f64::max);
+    if pe > TOL {
+        let id = c.id(base, "laje", 0);
+        c.linha(id, camadas::LAJE, (-folga, pe), (comp + folga, pe));
+    }
+    texto_do_titulo(
+        &mut c,
+        base,
+        comp / 2.0,
+        -24.0 * parametros.escala_valida(),
+        "CORTE A-A",
+    );
+    // As larguras das paredes cortadas (peças inteiras, sem a soleira e a verga), unidas.
+    let mut faixas: Vec<(f64, f64)> = cortes
+        .iter()
+        .filter(|x| x.papel.starts_with("peca"))
+        .map(|x| {
+            let xs = x.poligono.pts.iter().map(|p| p.0);
+            (
+                xs.clone().fold(f64::INFINITY, f64::min),
+                xs.fold(f64::NEG_INFINITY, f64::max),
+            )
+        })
+        .collect();
+    faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut pecas: Vec<(f64, f64)> = Vec::new();
+    for f in faixas {
+        match pecas.last_mut() {
+            Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
+            _ => pecas.push(f),
+        }
+    }
+    let topo = desenhadas.iter().map(|g| g.altura).fold(pe, f64::max);
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: desenhadas.len(),
+        aberturas: vaos.values().map(Vec::len).sum(),
+        moveis: n_moveis,
+        cotas,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Detalhe de móvel
+// ---------------------------------------------------------------------------------------
+
+/// Gera o detalhe do móvel: frontal, superior e lateral esquerda no 1º diedro, com o contorno de
+/// cada chapa. A origem do desenho é o canto frontal inferior esquerdo da vista frontal.
+pub fn gerar_detalhe_do_movel(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    parametros: &ParametrosVista,
+) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Detalhe);
+    if projeto.obter(movel).is_none() {
+        c.aviso(
+            CodigoDeAviso::ObjetoInexistente,
+            Some(IdQualquer::de(movel)),
+            "O móvel pedido não existe no projeto.",
+        );
+        return vista_vazia(c);
+    }
+    let Some(caixa) = caixa_do_movel(projeto, movel) else {
+        c.aviso(
+            CodigoDeAviso::MovelSemChapas,
+            Some(IdQualquer::de(movel)),
+            "Móvel sem chapas com corpo (ou com número que não é finito).",
+        );
+        return vista_vazia(c);
+    };
+    let (w, d) = (caixa.max[0] - caixa.min[0], caixa.max[1] - caixa.min[1]);
+    let folga = 12.0 * parametros.escala_valida();
+    // Origens das três vistas (onde cai o canto mínimo da caixa de cada uma).
+    // Frontal: h = x - x0, v = z - z0. Superior: h = x - x0, v = (y - y0) - folga - d. Lateral:
+    // h = w + folga + (y1 - y), v = z - z0 (a frente fica à direita).
+    let frontal = |x: f64, z: f64| (x - caixa.min[0], z - caixa.min[2]);
+    let superior = |x: f64, y: f64| (x - caixa.min[0], (y - caixa.min[1]) - folga - d);
+    let lateral = |y: f64, z: f64| (w + folga + (caixa.max[1] - y), z - caixa.min[2]);
+    let base = movel.uuid();
+    // Contorno do móvel nas três vistas.
+    for (ordem, (nome, rect)) in [
+        (
+            "frontal",
+            [
+                frontal(caixa.min[0], caixa.min[2]),
+                frontal(caixa.max[0], caixa.max[2]),
+            ],
+        ),
+        (
+            "superior",
+            [
+                superior(caixa.min[0], caixa.min[1]),
+                superior(caixa.max[0], caixa.max[1]),
+            ],
+        ),
+        (
+            "lateral",
+            // `y` máximo fica à esquerda: os extremos saem trocados pelo espelho.
+            [
+                lateral(caixa.max[1], caixa.min[2]),
+                lateral(caixa.min[1], caixa.max[2]),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ordem = u32::try_from(ordem).unwrap_or(0);
+        let id = c.id(base, &format!("contorno.{nome}"), ordem);
+        c.polilinha(
+            id,
+            camadas::MOVEL,
+            &retangulo(rect[0].0, rect[0].1, rect[1].0, rect[1].1),
+            true,
+        );
+    }
+    // Cada chapa em contorno nas três vistas.
+    for (idc, ch) in projeto.chapas_do_movel(movel) {
+        let cantos = cantos_da_chapa(ch);
+        let mut mn = [f64::INFINITY; 3];
+        let mut mx = [f64::NEG_INFINITY; 3];
+        for q in cantos {
+            for (i, v) in q.iter().enumerate() {
+                mn[i] = mn[i].min(*v);
+                mx[i] = mx[i].max(*v);
+            }
+        }
+        if !mn.iter().chain(&mx).all(|v| v.is_finite()) {
+            continue;
+        }
+        let (f0, f1) = (frontal(mn[0], mn[2]), frontal(mx[0], mx[2]));
+        let (s0, s1) = (superior(mn[0], mn[1]), superior(mx[0], mx[1]));
+        let (l0, l1) = (lateral(mx[1], mn[2]), lateral(mn[1], mx[2]));
+        for (nome, a, b) in [
+            ("frontal", f0, f1),
+            ("superior", s0, s1),
+            ("lateral", l0, l1),
+        ] {
+            let id = c.id(idc.uuid(), nome, 0);
+            c.polilinha(id, camadas::CHAPA, &retangulo(a.0, a.1, b.0, b.1), true);
+        }
+    }
+    // Títulos das vistas.
+    let alt = 2.5 * parametros.escala_valida();
+    for (nome, x, y) in [
+        ("FRONTAL", w / 2.0, -alt * 1.5),
+        ("SUPERIOR", w / 2.0, -folga - d - alt * 1.5),
+        ("LATERAL ESQ.", w + folga + d / 2.0, -alt * 1.5),
+    ] {
+        let id = c.id(base, &format!("titulo.{nome}"), 0);
+        c.texto(id, (x, y), alt, nome, 0.0, (1, 0));
+    }
+    let cotas = super::cotagem::cotas_do_detalhe(&mut c, projeto, movel, &caixa, folga);
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: 0,
+        aberturas: 0,
+        moveis: 1,
+        cotas,
+    }
+}

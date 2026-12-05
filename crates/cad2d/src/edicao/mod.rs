@@ -11,8 +11,8 @@
 //! O programa original tinha uma pilha de desfazer própria (`TPassoDesfazer`) que guardava o bloco
 //! `*D` antigo de cada cota e a geometria antiga de cada entidade. **Isso não existe aqui.** O
 //! desfazer é o do `modelo`: [`editar_desenho`] roda a edição dentro de [`modelo::Projeto::transacao`]
-//! (`Tx::alterar` no [`modelo::Desenho2D`]) e registra o par "antes/depois" no
-//! [`modelo::Historico`]. Desfazer volta o documento **idêntico** (`==`, e o DXF gravado byte a
+//! (`Tx::alterar` no [`modelo::Desenho2D`]) e registra no [`modelo::Historico`] a diferença do
+//! documento (as entidades e tabelas que mudaram, não o documento inteiro). Desfazer volta o documento **idêntico** (`==`, e o DXF gravado byte a
 //! byte), com os mesmos `Id` e as entidades apagadas na mesma posição da lista. Por isso as
 //! funções de edição têm duas regras:
 //!
@@ -35,6 +35,7 @@
 //! - `projeto`: [`editar_desenho`], o registro no desfazer do `modelo`.
 
 mod acompanhar;
+pub(crate) use acompanhar::completar_cota_ligada;
 pub mod alcas;
 pub mod apagar;
 pub mod camadas;
@@ -63,7 +64,7 @@ pub use entidades::{PontoMovido, aplicar_alca};
 pub use ligacao::{
     AlvoDaLigacao, alvo_da_ligacao, cota_segue_entidade, cotas_ligadas_a, ligacao_da_posicao,
     ligacao_do_ponto, ligacoes_da_posicao_em_lote, lista_tem_ligacao, ponta_ligada_a,
-    ponto_da_ligacao, tolerancia_associacao,
+    ponta_ligada_a_objeto, ponto_da_ligacao, tolerancia_associacao,
 };
 pub use mover::{esboco_da_alca, mover_alca, mover_alca_de};
 pub use projeto::editar_desenho;

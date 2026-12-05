@@ -1,0 +1,599 @@
+{
+  "nome": "diferença do desenho 2D",
+  "alteracoes": [
+    {
+      "tabela": "diferenca_desenho",
+      "id": "00000000-0000-0000-0000-000000002328",
+      "nome": {
+        "antes": "Planta",
+        "depois": "Planta baixa"
+      },
+      "documento": {
+        "camada_atual": {
+          "antes": "Paredes",
+          "depois": "Cotas"
+        },
+        "camadas": {
+          "antes": 3,
+          "depois": 4,
+          "inseridos": [
+            {
+              "em": 3,
+              "valor": {
+                "nome": "Eletrica",
+                "cor": 7,
+                "cor_rgb": null,
+                "tipo_linha": "Continuous",
+                "espessura": -3,
+                "ligada": true,
+                "congelada": false,
+                "travada": false,
+                "imprime": true
+              }
+            }
+          ],
+          "alterados": [
+            {
+              "de": 0,
+              "em": 0,
+              "delta": {
+                "antes": {
+                  "nome": "0",
+                  "cor": 7,
+                  "cor_rgb": null,
+                  "tipo_linha": "Continuous",
+                  "espessura": -3,
+                  "ligada": true,
+                  "congelada": false,
+                  "travada": false,
+                  "imprime": true
+                },
+                "depois": {
+                  "nome": "0",
+                  "cor": 7,
+                  "cor_rgb": null,
+                  "tipo_linha": "Continuous",
+                  "espessura": -3,
+                  "ligada": true,
+                  "congelada": true,
+                  "travada": false,
+                  "imprime": true
+                }
+              }
+            }
+          ]
+        },
+        "estilos_texto": {
+          "antes": 2,
+          "depois": 2,
+          "alterados": [
+            {
+              "de": 0,
+              "em": 0,
+              "delta": {
+                "antes": {
+                  "nome": "Standard",
+                  "fonte": "arial.ttf",
+                  "fonte_grande": "",
+                  "altura": 0.0,
+                  "fator_largura": 1.0,
+                  "inclinacao": 0.0,
+                  "geracao": 0,
+                  "ultima_altura": 2.5
+                },
+                "depois": {
+                  "nome": "Standard",
+                  "fonte": "arial.ttf",
+                  "fonte_grande": "",
+                  "altura": 2.5,
+                  "fator_largura": 1.0,
+                  "inclinacao": 0.0,
+                  "geracao": 0,
+                  "ultima_altura": 2.5
+                }
+              }
+            }
+          ]
+        },
+        "blocos": {
+          "antes": 2,
+          "depois": 2,
+          "removidos": [
+            {
+              "de": 1,
+              "valor": {
+                "nome": "Velho",
+                "ponto_base": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "anonimo": false,
+                "entidades": []
+              }
+            }
+          ],
+          "inseridos": [
+            {
+              "em": 1,
+              "valor": {
+                "nome": "Janela",
+                "ponto_base": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "anonimo": false,
+                "entidades": [
+                  {
+                    "id": "00000000-0000-0000-0000-00000000006e",
+                    "comuns": {
+                      "camada": "0",
+                      "cor": 256,
+                      "cor_rgb": null,
+                      "tipo_linha": "",
+                      "escala_tipo": 1.0,
+                      "espessura": -1,
+                      "invisivel": false,
+                      "extrusao": {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": 1.0
+                      }
+                    },
+                    "forma": "linha",
+                    "inicio": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "fim": {
+                      "x": 1.0,
+                      "y": 1.0,
+                      "z": 0.0
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "alterados": [
+            {
+              "de": 0,
+              "em": 0,
+              "delta": {
+                "descricao": {
+                  "antes": "Folha de porta",
+                  "depois": "Folha de porta, 80 cm"
+                },
+                "entidades": {
+                  "antes": 2,
+                  "depois": 2,
+                  "removidos": [
+                    {
+                      "de": 0,
+                      "valor": {
+                        "id": "00000000-0000-0000-0000-000000000064",
+                        "comuns": {
+                          "camada": "0",
+                          "cor": 256,
+                          "cor_rgb": null,
+                          "tipo_linha": "",
+                          "escala_tipo": 1.0,
+                          "espessura": -1,
+                          "invisivel": false,
+                          "extrusao": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 1.0
+                          }
+                        },
+                        "forma": "linha",
+                        "inicio": {
+                          "x": 0.0,
+                          "y": 0.0,
+                          "z": 0.0
+                        },
+                        "fim": {
+                          "x": 1.0,
+                          "y": 1.0,
+                          "z": 0.0
+                        }
+                      }
+                    }
+                  ],
+                  "inseridos": [
+                    {
+                      "em": 1,
+                      "valor": {
+                        "id": "00000000-0000-0000-0000-000000000066",
+                        "comuns": {
+                          "camada": "0",
+                          "cor": 256,
+                          "cor_rgb": null,
+                          "tipo_linha": "",
+                          "escala_tipo": 1.0,
+                          "espessura": -1,
+                          "invisivel": false,
+                          "extrusao": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 1.0
+                          }
+                        },
+                        "forma": "linha",
+                        "inicio": {
+                          "x": 2.0,
+                          "y": 0.0,
+                          "z": 0.0
+                        },
+                        "fim": {
+                          "x": 3.0,
+                          "y": 1.0,
+                          "z": 0.0
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "modelo": {
+          "antes": 7,
+          "depois": 7,
+          "removidos": [
+            {
+              "de": 2,
+              "valor": {
+                "id": "00000000-0000-0000-0000-000000000003",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 3.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 4.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              }
+            },
+            {
+              "de": 3,
+              "valor": {
+                "id": "00000000-0000-0000-0000-000000000004",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 4.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 5.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              }
+            }
+          ],
+          "inseridos": [
+            {
+              "em": 0,
+              "valor": {
+                "id": "00000000-0000-0000-0000-000000000007",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 7.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 8.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              }
+            },
+            {
+              "em": 5,
+              "valor": {
+                "id": "00000000-0000-0000-0000-000000000004",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 4.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 5.0,
+                  "y": 1.0,
+                  "z": 0.0
+                }
+              }
+            }
+          ],
+          "alterados": [
+            {
+              "de": 1,
+              "em": 2,
+              "delta": {
+                "antes": {
+                  "id": "00000000-0000-0000-0000-000000000002",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 2.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 3.0,
+                    "y": 1.0,
+                    "z": 0.0
+                  }
+                },
+                "depois": {
+                  "id": "00000000-0000-0000-0000-000000000002",
+                  "comuns": {
+                    "camada": "0",
+                    "cor": 256,
+                    "cor_rgb": null,
+                    "tipo_linha": "",
+                    "escala_tipo": 1.0,
+                    "espessura": -1,
+                    "invisivel": false,
+                    "extrusao": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 1.0
+                    }
+                  },
+                  "forma": "linha",
+                  "inicio": {
+                    "x": 12.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "fim": {
+                    "x": 3.0,
+                    "y": 1.0,
+                    "z": 0.0
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "folhas": {
+          "antes": 2,
+          "depois": 3,
+          "inseridos": [
+            {
+              "em": 2,
+              "valor": {
+                "nome": "A2",
+                "ordem": 0,
+                "entidades": [
+                  {
+                    "id": "00000000-0000-0000-0000-0000000000d2",
+                    "comuns": {
+                      "camada": "0",
+                      "cor": 256,
+                      "cor_rgb": null,
+                      "tipo_linha": "",
+                      "escala_tipo": 1.0,
+                      "espessura": -1,
+                      "invisivel": false,
+                      "extrusao": {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": 1.0
+                      }
+                    },
+                    "forma": "linha",
+                    "inicio": {
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "fim": {
+                      "x": 1.0,
+                      "y": 1.0,
+                      "z": 0.0
+                    }
+                  }
+                ],
+                "grupos": []
+              }
+            }
+          ],
+          "alterados": [
+            {
+              "de": 0,
+              "em": 0,
+              "delta": {
+                "ordem": {
+                  "antes": 1,
+                  "depois": 2
+                },
+                "entidades": {
+                  "antes": 2,
+                  "depois": 3,
+                  "inseridos": [
+                    {
+                      "em": 0,
+                      "valor": {
+                        "id": "00000000-0000-0000-0000-0000000000ca",
+                        "comuns": {
+                          "camada": "0",
+                          "cor": 256,
+                          "cor_rgb": null,
+                          "tipo_linha": "",
+                          "escala_tipo": 1.0,
+                          "espessura": -1,
+                          "invisivel": false,
+                          "extrusao": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 1.0
+                          }
+                        },
+                        "forma": "linha",
+                        "inicio": {
+                          "x": 3.0,
+                          "y": 0.0,
+                          "z": 0.0
+                        },
+                        "fim": {
+                          "x": 4.0,
+                          "y": 1.0,
+                          "z": 0.0
+                        }
+                      }
+                    }
+                  ],
+                  "alterados": [
+                    {
+                      "de": 1,
+                      "em": 2,
+                      "delta": {
+                        "antes": {
+                          "id": "00000000-0000-0000-0000-0000000000c9",
+                          "comuns": {
+                            "camada": "0",
+                            "cor": 256,
+                            "cor_rgb": null,
+                            "tipo_linha": "",
+                            "escala_tipo": 1.0,
+                            "espessura": -1,
+                            "invisivel": false,
+                            "extrusao": {
+                              "x": 0.0,
+                              "y": 0.0,
+                              "z": 1.0
+                            }
+                          },
+                          "forma": "linha",
+                          "inicio": {
+                            "x": 1.0,
+                            "y": 0.0,
+                            "z": 0.0
+                          },
+                          "fim": {
+                            "x": 2.0,
+                            "y": 1.0,
+                            "z": 0.0
+                          }
+                        },
+                        "depois": {
+                          "id": "00000000-0000-0000-0000-0000000000c9",
+                          "comuns": {
+                            "camada": "0",
+                            "cor": 256,
+                            "cor_rgb": null,
+                            "tipo_linha": "",
+                            "escala_tipo": 1.0,
+                            "espessura": -1,
+                            "invisivel": false,
+                            "extrusao": {
+                              "x": 0.0,
+                              "y": 0.0,
+                              "z": 1.0
+                            }
+                          },
+                          "forma": "linha",
+                          "inicio": {
+                            "x": 1.0,
+                            "y": 0.0,
+                            "z": 0.0
+                          },
+                          "fim": {
+                            "x": 2.0,
+                            "y": 5.0,
+                            "z": 0.0
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

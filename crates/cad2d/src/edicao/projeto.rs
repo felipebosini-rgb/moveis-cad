@@ -1,14 +1,18 @@
 //! A edição dentro do projeto: transação e desfazer do `modelo`.
 //!
 //! O padrão é o do resto do programa (`editor`: `Projeto::transacao` e depois
-//! `Historico::registrar`): a mudança é uma transação, que valida o projeto inteiro e devolve o
-//! [`modelo::Registro`] com o "antes" e o "depois" do objeto tocado (aqui, o `Desenho2D` inteiro);
-//! o registro vai ao [`Historico`], que desfaz e refaz.
+//! `Historico::registrar`): a mudança é uma transação, que valida o que tocou e devolve o
+//! [`modelo::Registro`]; o registro vai ao [`Historico`], que desfaz e refaz.
 //!
-//! # Custo
+//! # Custo (etapa 4A)
 //!
-//! O registro guarda o documento **inteiro** antes e depois, e a transação valida o projeto todo. Os
-//! números medidos estão no rastreio ("Capacidade" e "Etapa 3B").
+//! O registro do desenho é uma **diferença** ([`modelo::AlteracaoDesenho`]): só as entidades
+//! inseridas, removidas e alteradas (com o `Id` e a posição), as tabelas e os campos que mudaram.
+//! Mover 1 linha de um desenho de 100 mil linhas dá um registro de poucos KB (era 133 MB por passo
+//! na memória e 58 MB no diário), e a validação confere só o que mudou. O que sobra, proporcional ao
+//! tamanho do desenho, é a cópia do desenho "antes" e a comparação com o "depois", que a transação
+//! faz por dentro (o fecho edita o documento como sempre). Os números medidos estão no rastreio
+//! ("Capacidade", "Etapa 3B" e "Etapa 4A").
 
 use modelo::{Desenho2D, Documento2D, Erro, Historico, Id, Projeto};
 

@@ -21,30 +21,48 @@
 //! # A ligação não é só a entidade 2D
 //!
 //! O plano aprovado diz que a cota ligada vira ligação geral: a uma entidade 2D **ou a um objeto
-//! do modelo**, pelo `Id` (etapa 4). Nesta etapa só existe a entidade 2D (o que o DXF e o
-//! `DIMASSOC` conhecem), mas todo o código de edição passa por [`AlvoDaLigacao`], e não por
-//! `LigacaoCota::entidade`, para a etapa 4 acrescentar a segunda variante num lugar só. Ver o
-//! rastreio ("Etapa 3C") para como estender sem mudar o formato do arquivo.
+//! do modelo** (etapa 4). A entidade 2D é o que o DXF e o `DIMASSOC` conhecem; o objeto do
+//! projeto (parede, abertura ou móvel, [`modelo::LigacaoObjeto`]) é a segunda variante de
+//! [`AlvoDaLigacao`] e **não muda o formato**: o campo só existe no JSON quando é usado. Uma
+//! cota ligada só a objetos **não conta** como ligada para o `DIMASSOC` (`Cota::ligada` olha as
+//! entidades), então o DXF a grava pela regra por posição, como sempre. Quem reposiciona a cota
+//! pelo projeto é [`crate::vistas::religar_cotas`].
 
 use std::collections::{HashMap, HashSet};
 
-use modelo::{Cota, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D, TipoCota, Vetor3D};
+use modelo::{
+    Cota, Entidade2D, Forma2D, Id, LigacaoCota, LigacaoObjeto, Ponto2D, TipoCota, Vetor3D,
+};
 
 use super::alcas::{cota_com_alcas, ponto_de_insercao};
 use super::entidades::pontos_da_entidade;
 use super::geometria::{p2, ponto_do_arco, tolerancia_de_coincidencia, varredura_do_arco};
 
-/// O que uma ligação de cota liga. Hoje só a entidade 2D; a etapa 4 acrescenta o objeto do modelo.
+/// O que uma ligação de cota liga: uma entidade 2D ou um ponto de um objeto do projeto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AlvoDaLigacao {
     /// Uma entidade 2D do mesmo documento (modelo ou a mesma folha da cota).
     Entidade(Id<Entidade2D>),
+    /// Um ponto de uma parede, abertura ou móvel do projeto (etapa 4B). A edição do desenho 2D
+    /// não o move: quem o resolve é [`crate::vistas::religar_cotas`], pela geometria do projeto.
+    Objeto(LigacaoObjeto),
 }
 
-/// O alvo da ligação, se a ponta está ligada.
+/// O alvo da ligação, se a ponta está ligada. A entidade tem precedência sobre o objeto.
 pub fn alvo_da_ligacao(ligacao: &LigacaoCota) -> Option<AlvoDaLigacao> {
-    ligacao.entidade.map(AlvoDaLigacao::Entidade)
+    ligacao
+        .entidade
+        .map(AlvoDaLigacao::Entidade)
+        .or_else(|| ligacao.objeto.map(AlvoDaLigacao::Objeto))
+}
+
+/// A ponta `ponta` da cota está ligada a um ponto de objeto do projeto?
+pub fn ponta_ligada_a_objeto(cota: &Cota, ponta: usize) -> Option<LigacaoObjeto> {
+    match cota.ligacoes.get(ponta).and_then(alvo_da_ligacao) {
+        Some(AlvoDaLigacao::Objeto(l)) => Some(l),
+        _ => None,
+    }
 }
 
 /// A ponta `ponta` da cota (0 a 3, os bits do `DIMASSOC`) está ligada à entidade `id`?

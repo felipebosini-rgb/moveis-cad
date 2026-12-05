@@ -2,6 +2,8 @@
 //! `src/testes_comuns.rs`, que não é visível daqui).
 #![allow(dead_code)]
 
+pub mod leitor_dxf;
+
 use modelo::{
     Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,
     Movel, Origem, OrigemUsinagem, Papel, Projeto, RegraFuracao, TipoMaterial, Transformacao, Tx,

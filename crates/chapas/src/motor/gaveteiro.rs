@@ -3,7 +3,9 @@
 //! - **Frentes**: ocupam a mesma caixa que uma frente sobre o vão ocuparia (sobreposição
 //!   total, ou a da frente que cobre o vão e empresta sobreposição e puxador; frente `Aberto`
 //!   não empresta); de cima para baixo, com `entre_gavetas` entre elas e a sobra na última
-//!   proporcional.
+//!   proporcional. Vão estreito ou baixo demais para as folgas da frente (largura ou altura
+//!   da caixa da frente zero ou negativa): `MedidaImpossivel` na `FrenteGaveta` 0 e nada é
+//!   gerado (nem frentes, nem caixas, nem puxadores, nem corrediças).
 //! - **Caixa da gaveta** (propostas do programador, a conferir com a marcenaria):
 //!   - largura externa = vão − 2 × folga lateral da corrediça (12,7 por lado);
 //!   - comprimento = comprimento nominal da corrediça (o maior que cabe na profundidade
@@ -21,7 +23,7 @@
 
 use modelo::{Chave, Id, ItemFerragem, Medida, Papel, RegraFuracao, Sobreposicao, Tamanho};
 
-use crate::geometria::{Aabb, Eixo};
+use crate::geometria::Eixo;
 use crate::medidas::{arredondar, dividir, mm};
 use crate::motor::chaves::indice;
 use crate::motor::construcao::{Construcao, Fita};
@@ -58,6 +60,22 @@ impl Construcao<'_> {
         let Some(cf) = self.caixa_da_frente(&[g], sob) else {
             return;
         };
+        // Como a `porta`: vão menor que as folgas (sobretudo com sobreposição embutida, que
+        // recua das duas faces) dá faixa invertida; sem frentes, caixas, puxadores nem
+        // corrediças, para nenhuma peça de gaveta atravessar a vizinha.
+        if cf.x.1 <= cf.x.0 || cf.z.1 <= cf.z.0 {
+            self.pendencia(
+                CodigoPendencia::MedidaImpossivel,
+                Some(chave0),
+                format!(
+                    "as frentes do gaveteiro sairiam com medida zero ou negativa ({} × {}): o \
+                     vão é estreito ou baixo demais para as folgas; não foram geradas",
+                    cf.x.1 - cf.x.0,
+                    cf.z.1 - cf.z.0
+                ),
+            );
+            return;
+        }
         let folga = arredondar(r.padrao.folgas.entre_gavetas);
         let vaos = i32::try_from(n - 1).unwrap_or(i32::MAX);
         let disponivel = cf.z.1 - cf.z.0 - folga * vaos;
@@ -125,7 +143,7 @@ impl Construcao<'_> {
             let ok = self.nova_peca(
                 chave.clone(),
                 r.caixa.material_frente,
-                Aabb::de_faixas(cf.x, cf.y, fz),
+                (cf.x, cf.y, fz),
                 ori::FRENTE,
                 Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
                 Eixo::Z,
@@ -170,13 +188,18 @@ impl Construcao<'_> {
         );
         let z0 = (frente_z.0 + recuo_baixo).max(g.z.0 + folga_vao);
         let z1 = (frente_z.1 - recuo_cima).min(g.z.1 - folga_vao);
-        if z1 - z0 < altura_minima {
+        // Antes de gerar qualquer peça: com `altura_minima` zero, ou menor que o fundo, a
+        // altura que sobra podia só caber o fundo, que sairia sozinho (as laterais, a
+        // contrafrente e a traseira, com altura zero ou negativa, seriam recusadas).
+        if z1 - z0 < altura_minima || z1 - z0 <= ef {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
                 Some(Chave::nova(no, Papel::FrenteGaveta, indice(i))),
                 format!(
-                    "a frente é baixa demais para a caixa da gaveta (sobram {}; mínimo {})",
+                    "a frente é baixa demais para a caixa da gaveta (sobram {}; precisa de mais \
+                     que {}, a espessura do fundo, e de no mínimo {})",
                     z1 - z0,
+                    ef,
                     altura_minima
                 ),
             );
@@ -198,7 +221,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::FundoGaveta, indice(i)),
             r.caixa.material_fundo,
-            Aabb::de_faixas(x, y, (z0, z0 + ef)),
+            (x, y, (z0, z0 + ef)),
             ori::DEITADA,
             Fita::Nenhuma,
             Eixo::X,
@@ -209,7 +232,7 @@ impl Construcao<'_> {
         let ok_e = self.nova_peca(
             le.clone(),
             mat,
-            Aabb::de_faixas((x.0, x.0 + e), y, zl),
+            ((x.0, x.0 + e), y, zl),
             ori::LATERAL_GAVETA_ESQUERDA,
             fita,
             Eixo::Y,
@@ -217,7 +240,7 @@ impl Construcao<'_> {
         let ok_d = self.nova_peca(
             ld.clone(),
             mat,
-            Aabb::de_faixas((x.1 - e, x.1), y, zl),
+            ((x.1 - e, x.1), y, zl),
             ori::LATERAL_GAVETA_DIREITA,
             fita,
             Eixo::Y,
@@ -226,7 +249,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::ContrafrenteGaveta, indice(i)),
             mat,
-            Aabb::de_faixas(entre, (y.0, y.0 + e), zl),
+            (entre, (y.0, y.0 + e), zl),
             ori::PAINEL_FRONTAL,
             fita,
             Eixo::X,
@@ -234,7 +257,7 @@ impl Construcao<'_> {
         self.nova_peca(
             Chave::nova(no, Papel::TraseiraGaveta, indice(i)),
             mat,
-            Aabb::de_faixas(entre, (y.1 - e, y.1), zl),
+            (entre, (y.1 - e, y.1), zl),
             ori::PAINEL_FRONTAL,
             fita,
             Eixo::X,

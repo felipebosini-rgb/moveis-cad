@@ -28,8 +28,12 @@
 //! A origem da peça de corte é o canto da peça já sem a fita descontada de L1 e C1. Por isso:
 //! nas faces principal e verso, `x -= fita descontada de L1` e `y -= fita descontada de C1`;
 //! nas faces C1 e C2 (x corre ao longo do comprimento) só o `x` muda (L1); nas faces L1 e L2
-//! (x corre ao longo da largura) só o `x` muda (C1). O y das bordas é altura na espessura e
-//! a profundidade nunca muda.
+//! (x corre ao longo da largura) só o `x` muda (C1). O y das bordas é altura na espessura.
+//!
+//! A **profundidade** não muda aqui: continua medida da face acabada (com fita), como no
+//! projeto. Quem escreve a máquina ([`crate::dxf`]) a ajusta conforme o momento da usinagem
+//! do perfil (`usinagem.momento`): antes da fita, a profundidade de uma usinagem de borda
+//! desconta a fita descontada daquela borda; depois da fita vale a do projeto.
 //!
 //! # Número da peça
 //!

@@ -48,7 +48,12 @@ macro_rules! delta_por_troca {
             }
         }
         fn confere(&self, delta: &Self::Delta, direto: bool) -> bool {
-            self == if direto { &delta.antes } else { &delta.depois }
+            // O "antes" e o "depois" são o mesmo elemento (mesma chave: o `Id` da entidade, o
+            // nome da camada...). Sem isto, uma diferença adulterada (diário) trocaria a chave
+            // num "alterado" e a validação incremental, que só olha as chaves dos inseridos e
+            // dos removidos, não a veria (revisão do PR 36, B1).
+            delta.antes.mesma_chave(&delta.depois)
+                && self == if direto { &delta.antes } else { &delta.depois }
         }
         fn aplicar(&mut self, delta: &Self::Delta) {
             *self = delta.depois.clone();
@@ -63,7 +68,7 @@ macro_rules! delta_por_troca {
             }
         }
         fn compor(a: &Self::Delta, b: &Self::Delta) -> Option<Option<Self::Delta>> {
-            if a.depois != b.antes {
+            if a.depois != b.antes || !a.antes.mesma_chave(&b.depois) {
                 None
             } else if a.antes == b.depois {
                 Some(None)

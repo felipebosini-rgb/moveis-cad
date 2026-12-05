@@ -931,6 +931,129 @@ fn validacao_incremental_nunca_aceita_o_que_a_completa_recusa() {
     }
 }
 
+/// Revisão do PR 36, B1: a diferença **adulterada** (vinda de um diário) que troca a chave de um
+/// "alterado" (o `Id` da entidade, o nome da camada) nunca é aceita pela conferência; e, para
+/// qualquer adulteração que a conferência aceite, a validação incremental dá o mesmo veredito da
+/// completa sobre o documento resultante.
+#[test]
+fn validacao_incremental_com_diferenca_adulterada_nunca_aceita_o_que_a_completa_recusa() {
+    let (mut adulteradas, mut recusadas_pela_conferencia, mut aceitas) = (0u32, 0u32, 0u32);
+    for semente in 0..RODADAS {
+        let mut rng = Rng::novo(7_000_000 + semente);
+        let mut prox = 1000;
+        let antes = desenho_com(documento_base(&mut rng, &mut prox));
+        let mut depois = antes.clone();
+        for _ in 0..=rng.ate(3) {
+            mutar_documento(&mut rng, &mut depois.documento, &mut prox);
+        }
+        if tem_nan(&antes.documento) || tem_nan(&depois.documento) {
+            continue;
+        }
+        let mut dif = conferir_alteracao(&antes, &depois);
+        // Os ids que existem no desenho de antes (alvos de adulteração que repetem um `Id`).
+        let existentes: Vec<Id<Entidade2D>> =
+            antes.documento.listas().flatten().map(|e| e.id).collect();
+        let novo = id(prox + 5_000);
+        let mut escolhe = |rng: &mut Rng| {
+            if !existentes.is_empty() && rng.um_em(2) {
+                existentes[rng.ate(existentes.len())]
+            } else {
+                novo
+            }
+        };
+        // Adultera o "depois" de um alterado de uma das listas (ou o nome de uma camada).
+        let trocou_chave = match rng.ate(4) {
+            0 if !dif.documento.modelo.alterados.is_empty() => {
+                let n = dif.documento.modelo.alterados.len();
+                let a = &mut dif.documento.modelo.alterados[rng.ate(n)];
+                let novo_id = escolhe(&mut rng);
+                let mudou = a.delta.depois.id != novo_id;
+                a.delta.depois.id = novo_id;
+                mudou
+            }
+            1 if dif
+                .documento
+                .blocos
+                .alterados
+                .iter()
+                .any(|b| !b.delta.entidades.alterados.is_empty()) =>
+            {
+                let novo_id = escolhe(&mut rng);
+                let b = dif
+                    .documento
+                    .blocos
+                    .alterados
+                    .iter_mut()
+                    .find(|b| !b.delta.entidades.alterados.is_empty())
+                    .expect("há");
+                let a = &mut b.delta.entidades.alterados[0];
+                let mudou = a.delta.depois.id != novo_id;
+                a.delta.depois.id = novo_id;
+                mudou
+            }
+            2 if dif
+                .documento
+                .folhas
+                .alterados
+                .iter()
+                .any(|f| !f.delta.entidades.alterados.is_empty()) =>
+            {
+                let novo_id = escolhe(&mut rng);
+                let f = dif
+                    .documento
+                    .folhas
+                    .alterados
+                    .iter_mut()
+                    .find(|f| !f.delta.entidades.alterados.is_empty())
+                    .expect("há");
+                let a = &mut f.delta.entidades.alterados[0];
+                let mudou = a.delta.depois.id != novo_id;
+                a.delta.depois.id = novo_id;
+                mudou
+            }
+            3 if !dif.documento.camadas.alterados.is_empty() => {
+                let a = &mut dif.documento.camadas.alterados[0];
+                let nome = ["A", "B", "C", "nova"][rng.ate(4)];
+                let mudou = a.delta.depois.nome != nome;
+                a.delta.depois.nome = nome.into();
+                mudou
+            }
+            _ => continue,
+        };
+        adulteradas += 1;
+        // Como viria do diário.
+        let json = serde_json::to_string(&dif).expect("json");
+        let dif: AlteracaoDesenho = serde_json::from_str(&json).expect("ler");
+        let confere = dif.conferir(&antes, true);
+        if trocou_chave {
+            assert!(
+                !confere,
+                "semente {semente}: a conferência aceitou um alterado que troca a chave"
+            );
+            recusadas_pela_conferencia += 1;
+            continue;
+        }
+        if confere {
+            let mut x = antes.clone();
+            dif.aplicar(&mut x, true);
+            let completa = documento_2d(id_desenho(), &x.documento);
+            let incremental = documento_incremental(id_desenho(), &x.documento, &dif.documento);
+            assert_eq!(
+                completa.is_ok(),
+                incremental.is_ok(),
+                "semente {semente}: completa {completa:?}, incremental {incremental:?}"
+            );
+            aceitas += 1;
+        }
+    }
+    assert!(adulteradas > 300, "só {adulteradas} adulteradas");
+    assert!(
+        recusadas_pela_conferencia > 150,
+        "só {recusadas_pela_conferencia} recusadas pela conferência"
+    );
+    assert!(aceitas > 10, "só {aceitas} aceitas");
+}
+
 #[test]
 fn validacao_incremental_casos_hostis_nomeados() {
     let mut prox = 1000;

@@ -528,3 +528,187 @@ fn dono_apagado_ainda_e_recusado_mesmo_sem_tocar_no_desenho() {
     });
     assert!(r.is_err(), "o desenho do ambiente aponta para ele");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Revisão do PR 36, B1: diferença adulterada (diário) cujo "alterado" troca a chave da entidade.
+// ---------------------------------------------------------------------------------------------
+
+fn diferenca_de(r: &Registro) -> AlteracaoDesenho {
+    match &r.alteracoes[0] {
+        Alteracao::DiferencaDesenho(a) => (**a).clone(),
+        outra => panic!("esperava diferença, veio {outra:?}"),
+    }
+}
+
+/// Registro legítimo que move a linha de índice 1 e, depois, o mesmo registro adulterado pelo
+/// `adulterar` e relido do JSON (como viria do diário).
+fn registro_adulterado(
+    p: &Projeto,
+    d: Id<Desenho2D>,
+    adulterar: impl FnOnce(&mut AlteracaoDesenho),
+) -> Registro {
+    let (_, r) = p
+        .clone()
+        .transacao("mover", |tx| {
+            tx.alterar(d, |x: &mut Desenho2D| {
+                if let Forma2D::Linha(l) = &mut x.documento.modelo[1].forma {
+                    l.inicio.x += 1.0;
+                }
+            })
+        })
+        .unwrap();
+    let mut a = diferenca_de(&r);
+    adulterar(&mut a);
+    let json = serde_json::to_string(&Registro {
+        nome: "adulterado".into(),
+        alteracoes: vec![Alteracao::DiferencaDesenho(Box::new(a))],
+    })
+    .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+/// O projeto continua válido por inteiro e igual ao que era (a transação recusada não mexe).
+fn recusado_sem_mudar(p: &mut Projeto, r: &Registro) {
+    let antes = p.clone();
+    assert!(p.aplicar(r).is_err(), "devia recusar o registro adulterado");
+    assert!(*p == antes, "a recusa mudou o projeto");
+    assert_eq!(p.validar(), Ok(()));
+}
+
+#[test]
+fn alterado_que_troca_o_id_por_outro_do_desenho_e_recusado() {
+    let (mut p, d) = projeto_com_desenho(5);
+    let r = registro_adulterado(&p, d, |a| {
+        // O "depois" do alterado passa a ter o Id de outra linha (a 1): Id repetido.
+        a.documento.modelo.alterados[0].delta.depois.id = id(1);
+    });
+    recusado_sem_mudar(&mut p, &r);
+}
+
+#[test]
+fn alterado_que_troca_o_id_deixa_cota_orfa_e_e_recusado() {
+    let (mut p, d) = projeto_com_desenho(5);
+    // A cota (id 9 000 000) está ligada à linha 1, que fica no índice 0: mover a de índice 1
+    // e trocar o Id da linha 2 por um novo não deixa órfã; troca-se, então, o da linha ligada.
+    let (_, r) = p
+        .clone()
+        .transacao("mover", |tx| {
+            tx.alterar(d, |x: &mut Desenho2D| {
+                if let Forma2D::Linha(l) = &mut x.documento.modelo[0].forma {
+                    l.inicio.x += 1.0;
+                }
+            })
+        })
+        .unwrap();
+    let mut a = diferenca_de(&r);
+    a.documento.modelo.alterados[0].delta.depois.id = id(77);
+    let r = Registro {
+        nome: "adulterado".into(),
+        alteracoes: vec![Alteracao::DiferencaDesenho(Box::new(a))],
+    };
+    recusado_sem_mudar(&mut p, &r);
+}
+
+#[test]
+fn alterado_que_troca_o_id_em_bloco_e_folha_e_recusado() {
+    let mut doc = Documento2D::novo();
+    let mut bloco = Bloco::novo("B");
+    bloco.entidades.push(linha(1, 0.0));
+    bloco.entidades.push(linha(2, 5.0));
+    doc.blocos.push(bloco);
+    let mut folha = Folha::nova("F");
+    folha.entidades.push(linha(3, 0.0));
+    folha.entidades.push(linha(4, 5.0));
+    doc.folhas.push(folha);
+    let mut p = Projeto::novo("blocos");
+    let (d, _) = p
+        .transacao("novo", |tx| {
+            Ok(tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "D".into(),
+                documento: doc,
+            }))
+        })
+        .unwrap();
+    let mover = |p: &Projeto, no_bloco: bool| {
+        let (_, r) = p
+            .clone()
+            .transacao("mover", |tx| {
+                tx.alterar(d, |x: &mut Desenho2D| {
+                    let lista = if no_bloco {
+                        &mut x.documento.blocos[0].entidades
+                    } else {
+                        &mut x.documento.folhas[0].entidades
+                    };
+                    if let Forma2D::Linha(l) = &mut lista[1].forma {
+                        l.inicio.x += 1.0;
+                    }
+                })
+            })
+            .unwrap();
+        diferenca_de(&r)
+    };
+    let como_registro = |a: AlteracaoDesenho| -> Registro {
+        let json = serde_json::to_string(&Registro {
+            nome: "adulterado".into(),
+            alteracoes: vec![Alteracao::DiferencaDesenho(Box::new(a))],
+        })
+        .unwrap();
+        serde_json::from_str(&json).unwrap()
+    };
+    // Bloco.
+    let mut a = mover(&p, true);
+    a.documento.blocos.alterados[0].delta.entidades.alterados[0]
+        .delta
+        .depois
+        .id = id(1);
+    recusado_sem_mudar(&mut p, &como_registro(a));
+    // Folha.
+    let mut a = mover(&p, false);
+    a.documento.folhas.alterados[0].delta.entidades.alterados[0]
+        .delta
+        .depois
+        .id = id(3);
+    recusado_sem_mudar(&mut p, &como_registro(a));
+}
+
+#[test]
+fn alterado_que_troca_o_nome_da_camada_e_recusado() {
+    let mut doc = Documento2D::novo();
+    doc.camadas.push(Camada::nova("A"));
+    doc.camadas.push(Camada::nova("B"));
+    let mut p = Projeto::novo("camadas");
+    let (d, _) = p
+        .transacao("novo", |tx| {
+            Ok(tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "D".into(),
+                documento: doc,
+            }))
+        })
+        .unwrap();
+    let (_, r) = p
+        .clone()
+        .transacao("cor", |tx| {
+            tx.alterar(d, |x: &mut Desenho2D| {
+                let c = x
+                    .documento
+                    .camadas
+                    .iter_mut()
+                    .find(|c| c.nome == "B")
+                    .unwrap();
+                c.congelada = !c.congelada;
+            })
+        })
+        .unwrap();
+    let mut a = diferenca_de(&r);
+    // O "depois" da camada B passa a se chamar "A": nome repetido.
+    a.documento.camadas.alterados[0].delta.depois.nome = "A".into();
+    let json = serde_json::to_string(&Registro {
+        nome: "adulterado".into(),
+        alteracoes: vec![Alteracao::DiferencaDesenho(Box::new(a))],
+    })
+    .unwrap();
+    let r: Registro = serde_json::from_str(&json).unwrap();
+    recusado_sem_mudar(&mut p, &r);
+}

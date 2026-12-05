@@ -277,3 +277,80 @@ fn diferencial_um_alvo_por_vez_contra_n_alvos() {
         "só {mudaram} alvos mudaram: o cenário não está exercitando o comando"
     );
 }
+
+/// M15 (revisão do PR 38): o estender de um alvo só (sem grade) descarta as arestas que o
+/// prolongamento não toca; o resultado tem de ser o de uma conta direta (raio contra segmento).
+#[test]
+fn estender_um_alvo_confere_com_a_conta_direta_do_raio_contra_os_segmentos() {
+    let mut rng = Rng(0xC0FF_EE11);
+    let (mut estendidos, mut recusados) = (0usize, 0usize);
+    for caso in 0..400 {
+        let mut d = Documento2D::novo();
+        let ang = rng.f(0.0, std::f64::consts::TAU);
+        let (c, s) = (ang.cos(), ang.sin());
+        let (ox, oy) = (rng.f(-50.0, 50.0), rng.f(-50.0, 50.0));
+        let comp = rng.f(5.0, 30.0);
+        let (fx, fy) = (ox + c * comp, oy + s * comp);
+        let alvo = faz_linha(&mut d, ox, oy, fx, fy);
+        let mut segmentos = Vec::new();
+        for _ in 0..rng.n(1, 12) {
+            let (x, y) = (rng.f(-200.0, 200.0), rng.f(-200.0, 200.0));
+            let (dx, dy) = (rng.f(-120.0, 120.0), rng.f(-120.0, 120.0));
+            faz_linha(&mut d, x, y, x + dx, y + dy);
+            segmentos.push(((x, y), (x + dx, y + dy)));
+        }
+        // Clique perto da ponta (fx, fy).
+        let ctx = ctx();
+        let r = estender(
+            &mut d,
+            Arestas::Todas,
+            &[(alvo, p(fx - c * 0.5, fy - s * 0.5))],
+            false,
+            false,
+            &ctx,
+        );
+        // A conta direta: o menor t > comp tal que o ponto do raio cai num segmento.
+        let mut melhor: Option<f64> = None;
+        for ((x0, y0), (x1, y1)) in &segmentos {
+            let (rx, ry) = (x1 - x0, y1 - y0);
+            let den = c * ry - s * rx;
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let (qx, qy) = (x0 - ox, y0 - oy);
+            let t = (qx * ry - qy * rx) / den;
+            let u = (qx * s - qy * c) / den;
+            if t > comp + 1e-9 && (0.0..=1.0).contains(&u) && melhor.is_none_or(|m| t < m) {
+                melhor = Some(t);
+            }
+        }
+        match melhor {
+            Some(t) => {
+                assert!(
+                    r.mudou,
+                    "caso {caso}: devia estender até t={t}: {}",
+                    r.mensagem()
+                );
+                let Forma2D::Linha(l) = &entidade(&d, alvo).forma else {
+                    panic!()
+                };
+                let (ex, ey) = (ox + c * t, oy + s * t);
+                assert!(
+                    (l.fim.x - ex).abs() < 1e-6 && (l.fim.y - ey).abs() < 1e-6,
+                    "caso {caso}: terminou em ({}, {}), esperado ({ex}, {ey})",
+                    l.fim.x,
+                    l.fim.y
+                );
+                estendidos += 1;
+            }
+            None => {
+                assert!(!r.mudou, "caso {caso}: nada a alcançar e mudou");
+                recusados += 1;
+            }
+        }
+    }
+    assert!(
+        estendidos > 40 && recusados > 40,
+        "{estendidos} / {recusados}"
+    );
+}

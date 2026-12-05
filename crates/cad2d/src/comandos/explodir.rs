@@ -201,6 +201,11 @@ fn explodir_uma(
                     if n.comuns.camada == "0" {
                         n.comuns.camada = e.comuns.camada.clone();
                     }
+                    // Cor PorBloco (0) herda a da cota, como nas partes de uma inserção.
+                    if n.comuns.cor == 0 {
+                        n.comuns.cor = e.comuns.cor;
+                        n.comuns.cor_rgb = e.comuns.cor_rgb;
+                    }
                     n
                 })
                 .collect();

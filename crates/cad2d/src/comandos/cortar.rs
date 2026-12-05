@@ -744,6 +744,40 @@ fn alem_do_trecho(t: &Trecho, q: Ponto2D, no_fim: bool) -> Option<f64> {
     }
 }
 
+/// A semirreta que sai de `ponta` na direção `u` toca a caixa (com a folga da tolerância)? Teste
+/// das placas, exato: nunca descarta uma aresta que a semirreta cruza.
+fn raio_toca_caixa(ponta: Ponto2D, u: (f64, f64), caixa: (Ponto2D, Ponto2D)) -> bool {
+    if !(u.0.is_finite() && u.1.is_finite()) {
+        return true;
+    }
+    let folga = 1e-9
+        * caixa
+            .1
+            .x
+            .abs()
+            .max(caixa.1.y.abs())
+            .max(ponta.x.abs())
+            .max(ponta.y.abs())
+            .max(1.0);
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for (o, d, lo, hi) in [
+        (ponta.x, u.0, caixa.0.x - folga, caixa.1.x + folga),
+        (ponta.y, u.1, caixa.0.y - folga, caixa.1.y + folga),
+    ] {
+        if d == 0.0 {
+            if o < lo || o > hi {
+                return false;
+            }
+        } else {
+            let (a, b) = ((lo - o) / d, (hi - o) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    // Só vale a frente da ponta (com a folga: o limite pode estar a um fio dela).
+    t0 <= t1 && t1 >= -folga
+}
+
 fn estender_alvo(
     alvo: &Alvo,
     arestas: &[&Aresta],
@@ -765,9 +799,20 @@ fn estender_alvo(
     let Some(curva_alvo) = Curva::de_trecho(&t) else {
         return Err(MotivoDeComando::GeometriaDegenerada);
     };
-    // A melhor interseção além da ponta: a de menor extensão.
+    // A melhor interseção além da ponta: a de menor extensão. Numa reta com limites que não são
+    // estendidos, a aresta cuja caixa o prolongamento não toca nem entra na conta.
+    let raio = (t.arco().is_none() && !estendidas).then(|| {
+        let (ponta, de) = if no_fim { (t.b, t.a) } else { (t.a, t.b) };
+        let l = dist(ponta, de);
+        (ponta, ((ponta.x - de.x) / l, (ponta.y - de.y) / l))
+    });
     let mut melhor: Option<(f64, Ponto2D)> = None;
     for a in arestas {
+        if let Some((ponta, u)) = raio
+            && !raio_toca_caixa(ponta, u, a.caixa)
+        {
+            continue;
+        }
         for curva in &a.curvas {
             for q in interseccoes(&curva_alvo, curva, true, estendidas) {
                 // Só vale a interseção que está de fato na aresta (o alvo é o estendido).

@@ -105,6 +105,13 @@ pub fn mudar_camada(
     ctx: &Contexto<'_>,
 ) -> ResultadoEdicao {
     let mut avisos = Vec::new();
+    // O nome como o resto do documento o guarda: sem espaços nas pontas e com a caixa da camada
+    // que existe (`pecas` e `PECAS` são a mesma camada; a entidade grava `PECAS`).
+    let nome = nome.trim();
+    let nome = documento
+        .camada(nome)
+        .map_or_else(|| nome.to_owned(), |c| c.nome.clone());
+    let nome = nome.as_str();
     match documento.camada(nome) {
         None if nome == "0" => {}
         None => {

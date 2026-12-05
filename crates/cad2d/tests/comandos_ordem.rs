@@ -203,3 +203,26 @@ fn igualar_propriedades_copia_so_o_pedido_e_nao_mexe_na_geometria() {
         r.recusa
     );
 }
+
+/// M15 (revisão do PR 38): mudar de camada grava o nome como o documento o guarda (a caixa da
+/// camada que existe e sem espaços nas pontas), e não como foi digitado.
+#[test]
+fn m15_mudar_camada_grava_o_nome_canonico_da_camada() {
+    let mut d = Documento2D::novo();
+    d.camadas.push(Camada::nova("Paredes"));
+    let a = faz_linha(&mut d, 0.0, 0.0, 1.0, 0.0);
+    let b = faz_linha(&mut d, 0.0, 1.0, 1.0, 1.0);
+    let ctx = ctx();
+    for digitado in ["paredes", "PAREDES", "  Paredes  "] {
+        let mut x = d.clone();
+        let r = mudar_camada(&mut x, &[a], digitado, &ctx);
+        assert!(r.mudou, "{digitado:?}: {}", r.mensagem());
+        assert_eq!(camada_da(&x, a), "Paredes", "{digitado:?}");
+    }
+    // Já está nela (só a caixa diferia): não muda nada.
+    let r = mudar_camada(&mut d, &[a], "PAREDES", &ctx);
+    assert!(r.mudou);
+    let r = mudar_camada(&mut d, &[a], "paredes", &ctx);
+    assert!(!r.mudou, "já está na camada: {}", r.mensagem());
+    assert_eq!(camada_da(&d, b), "0");
+}

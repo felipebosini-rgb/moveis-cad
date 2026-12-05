@@ -219,6 +219,57 @@ fn cota_explode_nas_entidades_do_desenho_dela() {
     );
 }
 
+/// M15 (revisão do PR 38): as partes da cota explodida com cor PorBloco herdam a cor da cota.
+#[test]
+fn cota_explodida_herda_a_cor_da_cota_nas_partes_porbloco() {
+    let mut d = Documento2D::novo();
+    let l = faz_linha(&mut d, 0.0, 0.0, 100.0, 0.0);
+    let ctx = ctx();
+    let r = cad2d::comandos::desenho::cota_alinhada(
+        &mut d,
+        cad2d::comandos::desenho::PontoDaCota {
+            ponto: p(0.0, 0.0),
+            entidade: Some(l),
+        },
+        cad2d::comandos::desenho::PontoDaCota {
+            ponto: p(100.0, 0.0),
+            entidade: Some(l),
+        },
+        p(50.0, 20.0),
+        "Standard",
+        &ctx,
+    );
+    let cota = r.ids_afetados[0];
+    let nome = match &entidade(&d, cota).forma {
+        Forma2D::Cota(c) => c.nome_bloco.clone(),
+        o => panic!("{o:?}"),
+    };
+    // A cota é vermelha (ACI 1); as partes dela estão PorBloco (0), exceto uma azul (ACI 5).
+    for e in &mut d.bloco_mut(&nome).expect("bloco").entidades {
+        e.comuns.cor = 0;
+    }
+    d.bloco_mut(&nome).unwrap().entidades[0].comuns.cor = 5;
+    d.modelo
+        .iter_mut()
+        .find(|e| e.id == cota)
+        .expect("cota")
+        .comuns
+        .cor = 1;
+    assert!(explodir(&mut d, &[cota], &ctx).mudou);
+    let partes: Vec<_> = d
+        .modelo
+        .iter()
+        .filter(|e| e.id != l)
+        .map(|e| e.comuns.cor)
+        .collect();
+    assert!(partes.len() >= 2);
+    assert_eq!(partes[0], 5, "a cor explícita fica");
+    assert!(
+        partes[1..].iter().all(|c| *c == 1),
+        "PorBloco herda a da cota: {partes:?}"
+    );
+}
+
 #[test]
 fn hachura_linha_e_camada_travada_nao_explodem_e_desfaz_em_um_passo() {
     let mut d = Documento2D::novo();

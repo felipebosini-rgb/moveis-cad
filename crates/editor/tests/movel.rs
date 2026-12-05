@@ -1,0 +1,766 @@
+//! Editar e inserir móveis paramétricos pela sessão: um passo de desfazer por edição.
+
+use catalogo::CatalogoDaEmpresa;
+use editor::exemplo::projeto_de_exemplo;
+use editor::movel::{ConteudoDoVao, MAXIMO_DE_PARTES};
+use editor::{
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PapelDoMaterial, PedidoDeInsercao,
+    PontoDePartida, Sessao,
+};
+use modelo::{
+    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Projeto, RegraFuracao,
+    Sentido, Sobreposicao, Tamanho, TipoFrente, TipoMaterial,
+};
+
+fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: veio,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+    }
+}
+
+fn fita(codigo: &str) -> Material {
+    Material {
+        nome: "Fita branca".into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+    }
+}
+
+fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: "ferragem".into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: None,
+    }
+}
+
+fn catalogo() -> CatalogoDaEmpresa {
+    CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", "MDF Branco 18", 18, false),
+            chapa("MDF-B06", "MDF Branco 6", 6, false),
+            chapa("MDF-M18", "MDF Madeirado 18", 18, true),
+            fita("FITA-B"),
+        ],
+        itens: vec![
+            item("MINIFIX", RegraFuracao::minifix()),
+            item("CAVILHA", RegraFuracao::cavilha()),
+            item("SUPORTE", RegraFuracao::suporte_prateleira()),
+            item("DOB-35", RegraFuracao::dobradica_caneco()),
+            item("PUX-128", RegraFuracao::puxador()),
+            item("COR-45", RegraFuracao::corredica_telescopica()),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
+    PedidoDeInsercao {
+        partida,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: Some("MINIFIX".into()),
+        cavilha: Some("CAVILHA".into()),
+        parafuso: None,
+        suporte_prateleira: Some("SUPORTE".into()),
+        dobradica: Some("DOB-35".into()),
+        puxador: Some("PUX-128".into()),
+    }
+}
+
+/// Uma sessão vazia com um balcão inserido.
+fn com_balcao() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    (s, m, c)
+}
+
+fn movel_receita(s: &Sessao, m: Id<Movel>) -> modelo::Receita {
+    s.projeto().obter(m).unwrap().receita.clone().unwrap()
+}
+
+// ------------------------------------------------------------------ inserir
+
+#[test]
+fn inserir_o_balcao_gera_chapas_ferragens_e_e_um_passo_so() {
+    let (mut s, m, _) = com_balcao();
+    let p = s.projeto();
+    p.validar().unwrap();
+    assert_eq!(p.moveis().len(), 1);
+    assert_eq!(p.obter(m).unwrap().nome, "Balcão");
+    assert_eq!(p.obter(m).unwrap().numero, 1);
+    assert!(p.chapas_do_movel(m).count() >= 8, "{}", p.chapas().len());
+    assert!(
+        p.ferragens_do_movel(m).count() > 0,
+        "minifix, dobradiça, puxador"
+    );
+    assert_eq!(p.materiais().len(), 4);
+    assert_eq!(p.itens_ferragem().len(), 5);
+    assert_eq!(p.ambientes().len(), 1);
+    assert_eq!(s.historico().passos_desfazer(), 1);
+    assert_eq!(s.selecao().itens().count(), 1);
+
+    // Desfazer tira tudo: o móvel, as chapas, as ferragens e as cópias do catálogo.
+    s.desfazer().unwrap();
+    let p = s.projeto();
+    assert_eq!(p.moveis().len(), 0);
+    assert_eq!(p.chapas().len(), 0);
+    assert_eq!(p.ferragens().len(), 0);
+    assert_eq!(p.materiais().len(), 0);
+    assert_eq!(p.itens_ferragem().len(), 0);
+    s.refazer().unwrap();
+    assert_eq!(s.projeto().moveis().len(), 1);
+    assert!(s.projeto().chapas().len() >= 8);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn inserir_de_novo_reaproveita_as_copias_do_catalogo_e_fica_ao_lado() {
+    let (mut s, primeiro, c) = com_balcao();
+    let segundo = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Torre), &c)
+        .unwrap();
+    let p = s.projeto();
+    assert_eq!(
+        p.materiais().len(),
+        4,
+        "as cópias iguais são reaproveitadas"
+    );
+    assert_eq!(p.itens_ferragem().len(), 5);
+    assert_eq!(p.obter(segundo).unwrap().numero, 2);
+    let x = |m: Id<Movel>| p.obter(m).unwrap().posicao.aplicar([0.0, 0.0, 0.0])[0];
+    assert!(
+        x(segundo) >= x(primeiro) + 800.0,
+        "{} {}",
+        x(primeiro),
+        x(segundo)
+    );
+}
+
+#[test]
+fn o_aereo_entra_suspenso() {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &catalogo())
+        .unwrap();
+    let z = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .posicao
+        .aplicar([0.0, 0.0, 0.0])[2];
+    assert_eq!(z, 1500.0);
+}
+
+#[test]
+fn pedido_que_nao_bate_com_o_catalogo_nao_muda_nada() {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let antes = s.projeto().clone();
+    let casos: Vec<(&str, PedidoDeInsercao)> = vec![
+        ("código inexistente", {
+            let mut p = pedido(PontoDePartida::Balcao);
+            p.material_caixa = "NAO-EXISTE".into();
+            p
+        }),
+        ("fita no lugar de chapa", {
+            let mut p = pedido(PontoDePartida::Balcao);
+            p.material_fundo = "FITA-B".into();
+            p
+        }),
+        ("chapa no lugar de fita", {
+            let mut p = pedido(PontoDePartida::Balcao);
+            p.fita_caixa = Some("MDF-B18".into());
+            p
+        }),
+        ("regra de outro modelo", {
+            let mut p = pedido(PontoDePartida::Balcao);
+            p.dobradica = Some("MINIFIX".into());
+            p
+        }),
+    ];
+    for (nome, p) in casos {
+        let e = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(matches!(e, ErroEdicao::Catalogo(_)), "{nome}: {e:?}");
+        assert_eq!(s.projeto(), &antes, "{nome}");
+        assert!(!s.pode_desfazer(), "{nome}");
+        assert!(!s.alterado(), "{nome}");
+    }
+}
+
+#[test]
+fn somente_leitura_recusa() {
+    let mut s = Sessao::nova();
+    s.definir_somente_leitura(true);
+    assert_eq!(
+        s.inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo()),
+        Err(ErroEdicao::SomenteLeitura)
+    );
+}
+
+// ------------------------------------------------------------------ editar
+
+#[test]
+fn mudar_a_largura_regera_as_chapas_num_passo_so_e_desfaz() {
+    let (mut s, m, _) = com_balcao();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    let largura_base = |s: &Sessao| {
+        s.projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, c)| c.papel == modelo::Papel::Base)
+            .map(|(_, c)| c.comprimento)
+            .next()
+            .unwrap()
+    };
+    let b0 = largura_base(&s);
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Dimensoes {
+                largura: Some(Medida::de_decimos(10000)),
+                altura: None,
+                profundidade: None,
+            },
+        )
+        .unwrap();
+    assert!(!r.resumo.chapas_alteradas.is_empty());
+    assert_eq!(largura_base(&s), b0 + Medida::de_decimos(2000));
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(s.mensagem(), "Mudar medidas de Balcão");
+    s.projeto().validar().unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().largura,
+        Medida::de_decimos(10000)
+    );
+
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(largura_base(&s), b0);
+}
+
+#[test]
+fn medida_invalida_e_recusada_sem_mudar_nada() {
+    let (mut s, m, _) = com_balcao();
+    let antes = s.projeto().clone();
+    for edicao in [
+        EdicaoDoMovel::Dimensoes {
+            largura: Some(Medida::ZERO),
+            altura: None,
+            profundidade: None,
+        },
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(-5)),
+            profundidade: None,
+        },
+        EdicaoDoMovel::Nome("   ".into()),
+    ] {
+        assert!(
+            matches!(
+                s.editar_movel(m, edicao.clone()),
+                Err(ErroEdicao::MedidaInvalida(_))
+            ),
+            "{edicao:?}"
+        );
+    }
+    assert_eq!(s.projeto(), &antes);
+    assert!(s.mensagem().starts_with("Não foi possível mudar o móvel"));
+}
+
+#[test]
+fn medida_impossivel_vira_pendencia_e_o_projeto_continua_valido() {
+    let (mut s, m, _) = com_balcao();
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Dimensoes {
+                largura: Some(Medida::de_decimos(100)),
+                altura: Some(Medida::de_decimos(100)),
+                profundidade: Some(Medida::de_decimos(100)),
+            },
+        )
+        .unwrap();
+    // O motor não consegue gerar tudo e diz o que faltou, sem estragar o móvel.
+    s.projeto().validar().unwrap();
+    assert!(
+        !r.pendencias().is_empty(),
+        "o motor tem que relatar o que não coube"
+    );
+    assert!(s.mensagem().contains("pendência"));
+    s.desfazer().unwrap();
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn trocar_o_material_da_frente_troca_o_material_das_portas() {
+    let (mut s, m, _) = com_balcao();
+    let outro = s
+        .projeto()
+        .materiais()
+        .iter()
+        .find(|(_, x)| x.codigo == "MDF-B18")
+        .map(|(id, _)| id)
+        .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Material {
+            papel: PapelDoMaterial::Frente,
+            material: outro,
+        },
+    )
+    .unwrap();
+    for (_, c) in s.projeto().chapas_do_movel(m) {
+        if c.papel == modelo::Papel::Porta || matches!(c.papel, modelo::Papel::Porta) {
+            assert_eq!(c.material, outro);
+        }
+    }
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.material_frente.unwrap().nome, "MDF Branco 18");
+}
+
+#[test]
+fn juncao_fundo_base_e_lateral_a_vista_ficam_na_receita() {
+    let (mut s, m, _) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::Juncao(JuncaoCaixa::Cavilha))
+        .unwrap();
+    s.editar_movel(m, EdicaoDoMovel::Fundo(Fundo::Sobreposto))
+        .unwrap();
+    s.editar_movel(m, EdicaoDoMovel::Base(Base::Chao)).unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::LateralAVista {
+            esquerda: true,
+            direita: false,
+        },
+    )
+    .unwrap();
+    let r = movel_receita(&s, m);
+    assert_eq!(r.padrao.juncao, JuncaoCaixa::Cavilha);
+    assert_eq!(r.padrao.fundo, Fundo::Sobreposto);
+    assert_eq!(r.caixa.base, Base::Chao);
+    assert_eq!(r.caixa.lateral_a_vista, [true, false]);
+    s.projeto().validar().unwrap();
+    // Quatro passos, desfeitos na ordem.
+    assert_eq!(s.historico().passos_desfazer(), 5);
+}
+
+#[test]
+fn trazer_do_catalogo_reaproveita_e_nao_entra_no_desfazer() {
+    let (mut s, _, c) = com_balcao();
+    let passos = s.historico().passos_desfazer();
+    let n = s.projeto().itens_ferragem().len();
+    let dobradica = s.trazer_item_do_catalogo(&c, "DOB-35").unwrap();
+    assert_eq!(
+        s.projeto().itens_ferragem().len(),
+        n,
+        "já tinha a mesma cópia"
+    );
+    assert_eq!(s.projeto().obter(dobradica).unwrap().codigo, "DOB-35");
+    let corredica = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    assert_eq!(s.projeto().itens_ferragem().len(), n + 1);
+    assert_eq!(
+        s.historico().passos_desfazer(),
+        passos,
+        "não é um passo de desfazer"
+    );
+    assert!(s.tem_registros_pendentes());
+    assert_eq!(s.trazer_item_do_catalogo(&c, "COR-45"), Ok(corredica));
+    assert!(matches!(
+        s.trazer_item_do_catalogo(&c, "NADA"),
+        Err(ErroEdicao::Catalogo(_))
+    ));
+    let mdf = s.trazer_material_do_catalogo(&c, "MDF-M18").unwrap();
+    assert_eq!(s.projeto().obter(mdf).unwrap().nome, "MDF Madeirado 18");
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn dividir_juntar_prateleiras_gaveteiro_e_frentes() {
+    let (mut s, m, c) = com_balcao();
+    let chapas_antes = s.projeto().chapas_do_movel(m).count();
+    let raiz = movel_receita(&s, m).interior.no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: raiz,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.vaos.len(), 3, "{:?}", p.vaos);
+    assert!(matches!(
+        p.vaos[0].conteudo,
+        ConteudoDoVao::Dividido { partes: 2, .. }
+    ));
+    assert_eq!(p.vaos[1].nivel, 1);
+    assert_eq!(p.vaos[1].tamanho, Some(Tamanho::Proporcao(1)));
+    assert!(
+        s.projeto().chapas_do_movel(m).count() > chapas_antes,
+        "a divisória é uma chapa nova"
+    );
+    // As prateleiras que estavam no vão ficaram na primeira parte.
+    let ConteudoDoVao::Livre(itens) = &p.vaos[1].conteudo else {
+        panic!()
+    };
+    assert_eq!(itens.len(), 1);
+    assert!(itens[0].1.contains("prateleira"));
+    // Dividir um vão que já está dividido: recusa.
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::DividirVao {
+                no: raiz,
+                sentido: Sentido::Horizontal,
+                partes: 2
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoDividido(raiz)
+    );
+
+    // A segunda parte ganha um gaveteiro de 3 gavetas.
+    let (primeira, segunda) = (p.vaos[1].no, p.vaos[2].no);
+    let corredica = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AdicionarGaveteiro {
+            no: segunda,
+            gavetas: 3,
+            corredica,
+            puxador: None,
+        },
+    )
+    .unwrap();
+    s.projeto().validar().unwrap();
+    // Prateleiras no vão com gaveteiro: recusa. Gaveteiro no vão com prateleiras: recusa.
+    assert!(matches!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Prateleiras {
+                no: segunda,
+                quantidade: 2
+            }
+        ),
+        Err(ErroEdicao::VaoOcupado { .. })
+    ));
+    assert!(matches!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AdicionarGaveteiro {
+                no: primeira,
+                gavetas: 2,
+                corredica,
+                puxador: None
+            }
+        ),
+        Err(ErroEdicao::VaoOcupado { .. })
+    ));
+
+    // Duas prateleiras na primeira parte, depois nenhuma.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: primeira,
+            quantidade: 2,
+        },
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    let ConteudoDoVao::Livre(itens) = &p.vaos[1].conteudo else {
+        panic!()
+    };
+    assert_eq!(
+        itens.len(),
+        1,
+        "muda a quantidade do mesmo item, não põe outro"
+    );
+    assert!(itens[0].1.starts_with("2 "), "{itens:?}");
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: primeira,
+            quantidade: 0,
+        },
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.vaos[1].conteudo, ConteudoDoVao::Livre(vec![]));
+
+    // A frente que cobre o vão da caixa continua cobrindo as duas partes; troca o tipo.
+    let frente = p.frentes[0].no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: frente,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Porta {
+                lado: modelo::LadoPorta::Direita,
+            }),
+        },
+    )
+    .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: frente,
+            alteracao: AlteracaoDeFrente::Sobreposicao(Sobreposicao::Meia),
+        },
+    )
+    .unwrap();
+    s.projeto().validar().unwrap();
+
+    // Juntar o vão: as partes e o gaveteiro saem; a frente continua cobrindo o vão.
+    s.editar_movel(m, EdicaoDoMovel::JuntarVao { no: raiz })
+        .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.vaos.len(), 1);
+    assert_eq!(p.frentes[0].cobre, vec![raiz]);
+    assert_eq!(
+        s.editar_movel(m, EdicaoDoMovel::JuntarVao { no: raiz })
+            .unwrap_err(),
+        ErroEdicao::VaoNaoDividido(raiz)
+    );
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn desfazer_tudo_volta_ao_projeto_de_antes_de_cada_edicao() {
+    let (mut s, m, _) = com_balcao();
+    let raiz = movel_receita(&s, m).interior.no;
+    let mut fotos = vec![s.projeto().clone()];
+    let edicoes = vec![
+        EdicaoDoMovel::Dimensoes {
+            largura: Some(Medida::de_decimos(9000)),
+            altura: Some(Medida::de_decimos(7000)),
+            profundidade: None,
+        },
+        EdicaoDoMovel::DividirVao {
+            no: raiz,
+            sentido: Sentido::Horizontal,
+            partes: 3,
+        },
+        EdicaoDoMovel::Tampo(modelo::Tampo::Inteiro),
+        EdicaoDoMovel::Nome("Balcão da pia".into()),
+        EdicaoDoMovel::Fundo(Fundo::Sobreposto),
+    ];
+    for e in edicoes.clone() {
+        s.editar_movel(m, e).unwrap();
+        s.projeto().validar().unwrap();
+        fotos.push(s.projeto().clone());
+    }
+    for foto in fotos.iter().rev().skip(1) {
+        s.desfazer().unwrap();
+        assert_eq!(s.projeto(), foto);
+    }
+    // Refazer leva ao mesmo estado de cada passo.
+    for foto in fotos.iter().skip(1) {
+        s.refazer().unwrap();
+        assert_eq!(s.projeto(), foto);
+    }
+    // O arquivo recebe uma transação por edição (mais a inserção do móvel).
+    assert_eq!(s.tomar_registros().len(), 1 + 5 + 5 + 5);
+}
+
+#[test]
+fn partes_invalidas_e_limite_de_niveis() {
+    let (mut s, m, _) = com_balcao();
+    let raiz = movel_receita(&s, m).interior.no;
+    for n in [0, 1, MAXIMO_DE_PARTES + 1] {
+        assert_eq!(
+            s.editar_movel(
+                m,
+                EdicaoDoMovel::DividirVao {
+                    no: raiz,
+                    sentido: Sentido::Vertical,
+                    partes: n
+                }
+            )
+            .unwrap_err(),
+            ErroEdicao::PartesInvalidas(n)
+        );
+    }
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::DividirVao {
+                no: 9999,
+                sentido: Sentido::Vertical,
+                partes: 2
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoInexistente(9999)
+    );
+    // Divide sempre a última parte até o limite de níveis.
+    let mut alvo = raiz;
+    let mut dividiu = 0;
+    loop {
+        let r = s.editar_movel(
+            m,
+            EdicaoDoMovel::DividirVao {
+                no: alvo,
+                sentido: Sentido::Vertical,
+                partes: 2,
+            },
+        );
+        match r {
+            Ok(_) => {
+                dividiu += 1;
+                let vaos = s.parametros_do_movel(m).unwrap().vaos;
+                alvo = vaos.last().unwrap().no;
+            }
+            Err(ErroEdicao::ProfundidadeMaxima) => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(dividiu, modelo::PROFUNDIDADE_MAXIMA_VAOS - 1);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn movel_livre_so_aceita_nome_e_movel_que_nao_existe_e_recusado() {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo());
+    let (livre, _) = {
+        let mut p: Projeto = s.projeto().clone();
+        let base = p.moveis().iter().next().map(|(id, _)| id).unwrap();
+        let mut copia = p.obter(base).unwrap().clone();
+        copia.receita = None;
+        copia.nome = "Livre".into();
+        copia.numero = 0;
+        let (id, _) = p
+            .transacao("livre", |tx| Ok(tx.inserir_movel(copia)))
+            .unwrap();
+        s = Sessao::com_projeto(p);
+        (id, ())
+    };
+    assert_eq!(
+        s.editar_movel(livre, EdicaoDoMovel::Tampo(modelo::Tampo::Nenhum))
+            .unwrap_err(),
+        ErroEdicao::MovelLivre
+    );
+    assert!(s.parametros_do_movel(livre).is_none());
+    s.editar_movel(livre, EdicaoDoMovel::Nome("Livre 2".into()))
+        .unwrap();
+    assert_eq!(s.projeto().obter(livre).unwrap().nome, "Livre 2");
+    let ninguem: Id<Movel> = Id::novo();
+    assert_eq!(
+        s.editar_movel(ninguem, EdicaoDoMovel::Nome("x".into()))
+            .unwrap_err(),
+        ErroEdicao::MovelInexistente
+    );
+}
+
+#[test]
+fn recalcular_poe_o_movel_de_motor_antigo_na_versao_de_agora_num_passo_so() {
+    let (s, m, _) = com_balcao();
+    // Um projeto aberto de um arquivo gravado por um motor mais antigo.
+    let mut projeto = s.projeto().clone();
+    let mut antigo = projeto.obter(m).unwrap().clone();
+    antigo.receita.as_mut().unwrap().motor = 0;
+    let (_, _) = projeto
+        .transacao("simular motor antigo", |tx| {
+            tx.substituir(m, antigo)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    assert!(s.parametros_do_movel(m).unwrap().motor_defasado);
+    let passos = s.historico().passos_desfazer();
+    let antes = s.projeto().clone();
+
+    s.editar_movel(m, EdicaoDoMovel::Recalcular).unwrap();
+    assert!(!s.parametros_do_movel(m).unwrap().motor_defasado);
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(s.mensagem(), "Recalcular Balcão");
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert!(s.parametros_do_movel(m).unwrap().motor_defasado);
+}
+
+#[test]
+fn juntar_vao_com_uma_porta_em_cada_parte_nao_deixa_duas_frentes_no_mesmo_vao() {
+    let (mut s, m, c) = com_balcao();
+    // Tira o par de portas de partida e divide o vão em duas partes com uma porta em cada.
+    let no_par = s.parametros_do_movel(m).unwrap().frentes[0].no;
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: no_par })
+        .unwrap();
+    let raiz = s.parametros_do_movel(m).unwrap().vaos[0].no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: raiz,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    let vaos = s.parametros_do_movel(m).unwrap().vaos;
+    let dobradica = s.trazer_item_do_catalogo(&c, "DOB-35").unwrap();
+    for parte in [vaos[1].no, vaos[2].no] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AdicionarFrente {
+                cobre: vec![parte],
+                tipo: TipoFrente::Porta {
+                    lado: modelo::LadoPorta::Esquerda,
+                },
+                dobradica: Some(dobradica),
+                puxador: None,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+
+    let r = s
+        .editar_movel(m, EdicaoDoMovel::JuntarVao { no: raiz })
+        .unwrap();
+    // Ficou uma frente só sobre o vão inteiro, e o motor não reclama de frente repetida.
+    let frentes = s.parametros_do_movel(m).unwrap().frentes;
+    assert_eq!(frentes.len(), 1, "{frentes:?}");
+    assert_eq!(frentes[0].cobre, vec![raiz]);
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    s.projeto().validar().unwrap();
+
+    // Desfazer devolve as duas portas.
+    s.desfazer().unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+}

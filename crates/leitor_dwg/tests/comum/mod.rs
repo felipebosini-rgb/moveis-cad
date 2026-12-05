@@ -31,6 +31,10 @@ pub const VERSOES: &[(DxfVersion, &str, &str)] = &[
 /// binário rodam em paralelo (e alguns deixam threads soltas de propósito), e a trava de 1
 /// leitura por processo faria um teste esbarrar no outro. A trava é testada em `ocupado.rs`,
 /// um binário com um único teste.
+pub mod comparar;
+#[allow(dead_code)]
+pub mod rico;
+
 pub fn opcoes_padrao() -> Opcoes {
     Opcoes {
         leituras_simultaneas_maximas: usize::MAX,

@@ -1,0 +1,21 @@
+{
+  "$comment": "Dependências do axiordos-render no Windows. As versões ficam presas pelo builtin-baseline (commit do vcpkg). O openimageio e o tiff entram SEM os recursos opcionais (ffmpeg, opencv, libraw, jbig, lzma, webp, zstd...): só PNG, JPEG, TIFF e EXR.",
+  "name": "axiordos-render-deps",
+  "version": "0.1.0",
+  "builtin-baseline": "82a12286b87933ba253617ab98a0494671317cc3",
+  "dependencies": [
+    { "name": "openimageio", "default-features": false },
+    { "name": "tiff", "default-features": false, "features": ["jpeg", "zip"] },
+    "opencolorio",
+    "openexr",
+    "imath",
+    "embree",
+    "tbb",
+    "pugixml",
+    "nlohmann-json",
+    "boost-filesystem",
+    "boost-thread",
+    "boost-system",
+    "boost-regex"
+  ]
+}

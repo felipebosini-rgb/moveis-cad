@@ -6,6 +6,14 @@ rust-version.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# `exemplos`: a cozinha de teste do render Realista (cenas de exemplo, ~500 linhas). Só os testes e a
+# bancada usam; o app (e o editor) dependem do `vista3d` com `default-features = false` (ver o
+# `Cargo.toml` da raiz) e não levam esse código no binário. `cargo test -p vista3d` e o exemplo da
+# bancada ligam a feature sozinhos (padrão do próprio pacote).
+default = ["exemplos"]
+exemplos = []
+
 [dependencies]
 modelo.workspace = true
 importador.workspace = true
@@ -14,3 +22,15 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
+# Só a bancada (grava o PNG com `--salvar`) usa. Entra em [dependencies] quando o PR 2 (texturas do
+# catálogo) passar a decodificar PNG/JPEG na biblioteca.
+image.workspace = true
+
+[[example]]
+name = "bancada_realista"
+required-features = ["exemplos"]
+
+# O teste de GPU do Realista usa a cozinha de teste.
+[[test]]
+name = "realista_gpu"
+required-features = ["exemplos"]

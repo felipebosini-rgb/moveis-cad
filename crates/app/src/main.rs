@@ -9,10 +9,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod arquivo_ui;
+mod catalogo_ui;
 mod configuracao_disco;
 mod exportacao_ui;
 mod formato;
 mod importacao_ui;
+mod inserir_ui;
+mod movel_ui;
 mod projeto_aberto;
 
 use std::cell::{Cell, RefCell};
@@ -30,7 +33,10 @@ use editor::{
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
+use vista3d::{
+    FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
+    VarianteMaquete,
+};
 
 slint::include_modules!();
 
@@ -59,6 +65,9 @@ struct Estado {
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
     chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
+    /// Opções do modo Realista (hora do sol, norte do projeto): preferência de vista, não do
+    /// projeto. Qualidade de navegação; a imagem final fica para o PR 3.
+    realista: OpcoesRealista,
     /// Configuração do pacote `arquivo` (relógio, recuperação, limites).
     cfg: arquivo::Configuracao,
     /// O diálogo de arquivo aberto (travado, recuperação, salvar alterações, erros).
@@ -81,6 +90,12 @@ struct Estado {
     /// aberta: só as linhas que mudaram são atualizadas (trocar o modelo inteiro instancia de
     /// novo todas as linhas da árvore, que não é virtualizada).
     linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
+    /// O catálogo da empresa em uso e a tela dele.
+    catalogo: catalogo_ui::EstadoDoCatalogo,
+    /// O painel "Propriedades do móvel" da bandeja direita.
+    painel_movel: movel_ui::EstadoDoPainel,
+    /// O diálogo "Inserir móvel".
+    insercao: inserir_ui::EstadoDeInsercao,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -99,6 +114,7 @@ fn modo_da_tela(i: i32) -> ModoVista {
         6 => ModoVista::Maquete {
             variante: VarianteMaquete::Esboco,
         },
+        7 => ModoVista::Realista,
         _ => ModoVista::SombreadoComArestas,
     }
 }
@@ -110,6 +126,18 @@ fn indice_do_modo(m: ModoVista) -> i32 {
         ModoVista::RaioX => 2,
         ModoVista::SoArestas => 3,
         ModoVista::Maquete { variante } => 4 + variante as i32,
+        ModoVista::Realista => 7,
+    }
+}
+
+/// "15:30" a partir da hora local do sol (a direção manual não tem hora: "manual").
+fn hora_em_texto(o: &OpcoesRealista) -> String {
+    match o.sol.origem {
+        OrigemDoSol::Geografica(l) => {
+            let minutos = (l.hora_local.rem_euclid(24.0) * 60.0).round() as i32 % 1440;
+            format!("{:02}:{:02}", minutos / 60, minutos % 60)
+        }
+        OrigemDoSol::Manual { .. } => "manual".to_string(),
     }
 }
 
@@ -317,6 +345,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_selecao_legenda(legenda_da_selecao(s).into());
     app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
+    app.set_realista_hora(hora_em_texto(&e.realista).into());
+    app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -331,6 +361,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
         app.set_medida_texto("".into());
     }
     sincronizar_bandejas(app, e);
+    movel_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -795,6 +826,7 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
             selecionados,
             anotacoes: tela.anotacoes(),
             fundo: FUNDO_MAQUETE,
+            realista: None,
         },
         largura,
         altura,
@@ -934,6 +966,7 @@ fn main() {
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
+        realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
         faixa: aviso_inicial.unwrap_or_default(),
@@ -944,6 +977,11 @@ fn main() {
         versao_da_previa: 0,
         previa_suja: false,
         linhas_importacao: None,
+        catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
+            configuracao_disco::pasta_de_configuracao().as_deref(),
+        ),
+        painel_movel: movel_ui::EstadoDoPainel::default(),
+        insercao: inserir_ui::EstadoDeInsercao::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1006,6 +1044,9 @@ fn main() {
     }
 
     ligar_importacao(&app, &estado);
+    catalogo_ui::ligar(&ctx);
+    movel_ui::ligar(&ctx);
+    inserir_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -1147,6 +1188,17 @@ fn main() {
         e.projeto.sessao.definir_modo_vista(modo_da_tela(i));
         redesenhar(&app, e);
     });
+    ligar!(on_ajustar_hora, |app, e, delta| {
+        if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
+            l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
+        }
+        redesenhar(&app, e);
+    });
+    ligar!(on_ajustar_norte, |app, e, delta| {
+        e.realista.sol.norte_graus =
+            (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        redesenhar(&app, e);
+    });
     ligar!(on_escolher_aba, |app, e, i| {
         e.projeto.sessao.abas_mut().selecionar(if i == 0 {
             editor::Aba::Planta
@@ -1231,6 +1283,15 @@ fn main() {
         arquivo_ui::iniciar_recuperacoes(&app, &mut e);
     }
 
+    // Só em compilações de teste: `AXIORDOS_TESTE_JANELA=1440x2000` muda o tamanho da janela
+    // (para capturar a bandeja inteira sob Xvfb).
+    if cfg!(debug_assertions)
+        && let Some(t) = std::env::var("AXIORDOS_TESTE_JANELA").ok()
+        && let Some((l, a)) = t.split_once('x')
+        && let (Ok(l), Ok(a)) = (l.parse::<u32>(), a.parse::<u32>())
+    {
+        app.window().set_size(slint::PhysicalSize::new(l, a));
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
@@ -1277,6 +1338,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         render,
         versao_da_cena,
         sujo,
+        realista,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1303,6 +1365,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             selecionados: &selecionados,
             anotacoes: &anotacoes,
             fundo: FUNDO_MAQUETE,
+            realista: Some(realista),
         },
         largura,
         altura,

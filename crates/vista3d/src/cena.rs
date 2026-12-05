@@ -13,15 +13,49 @@
 //! Limitação consciente: a cor é simples (cor do material ou cor base do material importado);
 //! texturas não são aplicadas, e o sombreado é por face.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use importador::Cena as CenaImportada;
-use modelo::{Chapa, Id, Movel, ObjetoMalha, Projeto, Recurso, Transformacao};
+use modelo::{
+    Chapa, Id, ImpressaoDaParte, Movel, ObjetoMalha, ParteDaMalha, Projeto, Recurso, Transformacao,
+};
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
-/// Cenas importadas por recurso (o que o projeto não guarda).
-pub type CenasImportadas = BTreeMap<Id<Recurso>, CenaImportada>;
+/// Qual cena importada serve a um objeto de malha: o recurso e a unidade escolhida na
+/// importação ([`ObjetoMalha::mm_por_unidade`]). O mesmo arquivo importado duas vezes com
+/// unidades diferentes dá duas cenas (as medições e a separação de corpos dependem da
+/// unidade, e as partes ocultas apontam para os índices de cada leitura).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChaveCena {
+    /// O recurso (conteúdo do modelo) no projeto.
+    pub recurso: Id<Recurso>,
+    /// Bits do `f64` de `mm_por_unidade` (comparável e ordenável); `None` = a do arquivo.
+    unidade: Option<u64>,
+}
+
+impl ChaveCena {
+    /// A chave de um recurso lido com a unidade dada (`None` = a do arquivo).
+    pub fn nova(recurso: Id<Recurso>, mm_por_unidade: Option<f64>) -> Self {
+        ChaveCena {
+            recurso,
+            unidade: mm_por_unidade.map(f64::to_bits),
+        }
+    }
+
+    /// A chave da cena de um objeto de malha.
+    pub fn do_objeto(objeto: &ObjetoMalha) -> Self {
+        Self::nova(objeto.recurso, objeto.mm_por_unidade)
+    }
+
+    /// A unidade da chave (`None` = a do arquivo).
+    pub fn mm_por_unidade(&self) -> Option<f64> {
+        self.unidade.map(f64::from_bits)
+    }
+}
+
+/// Cenas importadas por recurso e unidade (o que o projeto não guarda).
+pub type CenasImportadas = BTreeMap<ChaveCena, CenaImportada>;
 
 /// De que objeto do projeto vem um objeto da cena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -271,10 +305,11 @@ impl CenaVista {
             );
         }
         for (id_malha, objeto) in projeto.malhas().iter() {
-            let Some(importada) = importadas.get(&objeto.recurso) else {
+            let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
-            let malha = malha_da_decoracao(importada, &objeto.posicao);
+            let partes = partes_ocultas_validas(importada, objeto);
+            let malha = malha_da_decoracao(importada, &objeto.posicao, &partes.validas);
             if malha.triangulos.is_empty() {
                 continue;
             }
@@ -336,36 +371,258 @@ fn matriz_de_unidade_e_eixo(importada: &CenaImportada) -> Mat4 {
     ]
 }
 
+/// A rotação (3x3, por linhas, determinante +1) que leva as direções do espaço do arquivo,
+/// em que o eixo "para cima" pode ser Y ou X, às do mundo (Z para cima). As medidas das
+/// candidatas a chapa do importador ficam em mm **no espaço do arquivo**, depois da matriz
+/// global do nó; esta rotação as leva ao mundo.
+pub fn rotacao_do_eixo_para_cima(importada: &CenaImportada) -> [[f64; 3]; 3] {
+    let m = matriz_de_unidade_e_eixo(importada);
+    let s = importada.mm_por_unidade;
+    // `m` é coluna-maior, com a unidade embutida: divide por ela para ficar só a rotação.
+    let c = |linha: usize, coluna: usize| m[coluna * 4 + linha] / s;
+    [
+        [c(0, 0), c(0, 1), c(0, 2)],
+        [c(1, 0), c(1, 1), c(1, 2)],
+        [c(2, 0), c(2, 1), c(2, 2)],
+    ]
+}
+
 /// Caixa do modelo importado, em mm com Z para cima, **sem** a posição do objeto (como ele
 /// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
 /// lado da obra. Vazia se o modelo não tem triângulos.
 pub fn caixa_da_decoracao(importada: &CenaImportada) -> Caixa3 {
-    malha_da_decoracao(importada, &Transformacao::identidade()).caixa()
+    malha_da_decoracao(importada, &Transformacao::identidade(), &[]).caixa()
 }
 
-fn malha_da_decoracao(importada: &CenaImportada, posicao: &Transformacao) -> MalhaMundo {
+/// Uma parte de um modelo importado (um nó com malha, ou um corpo solto dele) já em
+/// coordenadas do mundo, para a prévia da tela de importação.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParteImportada {
+    pub parte: ParteDaMalha,
+    pub malha: MalhaMundo,
+}
+
+/// As partes de um modelo importado, uma por nó com malha e, nos nós com dois ou mais
+/// corpos soltos, uma por corpo. Em coordenadas do mundo, com a posição do objeto
+/// identidade. Partes sem triângulo desenhável ficam de fora.
+pub fn partes_da_importada(importada: &CenaImportada) -> Vec<ParteImportada> {
     let eixo = matriz_de_unidade_e_eixo(importada);
-    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
-    for no in &importada.nos {
-        let Some(i) = no.malha else { continue };
-        let Some(malha) = importada.malhas.get(i) else {
+    let mut partes = Vec::new();
+    for (i, no) in importada.nos.iter().enumerate() {
+        let Some(m) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
         };
-        let m = crate::matematica::multiplicar(&eixo, &no.matriz_global);
-        for tri in &malha.triangulos {
-            let cor = tri
-                .material
-                .and_then(|i| importada.materiais.get(i))
-                .map(|m| {
-                    let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    [c(m.cor_base[0]), c(m.cor_base[1]), c(m.cor_base[2]), 255]
-                })
-                .unwrap_or(COR_PADRAO_MALHA);
-            let mut v = [[0.0; 3]; 3];
-            for (k, p) in tri.posicoes.iter().enumerate() {
-                v[k] = posicao.aplicar(transformar_ponto(&m, *p));
+        let matriz = crate::matematica::multiplicar(&eixo, &no.matriz_global);
+        let identidade = Transformacao::identidade();
+        if no.corpos.len() >= 2 {
+            for (c, corpo) in no.corpos.iter().enumerate() {
+                let sopa = corpo
+                    .triangulos
+                    .iter()
+                    .filter_map(|&t| m.triangulos.get(t))
+                    .map(|t| triangulo_em_mundo(importada, t, &matriz, &identidade));
+                let malha = MalhaMundo::de_sopa(sopa);
+                if !malha.triangulos.is_empty() {
+                    partes.push(ParteImportada {
+                        parte: ParteDaMalha {
+                            no: i,
+                            corpo: Some(c),
+                        },
+                        malha,
+                    });
+                }
             }
-            sopa.push((v, cor));
+        } else {
+            let sopa = m
+                .triangulos
+                .iter()
+                .map(|t| triangulo_em_mundo(importada, t, &matriz, &identidade));
+            let malha = MalhaMundo::de_sopa(sopa);
+            if !malha.triangulos.is_empty() {
+                partes.push(ParteImportada {
+                    parte: ParteDaMalha { no: i, corpo: None },
+                    malha,
+                });
+            }
+        }
+    }
+    partes
+}
+
+/// Um triângulo da malha importada levado ao mundo, com a cor do material.
+fn triangulo_em_mundo(
+    importada: &CenaImportada,
+    tri: &importador::candidatas::Triangulo,
+    matriz: &Mat4,
+    posicao: &Transformacao,
+) -> ([V3; 3], [u8; 4]) {
+    let cor = tri
+        .material
+        .and_then(|i| importada.materiais.get(i))
+        .map(|m| {
+            let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [c(m.cor_base[0]), c(m.cor_base[1]), c(m.cor_base[2]), 255]
+        })
+        .unwrap_or(COR_PADRAO_MALHA);
+    let mut v = [[0.0; 3]; 3];
+    for (k, p) in tri.posicoes.iter().enumerate() {
+        v[k] = posicao.aplicar(transformar_ponto(matriz, *p));
+    }
+    (v, cor)
+}
+
+/// As partes ocultas de uma decoração separadas pela impressão (ver [`ImpressaoDaParte`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartesOcultas {
+    /// As que se escondem: sem impressão (projeto antigo) ou com a impressão igual à da
+    /// leitura de hoje.
+    pub validas: Vec<ParteDaMalha>,
+    /// As que **não** se escondem: a impressão gravada na importação não bate com o que o
+    /// importador produz hoje (o algoritmo ou os parâmetros mudaram, e o índice pode apontar
+    /// para outra peça). Melhor mostrar a decoração duplicada sobre a chapa do que sumir com
+    /// outra peça.
+    pub que_nao_conferem: Vec<ParteDaMalha>,
+}
+
+/// Separa as `partes_ocultas` do objeto pelas impressões gravadas, contra a cena lida hoje.
+pub fn partes_ocultas_validas(importada: &CenaImportada, objeto: &ObjetoMalha) -> PartesOcultas {
+    let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = objeto
+        .impressoes_das_partes
+        .iter()
+        .map(|i| (i.parte, i))
+        .collect();
+    let mut partes = PartesOcultas::default();
+    for p in &objeto.partes_ocultas {
+        match impressoes.get(p) {
+            Some(i) if !impressao_confere(importada, i) => partes.que_nao_conferem.push(*p),
+            _ => partes.validas.push(*p),
+        }
+    }
+    partes
+}
+
+/// A impressão de uma parte na leitura de hoje (para gravar na importação): quantos triângulos
+/// tem e a caixa dela no mundo, em décimos de milímetro. `None` se a parte não existe.
+pub fn impressao_da_parte(
+    importada: &CenaImportada,
+    parte: ParteDaMalha,
+) -> Option<ImpressaoDaParte> {
+    let no = importada.nos.get(parte.no)?;
+    let malha = no.malha.and_then(|m| importada.malhas.get(m))?;
+    let matriz =
+        crate::matematica::multiplicar(&matriz_de_unidade_e_eixo(importada), &no.matriz_global);
+    let mut caixa = Caixa3::VAZIA;
+    let mut incluir = |t: &importador::candidatas::Triangulo| {
+        for p in t.posicoes {
+            caixa.incluir(transformar_ponto(&matriz, p));
+        }
+    };
+    let triangulos = match parte.corpo {
+        Some(c) => {
+            let corpo = no.corpos.get(c)?;
+            corpo
+                .triangulos
+                .iter()
+                .filter_map(|&t| malha.triangulos.get(t))
+                .for_each(&mut incluir);
+            corpo.triangulos.len()
+        }
+        None => {
+            malha.triangulos.iter().for_each(&mut incluir);
+            malha.triangulos.len()
+        }
+    };
+    let decimos = |v: f64| (v * 10.0).round() as i64;
+    let (min, max) = (caixa.min, caixa.max);
+    let caixa = (triangulos > 0 && min.iter().chain(&max).all(|v| v.is_finite())).then(|| {
+        [
+            decimos(min[0]),
+            decimos(min[1]),
+            decimos(min[2]),
+            decimos(max[0]),
+            decimos(max[1]),
+            decimos(max[2]),
+        ]
+    });
+    Some(ImpressaoDaParte {
+        parte,
+        triangulos: u32::try_from(triangulos).unwrap_or(u32::MAX),
+        caixa,
+    })
+}
+
+/// A impressão gravada bate com a da leitura de hoje: o mesmo número de triângulos e a caixa
+/// no mesmo lugar (com folga de um décimo de milímetro, para o arredondamento).
+pub fn impressao_confere(importada: &CenaImportada, gravada: &ImpressaoDaParte) -> bool {
+    let Some(atual) = impressao_da_parte(importada, gravada.parte) else {
+        return false;
+    };
+    if atual.triangulos != gravada.triangulos {
+        return false;
+    }
+    match (gravada.caixa, atual.caixa) {
+        (Some(a), Some(b)) => a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1),
+        (None, None) | (None, Some(_)) => true,
+        (Some(_), None) => false,
+    }
+}
+
+/// As partes ocultas indexadas: um nó oculto inteiro, e os corpos ocultos de cada nó. Montadas
+/// uma vez por malha, para o custo ser nós + ocultas (e não nós × ocultas).
+struct Ocultas {
+    nos: HashSet<usize>,
+    corpos: HashMap<usize, HashSet<usize>>,
+}
+
+impl Ocultas {
+    fn de(partes: &[ParteDaMalha]) -> Self {
+        let mut nos = HashSet::new();
+        let mut corpos: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for p in partes {
+            match p.corpo {
+                None => {
+                    nos.insert(p.no);
+                }
+                Some(c) => {
+                    corpos.entry(p.no).or_default().insert(c);
+                }
+            }
+        }
+        Ocultas { nos, corpos }
+    }
+}
+
+/// A malha da decoração em coordenadas do mundo, sem as `ocultas`: um nó oculto (`corpo:
+/// None`) some inteiro; um corpo oculto tira só os triângulos dele.
+fn malha_da_decoracao(
+    importada: &CenaImportada,
+    posicao: &Transformacao,
+    ocultas: &[ParteDaMalha],
+) -> MalhaMundo {
+    let eixo = matriz_de_unidade_e_eixo(importada);
+    let ocultas = Ocultas::de(ocultas);
+    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    for (i, no) in importada.nos.iter().enumerate() {
+        let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
+            continue;
+        };
+        if ocultas.nos.contains(&i) {
+            continue;
+        }
+        let triangulos_ocultos: HashSet<usize> = ocultas
+            .corpos
+            .get(&i)
+            .into_iter()
+            .flatten()
+            .filter_map(|&c| no.corpos.get(c))
+            .flat_map(|c| c.triangulos.iter().copied())
+            .collect();
+        let m = crate::matematica::multiplicar(&eixo, &no.matriz_global);
+        for (t, tri) in malha.triangulos.iter().enumerate() {
+            if triangulos_ocultos.contains(&t) {
+                continue;
+            }
+            sopa.push(triangulo_em_mundo(importada, tri, &m, posicao));
         }
     }
     MalhaMundo::de_sopa(sopa)
@@ -451,6 +708,295 @@ mod testes {
         assert!(cena.objeto(1).is_some());
         assert!(cena.objeto(2).is_none());
         assert_eq!(cena.id_de(r), Some(1));
+    }
+
+    /// Duas caixas soltas (2 corpos) num OBJ só, em centímetros: uma de 10 × 10 × 2 cm em x 0 a
+    /// 10 e outra de 10 × 10 × 2 cm em x 20 a 30.
+    const DOIS_CORPOS_OBJ: &str = "o par\n\
+v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nv 0 0 2\nv 10 0 2\nv 10 10 2\nv 0 10 2\n\
+v 20 0 0\nv 30 0 0\nv 30 10 0\nv 20 10 0\nv 20 0 2\nv 30 0 2\nv 30 10 2\nv 20 10 2\n\
+f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n\
+f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\nf 12 16 15\nf 9 13 16\nf 9 16 12\nf 10 11 15\nf 10 15 14\n";
+
+    fn cena_de_dois_corpos(mm_por_unidade: f64) -> CenaImportada {
+        use importador::recursos::SemRecursos;
+        use importador::{Formato, Opcoes, ler_bytes};
+        let opcoes = Opcoes {
+            mm_por_unidade_padrao: mm_por_unidade,
+            ..Opcoes::default()
+        };
+        ler_bytes(
+            Formato::Obj,
+            DOIS_CORPOS_OBJ.as_bytes(),
+            &SemRecursos,
+            &opcoes,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn partes_ocultas_tiram_so_o_corpo_ou_o_no() {
+        let cena = cena_de_dois_corpos(10.0);
+        assert_eq!(cena.nos.len(), 1);
+        assert_eq!(cena.nos[0].corpos.len(), 2);
+        let id = Transformacao::identidade();
+        let inteira = malha_da_decoracao(&cena, &id, &[]);
+        assert_eq!(inteira.triangulos.len(), 24);
+        // OBJ é Y para cima: o y do arquivo vira z, e o z do arquivo vira -y.
+        assert_eq!(inteira.caixa().max, [300.0, 0.0, 100.0]);
+
+        let sem_o_primeiro = malha_da_decoracao(
+            &cena,
+            &id,
+            &[ParteDaMalha {
+                no: 0,
+                corpo: Some(0),
+            }],
+        );
+        assert_eq!(sem_o_primeiro.triangulos.len(), 12);
+        // A caixa (e portanto a seleção e a fita) só enxerga o corpo que sobrou.
+        assert_eq!(sem_o_primeiro.caixa().min, [200.0, -20.0, 0.0]);
+
+        let sem_o_no = malha_da_decoracao(&cena, &id, &[ParteDaMalha { no: 0, corpo: None }]);
+        assert!(sem_o_no.triangulos.is_empty());
+
+        // Índices que não existem não escondem nada.
+        let sem_efeito = malha_da_decoracao(
+            &cena,
+            &id,
+            &[
+                ParteDaMalha { no: 9, corpo: None },
+                ParteDaMalha {
+                    no: 0,
+                    corpo: Some(7),
+                },
+            ],
+        );
+        assert_eq!(sem_efeito.triangulos.len(), 24);
+    }
+
+    #[test]
+    fn montar_usa_a_cena_da_unidade_do_objeto_e_as_partes_ocultas() {
+        use modelo::{Ambiente, Recurso};
+        let mut projeto = Projeto::novo("p");
+        let (malha, recurso) = projeto
+            .transacao("malha", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "par.obj".into(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let malha = tx.inserir(ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "par".into(),
+                    posicao: Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![ParteDaMalha {
+                        no: 0,
+                        corpo: Some(1),
+                    }],
+                    mm_por_unidade: Some(25.4),
+                    impressoes_das_partes: vec![],
+                });
+                Ok((malha, recurso))
+            })
+            .unwrap()
+            .0;
+        let mut cenas = CenasImportadas::new();
+        // Só existe a cena de outra unidade: o objeto não a usa.
+        cenas.insert(ChaveCena::nova(recurso, None), cena_de_dois_corpos(10.0));
+        assert!(CenaVista::montar(&projeto, &cenas).objetos.is_empty());
+        cenas.insert(
+            ChaveCena::nova(recurso, Some(25.4)),
+            cena_de_dois_corpos(25.4),
+        );
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert_eq!(cena.objetos.len(), 1);
+        assert_eq!(
+            cena.objetos[0].referencia,
+            ReferenciaObjeto::Decoracao { malha }
+        );
+        // Polegadas: o corpo 0 tem 10 pol = 254 mm; o corpo 1 está oculto.
+        assert_eq!(cena.objetos[0].malha.triangulos.len(), 12);
+        assert!((cena.objetos[0].caixa.max[0] - 254.0).abs() < 1e-9);
+    }
+
+    /// Monta um projeto com um objeto de malha que esconde o corpo 1 da cena de dois corpos (em
+    /// cm), com as impressões dadas, e devolve quantos triângulos a decoração mostra.
+    fn triangulos_mostrados(impressoes: Vec<ImpressaoDaParte>) -> usize {
+        use modelo::{Ambiente, Recurso};
+        let mut projeto = Projeto::novo("p");
+        let recurso = projeto
+            .transacao("malha", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "par.obj".into(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                tx.inserir(ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "par".into(),
+                    posicao: Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![ParteDaMalha {
+                        no: 0,
+                        corpo: Some(1),
+                    }],
+                    mm_por_unidade: Some(10.0),
+                    impressoes_das_partes: impressoes,
+                });
+                Ok(recurso)
+            })
+            .unwrap()
+            .0;
+        let mut cenas = CenasImportadas::new();
+        cenas.insert(
+            ChaveCena::nova(recurso, Some(10.0)),
+            cena_de_dois_corpos(10.0),
+        );
+        CenaVista::montar(&projeto, &cenas).objetos[0]
+            .malha
+            .triangulos
+            .len()
+    }
+
+    /// R3: a impressão da parte (triângulos e caixa) dá a prova de que o índice gravado ainda
+    /// aponta para a mesma peça. Se não bate, a parte NÃO se esconde (melhor mostrar duplicado
+    /// do que sumir com outra peça).
+    #[test]
+    fn parte_oculta_com_impressao_que_nao_bate_fica_a_mostra() {
+        let cena = cena_de_dois_corpos(10.0);
+        let parte = ParteDaMalha {
+            no: 0,
+            corpo: Some(1),
+        };
+        let boa = impressao_da_parte(&cena, parte).unwrap();
+        assert_eq!(boa.triangulos, 12);
+        // O corpo 1 vai de x = 200 a 300 mm (y do arquivo para cima: z de 0 a 100).
+        assert_eq!(
+            boa.caixa,
+            Some([2000, -200, 0, 3000, 0, 1000]),
+            "décimos de mm: x 200 a 300, y -20 a 0, z 0 a 100"
+        );
+        assert!(impressao_confere(&cena, &boa));
+        // Sem impressão (projeto antigo): esconde como sempre.
+        assert_eq!(triangulos_mostrados(vec![]), 12);
+        // Com a impressão certa: esconde.
+        assert_eq!(triangulos_mostrados(vec![boa.clone()]), 12);
+        // Número de triângulos diferente: o índice pode apontar para outra peça.
+        let outra_contagem = ImpressaoDaParte {
+            triangulos: 11,
+            ..boa.clone()
+        };
+        assert!(!impressao_confere(&cena, &outra_contagem));
+        assert_eq!(triangulos_mostrados(vec![outra_contagem]), 24);
+        // Mesma contagem, caixa em outro lugar (2 mm): também não bate.
+        let caixa_deslocada = ImpressaoDaParte {
+            caixa: boa.caixa.map(|c| c.map(|v| v + 20)),
+            ..boa.clone()
+        };
+        assert_eq!(triangulos_mostrados(vec![caixa_deslocada]), 24);
+        // Folga de um décimo de mm, para o arredondamento.
+        let arredondada = ImpressaoDaParte {
+            caixa: boa.caixa.map(|c| c.map(|v| v + 1)),
+            ..boa.clone()
+        };
+        assert_eq!(triangulos_mostrados(vec![arredondada]), 12);
+        // Impressão de uma parte que nem existe mais.
+        let parte_sumida = ImpressaoDaParte {
+            parte: ParteDaMalha {
+                no: 0,
+                corpo: Some(9),
+            },
+            ..boa
+        };
+        assert!(!impressao_confere(&cena, &parte_sumida));
+    }
+
+    #[test]
+    fn partes_ocultas_validas_separa_as_que_conferem() {
+        let cena = cena_de_dois_corpos(10.0);
+        let corpo = |c| ParteDaMalha {
+            no: 0,
+            corpo: Some(c),
+        };
+        let objeto = |impressoes: Vec<ImpressaoDaParte>| ObjetoMalha {
+            ambiente: Id::novo(),
+            recurso: Id::novo(),
+            nome: "x".into(),
+            posicao: Transformacao::identidade(),
+            dicas: None,
+            etiquetas: vec![],
+            partes_ocultas: vec![corpo(0), corpo(1)],
+            mm_por_unidade: Some(10.0),
+            impressoes_das_partes: impressoes,
+        };
+        let boa0 = impressao_da_parte(&cena, corpo(0)).unwrap();
+        let adulterada1 = ImpressaoDaParte {
+            triangulos: 99,
+            ..impressao_da_parte(&cena, corpo(1)).unwrap()
+        };
+        let p = partes_ocultas_validas(&cena, &objeto(vec![boa0, adulterada1]));
+        assert_eq!(p.validas, vec![corpo(0)]);
+        assert_eq!(p.que_nao_conferem, vec![corpo(1)]);
+        // Sem impressões: nenhuma é suspeita.
+        let p = partes_ocultas_validas(&cena, &objeto(vec![]));
+        assert_eq!(p.validas.len(), 2);
+        assert!(p.que_nao_conferem.is_empty());
+    }
+
+    #[test]
+    fn chave_de_cena_distingue_unidades() {
+        let r = Id::<Recurso>::novo();
+        assert_eq!(ChaveCena::nova(r, None), ChaveCena::nova(r, None));
+        assert_ne!(ChaveCena::nova(r, None), ChaveCena::nova(r, Some(10.0)));
+        assert_ne!(
+            ChaveCena::nova(r, Some(10.0)),
+            ChaveCena::nova(r, Some(25.4))
+        );
+        assert_eq!(ChaveCena::nova(r, Some(25.4)).mm_por_unidade(), Some(25.4));
+    }
+
+    #[test]
+    fn partes_da_importada_separa_os_corpos_e_a_rotacao_do_eixo_tem_determinante_um() {
+        let cena = cena_de_dois_corpos(10.0);
+        let partes = partes_da_importada(&cena);
+        assert_eq!(partes.len(), 2);
+        assert_eq!(
+            partes[1].parte,
+            ParteDaMalha {
+                no: 0,
+                corpo: Some(1)
+            }
+        );
+        assert_eq!(partes[1].malha.caixa().min, [200.0, -20.0, 0.0]);
+        // OBJ é Y para cima: a rotação leva (x, y, z) a (x, -z, y).
+        let r = rotacao_do_eixo_para_cima(&cena);
+        let t = Transformacao {
+            translacao: [0.0; 3],
+            rotacao: r,
+        };
+        assert!(t.e_rotacao());
+        assert_eq!(t.aplicar_vetor([0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(t.aplicar_vetor([0.0, 0.0, 1.0]), [0.0, -1.0, 0.0]);
     }
 
     #[test]

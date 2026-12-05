@@ -65,6 +65,7 @@ fn tipos_do_projeto() {
     ida_e_volta(&nicho());
     ida_e_volta(&dobradica_aplicada());
     ida_e_volta(&objeto_malha());
+    ida_e_volta(&objeto_malha_importado());
     ida_e_volta(&cena());
     ida_e_volta(&etiqueta());
     ida_e_volta(&aviso());
@@ -589,4 +590,58 @@ proptest! {
         prop_assert_eq!(&lido, &p);
         prop_assert_eq!(serde_json::to_string(&lido).unwrap(), texto);
     }
+}
+
+/// O objeto de malha com as partes ocultas e a unidade escolhida na importação.
+fn objeto_malha_importado() -> ObjetoMalha {
+    let mut m = objeto_malha();
+    m.partes_ocultas = vec![
+        ParteDaMalha { no: 3, corpo: None },
+        ParteDaMalha {
+            no: 5,
+            corpo: Some(2),
+        },
+    ];
+    m.mm_por_unidade = Some(25.4);
+    m.impressoes_das_partes = vec![
+        ImpressaoDaParte {
+            parte: ParteDaMalha { no: 3, corpo: None },
+            triangulos: 12,
+            caixa: Some([0, 0, 0, 6000, 4000, 180]),
+        },
+        ImpressaoDaParte {
+            parte: ParteDaMalha {
+                no: 5,
+                corpo: Some(2),
+            },
+            triangulos: 36,
+            caixa: None,
+        },
+    ];
+    m
+}
+
+#[test]
+fn partes_ocultas_e_unidade_do_objeto_de_malha() {
+    let m = objeto_malha_importado();
+    let json = serde_json::to_value(&m).unwrap();
+    assert_eq!(json["mm_por_unidade"], 25.4);
+    assert_eq!(json["partes_ocultas"][1]["corpo"], 2);
+    assert!(json["partes_ocultas"][0]["corpo"].is_null());
+    assert_eq!(json["impressoes_das_partes"][0]["triangulos"], 12);
+    assert_eq!(json["impressoes_das_partes"][0]["caixa"][3], 6000);
+    assert!(json["impressoes_das_partes"][1].get("caixa").is_none());
+    let volta: ObjetoMalha = serde_json::from_value(json).unwrap();
+    assert_eq!(volta, m);
+
+    // Sem partes ocultas nem unidade, o JSON fica como era antes dos campos existirem, e um
+    // JSON sem eles abre com os valores vazios.
+    let simples = serde_json::to_value(objeto_malha()).unwrap();
+    assert!(simples.get("partes_ocultas").is_none());
+    assert!(simples.get("mm_por_unidade").is_none());
+    assert!(simples.get("impressoes_das_partes").is_none());
+    let lido: ObjetoMalha = serde_json::from_value(simples).unwrap();
+    assert!(lido.partes_ocultas.is_empty());
+    assert_eq!(lido.mm_por_unidade, None);
+    assert!(lido.impressoes_das_partes.is_empty());
 }

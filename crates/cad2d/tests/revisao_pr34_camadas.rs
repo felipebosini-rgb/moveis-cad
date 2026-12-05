@@ -4,7 +4,7 @@
 mod comum;
 
 use cad2d::documento::{Camada, Documento2D};
-use cad2d::edicao::{congelar_camada, definir_camada_atual};
+use cad2d::edicao::{Recusa, congelar_camada, definir_camada_atual, renomear_camada};
 use cad2d::ler_dxf;
 
 fn grava_e_abre(d: &Documento2D) -> (String, Documento2D) {
@@ -93,4 +93,27 @@ fn leitura_do_clayer() {
         "o nome da tabela"
     );
     assert_eq!(atual("NAO_EXISTE"), None);
+}
+/// M4 (a sonda `s5d`): renomear para `Defpoints` (em qualquer caixa) é recusado, e a camada que
+/// seria "reservada" não nasce; renomear a camada do programa continua recusado.
+#[test]
+fn nao_se_renomeia_para_defpoints() {
+    for nome in ["Defpoints", "defpoints", "DEFPOINTS"] {
+        let mut d = Documento2D::novo();
+        d.camadas.push(Camada::nova("MINHA"));
+        let original = d.clone();
+        let r = renomear_camada(&mut d, "MINHA", nome);
+        assert!(!r.mudou, "{nome}: {}", r.mensagem());
+        assert_eq!(r.recusa, Some(Recusa::CamadaReservada), "{nome}");
+        assert_eq!(d, original);
+    }
+    // Trocar só a caixa da própria Defpoints continua recusado (a camada é do programa).
+    let mut d = Documento2D::novo();
+    d.camadas.push(Camada::nova("Defpoints"));
+    let r = renomear_camada(&mut d, "Defpoints", "OUTRA");
+    assert_eq!(r.recusa, Some(Recusa::CamadaReservada));
+    // Outro nome continua valendo.
+    let mut d = Documento2D::novo();
+    d.camadas.push(Camada::nova("MINHA"));
+    assert!(renomear_camada(&mut d, "MINHA", "OUTRA").mudou);
 }

@@ -121,7 +121,8 @@ pub enum Recusa {
     JanelasNaoSeApagam,
     /// A camada `0` não se apaga nem se renomeia.
     CamadaZero,
-    /// A camada `Defpoints` é do programa (as cotas a recriam): não se apaga nem se renomeia.
+    /// A camada `Defpoints` é do programa (as cotas a recriam): não se apaga nem se renomeia, e
+    /// o nome `Defpoints` não serve para outra camada.
     CamadaReservada,
     /// A camada não existe.
     CamadaInexistente { nome: String },
@@ -203,7 +204,7 @@ impl fmt::Display for Recusa {
             Recusa::CamadaZero => f.write_str("A camada 0 não pode ser apagada nem renomeada."),
             Recusa::CamadaReservada => f.write_str(
                 "A camada Defpoints é do programa (as cotas a recriam): não pode ser apagada \
-                 nem renomeada.",
+                 nem renomeada, e o nome Defpoints não serve para outra camada.",
             ),
             Recusa::CamadaInexistente { nome } => write!(f, "A camada {nome} não existe."),
             Recusa::CamadaAtual { nome } => write!(

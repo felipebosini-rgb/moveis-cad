@@ -105,8 +105,8 @@ pub fn apagar_camada(documento: &mut Documento2D, nome: &str) -> ResultadoEdicao
     r
 }
 
-/// Renomeia a camada e tudo o que a cita pelo nome (ver o módulo). Recusa: a `0`, a `Defpoints`, a
-/// que não existe, nome vazio ou com caractere que o DXF não aceita (`< > / \ " : ; ? * | = ` e
+/// Renomeia a camada e tudo o que a cita pelo nome (ver o módulo). Recusa: a `0`, a `Defpoints` (e
+/// o nome `Defpoints` para outra camada), a que não existe, nome vazio ou com caractere que o DXF não aceita (`< > / \ " : ; ? * | = ` e
 /// controle) e nome de outra camada (sem diferença de maiúsculas). Trocar só as maiúsculas da
 /// própria camada vale.
 pub fn renomear_camada(documento: &mut Documento2D, nome: &str, novo: &str) -> ResultadoEdicao {
@@ -129,6 +129,11 @@ pub fn renomear_camada(documento: &mut Documento2D, nome: &str, novo: &str) -> R
     let novo = novo.trim();
     if novo.is_empty() || tem_caractere_proibido(novo) {
         return ResultadoEdicao::recusado(Recusa::NomeDeCamadaInvalido);
+    }
+    // `Defpoints` também não é nome novo: a camada do usuário viraria a do programa (as cotas a
+    // redesenham sem imprimir) e não se poderia mais renomeá-la de volta (M4 da revisão do PR 34).
+    if mesmo_nome(novo, CAMADA_DE_COTAS) {
+        return ResultadoEdicao::recusado(Recusa::CamadaReservada);
     }
     let outra_com_o_nome = documento
         .camadas

@@ -13,7 +13,7 @@
 //! | `-profundidade.png` | cinza 16 bits | distância ao plano da câmera em **mm** (1 mm por degrau); 0 = sem geometria; satura em 65534 |
 //! | `-normais.png` | RGB 8 bits | normal geométrica no espaço da câmera, `(n + 1) / 2 · 255`; fundo `(128, 128, 255)` |
 //! | `-ids.png` | RGB 8 bits | id do objeto em 24 bits: `R + 256 G + 65536 B`; 0 = vazio |
-//! | `-grupos.png` | cinza 8 bits | índice do grupo vezes o passo (20), como o `ids` do protótipo; 0 = vazio |
+//! | `-grupos.png` | cinza 8 bits (16 bits com mais de 255 grupos) | índice do grupo vezes o passo (20), como o `ids` do protótipo (`conferir.py`/`analisar.py`); 0 = vazio |
 //! | `-mascara.png` | cinza 8 bits | 255 = travado, 128 = livre, 0 = vazio (as cores do protótipo) |
 //! | `-contornos.png` | cinza 8 bits | 255 onde o objeto ou o material muda para um vizinho; 0 no resto |
 //! | `-medidas.json` | JSON | câmera, objetos, grupos e medidas (ver [`super::medidas`]) |
@@ -46,6 +46,13 @@ pub const PASSO_DO_GRUPO: u32 = 20;
 /// Quantos grupos (fora o vazio) cabem em `-grupos.png` com o passo [`PASSO_DO_GRUPO`]
 /// (`255 / 20 = 12`); com mais grupos o passo diminui ([`passo_dos_grupos`]).
 pub const GRUPOS_COM_PASSO_PADRAO: usize = 12;
+
+/// O maior número de grupos que `-grupos.png` guarda em **8 bits** (cinza 1 a 255, o 0 é o vazio).
+/// Com mais grupos o arquivo passa a ser **cinza de 16 bits** com o próprio índice do grupo
+/// (passo 1, até 65 535 grupos; o que passar disso satura em 65 535).
+pub const MAXIMO_DE_GRUPOS_EM_8_BITS: usize = 255;
+/// O maior cinza de `-grupos.png` em 16 bits.
+pub const CINZA_MAXIMO_DOS_GRUPOS_16_BITS: u32 = 65_535;
 
 /// Classe de um objeto para a IA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,13 +234,20 @@ pub fn decodificar_id(c: [u8; 3]) -> u32 {
 }
 
 /// O passo do cinza dos grupos para `n_grupos` grupos (fora o vazio): 20 até 12 grupos, depois
-/// `255 / n` (no mínimo 1).
+/// `255 / n` até 255 grupos (o passo chega a 1) e, com mais de 255, o passo 1 num PNG de 16 bits
+/// ([`grupos_em_16_bits`]).
 pub fn passo_dos_grupos(n_grupos: usize) -> u32 {
     if n_grupos <= GRUPOS_COM_PASSO_PADRAO {
         PASSO_DO_GRUPO
     } else {
         (255 / n_grupos as u32).max(1)
     }
+}
+
+/// `-grupos.png` precisa de 16 bits (mais de [`MAXIMO_DE_GRUPOS_EM_8_BITS`] grupos): em 8 bits o
+/// cinza saturaria em 255 e dois grupos ficariam com a mesma cor.
+pub fn grupos_em_16_bits(n_grupos: usize) -> bool {
+    n_grupos > MAXIMO_DE_GRUPOS_EM_8_BITS
 }
 
 /// As classes por id (índice = id; o 0 é o vazio) na ordem da cena.
@@ -266,8 +280,19 @@ pub fn mascara(ids: &[u32], classes: &[Option<ClasseIa>]) -> Vec<u8> {
 }
 
 /// A imagem de grupos: o cinza `índice · passo` de cada pixel (`grupo_do_id[id]` = índice do grupo,
-/// a partir de 1; 0 = vazio).
-pub fn imagem_de_grupos(ids: &[u32], grupo_do_id: &[u32], passo: u32) -> Vec<u8> {
+/// a partir de 1; 0 = vazio), em 8 bits (satura em 255) ou, com `em_16_bits`, em 16 bits (satura
+/// em 65 535). Os valores cabem em `u8` quando `em_16_bits` é falso.
+pub fn imagem_de_grupos(
+    ids: &[u32],
+    grupo_do_id: &[u32],
+    passo: u32,
+    em_16_bits: bool,
+) -> Vec<u16> {
+    let maximo = if em_16_bits {
+        CINZA_MAXIMO_DOS_GRUPOS_16_BITS
+    } else {
+        255
+    };
     ids.iter()
         .map(|&id| {
             let g = if id == 0 {
@@ -275,7 +300,7 @@ pub fn imagem_de_grupos(ids: &[u32], grupo_do_id: &[u32], passo: u32) -> Vec<u8>
             } else {
                 grupo_do_id.get(id as usize).copied().unwrap_or(0)
             };
-            (g * passo).min(255) as u8
+            (g.saturating_mul(passo)).min(maximo) as u16
         })
         .collect()
 }
@@ -482,15 +507,34 @@ mod testes {
     fn os_grupos_seguem_o_passo_de_20_do_prototipo() {
         let grupo_do_id = vec![0, 1, 1, 12];
         assert_eq!(
-            imagem_de_grupos(&[0, 1, 2, 3, 9], &grupo_do_id, 20),
+            imagem_de_grupos(&[0, 1, 2, 3, 9], &grupo_do_id, 20, false),
             [0, 20, 20, 240, 0]
         );
         assert_eq!(passo_dos_grupos(12), 20);
         assert_eq!(passo_dos_grupos(13), 19);
         assert_eq!(passo_dos_grupos(100), 2);
+        assert_eq!(passo_dos_grupos(255), 1);
         assert_eq!(passo_dos_grupos(1000), 1);
-        // Com o passo reduzido o último grupo ainda cabe em 255.
-        assert!(13 * passo_dos_grupos(13) <= 255);
+        // Com o passo reduzido o último grupo ainda cabe em 255, até o grupo 255.
+        for n in 13..=255usize {
+            assert!(n as u32 * passo_dos_grupos(n) <= 255, "{n} grupos");
+        }
+        assert!(!grupos_em_16_bits(255));
+        assert!(grupos_em_16_bits(256));
+    }
+
+    /// Mais de 255 grupos: em 8 bits o 256 e o 300 saturariam em 255 (a mesma cor); em 16 bits cada
+    /// grupo tem o próprio índice.
+    #[test]
+    fn com_mais_de_255_grupos_o_cinza_vai_para_16_bits_sem_colidir() {
+        let grupo_do_id: Vec<u32> = (0..=400).collect(); // o id n é do grupo n
+        let ids = [0, 1, 255, 256, 300, 400];
+        let oito = imagem_de_grupos(&ids, &grupo_do_id, 1, false);
+        assert_eq!(oito, [0, 1, 255, 255, 255, 255], "satura em 8 bits");
+        let dezesseis = imagem_de_grupos(&ids, &grupo_do_id, 1, true);
+        assert_eq!(dezesseis, [0, 1, 255, 256, 300, 400]);
+        // Ainda satura (no máximo de 16 bits) em vez de dar a volta.
+        assert_eq!(imagem_de_grupos(&[1], &[0, 70_000], 1, true), [65_535]);
     }
 
     #[test]

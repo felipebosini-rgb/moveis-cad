@@ -804,7 +804,7 @@ fn passes_da_cozinha_conferem_com_as_imagens_do_prototipo() {
             } else {
                 Some(GRUPOS_DO_PROTOTIPO[g_proto - 1])
             };
-            let nome_nosso = nomes_nossos.get(&p.grupos[i]).map(String::as_str);
+            let nome_nosso = nomes_nossos.get(&(p.grupos[i] as u8)).map(String::as_str);
             grupo_igual += u64::from(nome_proto == nome_nosso);
             let a = proto(&albedo, x, y);
             for (k, &canal) in a.iter().enumerate() {
@@ -1395,4 +1395,108 @@ fn a_exportacao_solta_os_alvos_de_tela_e_dos_passes() {
     assert!(realista.total() > 0);
     let segunda = exportar(&mut r, &camera_da_cozinha(), &p);
     assert_eq!(primeira, segunda);
+}
+
+/// Mais de 255 grupos: `-grupos.png` passa a 16 bits e cada grupo tem o próprio cinza (em 8 bits o
+/// cinza saturaria em 255 e dois grupos ficariam iguais). Até 255 continua em 8 bits.
+#[test]
+fn mais_de_255_grupos_vao_para_um_png_de_16_bits_sem_colisao() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let cena_com = |n: usize| {
+        let mut cena = CenaVista::vazia();
+        // Uma parede de caixas de 100 mm, 20 por fileira, cada uma um objeto (um grupo).
+        for k in 0..n {
+            let (col, fil) = ((k % 20) as f64, (k / 20) as f64);
+            let m = MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(col * 150.0, 0.0, fil * 150.0),
+                100.0,
+                100.0,
+                100.0,
+                [90, 90, 200, 255],
+            );
+            cena.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                format!("Caixa {k}"),
+                m,
+            );
+        }
+        cena
+    };
+    let camera = CameraVista {
+        olho: [1500.0, -4200.0, 1100.0],
+        alvo: [1500.0, 0.0, 1100.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Ortogonal { altura: 2400.0 },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    for (n, em_16_bits) in [(255usize, false), (300, true)] {
+        r.definir_cena(Arc::new(cena_com(n)), camera.alvo);
+        let p = PedidoExportacao::nova(960, 540, &opcoes).com_passes();
+        let e = exportar(&mut r, &camera, &p);
+        let passes = e.passes.as_ref().unwrap();
+        assert_eq!(passes.grupos_em_16_bits, em_16_bits, "{n} grupos");
+        // Cada id visível tem um cinza só e dois ids têm cinzas diferentes.
+        let mut cinza_do_id = std::collections::BTreeMap::new();
+        for (&id, &g) in passes.ids.iter().zip(&passes.grupos) {
+            if id != 0 {
+                assert_eq!(*cinza_do_id.entry(id).or_insert(g), g);
+            }
+        }
+        let distintos: std::collections::BTreeSet<_> = cinza_do_id.values().collect();
+        assert_eq!(
+            distintos.len(),
+            cinza_do_id.len(),
+            "cinzas repetidos com {n} grupos"
+        );
+        assert!(
+            cinza_do_id.len() > 200,
+            "{} objetos à vista",
+            cinza_do_id.len()
+        );
+        assert_eq!(passes.grupos.iter().any(|&g| g > 255), em_16_bits);
+        // O arquivo e o JSON dizem o formato.
+        let arquivos = passes.arquivos("g", &[]).unwrap();
+        let png = &arquivos
+            .iter()
+            .find(|a| a.nome == "g-grupos.png")
+            .unwrap()
+            .bytes;
+        let img = image::load_from_memory(png).unwrap();
+        assert_eq!(
+            img.color(),
+            if em_16_bits {
+                image::ColorType::L16
+            } else {
+                image::ColorType::L8
+            }
+        );
+        let j = analisar(&passes.medidas).unwrap();
+        let formato = j
+            .chave("passes")
+            .unwrap()
+            .chave("grupos")
+            .unwrap()
+            .chave("formato")
+            .unwrap();
+        assert_eq!(
+            formato.como_texto(),
+            Some(if em_16_bits {
+                "PNG cinza 16 bits"
+            } else {
+                "PNG cinza 8 bits"
+            })
+        );
+        if em_16_bits {
+            let luma = img.to_luma16();
+            assert!(
+                luma.as_raw()
+                    .iter()
+                    .zip(&passes.grupos)
+                    .all(|(a, b)| a == b)
+            );
+        }
+    }
 }

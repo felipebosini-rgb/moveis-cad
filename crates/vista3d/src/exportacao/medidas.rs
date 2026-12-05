@@ -22,8 +22,8 @@ use modelo::Projecao;
 
 use super::json::Valor;
 use super::passes::{
-    ChaveDoGrupo, ClasseIa, RegrasDeClasse, chave_do_grupo, passo_dos_grupos, rotulo_base,
-    texto_do_tipo, tipo_do_objeto,
+    CINZA_MAXIMO_DOS_GRUPOS_16_BITS, ChaveDoGrupo, ClasseIa, RegrasDeClasse, chave_do_grupo,
+    grupos_em_16_bits, passo_dos_grupos, rotulo_base, texto_do_tipo, tipo_do_objeto,
 };
 use super::vaos::{CaixaDoGrupo, VAO_MAXIMO_MM, calcular_vaos};
 use crate::camera::CameraVista;
@@ -58,6 +58,8 @@ pub struct Medidas {
     pub grupo_do_id: Vec<u32>,
     /// O passo do cinza de `-grupos.png`.
     pub passo_dos_grupos: u32,
+    /// `-grupos.png` é de 16 bits (mais de 255 grupos).
+    pub grupos_em_16_bits: bool,
 }
 
 /// Os grupos da cena e o índice de cada objeto. Os grupos de `ordem` (por rótulo) vêm primeiro, nessa
@@ -241,7 +243,7 @@ fn camera_em_json(c: &CameraVista, largura: u32, altura: u32) -> Valor {
 }
 
 /// O que os passes dizem de si mesmos (o contrato de cada arquivo, em JSON).
-fn passes_em_json(passo: u32) -> Valor {
+fn passes_em_json(passo: u32, em_16_bits: bool) -> Valor {
     use super::passes::*;
     Valor::objeto([
         (
@@ -296,7 +298,14 @@ fn passes_em_json(passo: u32) -> Valor {
         (
             "grupos",
             Valor::objeto([
-                ("formato", Valor::texto("PNG cinza 8 bits")),
+                (
+                    "formato",
+                    Valor::texto(if em_16_bits {
+                        "PNG cinza 16 bits"
+                    } else {
+                        "PNG cinza 8 bits"
+                    }),
+                ),
                 (
                     "significado",
                     Valor::texto("cinza = indice do grupo * passo; 0 = vazio"),
@@ -345,6 +354,12 @@ pub struct EntradaMedidas<'a> {
 pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
     let (grupos, grupo_do_id) = agrupar(e.cena, e.ordem_dos_grupos);
     let passo = passo_dos_grupos(grupos.len());
+    let em_16_bits = grupos_em_16_bits(grupos.len());
+    let cinza_maximo = if em_16_bits {
+        CINZA_MAXIMO_DOS_GRUPOS_16_BITS
+    } else {
+        255
+    };
     let pres = presencas(e.ids, e.largura, e.altura, e.cena.objetos.len());
     let aspecto = f64::from(e.largura) / f64::from(e.altura);
     let vp = e.camera.matriz_visao_projecao(aspecto);
@@ -467,7 +482,10 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
             ("nome", Valor::texto(g.nome.clone())),
             ("tipo", Valor::texto(tipo_do_grupo)),
             ("classe", Valor::texto(classe.texto())),
-            ("cinza", Valor::inteiro((g.indice * passo).min(255))),
+            (
+                "cinza",
+                Valor::inteiro((g.indice.saturating_mul(passo)).min(cinza_maximo)),
+            ),
             ("dimensoes_mm", dimensoes),
             ("retangulo", retangulo(r[0], r[1], r[2], r[3])),
             ("pixels_visiveis", Valor::inteiro(*pixels as i64)),
@@ -498,7 +516,7 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
             ]),
         ),
         ("camera", camera_em_json(e.camera, e.largura, e.altura)),
-        ("passes", passes_em_json(passo)),
+        ("passes", passes_em_json(passo, em_16_bits)),
         ("grupos", Valor::Lista(grupos_json)),
         ("vao_maximo_mm", Valor::Numero(VAO_MAXIMO_MM)),
         ("vaos", Valor::Lista(vaos_json)),
@@ -509,6 +527,7 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         grupos,
         grupo_do_id,
         passo_dos_grupos: passo,
+        grupos_em_16_bits: em_16_bits,
     }
 }
 

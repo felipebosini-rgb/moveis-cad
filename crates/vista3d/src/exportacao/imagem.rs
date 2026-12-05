@@ -84,7 +84,10 @@ pub struct PassesIa {
     /// A aparência (material) de cada pixel, para os contornos.
     pub materiais: Vec<u16>,
     pub mascara: Vec<u8>,
-    pub grupos: Vec<u8>,
+    /// O cinza do grupo de cada pixel (`indice * passo`): cabe em 8 bits, ou em 16 bits se
+    /// `grupos_em_16_bits` (mais de 255 grupos).
+    pub grupos: Vec<u16>,
+    pub grupos_em_16_bits: bool,
     pub contornos: Vec<u8>,
     /// O JSON de medidas.
     pub medidas: String,
@@ -143,7 +146,18 @@ impl PassesIa {
             )?,
             codificar_png(l, a, &self.normais, FormatoPng::Rgb8Dados, &t)?,
             codificar_png(l, a, &ids_rgb, FormatoPng::Rgb8Dados, &t)?,
-            codificar_png(l, a, &self.grupos, FormatoPng::Cinza8, &t)?,
+            if self.grupos_em_16_bits {
+                codificar_png(
+                    l,
+                    a,
+                    bytemuck::cast_slice(&self.grupos),
+                    FormatoPng::Cinza16,
+                    &t,
+                )?
+            } else {
+                let oito: Vec<u8> = self.grupos.iter().map(|&g| g as u8).collect();
+                codificar_png(l, a, &oito, FormatoPng::Cinza8, &t)?
+            },
             codificar_png(l, a, &self.mascara, FormatoPng::Cinza8, &t)?,
             codificar_png(l, a, &self.contornos, FormatoPng::Cinza8, &t)?,
             self.medidas.clone().into_bytes(),
@@ -471,7 +485,12 @@ impl BrutosDosPasses {
         });
         debug_assert!(analisar(&medidas.texto).is_ok());
         let mascara = mascara(&self.ids, &classes);
-        let grupos = imagem_de_grupos(&self.ids, &medidas.grupo_do_id, medidas.passo_dos_grupos);
+        let grupos = imagem_de_grupos(
+            &self.ids,
+            &medidas.grupo_do_id,
+            medidas.passo_dos_grupos,
+            medidas.grupos_em_16_bits,
+        );
         let contornos = contornos(&self.ids, &self.materiais, largura, altura);
         PassesIa {
             largura,
@@ -483,6 +502,7 @@ impl BrutosDosPasses {
             materiais: self.materiais,
             mascara,
             grupos,
+            grupos_em_16_bits: medidas.grupos_em_16_bits,
             contornos,
             medidas: medidas.texto,
         }
@@ -504,6 +524,7 @@ mod testes {
             materiais: vec![0; 4],
             mascara: vec![0; 4],
             grupos: vec![0; 4],
+            grupos_em_16_bits: false,
             contornos: vec![0; 4],
             medidas: "{}".to_string(),
         }

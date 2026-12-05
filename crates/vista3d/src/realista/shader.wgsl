@@ -347,11 +347,19 @@ fn oclusao_especular(n_v: f32, ao: f32, rugosidade: f32) -> f32 {
 
 const LARGURA_LISTA: u32 = 2048u;
 const LUZES_POR_LINHA: u32 = 256u;
-const AMOSTRAS_FITA: i32 = 12;
+// Piso do afastamento ate a reta da fita (mm): evita a singularidade em cima dela.
+const B_MINIMO_FITA: f32 = 8.0;
 
 // Sombra de um spot: PCF 3x3 no mapa da camada `camada`. `l` aponta do ponto para a luz.
 fn sombra_spot(camada: i32, pos: vec3<f32>, ng: vec3<f32>, l: vec3<f32>, n_l: f32, texel_mm: f32) -> f32 {
-    let desloca = desloca_receptor(texel_mm, ng, l, n_l);
+    // Viés do spot: o deslocamento pela NORMAL encurta a sombra em luz rasante (a sombra de um
+    // puxador de 28 mm numa porta, a 9 graus, vai a 194 mm e um deslocamento de 6 mm pela normal a
+    // corta ~40 mm). Por isso a normal desloca pouco (1 a 1,5 texel) e o que protege contra a
+    // acne em rasante e o deslocamento ao longo do RAIO ate a luz (que nao muda a sombra, so o
+    // ponto de partida), de 1 texel e mais ate 6 texels conforme a tangente do angulo rasante.
+    let c_geo = max(n_l, 0.05);
+    let rasante = min(sqrt(max(1.0 - c_geo * c_geo, 0.0)) / c_geo, 6.0);
+    let desloca = ng * texel_mm * 0.3 + l * texel_mm * (1.0 + rasante);
     let c = g.luz_sombra[camada] * vec4<f32>(pos + desloca, 1.0);
     if (c.w <= 0.0) {
         return 1.0;
@@ -385,9 +393,120 @@ fn brdf_direta(l: vec3<f32>, v: vec3<f32>, n: vec3<f32>, n_v: f32, alfa: f32, f0
     return (difusa / PI + especular) * lux * n_l;
 }
 
+// So o termo especular (GGX) de uma direcao de luz, ja com o cosseno: o chamador multiplica pela
+// iluminancia perpendicular (lux).
+fn brdf_especular(l: vec3<f32>, v: vec3<f32>, n: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>) -> vec3<f32> {
+    let n_l = dot(n, l);
+    if (n_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(l + v);
+    let n_h = clamp(dot(n, h), 0.0, 1.0);
+    let v_h = clamp(dot(v, h), 0.0, 1.0);
+    return d_ggx(n_h, alfa) * v_smith_correlacionada(n_v, n_l, alfa) * f_schlick(f0, v_h) * n_l;
+}
+
 // Atenuacao suave nos ultimos 20% do alcance (o alcance e onde a luz cai a 0,5 lux).
 fn janela_de_alcance(d: f32, alcance: f32) -> f32 {
     return smoothstep(0.0, 1.0, clamp((1.0 - d / max(alcance, 1.0)) / 0.2, 0.0, 1.0));
+}
+
+// Primitivas de s^k / (s^2 + b^2)^2, k = 0, 1, 2 (f0, f1, f2).
+fn primitivas_da_linha(s: f32, b: f32) -> vec3<f32> {
+    let q = s * s + b * b;
+    let at = atan(s / b);
+    let f0 = s / (2.0 * b * b * q) + at / (2.0 * b * b * b);
+    let f1 = -1.0 / (2.0 * q);
+    let f2 = -s / (2.0 * q) + at / (2.0 * b);
+    return vec3<f32>(f0, f1, f2);
+}
+
+// Restringe o intervalo [x, y] de s ao trecho onde c0 + c1 * s > 0 (vazio: y <= x).
+fn corta_semi_reta(lim: vec2<f32>, c0: f32, c1: f32) -> vec2<f32> {
+    var r = lim;
+    if (abs(c1) < 1.0e-6) {
+        if (c0 <= 0.0) {
+            r.y = r.x - 1.0;
+        }
+    } else {
+        let limite = -c0 / c1;
+        if (c1 > 0.0) {
+            r.x = max(r.x, limite);
+        } else {
+            r.y = min(r.y, limite);
+        }
+    }
+    return r;
+}
+
+// Integral EXATA, ao longo de um segmento, de (e . -d)(n . d) / r^4 ds (1/mm), com d = Q - P o
+// vetor do ponto P ate o ponto Q do segmento e r = |d|: o termo de uma linha que emite com cosseno
+// em torno do eixo `e` (Lambert) e ilumina uma superficie de normal `n`. Com `s' = s + aa` (aa =
+// (A - P) . u), d = wp + s' u, com wp perpendicular ao segmento, e o numerador e um polinomio de
+// grau 2 em s'; o intervalo fica so onde os dois cossenos sao positivos (cada um e linear em s').
+// `ee` e `nn` sao (termo constante, coeficiente de s') de -e.d e de n.d.
+fn linha_integral(aa: f32, b: f32, comp: f32, ee: vec2<f32>, nn: vec2<f32>) -> f32 {
+    var lim = vec2<f32>(aa, aa + comp);
+    lim = corta_semi_reta(lim, nn.x, nn.y);
+    lim = corta_semi_reta(lim, ee.x, ee.y);
+    if (lim.y <= lim.x) {
+        return 0.0;
+    }
+    let c0 = ee.x * nn.x;
+    let c1 = ee.x * nn.y + ee.y * nn.x;
+    let c2 = ee.y * nn.y;
+    let p = primitivas_da_linha(lim.y, b) - primitivas_da_linha(lim.x, b);
+    return max(c0 * p.x + c1 * p.y + c2 * p.z, 0.0);
+}
+
+// Fita de LED: luz em linha com emissao de Lambert em torno de `t2.xyz`, `t1.rgb` a intensidade
+// por metro de fita (J0 = fluxo por metro / pi). O termo DIFUSO e a integral exata da linha
+// (sem amostras, entao sem "bolinhas" em qualquer distancia); o ESPECULAR usa o ponto da fita mais
+// perto do raio refletido (ponto representativo), com o lobo alargado pelo comprimento visto.
+fn luz_da_fita(t0: vec4<f32>, t1: vec4<f32>, t2: vec4<f32>, t3: vec4<f32>, pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    let comp = t2.w;
+    let u = t3.xyz;
+    let e = t2.xyz;
+    let w = t0.xyz - pos;
+    let aa = dot(w, u);
+    let wp = w - aa * u;
+    let b = max(length(wp), B_MINIMO_FITA);
+    // Distancia ao ponto mais perto do segmento: para a janela do alcance.
+    let s_perto = clamp(-aa, 0.0, comp);
+    let d_perto = sqrt(b * b + s_perto * s_perto);
+    let janela = janela_de_alcance(d_perto, t1.w + 0.5 * comp);
+    if (janela <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // mm -> m: dE = J0 * cos * cos * dl_m / r_m^2 = J0 * 1000 * (integral em 1/mm).
+    let ee = vec2<f32>(-dot(e, wp), -dot(e, u));
+    let nn = vec2<f32>(dot(n, wp), dot(n, u));
+    let e_dif = linha_integral(aa, b, comp, ee, nn) * 1000.0 * janela;
+    let e_perp = linha_integral(aa, b, comp, ee, vec2<f32>(1.0, 0.0)) * 1000.0 * janela;
+    var total = difusa / PI * t1.rgb * e_dif;
+    // Especular: ponto representativo (Karis) no segmento.
+    let r = reflect(-v, n);
+    let l0 = w;
+    let ld = u * comp;
+    let rl0 = dot(r, l0);
+    let rld = dot(r, ld);
+    let l0ld = dot(l0, ld);
+    let ld2 = comp * comp;
+    let den = ld2 - rld * rld;
+    var t = 0.5;
+    if (abs(den) > 1.0e-4 * ld2) {
+        t = (rl0 * rld - l0ld) / den;
+    }
+    let ponto = l0 + ld * clamp(t, 0.0, 1.0);
+    let d_s = max(length(ponto), B_MINIMO_FITA);
+    let l_s = ponto / d_s;
+    // A fonte alarga o lobo (e a energia se conserva): o comprimento visto de d_s, de 0 a 1.
+    let alfa2 = clamp(alfa + 0.5 * min(comp / (2.0 * d_s), 1.0), alfa, 1.0);
+    let normaliza = alfa / alfa2;
+    if (e_perp > 0.0 && dot(e, -l_s) > 0.0) {
+        total = total + brdf_especular(l_s, v, n, n_v, alfa2, f0) * t1.rgb * e_perp * normaliza;
+    }
+    return total;
 }
 
 fn luz_da_tabela(k: u32, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
@@ -400,26 +519,7 @@ fn luz_da_tabela(k: u32, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f3
     let alcance = t1.w;
     let tipo = i32(t0.w + 0.5);
     if (tipo == 2) {
-        // Fita de LED: integral sobre o segmento, `t1.rgb` e a intensidade por metro de fita
-        // (J0 = fluxo por metro / pi); cada trecho emite com cos em torno do eixo de emissao.
-        let comprimento = t2.w;
-        let passo = comprimento / f32(AMOSTRAS_FITA);
-        var total = vec3<f32>(0.0);
-        for (var i = 0; i < AMOSTRAS_FITA; i = i + 1) {
-            let ponto = t0.xyz + t3.xyz * ((f32(i) + 0.5) * passo);
-            let para_luz = ponto - pos;
-            let d = max(length(para_luz), 8.0);
-            let l = para_luz / d;
-            let emite = max(dot(t2.xyz, -l), 0.0);
-            if (emite <= 0.0) {
-                continue;
-            }
-            // mm -> m: o trecho tem `passo / 1000` m e a distancia ao quadrado vai a m2.
-            let lux = t1.rgb * (passo * 0.001) * emite / (d * d * 1.0e-6) * janela_de_alcance(d, alcance + 0.5 * comprimento);
-            total = total + brdf_direta(l, v, n, n_v, alfa, f0, difusa, lux);
-        }
-        // Sombra: a fita nao projeta; apenas ignora o que fica atras da superficie.
-        return total;
+        return luz_da_fita(t0, t1, t2, t3, pos, n, v, n_v, alfa, f0, difusa);
     }
     let para_luz = t0.xyz - pos;
     let d = max(length(para_luz), 8.0);

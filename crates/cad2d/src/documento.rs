@@ -845,8 +845,14 @@ fn levar(local: &Caixa, quadro: &Quadro, caixa: &mut Option<Caixa>) {
 /// A caixa de cada bloco é calculada uma vez só (custo proporcional ao tamanho do documento,
 /// mesmo com blocos em cadeia ou que se inserem a si mesmos; a referência circular é cortada,
 /// veja [`blocos_com_referencia_circular`]). Para inserção girada num ângulo que não é múltiplo
-/// de 90 graus a caixa é a do retângulo do bloco inteiro girado, um pouco maior do que a das
-/// entidades do bloco giradas uma a uma.
+/// de 90 graus a caixa é a do retângulo do bloco inteiro girado, maior do que a das entidades
+/// do bloco giradas uma a uma. A diferença **cresce com o aninhamento**: cada nível de bloco
+/// girado reenquadra a caixa do nível de dentro, e a 45 graus o lado cresce até raiz de 2
+/// vezes por nível (uma linha de 10 em blocos aninhados, cada inserção a 45 graus: a caixa
+/// tem 10 de lado com 2 níveis, 20 com 4 e 80 com 8, quando o valor exato dos 8 níveis é a
+/// própria linha de 10). A caixa nunca é menor que a exata, então não corta nada; só a vista
+/// inicial, `$EXTMIN`/`$EXTMAX` e a janela 1 criada com folga de 10% ficam folgadas demais.
+/// Sem giro, ou em múltiplos de 90 graus, o resultado é exato.
 pub fn limites(documento: &Documento2D) -> Option<Caixa> {
     let medidas = Medidas::calcular(documento);
     let mut caixa = None;

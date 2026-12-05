@@ -45,7 +45,7 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
 7. **Ponto fixo por repetição.** Valores derivados (limites do desenho, vetor de direção do
    MTEXT) são contas sobre coordenadas de 15 algarismos; a conta sobre o que foi relido pode
    mudar o último algarismo. `gravar_dxf_com` repete (grava, relê, grava, até 6 vezes) até os
-   bytes pararem de mudar, e os avisos são os da primeira passada. Com isso gravar, ler e
+   bytes pararem de mudar, e os avisos são os de todas as passadas (a conferência da primeira, que olha o documento dado, mais a releitura e a regravação das seguintes, sem repetição). Com isso gravar, ler e
    gravar de novo dá os mesmos bytes nos 47 arquivos de referência.
 8. **Ganchos.** `Ganchos` (`redesenhar_cota`, `gerar_bloco_cota`, `garantir_bloco_de_seta`,
    `nome_da_seta`, `ligacao_por_posicao`) com o padrão da etapa 1: nada é redesenhado nem
@@ -314,7 +314,7 @@ Achados da revisão independente do PR 18 e a decisão para cada um (testes em
 | Achado | Decisão |
 |---|---|
 | B1, memória quadrática na HATCH | Cada laço de itens (contornos, vértices, bordas, nós, controles, pontos de ajuste, linhas de padrão, traços, sementes) gasta de um orçamento por entidade igual ao número de pares dela, e o laço que não consome nenhum par é interrompido, com o aviso "Hachura com contagens maiores do que o arquivo traz". `b1_*` |
-| B2, bloco que se insere a si mesmo | A caixa de cada bloco é calculada uma vez (busca em profundidade iterativa, ciclo marcado e cortado); o `NIVEL_MAXIMO` de 16 saiu. A leitura e a gravação avisam "Bloco X se insere a si mesmo". **Efeito**: numa inserção girada num ângulo que não é múltiplo de 90 graus, a caixa é a do retângulo do bloco inteiro girado, um pouco maior que a das entidades giradas uma a uma (o Pascal fazia por entidade). Sem giro, ou em múltiplos de 90, o resultado é o mesmo. `b2_*` |
+| B2, bloco que se insere a si mesmo | A caixa de cada bloco é calculada uma vez (busca em profundidade iterativa, ciclo marcado e cortado); o `NIVEL_MAXIMO` de 16 saiu. A leitura e a gravação avisam "Bloco X se insere a si mesmo". **Efeito**: numa inserção girada num ângulo que não é múltiplo de 90 graus, a caixa é a do retângulo do bloco inteiro girado, maior que a das entidades giradas uma a uma (o Pascal fazia por entidade). A diferença **cresce a cada nível de bloco girado aninhado**: a 45 graus o lado cresce até raiz de 2 vezes por nível (linha de 10 em blocos aninhados, todos a 45 graus: caixa de 7,07 de lado com 1 nível, 10 com 2, 14,14 com 3, 20 com 4 e 80 com 8; o exato dos 8 níveis é a própria linha de 10). A caixa nunca fica menor que a exata, então nada é cortado; só a vista inicial, `$EXTMIN`/`$EXTMAX` e a janela 1 criada com 10% de folga ficam folgadas demais. Sem giro, ou em múltiplos de 90, o resultado é o mesmo do Pascal. Melhoria possível (não feita): guardar por bloco os pontos extremos (fecho convexo dos cantos) em vez do retângulo e girar esses pontos em cada inserção, o que fica exato com o mesmo custo O(blocos + entidades) `b2_*` |
 | B3, conflito com a main | Primeira mescla: `Cargo.toml` com `cad2d` e `fabricacao`; a main ainda estava na versão 1 do formato e os exemplos desta branch (então v2) foram regravados com os campos novos (`numero` do móvel, `proximo_numero_movel`, `pecas_por_unidade`, `conferido_em`). Segunda mescla (PR 15, Modo Arquitetura): a main subiu `VERSAO_FORMATO` para 2 com a conversão 1 → 2 dela. A conversão desta branch passou a ser a **2 → 3** (`VERSAO_FORMATO = 3`), a cadeia 1 → 2 → 3 funciona, e a conversão 1 → 2 e os exemplos v2 da main (`exemplo-v2.axarq`, `v2/`, `projeto-v2.json`, `registro-v2.json`, `projeto-completo-v2.json`) ficaram como estavam, sem regravar. Os exemplos desta branch que se chamavam v2 viraram v3 (`exemplo-v3.axarq`, `v3/`, `projeto-v3.json`, `registro-v3.json`) e foram regravados com os campos novos da main. `legado_v1` virou `legado_texto` (veio do campo reservado das versões 1 e 2). `exemplo-v1.axarq` e os exemplos v1 não foram tocados |
 | I1, o ponto fixo apagava dado | A conferência (primeira passada) renomeia bloco vazio, reservado ou repetido (`NOME_2`), tira registro de camada, tipo de linha e estilos repetido ou sem nome (fica o primeiro) e tira guardada de tipo desconhecido, sempre com aviso. O ponto fixo acumula os avisos de todas as passadas e avisa se a releitura ou a regravação falham (o arquivo é o da última passada boa). `i1_*` e o teste de unidade `avisos_da_releitura_sao_propagados_e_a_falha_vira_aviso` |
 | I2, grupos crus sem validação | `dxf/grupos.rs::grupo_valido`: recusa códigos de estrutura (0, 5, 102, 105, 330 a 369, 390 a 399, 480, 481, dados estendidos), quebra de linha, e valor que não bate com o tipo do código (real: 10 a 59, 110 a 149, 210 a 239, 460 a 469; inteiro: 60 a 99, 160 a 179, 270 a 289, 370 a 389, 400 a 409, 420 a 429, 440 a 459). Leitura: erro no modo estrito e entidade pulada no de recuperação (guardadas). Gravação: o grupo é descartado com aviso (guardadas, janelas, folhas e variáveis de estilo de cota). Booleanos (290 a 299) não são conferidos: o caso A2 manda o que não é número ficar como veio. `i2_*` |
@@ -343,9 +343,31 @@ Não corrigidos:
 - **M10, precisão de `numero_dxf`**: herdado do Pascal, de propósito; já registrado em
   "Comportamento herdado, conferir" (item 2).
 - **M11, a auditoria (`auditar`/`consertar`) não cobre nome de bloco ou de camada repetido, bloco
-  recursivo nem guardada inválida**: a conferência da gravação e a leitura já avisam desses
+  recursivo nem guardada inválida** (a conferência da gravação já trata os três; ver a segunda passada): a conferência da gravação e a leitura já avisam desses
   casos (I1, I2, B2); incluí-los em `auditar` exige decidir o conserto de cada um (renomear,
   fundir ou remover) e fica para a etapa 2.
+
+## Revisão do PR 18, segunda passada
+
+Achados da segunda revisão (HEAD `9f88ad5`). Os testes novos estão em
+`crates/cad2d/tests/revisao_pr18_segunda.rs` (leitura) e `revisao_pr18_segunda_gravacao.rs`
+(gravação); o `m_n5` é um teste de unidade em `dxf/mod.rs`.
+
+| Achado | Decisão |
+|---|---|
+| I-N1, a leitura estrita recusava a guardada com inteiro escrito como real (`70` / `8.0`) | Os grupos de código inteiro (60 a 99, 160 a 179, 270 a 289, 370 a 389, 400 a 409, 420 a 429, 440 a 459) seguem `val_inteiro_ou_real`, como o resto do leitor: `8.0`, `1e1` e ` 3.0 ` são aceitos e o valor guardado é o inteiro normalizado (`8`, `10`, `3`; a parte fracionária arredonda para o par mais próximo). O que não é número continua erro no modo estrito e pula a entidade no de recuperação. A gravação continua estrita (`grupo_valido`). `i_n1_*` |
+| M-N1, DIMLFAC minúsculo zerava a medida na gravação | `medida_no_arquivo`: se o produto medida × fator não é finito, ou seria escrito como zero (menor que 1e-12) sendo a medida maior que isso, a medida vai como está, com aviso. A medida lida crua volta crua (ponto fixo). Ao reler, uma medida gravada assim é dividida de novo pelo fator: o valor de uma medida posta pela API com um DIMLFAC dessa ordem não sobrevive à ida e volta, e o aviso diz isso. `m_n1_*` |
+| M-N2, guardada com grupo ruim saía sem o grupo | Valor que não bate com o tipo do código (`10 abc`, `70 1.5`, quebra de linha): a entidade inteira sai, com aviso. Grupo de estrutura (5, 330, 0...) continua saindo sozinho. Os grupos da janela e da folha continuam saindo um a um (não são geometria que fica malformada). `m_n2_*` |
+| M-N3, variáveis de estilo de cota | `271 2.0` vira `271 2` na leitura. Valor que não é número: a variável é ignorada, com aviso (nos dois modos de leitura; não é erro, porque o resto do estilo é útil). `m_n3_*` |
+| M-N4, caixa das inserções giradas aninhadas | **Só a documentação**: `limites` e a linha do B2 acima dizem o crescimento real (a 45 graus, até raiz de 2 por nível; 8 níveis dão 8 vezes o exato). O cálculo não mudou. A melhoria (pontos extremos por bloco) está descrita no B2 |
+| M-N5, `Sobrescrever::Nao`: falha ao remover o temporário | Depois do `hard_link` o arquivo já existe: a remoção do temporário é melhor esforço e o erro é ignorado (`colocar_sem_sobrescrever`). Teste de unidade com uma remoção que falha |
+| M-N6, bloco recursivo gravado | A conferência não grava a inserção que fecha o ciclo (aresta de volta de uma busca em profundidade sem recursão, na ordem dos blocos e das entidades), com aviso "fecharia um ciclo de blocos"; o resto do bloco fica. O ciclo por bloco de cota (que não se pode tirar) só avisa. O DXF `casos/bloco-que-se-insere.dxf` entra na auditoria do ezdxf no CI (antes: `104 Invalid block reference cycle`; agora 0 erros). A leitura continua só avisando ("Bloco X se insere a si mesmo"). `m_n6_*` |
+| M-N7, ajuste de cota inválido sumia calado | A conferência descarta o ajuste (valor que não é número onde o código pede número, quebra de linha), com aviso. O inteiro escrito como real é aceito (o gravador arredonda). `m_n7_*` |
+| Nits | Item 7 das decisões e a mensagem de `gravacao.rs` ("o arquivo é o da última passada boa"); o comentário de `grupos_da_entidade` voltou para a função certa; `exemplo_v3_axarq_nao_foi_regravado` confere o SHA-256 do `exemplo-v3.axarq` (v3 é a versão deste PR) |
+
+Anotado, sem mudança: `crates/modelo/tests/dados/registro-v1.json` e `registro-v2.json` não são
+mais lidos por nenhum teste (os `projeto-v1/v2.json` são conferidos só para ver que são
+recusados); ficaram como estão, por serem históricos, junto com o `registro-v3.json` atual.
 
 ## Capacidade (decidir antes das etapas 2 e 3)
 

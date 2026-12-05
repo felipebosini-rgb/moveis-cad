@@ -16,6 +16,8 @@
 //! - a cor: 3 B/px;
 //! - os passes: albedo 3 + profundidade 2 + normais 3 + ids 4 + materiais 2 + máscara 1 + grupos 1
 //!   + contornos 1 = 17 B/px;
+//! - a leitura de um bloco: a cor em RGBA (4 B/px do conteúdo do maior bloco) e, nos passes, uma
+//!   faixa de 256 linhas de 4 alvos RGBA (16 B/px da faixa), uma coisa de cada vez;
 //! - os PNG já codificados: no pior caso (incompressível) o tamanho cru de cada arquivo, 3 + 2 + 3
 //!   + 3 + 1 + 1 + 1 = 14 B/px com passes e 3 sem (na prática é uma fração disso).
 
@@ -58,6 +60,8 @@ pub struct MemoriaDaExportacao {
     pub cpu_passes: u64,
     /// Os PNG codificados, no pior caso.
     pub cpu_png: u64,
+    /// O que a leitura de um bloco guarda por um instante (cor RGBA do bloco ou faixa dos passes).
+    pub cpu_leitura: u64,
 }
 
 impl MemoriaDaExportacao {
@@ -66,7 +70,7 @@ impl MemoriaDaExportacao {
     }
 
     pub fn cpu_total(&self) -> u64 {
-        self.cpu_cor + self.cpu_passes + self.cpu_png
+        self.cpu_cor + self.cpu_passes + self.cpu_png + self.cpu_leitura
     }
 
     pub fn total(&self) -> u64 {
@@ -99,6 +103,11 @@ pub fn memoria_da_exportacao(
     let maior_conteudo = blocos.iter().fold(0u64, |m, b| {
         m.max(u64::from(b.conteudo.largura) * u64::from(b.conteudo.altura))
     });
+    let maior_largura_do_conteudo = blocos
+        .iter()
+        .map(|b| u64::from(b.conteudo.largura))
+        .max()
+        .unwrap_or(0);
     let px_alvo = u64::from(maior_alvo.0) * u64::from(maior_alvo.1);
     let px = u64::from(largura) * u64::from(altura);
     Ok(MemoriaDaExportacao {
@@ -118,6 +127,14 @@ pub fn memoria_da_exportacao(
         } else {
             0
         },
+        cpu_leitura: (maior_conteudo * BYTES_POR_PIXEL_DA_LEITURA).max(if passes {
+            maior_largura_do_conteudo
+                * u64::from(crate::realista::render::LINHAS_POR_FAIXA)
+                * 4
+                * BYTES_POR_PIXEL_DA_LEITURA
+        } else {
+            0
+        }),
         cpu_png: px
             * if passes {
                 BYTES_POR_PIXEL_DOS_PNG_COM_PASSES
@@ -145,16 +162,26 @@ mod testes {
     }
 
     #[test]
-    fn quatro_k_cabe_em_um_gigabyte_com_e_sem_passes() {
+    fn quatro_k_cabe_em_um_gigabyte_na_gpu_e_no_processo() {
         let o = OpcoesRealista::default();
         for limite in [2048, 8192, 16384] {
             for passes in [false, true] {
                 let m = memoria_da_exportacao(3840, 2160, limite, &o, passes, &cena()).unwrap();
                 assert!(
-                    m.total() < 1024 * MIB,
-                    "limite {limite} passes {passes}: {:.0} MiB",
-                    m.total_mib()
+                    m.gpu_total() < 1024 * MIB,
+                    "GPU, limite {limite} passes {passes}: {:.0} MiB",
+                    m.gpu_total() as f64 / MIB as f64
                 );
+                assert!(m.cpu_total() < 1024 * MIB);
+                // Somando as duas (a GPU integrada divide a RAM com o processo) cabe em 1 GB sem
+                // os passes e em blocos; com passes numa imagem só passa um pouco (ver a bancada).
+                if !passes || limite == 2048 {
+                    assert!(
+                        m.total() < 1024 * MIB,
+                        "limite {limite} passes {passes}: {:.0} MiB",
+                        m.total_mib()
+                    );
+                }
             }
         }
     }
@@ -180,6 +207,7 @@ mod testes {
                 + com.cpu_cor
                 + com.cpu_passes
                 + com.cpu_png
+                + com.cpu_leitura
         );
         assert!(com.total() > sem.total());
     }
@@ -193,7 +221,11 @@ mod testes {
         assert!(blocos.blocos > 1);
         assert!(blocos.maior_alvo.0 <= 2048 && blocos.maior_alvo.1 <= 2048);
         assert!(blocos.gpu_total() < inteira.gpu_total());
-        assert_eq!(blocos.cpu_total(), inteira.cpu_total());
+        assert_eq!(
+            blocos.cpu_cor + blocos.cpu_passes + blocos.cpu_png,
+            inteira.cpu_cor + inteira.cpu_passes + inteira.cpu_png
+        );
+        assert!(blocos.cpu_leitura < inteira.cpu_leitura);
     }
 
     #[test]

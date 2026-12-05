@@ -311,10 +311,18 @@ impl Renderizador {
             .map_err(ErroExportacao::Gpu)?;
         copiar_para_rgb(&rgba, 4, &bloco.conteudo, largura, cor);
         if let Some(b) = brutos {
-            let p = self
-                .desenhar_passes_do_ultimo_quadro(camera, pedido.opcoes, regiao)
-                .map_err(ErroExportacao::Gpu)?;
-            b.guardar(&p, &bloco.conteudo, largura);
+            let conteudo = bloco.conteudo;
+            self.desenhar_passes_do_ultimo_quadro(camera, pedido.opcoes, regiao, &mut |y, p| {
+                // A faixa é um retângulo de largura inteira do conteúdo, `p.altura` linhas.
+                let r = super::blocos::Retangulo {
+                    x: conteudo.x,
+                    y: conteudo.y + y,
+                    largura: conteudo.largura,
+                    altura: p.altura,
+                };
+                b.guardar(&p, &r, largura);
+            })
+            .map_err(ErroExportacao::Gpu)?;
         }
         Ok(())
     }

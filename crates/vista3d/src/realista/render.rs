@@ -61,7 +61,9 @@ use super::texturas::gpu::{
 use super::texturas::{self, CacheImagens, FonteTextura};
 
 pub mod passes;
-pub use passes::{BYTES_POR_PIXEL_DOS_PASSES, FORMATO_PASSES, PassesBrutosDoBloco};
+pub use passes::{
+    BYTES_POR_PIXEL_DOS_PASSES, FORMATO_PASSES, LINHAS_POR_FAIXA, PassesBrutosDoBloco,
+};
 
 const FORMATO_HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FORMATO_AO: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;

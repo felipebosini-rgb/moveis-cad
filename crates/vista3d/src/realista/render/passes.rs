@@ -19,6 +19,8 @@ use crate::montagem::Vertice;
 
 /// Formato dos quatro alvos dos passes.
 pub const FORMATO_PASSES: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Quantas linhas de cada vez a leitura dos passes traz para o processo.
+pub const LINHAS_POR_FAIXA: u32 = 256;
 /// Bytes por pixel dos quatro alvos mais a profundidade de 32 bits.
 pub const BYTES_POR_PIXEL_DOS_PASSES: u64 = 4 * 4 + 4;
 
@@ -155,11 +157,15 @@ impl RenderRealista {
     ///
     /// Usa os uniformes do quadro (sem deslocamento subpixel): cada pixel é o centro do pixel da
     /// imagem, e a profundidade e os ids saem exatos (sem antisserrilhado).
+    /// Desenha os passes uma vez e entrega a `regiao` em **faixas** de até [`LINHAS_POR_FAIXA`]
+    /// linhas: `faixa(y, passes)` recebe o `y` da faixa dentro da região e os bytes dela. Assim a
+    /// memória do processo guarda uma faixa por vez, não os quatro alvos inteiros.
     pub fn desenhar_passes(
         &mut self,
         c: &ContextoRealista<'_>,
         regiao: (u32, u32, u32, u32),
-    ) -> Result<PassesBrutosDoBloco, String> {
+        faixa: &mut dyn FnMut(u32, PassesBrutosDoBloco),
+    ) -> Result<(), String> {
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
         if self.ultimo_quadro != Some((largura, altura, c.janela)) {
             return Err(
@@ -256,16 +262,34 @@ impl RenderRealista {
             }
         }
         self.queue.submit(Some(enc.finish()));
-        let ler = |t: &wgpu::Texture| {
-            crate::leitura::ler_regiao(&self.device, &self.queue, t, 4, rx, ry, rl, ra)
-        };
-        Ok(PassesBrutosDoBloco {
-            largura: rl,
-            altura: ra,
-            albedo: ler(&alvos.albedo)?,
-            id: ler(&alvos.id)?,
-            normal: ler(&alvos.normal)?,
-            extra: ler(&alvos.extra)?,
-        })
+        let mut y = 0;
+        while y < ra {
+            let altura_da_faixa = LINHAS_POR_FAIXA.min(ra - y);
+            let ler = |t: &wgpu::Texture| {
+                crate::leitura::ler_regiao(
+                    &self.device,
+                    &self.queue,
+                    t,
+                    4,
+                    rx,
+                    ry + y,
+                    rl,
+                    altura_da_faixa,
+                )
+            };
+            faixa(
+                y,
+                PassesBrutosDoBloco {
+                    largura: rl,
+                    altura: altura_da_faixa,
+                    albedo: ler(&alvos.albedo)?,
+                    id: ler(&alvos.id)?,
+                    normal: ler(&alvos.normal)?,
+                    extra: ler(&alvos.extra)?,
+                },
+            );
+            y += altura_da_faixa;
+        }
+        Ok(())
     }
 }

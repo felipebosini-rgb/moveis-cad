@@ -997,14 +997,15 @@ impl Renderizador {
     }
 
     /// Desenha os **passes para a IA** (albedo, id, normal, profundidade e aparência) do último
-    /// quadro Realista desenhado, com a mesma câmera, as mesmas opções e a mesma janela, e devolve a
-    /// região `(x, y, largura, altura)` do alvo. Ver [`crate::exportacao`].
+    /// quadro Realista desenhado, com a mesma câmera, as mesmas opções e a mesma janela, e entrega a
+    /// região `(x, y, largura, altura)` do alvo em faixas de linhas. Ver [`crate::exportacao`].
     pub(crate) fn desenhar_passes_do_ultimo_quadro(
         &mut self,
         camera: &CameraVista,
         opcoes: &OpcoesRealista,
         regiao: (u32, u32, u32, u32),
-    ) -> Result<crate::realista::render::PassesBrutosDoBloco, String> {
+        faixa: &mut dyn FnMut(u32, crate::realista::render::PassesBrutosDoBloco),
+    ) -> Result<(), String> {
         let (largura, altura) = self
             .alvos
             .as_ref()
@@ -1038,6 +1039,7 @@ impl Renderizador {
                 janela: self.ultima_janela,
             },
             regiao,
+            faixa,
         )
     }
 

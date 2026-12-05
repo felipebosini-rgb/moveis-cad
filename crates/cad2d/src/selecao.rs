@@ -1111,6 +1111,68 @@ impl Selecao {
         self.tirar_os_que_nao_existem(&existentes)
     }
 
+    /// Tira da seleção as entidades de **camada travada** (a camada travada não se seleciona nem se
+    /// altera) e as que não estão mais no documento. Devolve as que saíram. Serve para a seleção
+    /// feita antes de a camada ser travada, ou montada pela API: o clique, a janela e "tudo" já não
+    /// escolhem a entidade travada, e as funções de edição também a recusam (M1 da revisão do
+    /// PR 34).
+    pub fn filtrar_travadas(&mut self, documento: &Documento2D) -> Vec<Id<Entidade2D>> {
+        let mut fora = self.filtrar(documento);
+        let travadas: HashSet<String> = documento
+            .camadas
+            .iter()
+            .filter(|c| c.travada)
+            .map(|c| c.nome.to_lowercase())
+            .collect();
+        if travadas.is_empty() || self.ordem.is_empty() {
+            return fora;
+        }
+        let ids: HashSet<Id<Entidade2D>> = self.conjunto.clone();
+        let mut travados: HashSet<Id<Entidade2D>> = HashSet::new();
+        let folhas = documento.folhas.iter().map(|f| f.entidades.as_slice());
+        for lista in std::iter::once(documento.modelo.as_slice()).chain(folhas) {
+            for e in lista {
+                if ids.contains(&e.id) && travadas.contains(&e.comuns.camada.to_lowercase()) {
+                    travados.insert(e.id);
+                }
+            }
+        }
+        // Na ordem da seleção.
+        let ordem: Vec<Id<Entidade2D>> = self
+            .ordem
+            .iter()
+            .copied()
+            .filter(|id| travados.contains(id))
+            .collect();
+        if !ordem.is_empty() {
+            self.tirar_varias(&ordem);
+            fora.extend(ordem);
+        }
+        fora
+    }
+
+    /// Como [`Selecao::filtrar_travadas`], mas a camada travada vem do `cenario` (a exibição que a
+    /// tela mostra), e não do documento: tira as que não existem mais e as que o cenário diz
+    /// travadas.
+    pub fn filtrar_com_cenario(
+        &mut self,
+        documento: &Documento2D,
+        cenario: &Cenario<'_>,
+    ) -> Vec<Id<Entidade2D>> {
+        let mut fora = self.filtrar(documento);
+        let travadas: Vec<Id<Entidade2D>> = self
+            .ordem
+            .iter()
+            .copied()
+            .filter(|&id| cenario.travada(id))
+            .collect();
+        if !travadas.is_empty() {
+            self.tirar_varias(&travadas);
+            fora.extend(travadas);
+        }
+        fora
+    }
+
     /// Como [`Selecao::filtrar`], com o índice do documento (sem varrer as listas). O índice tem de
     /// estar em dia com o documento; a entidade que o índice não acha (ou acha só num bloco) sai.
     pub fn filtrar_com_indice(

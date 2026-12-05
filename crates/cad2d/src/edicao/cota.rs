@@ -32,7 +32,7 @@ use modelo::{
     Vetor3D,
 };
 
-use super::alcas::{Alca, TipoAlca, cota_com_alcas, entidade_editavel};
+use super::alcas::{Alca, TipoAlca, cota_com_alcas, entidade_editavel, recusa_se_travada};
 use super::geometria::{distancia, p2};
 use super::redesenho::{Salvaguarda, redesenhar_cotas_marcadas, usos_do_bloco};
 use super::{Recusa, ResultadoEdicao, Segmento};
@@ -182,6 +182,11 @@ fn editar_cota_redesenhando(
     let Some(antes) = indice.cota(documento, id).cloned() else {
         return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
     };
+    if let Some(e) = indice.entidade(documento, id)
+        && let Some(r) = recusa_se_travada(documento, e)
+    {
+        return ResultadoEdicao::recusado(r);
+    }
     let salva = Salvaguarda::de(documento, &indice, &[id]);
     let mut nova = antes.clone();
     if let Err(r) = mudar(documento, &mut nova) {
@@ -383,6 +388,11 @@ fn mudar_texto_sem_redesenho(
     let Some(cota) = indice.cota(documento, id).cloned() else {
         return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
     };
+    if let Some(e) = indice.entidade(documento, id)
+        && let Some(r) = recusa_se_travada(documento, e)
+    {
+        return ResultadoEdicao::recusado(r);
+    }
     if cota.texto == novo {
         return ResultadoEdicao::recusado(Recusa::NadaMudou);
     }

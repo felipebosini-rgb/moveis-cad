@@ -137,6 +137,9 @@ pub enum Recusa {
     NomeDeCamadaJaExiste { nome: String },
     /// A escala global dos tipos de linha tem de ser finita e maior que zero.
     EscalaInvalida,
+    /// A entidade está numa camada travada: a camada travada não se seleciona **nem se altera**
+    /// (mover, apagar, mudar o texto). `nome` é a camada da entidade.
+    CamadaTravada { nome: String },
 }
 
 impl fmt::Display for Recusa {
@@ -224,6 +227,11 @@ impl fmt::Display for Recusa {
             }
             Recusa::EscalaInvalida => f.write_str(
                 "A escala dos tipos de linha tem de ser um número finito maior que zero.",
+            ),
+            Recusa::CamadaTravada { nome } => write!(
+                f,
+                "A entidade está na camada {nome}, que está travada: a camada travada não se \
+                 altera. Destrave a camada antes."
             ),
         }
     }

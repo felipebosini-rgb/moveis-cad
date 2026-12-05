@@ -4,6 +4,9 @@
 //!   (a transação do `modelo` guarda o documento de antes; desfazer devolve cada uma na mesma
 //!   posição da lista, com o mesmo `Id`).
 //! - **As janelas da folha nunca se apagam** (aviso); o conteúdo de janela não é selecionável.
+//! - **A camada travada não se altera** (M1 da revisão do PR 34): as selecionadas de camada travada
+//!   ficam, com aviso ("N entidade(s) de camada travada não se apagam."); se todas são travadas,
+//!   a edição é recusada ([`Recusa::CamadaTravada`]).
 //! - Cota apagada leva o desenho dela (o bloco `*D`) junto, se mais nenhuma cota nem inserção o usa.
 //! - O contorno de recorte de janela que se apaga: a janela volta ao retângulo (a referência é
 //!   desfeita, senão a validação do projeto recusaria a transação).
@@ -40,15 +43,27 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         return ResultadoEdicao::recusado(Recusa::NadaSelecionado);
     }
     let indice = IndiceEntidades::novo(documento);
+    let travadas: HashSet<String> = documento
+        .camadas
+        .iter()
+        .filter(|c| c.travada)
+        .map(|c| c.nome.to_lowercase())
+        .collect();
     let mut apagar: Vec<Id<Entidade2D>> = Vec::new();
     let mut conjunto: HashSet<Id<Entidade2D>> = HashSet::new();
     let mut janelas = 0usize;
+    // As de camada travada ficam (a camada travada não se altera): quantas, e a primeira camada.
+    let mut travadas_que_ficam = 0usize;
+    let mut primeira_travada: Option<String> = None;
     for &id in selecao.ids() {
         let Some(e) = entidade_editavel(documento, &indice, id) else {
             continue;
         };
         if matches!(e.forma, Forma2D::Janela(_)) {
             janelas += 1;
+        } else if !travadas.is_empty() && travadas.contains(&e.comuns.camada.to_lowercase()) {
+            travadas_que_ficam += 1;
+            primeira_travada.get_or_insert_with(|| e.comuns.camada.clone());
         } else if conjunto.insert(id) {
             apagar.push(id);
         }
@@ -57,6 +72,8 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
     if apagar.is_empty() {
         return ResultadoEdicao::recusado(if janelas > 0 {
             Recusa::JanelasNaoSeApagam
+        } else if let Some(nome) = primeira_travada {
+            Recusa::CamadaTravada { nome }
         } else {
             Recusa::EntidadeForaDoDocumento
         });
@@ -167,6 +184,11 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
     if janelas > 0 {
         r.avisar(format!(
             "{janelas} janela(s) da folha não se apagam nesta versão."
+        ));
+    }
+    if travadas_que_ficam > 0 {
+        r.avisar(format!(
+            "{travadas_que_ficam} entidade(s) de camada travada não se apagam."
         ));
     }
     let perderam = cotas_soltas + pela_posicao.len();

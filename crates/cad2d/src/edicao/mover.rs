@@ -5,6 +5,7 @@ use modelo::{Documento2D, Forma2D, Ponto2D};
 use super::acompanhar::mover_entidade_e_cotas;
 use super::alcas::{
     AlcaDeEntidade, alcas_da_selecao_com_indice, cota_com_alcas, entidade_editavel,
+    recusa_se_travada,
 };
 use super::cota::{esboco_da_cota, mover_alca_da_cota};
 use super::entidades::esboco_da_entidade;
@@ -86,6 +87,10 @@ fn mover_com_pontos(
     let Some(e) = entidade_editavel(documento, &indice, alca.entidade) else {
         return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
     };
+    // A camada travada não se altera.
+    if let Some(r) = recusa_se_travada(documento, e) {
+        return ResultadoEdicao::recusado(r);
+    }
     let e_cota = matches!(e.forma, Forma2D::Cota(_));
     drop(indice);
     if e_cota {

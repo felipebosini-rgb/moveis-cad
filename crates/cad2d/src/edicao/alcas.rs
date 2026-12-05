@@ -31,6 +31,7 @@
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TipoCota};
 
+use super::Recusa;
 use super::cota::{direcao_da_cota, pes_da_cota};
 use super::geometria::{distancia, meio_do_arco, no_plano, p2, ponto_do_arco, ponto_no_circulo};
 use crate::indice::IndiceEntidades;
@@ -206,6 +207,19 @@ pub(crate) fn entidade_editavel<'a>(
         return None;
     }
     indice.entidade(documento, id)
+}
+
+/// A recusa `CamadaTravada` se a camada da entidade está travada (a camada travada não se altera;
+/// compara sem diferença de maiúsculas, como a seleção).
+pub(crate) fn recusa_se_travada(documento: &Documento2D, e: &Entidade2D) -> Option<Recusa> {
+    let camada = e.comuns.camada.to_lowercase();
+    documento
+        .camadas
+        .iter()
+        .any(|c| c.travada && c.nome.to_lowercase() == camada)
+        .then(|| Recusa::CamadaTravada {
+            nome: e.comuns.camada.clone(),
+        })
 }
 
 /// O índice (em `alcas`) da alça mais perto de `p`, a no máximo `tol` (unidades do desenho); em

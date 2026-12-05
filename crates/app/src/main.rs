@@ -1471,6 +1471,7 @@ fn main() {
             planta.pedir_vista_inicial(i);
         }
         sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
     }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.

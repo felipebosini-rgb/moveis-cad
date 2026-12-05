@@ -384,3 +384,102 @@ fn promob_tambem_desloca_com_o_meio_e_da_zoom_na_roda() {
     m.sessao.escolher_esquema(EsquemaMouse::Promob);
     usar_o_mouse(&mut m);
 }
+
+/// Grava o PNG da imagem em `AXIORDOS_CAPTURAS` (se a variável aponta uma pasta).
+fn gravar_captura(img: &vista3d::ImagemCor, nome: &str) {
+    use vista3d::exportacao::png::{FormatoPng, codificar_png, textos_padrao};
+    let Ok(pasta) = std::env::var("AXIORDOS_CAPTURAS") else {
+        return;
+    };
+    let pasta = PathBuf::from(pasta);
+    std::fs::create_dir_all(&pasta).expect("criar a pasta das capturas");
+    let rgb: Vec<u8> = img
+        .dados
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut textos = textos_padrao();
+    textos.push(("Description".into(), format!("Etapa 5D-2: {nome}")));
+    let png = codificar_png(img.largura, img.altura, &rgb, FormatoPng::Rgb8Srgb, &textos)
+        .expect("codificar o PNG");
+    std::fs::write(pasta.join(format!("{nome}.png")), png).expect("gravar o PNG");
+}
+
+/// Quantos pixels da imagem não são papel nem a cor do fundo da janela.
+fn pixels_com_tinta(img: &vista3d::ImagemCor) -> usize {
+    img.dados
+        .chunks_exact(4)
+        .filter(|p| p[..3] != vista3d::desenho2d::FUNDO_PAPEL[..3])
+        .count()
+}
+
+#[test]
+fn com_gpu_a_planta_simples_e_o_comando_em_andamento_viram_imagem() {
+    use crate::planta_teste::dispositivo_ou_aviso;
+    let Some((device, queue)) = dispositivo_ou_aviso() else {
+        return;
+    };
+    let (projeto, _) = projeto_com_ambiente();
+    let mut m = Mesa::com_projeto(projeto);
+    m.planta.render = Some(vista3d::desenho2d::Renderizador2D::novo(&device, &queue));
+    desenhar_a_planta(&mut m);
+    m.planta.enquadrar_tudo(&mut m.sessao);
+    let tamanho = (1100, 800);
+
+    // A planta simples pronta.
+    let (textura, rotulos) = m
+        .planta
+        .desenhar(&mut m.sessao, 0, tamanho, 1.0)
+        .expect("textura");
+    assert_eq!((textura.width(), textura.height()), tamanho);
+    assert!(rotulos.escala.starts_with("Escala 1:"));
+    let pronta = m
+        .planta
+        .render
+        .as_ref()
+        .unwrap()
+        .ler_imagem_cor()
+        .expect("imagem");
+    let tinta = pixels_com_tinta(&pronta);
+    assert!(
+        tinta > 5000,
+        "a planta tem paredes, aberturas e cota: {tinta} px"
+    );
+    gravar_captura(&pronta, "5d2-planta-simples");
+
+    // Um comando em andamento: o LINE começa na quina da parede (o marcador da captura) e o
+    // elástico segue o cursor. O quadro da tela traz o marcador e o elástico.
+    m.digitar("L");
+    m.mover(ponto(4000.0, 3000.0));
+    let q = m.sessao.planta_com(|p, mundo| p.quadro(mundo));
+    assert!(
+        q.marcador.is_some(),
+        "o cursor na quina captura a ponta da parede"
+    );
+    m.clicar(ponto(4000.0, 3000.0));
+    m.mover(ponto(0.0, 0.0));
+    let q = m.sessao.planta_com(|p, mundo| p.quadro(mundo));
+    assert!(q.elastico.is_some(), "o elástico do ponto ao cursor");
+    assert!(
+        q.marcador.is_some(),
+        "e o marcador da quina de baixo, à esquerda"
+    );
+    let (textura, rotulos) = m
+        .planta
+        .desenhar(&mut m.sessao, 0, tamanho, 1.0)
+        .expect("textura");
+    assert_eq!((textura.width(), textura.height()), tamanho);
+    assert_eq!(rotulos.campos.len(), 2, "os campos da entrada dinâmica");
+    let andamento = m
+        .planta
+        .render
+        .as_ref()
+        .unwrap()
+        .ler_imagem_cor()
+        .expect("imagem");
+    assert!(
+        pixels_com_tinta(&andamento) > tinta,
+        "o elástico e o marcador somam tinta"
+    );
+    gravar_captura(&andamento, "5d2-comando-em-andamento");
+}

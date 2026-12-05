@@ -643,6 +643,7 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::planta_teste::dispositivo_de_teste;
     use editor::exemplo::projeto_de_exemplo_com_obra;
     use editor::planta::QueMostrar;
     use vista3d::desenho2d::Renderizador2D;
@@ -1092,36 +1093,6 @@ mod testes {
             1
         );
         assert_eq!(e.render.as_ref().unwrap().estatisticas().quadros, 2);
-    }
-
-    /// Um dispositivo wgpu de software, sem janela (o `pollster` não é dependência do `app`: um
-    /// executor mínimo basta, porque `request_adapter` e `request_device` já voltam prontos).
-    fn dispositivo_de_teste() -> Option<(vista3d::wgpu::Device, vista3d::wgpu::Queue)> {
-        use std::future::Future;
-        use std::task::{Context, Poll, Waker};
-        fn esperar<T>(f: impl Future<Output = T>) -> T {
-            let mut f = std::pin::pin!(f);
-            let mut cx = Context::from_waker(Waker::noop());
-            loop {
-                if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                    return v;
-                }
-                std::thread::yield_now();
-            }
-        }
-        use vista3d::wgpu as w;
-        let instancia =
-            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
-        let adaptador = esperar(instancia.request_adapter(&w::RequestAdapterOptions {
-            power_preference: w::PowerPreference::LowPower,
-            ..Default::default()
-        }))
-        .ok()?;
-        esperar(adaptador.request_device(&w::DeviceDescriptor {
-            required_limits: w::Limits::downlevel_webgl2_defaults(),
-            ..Default::default()
-        }))
-        .ok()
     }
 
     #[test]

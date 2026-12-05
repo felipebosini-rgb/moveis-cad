@@ -78,6 +78,7 @@ pub struct Exemplo {
 
 fn movel(ambiente: Id<Ambiente>, nome: &str) -> Movel {
     Movel {
+        proximo_numero_peca: 1,
         ambiente,
         nome: nome.into(),
         posicao: Transformacao::identidade(),
@@ -101,6 +102,7 @@ fn chapa(
     usinagens: Vec<Usinagem>,
 ) -> Chapa {
     Chapa {
+        numero: 0,
         movel,
         nome: Some(nome.into()),
         origem: Origem::Manual,
@@ -182,6 +184,7 @@ pub fn exemplo() -> Exemplo {
             });
 
             let cozinha = tx.inserir(Ambiente {
+                codigo: 0,
                 nivel: None,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
@@ -189,6 +192,7 @@ pub fn exemplo() -> Exemplo {
                 etiquetas: vec![],
             });
             let quarto = tx.inserir(Ambiente {
+                codigo: 0,
                 nivel: None,
                 nome: "Quarto".into(),
                 pe_direito: 2600.0,

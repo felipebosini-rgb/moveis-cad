@@ -1,0 +1,737 @@
+//! A planilha do catálogo de ponta a ponta: o que entra, o que muda, o que recusa.
+
+use catalogo::planilha::{ABA_CHAPAS, ABA_FERRAGENS, ABA_FITAS};
+use catalogo::xlsx::{AbaParaEscrever, Celula, escrever};
+use catalogo::{
+    CatalogoDaEmpresa, ErroCatalogo, ErroPlanilha, Previa, TipoDeItem, exportar, modelo_em_branco,
+    planilha,
+};
+use modelo::{Conferencia, Medida, RegraFuracao, TipoMaterial};
+
+fn t(s: &str) -> Celula {
+    Celula::texto(s)
+}
+fn n(s: &str) -> Celula {
+    Celula::numero(s)
+}
+fn vazio() -> Celula {
+    Celula::default()
+}
+
+type Linhas = Vec<Vec<Celula>>;
+
+fn cab_chapas() -> Vec<Celula> {
+    [
+        "código",
+        "nome",
+        "espessura (mm)",
+        "comprimento (mm)",
+        "largura (mm)",
+        "tem veio (sim/não)",
+        "refilo (mm)",
+        "cor ou arquivo de textura",
+        "código no Marcenaria App",
+    ]
+    .iter()
+    .map(|s| t(s))
+    .collect()
+}
+
+fn cab_fitas() -> Vec<Celula> {
+    [
+        "código",
+        "nome",
+        "largura (mm)",
+        "espessura (mm)",
+        "cor ou arquivo de textura",
+        "código da chapa com que combina",
+        "código no Marcenaria App",
+    ]
+    .iter()
+    .map(|s| t(s))
+    .collect()
+}
+
+fn cab_ferragens() -> Vec<Celula> {
+    [
+        "código",
+        "nome",
+        "tipo",
+        "unidade",
+        "modelo de regra",
+        "medidas da regra",
+        "peças por unidade",
+        "código no Marcenaria App",
+    ]
+    .iter()
+    .map(|s| t(s))
+    .collect()
+}
+
+fn planilha_de(chapas: Linhas, fitas: Linhas, ferragens: Linhas) -> Vec<u8> {
+    escrever(&[
+        AbaParaEscrever {
+            nome: ABA_CHAPAS,
+            linhas: &chapas,
+            larguras: &[],
+        },
+        AbaParaEscrever {
+            nome: ABA_FITAS,
+            linhas: &fitas,
+            larguras: &[],
+        },
+        AbaParaEscrever {
+            nome: ABA_FERRAGENS,
+            linhas: &ferragens,
+            larguras: &[],
+        },
+    ])
+}
+
+/// Uma planilha boa, com os três tipos.
+fn boa() -> Vec<u8> {
+    planilha_de(
+        vec![
+            cab_chapas(),
+            vec![
+                t("MDF-B18"),
+                t("MDF Branco 18"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("não"),
+                n("10"),
+                t("#ECE8E0"),
+                t("MA-1"),
+            ],
+            vec![
+                t("MDF-M18"),
+                t("MDF Madeirado 18"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("sim"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+        vec![
+            cab_fitas(),
+            vec![
+                t("FITA-B22"),
+                t("Fita branca 22"),
+                n("22"),
+                n("0.45"),
+                t("#FFFFFF"),
+                t("MDF-B18"),
+                t("MA-2"),
+            ],
+        ],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("DOB-35"),
+                t("Dobradiça 35"),
+                t("dobradiça"),
+                t("un"),
+                t("dobradica_caneco"),
+                t("diametro_caneco=35; distancia_caneco_borda=22,5"),
+                vazio(),
+                t("MA-3"),
+            ],
+            vec![
+                t("COR-45"),
+                t("Corrediça 45 (par)"),
+                t("corrediça"),
+                t("par"),
+                t("corredica_telescopica"),
+                vazio(),
+                n("2"),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+fn lido(bytes: &[u8], atual: &CatalogoDaEmpresa) -> CatalogoDaEmpresa {
+    planilha::ler(bytes, atual).expect("planilha boa").catalogo
+}
+
+#[test]
+fn importa_chapas_fitas_e_ferragens() {
+    let r = planilha::ler(&boa(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = r.catalogo;
+    assert_eq!(c.materiais.len(), 3);
+    assert_eq!(c.itens.len(), 2);
+
+    let mdf = c.material("MDF-B18").unwrap();
+    assert_eq!(mdf.nome, "MDF Branco 18");
+    assert_eq!(mdf.revisao, 1);
+    assert_eq!(mdf.cor, Some([0xEC, 0xE8, 0xE0]));
+    assert_eq!(mdf.codigos_externos["marcenaria_app"], "MA-1");
+    let TipoMaterial::Chapa {
+        espessura,
+        comprimento,
+        largura,
+        tem_veio,
+        refilo,
+    } = &mdf.tipo
+    else {
+        panic!("{mdf:?}")
+    };
+    assert_eq!(*espessura, Medida::de_decimos(180));
+    assert_eq!(*comprimento, Medida::de_decimos(27500));
+    assert_eq!(*largura, Medida::de_decimos(18500));
+    assert!(!tem_veio);
+    assert_eq!(*refilo, Medida::de_decimos(100));
+
+    // Refilo vazio = 0; cor vazia = sem cor.
+    let madeirado = c.material("MDF-M18").unwrap();
+    assert_eq!(madeirado.cor, None);
+    assert!(madeirado.codigos_externos.is_empty());
+    let TipoMaterial::Chapa {
+        tem_veio, refilo, ..
+    } = &madeirado.tipo
+    else {
+        panic!()
+    };
+    assert!(tem_veio);
+    assert_eq!(*refilo, Medida::ZERO);
+
+    let fita = c.material("FITA-B22").unwrap();
+    let TipoMaterial::Fita {
+        largura,
+        espessura,
+        combina_com,
+    } = &fita.tipo
+    else {
+        panic!()
+    };
+    assert_eq!(*largura, Medida::de_decimos(220));
+    assert_eq!(*espessura, Medida::de_um(450));
+    assert_eq!(combina_com.as_deref(), Some("MDF-B18"));
+
+    let dobradica = c.item("DOB-35").unwrap();
+    let RegraFuracao::DobradicaCaneco(d) = &dobradica.regra else {
+        panic!()
+    };
+    assert_eq!(d.diametro_caneco, Medida::de_decimos(350));
+    assert_eq!(d.distancia_caneco_borda, Medida::de_decimos(225));
+    assert_eq!(dobradica.pecas_por_unidade, 1);
+    assert_eq!(c.item("COR-45").unwrap().pecas_por_unidade, 2);
+    assert!(matches!(
+        c.item("COR-45").unwrap().regra,
+        RegraFuracao::CorredicaTelescopica(_)
+    ));
+    c.validar().unwrap();
+}
+
+#[test]
+fn colunas_pelo_nome_em_qualquer_ordem_e_extras_avisam() {
+    let bytes = planilha_de(
+        vec![
+            // Ordem diferente, sem refilo e sem cor, e uma coluna de anotação.
+            [
+                "Nome",
+                "Código",
+                "Tem veio",
+                "Largura",
+                "Comprimento",
+                "Espessura",
+                "Obs",
+            ]
+            .iter()
+            .map(|s| t(s))
+            .collect(),
+            vec![
+                t("MDF 15"),
+                t("MDF-15"),
+                t("N"),
+                n("1850"),
+                n("2750"),
+                n("15"),
+                t("comprar na Duratex"),
+            ],
+        ],
+        vec![cab_fitas()],
+        vec![cab_ferragens()],
+    );
+    let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap();
+    let m = r.catalogo.material("MDF-15").unwrap();
+    assert_eq!(m.nome, "MDF 15");
+    assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
+    assert!(r.avisos[0].contains("Obs"), "{:?}", r.avisos);
+}
+
+#[test]
+fn ida_e_volta_pela_exportacao() {
+    let c = lido(&boa(), &CatalogoDaEmpresa::default());
+    let (bytes, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let de_novo = lido(&bytes, &c);
+    assert_eq!(de_novo, c, "exportar e importar de novo não muda nada");
+    assert!(Previa::entre(&c, &de_novo).e_vazia());
+}
+
+#[test]
+fn exportacao_avisa_o_que_a_planilha_nao_carrega() {
+    let mut c = lido(&boa(), &CatalogoDaEmpresa::default());
+    let RegraFuracao::DobradicaCaneco(d) = &mut c.itens[0].regra else {
+        panic!()
+    };
+    d.quantidade.0.truncate(1);
+    d.quantidade.0[0].ate = None;
+    let (_, avisos) = exportar(&c);
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert!(avisos[0].contains("DOB-35"));
+}
+
+#[test]
+fn modelo_em_branco_importa_vazio_e_avisa_dos_exemplos() {
+    let r = planilha::ler(&modelo_em_branco(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.catalogo.materiais.is_empty());
+    assert!(r.catalogo.itens.is_empty());
+    assert_eq!(
+        r.avisos.iter().filter(|a| a.contains("exemplo")).count(),
+        3,
+        "{:?}",
+        r.avisos
+    );
+}
+
+#[test]
+fn o_modelo_em_branco_tem_exemplos_que_valem() {
+    // As linhas de exemplo, sem o "EXEMPLO-", precisam ser importáveis: o exemplo que não
+    // vale ensina errado.
+    let pasta = catalogo::xlsx::ler(&modelo_em_branco(), &Default::default()).unwrap();
+    let mut abas: Vec<(String, Linhas)> = Vec::new();
+    for a in &pasta.abas {
+        let mut linhas = a.linhas.clone();
+        for linha in linhas.iter_mut().skip(1) {
+            for c in linha.iter_mut() {
+                c.valor = c.valor.replace("EXEMPLO-", "X-");
+            }
+        }
+        abas.push((a.nome.clone(), linhas));
+    }
+    let bytes = escrever(
+        &abas
+            .iter()
+            .map(|(nome, linhas)| AbaParaEscrever {
+                nome,
+                linhas,
+                larguras: &[],
+            })
+            .collect::<Vec<_>>(),
+    );
+    let c = lido(&bytes, &CatalogoDaEmpresa::default());
+    assert_eq!(c.materiais.len(), 2);
+    assert_eq!(c.itens.len(), 1);
+}
+
+#[test]
+fn reimportar_sobe_a_revisao_so_do_que_mudou_e_a_conferencia_acompanha() {
+    let mut atual = lido(&boa(), &CatalogoDaEmpresa::default());
+    for i in &mut atual.itens {
+        i.conferido_em = Some(Conferencia {
+            data: "2026-12-05".into(),
+            por: "Felipe".into(),
+        });
+    }
+    // A mesma planilha: nada muda, nada sobe, a conferência fica.
+    let igual = lido(&boa(), &atual);
+    assert_eq!(igual, atual);
+
+    // Agora a dobradiça muda de medida e o MDF muda de nome; o resto fica.
+    let novo = planilha_de(
+        vec![
+            cab_chapas(),
+            vec![
+                t("MDF-B18"),
+                t("MDF Branco 18 mm TX"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("não"),
+                n("10"),
+                t("#ECE8E0"),
+                t("MA-1"),
+            ],
+            vec![
+                t("MDF-M18"),
+                t("MDF Madeirado 18"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("sim"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+        vec![
+            cab_fitas(),
+            vec![
+                t("FITA-B22"),
+                t("Fita branca 22"),
+                n("22"),
+                n("0.45"),
+                t("#FFFFFF"),
+                t("MDF-B18"),
+                t("MA-2"),
+            ],
+        ],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("DOB-35"),
+                t("Dobradiça 35"),
+                t("dobradiça"),
+                t("un"),
+                t("dobradica_caneco"),
+                t("diametro_caneco=35; distancia_caneco_borda=21"),
+                vazio(),
+                t("MA-3"),
+            ],
+            vec![
+                t("COR-45"),
+                t("Corrediça 45 (par)"),
+                t("corrediça"),
+                t("par"),
+                t("corredica_telescopica"),
+                vazio(),
+                n("2"),
+                vazio(),
+            ],
+            vec![
+                t("PUX-128"),
+                t("Puxador 128"),
+                t("puxador"),
+                t("un"),
+                t("puxador"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    );
+    let depois = lido(&novo, &atual);
+    assert_eq!(depois.material("MDF-B18").unwrap().revisao, 2);
+    assert_eq!(depois.material("MDF-M18").unwrap().revisao, 1);
+    assert_eq!(depois.material("FITA-B22").unwrap().revisao, 1);
+    let dob = depois.item("DOB-35").unwrap();
+    assert_eq!(dob.revisao, 2);
+    assert_eq!(dob.conferido_em, None, "a regra mudou: confere de novo");
+    let cor = depois.item("COR-45").unwrap();
+    assert_eq!(cor.revisao, 1);
+    assert!(
+        cor.conferido_em.is_some(),
+        "a regra não mudou: continua conferida"
+    );
+    assert_eq!(depois.item("PUX-128").unwrap().revisao, 1);
+
+    let previa = Previa::entre(&atual, &depois);
+    assert_eq!(previa.novos.len(), 1);
+    assert_eq!(previa.novos[0].codigo, "PUX-128");
+    assert_eq!(previa.novos[0].tipo, TipoDeItem::Ferragem);
+    assert_eq!(previa.alterados.len(), 2);
+    let mdf = previa
+        .alterados
+        .iter()
+        .find(|l| l.codigo == "MDF-B18")
+        .unwrap();
+    assert_eq!(
+        mdf.mudancas,
+        vec!["nome: MDF Branco 18 → MDF Branco 18 mm TX"]
+    );
+    assert_eq!(mdf.revisao, 2);
+    let dob = previa
+        .alterados
+        .iter()
+        .find(|l| l.codigo == "DOB-35")
+        .unwrap();
+    assert_eq!(dob.mudancas.len(), 1, "{:?}", dob.mudancas);
+    assert!(dob.mudancas[0].starts_with("regra.distancia_caneco_borda: 22,5 → 21"));
+    assert!(previa.removidos.is_empty());
+    assert_eq!(previa.iguais, 3);
+}
+
+#[test]
+fn o_que_some_da_planilha_sai_do_catalogo_e_aparece_na_previa() {
+    let atual = lido(&boa(), &CatalogoDaEmpresa::default());
+    let so_uma = planilha_de(
+        vec![
+            cab_chapas(),
+            vec![
+                t("MDF-B18"),
+                t("MDF Branco 18"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("não"),
+                n("10"),
+                t("#ECE8E0"),
+                t("MA-1"),
+            ],
+        ],
+        vec![cab_fitas()],
+        vec![cab_ferragens()],
+    );
+    let novo = lido(&so_uma, &atual);
+    assert_eq!(novo.materiais.len(), 1);
+    assert!(novo.itens.is_empty());
+    let previa = Previa::entre(&atual, &novo);
+    assert_eq!(previa.removidos.len(), 4);
+    assert_eq!(previa.iguais, 1);
+    assert!(previa.novos.is_empty() && previa.alterados.is_empty());
+}
+
+fn erros_de(bytes: &[u8]) -> Vec<planilha::ErroDeLinha> {
+    match planilha::ler(bytes, &CatalogoDaEmpresa::default()) {
+        Err(ErroPlanilha::Linhas { erros, .. }) => erros,
+        outro => panic!("esperava erros de linha, veio {outro:?}"),
+    }
+}
+
+#[test]
+fn uma_linha_com_erro_recusa_a_planilha_toda_e_lista_todos_os_erros() {
+    let bytes = planilha_de(
+        vec![
+            cab_chapas(),
+            // Linha 2: boa.
+            vec![
+                t("MDF-B18"),
+                t("MDF Branco 18"),
+                n("18"),
+                n("2750"),
+                n("1850"),
+                t("não"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+            // Linha 3: espessura em texto, veio que não é sim nem não, largura vazia.
+            vec![
+                t("MDF-X"),
+                t("Ruim"),
+                t("dezoito"),
+                n("2750"),
+                vazio(),
+                t("talvez"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+            // Linha 4: código repetido da linha 2.
+            vec![
+                t("MDF-B18"),
+                t("Repetida"),
+                n("15"),
+                n("2750"),
+                n("1850"),
+                t("não"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+        vec![
+            cab_fitas(),
+            // Linha 2: fita que combina com chapa que não existe.
+            vec![
+                t("FITA-1"),
+                t("Fita"),
+                n("22"),
+                n("0.45"),
+                vazio(),
+                t("NAO-EXISTE"),
+                vazio(),
+            ],
+        ],
+        vec![
+            cab_ferragens(),
+            // Linha 2: modelo de regra inexistente.
+            vec![
+                t("F-1"),
+                t("Coisa"),
+                t("x"),
+                t("un"),
+                t("furadeira"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+            // Linha 3: corrediça com comprimento mínimo maior que o máximo.
+            vec![
+                t("F-2"),
+                t("Corrediça"),
+                t("x"),
+                t("par"),
+                t("corredica_telescopica"),
+                t("comprimento_minimo=700; comprimento_maximo=300"),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    );
+    let erros = erros_de(&bytes);
+    let tem = |aba: &str, linha: usize, coluna: &str| {
+        erros
+            .iter()
+            .any(|e| e.aba == aba && e.linha == linha && e.coluna.contains(coluna))
+    };
+    assert!(tem("Chapas", 3, "espessura"), "{erros:#?}");
+    assert!(tem("Chapas", 3, "largura"), "{erros:#?}");
+    assert!(tem("Chapas", 3, "veio"), "{erros:#?}");
+    assert!(tem("Chapas", 4, "código"), "{erros:#?}");
+    assert!(tem("Fitas", 2, "chapa"), "{erros:#?}");
+    assert!(tem("Ferragens", 2, "modelo"), "{erros:#?}");
+    assert!(tem("Ferragens", 3, "medidas"), "{erros:#?}");
+    // A linha 2 das chapas está boa e não aparece.
+    assert!(!erros.iter().any(|e| e.aba == "Chapas" && e.linha == 2));
+    // As mensagens ajudam: dizem o valor ou o que vale.
+    let msg = erros
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(msg.contains("\"dezoito\" não é um número"), "{msg}");
+    assert!(msg.contains("minifix"), "{msg}");
+}
+
+#[test]
+fn medidas_fora_do_que_vale() {
+    let bytes = planilha_de(
+        vec![
+            cab_chapas(),
+            vec![
+                t("A"),
+                t("A"),
+                n("0"),
+                n("2750"),
+                n("1850"),
+                t("sim"),
+                n("-1"),
+                vazio(),
+                vazio(),
+            ],
+            vec![
+                t("B"),
+                t("B"),
+                n("18"),
+                n("999999"),
+                n("1850"),
+                t("sim"),
+                vazio(),
+                t("azul"),
+                vazio(),
+            ],
+            vec![
+                t("C"),
+                t("C"),
+                t("2.750"),
+                n("2750"),
+                n("1850"),
+                t("sim"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+        vec![cab_fitas()],
+        vec![cab_ferragens()],
+    );
+    let erros = erros_de(&bytes);
+    let motivo = |linha: usize, coluna: &str| {
+        erros
+            .iter()
+            .find(|e| e.linha == linha && e.coluna.contains(coluna))
+            .map(|e| e.motivo.clone())
+            .unwrap_or_else(|| panic!("sem erro em {linha}/{coluna}: {erros:#?}"))
+    };
+    assert!(motivo(2, "espessura").contains("fora do que vale"));
+    assert!(motivo(2, "refilo").contains("fora do que vale"));
+    assert!(motivo(3, "comprimento").contains("fora do que vale"));
+    assert!(motivo(3, "cor").contains("#RRGGBB"));
+    assert!(motivo(4, "espessura").contains("ambíguo"));
+}
+
+#[test]
+fn aba_ou_coluna_que_falta() {
+    let so_chapas = escrever(&[AbaParaEscrever {
+        nome: "Chapas",
+        linhas: &[cab_chapas()],
+        larguras: &[],
+    }]);
+    assert_eq!(
+        planilha::ler(&so_chapas, &CatalogoDaEmpresa::default()),
+        Err(ErroPlanilha::AbaAusente("Fitas"))
+    );
+    let sem_largura = planilha_de(
+        vec![vec![t("código"), t("nome"), t("espessura")]],
+        vec![cab_fitas()],
+        vec![cab_ferragens()],
+    );
+    let erro = planilha::ler(&sem_largura, &CatalogoDaEmpresa::default()).unwrap_err();
+    assert!(matches!(
+        erro,
+        ErroPlanilha::ColunaAusente {
+            aba: "Chapas",
+            coluna: "comprimento (mm)"
+        }
+    ));
+    assert!(erro.to_string().contains("comprimento"));
+}
+
+#[test]
+fn arquivo_que_nao_e_planilha() {
+    let erro = planilha::ler(b"codigo;nome\nA;B", &CatalogoDaEmpresa::default()).unwrap_err();
+    assert!(matches!(erro, ErroPlanilha::Arquivo(_)));
+    assert!(erro.to_string().contains(".xlsx"), "{erro}");
+}
+
+#[test]
+fn json_do_catalogo_ida_e_volta_e_recusas() {
+    let c = lido(&boa(), &CatalogoDaEmpresa::default());
+    let json = c.para_json();
+    assert_eq!(CatalogoDaEmpresa::de_json(&json).unwrap(), c);
+    assert!(matches!(
+        CatalogoDaEmpresa::de_json("{"),
+        Err(ErroCatalogo::JsonInvalido(_))
+    ));
+    let nova = json.replacen("\"versao\": 1", "\"versao\": 99", 1);
+    assert!(matches!(
+        CatalogoDaEmpresa::de_json(&nova),
+        Err(ErroCatalogo::VersaoNova { do_arquivo: 99, .. })
+    ));
+    // Código repetido num JSON editado à mão.
+    let mut repetido = c.clone();
+    repetido.materiais.push(repetido.materiais[0].clone());
+    assert!(matches!(
+        CatalogoDaEmpresa::de_json(&repetido.para_json()),
+        Err(ErroCatalogo::Invalido(_))
+    ));
+}
+
+#[test]
+fn o_catalogo_entra_num_projeto() {
+    // O que a planilha produz é aceito pela transação do projeto (a mesma conferência que
+    // vai valer ao copiar o item para o projeto).
+    let c = lido(&boa(), &CatalogoDaEmpresa::default());
+    let mut projeto = modelo::Projeto::novo("teste");
+    projeto
+        .transacao("Copiar catálogo", |tx| {
+            for m in &c.materiais {
+                tx.inserir(m.clone());
+            }
+            for i in &c.itens {
+                tx.inserir(i.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(projeto.materiais().len(), 3);
+    assert_eq!(projeto.itens_ferragem().len(), 2);
+}

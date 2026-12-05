@@ -2,8 +2,11 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Economia de minutos (Windows conta 2x): PR roda só Linux; push na main e execução manual rodam Linux + Windows.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,6 +90,8 @@ jobs:
           python3 -m pip install ezdxf==1.4.5
           cargo run --locked -p cad2d --example gravar_referencias -- target/cad2d-auditoria
           python3 -I crates/cad2d/tests/auditar_ezdxf.py target/cad2d-auditoria
+          cargo run --locked -p cad2d --example gravar_cotas_do_programa -- target/cad2d-auditoria-cotas
+          python3 -I crates/cad2d/tests/auditar_ezdxf.py target/cad2d-auditoria-cotas
 
       # Pilha de 512 KiB (4x menor que a padrão) só nos binários de teste, para pegar cedo um estouro como o do Windows. O `runner` do cargo coloca `RUST_MIN_STACK` apenas na execução dos binários de teste: uma variável de ambiente do passo valeria também para o `rustc` e o `cargo` (poderia contaminar `target/.rustc_info.json`). Sem doctests, pois o rustdoc também obedece RUST_MIN_STACK.
       - name: Testes com pilha reduzida
@@ -104,7 +110,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Economia de minutos (Windows conta 2x): PR roda só Linux; push na main e execução manual rodam Linux + Windows.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
 

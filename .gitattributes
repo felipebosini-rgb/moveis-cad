@@ -8,3 +8,5 @@ crates/chapas/tests/dados/** -text
 crates/modelo/tests/dados/** -text
 # Arquivos de ouro da fabricação (CSV com CRLF, resumo, DXF): comparados byte a byte.
 crates/fabricacao/tests/dados/** -text
+# Arquivos de ouro dos quantitativos (CSV com CRLF e BOM, resumo): comparados byte a byte.
+crates/quantitativos/tests/dados/** -text

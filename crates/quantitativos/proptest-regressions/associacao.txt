@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4682b89a2ecf7f34a00d9b8f3688d70f2dc892f4b054a303b7ab381b266e75b5 # shrinks to grade = [(3, 3, 0, 0), (0, 0, 0, 0), (0, 3, 0, 0)], paredes = [(1, 3, 0, 3, 0, 0)], aberturas = [(0.0, 0.0)], ang = 0.0, tx = 0.0, ty = 0.0, tolerancia = 0.0
+cc 50d05240d55412f73f89c44cc5eb586ca078ceae93415412ca550694fd530cee # shrinks to grade = [(0, 1, 0, 0), (1, 2, -3, -3), (0, 0, 0, 0)], paredes = [(1, 2, 3, 4, 3, 0)], aberturas = [(0.0, 0.0)], ang = 0.7874555912595472, tx = 0.0, ty = 0.0, tolerancia = 0.0
+cc 940026efa902473700299d797d4a6e286541dfab59ea0d3bda9e0128875831e0 # shrinks to grade = [(1, 2, 1, 5), (1, 3, 5, 5), (2, 2, -6, -4), (1, 0, -4, -3), (2, 0, 3, -2), (0, 4, 5, -2), (3, 4, 0, 3), (2, 1, -6, -4), (0, 1, -3, -2), (3, 4, 2, -1), (0, 0, -4, -5), (2, 1, -2, 3)], paredes = [(1, 1, 2, 3, 200, 0), (1, 2, 2, 0, 229, 0), (3, 4, 3, 2, 293, 0), (1, 1, 1, 0, 241, 0), (1, 1, 1, 1, 65, 0), (3, 1, 2, 1, 180, 0), (2, 3, 2, 1, 114, 1)], aberturas = [(-155.81820483661866, 353.781417315307)], ang = 0.0, tx = -730715103.8630884, ty = 332761439.03874195, tolerancia = 31.0306581505237

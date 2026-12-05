@@ -1,0 +1,200 @@
+// Diálogo "Inserir móvel": ponto de partida, nome e os materiais e ferragens do catálogo da
+// empresa. A escolha e a conferência moram em `inserir_ui.rs` e no pacote `editor`.
+
+import { Paleta, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+
+export struct CampoInserirUi {
+    rotulo: string,
+    valor: string,
+    pode-trocar: bool,
+}
+
+export global InserirUi {
+    in property <bool> aberta: false;
+    in property <[string]> partidas;
+    in property <int> partida: 0;
+    in property <[CampoInserirUi]> campos;
+    in property <string> erro;
+    in property <bool> sem-chapas: false;
+
+    callback abrir-tela();
+    callback escolher-partida(int);
+    callback ciclar(int, int);
+    callback nome-editado(string);
+    callback confirmar();
+    callback cancelar();
+}
+
+component Seta inherits Rectangle {
+    in property <string> texto;
+    in property <bool> habilitada: true;
+    callback clicado();
+    width: 32px;
+    height: 32px;
+    y: 1px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Paleta.borda-forte;
+    background: area.has-hover && root.habilitada ? Paleta.hover : Paleta.papel;
+    opacity: root.habilitada ? 1 : 0.35;
+    Text {
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 16px;
+        color: Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.habilitada;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component LinhaDeCampo inherits HorizontalLayout {
+    in property <CampoInserirUi> campo;
+    in property <int> indice;
+    height: 34px;
+    spacing: 8px;
+    Text {
+        width: 170px;
+        text: root.campo.rotulo;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.texto-suave;
+        vertical-alignment: center;
+    }
+    Seta {
+        texto: "‹";
+        habilitada: root.campo.pode-trocar;
+        clicado => { InserirUi.ciclar(root.indice, -1); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 32px;
+        y: 1px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.campo;
+        Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.campo.valor;
+            font-family: Paleta.mono;
+            font-size: 13px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    Seta {
+        texto: "›";
+        habilitada: root.campo.pode-trocar;
+        clicado => { InserirUi.ciclar(root.indice, 1); }
+    }
+}
+
+export component TelaInserir inherits Dialogo {
+    largura: 660px;
+    altura: 800px;
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                InserirUi.cancelar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Inserir móvel";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "Escolha o ponto de partida e o que o móvel usa. As chapas e ferragens saem do catálogo da empresa; as medidas e a divisão se ajustam depois, no painel do móvel.";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
+            HorizontalLayout {
+                spacing: 8px;
+                for nome[i] in InserirUi.partidas: Botao {
+                    texto: nome;
+                    altura: 40px;
+                    ativo: i == InserirUi.partida;
+                    clicado => { InserirUi.escolher-partida(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
+            Rectangle {
+                height: 38px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: nome-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                background: Paleta.campo;
+                nome-entrada := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    font-family: Paleta.sans;
+                    font-size: 14px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { InserirUi.nome-editado(self.text); }
+                }
+                Text {
+                    visible: nome-entrada.text == "";
+                    x: 10px;
+                    text: "Em branco usa o nome do ponto de partida";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                    vertical-alignment: center;
+                }
+            }
+            RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
+            VerticalLayout {
+                spacing: 2px;
+                for campo[i] in InserirUi.campos: LinhaDeCampo {
+                    campo: campo;
+                    indice: i;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            if InserirUi.erro != "": Text {
+                text: InserirUi.erro;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: #8a2d1c;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                height: 44px;
+                Rectangle { horizontal-stretch: 1; }
+                Botao {
+                    texto: "Cancelar";
+                    clicado => { InserirUi.cancelar(); }
+                }
+                Botao {
+                    texto: "Inserir móvel";
+                    ativo: true;
+                    habilitado: !InserirUi.sem-chapas;
+                    clicado => { InserirUi.confirmar(); }
+                }
+            }
+        }
+    }
+}

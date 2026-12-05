@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use arquivo::DataHora;
 use fabricacao::perfil::{ErroPerfil, Perfil, SeparadorColunas};
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{LinhaDaTela, ResultadoDaExportacao, SessaoDeExportacao};
@@ -49,27 +48,19 @@ pub fn carregar_catalogo() -> CatalogoDePerfis {
 // Conversões e leitura de campos (sem Slint de pé: testadas abaixo).
 // ------------------------------------------------------------------------------------------
 
-/// Data `AAAA-MM-DD` (UTC) de um instante.
-///
-/// O app não tem pacote de datas nem de fuso horário, então a data do resumo e do nome da pasta
-/// é a de **UTC** (a de `arquivo::DataHora`), que no Brasil muda às 21h do horário de Brasília.
-pub fn data_aaaa_mm_dd(instante: DataHora) -> String {
-    instante
-        .para_iso()
-        .ok()
-        .and_then(|iso| iso.get(..10).map(str::to_owned))
-        .unwrap_or_else(|| "1970-01-01".to_owned())
+/// Data `AAAA-MM-DD` de um instante no fuso dado (o dia civil naquele fuso).
+pub fn data_aaaa_mm_dd<Tz: chrono::TimeZone>(instante: SystemTime, fuso: &Tz) -> String {
+    chrono::DateTime::<chrono::Utc>::from(instante)
+        .with_timezone(fuso)
+        .date_naive()
+        .to_string()
 }
 
-/// A data de hoje (UTC) como `AAAA-MM-DD`.
-pub fn data_de_hoje() -> String {
-    data_aaaa_mm_dd(DataHora::de_system_time(SystemTime::now()))
-}
-
-/// A data que vai para o resumo e para o nome da pasta: `AAAA-MM-DD (UTC)`. O "(UTC)" avisa que
-/// no Brasil (UTC-3) a data vira às 21h; o pacote `fabricacao` escreve o texto como veio.
+/// A data de hoje no fuso do computador (com horário de verão, se houver), como `AAAA-MM-DD`.
+/// É a que vai para o resumo e para o nome da pasta da exportação: no Brasil, uma exportação
+/// às 22h de 4 de dezembro sai datada de 4 e não de 5.
 pub fn data_da_exportacao() -> String {
-    format!("{} (UTC)", data_de_hoje())
+    data_aaaa_mm_dd(SystemTime::now(), &chrono::Local)
 }
 
 /// 0 erro, 1 aviso, 2 informação (o que a tela espera em `nivel`).
@@ -794,25 +785,42 @@ mod testes {
     }
 
     #[test]
-    fn a_data_sai_em_aaaa_mm_dd_utc() {
-        assert_eq!(data_aaaa_mm_dd(DataHora::de_segundos(0)), "1970-01-01");
+    fn a_data_sai_em_aaaa_mm_dd_no_fuso_pedido() {
+        use chrono::{FixedOffset, Utc};
+        let em = |segundos: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(segundos);
+        let brasilia = FixedOffset::west_opt(3 * 3600).unwrap();
+        assert_eq!(data_aaaa_mm_dd(em(0), &Utc), "1970-01-01");
         // 2000-02-29 00:00:00 UTC e o último segundo desse dia.
+        assert_eq!(data_aaaa_mm_dd(em(951_782_400), &Utc), "2000-02-29");
+        assert_eq!(data_aaaa_mm_dd(em(951_868_799), &Utc), "2000-02-29");
+        assert_eq!(data_aaaa_mm_dd(em(951_868_800), &Utc), "2000-03-01");
+        // Em Brasília (UTC-3) o dia só vira às 03h UTC: 00h30 UTC de 1º de março ainda é 29.
         assert_eq!(
-            data_aaaa_mm_dd(DataHora::de_segundos(951_782_400)),
+            data_aaaa_mm_dd(em(951_868_800 + 1800), &brasilia),
             "2000-02-29"
         );
         assert_eq!(
-            data_aaaa_mm_dd(DataHora::de_segundos(951_868_799)),
-            "2000-02-29"
-        );
-        assert_eq!(
-            data_aaaa_mm_dd(DataHora::de_segundos(951_868_800)),
+            data_aaaa_mm_dd(em(951_868_800 + 3 * 3600), &brasilia),
             "2000-03-01"
         );
-        let hoje = data_de_hoje();
+        // Leste de UTC: 23h UTC de 29 já é dia 1º em Tóquio (UTC+9).
+        let toquio = FixedOffset::east_opt(9 * 3600).unwrap();
+        assert_eq!(
+            data_aaaa_mm_dd(em(951_868_800 - 3600), &toquio),
+            "2000-03-01"
+        );
+        // Antes de 1970 não quebra.
+        assert_eq!(
+            data_aaaa_mm_dd(
+                SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(1),
+                &Utc
+            ),
+            "1969-12-31"
+        );
+        let hoje = data_da_exportacao();
         assert_eq!(hoje.len(), 10);
         assert_eq!(&hoje[4..5], "-");
-        assert_eq!(data_da_exportacao(), format!("{hoje} (UTC)"));
+        assert!(!hoje.contains("UTC"));
     }
 
     #[test]

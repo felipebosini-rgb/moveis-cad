@@ -14,8 +14,8 @@ use super::conferencia::conferir;
 use super::texto::{numero_dxf, utf8_para_dxf_ansi};
 use super::{Avisos, ErroDxf, Gravacao, Leitura};
 use crate::documento::{
-    Atributo, BordaHachura, Cota, DefinicaoAtributo, Documento2D, Entidade2D, Forma2D, Ganchos,
-    GanchosPadrao, GrupoDxf, Hachura, Insercao, Janela, LigacaoCota, Propriedades, Texto,
+    Atributo, BordaHachura, Chamada, Cota, DefinicaoAtributo, Documento2D, Entidade2D, Forma2D,
+    Ganchos, GanchosPadrao, GrupoDxf, Hachura, Insercao, Janela, LigacaoCota, Propriedades, Texto,
     TextoMultilinha, TipoCota, Vetor3D, codigo_de_seta, contorno_valido, limites,
     medida_no_arquivo, tipo_xdata_de_cota,
 };
@@ -471,6 +471,7 @@ impl<'a> Gravador<'a> {
         }
 
         self.preparar_associacoes();
+        self.preparar_chamadas();
 
         // Classes dos objetos da cota associativa (variável DIMASSOC e o objeto), como o AutoCAD
         // 2020 grava.
@@ -1066,6 +1067,39 @@ impl<'a> Gravador<'a> {
                 }
                 self.assoc_da_cota.insert(e.id, self.assocs.len());
                 self.assocs.push(a);
+            }
+        }
+    }
+
+    /// As chamadas (LEADER) com anotação ligada: reserva o handle da anotação (para o 340) e
+    /// faz a anotação listar a chamada entre os reatores, como o AutoCAD grava. Só vale a
+    /// anotação que está na mesma lista (a conferência já soltou as outras).
+    fn preparar_chamadas(&mut self) {
+        let d = self.d;
+        let listas: Vec<&[Entidade2D]> = std::iter::once(d.modelo.as_slice())
+            .chain(d.blocos.iter().map(|b| b.entidades.as_slice()))
+            .chain(d.folhas.iter().map(|f| f.entidades.as_slice()))
+            .collect();
+        for lista in listas {
+            for e in lista {
+                let Forma2D::Chamada(c) = &e.forma else {
+                    continue;
+                };
+                let Some(alvo) = c.anotacao else { continue };
+                if alvo == e.id || !lista.iter().any(|x| x.id == alvo) {
+                    continue;
+                }
+                let h_chamada = self.reservar(e.id);
+                self.reservar(alvo);
+                match self.reatores_de.get_mut(&alvo) {
+                    Some(atual) => {
+                        atual.push('|');
+                        atual.push_str(&h_chamada);
+                    }
+                    None => {
+                        self.reatores_de.insert(alvo, h_chamada);
+                    }
+                }
             }
         }
     }
@@ -1711,6 +1745,7 @@ impl<'a> Gravador<'a> {
                 }
                 self.janela(j);
             }
+            Forma2D::Chamada(c) => self.chamada(c, p),
             Forma2D::Guardada { tipo, grupos } => {
                 let marcador = marcador_guardada(tipo);
                 if grupos.first().is_none_or(|g| g.codigo != 100)
@@ -1723,6 +1758,33 @@ impl<'a> Gravador<'a> {
                 }
             }
         }
+    }
+
+    /// LEADER: a subclasse `AcDbLeader` na ordem do DXF R2000. A normal é a extrusão comum.
+    fn chamada(&mut self, c: &Chamada, p: &Propriedades) {
+        self.g(100, "AcDbLeader");
+        self.gt(3, &c.estilo);
+        self.gi(71, i32::from(c.seta));
+        self.gi(72, c.caminho);
+        self.gi(73, c.tipo_anotacao);
+        self.gi(74, c.direcao_gancho);
+        self.gi(75, i32::from(c.com_gancho));
+        self.gr(40, c.altura_anotacao);
+        self.gr(41, c.largura_anotacao);
+        self.gi(76, c.vertices.len() as i32);
+        for v in &c.vertices {
+            self.gp(10, *v);
+        }
+        self.gi(77, c.cor_da_chamada);
+        if let Some(a) = c.anotacao
+            && let Some(h) = self.reservado.get(&a).cloned()
+        {
+            self.g(340, &h);
+        }
+        self.extrusao(p);
+        self.gp(211, c.direcao_horizontal);
+        self.gp(212, c.deslocamento_do_bloco);
+        self.gp(213, c.deslocamento_da_anotacao);
     }
 
     fn definicao_atributo(&mut self, a: &DefinicaoAtributo, p: &Propriedades) {

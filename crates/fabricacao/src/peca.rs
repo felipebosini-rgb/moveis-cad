@@ -37,16 +37,20 @@
 //!
 //! # Número da peça
 //!
-//! `<ambiente>-<móvel>-<peça>`, por exemplo `A-03-12`:
+//! `<ambiente>-<móvel>-<peça>`, por exemplo `A-03-12`. As três partes são **fixas**: vêm do
+//! projeto, não da posição nem da ordem de exibição, e nunca são reaproveitadas. Uma peça já
+//! cortada e etiquetada mantém o número mesmo que depois se acrescentem chapas, se removam
+//! outras, se reordenem os ambientes ou se recalcule o móvel.
 //!
-//! - **ambiente**: letra derivada do `ordem` do ambiente (0 = A, 1 = B, ... 25 = Z, 26 = AA).
-//!   Mudar a ordem do ambiente muda a letra; o número do móvel, não.
-//! - **móvel**: `Movel::numero` em dois dígitos (fixo, nunca reaproveitado no projeto).
-//!   Móvel com número 0 (ainda sem número) sai como `00` e a verificação `FB012` é erro:
-//!   rode a numeração antes de exportar.
-//! - **peça**: posição (a partir de 1, dois dígitos) da chapa dentro do móvel, ordenada pela
-//!   chave estável da chapa (nó, papel, índice), não pela ordem de inserção. Chapa sem chave
-//!   (manual) vem depois das geradas, em ordem de identificador.
+//! - **ambiente**: letra de `Ambiente::codigo` (1 = A, 2 = B, ... 26 = Z, 27 = AA). Mudar a
+//!   `ordem` de exibição não muda a letra. Ambiente sem código sai como `?`.
+//! - **móvel**: `Movel::numero` em dois dígitos. Móvel com número 0 (ainda sem número) sai como
+//!   `00`.
+//! - **peça**: `Chapa::numero` em dois dígitos, único dentro do móvel. Chapa com número 0 sai
+//!   como `00`.
+//!
+//! Ambiente, móvel ou chapa sem número é o erro `FB012`: o programa numera tudo ao abrir um
+//! arquivo antigo e a cada transação; o erro só aparece se o projeto vier de fora dele.
 
 use std::collections::BTreeMap;
 
@@ -115,13 +119,17 @@ impl FitasDaPeca {
 /// Uma peça pronta para as saídas de fabricação.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PecaFabricacao {
-    /// `<ambiente>-<móvel>-<peça>`, por exemplo `A-03-12`.
+    /// `<ambiente>-<móvel>-<peça>`, por exemplo `A-03-12` (ver o módulo).
     pub numero: String,
     pub chapa: Id<Chapa>,
     pub movel: Id<Movel>,
     pub ambiente: Id<Ambiente>,
+    /// `Ambiente::codigo` (0 = sem código).
+    pub codigo_ambiente: u32,
     /// `Movel::numero` (0 = sem número).
     pub numero_movel: u32,
+    /// `Chapa::numero` (0 = sem número).
+    pub numero_na_peca: u32,
     pub nome_ambiente: String,
     pub nome_movel: String,
     pub nome: String,
@@ -198,9 +206,13 @@ pub fn usinagem_em_coordenadas_de_corte(
     nova
 }
 
-/// Letra do ambiente: bijetiva em base 26 (0 = A, 25 = Z, 26 = AA, 27 = AB...).
-pub fn letra_do_ambiente(ordem: u32) -> String {
-    let mut n = u64::from(ordem) + 1;
+/// Letra do ambiente a partir do código fixo: bijetiva em base 26 (1 = A, 26 = Z, 27 = AA,
+/// 28 = AB...). Código 0 (ambiente sem código) vira `?`.
+pub fn letra_do_ambiente(codigo: u32) -> String {
+    if codigo == 0 {
+        return "?".to_owned();
+    }
+    let mut n = u64::from(codigo);
     let mut letras = Vec::new();
     while n > 0 {
         n -= 1;
@@ -211,12 +223,12 @@ pub fn letra_do_ambiente(ordem: u32) -> String {
 }
 
 /// Número de uma peça: `<letra>-<móvel 2 dígitos>-<peça 2 dígitos>`.
-pub fn numero_da_peca(ordem_ambiente: u32, numero_movel: u32, indice_peca: usize) -> String {
+pub fn numero_da_peca(codigo_ambiente: u32, numero_movel: u32, numero_na_peca: u32) -> String {
     format!(
         "{}-{:02}-{:02}",
-        letra_do_ambiente(ordem_ambiente),
+        letra_do_ambiente(codigo_ambiente),
         numero_movel,
-        indice_peca
+        numero_na_peca
     )
 }
 
@@ -251,11 +263,12 @@ fn fitas_da_chapa(projeto: &Projeto, fitas: &Fitas, limite: Option<Medida>) -> F
     }
 }
 
-/// Chave de ordenação das peças: ambiente (`ordem`, id), número do móvel, id do móvel, posição.
-type ChaveDeOrdem = (u32, Id<Ambiente>, u32, Id<Movel>, usize);
+/// Chave de ordenação das peças: ambiente (`ordem`, id), número do móvel, id do móvel, número da
+/// peça no móvel e, por último, o id da chapa (desempata chapas ainda sem número).
+type ChaveDeOrdem = (u32, Id<Ambiente>, u32, Id<Movel>, u32, Id<Chapa>);
 
 /// Todas as peças do projeto, em ordem determinística: ambiente (`ordem`, identificador),
-/// número do móvel (identificador) e posição da peça no móvel. Chapa de móvel ou de ambiente
+/// número do móvel (identificador) e número da peça no móvel. Chapa de móvel ou de ambiente
 /// que não existe é ignorada (o modelo já recusa esse projeto).
 pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricacao> {
     let mut por_movel: BTreeMap<Id<Movel>, Vec<(Id<Chapa>, &Chapa)>> = BTreeMap::new();
@@ -271,23 +284,30 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
             continue;
         };
         chapas.sort_by(|(ia, a), (ib, b)| {
-            (a.chave().is_none(), a.chave(), *ia).cmp(&(b.chave().is_none(), b.chave(), *ib))
+            (a.numero == 0, a.numero, a.chave().is_none(), a.chave(), *ia).cmp(&(
+                b.numero == 0,
+                b.numero,
+                b.chave().is_none(),
+                b.chave(),
+                *ib,
+            ))
         });
         let limite = limite_de_desconto(perfil, movel.receita.as_ref().map(|r| &r.padrao));
         let (sobra, modo) = (perfil.medidas.sobra_esquadrejar, perfil.medidas.sobra_em);
-        for (i, (id_chapa, chapa)) in chapas.into_iter().enumerate() {
-            let indice = i + 1;
+        for (id_chapa, chapa) in chapas {
             let fitas = fitas_da_chapa(projeto, &chapa.fitas, limite);
             let (dl1, dc1) = (fitas.descontada(Borda::L1), fitas.descontada(Borda::C1));
             // A sobra do comprimento depende das fitas em L1/L2; a da largura, das em C1/C2.
             let sobra_comprimento = modo.aplicar(sobra, fitas.l1.is_some() || fitas.l2.is_some());
             let sobra_largura = modo.aplicar(sobra, fitas.c1.is_some() || fitas.c2.is_some());
             let peca = PecaFabricacao {
-                numero: numero_da_peca(ambiente.ordem, movel.numero, indice),
+                numero: numero_da_peca(ambiente.codigo, movel.numero, chapa.numero),
                 chapa: id_chapa,
                 movel: id_movel,
                 ambiente: movel.ambiente,
+                codigo_ambiente: ambiente.codigo,
                 numero_movel: movel.numero,
+                numero_na_peca: chapa.numero,
                 nome_ambiente: ambiente.nome.clone(),
                 nome_movel: movel.nome.clone(),
                 nome: chapa.nome_exibido().to_owned(),
@@ -322,7 +342,8 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                     movel.ambiente,
                     movel.numero,
                     id_movel,
-                    indice,
+                    chapa.numero,
+                    id_chapa,
                 ),
                 peca,
             ));
@@ -443,20 +464,22 @@ mod testes {
 
     #[test]
     fn letras_do_ambiente() {
-        assert_eq!(letra_do_ambiente(0), "A");
-        assert_eq!(letra_do_ambiente(1), "B");
-        assert_eq!(letra_do_ambiente(25), "Z");
-        assert_eq!(letra_do_ambiente(26), "AA");
-        assert_eq!(letra_do_ambiente(27), "AB");
-        assert_eq!(letra_do_ambiente(51), "AZ");
-        assert_eq!(letra_do_ambiente(52), "BA");
+        assert_eq!(letra_do_ambiente(0), "?");
+        assert_eq!(letra_do_ambiente(1), "A");
+        assert_eq!(letra_do_ambiente(2), "B");
+        assert_eq!(letra_do_ambiente(26), "Z");
+        assert_eq!(letra_do_ambiente(27), "AA");
+        assert_eq!(letra_do_ambiente(28), "AB");
+        assert_eq!(letra_do_ambiente(52), "AZ");
+        assert_eq!(letra_do_ambiente(53), "BA");
     }
 
     #[test]
     fn numero_com_dois_digitos() {
-        assert_eq!(numero_da_peca(2, 3, 12), "C-03-12");
-        assert_eq!(numero_da_peca(0, 7, 1), "A-07-01");
-        assert_eq!(numero_da_peca(0, 123, 1), "A-123-01");
+        assert_eq!(numero_da_peca(3, 3, 12), "C-03-12");
+        assert_eq!(numero_da_peca(1, 7, 1), "A-07-01");
+        assert_eq!(numero_da_peca(1, 123, 1), "A-123-01");
+        assert_eq!(numero_da_peca(0, 0, 0), "?-00-00");
     }
 
     #[test]
@@ -551,17 +574,50 @@ mod testes {
         assert_eq!(medidas(c2_fina, so_fita), (mm(700.0), mm(502.0)));
     }
 
+    /// O número impresso na etiqueta é fixo: acrescentar chapa (mesmo com chave que viria antes),
+    /// remover outra, recalcular e reordenar ambientes não mudam o número das que já existiam.
     #[test]
-    fn numero_pela_chave_e_nao_pela_ordem_de_insercao() {
+    fn numero_da_peca_e_fixo_e_nao_depende_da_chave_nem_da_posicao() {
         let mut c = cena();
         let a = c.inserir(c.chapa(5, 300.0, 200.0, 18.0, Fitas::default()));
-        let b = c.inserir(c.chapa(1, 400.0, 200.0, 18.0, Fitas::default()));
-        let d = c.inserir(c.chapa(3, 500.0, 200.0, 18.0, Fitas::default()));
-        let pecas = pecas_do_projeto(&c.projeto, &perfil());
-        let ordem: Vec<_> = pecas.iter().map(|p| (p.chapa, p.numero.as_str())).collect();
-        assert_eq!(ordem, vec![(b, "A-01-01"), (d, "A-01-02"), (a, "A-01-03")]);
+        let b = c.inserir(c.chapa(3, 400.0, 200.0, 18.0, Fitas::default()));
+        let antes = pecas_do_projeto(&c.projeto, &perfil());
+        let numero_de = |pecas: &[PecaFabricacao], id| {
+            pecas
+                .iter()
+                .find(|p| p.chapa == id)
+                .map(|p| p.numero.clone())
+                .unwrap()
+        };
+        assert_eq!(numero_de(&antes, a), "A-01-01");
+        assert_eq!(numero_de(&antes, b), "A-01-02");
+
+        // Chave menor que a de todas: pela posição antiga seria a primeira e empurraria as outras.
+        let menor = c.inserir(c.chapa(1, 500.0, 200.0, 18.0, Fitas::default()));
+        let depois = pecas_do_projeto(&c.projeto, &perfil());
+        assert_eq!(numero_de(&depois, a), "A-01-01");
+        assert_eq!(numero_de(&depois, b), "A-01-02");
+        assert_eq!(numero_de(&depois, menor), "A-01-03");
+
+        // Remover a primeira não renumera as outras, e a próxima chapa não reaproveita o 01.
+        c.projeto.transacao("remove", |tx| tx.remover(a)).unwrap();
+        let nova = c.inserir(c.chapa(7, 600.0, 200.0, 18.0, Fitas::default()));
+        let fim = pecas_do_projeto(&c.projeto, &perfil());
+        assert_eq!(numero_de(&fim, b), "A-01-02");
+        assert_eq!(numero_de(&fim, menor), "A-01-03");
+        assert_eq!(numero_de(&fim, nova), "A-01-04");
+
+        // Mudar a ordem de exibição do ambiente não muda a letra.
+        let ambiente = c.ambiente;
+        c.projeto
+            .transacao("ordem", |tx| tx.alterar(ambiente, |a| a.ordem = 7))
+            .unwrap();
+        let reordenado = pecas_do_projeto(&c.projeto, &perfil());
+        assert_eq!(numero_de(&reordenado, b), "A-01-02");
+
         // Chapa nova de outro móvel não muda os números deste.
         let outro = c.inserir(Movel {
+            proximo_numero_peca: 1,
             ambiente: c.ambiente,
             nome: "Outro".into(),
             posicao: modelo::Transformacao::identidade(),
@@ -575,15 +631,20 @@ mod testes {
         chapa.movel = outro;
         chapa.origem = Origem::Manual;
         c.inserir(chapa);
-        let depois = pecas_do_projeto(&c.projeto, &perfil());
-        assert_eq!(depois.len(), 4);
-        for p in &pecas {
+        let todas = pecas_do_projeto(&c.projeto, &perfil());
+        assert_eq!(todas.len(), 4);
+        for p in &fim {
             assert!(
-                depois
+                todas
                     .iter()
                     .any(|q| q.chapa == p.chapa && q.numero == p.numero)
             );
         }
+        // Os números do projeto são únicos.
+        let mut numeros: Vec<_> = todas.iter().map(|p| p.numero.clone()).collect();
+        numeros.sort();
+        numeros.dedup();
+        assert_eq!(numeros.len(), 4);
     }
 
     #[test]

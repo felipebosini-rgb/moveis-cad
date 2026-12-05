@@ -9,6 +9,7 @@ use modelo::*;
 
 fn movel_novo(ambiente: Id<Ambiente>, nome: &str) -> Movel {
     Movel {
+        proximo_numero_peca: 1,
         ambiente,
         nome: nome.into(),
         posicao: Transformacao::identidade(),
@@ -179,6 +180,7 @@ fn numerar_moveis_sem_numero_e_deterministico() {
             tx.inserir_com_id(
                 id(500),
                 Ambiente {
+                    codigo: 0,
                     nivel: None,
                     nome: "Quarto".into(),
                     pe_direito: 2600.0,

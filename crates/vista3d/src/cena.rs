@@ -1341,6 +1341,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     nome_original: "par.obj".into(),
                 });
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -1402,6 +1403,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     nome_original: "par.obj".into(),
                 });
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -1622,6 +1624,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     aparencia: None,
                 });
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "Sala".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -1629,6 +1632,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                 });
                 let movel = tx.inserir(Movel {
+                    proximo_numero_peca: 1,
                     ambiente,
                     nome: "Móvel".into(),
                     posicao: Transformacao::identidade(),
@@ -1640,6 +1644,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 });
                 for _ in 0..2 {
                     tx.inserir(Chapa {
+                        numero: 0,
                         movel,
                         nome: None,
                         origem: Origem::Manual,

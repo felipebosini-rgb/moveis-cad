@@ -4,12 +4,22 @@ name: wasm
 # sistema: este fluxo confere que eles compilam para o navegador.
 on:
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   nucleos-em-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Instala o Rust estável com o alvo wasm32
@@ -30,6 +40,7 @@ jobs:
   # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.
   vista3d-gpu:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Instala o Rust estável

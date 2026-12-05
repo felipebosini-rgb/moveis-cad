@@ -11,6 +11,8 @@
 //! - [`medida`]: leitura de "1200", "1200mm", "1,2m" em milímetros.
 //! - [`abas`]: abas Planta e 3D, e o estado dividido.
 //! - [`bandejas`]: o que as bandejas da direita mostram (móvel selecionado, chapas, estrutura).
+//! - [`movel`]: editar um móvel paramétrico pelos painéis (medidas, materiais, vãos, frentes) e
+//!   o que o painel mostra dele; inserir um móvel de um ponto de partida do catálogo.
 //! - [`importacao`]: ler um modelo 3D e sugerir as chapas (a tela de importação), sem mudar
 //!   o projeto até a confirmação.
 //! - [`recurso_arquivo`]: como um modelo importado e os seus externos viram um recurso só
@@ -33,6 +35,7 @@ pub mod fita;
 pub mod importacao;
 pub mod medida;
 pub mod mouse;
+pub mod movel;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
@@ -47,6 +50,10 @@ pub use importacao::{
 };
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
+pub use movel::{
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PapelDaFita, PapelDoMaterial, ParametrosDoMovel,
+    PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
+};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,

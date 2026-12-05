@@ -3,13 +3,17 @@ members = [
     "crates/modelo",
     "crates/chapas",
     "crates/fabricacao",
+    "crates/quantitativos",
+    "crates/ifc",
     "crates/importador",
     "crates/arquivo",
+    "crates/catalogo",
     "crates/cad2d",
     "crates/leitor_dwg",
     "crates/vista3d",
     "crates/editor",
     "crates/app",
+    "crates/render-cena",
 ]
 resolver = "3"
 
@@ -28,15 +32,22 @@ proptest = "1"
 chapas = { path = "crates/chapas" }
 cad2d = { path = "crates/cad2d" }
 fabricacao = { path = "crates/fabricacao" }
+quantitativos = { path = "crates/quantitativos" }
+ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 # Sem a feature `exemplos` (cozinha de teste): só os testes e a bancada do próprio vista3d a usam.
 vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }
 arquivo = { path = "crates/arquivo" }
+catalogo = { path = "crates/catalogo" }
+render-cena = { path = "crates/render-cena" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"
+# Data local da exportação (fuso do computador, com horário de verão). Já vem dentro do Slint;
+# só o relógio local (`clock`), sem serde, sem nomes de fuso.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Leitura de texturas (PNG e JPEG) e gravação de PNG. É a 0.25 que o Slint já traz no Cargo.lock; só
 # os decodificadores de PNG e JPEG (sem rayon, sem outros formatos, sem gerenciamento de cor
 # opcional). Aprovado pelo Felipe para o render Realista. Por ora só a bancada do `vista3d` a usa
@@ -62,6 +73,10 @@ sha2 = { version = "0.11", default-features = false }
 # controlam), `render` (wgpu, fontdue, image: o app já tem o wgpu 30 do Slint e não pode ganhar uma segunda versão), `import`
 # e `export` (quick-xml, serde_json, GLB: conversões de formatos que não usamos), `serde`.
 acadrust = { version = "=0.6.9", default-features = false }
+# Leitor de fontes TrueType (MIT/Apache-2.0), puro Rust, sem `unsafe` e sem alocação na leitura de medidas. Usado pelo `cad2d` para
+# tirar da própria fonte embutida (Liberation Sans) o avanço e o contorno das letras. Sem as features opcionais (layout OpenType,
+# nomes de glifos, fontes variáveis): só `std`.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 
 # A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
 # 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.

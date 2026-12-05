@@ -1,0 +1,6 @@
+﻿Nível;Cômodo;Piso;Área de piso (m²);Rodapé (m);Altura da parede (m);Parede bruta (m²);Vãos descontados (m²);Parede líquida (m²);Forro;Área de forro (m²);Altura do forro (m)
+Térreo;Cozinha;Cerâmica 40x40;12,00;12,00;2,45;34,30;0,52;33,78;PVC;12,00;2,45
+Térreo;Sala;Porcelanato 80x80;20,00;16,00;2,50;45,00;1,52;43,48;Gesso liso;20,00;2,50
+Superior;Banheiro;Porcelanato 60x60;7,00;10,30;2,40;26,40;0,00;26,40;PVC;7,00;2,40
+Superior;Quarto;Laminado;14,00;14,30;2,40;36,00;0,00;36,00;Gesso liso;14,00;2,40
+Total;;;53,00;52,60;;141,70;2,04;139,66;;53,00;

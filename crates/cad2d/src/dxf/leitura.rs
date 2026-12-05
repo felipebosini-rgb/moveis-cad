@@ -16,11 +16,11 @@ use super::grupos::{
 use super::texto::{cp1252_para_utf8, decodificar_u, utf8_valido_com_acento};
 use super::{Avisos, ErroDxf, Leitura, OpcoesLeitura};
 use crate::documento::{
-    Arco, Atributo, Bloco, BordaHachura, Camada, Circulo, ContornoHachura, Cota, DefinicaoAtributo,
-    Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura, Insercao,
-    Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades, Solido,
-    Texto, TextoMultilinha, TipoCota, TipoLinha, VerticePoli, Vetor3D, codigo_de_estilo_cota,
-    codigo_de_seta, contorno_valido, fator_de_escala_linear, mesmo_nome,
+    Arco, Atributo, Bloco, BordaHachura, Camada, Chamada, Circulo, ContornoHachura, Cota,
+    DefinicaoAtributo, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf,
+    Hachura, Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad,
+    Propriedades, Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VerticePoli, Vetor3D,
+    codigo_de_estilo_cota, codigo_de_seta, contorno_valido, fator_de_escala_linear, mesmo_nome,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -202,6 +202,10 @@ struct Leitor<'a> {
     ultimo_contorno: String,
     entidade_por_handle: HashMap<String, Id<Entidade2D>>,
     associacoes: Vec<AssociacaoLida>,
+    /// Handle (maiúsculas) da anotação da última chamada lida (grupo 340).
+    ultima_anotacao: String,
+    /// Chamadas lidas com anotação: o `Id` da chamada e o handle da anotação, resolvidos no fim.
+    chamadas_pendentes: Vec<(Id<Entidade2D>, String)>,
 }
 
 /// Lê um DXF em texto. Devolve o documento e os avisos do que não foi lido ou foi ajustado.
@@ -242,8 +246,23 @@ pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, Erro
         ultimo_contorno: String::new(),
         entidade_por_handle: HashMap::new(),
         associacoes: Vec::new(),
+        ultima_anotacao: String::new(),
+        chamadas_pendentes: Vec::new(),
     }
     .ler()
+}
+
+/// A lista de entidades de número `n` na ordem de [`Documento2D::listas`]: o modelo, os blocos e
+/// as folhas.
+fn lista_numero_mut(doc: &mut Documento2D, n: usize) -> &mut Vec<Entidade2D> {
+    let blocos = doc.blocos.len();
+    if n == 0 {
+        &mut doc.modelo
+    } else if n <= blocos {
+        &mut doc.blocos[n - 1].entidades
+    } else {
+        &mut doc.folhas[n - 1 - blocos].entidades
+    }
 }
 
 /// Divide o arquivo em pares código/valor.
@@ -553,6 +572,7 @@ impl<'a> Leitor<'a> {
         self.montar_folhas();
         self.resolver_janelas();
         self.resolver_associacoes();
+        self.resolver_chamadas();
         if self.utf8_invalido.get() {
             self.avisar(
                 "Texto com bytes que não são UTF-8 válido num arquivo UTF-8 (AC1021 ou mais novo): \
@@ -995,6 +1015,7 @@ impl<'a> Leitor<'a> {
             "POINT" => self.ler_ponto(a0, b0)?,
             "SOLID" => self.ler_solido(a0, b0)?,
             "VIEWPORT" => self.ler_janela(a0, b0)?,
+            "LEADER" => self.ler_chamada(a0, b0)?,
             "INSERT" => {
                 let mut ins = self.ler_insercao(a0, b0)?;
                 while self.eh(*i, 0, "ATTRIB") {
@@ -1041,6 +1062,10 @@ impl<'a> Leitor<'a> {
         let no_papel_esta = self.comuns(a0, b0, &mut comuns)?;
         let e = Entidade2D::com_propriedades(forma, comuns);
         let eh_janela = matches!(e.forma, Forma2D::Janela(_));
+        if matches!(e.forma, Forma2D::Chamada(_)) && !self.ultima_anotacao.is_empty() {
+            let handle = std::mem::take(&mut self.ultima_anotacao);
+            self.chamadas_pendentes.push((e.id, handle));
+        }
         let no_bloco_do_papel = matches!(destino, Destino::Papel(_));
         if no_bloco_do_papel || (no_papel_esta && matches!(destino, Destino::Modelo)) {
             // Bloco de uma folha, ou folha aberta (que fica no ENTITIES com 67=1).
@@ -1531,6 +1556,111 @@ impl<'a> Leitor<'a> {
         }
         j.grupos = self.grupos_guardados(ini, b);
         Ok(Forma2D::Janela(j))
+    }
+
+    /// LEADER (caso A5): estilo, bandeiras, vértices, ligação à anotação (340, resolvida no fim
+    /// da leitura) e os três vetores 211, 212 e 213. A normal (210 a 230) vai na extrusão comum.
+    fn ler_chamada(&mut self, a: usize, b: usize) -> Result<Forma2D, ErroDxf> {
+        let mut c = Chamada::default();
+        self.ultima_anotacao.clear();
+        let ini = (a..b)
+            .find(|&k| self.eh(k, 100, "AcDbLeader"))
+            .map_or(a, |k| k + 1);
+        for k in ini..b {
+            match self.pares[k].codigo {
+                100 if k > ini => break,
+                3 => c.estilo = self.texto(k),
+                71 => c.seta = self.inteiro(k)? != 0,
+                72 => c.caminho = self.inteiro(k)?,
+                73 => c.tipo_anotacao = self.inteiro(k)?,
+                74 => c.direcao_gancho = self.inteiro(k)?,
+                75 => c.com_gancho = self.inteiro(k)? != 0,
+                40 => c.altura_anotacao = self.numero(k)?,
+                41 => c.largura_anotacao = self.numero(k)?,
+                10 => {
+                    // Cada 10 abre um vértice; 20 e 30 completam o último.
+                    c.vertices.push(Vetor3D::novo(self.numero(k)?, 0.0, 0.0));
+                }
+                20 => {
+                    let y = self.numero(k)?;
+                    if let Some(v) = c.vertices.last_mut() {
+                        v.y = y;
+                    }
+                }
+                30 => {
+                    let z = self.numero(k)?;
+                    if let Some(v) = c.vertices.last_mut() {
+                        v.z = z;
+                    }
+                }
+                77 => c.cor_da_chamada = self.inteiro(k)?,
+                211 => c.direcao_horizontal.x = self.numero(k)?,
+                221 => c.direcao_horizontal.y = self.numero(k)?,
+                231 => c.direcao_horizontal.z = self.numero(k)?,
+                212 => c.deslocamento_do_bloco.x = self.numero(k)?,
+                222 => c.deslocamento_do_bloco.y = self.numero(k)?,
+                232 => c.deslocamento_do_bloco.z = self.numero(k)?,
+                213 => c.deslocamento_da_anotacao.x = self.numero(k)?,
+                223 => c.deslocamento_da_anotacao.y = self.numero(k)?,
+                233 => c.deslocamento_da_anotacao.z = self.numero(k)?,
+                340 if aparar(self.pares[k].valor) != b"0" => {
+                    self.ultima_anotacao = maiusculas(self.pares[k].valor);
+                }
+                _ => {}
+            }
+        }
+        if c.vertices.len() < 2 {
+            self.avisar(format!(
+                "LEADER com {} vértice(s): o DXF exige pelo menos 2; lida, mas não será gravada.",
+                c.vertices.len()
+            ));
+        }
+        Ok(Forma2D::Chamada(c))
+    }
+
+    /// Fim da leitura: o 340 de cada chamada vira a entidade da mesma lista (modelo, bloco ou
+    /// folha). Anotação de tipo que o programa não lê, ou de outra lista, fica sem ligação, com
+    /// aviso.
+    fn resolver_chamadas(&mut self) {
+        let pendentes = std::mem::take(&mut self.chamadas_pendentes);
+        if pendentes.is_empty() {
+            return;
+        }
+        // Em que lista cada entidade está (0 modelo, 1.. blocos e folhas).
+        let mut lista_de: HashMap<Id<Entidade2D>, usize> = HashMap::new();
+        for (n, lista) in self.doc.listas().enumerate() {
+            for e in lista {
+                lista_de.insert(e.id, n);
+            }
+        }
+        let mut perdidas = 0;
+        for (id, handle) in pendentes {
+            let Some(&n) = lista_de.get(&id) else {
+                continue;
+            };
+            let alvo = self
+                .entidade_por_handle
+                .get(&handle)
+                .or_else(|| self.papel_por_handle.get(&handle))
+                .copied()
+                .filter(|a| *a != id && lista_de.get(a) == Some(&n));
+            if alvo.is_none() {
+                perdidas += 1;
+            }
+            if let Some(e) = lista_numero_mut(&mut self.doc, n)
+                .iter_mut()
+                .find(|e| e.id == id)
+                && let Forma2D::Chamada(c) = &mut e.forma
+            {
+                c.anotacao = alvo;
+            }
+        }
+        if perdidas > 0 {
+            self.avisar(format!(
+                "{perdidas} chamada(s) (LEADER) ficaram sem a anotação ligada: o texto é de tipo \
+                 não lido ou está em outra lista."
+            ));
+        }
     }
 
     fn ler_cota(&mut self, a: usize, b: usize) -> Result<Forma2D, ErroDxf> {

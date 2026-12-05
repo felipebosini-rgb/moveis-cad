@@ -245,6 +245,7 @@ impl<'a> Construcao<'a> {
         }
         let tem_veio = dados_chapa(self.catalogo, material).is_some_and(|(_, v)| v);
         let chapa = Chapa {
+            numero: 0,
             movel: self.movel,
             nome: None,
             origem: Origem::Gerada {

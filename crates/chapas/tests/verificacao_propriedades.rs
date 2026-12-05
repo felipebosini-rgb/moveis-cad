@@ -209,6 +209,7 @@ fn chapa_aleatoria(indice: usize) -> BoxedStrategy<Chapa> {
     )
         .prop_map(
             move |(papel, (c, l, e), veio, fitas, usinagens, posicao, material, gerada)| Chapa {
+                numero: 0,
                 movel: id(MOVEL),
                 nome: None,
                 origem: if gerada {
@@ -391,6 +392,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                     proximo_no: 2,
                 };
                 Movel {
+                    proximo_numero_peca: 1,
                     ambiente: id(AMBIENTE),
                     nome: "Móvel".into(),
                     posicao: Transformacao::identidade(),
@@ -457,6 +459,7 @@ fn montar(caso: &Caso) -> Projeto {
         tx.inserir_com_id(
             id(AMBIENTE),
             Ambiente {
+                codigo: 0,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 1,

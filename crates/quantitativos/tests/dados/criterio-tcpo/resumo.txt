@@ -1,0 +1,24 @@
+Resumo dos quantitativos
+Obra: Casa Silva (reforma)
+Perfil: Critério TCPO (excedente de 2 m²) (formato versão 1)
+SHA-256 do perfil: e743727dc03e34dc677035fbeafb9cad8c536f9e9e7f2920369498ab056d7d07
+Formato do projeto: versão 3
+
+Contagens
+Níveis: 2
+Cômodos: 4
+Paredes: 12
+Aberturas: 9
+Pisos: 5
+Forros: 4
+
+Avisos: 0
+
+SHA-256 dos arquivos
+4fff0160fc7b50ab871bc642a46e349002694e7d7b47e565e889f6708abe1ad0  acabamentos.csv
+96d5206d67fe2acd7690834cab4a68098a27e16d9272d1a4471e84b772cd3b01  areas.csv
+c256c4de27ed38f0cf3c0ebc083187a74ac3b22971b0f9acb57664e6c2286764  esquadrias.csv
+18d2cf2de6b740b6b2e1dca46fe641dcc1aac9b058a40565772d4e47a6a075a5  paredes.csv
+e54e29437dc1bdcb082943917d5edb310cbfe8b2afeadbc4a4813279139b44f9  quantitativos.xlsx
+1e2f59b324e1e446f0f637d4d25f5a1c01042c4c518776c3559cd00203a8872e  reforma.csv
+9712e704cf4d5d227a8a614bb30119eab99b0d0f3ccb87466bf99ba2d02aeb88  resumo-acabamentos.csv

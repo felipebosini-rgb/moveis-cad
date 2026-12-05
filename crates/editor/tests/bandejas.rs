@@ -163,6 +163,7 @@ mod agrupamento {
         e: i32,
     ) -> Chapa {
         Chapa {
+            numero: 0,
             movel,
             nome: None,
             origem: Origem::Manual,
@@ -188,6 +189,7 @@ mod agrupamento {
                 let madeirado = tx.inserir(material("MDF Madeirado", 18));
                 let fino = tx.inserir(material("MDF Branco 6", 6));
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "Sala".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -195,6 +197,7 @@ mod agrupamento {
                     etiquetas: vec![],
                 });
                 let movel = tx.inserir(Movel {
+                    proximo_numero_peca: 1,
                     ambiente,
                     nome: "Armário".into(),
                     posicao: Transformacao::identidade(),
@@ -269,6 +272,7 @@ mod agrupamento {
                     })
                     .collect();
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "Sala".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -276,6 +280,7 @@ mod agrupamento {
                     etiquetas: vec![],
                 });
                 let movel = tx.inserir(Movel {
+                    proximo_numero_peca: 1,
                     ambiente,
                     nome: "Armário".into(),
                     posicao: Transformacao::identidade(),

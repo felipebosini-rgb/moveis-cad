@@ -1,0 +1,241 @@
+// Painel "Propriedades do móvel" da bandeja direita: medidas, junção, fundo, base, tampo,
+// materiais, árvore de vãos e frentes. Cada botão só devolve o número da sua ação; o que ele faz
+// (e a recusa, se houver) é decidido em `movel_ui.rs` e no pacote `editor`.
+
+import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+
+export struct BotaoMovelUi {
+    texto: string,
+    ativo: bool,
+    acao: int,
+}
+
+export struct LinhaMovelUi {
+    titulo: string,
+    detalhe: string,
+    nivel: int,
+    por-linha: int,
+    botoes: [BotaoMovelUi],
+}
+
+export struct SecaoMovelUi {
+    titulo: string,
+    linhas: [LinhaMovelUi],
+}
+
+export global MovelUi {
+    // Há um móvel com receita selecionado (o painel aparece).
+    in property <bool> ativo: false;
+    // Sobe a cada vez que o Rust redefine os campos de medida (apaga o que ficou digitado).
+    in property <int> versao: 0;
+    in property <[string]> dimensoes: ["", "", ""];
+    in property <[SecaoMovelUi]> secoes;
+    in property <[string]> pendencias;
+    in property <string> erro;
+    in property <bool> motor-defasado: false;
+
+    callback acao(int);
+    callback dimensao(int, string);
+    callback recalcular();
+}
+
+component BotaoPequeno inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    callback clicado();
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 30px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+    Text {
+        x: 4px;
+        width: parent.width - 8px;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component CampoDeMedida inherits VerticalLayout {
+    in property <string> rotulo;
+    in property <int> indice;
+    property <string> origem: MovelUi.dimensoes[root.indice];
+    property <int> versao: MovelUi.versao;
+    horizontal-stretch: 1;
+    spacing: 3px;
+    changed origem => { entrada.text = root.origem; }
+    changed versao => { entrada.text = root.origem; }
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: Paleta.campo;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.origem;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            font-weight: 500;
+            color: Paleta.texto;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            // Só o Enter aplica: o que ficou digitado ao trocar de móvel é descartado, nunca
+            // aplicado ao móvel errado.
+            accepted => { MovelUi.dimensao(root.indice, self.text); }
+        }
+    }
+}
+
+component LinhaDoPainel inherits VerticalLayout {
+    in property <LinhaMovelUi> linha;
+    spacing: 4px;
+    if root.linha.titulo != "" || root.linha.detalhe != "": HorizontalLayout {
+        padding-left: root.linha.nivel * 12px;
+        spacing: 8px;
+        Text {
+            text: root.linha.titulo;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.linha.detalhe;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: Paleta.rotulo;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    if root.linha.botoes.length > 0: HorizontalLayout {
+        padding-left: root.linha.nivel * 12px;
+        spacing: 6px;
+        for b in root.linha.botoes: BotaoPequeno {
+            texto: b.texto;
+            ativo: b.ativo;
+            clicado => { MovelUi.acao(b.acao); }
+        }
+        // Linha com menos botões que cabem não estica os que tem até a borda.
+        if root.linha.botoes.length < root.linha.por-linha: Rectangle {
+            horizontal-stretch: (root.linha.por-linha - root.linha.botoes.length);
+        }
+    }
+}
+
+export component PainelDoMovel inherits Rectangle {
+    height: conteudo.preferred-height;
+    conteudo := VerticalLayout {
+        Secao {
+            RotuloGrupo { text: "PROPRIEDADES DO MÓVEL"; letter-spacing: 0.96px; }
+            HorizontalLayout {
+                spacing: 8px;
+                CampoDeMedida { rotulo: "Largura"; indice: 0; }
+                CampoDeMedida { rotulo: "Altura"; indice: 1; }
+                CampoDeMedida { rotulo: "Profund."; indice: 2; }
+            }
+            Text {
+                text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica.";
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if MovelUi.erro != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #c98b7e;
+                background: #fbeeea;
+                height: erro-txt.preferred-height + 14px;
+                erro-txt := Text {
+                    x: 10px;
+                    y: 7px;
+                    width: parent.width - 20px;
+                    text: MovelUi.erro;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: #8a2d1c;
+                    wrap: word-wrap;
+                }
+            }
+            if MovelUi.motor-defasado: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: defasado.preferred-height + 14px;
+                defasado := VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: "As chapas deste móvel foram geradas por uma versão anterior do motor. Recalcule antes de exportar para corte.";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    BotaoPequeno {
+                        texto: "Recalcular chapas";
+                        clicado => { MovelUi.recalcular(); }
+                    }
+                }
+            }
+            if MovelUi.pendencias.length > 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: pend.preferred-height;
+                pend := VerticalLayout {
+                    padding: 8px;
+                    spacing: 3px;
+                    Text {
+                        text: "O motor não conseguiu gerar tudo:";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.ambar-texto;
+                    }
+                    for t in MovelUi.pendencias: Text {
+                        text: "• " + t;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        for sec in MovelUi.secoes: Secao {
+            RotuloGrupo { text: sec.titulo; letter-spacing: 0.96px; wrap: word-wrap; }
+            for linha in sec.linhas: LinhaDoPainel { linha: linha; }
+        }
+    }
+}

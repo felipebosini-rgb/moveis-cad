@@ -107,6 +107,7 @@ fn parede_abertura_e_movel_precisam_das_referencias() {
 fn movel_so_encosta_em_parede_do_mesmo_ambiente() {
     let e = recusa(|tx| {
         let sala = tx.inserir(Ambiente {
+            codigo: 0,
             nome: "Sala".into(),
             pe_direito: 2600.0,
             ordem: 2,

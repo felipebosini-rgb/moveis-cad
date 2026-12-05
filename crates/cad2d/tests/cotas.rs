@@ -1,8 +1,10 @@
 //! Cotas lidas e gravadas como o AutoCAD: tipos, medidas, bloco anônimo `*D`, estilos, ajustes
 //! por cota (XDATA ACAD/DSTYLE) e setas. Portados de `TTesteDxf` do original em Pascal.
 //!
-//! O que o original fazia com `Cad.Cotas` e `Cad.Setas` (gerar o bloco `*D`, o texto da cota, os
-//! blocos de seta) é da etapa 2 e não está aqui; ver `docs/cad2d-rastreio.md`.
+//! São os testes da etapa 1 (leitura e gravação, com os ganchos padrão). O que o original fazia
+//! com `Cad.Cotas` e `Cad.Setas` (gerar o bloco `*D`, o texto da cota, os blocos de seta) está
+//! na etapa 2: `cotas_programa.rs`, `cotas_autocad.rs` e `setas.rs`; ver
+//! `docs/cad2d-rastreio.md`.
 
 mod comum;
 
@@ -300,84 +302,6 @@ fn arquivo_sem_standard_continua_sem() {
     );
 }
 
-fn texto_do_bloco_da_cota(d: &Documento2D, c: &Cota) -> String {
-    let b = d.bloco(&c.nome_bloco).expect("bloco da cota");
-    let m = mtexto(achar(&b.entidades, "MTEXT", 0));
-    m.valor.strip_prefix("\\A1;").unwrap_or(&m.valor).to_owned()
-}
-
-// Pascal: TTesteDxf.DimlfacNoLeitorEIdaEVolta (parte da etapa 1: o leitor divide o grupo 42 pelo
-// fator, o gravador multiplica; o texto da cota, `TextoDaCota`, é da etapa 2 e aqui o texto
-// conferido é o do MTEXT que o AutoCAD gravou no bloco `*D`).
-#[test]
-fn dimlfac_no_leitor_e_ida_e_volta() {
-    let textos = [
-        "20.0000",
-        "30.0000",
-        "5.0000",
-        "10.0000",
-        "40.0000",
-        "246913578.27",
-    ];
-    let fatores = [2.0, 3.0, 0.5, 1.0, 4.0, 2.0];
-    for arq in ["autocad-2020-cad9-r2000.dxf", "autocad-2020-cad9-r2018.dxf"] {
-        let d = doc(arq);
-        let v = ler_dxf(&gravar(&d)).unwrap().documento;
-        for k in 0..6 {
-            let c = cota(achar(&d.modelo, "DIMENSION", 42 + k));
-            if k < 5 {
-                perto(10.0, c.medida, 1e-9);
-            } else {
-                perto(123456789.135, c.medida, 1e-6);
-            }
-            perto(
-                fatores[k],
-                cad2d::documento::fator_de_escala_linear(&d, c),
-                1e-12,
-            );
-            assert_eq!(
-                texto_do_bloco_da_cota(&d, c),
-                textos[k],
-                "{arq}, cota {}",
-                42 + k
-            );
-            // Ida e volta: se o 42 fosse gravado sem o fator, voltaria dividido de novo.
-            let cv = cota(achar(&v.modelo, "DIMENSION", 42 + k));
-            perto(c.medida, cv.medida, 1e-9);
-            assert_eq!(
-                texto_do_bloco_da_cota(&v, cv),
-                textos[k],
-                "{arq}, volta {}",
-                42 + k
-            );
-        }
-    }
-}
-
-// Pascal: TTesteDxf.PadroesAusentesIguaisAoAutoCad (parte da etapa 1: o que o AutoCAD gravou
-// para estilos sem variável; a comparação com o bloco refeito pelo programa é da etapa 2).
-#[test]
-fn padroes_ausentes_iguais_ao_autocad() {
-    for arq in ["autocad-2020-cad9-r2000.dxf", "autocad-2020-cad9-r2018.dxf"] {
-        let d = doc(arq);
-        assert_eq!(
-            d.estilo_cota("Standard").unwrap().variaveis.len(),
-            0,
-            "{arq}: Standard"
-        );
-        assert_eq!(
-            d.estilo_cota("VAZIO").unwrap().variaveis.len(),
-            0,
-            "{arq}: VAZIO"
-        );
-        for k in 0..3 {
-            let c = cota(achar(&d.modelo, "DIMENSION", k));
-            let b = d.bloco(&c.nome_bloco).unwrap();
-            perto(0.18, mtexto(achar(&b.entidades, "MTEXT", 0)).altura, 1e-9);
-        }
-    }
-}
-
 // Pascal: TTesteDxf.StandardAntigoGanhaTextoAcima
 // O Standard que o programa gravava antes (só DIMZIN, DIMDEC e DIMDSEP) ganha o texto acima da
 // linha (DIMTIH 0, DIMTOH 0, DIMTAD 1) ao ser gravado; o Standard do AutoCAD não é migrado.
@@ -407,28 +331,11 @@ fn standard_antigo_ganha_texto_acima() {
     }
 }
 
-// Pascal: TTesteDxf.StandardDoProgramaLevaOsMm (parte da etapa 1: os valores do Standard do
-// programa e a volta deles; o desenho da cota nova, `NovaCotaLinear`, é da etapa 2).
+// Extra (etapa 1; o `SetaQueNaoExisteViraCheia` completo está em `cotas_programa.rs`): com os
+// ganchos padrão, a gravação avisa e tira do estilo e do ajuste da cota o bloco de seta que não
+// existe, numa cota lida do arquivo do AutoCAD.
 #[test]
-fn standard_do_programa_leva_os_mm() {
-    let d = Documento2D::novo();
-    let s = d.estilo_cota("Standard").unwrap();
-    perto(2.5, s.numero(41, -1.0), 1e-12); // DIMASZ
-    perto(0.625, s.numero(42, -1.0), 1e-12); // DIMEXO
-    perto(1.25, s.numero(44, -1.0), 1e-12); // DIMEXE
-    perto(2.5, s.numero(140, -1.0), 1e-12); // DIMTXT
-    perto(0.625, s.numero(147, -1.0), 1e-12); // DIMGAP
-    let v = volta(&d).documento;
-    let s = v.estilo_cota("Standard").unwrap();
-    perto(2.5, s.numero(41, -1.0), 1e-12);
-    perto(0.625, s.numero(147, -1.0), 1e-12);
-}
-
-// Pascal: TTesteDxf.SetaQueNaoExisteViraCheia (parte da etapa 1: a gravação avisa e tira do
-// estilo e do ajuste da cota o bloco de seta que não existe; o desenho da cota nova com seta
-// cheia, `NovaCotaLinear`, é da etapa 2).
-#[test]
-fn seta_que_nao_existe_vira_cheia() {
+fn seta_que_nao_existe_e_tirada_na_gravacao() {
     let mut d = doc("autocad-2020-cad4-r2018.dxf");
     d.estilo_cota_mut("COTA-50")
         .unwrap()

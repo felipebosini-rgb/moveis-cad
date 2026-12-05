@@ -1,0 +1,8 @@
+﻿Nível;Cômodo;Ambiente;Área (m²);Perímetro (m);Pé-direito (m)
+Térreo;Cozinha;Térreo;12,00;14,00;2,70
+Térreo;Sala;Térreo;20,00;18,00;2,70
+Subtotal Térreo;;;32,00;32,00;
+Superior;Banheiro;Superior;7,00;11,00;2,60
+Superior;Quarto;Superior;14,00;15,00;2,60
+Subtotal Superior;;;21,00;26,00;
+Total;;;53,00;58,00;

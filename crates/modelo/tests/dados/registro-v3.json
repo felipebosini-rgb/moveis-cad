@@ -11,7 +11,8 @@
           "marcenaria_app": "PRJ-0001"
         },
         "versao_formato": 3,
-        "proximo_numero_movel": 4
+        "proximo_numero_movel": 4,
+        "proximo_codigo_ambiente": 2
       },
       "depois": {
         "nome": "Apartamento 101",
@@ -21,7 +22,8 @@
           "marcenaria_app": "PRJ-0001"
         },
         "versao_formato": 3,
-        "proximo_numero_movel": 4
+        "proximo_numero_movel": 4,
+        "proximo_codigo_ambiente": 2
       }
     },
     {
@@ -56,7 +58,8 @@
         "nivel": "00000000-0000-0000-0000-000000000021",
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "codigo": 1
       },
       "depois": {
         "nome": "Cozinha",
@@ -65,7 +68,8 @@
         "nivel": "00000000-0000-0000-0000-000000000021",
         "etiquetas": [
           "00000000-0000-0000-0000-000000000001"
-        ]
+        ],
+        "codigo": 1
       }
     },
     {
@@ -620,7 +624,8 @@
             ]
           ]
         },
-        "etiquetas": []
+        "etiquetas": [],
+        "numero": 3
       },
       "depois": {
         "movel": "00000000-0000-0000-0000-000000000028",
@@ -693,7 +698,8 @@
             ]
           ]
         },
-        "etiquetas": []
+        "etiquetas": [],
+        "numero": 3
       }
     },
     {

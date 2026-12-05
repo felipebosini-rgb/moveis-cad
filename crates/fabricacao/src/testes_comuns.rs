@@ -111,6 +111,7 @@ pub fn cena() -> Cena {
                 conferido_em: None,
             });
             let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
                 nivel: None,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
@@ -118,6 +119,7 @@ pub fn cena() -> Cena {
                 etiquetas: vec![],
             });
             let movel = tx.inserir_movel(Movel {
+                proximo_numero_peca: 1,
                 ambiente,
                 nome: "Balcão".into(),
                 posicao: Transformacao::identidade(),
@@ -156,6 +158,7 @@ impl Cena {
     /// Chapa do móvel da cena, com chave gerada (`indice` da chave) e a espessura dada.
     pub fn chapa(&self, indice: u16, comp: f64, larg: f64, esp: f64, fitas: Fitas) -> Chapa {
         Chapa {
+            numero: 0,
             movel: self.movel,
             nome: Some(format!("Peça {indice}")),
             origem: Origem::Gerada {

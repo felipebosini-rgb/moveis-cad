@@ -119,6 +119,7 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
 
 pub fn ambiente() -> Ambiente {
     Ambiente {
+        codigo: 0,
         nome: "Cozinha".into(),
         pe_direito: 2600.0,
         ordem: 1,
@@ -382,6 +383,7 @@ pub fn ajustes() -> Vec<Ajuste> {
 
 pub fn movel() -> Movel {
     Movel {
+        proximo_numero_peca: 1,
         ambiente: id(COZINHA),
         nome: "Balcão pia".into(),
         posicao: Transformacao::rotacao_z(90.0).com_translacao(500.0, 75.0, 0.0),
@@ -395,6 +397,7 @@ pub fn movel() -> Movel {
 
 pub fn lateral() -> Chapa {
     Chapa {
+        numero: 0,
         movel: id(BALCAO),
         nome: None,
         origem: Origem::Gerada {
@@ -449,6 +452,7 @@ pub fn lateral() -> Chapa {
 
 pub fn porta() -> Chapa {
     Chapa {
+        numero: 0,
         movel: id(BALCAO),
         nome: Some("Porta esquerda".into()),
         origem: Origem::Gerada {
@@ -478,6 +482,7 @@ pub fn porta() -> Chapa {
 
 pub fn nicho() -> Chapa {
     Chapa {
+        numero: 0,
         movel: id(BALCAO),
         nome: Some("Nicho".into()),
         origem: Origem::Manual,

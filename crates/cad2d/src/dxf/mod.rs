@@ -5,12 +5,13 @@
 //! - Entidades lidas e gravadas: LINE, LWPOLYLINE (e a POLYLINE 2D antiga, com VERTEX e SEQEND,
 //!   lida como polilinha leve), CIRCLE, ARC, TEXT, INSERT (com ATTRIB),
 //!   ATTDEF, MTEXT, HATCH (gravada sem associação; dados de ajuste de spline descartados),
-//!   DIMENSION, POINT, SOLID e VIEWPORT, mais as **guardadas** (ELLIPSE, SPLINE, 3DFACE, RAY,
+//!   DIMENSION, POINT, SOLID, VIEWPORT e LEADER (a chamada: estilo, bandeiras, vértices, direção e
+//!   deslocamentos 211 a 213 e a ligação à anotação, 340), mais as **guardadas** (ELLIPSE, SPLINE, 3DFACE, RAY,
 //!   XLINE e TRACE): o tipo e os grupos ficam como vieram, sem handles, dono, reatores e
 //!   dicionários, e são gravados com handle e dono novos ([`Forma2D::Guardada`]).
 //! - Não lidas, só contadas e avisadas (`Leitura::avisos`): as que não existem no R2000 ou que
 //!   dependem de outros objetos (MLEADER, IMAGE, 3DSOLID e outros sólidos ACIS, REGION, BODY,
-//!   LEADER, MLINE, TOLERANCE, WIPEOUT, OLE2FRAME, SHAPE, MESH, LIGHT, TABLE, HELIX, camadas de
+//!   MLINE, TOLERANCE, WIPEOUT, OLE2FRAME, SHAPE, MESH, LIGHT, TABLE, HELIX, camadas de
 //!   fundo (UNDERLAY), entidades de PDF e de outras referências externas, proxies), a POLYLINE
 //!   3D, a malha e a com vértices de ajuste de curva ou de spline, a VIEWPORT
 //!   fora do espaço do papel e o espaço do papel dentro de bloco comum.
@@ -33,6 +34,8 @@ use std::fmt;
 use std::path::Path;
 
 use modelo::Documento2D;
+
+use crate::documento::{Ganchos, GanchosPadrao};
 
 pub use gravacao::{gravar_dxf, gravar_dxf_com};
 pub use leitura::{ler_dxf, ler_dxf_com};
@@ -196,12 +199,23 @@ pub fn gravar_dxf_arquivo(
     caminho: &Path,
     sobrescrever: Sobrescrever,
 ) -> Result<Vec<String>, ErroDxf> {
+    gravar_dxf_arquivo_com(documento, caminho, sobrescrever, &GanchosPadrao)
+}
+
+/// [`gravar_dxf_arquivo`] com os ganchos dados (ver [`Ganchos`]; os das cotas são
+/// [`GanchosCotas`](crate::cotas::GanchosCotas)).
+pub fn gravar_dxf_arquivo_com(
+    documento: &Documento2D,
+    caminho: &Path,
+    sobrescrever: Sobrescrever,
+    ganchos: &dyn Ganchos,
+) -> Result<Vec<String>, ErroDxf> {
     if sobrescrever == Sobrescrever::Nao && caminho.exists() {
         return Err(ErroDxf::ArquivoExiste {
             caminho: caminho.display().to_string(),
         });
     }
-    let gravacao = gravar_dxf(documento)?;
+    let gravacao = gravar_dxf_com(documento, ganchos)?;
     let (temporario, mut arquivo) =
         criar_temporario(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
     let resultado = (|| {

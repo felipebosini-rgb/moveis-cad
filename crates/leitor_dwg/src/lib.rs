@@ -60,6 +60,7 @@ compile_error!(
 );
 
 pub mod comparacao;
+pub mod conversao;
 pub mod erro;
 pub mod opcoes;
 pub mod relatorio;
@@ -75,6 +76,7 @@ use std::time::Instant;
 use acadrust::notification::NotificationType;
 use acadrust::{CadDocument, DwgReader, DxfError, ReadOutcome};
 
+pub use conversao::{Conversao, converter, converter_com_versao};
 pub use erro::Erro;
 pub use opcoes::Opcoes;
 pub use relatorio::Relatorio;
@@ -489,4 +491,61 @@ mod testes {
             Erro::Danificado { .. }
         ));
     }
+}
+
+/// Um desenho DWG aberto e convertido para o documento do CAD 2D.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Desenho {
+    /// O desenho, no documento do CAD 2D.
+    pub documento: modelo::Documento2D,
+    /// Avisos da leitura (da biblioteca) e da conversão, em português, sem repetição. A
+    /// mensagem pode citar nomes que estão no desenho: é para a tela do dono do arquivo.
+    pub avisos: Vec<String>,
+    /// Contagens e tempos da leitura.
+    pub relatorio: Relatorio,
+}
+
+/// Lê um arquivo .dwg do disco (leitura protegida, ver [`ler_arquivo`]) e o converte para o
+/// documento do CAD 2D.
+pub fn ler_desenho_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Desenho, Erro> {
+    converter_leitura(ler_arquivo(caminho, opcoes)?)
+}
+
+/// Lê um desenho DWG da memória (leitura protegida, ver [`ler_bytes`]) e o converte para o
+/// documento do CAD 2D.
+pub fn ler_desenho_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Desenho, Erro> {
+    converter_leitura(ler_bytes(bytes, opcoes)?)
+}
+
+/// Converte uma leitura pronta. A conversão roda dentro de `catch_unwind`: um panic inesperado
+/// vira [`Erro::Danificado`] em vez de derrubar o programa.
+pub fn converter_leitura(leitura: Leitura) -> Result<Desenho, Erro> {
+    let Leitura {
+        documento,
+        relatorio,
+    } = leitura;
+    let versao = relatorio.versao_codigo.clone();
+    let convertido = catch_unwind(AssertUnwindSafe(|| {
+        converter_com_versao(&documento, &versao)
+    }))
+    .map_err(|causa| Erro::danificado(format!("conversão: {}", texto_do_panic(causa.as_ref()))))?;
+    let mut avisos: Vec<String> = Vec::new();
+    let por_tipo = relatorio.avisos_por_tipo();
+    if !por_tipo.is_empty() || relatorio.avisos_omitidos > 0 {
+        let resumo = por_tipo
+            .iter()
+            .map(|(tipo, quantidade)| format!("{}: {quantidade}", tipo.nome()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        avisos.push(format!(
+            "A leitura do DWG registrou avisos da biblioteca ({resumo}); os detalhes estão no \
+             relatório da leitura."
+        ));
+    }
+    avisos.extend(convertido.avisos);
+    Ok(Desenho {
+        documento: convertido.documento,
+        avisos,
+        relatorio,
+    })
 }

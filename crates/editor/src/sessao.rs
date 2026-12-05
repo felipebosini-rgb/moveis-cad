@@ -60,6 +60,7 @@ impl Ferramenta {
 pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 
 mod importar;
+mod movel;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
@@ -1073,6 +1074,37 @@ impl Sessao {
 
     pub fn somente_leitura(&self) -> bool {
         self.somente_leitura
+    }
+
+    /// Dá número fixo ao que ainda não tem (arquivo de antes da numeração fixa): móveis,
+    /// ambientes e chapas, por [`Tx::numerar_pendentes`](modelo::Tx::numerar_pendentes). Devolve
+    /// quantos objetos numerou.
+    ///
+    /// O passo vai para o arquivo (diário de recuperação e "alterado") mas **não** entra no
+    /// desfazer: desfazê-lo devolveria o projeto ao estado sem número, que a exportação para a
+    /// fábrica recusa (`FB012`). Não faz nada em sessão somente leitura. Se o projeto não
+    /// aceita a transação, nada muda e a mensagem de status diz por quê.
+    pub fn numerar_pendentes(&mut self) -> usize {
+        let p = &self.projeto;
+        let ha_pendente = p.moveis().iter().any(|(_, m)| m.numero == 0)
+            || p.ambientes().iter().any(|(_, a)| a.codigo == 0)
+            || p.chapas().iter().any(|(_, c)| c.numero == 0);
+        if self.somente_leitura || !ha_pendente {
+            return 0;
+        }
+        match self
+            .projeto
+            .transacao("Numerar arquivo antigo", |tx| Ok(tx.numerar_pendentes()))
+        {
+            Ok((quantos, registro)) => {
+                self.registrar_aplicado(&registro);
+                quantos
+            }
+            Err(e) => {
+                self.mensagem = format!("Não foi possível numerar o arquivo: {e}");
+                0
+            }
+        }
     }
 
     // ------------------------------------------------------------ desfazer

@@ -1,0 +1,170 @@
+name: Cycles (render externo)
+
+# Prova de conceito da fase C do render: compila o Cycles com o adaptador `axiordos-render`,
+# renderiza a cozinha de teste, confere a imagem, mede tempo e tamanho e audita as licenças.
+# Agora só roda à mão (workflow_dispatch) para poupar minutos do Actions. O job Windows
+# (experimental, custo 2x) só roda se marcar a opção `windows`. Ver render-cycles/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: "Rodar também o job Windows (experimental, custo 2x)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cycles-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Linux (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      - name: Dependências de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git python3 pkg-config \
+            libembree-dev libtbb-dev libopenexr-dev libimath-dev libopencolorio-dev libpugixml-dev \
+            libboost-dev libboost-filesystem-dev libboost-thread-dev libboost-system-dev \
+            libboost-regex-dev libjpeg-dev libpng-dev zlib1g-dev nlohmann-json3-dev time
+
+      # O que muda pouco (libtiff, OpenImageIO e o próprio Cycles) fica em cache; a chave troca quando
+      # mudam o script de build, os patches ou o adaptador.
+      - name: Cache do build do Cycles
+        uses: actions/cache@v4
+        with:
+          path: render-cycles/build
+          key: cycles-linux-v1-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+
+      - name: Compilar o axiordos-render
+        run: render-cycles/scripts/construir_linux.sh
+
+      - name: Gerar as cenas de teste
+        run: |
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
+          cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
+
+      - name: Renderizar a lateralidade, o céu e a cozinha
+        run: |
+          BIN=render-cycles/build/cycles/build/bin/axiordos-render
+          $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
+          $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
+          /usr/bin/time -v $BIN saida/cozinha.json --saida saida/cozinha.png --exr saida/cozinha.exr \
+            --metricas saida/metricas-cozinha.json 2> saida/tempo.txt
+          cat saida/metricas-cozinha.json
+          grep -E "Elapsed|Maximum resident" saida/tempo.txt
+
+      - name: Conferir as imagens
+        run: |
+          python3 -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
+          python3 -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
+          python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
+
+      - name: Auditar as licenças (nenhuma GPL)
+        run: |
+          python3 -I render-cycles/scripts/licencas_linux.py \
+            render-cycles/build/cycles/build/bin/axiordos-render render-cycles/build/cycles \
+            --dir-proprio render-cycles/build/deps \
+            --propria libOpenImageIO=BSD-3-Clause \
+            --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
+            --saida saida/licencas.md
+
+      - name: Medir a pasta distribuível
+        run: |
+          render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
+            saida/pacote saida/cozinha.json | tee saida/tamanho.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cycles-linux
+          path: |
+            saida/*.png
+            saida/*.json
+            saida/*.md
+            saida/*.txt
+
+  windows:
+    # Experimental: o script ainda não foi executado num Windows de verdade. Quando o primeiro run
+    # ficar verde, tirar o continue-on-error.
+    name: Windows (experimental)
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      - name: Cache do build do Cycles
+        uses: actions/cache@v4
+        with:
+          path: render-cycles/build
+          key: cycles-windows-v1-${{ hashFiles('render-cycles/scripts/construir_windows.ps1', 'render-cycles/windows/vcpkg.json', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+
+      - name: Compilar o axiordos-render
+        shell: pwsh
+        run: |
+          # Ambiente do MSVC (x64) para o CMake/Ninja.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+          }
+          render-cycles/scripts/construir_windows.ps1
+
+      - name: Gerar as cenas e renderizar
+        shell: bash
+        run: |
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
+          cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
+          BIN=render-cycles/build/cycles/build/bin/axiordos-render.exe
+          $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
+          $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
+          python -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
+          $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json
+          cat saida/metricas-cozinha.json
+          python -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
+          python -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
+
+      - name: Auditar as licenças (nenhuma GPL)
+        shell: bash
+        run: |
+          python -I render-cycles/scripts/licencas_vcpkg.py \
+            render-cycles/build/vcpkg_installed/x64-windows --saida saida/licencas-windows.md
+          python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls)')" | tee saida/tamanho-windows.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cycles-windows
+          path: |
+            saida/*.png
+            saida/*.json
+            saida/*.md
+            saida/*.txt

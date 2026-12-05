@@ -503,7 +503,7 @@ fn caso_a6_estilo_de_texto_inexistente_vira_standard_com_aviso() {
     );
 }
 
-// Caso A6 e A8 (complemento): os campos novos do modelo não quebram o formato v2 já criado. O
+// Caso A6 e A8 (complemento): os campos novos do modelo não quebram o formato v3 já criado. O
 // JSON sem `estilo_texto` (estilo de cota) e sem `descricao` (bloco) abre com o valor padrão, e
 // o valor padrão não é escrito.
 #[test]

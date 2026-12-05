@@ -30,7 +30,10 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
    `Cota`, `Janela`, `Folha` ...) ficam em `modelo::desenho2d`, para o `Desenho2D` do projeto
    usar o mesmo tipo sem ciclo de dependência. `cad2d::documento` os reexporta e acrescenta a
    lógica (limites, texto simples do MTEXT, ligações de cota, ganchos). O formato do arquivo do
-   projeto passou de 1 para 2, com conversão em `arquivo`.
+   projeto passou de 2 para 3 (a main já o tinha subido de 1 para 2 com o Modo Arquitetura): a
+   conversão 2 → 3 em `arquivo` troca o `conteudo` (texto opaco das versões 1 e 2) do desenho
+   pelo `documento`; texto vazio vira documento vazio, texto não vazio vira documento vazio com
+   o texto em `Documento2D::legado_texto`. Um arquivo da versão 1 passa pela cadeia 1 → 2 → 3.
 4. **`Result` no lugar de exceção.** `ler_dxf` e `gravar_dxf` devolvem `Result<_, ErroDxf>`.
    Entrada truncada ou corrompida dá erro ou aviso, nunca pânico (testes em `robustez.rs`);
    contagens declaradas no arquivo (vértices, laços) são limitadas ao que sobra nele.
@@ -52,7 +55,7 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
 10. **Polilinha antiga, descrição do bloco, estilo de texto da cota** (casos A1, A8 e A6, ver a
     seção dos casos): o Pascal não lia a `POLYLINE` com `VERTEX`, nem guardava o grupo 4 do
     `BLOCK`, nem o `DIMTXSTY`. Os campos novos (`Bloco::descricao`, `EstiloCota::estilo_texto`)
-    têm valor padrão no JSON e não são escritos quando vazios ou `Standard`: o formato v2 já criado
+    têm valor padrão no JSON e não são escritos quando vazios ou `Standard`: o formato v3 já criado
     continua abrindo e voltando com os mesmos bytes.
 11. **Leitura com recuperação** (caso A12): `OpcoesLeitura { recuperar }`; o padrão é estrito.
 
@@ -167,7 +170,8 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `casos_especificacao::*` | os 20 testes dos casos A1 a A14 da especificação de comportamento (seção abaixo) |
 | testes de unidade em `src/` (`texto`, `documento`) | número do DXF, `\U+XXXX`, texto 1252 ambíguo, linhas do texto, DIMLFAC |
 
-Também há, fora do `cad2d`, os testes da conversão do formato 1 para o 2 (`arquivo`) e do
+Também há, fora do `cad2d`, os testes das conversões do formato (1 → 2 da main e 2 → 3 do
+CAD 2D, em cadeia, com um exemplo real de cada versão em `crates/arquivo/tests/dados/`) e do
 `Desenho2D` (`modelo`).
 
 ## Auditoria com ezdxf
@@ -311,7 +315,7 @@ Achados da revisão independente do PR 18 e a decisão para cada um (testes em
 |---|---|
 | B1, memória quadrática na HATCH | Cada laço de itens (contornos, vértices, bordas, nós, controles, pontos de ajuste, linhas de padrão, traços, sementes) gasta de um orçamento por entidade igual ao número de pares dela, e o laço que não consome nenhum par é interrompido, com o aviso "Hachura com contagens maiores do que o arquivo traz". `b1_*` |
 | B2, bloco que se insere a si mesmo | A caixa de cada bloco é calculada uma vez (busca em profundidade iterativa, ciclo marcado e cortado); o `NIVEL_MAXIMO` de 16 saiu. A leitura e a gravação avisam "Bloco X se insere a si mesmo". **Efeito**: numa inserção girada num ângulo que não é múltiplo de 90 graus, a caixa é a do retângulo do bloco inteiro girado, um pouco maior que a das entidades giradas uma a uma (o Pascal fazia por entidade). Sem giro, ou em múltiplos de 90, o resultado é o mesmo. `b2_*` |
-| B3, conflito com a main | Mesclada; `Cargo.toml` com `cad2d` e `fabricacao`. A main não mexeu em `VERSAO_FORMATO` (continua 1): não há cadeia nova de conversão. Os exemplos v2 (`projeto-v2.json`, `registro-v2.json`, `projeto-completo.json`, `registro-completo.json`, `v2/projeto.json` e `exemplo-v2.axarq`) foram regravados com `numero` do móvel, `proximo_numero_movel`, `pecas_por_unidade` e `conferido_em`, porque a v2 ainda não foi publicada. `exemplo-v1.axarq` e os exemplos v1 não foram tocados |
+| B3, conflito com a main | Primeira mescla: `Cargo.toml` com `cad2d` e `fabricacao`; a main ainda estava na versão 1 do formato e os exemplos desta branch (então v2) foram regravados com os campos novos (`numero` do móvel, `proximo_numero_movel`, `pecas_por_unidade`, `conferido_em`). Segunda mescla (PR 15, Modo Arquitetura): a main subiu `VERSAO_FORMATO` para 2 com a conversão 1 → 2 dela. A conversão desta branch passou a ser a **2 → 3** (`VERSAO_FORMATO = 3`), a cadeia 1 → 2 → 3 funciona, e a conversão 1 → 2 e os exemplos v2 da main (`exemplo-v2.axarq`, `v2/`, `projeto-v2.json`, `registro-v2.json`, `projeto-completo-v2.json`) ficaram como estavam, sem regravar. Os exemplos desta branch que se chamavam v2 viraram v3 (`exemplo-v3.axarq`, `v3/`, `projeto-v3.json`, `registro-v3.json`) e foram regravados com os campos novos da main. `legado_v1` virou `legado_texto` (veio do campo reservado das versões 1 e 2). `exemplo-v1.axarq` e os exemplos v1 não foram tocados |
 | I1, o ponto fixo apagava dado | A conferência (primeira passada) renomeia bloco vazio, reservado ou repetido (`NOME_2`), tira registro de camada, tipo de linha e estilos repetido ou sem nome (fica o primeiro) e tira guardada de tipo desconhecido, sempre com aviso. O ponto fixo acumula os avisos de todas as passadas e avisa se a releitura ou a regravação falham (o arquivo é o da última passada boa). `i1_*` e o teste de unidade `avisos_da_releitura_sao_propagados_e_a_falha_vira_aviso` |
 | I2, grupos crus sem validação | `dxf/grupos.rs::grupo_valido`: recusa códigos de estrutura (0, 5, 102, 105, 330 a 369, 390 a 399, 480, 481, dados estendidos), quebra de linha, e valor que não bate com o tipo do código (real: 10 a 59, 110 a 149, 210 a 239, 460 a 469; inteiro: 60 a 99, 160 a 179, 270 a 289, 370 a 389, 400 a 409, 420 a 429, 440 a 459). Leitura: erro no modo estrito e entidade pulada no de recuperação (guardadas). Gravação: o grupo é descartado com aviso (guardadas, janelas, folhas e variáveis de estilo de cota). Booleanos (290 a 299) não são conferidos: o caso A2 manda o que não é número ficar como veio. `i2_*` |
 | I3, `pip install --user` no Ubuntu 24.04 | `actions/setup-python@v5` (3.12) e `pip install ezdxf==1.4.5` no `ci.yml` |
@@ -329,10 +333,12 @@ Não corrigidos:
   repetição é a verificação. Estabilizar os números derivados na origem fica para depois.
 - **M6, `$LASTSAVEDBY` com o login do Windows nos DXF de referência**: decisão de manter (arquivos
   gravados pelo AutoCAD do autor); o cabeçalho de referência não foi limpo.
-- **M7, recuperação pendente da v1 na primeira versão com o formato 2**: o mecanismo (pôr de
+- **M7, recuperação pendente das versões 1 e 2 na primeira versão com o formato 3**: o mecanismo (pôr de
   lado o diário de outra `versao_formato`) já existia e não foi alterado. Como só o `Desenho2D`
-  mudou, os registros v1 que não tocam desenho seriam válidos na v2 e poderiam ser convertidos;
-  isso mexe no pacote `arquivo` e fica para quando o formato 2 for publicado (decidir se a
+  mudou nesta branch, os registros das versões 1 e 2 que não tocam desenho seriam válidos na 3
+  e poderiam ser convertidos; a main decidiu não converter o diário (um diário de outra versão é
+  guardado ao lado, intacto; testes `recuperacao_da_versao_1_...` e `..._2_...`). Isso mexe no
+  pacote `arquivo` e fica para quando o formato 3 for publicado (decidir se a
   interface só explica o caso ou se converte o diário).
 - **M10, precisão de `numero_dxf`**: herdado do Pascal, de propósito; já registrado em
   "Comportamento herdado, conferir" (item 2).

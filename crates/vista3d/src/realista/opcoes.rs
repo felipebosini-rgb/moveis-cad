@@ -113,11 +113,14 @@ pub struct OpcoesRealista {
     pub intensidade_ceu: f32,
     /// Giro do HDR em graus, no sentido horário visto de cima.
     pub rotacao_ceu_graus: f64,
-    /// Exposição em EV (ISO 100). Padrão 13: dia claro com janela; ao ar livre ao sol, 15.
+    /// Exposição em EV (ISO 100). Padrão 13, pensado para o céu procedural de dia visto de fora
+    /// ou por uma janela: ao ar livre e ao sol pleno a regra do "sunny 16" dá EV 15; um interior
+    /// com o sol entrando pela janela pede 12 a 13 (a cozinha de teste usa 12,5), e o HDR
+    /// embutido fica bom perto de 11,5.
     pub exposicao_ev: f32,
     /// Liga o GTAO.
     pub oclusao_ambiente: bool,
-    /// Escurecimento do GTAO (1 = o valor do modelo; 0 desliga; até 2).
+    /// Escurecimento do GTAO (1 = o valor do modelo; 0 desliga; o desenho limita em 4).
     pub intensidade_ao: f32,
     /// Raio do GTAO, em mm.
     pub raio_ao_mm: f32,

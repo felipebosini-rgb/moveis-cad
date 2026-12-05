@@ -106,4 +106,4 @@ Garantida **no lavapipe** (mesma cena e opções, mesmos bytes, entre duas rende
 
 - **Cubemap do IBL calculado na CPU versus GPU.** Escolhida a CPU (determinismo e sem compute). Se o tempo de refazer o céu incomodar numa GPU fraca, o PR 2 pode mover o pré-filtro para passes de fragmento.
 - **Hora padrão e lugar.** São Paulo, 20/03/2026 15h, só como ponto de partida; a cozinha de teste usa 15h30.
-- **EV padrão 13.** Para o céu procedural de dia. Cena interna com o sol de fora pede EV mais baixo; o HDR embutido a EV 11,5 fica bom (capturas).
+- **EV padrão 13.** Para o céu procedural de dia visto de fora ou por uma janela. Ao ar livre ao sol pleno, a regra do "sunny 16" dá EV 15; um interior com o sol entrando pela janela pede 12 a 13 (a cozinha de teste usa 12,5); o HDR embutido a EV 11,5 fica bom (capturas). Os textos de `opcoes.rs` e desta seção dizem o mesmo.

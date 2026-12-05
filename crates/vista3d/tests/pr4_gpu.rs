@@ -6,8 +6,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use vista3d::exemplos::{
-    apartamento_com, camera_da_cozinha, camera_do_apartamento, camera_do_quarto_do_apartamento,
-    cozinha_de_teste, opcoes_da_cozinha, opcoes_do_apartamento,
+    apartamento_com, camera_da_cozinha, camera_da_sala_do_espelho, camera_do_apartamento,
+    camera_do_quarto_do_apartamento, cozinha_de_teste, opcoes_da_cozinha,
+    opcoes_da_sala_do_espelho, opcoes_do_apartamento, sala_do_espelho,
 };
 use vista3d::exportacao::{ErroExportacao, PedidoExportacao};
 use vista3d::realista::{Capacidades, ModoCompatibilidade};
@@ -210,6 +211,54 @@ fn o_recorte_tira_objetos_do_apartamento_e_a_imagem_continua_igual() {
         maior as usize > cena.objetos.len() / 2,
         "olhando para fora da janela deveria sobrar menos da metade: {maior} recortados"
     );
+}
+
+/// O recorte do passe do **espelho** é pela pirâmide da câmera refletida, não pela da câmera: o
+/// espelho mostra o que está atrás de quem olha (a janela e a porta da parede da frente), e um
+/// recorte pela câmera tiraria esses objetos do reflexo. Na sala do espelho (com o espelho, a
+/// janela de vidro, a porta, a mesa e o spot com sombra) os bytes têm de ser iguais com e sem
+/// recorte, nas duas qualidades, com a câmera olhando o espelho de frente, de lado e de costas
+/// para ele. (Recortar o espelho pela câmera muda os bytes: conferido.)
+#[test]
+fn o_recorte_nao_corta_o_que_o_espelho_mostra_atras_da_camera() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(sala_do_espelho());
+    let de_lado = CameraVista {
+        olho: [2700.0, 900.0, 1500.0],
+        alvo: [1200.0, 2600.0, 1250.0],
+        ..camera_da_sala_do_espelho()
+    };
+    let de_costas = CameraVista {
+        olho: [1500.0, 2300.0, 1500.0],
+        alvo: [1500.0, 0.0, 1300.0],
+        ..camera_da_sala_do_espelho()
+    };
+    let mut recortados = 0;
+    for (camera, tem_espelho_na_tela) in [
+        (camera_da_sala_do_espelho(), true),
+        (de_lado, true),
+        (de_costas, false),
+    ] {
+        for qualidade in [
+            QualidadeRealista::navegacao(),
+            QualidadeRealista::imagem_final(),
+        ] {
+            let mut com = opcoes_da_sala_do_espelho(qualidade);
+            com.qualidade.lado_textura = 128;
+            let sem = sem_recorte(com.clone());
+            let mut r = Renderizador::novo(&device, &queue);
+            r.definir_cena(cena.clone(), camera.alvo);
+            let a = desenhar(&mut r, &camera, &com, 320, 180);
+            let est = r.estatisticas_realista().expect("estatísticas");
+            let b = desenhar(&mut r, &camera, &sem, 320, 180);
+            assert!(
+                a == b,
+                "o recorte mudou a imagem da sala do espelho (espelho na tela: {tem_espelho_na_tela})"
+            );
+            recortados += est.recortados;
+        }
+    }
+    assert!(recortados > 0, "nada foi recortado: o teste não prova nada");
 }
 
 // ---------------------------------------------------------------------------------------------

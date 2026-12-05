@@ -64,6 +64,13 @@ pub struct QualidadeRealista {
     /// Teto do raio do GTAO na tela, em pixels (0 = o normal, 0,3 da altura da imagem). Só o modo
     /// compatível usa: no normal mudaria os bytes da vista.
     pub teto_raio_ao_px: u32,
+    /// Esta é uma qualidade de **imagem final** (a de [`QualidadeRealista::imagem_final`] ou uma
+    /// derivada dela), não de navegação. Só o modo de compatibilidade lê: ele limita menos a
+    /// imagem final (PCF 3x3, GTAO mantido, texturas e luzes maiores) do que a navegação. É um
+    /// campo explícito, e não deduzido de `amostras_antisserrilhado`/`fxaa`, porque uma qualidade
+    /// personalizada de 1 amostra sem FXAA não é por isso uma imagem final, e as opções efetivas
+    /// (que no modo compatível mudam essas duas) aplicadas duas vezes dariam outro resultado.
+    pub imagem_final: bool,
 }
 
 /// Máximo de luzes por quadro (o mesmo de [`super::luzes::MAX_LUZES`]).
@@ -96,6 +103,7 @@ impl QualidadeRealista {
             recorte_pela_visao: true,
             luzes_maximas: LUZES_NO_QUADRO,
             teto_raio_ao_px: 0,
+            imagem_final: false,
         }
     }
 
@@ -122,6 +130,7 @@ impl QualidadeRealista {
             recorte_pela_visao: true,
             luzes_maximas: LUZES_NO_QUADRO,
             teto_raio_ao_px: 0,
+            imagem_final: true,
         }
     }
 
@@ -154,6 +163,7 @@ impl QualidadeRealista {
             recorte_pela_visao: self.recorte_pela_visao,
             luzes_maximas: self.luzes_maximas.min(LUZES_NO_QUADRO),
             teto_raio_ao_px: self.teto_raio_ao_px.min(4096),
+            imagem_final: self.imagem_final,
         }
     }
 }
@@ -297,6 +307,7 @@ mod testes {
             recorte_pela_visao: true,
             luzes_maximas: 99_999,
             teto_raio_ao_px: 99_999,
+            imagem_final: false,
         }
         .validada(2048);
         assert_eq!(q.espelhos_planares, ESPELHOS_MAXIMOS);

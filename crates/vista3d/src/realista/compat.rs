@@ -167,7 +167,7 @@ pub fn efetivas(opcoes: &OpcoesRealista, r: &Resolvido) -> OpcoesRealista {
     if !r.compativel {
         return o;
     }
-    let final_ = opcoes.qualidade.amostras_antisserrilhado > 1 || !opcoes.qualidade.fxaa;
+    let final_ = opcoes.qualidade.imagem_final;
     let q = &mut o.qualidade;
     *q = QualidadeRealista {
         cascatas: 1,
@@ -276,5 +276,35 @@ mod testes {
         let fin8 = efetivas(&OpcoesRealista::default().para_imagem_final(), &r8);
         assert_eq!(fin8.qualidade.amostras_antisserrilhado, 1);
         assert!(fin8.qualidade.fxaa);
+    }
+
+    /// A imagem final é a que o campo diz, não a que parece pelas amostras e pelo FXAA: uma
+    /// qualidade de navegação com 1 amostra e sem FXAA segue sendo de navegação (sem GTAO), uma de
+    /// imagem final com 1 amostra e FXAA segue sendo final (mantém o GTAO), e aplicar as opções
+    /// efetivas duas vezes dá o mesmo que uma (os alvos de 8 bits trocam as amostras e o FXAA).
+    #[test]
+    fn a_imagem_final_vem_do_campo_e_nao_das_amostras() {
+        let r = resolver(ModoCompatibilidade::Compativel, &Capacidades::completas());
+        let mut nav = OpcoesRealista::default();
+        nav.qualidade.fxaa = false;
+        assert_eq!(nav.qualidade.amostras_antisserrilhado, 1);
+        assert!(!efetivas(&nav, &r).oclusao_ambiente, "navegação sem GTAO");
+        assert_eq!(efetivas(&nav, &r).qualidade.lado_textura, 512);
+        let mut fin = OpcoesRealista::default().para_imagem_final();
+        fin.qualidade.amostras_antisserrilhado = 1;
+        fin.qualidade.fxaa = true;
+        assert!(efetivas(&fin, &r).oclusao_ambiente, "final mantém o GTAO");
+        assert_eq!(efetivas(&fin, &r).qualidade.lado_textura, 1024);
+        // Idempotente, inclusive nos alvos de 8 bits.
+        let r8 = resolver(
+            ModoCompatibilidade::Automatico,
+            &Capacidades {
+                hdr_renderizavel: false,
+                ..Capacidades::completas()
+            },
+        );
+        let uma = efetivas(&OpcoesRealista::default().para_imagem_final(), &r8);
+        assert_eq!(efetivas(&uma, &r8).qualidade, uma.qualidade);
+        assert_eq!(efetivas(&uma, &r8).oclusao_ambiente, uma.oclusao_ambiente);
     }
 }

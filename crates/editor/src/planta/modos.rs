@@ -227,7 +227,8 @@ pub fn polar(base: Ponto2D, p: Ponto2D) -> (f64, f64) {
 pub struct Modos {
     pub entrada: EntradaDePontos,
     mira: u8,
-    /// Ciclo de seleção (Ctrl+W): a tela mostra a lista dos objetos sob a mira.
+    /// Ciclo de seleção (Ctrl+W): o quadro traz a lista dos objetos sob a mira (a tela a mostra). O
+    /// clique repetido no mesmo ponto percorre os objetos sobrepostos sempre, com ou sem a lista.
     pub ciclo_de_selecao: bool,
     /// Destaque do objeto sob o cursor (`SELECTIONPREVIEW`: sem comando e nos pedidos de seleção).
     pub destaque: bool,

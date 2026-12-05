@@ -46,7 +46,10 @@ fn escalar_pelo_fator() {
     tudo_selecionado(&mut b);
     b.digitar_tudo(&["SC", "0,0", "2"]);
     let l = b.linhas();
-    assert!(perto(l[0].0, p(20.0, 0.0)) && perto(l[0].1, p(40.0, 0.0)), "{l:?}");
+    assert!(
+        perto(l[0].0, p(20.0, 0.0)) && perto(l[0].1, p(40.0, 0.0)),
+        "{l:?}"
+    );
 }
 
 #[test]
@@ -60,7 +63,11 @@ fn caso_e14_espelhar_texto_e_linha() {
     // Mantém a origem: 4 entidades; a linha espelhada vai para x negativo.
     assert_eq!(b.quantas(), 4);
     let l = b.linhas();
-    assert!(l.iter().any(|(a, c)| perto(*a, p(-10.0, 0.0)) && perto(*c, p(-20.0, 0.0))), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(-10.0, 0.0)) && perto(*c, p(-20.0, 0.0))),
+        "{l:?}"
+    );
     // Com "S" apaga a origem.
     tudo_selecionado(&mut b);
     b.digitar_tudo(&["MI", "0,0", "0,10", "S"]);
@@ -73,12 +80,20 @@ fn caso_e3_deslocar_18_para_cima_clicando() {
     linha_horizontal(&mut b, 0.0, 1000.0, 0.0);
     b.com(|pl, m| pl.enquadrar_tudo(m));
     b.digitar_tudo(&["O", "18"]);
-    assert!(b.prompt().starts_with("Selecione o objeto a deslocar"), "{}", b.prompt());
+    assert!(
+        b.prompt().starts_with("Selecione o objeto a deslocar"),
+        "{}",
+        b.prompt()
+    );
     b.clicar(p(500.0, 0.0));
     b.clicar(p(500.0, 400.0));
     let l = b.linhas();
     assert_eq!(l.len(), 2, "{l:?}");
-    assert!(l.iter().any(|(a, c)| perto(*a, p(0.0, 18.0)) && perto(*c, p(1000.0, 18.0))), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(0.0, 18.0)) && perto(*c, p(1000.0, 18.0))),
+        "{l:?}"
+    );
     // Cada deslocamento é um passo; Enter sai.
     b.digitar("");
     assert_eq!(b.prompt(), "Comando:");
@@ -96,12 +111,24 @@ fn caso_e11_aparar_rapido_clicando() {
     linha(&mut b, 500.0, -200.0, 500.0, 200.0);
     b.com(|pl, m| pl.enquadrar_tudo(m));
     b.digitar("TR");
-    assert!(b.prompt().starts_with("Selecione as arestas"), "{}", b.prompt());
+    assert!(
+        b.prompt().starts_with("Selecione as arestas"),
+        "{}",
+        b.prompt()
+    );
     b.digitar("");
-    assert!(b.prompt().starts_with("Selecione o objeto a aparar"), "{}", b.prompt());
+    assert!(
+        b.prompt().starts_with("Selecione o objeto a aparar"),
+        "{}",
+        b.prompt()
+    );
     b.clicar(p(750.0, 0.0));
     let l = b.linhas();
-    assert!(l.iter().any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(500.0, 0.0))), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(500.0, 0.0))),
+        "{l:?}"
+    );
     b.tecla(editor::planta::TeclaDeComando::Esc);
     assert_eq!(b.passos_de_desfazer(), 3);
 }
@@ -115,7 +142,11 @@ fn estender_ate_a_aresta_limite() {
     b.digitar_tudo(&["EX", ""]);
     b.clicar(p(790.0, 0.0));
     let l = b.linhas();
-    assert!(l.iter().any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(1500.0, 0.0))), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(1500.0, 0.0))),
+        "{l:?}"
+    );
 }
 
 #[test]
@@ -129,8 +160,16 @@ fn caso_e2_concordar_com_raio_zero_encontra_as_pontas() {
     b.clicar(p(1000.0, 600.0));
     let l = b.linhas();
     assert_eq!(l.len(), 2, "{l:?}");
-    assert!(l.iter().any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(1000.0, 0.0))), "{l:?}");
-    assert!(l.iter().any(|(a, c)| perto(*a, p(1000.0, 0.0)) && perto(*c, p(1000.0, 1000.0))), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(0.0, 0.0)) && perto(*c, p(1000.0, 0.0))),
+        "{l:?}"
+    );
+    assert!(
+        l.iter()
+            .any(|(a, c)| perto(*a, p(1000.0, 0.0)) && perto(*c, p(1000.0, 1000.0))),
+        "{l:?}"
+    );
 }
 
 #[test]
@@ -140,11 +179,19 @@ fn concordar_com_raio_cria_um_arco() {
     linha(&mut b, 1000.0, 0.0, 1000.0, 1000.0);
     b.com(|pl, m| pl.enquadrar_tudo(m));
     b.digitar_tudo(&["F", "R", "100"]);
-    assert!(b.prompt().starts_with("Selecione o primeiro objeto"), "{}", b.prompt());
+    assert!(
+        b.prompt().starts_with("Selecione o primeiro objeto"),
+        "{}",
+        b.prompt()
+    );
     assert_eq!(b.planta.memoria().raio_concordancia, 100.0);
     b.clicar(p(500.0, 0.0));
     b.clicar(p(1000.0, 500.0));
-    assert!(b.entidades().iter().any(|e| matches!(e.forma, Forma2D::Arco(_))));
+    assert!(
+        b.entidades()
+            .iter()
+            .any(|e| matches!(e.forma, Forma2D::Arco(_)))
+    );
 }
 
 #[test]
@@ -231,10 +278,18 @@ fn caso_e16_camada_travada_nao_muda() {
     tudo_selecionado(&mut b);
     // A camada travada não entra na seleção: nada a mover.
     b.digitar("M");
-    assert!(b.prompt().starts_with("Selecione objetos"), "{}", b.prompt());
+    assert!(
+        b.prompt().starts_with("Selecione objetos"),
+        "{}",
+        b.prompt()
+    );
     b.digitar("ALL");
     b.digitar("");
-    assert!(b.mensagens().contains("Nada selecionado"), "{}", b.mensagens());
+    assert!(
+        b.mensagens().contains("Nada selecionado"),
+        "{}",
+        b.mensagens()
+    );
     assert_eq!(b.entidades(), antes);
     b.tecla(editor::planta::TeclaDeComando::Esc);
 }
@@ -274,7 +329,9 @@ fn ordem_de_desenho_camada_cor_e_tipo_de_linha() {
     tudo_selecionado(&mut b);
     b.digitar_tudo(&["COR", "#FF8800"]);
     assert!(
-        b.entidades().iter().all(|e| e.comuns.cor_rgb == Some(0xFF8800)),
+        b.entidades()
+            .iter()
+            .all(|e| e.comuns.cor_rgb == Some(0xFF8800)),
         "{}",
         b.mensagens()
     );

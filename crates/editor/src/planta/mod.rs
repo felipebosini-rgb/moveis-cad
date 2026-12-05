@@ -68,7 +68,7 @@ pub use mundo::{Executado, Mundo, executar_lote};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
 pub use visao::{PontoDaTela, Visao};
-pub use vista::{Cardinal, QueMostrar};
+pub use vista::{Cardinal, QueMostrar, olhar_da_elevacao};
 
 use crate::mouse::EsquemaMouse;
 use maquina::Maquina;

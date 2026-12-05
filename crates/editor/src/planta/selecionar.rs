@@ -117,15 +117,22 @@ impl Planta {
         c.candidatas_na_mira(p, self.meio_lado()).first().copied()
     }
 
+    /// Os objetos sob a mira em `p`, de cima para baixo (a lista do ciclo de seleção).
+    pub(super) fn entidades_na_mira(
+        &mut self,
+        mundo: &Mundo<'_>,
+        p: Ponto2D,
+    ) -> Vec<Id<Entidade2D>> {
+        let d = self.dados_do_cenario(mundo);
+        d.cenario(mundo).candidatas_na_mira(p, self.meio_lado())
+    }
+
     // ------------------------------------------------------------------ seleção prévia
 
     /// Clique sem comando: soma (ou, com Shift, tira) a entidade sob a mira; clique no vazio limpa.
     pub(super) fn selecionar_clicando(&mut self, mundo: &Mundo<'_>, p: Ponto2D, shift: bool) {
         let d = self.dados_do_cenario(mundo);
         let c = d.cenario(mundo);
-        if !self.modos.ciclo_de_selecao {
-            self.selecao.zerar_ciclo();
-        }
         let achou = self.selecao.clicar_na_mira(&c, p, self.meio_lado(), shift);
         if achou.is_none() && !shift {
             self.selecao.limpar();

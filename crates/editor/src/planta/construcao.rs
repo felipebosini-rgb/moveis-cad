@@ -17,8 +17,8 @@
 //! referência. Janela e vão ficam sem sentido (`None`).
 
 use modelo::{
-    Abertura, Ambiente, Id, LadoPorta, LadoReferencia, Parede, Ponto2D, PontoPlanta,
-    SentidoAbertura, TipoAbertura,
+    Abertura, Ambiente, Id, LadoReferencia, Parede, Ponto2D, PontoPlanta, SentidoAbertura,
+    TipoAbertura,
 };
 
 use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede};
@@ -158,10 +158,10 @@ impl Planta {
             }
         });
         let fase = self.construcao.fase;
-        let nome = match par.tipo {
-            TipoAbertura::Porta => "Porta",
-            TipoAbertura::Janela => "Janela",
-            TipoAbertura::Vao => "Vão",
+        let (nome, criada) = match par.tipo {
+            TipoAbertura::Porta => ("Porta", "Porta criada"),
+            TipoAbertura::Janela => ("Janela", "Janela criada"),
+            TipoAbertura::Vao => ("Vão", "Vão criado"),
         };
         mundo.transacao(nome, |tx| {
             tx.inserir(Abertura {
@@ -178,9 +178,8 @@ impl Planta {
             Ok(())
         })?;
         self.mudancas += 1;
-        let _: LadoPorta = par.dobradica;
         Ok(format!(
-            "{nome} criada(o) a {} mm do início da parede.",
+            "{criada} a {} mm do início da parede.",
             cad2d::comandos::numero_em_texto(posicao)
         ))
     }

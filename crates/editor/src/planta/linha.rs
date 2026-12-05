@@ -281,7 +281,7 @@ pub fn escolher_opcao(texto: &str, opcoes: &[Opcao]) -> Option<usize> {
         let c = t.chars().next()?;
         return opcoes
             .iter()
-            .position(|o| normalizar(&o.atalho().to_string()).chars().next() == Some(c));
+            .position(|o| normalizar(&o.atalho().to_string()).starts_with(c));
     }
     let mut candidatas = rotulos
         .iter()

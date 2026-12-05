@@ -66,6 +66,9 @@ pub struct Quadro {
     pub selecionadas: Vec<Id<Entidade2D>>,
     /// A entidade sob a mira (o destaque antes de clicar).
     pub destaque: Option<Id<Entidade2D>>,
+    /// Com o ciclo de seleção ligado (Ctrl+W), os objetos sob a mira, de cima para baixo (a tela
+    /// mostra a lista). O clique repetido no mesmo ponto os percorre.
+    pub sob_a_mira: Vec<Id<Entidade2D>>,
     pub marcador: Option<MarcadorDeCaptura>,
     /// A linha elástica do último ponto ao cursor.
     pub elastico: Option<Segmento>,

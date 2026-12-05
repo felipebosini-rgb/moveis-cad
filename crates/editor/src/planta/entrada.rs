@@ -307,13 +307,10 @@ impl Planta {
     /// A roda do mouse: zoom no cursor.
     pub fn roda(&mut self, mundo: &mut Mundo<'_>, passos: f64, px: PontoDaTela) {
         let _ = mundo;
-        match self.esquema.acao_da_roda(passos) {
-            AcaoCamera::Aproximar { passos, .. } => {
-                // Na planta o zoom é sempre no cursor (o ponto sob o mouse fica parado).
-                self.visao.roda(passos, px);
-                self.cursor = Some(self.visao.para_desenho(px));
-            }
-            _ => {}
+        // Na planta o zoom é sempre no cursor (o ponto sob o mouse fica parado).
+        if let AcaoCamera::Aproximar { passos, .. } = self.esquema.acao_da_roda(passos) {
+            self.visao.roda(passos, px);
+            self.cursor = Some(self.visao.para_desenho(px));
         }
     }
 
@@ -573,7 +570,12 @@ impl Planta {
             || std::sync::Arc::new(cad2d::exibicao::Exibicao::nova()),
             |(_, c)| std::sync::Arc::clone(&c.exibicao),
         );
+        let sob_a_mira = match (self.modos.ciclo_de_selecao, self.cursor) {
+            (true, Some(c)) if self.maquina.is_none() => self.entidades_na_mira(mundo, c),
+            _ => Vec::new(),
+        };
         Quadro {
+            sob_a_mira,
             visao: self.visao,
             fundo: self
                 .cache_gerada

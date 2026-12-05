@@ -241,7 +241,9 @@ impl Ferramenta2D {
 
     /// A ferramenta de uma ferramenta pelo atalho digitável (o inverso de [`Self::atalho`]).
     pub fn do_atalho(texto: &str) -> Option<Ferramenta2D> {
-        let v = super::verbos::verbo_de(texto)?;
-        Self::TODAS.iter().copied().find(|f| f.verbo() == v)
+        let super::verbos::Analise::Comando { verbo, .. } = super::verbos::analisar(texto) else {
+            return None;
+        };
+        Self::TODAS.iter().copied().find(|f| f.verbo() == verbo)
     }
 }

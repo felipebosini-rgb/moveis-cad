@@ -562,7 +562,14 @@ impl Caminho {
 
     /// Se todos os trechos são arcos do mesmo círculo, anti-horários e seguidos: (centro, raio,
     /// ângulo inicial, varredura total).
+    ///
+    /// Um caminho todo **horário** (bojo negativo, como sai do encadeamento do Unir quando a
+    /// seleção veio ao contrário) é o mesmo arco anti-horário percorrido de trás para frente:
+    /// vale o caminho invertido (revisão do PR 38, I6). Sinais misturados não são um arco só.
     pub fn como_arco_unico(&self) -> Option<(Ponto2D, f64, f64, f64)> {
+        if !self.trechos.is_empty() && self.trechos.iter().all(|t| t.bojo < 0.0) {
+            return self.inverso().como_arco_unico();
+        }
         let primeiro = self.trechos.first()?.arco()?;
         let mut varre = 0.0;
         for t in &self.trechos {

@@ -350,3 +350,75 @@ fn b1_muitas_retas_em_alturas_diferentes_unem_cada_uma_no_seu_y() {
         assert_eq!(l.inicio.y, l.fim.y);
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Revisão do PR 38, I6: unir arcos não depende da ordem da seleção.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn i6_dois_arcos_do_mesmo_circulo_viram_um_arco_nas_duas_ordens() {
+    for invertida in [false, true] {
+        let mut d = Documento2D::novo();
+        let a = faz_arco(&mut d, 3.0, -2.0, 10.0, 0.0, 60.0);
+        let b = faz_arco(&mut d, 3.0, -2.0, 10.0, 60.0, 120.0);
+        let ctx = ctx();
+        let sel = if invertida { [b, a] } else { [a, b] };
+        let r = unir(&mut d, &sel, &ctx);
+        assert!(r.mudou, "invertida={invertida}: {}", r.mensagem());
+        assert_eq!(d.modelo.len(), 1);
+        match &d.modelo[0].forma {
+            Forma2D::Arco(x) => {
+                assert!(
+                    perto(x.angulo_inicio, 0.0) && perto(x.angulo_fim, 120.0),
+                    "invertida={invertida}: {x:?}"
+                );
+                assert!(perto(x.raio, 10.0) && perto(x.centro.x, 3.0) && perto(x.centro.y, -2.0));
+            }
+            o => panic!("invertida={invertida}: {o:?}"),
+        }
+    }
+}
+
+#[test]
+fn i6_tres_arcos_em_qualquer_ordem_e_dois_semicirculos_viram_arco_e_circulo() {
+    let ordens: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for ordem in ordens {
+        let mut d = Documento2D::novo();
+        let ids = [
+            faz_arco(&mut d, 0.0, 0.0, 5.0, 10.0, 50.0),
+            faz_arco(&mut d, 0.0, 0.0, 5.0, 50.0, 90.0),
+            faz_arco(&mut d, 0.0, 0.0, 5.0, 90.0, 200.0),
+        ];
+        let sel: Vec<_> = ordem.iter().map(|k| ids[*k]).collect();
+        let ctx = ctx();
+        let r = unir(&mut d, &sel, &ctx);
+        assert!(r.mudou, "{ordem:?}: {}", r.mensagem());
+        match &d.modelo[0].forma {
+            Forma2D::Arco(x) => assert!(
+                perto(x.angulo_inicio, 10.0) && perto(x.angulo_fim, 200.0),
+                "{ordem:?}: {x:?}"
+            ),
+            o => panic!("{ordem:?}: {o:?}"),
+        }
+    }
+    for invertida in [false, true] {
+        let mut d = Documento2D::novo();
+        let a = faz_arco(&mut d, 5.0, 5.0, 10.0, 0.0, 180.0);
+        let b = faz_arco(&mut d, 5.0, 5.0, 10.0, 180.0, 360.0);
+        let ctx = ctx();
+        let sel = if invertida { [b, a] } else { [a, b] };
+        assert!(unir(&mut d, &sel, &ctx).mudou);
+        assert!(
+            matches!(&d.modelo[0].forma, Forma2D::Circulo(c) if perto(c.raio, 10.0)),
+            "invertida={invertida}: {:?}",
+            d.modelo[0].forma
+        );
+    }
+}

@@ -1,0 +1,36 @@
+//! A **luz indireta** (fase B do render Realista): o rebatimento da luz calculado por caminhos de
+//! luz. A especificação é `docs/especificacoes/2026-12-05-render-luz-indireta.md`.
+//!
+//! Este é o **B1**: a BVH e o caminho de luz de **referência na CPU**, sem tela. A CPU faz o
+//! trabalho de duas maneiras: é a **referência** com que os testes (e o compute da GPU, no B2)
+//! se comparam, e é a **reserva** real para máquinas sem compute e para o servidor sem placa.
+//!
+//! # Partes
+//!
+//! - [`bvh`]: a BVH com a biblioteca `obvhs`, o layout plano para a GPU, a travessia da CPU sobre
+//!   esse layout e a reconstrução cancelável numa thread.
+//! - [`ambiente`]: o sol, o céu (tabela equirretangular) e as luzes artificiais, das opções da
+//!   fase A e nas mesmas unidades.
+//! - [`amostragem`]: o sorteio por hash de `(pixel, amostra, rebatimento, dimensão)` e as
+//!   transformações para direções.
+//! - [`caminho`]: o caminho de luz (raio da câmera, rebatimentos, raios de sombra, roleta russa).
+//! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
+//!   PNG.
+
+pub mod acumulador;
+pub mod ambiente;
+pub mod amostragem;
+pub mod bvh;
+pub mod caminho;
+mod vetor;
+
+#[cfg(test)]
+mod testes;
+
+pub use acumulador::{Acumulador, acumular, gravar_png, imagem_para_rgb8};
+pub use ambiente::{FontesDeLuz, LARGURA_DO_CEU, SolPlano, TabelaDoCeu};
+pub use bvh::{
+    Acerto, BvhPlana, ErroBvh, EstatisticasBvh, MaterialPlano, NoBvh, OpcoesBvh, PILHA_MAXIMA,
+    QualidadeBvh, ReconstrutorDaBvh, TrianguloBvh, materiais_da_cena, montar, montar_cancelavel,
+};
+pub use caminho::{AmostraDoPixel, ContextoDoCaminho, GeradorDeRaios, OpcoesCaminho};

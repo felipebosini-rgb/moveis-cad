@@ -1,0 +1,952 @@
+//! A BVH da luz indireta: montagem com a biblioteca `obvhs`, o **layout plano** que sobe para a GPU
+//! e a travessia da CPU sobre esse mesmo layout.
+//!
+//! # De onde vem a geometria
+//!
+//! Da **mesma malha que o Realista desenha**: a [`CenaVista`] que o `Renderizador` devolve em
+//! `cena_desenhada()` (a do app, já sem as decorações que ficaram de fora pelo limite do buffer da
+//! placa; ver [`crate::limite_de_malha`]). Para decorações pesadas, com os níveis de detalhe do
+//! PR 37 ([`NiveisDaCena`]) a BVH usa o nível mais grosso cujo erro cabe em
+//! [`OpcoesBvh::tolerancia_de_nivel_mm`] (a luz indireta é de baixa frequência: não precisa dos
+//! milhões de triângulos de um sofá, e a BVH de 2,8 milhões custa ~0,3 GiB). Sem níveis, a malha
+//! completa. **Vidro** (`transparencia` > [`LIMIAR_VIDRO`]) **não entra**: a fase A não o põe nas
+//! sombras nem na profundidade, e a luz o atravessa sem refração.
+//!
+//! # Coordenadas
+//!
+//! Tudo na BVH está em **`f32`, em milímetros, relativo a [`BvhPlana::origem`]** (o centro da
+//! caixa da geometria, em `f64`): o mesmo truque da vista (`montagem.rs`) para um apartamento
+//! longe da origem do mundo não perder precisão. Raios (origem e direção) entram no mesmo sistema.
+//!
+//! # O layout plano (o que o B2 sobe em `storage buffer`)
+//!
+//! Três vetores de structs `#[repr(C)]` e `bytemuck::Pod`, sem ponteiros, só índices `u32`. Os
+//! tamanhos e deslocamentos valem para o `std430` do WGSL (um `vec3<f32>` seguido de um `u32` ocupa
+//! 16 bytes: o `u32` entra no "padding" do `vec3`).
+//!
+//! | struct | bytes | campos (deslocamento) |
+//! |---|---|---|
+//! | [`NoBvh`] | 32 | `minimo: vec3<f32>` (0), `contagem: u32` (12), `maximo: vec3<f32>` (16), `primeiro: u32` (28) |
+//! | [`TrianguloBvh`] | 48 | `v0: vec3<f32>` (0), `aparencia: u32` (12), `e1: vec3<f32>` (16), `cor: u32` (28), `e2: vec3<f32>` (32), `objeto: u32` (44) |
+//! | [`MaterialPlano`] | 32 | `base: vec3<f32>` (0), `rugosidade: f32` (12), `emissao: vec3<f32>` (16), `metalico: f32` (28) |
+//!
+//! - **Nó**: `contagem == 0` é um nó **interno**: o filho esquerdo é `nos[primeiro]` e o direito
+//!   `nos[primeiro + 1]` (sempre vizinhos). `contagem > 0` é uma **folha** com `contagem`
+//!   triângulos seguidos a partir de `triangulos[primeiro]`. A raiz é `nos[0]`. A caixa do nó
+//!   envolve tudo o que há abaixo dele.
+//! - **Triângulo**: já **na ordem das folhas** (não há vetor de índices no meio: `primeiro` indexa
+//!   `triangulos` direto). Três vértices `v0`, `v0 + e1`, `v0 + e2`; a normal da face é `e1 × e2`
+//!   (o sombreamento é chapado, como na fase A, e as duas faces valem). `aparencia` é o
+//!   [`IdAparencia`] da cena (0 = "só a cor do triângulo", que está em `cor`: RGBA de 8 bits sRGB,
+//!   o byte do vermelho no menos significativo, ou seja, `unpack4x8unorm` do WGSL dá `(r, g, b, a)`).
+//!   `objeto` é o `id` do [`ObjetoVista`](crate::ObjetoVista) de onde veio.
+//! - **Material**: um por [`IdAparencia`], **indexado direto por ele**: `materiais[0]` é o material
+//!   de quem não tem aparência (rugosidade 0,6, a cor vem do triângulo) e `materiais[n]` é
+//!   `cena.aparencias[n - 1]`. Cor **linear**; emissão já em cd/m² (cor × luminância); espelho
+//!   (`reflexo` > [`LIMIAR_ESPELHO`]) vira metal liso, como a fase A faz sem o reflexo planar.
+//!   Texturas **não** entram (vale a `cor_base`, a cor de reserva que a fase A já guarda como a
+//!   média da textura nos exemplos); a cor média da textura é do B3.
+//!
+//! # A travessia (a que o WGSL repetirá)
+//!
+//! [`BvhPlana::interseccao`] percorre esse layout com uma **pilha** de [`PILHA_MAXIMA`] entradas:
+//! em cada nó interno testa as caixas dos dois filhos (método das lâminas, com `1/direção`
+//! calculado uma vez), vai primeiro ao filho mais perto e empilha o outro com a distância de
+//! entrada (descartado depois se já há um acerto mais perto). Em cada folha testa os triângulos
+//! pelo método de Möller-Trumbore (as duas faces). [`BvhPlana::ocluido`] é a mesma travessia que
+//! para no primeiro acerto (raio de sombra). A profundidade máxima da árvore é conferida na
+//! montagem: se passar de [`PILHA_MAXIMA`], a montagem falha ([`ErroBvh::ProfundidadeExcessiva`]).
+//!
+//! # Montagem cancelável
+//!
+//! [`montar_cancelavel`] confere `parar` entre os objetos e a cada ~64 mil triângulos da conversão
+//! e entre as etapas; o `obvhs` **não** é interrompível por dentro (a construção da árvore de 2,8
+//! milhões de triângulos leva alguns segundos e termina antes de a parada ser vista). Por isso o
+//! [`ReconstrutorDaBvh`] roda **uma só thread** por vez (como a geração de níveis do PR 37): um
+//! pedido novo substitui o que espera na fila e uma época atômica faz a montagem em curso ser
+//! descartada ao terminar.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use bytemuck::{Pod, Zeroable};
+use obvhs::BvhBuildParams;
+use obvhs::aabb::Aabb;
+use obvhs::bvh2::builder::build_bvh2;
+use obvhs::ploc::SortPrecision;
+
+use super::vetor::{V, cruz, dot, normalizar, subtrair};
+use crate::cena::{Aparencia, CenaVista, IdAparencia, MalhaMundo};
+use crate::matematica::{Caixa3, V3, relativo_f32};
+use crate::realista::materiais::{LIMIAR_ESPELHO, LIMIAR_VIDRO, srgb_para_linear};
+use crate::simplificacao::NiveisDaCena;
+
+/// Profundidade máxima da árvore (e tamanho da pilha da travessia). É a do `obvhs`
+/// (`DEFAULT_MAX_STACK_DEPTH`) e cabe folgada num `array<u32, 96>` do WGSL.
+pub const PILHA_MAXIMA: usize = 96;
+
+/// Triângulos por conferência de `parar` na conversão.
+const LOTE_DE_CANCELAMENTO: usize = 1 << 16;
+
+/// Rugosidade de quem não tem aparência (a de `RUGOSIDADE_PADRAO_DECORACAO`, a mesma do shader).
+const RUGOSIDADE_SEM_APARENCIA: f32 = 0.6;
+/// Rugosidade máxima de um espelho tratado como metal liso (a do shader da fase A).
+const RUGOSIDADE_DO_ESPELHO: f32 = 0.08;
+
+/// Um nó da BVH (32 bytes; ver "O layout plano" no [módulo](self)).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct NoBvh {
+    pub minimo: [f32; 3],
+    /// 0 = nó interno; `n > 0` = folha com `n` triângulos.
+    pub contagem: u32,
+    pub maximo: [f32; 3],
+    /// Interno: índice do filho esquerdo (o direito é `primeiro + 1`). Folha: índice do primeiro
+    /// triângulo.
+    pub primeiro: u32,
+}
+
+/// Um triângulo da BVH (48 bytes; ver "O layout plano" no [módulo](self)).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct TrianguloBvh {
+    pub v0: [f32; 3],
+    /// [`IdAparencia`] (0 = vale `cor`).
+    pub aparencia: u32,
+    /// `v1 - v0`.
+    pub e1: [f32; 3],
+    /// RGBA de 8 bits (sRGB), byte do vermelho no menos significativo.
+    pub cor: u32,
+    /// `v2 - v0`.
+    pub e2: [f32; 3],
+    /// `id` do objeto da cena.
+    pub objeto: u32,
+}
+
+/// O material de uma aparência (32 bytes; ver "O layout plano" no [módulo](self)).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct MaterialPlano {
+    /// Cor base, **linear**.
+    pub base: [f32; 3],
+    pub rugosidade: f32,
+    /// Emissão em cd/m² (cor linear × luminância).
+    pub emissao: [f32; 3],
+    pub metalico: f32,
+}
+
+/// Quanto tempo gastar na árvore (mais tempo, travessia mais rápida).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QualidadeBvh {
+    /// `obvhs::BvhBuildParams::fast_build`.
+    Rapida,
+    /// `obvhs::BvhBuildParams::medium_build`.
+    Media,
+    /// `obvhs::BvhBuildParams::slow_build`: divide triângulos grandes (um triângulo pode estar em
+    /// mais de uma folha; a BVH fica maior).
+    Lenta,
+}
+
+/// Opções da montagem.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpcoesBvh {
+    pub qualidade: QualidadeBvh,
+    /// Triângulos por folha, no máximo (1 a 8).
+    pub triangulos_por_folha: u32,
+    /// Com níveis de detalhe: o nível mais grosso cujo erro (mm) não passa disto. `None` = sempre
+    /// a malha completa.
+    pub tolerancia_de_nivel_mm: Option<f64>,
+}
+
+impl Default for OpcoesBvh {
+    fn default() -> Self {
+        OpcoesBvh {
+            qualidade: QualidadeBvh::Media,
+            triangulos_por_folha: 4,
+            tolerancia_de_nivel_mm: Some(10.0),
+        }
+    }
+}
+
+impl OpcoesBvh {
+    fn parametros(&self) -> BvhBuildParams {
+        let mut p = match self.qualidade {
+            QualidadeBvh::Rapida => BvhBuildParams::fast_build(),
+            QualidadeBvh::Media => BvhBuildParams::medium_build(),
+            QualidadeBvh::Lenta => BvhBuildParams::slow_build(),
+        };
+        p.max_prims_per_leaf = self.triangulos_por_folha.clamp(1, 8);
+        // A ordenação por Morton de 64 bits basta (a de 128 é para cenas enormes).
+        p.sort_precision = SortPrecision::U64;
+        p
+    }
+}
+
+/// Por que uma BVH não saiu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErroBvh {
+    /// `parar` mandou parar.
+    Cancelada,
+    /// A árvore passou de [`PILHA_MAXIMA`] níveis (geometria degenerada).
+    ProfundidadeExcessiva { profundidade: u32 },
+    /// Mais triângulos do que um índice `u32` guarda.
+    TriangulosDemais,
+}
+
+impl std::fmt::Display for ErroBvh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroBvh::Cancelada => write!(f, "montagem da BVH cancelada"),
+            ErroBvh::ProfundidadeExcessiva { profundidade } => write!(
+                f,
+                "a BVH ficou com {profundidade} níveis (o máximo é {PILHA_MAXIMA})"
+            ),
+            ErroBvh::TriangulosDemais => write!(f, "triângulos demais para a BVH"),
+        }
+    }
+}
+
+impl std::error::Error for ErroBvh {}
+
+/// O que a montagem mediu.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EstatisticasBvh {
+    /// Triângulos da cena que entraram (sem vidro nem degenerados).
+    pub triangulos: usize,
+    /// Triângulos de vidro deixados de fora.
+    pub triangulos_de_vidro: usize,
+    /// Triângulos degenerados (área nula ou não finitos) deixados de fora.
+    pub triangulos_degenerados: usize,
+    /// Objetos que entraram num nível simplificado, e não na malha completa.
+    pub objetos_em_nivel: usize,
+    pub nos: usize,
+    pub folhas: usize,
+    /// Triângulos guardados nas folhas (maior que `triangulos` só com a qualidade `Lenta`).
+    pub triangulos_nas_folhas: usize,
+    pub profundidade: u32,
+    /// Conversão da cena para triângulos planos.
+    pub tempo_de_conversao: Duration,
+    /// A construção da árvore (`obvhs`).
+    pub tempo_da_arvore: Duration,
+    /// Tudo.
+    pub tempo_total: Duration,
+}
+
+/// A BVH pronta: os três vetores planos e o que a travessia precisa saber.
+#[derive(Clone, Debug)]
+pub struct BvhPlana {
+    pub nos: Vec<NoBvh>,
+    pub triangulos: Vec<TrianguloBvh>,
+    pub materiais: Vec<MaterialPlano>,
+    /// A origem (mundo, `f64`) a que tudo acima é relativo.
+    pub origem: V3,
+    /// A caixa da geometria, no mundo.
+    pub caixa: Caixa3,
+    /// Folga, em mm, para a origem dos raios secundários (contra a autointerseção).
+    pub vies_mm: f32,
+    pub estatisticas: EstatisticasBvh,
+}
+
+/// Um acerto: distância, triângulo e as coordenadas baricêntricas `(u, v)` do ponto
+/// (`v0 + u · e1 + v · e2`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Acerto {
+    pub t: f32,
+    pub triangulo: u32,
+    pub u: f32,
+    pub v: f32,
+}
+
+impl BvhPlana {
+    /// Bytes dos três buffers planos (o que o B2 sobe).
+    pub fn bytes(&self) -> usize {
+        self.bytes_dos_nos() + self.bytes_dos_triangulos() + self.bytes_dos_materiais()
+    }
+
+    pub fn bytes_dos_nos(&self) -> usize {
+        self.nos.len() * size_of::<NoBvh>()
+    }
+
+    pub fn bytes_dos_triangulos(&self) -> usize {
+        self.triangulos.len() * size_of::<TrianguloBvh>()
+    }
+
+    pub fn bytes_dos_materiais(&self) -> usize {
+        self.materiais.len() * size_of::<MaterialPlano>()
+    }
+
+    /// Ponto do mundo (`f64`) → sistema da BVH (`f32`).
+    pub fn para_a_bvh(&self, p: V3) -> V {
+        relativo_f32(p, self.origem)
+    }
+
+    /// Os três vértices do triângulo `i`.
+    pub fn vertices(&self, i: u32) -> [V; 3] {
+        let t = &self.triangulos[i as usize];
+        [
+            t.v0,
+            [t.v0[0] + t.e1[0], t.v0[1] + t.e1[1], t.v0[2] + t.e1[2]],
+            [t.v0[0] + t.e2[0], t.v0[1] + t.e2[1], t.v0[2] + t.e2[2]],
+        ]
+    }
+
+    /// Normal unitária da face do triângulo `i` (pelo enrolamento).
+    pub fn normal(&self, i: u32) -> V {
+        let t = &self.triangulos[i as usize];
+        normalizar(cruz(t.e1, t.e2))
+    }
+
+    /// O acerto mais perto de `origem + t · direcao`, `0 < t < t_max`, ou `None`. `direcao` não
+    /// precisa ser unitária, mas `t` está na escala dela.
+    pub fn interseccao(&self, origem: V, direcao: V, t_max: f32) -> Option<Acerto> {
+        self.percorrer(origem, direcao, t_max, false)
+    }
+
+    /// Há algum triângulo entre `origem` e `origem + t_max · direcao`? (O raio de sombra: a mesma
+    /// travessia, que para no primeiro acerto.)
+    pub fn ocluido(&self, origem: V, direcao: V, t_max: f32) -> bool {
+        self.percorrer(origem, direcao, t_max, true).is_some()
+    }
+
+    /// A travessia (ver "A travessia" no [módulo](self)).
+    #[inline]
+    fn percorrer(&self, o: V, d: V, t_max: f32, qualquer: bool) -> Option<Acerto> {
+        if self.nos.is_empty() {
+            return None;
+        }
+        // Componentes nulos viram um número minúsculo: `1/d` fica finito e nenhuma lâmina dá
+        // `0 · ∞ = NaN`.
+        let seguro = |c: f32| {
+            if c.abs() < 1e-12 {
+                1e-12f32.copysign(c)
+            } else {
+                c
+            }
+        };
+        let inv = [1.0 / seguro(d[0]), 1.0 / seguro(d[1]), 1.0 / seguro(d[2])];
+        let mut t_melhor = t_max;
+        let mut melhor: Option<Acerto> = None;
+        let mut pilha_no = [0u32; PILHA_MAXIMA];
+        let mut pilha_t = [0f32; PILHA_MAXIMA];
+        let mut sp = 0usize;
+        let t_raiz = entrada_na_caixa(&self.nos[0], o, inv, t_melhor)?;
+        let mut no = 0u32;
+        let mut t_no = t_raiz;
+        loop {
+            if t_no < t_melhor {
+                let n = &self.nos[no as usize];
+                if n.contagem > 0 {
+                    let ini = n.primeiro as usize;
+                    for k in ini..ini + n.contagem as usize {
+                        if let Some((t, u, v)) =
+                            interseccao_com_triangulo(&self.triangulos[k], o, d, t_melhor)
+                        {
+                            t_melhor = t;
+                            melhor = Some(Acerto {
+                                t,
+                                triangulo: k as u32,
+                                u,
+                                v,
+                            });
+                            if qualquer {
+                                return melhor;
+                            }
+                        }
+                    }
+                } else {
+                    let (a, b) = (n.primeiro, n.primeiro + 1);
+                    let ta = entrada_na_caixa(&self.nos[a as usize], o, inv, t_melhor);
+                    let tb = entrada_na_caixa(&self.nos[b as usize], o, inv, t_melhor);
+                    match (ta, tb) {
+                        (Some(ta), Some(tb)) => {
+                            let ((perto, t_perto), (longe, t_longe)) = if ta <= tb {
+                                ((a, ta), (b, tb))
+                            } else {
+                                ((b, tb), (a, ta))
+                            };
+                            // O estouro da pilha não acontece: a profundidade foi conferida na
+                            // montagem. (Se acontecesse, o índice fora do vetor derrubaria o
+                            // programa em vez de dar uma imagem errada em silêncio.)
+                            pilha_no[sp] = longe;
+                            pilha_t[sp] = t_longe;
+                            sp += 1;
+                            no = perto;
+                            t_no = t_perto;
+                            continue;
+                        }
+                        (Some(ta), None) => {
+                            no = a;
+                            t_no = ta;
+                            continue;
+                        }
+                        (None, Some(tb)) => {
+                            no = b;
+                            t_no = tb;
+                            continue;
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            no = pilha_no[sp];
+            t_no = pilha_t[sp];
+        }
+        melhor
+    }
+
+    /// O mesmo que [`interseccao`](Self::interseccao), testando **todos** os triângulos (sem a
+    /// árvore). É a verdade contra a qual a BVH é testada.
+    pub fn forca_bruta(&self, o: V, d: V, t_max: f32) -> Option<Acerto> {
+        let mut t_melhor = t_max;
+        let mut melhor = None;
+        for (k, tri) in self.triangulos.iter().enumerate() {
+            if let Some((t, u, v)) = interseccao_com_triangulo(tri, o, d, t_melhor) {
+                t_melhor = t;
+                melhor = Some(Acerto {
+                    t,
+                    triangulo: k as u32,
+                    u,
+                    v,
+                });
+            }
+        }
+        melhor
+    }
+
+    /// Confere a estrutura: cada triângulo está em uma folha (em uma ou mais, com a qualidade
+    /// `Lenta`), a caixa de cada nó envolve os filhos e os triângulos da folha, e a profundidade
+    /// cabe na pilha. `Err` descreve o primeiro defeito.
+    pub fn validar(&self) -> Result<(), String> {
+        if self.nos.is_empty() {
+            return if self.triangulos.is_empty() {
+                Ok(())
+            } else {
+                Err("triângulos sem nós".into())
+            };
+        }
+        let mut cobertura = vec![0u32; self.triangulos.len()];
+        let mut pilha = vec![(0u32, 1u32)];
+        let mut maior = 0;
+        while let Some((i, prof)) = pilha.pop() {
+            maior = maior.max(prof);
+            let n = self
+                .nos
+                .get(i as usize)
+                .ok_or_else(|| format!("nó {i} fora do vetor"))?;
+            if n.contagem > 0 {
+                let (ini, fim) = (n.primeiro as usize, (n.primeiro + n.contagem) as usize);
+                if fim > self.triangulos.len() {
+                    return Err(format!("folha {i} passa do fim dos triângulos"));
+                }
+                for (k, c) in cobertura.iter_mut().enumerate().take(fim).skip(ini) {
+                    *c += 1;
+                    for v in self.vertices(k as u32) {
+                        for (e, &ve) in v.iter().enumerate() {
+                            let folga = 1e-3 * (1.0 + ve.abs());
+                            if ve < n.minimo[e] - folga || ve > n.maximo[e] + folga {
+                                return Err(format!("o triângulo {k} sai da caixa da folha {i}"));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for f in [n.primeiro, n.primeiro + 1] {
+                    let filho = self
+                        .nos
+                        .get(f as usize)
+                        .ok_or_else(|| format!("filho {f} do nó {i} fora do vetor"))?;
+                    for e in 0..3 {
+                        let folga = 1e-3 * (1.0 + n.maximo[e].abs());
+                        if filho.minimo[e] < n.minimo[e] - folga
+                            || filho.maximo[e] > n.maximo[e] + folga
+                        {
+                            return Err(format!("o filho {f} sai da caixa do nó {i}"));
+                        }
+                    }
+                    pilha.push((f, prof + 1));
+                }
+            }
+        }
+        if maior as usize > PILHA_MAXIMA {
+            return Err(format!("profundidade {maior} acima da pilha"));
+        }
+        if let Some(k) = cobertura.iter().position(|&c| c == 0) {
+            return Err(format!("o triângulo {k} não está em nenhuma folha"));
+        }
+        Ok(())
+    }
+}
+
+/// Distância de entrada do raio na caixa do nó (método das lâminas, com a folga de arredondamento
+/// de Ize, 2013), ou `None` se erra a caixa ou ela começa depois de `t_max`.
+#[inline(always)]
+fn entrada_na_caixa(n: &NoBvh, o: V, inv: V, t_max: f32) -> Option<f32> {
+    let t0x = (n.minimo[0] - o[0]) * inv[0];
+    let t1x = (n.maximo[0] - o[0]) * inv[0];
+    let t0y = (n.minimo[1] - o[1]) * inv[1];
+    let t1y = (n.maximo[1] - o[1]) * inv[1];
+    let t0z = (n.minimo[2] - o[2]) * inv[2];
+    let t1z = (n.maximo[2] - o[2]) * inv[2];
+    let entra = t0x.min(t1x).max(t0y.min(t1y)).max(t0z.min(t1z)).max(0.0);
+    let sai = t0x.max(t1x).min(t0y.max(t1y)).min(t0z.max(t1z)) * (1.0 + 4.0 * f32::EPSILON);
+    (entra <= sai && entra < t_max).then_some(entra)
+}
+
+/// Möller-Trumbore, as duas faces. Devolve `(t, u, v)` se acerta com `0 < t < t_max`.
+#[inline(always)]
+fn interseccao_com_triangulo(
+    tri: &TrianguloBvh,
+    o: V,
+    d: V,
+    t_max: f32,
+) -> Option<(f32, f32, f32)> {
+    const FOLGA: f32 = 1e-6;
+    let p = cruz(d, tri.e2);
+    let det = dot(tri.e1, p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let s = subtrair(o, tri.v0);
+    let u = dot(s, p) * inv_det;
+    if !(-FOLGA..=1.0 + FOLGA).contains(&u) {
+        return None;
+    }
+    let q = cruz(s, tri.e1);
+    let v = dot(d, q) * inv_det;
+    if v < -FOLGA || u + v > 1.0 + FOLGA {
+        return None;
+    }
+    let t = dot(tri.e2, q) * inv_det;
+    (t > 0.0 && t < t_max).then_some((t, u, v))
+}
+
+/// Material de cada aparência (índice = [`IdAparencia`]; o 0 é o de quem não tem aparência).
+pub fn materiais_da_cena(aparencias: &[Aparencia]) -> Vec<MaterialPlano> {
+    let mut v = Vec::with_capacity(aparencias.len() + 1);
+    v.push(MaterialPlano {
+        base: [1.0; 3],
+        rugosidade: RUGOSIDADE_SEM_APARENCIA,
+        emissao: [0.0; 3],
+        metalico: 0.0,
+    });
+    for a in aparencias {
+        let espelho = a.reflexo > LIMIAR_ESPELHO;
+        let lum = a.intensidade_emissao.max(0.0);
+        v.push(MaterialPlano {
+            base: [
+                srgb_para_linear(a.cor_base[0]),
+                srgb_para_linear(a.cor_base[1]),
+                srgb_para_linear(a.cor_base[2]),
+            ],
+            rugosidade: if espelho {
+                a.rugosidade.clamp(0.0, 1.0).min(RUGOSIDADE_DO_ESPELHO)
+            } else {
+                a.rugosidade.clamp(0.0, 1.0)
+            },
+            emissao: [
+                a.emissao[0].max(0.0) * lum,
+                a.emissao[1].max(0.0) * lum,
+                a.emissao[2].max(0.0) * lum,
+            ],
+            metalico: if espelho {
+                1.0
+            } else {
+                a.metalico.clamp(0.0, 1.0)
+            },
+        });
+    }
+    v
+}
+
+fn empacotar_cor(c: [u8; 4]) -> u32 {
+    u32::from_le_bytes(c)
+}
+
+/// A malha que a BVH usa para um objeto: o nível simplificado escolhido, ou a completa.
+fn malha_do_objeto<'a>(
+    cena: &'a CenaVista,
+    indice: usize,
+    niveis: Option<&NiveisDaCena>,
+    opcoes: &OpcoesBvh,
+) -> (std::borrow::Cow<'a, MalhaMundo>, bool) {
+    use std::borrow::Cow;
+    let o = &cena.objetos[indice];
+    if let (Some(niveis), Some(tolerancia)) = (niveis, opcoes.tolerancia_de_nivel_mm)
+        && let Some(Some(n)) = niveis.por_objeto.get(indice)
+    {
+        // O mais grosso cujo erro cabe na tolerância (os níveis vêm do mais fino ao mais grosso).
+        let mut escolhido = 0;
+        for (k, nivel) in n.niveis.iter().enumerate() {
+            if nivel.erro_mm <= tolerancia {
+                escolhido = k + 1;
+            } else {
+                break;
+            }
+        }
+        if escolhido > 0
+            && let Some(m) = n.malha_do_nivel(escolhido, o.caixa.min)
+        {
+            return (Cow::Owned(m), true);
+        }
+    }
+    (Cow::Borrowed(&o.malha), false)
+}
+
+/// Monta a BVH de `cena` (síncrono; ver [`montar_cancelavel`]).
+pub fn montar(
+    cena: &CenaVista,
+    niveis: Option<&NiveisDaCena>,
+    opcoes: &OpcoesBvh,
+) -> Result<BvhPlana, ErroBvh> {
+    montar_cancelavel(cena, niveis, opcoes, &|| false)
+}
+
+/// Monta a BVH de `cena`, conferindo `parar` entre as etapas (ver "Montagem cancelável" no
+/// [módulo](self)). `niveis` são os níveis de detalhe da cena (ver [`NiveisDaCena`]); sem eles, ou
+/// com `tolerancia_de_nivel_mm` em `None`, vale a malha completa.
+pub fn montar_cancelavel(
+    cena: &CenaVista,
+    niveis: Option<&NiveisDaCena>,
+    opcoes: &OpcoesBvh,
+    parar: &dyn Fn() -> bool,
+) -> Result<BvhPlana, ErroBvh> {
+    let inicio = Instant::now();
+    let mut est = EstatisticasBvh::default();
+    let validados = niveis.map(|n| n.validar(cena));
+    let niveis = validados.as_ref();
+
+    // 1. As malhas que entram e a caixa delas (a origem é o centro).
+    let malhas: Vec<_> = (0..cena.objetos.len())
+        .map(|i| {
+            let (m, em_nivel) = malha_do_objeto(cena, i, niveis, opcoes);
+            est.objetos_em_nivel += usize::from(em_nivel);
+            m
+        })
+        .collect();
+    if parar() {
+        return Err(ErroBvh::Cancelada);
+    }
+    let mut caixa = Caixa3::VAZIA;
+    for m in &malhas {
+        for p in &m.posicoes {
+            if p.iter().all(|c| c.is_finite()) {
+                caixa.incluir(*p);
+            }
+        }
+    }
+    let (origem, extensao) = if caixa.e_vazia() {
+        ([0.0; 3], 0.0)
+    } else {
+        let e = caixa.max;
+        let n = caixa.min;
+        (
+            caixa.centro(),
+            (e[0] - n[0]).max(e[1] - n[1]).max(e[2] - n[2]),
+        )
+    };
+    let vies_mm = (0.05f64.max(extensao * 2e-6)) as f32;
+
+    // 2. Os triângulos planos (sem vidro, sem degenerados).
+    let vidro: Vec<bool> = cena
+        .aparencias
+        .iter()
+        .map(|a| a.transparencia > LIMIAR_VIDRO)
+        .collect();
+    let total: usize = malhas.iter().map(|m| m.triangulos.len()).sum();
+    if total > (u32::MAX / 4) as usize {
+        return Err(ErroBvh::TriangulosDemais);
+    }
+    let mut planos: Vec<TrianguloBvh> = Vec::with_capacity(total);
+    let mut feitos = 0usize;
+    for (obj, m) in cena.objetos.iter().zip(&malhas) {
+        for (i, t) in m.triangulos.iter().enumerate() {
+            feitos += 1;
+            if feitos.is_multiple_of(LOTE_DE_CANCELAMENTO) && parar() {
+                return Err(ErroBvh::Cancelada);
+            }
+            let id = m.aparencia_do_triangulo(i);
+            let id: IdAparencia = if (id as usize) <= cena.aparencias.len() {
+                id
+            } else {
+                0
+            };
+            if id > 0 && vidro[id as usize - 1] {
+                est.triangulos_de_vidro += 1;
+                continue;
+            }
+            let (Some(a), Some(b), Some(c)) = (
+                m.posicoes.get(t[0] as usize),
+                m.posicoes.get(t[1] as usize),
+                m.posicoes.get(t[2] as usize),
+            ) else {
+                est.triangulos_degenerados += 1;
+                continue;
+            };
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = crate::matematica::cruz(e1, e2);
+            let finito = [a, b, c].iter().all(|p| p.iter().all(|x| x.is_finite()));
+            if !finito || crate::matematica::dot(n, n) < 1e-12 {
+                est.triangulos_degenerados += 1;
+                continue;
+            }
+            planos.push(TrianguloBvh {
+                v0: relativo_f32(*a, origem),
+                aparencia: id,
+                e1: [e1[0] as f32, e1[1] as f32, e1[2] as f32],
+                cor: empacotar_cor(m.cores.get(i).copied().unwrap_or([200, 200, 200, 255])),
+                e2: [e2[0] as f32, e2[1] as f32, e2[2] as f32],
+                objeto: obj.id,
+            });
+        }
+    }
+    drop(malhas);
+    est.triangulos = planos.len();
+    est.tempo_de_conversao = inicio.elapsed();
+    if parar() {
+        return Err(ErroBvh::Cancelada);
+    }
+    let materiais = materiais_da_cena(&cena.aparencias);
+
+    // 3. A árvore.
+    let (nos, triangulos, tempo_da_arvore) = if planos.is_empty() {
+        (Vec::new(), Vec::new(), Duration::ZERO)
+    } else {
+        // A caixa de cada triângulo. `Aabb` é `Pod` (min e max são `Vec3A`: x, y, z e um
+        // preenchimento), então se monta direto dos oito `f32`, sem trazer a `glam` para cá.
+        let caixas: Vec<Aabb> = planos
+            .iter()
+            .map(|t| {
+                let p1 = [t.v0[0] + t.e1[0], t.v0[1] + t.e1[1], t.v0[2] + t.e1[2]];
+                let p2 = [t.v0[0] + t.e2[0], t.v0[1] + t.e2[1], t.v0[2] + t.e2[2]];
+                let mut f = [0.0f32; 8];
+                for e in 0..3 {
+                    f[e] = t.v0[e].min(p1[e]).min(p2[e]);
+                    f[4 + e] = t.v0[e].max(p1[e]).max(p2[e]);
+                }
+                bytemuck::cast::<[f32; 8], Aabb>(f)
+            })
+            .collect();
+        let t_arvore = Instant::now();
+        let mut nucleo = Duration::ZERO;
+        let bvh = build_bvh2(&caixas, opcoes.parametros(), &mut nucleo);
+        let tempo_da_arvore = t_arvore.elapsed();
+        drop(caixas);
+        if parar() {
+            return Err(ErroBvh::Cancelada);
+        }
+        // Os triângulos na ordem das folhas.
+        let ordenados: Vec<TrianguloBvh> = bvh
+            .primitive_indices
+            .iter()
+            .map(|&i| planos[i as usize])
+            .collect();
+        drop(planos);
+        let nos: Vec<NoBvh> = bvh
+            .nodes
+            .iter()
+            .map(|n| NoBvh {
+                minimo: n.aabb.min.to_array(),
+                contagem: n.prim_count,
+                maximo: n.aabb.max.to_array(),
+                primeiro: n.first_index,
+            })
+            .collect();
+        drop(bvh);
+        (nos, ordenados, tempo_da_arvore)
+    };
+    est.tempo_da_arvore = tempo_da_arvore;
+    let mut bvh = BvhPlana {
+        nos,
+        triangulos,
+        materiais,
+        origem,
+        caixa,
+        vies_mm,
+        estatisticas: est,
+    };
+    let (profundidade, folhas, nos_alcancados, nas_folhas) = medir_a_arvore(&bvh);
+    if profundidade as usize > PILHA_MAXIMA {
+        return Err(ErroBvh::ProfundidadeExcessiva { profundidade });
+    }
+    bvh.estatisticas.profundidade = profundidade;
+    bvh.estatisticas.folhas = folhas;
+    bvh.estatisticas.triangulos_nas_folhas = nas_folhas;
+    bvh.estatisticas.nos = nos_alcancados;
+    bvh.estatisticas.tempo_total = inicio.elapsed();
+    Ok(bvh)
+}
+
+/// Profundidade, folhas, nós alcançáveis e triângulos nas folhas.
+fn medir_a_arvore(bvh: &BvhPlana) -> (u32, usize, usize, usize) {
+    if bvh.nos.is_empty() {
+        return (0, 0, 0, 0);
+    }
+    let (mut maior, mut folhas, mut alcancados, mut nas_folhas) = (0u32, 0usize, 0usize, 0usize);
+    let mut pilha = vec![(0u32, 1u32)];
+    while let Some((i, prof)) = pilha.pop() {
+        alcancados += 1;
+        maior = maior.max(prof);
+        let n = &bvh.nos[i as usize];
+        if n.contagem > 0 {
+            folhas += 1;
+            nas_folhas += n.contagem as usize;
+        } else {
+            pilha.push((n.primeiro, prof + 1));
+            pilha.push((n.primeiro + 1, prof + 1));
+        }
+    }
+    (maior, folhas, alcancados, nas_folhas)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reconstrução numa thread
+// ---------------------------------------------------------------------------------------------
+
+/// Um pedido de BVH.
+struct Pedido {
+    cena: Arc<CenaVista>,
+    niveis: Option<Arc<NiveisDaCena>>,
+    opcoes: OpcoesBvh,
+    epoca: u64,
+}
+
+#[derive(Default)]
+struct Fila {
+    /// O pedido mais novo que ainda não foi atendido.
+    proxima: Option<Pedido>,
+    /// Há uma thread viva.
+    rodando: bool,
+    /// O último resultado, esperando quem o pegue.
+    entrega: Option<Arc<BvhPlana>>,
+}
+
+struct Estado {
+    fila: Mutex<Fila>,
+    /// Sobe a cada pedido novo e a cada cancelamento: a montagem em curso é descartada se a época
+    /// dela já passou.
+    epoca: AtomicU64,
+    /// Avisa que há um resultado novo (acorda a interface).
+    avisar: Box<dyn Fn() + Send + Sync>,
+}
+
+fn travar(f: &Mutex<Fila>) -> MutexGuard<'_, Fila> {
+    f.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reconstrói a BVH numa thread quando a cena muda (ver "Montagem cancelável" no
+/// [módulo](self)). Quem usa pede a BVH da cena atual com [`pedir`](Self::pedir) e pega o
+/// resultado com [`receber`](Self::receber) quando quiser; um pedido novo cancela o anterior.
+pub struct ReconstrutorDaBvh {
+    estado: Arc<Estado>,
+}
+
+impl Default for ReconstrutorDaBvh {
+    fn default() -> Self {
+        Self::novo(|| {})
+    }
+}
+
+impl ReconstrutorDaBvh {
+    /// `avisar` roda (na thread de montagem) quando há um resultado novo para pegar.
+    pub fn novo(avisar: impl Fn() + Send + Sync + 'static) -> Self {
+        ReconstrutorDaBvh {
+            estado: Arc::new(Estado {
+                fila: Mutex::new(Fila::default()),
+                epoca: AtomicU64::new(0),
+                avisar: Box::new(avisar),
+            }),
+        }
+    }
+
+    /// Pede a BVH da cena. Cancela a montagem em curso e o resultado que ainda não foi pego (a
+    /// cena que eles refletem já não vale). Não bloqueia.
+    pub fn pedir(
+        &self,
+        cena: Arc<CenaVista>,
+        niveis: Option<Arc<NiveisDaCena>>,
+        opcoes: OpcoesBvh,
+    ) {
+        let lancar = {
+            let mut f = travar(&self.estado.fila);
+            let epoca = self.estado.epoca.fetch_add(1, Ordering::SeqCst) + 1;
+            f.proxima = Some(Pedido {
+                cena,
+                niveis,
+                opcoes,
+                epoca,
+            });
+            f.entrega = None;
+            !std::mem::replace(&mut f.rodando, true)
+        };
+        if lancar {
+            let estado = Arc::clone(&self.estado);
+            let lancada = std::thread::Builder::new()
+                .name("bvh-da-luz-indireta".into())
+                .spawn(move || trabalhar(&estado));
+            if lancada.is_err() {
+                travar(&self.estado.fila).rodando = false;
+            }
+        }
+    }
+
+    /// Cancela a montagem em curso e descarta o que esperava na fila ou na entrega.
+    pub fn cancelar(&self) {
+        let mut f = travar(&self.estado.fila);
+        self.estado.epoca.fetch_add(1, Ordering::SeqCst);
+        f.proxima = None;
+        f.entrega = None;
+    }
+
+    /// O resultado novo, se uma montagem terminou desde a última chamada.
+    pub fn receber(&self) -> Option<Arc<BvhPlana>> {
+        travar(&self.estado.fila).entrega.take()
+    }
+
+    /// Há uma montagem em curso ou esperando.
+    pub fn ocupado(&self) -> bool {
+        let f = travar(&self.estado.fila);
+        f.rodando || f.proxima.is_some()
+    }
+}
+
+/// O corpo da thread: atende os pedidos até a fila esvaziar.
+fn trabalhar(estado: &Estado) {
+    loop {
+        let pedido = {
+            let mut f = travar(&estado.fila);
+            match f.proxima.take() {
+                Some(p) => p,
+                None => {
+                    f.rodando = false;
+                    return;
+                }
+            }
+        };
+        let parar = || estado.epoca.load(Ordering::SeqCst) != pedido.epoca;
+        // Uma malha que derrube a montagem não derruba o programa: fica sem BVH.
+        let feita = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            montar_cancelavel(
+                &pedido.cena,
+                pedido.niveis.as_deref(),
+                &pedido.opcoes,
+                &parar,
+            )
+        }));
+        if let Ok(Ok(bvh)) = feita {
+            // A conferência da época é feita **dentro** do lock da entrega.
+            let mut f = travar(&estado.fila);
+            if !parar() {
+                f.entrega = Some(Arc::new(bvh));
+                drop(f);
+                (estado.avisar)();
+            }
+        }
+    }
+}

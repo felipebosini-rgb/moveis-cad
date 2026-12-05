@@ -73,7 +73,7 @@ const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Fl
 /// Camadas máximas por array de textura (o WebGL2 garante 256; sobra folga).
 pub const CAMADAS_MAXIMAS_TEXTURA: usize = 128;
 /// Cosseno do raio angular do disco do sol (0,2666°).
-const COS_RAIO_DO_SOL: f32 = 0.999_989_2;
+pub(crate) const COS_RAIO_DO_SOL: f32 = 0.999_989_2;
 /// Espaçamento das matrizes das cascatas no buffer (alinhamento de deslocamento dinâmico do
 /// uniforme sob os limites "downlevel").
 const PASSO_CASCATA: u64 = 256;

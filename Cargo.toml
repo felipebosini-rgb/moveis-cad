@@ -53,6 +53,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # opcional). Aprovado pelo Felipe para o render Realista. Por ora só a bancada do `vista3d` a usa
 # (dev-dependency); vira dependência normal no PR 2 (texturas do catálogo).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# BVH (árvore de volumes envolventes) e travessia de raios para a luz indireta do Realista (fase B do
+# render; MIT/Apache-2.0). Traz glam, rdst, log e static_assertions. Só o `vista3d` a usa, para montar a
+# BVH da malha que o Realista desenha; a travessia em si segue o layout plano próprio (ver
+# `realista/indireta`), o mesmo que o compute da GPU lerá. FIXADA na 0.4.0: biblioteca jovem; subir de
+# versão é uma decisão. Aprovada pelo Felipe.
+obvhs = "0.4.0"
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

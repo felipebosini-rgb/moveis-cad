@@ -1,0 +1,104 @@
+name: bancada
+
+# Compila a bancada do modo Realista (`bancada_realista`, em crates/vista3d/examples) em release para
+# Windows x86_64 e publica o .exe como artefato do Actions, para o Felipe medir o desempenho na
+# máquina dele (Windows, GPU integrada Intel) sem instalar Rust: baixa o zip, dá dois cliques no
+# .exe, e a bancada roda sozinha, grava o relatório .txt ao lado do .exe e espera o Enter.
+#
+# Dispara à mão (workflow_dispatch, na aba Actions, escolhendo a branch) e em todo push da branch
+# do render Realista que mexe no vista3d.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-gaebxx]
+    paths:
+      - "crates/vista3d/**"
+      - "crates/modelo/**"
+      - "crates/importador/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/bancada.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bancada-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-x86_64:
+    name: bancada para Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: bancada-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+      - name: Compilar a bancada em release
+        run: cargo build --release --locked -p vista3d --example bancada_realista
+
+      - name: Montar a pasta do artefato
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/examples/bancada_realista.exe dist/
+          cat > dist/LEIAME.txt <<'TEXTO'
+          Bancada do modo Realista (Axiordos Arq)
+
+          Mede quanto tempo o modo Realista leva para desenhar a cozinha de teste (1920 x 1080) e quanta
+          memoria de GPU usa, nesta maquina. Nao instala nada, nao abre janela grafica e nao mexe nos seus
+          arquivos: so desenha na GPU e grava um relatorio de texto.
+
+          Como usar
+          1. Descompacte o zip numa pasta (por exemplo, a Area de Trabalho).
+          2. Ligue o notebook na tomada, use o modo de desempenho e feche os outros programas.
+          3. De dois cliques em bancada_realista.exe. O Windows pode mostrar "O Windows protegeu o seu PC"
+             (o programa nao tem assinatura digital): clique em "Mais informacoes" e depois em
+             "Executar assim mesmo".
+          4. Espere (de 1 a 3 minutos numa GPU integrada). A janela preta mostra o nome da GPU, o
+             backend (DX12 ou Vulkan), os tempos e a memoria.
+          5. No fim, ela grava relatorio-bancada-realista.txt na mesma pasta e pede para apertar Enter.
+          6. Envie o arquivo relatorio-bancada-realista.txt (ou copie o texto da janela).
+
+          Metas da fase: imagem final em menos de 2 s e menos de 1 GB de memoria de GPU.
+          O resumo no fim do relatorio diz se foram atendidas.
+          TEXTO
+
+      # Teste de fumaça (opcional): o executável abre e desenha pequeno. O runner não tem GPU, só o
+      # adaptador de software do Windows (WARP), então os números não valem; só prova que roda.
+      - name: Teste de fumaça (tamanho pequeno)
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          ./dist/bancada_realista.exe --quadros 1 --largura 480 --altura 270 --sem-pausa --relatorio fumaca.txt
+          cat fumaca.txt
+
+      - name: Publicar o artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: bancada_realista-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

@@ -591,6 +591,13 @@ impl Renderizador {
             .map(RenderRealista::formatos_dos_alvos)
     }
 
+    /// As opções que o quadro realmente usa nesta placa (o modo de compatibilidade aplicado; ver
+    /// [`crate::realista::compat::opcoes_efetivas`]). A margem dos blocos e a estimativa de memória
+    /// da exportação partem destas.
+    pub fn opcoes_efetivas(&self, opcoes: &OpcoesRealista) -> OpcoesRealista {
+        crate::realista::compat::opcoes_efetivas(opcoes, &self.capacidades)
+    }
+
     /// O que a placa sabe fazer (ver [`Capacidades`]).
     pub fn capacidades(&self) -> &Capacidades {
         &self.capacidades

@@ -203,6 +203,13 @@ pub fn efetivas(opcoes: &OpcoesRealista, r: &Resolvido) -> OpcoesRealista {
     o
 }
 
+/// As opções que o quadro realmente usa nesta placa: a escolha do usuário (`opcoes.compatibilidade`)
+/// junto com o que a placa faz. Quem calcula coisas que dependem do que o render faz (a margem dos
+/// blocos da exportação, a estimativa de memória) deve partir destas, não das opções cruas.
+pub fn opcoes_efetivas(opcoes: &OpcoesRealista, capacidades: &Capacidades) -> OpcoesRealista {
+    efetivas(opcoes, &resolver(opcoes.compatibilidade, capacidades))
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

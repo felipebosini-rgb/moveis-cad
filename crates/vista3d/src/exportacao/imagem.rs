@@ -250,10 +250,13 @@ impl Renderizador {
         let limite = pedido
             .limite_de_textura
             .map_or(limite_do_dispositivo, |l| l.min(limite_do_dispositivo));
-        let qualidade = pedido.opcoes.qualidade.validada(limite);
-        let margem = pedido.margem_forcada.unwrap_or_else(|| {
-            margem_necessaria(&qualidade, pedido.opcoes.oclusao_ambiente, altura)
-        });
+        // A margem depende do que o render faz de fato: no modo de compatibilidade o teto do raio
+        // do GTAO é em pixels fixos, e o FXAA é obrigatório sem alvo de ponto flutuante.
+        let efetivas = self.opcoes_efetivas(pedido.opcoes);
+        let qualidade = efetivas.qualidade.validada(limite);
+        let margem = pedido
+            .margem_forcada
+            .unwrap_or_else(|| margem_necessaria(&qualidade, efetivas.oclusao_ambiente, altura));
         let blocos = planejar_blocos(largura, altura, limite, margem)?;
         let total = blocos.len();
         let n_pixels = largura as usize * altura as usize;

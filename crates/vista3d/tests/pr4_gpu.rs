@@ -1,0 +1,526 @@
+//! Testes de GPU do PR 4 (Realista rápido, parte 3): recorte pela visão, níveis de detalhe das
+//! decorações pesadas e modo de compatibilidade. Mesmo padrão de `realista_gpu.rs`: sem adaptador
+//! cada teste avisa e passa; com `AXIORDOS_EXIGIR_GPU=1` a falta dele é falha. O dispositivo tem os
+//! limites "downlevel" do Slint (textura de até 2048).
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use vista3d::exemplos::{
+    apartamento_com, camera_da_cozinha, camera_do_apartamento, camera_do_quarto_do_apartamento,
+    cozinha_de_teste, opcoes_da_cozinha, opcoes_do_apartamento,
+};
+use vista3d::exportacao::PedidoExportacao;
+use vista3d::realista::{Capacidades, ModoCompatibilidade};
+use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
+use vista3d::wgpu as wgpu_;
+use vista3d::{
+    CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, OpcoesRealista, Projecao,
+    QualidadeRealista, Renderizador,
+};
+
+fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let instancia =
+        wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
+    let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
+        power_preference: wgpu_::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .ok()?;
+    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
+        required_limits: wgpu_::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    }))
+    .ok()
+}
+
+/// Dispositivo único do processo (o lavapipe não gosta de criar e destruir vários).
+fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    static DISPOSITIVO: OnceLock<Option<(wgpu_::Device, wgpu_::Queue)>> = OnceLock::new();
+    DISPOSITIVO.get_or_init(criar_dispositivo).clone()
+}
+
+fn trava_de_gpu() -> MutexGuard<'static, ()> {
+    static TRAVA: Mutex<()> = Mutex::new(());
+    TRAVA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn exigir_gpu() -> bool {
+    std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+macro_rules! precisa_de_gpu {
+    () => {{
+        let guarda = trava_de_gpu();
+        match dispositivo() {
+            Some((device, queue)) => (guarda, device, queue),
+            None => {
+                if exigir_gpu() {
+                    panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+                }
+                eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+                return;
+            }
+        }
+    }};
+}
+
+fn desenhar(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    opcoes: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> ImagemCor {
+    r.desenhar(
+        camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Realista,
+            realista: Some(opcoes),
+            ..OpcoesDesenho::default()
+        },
+        largura,
+        altura,
+    );
+    r.ler_imagem_cor().expect("imagem de cor")
+}
+
+fn luminancia_media(img: &ImagemCor) -> f64 {
+    let mut soma = 0.0;
+    for p in img.dados.chunks_exact(4) {
+        soma += 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+    }
+    soma / (img.dados.len() / 4) as f64 / 255.0
+}
+
+/// Diferença média absoluta por canal (em níveis de 0 a 255) entre duas imagens.
+fn diferenca_media(a: &ImagemCor, b: &ImagemCor) -> f64 {
+    assert_eq!(a.dados.len(), b.dados.len());
+    let mut soma = 0u64;
+    let mut n = 0u64;
+    for (pa, pb) in a.dados.chunks_exact(4).zip(b.dados.chunks_exact(4)) {
+        for k in 0..3 {
+            soma += u64::from(pa[k].abs_diff(pb[k]));
+            n += 1;
+        }
+    }
+    soma as f64 / n as f64
+}
+
+fn opcoes_da_cozinha_rapida(hora: f64, qualidade: QualidadeRealista) -> OpcoesRealista {
+    let mut o = opcoes_da_cozinha(hora, qualidade);
+    o.qualidade.lado_textura = 128;
+    o
+}
+
+fn sem_recorte(mut o: OpcoesRealista) -> OpcoesRealista {
+    o.qualidade.recorte_pela_visao = false;
+    o
+}
+
+/// Cozinha vista de perto da geladeira: o balcão, os aéreos e o painel ficam fora do quadro.
+fn camera_perto_da_geladeira() -> CameraVista {
+    CameraVista {
+        olho: [2200.0, 2600.0, 1300.0],
+        alvo: [450.0, 3300.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 100.0,
+        longe: 50_000.0,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recorte pela visão: nenhum byte muda
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn o_recorte_pela_visao_nao_muda_um_byte_da_cozinha_na_navegacao_nem_na_imagem_final() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let mut total_recortados = 0;
+    for camera in [camera_da_cozinha(), camera_perto_da_geladeira()] {
+        for qualidade in [
+            QualidadeRealista::navegacao(),
+            QualidadeRealista::imagem_final(),
+        ] {
+            let com = opcoes_da_cozinha_rapida(16.0, qualidade);
+            let sem = sem_recorte(com.clone());
+            let mut r = Renderizador::novo(&device, &queue);
+            r.definir_cena(cena.clone(), camera.alvo);
+            let a = desenhar(&mut r, &camera, &com, 320, 180);
+            let est_com = r.estatisticas_realista().expect("estatísticas");
+            let b = desenhar(&mut r, &camera, &sem, 320, 180);
+            let est_sem = r.estatisticas_realista().expect("estatísticas");
+            assert_eq!(est_sem.recortados, 0, "sem recorte nada pode sair");
+            assert_eq!(est_sem.objetos as usize, cena.objetos.len());
+            assert!(
+                a == b,
+                "o recorte mudou a imagem (recortados: {})",
+                est_com.recortados
+            );
+            assert!(est_com.triangulos <= est_sem.triangulos);
+            total_recortados += est_com.recortados;
+        }
+    }
+    // A câmera de perto da geladeira tem de recortar de verdade (senão o teste não prova nada).
+    assert!(
+        total_recortados > 0,
+        "nenhum objeto foi recortado em nenhuma câmera"
+    );
+}
+
+#[test]
+fn o_recorte_tira_objetos_do_apartamento_e_a_imagem_continua_igual() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(apartamento_com(12 * 3000));
+    // A terceira câmera olha para a janela: quase tudo fica atrás dela.
+    let para_a_janela = CameraVista {
+        olho: [1500.0, 3000.0, 1500.0],
+        alvo: [-5000.0, 3000.0, 1500.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 50_000.0,
+    };
+    let mut maior = 0;
+    for camera in [
+        camera_do_apartamento(),
+        camera_do_quarto_do_apartamento(),
+        para_a_janela,
+    ] {
+        let com = opcoes_do_apartamento(QualidadeRealista::navegacao());
+        let sem = sem_recorte(com.clone());
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena.clone(), camera.alvo);
+        let a = desenhar(&mut r, &camera, &com, 320, 180);
+        let est = r.estatisticas_realista().unwrap();
+        let b = desenhar(&mut r, &camera, &sem, 320, 180);
+        let est_sem = r.estatisticas_realista().unwrap();
+        assert!(a == b, "o recorte mudou a imagem do apartamento");
+        assert!(est.recortados > 0, "nada recortado: {est:?}");
+        assert!(est.triangulos < est_sem.triangulos);
+        assert_eq!(est.objetos + est.recortados, est_sem.objetos);
+        maior = maior.max(est.recortados);
+    }
+    assert!(
+        maior as usize > cena.objetos.len() / 2,
+        "olhando para fora da janela deveria sobrar menos da metade: {maior} recortados"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Níveis de detalhe
+// ---------------------------------------------------------------------------------------------
+
+/// O apartamento pequeno (decorações de 6 mil triângulos) e os níveis dele, gerados já.
+fn apartamento_com_niveis() -> (Arc<CenaVista>, Arc<NiveisDaCena>) {
+    let cena = Arc::new(apartamento_com(12 * 6000));
+    let config = ConfigNiveis {
+        triangulos_minimos: 3000,
+        ..ConfigNiveis::default()
+    };
+    let niveis = Arc::new(NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config));
+    assert_eq!(niveis.objetos_com_niveis(), 12);
+    (cena, niveis)
+}
+
+/// A câmera da sala, mas olhando de longe: as decorações ficam pequenas na tela.
+fn camera_de_longe() -> CameraVista {
+    CameraVista {
+        olho: [500.0, 300.0, 1500.0],
+        alvo: [8000.0, 3000.0, 900.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 50_000.0,
+    }
+}
+
+#[test]
+fn na_navegacao_as_decoracoes_pesadas_saem_em_nivel_e_a_imagem_quase_nao_muda() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, niveis) = apartamento_com_niveis();
+    let camera = camera_do_apartamento();
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    let cheia = desenhar(&mut r, &camera, &opcoes, 480, 270);
+    let est_cheia = r.estatisticas_realista().unwrap();
+    assert_eq!(est_cheia.com_nivel, 0);
+    r.definir_niveis(niveis.clone());
+    assert_eq!(r.objetos_com_niveis(), 12);
+    let simples = desenhar(&mut r, &camera, &opcoes, 480, 270);
+    let est = r.estatisticas_realista().unwrap();
+    assert!(est.com_nivel > 0, "nenhum objeto em nível: {est:?}");
+    assert!(
+        est.triangulos < est_cheia.triangulos,
+        "os níveis não pouparam triângulos: {est:?} contra {est_cheia:?}"
+    );
+    let dif = diferenca_media(&cheia, &simples);
+    assert!(dif < 1.0, "diferença média de {dif:.3} níveis por canal");
+    // Os níveis só valem na navegação: desligados na qualidade, a imagem volta a ser a cheia.
+    let mut sem_nivel = opcoes.clone();
+    sem_nivel.qualidade.simplificar_malhas = false;
+    let volta = desenhar(&mut r, &camera, &sem_nivel, 480, 270);
+    assert!(volta == cheia);
+    assert_eq!(r.estatisticas_realista().unwrap().com_nivel, 0);
+}
+
+#[test]
+fn de_longe_os_niveis_poupam_mais_e_a_cena_vista_nao_muda() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, niveis) = apartamento_com_niveis();
+    let antes = (*cena).clone();
+    let camera = camera_de_longe();
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    r.definir_niveis(niveis);
+    let perto = {
+        desenhar(&mut r, &camera_do_apartamento(), &opcoes, 480, 270);
+        r.estatisticas_realista().unwrap()
+    };
+    desenhar(&mut r, &camera, &opcoes, 480, 270);
+    let longe = r.estatisticas_realista().unwrap();
+    assert!(longe.com_nivel > 0);
+    assert!(
+        longe.com_nivel >= perto.com_nivel || longe.triangulos < perto.triangulos,
+        "perto {perto:?}, longe {longe:?}"
+    );
+    // A cena (a malha completa que a seleção, a medida e a exportação usam) é a mesma.
+    assert!(*cena == antes);
+}
+
+#[test]
+fn a_imagem_final_a_exportacao_e_a_selecao_usam_sempre_a_malha_completa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, niveis) = apartamento_com_niveis();
+    let camera = camera_do_apartamento();
+
+    // Imagem final com e sem níveis na memória: bytes iguais, nenhum objeto em nível.
+    let final_ = opcoes_do_apartamento(QualidadeRealista::imagem_final());
+    let mut a = Renderizador::novo(&device, &queue);
+    a.definir_cena(cena.clone(), camera.alvo);
+    let sem = desenhar(&mut a, &camera, &final_, 160, 90);
+    a.definir_niveis(niveis.clone());
+    let com = desenhar(&mut a, &camera, &final_, 160, 90);
+    assert_eq!(a.estatisticas_realista().unwrap().com_nivel, 0);
+    assert!(sem == com, "a imagem final mudou com os níveis na memória");
+
+    // Mesmo pedindo níveis na qualidade (`simplificar_malhas`), a exportação os ignora.
+    let mut forcada = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    forcada.qualidade.simplificar_malhas = true;
+    forcada.qualidade.lado_textura = 128;
+    let exportada_com = a
+        .exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &forcada), None)
+        .expect("exportação com níveis");
+    let mut b = Renderizador::novo(&device, &queue);
+    b.definir_cena(cena.clone(), camera.alvo);
+    let exportada_sem = b
+        .exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &forcada), None)
+        .expect("exportação sem níveis");
+    assert!(
+        exportada_com.cor == exportada_sem.cor,
+        "a exportação usou os níveis"
+    );
+    // E a navegação logo depois da exportação volta a usá-los.
+    desenhar(&mut a, &camera, &forcada, 160, 90);
+    assert!(a.estatisticas_realista().unwrap().com_nivel > 0);
+
+    // Seleção: a imagem de ids é a da malha completa, mesmo na navegação com níveis.
+    let nav = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    desenhar(&mut a, &camera, &nav, 160, 90);
+    assert!(a.estatisticas_realista().unwrap().com_nivel > 0);
+    let ids_com = a.ler_imagem_id().expect("ids");
+    desenhar(&mut b, &camera, &nav, 160, 90);
+    let ids_sem = b.ler_imagem_id().expect("ids");
+    assert!(ids_com == ids_sem, "a seleção enxergou os níveis");
+    assert!(ids_com.dados.iter().any(|&i| i != 0));
+}
+
+#[test]
+fn trocar_a_cena_descarta_os_niveis_do_que_mudou() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, niveis) = apartamento_com_niveis();
+    let camera = camera_do_apartamento();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    r.definir_niveis(niveis);
+    assert_eq!(r.objetos_com_niveis(), 12);
+    // Uma decoração muda de forma: o nível dela não vale mais; as outras 11 seguem.
+    let mut mudada = (*cena).clone();
+    let i = mudada
+        .objetos
+        .iter()
+        .position(|o| o.malha.triangulos.len() > 3000)
+        .unwrap();
+    // Muda a forma (uma translação do objeto inteiro não conta: a chave é invariante a ela).
+    let n = mudada.objetos[i].malha.posicoes.len();
+    for p in &mut mudada.objetos[i].malha.posicoes[..n / 2] {
+        p[2] += 7.0;
+    }
+    mudada.objetos[i].caixa = mudada.objetos[i].malha.caixa();
+    r.definir_cena(Arc::new(mudada), camera.alvo);
+    assert_eq!(r.objetos_com_niveis(), 11);
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    desenhar(&mut r, &camera, &opcoes, 160, 90);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Modo de compatibilidade
+// ---------------------------------------------------------------------------------------------
+
+fn sem_float() -> Capacidades {
+    Capacidades {
+        hdr_renderizavel: false,
+        ao_renderizavel: false,
+        nome: "simulada sem float renderizável".into(),
+    }
+}
+
+#[test]
+fn o_modo_automatico_na_placa_boa_e_o_normal_dao_os_mesmos_bytes() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let mut a = Renderizador::novo(&device, &queue);
+    a.definir_cena(cena.clone(), camera.alvo);
+    let automatico = opcoes_da_cozinha_rapida(16.0, QualidadeRealista::navegacao());
+    let mut normal = automatico.clone();
+    normal.compatibilidade = ModoCompatibilidade::Normal;
+    let x = desenhar(&mut a, &camera, &automatico, 320, 180);
+    let y = desenhar(&mut a, &camera, &normal, 320, 180);
+    assert!(x == y);
+    // Float renderizável: nada de 8 bits.
+    let (hdr, ao) = a.formatos_dos_alvos_realista().unwrap();
+    if !a.capacidades().incompleta() {
+        assert_eq!(hdr, wgpu_::TextureFormat::Rgba16Float);
+        assert_eq!(ao, wgpu_::TextureFormat::R16Float);
+    }
+}
+
+#[test]
+fn o_modo_compativel_forcado_desenha_algo_parecido_com_menos_recursos() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    for qualidade in [
+        QualidadeRealista::navegacao(),
+        QualidadeRealista::imagem_final(),
+    ] {
+        let normal = opcoes_da_cozinha_rapida(16.0, qualidade);
+        let mut compat = normal.clone();
+        compat.compatibilidade = ModoCompatibilidade::Compativel;
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena.clone(), camera.alvo);
+        let a = desenhar(&mut r, &camera, &normal, 320, 180);
+        let mem_normal = r.memoria_realista().unwrap();
+        let b = desenhar(&mut r, &camera, &compat, 320, 180);
+        let mem_compat = r.memoria_realista().unwrap();
+        assert!(a != b, "o modo compatível não mudou nada");
+        let (la, lb) = (luminancia_media(&a), luminancia_media(&b));
+        assert!(lb > 0.05, "imagem compatível escura demais: {lb}");
+        assert!((la - lb).abs() < 0.08, "luminância {la:.3} contra {lb:.3}");
+        assert!(
+            diferenca_media(&a, &b) < 12.0,
+            "o modo compatível ficou muito diferente"
+        );
+        // Uma cascata só e sombra menor: os mapas de sombra ocupam menos.
+        assert!(
+            mem_compat.sombra < mem_normal.sombra,
+            "sombra {} contra {}",
+            mem_compat.sombra,
+            mem_normal.sombra
+        );
+    }
+}
+
+#[test]
+fn sem_float_renderizavel_os_alvos_caem_para_8_bits_e_a_imagem_continua_plausivel() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    for qualidade in [
+        QualidadeRealista::navegacao(),
+        QualidadeRealista::imagem_final(),
+    ] {
+        let opcoes = opcoes_da_cozinha_rapida(16.0, qualidade);
+        let mut normal = Renderizador::novo(&device, &queue);
+        normal.definir_cena(cena.clone(), camera.alvo);
+        let a = desenhar(&mut normal, &camera, &opcoes, 320, 180);
+        let mem_normal = normal.memoria_realista().unwrap();
+
+        // A placa que "não desenha em float": o modo `Normal` pedido pelo usuário não vale.
+        let mut pedido_normal = opcoes.clone();
+        pedido_normal.compatibilidade = ModoCompatibilidade::Normal;
+        let mut r = Renderizador::novo_com_capacidades(&device, &queue, sem_float());
+        r.definir_cena(cena.clone(), camera.alvo);
+        let b = desenhar(&mut r, &camera, &pedido_normal, 320, 180);
+        let (hdr, ao) = r.formatos_dos_alvos_realista().unwrap();
+        assert_eq!(hdr, wgpu_::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(ao, wgpu_::TextureFormat::R8Unorm);
+        let mem = r.memoria_realista().unwrap();
+        assert!(
+            mem.alvos < mem_normal.alvos,
+            "alvos de 8 bits ocupam {} contra {}",
+            mem.alvos,
+            mem_normal.alvos
+        );
+        let (la, lb) = (luminancia_media(&a), luminancia_media(&b));
+        assert!(lb > 0.05, "imagem de 8 bits escura demais: {lb}");
+        assert!((la - lb).abs() < 0.10, "luminância {la:.3} contra {lb:.3}");
+        assert!(
+            diferenca_media(&a, &b) < 18.0,
+            "a imagem de 8 bits ficou muito diferente"
+        );
+        // Sem erro de validação no caminho todo (o escopo de erros devolve `None`).
+        let (_, erro) = r.capturar_erros_de_gpu(|r| {
+            desenhar(r, &camera, &opcoes, 320, 180);
+        });
+        assert!(erro.is_none(), "erro de GPU no modo de 8 bits: {erro:?}");
+    }
+}
+
+#[test]
+fn o_teto_do_raio_do_gtao_no_modo_compativel_reduz_os_blocos_da_exportacao() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let final_ = opcoes_da_cozinha_rapida(16.0, QualidadeRealista::imagem_final());
+    let mut compat = final_.clone();
+    compat.compatibilidade = ModoCompatibilidade::Compativel;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    // 960 x 540 com textura de 768: a margem normal é 0,3 x 540 + 9 = 171 -> 192 (blocos de 384
+    // úteis, 6 blocos); a do modo compatível, 96 + 9 = 105 -> 128 (blocos de 512, 4 blocos).
+    let mut alta = |o: &OpcoesRealista| {
+        let mut p = PedidoExportacao::nova(960, 540, o);
+        p.limite_de_textura = Some(768);
+        r.exportar_imagem(&camera, &p, None).expect("exportação")
+    };
+    let normal = alta(&final_);
+    let comp = alta(&compat);
+    assert!(
+        comp.margem < normal.margem,
+        "margem compat {} contra normal {}",
+        comp.margem,
+        normal.margem
+    );
+    assert!(
+        comp.blocos < normal.blocos,
+        "blocos compat {} contra normal {}",
+        comp.blocos,
+        normal.blocos
+    );
+    let (ln, lc) = (
+        normal.cor.iter().map(|&v| f64::from(v)).sum::<f64>(),
+        comp.cor.iter().map(|&v| f64::from(v)).sum::<f64>(),
+    );
+    assert!((ln - lc).abs() / ln < 0.15, "luminância total {ln} {lc}");
+}

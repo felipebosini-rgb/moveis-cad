@@ -34,10 +34,16 @@
 //!
 //! # Código de barras
 //!
-//! Code 128 do número da peça. O módulo (a barra mais fina) é o maior que cabe, até 0,5 mm,
-//! arredondado para baixo a um número inteiro de pontos da impressora (`etiquetas.dpi`). Se
-//! ficar menor que `etiquetas.modulo_minimo_mm`, a exportação das etiquetas falha e aponta a
-//! peça: código ilegível não é impresso.
+//! Code 128 de `etiquetas.conteudo_do_codigo` (padrão `{numero}`, o número da peça; a outra
+//! variável é `{arquivo_dxf}`, o nome do DXF com o programa da peça, sem extensão). O módulo (a
+//! barra mais fina) é o maior que cabe, até 0,5 mm, arredondado para baixo a um número inteiro
+//! de pontos da impressora (`etiquetas.dpi`). O mínimo (`etiquetas.modulo_minimo_mm`, padrão
+//! 0,25 mm) é arredondado **para cima** em pontos: a 203 dpi, 0,33 mm vira 3 pontos = 0,375 mm.
+//! Se o que cabe ficar abaixo do mínimo, a exportação das etiquetas falha e aponta a peça:
+//! código ilegível não é impresso.
+//!
+//! Peça com DXF de verso (`<nome>_verso.dxf`, só com o DXF ligado) leva a linha "Programa do
+//! verso: <nome>_verso", que não se omite: quem opera sabe que a peça vira na máquina.
 //!
 //! # Croqui
 //!
@@ -57,12 +63,19 @@
 //! bancada (face que a máquina não usina, furo de borda sem máquina): isso vai na linha
 //! "Bancada: ..." (o `FB006`).
 
+use std::collections::HashMap;
+
 use modelo::{Borda, Face, Usinagem, Veio};
 
 use crate::code128;
+use crate::dxf::dxf_da_peca;
+use crate::exportar::sanear_nome;
+use crate::lista::agrupar;
 use crate::pdf::{Documento, Fonte, Pagina, largura_do_texto, limitar_texto};
 use crate::peca::PecaFabricacao;
-use crate::perfil::{A4_ALTURA_MM, A4_LARGURA_MM, ConfigEtiquetas, FormatoEtiqueta, Perfil};
+use crate::perfil::{
+    A4_ALTURA_MM, A4_LARGURA_MM, ArquivoPor, ConfigEtiquetas, FormatoEtiqueta, Perfil,
+};
 use crate::plano_dxf::{Destino, planejar};
 
 /// Pontos por milímetro.
@@ -90,6 +103,78 @@ pub struct Contexto<'a> {
     /// Casas decimais e separador do perfil, para as medidas.
     pub casas: usize,
     pub separador: char,
+    /// Por número de peça: nome do DXF com o programa (sem extensão) e se ele tem verso.
+    pub programas: HashMap<String, (String, bool)>,
+}
+
+/// Confere o modelo de `etiquetas.conteudo_do_codigo`: só `{numero}` e `{arquivo_dxf}`, e o
+/// texto fora das variáveis tem de caber no Code 128 B.
+pub(crate) fn validar_conteudo_do_codigo(modelo: &str) -> Result<(), String> {
+    if modelo.is_empty() {
+        return Err("não pode ficar vazio".to_owned());
+    }
+    montar_conteudo(modelo, "0", "0").map(|_| ())
+}
+
+/// Troca as variáveis do modelo; erro para variável desconhecida, chave solta ou texto fora do
+/// Code 128 B (o texto do modelo, não o dos valores).
+fn montar_conteudo(modelo: &str, numero: &str, arquivo_dxf: &str) -> Result<String, String> {
+    let mut saida = String::new();
+    let mut resto = modelo;
+    while let Some(i) = resto.find(['{', '}']) {
+        saida.push_str(&resto[..i]);
+        if resto[i..].starts_with('}') {
+            return Err("tem `}` sem `{` antes; as variáveis são {numero} e {arquivo_dxf}".into());
+        }
+        let Some(fim) = resto[i..].find('}') else {
+            return Err("tem `{` sem `}` depois".to_owned());
+        };
+        match &resto[i + 1..i + fim] {
+            "numero" => saida.push_str(numero),
+            "arquivo_dxf" => saida.push_str(arquivo_dxf),
+            outra => {
+                return Err(format!(
+                    "variável desconhecida {{{outra}}}; use {{numero}} ou {{arquivo_dxf}}"
+                ));
+            }
+        }
+        resto = &resto[i + fim + 1..];
+    }
+    saida.push_str(resto);
+    // Vale também o texto fixo do modelo: o dos valores é conferido peça a peça.
+    let fixo: String = modelo.replace("{numero}", "").replace("{arquivo_dxf}", "");
+    if let Err(e) = code128::modulos(&fixo) {
+        return Err(format!("texto fora do Code 128 B: {e}"));
+    }
+    Ok(saida)
+}
+
+/// Nome do DXF (sem extensão) e se tem verso. Peça fora do mapa (não deveria): o próprio número.
+fn programa_da_peca(ctx: &Contexto<'_>, peca: &PecaFabricacao) -> (String, bool) {
+    ctx.programas
+        .get(&peca.numero)
+        .cloned()
+        .unwrap_or_else(|| (sanear_nome(&peca.numero), false))
+}
+
+/// Nome do DXF e se ele tem verso, para cada peça (a mesma regra de `dxf::gerar_dxf`).
+fn programas_das_pecas(
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+) -> HashMap<String, (String, bool)> {
+    let por_grupo = perfil.usinagem.arquivo_por == ArquivoPor::Grupo && perfil.lista.agrupar_iguais;
+    let dxf_ligado = perfil.identificacao.saidas.dxf;
+    let mut mapa = HashMap::new();
+    for grupo in agrupar(pecas, por_grupo) {
+        let nome = sanear_nome(&grupo.primeira.numero);
+        // Erro do DXF não é das etiquetas: a exportação do DXF o reporta.
+        let verso =
+            dxf_ligado && dxf_da_peca(perfil, grupo.primeira).is_ok_and(|d| d.verso.is_some());
+        for numero in grupo.numeros {
+            mapa.insert(numero.to_owned(), (nome.clone(), verso));
+        }
+    }
+    mapa
 }
 
 /// Quantas páginas saem para `etiquetas` etiquetas (no mínimo 1).
@@ -118,6 +203,7 @@ pub fn gerar_etiquetas(
         furacao_liberada,
         casas: usize::from(perfil.medidas.casas_decimais),
         separador: perfil.medidas.separador_decimal.caractere(),
+        programas: programas_das_pecas(perfil, pecas),
     };
     let (w, h) = config.formato.tamanho_da_etiqueta_mm();
     let por_pagina = config.formato.por_pagina().max(1);
@@ -403,8 +489,17 @@ fn furos(peca: &PecaFabricacao) -> impl Iterator<Item = (Face, f64, f64, f64)> +
     })
 }
 
+/// Número com vírgula decimal e até 3 casas, sem zeros à direita (0,375; 0,25; 2).
+fn mm_com_virgula(v: f64) -> String {
+    let t = format!("{v:.3}");
+    t.trim_end_matches('0')
+        .trim_end_matches('.')
+        .replace('.', ",")
+}
+
 /// Módulo (mm) do Code 128 com `n` módulos em `largura` mm: o maior até [`MODULO_MAXIMO_MM`],
-/// arredondado para baixo a um número inteiro de pontos da impressora.
+/// arredondado para baixo a um número inteiro de pontos da impressora. O mínimo também é um
+/// número inteiro de pontos: `ceil(modulo_minimo_mm x dpi / 25,4)`.
 fn modulo_do_codigo(
     config: &ConfigEtiquetas,
     peca: &PecaFabricacao,
@@ -415,24 +510,26 @@ fn modulo_do_codigo(
     let teto = MODULO_MAXIMO_MM.max(config.modulo_minimo_mm);
     let cabe = (largura / n as f64).min(teto);
     let pontos = (cabe * pontos_por_mm + 1e-9).floor();
-    let modulo = pontos / pontos_por_mm;
-    if pontos < 1.0 || modulo + 1e-9 < config.modulo_minimo_mm {
+    let minimo_pontos = (config.modulo_minimo_mm * pontos_por_mm - 1e-9)
+        .ceil()
+        .max(1.0);
+    if pontos < minimo_pontos {
+        let minimo_mm = minimo_pontos / pontos_por_mm;
         return Err(format!(
-            "etiqueta da peça {} ({}): o código de barras não cabe com a largura mínima. \
-             Precisa de {} módulos de {:.2} mm ({:.1} mm) e a etiqueta tem {:.1} mm úteis \
-             (o módulo que cabe, a {} dpi, é {:.2} mm). Aumente a etiqueta, reduza \
-             `etiquetas.margem_interna_mm` ou o `modulo_minimo_mm`, ou desligue o código de barras.",
+            "etiqueta da peça {} ({}): o código de barras não cabe. Com o módulo de {} pontos \
+             ({} mm) a {} dpi, o código precisa de {} mm e a etiqueta tem {} mm úteis. \
+             Aumente a etiqueta, reduza `etiquetas.margem_interna_mm` ou o \
+             `etiquetas.modulo_minimo_mm`, ou desligue o código de barras.",
             peca.numero,
             peca.nome,
-            n,
-            config.modulo_minimo_mm,
-            n as f64 * config.modulo_minimo_mm,
-            largura,
+            minimo_pontos,
+            mm_com_virgula(minimo_mm),
             config.dpi,
-            modulo
+            format!("{:.1}", n as f64 * minimo_mm).replace('.', ","),
+            format!("{largura:.1}").replace('.', ","),
         ));
     }
-    Ok(modulo)
+    Ok(pontos / pontos_por_mm)
 }
 
 fn desenhar_etiqueta(
@@ -464,8 +561,11 @@ fn desenhar_etiqueta(
         h - pad
     };
     if altura_barras > 0.0 {
-        // Número fora do Code 128 B (caractere não ASCII) fica sem código de barras.
-        if let Ok(modulos) = code128::modulos(&peca.numero) {
+        // Conteúdo fora do Code 128 B (caractere não ASCII) fica sem código de barras.
+        let (arquivo_dxf, _) = programa_da_peca(ctx, peca);
+        let conteudo = montar_conteudo(&ctx.config.conteudo_do_codigo, &peca.numero, &arquivo_dxf)
+            .unwrap_or_else(|_| peca.numero.clone());
+        if let Ok(modulos) = code128::modulos(&conteudo) {
             let largura_do_modulo = modulo_do_codigo(ctx.config, peca, interna_w, modulos.len())?;
             let inicio = pad + (interna_w - largura_do_modulo * modulos.len() as f64) / 2.0;
             let topo = h - pad - altura_barras;
@@ -536,6 +636,13 @@ fn desenhar_etiqueta(
         linhas.push(LinhaDeTexto::essencial(
             material.to_owned(),
             Fonte::Normal,
+            1.0,
+        ));
+    }
+    if let (arquivo, true) = programa_da_peca(ctx, peca) {
+        linhas.push(LinhaDeTexto::essencial(
+            format!("Programa do verso: {arquivo}_verso"),
+            Fonte::Negrito,
             1.0,
         ));
     }

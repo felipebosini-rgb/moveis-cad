@@ -484,10 +484,18 @@ pub struct ConfigEtiquetas {
     #[serde(default)]
     pub moldura: bool,
     /// Menor largura de módulo (a barra mais fina) do Code 128, em mm. Código que só cabe com
-    /// módulo menor não é impresso: a exportação das etiquetas recusa e aponta a peça. 0,33 mm é
-    /// o valor usual de térmica; laser aceita 0,25. Ausente no JSON vale 0,33.
+    /// módulo menor não é impresso: a exportação das etiquetas recusa e aponta a peça. O módulo
+    /// é sempre um número inteiro de pontos da impressora (`dpi`) e o mínimo é arredondado
+    /// **para cima** em pontos: a 203 dpi, 0,33 mm vira 3 pontos = 0,375 mm. O padrão de 0,25 mm
+    /// são 2 pontos a 203 dpi (o ajuste usual da térmica, que lê bem). Ausente no JSON vale 0,25.
     #[serde(default = "modulo_minimo_padrao")]
     pub modulo_minimo_mm: f64,
+    /// O que o código de barras guarda: um modelo de texto com as variáveis fechadas `{numero}`
+    /// (o número da peça) e `{arquivo_dxf}` (nome do DXF que tem o programa da peça, sem a
+    /// extensão; com `usinagem.arquivo_por = grupo` é o primeiro número do grupo). Só vale o
+    /// conjunto do Code 128 B (ASCII 32 a 126). Ausente no JSON vale `{numero}`.
+    #[serde(default = "conteudo_do_codigo_padrao")]
+    pub conteudo_do_codigo: String,
     /// Resolução da impressora, em pontos por polegada. O módulo do código de barras é
     /// arredondado para um número inteiro de pontos (barra de 1,5 ponto sai borrada). Ausente
     /// no JSON vale 203 (térmica comum).
@@ -511,7 +519,11 @@ pub struct ConfigEtiquetas {
 }
 
 fn modulo_minimo_padrao() -> f64 {
-    0.33
+    0.25
+}
+
+fn conteudo_do_codigo_padrao() -> String {
+    "{numero}".to_owned()
 }
 
 fn dpi_padrao() -> u32 {
@@ -533,6 +545,7 @@ impl Default for ConfigEtiquetas {
             campos: CamposDaEtiqueta::default(),
             moldura: false,
             modulo_minimo_mm: modulo_minimo_padrao(),
+            conteudo_do_codigo: conteudo_do_codigo_padrao(),
             dpi: dpi_padrao(),
             margem_interna_mm: margem_interna_padrao(),
             deslocamento_x_mm: 0.0,
@@ -1067,6 +1080,9 @@ impl Perfil {
         let cfg = &self.etiquetas;
         if !(0.1..=2.0).contains(&cfg.modulo_minimo_mm) {
             erros.push(erro("etiquetas.modulo_minimo_mm", "use de 0,1 a 2 mm"));
+        }
+        if let Err(motivo) = crate::etiquetas::validar_conteudo_do_codigo(&cfg.conteudo_do_codigo) {
+            erros.push(erro("etiquetas.conteudo_do_codigo", &motivo));
         }
         if !(50..=2400).contains(&cfg.dpi) {
             erros.push(erro(

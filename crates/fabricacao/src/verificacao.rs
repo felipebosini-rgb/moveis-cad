@@ -24,7 +24,7 @@
 //! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). `FB013` e `FB014` só valem com o DXF ligado. Quando a medida enviada é a final, `FB001`
+//! a broca e a face da máquina não importam). `FB013` só vale com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
 //! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho do `FB001` usam o lado
 //! maior e o lado menor, sem considerar giro e sem veio; o `FB002` considera o veio (o da chapa
 //! corre ao longo do comprimento dela) como o plano de corte.
@@ -581,8 +581,9 @@ fn fb013(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 
 /// Furo que sai do contorno de corte: no nesting ele furaria a peça vizinha. Erro que
 /// bloqueia só a usinagem; o escritor nem o desenha. Rasgo, rebaixo e recorte não entram: o
-/// plano os recorta pelo contorno (e, se somem inteiros, é o `FB013`).
-/// `so_furos`: o DXF está desligado e só as etiquetas usam a furação; só os furos contam.
+/// plano os recorta pelo contorno (e, se somem inteiros, é o `FB013`). Só furos contam (o círculo
+/// inteiro tem de caber no contorno de corte). Roda com o DXF ligado ou com etiquetas que mostram
+/// furos no croqui.
 fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     for p in pecas {
         let fora: Vec<String> = planejar(perfil, p)

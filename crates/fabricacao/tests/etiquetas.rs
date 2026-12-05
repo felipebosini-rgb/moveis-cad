@@ -843,10 +843,12 @@ fn exportacao_com_etiqueta_que_nao_cabe_derruba_so_as_etiquetas() {
 #[test]
 fn modulo_do_codigo_nao_fica_abaixo_do_minimo_e_e_numero_inteiro_de_pontos() {
     // Número de 17 caracteres: 242 módulos (com a zona quieta); em 64 mm úteis o módulo seria
-    // 0,26 mm (< 0,33).
+    // 0,26 mm: com o mínimo de 0,33 mm (3 pontos a 203 dpi = 0,375 mm) não cabe.
     let longo = peca("ABCDEF-123-123-45", "Base");
+    let mut estreito = perfil();
+    estreito.etiquetas.modulo_minimo_mm = 0.33;
     let e = tentar_etiquetas_pdf(
-        &perfil(),
+        &estreito,
         "Obra",
         std::slice::from_ref(&longo),
         &|_| "MDF".into(),
@@ -857,9 +859,16 @@ fn modulo_do_codigo_nao_fica_abaixo_do_minimo_e_e_numero_inteiro_de_pontos() {
         e.contains("ABCDEF-123-123-45") && e.contains("código de barras"),
         "{e}"
     );
-    // Com o mínimo de laser (0,2 mm) cabe: 64 / 242 = 0,264 mm, 2 pontos de 203 dpi = 0,25 mm.
-    let mut laser = perfil();
-    laser.etiquetas.modulo_minimo_mm = 0.2;
+    // O erro diz o módulo efetivo (pontos e mm) e as larguras, com vírgula decimal.
+    assert!(
+        e.contains("módulo de 3 pontos (0,375 mm) a 203 dpi")
+            && e.contains("precisa de 90,8 mm")
+            && e.contains("64,0 mm úteis"),
+        "{e}"
+    );
+    // Com o mínimo padrão (0,25 mm) cabe: 64 / 242 = 0,264 mm, 2 pontos de 203 dpi = 0,25 mm.
+    let laser = perfil();
+    assert_eq!(laser.etiquetas.modulo_minimo_mm, 0.25);
     let d = desenho(
         &tentar_etiquetas_pdf(&laser, "Obra", &[longo], &|_| "MDF".into(), false).expect("cabe"),
         0,
@@ -894,12 +903,13 @@ fn campos_novos_do_perfil_tem_padrao_e_sao_validados() {
     let c = perfil().etiquetas;
     assert_eq!(
         (c.modulo_minimo_mm, c.dpi, c.margem_interna_mm),
-        (0.33, 203, 3.0)
+        (0.25, 203, 3.0)
     );
     assert_eq!(
         (c.deslocamento_x_mm, c.deslocamento_y_mm, c.primeira_posicao),
         (0.0, 0.0, 1)
     );
+    assert_eq!(c.conteudo_do_codigo, "{numero}");
     // Perfil gravado antes dos campos novos continua valendo, com os padrões.
     let mut json = serde_json::to_value(perfil()).expect("json");
     let etiquetas = json["etiquetas"].as_object_mut().expect("etiquetas");
@@ -910,6 +920,7 @@ fn campos_novos_do_perfil_tem_padrao_e_sao_validados() {
         "deslocamento_x_mm",
         "deslocamento_y_mm",
         "primeira_posicao",
+        "conteudo_do_codigo",
     ] {
         assert!(etiquetas.remove(chave).is_some(), "{chave}");
     }
@@ -1061,4 +1072,109 @@ fn resumo_so_diz_furacao_nao_liberada_por_verificacao() {
         "{resumo}"
     );
     assert!(!resumo.contains("furação não liberada"), "{resumo}");
+}
+
+#[test]
+fn rolos_comuns_com_o_padrao_geram_etiqueta_para_numero_de_7_caracteres() {
+    for (l, a) in [(50.0, 25.0), (50.0, 30.0), (60.0, 40.0)] {
+        let p = rolo(l, a);
+        assert_eq!(p.etiquetas.modulo_minimo_mm, 0.25);
+        let pdf = tentar_etiquetas_pdf(
+            &p,
+            "Obra",
+            &[peca("A-01-04", "Base")],
+            &|_| "MDF".into(),
+            false,
+        )
+        .unwrap_or_else(|e| panic!("{l}x{a}: {e}"));
+        let (texto, modulo) = decodificar_code128(&desenho(&pdf, 0));
+        assert_eq!(texto, "A-01-04", "{l}x{a}");
+        // Número inteiro de pontos (>= 2).
+        let pontos = modulo / PT * 203.0 / 25.4;
+        assert!(
+            pontos > 1.97 && (pontos - pontos.round()).abs() < 0.03,
+            "{l}x{a}: {pontos}"
+        );
+    }
+}
+
+#[test]
+fn conteudo_do_codigo_valida_variaveis_e_texto() {
+    let com = |modelo: &str| {
+        let mut p = perfil();
+        p.etiquetas.conteudo_do_codigo = modelo.to_owned();
+        p.validar()
+            .into_iter()
+            .any(|e| e.campo == "etiquetas.conteudo_do_codigo")
+    };
+    assert!(!com("{numero}"));
+    assert!(!com("{arquivo_dxf}"));
+    assert!(!com("P:{arquivo_dxf}|{numero}"));
+    assert!(com("{peca}"));
+    assert!(com("{numero"));
+    assert!(com("numero}"));
+    assert!(com("Ação {numero}"));
+    assert!(com(""));
+}
+
+fn perfil_dxf_com_codigo(modelo: &str, por_grupo: bool) -> Perfil {
+    let mut p = rolo_grande();
+    p.identificacao.saidas.dxf = true;
+    p.etiquetas.conteudo_do_codigo = modelo.to_owned();
+    if por_grupo {
+        p.usinagem.arquivo_por = fabricacao::perfil::ArquivoPor::Grupo;
+        p.lista.agrupar_iguais = true;
+    }
+    assert!(p.validar().is_empty(), "{:?}", p.validar());
+    p
+}
+
+#[test]
+fn codigo_de_barras_leva_o_conteudo_do_modelo() {
+    let pecas = [peca("A-01-04", "Base")];
+    let pdf = |p: &Perfil| {
+        tentar_etiquetas_pdf(p, "Obra", &pecas, &|_| "MDF".into(), true).expect("etiqueta")
+    };
+    let lido = |p: &Perfil| decodificar_code128(&desenho(&pdf(p), 0)).0;
+    assert_eq!(lido(&perfil_dxf_com_codigo("{numero}", false)), "A-01-04");
+    assert_eq!(
+        lido(&perfil_dxf_com_codigo("{arquivo_dxf}", false)),
+        "A-01-04"
+    );
+    assert_eq!(
+        lido(&perfil_dxf_com_codigo("P:{arquivo_dxf}|{numero}", false)),
+        "P:A-01-04|A-01-04"
+    );
+}
+
+#[test]
+fn com_arquivo_por_grupo_o_codigo_aponta_o_dxf_do_primeiro_numero_do_grupo() {
+    let pecas = [peca("A-01-04", "Base"), peca("A-01-05", "Base")];
+    let p = perfil_dxf_com_codigo("{arquivo_dxf}", true);
+    let pdf = tentar_etiquetas_pdf(&p, "Obra", &pecas, &|_| "MDF".into(), true).expect("etiquetas");
+    assert_eq!(decodificar_code128(&desenho(&pdf, 0)).0, "A-01-04");
+    assert_eq!(decodificar_code128(&desenho(&pdf, 1)).0, "A-01-04");
+    // Por peça (padrão), cada uma tem o seu.
+    let p = perfil_dxf_com_codigo("{arquivo_dxf}", false);
+    let pdf = tentar_etiquetas_pdf(&p, "Obra", &pecas, &|_| "MDF".into(), true).expect("etiquetas");
+    assert_eq!(decodificar_code128(&desenho(&pdf, 1)).0, "A-01-05");
+}
+
+#[test]
+fn peca_com_dxf_de_verso_leva_a_linha_do_programa_do_verso() {
+    let p = perfil_dxf_com_codigo("{numero}", false);
+    let sem = peca("A-01-04", "Base");
+    let mut com = peca("A-01-05", "Base");
+    com.usinagens = vec![furo(Face::Verso, 100.0, 100.0)];
+    let pdf = tentar_etiquetas_pdf(&p, "Obra", &[sem, com], &|_| "MDF".into(), true).expect("ok");
+    let l = lido(&pdf);
+    assert!(contem(&tudo(&l), b"Programa do verso: A-01-05_verso"));
+    assert_eq!(conta(&tudo(&l), b"Programa do verso"), 1);
+    // Com o DXF desligado, não há arquivo de verso: sem a linha.
+    let mut sem_dxf = p.clone();
+    sem_dxf.identificacao.saidas.dxf = false;
+    let mut com = peca("A-01-05", "Base");
+    com.usinagens = vec![furo(Face::Verso, 100.0, 100.0)];
+    let pdf = tentar_etiquetas_pdf(&sem_dxf, "Obra", &[com], &|_| "MDF".into(), true).expect("ok");
+    assert!(!contem(&tudo(&lido(&pdf)), b"Programa do verso"));
 }

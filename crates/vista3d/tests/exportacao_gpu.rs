@@ -878,9 +878,23 @@ fn os_vaos_da_cozinha_batem_com_a_cena_de_teste() {
         ("z", "Bancada", "Aéreos", 540.0),
         ("z", "Cooktop", "Aéreos", 530.0),
         ("z", "Cuba", "Aéreos", 237.0),
-        // O balcão sob a bancada.
+        // O balcão sob a bancada, e o cooktop e a cuba sobre ela.
         ("z", "Balcão", "Bancada", 0.0),
+        ("z", "Bancada", "Cooktop", 0.0),
+        ("z", "Bancada", "Cuba", 0.0),
+        // A bancada livre ao lado da cuba, até o painel (a cuba termina em x = 3700 mm).
+        ("x", "Cuba", "Painel", 262.0),
     ];
+    // A lista é EXATA: nenhum vão a mais. Em especial o forno, embutido no balcão, não tem vão com
+    // o painel nem com a bancada (entre eles há balcão, não vão).
+    assert_eq!(
+        vaos.len(),
+        esperados.len(),
+        "vãos a mais: {:?}",
+        vaos.iter()
+            .map(|v| (texto(v, "eixo"), texto(v, "nome_a"), texto(v, "nome_b")))
+            .collect::<Vec<_>>()
+    );
     for (eixo, a, b, mm) in esperados {
         let v = achar(eixo, a, b).unwrap_or_else(|| panic!("falta o vão {a} - {b} em {eixo}"));
         let medido = numero(v, "vao_mm");

@@ -8,8 +8,10 @@
 //! # A regra
 //!
 //! Participam os grupos de **móvel** e de **decoração** (eletrodoméstico, cuba, painel...); o
-//! **ambiente** (parede, piso, teto, azulejo, janela) não: o vão que interessa é entre peças, e a
-//! parede encostaria em tudo. Cada grupo é a **caixa alinhada aos eixos do mundo** de todas as suas
+//! **ambiente** (`TipoIa::Ambiente`: parede, piso, teto, azulejo, janela da cozinha de teste) não: o
+//! vão que interessa é entre peças, e a parede encostaria em tudo. Atenção: **no app nada é
+//! ambiente** (só a cozinha de teste marca `TipoIa::Ambiente`); paredes, piso ou janela importados
+//! como decoração entram nos vãos (por exemplo, "Parede → Geladeira"). Cada grupo é a **caixa alinhada aos eixos do mundo** de todas as suas
 //! peças (visíveis ou não: um móvel escondido atrás de outro ainda ocupa o lugar).
 //!
 //! Para cada eixo `e` (X, Y e Z) e cada par de grupos `A` e `B`, com `A` antes de `B` no eixo
@@ -25,10 +27,18 @@
 //!    seja, os dois estão lado a lado **ao longo da mesma parede** e na mesma faixa de altura.
 //!    **Vertical** (Z): o plano é o do piso (X, Y), ou seja, o topo do de baixo fica sob a base do
 //!    de cima (bancada e aéreo);
-//! 3. **ninguém no meio**: nenhum outro grupo `C` fica entre os dois no eixo
-//!    (`A.max[e] <= C.min[e]` e `C.max[e] <= B.min[e]`, com [`TOLERANCIA_MM`]) cobrindo metade ou
-//!    mais da sobreposição de `A` e `B` no plano. Por isso o balcão não tem vão com o aéreo (a
-//!    bancada está entre eles), mas a bancada tem (o fogão sobre ela cobre só uma parte).
+//! 3. **ninguém ocupa o vão**: nenhum outro grupo `C` ocupa parte do trecho entre os dois no eixo
+//!    (`C.min[e] < B.min[e]` e `C.max[e] > A.max[e]`, com [`TOLERANCIA_MM`]; `C` pode começar antes
+//!    do vão ou terminar depois dele, como o móvel que contém um forno embutido) cobrindo metade
+//!    ou mais da sobreposição de `A` e `B` no plano. Por isso o balcão não tem vão com o aéreo (a
+//!    bancada ocupa o trecho entre eles), o forno não tem vão com o painel do outro lado do
+//!    balcão que o contém, mas a bancada tem vão com o aéreo (o fogão sobre ela cobre só uma
+//!    parte).
+//!
+//! Limites da regra (documentados, não corrigidos): dois grupos que cobrem 40 % cada da região
+//! comum não bloqueiam, embora juntos cubram 80 %; duas peças com menos de [`TOLERANCIA_MM`] de
+//! espessura no mesmo plano dão o vão nos dois sentidos (os dois com 0); e, no app, paredes e piso
+//! importados entram como decoração (ver acima).
 //!
 //! `A` é sempre o de **menor coordenada** no eixo (à esquerda em X, à frente em Y, embaixo em Z).
 //!
@@ -169,13 +179,14 @@ pub fn calcular_vaos(grupos: &[CaixaDoGrupo]) -> Vec<Vao> {
                 if area_da_regiao(&regiao) < FRACAO_MINIMA * menor {
                     continue;
                 }
-                // Alguém no meio?
+                // Alguém ocupa parte do vão? (Inclui o eletrodoméstico embutido: o móvel que o
+                // contém começa antes do vão e termina depois, mas ainda ocupa o vão.)
                 let bloqueado = grupos.iter().enumerate().any(|(k, c)| {
                     k != i
                         && k != j
                         && !c.caixa.e_vazia()
-                        && c.caixa.min[eixo] >= g.caixa.max[eixo] - TOLERANCIA_MM
-                        && c.caixa.max[eixo] <= h.caixa.min[eixo] + TOLERANCIA_MM
+                        && c.caixa.min[eixo] < h.caixa.min[eixo] - TOLERANCIA_MM
+                        && c.caixa.max[eixo] > g.caixa.max[eixo] + TOLERANCIA_MM
                         && area_coberta(&c.caixa, &regiao, outros)
                             >= FRACAO_MINIMA * area_da_regiao(&regiao)
                 });
@@ -325,6 +336,32 @@ mod testes {
                 (2, 4, 3, 530.0), // fogão e aéreo
             ]
         );
+    }
+
+    #[test]
+    fn quem_ocupa_so_parte_do_vao_tambem_bloqueia() {
+        // Um eletrodoméstico embutido: o balcão (950 a 3950) contém o forno (2454 a 2946), e o
+        // painel (3950 a 3962) fica na ponta. O forno não tem vão de 1004 mm com o painel: entre
+        // eles há balcão, não vão. Só sobra o balcão encostado no painel.
+        let balcao = g(1, [950.0, 0.0, 0.0], [3950.0, 600.0, 870.0]);
+        let forno = g(2, [2454.0, 580.0, 244.0], [2946.0, 633.0, 866.0]);
+        let painel = g(3, [3950.0, 0.0, 0.0], [3962.0, 600.0, 870.0]);
+        let v = vaos(&[balcao, forno, painel]);
+        assert_eq!(v, [(0, 1, 3, 0.0)], "{v:?}");
+        // Um C que começa dentro do vão A-B e entra em B ocupa 300 mm dele: só sobra o vão A-C.
+        let v = vaos(&[
+            g(1, [0.0, 0.0, 0.0], [600.0, 500.0, 870.0]),
+            g(2, [1000.0, 0.0, 0.0], [1600.0, 500.0, 870.0]),
+            g(3, [700.0, 0.0, 0.0], [1100.0, 500.0, 870.0]),
+        ]);
+        assert_eq!(v, [(0, 1, 3, 100.0)], "{v:?}");
+        // Quem fica inteiro antes do vão ou depois dele não o ocupa.
+        let v = vaos(&[
+            g(1, [0.0, 0.0, 0.0], [600.0, 500.0, 870.0]),
+            g(2, [1000.0, 0.0, 0.0], [1600.0, 500.0, 870.0]),
+            g(3, [0.0, 0.0, 900.0], [600.0, 500.0, 1200.0]),
+        ]);
+        assert!(v.contains(&(0, 1, 2, 400.0)), "{v:?}");
     }
 
     #[test]

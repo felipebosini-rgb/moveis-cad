@@ -41,7 +41,9 @@ pub mod esticar;
 pub mod geo;
 mod motivo;
 pub mod movimento;
+pub mod quebrar;
 pub mod transformacao;
+pub mod unir;
 
 pub use apagar::apagar;
 pub use base::Contexto;

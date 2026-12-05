@@ -21,6 +21,14 @@ pub use modelo::{
 // Ganchos das etapas seguintes
 // ---------------------------------------------------------------------------------------
 
+/// O que um gancho que refaz ou gera o desenho de uma cota devolve: se conseguiu e o que o desenho
+/// avisou (por exemplo, a cota que ganhou bloco próprio porque o dela era dividido com outra).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResultadoDoGancho {
+    pub feito: bool,
+    pub avisos: Vec<String>,
+}
+
 /// Pontos de extensão que dependem de módulos das etapas seguintes do CAD 2D. Os métodos têm
 /// um comportamento padrão da etapa 1 ([`GanchosPadrao`]): nada é redesenhado nem criado. Os
 /// ganchos da etapa 2 estão em `cad2d::cotas::GanchosCotas`.
@@ -47,10 +55,37 @@ pub trait Ganchos {
         false
     }
 
+    /// Como [`Ganchos::redesenhar_cota`], mas devolvendo também os avisos do redesenho
+    /// ([`atualizar_cotas`] os repassa a quem chamou). Padrão: o que `redesenhar_cota` faz, sem
+    /// avisos.
+    fn redesenhar_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        ResultadoDoGancho {
+            feito: self.redesenhar_cota(documento, cota),
+            avisos: Vec::new(),
+        }
+    }
+
     /// Gera o bloco `*D` de uma cota que não tem bloco (só a linear e a alinhada, no programa
     /// original), e põe o nome dele na cota. `false` se não consegue: a cota não é gravada.
     fn gerar_bloco_cota(&self, _documento: &mut Documento2D, _cota: Id<Entidade2D>) -> bool {
         false
+    }
+
+    /// Como [`Ganchos::gerar_bloco_cota`], mas devolvendo também os avisos do desenho. Padrão: o
+    /// que `gerar_bloco_cota` faz, sem avisos.
+    fn gerar_bloco_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        ResultadoDoGancho {
+            feito: self.gerar_bloco_cota(documento, cota),
+            avisos: Vec::new(),
+        }
     }
 
     /// Garante que o bloco de seta `nome` existe no documento, criando o bloco padrão do
@@ -148,23 +183,29 @@ pub fn atualizar_cotas(documento: &mut Documento2D, ganchos: &dyn Ganchos) -> At
                  (etapa 2 do CAD 2D); o desenho dela ficou o antigo."
                     .to_owned(),
             );
-        } else if ganchos.redesenhar_cota(documento, id) {
-            r.refeitas += 1;
-        } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
-            avisar(
-                &mut r,
-                "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho dela \
-                 ficou o antigo."
-                    .to_owned(),
-            );
         } else {
-            avisar(
-                &mut r,
-                format!(
-                    "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser \
-                     gerado; o desenho dela ficou o antigo."
-                ),
-            );
+            let g = ganchos.redesenhar_cota_avisando(documento, id);
+            for a in g.avisos {
+                avisar(&mut r, a);
+            }
+            if g.feito {
+                r.refeitas += 1;
+            } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
+                avisar(
+                    &mut r,
+                    "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho \
+                     dela ficou o antigo."
+                        .to_owned(),
+                );
+            } else {
+                avisar(
+                    &mut r,
+                    format!(
+                        "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser \
+                         gerado; o desenho dela ficou o antigo."
+                    ),
+                );
+            }
         }
     }
     r
@@ -259,8 +300,8 @@ pub trait CotaExt {
     /// Solta as pontas ligadas a `alvo` (`None` = todas). Devolve quantas soltou.
     fn soltar_de(&mut self, alvo: Option<Id<Entidade2D>>) -> usize;
     /// Muda um ponto da cota pelo grupo do DXF (10, 11, 13, 14, 15 ou 16) e marca o bloco como
-    /// desatualizado. Outro grupo: `false` e nada muda. Ponto igual ao atual: `true`, sem
-    /// marcar.
+    /// desatualizado. Outro grupo, ou ponto com número que não é finito (NaN, infinito): `false` e
+    /// nada muda. Ponto igual ao atual: `true`, sem marcar.
     fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool;
     /// Edições pela API: mudam e marcam o bloco como desatualizado, só se o valor mudou.
     fn mudar_texto(&mut self, texto: &str);
@@ -290,6 +331,11 @@ impl CotaExt for Cota {
     }
 
     fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool {
+        // Ponto com NaN ou infinito é recusado: a cota ficaria sem desenho possível e o documento
+        // inteiro deixaria de gravar em DXF.
+        if !(ponto.x.is_finite() && ponto.y.is_finite() && ponto.z.is_finite()) {
+            return false;
+        }
         let atual = match grupo {
             10 => &mut self.ponto_definicao,
             11 => &mut self.ponto_texto,

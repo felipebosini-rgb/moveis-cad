@@ -41,8 +41,8 @@ use std::fmt;
 
 use crate::documento::{
     Bloco, COR_POR_BLOCO, Cota, Documento2D, Entidade2D, EstiloCota, Forma2D, Ganchos, Id,
-    Insercao, Linha, PontoCad, Propriedades, Solido, TextoMultilinha, TipoCota, Vetor3D,
-    cota_por_id, cota_por_id_mut,
+    Insercao, Linha, PontoCad, Propriedades, ResultadoDoGancho, Solido, TextoMultilinha, TipoCota,
+    Vetor3D, cota_por_id, cota_por_id_mut,
 };
 use crate::fonte::Fonte;
 pub use crate::fonte::ModoDeMedida;
@@ -789,6 +789,28 @@ impl Orientacao {
     }
 }
 
+/// O tamanho das listas de camadas e de blocos antes de desenhar uma cota: o desenho só acrescenta
+/// ao fim delas (a camada `Defpoints` e os blocos de seta que faltam), então, se ele é recusado,
+/// cortar as listas de volta a esse tamanho desfaz tudo o que ele criou.
+struct Marca {
+    camadas: usize,
+    blocos: usize,
+}
+
+impl Marca {
+    fn de(documento: &Documento2D) -> Self {
+        Marca {
+            camadas: documento.camadas.len(),
+            blocos: documento.blocos.len(),
+        }
+    }
+
+    fn desfazer(&self, documento: &mut Documento2D) {
+        documento.camadas.truncate(self.camadas);
+        documento.blocos.truncate(self.blocos);
+    }
+}
+
 /// Desenha a cota linear ou alinhada num bloco `*Dn` **novo** e põe o nome em
 /// [`Cota::nome_bloco`]. Recalcula a medida, o ponto de definição e o ponto do texto. Mede o
 /// texto no modo padrão ([`ModoDeMedida::CalibradoNoAutoCad`]).
@@ -812,6 +834,7 @@ pub fn gerar_bloco_cota_no_modo(
         return Err(ErroCota::NumeroInvalido);
     }
     // O bloco novo entra na lista antes das setas que o desenho possa criar.
+    let marca = Marca::de(documento);
     let nome = nome_livre(documento);
     documento.blocos.push(Bloco::novo(nome.clone()));
     let indice = documento.blocos.len() - 1;
@@ -819,8 +842,9 @@ pub fn gerar_bloco_cota_no_modo(
     let saida = desenhar(documento, &mut feita, modo);
     if !desenho_finito(&feita, &saida) {
         // O desenho sairia com NaN ou infinito (ajuste enorme, por exemplo): o bloco que acabou
-        // de entrar sai, e a cota fica como estava.
-        documento.blocos.remove(indice);
+        // de entrar sai, com o que o desenho criou (a camada `Defpoints`, as setas), e a cota
+        // fica como estava.
+        marca.desfazer(documento);
         return Err(ErroCota::NumeroInvalido);
     }
     documento.blocos[indice].entidades = saida.entidades;
@@ -900,9 +924,11 @@ pub fn redesenhar_bloco_cota_no_modo(
     if !cota_finita(cota) {
         return Err(ErroCota::NumeroInvalido);
     }
+    let marca = Marca::de(documento);
     let mut feita = cota.clone();
     let saida = desenhar(documento, &mut feita, modo);
     if !desenho_finito(&feita, &saida) {
+        marca.desfazer(documento);
         return Err(ErroCota::NumeroInvalido);
     }
     *cota = feita;
@@ -1737,17 +1763,45 @@ impl GanchosCotas {
     }
 }
 
+/// O resultado do desenho de uma cota como os ganchos o devolvem: se deu certo e o que o desenho
+/// avisou (a cota que ganhou bloco próprio porque o dela era dividido, a seta que virou a cheia).
+fn resultado_do_gancho(r: Result<BlocoGerado, ErroCota>) -> ResultadoDoGancho {
+    match r {
+        Ok(b) => ResultadoDoGancho {
+            feito: true,
+            avisos: b.avisos,
+        },
+        Err(_) => ResultadoDoGancho::default(),
+    }
+}
+
 impl Ganchos for GanchosCotas {
     fn redesenha_cotas(&self) -> bool {
         true
     }
 
     fn redesenhar_cota(&self, documento: &mut Documento2D, cota: Id<Entidade2D>) -> bool {
-        self.com_cota(documento, cota, true).is_ok()
+        self.redesenhar_cota_avisando(documento, cota).feito
+    }
+
+    fn redesenhar_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        resultado_do_gancho(self.com_cota(documento, cota, true))
     }
 
     fn gerar_bloco_cota(&self, documento: &mut Documento2D, cota: Id<Entidade2D>) -> bool {
-        self.com_cota(documento, cota, false).is_ok()
+        self.gerar_bloco_cota_avisando(documento, cota).feito
+    }
+
+    fn gerar_bloco_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        resultado_do_gancho(self.com_cota(documento, cota, false))
     }
 
     fn garantir_bloco_de_seta(&self, documento: &mut Documento2D, nome: &str) -> bool {

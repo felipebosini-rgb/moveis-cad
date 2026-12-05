@@ -210,13 +210,162 @@ fn redesenho_de_cota_com_numero_nao_finito_e_recusado() {
     );
     assert_eq!(d.bloco(&c.nome_bloco).cloned(), bloco_antes);
     assert_eq!(d.blocos.len(), 1, "nenhum bloco novo");
-    // Pelo documento: cota com NaN guardada e marcada como desatualizada: `atualizar_cotas` não
-    // refaz (e não pára), e o documento grava (a cota sai sem o desenho novo, com aviso).
+    // Pelo documento: cota com NaN guardada (pela API de dados, sem passar por `mudar_ponto`, que
+    // recusa) e marcada como desatualizada: `atualizar_cotas` não refaz e não pára. Já o documento
+    // **não grava**: qualquer entidade com número que não é finito impede a gravação em DXF (a
+    // política é anterior ao PR 32, e a revisão da segunda passada, achado N7, pediu que o
+    // comentário dissesse isto e que `mudar_ponto` não deixasse o NaN entrar).
     let mut c = cota_de(&d, n.id);
     c.ponto14.x = f64::NAN;
+    c.desatualizada = true;
     guardar_cota(&mut d, n.id, c);
     let r = atualizar_cotas(&mut d);
     assert_eq!(r.refeitas, 0);
+    let erro = gravar_dxf_com_cotas(&d).expect_err("não grava com NaN");
+    assert!(erro.to_string().contains("NaN"), "{erro}");
+}
+
+// Segunda revisão do PR 32, achado N7 (sonda t11): `mudar_ponto` aceitava NaN e infinito, a cota
+// ficava com um ponto que nenhum desenho aguenta e o documento inteiro deixava de gravar. Agora o
+// ponto não finito é recusado (`false`) e nada muda, nem a marca de desatualizada.
+#[test]
+fn mudar_ponto_recusa_numero_nao_finito() {
+    use cad2d::documento::{CotaExt, Vetor3D};
+    let mut d = Documento2D::novo();
+    let n = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 10.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota");
+    let original = cota_de(&d, n.id);
+    for grupo in [10, 11, 13, 14, 15, 16] {
+        for ruim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for p in [
+                Vetor3D::novo(ruim, 1.0, 0.0),
+                Vetor3D::novo(1.0, ruim, 0.0),
+                Vetor3D::novo(1.0, 1.0, ruim),
+            ] {
+                let mut c = original.clone();
+                assert!(!c.mudar_ponto(grupo, p), "grupo {grupo} {p:?}");
+                assert_eq!(c, original, "grupo {grupo}: nada muda");
+                assert!(!c.desatualizada);
+            }
+        }
+        // O ponto bom continua valendo e marca o bloco.
+        let mut c = original.clone();
+        assert!(c.mudar_ponto(grupo, Vetor3D::novo(7.0, 8.0, 0.0)));
+        assert!(c.desatualizada, "grupo {grupo}");
+    }
+    // Pelo documento: a mudança recusada não deixa a cota para refazer, e o documento grava.
+    let mut c = original.clone();
+    assert!(!c.mudar_ponto(14, Vetor3D::novo(f64::NAN, 0.0, 0.0)));
+    guardar_cota(&mut d, n.id, c);
+    let r = atualizar_cotas(&mut d);
+    assert_eq!((r.refeitas, r.avisos.len()), (0, 0));
+    assert!(
+        gravar_dxf_com_cotas(&d).is_ok(),
+        "o documento continua gravando"
+    );
+}
+
+// Segunda revisão do PR 32, achado N7 (sonda t12): o desenho recusado por número que sai não
+// finito deixava para trás a camada `Defpoints` (e os blocos de seta que criou). Agora o
+// documento fica como estava.
+#[test]
+fn desenho_recusado_nao_deixa_camada_nem_bloco_para_tras() {
+    let mut d = Documento2D::novo();
+    let n = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 10.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota");
+    let boa = cota_de(&d, n.id);
+    // DIMSCALE e DIMASZ enormes: o desenho sairia com infinito. Setas nomeadas pedem blocos.
+    let mut ruim = boa.clone();
+    ruim.ajustar(40, "1e308");
+    ruim.ajustar(41, "1e308");
+    ruim.ajustar(5, "_ArchTick");
+    ruim.ajustar(6, "_ArchTick");
+    ruim.ajustar(342, "_ArchTick");
+    ruim.nome_bloco.clear();
+    // Documento sem a camada nem os blocos: a falha não pode deixar nenhum dos dois.
+    let mut limpo = Documento2D::novo();
+    let (camadas, blocos) = (limpo.camadas.clone(), limpo.blocos.clone());
+    let mut c = ruim.clone();
+    assert_eq!(
+        gerar_bloco_cota(&mut limpo, &mut c).err(),
+        Some(ErroCota::NumeroInvalido)
+    );
+    assert_eq!(limpo.camadas, camadas, "sem camada Defpoints sobrando");
+    assert_eq!(limpo.blocos, blocos, "sem bloco sobrando");
+    assert_eq!(c, ruim, "a cota não muda");
+    // O redesenho no mesmo bloco: tira a camada Defpoints do documento da cota e recusa.
+    let mut d2 = d.clone();
+    d2.camadas.retain(|l| l.nome != "Defpoints");
+    let (camadas, blocos) = (d2.camadas.clone(), d2.blocos.clone());
+    let mut c = ruim.clone();
+    c.nome_bloco = boa.nome_bloco.clone();
+    assert_eq!(
+        redesenhar_bloco_cota(&mut d2, &mut c).err(),
+        Some(ErroCota::NumeroInvalido)
+    );
+    assert_eq!(d2.camadas, camadas, "sem camada Defpoints sobrando");
+    assert_eq!(d2.blocos, blocos, "o bloco da cota fica como estava");
+    // Uma cota boa continua desenhando (e criando a camada) depois disso.
+    let mut c = boa.clone();
+    assert!(redesenhar_bloco_cota(&mut d2, &mut c).is_ok());
+    assert!(d2.camada("Defpoints").is_some());
+}
+
+// Segunda revisão do PR 32, achado N6 (sonda t13): o aviso "ganhou o bloco próprio" (cota que
+// dividia o `*D` com outra) se perdia no gancho (`redesenhar_cota` devolvia só `bool`) e não
+// chegava a `atualizar_cotas`, à gravação nem à exibição.
+#[test]
+fn aviso_do_bloco_dividido_chega_por_atualizar_gravar_e_exibir() {
+    use cad2d::documento::{CotaExt, Id, Vetor3D, cota_por_id_mut};
+    use cad2d::exibicao::{Exibicao, OpcoesExibicao};
+    let mut d = Documento2D::novo();
+    let n = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 10.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota");
+    // Uma segunda cota usa o mesmo bloco `*D`.
+    let mut copia = d.modelo.last().expect("a cota").clone();
+    copia.id = Id::novo();
+    d.modelo.push(copia);
+    assert!(
+        cota_por_id_mut(&mut d, n.id)
+            .expect("cota")
+            .mudar_ponto(14, Vetor3D::novo(300.0, 0.0, 0.0))
+    );
+    let blocos = d.blocos.len();
+    let tem = |avisos: &[String]| avisos.iter().any(|a| a.contains("ganhou o bloco próprio"));
+
+    let mut a = d.clone();
+    let r = atualizar_cotas(&mut a);
+    assert_eq!(r.refeitas, 1);
+    assert!(tem(&r.avisos), "atualizar_cotas: {:?}", r.avisos);
+    assert_eq!(a.blocos.len(), blocos + 1, "a cota ganhou o bloco próprio");
+
+    let g = gravar_dxf_com_cotas(&d).expect("grava");
+    assert!(tem(&g.avisos), "gravar: {:?}", g.avisos);
+
+    let mut e = d.clone();
+    let x = Exibicao::montar_com_cotas(&mut e, &OpcoesExibicao::default());
+    assert!(tem(&x.avisos), "exibição: {:?}", x.avisos);
 }
 
 // Revisão do PR 32, achado M1 (sonda s05): DIMRND 1e-310 (subnormal) fazia `v / passo` estourar e

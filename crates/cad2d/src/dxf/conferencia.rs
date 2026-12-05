@@ -505,7 +505,17 @@ impl Conferencia<'_> {
                         d.estilos_cota.insert(0, EstiloCota::novo("Standard"));
                     }
                 }
-                if d.bloco(&bloco).is_none() && !self.ganchos.gerar_bloco_cota(d, id) {
+                let gerado = if d.bloco(&bloco).is_none() {
+                    Some(self.ganchos.gerar_bloco_cota_avisando(d, id))
+                } else {
+                    None
+                };
+                if let Some(g) = &gerado {
+                    for a in &g.avisos {
+                        self.avisos.avisar(a.clone());
+                    }
+                }
+                if gerado.is_some_and(|g| !g.feito) {
                     self.avisos.avisar(format!(
                         "Cota sem o bloco do desenho {onde} não gravada (só a linear e a alinhada \
                          são redesenhadas pelo programa)."

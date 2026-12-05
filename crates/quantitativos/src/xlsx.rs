@@ -128,10 +128,16 @@ impl fmt::Display for ErroXlsx {
 
 impl std::error::Error for ErroXlsx {}
 
-/// Confere o nome de uma aba: de 1 a 31 caracteres, sem `[ ] : * ? / \` e sem `'` nas pontas.
+/// Confere o nome de uma aba: de 1 a 31 caracteres, sem `[ ] : * ? / \`, sem `'` nas pontas,
+/// sem caractere de controle (nem outro que o XML 1.0 não admite e o `escapar_xml` tiraria),
+/// não vazio depois do `trim` e diferente de `History` (reservado pelo Excel; sem diferenciar
+/// maiúsculas).
 pub fn nome_de_aba_valido(nome: &str) -> bool {
     let tamanho = nome.chars().count();
     (1..=TAMANHO_MAXIMO_DO_NOME_DA_ABA).contains(&tamanho)
+        && !nome.trim().is_empty()
+        && !nome.trim().eq_ignore_ascii_case("history")
+        && !nome.chars().any(|c| c.is_control() || !permitido_no_xml(c))
         && !nome.contains(['[', ']', ':', '*', '?', '/', '\\'])
         && !nome.starts_with('\'')
         && !nome.ends_with('\'')
@@ -546,6 +552,16 @@ mod testes {
             "a\\b",
             "'a",
             "a'",
+            // Controle, vazio após o trim e o nome reservado "History".
+            "\u{1}",
+            "Áreas\u{7}",
+            "a\tb",
+            "a\u{FFFE}",
+            "   ",
+            "History",
+            "history",
+            "HISTORY",
+            " History ",
         ] {
             assert!(!nome_de_aba_valido(ruim), "{ruim}");
         }

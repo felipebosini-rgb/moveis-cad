@@ -1059,7 +1059,7 @@ impl PerfilQuantitativos {
                 erros.push(erro(
                     &caminho,
                     format!(
-                        "nome de aba inválido: {nome:?} (de 1 a 31 caracteres, sem [ ] : * ? / \\ e sem ' nas pontas)"
+                        "nome de aba inválido: {nome:?} (de 1 a 31 caracteres, sem [ ] : * ? / \\, sem ' nas pontas, sem caractere de controle, não vazio e diferente de History)"
                     ),
                 ));
             }
@@ -1620,6 +1620,28 @@ mod testes {
         let mut p = exato();
         p.planilha.aba_vazia = p.planilha.aba_areas.clone();
         assert_eq!(p.validar(), vec![]);
+    }
+
+    #[test]
+    fn recusa_aba_com_controle_vazia_apos_trim_ou_history() {
+        let mut p = exato();
+        p.planilha.aba_areas = "\u{1}".to_owned();
+        p.planilha.aba_reforma = "History".to_owned();
+        p.planilha.aba_paredes = "Áreas\u{7}".to_owned();
+        p.planilha.aba_esquadrias = "   ".to_owned();
+        let erros = p.validar();
+        let campos = campos_do_erro(&erros);
+        for campo in [
+            "planilha.aba_areas",
+            "planilha.aba_reforma",
+            "planilha.aba_paredes",
+            "planilha.aba_esquadrias",
+        ] {
+            assert!(campos.contains(&campo), "{campo}: {erros:?}");
+        }
+        let mut p = exato();
+        p.planilha.aba_reforma = "hIsToRy".to_owned();
+        assert_eq!(campos_do_erro(&p.validar()), vec!["planilha.aba_reforma"]);
     }
 
     #[test]

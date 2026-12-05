@@ -1744,6 +1744,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     ordem: 0,
                     nivel: None,
                     etiquetas: vec![],
+                    codigo: 0,
                 });
                 let movel = tx.inserir(Movel {
                     ambiente,
@@ -1754,6 +1755,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     encostado_em: None,
                     etiquetas: vec![],
                     numero: 0,
+                    proximo_numero_peca: 0,
                 });
                 tx.inserir(Chapa {
                     movel,
@@ -1769,6 +1771,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     usinagens: vec![],
                     posicao: Transformacao::identidade(),
                     etiquetas: vec![],
+                    numero: 0,
                 });
                 Ok(())
             })

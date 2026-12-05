@@ -621,6 +621,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
                 },
                 cor,
                 textura: None,
+                aparencia: None,
             },
         ));
     }
@@ -670,6 +671,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
                 },
                 cor,
                 textura: None,
+                aparencia: None,
             },
         ));
     }
@@ -1126,7 +1128,7 @@ pub fn modelo_em_branco() -> Vec<u8> {
 
 /// O catálogo atual como planilha (para editar e importar de novo). O segundo valor lista o
 /// que a planilha **não** consegue carregar (tabelas de regra diferentes do valor inicial,
-/// textura por arquivo): importar essa planilha devolveria o valor inicial.
+/// textura por arquivo, aparência do render): importar essa planilha devolveria o valor inicial.
 pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
     let mut avisos = Vec::new();
     let mut chapas = vec![cabecalho(COLUNAS_CHAPAS)];
@@ -1135,6 +1137,13 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
         if m.textura.is_some() {
             avisos.push(format!(
                 "O material {:?} tem textura por arquivo, que a planilha não carrega",
+                m.codigo
+            ));
+        }
+        if m.aparencia.is_some() {
+            avisos.push(format!(
+                "O material {:?} tem aparência do render (padrão, rugosidade, metal), que a \
+                 planilha não carrega",
                 m.codigo
             ));
         }

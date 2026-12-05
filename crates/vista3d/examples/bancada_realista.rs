@@ -731,6 +731,13 @@ fn exportar_bancada(
     if args.passes {
         pedido = pedido.com_passes();
     }
+    if cenario.nome != "espelho" {
+        // A ordem dos grupos do protótipo (cinza = índice · 20): a cozinha de teste.
+        pedido.ordem_dos_grupos = vista3d::exemplos::GRUPOS_DO_PROTOTIPO
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
     let exportar = |r: &mut Renderizador, gravar: bool| -> Result<(f64, f64, usize), String> {
         let t = Instant::now();
         let img = r

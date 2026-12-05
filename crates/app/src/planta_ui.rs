@@ -6,12 +6,16 @@
 //! - [`EstadoDaPlanta`]: o renderizador 2D (criado quando o Slint entrega o dispositivo wgpu), o
 //!   conversor do `Quadro` em primitivas, a escolha da vista inicial por projeto e o relógio do
 //!   duplo clique do botão do meio.
-//! - Os **rótulos** da barra de baixo: a escala (`1:19`) e as coordenadas do cursor.
+//! - Os **rótulos** da tela ([`Rotulos`]): a escala (`1:19`), as coordenadas do cursor, o pedido e as
+//!   últimas mensagens da linha de comando, as opções do pedido, os modos, o estado dos botões e os
+//!   campos da entrada dinâmica; [`espelhar`] escreve na janela só o que mudou.
 //! - A **entrada**: o ponteiro e a roda chegam em pixels físicos e vão para a [`Sessao`]
 //!   (`Sessao::planta_com`): botão do meio desloca, roda dá zoom no cursor, duplo clique do meio
-//!   enquadra tudo (o esquema de mouse da configuração decide). O clique de desenho e a linha de
-//!   comando na tela ficam para a 5D-2; os quatro eventos (movido, apertado, solto, roda) já
-//!   passam pela sessão.
+//!   enquadra tudo (o esquema de mouse da configuração decide), o clique esquerdo marca o ponto
+//!   capturado do comando ativo e o direito é Enter (5D-2). O teclado chega já roteado
+//!   ([`crate::teclado`]): [`EstadoDaPlanta::destino`], [`EstadoDaPlanta::linha_enter`] e
+//!   [`EstadoDaPlanta::tecla`]; os botões, por [`EstadoDaPlanta::acionar`] (o mesmo caminho da linha
+//!   de comando).
 //! - O **seletor** de vista (planta, elevação N/S/L/O, corte, detalhe do móvel, desenho livre).
 //!
 //! Tudo o que decide (sem janela e sem GPU) é função das estruturas daqui e do `editor`, e tem

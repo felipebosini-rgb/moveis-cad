@@ -8,6 +8,11 @@
 //! A aba **Planta** (etapa 5D-1) segue o mesmo desenho: o `Renderizador2D` do `vista3d` pinta o
 //! `Quadro` do `editor::planta` numa textura do tamanho da área, e `planta_ui` guarda o estado da
 //! aba (renderizador, conversor, relógio do duplo clique) e traduz o ponteiro, a roda e o seletor.
+//! Na etapa 5D-2 a aba ganhou a **linha de comando** (mensagens, pedido, campo de texto, opções), o
+//! teclado (`teclado.rs`: para onde cada tecla vai, com as regras de foco), os botões da paleta e
+//! da faixa PLANTA 2D (`planta_botoes.rs`) e a barra de modos (ORTO, POLAR, CAPTURA, GRADE, SALTO,
+//! DIN). Os eventos da janela passam por `tratar_tecla` e pelos `on_planta_*`, e tudo o que muda
+//! o projeto vai para o arquivo por `depois_da_planta`.
 
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]

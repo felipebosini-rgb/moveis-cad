@@ -2569,6 +2569,97 @@ Do renderizador sem janela: `planta.png`, `planta-retorno-visual.png`, `planta-c
 3. **Escala "1:49"** é a de impressão a 96 dpi para o zoom de agora; se ele preferir só zoom em %,
    troca-se o rótulo.
 
+## Etapa 5D-2: a aba Planta usável com teclado e mouse
+
+A aba **Planta** agora se **usa**: linha de comando na tela, teclado roteado, clique ligado ao comando
+ativo, botões e menus pelo mesmo caminho da linha, barra de modos e uma planta simples feita de ponta a
+ponta (e testada sem janela). **Sem dependência nova.** Quatro commits locais, sem push e sem PR:
+
+| Commit | O quê |
+|---|---|
+| `cf906fd` | `editor::planta`: `OpcaoDoPedido`, `opcoes_do_pedido`, `pedindo_texto`, `tem_ponto_base`, `sincronizar` |
+| `2ca9306` | `app`: linha de comando, `teclado.rs`, clique ligado ao comando, `planta_botoes.rs`, barra de modos, testes (`planta_interacao`, `planta_simples`) |
+| `0da1f6a` | `app`: teste com GPU da planta simples e do comando em andamento (capturas `5d2-`) |
+| (este) | docs: esta seção, `docs/cad2d-comandos.md`, cabeçalhos do `main.rs` e do `planta_ui.rs` |
+
+### Decisões técnicas
+
+1. **Quem recebe a tecla é uma função pura** (`app/src/teclado.rs::rotear`, com 8 testes): o Slint só
+   entrega texto e modificadores, e a decisão sai de (foco, texto, Ctrl/Shift/Alt, estado do campo).
+   Destinos: `Arquivo`, `Planta` (a sessão), `EnviarLinha`, `CampoDeTexto`, `Vista3d`.
+2. **Regras de foco.** Clicar na planta ou trocar para a aba Planta leva o foco à linha de comando;
+   clicar na vista 3D ou trocar para a aba 3D leva o foco à vista 3D; na área dividida vale o último
+   clique. Com o foco na planta, **letras, números e edição do texto** (Backspace, setas laterais, Home,
+   End, colar) vão para a linha; **F3, F7, F8, F9, F10, F11, F12, Ctrl+Z, Ctrl+Y (e Ctrl+Shift+Z),
+   Ctrl+A, Ctrl+W, Delete, Esc, Tab, setas para cima e para baixo, Enter e Espaço** vão para a
+   sessão. Os atalhos do arquivo (Ctrl+N, O, S, Shift+S) valem nas duas vistas. Com o foco na vista 3D
+   **nada mudou** (O, H, Z, E..., Esc, Ctrl+Z e Ctrl+Y de antes), verificado no programa de verdade.
+3. **Enter e Espaço** mandam a linha; com a linha vazia **repetem o último comando**; o Espaço é parte
+   do texto quando o pedido é um texto livre (`pedindo_texto`). **Botão direito = Enter.**
+4. **Um caminho só para comandar.** Botão, menu, apelido digitado e clique chegam à mesma
+   `EstadoDaPlanta::acionar` (e `Sessao::planta_com`); por isso "um comando = um passo de desfazer" e as
+   mensagens da linha são as mesmas por qualquer caminho. Os 39 `Ferramenta2D`: 14 têm botão desenhado na
+   paleta (`IDS_DESENHADOS`), 21 estão na faixa **PLANTA 2D** (`extras()`) e os demais nos menus.
+   Habilitar e desabilitar vem da seleção (`estado_dos_desenhados`, `estado_dos_extras`).
+5. **Modos** (ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN) na barra de baixo e nas teclas F3 a F12; o
+   estado é o do `Planta`, a tela só espelha (`espelhar` escreve na janela só o que mudou).
+6. **Retorno visual** (marcador da captura, elástico, prévia, alças) vem do `Quadro` e é desenhado pelo
+   renderizador 2D da 5D-1; o cursor da planta é a mira. Campos da entrada dinâmica (F12) aparecem
+   perto do cursor.
+7. **Desfazer e refazer da barra de cima** valem para a planta quando ela é a aba ativa; o histórico é
+   o da sessão. O que muda o projeto vai ao arquivo por `depois_da_planta` (o mesmo caminho do 3D:
+   registros e autosave).
+8. **A planta simples é um teste sem janela** (`planta_simples.rs`, com a `Mesa` de `planta_teste.rs`
+   que conduz a `Sessao` pelos mesmos eventos da janela): projeto vazio com um ambiente, quatro paredes
+   digitadas com PAR (`@3000,0`...), porta e janela com ABR, uma cota, desfazer e refazer, salvar e
+   reabrir o `.axarq`, e a vista gerada com as camadas `AX-PAREDE`, `AX-HACHURA`, `AX-ABERTURA`,
+   `AX-COTA`. Os esquemas **AutoCAD** e **SketchUp** de mouse (roda e botão do meio) têm teste próprio.
+
+### Testes e números
+
+- `cargo fmt --all -- --check`: limpo.
+- `cargo clippy -p vista3d -p editor -p app -p cad2d --all-targets -- -D warnings`: limpo.
+- `cargo test -p vista3d -p editor -p app -p cad2d -p modelo` (com `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json
+  AXIORDOS_EXIGIR_GPU=1`): **2008 passaram, 0 falharam, 22 ignorados** (os ignorados são as medidas de
+  tempo e de capacidade, de propósito). O `app` tem 193 testes; os da 5D-2 são 8 (`teclado`), 4
+  (`planta_botoes`), 21 (`planta_interacao`) e 6 (`planta_simples`, um com GPU de software).
+- `cargo check -p cad2d -p editor --target wasm32-unknown-unknown`: passa.
+
+### Capturas (`/mnt/project-files/cad2d-etapa5/telas/`, prefixo `5d2-`)
+
+Do teste com GPU (lavapipe, sem janela): `5d2-planta-simples.png` (a planta feita: quatro paredes,
+porta, janela e cota) e `5d2-comando-em-andamento.png` (um comando em andamento, com o pedido na
+linha de comando, o elástico e o marcador da captura). **Do programa de verdade (Xvfb + lavapipe + xdotool, teclas e
+cliques reais)**: `5d2-app-comando-em-andamento.png`, `5d2-app-planta-feita-no-app.png`,
+`5d2-app-selecao-e-faixa-de-botoes.png` (seleção e botões habilitados) e
+`5d2-app-modos-e-desfazer.png` (modos ligados e desfazer). A fonte do Xvfb é a do sistema e a GPU é
+de software: a aparência é a do programa, não a medida de velocidade.
+
+### O que ficou de fora
+
+- **Digitar nos campos da entrada dinâmica** (F12): eles aparecem perto do cursor, mas só mostram.
+  A medida e o ângulo continuam sendo digitados na linha de comando.
+- **Menu do botão direito sem comando** (o botão direito só faz Enter).
+- **Comando `DIST`** (medir distância); `PEDIT` continua "não feito".
+- **Criar um ambiente pela tela**: a planta pede um ambiente já existente no projeto.
+- **Tab** não faz nada (no AutoCAD alterna campos da entrada dinâmica).
+- **Rastro do F11** (OTRACK) só liga o modo; o desenho do rastro não foi feito.
+- A cota desenhada à mão usa o estilo **Standard**, não o `AX-COTA` das vistas geradas.
+- As **dicas** (tooltips) da paleta da esquerda ainda mostram as letras antigas do 3D.
+- Medida em GPU de verdade e em tela de alta resolução (só houve lavapipe).
+
+### [CONFERIR] com o Felipe
+
+1. **Ctrl+W**: na planta passa pelo ciclo de seleção (como no AutoCAD) e na vista 3D fecha o projeto.
+   Ele prefere que feche o projeto nas duas, ou que o atalho do projeto mude?
+2. **Entrada dinâmica**: quer digitar nas caixinhas perto do cursor (como no AutoCAD) ou a linha de
+   comando embaixo basta?
+3. **Estilo da cota** desenhada à mão: Standard (como está) ou o `AX-COTA` das vistas?
+4. **Ambiente**: criar pela tela (qual botão?) ou continua vindo do projeto?
+5. **Menu do botão direito** (Enter, repetir, últimos comandos) e **DIST**: entram na próxima fatia?
+6. Esquema de mouse: o escolhido na primeira abertura vale para a Planta e para o 3D. Confere com o
+   jeito de trabalhar dele?
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

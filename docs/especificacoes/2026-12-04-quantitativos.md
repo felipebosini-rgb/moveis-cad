@@ -150,15 +150,27 @@ Linhas fixas `serviço | unidade | quantidade`, todas presentes mesmo com zero, 
 | --- | --- |
 | Demolição de alvenaria (paredes `demolir`) | m², m³, m |
 | Construção de alvenaria (paredes `construir`) | m², m³, m |
-| Abertura de vão em parede existente (abertura `construir` em parede `existente`) | m², un |
-| Fechamento de vão (abertura `demolir` em parede `existente`) | m², un |
+| Abertura de vão em parede existente (vão final que não existe hoje) | m², un |
+| Fechamento de vão em parede existente (vão de hoje que deixa de existir) | m², un |
 | Retirada de esquadrias (aberturas `demolir`), por tipo | un |
 | Instalação de esquadrias (aberturas `construir`), por tipo | un |
 | Remoção de piso / Piso novo (pisos `demolir` / `construir`) | m² |
 | Remoção de forro / Forro novo (forros `demolir` / `construir`) | m² |
 
 m² de alvenaria = área líquida da linha da parede (pelo critério do perfil); m³ e m como no quadro de paredes.
-Vãos abertos/fechados: área do vão inteira (cortada à parede), sem critério de desconto.
+Vãos abertos e fechados, **por parede `existente`**, no plano da parede (`s` ao longo do eixo, `z` na vertical,
+cada vão cortado à parede: `[s0, s1] x [max(peitoril, 0), min(peitoril + altura, altura da parede)]`):
+
+- `A` = união dos vãos de hoje (aberturas `existente` e `demolir`); `N` = união dos vãos finais (aberturas
+  `existente` e `construir`);
+- "Abertura de vão" (m²) = área de `N - A`; "Fechamento de vão" (m²) = área de `A - N`. Sem critério de desconto;
+- "un" de abertura = aberturas `construir` cuja área fora de `A` passa de 1e-6 m²; "un" de fechamento = aberturas
+  `demolir` cuja área fora de `N` passa de 1e-6 m²;
+- união e diferença de retângulos alinhados aos eixos por compressão de coordenadas.
+
+Assim, trocar a esquadria no mesmo vão (abertura `demolir` mais abertura `construir` no mesmo lugar) dá 0 e 0;
+alargar uma porta de 0,80 para 0,90 m (altura 2,10) abre 0,21 m² e não fecha nada; fechar uma porta dá 1,68 m²
+de fechamento; porta nova dá 1,68 m² de abertura. A troca de esquadria aparece só em "Retirada" e "Instalação".
 
 ### Avisos
 

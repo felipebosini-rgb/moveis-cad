@@ -742,18 +742,51 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         linha(servico.to_owned(), Unidade::M3, m3);
         linha(servico.to_owned(), Unidade::M, m);
     }
-    for (servico, fase) in [
-        ("Abertura de vão em parede existente", Fase::Construir),
-        ("Fechamento de vão em parede existente", Fase::Demolir),
-    ] {
-        let (mut m2, mut un) = (0.0, 0.0);
-        for i in &aberturas {
-            if i.abertura.fase == fase && i.parede.fase == Fase::Existente {
-                m2 += area_do_vao_na_parede(i.comprimento_parede, i.parede.altura, i.abertura)
-                    / MM2_POR_M2;
-                un += 1.0;
+    // Vãos de paredes existentes: no plano da parede, A = vãos de hoje (existente + demolir) e
+    // N = vãos finais (existente + construir). Abre-se N - A e fecha-se A - N; trocar a
+    // esquadria no mesmo vão não mexe na alvenaria.
+    let (mut abre_m2, mut abre_un, mut fecha_m2, mut fecha_un) = (0.0, 0.0, 0.0, 0.0);
+    for (pid, p) in &paredes {
+        if p.fase != Fase::Existente {
+            continue;
+        }
+        let comprimento = EixoDeParede::de(p).comprimento();
+        let da_parede: Vec<&Abertura> = por_parede
+            .get(pid)
+            .into_iter()
+            .flatten()
+            .map(|k| aberturas[*k].abertura)
+            .collect();
+        let retangulos = |manter: fn(Fase) -> bool| -> Vec<Retangulo> {
+            da_parede
+                .iter()
+                .filter(|a| manter(a.fase))
+                .filter_map(|a| retangulo_do_vao(comprimento, p.altura, a))
+                .collect()
+        };
+        let atuais = retangulos(|f| f != Fase::Construir);
+        let finais = retangulos(|f| f != Fase::Demolir);
+        abre_m2 += area_da_diferenca(&finais, &atuais) / MM2_POR_M2;
+        fecha_m2 += area_da_diferenca(&atuais, &finais) / MM2_POR_M2;
+        for a in &da_parede {
+            let Some(r) = retangulo_do_vao(comprimento, p.altura, a) else {
+                continue;
+            };
+            match a.fase {
+                Fase::Construir if area_da_diferenca(&[r], &atuais) > AREA_MINIMA_DE_VAO_MM2 => {
+                    abre_un += 1.0;
+                }
+                Fase::Demolir if area_da_diferenca(&[r], &finais) > AREA_MINIMA_DE_VAO_MM2 => {
+                    fecha_un += 1.0;
+                }
+                _ => {}
             }
         }
+    }
+    for (servico, m2, un) in [
+        ("Abertura de vão em parede existente", abre_m2, abre_un),
+        ("Fechamento de vão em parede existente", fecha_m2, fecha_un),
+    ] {
         linha(servico.to_owned(), Unidade::M2, m2);
         linha(servico.to_owned(), Unidade::Un, un);
     }
@@ -817,6 +850,56 @@ fn area_do_vao_na_parede(comprimento: f64, altura_parede: f64, abertura: &Abertu
         return 0.0;
     };
     (s1 - s0) * parte_vertical(abertura.peitoril, abertura.altura, altura_parede)
+}
+
+/// Retângulo `(s0, s1, z0, z1)` de um vão no plano da parede (s ao longo do eixo, z na
+/// vertical), em mm.
+type Retangulo = (f64, f64, f64, f64);
+
+/// Área mínima (mm², 1e-6 m²) fora do outro estado para uma abertura contar como "un" de
+/// abertura ou de fechamento de vão.
+const AREA_MINIMA_DE_VAO_MM2: f64 = 1.0;
+
+/// O vão de `abertura` no plano da parede, cortado ao comprimento e à altura da parede;
+/// `None` se não sobra área.
+fn retangulo_do_vao(
+    comprimento: f64,
+    altura_parede: f64,
+    abertura: &Abertura,
+) -> Option<Retangulo> {
+    let (s0, s1) = trecho_da_abertura(comprimento, abertura.posicao, abertura.largura)?;
+    let z0 = abertura.peitoril.max(0.0);
+    let z1 = (abertura.peitoril + abertura.altura).min(altura_parede);
+    (z1 > z0).then_some((s0, s1, z0, z1))
+}
+
+/// Área (mm²) de `a` menos `b`, uniões de retângulos alinhados aos eixos, por compressão de
+/// coordenadas: a grade das coordenadas de todos os retângulos tem células inteiramente
+/// dentro ou fora de cada um.
+fn area_da_diferenca(a: &[Retangulo], b: &[Retangulo]) -> f64 {
+    let coordenadas = |f: fn(&Retangulo) -> [f64; 2]| -> Vec<f64> {
+        let mut v: Vec<f64> = a.iter().chain(b).flat_map(f).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v
+    };
+    let ss = coordenadas(|r| [r.0, r.1]);
+    let zs = coordenadas(|r| [r.2, r.3]);
+    let dentro = |rs: &[Retangulo], s: f64, z: f64| {
+        rs.iter()
+            .any(|r| s >= r.0 && s <= r.1 && z >= r.2 && z <= r.3)
+    };
+    let mut area = 0.0;
+    for js in ss.windows(2) {
+        let sm = (js[0] + js[1]) / 2.0;
+        for jz in zs.windows(2) {
+            let zm = (jz[0] + jz[1]) / 2.0;
+            if dentro(a, sm, zm) && !dentro(b, sm, zm) {
+                area += (js[1] - js[0]) * (jz[1] - jz[0]);
+            }
+        }
+    }
+    area
 }
 
 #[cfg(test)]
@@ -1523,6 +1606,144 @@ mod testes {
         assert_aprox(r("Piso novo", Unidade::M2), 4.0);
         assert_aprox(r("Remoção de forro", Unidade::M2), 12.0);
         assert_aprox(r("Forro novo", Unidade::M2), 12.0);
+    }
+
+    /// Sala com a porta existente da parede sul (1,00 m do início, 0,80 x 2,10) e mais as
+    /// aberturas dadas na mesma parede; devolve `(m² aberto, un abertas, m² fechado, un
+    /// fechadas)` da reforma.
+    fn vaos_da_reforma(alterar: impl FnOnce(&mut Sala)) -> (f64, f64, f64, f64) {
+        let mut s = sala_simples(Contorno::NoEixo);
+        alterar(&mut s);
+        let q = calcular(&s.projeto, &perfil_exato());
+        let abre = "Abertura de vão em parede existente";
+        let fecha = "Fechamento de vão em parede existente";
+        (
+            reforma_de(&q, abre, Unidade::M2),
+            reforma_de(&q, abre, Unidade::Un),
+            reforma_de(&q, fecha, Unidade::M2),
+            reforma_de(&q, fecha, Unidade::Un),
+        )
+    }
+
+    fn demolir_porta(s: &mut Sala) {
+        let porta = s.porta;
+        s.projeto
+            .transacao("demolir porta", |tx| {
+                tx.alterar(porta, |a: &mut Abertura| a.fase = Fase::Demolir)
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn troca_de_porta_no_mesmo_vao_nao_abre_nem_fecha_vao() {
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(|s| {
+            demolir_porta(s);
+            let sul = s.paredes[0];
+            s.inserir(abertura(
+                sul,
+                TipoAbertura::Porta,
+                1000.0,
+                800.0,
+                2100.0,
+                0.0,
+                Fase::Construir,
+            ));
+        });
+        assert_eq!((m2_abre, un_abre, m2_fecha, un_fecha), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn alargar_porta_de_80_para_90_abre_so_a_diferenca() {
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(|s| {
+            demolir_porta(s);
+            let sul = s.paredes[0];
+            s.inserir(abertura(
+                sul,
+                TipoAbertura::Porta,
+                1000.0,
+                900.0,
+                2100.0,
+                0.0,
+                Fase::Construir,
+            ));
+        });
+        assert_aprox(m2_abre, 0.21);
+        assert_aprox(un_abre, 1.0);
+        assert_aprox(m2_fecha, 0.0);
+        assert_aprox(un_fecha, 0.0);
+    }
+
+    #[test]
+    fn estreitar_porta_fecha_so_a_diferenca() {
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(|s| {
+            demolir_porta(s);
+            let sul = s.paredes[0];
+            s.inserir(abertura(
+                sul,
+                TipoAbertura::Porta,
+                1000.0,
+                700.0,
+                2100.0,
+                0.0,
+                Fase::Construir,
+            ));
+        });
+        assert_eq!((m2_abre, un_abre), (0.0, 0.0));
+        assert_aprox(m2_fecha, 0.8 * 2.1 - 0.7 * 2.1);
+        assert_aprox(un_fecha, 1.0);
+    }
+
+    #[test]
+    fn fechar_porta_so_fecha() {
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(demolir_porta);
+        assert_eq!((m2_abre, un_abre), (0.0, 0.0));
+        assert_aprox(m2_fecha, 1.68);
+        assert_aprox(un_fecha, 1.0);
+    }
+
+    #[test]
+    fn porta_nova_so_abre() {
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(|s| {
+            let sul = s.paredes[0];
+            s.inserir(abertura(
+                sul,
+                TipoAbertura::Porta,
+                2200.0,
+                800.0,
+                2100.0,
+                0.0,
+                Fase::Construir,
+            ));
+        });
+        assert_aprox(m2_abre, 1.68);
+        assert_aprox(un_abre, 1.0);
+        assert_eq!((m2_fecha, un_fecha), (0.0, 0.0));
+    }
+
+    #[test]
+    fn vao_que_muda_de_altura_e_de_lugar_so_conta_o_que_sai_da_area_antiga() {
+        // Janela 1,20 x 1,00 (peitoril 1,10) trocada por outra de mesma largura, peitoril
+        // 0,90 e altura 1,00 (de 0,90 a 1,90): o retângulo novo sobrepõe 0,80 de altura.
+        let (m2_abre, un_abre, m2_fecha, un_fecha) = vaos_da_reforma(|s| {
+            let (janela, leste) = (s.janela, s.paredes[1]);
+            s.projeto
+                .transacao("demolir janela", |tx| {
+                    tx.alterar(janela, |a: &mut Abertura| a.fase = Fase::Demolir)
+                })
+                .unwrap();
+            s.inserir(abertura(
+                leste,
+                TipoAbertura::Janela,
+                900.0,
+                1200.0,
+                1000.0,
+                900.0,
+                Fase::Construir,
+            ));
+        });
+        assert_aprox(m2_abre, 1.2 * 0.2);
+        assert_aprox(m2_fecha, 1.2 * 0.2);
+        assert_eq!((un_abre, un_fecha), (1.0, 1.0));
     }
 
     #[test]

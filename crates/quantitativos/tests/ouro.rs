@@ -129,7 +129,7 @@ fn os_dois_perfis_medem_diferente_a_mesma_obra() {
 }
 
 #[test]
-fn o_exemplo_gera_so_o_aviso_esperado_e_nao_mistura_os_niveis() {
+fn o_exemplo_nao_gera_avisos_e_nao_mistura_os_niveis() {
     let e = exportar_exemplo(&perfil(0));
     let avisos: Vec<String> = e
         .quantitativos
@@ -137,7 +137,8 @@ fn o_exemplo_gera_so_o_aviso_esperado_e_nao_mistura_os_niveis() {
         .iter()
         .map(|a| a.codigo.to_string())
         .collect();
-    // Só a porta a demolir, solta no meio da sala, não encosta em cômodo (QT003); nada de
-    // QT005 apesar das plantas sobrepostas em dois níveis.
-    assert_eq!(avisos, ["QT003"], "{:?}", e.quantitativos.avisos);
+    // A porta a demolir, solta no meio da sala, nunca desconta do estado final: sem QT003.
+    // Nada de QT005 apesar das plantas sobrepostas em dois níveis, e nenhum outro aviso
+    // (piso e forro previstos em todos os cômodos, divisas fechadas por parede).
+    assert!(avisos.is_empty(), "{:?}", e.quantitativos.avisos);
 }

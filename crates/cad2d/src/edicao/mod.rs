@@ -38,6 +38,7 @@ pub mod alcas;
 pub mod cota;
 pub mod entidades;
 pub mod geometria;
+pub mod mover;
 mod redesenho;
 
 use std::fmt;
@@ -49,6 +50,7 @@ pub use cota::{
     PontosDaCota, esboco_da_cota, mudar_texto_cota, pontos_depois_da_alca, texto_no_lugar_padrao,
 };
 pub use entidades::{PontoMovido, aplicar_alca};
+pub use mover::{esboco_da_alca, mover_alca, mover_alca_de};
 
 /// Um segmento do esboço (a prévia da tela durante o arrasto).
 pub type Segmento = (modelo::Ponto2D, modelo::Ponto2D);

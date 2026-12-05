@@ -11,6 +11,7 @@
 mod arquivo_ui;
 mod configuracao_disco;
 mod formato;
+mod importacao_ui;
 mod projeto_aberto;
 
 use std::cell::{Cell, RefCell};
@@ -18,15 +19,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::importacao_ui::{Pedido, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo;
 use editor::{
-    AcaoCamera, Botoes, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
+    AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
-use slint::{Color, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::{FUNDO_MAQUETE, ModoVista, OpcoesDesenho, Renderizador, VarianteMaquete};
 
 slint::include_modules!();
@@ -63,6 +65,18 @@ struct Estado {
     renovada_em: Instant,
     /// A trava foi perdida enquanto outro diálogo estava aberto: o aviso espera ele fechar.
     trava_perdida_pendente: Option<Option<String>>,
+    /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
+    importacao: Option<TelaDeImportacao>,
+    /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
+    render_previa: Option<Renderizador>,
+    /// Versão da cena da prévia que o `render_previa` tem (0 = nenhuma).
+    versao_da_previa: u64,
+    /// A prévia precisa de um quadro novo.
+    previa_suja: bool,
+    /// O modelo das linhas da árvore da tela de importação. Fica o mesmo enquanto a tela está
+    /// aberta: só as linhas que mudaram são atualizadas (trocar o modelo inteiro instancia de
+    /// novo todas as linhas da árvore, que não é virtualizada).
+    linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -536,15 +550,17 @@ async fn escolher_modelo() -> Option<PathBuf> {
         return Some(PathBuf::from(c));
     }
     rfd::AsyncFileDialog::new()
-        .set_title("Importar decoração")
+        .set_title("Importar modelo 3D")
         .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds"])
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())
 }
 
-/// Importa o modelo do arquivo `caminho` como decoração.
-fn importar_decoracao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+/// Lê o modelo do arquivo `caminho`, mede e abre a tela de importação. **Nada entra no
+/// projeto** até a pessoa confirmar a tela: um erro de leitura (ou do arquivo) vai para a barra
+/// de status e a tela não abre.
+fn abrir_importacao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     let nome = caminho
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -559,16 +575,325 @@ fn importar_decoracao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
                 .parent()
                 .map_or_else(|| PathBuf::from("."), PathBuf::from);
             let recursos = importador::recursos::RecursosDaPasta::nova(pasta);
-            if e.projeto
+            // Os limites de espessura de chapa das sugestões vêm do padrão construtivo da sessão
+            // (`Sessao::padrao_da_empresa`), que hoje vale o `PadraoConstrutivo::default()` (3 a
+            // 40 mm): o app ainda não chama `definir_padrao_da_empresa`. Quem vai chamá-la é a
+            // tela de padrão construtivo da empresa (etapa futura); até lá os limites não são
+            // configuráveis no programa.
+            // Em caso de erro a sessão já deixou a mensagem na barra de status.
+            if let Ok(importacao) = e
+                .projeto
                 .sessao
-                .importar_decoracao(&bytes, &nome, &recursos)
-                .is_ok()
+                .preparar_importacao(&bytes, &nome, &recursos)
             {
-                e.projeto.sessao.enquadrar_tudo();
+                e.importacao = Some(TelaDeImportacao::nova(importacao));
+                e.versao_da_previa = 0;
             }
         }
     }
+    espelhar_importacao(app, e, "");
     redesenhar(app, e);
+}
+
+/// Aplica `f` à tela de importação aberta e atualiza a tela.
+fn mudar_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImportacao)) {
+    if let Some(tela) = e.importacao.as_mut() {
+        f(tela);
+    }
+    espelhar_importacao(app, e, "");
+    app.window().request_redraw();
+}
+
+/// Aplica `f` à tela de importação aberta quando só a **câmera** da prévia muda (roda do mouse,
+/// reenquadrar): nada do que a tela espelha (árvore, detalhe, tamanho) muda, então só a prévia
+/// é redesenhada.
+fn mudar_camera_da_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImportacao)) {
+    if let Some(tela) = e.importacao.as_mut() {
+        f(tela);
+    }
+    e.previa_suja = true;
+    app.window().request_redraw();
+}
+
+/// Fecha a tela de importação sem pôr nada no projeto.
+fn cancelar_importacao(app: &Janela, e: &mut Estado) {
+    fechar_importacao(app, e);
+}
+
+fn fechar_importacao(app: &Janela, e: &mut Estado) {
+    e.importacao = None;
+    e.linhas_importacao = None;
+    e.versao_da_previa = 0;
+    espelhar_importacao(app, e, "");
+    // O teclado volta para a vista 3D (a tela tinha o foco).
+    app.invoke_focar_vista();
+    redesenhar(app, e);
+}
+
+/// Confirma a tela: põe o modelo no projeto como a pessoa escolheu. Se a sessão recusar (limite
+/// de bytes do projeto, por exemplo), a tela continua aberta e diz por quê.
+fn confirmar_importacao(app: &Janela, e: &mut Estado) {
+    let Some(tela) = e.importacao.as_ref() else {
+        return;
+    };
+    match tela.confirmar(&mut e.projeto.sessao) {
+        Ok(_) => {
+            e.projeto.sessao.enquadrar_tudo();
+            fechar_importacao(app, e);
+        }
+        Err(erro) => {
+            espelhar_importacao(app, e, &erro.to_string());
+            redesenhar(app, e);
+        }
+    }
+}
+
+/// A lista da interface já tem exatamente estes textos (para não trocar o modelo, e com ele
+/// recriar os itens, quando nada mudou).
+fn mesma_lista(modelo: &ModelRc<SharedString>, textos: &[SharedString]) -> bool {
+    modelo.row_count() == textos.len()
+        && textos
+            .iter()
+            .enumerate()
+            .all(|(i, t)| modelo.row_data(i).as_ref() == Some(t))
+}
+
+/// Espelha a tela de importação (ou o fato de não haver nenhuma) na interface. `erro` é o
+/// texto de uma recusa da confirmação, vazio quando não há.
+fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
+    let ui = app.global::<ImportacaoUi>();
+    e.previa_suja = true;
+    let Some(tela) = e.importacao.as_ref() else {
+        ui.set_aberta(false);
+        ui.set_previa_textura(slint::Image::default());
+        ui.set_linhas(ModelRc::default());
+        ui.set_avisos(ModelRc::default());
+        e.linhas_importacao = None;
+        return;
+    };
+    ui.set_aberta(true);
+    ui.set_titulo(tela.titulo().into());
+    ui.set_formato(tela.formato().into());
+    ui.set_resumo(tela.resumo().into());
+    ui.set_erro(erro.into());
+    let linhas: Vec<LinhaImpUi> = tela
+        .linhas_tela()
+        .into_iter()
+        .map(|l| LinhaImpUi {
+            nome: l.nome.into(),
+            nivel: l.nivel,
+            tem_sugestao: l.tem_sugestao,
+            marcada: l.marcada,
+            travada: l.travada,
+            selecionada: l.selecionada,
+            detalhe: l.detalhe.into(),
+            so_grupo: l.so_grupo,
+        })
+        .collect();
+    match &e.linhas_importacao {
+        // Mesma quantidade de linhas: atualiza só as que mudaram (marcar, selecionar).
+        Some(modelo) if modelo.row_count() == linhas.len() => {
+            for (i, linha) in linhas.into_iter().enumerate() {
+                if modelo.row_data(i).as_ref() != Some(&linha) {
+                    modelo.set_row_data(i, linha);
+                }
+            }
+        }
+        // Tela nova ou estrutura nova (outra unidade): um modelo novo.
+        _ => {
+            let modelo = Rc::new(VecModel::from(linhas));
+            ui.set_linhas(ModelRc::from(Rc::clone(&modelo)));
+            e.linhas_importacao = Some(modelo);
+        }
+    }
+    ui.set_linha_selecionada(tela.selecionada().map_or(-1, |i| i as i32));
+    ui.set_pedidos_de_rolagem(tela.pedidos_de_rolagem());
+    let avisos: Vec<SharedString> = tela.avisos().iter().map(|a| a.as_str().into()).collect();
+    if !mesma_lista(&ui.get_avisos(), &avisos) {
+        ui.set_avisos(ModelRc::new(VecModel::from(avisos)));
+    }
+    ui.set_pode_trocar_unidade(tela.importacao().pode_trocar_unidade());
+    let unidades: Vec<SharedString> = TelaDeImportacao::nomes_das_unidades()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    if !mesma_lista(&ui.get_unidades(), &unidades) {
+        ui.set_unidades(ModelRc::new(VecModel::from(unidades)));
+    }
+    ui.set_unidade(tela.indice_da_unidade().map_or(-1, |i| i as i32));
+    ui.set_unidade_texto(tela.texto_da_unidade_informada().into());
+    ui.set_tamanho_total(tela.importacao().tamanho_total_texto().into());
+    match tela.detalhe() {
+        Some(d) => {
+            ui.set_tem_detalhe(true);
+            ui.set_det_nome(d.nome.into());
+            ui.set_det_espessura(d.espessura.into());
+            ui.set_det_largura(d.largura.into());
+            ui.set_det_comprimento(d.comprimento.into());
+            ui.set_det_material(d.material.into());
+            ui.set_det_tem_cor(d.cor.is_some());
+            if let Some([r, g, b]) = d.cor {
+                ui.set_det_cor(Color::from_rgb_u8(r, g, b));
+            }
+            ui.set_det_veio(d.veio.into());
+            ui.set_det_pode_girar(d.pode_girar_veio);
+            ui.set_det_pode_girar_material(d.pode_girar_veio_do_material);
+            ui.set_det_aviso(d.aviso.into());
+            ui.set_det_travada(d.travada);
+            ui.set_det_motivo(d.motivo.into());
+        }
+        None => ui.set_tem_detalhe(false),
+    }
+    ui.set_entrar_como(match tela.como() {
+        ComoEntra::Decoracao => 0,
+        ComoEntra::ChapasLivres => 1,
+    });
+    ui.set_marcadas(tela.marcadas() as i32);
+}
+
+/// Desenha a prévia 3D da tela de importação (o segundo `Renderizador`), se ela está aberta e
+/// algo mudou.
+fn desenhar_previa(app: &Janela, e: &mut Estado) {
+    let ui = app.global::<ImportacaoUi>();
+    let (largura, altura) = (
+        ui.get_previa_largura().max(0) as u32,
+        ui.get_previa_altura().max(0) as u32,
+    );
+    let Estado {
+        importacao,
+        render_previa,
+        versao_da_previa,
+        previa_suja,
+        ..
+    } = e;
+    let (Some(tela), Some(render)) = (importacao.as_ref(), render_previa.as_mut()) else {
+        return;
+    };
+    if largura == 0 || altura == 0 {
+        return;
+    }
+    if !*previa_suja
+        && render.tamanho() == Some((largura, altura))
+        && *versao_da_previa == tela.versao_da_cena()
+    {
+        return;
+    }
+    let camera = tela.camera(f64::from(largura) / f64::from(altura));
+    if *versao_da_previa != tela.versao_da_cena() {
+        render.definir_cena(tela.cena(), camera.alvo);
+        *versao_da_previa = tela.versao_da_cena();
+    }
+    let selecionados = tela.ids_destacados();
+    let textura = render.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            modo: ModoVista::SombreadoComArestas,
+            selecionados,
+            anotacoes: tela.anotacoes(),
+            fundo: FUNDO_MAQUETE,
+        },
+        largura,
+        altura,
+    );
+    if let Ok(imagem) = slint::Image::try_from(textura) {
+        ui.set_previa_textura(imagem);
+    }
+    *previa_suja = false;
+}
+
+/// Liga os callbacks da tela de importação.
+fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
+    macro_rules! ligar_imp {
+        ($metodo:ident, |$app:ident, $e:ident $(, $arg:ident)*| $corpo:block) => {{
+            let estado = Rc::clone(estado);
+            let fraco = app.as_weak();
+            app.global::<ImportacaoUi>().$metodo(move |$($arg),*| {
+                if let Some($app) = fraco.upgrade() {
+                    let mut $e = estado.borrow_mut();
+                    let $e = &mut *$e;
+                    $corpo
+                }
+            });
+        }};
+    }
+    ligar_imp!(on_selecionar, |app, e, i| {
+        mudar_importacao(&app, e, |t| t.selecionar(i.max(0) as usize));
+    });
+    ligar_imp!(on_marcar, |app, e, i, marcada| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar(i.max(0) as usize, marcada);
+        });
+    });
+    ligar_imp!(on_girar_veio, |app, e| {
+        mudar_importacao(&app, e, |t| {
+            t.girar_veio();
+        });
+    });
+    ligar_imp!(on_girar_veio_do_material, |app, e| {
+        mudar_importacao(&app, e, |t| {
+            t.girar_veio_do_material();
+        });
+    });
+    ligar_imp!(on_escolher_unidade, |app, e, i| {
+        let mut erro = String::new();
+        if let Some(t) = e.importacao.as_mut()
+            && let Err(falha) = t.definir_unidade(i.max(0) as usize)
+        {
+            erro = falha.to_string();
+        }
+        espelhar_importacao(&app, e, &erro);
+        app.window().request_redraw();
+    });
+    ligar_imp!(on_escolher_como, |app, e, i| {
+        mudar_importacao(&app, e, |t| {
+            t.definir_como(if i == 1 {
+                ComoEntra::ChapasLivres
+            } else {
+                ComoEntra::Decoracao
+            });
+        });
+    });
+    ligar_imp!(on_cancelar, |app, e| {
+        cancelar_importacao(&app, e);
+    });
+    ligar_imp!(on_confirmar, |app, e| {
+        confirmar_importacao(&app, e);
+    });
+    ligar_imp!(on_reenquadrar, |app, e| {
+        mudar_camera_da_importacao(&app, e, TelaDeImportacao::reenquadrar);
+    });
+    ligar_imp!(on_roda, |app, e, delta| {
+        let passos = (f64::from(delta) / PIXELS_POR_PASSO).clamp(-5.0, 5.0);
+        mudar_camera_da_importacao(&app, e, |t| t.rolar(passos));
+    });
+    ligar_imp!(on_ponteiro, |app, e, _botao, tipo, x, y| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        let Some(tela) = e.importacao.as_mut() else {
+            return;
+        };
+        let pedido = match tipo {
+            0 => {
+                tela.apertar(x, y);
+                Pedido::Nada
+            }
+            1 => tela.soltar(x, y),
+            _ => tela.mover(x, y),
+        };
+        match pedido {
+            Pedido::Nada => {}
+            Pedido::Redesenhar => {
+                e.previa_suja = true;
+                app.window().request_redraw();
+            }
+            Pedido::Escolher(px, py) => {
+                // O id do pixel vem do último quadro desenhado da prévia.
+                let id = e.render_previa.as_ref().map_or(0, |r| r.ler_id_em(px, py));
+                mudar_importacao(&app, e, |t| {
+                    t.escolher_id(id);
+                });
+            }
+        }
+    });
 }
 
 fn main() {
@@ -609,6 +934,11 @@ fn main() {
         faixa: aviso_inicial.unwrap_or_default(),
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
+        importacao: None,
+        render_previa: None,
+        versao_da_previa: 0,
+        previa_suja: false,
+        linhas_importacao: None,
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -632,16 +962,23 @@ fn main() {
                     if let slint::GraphicsAPI::WGPU30 { device, queue, .. } = api {
                         let mut e = estado.borrow_mut();
                         e.render = Some(Renderizador::novo(device, queue));
+                        e.render_previa = Some(Renderizador::novo(device, queue));
                         e.versao_da_cena = 0;
+                        e.versao_da_previa = 0;
+                        e.previa_suja = true;
                         e.sujo = true;
                     }
                 }
                 slint::RenderingState::BeforeRendering => {
                     let Some(app) = fraco.upgrade() else { return };
-                    desenhar_quadro(&app, &mut estado.borrow_mut());
+                    let mut e = estado.borrow_mut();
+                    desenhar_quadro(&app, &mut e);
+                    desenhar_previa(&app, &mut e);
                 }
                 slint::RenderingState::RenderingTeardown => {
-                    estado.borrow_mut().render = None;
+                    let mut e = estado.borrow_mut();
+                    e.render = None;
+                    e.render_previa = None;
                 }
                 _ => {}
             })
@@ -663,6 +1000,7 @@ fn main() {
         }};
     }
 
+    ligar_importacao(&app, &estado);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -672,6 +1010,10 @@ fn main() {
                          shift,
                          ctrl,
                          alt| {
+        // Com a tela de importação aberta, a vista de baixo não responde.
+        if e.importacao.is_some() {
+            return;
+        }
         let pos = (f64::from(x), f64::from(y));
         let mods = Modificadores { shift, ctrl, alt };
         match tipo {
@@ -687,6 +1029,9 @@ fn main() {
         }
     });
     ligar!(on_roda, |app, e, delta, x, y| {
+        if e.importacao.is_some() {
+            return;
+        }
         let passos = (f64::from(delta) / PIXELS_POR_PASSO).clamp(-5.0, 5.0);
         e.projeto.sessao.roda(passos, (f64::from(x), f64::from(y)));
         redesenhar(&app, e);
@@ -695,7 +1040,10 @@ fn main() {
         let ctx = ctx.clone();
         app.on_tecla(move |texto, ctrl, shift| {
             // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse).
-            if ctx.com_estado(|e| e.dialogo.is_some()).unwrap_or(true) {
+            if ctx
+                .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+                .unwrap_or(true)
+            {
                 return;
             }
             match atalho_de_arquivo(texto.as_str(), ctrl, shift) {
@@ -807,7 +1155,10 @@ fn main() {
     {
         let ctx = ctx.clone();
         app.on_importar(move || {
-            if ctx.com_estado(|e| e.dialogo.is_some()).unwrap_or(true) || ctx.ocupado.replace(true)
+            if ctx
+                .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+                .unwrap_or(true)
+                || ctx.ocupado.replace(true)
             {
                 return;
             }
@@ -816,7 +1167,7 @@ fn main() {
                 let escolhido = escolher_modelo().await;
                 ctx2.ocupado.set(false);
                 if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
-                    importar_decoracao(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                    abrir_importacao(&app, &mut ctx2.estado.borrow_mut(), caminho);
                 }
             });
             if lancado.is_err() {

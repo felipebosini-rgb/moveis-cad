@@ -481,11 +481,13 @@ export component OpcaoEsquema inherits Rectangle {
 export component Dialogo inherits Rectangle {
     in property <length> largura: 520px;
     in property <length> altura: 420px;
+    // Altura que sobra para o conteúdo (o cartão menos as margens), para quem quer encher o cartão.
+    out property <length> altura-util: cartao.height - 48px;
     background: #15434d99;
     TouchArea { }
-    Rectangle {
+    cartao := Rectangle {
         width: min(root.largura, parent.width - 40px);
-        height: root.altura;
+        height: min(root.altura, parent.height - 40px);
         background: Paleta.papel;
         border-radius: 10px;
         border-width: 1px;

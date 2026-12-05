@@ -84,6 +84,10 @@ fn tamanho_maximo_da_variavel(nome: &str) -> usize {
     }
 }
 
+/// Menor etiqueta aceita, em milímetros (abaixo disso nada legível cabe).
+pub const MENOR_ETIQUETA_LARGURA_MM: f64 = 30.0;
+pub const MENOR_ETIQUETA_ALTURA_MM: f64 = 20.0;
+
 /// Perfil de saída completo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Perfil {
@@ -92,6 +96,31 @@ pub struct Perfil {
     pub medidas: ConfigMedidas,
     pub lista: ConfigLista,
     pub usinagem: ConfigUsinagem,
+    /// Etiquetas de peça (PDF). Ausente no JSON vale o padrão ([`ConfigEtiquetas::default`]).
+    #[serde(default)]
+    pub etiquetas: ConfigEtiquetas,
+    /// Plano de corte (`plano.pdf`). Ausente no JSON vale o padrão ([`ConfigPlano::default`]).
+    #[serde(default)]
+    pub plano: ConfigPlano,
+}
+
+/// Plano de corte: o que depende da serra do fornecedor. O refilo e o veio vêm do cadastro da
+/// chapa, não do perfil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigPlano {
+    /// Espessura do corte da serra, deixada entre duas peças e entre duas faixas. Padrão 4 mm.
+    pub espessura_serra: Medida,
+}
+
+/// Maior espessura de serra aceita (acima disso é engano de unidade).
+pub const SERRA_MAXIMA_MM: f64 = 20.0;
+
+impl Default for ConfigPlano {
+    fn default() -> Self {
+        ConfigPlano {
+            espessura_serra: Medida::de_um(4_000),
+        }
+    }
 }
 
 /// Quem é o perfil e quais saídas ele liga.
@@ -442,6 +471,224 @@ pub struct ConfigUsinagem {
     pub contorno_no_verso: bool,
 }
 
+/// Etiquetas de peça: o formato do papel e o que aparece em cada etiqueta.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigEtiquetas {
+    /// Folha A4 com grade de etiquetas ou rolo (uma etiqueta por página).
+    pub formato: FormatoEtiqueta,
+    /// Quais informações saem na etiqueta. Ausente no JSON: tudo ligado.
+    #[serde(default)]
+    pub campos: CamposDaEtiqueta,
+    /// Desenha uma moldura fina em cada etiqueta (útil em papel comum, que se corta à mão; em
+    /// folha adesiva pré-cortada costuma ficar desligada). Ausente no JSON vale `false`.
+    #[serde(default)]
+    pub moldura: bool,
+    /// Menor largura de módulo (a barra mais fina) do Code 128, em mm. Código que só cabe com
+    /// módulo menor não é impresso: a exportação das etiquetas recusa e aponta a peça. O módulo
+    /// é sempre um número inteiro de pontos da impressora (`dpi`) e o mínimo é arredondado
+    /// **para cima** em pontos: a 203 dpi, 0,33 mm vira 3 pontos = 0,375 mm. O padrão de 0,25 mm
+    /// são 2 pontos a 203 dpi (o ajuste usual da térmica, que lê bem). Ausente no JSON vale 0,25.
+    #[serde(default = "modulo_minimo_padrao")]
+    pub modulo_minimo_mm: f64,
+    /// O que o código de barras guarda: um modelo de texto com as variáveis fechadas `{numero}`
+    /// (o número da peça) e `{arquivo_dxf}` (nome do DXF que tem o programa da peça, sem a
+    /// extensão; com `usinagem.arquivo_por = grupo` é o primeiro número do grupo). Só vale o
+    /// conjunto do Code 128 B (ASCII 32 a 126). Ausente no JSON vale `{numero}`.
+    #[serde(default = "conteudo_do_codigo_padrao")]
+    pub conteudo_do_codigo: String,
+    /// Resolução da impressora, em pontos por polegada. O módulo do código de barras é
+    /// arredondado para um número inteiro de pontos (barra de 1,5 ponto sai borrada). Ausente
+    /// no JSON vale 203 (térmica comum).
+    #[serde(default = "dpi_padrao")]
+    pub dpi: u32,
+    /// Margem entre a borda da etiqueta e o conteúdo, em mm (impressora de escritório não
+    /// imprime nos primeiros milímetros da folha). Ausente no JSON vale 3.
+    #[serde(default = "margem_interna_padrao")]
+    pub margem_interna_mm: f64,
+    /// Calibração da impressora: desloca toda a grade, em mm (x para a direita, y para baixo;
+    /// pode ser negativo). Ausente no JSON vale 0.
+    #[serde(default)]
+    pub deslocamento_x_mm: f64,
+    #[serde(default)]
+    pub deslocamento_y_mm: f64,
+    /// Posição (1 = primeira etiqueta da folha, da esquerda para a direita e de cima para
+    /// baixo) onde a primeira etiqueta é impressa: para aproveitar uma folha já usada. Só vale
+    /// em folha (no rolo é sempre 1). Ausente no JSON vale 1.
+    #[serde(default = "primeira_posicao_padrao")]
+    pub primeira_posicao: u32,
+}
+
+fn modulo_minimo_padrao() -> f64 {
+    0.25
+}
+
+fn conteudo_do_codigo_padrao() -> String {
+    "{numero}".to_owned()
+}
+
+fn dpi_padrao() -> u32 {
+    203
+}
+
+fn margem_interna_padrao() -> f64 {
+    3.0
+}
+
+fn primeira_posicao_padrao() -> u32 {
+    1
+}
+
+impl Default for ConfigEtiquetas {
+    fn default() -> Self {
+        ConfigEtiquetas {
+            formato: FormatoEtiqueta::a4_3x8(),
+            campos: CamposDaEtiqueta::default(),
+            moldura: false,
+            modulo_minimo_mm: modulo_minimo_padrao(),
+            conteudo_do_codigo: conteudo_do_codigo_padrao(),
+            dpi: dpi_padrao(),
+            margem_interna_mm: margem_interna_padrao(),
+            deslocamento_x_mm: 0.0,
+            deslocamento_y_mm: 0.0,
+            primeira_posicao: primeira_posicao_padrao(),
+        }
+    }
+}
+
+impl ConfigEtiquetas {
+    /// Posições da primeira folha que ficam vazias (`primeira_posicao` - 1; zero no rolo).
+    pub fn posicoes_puladas(&self) -> usize {
+        match self.formato {
+            FormatoEtiqueta::A4 { .. } => self.primeira_posicao.saturating_sub(1) as usize,
+            FormatoEtiqueta::Rolo { .. } => 0,
+        }
+    }
+
+    /// Páginas para `etiquetas` etiquetas, contando as posições puladas (no mínimo 1).
+    pub fn paginas_para(&self, etiquetas: usize) -> usize {
+        let por_pagina = self.formato.por_pagina().max(1);
+        (etiquetas + self.posicoes_puladas())
+            .div_ceil(por_pagina)
+            .max(1)
+    }
+}
+
+/// Formato do papel das etiquetas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatoEtiqueta {
+    /// Folha A4 (210 x 297 mm) com `colunas` x `linhas` etiquetas. O tamanho de cada etiqueta
+    /// é o que sobra depois das margens e dos espaçamentos, dividido igualmente.
+    A4 {
+        linhas: u32,
+        colunas: u32,
+        /// Margem esquerda e direita da folha.
+        margem_horizontal: Medida,
+        /// Margem de cima e de baixo da folha.
+        margem_vertical: Medida,
+        /// Espaço entre colunas.
+        espacamento_horizontal: Medida,
+        /// Espaço entre linhas.
+        espacamento_vertical: Medida,
+    },
+    /// Rolo (térmica ou rolo de adesivo): uma página por etiqueta, do tamanho da etiqueta.
+    Rolo { largura: Medida, altura: Medida },
+}
+
+/// Largura e altura da folha A4, em milímetros.
+pub const A4_LARGURA_MM: f64 = 210.0;
+pub const A4_ALTURA_MM: f64 = 297.0;
+
+impl FormatoEtiqueta {
+    /// 3 colunas x 8 linhas (70 x 36,9 mm, o tamanho mais comum de folha adesiva), margem de
+    /// 0,75 mm em cima e embaixo e nada nos lados.
+    pub fn a4_3x8() -> Self {
+        FormatoEtiqueta::A4 {
+            linhas: 8,
+            colunas: 3,
+            margem_horizontal: Medida::ZERO,
+            margem_vertical: Medida::de_um(750),
+            espacamento_horizontal: Medida::ZERO,
+            espacamento_vertical: Medida::ZERO,
+        }
+    }
+
+    /// Tamanho de cada etiqueta, em milímetros (largura, altura). Para `A4` com valores
+    /// absurdos (zero linhas ou colunas) devolve zero: [`Perfil::validar`] recusa antes.
+    pub fn tamanho_da_etiqueta_mm(&self) -> (f64, f64) {
+        match *self {
+            FormatoEtiqueta::A4 {
+                linhas,
+                colunas,
+                margem_horizontal,
+                margem_vertical,
+                espacamento_horizontal,
+                espacamento_vertical,
+            } => {
+                if linhas == 0 || colunas == 0 {
+                    return (0.0, 0.0);
+                }
+                let l = (A4_LARGURA_MM
+                    - 2.0 * margem_horizontal.mm()
+                    - f64::from(colunas - 1) * espacamento_horizontal.mm())
+                    / f64::from(colunas);
+                let a = (A4_ALTURA_MM
+                    - 2.0 * margem_vertical.mm()
+                    - f64::from(linhas - 1) * espacamento_vertical.mm())
+                    / f64::from(linhas);
+                (l, a)
+            }
+            FormatoEtiqueta::Rolo { largura, altura } => (largura.mm(), altura.mm()),
+        }
+    }
+
+    /// Etiquetas por página (1 no rolo).
+    pub fn por_pagina(&self) -> usize {
+        match *self {
+            FormatoEtiqueta::A4 {
+                linhas, colunas, ..
+            } => (linhas as usize).saturating_mul(colunas as usize),
+            FormatoEtiqueta::Rolo { .. } => 1,
+        }
+    }
+}
+
+/// Quais informações saem na etiqueta. O número da peça, o nome e as medidas de corte saem
+/// sempre. Ausente no JSON vale `true` em todos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamposDaEtiqueta {
+    #[serde(default = "verdadeiro")]
+    pub obra: bool,
+    #[serde(default = "verdadeiro")]
+    pub ambiente_e_movel: bool,
+    #[serde(default = "verdadeiro")]
+    pub medidas_finais: bool,
+    #[serde(default = "verdadeiro")]
+    pub material: bool,
+    /// Croqui da peça com as bordas de fita e o veio.
+    #[serde(default = "verdadeiro")]
+    pub croqui: bool,
+    /// Furos no croqui (só saem se a furação da exportação está liberada).
+    #[serde(default = "verdadeiro")]
+    pub furos: bool,
+    #[serde(default = "verdadeiro")]
+    pub codigo_de_barras: bool,
+}
+
+impl Default for CamposDaEtiqueta {
+    fn default() -> Self {
+        CamposDaEtiqueta {
+            obra: true,
+            ambiente_e_movel: true,
+            medidas_finais: true,
+            material: true,
+            croqui: true,
+            furos: true,
+            codigo_de_barras: true,
+        }
+    }
+}
+
 /// Quantos arquivos de DXF a exportação grava.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -597,6 +844,8 @@ impl Perfil {
         self.validar_medidas(&mut erros);
         self.validar_lista(&mut erros);
         self.validar_usinagem(&mut erros);
+        self.validar_etiquetas(&mut erros);
+        self.validar_plano(&mut erros);
         erros
     }
 
@@ -765,6 +1014,110 @@ impl Perfil {
             erros.push(erro(
                 "usinagem.profundidade_maxima",
                 "precisa ser maior que zero (ou vazia, sem limite)",
+            ));
+        }
+    }
+
+    fn validar_plano(&self, erros: &mut Vec<ErroPerfil>) {
+        let serra = self.plano.espessura_serra;
+        if serra.e_negativa() || serra.mm() > SERRA_MAXIMA_MM {
+            erros.push(erro(
+                "plano.espessura_serra",
+                format!("use de 0 a {SERRA_MAXIMA_MM} mm (a espessura do corte da serra)"),
+            ));
+        }
+    }
+
+    fn validar_etiquetas(&self, erros: &mut Vec<ErroPerfil>) {
+        let formato = &self.etiquetas.formato;
+        match *formato {
+            FormatoEtiqueta::A4 {
+                linhas,
+                colunas,
+                margem_horizontal,
+                margem_vertical,
+                espacamento_horizontal,
+                espacamento_vertical,
+            } => {
+                if !(1..=30).contains(&linhas) {
+                    erros.push(erro("etiquetas.formato.linhas", "use de 1 a 30 linhas"));
+                }
+                if !(1..=10).contains(&colunas) {
+                    erros.push(erro("etiquetas.formato.colunas", "use de 1 a 10 colunas"));
+                }
+                for (campo, valor) in [
+                    ("margem_horizontal", margem_horizontal),
+                    ("margem_vertical", margem_vertical),
+                    ("espacamento_horizontal", espacamento_horizontal),
+                    ("espacamento_vertical", espacamento_vertical),
+                ] {
+                    if valor.e_negativa() || valor.mm() > 100.0 {
+                        erros.push(erro(
+                            &format!("etiquetas.formato.{campo}"),
+                            "use de 0 a 100 mm",
+                        ));
+                    }
+                }
+            }
+            FormatoEtiqueta::Rolo { largura, altura } => {
+                for (campo, valor) in [("largura", largura), ("altura", altura)] {
+                    if valor.mm() > 500.0 {
+                        erros.push(erro(
+                            &format!("etiquetas.formato.{campo}"),
+                            "no máximo 500 mm",
+                        ));
+                    }
+                }
+            }
+        }
+        if erros
+            .iter()
+            .any(|e| e.campo.starts_with("etiquetas.formato."))
+        {
+            return;
+        }
+        let (largura, altura) = formato.tamanho_da_etiqueta_mm();
+        let cfg = &self.etiquetas;
+        if !(0.1..=2.0).contains(&cfg.modulo_minimo_mm) {
+            erros.push(erro("etiquetas.modulo_minimo_mm", "use de 0,1 a 2 mm"));
+        }
+        if let Err(motivo) = crate::etiquetas::validar_conteudo_do_codigo(&cfg.conteudo_do_codigo) {
+            erros.push(erro("etiquetas.conteudo_do_codigo", &motivo));
+        }
+        if !(50..=2400).contains(&cfg.dpi) {
+            erros.push(erro(
+                "etiquetas.dpi",
+                "use de 50 a 2400 pontos por polegada",
+            ));
+        }
+        if !(0.0..=largura.min(altura) / 4.0).contains(&cfg.margem_interna_mm) {
+            erros.push(erro(
+                "etiquetas.margem_interna_mm",
+                "use de 0 até um quarto do menor lado da etiqueta",
+            ));
+        }
+        for (campo, v) in [
+            ("deslocamento_x_mm", cfg.deslocamento_x_mm),
+            ("deslocamento_y_mm", cfg.deslocamento_y_mm),
+        ] {
+            if !(-20.0..=20.0).contains(&v) {
+                erros.push(erro(&format!("etiquetas.{campo}"), "use de -20 a 20 mm"));
+            }
+        }
+        let por_pagina = u32::try_from(formato.por_pagina()).unwrap_or(u32::MAX);
+        if cfg.primeira_posicao < 1 || cfg.primeira_posicao > por_pagina {
+            erros.push(erro(
+                "etiquetas.primeira_posicao",
+                format!("use de 1 a {por_pagina} (etiquetas por folha)"),
+            ));
+        }
+        if largura < MENOR_ETIQUETA_LARGURA_MM || altura < MENOR_ETIQUETA_ALTURA_MM {
+            erros.push(erro(
+                "etiquetas.formato",
+                format!(
+                    "etiqueta de {largura:.1} x {altura:.1} mm é pequena demais (mínimo \
+                     {MENOR_ETIQUETA_LARGURA_MM} x {MENOR_ETIQUETA_ALTURA_MM} mm)"
+                ),
             ));
         }
     }
@@ -1145,6 +1498,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             medidas: medidas_de_fabrica(),
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
+            etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1157,6 +1512,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             medidas: medidas_de_fabrica(),
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
+            etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1169,6 +1526,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             medidas: medidas_de_fabrica(),
             lista: lista_de_fabrica(),
             usinagem: usinagem_de_fabrica(),
+            etiquetas: ConfigEtiquetas::default(),
+            plano: ConfigPlano::default(),
         },
     ]
 }

@@ -19,6 +19,7 @@ fn campo_do_erro(e: &Erro) -> Option<&str> {
         | Erro::FaixasForaDeOrdem { campo, .. }
         | Erro::UltimaFaixaFechada { campo, .. }
         | Erro::ComprimentosIncoerentes { campo, .. }
+        | Erro::MaximoMenorQueMinimo { campo, .. }
         | Erro::RotacaoInvalida { campo, .. }
         | Erro::UsinagemExtraNaoManual { campo, .. }
         | Erro::UsinagemForaDaFerragem { campo, .. } => Some(campo),
@@ -1518,4 +1519,178 @@ fn remover_ambiente_e_parede_referenciados_e_recusado() {
         tx.remover(id::<ItemFerragem>(PARAFUSO)).map(drop)
     });
     assert!(!p.itens_ferragem().contem(id(PARAFUSO)));
+}
+
+#[test]
+fn limites_de_espessura_de_chapa_do_padrao() {
+    // Mínimo precisa ser maior que zero.
+    for valor in [Medida::ZERO, mm(-1.0)] {
+        let e =
+            recusa(|tx| alterar_receita(tx, |r| r.padrao.limites.espessura_minima_chapa = valor));
+        assert!(
+            matches!(&e, Erro::MedidaNaoPositiva { campo, .. }
+                if campo == "receita.padrao.limites.espessura_minima_chapa"),
+            "{e}"
+        );
+    }
+    // Máximo não pode ser menor que o mínimo.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            r.padrao.limites.espessura_minima_chapa = mm(10.0);
+            r.padrao.limites.espessura_maxima_chapa = mm(9.9);
+        })
+    });
+    assert!(
+        matches!(&e, Erro::MaximoMenorQueMinimo { campo, .. }
+            if campo == "receita.padrao.limites.espessura_maxima_chapa"),
+        "{e}"
+    );
+    // Máximo igual ao mínimo vale (só uma espessura aceita).
+    aceita(|tx| {
+        alterar_receita(tx, |r| {
+            r.padrao.limites.espessura_minima_chapa = mm(18.0);
+            r.padrao.limites.espessura_maxima_chapa = mm(18.0);
+        })
+    });
+}
+
+#[test]
+fn unidade_do_objeto_de_malha_precisa_ser_finita_e_positiva() {
+    let malha = || {
+        exemplo()
+            .malhas()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem malha")
+    };
+    for ruim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let e = recusa(|tx| {
+            tx.alterar(malha(), |m| m.mm_por_unidade = Some(ruim))
+                .map(drop)
+        });
+        numero_invalido(&e, "mm_por_unidade");
+    }
+    // Zero e negativo são finitos, mas fora da faixa.
+    for ruim in [0.0, -0.0, -1.0] {
+        let e = recusa(|tx| {
+            tx.alterar(malha(), |m| m.mm_por_unidade = Some(ruim))
+                .map(drop)
+        });
+        assert!(matches!(e, Erro::ForaDaFaixa { .. }), "{e}");
+    }
+    let p = aceita(|tx| {
+        tx.alterar(malha(), |m| m.mm_por_unidade = Some(25.4))
+            .map(drop)
+    });
+    assert_eq!(
+        p.malhas().iter().next().unwrap().1.mm_por_unidade,
+        Some(25.4)
+    );
+}
+
+/// M6: além de finita e positiva, a unidade tem uma faixa física (1e-6 a 1e9 mm por unidade).
+#[test]
+fn unidade_do_objeto_de_malha_tem_faixa() {
+    let malha = || {
+        exemplo()
+            .malhas()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem malha")
+    };
+    for fora in [5e-324, 1e-300, 9.9e-7, 1.0000001e9, 1e10, 1e300, f64::MAX] {
+        let e = recusa(|tx| {
+            tx.alterar(malha(), |m| m.mm_por_unidade = Some(fora))
+                .map(drop)
+        });
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "mm_por_unidade"),
+            "{fora:e}: {e}"
+        );
+    }
+    // As bordas valem, e as unidades de verdade (mm, cm, m, pol) também.
+    for dentro in [1e-6, 1.0, 10.0, 25.4, 1000.0, 1e9] {
+        let p = aceita(|tx| {
+            tx.alterar(malha(), |m| m.mm_por_unidade = Some(dentro))
+                .map(drop)
+        });
+        assert_eq!(
+            p.malhas().iter().next().unwrap().1.mm_por_unidade,
+            Some(dentro)
+        );
+    }
+}
+
+/// R4: um arquivo hostil não pode encher `partes_ocultas`: há um teto, e a mesma parte não
+/// aparece duas vezes (nem nas impressões).
+#[test]
+fn partes_ocultas_tem_teto_e_nao_repetem() {
+    let malha = || {
+        exemplo()
+            .malhas()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem malha")
+    };
+    let parte = |no: usize| ParteDaMalha { no, corpo: None };
+    let impressao = |no: usize| ImpressaoDaParte {
+        parte: parte(no),
+        triangulos: 12,
+        caixa: None,
+    };
+    // Repetida.
+    let e = recusa(|tx| {
+        tx.alterar(malha(), |m| {
+            m.partes_ocultas = vec![parte(1), parte(2), parte(1)]
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ElementoRepetido { campo, .. } if campo == "partes_ocultas"),
+        "{e}"
+    );
+    // O mesmo nó inteiro e um corpo dele são partes diferentes.
+    aceita(|tx| {
+        tx.alterar(malha(), |m| {
+            m.partes_ocultas = vec![
+                parte(1),
+                ParteDaMalha {
+                    no: 1,
+                    corpo: Some(0),
+                },
+            ]
+        })
+        .map(drop)
+    });
+    // Impressão repetida.
+    let e = recusa(|tx| {
+        tx.alterar(malha(), |m| {
+            m.impressoes_das_partes = vec![impressao(4), impressao(4)]
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ElementoRepetido { campo, .. } if campo == "impressoes_das_partes"),
+        "{e}"
+    );
+    // Teto: um milhão passa, um milhão e um não.
+    let ate_o_teto: Vec<ParteDaMalha> = (0..MAX_PARTES_OCULTAS).map(parte).collect();
+    aceita(|tx| {
+        tx.alterar(malha(), |m| m.partes_ocultas = ate_o_teto.clone())
+            .map(drop)
+    });
+    let mut acima = ate_o_teto;
+    acima.push(parte(MAX_PARTES_OCULTAS));
+    let e = recusa(|tx| {
+        tx.alterar(malha(), |m| m.partes_ocultas = acima.clone())
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::ListaGrandeDemais { campo, maximo, .. }
+            if campo == "partes_ocultas" && *maximo == MAX_PARTES_OCULTAS),
+        "{e}"
+    );
 }

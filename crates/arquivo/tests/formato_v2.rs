@@ -10,6 +10,12 @@
 //!
 //! Nada aqui grava os arquivos da versão 2: eles são históricos (o teste do SHA-256 acusa
 //! qualquer mudança no `.axarq`). O exemplo da versão atual é o de `formato_v3.rs`.
+//!
+//! Exceção já feita: campos **acrescentados** à versão 2 com valor padrão ao ler (hoje os
+//! limites de espessura de chapa em `padrao.limites`) não estão nos arquivos de exemplo, que
+//! seguem como foram gravados. O teste de abrir prova que o arquivo antigo, sem eles, abre
+//! igual ao esperado; o de "nada se perde na conversão" tira esses campos do projeto
+//! convertido antes de compará-lo com o JSON da época.
 
 mod comum;
 
@@ -20,6 +26,32 @@ use std::path::Path;
 use arquivo::*;
 use comum::*;
 use modelo::VERSAO_FORMATO;
+
+/// Campos acrescentados à versão 2 depois dos arquivos de exemplo, sempre com valor padrão ao
+/// ler (por isso o exemplo antigo continua abrindo, igual ao esperado). Hoje: os limites de
+/// espessura de chapa na importação, em `padrao.limites`. O que se grava hoje os traz; o arquivo
+/// antigo não. Não é mudança de formato (a versão continua 2).
+const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 2] = ["espessura_minima_chapa", "espessura_maxima_chapa"];
+
+/// Tira de um JSON os [`CAMPOS_ACRESCENTADOS_DEPOIS`], em qualquer profundidade, e devolve
+/// quantos tirou (para conferir que estavam lá).
+fn sem_campos_acrescentados(valor: &mut serde_json::Value) -> usize {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            let mut tirados = 0;
+            for campo in CAMPOS_ACRESCENTADOS_DEPOIS {
+                tirados += usize::from(mapa.remove(campo).is_some());
+            }
+            tirados
+                + mapa
+                    .values_mut()
+                    .map(sem_campos_acrescentados)
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_campos_acrescentados).sum(),
+        _ => 0,
+    }
+}
 
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[
@@ -138,7 +170,19 @@ fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
     assert_eq!(lido.projeto.forros().len(), 3);
     lido.projeto.validar().unwrap();
 
-    let novo = serde_json::to_value(&lido.projeto).unwrap();
+    let mut novo = serde_json::to_value(&lido.projeto).unwrap();
+    // O projeto convertido traz os campos acrescentados depois (com o valor padrão); o JSON da
+    // época não os tem. Conferimos que estão lá, tiramos e comparamos o resto.
+    assert!(
+        sem_campos_acrescentados(&mut novo) > 0,
+        "o projeto de hoje traz os campos acrescentados depois"
+    );
+    let mut antigo = antigo;
+    assert_eq!(
+        sem_campos_acrescentados(&mut antigo),
+        0,
+        "o arquivo antigo não tem os campos acrescentados depois"
+    );
     let tabelas = antigo.as_object().unwrap();
     assert!(tabelas.len() > 10);
     for (tabela, conteudo_antigo) in tabelas {

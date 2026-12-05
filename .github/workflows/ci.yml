@@ -67,8 +67,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # O `leitor_dwg` roda no job `leitor_dwg` (abaixo): os testes dele compilam a `acadrust` otimizada e levaram 12 min de
+      # compilação só no Windows, o que levava este job a 27 min de 30. O clippy acima continua cobrindo o pacote.
       - name: Testes
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --exclude leitor_dwg
 
       - name: Python 3.12 (para o ezdxf)
         if: runner.os == 'Linux'
@@ -90,4 +92,46 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
-        run: cargo test --workspace --locked --lib --bins --tests
+        run: cargo test --workspace --locked --exclude leitor_dwg --lib --bins --tests
+
+  # Testes do leitor de DWG, em job próprio: compilam a `acadrust` com opt-level 2 (ver Cargo.toml, com a medição de 1 x 2) e rodam o fuzz de arquivos
+  # estragados (semente fixa), o que pesa em runner de 2 núcleos. Cache com chave própria (prefixo `leitor-dwg`): o target
+  # deste job só tem o `leitor_dwg` e as dependências dele, sem Slint nem wgpu.
+  leitor_dwg:
+    name: leitor_dwg (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      # Mesma regra do job acima: chave exata, sem `restore-keys`.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: leitor-dwg-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+      - name: Testes do leitor_dwg
+        run: cargo test -p leitor_dwg --locked
+
+      # Pilha de 512 KiB só nos binários de teste (ver o job acima). Sem doctests.
+      - name: Testes do leitor_dwg com pilha reduzida
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
+        run: cargo test -p leitor_dwg --locked --lib --bins --tests

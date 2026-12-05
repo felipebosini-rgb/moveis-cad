@@ -6,6 +6,7 @@ members = [
     "crates/importador",
     "crates/arquivo",
     "crates/cad2d",
+    "crates/leitor_dwg",
     "crates/vista3d",
     "crates/editor",
     "crates/app",
@@ -28,6 +29,7 @@ chapas = { path = "crates/chapas" }
 cad2d = { path = "crates/cad2d" }
 fabricacao = { path = "crates/fabricacao" }
 importador = { path = "crates/importador" }
+leitor_dwg = { path = "crates/leitor_dwg" }
 vista3d = { path = "crates/vista3d" }
 editor = { path = "crates/editor" }
 arquivo = { path = "crates/arquivo" }
@@ -48,3 +50,22 @@ slint-build = "~1.19"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # SHA-256 dos recursos; sem alloc, oid nem zeroize.
 sha2 = { version = "0.11", default-features = false }
+# Leitor de DWG (etapa 0, só leitura). `acadrust` FIXADA em `=0.6.9`: é uma biblioteca jovem (MPL-2.0), com API que muda entre
+# versões 0.x; subir de versão é uma decisão, com a bateria de `crates/leitor_dwg` rodada de novo.
+# Sem as features padrão e sem as opcionais: `parallel` (rayon: threads próprias que o nosso timeout e o cancelamento não
+# controlam), `render` (wgpu, fontdue, image: o app já tem o wgpu 30 do Slint e não pode ganhar uma segunda versão), `import`
+# e `export` (quick-xml, serde_json, GLB: conversões de formatos que não usamos), `serde`.
+acadrust = { version = "=0.6.9", default-features = false }
+
+# A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
+# 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.
+# O código dela fica otimizado também no `cargo test`; o nosso continua em debug. O `profile.test` herda do `dev`.
+# Escolha do nível, medida (4 núcleos, Linux, acadrust compilada do zero; teste `estragados`, 8 versões x 3000 casos, semente fixa):
+#   opt-level 1: compila a acadrust em 1 min 48 s; `estragados` leva 34,5 s; caso mais lento 6,9 s.
+#   opt-level 2: compila a acadrust em 2 min 12 s; `estragados` leva 20,2 s; caso mais lento 3,3 s.
+# O nível 1 compila 18% mais rápido (24 s), mas deixa o teste 70% mais lento (14 s) e o caso mais lento chegaria a ~24 s num
+# executor do CI 3,5x mais lento (o limite por arquivo do teste é 15 s). Como o teste roda duas vezes no Linux (normal e com
+# pilha reduzida), o 1 sai perdendo lá, e no Windows o ganho líquido é pequeno; o 2 fica. A compilação lenta do Windows foi
+# resolvida tirando o `leitor_dwg` do `cargo test --workspace` (job próprio no CI).
+[profile.dev.package.acadrust]
+opt-level = 2

@@ -32,6 +32,10 @@ pub struct Material {
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum TipoMaterial {
     /// Chapa: espessura e tamanho da chapa inteira; refilo perdido em cada borda.
+    ///
+    /// **O veio da chapa corre ao longo do `comprimento`** (a convenção do `CH001` e do plano de
+    /// corte): cadastre a chapa do fornecedor com o lado do veio em `comprimento`. Chapa com veio
+    /// e `comprimento < largura` provoca o aviso `FB015` (medidas provavelmente trocadas).
     Chapa {
         espessura: Medida,
         comprimento: Medida,

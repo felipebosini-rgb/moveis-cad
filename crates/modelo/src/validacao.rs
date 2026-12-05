@@ -25,6 +25,7 @@ use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
 use crate::erro::{Erro, TipoEsperado};
 use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
+use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
@@ -241,6 +242,42 @@ fn finitos(objeto: IdQualquer, campo: &str, valores: &[f64]) -> R {
             campo: campo.to_owned(),
         })
     }
+}
+
+/// As partes ocultas de um objeto de malha e as impressões delas: com teto de tamanho (um
+/// arquivo hostil não pode encher a lista) e sem repetição (cada parte aparece uma vez).
+fn partes_ocultas(o: IdQualquer, m: &ObjetoMalha) -> R {
+    let tamanho = |campo: &str, n: usize| {
+        if n > MAX_PARTES_OCULTAS {
+            return Err(Erro::ListaGrandeDemais {
+                objeto: o,
+                campo: campo.to_owned(),
+                maximo: MAX_PARTES_OCULTAS,
+            });
+        }
+        Ok(())
+    };
+    tamanho("partes_ocultas", m.partes_ocultas.len())?;
+    tamanho("impressoes_das_partes", m.impressoes_das_partes.len())?;
+    let mut vistas = HashSet::with_capacity(m.partes_ocultas.len());
+    for p in &m.partes_ocultas {
+        if !vistas.insert(*p) {
+            return Err(Erro::ElementoRepetido {
+                objeto: o,
+                campo: "partes_ocultas".to_owned(),
+            });
+        }
+    }
+    let mut vistas = HashSet::with_capacity(m.impressoes_das_partes.len());
+    for i in &m.impressoes_das_partes {
+        if !vistas.insert(i.parte) {
+            return Err(Erro::ElementoRepetido {
+                objeto: o,
+                campo: "impressoes_das_partes".to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn transformacao(objeto: IdQualquer, campo: &str, t: &Transformacao) -> R {
@@ -493,6 +530,17 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
         l.largura_maxima_porta,
     )?;
     opcional_nao_negativa(o, &c("limites.medida_minima_peca"), l.medida_minima_peca)?;
+    positiva(
+        o,
+        &c("limites.espessura_minima_chapa"),
+        l.espessura_minima_chapa,
+    )?;
+    if l.espessura_maxima_chapa < l.espessura_minima_chapa {
+        return Err(Erro::MaximoMenorQueMinimo {
+            objeto: o,
+            campo: c("limites.espessura_maxima_chapa"),
+        });
+    }
     nao_negativa(
         o,
         &c("puxador.distancia_da_borda"),
@@ -955,6 +1003,23 @@ impl Validador<'_> {
             referencia(d, o, "ambiente", m.ambiente)?;
             referencia(d, o, "recurso", m.recurso)?;
             transformacao(o, "posicao", &m.posicao)?;
+            if let Some(u) = m.mm_por_unidade {
+                if !u.is_finite() {
+                    return Err(Erro::NumeroInvalido {
+                        objeto: o,
+                        campo: "mm_por_unidade".to_owned(),
+                    });
+                }
+                if !(MM_POR_UNIDADE_MINIMO..=MM_POR_UNIDADE_MAXIMO).contains(&u) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "mm_por_unidade".to_owned(),
+                        minimo: MM_POR_UNIDADE_MINIMO,
+                        maximo: MM_POR_UNIDADE_MAXIMO,
+                    });
+                }
+            }
+            partes_ocultas(o, m)?;
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;

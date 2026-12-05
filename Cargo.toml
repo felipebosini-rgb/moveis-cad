@@ -4,6 +4,7 @@ members = [
     "crates/chapas",
     "crates/fabricacao",
     "crates/quantitativos",
+    "crates/ifc",
     "crates/importador",
     "crates/arquivo",
     "crates/cad2d",
@@ -31,6 +32,7 @@ chapas = { path = "crates/chapas" }
 cad2d = { path = "crates/cad2d" }
 fabricacao = { path = "crates/fabricacao" }
 quantitativos = { path = "crates/quantitativos" }
+ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 # Sem a feature `exemplos` (cozinha de teste): só os testes e a bancada do próprio vista3d a usam.

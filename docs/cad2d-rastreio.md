@@ -680,7 +680,7 @@ documentação.
 | **M2** seta da chamada sem DIMASZ | usa o padrão 0,18; DIMLDRBLK vazio (cheia) e `_None` (sem seta) são respeitados; outro tipo vira seta cheia com aviso | `exibicao_entidades::seta_da_chamada_usa_o_dimasz_padrao_e_o_dimldrblk` |
 | **M3** chamada ligada a anotação fora de `soltar_ligacoes` e da auditoria; aviso enganoso na chamada ligada a si mesma | `soltar_ligacoes` solta a anotação da chamada; a auditoria acha e conserta (`Acao::SoltarAnotacao`); a chamada ligada a si mesma tem aviso próprio | `casos_especificacao::caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada`, `caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada`, `caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio` |
 | **M4** o `leitor_dwg` não lê LEADER (DXF e DWG dão documentos diferentes) | só registrado, **pendência do `leitor_dwg`** | |
-| **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice. **Resolvido na etapa 3A** (índice e redesenho em lote: 8 000 cotas, de 5,5 s para 0,1 s em release; ver "Etapa 3A") | `indice_tempo::oito_mil_cotas_desatualizadas_nao_sao_quadraticas` |
+| **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice. **Resolvido na etapa 3A** (índice e redesenho em lote: 8 000 cotas, de 6,2 s para 0,12 s em release; ver "Etapa 3A") | `indice_tempo::oito_mil_cotas_desatualizadas_nao_sao_quadraticas` |
 | **M6** origem da tabela `CALIBRACAO_AUTOCAD` | uma seção em `docs/fonte-liberation-sans.md` (são medidas, sem código nem fonte copiados) | |
 
 ### Os tetos da exibição, com números reais
@@ -909,18 +909,20 @@ teste de tempo acima rodado nele):
 
 | Caso | Antes | Depois |
 |---|---|---|
-| 2 000 cotas desatualizadas | 223 ms | 25 ms |
-| **8 000 cotas desatualizadas** | **5 509 ms** | **89 a 105 ms** |
-| 1 000 cotas, em pares que dividem o `*D` | 79 ms | 16 ms |
-| 4 000 cotas, em pares que dividem o `*D` | 1 831 ms | 55 a 70 ms |
+| 2 000 cotas desatualizadas | 243 ms | 31 ms |
+| **8 000 cotas desatualizadas** | **6 188 ms** | **116 a 141 ms** |
+| 1 000 cotas, em pares que dividem o `*D` | 94 ms | 19 a 25 ms |
+| 4 000 cotas, em pares que dividem o `*D` | 1 662 ms | 66 a 80 ms |
 | 8 000 cotas, em debug (`cargo test`) | mais de 60 s (estimado) | 0,5 s |
 
 O M5 original media **0,47 s** (8 000 cotas); a correção de I2, feita depois, acrescentou a varredura
-de todas as entidades por cota e o número real no `3bd0471` já era 5,5 s (o crescimento: 29, 238,
+de todas as entidades por cota e o número real no `3bd0471` já era 6 s (o crescimento: 29, 238,
 1 398 e 6 104 ms para 1 000, 2 000, 4 000 e 8 000 cotas; depois: 16, 30, 54 e 110 ms). O teste novo
 tem tetos folgados para não ser instável (8 000 cotas abaixo de 4 s, e o tempo de 8 000 abaixo de
-10 vezes o de 2 000: o linear dá 4, o quadrático 16) e **falhava no código antigo** (no `3bd0471`
-a razão deu 25).
+10 vezes o de 2 000: o linear dá 4, o quadrático 16) e **falha no código antigo** (os dois: no `3bd0471`
+a razão de 8 000 para 2 000 cotas deu 25, e a das cotas que dividem o bloco, 18). O teste monta as
+cotas copiando uma cota de verdade com bloco e `Id` próprios, porque criar milhares por
+`nova_cota_linear` é quadrático (`nome_livre`) e levaria minutos em debug antes de medir.
 
 **O que continua linear por cota** (fora do M5): gerar o bloco de uma cota que **não tem** bloco
 (`gerar_bloco_cota` fora do lote) ainda calcula `nome_livre` varrendo os blocos; é o caso de

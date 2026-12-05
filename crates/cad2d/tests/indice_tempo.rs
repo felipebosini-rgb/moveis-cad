@@ -1,36 +1,49 @@
 //! M5 da revisão do PR 32: `atualizar_cotas` não pode ser quadrático no número de cotas.
 //!
-//! Antes do índice, 8 000 cotas desatualizadas levavam 5,5 s em release (cada cota achava a si
+//! Antes do índice, 8 000 cotas desatualizadas levavam 6,2 s em release (cada cota achava a si
 //! mesma por varredura linear e varria todas as entidades para saber se o bloco `*D` era só
-//! dela). Depois, 0,1 s, e o tempo cresce com o número de cotas. Os tetos abaixo são folgados
+//! dela). Depois, 0,12 s, e o tempo cresce com o número de cotas. Os tetos abaixo são folgados
 //! (cerca de 8 vezes o medido em debug) para não falhar por ruído de máquina e ainda pegar a
 //! volta do custo quadrático (que passaria de 60 s em debug).
 
 use std::time::Instant;
 
 use cad2d::cotas::{atualizar_cotas, nova_cota_linear};
-use cad2d::documento::{CotaExt, Documento2D, Forma2D};
+use cad2d::documento::{CotaExt, Documento2D, Forma2D, Id};
 
 /// Documento com `n` cotas lineares (cada uma com o bloco `*D` dela), todas marcadas como
-/// desatualizadas pela API (`mudar_texto`).
+/// desatualizadas pela API (`mudar_texto`). Uma cota de verdade é criada e copiada `n` vezes com
+/// bloco e `Id` próprios: criar `n` cotas por `nova_cota_linear` é quadrático (cada uma procura o
+/// próximo nome livre entre os blocos) e levaria minutos em debug, antes de medir o que importa.
 fn documento_com_cotas_desatualizadas(n: usize) -> Documento2D {
     let mut doc = Documento2D::novo();
+    let modelo = nova_cota_linear(
+        &mut doc,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 5.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota nova");
+    let entidade = doc.modelo.pop().expect("a cota");
+    let bloco = doc.blocos.pop().expect("o bloco da cota");
+    assert_eq!(bloco.nome, modelo.bloco.nome);
     for k in 0..n {
-        let y = k as f64;
-        nova_cota_linear(
-            &mut doc,
-            (0.0, y),
-            (100.0 + y, y),
-            (50.0, y + 5.0),
-            0.0,
-            "Standard",
-        )
-        .expect("cota nova");
-    }
-    for e in &mut doc.modelo {
+        let mut e = entidade.clone();
+        e.id = Id::novo();
+        let mut b = bloco.clone();
+        b.nome = format!("*D{}", k + 1);
+        for dentro in &mut b.entidades {
+            dentro.id = Id::novo();
+        }
         if let Forma2D::Cota(c) = &mut e.forma {
+            c.nome_bloco = b.nome.clone();
+            c.ponto14.x += k as f64;
             c.mudar_texto("X");
         }
+        doc.modelo.push(e);
+        doc.blocos.push(b);
     }
     doc
 }

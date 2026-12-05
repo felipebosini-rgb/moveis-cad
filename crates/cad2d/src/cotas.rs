@@ -42,8 +42,8 @@ use std::fmt;
 
 use crate::documento::{
     Bloco, COR_POR_BLOCO, Cota, Documento2D, Entidade2D, EstiloCota, Forma2D, Ganchos, Id,
-    Insercao, Linha, PontoCad, Propriedades, ResultadoDoGancho, Solido, TextoMultilinha, TipoCota,
-    Vetor3D, cota_por_id, cota_por_id_mut,
+    Insercao, LigacaoCota, Linha, PontoCad, Propriedades, ResultadoDoGancho, Solido,
+    TextoMultilinha, TipoCota, Vetor3D, cota_por_id, cota_por_id_mut,
 };
 use crate::fonte::Fonte;
 pub use crate::fonte::ModoDeMedida;
@@ -1870,7 +1870,7 @@ fn desenhar(doc: &mut Documento2D, c: &mut Cota, modo: ModoDeMedida) -> Saida {
 
 /// Os ganchos reais do CAD 2D (etapa 2): redesenham as cotas linear e alinhada, geram o bloco
 /// `*D` da cota que não tem e criam os blocos de seta do AutoCAD que faltam. A regra por posição
-/// (`ligacao_por_posicao`) é da etapa 3 e continua a padrão.
+/// (`ligacao_por_posicao`, etapa 3C) é a da edição: [`crate::edicao::ligacao_da_posicao`].
 ///
 /// Passe a `gravar_dxf_com(&doc, &GanchosCotas::default())` (ou use [`gravar_dxf_com_cotas`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -1996,6 +1996,15 @@ impl Ganchos for GanchosCotas {
 
     fn nome_da_seta(&self, nome: &str) -> String {
         nome_da_seta(nome)
+    }
+
+    fn ligacao_por_posicao(
+        &self,
+        lista: &[Entidade2D],
+        cota: &Cota,
+        ponta: usize,
+    ) -> Option<LigacaoCota> {
+        crate::edicao::ligacao_da_posicao(lista, cota, ponta)
     }
 }
 

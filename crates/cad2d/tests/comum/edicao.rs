@@ -3,7 +3,9 @@
 #![allow(dead_code)]
 
 use cad2d::GanchosCotas;
-use cad2d::documento::{Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D};
+use cad2d::documento::{
+    Cota, CotaExt, Documento2D, Entidade2D, Forma2D, Id, Linha, Ponto2D, Vetor3D,
+};
 use cad2d::edicao::{ResultadoEdicao, TipoAlca, alcas_da_selecao, mover_alca};
 use cad2d::selecao::Selecao;
 use modelo::{Desenho2D, DonoDesenho, Projeto};
@@ -179,4 +181,45 @@ pub fn projeto_com(documento: Documento2D) -> (Projeto, Id<Desenho2D>) {
 /// O documento do desenho no projeto.
 pub fn documento_de(projeto: &Projeto, desenho: Id<Desenho2D>) -> &Documento2D {
     &projeto.obter(desenho).expect("o desenho existe").documento
+}
+
+/// O cad16 como se fosse de outro programa: sem a associação (`tem_associacao` falso) e com todas
+/// as cotas do modelo soltas. O original: `Cad16SemLigacoes`.
+pub fn cad16_sem_ligacoes() -> Documento2D {
+    let mut d = super::doc("autocad-2020-cad16-antes-r2018.dxf");
+    d.tem_associacao = false;
+    for e in &mut d.modelo {
+        if let Forma2D::Cota(c) = &mut e.forma {
+            c.soltar_de(None);
+        }
+    }
+    d
+}
+
+/// Acrescenta uma linha ao modelo e devolve o `Id`. O original: `NovaLinha`.
+pub fn nova_linha(d: &mut Documento2D, x0: f64, y0: f64, x1: f64, y1: f64) -> Id<Entidade2D> {
+    let e = Entidade2D::nova(Forma2D::Linha(Linha {
+        inicio: Vetor3D::novo(x0, y0, 0.0),
+        fim: Vetor3D::novo(x1, y1, 0.0),
+    }));
+    let id = e.id;
+    d.modelo.push(e);
+    id
+}
+
+/// A pasta onde os testes deixam os DXF editados para auditar (o que o original chamava
+/// `bin\exemplos`): `target/tmp/cad2d-edicao`. O CI roda `auditar_ezdxf.py` nela.
+pub fn pasta_dos_exemplos() -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cad2d-edicao");
+    std::fs::create_dir_all(&p).expect("criar a pasta dos exemplos");
+    p
+}
+
+/// Grava o documento (com os ganchos reais) em `pasta_dos_exemplos()/nome` e devolve os bytes.
+pub fn gravar_exemplo(d: &Documento2D, nome: &str) -> Vec<u8> {
+    let bytes = cad2d::gravar_dxf_com_cotas(d)
+        .expect("gravar o exemplo")
+        .bytes;
+    std::fs::write(pasta_dos_exemplos().join(nome), &bytes).expect("escrever o exemplo");
+    bytes
 }

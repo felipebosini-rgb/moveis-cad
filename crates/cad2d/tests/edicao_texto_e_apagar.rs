@@ -598,8 +598,11 @@ fn apagar_ids_que_nao_estao_no_modelo() {
     assert!(r.mudou);
     assert_eq!(r.ids_afetados.iter().filter(|i| **i == l).count(), 1);
     assert_eq!(d.modelo.len(), antes.modelo.len() - 1);
-    // O ponto de extensão da parte C hoje não acha nada.
-    assert!(cotas_ligadas_a(&antes, &[l]).is_empty());
+    // A cota ligada à linha (a c1 do cad16) é achada na lista de antes.
+    assert_eq!(
+        cotas_ligadas_a(&antes.modelo, entidade(&antes, l), antes.tem_associacao),
+        vec![cota_n(&antes, 1)]
+    );
 }
 
 /// Apagar numa folha: a entidade da folha sai da lista da folha, e as do modelo não mexem.

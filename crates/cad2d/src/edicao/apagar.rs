@@ -14,7 +14,7 @@
 //!
 //! O que falta é da cota ligada: achar as cotas ligadas (pela ligação do DIMASSOC ou, num documento
 //! sem DIMASSOC, pela posição) para contar e avisar quantas ficaram no desenho; ver
-//! [`cotas_ligadas_a`], que hoje devolve vazio. As ligações em si já são soltas aqui.
+//! [`super::cotas_ligadas_a`]. As ligações em si já são soltas aqui.
 
 use std::collections::HashSet;
 
@@ -30,7 +30,7 @@ use crate::selecao::Selecao;
 ///
 /// **PARTE C da etapa 3: hoje devolve vazio.** É o ponto de extensão: [`apagar_entidades`] usa o
 /// resultado para avisar quantas cotas ficaram no desenho sem a entidade.
-pub fn cotas_ligadas_a(_documento: &Documento2D, _alvos: &[Id<Entidade2D>]) -> Vec<Id<Entidade2D>> {
+fn ligadas_do_apagar(_documento: &Documento2D, _alvos: &[Id<Entidade2D>]) -> Vec<Id<Entidade2D>> {
     Vec::new()
 }
 
@@ -78,7 +78,7 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         .collect();
 
     // PARTE C: as cotas ligadas (para o aviso); as ligações em si são soltas logo abaixo.
-    let ligadas = cotas_ligadas_a(documento, &apagar);
+    let ligadas = ligadas_do_apagar(documento, &apagar);
 
     let mut alteradas: Vec<Id<Entidade2D>> = Vec::new();
     let mut cotas_soltas = 0usize;

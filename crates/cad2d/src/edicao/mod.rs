@@ -40,6 +40,7 @@ pub mod camadas;
 pub mod cota;
 pub mod entidades;
 pub mod geometria;
+pub mod ligacao;
 pub mod mover;
 pub mod projeto;
 mod redesenho;
@@ -49,7 +50,7 @@ use std::fmt;
 use modelo::{Entidade2D, Id};
 
 pub use alcas::{Alca, AlcaDeEntidade, TipoAlca, achar_alca, alcas_da_entidade, alcas_da_selecao};
-pub use apagar::{apagar_entidades, cotas_ligadas_a};
+pub use apagar::apagar_entidades;
 pub use camadas::{
     apagar_camada, congelar_camada, definir_camada_atual, definir_escala_tipos_linha,
     renomear_camada,
@@ -58,6 +59,10 @@ pub use cota::{
     PontosDaCota, esboco_da_cota, mudar_texto_cota, pontos_depois_da_alca, texto_no_lugar_padrao,
 };
 pub use entidades::{PontoMovido, aplicar_alca};
+pub use ligacao::{
+    AlvoDaLigacao, alvo_da_ligacao, cota_segue_entidade, cotas_ligadas_a, ligacao_da_posicao,
+    ligacao_do_ponto, lista_tem_ligacao, ponta_ligada_a, ponto_da_ligacao, tolerancia_associacao,
+};
 pub use mover::{esboco_da_alca, mover_alca, mover_alca_de};
 pub use projeto::editar_desenho;
 

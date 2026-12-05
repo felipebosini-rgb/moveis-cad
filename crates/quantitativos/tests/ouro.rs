@@ -135,7 +135,7 @@ fn o_exemplo_gera_so_o_aviso_esperado_e_nao_mistura_os_niveis() {
         .quantitativos
         .avisos
         .iter()
-        .map(|a| format!("{}", a.codigo))
+        .map(|a| a.codigo.to_string())
         .collect();
     // Só a porta a demolir, solta no meio da sala, não encosta em cômodo (QT003); nada de
     // QT005 apesar das plantas sobrepostas em dois níveis.

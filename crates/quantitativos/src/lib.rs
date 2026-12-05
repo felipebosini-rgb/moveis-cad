@@ -11,6 +11,7 @@
 //!   perfil e as linhas de subtotal e total, que somam os valores já arredondados.
 //! - [`csv`]: escrita dos quadros em CSV (separador, BOM, vírgula decimal, CRLF, aspas e
 //!   proteção de fórmula, tudo do perfil).
+//! - [`xlsx`]: planilha `.xlsx` com uma aba por quadro ligado e a aba de avisos.
 //! - [`resumo`]: `resumo.txt` com perfil, contagens, avisos e SHA-256 dos arquivos.
 //! - [`exportar`]: [`exportar`](exportar::exportar) valida o perfil e gera os arquivos em
 //!   memória; [`gravar_pasta`](exportar::gravar_pasta) grava sem sobrescrever.
@@ -41,6 +42,7 @@ pub mod exportar;
 pub mod perfil;
 pub mod resumo;
 pub mod tabela;
+pub mod xlsx;
 
 #[cfg(test)]
 mod testes_comuns;
@@ -63,3 +65,4 @@ pub use perfil::{
 };
 pub use resumo::{escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use tabela::{Celula, LinhaTabela, Tabela, tabela_do_quadro, tabelas};
+pub use xlsx::{Aba, ErroXlsx, nome_da_aba};

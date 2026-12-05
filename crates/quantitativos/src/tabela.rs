@@ -1,7 +1,7 @@
 //! Tabelas prontas para escrever: os quadros calculados, já arredondados e com os totais.
 //!
-//! É a ponte entre [`Quantitativos`] (em `f64`) e os formatos de saída (CSV hoje, planilha
-//! `.xlsx` depois): colunas na ordem e com os títulos do perfil, números como **inteiros em
+//! É a ponte entre [`Quantitativos`] (em `f64`) e os formatos de saída (CSV e planilha
+//! `.xlsx`): colunas na ordem e com os títulos do perfil, números como **inteiros em
 //! unidades de 10^-casas** ([`arredondar_unidades`]) e, com `linhas_de_total`, as linhas de
 //! subtotal e total, que somam esses mesmos inteiros (a soma que o leitor confere na planilha
 //! bate com o total escrito, mesmo quando a soma dos arredondados difere do arredondado da

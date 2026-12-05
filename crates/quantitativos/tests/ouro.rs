@@ -71,7 +71,6 @@ fn arquivos_de_ouro_dos_perfis_de_fabrica() {
     for (i, pasta) in PASTAS.iter().enumerate() {
         let p = perfil(i);
         let e = exportar_exemplo(&p);
-        // O `.xlsx` ainda não é gerado (parte C); o resto sai todo.
         assert_eq!(
             e.arquivos.keys().map(String::as_str).collect::<Vec<_>>(),
             [
@@ -79,6 +78,7 @@ fn arquivos_de_ouro_dos_perfis_de_fabrica() {
                 "areas.csv",
                 "esquadrias.csv",
                 "paredes.csv",
+                "quantitativos.xlsx",
                 "reforma.csv",
                 "resumo-acabamentos.csv",
                 "resumo.txt",

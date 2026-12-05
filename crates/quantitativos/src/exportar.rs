@@ -9,7 +9,8 @@
 //! Os caminhos são relativos e usam `/`; todos ficam na raiz da pasta: `areas.csv`,
 //! `acabamentos.csv`, `resumo-acabamentos.csv`, `paredes.csv`, `esquadrias.csv` e
 //! `reforma.csv` (cada um se o perfil liga), `quantitativos.xlsx` (planilha, ver
-//! [`NOME_DO_XLSX`]; ainda não é gerada) e `resumo.txt` (sempre).
+//! [`NOME_DO_XLSX`], com `saidas.xlsx`; uma aba por quadro ligado e "Avisos") e `resumo.txt`
+//! (sempre).
 //!
 //! # Gravação
 //!
@@ -30,12 +31,12 @@ use crate::csv::escrever_csv;
 use crate::perfil::{ErroPerfil, PerfilQuantitativos, Quadro};
 use crate::resumo::escrever_resumo;
 use crate::tabela::tabelas;
+use crate::xlsx::{self, ErroXlsx};
 
 /// Nome do arquivo de resumo.
 pub const NOME_DO_RESUMO: &str = "resumo.txt";
 
-/// Nome da planilha. Reservado para a escrita do `.xlsx`, que ainda não existe: com
-/// `saidas.xlsx` ligado o arquivo por ora não sai.
+/// Nome da planilha (ver [`crate::xlsx`]).
 pub const NOME_DO_XLSX: &str = "quantitativos.xlsx";
 
 /// Nome do arquivo CSV de cada quadro.
@@ -64,6 +65,8 @@ pub struct ExportacaoQuantitativos {
 pub enum ErroExportacao {
     /// O perfil não passa na validação.
     PerfilInvalido(Vec<ErroPerfil>),
+    /// A planilha não pôde ser montada.
+    Planilha(ErroXlsx),
 }
 
 impl fmt::Display for ErroExportacao {
@@ -76,6 +79,7 @@ impl fmt::Display for ErroExportacao {
                 }
                 Ok(())
             }
+            ErroExportacao::Planilha(e) => write!(f, "{e}"),
         }
     }
 }
@@ -105,10 +109,13 @@ pub fn exportar(
         }
     }
     if perfil.saidas.xlsx {
-        // Ponto de encaixe da planilha (parte C): com `tabelas` (as mesmas dos CSV, só dos
-        // quadros ligados, mais a aba "Avisos" de `quantitativos.avisos`), inserir aqui
-        // `arquivos.insert(NOME_DO_XLSX.to_owned(), xlsx::escrever(..))`, antes do resumo,
-        // para que o SHA-256 dele entre no `resumo.txt`.
+        let ligadas: Vec<_> = tabelas
+            .iter()
+            .filter(|t| perfil.saidas.quadro_ligado(t.quadro))
+            .collect();
+        let planilha =
+            xlsx::escrever(&ligadas, &quantitativos.avisos).map_err(ErroExportacao::Planilha)?;
+        arquivos.insert(NOME_DO_XLSX.to_owned(), planilha);
     }
 
     let resumo = escrever_resumo(projeto, perfil, &quantitativos.avisos, &arquivos);

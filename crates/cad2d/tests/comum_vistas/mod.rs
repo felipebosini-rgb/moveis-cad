@@ -142,14 +142,14 @@ pub fn material(p: &mut Projeto) -> Id<Material> {
     )
 }
 
-fn rot(r: [[f64; 3]; 3], t: [f64; 3]) -> Transformacao {
+pub fn rot(r: [[f64; 3]; 3], t: [f64; 3]) -> Transformacao {
     Transformacao {
         translacao: t,
         rotacao: r,
     }
 }
 
-fn chapa(
+pub fn chapa(
     movel: Id<Movel>,
     mat: Id<Material>,
     papel: Papel,
@@ -286,4 +286,77 @@ pub fn encostar(p: &mut Projeto, movel: Id<Movel>, parede: Id<Parede>) {
         tx.alterar(movel, |m: &mut Movel| m.encostado_em = Some(parede))
     })
     .expect("encostar");
+}
+
+/// Tira o móvel (e as chapas dele) do projeto.
+pub fn remover_movel(p: &mut Projeto, id: Id<Movel>) {
+    p.transacao("remover móvel", |tx| tx.remover_movel_em_cascata(id))
+        .expect("remover móvel");
+}
+
+/// Tira a abertura do projeto.
+pub fn remover_abertura(p: &mut Projeto, id: Id<Abertura>) {
+    p.transacao("remover abertura", |tx| tx.remover(id).map(|_| ()))
+        .expect("remover abertura");
+}
+
+/// Projeto grande: `salas` salas de 4000 x 3000 (quatro paredes cada, em grade de 25 por fileira)
+/// com `moveis_por_sala` móveis de 400 x 300 x 800 em grade dentro de cada uma, tudo num ambiente
+/// só e numa transação só (para a montagem não dominar o tempo).
+pub fn projeto_grande(salas: usize, moveis_por_sala: usize) -> (Projeto, Id<Ambiente>) {
+    let mut p = Projeto::novo("grande");
+    let amb = ambiente(&mut p, "Tudo", None);
+    let mat = material(&mut p);
+    let c = LadoReferencia::Centro;
+    p.transacao("montar", |tx| {
+        for s in 0..salas {
+            let (ox, oy) = ((s % 25) as f64 * 6000.0, (s / 25) as f64 * 6000.0);
+            let cantos = [
+                (ox, oy),
+                (ox + 4000.0, oy),
+                (ox + 4000.0, oy + 3000.0),
+                (ox, oy + 3000.0),
+            ];
+            for k in 0..4 {
+                let (a, b) = (cantos[k], cantos[(k + 1) % 4]);
+                tx.inserir(Parede {
+                    ambiente: amb,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: c,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            for m in 0..moveis_por_sala {
+                let (x, y) = (
+                    ox + 150.0 + (m % 8) as f64 * 450.0,
+                    oy + 150.0 + (m / 8) as f64 * 400.0,
+                );
+                let id = tx.inserir_movel(Movel {
+                    ambiente: amb,
+                    nome: format!("M{s}-{m}"),
+                    posicao: Transformacao::translacao(x, y, 0.0),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 1,
+                });
+                let ident = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                for (papel, w, d, z) in [
+                    (Papel::Base, 400.0, 300.0, 0.0),
+                    (Papel::Tampo, 400.0, 300.0, 782.0),
+                ] {
+                    tx.inserir(chapa(id, mat, papel, w, d, rot(ident, [0.0, 0.0, z])));
+                }
+            }
+        }
+        Ok(())
+    })
+    .expect("montar o projeto grande");
+    (p, amb)
 }

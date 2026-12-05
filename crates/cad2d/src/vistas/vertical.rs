@@ -44,7 +44,7 @@ pub enum Olhar {
 
 impl Olhar {
     /// `h` de um ponto a `s` mm do início de uma linha de comprimento `c`.
-    fn h(self, s: f64, c: f64) -> f64 {
+    pub(crate) fn h(self, s: f64, c: f64) -> f64 {
         match self {
             Olhar::ParaEsquerda => s,
             Olhar::ParaDireita => c - s,
@@ -196,6 +196,7 @@ pub fn gerar_elevacao(
     // Móveis encostados.
     let direcao = olhar.direcao(g.n);
     let mut n_moveis = 0usize;
+    let mut mostrados: Vec<Id<Movel>> = Vec::new();
     for (id, m) in projeto.moveis().iter() {
         if m.encostado_em != Some(parede) {
             continue;
@@ -214,6 +215,7 @@ pub fn gerar_elevacao(
             continue;
         };
         n_moveis += 1;
+        mostrados.push(id);
         let ident = c.id(id.uuid(), "contorno", 0);
         c.polilinha(ident, camadas::MOVEL, &retangulo(x0, z0, x1, z1), true);
         if visivel {
@@ -229,10 +231,10 @@ pub fn gerar_elevacao(
         &mut c,
         base,
         l / 2.0,
-        -9.0 * parametros.escala_valida(),
+        -24.0 * parametros.escala_valida(),
         "ELEVAÇÃO",
     );
-    let cotas = super::cotagem::cotas_da_elevacao(&mut c, projeto, g, &lista, olhar);
+    let cotas = super::cotagem::cotas_da_elevacao(&mut c, projeto, g, &lista, olhar, &mostrados);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -506,10 +508,31 @@ pub fn gerar_corte(
         &mut c,
         base,
         comp / 2.0,
-        -9.0 * parametros.escala_valida(),
+        -24.0 * parametros.escala_valida(),
         "CORTE A-A",
     );
-    let cotas = super::cotagem::cotas_do_corte(&mut c, comp, pe);
+    // As larguras das paredes cortadas (peças inteiras, sem a soleira e a verga), unidas.
+    let mut faixas: Vec<(f64, f64)> = cortes
+        .iter()
+        .filter(|x| x.papel.starts_with("peca"))
+        .map(|x| {
+            let xs = x.poligono.pts.iter().map(|p| p.0);
+            (
+                xs.clone().fold(f64::INFINITY, f64::min),
+                xs.fold(f64::NEG_INFINITY, f64::max),
+            )
+        })
+        .collect();
+    faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut pecas: Vec<(f64, f64)> = Vec::new();
+    for f in faixas {
+        match pecas.last_mut() {
+            Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
+            _ => pecas.push(f),
+        }
+    }
+    let topo = desenhadas.iter().map(|g| g.altura).fold(pe, f64::max);
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -630,7 +653,7 @@ pub fn gerar_detalhe_do_movel(
         let id = c.id(base, &format!("titulo.{nome}"), 0);
         c.texto(id, (x, y), alt, nome, 0.0, (1, 0));
     }
-    let cotas = super::cotagem::cotas_do_detalhe(&mut c, movel, &caixa, folga);
+    let cotas = super::cotagem::cotas_do_detalhe(&mut c, projeto, movel, &caixa, folga);
     Vista {
         documento: c.doc,
         avisos: c.avisos,

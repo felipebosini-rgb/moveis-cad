@@ -28,6 +28,7 @@
 //! as paredes; porta com folha aberta a 90 graus e arco de giro; janela com três linhas; móvel
 //! em contorno, com a frente marcada.
 
+mod avaliador;
 mod construtor;
 mod cotagem;
 mod geo;
@@ -35,15 +36,18 @@ mod ids;
 mod movel;
 mod parede;
 mod planta;
+mod religar;
 mod svg;
 mod vertical;
 
+pub use avaliador::Projecao;
 pub use construtor::{ESTILO_DE_COTA, camadas};
 
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::gerar_planta;
+pub use religar::religar_cotas;
 pub use svg::para_svg;
 pub use vertical::{Olhar, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao};
 
@@ -113,6 +117,8 @@ pub struct ParametrosVista {
     pub eixos: bool,
     /// Escreve o nome do móvel dentro do contorno dele.
     pub nomes_dos_moveis: bool,
+    /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
+    pub cotas: bool,
     pub limites: LimitesDaVista,
 }
 
@@ -124,6 +130,7 @@ impl Default for ParametrosVista {
             hachura: EstiloDeHachura::Diagonal,
             eixos: false,
             nomes_dos_moveis: true,
+            cotas: true,
             limites: LimitesDaVista::default(),
         }
     }

@@ -1,10 +1,12 @@
 //! O construtor comum das vistas: o documento em montagem, as camadas, os avisos, os tetos e
 //! as funções que acrescentam cada tipo de entidade com `Id` derivado.
 
+use std::collections::HashMap;
+
 use modelo::{
-    COR_POR_CAMADA, Camada, Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, Forma2D,
-    Hachura, Id, IdQualquer, Linha, Polilinha, Propriedades, Texto, TipoLinha, Uuid, VerticePoli,
-    Vetor3D,
+    Bloco, COR_POR_CAMADA, Camada, Cota, Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota,
+    Forma2D, Hachura, Id, IdQualquer, Linha, Polilinha, Propriedades, Texto, TipoLinha, Uuid,
+    VerticePoli, Vetor3D,
 };
 
 use super::ids::{Ids, TipoDeVista};
@@ -43,6 +45,8 @@ pub(crate) struct Construtor<'a> {
     ids: Ids,
     entidades: usize,
     teto_avisado: bool,
+    cotas: usize,
+    cotas_avisado: bool,
 }
 
 /// Camada: nome, cor ACI, tipo de linha e espessura em centésimos de mm.
@@ -92,6 +96,8 @@ impl<'a> Construtor<'a> {
             ids: Ids::novo(vista),
             entidades: 0,
             teto_avisado: false,
+            cotas: 0,
+            cotas_avisado: false,
         }
     }
 
@@ -142,6 +148,85 @@ impl<'a> Construtor<'a> {
         self.doc.modelo.push(Entidade2D { id, comuns, forma });
         self.entidades += 1;
         true
+    }
+
+    /// Acrescenta uma cota (linear ou alinhada) já com as pontas, a linha e as ligações. O bloco
+    /// `*D` dela é desenhado de uma vez, para todas, em [`Construtor::fechar_cotas`]. Respeita o
+    /// teto de cotas.
+    pub(crate) fn cota(&mut self, base: Uuid, papel: &str, indice: u32, mut cota: Cota) -> bool {
+        if self.cotas >= self.p.limites.max_cotas {
+            if !self.cotas_avisado {
+                self.cotas_avisado = true;
+                let n = self.p.limites.max_cotas;
+                self.aviso(
+                    CodigoDeAviso::LimiteDeObjetos,
+                    None,
+                    format!("A vista chegou ao teto de {n} cotas; o resto não foi cotado."),
+                );
+            }
+            return false;
+        }
+        cota.estilo = ESTILO_DE_COTA.to_owned();
+        cota.desatualizada = true;
+        // O bloco `*Dn` já entra (vazio) com o nome combinado: o redesenho em lote acha o bloco
+        // pelo nome e só troca o conteúdo; sem bloco ele refaria a tabela de blocos a cada cota
+        // (custo quadrático com milhares de cotas).
+        cota.nome_bloco = format!("*D{}", self.cotas + 1);
+        let bloco = Bloco::novo(cota.nome_bloco.clone());
+        let id = self.id(base, papel, indice);
+        if self.empurrar(id, camadas::COTA, Forma2D::Cota(cota)) {
+            self.doc.blocos.push(bloco);
+            self.cotas += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Desenha os blocos de todas as cotas acrescentadas, dá aos desenhos dentro dos blocos `Id`
+    /// derivados (o redesenho sorteia) e tira a cota que não pôde ser desenhada, com aviso.
+    /// Devolve quantas cotas ficaram.
+    pub(crate) fn fechar_cotas(&mut self) -> usize {
+        if self.cotas == 0 {
+            return 0;
+        }
+        let r = crate::cotas::atualizar_cotas(&mut self.doc);
+        for texto in r.avisos {
+            self.aviso(CodigoDeAviso::CotaNaoGerada, None, texto);
+        }
+        let desenhados: std::collections::HashSet<String> = self
+            .doc
+            .blocos
+            .iter()
+            .filter(|b| !b.entidades.is_empty())
+            .map(|b| b.nome.to_ascii_lowercase())
+            .collect();
+        let sem_bloco: Vec<Id<Entidade2D>> = self
+            .doc
+            .modelo
+            .iter()
+            .filter(|e| {
+                matches!(&e.forma, Forma2D::Cota(c)
+                    if !desenhados.contains(&c.nome_bloco.to_ascii_lowercase()))
+            })
+            .map(|e| e.id)
+            .collect();
+        rederivar_ids_dos_blocos(&mut self.doc, &mut self.ids, None);
+        if !sem_bloco.is_empty() {
+            self.aviso(
+                CodigoDeAviso::CotaNaoGerada,
+                None,
+                format!(
+                    "{} cota(s) não puderam ser desenhadas (número fora do limite) e ficaram de fora.",
+                    sem_bloco.len()
+                ),
+            );
+            let fora: std::collections::HashSet<Id<Entidade2D>> =
+                sem_bloco.iter().copied().collect();
+            self.doc.modelo.retain(|e| !fora.contains(&e.id));
+            self.doc.blocos.retain(|b| !b.entidades.is_empty());
+            self.cotas -= sem_bloco.len().min(self.cotas);
+        }
+        self.cotas
     }
 
     pub(crate) fn linha(
@@ -305,4 +390,43 @@ fn estilo_de_cota(escala: f64) -> EstiloCota {
     e.definir(40, format!("{escala}")); // DIMSCALE
     e.definir(271, "0"); // DIMDEC: milímetros inteiros
     e
+}
+
+/// Dá aos desenhos dentro dos blocos `*D` das cotas `Id` derivados do `Id` da cota (o redesenho
+/// das cotas sorteia). `so_estas` limita às cotas dadas; `None` vale para todas.
+pub(crate) fn rederivar_ids_dos_blocos(
+    doc: &mut Documento2D,
+    ids: &mut Ids,
+    so_estas: Option<&std::collections::HashSet<Id<Entidade2D>>>,
+) {
+    let por_nome: HashMap<String, usize> = doc
+        .blocos
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.nome.to_ascii_lowercase(), i))
+        .collect();
+    let alvos: Vec<(Id<Entidade2D>, usize)> = doc
+        .modelo
+        .iter()
+        .filter_map(|e| {
+            let Forma2D::Cota(c) = &e.forma else {
+                return None;
+            };
+            if so_estas.is_some_and(|s| !s.contains(&e.id)) || c.nome_bloco.is_empty() {
+                return None;
+            }
+            por_nome
+                .get(&c.nome_bloco.to_ascii_lowercase())
+                .map(|&i| (e.id, i))
+        })
+        .collect();
+    for (cota, i) in alvos {
+        let n = doc.blocos[i].entidades.len();
+        let novos: Vec<Id<Entidade2D>> = (0..n)
+            .map(|k| ids.id(cota.uuid(), "bloco", u32::try_from(k).unwrap_or(u32::MAX)))
+            .collect();
+        for (e, id) in doc.blocos[i].entidades.iter_mut().zip(novos) {
+            e.id = id;
+        }
+    }
 }

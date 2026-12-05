@@ -35,6 +35,7 @@
 //! - `projeto`: [`editar_desenho`], o registro no desfazer do `modelo`.
 
 mod acompanhar;
+pub(crate) use acompanhar::completar_cota_ligada;
 pub mod alcas;
 pub mod apagar;
 pub mod camadas;
@@ -63,7 +64,7 @@ pub use entidades::{PontoMovido, aplicar_alca};
 pub use ligacao::{
     AlvoDaLigacao, alvo_da_ligacao, cota_segue_entidade, cotas_ligadas_a, ligacao_da_posicao,
     ligacao_do_ponto, ligacoes_da_posicao_em_lote, lista_tem_ligacao, ponta_ligada_a,
-    ponto_da_ligacao, tolerancia_associacao,
+    ponta_ligada_a_objeto, ponto_da_ligacao, tolerancia_associacao,
 };
 pub use mover::{esboco_da_alca, mover_alca, mover_alca_de};
 pub use projeto::editar_desenho;

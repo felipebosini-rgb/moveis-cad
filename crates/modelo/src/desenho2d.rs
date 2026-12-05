@@ -843,11 +843,15 @@ pub struct LigacaoCota {
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum ReferenciaObjeto {
     /// Parede: a ponta do eixo (`fim`: a final), a face (0 ou 1, `f[0] < f[1]` ao longo da
-    /// normal à esquerda) e a altura (`topo`: no alto da parede; senão, no piso). A ponta já
-    /// leva a junção (esquadria ou encosto) com as paredes vizinhas.
+    /// normal à esquerda; 2 = o próprio eixo) e a altura (`topo`: no alto da parede; senão, no
+    /// piso). Nas faces 0 e 1 a ponta já leva a junção (esquadria ou encosto) com as paredes
+    /// vizinhas; no eixo (2) é o ponto exato do começo ou do fim.
     Parede { fim: bool, face: u8, topo: bool },
+    /// Parede: o meio do comprimento do eixo, numa das faces (0 ou 1), **sem** a junção: serve
+    /// para medir a espessura (os dois pontos, um em cada face, ficam frente a frente).
+    ParedeNoMeio { face: u8 },
     /// Abertura: a borda do vão (`fim`: a de maior distância ao início da parede), a face da
-    /// parede dona e a altura (`topo`: o alto do vão; senão, a base dele).
+    /// parede dona (0, 1 ou 2 = o eixo) e a altura (`topo`: o alto do vão; senão, a base dele).
     Abertura { fim: bool, face: u8, topo: bool },
     /// Móvel: um canto da caixa das chapas, em eixos do móvel (`x_max`: o lado de maior X, e
     /// assim por diante). A frente fica em Y mínimo.

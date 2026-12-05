@@ -490,14 +490,25 @@ fn mover_um_movel_move_so_as_entidades_dele() {
     let depois = planta(&p, Escopo::Ambiente(amb));
     assert_eq!(antes.documento.modelo.len(), depois.documento.modelo.len());
     let mut mudaram = 0;
+    let mut cotas_que_mudaram = 0;
     for (a, d) in antes.documento.modelo.iter().zip(&depois.documento.modelo) {
         assert_eq!(a.id, d.id, "os Id não mudam");
         if a != d {
             mudaram += 1;
+            // Tudo o que muda é do M1: o contorno, a marca da frente, o nome e as cotas dele.
+            if let modelo::Forma2D::Cota(c) = &d.forma {
+                cotas_que_mudaram += 1;
+                assert!(
+                    c.ligacoes[..2]
+                        .iter()
+                        .all(|l| l.objeto.is_some_and(|o| o.objeto.id == m1.uuid())),
+                    "só as cotas do M1 mudam"
+                );
+            }
         }
     }
-    // Contorno, marca da frente e nome do M1.
-    assert_eq!(mudaram, 3);
+    assert_eq!(mudaram, 5);
+    assert_eq!(cotas_que_mudaram, 2, "largura e profundidade do M1");
 }
 
 #[test]

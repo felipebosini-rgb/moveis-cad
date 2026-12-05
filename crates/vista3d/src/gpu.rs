@@ -988,6 +988,14 @@ impl Renderizador {
             .map_or(0, RenderRealista::conjuntos_gerados)
     }
 
+    /// Quantas vezes o modo Realista calculou o agrupamento de luzes por região (um quadro parado
+    /// ou a troca de qualidade reaproveitam o anterior). Zero se o modo nunca foi usado.
+    pub fn agrupamentos_de_luzes_calculados(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::agrupamentos_calculados)
+    }
+
     /// Avisos do modo Realista para o usuário (textura que não pôde ser lida e caiu na cor do
     /// material, texturas reduzidas pelo orçamento de memória). Vazio se está tudo bem ou se o modo
     /// nunca foi usado.

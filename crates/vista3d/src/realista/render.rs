@@ -325,6 +325,8 @@ pub struct RenderRealista {
     /// Quantos conjuntos de textura foram gerados na GPU (os que voltaram do guardado não contam).
     conjuntos_gerados: u64,
     luzes: RecursosLuzes,
+    /// O último agrupamento de luzes de cada vista (câmera e espelhos).
+    agrupamentos: luzes::CacheDeAgrupamentos,
     /// Reflexo planar: o par (uniformes, grupo) de cada espelho, a camada vazia e os alvos.
     globais_espelho: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     vista_espelho_vazio: wgpu::TextureView,
@@ -931,6 +933,7 @@ impl RenderRealista {
             gerador: None,
             conjuntos_gerados: 0,
             luzes,
+            agrupamentos: luzes::CacheDeAgrupamentos::default(),
             globais_espelho,
             vista_espelho_vazio,
             espelhos: None,
@@ -1044,6 +1047,12 @@ impl RenderRealista {
     /// não contam): para os testes e a bancada.
     pub fn conjuntos_gerados(&self) -> u64 {
         self.conjuntos_gerados
+    }
+
+    /// Quantas vezes o agrupamento de luzes por região foi calculado (quadro parado, troca de
+    /// qualidade e acúmulo reaproveitam o último, ver [`luzes::CacheDeAgrupamentos`]).
+    pub fn agrupamentos_calculados(&self) -> u64 {
+        self.agrupamentos.calculos()
     }
 
     /// Avisos para o usuário sobre as texturas do último quadro (imagem que não pôde ser lida,
@@ -1964,12 +1973,12 @@ impl RenderRealista {
         let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
         let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
         let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
-            luzes::agrupar(
+            self.agrupamentos.obter(
+                0,
                 &luzes_prep,
                 c.origem,
                 &vp_sem_deslocamento,
-                largura,
-                altura,
+                (largura, altura),
                 fundo_da_cena(rel_olho(c.camera.olho), &c.caixa, c.origem, c.camera.longe),
             )
         });
@@ -1978,15 +1987,16 @@ impl RenderRealista {
         } else {
             vistas_espelho
                 .iter()
-                .map(|v| {
+                .enumerate()
+                .map(|(i, v)| {
                     // O `vp_sem_corte` tem o mesmo x e y do oblíquo (o corte só mexe na
                     // profundidade) e o z de uma projeção comum, que é o que a grade supõe.
-                    luzes::agrupar(
+                    self.agrupamentos.obter(
+                        i + 1,
                         &luzes_prep,
                         c.origem,
                         &v.vp_sem_corte,
-                        largura,
-                        altura,
+                        (largura, altura),
                         fundo_da_cena(v.olho, &c.caixa, c.origem, c.camera.longe),
                     )
                 })

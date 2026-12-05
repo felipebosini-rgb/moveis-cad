@@ -2174,6 +2174,46 @@ fn a_fita_de_led_acende_o_reflexo_especular_na_parede_de_metal() {
     }
 }
 
+/// O agrupamento de luzes por região é calculado de novo só quando a vista, o tamanho ou as luzes
+/// mudam: quadro parado e troca de qualidade (mesmo tamanho) reaproveitam o anterior, e a imagem
+/// é a mesma.
+#[test]
+fn o_agrupamento_de_luzes_so_e_refeito_quando_a_vista_ou_as_luzes_mudam() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, camera, fita) = parede_com_fita();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 0);
+    let o = opcoes_so_luzes(vec![fita.clone()]);
+    let a1 = desenhar_realista(&mut r, &camera, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 1);
+    let a2 = desenhar_realista(&mut r, &camera, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 1, "quadro parado");
+    assert_eq!(a1.dados, a2.dados);
+    // Outra qualidade, mesma vista: mesma grade.
+    let mut final_ = o.clone();
+    final_.qualidade = QualidadeRealista::imagem_final();
+    final_.qualidade.lado_textura = 64;
+    desenhar_realista(&mut r, &camera, &final_, 160, 90);
+    assert_eq!(
+        r.agrupamentos_de_luzes_calculados(),
+        1,
+        "troca de qualidade"
+    );
+    // Câmera, tamanho e luzes: refazem.
+    let mut outra = camera;
+    outra.olho[0] += 200.0;
+    desenhar_realista(&mut r, &outra, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 2, "câmera mexida");
+    desenhar_realista(&mut r, &outra, &o, 200, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 3, "outro tamanho");
+    let mut mais = o.clone();
+    mais.luzes
+        .push(Luz::pontual([0.0, -500.0, 1200.0], 300.0, 3000.0));
+    desenhar_realista(&mut r, &outra, &mais, 200, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 4, "luz nova");
+}
+
 #[test]
 fn o_viés_da_sombra_do_spot_em_luz_rasante_nao_encurta_a_sombra_do_puxador() {
     let (_guarda, device, queue) = precisa_de_gpu!();

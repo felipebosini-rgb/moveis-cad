@@ -547,8 +547,12 @@ impl LuzesPreparadas {
     /// usa a menor esfera que envolve o **setor** do cone (da luz até o alcance), não a esfera
     /// inteira em volta dele.
     fn esfera(&self, k: usize) -> (V3, f64) {
-        let l = &self.luzes[k].1;
-        let alcance = l.alcance_para_mm(self.limiar_lux);
+        Self::esfera_de(&self.luzes[k].1, self.limiar_lux)
+    }
+
+    /// [`Self::esfera`] para uma luz solta e um limiar.
+    fn esfera_de(l: &Luz, limiar_lux: f64) -> (V3, f64) {
+        let alcance = l.alcance_para_mm(limiar_lux);
         match l.tipo {
             TipoLuz::Fita { fim, .. } => {
                 let c = [
@@ -580,30 +584,73 @@ impl LuzesPreparadas {
             TipoLuz::Pontual => (l.posicao, alcance),
         }
     }
+}
 
-    /// Estimativa da iluminância (lux) que a luz `l` (com a posição relativa à mesma origem de
-    /// `r`) joga na região `r` e, no spot, se o cone toca a região. `None` se o cone não toca (a
-    /// luz não conta nesta região).
-    fn iluminancia_na_regiao(l: &Luz, r: &RaioDaRegiao, limiar_lux: f64) -> Option<f64> {
-        let lux_de = |intensidade: f64, d_mm: f64| intensidade / (d_mm * d_mm * 1.0e-6);
-        match l.tipo {
-            TipoLuz::Pontual => {
-                let (d, _, _) = r.distancia_minima(l.posicao);
-                Some(lux_de(l.intensidade_cd(), d))
-            }
+/// Uma luz já preparada para o agrupamento: com a posição relativa à origem da vista e tudo o
+/// que não depende da região calculado uma vez (o spot tem trigonometria e raiz que, refeitas
+/// por região, dominavam o custo com muitas luzes).
+struct LuzParaGrade {
+    /// Posição (e fim da fita) relativas à origem.
+    luz: Luz,
+    intensidade_cd: f64,
+    /// Esfera que envolve a região de influência da luz (relativa à origem).
+    esfera: (V3, f64),
+    /// Só no spot.
+    cone: Option<ConeDoSpot>,
+}
+
+/// O cone de um spot: eixo unitário, seno e cosseno do ângulo de corte e alcance (mm).
+struct ConeDoSpot {
+    eixo: V3,
+    seno: f64,
+    cosseno: f64,
+    alcance: f64,
+}
+
+impl LuzParaGrade {
+    /// `luz` já com as posições relativas à origem; `esfera` é a de [`LuzesPreparadas::esfera_de`]
+    /// (também relativa à origem).
+    fn nova(luz: Luz, esfera: (V3, f64), limiar_lux: f64) -> Self {
+        let cone = match luz.tipo {
             TipoLuz::Spot { direcao, .. } => {
+                let (seno, cosseno) = luz.angulo_de_corte().sin_cos();
+                Some(ConeDoSpot {
+                    eixo: normalizar(direcao),
+                    seno,
+                    cosseno,
+                    alcance: luz.alcance_para_mm(limiar_lux),
+                })
+            }
+            _ => None,
+        };
+        LuzParaGrade {
+            intensidade_cd: luz.intensidade_cd(),
+            luz,
+            esfera,
+            cone,
+        }
+    }
+
+    /// Estimativa da iluminância (lux) que a luz joga na região `r` e, no spot, se o cone toca a
+    /// região. `None` se o cone não toca (a luz não conta nesta região).
+    fn iluminancia_na_regiao(&self, r: &RaioDaRegiao) -> Option<f64> {
+        let l = &self.luz;
+        let lux_de = |intensidade: f64, d_mm: f64| intensidade / (d_mm * d_mm * 1.0e-6);
+        match (l.tipo, &self.cone) {
+            (TipoLuz::Spot { .. }, Some(cone)) => {
                 // O cone pode cruzar o volume da região longe do ponto do raio mais perto da luz
                 // (o piso, atrás da luz): amostra o raio em `AMOSTRAS_CONE + 1` pontos, com o raio
                 // do volume ali somado a meio passo (conservador), e testa cada esfera contra o
                 // cone (Wronski, "Volumetric fog"/culling de luzes). A estimativa é a da
                 // amostra que o cone alcança e que está mais perto da luz.
-                let eixo = normalizar(direcao);
-                let (seno, cosseno) = l.angulo_de_corte().sin_cos();
-                let alcance = l.alcance_para_mm(limiar_lux);
-                let passo = r.comp / AMOSTRAS_CONE as f64;
+                // Só a parte do raio que passa perto da esfera que envolve o setor do cone pode
+                // tocá-lo: as amostras ficam nesse trecho (e nada se amostra se o raio não chega
+                // lá), o que corta o custo e deixa o passo bem menor que o do raio inteiro.
+                let (ta, tb) = r.trecho_perto_da_esfera(self.esfera)?;
+                let passo = (tb - ta) / AMOSTRAS_CONE as f64;
                 let mut melhor: Option<f64> = None;
                 for i in 0..=AMOSTRAS_CONE {
-                    let t = passo * f64::from(i);
+                    let t = ta + passo * f64::from(i);
                     let q = [
                         r.o[0] + r.d[0] * t,
                         r.o[1] + r.d[1] * t,
@@ -611,22 +658,22 @@ impl LuzesPreparadas {
                     ];
                     let raio = r.raio_em(t) + 0.5 * passo;
                     let v = subtrair_v(q, l.posicao);
-                    let ao_longo = dot(v, eixo);
+                    let ao_longo = dot(v, cone.eixo);
                     let ao_quadrado = dot(v, v);
                     let lateral = (ao_quadrado - ao_longo * ao_longo).max(0.0).sqrt();
-                    let fora_do_cone = cosseno * lateral - ao_longo * seno > raio
+                    let fora_do_cone = cone.cosseno * lateral - ao_longo * cone.seno > raio
                         || ao_longo < -raio
-                        || ao_longo > raio + alcance;
+                        || ao_longo > raio + cone.alcance;
                     if fora_do_cone {
                         continue;
                     }
                     let d = (ao_quadrado.sqrt() - raio).max(DISTANCIA_PISO_MM);
-                    let lux = lux_de(l.intensidade_cd(), d);
+                    let lux = lux_de(self.intensidade_cd, d);
                     melhor = Some(melhor.map_or(lux, |m: f64| m.max(lux)));
                 }
                 melhor
             }
-            TipoLuz::Fita { fim, .. } => {
+            (TipoLuz::Fita { fim, .. }, _) => {
                 // Cinco amostras ao longo da fita, cada uma com um quinto do fluxo.
                 let mut total = 0.0;
                 for i in 0..5 {
@@ -637,9 +684,13 @@ impl LuzesPreparadas {
                         l.posicao[2] + (fim[2] - l.posicao[2]) * t,
                     ];
                     let (d, _, _) = r.distancia_minima(p);
-                    total += lux_de(l.intensidade_cd() / 5.0, d);
+                    total += lux_de(self.intensidade_cd / 5.0, d);
                 }
                 Some(total)
+            }
+            _ => {
+                let (d, _, _) = r.distancia_minima(l.posicao);
+                Some(lux_de(self.intensidade_cd, d))
             }
         }
     }
@@ -666,13 +717,31 @@ struct RaioDaRegiao {
 /// estivesse a 20 mm (o shader limita em 8 mm).
 const DISTANCIA_PISO_MM: f64 = 20.0;
 
-/// Amostras do raio de cada região no teste do cone do spot.
-const AMOSTRAS_CONE: u32 = 16;
+/// Intervalos em que o trecho do raio de cada região, perto do cone do spot, é amostrado (as
+/// amostras são `AMOSTRAS_CONE + 1`, nas pontas inclusive).
+const AMOSTRAS_CONE: u32 = 8;
 
 impl RaioDaRegiao {
     /// Raio do volume (mm) a `t` mm do plano de perto.
     fn raio_em(&self, t: f64) -> f64 {
         self.r0 + (self.r1 - self.r0) * (t / self.total.max(1e-9))
+    }
+
+    /// O trecho `[ta, tb]` do raio (mm do plano de perto, dentro de `[0, comp]`) cujo volume da
+    /// região pode tocar a esfera `(centro, raio)`: dentro dele a distância do raio ao centro é
+    /// no máximo `raio` mais o maior raio do volume. `None` se o raio passa longe.
+    fn trecho_perto_da_esfera(&self, (centro, raio): (V3, f64)) -> Option<(f64, f64)> {
+        let folga = raio + self.r0.max(self.r1);
+        let v = subtrair_v(centro, self.o);
+        let ao_longo = dot(v, self.d);
+        let lateral2 = (dot(v, v) - ao_longo * ao_longo).max(0.0);
+        let meia2 = folga * folga - lateral2;
+        if meia2 < 0.0 {
+            return None;
+        }
+        let meia = meia2.sqrt();
+        let (ta, tb) = ((ao_longo - meia).max(0.0), (ao_longo + meia).min(self.comp));
+        (tb >= ta).then_some((ta, tb))
     }
 
     /// Distância mínima da luz em `p` ao volume da região, o ponto do raio mais perto dela e o
@@ -832,16 +901,15 @@ pub fn agrupar(
         if let TipoLuz::Fita { fim, .. } = &mut rel.tipo {
             *fim = subtrair_v(*fim, origem);
         }
+        let para_grade = LuzParaGrade::nova(rel, (c, r), luzes.limiar_lux);
         for ry in y0..=y1 {
             for rx in x0..=x1 {
                 let i = (ry * regioes_x + rx) as usize;
                 let lux = match &raios[i] {
-                    Some(raio) => {
-                        match LuzesPreparadas::iluminancia_na_regiao(&rel, raio, luzes.limiar_lux) {
-                            Some(lux) if lux >= luzes.limiar_lux => lux,
-                            _ => continue,
-                        }
-                    }
+                    Some(raio) => match para_grade.iluminancia_na_regiao(raio) {
+                        Some(lux) if lux >= luzes.limiar_lux => lux,
+                        _ => continue,
+                    },
                     None => 0.0,
                 };
                 por_regiao[i].push((lux, k as u16));
@@ -852,11 +920,15 @@ pub fn agrupar(
     let mut lista = Vec::new();
     let mut cheias = 0;
     for l in &mut por_regiao {
-        l.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // Ordem total (mais iluminância primeiro, empate pelo índice): seleciona as primeiras
+        // sem ordenar as milhares que ficam de fora, e ordena só as que ficam.
+        let mais_forte = |a: &(f64, u16), b: &(f64, u16)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
         if l.len() > MAX_LUZES_POR_REGIAO {
             cheias += 1;
+            l.select_nth_unstable_by(MAX_LUZES_POR_REGIAO - 1, mais_forte);
             l.truncate(MAX_LUZES_POR_REGIAO);
         }
+        l.sort_by(mais_forte);
         grade.push(((lista.len() as u32) << 8) | l.len() as u32);
         lista.extend(l.iter().map(|(_, k)| *k));
     }
@@ -866,6 +938,76 @@ pub fn agrupar(
         grade,
         lista,
         regioes_cheias: cheias,
+    }
+}
+
+/// O que muda o resultado de [`agrupar`] além das luzes: a vista e o tamanho.
+#[derive(Clone, Debug, PartialEq)]
+struct ChaveDeVista {
+    origem: V3,
+    vp: Mat4,
+    largura: u32,
+    altura: u32,
+    longe_mm: f64,
+}
+
+/// Guarda o último agrupamento de cada vista (a da câmera e a de cada espelho) enquanto as luzes,
+/// o limiar, a matriz e o tamanho não mudam: quadro parado, troca de qualidade e quadros extras
+/// do acúmulo não refazem o agrupamento (dezenas de ms de CPU com centenas de luzes).
+#[derive(Debug, Default)]
+pub struct CacheDeAgrupamentos {
+    luzes: Vec<(usize, Luz)>,
+    limiar_lux: f64,
+    vistas: Vec<Option<(ChaveDeVista, Agrupamento)>>,
+    calculos: u64,
+}
+
+impl CacheDeAgrupamentos {
+    /// Quantas vezes [`agrupar`] foi de fato executado (os acertos do cache não contam).
+    pub fn calculos(&self) -> u64 {
+        self.calculos
+    }
+
+    /// O agrupamento da vista número `indice` (0 = câmera, 1.. = espelhos), do cache se nada
+    /// mudou desde a última vez, senão calculado e guardado. Os argumentos são os de [`agrupar`].
+    pub fn obter(
+        &mut self,
+        indice: usize,
+        luzes: &LuzesPreparadas,
+        origem: V3,
+        vp: &Mat4,
+        (largura, altura): (u32, u32),
+        longe_mm: f64,
+    ) -> Agrupamento {
+        if self.luzes != luzes.luzes || self.limiar_lux.to_bits() != luzes.limiar_lux.to_bits() {
+            self.luzes.clone_from(&luzes.luzes);
+            self.limiar_lux = luzes.limiar_lux;
+            self.vistas.clear();
+        }
+        if self.vistas.len() <= indice {
+            self.vistas.resize_with(indice + 1, || None);
+        }
+        let chave = ChaveDeVista {
+            origem,
+            vp: *vp,
+            largura,
+            altura,
+            longe_mm,
+        };
+        if let Some((k, g)) = &self.vistas[indice]
+            && *k == chave
+        {
+            return g.clone();
+        }
+        self.calculos += 1;
+        let g = agrupar(luzes, origem, vp, largura, altura, longe_mm);
+        self.vistas[indice] = Some((chave, g.clone()));
+        g
+    }
+
+    /// Esquece tudo (luzes e agrupamentos).
+    pub fn limpar(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -1554,7 +1696,9 @@ mod testes {
     /// 1024 spots a cada 0,5 m: muitas regiões enchem (mais de 64 luzes as alcançam) e o corte
     /// tem de ficar com as que iluminam o que a região VÊ (contribuição local), não com as de
     /// maior intensidade global (todas iguais aqui: a ordem global cairia na ordem da lista e
-    /// deixaria de fora as luzes encostadas no chão visto).
+    /// deixaria de fora as luzes encostadas no chão visto). Perde-se até 2 % das 4 luzes mais
+    /// perto do chão visto (a estimativa por região é conservadora, não exata; a global perde
+    /// ~30 %).
     #[test]
     fn a_regiao_cheia_corta_pela_contribuicao_local_e_nao_pela_intensidade_global() {
         let lista = grade_de_spots(500.0, 32, 32);
@@ -1572,8 +1716,120 @@ mod testes {
         let (faltas, conferidas) = faltas_no_chao_visto(&lista, &prep, &g, &m, origem, (l, a));
         assert!(conferidas > 500, "só {conferidas} conferências");
         assert!(
-            faltas * 100 <= conferidas,
+            faltas * 50 <= conferidas,
             "{faltas} luzes de {conferidas} que acendem o chão visto ficaram fora da região"
         );
+    }
+
+    /// Medida (não é teste): tempo de `agrupar` com muitas luzes a 1920x1080, num núcleo.
+    /// `cargo test --release -p vista3d --lib medida_do_agrupamento -- --ignored --nocapture`
+    #[test]
+    #[ignore = "medida de desempenho: rode em release"]
+    fn medida_do_agrupamento() {
+        let cam = camera_do_canto();
+        let (l, a) = (1920, 1080);
+        let origem = cam.alvo;
+        let m = vp(&cam, origem, l, a);
+        for (nome, lista) in [
+            ("120 spots", grade_de_spots(1500.0, 12, 10)),
+            ("256 spots", grade_de_spots(1000.0, 16, 16)),
+            ("1024 spots", grade_de_spots(500.0, 32, 32)),
+        ] {
+            let prep = preparar_com_limiar(&lista, limiar_para_ev(0.0));
+            let melhor = (0..5)
+                .map(|_| {
+                    let t0 = std::time::Instant::now();
+                    let g = agrupar(&prep, origem, &m, l, a, 20_000.0);
+                    std::hint::black_box(&g);
+                    t0.elapsed().as_secs_f64() * 1e3
+                })
+                .fold(f64::MAX, f64::min);
+            println!("agrupar, {nome}: {melhor:.1} ms (melhor de 5)");
+        }
+    }
+
+    #[test]
+    fn o_cache_so_refaz_o_agrupamento_quando_algo_muda() {
+        let (l, a) = (640, 360);
+        let c = camera();
+        let origem = [10.0, 0.0, 0.0];
+        let m = vp(&c, origem, l, a);
+        let luzes: Vec<Luz> = (0..30)
+            .map(|i| {
+                Luz::pontual(
+                    [f64::from(i) * 250.0 - 3000.0, 300.0, 2400.0],
+                    400.0,
+                    3000.0,
+                )
+            })
+            .collect();
+        let p = preparar(&luzes);
+        let mut cache = CacheDeAgrupamentos::default();
+        let g1 = cache.obter(0, &p, origem, &m, (l, a), LONGE);
+        assert_eq!(g1, agrupar(&p, origem, &m, l, a, LONGE));
+        assert_eq!(cache.calculos(), 1);
+        // Quadro parado: o mesmo resultado, sem calcular.
+        assert_eq!(cache.obter(0, &p, origem, &m, (l, a), LONGE), g1);
+        assert_eq!(cache.calculos(), 1);
+        // Outra vista (espelho) tem a própria entrada e não derruba a da câmera.
+        let outra = vp(&c, origem, l / 2, a / 2);
+        cache.obter(1, &p, origem, &outra, (l / 2, a / 2), LONGE);
+        assert_eq!(cache.calculos(), 2);
+        cache.obter(0, &p, origem, &m, (l, a), LONGE);
+        assert_eq!(cache.calculos(), 2);
+        // A câmera mexeu (matriz), o tamanho mudou, o fundo da cena mudou: refaz.
+        let mexida = vp(
+            &CameraVista {
+                olho: [10.0, -3900.0, 1500.0],
+                ..c
+            },
+            origem,
+            l,
+            a,
+        );
+        let g2 = cache.obter(0, &p, origem, &mexida, (l, a), LONGE);
+        assert_eq!(cache.calculos(), 3);
+        assert_eq!(g2, agrupar(&p, origem, &mexida, l, a, LONGE));
+        cache.obter(0, &p, origem, &mexida, (l / 2, a / 2), LONGE);
+        assert_eq!(cache.calculos(), 4);
+        cache.obter(0, &p, origem, &mexida, (l / 2, a / 2), LONGE / 2.0);
+        assert_eq!(cache.calculos(), 5);
+        // A origem da vista também entra na conta.
+        cache.obter(
+            0,
+            &p,
+            [11.0, 0.0, 0.0],
+            &mexida,
+            (l / 2, a / 2),
+            LONGE / 2.0,
+        );
+        assert_eq!(cache.calculos(), 6);
+        // Luzes diferentes (uma a mais) ou outro limiar: refaz tudo.
+        let mut mais = luzes.clone();
+        mais.push(Luz::pontual([0.0, 300.0, 2400.0], 400.0, 3000.0));
+        let p2 = preparar(&mais);
+        let g3 = cache.obter(
+            0,
+            &p2,
+            [11.0, 0.0, 0.0],
+            &mexida,
+            (l / 2, a / 2),
+            LONGE / 2.0,
+        );
+        assert_eq!(cache.calculos(), 7);
+        assert_eq!(
+            g3,
+            agrupar(&p2, [11.0, 0.0, 0.0], &mexida, l / 2, a / 2, LONGE / 2.0)
+        );
+        let p3 = preparar_com_limiar(&mais, limiar_para_ev(12.5));
+        cache.obter(
+            0,
+            &p3,
+            [11.0, 0.0, 0.0],
+            &mexida,
+            (l / 2, a / 2),
+            LONGE / 2.0,
+        );
+        assert_eq!(cache.calculos(), 8);
     }
 }

@@ -601,7 +601,9 @@ impl CenaVista {
                 *por_material
                     .entry(projeto.obter(id).map(|_| id))
                     .or_insert_with(|| {
-                        let a = aparencia_do_material(cena, projeto.obter(id), imagens, cor);
+                        // A cor vem do PRÓPRIO material (a fita preta num MDF branco é preta),
+                        // nunca da chapa que pediu a aparência primeiro.
+                        let a = aparencia_do_material(cena, projeto.obter(id), imagens);
                         cena.adicionar_aparencia(a)
                     })
             };
@@ -781,9 +783,9 @@ fn aparencia_do_material(
     cena: &mut CenaVista,
     material: Option<&Material>,
     imagens: &ImagensDoCatalogo,
-    cor: [u8; 4],
 ) -> Aparencia {
     let nome = material.map_or("Chapa sem material", |m| m.nome.as_str());
+    let cor = cor_do_material(material);
     let mut a = Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], RUGOSIDADE_PADRAO_CHAPA, 0.0);
     let Some(m) = material else {
         return a;
@@ -838,15 +840,20 @@ fn aparencia_do_material(
     a
 }
 
-/// Cor de uma chapa: a do material, ou um tom de madeira tirado do nome do material.
-fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
-    match projeto.obter(chapa.material) {
+/// Cor de um material: a dele, ou um tom de madeira tirado do nome; sem material, a cor padrão.
+fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
+    match material {
         Some(m) => match m.cor {
             Some([r, g, b]) => [r, g, b, 255],
             None => cor_de_nome(&m.nome),
         },
         None => COR_PADRAO_CHAPA,
     }
+}
+
+/// Cor de uma chapa: a do material, ou um tom de madeira tirado do nome do material.
+fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
+    cor_do_material(projeto.obter(chapa.material))
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
@@ -1913,6 +1920,9 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let c = CenaVista::montar(&p, &CenasImportadas::new());
         assert_eq!(c.aparencias.len(), 2);
         assert_eq!(c.aparencias[1].nome, "Fita preta");
+        // A COR é a da fita ([20, 30, 40]) e não a da chapa ([200, 160, 110]).
+        assert_eq!(c.aparencias[0].cor_base[..3], [200, 160, 110]);
+        assert_eq!(c.aparencias[1].cor_base[..3], [20, 30, 40]);
         let m = &c.objetos[0].malha;
         // As faces largas ficam com o MDF (1); as 4 bordas (triângulos 4 a 11) com a fita (2).
         assert_eq!(m.aparencias, vec![1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]);
@@ -1920,6 +1930,26 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let (p, _) = projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, None);
         let c = CenaVista::montar(&p, &CenasImportadas::new());
         assert_eq!(c.objetos[0].malha.aparencias, vec![1; 12]);
+    }
+
+    #[test]
+    fn a_fita_de_madeira_gera_o_padrao_com_a_cor_da_fita_e_nao_da_chapa() {
+        // Fita "Carvalho" escura numa chapa clara: a madeira gerada parte da cor da fita.
+        let (p, _) =
+            projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, Some("Fita Carvalho"));
+        let c = CenaVista::montar(&p, &CenasImportadas::new());
+        let ft = c.aparencias[1].textura_cor.expect("a fita tem textura");
+        let FonteTextura::Gerada(PadraoMaterial::Madeira {
+            cor_clara,
+            cor_escura,
+            ..
+        }) = &c.texturas[ft as usize].fonte
+        else {
+            panic!("esperava madeira gerada");
+        };
+        // [20, 30, 40] x 1,18 e x 0,72 (e não [200, 160, 110] x 1,18 / x 0,72).
+        assert_eq!(*cor_clara, [24, 35, 47]);
+        assert_eq!(*cor_escura, [14, 22, 29]);
     }
 
     #[test]

@@ -529,6 +529,9 @@ pub fn objeto_malha() -> ObjetoMalha {
             eixo_espessura: Eixo::Z,
         }),
         etiquetas: vec![id(ETIQUETA)],
+        partes_ocultas: vec![],
+        mm_por_unidade: None,
+        impressoes_das_partes: vec![],
     }
 }
 

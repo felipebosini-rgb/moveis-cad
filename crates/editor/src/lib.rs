@@ -11,6 +11,8 @@
 //! - [`medida`]: leitura de "1200", "1200mm", "1,2m" em milímetros.
 //! - [`abas`]: abas Planta e 3D, e o estado dividido.
 //! - [`bandejas`]: o que as bandejas da direita mostram (móvel selecionado, chapas, estrutura).
+//! - [`importacao`]: ler um modelo 3D e sugerir as chapas (a tela de importação), sem mudar
+//!   o projeto até a confirmação.
 //! - [`recurso_arquivo`]: como um modelo importado e os seus externos viram um recurso só
 //!   para o pacote `arquivo` (e o hash SHA-256 dele).
 //! - [`sessao`]: junta tudo em torno de um [`modelo::Projeto`].
@@ -28,6 +30,7 @@ pub mod camera;
 pub mod configuracao;
 pub mod exemplo;
 pub mod fita;
+pub mod importacao;
 pub mod medida;
 pub mod mouse;
 pub mod recurso_arquivo;
@@ -38,6 +41,10 @@ pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
+pub use importacao::{
+    ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
+    ResultadoDaImportacao, Sugestao, UNIDADES,
+};
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};

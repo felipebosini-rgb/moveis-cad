@@ -11,15 +11,14 @@
 //! [`Sessao::passo_do_historico`], para adaptar a um retorno diferente num lugar só.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use importador::recursos::{ErroRecurso, Recursos, RecursosEmMemoria};
+use importador::recursos::RecursosEmMemoria;
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
-use modelo::{Ambiente, Historico, Id, ObjetoMalha, Projeto, Recurso, Registro, Transformacao};
+use modelo::{Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
-use vista3d::{CameraVista, CenaVista, Linha3d, ModoVista, ReferenciaObjeto, caixa_da_decoracao};
+use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
 
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
@@ -28,9 +27,7 @@ use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
-use crate::recurso_arquivo::{
-    EXTENSAO_PACOTE, desempacotar, empacotar, hash_sha256, tamanho_empacotado,
-};
+use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, tamanho_empacotado};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
     selecionar_por_caixa,
@@ -62,6 +59,8 @@ impl Ferramenta {
 /// Pixels lógicos de arrasto vertical por passo de zoom, com a ferramenta Zoom.
 pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 
+mod importar;
+
 /// Por que uma importação falhou.
 #[derive(Debug)]
 pub enum ErroImportar {
@@ -71,6 +70,10 @@ pub enum ErroImportar {
     Projeto(modelo::Erro),
     /// O projeto está aberto só para leitura.
     SomenteLeitura,
+    /// A unidade pedida não é um número finito maior que zero.
+    UnidadeInvalida,
+    /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
+    UnidadeInformadaNoArquivo,
     /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
     /// projeto aceita por recurso.
     DecoracaoGrande {
@@ -86,7 +89,7 @@ pub enum ErroImportar {
         presente: u64,
         limite: u64,
         /// Quanto de `presente` é de decorações importadas e desfeitas que o arquivo ainda
-        /// retém (só saem ao salvar, fechar e abrir o projeto de novo).
+        /// retém (saem da memória do arquivo quando o projeto é salvo).
         retidas_sem_uso: u64,
     },
 }
@@ -114,6 +117,12 @@ impl std::fmt::Display for ErroImportar {
             ErroImportar::SomenteLeitura => {
                 f.write_str("O projeto está aberto só para leitura: não dá para importar.")
             }
+            ErroImportar::UnidadeInvalida => {
+                f.write_str("A unidade precisa ser um número maior que zero.")
+            }
+            ErroImportar::UnidadeInformadaNoArquivo => f.write_str(
+                "A unidade já é definida pelo arquivo (ou pelo formato dele); ela não pode ser trocada.",
+            ),
             ErroImportar::DecoracaoGrande {
                 nome,
                 tamanho,
@@ -141,7 +150,7 @@ impl std::fmt::Display for ErroImportar {
                 if *retidas_sem_uso > 0 {
                     write!(
                         f,
-                        " {} são de decorações importadas e desfeitas, que só saem da memória do arquivo quando você salva, fecha e abre o projeto de novo.",
+                        " {} são de decorações importadas e desfeitas: salve o projeto para liberar esse espaço.",
                         mib(*retidas_sem_uso)
                     )?;
                 }
@@ -153,9 +162,6 @@ impl std::fmt::Display for ErroImportar {
 
 impl std::error::Error for ErroImportar {}
 
-/// Folga entre a obra existente e uma decoração importada, em mm.
-const FOLGA_DA_IMPORTACAO: f64 = 500.0;
-
 /// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
 fn extensao_do_formato(formato: Formato) -> &'static str {
     match formato {
@@ -165,23 +171,6 @@ fn extensao_do_formato(formato: Formato) -> &'static str {
         Formato::Collada => "dae",
         Formato::TresDs => "3ds",
         _ => "bin",
-    }
-}
-
-/// Adaptador de [`Recursos`] que registra o nome e os bytes de cada arquivo externo que o
-/// importador consegue ler.
-struct Registrador<'a> {
-    interno: &'a dyn Recursos,
-    lidos: RefCell<BTreeMap<String, Vec<u8>>>,
-}
-
-impl Recursos for Registrador<'_> {
-    fn ler(&self, nome: &str, max_bytes: usize) -> Result<Vec<u8>, ErroRecurso> {
-        let bytes = self.interno.ler(nome, max_bytes)?;
-        self.lidos
-            .borrow_mut()
-            .insert(nome.to_string(), bytes.clone());
-        Ok(bytes)
     }
 }
 
@@ -247,6 +236,11 @@ pub enum AvisoAoAbrir {
     /// aparece na cena, mas o arquivo continua com os bytes dela e a tabela do projeto a cita:
     /// ela **é regravada como está**, sem perda.
     DecoracaoIlegivel { nome: String, motivo: String },
+    /// A decoração esconde partes que viraram chapa na importação, mas a impressão gravada
+    /// delas não bate com o que o importador produz hoje (o algoritmo ou os parâmetros mudaram
+    /// desde então). Essas partes **não** são escondidas: a decoração pode estar mostrando uma
+    /// peça duplicada sobre uma chapa.
+    PartesOcultasNaoConferem { nome: String, quantidade: usize },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -255,6 +249,17 @@ impl std::fmt::Display for AvisoAoAbrir {
             AvisoAoAbrir::DecoracaoIlegivel { nome, motivo } => {
                 write!(f, "Não foi possível ler a decoração {nome}: {motivo}")
             }
+            AvisoAoAbrir::PartesOcultasNaoConferem { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} foi importada por uma versão que separava o modelo de outro jeito: {quantidade} {} dela não {} com o que o importador lê hoje e {} à mostra. Alguma peça pode estar duplicada sobre uma chapa; confira.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 {
+                    "confere"
+                } else {
+                    "conferem"
+                },
+                if *quantidade == 1 { "ficou" } else { "ficaram" },
+            ),
         }
     }
 }
@@ -263,7 +268,7 @@ impl std::fmt::Display for AvisoAoAbrir {
 pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
-    importadas: BTreeMap<Id<Recurso>, importador::Cena>,
+    importadas: BTreeMap<ChaveCena, importador::Cena>,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
     camera: Camera,
     configuracao: Configuracao,
@@ -292,6 +297,9 @@ pub struct Sessao {
     limites_de_decoracao: Option<LimitesDeDecoracao>,
     /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
     retidos_no_arquivo: BTreeMap<String, u64>,
+    /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
+    /// de chapa da importação.
+    padrao_da_empresa: PadraoConstrutivo,
 }
 
 impl Sessao {
@@ -322,6 +330,7 @@ impl Sessao {
             somente_leitura: false,
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
+            padrao_da_empresa: PadraoConstrutivo::default(),
         };
         s.enquadrar_tudo();
         s
@@ -348,9 +357,30 @@ impl Sessao {
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
-            match s.ler_recurso_do_arquivo(&recurso, bytes) {
-                Ok((cena, arquivos)) => {
-                    s.importadas.insert(id, cena);
+            // Uma cena por unidade que os objetos de malha deste recurso usam (o mesmo arquivo
+            // pode ter sido importado mais de uma vez, em unidades diferentes); sem objeto, a
+            // do arquivo.
+            let mut unidades: Vec<Option<u64>> = s
+                .projeto
+                .malhas()
+                .iter()
+                .filter(|(_, m)| m.recurso == id)
+                .map(|(_, m)| m.mm_por_unidade.map(f64::to_bits))
+                .collect();
+            unidades.sort_unstable();
+            unidades.dedup();
+            if unidades.is_empty() {
+                unidades.push(None);
+            }
+            let unidades: Vec<Option<f64>> = unidades
+                .into_iter()
+                .map(|u| u.map(f64::from_bits))
+                .collect();
+            match s.ler_recurso_do_arquivo(&recurso, bytes, &unidades) {
+                Ok((cenas, arquivos)) => {
+                    for (unidade, cena) in cenas {
+                        s.importadas.insert(ChaveCena::nova(id, unidade), cena);
+                    }
                     s.arquivos.insert(recurso.hash.clone(), arquivos);
                 }
                 Err(motivo) => avisos.push(AvisoAoAbrir::DecoracaoIlegivel {
@@ -359,16 +389,33 @@ impl Sessao {
                 }),
             }
         }
+        // As partes ocultas cuja impressão não bate com a leitura de hoje ficam à mostra: avisa.
+        for (_, objeto) in s.projeto.malhas().iter() {
+            let Some(cena) = s.importadas.get(&ChaveCena::do_objeto(objeto)) else {
+                continue;
+            };
+            let partes = vista3d::partes_ocultas_validas(cena, objeto);
+            if !partes.que_nao_conferem.is_empty() {
+                avisos.push(AvisoAoAbrir::PartesOcultasNaoConferem {
+                    nome: objeto.nome.clone(),
+                    quantidade: partes.que_nao_conferem.len(),
+                });
+            }
+        }
         s.invalidar_cena();
         s.enquadrar_tudo();
         (s, avisos)
     }
 
+    /// Lê o conteúdo de um recurso do arquivo, uma cena por unidade pedida (`None` = a do
+    /// arquivo).
+    #[allow(clippy::type_complexity)]
     fn ler_recurso_do_arquivo(
         &self,
         recurso: &Recurso,
         bytes: &[u8],
-    ) -> Result<(importador::Cena, ArquivosDoRecurso), String> {
+        unidades: &[Option<f64>],
+    ) -> Result<(Vec<(Option<f64>, importador::Cena)>, ArquivosDoRecurso), String> {
         let (nome_arquivo, principal, externos) = if recurso.extensao == EXTENSAO_PACOTE {
             desempacotar(bytes).map_err(|e| e.to_string())?
         } else {
@@ -390,15 +437,23 @@ impl Sessao {
         for (nome, conteudo) in &externos {
             fonte = fonte.com(nome, conteudo.clone());
         }
-        let cena = ler_bytes(formato, &principal, &fonte, &Opcoes::default())
-            .map_err(|e| e.to_string())?;
+        let mut cenas = Vec::with_capacity(unidades.len());
+        for unidade in unidades {
+            let mut opcoes = Opcoes::default();
+            if let Some(u) = unidade {
+                opcoes.mm_por_unidade_padrao = *u;
+            }
+            let cena =
+                ler_bytes(formato, &principal, &fonte, &opcoes).map_err(|e| e.to_string())?;
+            cenas.push((*unidade, cena));
+        }
         let extensao_do_formato = if recurso.extensao == EXTENSAO_PACOTE {
             extensao_do_formato(formato).to_owned()
         } else {
             recurso.extensao.clone()
         };
         Ok((
-            cena,
+            cenas,
             ArquivosDoRecurso {
                 nome_arquivo,
                 extensao_do_formato,
@@ -471,8 +526,8 @@ impl Sessao {
     pub fn mensagem(&self) -> &str {
         &self.mensagem
     }
-    /// As cenas importadas por recurso (o projeto só guarda o recurso).
-    pub fn cenas_importadas(&self) -> &BTreeMap<Id<Recurso>, importador::Cena> {
+    /// As cenas importadas por recurso e unidade (o projeto só guarda o recurso).
+    pub fn cenas_importadas(&self) -> &BTreeMap<ChaveCena, importador::Cena> {
         &self.importadas
     }
 
@@ -893,158 +948,6 @@ impl Sessao {
         linhas
     }
 
-    // ------------------------------------------------------------ importar
-
-    /// Importa um modelo 3D como decoração: lê os bytes, guarda a cena importada na sessão e
-    /// põe no projeto (por transação, desfazível) um recurso e um objeto de malha ao lado da
-    /// obra existente. `recursos` dá os arquivos externos que o formato peça (`.bin`, `.mtl`).
-    ///
-    /// O hash do recurso é o SHA-256 do conteúdo que o pacote `arquivo` guarda
-    /// ([`ArquivosDoRecurso::conteudo_no_arquivo`]: o arquivo principal, ou um pacote com ele e
-    /// os externos lidos); a sessão guarda os bytes de todos
-    /// ([`Sessao::arquivos_dos_recursos`]) para o programa entregá-los ao pacote `arquivo`.
-    /// O `modelo` só guarda o *recurso* (hash, extensão, nome).
-    pub fn importar_decoracao(
-        &mut self,
-        bytes: &[u8],
-        nome_arquivo: &str,
-        recursos: &dyn Recursos,
-    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
-        let resultado = self.importar_decoracao_sem_mensagem(bytes, nome_arquivo, recursos);
-        match &resultado {
-            Ok(_) => self.mensagem = format!("Importado: {nome_arquivo}"),
-            Err(e) => self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}"),
-        }
-        resultado
-    }
-
-    /// Texto para a barra de status (por exemplo, um erro de leitura de arquivo do programa).
-    pub fn definir_mensagem(&mut self, mensagem: impl Into<String>) {
-        self.mensagem = mensagem.into();
-    }
-
-    fn importar_decoracao_sem_mensagem(
-        &mut self,
-        bytes: &[u8],
-        nome_arquivo: &str,
-        recursos: &dyn Recursos,
-    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
-        if self.somente_leitura {
-            return Err(ErroImportar::SomenteLeitura);
-        }
-        let caminho = std::path::Path::new(nome_arquivo);
-        let extensao = caminho.extension().and_then(|e| e.to_str());
-        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
-            ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
-                extensao: extensao.map(str::to_string),
-            })
-        })?;
-        let registrador = Registrador {
-            interno: recursos,
-            lidos: RefCell::new(BTreeMap::new()),
-        };
-        let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
-            .map_err(ErroImportar::Arquivo)?;
-        let externos = registrador.lidos.into_inner();
-        let arquivos = ArquivosDoRecurso {
-            nome_arquivo: caminho.file_name().map_or_else(
-                || nome_arquivo.to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
-            extensao_do_formato: extensao_do_formato(formato).to_string(),
-            principal: bytes.to_vec(),
-            externos,
-        };
-        let extensao_recurso = arquivos.extensao_no_arquivo().to_string();
-        let conteudo = arquivos.conteudo_no_arquivo();
-        let hash = hash_sha256(&conteudo);
-        let tamanho_no_arquivo = conteudo.len() as u64;
-        drop(conteudo);
-        let nome = caminho
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("Decoração")
-            .to_string();
-
-        // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
-        // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
-        let obra = self.cena().caixa();
-        let modelo = caixa_da_decoracao(&cena);
-        let posicao = if modelo.e_vazia() {
-            Transformacao::identidade()
-        } else if obra.e_vazia() {
-            Transformacao::translacao(0.0, 0.0, -modelo.min[2])
-        } else {
-            Transformacao::translacao(
-                obra.max[0] + FOLGA_DA_IMPORTACAO - modelo.min[0],
-                obra.min[1] - modelo.min[1],
-                -modelo.min[2],
-            )
-        };
-
-        let recurso_existente = self
-            .projeto
-            .recursos()
-            .iter()
-            .find(|(_, r)| r.hash == hash)
-            .map(|(id, _)| id);
-        let ambiente_existente = self
-            .projeto
-            .ambientes()
-            .iter()
-            .min_by_key(|(_, a)| a.ordem)
-            .map(|(id, _)| id);
-        let nome_original = nome_arquivo.to_string();
-        if recurso_existente.is_none() {
-            self.conferir_limites_de_decoracao(&arquivos.nome_arquivo, tamanho_no_arquivo)?;
-        }
-
-        let (resultado, registro) = self
-            .projeto
-            .transacao(&format!("Importar {nome}"), |tx| {
-                let recurso = match recurso_existente {
-                    Some(id) => id,
-                    None => tx.inserir(Recurso {
-                        hash: hash.clone(),
-                        extensao: extensao_recurso.to_string(),
-                        nome_original: nome_original.clone(),
-                    }),
-                };
-                let ambiente = match ambiente_existente {
-                    Some(id) => id,
-                    None => tx.inserir(Ambiente {
-                        nome: "Ambiente 1".into(),
-                        pe_direito: 2700.0,
-                        ordem: 0,
-                        nivel: None,
-                        etiquetas: vec![],
-                    }),
-                };
-                let malha = tx.inserir(ObjetoMalha {
-                    ambiente,
-                    recurso,
-                    nome: nome.clone(),
-                    posicao,
-                    dicas: None,
-                    etiquetas: vec![],
-                });
-                Ok((malha, recurso))
-            })
-            .map_err(ErroImportar::Projeto)?;
-        let (malha, recurso) = resultado;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
-        // Mesmo hash = mesmo conteúdo (principal e externos): a cena lida é a mesma, e a que já
-        // está na sessão (talvez a que o refazer vai reinserir) fica como está.
-        self.importadas.entry(recurso).or_insert(cena);
-        self.arquivos.entry(hash).or_insert(arquivos);
-        self.invalidar_cena();
-        self.selecao.selecionar_so(Item::Decoracao(malha));
-        self.mensagem = format!("Importado: {nome_arquivo}");
-        Ok(malha)
-    }
-
     // ------------------------------------------------------------ arquivo
 
     /// Define o que o arquivo do projeto aceita de decorações; importar o que passar disso é
@@ -1062,7 +965,12 @@ impl Sessao {
     /// O conteúdo gravado de uma decoração nova (`tamanho` bytes) cabe no arquivo? A soma conta
     /// as decorações que a tabela `recursos` do projeto cita agora e as que o arquivo retém
     /// ([`Sessao::definir_retidos_no_arquivo`]), cada hash uma vez.
-    fn conferir_limites_de_decoracao(&self, nome: &str, tamanho: u64) -> Result<(), ErroImportar> {
+    fn conferir_limites_de_decoracao(
+        &self,
+        nome: &str,
+        hash: &str,
+        tamanho: u64,
+    ) -> Result<(), ErroImportar> {
         let Some(limites) = self.limites_de_decoracao else {
             return Ok(());
         };
@@ -1098,7 +1006,14 @@ impl Sessao {
             .map(|(_, n)| *n)
             .sum();
         let presente = em_uso.saturating_add(retidas_sem_uso);
-        if presente.saturating_add(tamanho) > limites.total {
+        // O arquivo já retém estes bytes (uma importação desfeita do mesmo modelo): reimportar
+        // não acrescenta nada ao que ele guarda, então não soma de novo.
+        let a_somar = if self.retidos_no_arquivo.contains_key(hash) {
+            0
+        } else {
+            tamanho
+        };
+        if presente.saturating_add(a_somar) > limites.total {
             return Err(ErroImportar::DecoracoesPassamDoTotal {
                 nome: nome.to_string(),
                 tamanho,

@@ -720,6 +720,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalogo"
+version = "0.1.0"
+dependencies = [
+ "modelo",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

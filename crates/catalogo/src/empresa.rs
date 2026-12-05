@@ -1,0 +1,183 @@
+//! O catálogo da empresa: as chapas, fitas e ferragens que ela usa, fora de qualquer projeto.
+//!
+//! O projeto guarda **cópias** dos itens que usa, com a revisão (ver o modelo do projeto);
+//! mudar o catálogo não altera projeto antigo. Este tipo é o catálogo "vivo", gravado em JSON
+//! pelo programa e alimentado pela planilha ([`crate::planilha`]).
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use modelo::{ItemFerragem, Material, Projeto, TipoMaterial};
+use serde::{Deserialize, Serialize};
+
+/// Versão do formato do arquivo JSON do catálogo. Sobe quando o formato muda de um jeito que
+/// um programa antigo leria errado.
+pub const VERSAO_DO_FORMATO: u32 = 1;
+
+/// Nome do sistema de orçamento nos `codigos_externos` (o Marcenaria App).
+pub const SISTEMA_MARCENARIA_APP: &str = "marcenaria_app";
+
+/// O catálogo da empresa.
+///
+/// Chapas e fitas são [`Material`]s e dividem o mesmo espaço de códigos; as ferragens têm o
+/// delas. O código é a chave: dois itens do mesmo espaço não têm o mesmo código.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatalogoDaEmpresa {
+    #[serde(default = "versao_atual")]
+    pub versao: u32,
+    pub materiais: Vec<Material>,
+    pub itens: Vec<ItemFerragem>,
+}
+
+fn versao_atual() -> u32 {
+    VERSAO_DO_FORMATO
+}
+
+impl Default for CatalogoDaEmpresa {
+    fn default() -> Self {
+        CatalogoDaEmpresa {
+            versao: VERSAO_DO_FORMATO,
+            materiais: Vec::new(),
+            itens: Vec::new(),
+        }
+    }
+}
+
+/// Por que o catálogo não pôde ser lido ou não vale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroCatalogo {
+    /// O JSON está estragado.
+    JsonInvalido(String),
+    /// O arquivo foi gravado por uma versão mais nova do programa.
+    VersaoNova { do_arquivo: u32, conhecida: u32 },
+    /// O conteúdo não vale (código repetido, regra de furação impossível...).
+    Invalido(String),
+}
+
+impl fmt::Display for ErroCatalogo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroCatalogo::JsonInvalido(m) => write!(f, "o catálogo está estragado: {m}"),
+            ErroCatalogo::VersaoNova {
+                do_arquivo,
+                conhecida,
+            } => write!(
+                f,
+                "o catálogo foi gravado por uma versão mais nova do programa (formato \
+                 {do_arquivo}; esta versão entende até o {conhecida})"
+            ),
+            ErroCatalogo::Invalido(m) => write!(f, "o catálogo não vale: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroCatalogo {}
+
+impl CatalogoDaEmpresa {
+    /// Lê o catálogo do JSON e confere o conteúdo.
+    pub fn de_json(texto: &str) -> Result<Self, ErroCatalogo> {
+        let c: CatalogoDaEmpresa =
+            serde_json::from_str(texto).map_err(|e| ErroCatalogo::JsonInvalido(e.to_string()))?;
+        if c.versao > VERSAO_DO_FORMATO {
+            return Err(ErroCatalogo::VersaoNova {
+                do_arquivo: c.versao,
+                conhecida: VERSAO_DO_FORMATO,
+            });
+        }
+        c.validar().map_err(ErroCatalogo::Invalido)?;
+        Ok(c)
+    }
+
+    /// O JSON do catálogo, legível (uma linha por campo).
+    pub fn para_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("o catálogo sempre vira JSON")
+    }
+
+    /// O material de código dado (chapa ou fita).
+    pub fn material(&self, codigo: &str) -> Option<&Material> {
+        self.materiais.iter().find(|m| m.codigo == codigo)
+    }
+
+    /// O item de ferragem de código dado.
+    pub fn item(&self, codigo: &str) -> Option<&ItemFerragem> {
+        self.itens.iter().find(|i| i.codigo == codigo)
+    }
+
+    /// As chapas, na ordem do catálogo.
+    pub fn chapas(&self) -> impl Iterator<Item = &Material> {
+        self.materiais.iter().filter(|m| m.e_chapa())
+    }
+
+    /// As fitas, na ordem do catálogo.
+    pub fn fitas(&self) -> impl Iterator<Item = &Material> {
+        self.materiais.iter().filter(|m| m.e_fita())
+    }
+
+    /// Confere o catálogo inteiro: códigos não vazios e sem repetição, fita que combina com
+    /// uma chapa que existe, e cada item aceito pelo modelo do projeto (a mesma conferência
+    /// que a transação faz ao copiar o item para o projeto).
+    pub fn validar(&self) -> Result<(), String> {
+        let mut vistos = BTreeSet::new();
+        for m in &self.materiais {
+            if m.codigo.trim().is_empty() {
+                return Err(format!("o material {:?} está sem código", m.nome));
+            }
+            if !vistos.insert(m.codigo.as_str()) {
+                return Err(format!(
+                    "o código {:?} aparece em mais de um material",
+                    m.codigo
+                ));
+            }
+            if let TipoMaterial::Fita {
+                combina_com: Some(chapa),
+                ..
+            } = &m.tipo
+                && !self.chapas().any(|c| &c.codigo == chapa)
+            {
+                return Err(format!(
+                    "a fita {:?} combina com {chapa:?}, que não é uma chapa do catálogo",
+                    m.codigo
+                ));
+            }
+            validar_material(m).map_err(|e| format!("material {:?}: {e}", m.codigo))?;
+        }
+        let mut vistos = BTreeSet::new();
+        for i in &self.itens {
+            if i.codigo.trim().is_empty() {
+                return Err(format!("a ferragem {:?} está sem código", i.nome));
+            }
+            if !vistos.insert(i.codigo.as_str()) {
+                return Err(format!(
+                    "o código {:?} aparece em mais de uma ferragem",
+                    i.codigo
+                ));
+            }
+            validar_item(i).map_err(|e| format!("ferragem {:?}: {e}", i.codigo))?;
+        }
+        Ok(())
+    }
+}
+
+/// O modelo do projeto aceita este material? (Insere num projeto de rascunho.)
+pub fn validar_material(material: &Material) -> Result<(), String> {
+    let mut rascunho = Projeto::novo("validação");
+    rascunho
+        .transacao("validar", |tx| {
+            tx.inserir(material.clone());
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// O modelo do projeto aceita este item de ferragem (medidas e tabelas da regra)?
+pub fn validar_item(item: &ItemFerragem) -> Result<(), String> {
+    let mut rascunho = Projeto::novo("validação");
+    rascunho
+        .transacao("validar", |tx| {
+            tx.inserir(item.clone());
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

@@ -2006,6 +2006,10 @@ impl Ganchos for GanchosCotas {
     ) -> Option<LigacaoCota> {
         crate::edicao::ligacao_da_posicao(lista, cota, ponta)
     }
+
+    fn ligacoes_por_posicao(&self, lista: &[Entidade2D]) -> Vec<[Option<LigacaoCota>; 2]> {
+        crate::edicao::ligacoes_da_posicao_em_lote(lista)
+    }
 }
 
 /// Grava o documento em DXF R2000 com os ganchos das cotas: a cota sem bloco `*D` ganha o bloco,

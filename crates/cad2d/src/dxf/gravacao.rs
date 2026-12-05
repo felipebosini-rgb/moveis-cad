@@ -6,7 +6,7 @@
 //! O `$HANDSEED` só é conhecido no fim, por isso o cabeçalho é escrito por último e posto na
 //! frente.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use modelo::Id;
 
@@ -1003,8 +1003,20 @@ impl<'a> Gravador<'a> {
             });
         }
         for lista in listas {
-            let na_lista: HashSet<Id<Entidade2D>> = lista.iter().map(|e| e.id).collect();
-            for e in lista {
+            // Para cada `Id` da lista: é cota? (A ligação a uma cota não vale; o `Id` fora da lista
+            // também não.) Um mapa por lista: procurar o alvo na lista a cada ponta é quadrático.
+            let mut eh_cota_o_id: HashMap<Id<Entidade2D>, bool> =
+                HashMap::with_capacity(lista.len());
+            for x in lista {
+                *eh_cota_o_id.entry(x.id).or_insert(false) |= matches!(x.forma, Forma2D::Cota(_));
+            }
+            // A regra por posição das cotas da lista, de uma vez (gancho em lote).
+            let por_posicao = if com_ligacao {
+                Vec::new()
+            } else {
+                self.ganchos.ligacoes_por_posicao(lista)
+            };
+            for (n, e) in lista.iter().enumerate() {
                 let Forma2D::Cota(c) = &e.forma else { continue };
                 let mut a = AssocGravar {
                     cota: e.id,
@@ -1020,17 +1032,15 @@ impl<'a> Gravador<'a> {
                         c.ligacoes[k]
                     } else if k <= 1
                         && matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada)
-                        && let Some(l) = self.ganchos.ligacao_por_posicao(lista, c, k)
+                        && let Some(l) = por_posicao.get(n).and_then(|p| p[k])
                     {
                         l
                     } else {
                         LigacaoCota::default()
                     };
                     let Some(alvo) = l.entidade else { continue };
-                    let eh_cota = lista
-                        .iter()
-                        .any(|x| x.id == alvo && matches!(x.forma, Forma2D::Cota(_)));
-                    if eh_cota || !na_lista.contains(&alvo) {
+                    // Só vale o alvo que está na lista e não é cota.
+                    if eh_cota_o_id.get(&alvo).is_none_or(|&cota| cota) {
                         continue;
                     }
                     a.pontas[k] = l;

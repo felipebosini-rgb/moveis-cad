@@ -3,12 +3,16 @@
 //! em desenhos aleatórios cheios de coincidências. É o que garante que trocar a busca linear pela
 //! árvore das origens (I1) e pelo gancho em lote (I3) não mudou o comportamento.
 
+use cad2d::GanchosCotas;
 use cad2d::documento::{
-    Arco, Circulo, Cota, Documento2D, Entidade2D, Forma2D, Linha, Polilinha, PontoCad, TipoCota,
-    VerticePoli, Vetor3D,
+    Arco, Circulo, Cota, Documento2D, Entidade2D, Forma2D, Ganchos, GanchosPadrao, LigacaoCota,
+    Linha, Polilinha, PontoCad, TipoCota, VerticePoli, Vetor3D,
 };
 use cad2d::edicao::entidades::pontos_da_entidade;
-use cad2d::edicao::{cota_segue_entidade, cotas_ligadas_a, tolerancia_associacao};
+use cad2d::edicao::{
+    cota_segue_entidade, cotas_ligadas_a, ligacao_da_posicao, ligacoes_da_posicao_em_lote,
+    tolerancia_associacao,
+};
 use modelo::{Id, Ponto2D};
 
 /// Gerador congruencial (os testes não têm dependência de números aleatórios).
@@ -147,4 +151,87 @@ fn cotas_ligadas_pela_arvore_das_origens_igual_a_definicao_direta() {
     // O sorteio tem de exercitar o caso (senão o teste não prova nada).
     assert!(conferidas > 2000, "{conferidas}");
     assert!(com_cota > 300, "{com_cota}");
+}
+
+/// I3: o lote dá, para cada ponta de cada cota, a mesma ligação que `ligacao_da_posicao` (a mais
+/// próxima, a primeira da lista no empate, só a dona leva a cota) em 400 desenhos aleatórios.
+#[test]
+fn ligacoes_da_posicao_em_lote_igual_a_ligacao_da_posicao_por_ponta() {
+    let mut cotas = 0usize;
+    let mut ligadas = 0usize;
+    for semente in 0..400u64 {
+        let d = desenho_aleatorio(semente);
+        let lote = ligacoes_da_posicao_em_lote(&d.modelo);
+        assert_eq!(lote.len(), d.modelo.len());
+        for (n, e) in d.modelo.iter().enumerate() {
+            let Forma2D::Cota(c) = &e.forma else {
+                assert_eq!(
+                    lote[n],
+                    [None, None],
+                    "semente {semente}: só a cota tem ligação"
+                );
+                continue;
+            };
+            for (ponta, em_lote) in lote[n].iter().enumerate() {
+                let direto = ligacao_da_posicao(&d.modelo, c, ponta);
+                assert_eq!(
+                    *em_lote, direto,
+                    "semente {semente}, cota {n} ({:?}), ponta {ponta}",
+                    c.tipo
+                );
+                cotas += 1;
+                ligadas += usize::from(direto.is_some());
+            }
+        }
+    }
+    assert!(cotas > 2000, "{cotas}");
+    assert!(ligadas > 800, "{ligadas}");
+}
+
+/// I3: o lote do gancho padrão chama `ligacao_por_posicao` por cota e por ponta (quem implementa só
+/// o gancho antigo continua funcionando), e só nas cotas lineares e alinhadas.
+#[test]
+fn gancho_em_lote_padrao_usa_o_gancho_por_ponta() {
+    struct Sempre(LigacaoCota);
+    impl Ganchos for Sempre {
+        fn ligacao_por_posicao(
+            &self,
+            _lista: &[Entidade2D],
+            _cota: &Cota,
+            ponta: usize,
+        ) -> Option<LigacaoCota> {
+            (ponta == 1).then_some(self.0)
+        }
+    }
+    let d = desenho_aleatorio(7);
+    let fixa = LigacaoCota {
+        osnap: 1,
+        subentidade: 2,
+        ..LigacaoCota::default()
+    };
+    let lote = Sempre(fixa).ligacoes_por_posicao(&d.modelo);
+    assert_eq!(lote.len(), d.modelo.len());
+    let mut lineares = 0;
+    for (e, par) in d.modelo.iter().zip(&lote) {
+        match &e.forma {
+            Forma2D::Cota(c) if matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) => {
+                assert_eq!(*par, [None, Some(fixa)]);
+                lineares += 1;
+            }
+            _ => assert_eq!(*par, [None, None]),
+        }
+    }
+    assert!(lineares > 0);
+    // O gancho dos ganchos da etapa 1 não liga nada.
+    assert!(
+        GanchosPadrao
+            .ligacoes_por_posicao(&d.modelo)
+            .iter()
+            .all(|p| *p == [None, None])
+    );
+    // E o das cotas é o lote de verdade.
+    assert_eq!(
+        GanchosCotas::default().ligacoes_por_posicao(&d.modelo),
+        ligacoes_da_posicao_em_lote(&d.modelo)
+    );
 }

@@ -133,6 +133,24 @@ pub trait Ganchos {
     ) -> Option<LigacaoCota> {
         None
     }
+
+    /// [`Ganchos::ligacao_por_posicao`] para **todas** as cotas de `lista` de uma vez: uma entrada
+    /// por entidade da lista (`[ponta 0, ponta 1]`; `[None, None]` onde não é cota linear nem
+    /// alinhada). É o que o gravador chama (uma vez por lista): quem implementa pode montar os
+    /// índices de busca uma vez, e o gravador não fica quadrático no número de cotas. Padrão: chama
+    /// [`Ganchos::ligacao_por_posicao`] por cota e por ponta.
+    fn ligacoes_por_posicao(&self, lista: &[Entidade2D]) -> Vec<[Option<LigacaoCota>; 2]> {
+        lista
+            .iter()
+            .map(|e| match &e.forma {
+                Forma2D::Cota(c) if matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) => [
+                    self.ligacao_por_posicao(lista, c, 0),
+                    self.ligacao_por_posicao(lista, c, 1),
+                ],
+                _ => [None, None],
+            })
+            .collect()
+    }
 }
 
 /// A cota com o `Id` (no modelo, nas folhas ou nos blocos). É uma varredura linear: quem busca

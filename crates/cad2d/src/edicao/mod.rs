@@ -62,7 +62,8 @@ pub use cota::{
 pub use entidades::{PontoMovido, aplicar_alca};
 pub use ligacao::{
     AlvoDaLigacao, alvo_da_ligacao, cota_segue_entidade, cotas_ligadas_a, ligacao_da_posicao,
-    ligacao_do_ponto, lista_tem_ligacao, ponta_ligada_a, ponto_da_ligacao, tolerancia_associacao,
+    ligacao_do_ponto, ligacoes_da_posicao_em_lote, lista_tem_ligacao, ponta_ligada_a,
+    ponto_da_ligacao, tolerancia_associacao,
 };
 pub use mover::{esboco_da_alca, mover_alca, mover_alca_de};
 pub use projeto::editar_desenho;

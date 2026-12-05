@@ -41,14 +41,15 @@ fn desenho(
     desenho_com(n, blocos, espalhado, ligado, false)
 }
 
-/// Como [`desenho`]; `blocos_vazios` deixa o `*D` de cada cota sem desenho (a gravação gasta
-/// menos no que é linear, e o que sobra é o custo da regra por posição).
+/// Como [`desenho`]; `bloco_unico` põe todas as cotas num só `*D`, sem desenho: a leitura e a
+/// conferência do arquivo gastam menos (elas procuram blocos pelo nome), e o que sobra é o custo da
+/// regra por posição.
 fn desenho_com(
     n: usize,
     blocos: bool,
     espalhado: bool,
     ligado: bool,
-    blocos_vazios: bool,
+    bloco_unico: bool,
 ) -> (Documento2D, Vec<Id<Entidade2D>>) {
     let mut d = Documento2D::novo();
     let mut base = Documento2D::novo();
@@ -92,12 +93,14 @@ fn desenho_com(
             cc.ponto_texto = v3(x + 50.0, y + 20.0);
             if blocos {
                 let mut b = bloco_modelo.clone();
-                b.nome = format!("*D{}", k + 1);
-                if blocos_vazios {
+                b.nome = format!("*D{}", if bloco_unico { 1 } else { k + 1 });
+                if bloco_unico {
                     b.entidades.clear();
                 }
                 cc.nome_bloco = b.nome.clone();
-                d.blocos.push(b);
+                if !bloco_unico || k == 0 {
+                    d.blocos.push(b);
+                }
             } else {
                 cc.nome_bloco = String::new();
             }
@@ -254,6 +257,38 @@ fn i2_apagar_linhas_com_blocos_d_e_mesmo_x_nao_e_quadratico() {
             },
         );
     }
+}
+
+/// I3: gravar um desenho de outro programa (sem `DIMASSOC`; a regra por posição escreve as
+/// ligações) com os blocos `*D` e as cotas na mesma coluna.
+#[test]
+fn i3_gravar_sem_dimassoc_nao_e_quadratico() {
+    conferir("gravar sem DIMASSOC", 1000, 120_000.0, |n| {
+        let (d, _) = desenho_com(n, true, false, false, true);
+        let t = Instant::now();
+        let g = cad2d::gravar_dxf_com_cotas(&d).expect("gravar");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let texto = String::from_utf8_lossy(&g.bytes).replace("\r\n", "\n");
+        assert_eq!(
+            texto.matches("\n  0\nDIMASSOC\n").count(),
+            n,
+            "uma cota associativa por cota"
+        );
+        ms
+    });
+}
+
+/// I3: a mesma gravação, com as cotas espalhadas no X (outra forma do mesmo custo).
+#[test]
+fn i3_gravar_com_x_espalhado_nao_e_quadratico() {
+    conferir("gravar com X espalhado", 1000, 120_000.0, |n| {
+        let (d, _) = desenho_com(n, true, true, false, true);
+        let t = Instant::now();
+        let g = cad2d::gravar_dxf_com_cotas(&d).expect("gravar");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(!g.bytes.is_empty());
+        ms
+    });
 }
 
 /// A cota solta sobra no desenho: confere só que o auxiliar monta o que o nome diz.

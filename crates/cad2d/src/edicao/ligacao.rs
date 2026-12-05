@@ -291,6 +291,88 @@ pub fn ligacao_da_posicao(lista: &[Entidade2D], cota: &Cota, ponta: usize) -> Op
     melhor.map(|(_, l)| l)
 }
 
+/// A ligação que a regra por posição dá às duas pontas de **cada** cota da lista, de uma vez: o
+/// resultado tem uma entrada por entidade da `lista` (`[ponta 0, ponta 1]`; `[None, None]` onde
+/// não é cota linear nem alinhada). Dá o mesmo que [`ligacao_da_posicao`] chamada para cada ponta de
+/// cada cota (um teste compara os dois em desenhos aleatórios), mas em `n log n`: uma árvore das
+/// origens, uma passada pelos pontos das entidades e a regra de pertença pelas donas já contadas.
+/// Chamar [`ligacao_da_posicao`] por ponta varre a lista e aloca os pontos de toda entidade a cada
+/// chamada (I3 da revisão do PR 34: gravar 8 000 cotas levava 10 s).
+pub fn ligacoes_da_posicao_em_lote(lista: &[Entidade2D]) -> Vec<[Option<LigacaoCota>; 2]> {
+    let mut saida: Vec<[Option<LigacaoCota>; 2]> = vec![[None, None]; lista.len()];
+    let mapa = MapaDeOrigens::novo(lista);
+    if mapa.vazio() {
+        return saida;
+    }
+    // Um acerto: o primeiro ponto `i` da entidade `j` que está em cima da origem `ponta` da cota,
+    // a distância dele a ela. Em ordem de entidade.
+    struct Acerto {
+        cota: usize,
+        ponta: u8,
+        j: usize,
+        i: usize,
+        distancia: f64,
+    }
+    let mut acertos: Vec<Acerto> = Vec::new();
+    let mut donas: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut pontos: Vec<Ponto2D> = Vec::new();
+    let mut locais: Vec<(usize, u8, usize, f64)> = Vec::new();
+    for (j, f) in lista.iter().enumerate() {
+        if matches!(f.forma, Forma2D::Cota(_)) {
+            continue;
+        }
+        pontos.clear();
+        pontos.extend(pontos_da_entidade(&f.forma));
+        locais.clear();
+        for (i, &p) in pontos.iter().enumerate() {
+            mapa.em_cima_de(p, |o| {
+                locais.push((o.cota, o.ponta, i, (o.x - p.x).hypot(o.y - p.y)));
+            });
+        }
+        // Por (cota, ponta) o primeiro ponto da entidade (o menor `i`).
+        locais.sort_by_key(|a| (a.0, a.1, a.2));
+        locais.dedup_by_key(|a| (a.0, a.1));
+        // As donas: a entidade tem as duas origens (a janela também conta; não tem pontos).
+        for par in locais.windows(2) {
+            if par[0].0 == par[1].0 && par[0].1 == 0 && par[1].1 == 1 {
+                donas.entry(par[0].0).or_default().push(j);
+            }
+        }
+        if matches!(f.forma, Forma2D::Janela(_)) {
+            continue;
+        }
+        acertos.extend(locais.iter().map(|&(cota, ponta, i, distancia)| Acerto {
+            cota,
+            ponta,
+            j,
+            i,
+            distancia,
+        }));
+    }
+    // A entidade válida mais próxima de cada origem (em empate, a primeira da lista): a regra de
+    // pertença (só a dona leva a cota) e o osnap da entidade têm de servir.
+    let mut melhor: HashMap<(usize, u8), f64> = HashMap::new();
+    for a in acertos {
+        if melhor
+            .get(&(a.cota, a.ponta))
+            .is_some_and(|&m| m <= a.distancia)
+        {
+            continue;
+        }
+        let segue = donas
+            .get(&a.cota)
+            .is_none_or(|d| d.is_empty() || d.contains(&a.j));
+        if !segue {
+            continue;
+        }
+        if let Some(l) = ligacao_do_ponto(&lista[a.j], a.i) {
+            melhor.insert((a.cota, a.ponta), a.distancia);
+            saida[a.cota][usize::from(a.ponta)] = Some(l);
+        }
+    }
+    saida
+}
+
 /// As cotas (linear e alinhada) da `lista` que a `entidade` leva: as ligadas a ela (lista com
 /// associação: `doc_associativo`, ou alguma cota da lista com ligação) ou, sem associação, as que
 /// têm uma origem em cima de um ponto dela e que a regra de pertença deixa seguir. Na ordem da

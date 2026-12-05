@@ -8,13 +8,17 @@ on:
   pull_request:
     paths:
       - "render-cycles/**"
-      - "crates/render-cena/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/cycles.yml"
   push:
     branches: [main]
     paths:
       - "render-cycles/**"
-      - "crates/render-cena/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/cycles.yml"
   workflow_dispatch:
 
@@ -65,11 +69,14 @@ jobs:
         run: |
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
+          cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
 
-      - name: Renderizar a lateralidade e a cozinha
+      - name: Renderizar a lateralidade, o céu e a cozinha
         run: |
           BIN=render-cycles/build/cycles/build/bin/axiordos-render
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
+          $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
           /usr/bin/time -v $BIN saida/cozinha.json --saida saida/cozinha.png --exr saida/cozinha.exr \
             --metricas saida/metricas-cozinha.json 2> saida/tempo.txt
           cat saida/metricas-cozinha.json
@@ -78,12 +85,14 @@ jobs:
       - name: Conferir as imagens
         run: |
           python3 -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
+          python3 -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
 
       - name: Auditar as licenças (nenhuma GPL)
         run: |
           python3 -I render-cycles/scripts/licencas_linux.py \
             render-cycles/build/cycles/build/bin/axiordos-render render-cycles/build/cycles \
+            --dir-proprio render-cycles/build/deps \
             --propria libOpenImageIO=BSD-3-Clause \
             --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
             --saida saida/licencas.md
@@ -140,8 +149,12 @@ jobs:
         run: |
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
+          cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
           BIN=render-cycles/build/cycles/build/bin/axiordos-render.exe
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
+          $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
+          python -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json
           cat saida/metricas-cozinha.json
           python -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png

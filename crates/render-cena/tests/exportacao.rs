@@ -99,11 +99,22 @@ fn materiais_iguais_sao_aproveitados() {
     let cozinha = cozinha_de_teste(640, 360, 8);
     let glb = escrever_glb(&cozinha.pecas);
     let (json, _) = abrir_glb(&glb);
-    let n_materiais = json["materials"].as_array().unwrap().len();
-    let mut distintos: Vec<_> = cozinha.pecas.iter().map(|p| p.material.clone()).collect();
-    distintos.dedup();
-    assert!(n_materiais <= cozinha.pecas.len());
-    assert!(n_materiais >= 3, "pelo menos MDF, piso e parede");
+    let mut distintos: Vec<&render_cena::MaterialRender> = Vec::new();
+    for p in cozinha.pecas.iter().filter(|p| !p.triangulos.is_empty()) {
+        if !distintos.contains(&&p.material) {
+            distintos.push(&p.material);
+        }
+    }
+    let n_pecas = cozinha
+        .pecas
+        .iter()
+        .filter(|p| !p.triangulos.is_empty())
+        .count();
+    assert!(
+        distintos.len() < n_pecas,
+        "a cozinha repete materiais (várias portas iguais)"
+    );
+    assert_eq!(json["materials"].as_array().unwrap().len(), distintos.len());
 }
 
 #[test]
@@ -204,4 +215,22 @@ fn vermelho_fica_a_direita_do_azul_no_arquivo() {
             .fold(f32::MIN, f32::max)
     };
     assert!(x_max("Vermelha") > 0.5 && x_max("Azul") < 0.0);
+}
+
+#[test]
+fn cenas_de_ceu_so_diferem_no_alvo_e_o_glb_vazio_e_valido() {
+    let a = render_cena::cena_de_ceu(true);
+    let b = render_cena::cena_de_ceu(false);
+    assert_eq!(a.cena.sol, b.cena.sol, "o sol é o mesmo nas duas");
+    assert_eq!(a.cena.camera.olho, b.cena.camera.olho);
+    assert_ne!(a.cena.camera.alvo, b.cena.camera.alvo);
+    // O alvo da primeira fica na direção do sol; o da segunda, no lado oposto (horizontal).
+    let dir = a.cena.sol.direcao;
+    let dot = |v: [f32; 3]| v[0] * dir[0] + v[2] * dir[2];
+    assert!(dot(a.cena.camera.alvo) > 0.0 && dot(b.cena.camera.alvo) < 0.0);
+    assert_eq!(a.cena.sol.intensidade, 0.0, "só a luz do céu");
+    let glb = escrever_glb(&a.pecas);
+    let (json, bin) = abrir_glb(&glb);
+    assert_eq!(json["nodes"].as_array().unwrap().len(), 0);
+    assert!(bin.is_empty());
 }

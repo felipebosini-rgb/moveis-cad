@@ -4,8 +4,9 @@
 Uso:
   confere_imagem.py lateralidade imagem.png   # vermelho tem de ficar à direita do azul
   confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
+  confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
 
-Lê PNG 8 bits RGB sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
+Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
 import struct
 import sys
@@ -75,6 +76,24 @@ def lateralidade(caminho):
     if not cv > ca + w * 0.1:
         raise SystemExit("FALHOU: o vermelho (+X) não está à direita do azul (-X): imagem espelhada?")
     print("ok: a imagem não está espelhada")
+    # De cabeça para baixo? O piso (cinza claro) se estende da base das caixas para perto da câmera,
+    # logo o centro dele fica ABAIXO do centro das caixas.
+    ys_caixas, ys_piso = [], []
+    for y in range(h):
+        linha = linhas[y]
+        for x in range(w):
+            r, g, b = linha[x * 3 : x * 3 + 3]
+            if (r > 120 and g < 60 and b < 60) or (b > 120 and r < 60 and g < 60):
+                ys_caixas.append(y)
+            elif r > 150 and abs(r - g) < 12 and abs(g - b) < 12:
+                ys_piso.append(y)
+    if len(ys_piso) < w * h // 50:
+        raise SystemExit("FALHOU: não achei o piso na imagem")
+    cc, cp = sum(ys_caixas) / len(ys_caixas), sum(ys_piso) / len(ys_piso)
+    print(f"centro y das caixas={cc:.0f}, do piso={cp:.0f}, altura={h}")
+    if not cp > cc:
+        raise SystemExit("FALHOU: o piso não está abaixo das caixas: imagem de cabeça para baixo?")
+    print("ok: a imagem não está de cabeça para baixo")
 
 
 def cozinha(caminho):
@@ -96,7 +115,21 @@ def cozinha(caminho):
     print("ok: a cozinha tem formas e exposição plausíveis")
 
 
+def ceu(metricas_sol, metricas_oposto):
+    import json
+
+    a = json.load(open(metricas_sol))["luminancia_media_linear"]
+    b = json.load(open(metricas_oposto))["luminancia_media_linear"]
+    print(f"luminância do céu olhando para o sol={a:.2f}, para o lado oposto={b:.2f}")
+    if not a > b * 1.5:
+        raise SystemExit("FALHOU: o céu não está mais claro na direção do sol: azimute do céu girado/espelhado?")
+    print("ok: o céu acompanha a direção do sol")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("lateralidade", "cozinha"):
+    if len(sys.argv) == 4 and sys.argv[1] == "ceu":
+        ceu(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha"):
+        {"lateralidade": lateralidade, "cozinha": cozinha}[sys.argv[1]](sys.argv[2])
+    else:
         raise SystemExit(__doc__)
-    {"lateralidade": lateralidade, "cozinha": cozinha}[sys.argv[1]](sys.argv[2])

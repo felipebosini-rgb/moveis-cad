@@ -27,7 +27,7 @@ cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
 render-cycles/build/cycles/build/bin/axiordos-render saida/cozinha.json --saida saida/cozinha.png \
     --exr saida/cozinha.exr --metricas saida/metricas.json
 
-# 3. conferir
+# 3. conferir (as provas de lateralidade e de céu também; ver .github/workflows/cycles.yml)
 python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
 ```
 
@@ -45,7 +45,8 @@ em W/m², `tamanho_graus`, `cor`), `ceu` (`tipo` `"nishita"` ou `"cor"`, `intens
 Versão desconhecida é recusada.
 
 O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Fora disso, o leitor
-recusa com erro explícito (extensões obrigatórias, `sparse`, buffers externos...).
+recusa com erro explícito (extensões obrigatórias, `sparse`, buffers externos, texturas, nós usados duas vezes...).
+Todo número do arquivo (offsets, strides, contagens, índices) passa por limites antes da conta.
 
 ## Patches sobre o Cycles v4.5.0
 
@@ -57,8 +58,9 @@ recusa com erro explícito (extensões obrigatórias, `sparse`, buffers externos
 
 ## Licenças
 
-`scripts/licencas_linux.py` (Linux) e `scripts/licencas_vcpkg.py` (Windows) geram o relatório e
-falham se houver GPL/AGPL. **Achado importante:** o `libtiff` do Ubuntu carrega o `libjbig0`
+`scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)
+e `scripts/licencas_vcpkg.py` (Windows) geram o relatório e falham se houver GPL/AGPL ou licença que não dê para
+reconhecer (é triagem, não parecer jurídico). **Achado importante:** o `libtiff` do Ubuntu carrega o `libjbig0`
 (JBIG-KIT, GPL-2+). Por isso o script de build compila o próprio libtiff (sem JBIG, LZMA, ZSTD, WebP,
 LERC) e uma OpenImageIO mínima (o pacote do Ubuntu puxa 262 bibliotecas, entre elas ffmpeg e GDAL).
 Nunca distribuir o binário feito com o `libopenimageio-dev` do Ubuntu.

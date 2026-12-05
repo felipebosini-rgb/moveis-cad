@@ -12,6 +12,15 @@ import re
 import sys
 
 
+RE_GPL = re.compile(r"(?<![A-Za-z])A?GPL(?![A-Za-z])|General Public Licen[sc]e", re.I)
+RE_LGPL = re.compile(r"Lesser General Public Licen[sc]e|Library General Public Licen[sc]e|(?<![A-Za-z])LGPL", re.I)
+
+
+def menciona_gpl(texto):
+    """GPL/AGPL no texto (sem diferenciar maiúsculas), sem contar as menções a LGPL."""
+    return bool(RE_GPL.search(RE_LGPL.sub(" ", texto)))
+
+
 def main():
     args = sys.argv[1:]
     saida = None
@@ -29,8 +38,8 @@ def main():
         if not os.path.isfile(caminho):
             continue
         texto = open(caminho, encoding="utf-8", errors="replace").read()
-        gpl = re.search(r"(?<!Lesser )(?<!Library )(GNU (Affero )?General Public License|\bA?GPL[- ]?v?[23])", texto)
-        lgpl = re.search(r"Lesser General Public|Library General Public|\bLGPL", texto)
+        gpl = menciona_gpl(texto)
+        lgpl = RE_LGPL.search(texto)
         obs = []
         if gpl:
             obs.append("**menciona GPL/AGPL: conferir**")

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -36,29 +37,75 @@ Mat4 multiplicar(const Mat4 &a, const Mat4 &b)
   return r;
 }
 
+// Inteiro não negativo do JSON, com teto. Tudo que vem do arquivo passa por aqui antes de virar
+// aritmética de offsets: com os tetos abaixo nenhuma conta em 64 bits dá a volta.
+std::uint64_t inteiro(const json &j, const char *campo, std::uint64_t maximo)
+{
+  const auto it = j.find(campo);
+  if (it == j.end() || !it->is_number_unsigned()) {
+    throw std::runtime_error(std::string("campo '") + campo + "' ausente ou não é inteiro não negativo");
+  }
+  const std::uint64_t v = it->get<std::uint64_t>();
+  if (v > maximo) {
+    throw std::runtime_error(std::string("campo '") + campo + "' grande demais");
+  }
+  return v;
+}
+
+std::uint64_t inteiro_ou(const json &j, const char *campo, std::uint64_t padrao, std::uint64_t maximo)
+{
+  return j.contains(campo) ? inteiro(j, campo, maximo) : padrao;
+}
+
+// Índice (int) de um campo do JSON, sempre conferido contra o tamanho da lista.
+std::size_t indice(const json &j, const char *campo, std::size_t tamanho_da_lista)
+{
+  const std::uint64_t v = inteiro(j, campo, 0x7fffffff);
+  if (v >= tamanho_da_lista) {
+    throw std::runtime_error(std::string("'") + campo + "' aponta para fora da lista");
+  }
+  return static_cast<std::size_t>(v);
+}
+
+// Array de exatamente `n` números finitos.
+template<std::size_t N> std::array<float, N> numeros(const json &j, const char *campo)
+{
+  const json &a = j.at(campo);
+  if (!a.is_array() || a.size() != N) {
+    throw std::runtime_error(std::string("'") + campo + "' precisa ser um array de " + std::to_string(N) + " números");
+  }
+  std::array<float, N> r{};
+  for (std::size_t i = 0; i < N; i++) {
+    if (!a[i].is_number()) {
+      throw std::runtime_error(std::string("'") + campo + "' tem valor que não é número");
+    }
+    r[i] = a[i].get<float>();
+    if (!std::isfinite(r[i])) {
+      throw std::runtime_error(std::string("'") + campo + "' tem valor não finito");
+    }
+  }
+  return r;
+}
+
+float numero(const json &j, const char *campo)
+{
+  const json &v = j.at(campo);
+  if (!v.is_number() || !std::isfinite(v.get<float>())) {
+    throw std::runtime_error(std::string("'") + campo + "' precisa ser um número finito");
+  }
+  return v.get<float>();
+}
+
 Mat4 matriz_do_no(const json &no)
 {
   if (no.contains("matrix")) {
-    const auto &m = no["matrix"];
-    if (!m.is_array() || m.size() != 16) {
-      throw std::runtime_error("nó com 'matrix' inválida");
-    }
-    Mat4 r{};
-    for (int i = 0; i < 16; i++) {
-      r[i] = m[i].get<float>();
-    }
-    return r;
+    return numeros<16>(no, "matrix");
   }
-  float t[3] = {0, 0, 0}, s[3] = {1, 1, 1}, q[4] = {0, 0, 0, 1};
-  if (no.contains("translation")) {
-    for (int i = 0; i < 3; i++) t[i] = no["translation"][i].get<float>();
-  }
-  if (no.contains("scale")) {
-    for (int i = 0; i < 3; i++) s[i] = no["scale"][i].get<float>();
-  }
-  if (no.contains("rotation")) {
-    for (int i = 0; i < 4; i++) q[i] = no["rotation"][i].get<float>();
-  }
+  std::array<float, 3> t{0, 0, 0}, s{1, 1, 1};
+  std::array<float, 4> q{0, 0, 0, 1};
+  if (no.contains("translation")) t = numeros<3>(no, "translation");
+  if (no.contains("scale")) s = numeros<3>(no, "scale");
+  if (no.contains("rotation")) q = numeros<4>(no, "rotation");
   const float x = q[0], y = q[1], z = q[2], w = q[3];
   Mat4 r = identidade();
   r[0] = (1 - 2 * (y * y + z * z)) * s[0];
@@ -82,43 +129,46 @@ struct Leitor {
   std::size_t bin_tamanho = 0;
   CenaGlb *saida = nullptr;
 
-  // Devolve um ponteiro para `n` elementos de `tam` bytes do acessor, já validado.
-  const std::uint8_t *dados_do_acessor(int indice, const char *tipo, int componente,
+  // Devolve um ponteiro para `contagem` elementos do acessor, já validado: o acessor inteiro cabe
+  // na bufferView e a bufferView cabe no trecho BIN. Os tetos (contagem <= 2^28, passo <= 252)
+  // garantem que as contas em 64 bits não dão a volta.
+  const std::uint8_t *dados_do_acessor(std::size_t iacessor, const char *tipo, int componente,
                                        std::size_t &contagem, std::size_t &passo) const
   {
-    const json &acessores = raiz.at("accessors");
-    if (indice < 0 || static_cast<std::size_t>(indice) >= acessores.size()) {
-      throw std::runtime_error("acessor fora da lista");
-    }
-    const json &a = acessores[indice];
-    if (a.value("type", "") != tipo || a.value("componentType", 0) != componente) {
+    const json &a = raiz.at("accessors").at(iacessor);
+    if (a.value("type", std::string()) != tipo || a.value("componentType", 0) != componente) {
       throw std::runtime_error("acessor com tipo não suportado");
     }
     if (a.contains("sparse")) {
       throw std::runtime_error("acessor 'sparse' não suportado");
     }
-    contagem = a.at("count").get<std::size_t>();
+    contagem = static_cast<std::size_t>(inteiro(a, "count", std::uint64_t{1} << 28));
     const json &vistas = raiz.at("bufferViews");
-    const int iv = a.at("bufferView").get<int>();
-    if (iv < 0 || static_cast<std::size_t>(iv) >= vistas.size()) {
-      throw std::runtime_error("bufferView fora da lista");
-    }
-    const json &v = vistas[iv];
-    if (v.value("buffer", 0) != 0) {
+    const json &v = vistas.at(indice(a, "bufferView", vistas.size()));
+    if (inteiro_ou(v, "buffer", 0, 0) != 0) {
       throw std::runtime_error("só o buffer 0 (o trecho BIN do .glb) é suportado");
     }
-    std::size_t elemento = 4;
+    std::uint64_t elemento = 4;
     if (std::strcmp(tipo, "VEC3") == 0) elemento = 12;
     else if (componente == 5121) elemento = 1;
     else if (componente == 5123) elemento = 2;
-    passo = v.value("byteStride", 0) ? v["byteStride"].get<std::size_t>() : elemento;
-    const std::size_t inicio = v.value("byteOffset", std::size_t{0}) +
-                               a.value("byteOffset", std::size_t{0});
-    const std::size_t fim = inicio + (contagem ? (contagem - 1) * passo + elemento : 0);
-    if (fim > bin_tamanho) {
-      throw std::runtime_error("acessor ultrapassa o trecho BIN");
+    const std::uint64_t stride = inteiro_ou(v, "byteStride", 0, 252);
+    if (stride != 0 && (stride < elemento || stride % 4 != 0)) {
+      throw std::runtime_error("byteStride inválido");
     }
-    return bin + inicio;
+    const std::uint64_t p = stride ? stride : elemento;
+    const std::uint64_t vista_ini = inteiro_ou(v, "byteOffset", 0, bin_tamanho);
+    const std::uint64_t vista_tam = inteiro(v, "byteLength", bin_tamanho);
+    if (vista_ini + vista_tam > bin_tamanho) {
+      throw std::runtime_error("bufferView ultrapassa o trecho BIN");
+    }
+    const std::uint64_t acessor_ini = inteiro_ou(a, "byteOffset", 0, bin_tamanho);
+    const std::uint64_t precisa = contagem ? (contagem - 1) * p + elemento : 0;
+    if (acessor_ini + precisa > vista_tam) {
+      throw std::runtime_error("acessor ultrapassa a bufferView");
+    }
+    passo = static_cast<std::size_t>(p);
+    return bin + vista_ini + acessor_ini;
   }
 
   void ler_primitiva(const json &prim, const std::string &nome, const Mat4 &m)
@@ -128,14 +178,14 @@ struct Leitor {
     }
     MalhaGlb malha;
     malha.nome = nome;
-    malha.material = prim.value("material", -1);
-    if (malha.material >= static_cast<int>(saida->materiais.size())) {
-      throw std::runtime_error("material fora da lista");
+    if (prim.contains("material")) {
+      malha.material = static_cast<int>(indice(prim, "material", saida->materiais.size()));
     }
 
+    const std::size_t n_acessores = raiz.at("accessors").size();
     std::size_t n = 0, passo = 0;
-    const std::uint8_t *p = dados_do_acessor(prim.at("attributes").at("POSITION").get<int>(),
-                                             "VEC3", 5126, n, passo);
+    const std::uint8_t *p = dados_do_acessor(
+        indice(prim.at("attributes"), "POSITION", n_acessores), "VEC3", 5126, n, passo);
     malha.posicoes.resize(n);
     for (std::size_t i = 0; i < n; i++) {
       float v[3];
@@ -144,10 +194,13 @@ struct Leitor {
       malha.posicoes[i] = {m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12],
                            m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13],
                            m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14]};
+      for (float c : malha.posicoes[i]) {
+        if (!std::isfinite(c)) throw std::runtime_error("vértice com coordenada não finita");
+      }
     }
 
     if (prim.contains("indices")) {
-      const int ia = prim["indices"].get<int>();
+      const std::size_t ia = indice(prim, "indices", n_acessores);
       const int comp = raiz.at("accessors").at(ia).value("componentType", 0);
       if (comp != 5121 && comp != 5123 && comp != 5125) {
         throw std::runtime_error("índices com tipo não suportado");
@@ -189,26 +242,44 @@ struct Leitor {
         std::swap(malha.indices[i + 1], malha.indices[i + 2]);
       }
     }
+    triangulos_total += malha.indices.size() / 3;
+    if (triangulos_total > LIMITE_TRIANGULOS || saida->malhas.size() >= LIMITE_MALHAS) {
+      throw std::runtime_error("cena grande demais para esta versão do leitor");
+    }
     saida->malhas.push_back(std::move(malha));
   }
 
-  void visitar(int indice_no, const Mat4 &pai, int profundidade)
+  // O glTF exige que os nós formem uma árvore: um nó visitado duas vezes (ciclo ou filho repetido)
+  // é erro. Sem isso, N nós com `children: [i+1, i+1]` dariam 2^N visitas.
+  std::vector<bool> visitado;
+  std::size_t triangulos_total = 0;
+  static constexpr std::size_t LIMITE_TRIANGULOS = 50'000'000;
+  static constexpr std::size_t LIMITE_MALHAS = 200'000;
+
+  void visitar(std::size_t indice_no, const Mat4 &pai, int profundidade)
   {
     if (profundidade > 64) throw std::runtime_error("hierarquia de nós funda demais");
     const json &nos = raiz.at("nodes");
-    if (indice_no < 0 || static_cast<std::size_t>(indice_no) >= nos.size()) {
-      throw std::runtime_error("nó fora da lista");
+    if (indice_no >= nos.size()) throw std::runtime_error("nó fora da lista");
+    if (visitado.size() != nos.size()) visitado.assign(nos.size(), false);
+    if (visitado[indice_no]) {
+      throw std::runtime_error("nó usado duas vezes (o glTF exige uma árvore de nós)");
     }
+    visitado[indice_no] = true;
     const json &no = nos[indice_no];
     const Mat4 m = multiplicar(pai, matriz_do_no(no));
     if (no.contains("mesh")) {
-      const json &malha = raiz.at("meshes").at(no["mesh"].get<int>());
+      const json &lista = raiz.at("meshes");
+      const json &malha = lista.at(indice(no, "mesh", lista.size()));
       for (const json &prim : malha.at("primitives")) {
-        ler_primitiva(prim, no.value("name", malha.value("name", "malha")), m);
+        ler_primitiva(prim, no.value("name", malha.value("name", std::string("malha"))), m);
       }
     }
     if (no.contains("children")) {
-      for (const json &filho : no["children"]) visitar(filho.get<int>(), m, profundidade + 1);
+      for (const json &filho : no["children"]) {
+        if (!filho.is_number_unsigned()) throw std::runtime_error("filho do nó inválido");
+        visitar(filho.get<std::size_t>(), m, profundidade + 1);
+      }
     }
   }
 };
@@ -218,7 +289,7 @@ struct Leitor {
 bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
 {
   try {
-    std::ifstream f(caminho, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(caminho), std::ios::binary);
     if (!f) {
       erro = "não consegui abrir " + caminho;
       return false;
@@ -271,25 +342,42 @@ bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
       erro = "o .glb não tem trecho BIN";
       return false;
     }
+    if (l.raiz.contains("buffers")) {
+      for (const json &b : l.raiz["buffers"]) {
+        if (b.contains("uri")) {
+          erro = "buffers externos (uri) não são suportados: só o trecho BIN do .glb";
+          return false;
+        }
+      }
+    }
     if (l.raiz.contains("materials")) {
       for (const json &m : l.raiz["materials"]) {
         MaterialGlb mat;
-        mat.nome = m.value("name", "material");
+        mat.nome = m.value("name", std::string("material"));
+        for (const char *textura : {"normalTexture", "occlusionTexture", "emissiveTexture"}) {
+          if (m.contains(textura)) {
+            erro = std::string("material com '") + textura + "': texturas ainda não são suportadas";
+            return false;
+          }
+        }
         if (m.contains("pbrMetallicRoughness")) {
           const json &p = m["pbrMetallicRoughness"];
-          if (p.contains("baseColorFactor")) {
-            for (int i = 0; i < 4; i++) mat.cor_linear[i] = p["baseColorFactor"][i].get<float>();
+          if (p.contains("baseColorTexture") || p.contains("metallicRoughnessTexture")) {
+            erro = "material com textura: texturas ainda não são suportadas";
+            return false;
           }
-          mat.metalico = p.value("metallicFactor", 1.0f);
-          mat.rugosidade = p.value("roughnessFactor", 1.0f);
+          if (p.contains("baseColorFactor")) mat.cor_linear = numeros<4>(p, "baseColorFactor");
+          if (p.contains("metallicFactor")) mat.metalico = numero(p, "metallicFactor");
+          if (p.contains("roughnessFactor")) mat.rugosidade = numero(p, "roughnessFactor");
         }
         saida.materiais.push_back(mat);
       }
     }
     const json &cenas = l.raiz.at("scenes");
-    const int cena = l.raiz.value("scene", 0);
-    for (const json &no : cenas.at(cena).at("nodes")) {
-      l.visitar(no.get<int>(), identidade(), 0);
+    const json &cena = cenas.at(l.raiz.contains("scene") ? indice(l.raiz, "scene", cenas.size()) : 0);
+    for (const json &no : cena.at("nodes")) {
+      if (!no.is_number_unsigned()) throw std::runtime_error("nó da cena inválido");
+      l.visitar(no.get<std::size_t>(), identidade(), 0);
     }
     return true;
   }

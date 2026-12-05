@@ -1,80 +1,121 @@
 #!/usr/bin/env python3
 """Relatório de licenças do axiordos-render no Linux (Debian/Ubuntu).
 
-Uso: licencas_linux.py <binario> <pasta-do-cycles> [--propria NOME=LICENCA ...] [--saida relatorio.md]
+Uso: licencas_linux.py <binario> <pasta-do-cycles> --dir-proprio DIR [--dir-proprio DIR ...]
+                       [--propria NOME=LICENCA ...] [--revisado BIBLIOTECA=MOTIVO ...] [--saida relatorio.md]
 
 1. Lista as bibliotecas dinâmicas que o binário carrega (`ldd`) e, para cada uma que vem de um
-   pacote do sistema, as licenças declaradas no arquivo `copyright` do pacote (`dpkg -S`).
+   pacote do sistema, confere o arquivo `copyright` do pacote (`dpkg -S`).
 2. Varre os identificadores SPDX do código do Cycles (src/ e third_party/), que vai estático
    dentro do binário.
-3. Bibliotecas que não vêm de pacote (compiladas por nós, como a OpenImageIO) entram por
-   `--propria`, com a licença conferida à mão no código-fonte.
+3. Bibliotecas compiladas por nós entram por `--propria`, com a licença conferida à mão no código-fonte,
+   e SÓ valem se o arquivo da biblioteca estiver dentro de um `--dir-proprio` (assim, uma biblioteca do
+   sistema com o mesmo nome nunca é rotulada como "nossa").
 
-Sai com código 1 se achar licença GPL ou AGPL (LGPL não conta: biblioteca dinâmica sob LGPL é
-permitida, com as obrigações listadas no relatório) ou uma biblioteca sem licença conhecida.
+É uma TRIAGEM, não parecer jurídico. Regras (de propósito, mais para o lado de acusar do que de calar):
+- Arquivo `copyright` sem estrofes de licença reconhecíveis, ou que não existe: pendência.
+- Menção a GPL/AGPL (sem contar LGPL), em qualquer estrofe, no nome da licença OU no texto: pendência,
+  salvo se a estrofe só cobrir empacotamento, testes, docs, exemplos ou build (caminhos conhecidos), ou
+  se a licença for dupla ("X or GPL") com uma permissiva (BSD, MIT, Zlib, Apache...).
+- Arquivo `copyright` fora do formato Debian (sem `Files:`): qualquer menção a GPL é pendência.
+- Uma pendência só some com `--revisado BIBLIOTECA=MOTIVO`, que entra no relatório com o motivo.
+
+Sai com código 1 se sobrar pendência.
 """
 import os
 import re
 import subprocess
 import sys
 
-# Núcleo do sistema, sempre presente em qualquer Linux (GPL/LGPL com exceção de runtime).
-SISTEMA = re.compile(r"^(linux-vdso|ld-linux|libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|libresolv)\b")
+# Núcleo do sistema (GPL/LGPL com exceção de runtime), por nome exato do arquivo.
+SISTEMA = re.compile(
+    r"^(linux-vdso\.so|ld-linux[-\w.]*\.so|libc\.so|libm\.so|libdl\.so|librt\.so|libpthread\.so|"
+    r"libgcc_s\.so|libstdc\+\+\.so|libresolv\.so)"
+)
+
+PERMISSIVAS = re.compile(
+    r"^(bsd|mit|expat|zlib|apache|isc|x11|bsl|boost|pd|public|unlicense|libpng|openexr|hylafax)", re.I
+)
+
+# Estrofes de GPL que só cobrem empacotamento, testes, docs, exemplos ou scripts de build.
+INOFENSIVO = re.compile(
+    r"^(debian|doc|docs|test|tests|testing|examples?|m4|cmake|build-aux|contrib|man|\.github|bazel|autoconf)(/|$)"
+    r"|(^|/)(configure|config\.(guess|sub)|ltmain\.sh|install-sh|depcomp|missing|compile|Makefile.*|"
+    r".*\.m4|.*\.(txt|md|1|3|html))$"
+)
+
+RE_GPL = re.compile(r"(?<![A-Za-z])A?GPL(?![A-Za-z])|General Public Licen[sc]e", re.I)
+RE_LGPL = re.compile(r"Lesser General Public Licen[sc]e|Library General Public Licen[sc]e|(?<![A-Za-z])LGPL", re.I)
+
+
+def menciona_gpl(texto):
+    """GPL/AGPL no texto, sem contar as menções a LGPL."""
+    return bool(RE_GPL.search(RE_LGPL.sub(" ", texto)))
 
 
 def estrofes(texto):
-    """Divide um arquivo copyright (formato Debian) em (arquivos, licença) por estrofe."""
+    """Estrofes de um arquivo copyright: (lista de Files, linha License, texto da estrofe)."""
     for bloco in re.split(r"\n\s*\n", texto):
         arq = re.search(r"^Files:\s*(.+?)(?=^\S|\Z)", bloco, re.M | re.S)
-        lic = re.search(r"^License:\s*([^\n]+)", bloco, re.M)
-        if lic:
-            yield (arq.group(1).split() if arq else []), lic.group(1).strip()
+        lic = re.search(r"^License:\s*([^\n]*)", bloco, re.M)
+        yield (arq.group(1).split() if arq else None), (lic.group(1).strip() if lic else ""), bloco
 
 
-# Estrofes de GPL que só cobrem empacotamento, testes, documentação ou scripts de build, que não
-# vão dentro da biblioteca. Qualquer outra estrofe de GPL é "real" e precisa de revisão humana.
-INOFENSIVO = re.compile(r"^(debian|doc|docs|test|tests|testing|examples?|m4|cmake|build-aux|config|contrib|programs?|man|tools?|scripts?|\.github|python|bazel|autoconf)(/|$)|(^|/)(configure|config\.(guess|sub)|ltmain\.sh|install-sh|depcomp|missing|compile|Makefile.*|.*\.m4|libtool\.m4|.*\.(txt|md|1|3|html))$")
+def licenca_dupla_permissiva(linha):
+    partes = [p.strip() for p in re.split(r"\s+or\s+|,\s*", linha, flags=re.I) if p.strip()]
+    return len(partes) > 1 and " or " in f" {linha.lower()} " and any(PERMISSIVAS.match(p) for p in partes)
 
 
-def licencas_do_pacote(pacote):
-    """Devolve (todas as licenças, estrofes de GPL reais, caminho do copyright)."""
+def analisar_pacote(pacote):
+    """Devolve (licenças vistas, pendências, caminho do copyright). Pendências = lista de textos."""
     caminho = f"/usr/share/doc/{pacote}/copyright"
     if not os.path.exists(caminho):
-        return None, [], caminho
+        return None, ["sem arquivo copyright"], caminho
     texto = open(caminho, encoding="utf-8", errors="replace").read()
-    ids, reais = set(), []
-    for arquivos, lic in estrofes(texto):
-        for t in re.split(r"[\s,]+", lic):
-            if t and t.lower() not in ("and", "or"):
-                ids.add(t)
-        # Estrofe sem `Files:` só define o texto de uma licença; quem manda é a estrofe com `Files:`.
-        if eh_gpl(lic) and not ("or" in lic.lower() and re.search(r"bsd|mit|expat|zlib|apache|public|pd\b", lic, re.I)):
-            if arquivos and not all(INOFENSIVO.search(a) for a in arquivos):
-                reais.append((arquivos[:6], lic))
-    return sorted(ids), reais, caminho
-
-
-def eh_gpl(identificador):
-    u = identificador.upper()
-    return "GPL" in u and "LGPL" not in u
+    ids, pendencias, tem_files = set(), [], False
+    for arquivos, linha, bloco in estrofes(texto):
+        if linha:
+            ids.update(t for t in re.split(r"[\s,]+", linha) if t and t.lower() not in ("and", "or", "with"))
+        if arquivos is None:
+            continue  # estrofe sem Files: só define o texto de uma licença
+        tem_files = True
+        if not menciona_gpl(bloco):
+            continue
+        if licenca_dupla_permissiva(linha):
+            continue
+        if arquivos and all(INOFENSIVO.search(a) for a in arquivos):
+            continue
+        pendencias.append(f"GPL em {' '.join(arquivos[:6]) or '*'} ({linha or 'sem linha License'})")
+    if not tem_files:
+        if not ids:
+            pendencias.append("copyright sem estrofes de licença reconhecíveis (revisar à mão)")
+        elif menciona_gpl(texto):
+            pendencias.append("copyright fora do formato Debian que menciona GPL (revisar à mão)")
+    return sorted(ids), pendencias, caminho
 
 
 def main():
     args = sys.argv[1:]
-    saida = None
-    proprias = {}
-    posicionais = []
+    saida, proprias, dirs, revisados, posicionais = None, {}, [], {}, []
     i = 0
     while i < len(args):
-        if args[i] == "--saida":
+        a = args[i]
+        if a == "--saida":
             saida = args[i + 1]
             i += 2
-        elif args[i] == "--propria":
+        elif a == "--propria":
             nome, lic = args[i + 1].split("=", 1)
             proprias[nome] = lic
             i += 2
+        elif a == "--dir-proprio":
+            dirs.append(os.path.realpath(args[i + 1]))
+            i += 2
+        elif a == "--revisado":
+            nome, motivo = args[i + 1].split("=", 1)
+            revisados[nome] = motivo
+            i += 2
         else:
-            posicionais.append(args[i])
+            posicionais.append(a)
             i += 1
     if len(posicionais) != 2:
         raise SystemExit(__doc__)
@@ -82,9 +123,17 @@ def main():
 
     linhas = ["# Licenças do axiordos-render (Linux)\n"]
     problemas = []
+    waivers = []
+
+    def pendencia(nome, texto):
+        base = next((k for k in revisados if nome.startswith(k)), None)
+        if base:
+            waivers.append(f"{nome}: {texto}. Revisado por humano: {revisados[base]}")
+        else:
+            problemas.append(f"{nome}: {texto}")
 
     linhas.append("## Bibliotecas dinâmicas (ldd)\n")
-    linhas.append("| Biblioteca | Pacote | Licenças declaradas |\n|---|---|---|")
+    linhas.append("| Biblioteca | Origem | Licenças declaradas |\n|---|---|---|")
     saida_ldd = subprocess.run(["ldd", binario], capture_output=True, text=True, check=True).stdout
     for linha in sorted(saida_ldd.splitlines()):
         partes = linha.split()
@@ -94,31 +143,32 @@ def main():
         caminho = partes[2] if len(partes) >= 3 and partes[1] == "=>" else nome
         if SISTEMA.match(os.path.basename(nome)):
             continue
-        base = re.sub(r"\.so.*", "", nome)
-        achou = next((v for k, v in proprias.items() if base.startswith(k) or nome.startswith(k)), None)
-        if achou:
-            linhas.append(f"| {nome} | (compilada por nós) | {achou} |")
-            if eh_gpl(achou):
-                problemas.append(f"{nome}: {achou}")
+        real = os.path.realpath(caminho)
+        nossa = any(real == d or real.startswith(d + os.sep) for d in dirs)
+        if nossa:
+            lic = next((v for k, v in proprias.items() if os.path.basename(nome).startswith(k)), None)
+            if lic is None:
+                linhas.append(f"| {nome} | compilada por nós | **sem --propria** |")
+                pendencia(nome, "biblioteca nossa sem licença declarada em --propria")
+            else:
+                linhas.append(f"| {nome} | compilada por nós | {lic} |")
+                if menciona_gpl(lic):
+                    pendencia(nome, f"licença declarada: {lic}")
             continue
-        pac = subprocess.run(["dpkg", "-S", os.path.realpath(caminho)], capture_output=True, text=True)
+        pac = subprocess.run(["dpkg", "-S", real], capture_output=True, text=True)
         if pac.returncode != 0:
-            linhas.append(f"| {nome} | ? | **desconhecida** |")
-            problemas.append(f"{nome}: sem pacote e sem --propria")
+            linhas.append(f"| {nome} | ? | **sem pacote** |")
+            pendencia(nome, "fora de qualquer pacote e fora de --dir-proprio")
             continue
         pacote = pac.stdout.split(":")[0]
-        ids, reais, doc = licencas_do_pacote(pacote)
-        if ids is None:
-            linhas.append(f"| {nome} | {pacote} | **sem arquivo copyright** |")
-            problemas.append(f"{nome}: pacote {pacote} sem copyright")
-            continue
+        ids, pends, _ = analisar_pacote(pacote)
         marca = ""
-        if any(eh_gpl(x) for x in ids) and not reais:
-            marca = " (GPL só em empacotamento, testes, docs ou build, fora da biblioteca)"
-        for arquivos, lic in reais:
-            marca += f" **(GPL em {' '.join(arquivos) or '*'}: {lic})**"
-            problemas.append(f"{nome} ({pacote}): {lic} em {' '.join(arquivos) or '*'}")
-        linhas.append(f"| {nome} | {pacote} | {', '.join(ids)}{marca} |")
+        if not pends and ids and any(menciona_gpl(x) for x in ids):
+            marca = " (GPL só em empacotamento, testes, docs, build ou licença dupla com permissiva)"
+        for p in pends:
+            marca += f" **({p})**"
+            pendencia(nome, f"{pacote}: {p}")
+        linhas.append(f"| {nome} | pacote {pacote} | {', '.join(ids or [])}{marca} |")
 
     linhas.append("\n## Código do Cycles (SPDX em src/ e third_party/)\n")
     contagem = {}
@@ -134,17 +184,26 @@ def main():
                 for m in re.finditer(r"SPDX-License-Identifier:\s*([^\n*]+)", topo):
                     contagem[m.group(1).strip()] = contagem.get(m.group(1).strip(), 0) + 1
     for lic, n in sorted(contagem.items(), key=lambda t: -t[1]):
-        marca = "  **GPL!**" if eh_gpl(lic) else ""
+        marca = "  **GPL!**" if menciona_gpl(lic) else ""
         linhas.append(f"- {lic}: {n} arquivos{marca}")
-        if eh_gpl(lic):
-            problemas.append(f"Cycles: {lic} ({n} arquivos)")
+        if menciona_gpl(lic):
+            pendencia("Cycles", f"{lic} ({n} arquivos)")
+    linhas.append(
+        "\nAtenção: a varredura SPDX só vê arquivos com cabeçalho SPDX. Entram estáticos no binário sem "
+        "cabeçalho: `third_party/sky` (Hosek-Wilkie, BSD-3), `third_party/atomic` (BSD) e o nlohmann/json (MIT); "
+        "os avisos deles precisam ir no instalador."
+    )
 
     linhas.append("\n## Resultado\n")
+    if waivers:
+        linhas.append("**Pendências revisadas por um humano (ver motivo):**\n")
+        linhas += [f"- {w}" for w in waivers]
+        linhas.append("")
     if problemas:
         linhas.append("**Pendências para revisão humana:**\n")
         linhas += [f"- {p}" for p in problemas]
     else:
-        linhas.append("Nenhuma licença GPL/AGPL e nenhuma biblioteca sem licença conhecida.")
+        linhas.append("Nenhuma pendência de GPL/AGPL e nenhuma biblioteca sem licença conhecida (triagem automática).")
     texto = "\n".join(linhas) + "\n"
     print(texto)
     if saida:

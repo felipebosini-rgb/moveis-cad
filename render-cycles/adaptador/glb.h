@@ -14,9 +14,10 @@ namespace axiordos {
 
 struct MaterialGlb {
   std::string nome;
-  std::array<float, 4> cor_linear{0.8f, 0.8f, 0.8f, 1.0f};
-  float metalico = 0.0f;
-  float rugosidade = 0.5f;
+  // Padrões do glTF quando falta pbrMetallicRoughness: cor branca, metal 1, rugosidade 1.
+  std::array<float, 4> cor_linear{1.0f, 1.0f, 1.0f, 1.0f};
+  float metalico = 1.0f;
+  float rugosidade = 1.0f;
 };
 
 // Uma primitiva já no espaço do mundo glTF (metros, Y para cima), com o nó aplicado.

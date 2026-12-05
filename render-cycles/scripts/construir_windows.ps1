@@ -6,6 +6,14 @@
 #
 # Pré-requisitos: Visual Studio 2022 (C++), CMake, Ninja, Git, Python 3.
 $ErrorActionPreference = 'Stop'
+
+# `$ErrorActionPreference` NÃO para em falha de programa externo (git, vcpkg, cmake): confere o código
+# de saída depois de cada um.
+function Rodar {
+  param([string]$Descricao, [scriptblock]$Comando)
+  & $Comando
+  if ($LASTEXITCODE -ne 0) { throw "$Descricao falhou (código $LASTEXITCODE)" }
+}
 $Raiz = Resolve-Path (Join-Path $PSScriptRoot '..')
 $Trabalho = if ($env:TRABALHO) { $env:TRABALHO } else { Join-Path $Raiz 'build' }
 $CyclesTag = if ($env:CYCLES_TAG) { $env:CYCLES_TAG } else { 'v4.5.0' }
@@ -15,26 +23,28 @@ New-Item -ItemType Directory -Force -Path $Trabalho | Out-Null
 $Baseline = (Get-Content (Join-Path $Raiz 'windows/vcpkg.json') -Raw | ConvertFrom-Json).'builtin-baseline'
 $Vcpkg = Join-Path $Trabalho 'vcpkg'
 if (-not (Test-Path (Join-Path $Vcpkg '.git'))) {
-  git clone https://github.com/microsoft/vcpkg.git $Vcpkg
+  Rodar 'git clone do vcpkg' { git clone https://github.com/microsoft/vcpkg.git $Vcpkg }
 }
-git -C $Vcpkg fetch origin $Baseline
-git -C $Vcpkg checkout $Baseline
-& (Join-Path $Vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
-& (Join-Path $Vcpkg 'vcpkg.exe') install --triplet x64-windows `
-  --x-manifest-root=(Join-Path $Raiz 'windows') `
-  --x-install-root=(Join-Path $Trabalho 'vcpkg_installed')
+Rodar 'git fetch do vcpkg' { git -C $Vcpkg fetch origin $Baseline }
+Rodar 'git checkout do vcpkg' { git -C $Vcpkg checkout $Baseline }
+Rodar 'bootstrap do vcpkg' { & (Join-Path $Vcpkg 'bootstrap-vcpkg.bat') -disableMetrics }
+Rodar 'vcpkg install' {
+  & (Join-Path $Vcpkg 'vcpkg.exe') install --triplet x64-windows `
+    --x-manifest-root=(Join-Path $Raiz 'windows') `
+    --x-install-root=(Join-Path $Trabalho 'vcpkg_installed')
+}
 
 # 2. Cycles na versão fixada, com os patches nossos.
 $Cycles = Join-Path $Trabalho 'cycles'
 if (-not (Test-Path (Join-Path $Cycles '.git'))) {
-  git clone --depth 1 --branch $CyclesTag https://github.com/blender/cycles.git $Cycles
+  Rodar 'git clone do Cycles' { git clone --depth 1 --branch $CyclesTag https://github.com/blender/cycles.git $Cycles }
 }
 Push-Location $Cycles
 foreach ($p in Get-ChildItem (Join-Path $Raiz 'patches') -Filter *.patch | Sort-Object Name) {
   git apply --reverse --check $p.FullName 2>$null
   if ($LASTEXITCODE -eq 0) { Write-Host "patch já aplicado: $($p.Name)"; continue }
-  git apply --check $p.FullName
-  git apply $p.FullName
+  Rodar "conferir o patch $($p.Name)" { git apply --check $p.FullName }
+  Rodar "aplicar o patch $($p.Name)" { git apply $p.FullName }
   Write-Host "patch aplicado: $($p.Name)"
 }
 
@@ -42,6 +52,7 @@ foreach ($p in Get-ChildItem (Join-Path $Raiz 'patches') -Filter *.patch | Sort-
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_TOOLCHAIN_FILE="$Vcpkg/scripts/buildsystems/vcpkg.cmake" `
   -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_MANIFEST_MODE=OFF `
+  -DVCPKG_INSTALLED_DIR="$Trabalho/vcpkg_installed" `
   -DCMAKE_PREFIX_PATH="$Trabalho/vcpkg_installed/x64-windows" `
   -DWITH_LIBS_PRECOMPILED=OFF `
   -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OPENSUBDIV=OFF `

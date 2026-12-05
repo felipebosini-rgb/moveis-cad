@@ -23,8 +23,8 @@ Resultado no Linux: **atendido**. No Windows: **ainda não verificado** (ver "O 
 
 | Item | Valor |
 |---|---|
-| Cozinha 1280x720, 64 amostras, sem denoiser | 27,5 s de relógio, 123 MB de RAM |
-| Cozinha 1920x1080, 128 amostras, sem denoiser | 118,6 s, 195 MB de RAM |
+| Cozinha 1280x720, 64 amostras, sem denoiser | 27,3 s de relógio, 121 MB de RAM |
+| Cozinha 1920x1080, 128 amostras, sem denoiser | 122,4 s, 195 MB de RAM |
 | Preparo da cena (ler JSON, .glb, montar) | 2 ms (252 triângulos) |
 | Pasta distribuível Linux (binário + 20 bibliotecas) | **72 MB** (binário 6,3 MB; libs 66 MB, das quais embree 40 MB, OpenImageIO 13 MB, OpenColorIO 6 MB) |
 | Build do zero (libtiff + OpenImageIO + Cycles), 4 núcleos | cerca de 5 minutos (medido: 4 min 40 s) |
@@ -50,9 +50,13 @@ licenças).
   build usa **libtiff 4.7.1 e OpenImageIO 2.5.9 próprios, mínimos** (só PNG, JPEG, TIFF, EXR). No Windows, o
   vcpkg com `default-features: false` dá o mesmo resultado (a conferir quando rodar).
 - Limite da auditoria automática: ela lê o arquivo `copyright` dos pacotes Debian e descarta estrofes de GPL que
-  só cobrem empacotamento, testes, docs e scripts de build. É uma triagem, não parecer jurídico: antes de
-  distribuir, rever o relatório com um humano e incluir os avisos de licença no instalador (Apache-2.0 exige
-  manter o aviso; BSD e MIT também).
+  só cobrem empacotamento, testes, docs e scripts de build, ou licença dupla com uma permissiva. É uma triagem,
+  não parecer jurídico, e de propósito acusa mais do que cala: copyright fora do formato Debian, sem licença
+  reconhecível ou com menção a GPL vira pendência (a primeira versão deixava passar o `libctf-nobfd`, GPL-3+,
+  numa sonda; foi endurecida e testada com `libctf`, `libcdio` e `libjbig`). Biblioteca "compilada por nós" só
+  vale se o arquivo estiver nas pastas de `--dir-proprio`. Antes de distribuir, rever o relatório com um humano e
+  incluir os avisos de licença no instalador (Apache-2.0, BSD e MIT exigem manter o aviso; o `third_party/sky`,
+  o `third_party/atomic` e o nlohmann/json não têm cabeçalho SPDX e a varredura não os vê).
 
 ## Decisões técnicas (para registrar)
 
@@ -77,9 +81,24 @@ licenças).
 Ver `render-cycles/README.md`. Muda de versão quando um campo muda de sentido ou some; o motor recusa versão
 desconhecida.
 
+## Revisão (Opus, esforço alto) e o que mudou por causa dela
+
+Achados corrigidos antes da mesclagem: (1) o leitor de `.glb` tinha estouro de inteiro em `byteOffset`/`byteStride`
+(falha de segmentação e leitura fora do buffer); agora todo número do arquivo passa por limites e a conta é
+conferida contra a `bufferView` e o BIN; (2) `operator[]` sem conferência em arrays curtos do JSON; (3) nós
+repetidos (2^N visitas): o leitor recusa nó usado duas vezes, como exige o glTF; (4) **o céu Nishita estava girado
+180 graus em relação ao sol** (`atan2(y, x)` em vez de `atan2(x, y)`; a cozinha de teste escondia o erro porque o
+sol dela está perto do eixo de simetria); agora há um teste de regressão (céu olhando para o sol mais claro que o
+lado oposto); (5) a auditoria de licenças deixava passar GPL (ver acima); (6) exceções do JSON não tratadas
+derrubavam o programa; (7) câmera degenerada, FOV fora de faixa, sol nulo e EV absurdo davam imagem errada em
+silêncio: agora erro claro (e `cima` paralelo à visão, como na vista de planta, usa o eixo Y do Cycles). Também:
+texturas e buffers externos no `.glb` são recusados com erro (antes eram ignorados), caminhos UTF-8 no Windows,
+a conferência de imagem pega imagem de cabeça para baixo, e o `construir_linux.sh` refaz tudo quando se troca uma
+tag. Fuzz do leitor com ASan/UBSan: 4500 arquivos corrompidos, nenhum achado.
+
 ## O que não foi provado e limitações
 
-- **Windows:** o script (`construir_windows.ps1`, vcpkg) e o job do CI estão escritos mas **nunca rodaram**:
+- **Windows:** o script (`construir_windows.ps1`, vcpkg) e o job do CI estão escritos mas **nunca rodaram** (a revisão apontou ainda `VCPKG_INSTALLED_DIR`, códigos de saída e caminhos UTF-8; tudo já tratado no código, sem prova):
   o GitHub Actions está bloqueado por cobrança e não há Windows aqui. O job está como experimental. As versões de
   OpenImageIO/OpenColorIO do vcpkg (3.2 e 2.6) são mais novas que as do Linux; pode haver ajuste no Cycles 4.5.
 - **Só CPU.** Sem CUDA/OptiX/HIP/Metal/oneAPI, sem OIDN (denoiser). Sem GPU não há medida de tempo de placa.

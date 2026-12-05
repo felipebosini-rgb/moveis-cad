@@ -19,9 +19,21 @@ TIFF_TAG="${TIFF_TAG:-v4.7.1}"
 DEPS="$TRABALHO/deps"
 mkdir -p "$TRABALHO" "$DEPS"
 
+# Trocar uma tag (CYCLES_TAG, OIIO_TAG, TIFF_TAG) com a pasta já existente refaz a parte afetada: o
+# `clonar` confere a tag do que está na pasta, e as dependências guardam as versões em $DEPS/.versoes.
 clonar() {  # clonar URL TAG PASTA
+  if [ -d "$3/.git" ] && [ "$(git -C "$3" describe --tags --exact-match 2>/dev/null || true)" != "$2" ]; then
+    echo "tag diferente em $3: clonando de novo ($2)"
+    rm -rf "$3"
+  fi
   if [ ! -d "$3/.git" ]; then git clone --depth 1 --branch "$2" "$1" "$3"; fi
 }
+VERSOES="tiff=$TIFF_TAG oiio=$OIIO_TAG"
+if [ -f "$DEPS/.versoes" ] && [ "$(cat "$DEPS/.versoes")" != "$VERSOES" ]; then
+  echo "versões das dependências mudaram: refazendo libtiff e OpenImageIO"
+  rm -rf "$DEPS" "$TRABALHO/src-tiff" "$TRABALHO/src-oiio"
+  mkdir -p "$DEPS"
+fi
 
 # 1. libtiff sem JBIG, LZMA, ZSTD, WebP, LERC e libdeflate. O libtiff do Ubuntu carrega o libjbig0, que é
 #    GPL-2+ (JBIG-KIT); compilar o nosso sem esses codecs tira a GPL do binário final.
@@ -50,6 +62,8 @@ if [ ! -f "$DEPS/lib/libOpenImageIO.so" ]; then
   cmake --build "$TRABALHO/src-oiio/build" -j"$JOBS"
   cmake --install "$TRABALHO/src-oiio/build"
 fi
+
+echo "$VERSOES" > "$DEPS/.versoes"
 
 # 3. A configuração CMake do OpenColorIO do Ubuntu calcula caminhos errados (aponta para /include);
 #    este "shim" declara o alvo na mão, com a versão que o pacote tem.

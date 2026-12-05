@@ -58,6 +58,11 @@ fn alinhar4(v: &mut Vec<u8>, preenchimento: u8) {
 
 /// Monta o `.glb`. Peças sem triângulo são ignoradas. Materiais iguais (mesmo nome e mesmos
 /// valores) são aproveitados uma vez só.
+///
+/// # Panics
+///
+/// Se o arquivo passar de 4 GiB (limite do formato glTF binário, que guarda os tamanhos em 32
+/// bits). Uma cena de obra fica ordens de grandeza abaixo disso.
 pub fn escrever_glb(pecas: &[PecaRender]) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut vistas: Vec<Value> = Vec::new();
@@ -156,14 +161,15 @@ pub fn escrever_glb(pecas: &[PecaRender]) -> Vec<u8> {
     alinhar4(&mut bin, 0);
 
     let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let u32_do = |n: usize| u32::try_from(n).expect("o .glb passa de 4 GiB, limite do formato");
     let mut glb = Vec::with_capacity(total);
     glb.extend_from_slice(b"glTF");
     glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&(total as u32).to_le_bytes());
-    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&u32_do(total).to_le_bytes());
+    glb.extend_from_slice(&u32_do(json_bytes.len()).to_le_bytes());
     glb.extend_from_slice(b"JSON");
     glb.extend_from_slice(&json_bytes);
-    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&u32_do(bin.len()).to_le_bytes());
     glb.extend_from_slice(b"BIN\0");
     glb.extend_from_slice(&bin);
     glb

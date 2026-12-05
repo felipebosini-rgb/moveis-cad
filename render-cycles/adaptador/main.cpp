@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -71,11 +72,61 @@ ccl::float3 para_cycles(float x, float y, float z)
   return ccl::make_float3(x, -z, y);
 }
 
+float numero(const json &j, const char *campo, float minimo, float maximo)
+{
+  const auto it = j.find(campo);
+  if (it == j.end() || !it->is_number()) falhar(std::string("campo '") + campo + "' ausente ou não é número");
+  const float v = it->get<float>();
+  if (!std::isfinite(v) || v < minimo || v > maximo) {
+    falhar(std::string("campo '") + campo + "' fora da faixa [" + std::to_string(minimo) + ", " +
+           std::to_string(maximo) + "]");
+  }
+  return v;
+}
+
 ccl::float3 vetor3(const json &j, const char *campo)
 {
-  const json &a = j.at(campo);
-  if (!a.is_array() || a.size() != 3) falhar(std::string("campo '") + campo + "' precisa de 3 números");
-  return ccl::make_float3(a[0].get<float>(), a[1].get<float>(), a[2].get<float>());
+  const auto it = j.find(campo);
+  if (it == j.end() || !it->is_array() || it->size() != 3) {
+    falhar(std::string("campo '") + campo + "' precisa de 3 números");
+  }
+  float v[3];
+  for (int i = 0; i < 3; i++) {
+    if (!(*it)[i].is_number()) falhar(std::string("campo '") + campo + "' tem valor que não é número");
+    v[i] = (*it)[i].get<float>();
+    if (!std::isfinite(v[i])) falhar(std::string("campo '") + campo + "' tem valor não finito");
+  }
+  return ccl::make_float3(v[0], v[1], v[2]);
+}
+
+// Vetor de comprimento não nulo, já normalizado (glTF -> Cycles).
+ccl::float3 direcao_unitaria(const json &j, const char *campo)
+{
+  const ccl::float3 v = vetor3(j, campo);
+  const ccl::float3 c = para_cycles(v.x, v.y, v.z);
+  const float n = ccl::len(c);
+  if (!(n > 1e-6f)) falhar(std::string("campo '") + campo + "' não pode ser o vetor nulo");
+  return c / n;
+}
+
+int inteiro_arg(const std::string &opcao, const std::string &texto, int minimo, int maximo)
+{
+  char *fim = nullptr;
+  const long v = std::strtol(texto.c_str(), &fim, 10);
+  if (texto.empty() || *fim != '\0' || v < minimo || v > maximo) {
+    falhar(opcao + " precisa de um inteiro entre " + std::to_string(minimo) + " e " + std::to_string(maximo));
+  }
+  return static_cast<int>(v);
+}
+
+float ev_arg(const std::string &texto)
+{
+  char *fim = nullptr;
+  const float v = std::strtof(texto.c_str(), &fim);
+  if (texto.empty() || *fim != '\0' || !std::isfinite(v) || v < -20.0f || v > 20.0f) {
+    falhar("--exposicao precisa de um número entre -20 e 20 (passos de EV)");
+  }
+  return v;
 }
 
 struct Opcoes {
@@ -98,10 +149,10 @@ Opcoes ler_argumentos(int argc, char **argv)
     if (a == "--saida") o.saida = valor();
     else if (a == "--exr") o.exr = valor();
     else if (a == "--metricas") o.metricas = valor();
-    else if (a == "--threads") o.threads = std::atoi(valor().c_str());
-    else if (a == "--amostras") o.amostras = std::atoi(valor().c_str());
+    else if (a == "--threads") o.threads = inteiro_arg(a, valor(), 0, 1024);
+    else if (a == "--amostras") o.amostras = inteiro_arg(a, valor(), 1, 1000000);
     else if (a == "--exposicao") {
-      o.exposicao_ev = static_cast<float>(std::atof(valor().c_str()));
+      o.exposicao_ev = ev_arg(valor());
       o.tem_exposicao = true;
     }
     else if (a == "--silencioso") o.silencioso = true;
@@ -165,7 +216,7 @@ bool gravar(const std::string &caminho, const std::vector<unsigned char> &u8,
 
 }  // namespace
 
-int main(int argc, char **argv)
+int executar(int argc, char **argv)
 {
   const auto t_inicio = Relogio::now();
   const Opcoes opt = ler_argumentos(argc, argv);
@@ -173,21 +224,26 @@ int main(int argc, char **argv)
   // --- Cena em JSON -------------------------------------------------------------------
   json cena;
   try {
-    std::ifstream f(opt.cena);
+    std::ifstream f(std::filesystem::u8path(opt.cena));
     if (!f) falhar("não consegui abrir " + opt.cena);
     cena = json::parse(f);
   }
   catch (const std::exception &e) {
     falhar(std::string("JSON da cena inválido: ") + e.what());
   }
-  if (cena.value("versao", 0u) != VERSAO_DA_CENA) {
-    falhar("versão da cena não suportada (esperada " + std::to_string(VERSAO_DA_CENA) + ")");
+  if (!cena.is_object()) falhar("a raiz do JSON da cena precisa ser um objeto");
+  if (!cena.contains("versao") || !cena["versao"].is_number_unsigned() ||
+      cena["versao"].get<unsigned>() != VERSAO_DA_CENA) {
+    falhar("versão da cena ausente ou não suportada (esperada " + std::to_string(VERSAO_DA_CENA) + ")");
+  }
+  if (!cena.contains("modelo") || !cena["modelo"].is_string()) {
+    falhar("campo 'modelo' ausente ou não é texto");
   }
 
   std::string pasta = opt.cena;
   const size_t barra = pasta.find_last_of("/\\");
   pasta = barra == std::string::npos ? "." : pasta.substr(0, barra);
-  const std::string caminho_glb = pasta + "/" + cena.at("modelo").get<std::string>();
+  const std::string caminho_glb = pasta + "/" + cena["modelo"].get<std::string>();
 
   axiordos::CenaGlb modelo;
   {
@@ -199,17 +255,23 @@ int main(int argc, char **argv)
   unsigned semente = 0;
   try {
     const json &s = cena.at("saida");
-    largura = s.at("largura").get<int>();
-    altura = s.at("altura").get<int>();
-    amostras = s.at("amostras").get<int>();
-    semente = s.value("semente", 0u);
+    largura = static_cast<int>(numero(s, "largura", 1.0f, 16384.0f));
+    altura = static_cast<int>(numero(s, "altura", 1.0f, 16384.0f));
+    amostras = static_cast<int>(numero(s, "amostras", 1.0f, 1.0e6f));
+    semente = s.contains("semente") ? static_cast<unsigned>(numero(s, "semente", 0.0f, 4.0e9f)) : 0u;
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'saida' inválido: ") + e.what());
   }
   if (opt.amostras > 0) amostras = opt.amostras;
-  if (largura < 1 || altura < 1 || largura > 16384 || altura > 16384 || amostras < 1) {
-    falhar("tamanho da imagem ou amostras fora do limite");
+  if (static_cast<long long>(largura) * altura > 64'000'000LL) {
+    falhar("imagem grande demais (mais de 64 milhões de pixels)");
+  }
+  // Falha cedo se não der para gravar a saída, em vez de depois do render inteiro.
+  for (const std::string *destino : {&opt.saida, &opt.exr, &opt.metricas}) {
+    if (!destino->empty() && !std::ofstream(std::filesystem::u8path(*destino), std::ios::binary | std::ios::app)) {
+      falhar("não consigo gravar em " + *destino);
+    }
   }
 
   // --- Cycles: dispositivo (só CPU nesta prova) e sessão ------------------------------
@@ -287,11 +349,18 @@ int main(int argc, char **argv)
   float exposicao_ev = 0.0f;
   try {
     const json &c = cena.at("camera");
-    const float3 olho = para_cycles(vetor3(c, "olho").x, vetor3(c, "olho").y, vetor3(c, "olho").z);
-    const float3 alvo = para_cycles(vetor3(c, "alvo").x, vetor3(c, "alvo").y, vetor3(c, "alvo").z);
-    const float3 cima = para_cycles(vetor3(c, "cima").x, vetor3(c, "cima").y, vetor3(c, "cima").z);
-    const float3 frente = normalize(alvo - olho);
-    const float3 direita = normalize(cross(frente, cima));
+    const float3 olho_g = vetor3(c, "olho");
+    const float3 alvo_g = vetor3(c, "alvo");
+    const float3 olho = para_cycles(olho_g.x, olho_g.y, olho_g.z);
+    const float3 alvo = para_cycles(alvo_g.x, alvo_g.y, alvo_g.z);
+    const float3 cima = direcao_unitaria(c, "cima");
+    const float3 visao = alvo - olho;
+    if (!(len(visao) > 1e-6f)) falhar("camera: 'olho' e 'alvo' não podem ser o mesmo ponto");
+    const float3 frente = visao / len(visao);
+    // Vista de planta (olhando reto para baixo/cima): `cima` paralelo à visão não define a
+    // orientação; nesse caso o "cima" da imagem passa a ser o eixo Y do Cycles (o fundo da cena).
+    const float3 cima_usado = fabsf(dot(frente, cima)) > 0.9999f ? make_float3(0, 1, 0) : cima;
+    const float3 direita = normalize(cross(frente, cima_usado));
     const float3 cima_real = cross(direita, frente);
     // A câmera do Cycles (espaço da câmera canhoto) olha para +Z, com +Y para cima e +X para a
     // direita; o exportador do Blender espelha o Z da câmera pelo mesmo motivo.
@@ -302,11 +371,11 @@ int main(int argc, char **argv)
                                       direita.y, cima_real.y, z.y, olho.y,
                                       direita.z, cima_real.z, z.z, olho.z));
     // O campo de visão do Cycles é o da menor dimensão da imagem; o JSON traz o vertical.
-    const float fov_v = c.at("campo_de_visao_graus").get<float>() * M_PI_F / 180.0f;
+    const float fov_v = numero(c, "campo_de_visao_graus", 1.0f, 170.0f) * M_PI_F / 180.0f;
     const float aspecto = static_cast<float>(largura) / static_cast<float>(altura);
     const float fov = largura >= altura ? fov_v : 2.0f * atanf(aspecto * tanf(fov_v / 2.0f));
     camera->set_fov(fov);
-    exposicao_ev = c.value("exposicao_ev", 0.0f);
+    exposicao_ev = c.contains("exposicao_ev") ? numero(c, "exposicao_ev", -20.0f, 20.0f) : 0.0f;
     camera->set_full_width(largura);
     camera->set_full_height(altura);
     camera->compute_auto_viewplane();
@@ -319,14 +388,14 @@ int main(int argc, char **argv)
   float3 para_o_sol = make_float3(0.0f, 0.0f, 1.0f);
   try {
     const json &s = cena.at("sol");
-    const float3 d = vetor3(s, "direcao");
-    para_o_sol = normalize(para_cycles(d.x, d.y, d.z));
-    const float intensidade = s.at("intensidade").get<float>();
+    para_o_sol = direcao_unitaria(s, "direcao");
+    const float intensidade = numero(s, "intensidade", 0.0f, 1.0e6f);
     const float3 cor = vetor3(s, "cor");
+    if (cor.x < 0.0f || cor.y < 0.0f || cor.z < 0.0f) falhar("sol: 'cor' não pode ser negativa");
 
     Light *luz = scene->create_node<Light>();
     luz->set_light_type(LIGHT_DISTANT);
-    luz->set_angle(s.at("tamanho_graus").get<float>() * M_PI_F / 180.0f);
+    luz->set_angle(numero(s, "tamanho_graus", 0.0f, 20.0f) * M_PI_F / 180.0f);
     luz->set_strength(cor * intensidade);
     luz->set_use_mis(true);
     // O `default_light` do Cycles tem emissão zero: a luz precisa de um shader de emissão 1.
@@ -359,8 +428,9 @@ int main(int argc, char **argv)
 
   try {
     const json &c = cena.at("ceu");
-    const std::string tipo = c.at("tipo").get<std::string>();
-    const float forca = c.at("intensidade").get<float>();
+    if (!c.contains("tipo") || !c["tipo"].is_string()) falhar("ceu: 'tipo' ausente ou não é texto");
+    const std::string tipo = c["tipo"].get<std::string>();
+    const float forca = numero(c, "intensidade", 0.0f, 1.0e6f);
     Shader *mundo = scene->default_background;
     auto grafo = std::make_unique<ShaderGraph>();
     BackgroundNode *fundo = grafo->create_node<BackgroundNode>();
@@ -371,7 +441,9 @@ int main(int argc, char **argv)
       // O disco do sol já vem da luz direcional acima; o céu só dá a luz difusa.
       ceu->set_sun_disc(false);
       ceu->set_sun_elevation(asinf(std::clamp(para_o_sol.z, -1.0f, 1.0f)));
-      ceu->set_sun_rotation(atan2f(para_o_sol.y, para_o_sol.x));
+      // O céu Nishita mede o azimute a partir de +Y e no sentido de +X (testado: com atan2(y, x) o brilho
+      // do céu saía 180 graus fora da luz direcional); por isso atan2(x, y).
+      ceu->set_sun_rotation(atan2f(para_o_sol.x, para_o_sol.y));
       grafo->connect(ceu->output("Color"), fundo->input("Color"));
     }
     else if (tipo == "cor") {
@@ -465,8 +537,22 @@ int main(int argc, char **argv)
       {"segundos_total", s_total},
   };
   if (!opt.metricas.empty()) {
-    std::ofstream(opt.metricas) << metricas.dump(2) << "\n";
+    std::ofstream arq(std::filesystem::u8path(opt.metricas));
+    arq << metricas.dump(2) << "\n";
+    if (!arq) falhar("não consegui gravar " + opt.metricas);
   }
   if (!opt.silencioso) std::fprintf(stderr, "axiordos-render: %s\n", metricas.dump().c_str());
   return 0;
+}
+
+int main(int argc, char **argv)
+{
+  // Nenhuma exceção (JSON de tipo errado, falta de memória...) pode escapar como `terminate`.
+  try {
+    return executar(argc, argv);
+  }
+  catch (const std::exception &e) {
+    std::fprintf(stderr, "axiordos-render: erro: %s\n", e.what());
+    return 1;
+  }
 }

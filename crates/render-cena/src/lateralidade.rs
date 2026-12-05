@@ -86,3 +86,56 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
     };
     Cozinha { cena, pecas }
 }
+
+/// Cena de prova do céu: nenhuma geometria, sol sem luz direta (`intensidade` 0) a 8 graus de
+/// altura e a câmera olhando **para o sol** (`para_o_sol = true`) ou para o lado oposto. O céu
+/// tem de ficar mais claro na direção do sol; se o azimute do céu estiver girado ou espelhado
+/// em relação à luz direcional, a conta inverte (foi um erro real da primeira versão).
+pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
+    // Sol no azimute 135 graus do programa (Z para cima), 8 graus acima do horizonte.
+    let elevacao = 8.0_f64.to_radians();
+    let azimute = 135.0_f64.to_radians();
+    let sol = [
+        elevacao.cos() * azimute.cos(),
+        elevacao.cos() * azimute.sin(),
+        elevacao.sin(),
+    ];
+    let sinal = if para_o_sol { 1.0 } else { -1.0 };
+    let alvo = [
+        sinal * sol[0] * 1000.0,
+        sinal * sol[1] * 1000.0,
+        sol[2] * 1000.0,
+    ];
+    let cena = CenaRender {
+        versao: VERSAO_DA_CENA,
+        modelo: "ceu.glb".into(),
+        saida: Saida {
+            largura: 48,
+            altura: 48,
+            amostras: 8,
+            semente: 1,
+        },
+        camera: Camera {
+            olho: [0.0, 0.0, 0.0],
+            alvo: para_gltf(alvo),
+            cima: [0.0, 1.0, 0.0],
+            campo_de_visao_graus: 60.0,
+            exposicao_ev: 0.0,
+        },
+        sol: Sol {
+            direcao: para_gltf_direcao(sol),
+            intensidade: 0.0,
+            tamanho_graus: 0.5,
+            cor: [1.0, 1.0, 1.0],
+        },
+        ceu: Ceu {
+            tipo: "nishita".into(),
+            intensidade: 1.0,
+            cor: [0.0, 0.0, 0.0],
+        },
+    };
+    Cozinha {
+        cena,
+        pecas: Vec::new(),
+    }
+}

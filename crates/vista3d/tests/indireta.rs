@@ -1354,8 +1354,8 @@ fn ponto_da_fase_a(l: &[[f32; 4]; 4], p: [f32; 3], n: [f32; 3]) -> [f64; 3] {
 fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
     // A NEE das três luzes da cozinha (a fita de LED e dois spots; escolha proporcional à
     // contribuição e peso 1/p) estima a soma das luzes da fase A: a fita pela integral e os spots
-    // pelo cone. Num chão sem obstáculos (um teto baixo no lugar do forro). Mata a mutação
-    // "escolha de luz sem 1/p".
+    // pelo cone. Num tampo largo e baixo (z = 850 a 900), sem mais nada, com os pontos na face de
+    // cima, para onde as luzes apontam. Mata a mutação "escolha de luz sem 1/p".
     let mut cena = CenaVista::vazia();
     let id = cena.adicionar_aparencia(Aparencia::opaca("b", [200; 3], 0.9, 0.0));
     let malha = MalhaMundo::caixa_orientada(
@@ -1368,7 +1368,7 @@ fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
     .com_aparencia(id);
     cena.adicionar(
         ReferenciaObjeto::Decoracao { malha: Id::novo() },
-        "forro".into(),
+        "tampo".into(),
         malha,
     );
     let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
@@ -1391,10 +1391,16 @@ fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
         },
     );
     let rho = 0.6f64;
-    for (x, y) in [(1000.0, 3000.0), (2500.0, 3200.0), (3900.0, 2700.0)] {
-        // O ponto fica na face de baixo do forro (z = 850), com a normal para baixo.
-        let pm = [x, y, 850.0];
-        let normal = [0.0f32, 0.0, -1.0];
+    let mut conferidos = 0;
+    for (x, y) in [
+        (1000.0, 2700.0),
+        (1700.0, 3000.0),
+        (2500.0, 3200.0),
+        (3200.0, 2800.0),
+        (3900.0, 3000.0),
+    ] {
+        let pm = [x, y, 900.0];
+        let normal = [0.0f32, 0.0, 1.0];
         let p = bvh.para_a_bvh(pm);
         let mut esperado = [0.0f64; 3];
         for l in &fontes.luzes {
@@ -1407,9 +1413,8 @@ fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
                 esperado[k] += c[k] * rho / std::f64::consts::PI;
             }
         }
-        if esperado[1] <= 1.0 {
-            continue; // fora do alcance das luzes: nada a conferir aqui
-        }
+        assert!(esperado[1] > 1.0, "({x}, {y}): fora do alcance das luzes");
+        conferidos += 1;
         let a = ctx.amostrar_ponto(pm, normal, normal, [rho as f32; 3], 0.9, 0.0, 60_000);
         let erro = (f64::from(a.direta[1]) / esperado[1] - 1.0).abs();
         assert!(
@@ -1419,6 +1424,7 @@ fn as_luzes_da_cozinha_conferem_com_as_formulas_da_fase_a() {
             esperado[1]
         );
     }
+    assert_eq!(conferidos, 5);
 }
 
 /// Um piso grande com um bloco de 600 x 600 mm a 1 m de altura.

@@ -3,6 +3,7 @@
     "00000000-0000-0000-0000-000000000020": {
       "altura": 1100.0,
       "etiquetas": [],
+      "fase": "existente",
       "largura": 1000.0,
       "parede": "00000000-0000-0000-0000-00000000001f",
       "peitoril": 1100.0,
@@ -18,6 +19,7 @@
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
       ],
+      "fase": "construir",
       "largura": 820.0,
       "parede": "00000000-0000-0000-0000-000000000064",
       "peitoril": 0.0,
@@ -31,6 +33,7 @@
     "00000000-0000-0000-0000-000000000067": {
       "altura": 2400.0,
       "etiquetas": [],
+      "fase": "demolir",
       "largura": 1500.0,
       "parede": "00000000-0000-0000-0000-000000000065",
       "peitoril": 0.0,
@@ -44,6 +47,7 @@
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
       ],
+      "nivel": "00000000-0000-0000-0000-000000000021",
       "nome": "Cozinha",
       "ordem": 1,
       "pe_direito": 2600.0
@@ -503,6 +507,68 @@
       "veio": "comprimento"
     }
   },
+  "comodos": {
+    "00000000-0000-0000-0000-000000000022": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "contorno": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 3200.5,
+          "y": 0.0
+        },
+        {
+          "x": 3200.5,
+          "y": 2000.0
+        },
+        {
+          "x": 1000.0,
+          "y": 2000.0
+        },
+        {
+          "x": 1000.0,
+          "y": 3500.0
+        },
+        {
+          "x": 0.0,
+          "y": 3500.0
+        }
+      ],
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "nivel": "00000000-0000-0000-0000-000000000021",
+      "nome": "Cozinha",
+      "pe_direito": null
+    },
+    "00000000-0000-0000-0000-0000000000a1": {
+      "ambiente": null,
+      "contorno": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 0.0,
+          "y": 3000.0
+        },
+        {
+          "x": 4000.0,
+          "y": 3000.0
+        },
+        {
+          "x": 4000.0,
+          "y": 0.0
+        }
+      ],
+      "etiquetas": [],
+      "nivel": "00000000-0000-0000-0000-0000000000a0",
+      "nome": "Adega",
+      "pe_direito": 2400.0
+    }
+  },
   "etiquetas": {
     "00000000-0000-0000-0000-000000000001": {
       "cor": [
@@ -565,6 +631,55 @@
         "tipo": "manual"
       },
       "posicao": 300.0
+    }
+  },
+  "forros": {
+    "00000000-0000-0000-0000-000000000024": {
+      "acabamento": "Gesso liso",
+      "altura": 2600.0,
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "contorno": null,
+      "espessura": 12.5,
+      "etiquetas": [],
+      "fase": "existente",
+      "material": null
+    },
+    "00000000-0000-0000-0000-0000000000a4": {
+      "acabamento": "Laje aparente",
+      "altura": 2400.0,
+      "comodo": "00000000-0000-0000-0000-0000000000a1",
+      "contorno": null,
+      "espessura": 0.0,
+      "etiquetas": [],
+      "fase": "existente",
+      "material": null
+    },
+    "00000000-0000-0000-0000-0000000000a5": {
+      "acabamento": "Sanca de gesso",
+      "altura": 2500.0,
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "contorno": [
+        {
+          "x": 100.0,
+          "y": 100.0
+        },
+        {
+          "x": 900.0,
+          "y": 100.0
+        },
+        {
+          "x": 900.0,
+          "y": 1900.0
+        },
+        {
+          "x": 100.0,
+          "y": 1900.0
+        }
+      ],
+      "espessura": 15.0,
+      "etiquetas": [],
+      "fase": "construir",
+      "material": "00000000-0000-0000-0000-00000000000b"
     }
   },
   "itens_ferragem": {
@@ -693,12 +808,7 @@
         "erp": "ERP-COR450",
         "marcenaria_app": "MA-COR450"
       },
-      "conferido_em": {
-        "data": "2026-12-04",
-        "por": "Maria"
-      },
       "nome": "Corrediça 450",
-      "pecas_por_unidade": 2,
       "regra": {
         "altura_linha_furos": 22.5,
         "comprimento_maximo": 600.0,
@@ -977,7 +1087,6 @@
       "marcenaria_app": "PRJ-0001"
     },
     "nome": "Apartamento 101",
-    "proximo_numero_movel": 4,
     "versao_formato": 2
   },
   "moveis": {
@@ -1941,7 +2050,6 @@
       "encostado_em": "00000000-0000-0000-0000-000000000064",
       "etiquetas": [],
       "nome": "Aéreo",
-      "numero": 1,
       "posicao": {
         "rotacao": [
           [
@@ -2205,7 +2313,6 @@
         "00000000-0000-0000-0000-000000000001"
       ],
       "nome": "Torre",
-      "numero": 2,
       "posicao": {
         "rotacao": [
           [
@@ -2348,7 +2455,6 @@
       "encostado_em": "00000000-0000-0000-0000-000000000065",
       "etiquetas": [],
       "nome": "Painel livre",
-      "numero": 3,
       "posicao": {
         "rotacao": [
           [
@@ -2376,6 +2482,24 @@
       "receita": null
     }
   },
+  "niveis": {
+    "00000000-0000-0000-0000-000000000021": {
+      "elevacao": 0.0,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "nome": "Térreo",
+      "ordem": 0,
+      "pe_direito": 2700.0
+    },
+    "00000000-0000-0000-0000-0000000000a0": {
+      "elevacao": -2800.0,
+      "etiquetas": [],
+      "nome": "Subsolo",
+      "ordem": 1,
+      "pe_direito": 2500.0
+    }
+  },
   "paredes": {
     "00000000-0000-0000-0000-00000000001f": {
       "altura": 2600.0,
@@ -2384,6 +2508,7 @@
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
       ],
+      "fase": "existente",
       "fim": {
         "x": 3200.5,
         "y": 0.0
@@ -2399,6 +2524,7 @@
       "ambiente": "00000000-0000-0000-0000-00000000001e",
       "espessura": 120.0,
       "etiquetas": [],
+      "fase": "demolir",
       "fim": {
         "x": 3200.5,
         "y": 2800.0
@@ -2414,6 +2540,7 @@
       "ambiente": "00000000-0000-0000-0000-00000000001e",
       "espessura": 120.0,
       "etiquetas": [],
+      "fase": "construir",
       "fim": {
         "x": 0.0,
         "y": 2800.0
@@ -2423,6 +2550,56 @@
         "y": 0.0
       },
       "lado_referencia": "direito"
+    }
+  },
+  "pisos": {
+    "00000000-0000-0000-0000-000000000023": {
+      "acabamento": "Porcelanato 90x90",
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "contorno": null,
+      "espessura": 12.5,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "fase": "construir",
+      "material": null
+    },
+    "00000000-0000-0000-0000-0000000000a2": {
+      "acabamento": "Cimento queimado",
+      "comodo": "00000000-0000-0000-0000-0000000000a1",
+      "contorno": [
+        {
+          "x": 500.0,
+          "y": 500.0
+        },
+        {
+          "x": 3500.0,
+          "y": 500.0
+        },
+        {
+          "x": 3500.0,
+          "y": 2500.0
+        },
+        {
+          "x": 500.0,
+          "y": 2500.0
+        }
+      ],
+      "espessura": 0.0,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "fase": "existente",
+      "material": "00000000-0000-0000-0000-00000000000a"
+    },
+    "00000000-0000-0000-0000-0000000000a3": {
+      "acabamento": "Piso antigo",
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "contorno": null,
+      "espessura": 8.0,
+      "etiquetas": [],
+      "fase": "demolir",
+      "material": null
     }
   },
   "recursos": {

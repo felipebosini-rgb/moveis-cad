@@ -6,7 +6,8 @@
 //! geradas únicas e só em móvel com receita, usinagem de ferragem só nas chapas que a
 //! ferragem une, usinagem extra só manual, regras de furação e padrão construtivo coerentes
 //! (passos e diâmetros positivos, tabelas de quantidade não vazias, em ordem e com a última
-//! faixa aberta), recursos sem conteúdo repetido. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
+//! faixa aberta), recursos sem conteúdo repetido, contornos de cômodo, piso e forro que são polígonos simples e forro que
+//! não passa do pé-direito. O que é **assunto de fabricação** (peça com medida zero ou menor que o mínimo,
 //! furo que sai da peça, ferragem sem as duas chapas, ajuste órfão...) fica para as
 //! verificações do pacote `chapas`, que avisam sem impedir a edição.
 //!
@@ -22,13 +23,13 @@ use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
 use crate::erro::{Erro, TipoEsperado};
-use crate::geometria::Transformacao;
+use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
 use crate::padrao::{Fundo, PadraoConstrutivo};
-use crate::projeto::{Dados, VERSAO_FORMATO};
+use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
     Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
 };
@@ -44,9 +45,13 @@ pub(crate) fn validar(d: &Dados) -> R {
         });
     }
     let v = Validador { d };
+    v.niveis()?;
     v.ambientes()?;
     v.paredes()?;
     v.aberturas()?;
+    v.comodos()?;
+    v.pisos()?;
+    v.forros()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -153,6 +158,61 @@ fn obra(objeto: IdQualquer, campo: &str, valor: f64) -> R {
     } else {
         Ok(())
     }
+}
+
+/// Medida de obra (`f64`, mm): finita e maior que zero.
+fn obra_positiva(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    finito(objeto, campo, valor)?;
+    if valor > 0.0 {
+        Ok(())
+    } else {
+        Err(Erro::NumeroNaoPositivo {
+            objeto,
+            campo: campo.to_owned(),
+            valor,
+        })
+    }
+}
+
+/// Contorno de polígono fechado simples (ver [`poligono_simples`]).
+fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
+    let campo_proprio = campo.to_owned();
+    poligono_simples(pontos).map_err(|defeito| match defeito {
+        DefeitoPoligono::PoucosPontos { quantidade } => Erro::ContornoComPoucosPontos {
+            objeto,
+            campo: campo_proprio,
+            quantidade,
+        },
+        DefeitoPoligono::PontosDemais { quantidade } => Erro::ContornoComPontosDemais {
+            objeto,
+            campo: campo_proprio,
+            quantidade,
+        },
+        DefeitoPoligono::PontoNaoFinito { ponto } => Erro::NumeroInvalido {
+            objeto,
+            campo: format!("{campo}[{ponto}]"),
+        },
+        DefeitoPoligono::CoordenadaGrande { ponto } => Erro::CoordenadaForaDoLimite {
+            objeto,
+            campo: format!("{campo}[{ponto}]"),
+        },
+        DefeitoPoligono::ArestaZero { aresta } => Erro::ContornoComArestaZero {
+            objeto,
+            campo: campo_proprio,
+            aresta,
+            fecha_sobre_o_primeiro: aresta + 1 == pontos.len(),
+        },
+        DefeitoPoligono::ArestasSeTocam { a, b } => Erro::ContornoComArestasQueSeTocam {
+            objeto,
+            campo: campo_proprio,
+            a,
+            b,
+        },
+        DefeitoPoligono::SemArea => Erro::ContornoSemArea {
+            objeto,
+            campo: campo_proprio,
+        },
+    })
 }
 
 /// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
@@ -474,10 +534,86 @@ fn tamanho(objeto: IdQualquer, campo: &str, t: &Tamanho) -> R {
 }
 
 impl Validador<'_> {
+    fn niveis(&self) -> R {
+        for (id, n) in self.d.niveis.iter() {
+            let o = IdQualquer::de(id);
+            finito(o, "elevacao", n.elevacao)?;
+            obra_positiva(o, "pe_direito", n.pe_direito)?;
+            referencias(self.d, o, "etiquetas", &n.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn comodos(&self) -> R {
+        let d = self.d;
+        for (id, c) in d.comodos.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", c.nivel)?;
+            if let Some(ambiente) = c.ambiente {
+                referencia(d, o, "ambiente", ambiente)?;
+            }
+            contorno(o, "contorno", &c.contorno)?;
+            if let Some(pe) = c.pe_direito {
+                obra_positiva(o, "pe_direito", pe)?;
+            }
+            referencias(d, o, "etiquetas", &c.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn pisos(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.pisos.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "comodo", p.comodo)?;
+            if let Some(m) = p.material {
+                referencia(d, o, "material", m)?;
+            }
+            obra(o, "espessura", p.espessura)?;
+            if let Some(pontos) = &p.contorno {
+                contorno(o, "contorno", pontos)?;
+            }
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn forros(&self) -> R {
+        let d = self.d;
+        for (id, f) in d.forros.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "comodo", f.comodo)?;
+            if let Some(m) = f.material {
+                referencia(d, o, "material", m)?;
+            }
+            obra_positiva(o, "altura", f.altura)?;
+            obra(o, "espessura", f.espessura)?;
+            if let Some(pontos) = &f.contorno {
+                contorno(o, "contorno", pontos)?;
+            }
+            referencias(d, o, "etiquetas", &f.etiquetas)?;
+            // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).
+            if let Some(pe_direito) = VistaProjeto::de(d).pe_direito_efetivo(f.comodo)
+                && f.altura + f.espessura > pe_direito
+            {
+                return Err(Erro::ForroAcimaDoPeDireito {
+                    objeto: o,
+                    altura: f.altura,
+                    espessura: f.espessura,
+                    pe_direito,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn ambientes(&self) -> R {
         for (id, a) in self.d.ambientes.iter() {
             let o = IdQualquer::de(id);
             obra(o, "pe_direito", a.pe_direito)?;
+            if let Some(nivel) = a.nivel {
+                referencia(self.d, o, "nivel", nivel)?;
+            }
             referencias(self.d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())

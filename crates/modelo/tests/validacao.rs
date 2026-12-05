@@ -108,6 +108,7 @@ fn movel_so_encosta_em_parede_do_mesmo_ambiente() {
             nome: "Sala".into(),
             pe_direito: 2600.0,
             ordem: 2,
+            nivel: None,
             etiquetas: vec![],
         });
         tx.alterar(id::<Movel>(BALCAO), |m| m.ambiente = sala)
@@ -588,7 +589,7 @@ fn etiquetas_recursos_cenas_desenhos_e_avisos() {
     referencia_inexistente(&e, "etiquetas[1]");
     let e = recusa(|tx| tx.remover(id::<Etiqueta>(ETIQUETA)).map(drop));
     assert!(
-        matches!(&e, Erro::ObjetoReferenciado { referenciado_por, campo, .. } if referenciado_por.tabela == NomeTabela::Ambientes && campo == "etiquetas[0]"),
+        matches!(&e, Erro::ObjetoReferenciado { referenciado_por, campo, .. } if referenciado_por.tabela == NomeTabela::Niveis && campo == "etiquetas[0]"),
         "{e}"
     );
     let e = recusa(|tx| {
@@ -1383,13 +1384,13 @@ fn mensagens_dos_erros_novos() {
 #[test]
 fn versao_do_formato() {
     let e = recusa(|tx| {
-        tx.alterar_meta(|m| m.versao_formato = 3);
+        tx.alterar_meta(|m| m.versao_formato = 1);
         Ok(())
     });
     assert_eq!(
         e,
         Erro::VersaoDeFormato {
-            encontrada: 3,
+            encontrada: 1,
             esperada: VERSAO_FORMATO
         }
     );

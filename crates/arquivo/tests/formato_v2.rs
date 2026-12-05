@@ -1,14 +1,15 @@
-//! O exemplo da versão 2 do formato continua abrindo e é igual ao esperado.
+//! O exemplo da versão 2 do formato (Modo Arquitetura) continua abrindo, agora **pela
+//! conversão 2 → 3** (o desenho 2D troca o texto opaco `conteudo` pelo `documento`), sem perder
+//! nenhum dado, inclusive os de arquitetura (níveis, cômodos, pisos, forros, fases).
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v2/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v2.axarq` (gravado pela etapa 1 do CAD 2D e **nunca mais regravado**: é a prova
-//! de que o que o programa gravou na versão 2 continua abrindo). Os recursos de exemplo têm o
-//! conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na tabela `recursos`.
+//! `tests/dados/exemplo-v2.axarq` (gravado pela etapa 1 do Modo Arquitetura e **nunca mais
+//! regravado**: é a prova de que o que o programa gravou na versão 2 continua abrindo). Os
+//! recursos de exemplo têm o conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na
+//! tabela `recursos`.
 //!
-//! As entradas soltas podem ser regravadas só ao criar uma versão nova do formato, nunca para
-//! "consertar" este teste: `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v2 --
-//! --ignored`. O `.axarq` nunca é sobrescrito: se já existe, o teste de gravar recusa (para
-//! uma versão nova, grave `exemplo-v2.axarq`).
+//! Nada aqui grava os arquivos da versão 2: eles são históricos (o teste do SHA-256 acusa
+//! qualquer mudança no `.axarq`). O exemplo da versão atual é o de `formato_v3.rs`.
 
 mod comum;
 
@@ -18,6 +19,7 @@ use std::path::Path;
 
 use arquivo::*;
 use comum::*;
+use modelo::VERSAO_FORMATO;
 
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[
@@ -28,6 +30,12 @@ const MINIATURA: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// SHA-256 de `exemplo-v2.axarq`. Se mudar, alguém regravou o arquivo (proibido).
+const SHA256_DO_EXEMPLO_V2: &str =
+    "2b1de40d097a47d0d41fb3d98ace19fc46fbc7e065009b75da5c365eb588ae87";
+
+/// O pacote que o exemplo da versão 2 vira ao abrir (já na versão atual): o mesmo projeto,
+/// com o desenho 2D convertido à mão a partir do JSON da época.
 fn esperado() -> Pacote {
     let mut recursos = BTreeMap::new();
     recursos.insert(
@@ -40,7 +48,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_completo(),
+        projeto: projeto_v2_json_para_v3(projeto_completo_v2_json()),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
@@ -75,29 +83,91 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
     v
 }
 
-#[test]
-fn exemplo_v2_abre_e_e_igual_ao_esperado() {
-    let entradas = ler_pasta(&dados("v2"));
-    let lido =
-        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v2 abre");
-    assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 2);
+fn id_do_desenho(n: u128) -> modelo::Id<modelo::Desenho2D> {
+    modelo::Id::de_uuid(modelo::Uuid::from_u128(n))
+}
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que
-    // o git pode fazer ao baixar no Windows).
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+fn entrada<'a>(entradas: &'a [Entrada], nome: &str) -> &'a Entrada {
+    entradas.iter().find(|e| e.nome == nome).unwrap()
+}
+
+#[test]
+fn exemplo_v2_axarq_nao_foi_regravado() {
+    let bytes = fs::read(dados("exemplo-v2.axarq")).expect("o exemplo da versão 2 existe");
+    assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V2);
+}
+
+#[test]
+fn exemplo_v2_abre_pela_conversao_e_e_igual_ao_esperado() {
+    let entradas = ler_pasta(&dados("v2"));
+    // O arquivo é mesmo da versão 2: o manifesto grava 2 e o desenho 2D ainda tem `conteudo`.
+    let manifesto: serde_json::Value =
+        serde_json::from_slice(&entrada(&entradas, "manifesto.json").bytes).unwrap();
+    assert_eq!(manifesto["versao_formato"], 2);
+    let projeto: serde_json::Value =
+        serde_json::from_slice(&entrada(&entradas, "projeto.json").bytes).unwrap();
+    assert_eq!(projeto["meta"]["versao_formato"], 2);
+    assert!(projeto.get("niveis").is_some_and(|n| n.is_object()));
+    for e in entradas.iter().filter(|e| e.nome.starts_with("desenhos/")) {
+        let texto = std::str::from_utf8(&e.bytes).unwrap();
+        assert!(texto.contains("\"conteudo\""), "{}", e.nome);
+        assert!(!texto.contains("\"documento\""), "{}", e.nome);
+    }
+
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v2 abre");
+    assert_eq!(lido, esperado());
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.manifesto.id_projeto, manifesto_fixo().id_projeto);
+}
+
+/// A conversão 2 → 3 não perde nada: tudo o que não é desenho 2D (inclusive os objetos de
+/// arquitetura da versão 2) sai do pacote convertido idêntico ao JSON gravado na época, e o
+/// texto antigo do desenho está em `legado_texto`.
+#[test]
+fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
+    let entradas = ler_pasta(&dados("v2"));
+    let antigo: serde_json::Value =
+        serde_json::from_slice(&entrada(&entradas, "projeto.json").bytes).unwrap();
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v2 abre");
+
+    // O exemplo tem dados de arquitetura de verdade.
+    assert_eq!(lido.projeto.niveis().len(), 2);
+    assert_eq!(lido.projeto.comodos().len(), 2);
+    assert_eq!(lido.projeto.pisos().len(), 3);
+    assert_eq!(lido.projeto.forros().len(), 3);
+    lido.projeto.validar().unwrap();
+
+    let novo = serde_json::to_value(&lido.projeto).unwrap();
+    let tabelas = antigo.as_object().unwrap();
+    assert!(tabelas.len() > 10);
+    for (tabela, conteudo_antigo) in tabelas {
+        if tabela == "meta" {
+            // Só a versão muda.
+            let mut meta = conteudo_antigo.clone();
+            meta["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+            assert_eq!(novo["meta"], meta);
+        } else {
+            assert_eq!(&novo[tabela], conteudo_antigo, "tabela {tabela}");
+        }
+    }
+
+    // Os desenhos: o texto antigo está guardado, o resto do desenho é o mesmo.
+    let planta = lido.projeto.desenhos().obter(id_do_desenho(0x46)).unwrap();
+    assert_eq!(planta.nome, "Planta da cozinha");
+    assert_eq!(planta.documento, modelo::Documento2D::novo());
+    let folha = lido.projeto.desenhos().obter(id_do_desenho(0x47)).unwrap();
+    assert_eq!(folha.nome, "Folha A3");
+    assert_eq!(
+        folha.documento.legado_texto.as_deref(),
+        Some("{\"reservado\":true}")
+    );
+    let mut vazio = modelo::Documento2D::novo();
+    vazio.legado_texto = folha.documento.legado_texto.clone();
+    assert_eq!(folha.documento, vazio);
+
+    assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
+    assert_eq!(lido.recursos.len(), 2);
 }
 
 #[test]
@@ -107,7 +177,7 @@ fn exemplo_v2_abre_como_documento() {
     let caminho = pasta.caminho("exemplo.axarq");
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v2")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
-    assert_eq!(a.projeto, projeto_completo());
+    assert_eq!(a.projeto, esperado().projeto);
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(
         a.documento.id_gravacao(),
@@ -115,97 +185,79 @@ fn exemplo_v2_abre_como_documento() {
     );
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
-    // E grava de volta com os mesmos recursos e miniatura.
+    // E grava de volta (já na versão atual) com os mesmos recursos e miniatura.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
     let bytes = fs::read(&caminho).unwrap();
-    let relido = Pacote::de_entradas(
-        ConteinerDeTeste
-            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-            .unwrap(),
-        &Limites::default(),
-    )
-    .unwrap();
+    let entradas = ConteinerDeTeste
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .unwrap();
+    let manifesto: serde_json::Value =
+        serde_json::from_slice(&entrada(&entradas, "manifesto.json").bytes).unwrap();
+    assert_eq!(manifesto["versao_formato"], VERSAO_FORMATO);
+    let relido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.miniatura, esperado().miniatura);
     assert_eq!(relido.recursos, esperado().recursos);
 }
 
 #[test]
-fn exemplo_v2_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
+fn exemplo_v2_axarq_e_um_zip_real_que_abre_e_converte() {
     let bytes = fs::read(dados("exemplo-v2.axarq")).expect("o exemplo da versão 2 existe");
     assert_eq!(&bytes[..4], b"PK\x03\x04");
     let entradas = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
         .expect("o ZIP do exemplo v2 abre");
-    let nomes: Vec<&str> = entradas.iter().map(|e| e.nome.as_str()).collect();
-    let esperadas = esperado().para_entradas().unwrap();
-    let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
-    assert_eq!(nomes, nomes_esperados);
+    // As mesmas entradas da pasta solta (o ZIP as guarda na ordem fixa do formato).
+    let mut do_zip: Vec<&str> = entradas.iter().map(|e| e.nome.as_str()).collect();
+    do_zip.sort_unstable();
+    let solta = ler_pasta(&dados("v2"));
+    let da_pasta: Vec<&str> = solta.iter().map(|e| e.nome.as_str()).collect();
+    assert_eq!(do_zip, da_pasta);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v2 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 2);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
 #[test]
-fn exemplo_v2_axarq_abre_como_documento_e_regrava() {
+fn exemplo_v2_axarq_abre_como_documento_e_regrava_na_versao_atual() {
     let pasta = PastaTemp::nova("v2-zip");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("exemplo.axarq");
     fs::copy(dados("exemplo-v2.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
-    let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
-    assert_eq!(a.projeto, projeto_completo());
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    assert_eq!(a.projeto, esperado().projeto);
     assert!(a.avisos.is_empty());
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
-    // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.
+    // Regravado pelo programa de hoje: já é um arquivo da versão atual, com o mesmo projeto,
+    // os mesmos recursos e o texto antigo do desenho guardado.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
     doc.fechar().unwrap();
     let bytes = fs::read(&caminho).unwrap();
-    let relido = Pacote::de_entradas(
-        ConteinerZip
-            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-            .unwrap(),
-        &Limites::default(),
-    )
-    .unwrap();
+    let entradas = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .unwrap();
+    let manifesto: serde_json::Value =
+        serde_json::from_slice(&entrada(&entradas, "manifesto.json").bytes).unwrap();
+    assert_eq!(manifesto["versao_formato"], VERSAO_FORMATO);
+    let relido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.recursos, esperado().recursos);
     assert_eq!(relido.miniatura, esperado().miniatura);
-}
-
-#[test]
-#[ignore = "só para gravar o exemplo do ZIP ao criar uma versão nova do formato (nunca regrava um existente)"]
-fn gravar_exemplo_zip() {
-    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
-        return;
-    }
-    let destino = dados("exemplo-v2.axarq");
-    assert!(
-        !destino.exists(),
-        "exemplo-v2.axarq nunca é regravado; para uma versão nova, grave exemplo-v3.axarq"
+    assert_eq!(
+        relido
+            .projeto
+            .desenhos()
+            .obter(id_do_desenho(0x47))
+            .unwrap()
+            .documento
+            .legado_texto
+            .as_deref(),
+        Some("{\"reservado\":true}")
     );
-    let mut arquivo = fs::File::create(destino).unwrap();
-    ConteinerZip
-        .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
-        .unwrap();
-}
-
-#[test]
-#[ignore = "só para regravar o exemplo ao criar uma versão nova do formato"]
-fn gravar_exemplo() {
-    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
-        return;
-    }
-    let raiz = dados("v2");
-    let _ = fs::remove_dir_all(&raiz);
-    for e in esperado().para_entradas().unwrap() {
-        let caminho = raiz.join(&e.nome);
-        fs::create_dir_all(caminho.parent().unwrap()).unwrap();
-        fs::write(caminho, &e.bytes).unwrap();
-    }
 }

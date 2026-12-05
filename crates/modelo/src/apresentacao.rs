@@ -56,9 +56,9 @@ pub enum DonoDesenho {
 /// Desenho 2D no estilo DXF (camadas, entidades, cotas, folhas).
 ///
 /// O conteúdo é um [`Documento2D`]: tabelas, entidades do modelo, blocos e folhas do papel
-/// (ver o módulo `desenho2d`). Na versão 1 do formato este campo era `conteudo`, um texto
-/// opaco reservado; a conversão para a versão 2 guarda esse texto em
-/// [`Documento2D::legado_v1`].
+/// (ver o módulo `desenho2d`). Nas versões 1 e 2 do formato este campo era `conteudo`, um
+/// texto opaco reservado; a conversão para a versão 3 guarda esse texto em
+/// [`Documento2D::legado_texto`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Desenho2D {
     pub dono: DonoDesenho,

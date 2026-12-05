@@ -57,6 +57,7 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod construcao;
 mod desenho2d;
 mod erro;
 mod geometria;
@@ -86,6 +87,7 @@ pub use catalogo::{
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
+pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
@@ -95,7 +97,10 @@ pub use desenho2d::{
     mesmo_nome,
 };
 pub use erro::{Erro, TipoEsperado};
-pub use geometria::{PontoPlanta, TOLERANCIA_ROTACAO, Transformacao};
+pub use geometria::{
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
+    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
+};
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};

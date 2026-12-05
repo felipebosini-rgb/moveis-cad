@@ -176,6 +176,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
                 nome: nome.clone(),
                 pe_direito: 2600.0,
                 ordem: 0,
+                nivel: None,
                 etiquetas: vec![],
             });
             Ok(())
@@ -315,7 +316,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
         Op::MudarDesenho(i, conteudo) => {
             let d = escolher(p.desenhos(), *i)?;
             transacionar(p, "desenhar", |tx| {
-                tx.alterar(d, |d| d.documento.legado_v1 = Some(conteudo.clone()))
+                tx.alterar(d, |d| d.documento.legado_texto = Some(conteudo.clone()))
             })
         }
         Op::InserirERemover => transacionar(p, "inserir e remover", |tx| {

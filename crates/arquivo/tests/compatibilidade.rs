@@ -61,7 +61,7 @@ fn gravar(pasta: &PastaTemp) -> std::path::PathBuf {
     caminho
 }
 
-fn conferir_com_unzip(caminho: &Path, versao_formato: u32) {
+fn conferir_com_unzip(caminho: &Path, versao: u32) {
     let arq = caminho.to_str().unwrap();
     let Some(t) = rodar("unzip", &["-t", arq]) else {
         return;
@@ -77,7 +77,7 @@ fn conferir_com_unzip(caminho: &Path, versao_formato: u32) {
     assert!(m.status.success());
     let json: serde_json::Value = serde_json::from_slice(&m.stdout).unwrap();
     assert_eq!(json["formato"], NOME_FORMATO);
-    assert_eq!(json["versao_formato"], versao_formato);
+    assert_eq!(json["versao_formato"], versao);
 }
 
 #[test]
@@ -94,6 +94,11 @@ fn unzip_do_sistema_abre_o_exemplo_da_versao_1() {
 #[test]
 fn unzip_do_sistema_abre_o_exemplo_da_versao_2() {
     conferir_com_unzip(&dados("exemplo-v2.axarq"), 2);
+}
+
+#[test]
+fn unzip_do_sistema_abre_o_exemplo_da_versao_3() {
+    conferir_com_unzip(&dados("exemplo-v3.axarq"), 3);
 }
 
 #[test]

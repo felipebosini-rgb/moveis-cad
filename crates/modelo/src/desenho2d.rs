@@ -15,7 +15,7 @@
 //! - Nomes de camada, tipo de linha, estilo e bloco não diferem maiúsculas de minúsculas
 //!   ([`mesmo_nome`]); as buscas por nome do [`Documento2D`] seguem essa regra.
 //! - Todos os campos de [`Documento2D`] têm valor padrão ao ler o JSON: `{}` é um documento
-//!   novo (a conversão do formato v1 para o v2 usa isso).
+//!   novo (a conversão do formato 2 para o 3 usa isso).
 //!
 //! # JSON
 //!
@@ -1130,7 +1130,7 @@ pub struct EstiloCota {
     pub nome: String,
     /// Nome do estilo de texto da cota (DIMTXSTY, grupo 340 do DIMSTYLE: no arquivo é o
     /// handle do estilo, aqui o nome). Vazio vale `Standard`. No JSON, `Standard` não é
-    /// escrito, e o campo que falta vale `Standard`: os documentos do formato v2 criados antes
+    /// escrito, e o campo que falta vale `Standard`: os documentos do formato v3 criados antes
     /// de o campo existir abrem como estavam e voltam com os mesmos bytes.
     #[serde(
         default = "nome_estilo_padrao",
@@ -1301,10 +1301,12 @@ pub struct Documento2D {
     pub tem_associacao: bool,
     /// Versão do DXF lido (ex.: `AC1032`). Vazio em documento novo.
     pub versao_lida: String,
-    /// Texto opaco do campo `conteudo` do desenho 2D do formato v1 (reservado, sem
-    /// estrutura), guardado ao converter para o v2 para não perder dado.
+    /// Texto opaco que veio do campo `conteudo` do desenho 2D nas versões 1 e 2 do formato
+    /// (reservado, sem estrutura nenhuma), guardado ao converter para a versão 3 para não
+    /// perder dado. Só existe em documento convertido de arquivo antigo e só aparece no JSON
+    /// quando existe; o programa não o interpreta nem o altera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legado_v1: Option<String>,
+    pub legado_texto: Option<String>,
 }
 
 impl Default for Documento2D {
@@ -1326,7 +1328,7 @@ impl Default for Documento2D {
             folha_ativa: None,
             tem_associacao: false,
             versao_lida: String::new(),
-            legado_v1: None,
+            legado_texto: None,
         }
     }
 }

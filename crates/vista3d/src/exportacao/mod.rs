@@ -1,0 +1,50 @@
+//! **Exportação de imagem final** (PNG até 4K) e **passes para a IA**.
+//!
+//! # Partes
+//!
+//! - [`blocos`]: tamanhos, limite de 3840 no maior lado e o plano de blocos com margem (quando a
+//!   imagem passa do limite de textura do dispositivo).
+//! - [`png`]: PNG com `image` (8 bits sRGB, 16 bits cinza), com textos de metadados.
+//! - [`passes`]: a codificação de cada passe e a regra travado/livre.
+//! - [`medidas`] e [`json`]: o JSON de medidas por objeto.
+
+pub mod blocos;
+pub mod json;
+pub mod medidas;
+pub mod passes;
+pub mod png;
+
+pub use blocos::{
+    Bloco, LIMITE_MAIOR_LADO, ProporcaoDaImagem, Retangulo, TAMANHOS_PREDEFINIDOS,
+    margem_necessaria, planejar_blocos, tamanho_pelo_maior_lado, validar_tamanho,
+};
+pub use passes::{ClasseIa, RegrasDeClasse};
+
+/// Por que uma exportação não pôde ser feita.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroExportacao {
+    /// Tamanho fora da faixa (o texto diz o limite).
+    TamanhoInvalido(String),
+    /// O limite de textura do dispositivo é pequeno demais para a margem dos efeitos de tela.
+    LimiteBaixoDemais { limite: u32, margem: u32 },
+    /// Falha ao montar o PNG.
+    Png(String),
+    /// A leitura da GPU não terminou (o dispositivo foi perdido, por exemplo).
+    Gpu(String),
+}
+
+impl std::fmt::Display for ErroExportacao {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroExportacao::TamanhoInvalido(m) => write!(f, "Tamanho de imagem inválido: {m}"),
+            ErroExportacao::LimiteBaixoDemais { limite, margem } => write!(
+                f,
+                "O limite de textura da placa ({limite} px) é pequeno demais para exportar em blocos (a margem dos efeitos pede {margem} px de cada lado)"
+            ),
+            ErroExportacao::Png(m) => write!(f, "Não foi possível gerar o PNG: {m}"),
+            ErroExportacao::Gpu(m) => write!(f, "Falha ao ler a imagem da placa de vídeo: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroExportacao {}

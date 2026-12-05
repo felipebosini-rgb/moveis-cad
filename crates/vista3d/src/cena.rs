@@ -78,6 +78,29 @@ pub enum ReferenciaObjeto {
     Decoracao { malha: Id<ObjetoMalha> },
 }
 
+/// O que um objeto é, para os passes da IA ([`crate::exportacao`]): decide, com as regras de
+/// [`crate::exportacao::RegrasDeClasse`], se a forma, a cor e o veio dele são **travados** ou
+/// **livres**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TipoIa {
+    /// Peça fabricada de um móvel (chapa, porta, frente, puxador, bancada).
+    Chapa,
+    /// Decoração e eletrodoméstico, cuba, torneira...: o que não é fabricado por nós.
+    Decoracao,
+    /// Parede, piso, teto, azulejo, caixilho: a envoltória do ambiente.
+    Ambiente,
+}
+
+/// O papel de um objeto da cena nos passes da IA, quando a regra padrão (pela
+/// [`ReferenciaObjeto`]) não serve: o **grupo** a que ele pertence (um móvel inteiro, uma
+/// geladeira, o piso...) e o tipo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PapelIa {
+    /// Rótulo do grupo (único na cena): as chapas de um móvel têm o nome dele.
+    pub grupo: String,
+    pub tipo: TipoIa,
+}
+
 /// Índice na tabela de aparências da cena: `0` = "sem aparência" (vale só a cor do triângulo);
 /// `n > 0` = `CenaVista::aparencias[n - 1]`.
 pub type IdAparencia = u32;
@@ -490,6 +513,12 @@ pub struct ObjetoVista {
     pub nome: String,
     pub malha: MalhaMundo,
     pub caixa: Caixa3,
+    /// Grupo e tipo para os passes da IA; `None` = a regra padrão pela [`ReferenciaObjeto`] (uma
+    /// chapa é uma peça de móvel, uma decoração é uma decoração de grupo próprio).
+    pub papel: Option<PapelIa>,
+    /// Medidas **reais** da peça, em mm, no sistema local dela: chapa = `[comprimento, largura,
+    /// espessura]`. `None` = só vale a caixa do mundo ([`caixa`](Self::caixa)).
+    pub dimensoes_mm: Option<[f64; 3]>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -500,6 +529,10 @@ pub struct CenaVista {
     pub aparencias: Vec<Aparencia>,
     /// Texturas (geradas ou fotos), indexadas por [`Aparencia::textura_cor`].
     pub texturas: Vec<TexturaCena>,
+    /// Medidas reais de cada grupo ([`PapelIa::grupo`]) no sistema do próprio grupo, em mm:
+    /// `[largura (X), profundidade (Y), altura (Z)]`. Um móvel girado no ambiente tem as medidas
+    /// dele, não as da caixa do mundo. Grupo ausente: vale a caixa do mundo das peças dele.
+    pub dimensoes_dos_grupos: BTreeMap<String, [f64; 3]>,
 }
 
 impl CenaVista {
@@ -523,8 +556,30 @@ impl CenaVista {
             nome,
             malha,
             caixa,
+            papel: None,
+            dimensoes_mm: None,
         });
         id
+    }
+
+    /// Define o papel (grupo e tipo) de um objeto nos passes da IA.
+    pub fn definir_papel(&mut self, id: u32, papel: PapelIa) {
+        if let Some(o) = id
+            .checked_sub(1)
+            .and_then(|i| self.objetos.get_mut(i as usize))
+        {
+            o.papel = Some(papel);
+        }
+    }
+
+    /// Define as medidas reais da peça (ver [`ObjetoVista::dimensoes_mm`]).
+    pub fn definir_dimensoes(&mut self, id: u32, dimensoes_mm: [f64; 3]) {
+        if let Some(o) = id
+            .checked_sub(1)
+            .and_then(|i| self.objetos.get_mut(i as usize))
+        {
+            o.dimensoes_mm = Some(dimensoes_mm);
+        }
     }
 
     /// Acrescenta uma aparência à tabela e devolve o índice dela (a partir de 1).
@@ -591,6 +646,9 @@ impl CenaVista {
         let mut cena = CenaVista::vazia();
         // Uma aparência por material do catálogo (e uma para "sem material").
         let mut por_material: HashMap<Option<Id<Material>>, IdAparencia> = HashMap::new();
+        let mut rotulos_dos_moveis: HashMap<Id<Movel>, String> = HashMap::new();
+        let mut rotulos_usados: HashSet<String> = HashSet::new();
+        let mut caixas_dos_moveis: HashMap<Id<Movel>, Caixa3> = HashMap::new();
         for (id_chapa, chapa) in projeto.chapas().iter() {
             let Some(movel) = projeto.obter(chapa.movel) else {
                 continue;
@@ -626,7 +684,7 @@ impl CenaVista {
                     malha.aparencias[i] = da_fita;
                 }
             }
-            cena.adicionar(
+            let id_objeto = cena.adicionar(
                 ReferenciaObjeto::Chapa {
                     chapa: id_chapa,
                     movel: chapa.movel,
@@ -634,6 +692,61 @@ impl CenaVista {
                 chapa.nome_exibido().to_string(),
                 malha,
             );
+            // Para os passes da IA: a peça pertence ao grupo do móvel (rótulo único), com as
+            // medidas reais dela e a caixa do móvel no sistema do próprio móvel.
+            let (c, l, e) = (
+                chapa.comprimento.mm(),
+                chapa.largura.mm(),
+                chapa.espessura.mm(),
+            );
+            let rotulo = rotulos_dos_moveis
+                .entry(chapa.movel)
+                .or_insert_with(|| {
+                    let base = movel.nome.trim();
+                    let base = if base.is_empty() { "Móvel" } else { base };
+                    let mut r = base.to_string();
+                    let mut n = 1;
+                    while rotulos_usados.contains(&r) {
+                        n += 1;
+                        r = format!("{base} ({n})");
+                    }
+                    rotulos_usados.insert(r.clone());
+                    r
+                })
+                .clone();
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo.clone(),
+                    tipo: TipoIa::Chapa,
+                },
+            );
+            cena.definir_dimensoes(id_objeto, [c, l, e]);
+            let caixa_local = caixas_dos_moveis
+                .entry(chapa.movel)
+                .or_insert(Caixa3::VAZIA);
+            for k in 0..8 {
+                let canto = [
+                    if k & 1 == 0 { 0.0 } else { c },
+                    if k & 2 == 0 { 0.0 } else { l },
+                    if k & 4 == 0 { 0.0 } else { e },
+                ];
+                caixa_local.incluir(chapa.posicao.aplicar(canto));
+            }
+        }
+        for (movel, caixa) in &caixas_dos_moveis {
+            if let Some(rotulo) = rotulos_dos_moveis.get(movel)
+                && !caixa.e_vazia()
+            {
+                cena.dimensoes_dos_grupos.insert(
+                    rotulo.clone(),
+                    [
+                        caixa.max[0] - caixa.min[0],
+                        caixa.max[1] - caixa.min[1],
+                        caixa.max[2] - caixa.min[2],
+                    ],
+                );
+            }
         }
         let mut por_cor: HashMap<(Id<Recurso>, Option<usize>), IdAparencia> = HashMap::new();
         for (id_malha, objeto) in projeto.malhas().iter() {

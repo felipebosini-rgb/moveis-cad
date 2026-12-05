@@ -1,0 +1,901 @@
+//! Os **metadados em JSON** que acompanham os passes: a câmera, e para cada objeto visível o id, o
+//! nome, o tipo, travado ou livre, as medidas reais em mm, o retângulo na imagem e a fração visível.
+//! Para móveis as chapas são **agrupadas por móvel**, com as medidas do móvel inteiro. É o que a IA
+//! recebe para não errar medida.
+//!
+//! [`gerar_medidas`] só devolve o texto (e os índices dos grupos); gravar o arquivo é de quem chama
+//! (o `vista3d` não grava arquivos). O formato é o contrato com o serviço de IA e está na
+//! especificação (seção "PR 3"); o campo `versao` muda se ele mudar.
+//!
+//! # Conferência com o desenho
+//!
+//! - `pixels_visiveis` e `retangulo` vêm **da imagem de ids** (o que a GPU de fato desenhou).
+//! - `pixels_sem_oclusao` vem de uma rasterização na CPU, sem teste de profundidade, dos triângulos
+//!   do objeto **dentro do quadro** (amostra no centro do pixel, como a GPU). `fracao_visivel` =
+//!   `pixels_visiveis / pixels_sem_oclusao` (no máximo 1: a CPU e a GPU podem discordar em um ou
+//!   dois pixels de borda). `parcialmente_fora_do_quadro` diz se o objeto passa da imagem ou do
+//!   plano próximo da câmera.
+
+use std::collections::BTreeMap;
+
+use modelo::Projecao;
+
+use super::json::Valor;
+use super::passes::{
+    ClasseIa, RegrasDeClasse, grupo_do_objeto, passo_dos_grupos, texto_do_tipo, tipo_do_objeto,
+};
+use crate::camera::CameraVista;
+use crate::cena::{CenaVista, MalhaMundo};
+use crate::matematica::{Caixa3, Mat4, recortar};
+
+/// Versão do formato do JSON.
+pub const VERSAO_DO_FORMATO: u32 = 1;
+
+/// Um grupo da cena, com o índice estável (o mesmo em todo quadro da mesma cena).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrupoDaCena {
+    /// A partir de 1 (0 é o vazio).
+    pub indice: u32,
+    pub nome: String,
+}
+
+/// O que [`gerar_medidas`] devolve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Medidas {
+    /// O JSON.
+    pub texto: String,
+    /// Todos os grupos da cena (não só os visíveis), na ordem dos índices.
+    pub grupos: Vec<GrupoDaCena>,
+    /// O índice do grupo de cada objeto: `grupo_do_id[id]` (0 no vazio e nos ids que não existem).
+    pub grupo_do_id: Vec<u32>,
+    /// O passo do cinza de `-grupos.png`.
+    pub passo_dos_grupos: u32,
+}
+
+/// Os grupos da cena e o índice de cada objeto. Os grupos de `ordem` vêm primeiro, nessa ordem
+/// (os que a cena não tem são ignorados); os demais, na ordem em que aparecem na cena.
+pub fn agrupar(cena: &CenaVista, ordem: &[String]) -> (Vec<GrupoDaCena>, Vec<u32>) {
+    let mut nomes: Vec<String> = Vec::new();
+    let por_objeto: Vec<String> = cena.objetos.iter().map(grupo_do_objeto).collect();
+    for nome in ordem {
+        if por_objeto.contains(nome) && !nomes.contains(nome) {
+            nomes.push(nome.clone());
+        }
+    }
+    for nome in &por_objeto {
+        if !nomes.contains(nome) {
+            nomes.push(nome.clone());
+        }
+    }
+    let grupos: Vec<GrupoDaCena> = nomes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| GrupoDaCena {
+            indice: i as u32 + 1,
+            nome: n.clone(),
+        })
+        .collect();
+    let mut grupo_do_id = vec![0u32; cena.objetos.len() + 1];
+    for (o, nome) in cena.objetos.iter().zip(&por_objeto) {
+        if let Some(g) = grupos.iter().find(|g| &g.nome == nome)
+            && let Some(v) = grupo_do_id.get_mut(o.id as usize)
+        {
+            *v = g.indice;
+        }
+    }
+    (grupos, grupo_do_id)
+}
+
+/// Estatística de um objeto na imagem de ids.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Presenca {
+    pixels: u64,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+fn presencas(ids: &[u32], largura: u32, altura: u32, n_objetos: usize) -> Vec<Presenca> {
+    let mut v = vec![Presenca::default(); n_objetos + 1];
+    for y in 0..altura {
+        for x in 0..largura {
+            let id = ids[(y * largura + x) as usize] as usize;
+            if id == 0 || id >= v.len() {
+                continue;
+            }
+            let p = &mut v[id];
+            if p.pixels == 0 {
+                *p = Presenca {
+                    pixels: 1,
+                    x0: x,
+                    y0: y,
+                    x1: x,
+                    y1: y,
+                };
+            } else {
+                p.pixels += 1;
+                p.x0 = p.x0.min(x);
+                p.y0 = p.y0.min(y);
+                p.x1 = p.x1.max(x);
+                p.y1 = p.y1.max(y);
+            }
+        }
+    }
+    v
+}
+
+fn retangulo(x0: u32, y0: u32, x1: u32, y1: u32) -> Valor {
+    Valor::objeto([
+        ("x", Valor::inteiro(x0)),
+        ("y", Valor::inteiro(y0)),
+        ("largura", Valor::inteiro(x1 - x0 + 1)),
+        ("altura", Valor::inteiro(y1 - y0 + 1)),
+    ])
+}
+
+fn vetor(v: [f64; 3]) -> Valor {
+    Valor::lista_de_numeros(&v)
+}
+
+fn caixa_em_json(c: &Caixa3) -> Valor {
+    Valor::objeto([
+        ("minimo", vetor(c.min)),
+        ("maximo", vetor(c.max)),
+        ("largura", Valor::Numero(c.max[0] - c.min[0])),
+        ("profundidade", Valor::Numero(c.max[1] - c.min[1])),
+        ("altura", Valor::Numero(c.max[2] - c.min[2])),
+    ])
+}
+
+fn camera_em_json(c: &CameraVista, largura: u32, altura: u32) -> Valor {
+    let mut campos = vec![
+        (
+            "projecao".to_string(),
+            Valor::texto(match c.projecao {
+                Projecao::Perspectiva { .. } => "perspectiva",
+                Projecao::Ortogonal { .. } => "ortogonal",
+            }),
+        ),
+        ("posicao_mm".to_string(), vetor(c.olho)),
+        ("alvo_mm".to_string(), vetor(c.alvo)),
+        ("cima".to_string(), vetor(c.cima)),
+    ];
+    match c.projecao {
+        Projecao::Perspectiva { campo_de_visao } => {
+            let aspecto = f64::from(largura) / f64::from(altura);
+            let vertical = campo_de_visao.to_radians();
+            let horizontal = 2.0 * ((vertical / 2.0).tan() * aspecto).atan();
+            campos.push((
+                "campo_de_visao_vertical_graus".to_string(),
+                Valor::Numero(campo_de_visao),
+            ));
+            campos.push((
+                "campo_de_visao_horizontal_graus".to_string(),
+                Valor::Numero(horizontal.to_degrees()),
+            ));
+        }
+        Projecao::Ortogonal { altura: h } => {
+            campos.push(("altura_ortogonal_mm".to_string(), Valor::Numero(h)));
+        }
+    }
+    campos.push(("plano_proximo_mm".to_string(), Valor::Numero(c.perto)));
+    campos.push(("plano_distante_mm".to_string(), Valor::Numero(c.longe)));
+    Valor::Objeto(campos)
+}
+
+/// O que os passes dizem de si mesmos (o contrato de cada arquivo, em JSON).
+fn passes_em_json(passo: u32) -> Valor {
+    use super::passes::*;
+    Valor::objeto([
+        (
+            "albedo",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG RGB 8 bits sRGB")),
+                ("vazio", Valor::lista_de_numeros(&[255.0, 255.0, 255.0])),
+            ]),
+        ),
+        (
+            "profundidade",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG cinza 16 bits")),
+                (
+                    "significado",
+                    Valor::texto("distância ao plano da câmera, ao longo da direção de visão"),
+                ),
+                (
+                    "mm_por_degrau",
+                    Valor::Numero(MM_POR_DEGRAU_DE_PROFUNDIDADE),
+                ),
+                ("vazio", Valor::inteiro(PROFUNDIDADE_VAZIA)),
+                ("maximo", Valor::inteiro(PROFUNDIDADE_MAXIMA)),
+            ]),
+        ),
+        (
+            "normais",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG RGB 8 bits")),
+                (
+                    "significado",
+                    Valor::texto(
+                        "normal geométrica no espaço da câmera: x para a direita da imagem, y para cima, z para a câmera; cor = (n + 1) / 2 * 255",
+                    ),
+                ),
+                (
+                    "vazio",
+                    Valor::lista_de_numeros(&NORMAL_VAZIA.map(f64::from)),
+                ),
+            ]),
+        ),
+        (
+            "ids",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG RGB 8 bits")),
+                (
+                    "significado",
+                    Valor::texto("id = R + 256 G + 65536 B; 0 = vazio"),
+                ),
+            ]),
+        ),
+        (
+            "grupos",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG cinza 8 bits")),
+                (
+                    "significado",
+                    Valor::texto("cinza = indice do grupo * passo; 0 = vazio"),
+                ),
+                ("passo", Valor::inteiro(passo)),
+            ]),
+        ),
+        (
+            "mascara",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG cinza 8 bits")),
+                ("travado", Valor::inteiro(MASCARA_TRAVADO)),
+                ("livre", Valor::inteiro(MASCARA_LIVRE)),
+                ("vazio", Valor::inteiro(MASCARA_VAZIO)),
+            ]),
+        ),
+        (
+            "contornos",
+            Valor::objeto([
+                ("formato", Valor::texto("PNG cinza 8 bits")),
+                (
+                    "significado",
+                    Valor::texto(
+                        "255 onde o objeto ou o material muda para um vizinho (linha de 2 pixels)",
+                    ),
+                ),
+            ]),
+        ),
+    ])
+}
+
+/// Pedido de [`gerar_medidas`].
+pub struct EntradaMedidas<'a> {
+    pub cena: &'a CenaVista,
+    pub camera: &'a CameraVista,
+    pub largura: u32,
+    pub altura: u32,
+    /// A imagem de ids (`largura × altura`).
+    pub ids: &'a [u32],
+    pub regras: &'a RegrasDeClasse,
+    /// Grupos que vêm primeiro e nesta ordem (por exemplo, a do protótipo).
+    pub ordem_dos_grupos: &'a [String],
+}
+
+/// Gera o JSON de medidas. Ver o [módulo](self).
+pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
+    let (grupos, grupo_do_id) = agrupar(e.cena, e.ordem_dos_grupos);
+    let passo = passo_dos_grupos(grupos.len());
+    let pres = presencas(e.ids, e.largura, e.altura, e.cena.objetos.len());
+    let aspecto = f64::from(e.largura) / f64::from(e.altura);
+    let vp = e.camera.matriz_visao_projecao(aspecto);
+    let mut rasterizador = Rasterizador::novo(e.largura, e.altura);
+
+    let mut objetos = Vec::new();
+    // Por grupo: (pixels, retângulo, ids visíveis).
+    let mut por_grupo: BTreeMap<u32, (u64, [u32; 4], Vec<u32>)> = BTreeMap::new();
+    for o in &e.cena.objetos {
+        let Some(p) = pres.get(o.id as usize).filter(|p| p.pixels > 0) else {
+            continue;
+        };
+        let (sem_oclusao, fora) = rasterizador.cobertura(&o.malha, &vp);
+        let sem_oclusao = sem_oclusao.max(p.pixels);
+        let classe = e.regras.classificar(o);
+        let nome_grupo = grupo_do_objeto(o);
+        let indice = grupo_do_id.get(o.id as usize).copied().unwrap_or(0);
+        let mut campos = vec![
+            ("id".to_string(), Valor::inteiro(o.id)),
+            ("nome".to_string(), Valor::texto(o.nome.clone())),
+            (
+                "tipo".to_string(),
+                Valor::texto(texto_do_tipo(tipo_do_objeto(o))),
+            ),
+            ("classe".to_string(), Valor::texto(classe.texto())),
+            ("grupo".to_string(), Valor::texto(nome_grupo)),
+            ("grupo_indice".to_string(), Valor::inteiro(indice)),
+            ("caixa_mm".to_string(), caixa_em_json(&o.caixa)),
+        ];
+        if let Some([c, l, esp]) = o.dimensoes_mm {
+            campos.push((
+                "peca_mm".to_string(),
+                Valor::objeto([
+                    ("comprimento", Valor::Numero(c)),
+                    ("largura", Valor::Numero(l)),
+                    ("espessura", Valor::Numero(esp)),
+                ]),
+            ));
+        }
+        campos.push(("retangulo".to_string(), retangulo(p.x0, p.y0, p.x1, p.y1)));
+        campos.push((
+            "pixels_visiveis".to_string(),
+            Valor::inteiro(p.pixels as i64),
+        ));
+        campos.push((
+            "pixels_sem_oclusao".to_string(),
+            Valor::inteiro(sem_oclusao as i64),
+        ));
+        campos.push((
+            "fracao_visivel".to_string(),
+            Valor::Numero((p.pixels as f64 / sem_oclusao as f64).min(1.0)),
+        ));
+        campos.push((
+            "parcialmente_fora_do_quadro".to_string(),
+            Valor::Booleano(fora),
+        ));
+        objetos.push(Valor::Objeto(campos));
+
+        let g = por_grupo
+            .entry(indice)
+            .or_insert((0, [u32::MAX, u32::MAX, 0, 0], Vec::new()));
+        g.0 += p.pixels;
+        g.1 = [
+            g.1[0].min(p.x0),
+            g.1[1].min(p.y0),
+            g.1[2].max(p.x1),
+            g.1[3].max(p.y1),
+        ];
+        g.2.push(o.id);
+    }
+
+    let mut grupos_json = Vec::new();
+    for g in &grupos {
+        let Some((pixels, r, ids)) = por_grupo.get(&g.indice) else {
+            continue;
+        };
+        // Tipo e classe do grupo: o do primeiro objeto dele; medidas: as do móvel (sistema do
+        // próprio móvel) ou, sem elas, a caixa do mundo de todas as peças do grupo.
+        let membros: Vec<_> = e
+            .cena
+            .objetos
+            .iter()
+            .filter(|o| grupo_do_id.get(o.id as usize) == Some(&g.indice))
+            .collect();
+        let primeiro = membros[0];
+        let tipo = tipo_do_objeto(primeiro);
+        let classe: ClasseIa = e.regras.classificar(primeiro);
+        let dimensoes = match e.cena.dimensoes_dos_grupos.get(&g.nome) {
+            Some([l, p, a]) => Valor::objeto([
+                ("largura", Valor::Numero(*l)),
+                ("profundidade", Valor::Numero(*p)),
+                ("altura", Valor::Numero(*a)),
+                ("origem", Valor::texto("movel")),
+            ]),
+            None => {
+                let c = membros
+                    .iter()
+                    .fold(Caixa3::VAZIA, |acc, o| acc.uniao(o.caixa));
+                Valor::objeto([
+                    ("largura", Valor::Numero(c.max[0] - c.min[0])),
+                    ("profundidade", Valor::Numero(c.max[1] - c.min[1])),
+                    ("altura", Valor::Numero(c.max[2] - c.min[2])),
+                    ("origem", Valor::texto("caixa_do_mundo")),
+                ])
+            }
+        };
+        let tipo_do_grupo = match tipo {
+            crate::cena::TipoIa::Chapa => "movel",
+            t => texto_do_tipo(t),
+        };
+        grupos_json.push(Valor::objeto([
+            ("indice", Valor::inteiro(g.indice)),
+            ("nome", Valor::texto(g.nome.clone())),
+            ("tipo", Valor::texto(tipo_do_grupo)),
+            ("classe", Valor::texto(classe.texto())),
+            ("cinza", Valor::inteiro((g.indice * passo).min(255))),
+            ("dimensoes_mm", dimensoes),
+            ("retangulo", retangulo(r[0], r[1], r[2], r[3])),
+            ("pixels_visiveis", Valor::inteiro(*pixels as i64)),
+            (
+                "objetos",
+                Valor::Lista(ids.iter().map(|&i| Valor::inteiro(i)).collect()),
+            ),
+        ]));
+    }
+
+    let raiz = Valor::objeto([
+        ("formato", Valor::texto("axiordos-medidas")),
+        ("versao", Valor::inteiro(VERSAO_DO_FORMATO)),
+        ("unidade", Valor::texto("mm")),
+        (
+            "eixos_do_mundo",
+            Valor::texto("X, Y no plano do piso; Z para cima"),
+        ),
+        (
+            "imagem",
+            Valor::objeto([
+                ("largura", Valor::inteiro(e.largura)),
+                ("altura", Valor::inteiro(e.altura)),
+            ]),
+        ),
+        ("camera", camera_em_json(e.camera, e.largura, e.altura)),
+        ("passes", passes_em_json(passo)),
+        ("grupos", Valor::Lista(grupos_json)),
+        ("objetos", Valor::Lista(objetos)),
+    ]);
+    Medidas {
+        texto: raiz.escrever(),
+        grupos,
+        grupo_do_id,
+        passo_dos_grupos: passo,
+    }
+}
+
+/// Rasteriza na CPU, sem teste de profundidade, para contar os pixels que um objeto cobriria se
+/// nada o escondesse. Reaproveita o conjunto de bits entre objetos.
+struct Rasterizador {
+    largura: u32,
+    altura: u32,
+    bits: Vec<u64>,
+}
+
+impl Rasterizador {
+    fn novo(largura: u32, altura: u32) -> Self {
+        let n = (largura as usize * altura as usize).div_ceil(64);
+        Rasterizador {
+            largura,
+            altura,
+            bits: vec![0; n],
+        }
+    }
+
+    /// (pixels cobertos dentro do quadro, o objeto passa do quadro ou do plano próximo).
+    fn cobertura(&mut self, malha: &MalhaMundo, vp: &Mat4) -> (u64, bool) {
+        let (l, a) = (f64::from(self.largura), f64::from(self.altura));
+        let mut fora = false;
+        let (mut min_y, mut max_y) = (u32::MAX, 0u32);
+        for t in &malha.triangulos {
+            let clip = t.map(|i| {
+                malha
+                    .posicoes
+                    .get(i as usize)
+                    .map_or([0.0; 4], |&p| recortar(vp, p))
+            });
+            let poligono = recortar_poligono(&clip);
+            if poligono.len() < 3 {
+                // Atrás da câmera ou além do plano distante.
+                fora = true;
+                continue;
+            }
+            if poligono.len() != 3 || clip.iter().any(|c| c[2] < 0.0 || c[2] > c[3]) {
+                fora = true;
+            }
+            let px: Vec<[f64; 2]> = poligono
+                .iter()
+                .map(|c| [(c[0] / c[3] * 0.5 + 0.5) * l, (0.5 - c[1] / c[3] * 0.5) * a])
+                .collect();
+            if px
+                .iter()
+                .any(|p| p[0] < 0.0 || p[0] > l || p[1] < 0.0 || p[1] > a)
+            {
+                fora = true;
+            }
+            for k in 1..px.len() - 1 {
+                let (y0, y1) = self.preencher(px[0], px[k], px[k + 1]);
+                if y0 <= y1 {
+                    min_y = min_y.min(y0);
+                    max_y = max_y.max(y1);
+                }
+            }
+        }
+        if min_y > max_y {
+            return (0, fora);
+        }
+        // Conta e limpa só as linhas tocadas.
+        let (i0, i1) = (
+            (min_y as usize * self.largura as usize) / 64,
+            (((max_y as usize + 1) * self.largura as usize).div_ceil(64)).min(self.bits.len()),
+        );
+        let n = self.bits[i0..i1]
+            .iter()
+            .map(|w| u64::from(w.count_ones()))
+            .sum();
+        self.bits[i0..i1].fill(0);
+        (n, fora)
+    }
+
+    /// Marca os pixels cujo centro cai no triângulo; devolve as linhas (y mínimo, y máximo)
+    /// tocadas (`min > max` se nenhuma).
+    fn preencher(&mut self, a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> (u32, u32) {
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area == 0.0 || !area.is_finite() {
+            return (1, 0);
+        }
+        let x_min = a[0].min(b[0]).min(c[0]).floor().max(0.0);
+        let x_max = a[0].max(b[0]).max(c[0]).ceil().min(f64::from(self.largura));
+        let y_min = a[1].min(b[1]).min(c[1]).floor().max(0.0);
+        let y_max = a[1].max(b[1]).max(c[1]).ceil().min(f64::from(self.altura));
+        if x_min >= x_max || y_min >= y_max {
+            return (1, 0);
+        }
+        let borda = |p: [f64; 2], q: [f64; 2], x: f64, y: f64| {
+            (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+        };
+        let (mut menor, mut maior) = (u32::MAX, 0u32);
+        for y in y_min as u32..y_max as u32 {
+            let cy = f64::from(y) + 0.5;
+            for x in x_min as u32..x_max as u32 {
+                let cx = f64::from(x) + 0.5;
+                let w0 = borda(b, c, cx, cy) / area;
+                let w1 = borda(c, a, cx, cy) / area;
+                let w2 = borda(a, b, cx, cy) / area;
+                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    let i = y as usize * self.largura as usize + x as usize;
+                    self.bits[i / 64] |= 1 << (i % 64);
+                    menor = menor.min(y);
+                    maior = maior.max(y);
+                }
+            }
+        }
+        (menor, maior)
+    }
+}
+
+/// Recorta um triângulo em coordenadas de recorte pelos planos próximo (`z >= 0`) e distante
+/// (`z <= w`), Sutherland-Hodgman. Devolve de 0 a 5 vértices.
+fn recortar_poligono(t: &[[f64; 4]; 3]) -> Vec<[f64; 4]> {
+    let mut p: Vec<[f64; 4]> = t.to_vec();
+    for plano in 0..2 {
+        let dist = |v: &[f64; 4]| if plano == 0 { v[2] } else { v[3] - v[2] };
+        let mut saida = Vec::with_capacity(p.len() + 1);
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            let (da, db) = (dist(&a), dist(&b));
+            if da >= 0.0 {
+                saida.push(a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let k = da / (da - db);
+                saida.push([
+                    a[0] + (b[0] - a[0]) * k,
+                    a[1] + (b[1] - a[1]) * k,
+                    a[2] + (b[2] - a[2]) * k,
+                    a[3] + (b[3] - a[3]) * k,
+                ]);
+            }
+        }
+        p = saida;
+        if p.is_empty() {
+            break;
+        }
+    }
+    // Sem w positivo não há projeção.
+    if p.iter().any(|v| v[3] <= 1e-9) {
+        return Vec::new();
+    }
+    p
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::cena::{PapelIa, ReferenciaObjeto, TipoIa};
+    use modelo::{Id, Transformacao};
+
+    fn camera() -> CameraVista {
+        CameraVista {
+            olho: [0.0, -3000.0, 500.0],
+            alvo: [0.0, 0.0, 500.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 50.0,
+            },
+            perto: 100.0,
+            longe: 20_000.0,
+        }
+    }
+
+    fn cena_de_duas_caixas() -> CenaVista {
+        let mut c = CenaVista::vazia();
+        let a = c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Caixa A".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(-600.0, -300.0, 0.0),
+                600.0,
+                600.0,
+                800.0,
+                [200, 0, 0, 255],
+            ),
+        );
+        let b = c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Caixa B".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(100.0, 200.0, 0.0),
+                500.0,
+                500.0,
+                500.0,
+                [0, 200, 0, 255],
+            ),
+        );
+        c.definir_papel(
+            a,
+            PapelIa {
+                grupo: "Móvel X".into(),
+                tipo: TipoIa::Chapa,
+            },
+        );
+        c.definir_dimensoes(a, [600.0, 600.0, 800.0]);
+        c.dimensoes_dos_grupos
+            .insert("Móvel X".into(), [600.0, 600.0, 800.0]);
+        let _ = b;
+        c
+    }
+
+    /// Uma imagem de ids "desenhada" na CPU com o mesmo rasterizador.
+    fn ids_de_teste(c: &CenaVista, cam: &CameraVista, l: u32, a: u32) -> Vec<u32> {
+        let vp = cam.matriz_visao_projecao(f64::from(l) / f64::from(a));
+        let mut r = Rasterizador::novo(l, a);
+        // Mapa pixel -> id mais perto: força bruta por objeto na ordem (o B está atrás do A só
+        // se for pintado antes; aqui os dois não se tapam).
+        let mut ids = vec![0u32; (l * a) as usize];
+        for o in &c.objetos {
+            let (n, _) = r.cobertura(&o.malha, &vp);
+            assert!(n > 0);
+            // Reconstrói por centro de pixel (mesmo teste do rasterizador).
+            for y in 0..a {
+                for x in 0..l {
+                    let dentro = o.malha.triangulos.iter().any(|t| {
+                        let cl = t.map(|i| recortar(&vp, o.malha.posicoes[i as usize]));
+                        let poly = recortar_poligono(&cl);
+                        if poly.len() < 3 {
+                            return false;
+                        }
+                        let px: Vec<[f64; 2]> = poly
+                            .iter()
+                            .map(|c| {
+                                [
+                                    (c[0] / c[3] * 0.5 + 0.5) * f64::from(l),
+                                    (0.5 - c[1] / c[3] * 0.5) * f64::from(a),
+                                ]
+                            })
+                            .collect();
+                        (1..px.len() - 1).any(|k| {
+                            ponto_no_triangulo(
+                                px[0],
+                                px[k],
+                                px[k + 1],
+                                f64::from(x) + 0.5,
+                                f64::from(y) + 0.5,
+                            )
+                        })
+                    });
+                    if dentro {
+                        ids[(y * l + x) as usize] = o.id;
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn ponto_no_triangulo(a: [f64; 2], b: [f64; 2], c: [f64; 2], x: f64, y: f64) -> bool {
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let e = |p: [f64; 2], q: [f64; 2]| {
+            ((q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])) / area
+        };
+        e(b, c) >= 0.0 && e(c, a) >= 0.0 && e(a, b) >= 0.0
+    }
+
+    #[test]
+    fn json_traz_camera_objetos_grupos_e_medidas() {
+        let cena = cena_de_duas_caixas();
+        let cam = camera();
+        let (l, a) = (160, 90);
+        let ids = ids_de_teste(&cena, &cam, l, a);
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &cam,
+            largura: l,
+            altura: a,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).expect("JSON válido");
+        assert_eq!(
+            j.chave("formato").unwrap().como_texto(),
+            Some("axiordos-medidas")
+        );
+        assert_eq!(j.chave("versao").unwrap().como_numero(), Some(1.0));
+        let cam_j = j.chave("camera").unwrap();
+        assert_eq!(
+            cam_j.chave("projecao").unwrap().como_texto(),
+            Some("perspectiva")
+        );
+        assert_eq!(
+            cam_j
+                .chave("campo_de_visao_vertical_graus")
+                .unwrap()
+                .como_numero(),
+            Some(50.0)
+        );
+        let objetos = j.chave("objetos").unwrap().como_lista().unwrap();
+        assert_eq!(objetos.len(), 2);
+        let o = &objetos[0];
+        assert_eq!(o.chave("id").unwrap().como_numero(), Some(1.0));
+        // A caixa A é "Chapa" de grupo "Móvel X": travada, com as medidas reais.
+        assert_eq!(o.chave("tipo").unwrap().como_texto(), Some("chapa"));
+        assert_eq!(o.chave("classe").unwrap().como_texto(), Some("travado"));
+        let caixa = o.chave("caixa_mm").unwrap();
+        assert_eq!(caixa.chave("largura").unwrap().como_numero(), Some(600.0));
+        assert_eq!(caixa.chave("altura").unwrap().como_numero(), Some(800.0));
+        assert_eq!(
+            o.chave("peca_mm")
+                .unwrap()
+                .chave("espessura")
+                .unwrap()
+                .como_numero(),
+            Some(800.0)
+        );
+        // A caixa B é decoração, livre, sem medidas de peça.
+        let b = &objetos[1];
+        assert_eq!(b.chave("tipo").unwrap().como_texto(), Some("decoracao"));
+        assert_eq!(b.chave("classe").unwrap().como_texto(), Some("livre"));
+        assert!(b.chave("peca_mm").is_none());
+        // Os dois estão inteiros à vista, sem se tapar.
+        for o in objetos {
+            let f = o.chave("fracao_visivel").unwrap().como_numero().unwrap();
+            assert!(f > 0.99, "{f}");
+            assert_eq!(
+                o.chave("parcialmente_fora_do_quadro").unwrap(),
+                &Valor::Booleano(false)
+            );
+        }
+        // Grupos: o móvel X (com medidas do móvel) e a decoração (caixa do mundo).
+        let grupos = j.chave("grupos").unwrap().como_lista().unwrap();
+        assert_eq!(grupos.len(), 2);
+        assert_eq!(
+            grupos[0].chave("nome").unwrap().como_texto(),
+            Some("Móvel X")
+        );
+        assert_eq!(grupos[0].chave("tipo").unwrap().como_texto(), Some("movel"));
+        assert_eq!(
+            grupos[0]
+                .chave("dimensoes_mm")
+                .unwrap()
+                .chave("origem")
+                .unwrap()
+                .como_texto(),
+            Some("movel")
+        );
+        assert_eq!(
+            grupos[1]
+                .chave("dimensoes_mm")
+                .unwrap()
+                .chave("origem")
+                .unwrap()
+                .como_texto(),
+            Some("caixa_do_mundo")
+        );
+        assert_eq!(m.grupo_do_id, [0, 1, 2]);
+        assert_eq!(m.passo_dos_grupos, 20);
+        // Determinismo: o mesmo texto de novo.
+        let de_novo = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &cam,
+            largura: l,
+            altura: a,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        assert_eq!(de_novo.texto, m.texto);
+    }
+
+    #[test]
+    fn objeto_escondido_ou_fora_do_quadro_tem_fracao_menor() {
+        let cena = cena_de_duas_caixas();
+        let cam = camera();
+        let (l, a) = (160, 90);
+        let mut ids = ids_de_teste(&cena, &cam, l, a);
+        // Esconde a metade esquerda da caixa A: troca os pixels dela da primeira metade por 0.
+        let centro = ids
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v == 1)
+            .map(|(i, _)| i as u32 % l)
+            .fold((u32::MAX, 0), |(a, b), x| (a.min(x), b.max(x)));
+        let meio = (centro.0 + centro.1) / 2;
+        for (i, v) in ids.iter_mut().enumerate() {
+            if *v == 1 && (i as u32 % l) < meio {
+                *v = 0;
+            }
+        }
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &cam,
+            largura: l,
+            altura: a,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let o = &j.chave("objetos").unwrap().como_lista().unwrap()[0];
+        let f = o.chave("fracao_visivel").unwrap().como_numero().unwrap();
+        assert!((0.3..0.7).contains(&f), "{f}");
+        // Câmera tão perto que a caixa A passa do quadro.
+        let perto = CameraVista {
+            olho: [0.0, -900.0, 400.0],
+            alvo: [0.0, 0.0, 400.0],
+            ..cam
+        };
+        let ids_perto = vec![1u32; (l * a) as usize];
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &perto,
+            largura: l,
+            altura: a,
+            ids: &ids_perto,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let o = &j.chave("objetos").unwrap().como_lista().unwrap()[0];
+        assert_eq!(
+            o.chave("parcialmente_fora_do_quadro").unwrap(),
+            &Valor::Booleano(true)
+        );
+    }
+
+    #[test]
+    fn a_ordem_dos_grupos_vale_e_os_indices_sao_estaveis() {
+        let cena = cena_de_duas_caixas();
+        let ordem = vec!["Caixa B".to_string(), "Inexistente".to_string()];
+        let (grupos, grupo_do_id) = agrupar(&cena, &ordem);
+        assert_eq!(grupos[0].nome, "Caixa B");
+        assert_eq!(grupos[0].indice, 1);
+        assert_eq!(grupos[1].nome, "Móvel X");
+        assert_eq!(grupo_do_id, [0, 2, 1]);
+    }
+
+    #[test]
+    fn cobertura_recorta_pelo_plano_proximo_sem_panico() {
+        // Uma parede enorme que passa por trás da câmera.
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Piso".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(-10_000.0, -10_000.0, -50.0),
+                20_000.0,
+                20_000.0,
+                50.0,
+                [100, 100, 100, 255],
+            ),
+        );
+        let cam = camera();
+        let vp = cam.matriz_visao_projecao(16.0 / 9.0);
+        let mut r = Rasterizador::novo(160, 90);
+        let (n, fora) = r.cobertura(&c.objetos[0].malha, &vp);
+        assert!(fora);
+        // O piso cobre a metade de baixo do quadro, no mínimo.
+        assert!(n > 160 * 30, "{n}");
+        // O conjunto de bits é limpo: a segunda contagem dá o mesmo.
+        assert_eq!(r.cobertura(&c.objetos[0].malha, &vp).0, n);
+    }
+}

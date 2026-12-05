@@ -23,6 +23,7 @@ pub mod camera;
 pub mod cena;
 #[cfg(feature = "exemplos")]
 pub mod exemplos;
+pub mod exportacao;
 pub mod gpu;
 pub mod maquete;
 pub mod matematica;
@@ -32,8 +33,8 @@ pub mod realista;
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
     ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, EixoLocal, IdAparencia,
-    ImagensDoCatalogo, MalhaMundo, ObjetoVista, ParteImportada, PartesOcultas,
-    RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, VeioAparencia,
+    ImagensDoCatalogo, MalhaMundo, ObjetoVista, PapelIa, ParteImportada, PartesOcultas,
+    RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia,
     caixa_da_decoracao, impressao_confere, impressao_da_parte, partes_da_importada,
     partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };

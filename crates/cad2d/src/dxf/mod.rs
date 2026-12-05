@@ -211,13 +211,9 @@ pub fn gravar_dxf_arquivo(
         drop(arquivo);
         match sobrescrever {
             Sobrescrever::Sim => std::fs::rename(&temporario, caminho),
-            Sobrescrever::Nao => match std::fs::hard_link(&temporario, caminho) {
-                Ok(()) => std::fs::remove_file(&temporario),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-                // Sem ligação física neste sistema de arquivos: confere e troca.
-                Err(_) if caminho.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-                Err(_) => std::fs::rename(&temporario, caminho),
-            },
+            Sobrescrever::Nao => {
+                colocar_sem_sobrescrever(&temporario, caminho, |t| std::fs::remove_file(t))
+            }
         }
     })();
     match resultado {
@@ -234,6 +230,29 @@ pub fn gravar_dxf_arquivo(
             }
             Err(erro_de_arquivo(caminho, &e))
         }
+    }
+}
+
+/// Põe o temporário no lugar do destino sem trocar um arquivo que já exista. Com a ligação
+/// física feita o destino já existe com o conteúdo certo; tirar o temporário (`remover`) é
+/// melhor esforço, e a falha é ignorada (no Windows, antivírus e indexador costumam segurar um
+/// arquivo recém-escrito, e a remoção falha por violação de compartilhamento): devolver erro
+/// aí diria "não gravou" sobre um arquivo gravado, e a nova tentativa receberia
+/// `ArquivoExiste`.
+fn colocar_sem_sobrescrever(
+    temporario: &Path,
+    caminho: &Path,
+    remover: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match std::fs::hard_link(temporario, caminho) {
+        Ok(()) => {
+            let _ = remover(temporario);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // Sem ligação física neste sistema de arquivos: confere e troca.
+        Err(_) if caminho.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(temporario, caminho),
     }
 }
 
@@ -327,5 +346,46 @@ impl Avisos {
 
     pub(crate) fn para_lista(self) -> Vec<String> {
         self.lista
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn pasta_temporaria(nome: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("cad2d-mod-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    // Revisão do PR 18, M-N5: a remoção do temporário depois do `hard_link` é melhor esforço.
+    #[test]
+    fn falha_ao_remover_o_temporario_depois_da_ligacao_nao_e_erro() {
+        let pasta = pasta_temporaria("m-n5");
+        let temporario = pasta.join(".novo.dxf.gravando");
+        let destino = pasta.join("novo.dxf");
+        std::fs::write(&temporario, b"conteudo").unwrap();
+        let r = colocar_sem_sobrescrever(&temporario, &destino, |_| {
+            Err(std::io::Error::other("violação de compartilhamento"))
+        });
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(std::fs::read(&destino).unwrap(), b"conteudo");
+        // Quem chama não apaga o destino, e uma nova gravação com `Nao` recusa como deve.
+        let r = colocar_sem_sobrescrever(&temporario, &destino, |p| std::fs::remove_file(p));
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn colocar_sem_sobrescrever_tira_o_temporario_quando_pode() {
+        let pasta = pasta_temporaria("m-n5b");
+        let temporario = pasta.join(".a.dxf.gravando");
+        let destino = pasta.join("a.dxf");
+        std::fs::write(&temporario, b"x").unwrap();
+        colocar_sem_sobrescrever(&temporario, &destino, |p| std::fs::remove_file(p)).unwrap();
+        assert!(destino.exists() && !temporario.exists());
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 }

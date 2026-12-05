@@ -6,6 +6,7 @@
 
 use super::cascatas::CASCATAS_MAXIMAS;
 use super::ceu::Ceu;
+use super::luzes::Luz;
 use super::sol::OpcoesSol;
 
 /// Maior número de amostras do antisserrilhado por acúmulo.
@@ -42,7 +43,14 @@ pub struct QualidadeRealista {
     pub lado_textura: u32,
     /// Teto da memória de GPU das texturas dos materiais (cor + normais, com mipmaps), em MiB.
     pub orcamento_texturas_mib: u32,
+    /// Quantos spots (os mais intensos, com `sombra` ligada) projetam sombra; 0 desliga.
+    pub sombras_spot: u32,
+    /// Lado do mapa de sombra de cada spot, em texels (256 a 2048).
+    pub tamanho_sombra_spot: u32,
 }
+
+/// Máximo de spots com sombra.
+pub const SOMBRAS_SPOT_MAXIMAS: u32 = 4;
 
 impl QualidadeRealista {
     /// **Navegação**: o que cabe em quadros interativos numa Intel UHD 620. Sombras de 1024 em 3
@@ -60,6 +68,8 @@ impl QualidadeRealista {
             alcance_estavel: true,
             lado_textura: 1024,
             orcamento_texturas_mib: 128,
+            sombras_spot: 2,
+            tamanho_sombra_spot: 512,
         }
     }
 
@@ -79,6 +89,8 @@ impl QualidadeRealista {
             alcance_estavel: false,
             lado_textura: 2048,
             orcamento_texturas_mib: 384,
+            sombras_spot: 4,
+            tamanho_sombra_spot: 1024,
         }
     }
 
@@ -100,6 +112,12 @@ impl QualidadeRealista {
             alcance_estavel: self.alcance_estavel,
             lado_textura: potencia(self.lado_textura, 64, 2048.min(limite_textura.max(64))),
             orcamento_texturas_mib: self.orcamento_texturas_mib.clamp(8, 4096),
+            sombras_spot: self.sombras_spot.min(SOMBRAS_SPOT_MAXIMAS),
+            tamanho_sombra_spot: potencia(
+                self.tamanho_sombra_spot,
+                256,
+                2048.min(limite_textura.max(256)),
+            ),
         }
     }
 }
@@ -138,6 +156,11 @@ pub struct OpcoesRealista {
     pub raio_ao_mm: f32,
     /// Alcance máximo das sombras do sol a partir da câmera, em mm.
     pub alcance_sombra_mm: f64,
+    /// Luzes artificiais (pontual, spot, fita de LED; ver [`super::luzes`]). Ficam **aqui** e não na
+    /// `CenaVista` porque a cena é refeita a cada edição do projeto e mexer numa luz (ou na hora)
+    /// não deve refazer a geometria nem as texturas; quando as luzes passarem a ser gravadas no
+    /// projeto, quem monta as opções as copia de lá.
+    pub luzes: Vec<Luz>,
 }
 
 impl Default for OpcoesRealista {
@@ -153,6 +176,7 @@ impl Default for OpcoesRealista {
             intensidade_ao: 1.0,
             raio_ao_mm: 600.0,
             alcance_sombra_mm: 40_000.0,
+            luzes: Vec::new(),
         }
     }
 }
@@ -214,9 +238,15 @@ mod testes {
             alcance_estavel: true,
             lado_textura: 100_000,
             orcamento_texturas_mib: 0,
+            sombras_spot: 99,
+            tamanho_sombra_spot: 5,
         }
         .validada(2048);
         assert_eq!((q.lado_textura, q.orcamento_texturas_mib), (2048, 8));
+        assert_eq!(
+            (q.sombras_spot, q.tamanho_sombra_spot),
+            (SOMBRAS_SPOT_MAXIMAS, 256)
+        );
         assert_eq!(q.tamanho_sombra, 2048);
         assert_eq!(
             (q.cascatas, q.raio_pcf, q.amostras_antisserrilhado),

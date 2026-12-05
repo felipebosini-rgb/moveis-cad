@@ -6,6 +6,7 @@
 //!
 //! - [`sol`]: posição do sol (NOAA), direção manual, luz do sol em lux.
 //! - [`ceu`], [`hdr`], [`ibl`]: céu de Preetham ou HDR, e a luz de ambiente (CPU).
+//! - [`luzes`]: luzes pontuais, spots e fitas de LED (lúmens, kelvin, agrupamento por região).
 //! - [`cascatas`]: matrizes das sombras em cascata, estáveis.
 //! - [`texturas`]: texturas geradas por código e fotos do catálogo, mipmaps, cache.
 //! - [`tom`]: exposição e AgX.
@@ -19,6 +20,7 @@ pub mod cascatas;
 pub mod ceu;
 pub mod hdr;
 pub mod ibl;
+pub mod luzes;
 pub mod materiais;
 pub mod memoria;
 pub mod opcoes;
@@ -29,6 +31,7 @@ pub mod tom;
 
 pub use ceu::Ceu;
 pub use hdr::{ErroHdr, ImagemHdr, ler_hdr};
+pub use luzes::{Fluxo, Luz, TipoLuz};
 pub use memoria::{MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas};
 pub use opcoes::{OpcoesRealista, QualidadeRealista};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

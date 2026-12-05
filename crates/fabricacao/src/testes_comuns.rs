@@ -43,6 +43,7 @@ pub fn chapa_mat(nome: &str, esp: f64) -> Material {
         },
         cor: None,
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -59,6 +60,7 @@ fn fita_mat(nome: &str, esp: f64, larg: f64) -> Material {
         },
         cor: None,
         textura: None,
+        aparencia: None,
     }
 }
 

@@ -93,6 +93,7 @@ pub fn material_chapa(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) 
         },
         cor: None,
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -279,6 +280,7 @@ impl Cenario {
                 },
                 cor: None,
                 textura: None,
+                aparencia: None,
             },
         );
 

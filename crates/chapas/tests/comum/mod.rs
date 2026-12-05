@@ -56,6 +56,7 @@ pub fn chapa_mat_veio(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) 
         },
         cor: None,
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -96,6 +97,7 @@ pub fn materiais() -> Vec<(Id<Material>, Material)> {
                 },
                 cor: None,
                 textura: None,
+                aparencia: None,
             },
         ),
     ]

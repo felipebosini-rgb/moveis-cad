@@ -150,6 +150,7 @@ mod agrupamento {
             },
             cor: None,
             textura: None,
+            aparencia: None,
         }
     }
 

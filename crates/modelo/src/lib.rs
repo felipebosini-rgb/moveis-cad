@@ -81,9 +81,10 @@ pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, 
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    Conferencia, FaixaQuantidade, ItemFerragem, Material, ProfundidadeTambor, RegraCavilha,
-    RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
-    RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, Conferencia, FaixaQuantidade, ItemFerragem, Material, PadraoMaterial,
+    ProfundidadeTambor, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
+    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira,
+    TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

@@ -20,6 +20,7 @@ fn material_chapa(nome: &str, codigo: &str, espessura_mm: i32, cor: [u8; 3]) -> 
         },
         cor: Some(cor),
         textura: None,
+        aparencia: None,
     }
 }
 

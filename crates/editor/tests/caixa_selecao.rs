@@ -77,6 +77,7 @@ fn cenario() -> Cenario {
                 },
                 cor: Some([200, 200, 200]),
                 textura: None,
+                aparencia: None,
             });
             let ambiente = tx.inserir(Ambiente {
                 nome: "Sala".into(),

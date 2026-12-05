@@ -1128,6 +1128,7 @@ pub(crate) fn materiais_provisorios(
                 },
                 cor: g.cor,
                 textura: None,
+                aparencia: None,
             })
         });
         ids.push(id);

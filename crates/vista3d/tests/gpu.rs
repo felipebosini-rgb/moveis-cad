@@ -835,6 +835,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 },
                 cor: Some([200, 160, 110]),
                 textura: None,
+                aparencia: None,
             });
             let ambiente = tx.inserir(Ambiente {
                 nome: "Sala".into(),

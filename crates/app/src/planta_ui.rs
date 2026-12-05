@@ -717,8 +717,10 @@ mod testes {
             return;
         };
         let mut s = sessao();
-        let mut e = EstadoDaPlanta::default();
-        e.render = Some(Renderizador2D::novo(&device, &queue));
+        let mut e = EstadoDaPlanta {
+            render: Some(Renderizador2D::novo(&device, &queue)),
+            ..EstadoDaPlanta::default()
+        };
         let (textura, rotulos) = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("textura");
         assert_eq!((textura.width(), textura.height()), (800, 500));
         assert!(rotulos.escala.starts_with("Escala 1:"));
@@ -753,16 +755,10 @@ mod testes {
     /// executor mínimo basta, porque `request_adapter` e `request_device` já voltam prontos).
     fn dispositivo_de_teste() -> Option<(vista3d::wgpu::Device, vista3d::wgpu::Queue)> {
         use std::future::Future;
-        use std::sync::Arc;
-        use std::task::{Context, Poll, Wake, Waker};
-        struct Nada;
-        impl Wake for Nada {
-            fn wake(self: Arc<Self>) {}
-        }
+        use std::task::{Context, Poll, Waker};
         fn esperar<T>(f: impl Future<Output = T>) -> T {
             let mut f = std::pin::pin!(f);
-            let w = Waker::from(Arc::new(Nada));
-            let mut cx = Context::from_waker(&w);
+            let mut cx = Context::from_waker(Waker::noop());
             loop {
                 if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
                     return v;

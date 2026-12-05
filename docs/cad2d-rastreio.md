@@ -2431,6 +2431,144 @@ entra na seleção, nada muda).
    letra maiúscula dos rótulos do `cad2d` (`disTância`, `apaRar`).
 6. **Clicar no vazio limpa a seleção** (o AutoCAD faz o mesmo com a seleção prévia).
 
+## Etapa 5D-1: a planta desenhada de verdade (renderizador 2D e aba Planta)
+
+A aba **Planta** deixou de ser o texto "Planta 2D em breve": o `Quadro` do `editor::planta` (5C) vira
+primitivas, o renderizador 2D do `vista3d` as pinta numa textura wgpu e o Slint a mostra, com pan,
+zoom, escala e coordenadas. **Sem dependência nova** (o `pollster` já era do workspace; o teste do
+`app` usa um executor de 10 linhas). Cinco commits locais, sem push e sem PR:
+
+| Commit | O quê |
+|---|---|
+| `91377e7` | `vista3d::desenho2d` (+ `desenho2d.wgsl`): `Segmento2D`, `Triangulo2D`, `Camada2D`, `Cena2D`, `Janela2D`, `Renderizador2D` |
+| `dba8334` | `editor::planta::desenho2d` (`ConversorDeQuadro`) e `exemplo::projeto_de_exemplo_com_obra` |
+| `d632d23` | `editor::planta::seletor` (`OpcaoDeVista`, `Planta::escolher_vista`) |
+| `0f62002` | `app`: `planta_ui`, `principal.slint` e `estilo.slint` (aba, seletor, barra de baixo) |
+| `704cc3f`, `6d04c81` | medida de 100 mil linhas até a textura; testes da aba sem janela |
+
+### Decisões técnicas
+
+1. **O `vista3d` não conhece o CAD.** Recebe primitivas prontas em coordenadas do desenho (`f64`, Y para
+   cima): segmento (dois pontos, cor RGBA, **espessura em pixels**), triângulo (hachura sólida, texto,
+   marcadores). Tipos de linha (tracejado, eixo) chegam como segmentos curtos; curvas, ligadas em retas.
+2. **Linha com distância ao segmento, não geometria de linha do wgpu.** Cada segmento é um retângulo
+   esticado em volta dele e o fragmento calcula a distância: borda com cobertura fracionária, pontas
+   redondas, espessura exata em pixels com **mínimo de 1 px** (`LARGURA_MINIMA_PX`; linha fina nunca
+   some) e máximo de 64. Segmento de comprimento zero é um ponto redondo (grade, marcadores).
+   Alvo multiamostrado 4x (bordas dos triângulos). Textura `Rgba8Unorm`, a mesma do 3D.
+3. **Estática por geração, dinâmica por quadro.** A vista gerada e o desenho livre viram buffers da GPU
+   **uma vez por `Cena2D::geracao`**; pan, zoom e redimensionar só trocam o uniforme. Grade, seleção,
+   marcador, elástico, prévia, caixa e alças (dezenas de itens) são reescritas a cada quadro nos mesmos
+   buffers (que só crescem). 24 bytes por segmento, 36 por triângulo.
+4. **Precisão.** Vértices em `f32` **relativos a uma origem** (centro da caixa da estática; centro da
+   janela nas dinâmicas): obra grande não treme. Limite conhecido: mais de uns 10 milhões de pixels
+   entre as pontas de um segmento perde precisão (o CAD em mm não chega perto).
+5. **Cores no papel** (`#fffdf8`): ACI 7 vira a tinta `#1d2a2d` e as cores muito claras são escurecidas
+   mantendo o matiz. Camadas esmaecidas (e a vista gerada com `esmaecer_fundo`) saem a 35% de opacidade.
+6. **Espessura em pixels a 96 dpi** (3,78 px/mm) vezes a escala da tela, mínimo de 1 px lógico, sem mudar
+   com o zoom (como o AutoCAD com espessuras ligadas): 0,25 mm dá cerca de 1 px; a parede de 0,5 mm, 1,9 px.
+7. **Tolerância das curvas = meio pixel de flecha, quantizada em potências de dois** das unidades por
+   pixel: zoom dentro do mesmo nível não refaz a estática; mudar de nível refaz (e muda a geração).
+8. **Seletor de vista** (`OpcaoDeVista`): desenho livre, planta, elevação N/S/L/O, corte, detalhe do
+   móvel. Padrões: planta do primeiro ambiente por ordem; elevação = parede do escopo mais atravessada
+   à direção e **mais longe do observador** ("Elevação Sul" é a parede do fundo de quem olha para o sul);
+   corte A-A horizontal pelo meio da caixa das paredes, olhando para o norte, 300 mm de sobra;
+   detalhe = móvel selecionado no 3D, senão o primeiro por nome. Opção que não vale (sem parede,
+   sem móvel) **não troca a vista** e mostra o motivo no aviso da tela.
+9. **Entrada.** O Slint manda botão (0/1/2), tipo (0 apertou, 1 soltou, 2 moveu, outro cancelado) e
+   posição em pixels físicos; `EstadoDaPlanta::ponteiro` repassa a `Sessao::planta_com`
+   (`botao_baixo`, `botao_cima`, `mover_mouse`). Roda: 60 px do Slint = 1 passo, limitado a +-5, zoom no
+   cursor. Duplo clique do botão do meio (menos de 400 ms) enquadra tudo. Valem o esquema de mouse da
+   configuração e as regras da 5C (nenhum esquema desloca só com o botão direito). **Cada evento
+   suja a planta e a janela pede um quadro; sem mudança, nenhum quadro é montado**
+   (`precisa_de_quadro`: suja, tamanho novo, versão do projeto nova ou projeto novo).
+10. **Tamanho = a área.** A textura é desenhada em pixels físicos do tamanho de `planta-quadro` (a área
+    menos a barra de baixo de 28 px). Aba escondida ou dividida com largura 0 não desenha
+    (`planta_ui::tamanho_da_area`). Dividida, a planta fica à esquerda com metade da largura, o 3D à
+    direita; redimensionar muda o alvo e **não** o zoom nem o centro, e a estática não é reenviada.
+11. **Vista inicial por projeto.** A primeira vez em cada projeto (contador `trocas_de_projeto`) escolhe a
+    **planta** enquadrada; a escolha da pessoa vale até trocar de projeto.
+12. **`Sessao::versao_do_projeto`** (público): a tela compara o contador de mudanças sem montar a cena 3D.
+13. **O programa abre com `projeto_de_exemplo_com_obra`**: quatro paredes (3600 x 3000 mm, 150 de
+    espessura), porta e duas janelas, mais os dois móveis; cotas e hachura saem da vista gerada.
+14. **Ganchos de captura só em compilação de debug**: `AXIORDOS_TESTE_ABA=planta|dividida|3d` e
+    `AXIORDOS_TESTE_PLANTA_VISTA=<índice do seletor>` (capturas sob Xvfb sem clicar).
+
+### Testes (reais, desta máquina; GPU de software lavapipe via `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json`)
+
+Teste de GPU sem adaptador avisa e passa; **`AXIORDOS_EXIGIR_GPU=1` transforma a falta em falha**
+(foi assim que rodaram os números abaixo, então os testes de GPU rodaram de fato).
+
+- `vista3d/tests/desenho2d_gpu.rs` (12 + 1 de medida): linha onde deve (X para a direita, Y para cima),
+  fundo de papel e cor de fundo da janela, linha diagonal suavizada, espessura mínima, triângulo e
+  segmento por cima, borda multiamostrada, **camada esmaecida** misturada ao papel, **pan e zoom sem
+  reenvio** e geração nova com reenvio, dinâmica sem tocar na estática, coordenadas enormes sem tremer
+  e entrada hostil sem quebrar.
+- `editor/tests/planta_desenho2d.rs` (9 + 1 de medida; as de conversão rodam sem GPU): a planta do
+  exemplo com parede, **hachura** (ACI 8 dentro da parede), papel no resto e no canto; marcador,
+  caixa e seleção sobre a planta; elevação, corte e detalhe; desenho livre por cima da vista;
+  estática refeita só quando deve; pan e zoom sem reenvio. Capturas com `AXIORDOS_CAPTURAS=<pasta>`.
+- `app/src/planta_ui.rs` (21, **sem janela**): botões e roda do Slint, rótulos (escala 1:N e N:1, HiDPI,
+  coordenadas no jeito brasileiro), primeira vista, seletor (todas as opções e o aviso), pan com botão
+  do meio, zoom no cursor, duplo clique, esquerdo apertado/movido/solto (a caixa aparece e some),
+  botão direito e evento cancelado, entradas inválidas, **dividida** (as duas abas visíveis, metade
+  da largura, união), **redimensionar** várias vezes sem perder a âncora do zoom, projeto novo,
+  e um teste **com GPU** que desenha a textura do tamanho da área e confere papel no canto, tinta no
+  meio e a estática enviada uma vez só depois de um pan.
+- `cargo fmt --all -- --check`: 0. `cargo clippy -p vista3d -p editor -p app -p cad2d --all-targets --
+  -D warnings`: 0 avisos. `cargo test -p vista3d -p editor -p app`: **891 passaram, 0 falharam, 11
+  ignorados** (os de medida e os de antes), em 3 min 48 s. `cargo check -p cad2d -p editor --target
+  wasm32-unknown-unknown`: passa.
+
+### Medidas (release, 100 mil segmentos, lavapipe de 4 núcleos: **CPU, não GPU**)
+
+| O quê | Tempo |
+|---|---|
+| `vista3d`, 1000 x 700: primeiro quadro (envio + desenho + leitura) | 96 a 102 ms |
+| `vista3d`: quadro sem mudança nenhuma (desenho + leitura) | 74 ms |
+| `vista3d`: quadro de pan (só desenho + leitura) | 66 a 71 ms |
+| `vista3d`: reenvio de uma geração nova | 3,4 ms |
+| `editor`, 1280 x 800: montar o quadro (exibição, captura e índice) | 53 a 55 ms |
+| `editor`: converter o quadro em 100 mil segmentos | 11 ms |
+| `editor`: primeiro desenho (envio + desenho + leitura) | 97 a 111 ms |
+| `editor`: quadro de pan (converter + desenhar + ler), média de 10 | 70 a 72 ms |
+
+O quadro seguinte custa quase o mesmo que o sem mudança porque o rasterizador de software refaz tudo:
+o tempo é do **lavapipe** (rasterização em CPU com MSAA 4x e leitura de volta, que o app não faz). O
+que a medida prova é que a estática **sobe uma vez** (`envios_da_estatica == 1`) e que montar e
+converter 100 mil linhas não é o gargalo (11 ms de conversão; 53 ms do `Quadro`, que só se paga quando
+o modelo muda). **Não foi medido em GPU de verdade** (não há nesta máquina). Rodar:
+`cargo test -p vista3d --release --test desenho2d_gpu -- --ignored --nocapture` e
+`cargo test -p editor --release --test planta_desenho2d -- --ignored --nocapture`.
+
+### Capturas (`/mnt/project-files/cad2d-etapa5/telas/`)
+
+Do renderizador sem janela: `planta.png`, `planta-retorno-visual.png`, `planta-com-desenho-livre.png`,
+`elevacao-sul.png`, `corte.png`, `detalhe-do-movel.png`. **Do programa de verdade (Xvfb)**:
+`app-planta.png`, `app-planta-dividida.png`, `app-elevacao-sul.png`, `app-corte.png`,
+`app-detalhe.png`, `app-interacao-seletor-aberto.png`, `app-interacao-zoom-na-roda.png`,
+`app-interacao-montagem.png`.
+
+### O que ficou de fora (vai para a 5D-2)
+
+- **Clique de desenho e linha de comando na tela**: o ponteiro esquerdo e os quatro eventos (movido,
+  apertado, solto, roda) já passam pela sessão (a seleção por caixa funciona), mas a aba ainda não
+  mostra a linha de comando, não repassa o teclado e não liga os botões de ferramenta à planta.
+- **Retorno visual na tela do app**: marcador da captura, elástico e prévia são desenhados e testados
+  no renderizador (`planta-retorno-visual.png`), mas sem clique de desenho no app só aparecem nas
+  capturas do renderizador sem janela.
+- **Rastro do F11** e **caixinhas da entrada dinâmica** (só o estado existe no `cad2d`/`planta`).
+- **Medida em GPU de verdade** e em tela de alta resolução (só houve lavapipe).
+
+### [CONFERIR] com o Felipe
+
+1. **Abrir o programa já com o exemplo com obra** (quatro paredes, porta e janelas) em vez da
+   cozinha só com móveis: facilita ver a planta, mas muda o que se vê ao abrir.
+2. **Mínimo de 1 px para toda linha** (a de 0,05 mm do desenho sai com 1 px) e **espessura que não muda
+   com o zoom**: confere com o jeito de trabalhar dele?
+3. **Escala "1:49"** é a de impressão a 96 dpi para o zoom de agora; se ele preferir só zoom em %,
+   troca-se o rótulo.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

@@ -20,6 +20,7 @@
 //! `wgpu::Queue` prontos (do Slint, no programa; de um dispositivo sem janela, nos testes).
 #![forbid(unsafe_code)]
 
+pub mod abertura;
 pub mod camera;
 pub mod cena;
 pub mod desenho;

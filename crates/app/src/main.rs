@@ -8,6 +8,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod abertura_gpu;
 mod arquivo_ui;
 mod catalogo_ui;
 mod configuracao_disco;
@@ -33,7 +34,6 @@ use editor::{
     AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
-use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::realista::ModoCompatibilidade;
 use vista3d::{
@@ -971,8 +971,14 @@ fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
     let primeira_abertura = configuracao.e_primeira_abertura();
+    // O dispositivo é aberto aqui (e não pelo Slint) para pedir compute e armazenamento à placa que
+    // os tem: a luz indireta do Realista precisa. Sem eles, abre como sempre e o aviso fica discreto.
+    let abertura = abertura_gpu::abrir();
+    if let Some(aviso) = &abertura.aviso {
+        eprintln!("{aviso}");
+    }
     slint::BackendSelector::new()
-        .require_wgpu_30(WGPUConfiguration::Automatic(WGPUSettings::default()))
+        .require_wgpu_30(abertura.configuracao)
         .select()
         .unwrap_or_else(|erro| {
             eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");

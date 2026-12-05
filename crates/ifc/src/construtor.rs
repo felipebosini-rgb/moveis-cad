@@ -1,12 +1,13 @@
 //! A base da exportação: o construtor do arquivo, com as entidades comuns (unidades, contexto,
 //! estrutura espacial), as peças de geometria e os conjuntos de propriedades e quantidades.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use modelo::{Ambiente, Fase, Id, Material, Nivel, Projeto, Transformacao};
 
-use crate::perfil::PerfilIfc;
+use crate::exportar::ErroIfc;
+use crate::perfil::{MARCADORES, PerfilIfc};
 use crate::step::{
     Cabecalho, Escritor, Ref, base_de_texto, data_hora_iso, guid_derivado, guid_derivado_bytes,
     guid_ifc, rotulo, texto,
@@ -118,19 +119,40 @@ pub(crate) fn lista(refs: &[Ref]) -> String {
         .join(",")
 }
 
-/// Troca os marcadores de um nome de objeto (ver [`crate::perfil::MARCADORES`]).
-pub(crate) fn expandir(
-    modelo: &str,
-    n: usize,
-    ambiente: &str,
-    comodo: &str,
-    acabamento: &str,
-) -> String {
-    modelo
-        .replace("{n}", &n.to_string())
-        .replace("{ambiente}", ambiente)
-        .replace("{comodo}", comodo)
-        .replace("{acabamento}", acabamento)
+/// Troca os marcadores de um nome (ver [`MARCADORES`]) numa só passada: o texto que entra no lugar
+/// de um marcador nunca é trocado de novo. Marcador sem valor em `valores` vira vazio.
+pub(crate) fn expandir(modelo: &str, valores: &[(&str, &str)]) -> String {
+    let mut saida = String::with_capacity(modelo.len());
+    let mut resto = modelo;
+    'fora: while let Some(i) = resto.find('{') {
+        saida.push_str(&resto[..i]);
+        let depois = &resto[i..];
+        for marcador in MARCADORES {
+            if let Some(cauda) = depois.strip_prefix(marcador) {
+                if let Some((_, valor)) = valores.iter().find(|(k, _)| *k == marcador) {
+                    saida.push_str(valor);
+                }
+                resto = cauda;
+                continue 'fora;
+            }
+        }
+        saida.push('{');
+        resto = &depois[1..];
+    }
+    saida.push_str(resto);
+    saida
+}
+
+/// Maior valor absoluto, em mm, que uma medida de objeto pode ter para ir ao IFC (a mesma
+/// `COORDENADA_MAXIMA` do contorno: 1.000 km). O modelo só limita a coordenada de contorno; o
+/// objeto com medida maior fica de fora com o aviso `IF011`.
+pub const LIMITE_DE_MEDIDA_MM: f64 = modelo::COORDENADA_MAXIMA;
+
+/// Se todas as medidas são finitas e cabem em [`LIMITE_DE_MEDIDA_MM`].
+pub(crate) fn na_faixa(valores: &[f64]) -> bool {
+    valores
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= LIMITE_DE_MEDIDA_MM)
 }
 
 pub(crate) struct Construtor<'a> {
@@ -155,11 +177,17 @@ pub(crate) struct Construtor<'a> {
     pub cabecalho: Cabecalho,
     /// Pontos e direções 3D já escritos, por texto: o mesmo ponto não é escrito duas vezes.
     repetidos: HashMap<String, Ref>,
+    /// Nomes dos ambientes que caíram no nível implícito.
+    pub ambientes_sem_nivel: BTreeSet<String>,
 }
 
 impl<'a> Construtor<'a> {
     /// Escreve a base: unidades, contexto, projeto, terreno, edifício e os níveis do projeto.
-    pub fn novo(projeto: &'a Projeto, perfil: &'a PerfilIfc, instante_unix: i64) -> Self {
+    pub fn novo(
+        projeto: &'a Projeto,
+        perfil: &'a PerfilIfc,
+        instante_unix: i64,
+    ) -> Result<Self, ErroIfc> {
         let mut e = Escritor::novo();
         let meta = projeto.meta();
         let base_projeto = base_de_texto(&format!("axiordos-arq/projeto/{}", meta.nome));
@@ -208,16 +236,18 @@ impl<'a> Construtor<'a> {
         let eixo_identidade = e.nova(format!("IFCAXIS2PLACEMENT3D({origem},{dir_z},{dir_x})"));
         let norte = e.nova("IFCDIRECTION((0.,1.))");
         let contexto_modelo = e.nova(format!(
-            "IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,{eixo_identidade},{norte})"
+            "IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-03,{eixo_identidade},{norte})"
         ));
         let contexto = e.nova(format!(
             "IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,{contexto_modelo},$,.MODEL_VIEW.,$)"
         ));
 
         // Estrutura espacial.
-        let descricao = match &meta.cliente {
-            Some(c) => texto(&format!("Cliente: {c}")),
-            None => "$".to_owned(),
+        let descricao = match (&meta.cliente, &perfil.nomes.descricao_projeto) {
+            (Some(cliente), Some(modelo)) => {
+                texto(&expandir(modelo, &[("{cliente}", cliente.as_str())]))
+            }
+            _ => "$".to_owned(),
         };
         let projeto_ifc = e.nova(format!(
             "IFCPROJECT('{}',{dono},{},{descricao},$,$,$,({contexto_modelo}),{unidades})",
@@ -270,9 +300,10 @@ impl<'a> Construtor<'a> {
             usos_de_material: BTreeMap::new(),
             cabecalho,
             repetidos: HashMap::new(),
+            ambientes_sem_nivel: BTreeSet::new(),
         };
-        c.escrever_niveis_do_projeto();
-        c
+        c.escrever_niveis_do_projeto()?;
+        Ok(c)
     }
 
     pub fn aviso(&mut self, codigo: &'static str, mensagem: impl Into<String>) {
@@ -282,7 +313,7 @@ impl<'a> Construtor<'a> {
         });
     }
 
-    fn escrever_niveis_do_projeto(&mut self) {
+    fn escrever_niveis_do_projeto(&mut self) -> Result<(), ErroIfc> {
         let mut ordem: Vec<_> = self.projeto.niveis().iter().collect();
         ordem.sort_by(|(ia, a), (ib, b)| {
             a.ordem
@@ -291,6 +322,13 @@ impl<'a> Construtor<'a> {
                 .then_with(|| ia.cmp(ib))
         });
         for (id, nivel) in ordem {
+            // Sem o nível não há onde pôr o resto: a exportação falha, dizendo qual.
+            if !na_faixa(&[nivel.elevacao, nivel.pe_direito]) {
+                return Err(ErroIfc::ForaDaFaixa {
+                    objeto: format!("nível \"{}\"", nivel.nome),
+                    detalhe: "a elevação ou o pé-direito passa de 1.000 km".to_owned(),
+                });
+            }
             let base = *id.uuid().as_bytes();
             let guid = guid_ifc(base);
             let eixo = self.eixo3([0.0, 0.0, nivel.elevacao], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
@@ -322,14 +360,18 @@ impl<'a> Construtor<'a> {
             );
         }
         self.contagens.niveis = self.niveis.len();
+        Ok(())
     }
 
     /// O nível de um ambiente (cria o nível implícito na primeira vez que alguém precisa).
     pub fn chave_do_nivel(&mut self, ambiente: Id<Ambiente>) -> ChaveNivel {
-        let nivel = self.projeto.obter(ambiente).and_then(|a| a.nivel);
-        match nivel {
+        let dados = self.projeto.obter(ambiente);
+        match dados.and_then(|a| a.nivel) {
             Some(id) => ChaveNivel::Real(id),
             None => {
+                if let Some(a) = dados {
+                    self.ambientes_sem_nivel.insert(a.nome.clone());
+                }
                 self.garantir_nivel_implicito();
                 ChaveNivel::Implicito
             }
@@ -623,21 +665,23 @@ mod testes {
     use super::*;
 
     #[test]
-    fn marcadores_sao_trocados() {
-        assert_eq!(
-            expandir("Parede {n} de {ambiente}", 3, "Sala", "", ""),
-            "Parede 3 de Sala"
-        );
-        assert_eq!(
-            expandir(
-                "Piso {comodo} ({acabamento})",
-                1,
-                "",
-                "Cozinha",
-                "Porcelanato"
-            ),
-            "Piso Cozinha (Porcelanato)"
-        );
+    fn marcadores_sao_trocados_numa_passada_so() {
+        let v = [("{n}", "3"), ("{ambiente}", "Sala")];
+        assert_eq!(expandir("Parede {n} de {ambiente}", &v), "Parede 3 de Sala");
+        // Sem valor, vira vazio; desconhecido e chave solta ficam como estão.
+        assert_eq!(expandir("A {comodo}B {xis} {", &v), "A B {xis} {");
+        // O texto que entra não é trocado de novo (o nome do ambiente tem marcadores).
+        let v = [("{n}", "2"), ("{ambiente}", "Sala {n} {comodo}")];
+        assert_eq!(expandir("P{n} ({ambiente})", &v), "P2 (Sala {n} {comodo})");
+        assert_eq!(expandir("sem marcador", &v), "sem marcador");
+    }
+
+    #[test]
+    fn medida_na_faixa() {
+        assert!(na_faixa(&[0.0, -1e9, 1e9]));
+        assert!(!na_faixa(&[1e9 + 1.0]));
+        assert!(!na_faixa(&[1.0, f64::NAN]));
+        assert!(!na_faixa(&[f64::INFINITY]));
     }
 
     #[test]

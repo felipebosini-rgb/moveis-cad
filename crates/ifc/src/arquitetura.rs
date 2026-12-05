@@ -6,7 +6,7 @@ use modelo::{Comodo, Id, Parede, PontoPlanta, TOLERANCIA_POLIGONO};
 use quantitativos::{EixoDeParede, trecho_da_abertura};
 
 use crate::construtor::{
-    ChaveNivel, Construtor, Quantidade, Valor, estado_da_fase, expandir, nome_da_fase,
+    ChaveNivel, Construtor, Quantidade, Valor, estado_da_fase, expandir, na_faixa, nome_da_fase,
 };
 use crate::step::{Ref, guid_derivado, guid_ifc, rotulo};
 
@@ -33,11 +33,20 @@ pub(crate) struct Espacos {
     pub coberturas: BTreeMap<Id<Comodo>, Vec<Ref>>,
 }
 
+/// Medida que não passa de zero: o IFC exige comprimento positivo, e o que arredonda para `0.`
+/// na escrita (4 casas) também não serve.
 fn aprox_zero(v: f64) -> bool {
     v <= TOLERANCIA_POLIGONO
 }
 
 impl Construtor<'_> {
+    fn fora_da_faixa(&mut self, quem: &str) {
+        self.aviso(
+            "IF011",
+            format!("{quem}: tem medida acima de 1.000 km (ou não numérica); ficou de fora"),
+        );
+    }
+
     pub fn paredes(&mut self) -> BTreeMap<Id<Parede>, ParedeIfc> {
         let mut escritas = BTreeMap::new();
         if !self.perfil.incluir.paredes {
@@ -52,14 +61,23 @@ impl Construtor<'_> {
                 );
                 continue;
             };
-            let base = *id.uuid().as_bytes();
+            let n = (indice + 1).to_string();
             let nome = expandir(
                 &self.perfil.nomes.parede,
-                indice + 1,
-                &ambiente.nome,
-                "",
-                "",
+                &[("{n}", &n), ("{ambiente}", &ambiente.nome)],
             );
+            if !na_faixa(&[
+                parede.inicio.x,
+                parede.inicio.y,
+                parede.fim.x,
+                parede.fim.y,
+                parede.espessura,
+                parede.altura,
+            ]) {
+                self.fora_da_faixa(&nome);
+                continue;
+            }
+            let base = *id.uuid().as_bytes();
             let nivel = self.chave_do_nivel(parede.ambiente);
             let eixo = EixoDeParede::de(parede);
             let comprimento = eixo.comprimento();
@@ -94,7 +112,9 @@ impl Construtor<'_> {
             } else {
                 self.aviso(
                     "IF001",
-                    format!("{nome}: comprimento, espessura ou altura zero; a parede foi escrita sem corpo"),
+                    format!(
+                        "{nome}: comprimento, espessura ou altura zero; a parede foi escrita sem corpo"
+                    ),
                 );
                 "$".to_owned()
             };
@@ -165,13 +185,6 @@ impl Construtor<'_> {
         let projeto = self.projeto;
         let (mut portas, mut janelas, mut vaos) = (0usize, 0usize, 0usize);
         for (id, ab) in projeto.aberturas().iter() {
-            let Some(parede) = paredes.get(&ab.parede) else {
-                self.aviso(
-                    "IF009",
-                    "abertura numa parede que não foi escrita: ficou de fora",
-                );
-                continue;
-            };
             let (modelo_do_nome, n) = match ab.tipo {
                 modelo::TipoAbertura::Porta => {
                     portas += 1;
@@ -190,8 +203,19 @@ impl Construtor<'_> {
                 .obter(ab.parede)
                 .and_then(|p| projeto.obter(p.ambiente))
                 .map_or("", |a| a.nome.as_str());
-            let nome = expandir(&modelo_do_nome, n, ambiente, "", "");
-
+            let n = n.to_string();
+            let nome = expandir(&modelo_do_nome, &[("{n}", &n), ("{ambiente}", ambiente)]);
+            let Some(parede) = paredes.get(&ab.parede) else {
+                self.aviso(
+                    "IF009",
+                    format!("{nome}: a parede dela não foi escrita; a abertura ficou de fora"),
+                );
+                continue;
+            };
+            if !na_faixa(&[ab.posicao, ab.largura, ab.altura, ab.peitoril]) {
+                self.fora_da_faixa(&nome);
+                continue;
+            }
             if !parede.tem_corpo {
                 self.aviso(
                     "IF002",
@@ -213,11 +237,14 @@ impl Construtor<'_> {
                 );
                 continue;
             };
-            if aprox_zero(ab.altura) || ab.peitoril >= parede.altura - TOLERANCIA_POLIGONO {
+            let topo = (ab.peitoril + ab.altura).min(parede.altura);
+            // Largura ou altura que não passa de zero (ou que arredonda para zero na escrita)
+            // não tem como virar vazio.
+            if aprox_zero(s1 - s0) || aprox_zero(topo - ab.peitoril) {
                 self.aviso(
                     "IF002",
                     format!(
-                        "{nome}: altura zero ou peitoril acima da {}; a abertura ficou de fora",
+                        "{nome}: sem largura ou altura útil dentro da {}; a abertura ficou de fora",
                         parede.nome
                     ),
                 );
@@ -227,19 +254,20 @@ impl Construtor<'_> {
                 self.aviso(
                     "IF003",
                     format!(
-                        "{nome}: passa do fim da {}; a largura foi cortada em {:.0} mm",
+                        "{nome}: passa do fim da {}; a largura foi reduzida de {:.0} para {:.0} mm",
                         parede.nome,
+                        ab.largura,
                         s1 - s0
                     ),
                 );
             }
-            let topo = (ab.peitoril + ab.altura).min(parede.altura);
             if topo < ab.peitoril + ab.altura - TOLERANCIA_POLIGONO {
                 self.aviso(
                     "IF003",
                     format!(
-                        "{nome}: passa do alto da {}; a altura foi cortada em {:.0} mm",
+                        "{nome}: passa do alto da {}; a altura foi reduzida de {:.0} para {:.0} mm",
                         parede.nome,
+                        ab.altura,
                         topo - ab.peitoril
                     ),
                 );
@@ -257,11 +285,12 @@ impl Construtor<'_> {
             let perfil_vazio = self.perfil_retangulo(largura / 2.0, centro_y, largura, espessura);
             let solido_vazio = self.extrusao(perfil_vazio, self.eixo_identidade, altura);
             let corpo_vazio = self.corpo(&[solido_vazio]);
+            let nome_do_vazio = expandir(&self.perfil.nomes.vazio, &[("{objeto}", &nome)]);
             let vazio = self.e.nova(format!(
                 "IFCOPENINGELEMENT('{}',{},{},$,$,{colocacao_vazio},{corpo_vazio},$,.OPENING.)",
                 guid_derivado(base, "vazio"),
                 self.dono,
-                rotulo(&format!("Vão de {nome}"))
+                rotulo(&nome_do_vazio)
             ));
             self.e.nova(format!(
                 "IFCRELVOIDSELEMENT('{}',{},$,$,{},{vazio})",
@@ -295,9 +324,8 @@ impl Construtor<'_> {
             let perfil_folha = self.perfil_retangulo(largura / 2.0, centro_y, largura, folha);
             let solido_folha = self.extrusao(perfil_folha, self.eixo_identidade, altura);
             let corpo_folha = self.corpo(&[solido_folha]);
-            let operacao = ".NOTDEFINED.";
             let objeto = self.e.nova(format!(
-                "{entidade}('{guid}',{},{},$,$,{colocacao_folha},{corpo_folha},$,{},{},{predefinido},{operacao},$)",
+                "{entidade}('{guid}',{},{},$,$,{colocacao_folha},{corpo_folha},$,{},{},{predefinido},.NOTDEFINED.,$)",
                 self.dono,
                 rotulo(&nome),
                 self.e.real(altura),
@@ -339,7 +367,7 @@ impl Construtor<'_> {
             return espacos;
         }
         let projeto = self.projeto;
-        for (id, comodo) in projeto.comodos().iter() {
+        for (indice, (id, comodo)) in projeto.comodos().iter().enumerate() {
             let Some(pe_direito) = projeto.pe_direito_efetivo(id) else {
                 self.aviso(
                     "IF009",
@@ -355,18 +383,47 @@ impl Construtor<'_> {
                 );
                 continue;
             }
+            if !na_faixa(&[pe_direito]) {
+                self.fora_da_faixa(&comodo.nome);
+                continue;
+            }
             let base = *id.uuid().as_bytes();
             let (origem, pontos) = contorno_local(&comodo.contorno);
             let eixo = self.eixo3([origem.0, origem.1, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
             let colocacao_do_nivel = self.nivel(chave).colocacao;
             let colocacao = self.colocacao(Some(colocacao_do_nivel), eixo);
-            let perfil = self.perfil_poligono(&pontos);
-            let solido = self.extrusao(perfil, self.eixo_identidade, pe_direito);
-            let corpo = self.corpo(&[solido]);
+            let representacao = if aprox_zero(pe_direito) {
+                self.aviso(
+                    "IF012",
+                    format!(
+                        "{}: pé-direito zero; o cômodo foi escrito sem corpo",
+                        comodo.nome
+                    ),
+                );
+                "$".to_owned()
+            } else {
+                let perfil = self.perfil_poligono(&pontos);
+                let solido = self.extrusao(perfil, self.eixo_identidade, pe_direito);
+                self.corpo(&[solido]).to_string()
+            };
+            let ambiente = comodo
+                .ambiente
+                .and_then(|a| projeto.obter(a))
+                .map(|a| a.nome.clone());
+            let n = (indice + 1).to_string();
+            let nome_curto = expandir(
+                &self.perfil.nomes.comodo,
+                &[
+                    ("{n}", &n),
+                    ("{comodo}", &comodo.nome),
+                    ("{ambiente}", ambiente.as_deref().unwrap_or("")),
+                ],
+            );
             let objeto = self.e.nova(format!(
-                "IFCSPACE('{}',{},{},$,$,{colocacao},{corpo},$,.ELEMENT.,.INTERNAL.,$)",
+                "IFCSPACE('{}',{},{},$,$,{colocacao},{representacao},{},.ELEMENT.,.INTERNAL.,$)",
                 guid_ifc(base),
                 self.dono,
+                rotulo(&nome_curto),
                 rotulo(&comodo.nome)
             ));
             self.nivel(chave).espacos.push(objeto);
@@ -380,10 +437,6 @@ impl Construtor<'_> {
                     ("NetPerimeter", Quantidade::Comprimento(comodo.perimetro())),
                 ],
             );
-            let ambiente = comodo
-                .ambiente
-                .and_then(|a| projeto.obter(a))
-                .map(|a| a.nome.clone());
             if let Some(ambiente) = ambiente {
                 self.pset(
                     base,
@@ -410,15 +463,17 @@ impl Construtor<'_> {
             };
             let contorno = piso.contorno.as_deref().unwrap_or(&comodo.contorno);
             let area = projeto.area_efetiva_piso(id).unwrap_or(0.0);
+            let n = (indice + 1).to_string();
             let nome = expandir(
                 &self.perfil.nomes.piso,
-                indice + 1,
-                "",
-                &comodo.nome,
-                &piso.acabamento,
+                &[
+                    ("{n}", &n),
+                    ("{comodo}", &comodo.nome),
+                    ("{acabamento}", &piso.acabamento),
+                ],
             );
             // O piso fica abaixo da cota do piso acabado: o topo dele é a elevação do nível.
-            self.cobertura(
+            let escrito = self.cobertura(
                 CoberturaPedida {
                     id_base: *id.uuid().as_bytes(),
                     nome,
@@ -435,7 +490,9 @@ impl Construtor<'_> {
                 },
                 espacos,
             );
-            self.contagens.pisos += 1;
+            if escrito {
+                self.contagens.pisos += 1;
+            }
         }
     }
 
@@ -451,15 +508,17 @@ impl Construtor<'_> {
             };
             let contorno = forro.contorno.as_deref().unwrap_or(&comodo.contorno);
             let area = projeto.area_efetiva_forro(id).unwrap_or(0.0);
+            let n = (indice + 1).to_string();
             let nome = expandir(
                 &self.perfil.nomes.forro,
-                indice + 1,
-                "",
-                &comodo.nome,
-                &forro.acabamento,
+                &[
+                    ("{n}", &n),
+                    ("{comodo}", &comodo.nome),
+                    ("{acabamento}", &forro.acabamento),
+                ],
             );
             // A altura é a da face de baixo do forro; a espessura vai para cima.
-            self.cobertura(
+            let escrito = self.cobertura(
                 CoberturaPedida {
                     id_base: *id.uuid().as_bytes(),
                     nome,
@@ -476,13 +535,16 @@ impl Construtor<'_> {
                 },
                 espacos,
             );
-            self.contagens.forros += 1;
+            if escrito {
+                self.contagens.forros += 1;
+            }
         }
     }
 
-    fn cobertura(&mut self, c: CoberturaPedida<'_>, espacos: &mut Espacos) {
+    /// Escreve um piso ou forro. `false` se ficou de fora.
+    fn cobertura(&mut self, c: CoberturaPedida<'_>, espacos: &mut Espacos) -> bool {
         let Some(comodo) = self.projeto.obter(c.comodo) else {
-            return;
+            return false;
         };
         let chave = ChaveNivel::Real(comodo.nivel);
         if !self.niveis.contains_key(&chave) {
@@ -490,7 +552,11 @@ impl Construtor<'_> {
                 "IF009",
                 format!("{}: cômodo sem nível: ficou de fora", c.nome),
             );
-            return;
+            return false;
+        }
+        if !na_faixa(&[c.base_z, c.espessura]) {
+            self.fora_da_faixa(&c.nome);
+            return false;
         }
         let (origem, pontos) = contorno_local(c.contorno);
         let eixo = self.eixo3(
@@ -557,6 +623,7 @@ impl Construtor<'_> {
                 ("Comodo", Valor::Rotulo(comodo.nome.clone())),
             ],
         );
+        true
     }
 }
 

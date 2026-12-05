@@ -4,16 +4,20 @@
 Não faz parte do build nem do CI: é a verificação externa do arquivo. Precisa de
 `pip install ifcopenshell pytest` (o pytest é usado pelo validador de regras do IfcOpenShell).
 
-    python3 ferramentas/validar_ifc.py modelo.ifc
+    python3 ferramentas/validar_ifc.py modelo.ifc [esperado.json]
 
 Confere: (1) o esquema IFC4 e as regras do EXPRESS; (2) a quantidade de argumentos de cada
-entidade; (3) que toda a geometria é construída; (4) que os vazios das aberturas diminuem a
-parede; (5) o resumo por tipo. Sai com código 1 se algo falhar.
+entidade; (3) que toda a geometria é construída; (4) que o volume de cada parede é o bruto menos
+os vazios, e o de cada cômodo é área x altura (contas feitas do próprio arquivo); (5) com o segundo
+argumento, o volume e a caixa no mundo de cada objeto contra o `esperado.json`, calculado do
+MODELO por quem gerou o arquivo (o teste `externo` do pacote faz isso); (6) o resumo por tipo.
+Sai com código 1 se algo falhar.
 """
 import re
 import sys
 
 import ifcopenshell
+import numpy as np
 import ifcopenshell.geom
 import ifcopenshell.util.element
 import ifcopenshell.util.placement
@@ -44,7 +48,7 @@ def argumentos_de_topo(texto):
     return n
 
 
-def main(caminho):
+def main(caminho, caminho_esperado=None):
     erros = []
     f = ifcopenshell.open(caminho)
     print("esquema:", f.schema, "| entidades:", len(list(f)))
@@ -120,8 +124,7 @@ def main(caminho):
             continue
         print(f"cobertura {cob.Name} ({cob.PredefinedType}): volume {v:.5f} m3, área {area:.4f} m2 -> espessura {1000*v/area:.2f} mm")
 
-    # Móveis: caixa envolvente no mundo, em metros.
-    import numpy as np
+    # Móveis: caixa envolvente no mundo, em metros (só impressa; a conferência é a do esperado.json).
     for mov in f.by_type("IfcFurniture"):
         pontos = []
         partes = [o for r in mov.IsDecomposedBy for o in r.RelatedObjects] or [mov]
@@ -133,7 +136,30 @@ def main(caminho):
             todos = np.vstack(pontos)
             print(f"móvel {mov.Name} ({len(partes)} parte(s)): de {todos.min(0).round(3)} a {todos.max(0).round(3)} m")
 
-    # (5) Resumo por tipo e hierarquia.
+    # (5) O que o modelo diz que deve existir (volume e caixa no mundo, em m³ e m).
+    if caminho_esperado:
+        import json
+
+        esperado = json.load(open(caminho_esperado))
+        conferidos = 0
+        for guid, quer in esperado.items():
+            forma = volumes.get(guid)
+            if forma is None:
+                erros.append(f"esperado {guid}: o arquivo não tem esse objeto com corpo")
+                continue
+            if "volume" in quer:
+                v = ifcopenshell.util.shape.get_volume(forma.geometry)
+                if abs(v - quer["volume"]) > 1e-6 * max(1.0, abs(quer["volume"])):
+                    erros.append(f"{guid}: volume {v} != esperado {quer['volume']}")
+            if "caixa" in quer:
+                pts = np.array(forma.geometry.verts).reshape(-1, 3)
+                for achado, esperado_ in ((pts.min(0), quer["caixa"][0]), (pts.max(0), quer["caixa"][1])):
+                    if np.abs(achado - np.array(esperado_)).max() > 1e-5:
+                        erros.append(f"{guid}: caixa {achado} != esperada {esperado_}")
+            conferidos += 1
+        print(f"conferidos contra o modelo: {conferidos} objeto(s)")
+
+    # (6) Resumo por tipo e hierarquia.
     contagem = {}
     for p in produtos:
         contagem[p.is_a()] = contagem.get(p.is_a(), 0) + 1
@@ -154,4 +180,4 @@ def main(caminho):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:3]))

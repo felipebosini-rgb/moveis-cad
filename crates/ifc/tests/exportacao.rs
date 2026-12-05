@@ -9,7 +9,7 @@ use ifc::{
     ErroIfc, ModoMoveis, PerfilIfc, bytes_do_guid, exportar, gravar_pasta, perfis_de_fabrica,
 };
 use modelo::{
-    Fase, LadoReferencia, Movel, ObjetoMalha, Projeto, Recurso, TipoAbertura, Transformacao,
+    Comodo, Fase, LadoReferencia, Movel, ObjetoMalha, Projeto, Recurso, TipoAbertura, Transformacao,
 };
 
 const INSTANTE: i64 = 1_796_434_386;
@@ -67,9 +67,10 @@ fn arquivo_completo_e_bem_formado_e_confere_com_as_contagens() {
     assert_eq!(c.chapas, projeto.chapas().len());
     assert_eq!(c.entidades, step.entidades.len());
     assert!(texto.contains("FILE_SCHEMA(('IFC4'));"));
-    // O único aviso é o forro de espessura zero.
-    assert_eq!(e.avisos.len(), 1, "{:?}", e.avisos);
-    assert_eq!(e.avisos[0].codigo, "IF004");
+    // Os avisos: o forro de espessura zero e o ambiente sem nível num projeto com níveis.
+    let codigos: Vec<&str> = e.avisos.iter().map(|a| a.codigo).collect();
+    assert_eq!(codigos, vec!["IF004", "IF006"], "{:?}", e.avisos);
+    assert!(e.avisos[1].mensagem.contains("Área de serviço"));
 }
 
 #[test]
@@ -448,7 +449,9 @@ fn texto_com_acento_apostrofo_e_contrabarra_sai_em_ascii_e_o_arquivo_continua_be
     let (texto, e) = exportar_texto(&p, &perfil_completo());
     Step::ler(&texto).conferir_estrutura();
     assert!(
-        texto.contains("'Arm\\X2\\00E1\\X0\\rio d''\\X2\\00E1\\X0\\gua \\\\ \\X2\\00E700E3\\X0\\o \\X2\\2014\\X0\\ \\X2\\D83DDE00\\X0\\'"),
+        texto.contains(
+            "'Arm\\X2\\00E1\\X0\\rio d''\\X2\\00E1\\X0\\gua \\\\ \\X2\\00E700E3\\X0\\o \\X2\\2014\\X0\\ \\X4\\0001F600\\X0\\'"
+        ),
         "nome do móvel escapado"
     );
     // Móvel livre sem chapas: avisa e escreve sem corpo.
@@ -645,29 +648,343 @@ fn gravar_pasta_cria_dois_arquivos_e_nunca_sobrescreve() {
 }
 
 #[test]
-fn numero_fora_da_faixa_falha_a_exportacao_inteira() {
+fn objeto_com_medida_enorme_sai_de_fora_com_aviso_e_o_resto_sai() {
     let mut p = Projeto::novo("Longe");
     let n = inserir(&mut p, nivel("Térreo", 0, 0.0, 2700.0));
     let amb = inserir(&mut p, ambiente("Sala", 0, Some(n)));
-    // O modelo aceita coordenadas de parede grandes; o IFC não escreve acima de 10^15.
-    p.transacao("parede longe", |tx| {
-        tx.inserir(parede(
+    let c = LadoReferencia::Centro;
+    let normal = inserir(
+        &mut p,
+        parede(
             amb,
-            (2e15, 0.0),
-            (2e15 + 1000.0, 0.0),
+            (0.0, 0.0),
+            (3000.0, 0.0),
+            150.0,
+            2700.0,
+            c,
+            Fase::Existente,
+        ),
+    );
+    inserir(
+        &mut p,
+        abertura(
+            normal,
+            TipoAbertura::Porta,
+            500.0,
+            (800.0, 2100.0, 0.0),
+            Fase::Existente,
+        ),
+    );
+    // O modelo só limita a coordenada de contorno; parede, abertura e móvel aceitam qualquer finito.
+    inserir(
+        &mut p,
+        parede(
+            amb,
+            (1e16, 0.0),
+            (1e16 + 1000.0, 0.0),
+            150.0,
+            2700.0,
+            c,
+            Fase::Existente,
+        ),
+    );
+    inserir(
+        &mut p,
+        parede(
+            amb,
+            (0.0, 1000.0),
+            (3000.0, 1000.0),
+            1e200,
+            1e200,
+            c,
+            Fase::Existente,
+        ),
+    );
+    inserir(
+        &mut p,
+        abertura(
+            normal,
+            TipoAbertura::Janela,
+            1500.0,
+            (1e300, 1000.0, 900.0),
+            Fase::Existente,
+        ),
+    );
+    p.transacao("móvel longe", |tx| {
+        tx.inserir_movel(Movel {
+            ambiente: amb,
+            nome: "Longe".into(),
+            posicao: Transformacao::translacao(5e15, 0.0, 0.0),
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+        });
+        Ok(())
+    })
+    .expect("o modelo aceita");
+    let (texto, e) = exportar_texto(&p, &perfil_completo());
+    Step::ler(&texto).conferir_estrutura();
+    let codigos: Vec<&str> = e.avisos.iter().map(|a| a.codigo).collect();
+    assert_eq!(
+        codigos.iter().filter(|c| **c == "IF011").count(),
+        4,
+        "{:?}",
+        e.avisos
+    );
+    assert!(e.avisos.iter().any(|a| a.mensagem.starts_with("Parede ")));
+    assert_eq!(e.contagens.paredes, 1);
+    assert_eq!(e.contagens.portas, 1);
+    assert_eq!(e.contagens.moveis, 0);
+}
+
+#[test]
+fn nivel_com_elevacao_enorme_falha_dizendo_qual() {
+    let mut p = Projeto::novo("Longe");
+    inserir(&mut p, nivel("Cobertura", 0, 2e15, 2700.0));
+    let r = exportar(&p, &perfil_completo(), INSTANTE);
+    match r {
+        Err(ErroIfc::ForaDaFaixa { objeto, .. }) => {
+            assert!(objeto.contains("Cobertura"), "{objeto}")
+        }
+        outro => panic!("{outro:?}"),
+    }
+}
+
+#[test]
+fn abertura_ou_comodo_minusculos_nao_geram_medida_zero() {
+    let mut p = Projeto::novo("Minúsculos");
+    let n = inserir(&mut p, nivel("Térreo", 0, 0.0, 2700.0));
+    let amb = inserir(&mut p, ambiente("Sala", 0, Some(n)));
+    let c = LadoReferencia::Centro;
+    let w = inserir(
+        &mut p,
+        parede(
+            amb,
+            (0.0, 0.0),
+            (3000.0, 0.0),
+            150.0,
+            2700.0,
+            c,
+            Fase::Existente,
+        ),
+    );
+    // Encostada no fim da parede (sobram 0,00004 mm) e estreita demais.
+    inserir(
+        &mut p,
+        abertura(
+            w,
+            TipoAbertura::Porta,
+            2999.99996,
+            (800.0, 2100.0, 0.0),
+            Fase::Existente,
+        ),
+    );
+    inserir(
+        &mut p,
+        abertura(
+            w,
+            TipoAbertura::Janela,
+            1000.0,
+            (0.00004, 1000.0, 900.0),
+            Fase::Existente,
+        ),
+    );
+    inserir(
+        &mut p,
+        abertura(
+            w,
+            TipoAbertura::Vao,
+            1500.0,
+            (800.0, 0.00004, 0.0),
+            Fase::Existente,
+        ),
+    );
+    let sala = Comodo {
+        pe_direito: Some(0.00004),
+        ..comodo("Sala", n, Some(amb), retangulo(0.0, 0.0, 3000.0, 3000.0))
+    };
+    inserir(&mut p, sala);
+    let (texto, e) = exportar_texto(&p, &perfil_completo());
+    let step = Step::ler(&texto);
+    step.conferir_estrutura();
+    let codigos: Vec<&str> = e.avisos.iter().map(|a| a.codigo).collect();
+    assert_eq!(
+        codigos,
+        vec!["IF002", "IF002", "IF002", "IF012"],
+        "{:?}",
+        e.avisos
+    );
+    assert_eq!(
+        (e.contagens.portas, e.contagens.janelas, e.contagens.vaos),
+        (0, 0, 0)
+    );
+    assert_eq!(step.contar("IFCOPENINGELEMENT"), 0);
+    // O cômodo sai sem corpo, mas sai.
+    assert_eq!(step.contar("IFCSPACE"), 1);
+    // Nenhuma medida zero escrita onde o esquema exige comprimento positivo.
+    for e in step.de_tipo("IFCEXTRUDEDAREASOLID") {
+        let a = step.argumentos_de(e);
+        assert_ne!(a[3], "0.", "{}", e.argumentos);
+    }
+}
+
+#[test]
+fn nome_do_comodo_vai_em_name_e_long_name_e_o_perfil_muda_o_curto() {
+    let (texto, _) = exportar_texto(&projeto_completo(), &perfil_completo());
+    let step = Step::ler(&texto);
+    let nomes: BTreeSet<(String, String)> = step
+        .de_tipo("IFCSPACE")
+        .map(|e| {
+            let a = step.argumentos_de(e);
+            (a[2].clone(), a[7].clone())
+        })
+        .collect();
+    assert_eq!(
+        nomes,
+        BTreeSet::from([
+            ("'Sala'".to_owned(), "'Sala'".to_owned()),
+            ("'Cozinha'".to_owned(), "'Cozinha'".to_owned()),
+            ("'Quarto'".to_owned(), "'Quarto'".to_owned()),
+        ])
+    );
+    let mut perfil = perfil_completo();
+    perfil.nomes.comodo = "{n}".into();
+    let (texto, _) = exportar_texto(&projeto_completo(), &perfil);
+    let step = Step::ler(&texto);
+    let curtos: BTreeSet<String> = step
+        .de_tipo("IFCSPACE")
+        .map(|e| step.argumentos_de(e)[2].clone())
+        .collect();
+    assert_eq!(
+        curtos,
+        BTreeSet::from(["'1'".to_owned(), "'2'".to_owned(), "'3'".to_owned()])
+    );
+}
+
+#[test]
+fn texto_do_projeto_nao_e_trocado_de_novo_e_vazio_e_descricao_vem_do_perfil() {
+    let mut p = Projeto::novo("Marcadores");
+    p.transacao("cliente", |tx| {
+        tx.alterar_meta(|m| m.cliente = Some("Silva {n}".into()));
+        Ok(())
+    })
+    .unwrap();
+    let n = inserir(&mut p, nivel("Térreo", 0, 0.0, 2700.0));
+    let amb = inserir(&mut p, ambiente("Sala {n} {comodo}", 0, Some(n)));
+    let w = inserir(
+        &mut p,
+        parede(
+            amb,
+            (0.0, 0.0),
+            (3000.0, 0.0),
             150.0,
             2700.0,
             LadoReferencia::Centro,
             Fase::Existente,
-        ));
-        Ok(())
-    })
-    .expect("o modelo aceita a parede longe");
-    let e = exportar(&p, &perfil_completo(), INSTANTE);
-    assert!(
-        matches!(e, Err(ErroIfc::NumeroInvalido(v)) if v >= 2e15),
-        "{e:?}"
+        ),
     );
+    inserir(
+        &mut p,
+        abertura(
+            w,
+            TipoAbertura::Vao,
+            500.0,
+            (800.0, 2100.0, 0.0),
+            Fase::Existente,
+        ),
+    );
+    let mut perfil = perfil_completo();
+    perfil.nomes.parede = "P{n} ({ambiente})".into();
+    perfil.nomes.vazio = "Abertura em {objeto}".into();
+    let (texto, _) = exportar_texto(&p, &perfil);
+    assert!(texto.contains("'P1 (Sala {n} {comodo})'"), "{texto}");
+    // A descrição do projeto usa {cliente}, e o texto do cliente também não é trocado de novo.
+    assert!(texto.contains("'Cliente: Silva {n}'"));
+    assert!(
+        texto.contains("'Abertura em V"),
+        "o nome do vazio vem do perfil"
+    );
+    assert!(
+        !texto.contains("'V\\X2\\00E3\\X0\\o de V"),
+        "sem 'Vão de Vão'"
+    );
+}
+
+#[test]
+fn corpo_unico_associa_os_materiais_ao_movel() {
+    let mut perfil = perfil_completo();
+    perfil.moveis = ModoMoveis::CorpoUnico;
+    let (texto, _) = exportar_texto(&projeto_completo(), &perfil);
+    let step = Step::ler(&texto);
+    step.conferir_estrutura();
+    // Um conjunto de constituintes por móvel, com os materiais das chapas (3 no balcão e no aéreo).
+    assert_eq!(step.contar("IFCMATERIALCONSTITUENTSET"), 2);
+    assert!(step.contar("IFCMATERIALCONSTITUENT") >= 4);
+    let furniture: BTreeSet<String> = step
+        .de_tipo("IFCFURNITURE")
+        .map(|e| format!("#{}", e.numero))
+        .collect();
+    let associados: BTreeSet<String> = step
+        .de_tipo("IFCRELASSOCIATESMATERIAL")
+        .filter(|e| step.entidade(&step.argumentos_de(e)[5]).tipo == "IFCMATERIALCONSTITUENTSET")
+        .flat_map(|e| {
+            step.argumentos_de(e)[4]
+                .trim_matches(['(', ')'])
+                .split(',')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(associados, furniture);
+}
+
+#[test]
+fn nivel_implicito_sem_niveis_no_projeto_nao_avisa() {
+    let mut p = Projeto::novo("Sem níveis");
+    let amb = inserir(&mut p, ambiente("Sala", 0, None));
+    inserir(
+        &mut p,
+        parede(
+            amb,
+            (0.0, 0.0),
+            (3000.0, 0.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ),
+    );
+    let (_, e) = exportar_texto(&p, &perfil_completo());
+    assert!(e.avisos.is_empty(), "{:?}", e.avisos);
+    assert_eq!(e.contagens.niveis, 1);
+}
+
+#[test]
+fn gravar_pasta_limita_o_nome_e_recusa_nome_de_arquivo_com_caminho() {
+    let projeto = projeto_completo();
+    let perfil = perfil_completo();
+    let mut e = exportar(&projeto, &perfil, INSTANTE).unwrap();
+    let pai = std::env::temp_dir().join(format!("axiordos-ifc-longo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pai);
+    let obra = "Residência com um nome extraordinariamente longo para o cliente";
+    let mut perfil_longo = perfil.clone();
+    perfil_longo.identificacao.nome = "Perfil de coordenação com nome também muito comprido".into();
+    let pasta = gravar_pasta(&pai, obra, &perfil_longo, &e).unwrap();
+    let nome = pasta.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        nome.chars().count() <= 110,
+        "{} caracteres: {nome}",
+        nome.chars().count()
+    );
+    // Uma chave com caminho não grava nada fora da pasta.
+    e.arquivos.insert("../fugiu.txt".into(), b"x".to_vec());
+    let r = gravar_pasta(&pai, "Obra", &perfil, &e);
+    assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!pai.join("fugiu.txt").exists());
+    assert!(!pai.parent().unwrap().join("fugiu.txt").exists());
+    let _ = std::fs::remove_dir_all(&pai);
 }
 
 /// Confere o arquivo com o IfcOpenShell (precisa de python3 com `ifcopenshell` e `pytest`):
@@ -685,12 +1002,19 @@ fn externo_ifcopenshell_valida_os_dois_perfis() {
         let e = exportar(&projeto, &perfil, INSTANTE).unwrap();
         let caminho = pasta.join(format!("modelo-{i}.ifc"));
         std::fs::write(&caminho, &e.arquivos[ifc::NOME_DO_IFC]).unwrap();
+        let esperado = pasta.join(format!("esperado-{i}.json"));
+        std::fs::write(
+            &esperado,
+            comum::esperado(&projeto, perfil.moveis == ModoMoveis::Partes).to_string(),
+        )
+        .unwrap();
         let saida = std::process::Command::new(
             std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_owned()),
         )
         .arg("-I")
         .arg(&script)
         .arg(&caminho)
+        .arg(&esperado)
         .output()
         .expect("python3");
         let texto = String::from_utf8_lossy(&saida.stdout);
@@ -700,6 +1024,10 @@ fn externo_ifcopenshell_valida_os_dois_perfis() {
             String::from_utf8_lossy(&saida.stderr)
         );
         assert!(texto.contains("OK: sem problemas."), "{texto}");
+        // Os objetos do modelo com volume ou caixa esperados foram todos conferidos.
+        assert!(texto.contains("conferidos contra o modelo: "), "{texto}");
     }
-    let _ = std::fs::remove_dir_all(&pasta);
+    if std::env::var_os("AXIORDOS_IFC_MANTER").is_none() {
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
 }

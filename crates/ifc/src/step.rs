@@ -11,9 +11,11 @@ use sha2::{Digest, Sha256};
 /// Maior tamanho (em caracteres) de um `IfcLabel`.
 pub const TAMANHO_MAXIMO_DO_ROTULO: usize = 255;
 
-/// Maior valor absoluto de um número escrito. Acima disso o número é recusado: o projeto
-/// validado nunca chega perto (as coordenadas vão a 10⁹ mm).
-pub const NUMERO_MAXIMO: f64 = 1e15;
+/// Maior valor absoluto de um número escrito. Acima disso o número é recusado e a exportação
+/// falha (`ErroIfc::NumeroInvalido`): é a última defesa. Antes dela, cada objeto confere as medidas
+/// dele contra `LIMITE_DE_MEDIDA_MM` e sai de fora com um aviso (`IF011`), então com os limites do
+/// modelo e deste pacote nenhuma conta passa de 10¹⁸.
+pub const NUMERO_MAXIMO: f64 = 1e30;
 
 /// Referência a uma entidade já escrita (`#12`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -142,9 +144,10 @@ pub fn formatar_real(v: f64, casas: usize) -> String {
     s
 }
 
-/// Texto do STEP entre apóstrofos. Apóstrofo e contra-barra são dobrados; tudo o que não é
-/// ASCII imprimível (acentos, controles) vira `\X2\` + UTF-16 em hexadecimal + `\X0\`, para o
-/// arquivo ser ASCII puro.
+/// Texto do STEP entre apóstrofos. Apóstrofo e contra-barra são dobrados; o que não é ASCII
+/// imprimível vira escape para o arquivo ser ASCII puro: `\X2\` + UTF-16 em hexadecimal + `\X0\`
+/// para o plano básico (acentos), e `\X4\` + 8 dígitos + `\X0\` acima de U+FFFF (emoji).
+/// Caractere de controle (inclusive NUL, que cortaria o texto no leitor) vira espaço.
 pub fn texto(s: &str) -> String {
     let mut saida = String::with_capacity(s.len() + 2);
     saida.push('\'');
@@ -173,7 +176,15 @@ pub fn texto(s: &str) -> String {
                 descarregar(&mut saida, &mut pendente);
                 saida.push(c);
             }
-            _ => {
+            c if c.is_control() => {
+                descarregar(&mut saida, &mut pendente);
+                saida.push(' ');
+            }
+            c if u32::from(c) > 0xFFFF => {
+                descarregar(&mut saida, &mut pendente);
+                saida.push_str(&format!("\\X4\\{:08X}\\X0\\", u32::from(c)));
+            }
+            c => {
                 let mut buf = [0u16; 2];
                 pendente.extend_from_slice(c.encode_utf16(&mut buf));
             }
@@ -307,8 +318,8 @@ mod testes {
         assert_eq!(e.real(f64::NAN), "0.");
         assert!(e.numero_recusado().is_some_and(f64::is_nan));
         let e = Escritor::novo();
-        assert_eq!(e.real(2e15), "0.");
-        assert_eq!(e.numero_recusado(), Some(2e15));
+        assert_eq!(e.real(2e30), "0.");
+        assert_eq!(e.numero_recusado(), Some(2e30));
         let e = Escritor::novo();
         assert_eq!(e.real(f64::INFINITY), "0.");
         assert_eq!(e.numero_recusado(), Some(f64::INFINITY));
@@ -321,10 +332,14 @@ mod testes {
         assert_eq!(texto("a\\b"), "'a\\\\b'");
         // Vários caracteres seguidos viram um só bloco.
         assert_eq!(texto("ção"), "'\\X2\\00E700E3\\X0\\o'");
-        // Fora do plano básico: par substituto.
-        assert_eq!(texto("😀"), "'\\X2\\D83DDE00\\X0\\'");
-        // Controles também.
-        assert_eq!(texto("a\nb"), "'a\\X2\\000A\\X0\\b'");
+        // Fora do plano básico: \X4\ com 8 dígitos (a norma; o IfcOpenShell também escreve assim).
+        assert_eq!(texto("😀"), "'\\X4\\0001F600\\X0\\'");
+        assert_eq!(
+            texto("aç😀ç"),
+            "'a\\X2\\00E7\\X0\\\\X4\\0001F600\\X0\\\\X2\\00E7\\X0\\'"
+        );
+        // Controles (inclusive NUL, C1 e DEL) viram espaço.
+        assert_eq!(texto("a\nb\0c\u{85}d\u{7f}e"), "'a b c d e'");
         assert_eq!(texto(""), "''");
         // O resultado é ASCII puro.
         assert!(texto("Cozinha — ção \u{0}\u{7f}").is_ascii());

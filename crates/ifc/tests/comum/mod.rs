@@ -669,3 +669,101 @@ impl Step {
         h
     }
 }
+
+// ---- O que o arquivo deve conter, calculado direto do modelo --------------------------------
+
+/// Volumes (m³) e caixas no mundo (m) esperados, por GlobalId, calculados do modelo **sem passar
+/// pelo código do pacote**: o `validar_ifc.py` compara com o que o IfcOpenShell constrói do arquivo.
+pub fn esperado(projeto: &Projeto, chapas_como_objetos: bool) -> serde_json::Value {
+    use serde_json::json;
+    let guid = |id_uuid: modelo::Uuid| ifc::guid_ifc(*id_uuid.as_bytes());
+    let mut saida = serde_json::Map::new();
+    // Paredes: volume bruto menos o que cada abertura leva (cortada na parede).
+    for (id, p) in projeto.paredes().iter() {
+        let comp = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
+        let mut vazios = 0.0;
+        for (_, a) in projeto.aberturas().iter().filter(|(_, a)| a.parede == id) {
+            let largura = (a.posicao + a.largura).min(comp) - a.posicao;
+            let altura = (a.peitoril + a.altura).min(p.altura) - a.peitoril;
+            if largura > 0.0 && altura > 0.0 {
+                vazios += largura * altura * p.espessura;
+            }
+        }
+        let volume = (comp * p.espessura * p.altura - vazios) / 1e9;
+        saida.insert(guid(id.uuid()), json!({ "volume": volume }));
+    }
+    for (id, c) in projeto.comodos().iter() {
+        let altura = projeto.pe_direito_efetivo(id).unwrap();
+        saida.insert(
+            guid(id.uuid()),
+            json!({ "volume": c.area() * altura / 1e9 }),
+        );
+    }
+    for (id, p) in projeto.pisos().iter() {
+        let area = projeto.area_efetiva_piso(id).unwrap();
+        if p.espessura > 0.0 {
+            saida.insert(
+                guid(id.uuid()),
+                json!({ "volume": area * p.espessura / 1e9 }),
+            );
+        }
+    }
+    for (id, f) in projeto.forros().iter() {
+        let area = projeto.area_efetiva_forro(id).unwrap();
+        if f.espessura > 0.0 {
+            saida.insert(
+                guid(id.uuid()),
+                json!({ "volume": area * f.espessura / 1e9 }),
+            );
+        }
+    }
+    // Chapas e móveis: caixa no mundo (nível + posição do móvel + posição da chapa).
+    for (id, m) in projeto.moveis().iter() {
+        let elevacao = projeto
+            .obter(m.ambiente)
+            .and_then(|a| a.nivel)
+            .and_then(|n| projeto.obter(n))
+            .map_or(0.0, |n| n.elevacao);
+        let mut minimo = [f64::INFINITY; 3];
+        let mut maximo = [f64::NEG_INFINITY; 3];
+        for (id_chapa, c) in projeto.chapas_do_movel(id) {
+            let t = m.posicao.compor(&c.posicao);
+            let (cx, cy, cz) = (c.comprimento.mm(), c.largura.mm(), c.espessura.mm());
+            let mut cmin = [f64::INFINITY; 3];
+            let mut cmax = [f64::NEG_INFINITY; 3];
+            for k in 0..8 {
+                let canto = [
+                    if k & 1 == 0 { 0.0 } else { cx },
+                    if k & 2 == 0 { 0.0 } else { cy },
+                    if k & 4 == 0 { 0.0 } else { cz },
+                ];
+                let mut q = t.aplicar(canto);
+                q[2] += elevacao;
+                for i in 0..3 {
+                    cmin[i] = cmin[i].min(q[i]);
+                    cmax[i] = cmax[i].max(q[i]);
+                }
+            }
+            for i in 0..3 {
+                minimo[i] = minimo[i].min(cmin[i]);
+                maximo[i] = maximo[i].max(cmax[i]);
+            }
+            let em_m = |v: [f64; 3]| v.map(|x| x / 1000.0);
+            if chapas_como_objetos {
+                saida.insert(
+                    guid(id_chapa.uuid()),
+                    json!({ "volume": cx * cy * cz / 1e9, "caixa": [em_m(cmin), em_m(cmax)] }),
+                );
+            }
+        }
+        // Em partes o móvel não tem corpo próprio (o corpo é o das chapas).
+        if minimo[0].is_finite() && !chapas_como_objetos {
+            let em_m = |v: [f64; 3]| v.map(|x| x / 1000.0);
+            saida.insert(
+                guid(id.uuid()),
+                json!({ "caixa": [em_m(minimo), em_m(maximo)] }),
+            );
+        }
+    }
+    serde_json::Value::Object(saida)
+}

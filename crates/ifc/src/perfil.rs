@@ -23,10 +23,20 @@ pub const FOLHA_MAXIMA_MM: f64 = 500.0;
 /// Maior tamanho de um nome ou rótulo do perfil, em caracteres.
 pub const TAMANHO_MAXIMO_DE_TEXTO: usize = 120;
 
-/// Os marcadores que um nome de objeto aceita: `{n}` (ordem do objeto do mesmo tipo, a partir
-/// de 1), `{ambiente}` (nome do ambiente da parede ou do móvel), `{comodo}` e `{acabamento}`
-/// (piso e forro). Marcador que não cabe ao tipo vira texto vazio.
-pub const MARCADORES: [&str; 4] = ["{n}", "{ambiente}", "{comodo}", "{acabamento}"];
+/// Os marcadores que um nome aceita: `{n}` (ordem do objeto do mesmo tipo, a partir de 1),
+/// `{ambiente}` (nome do ambiente da parede, abertura ou móvel), `{comodo}` e `{acabamento}`
+/// (piso, forro e cômodo), `{objeto}` (o nome da abertura, no nome do vazio) e `{cliente}` (na
+/// descrição do projeto). O texto que entra no lugar de um marcador nunca é trocado de novo.
+/// Marcador que não cabe ao campo vira texto vazio. Terreno, edifício e nível implícito não
+/// têm marcador.
+pub const MARCADORES: [&str; 6] = [
+    "{n}",
+    "{ambiente}",
+    "{comodo}",
+    "{acabamento}",
+    "{objeto}",
+    "{cliente}",
+];
 
 /// Perfil de exportação IFC completo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +156,16 @@ pub struct Nomes {
     pub piso: String,
     #[serde(default = "nome_forro")]
     pub forro: String,
+    /// Nome curto do cômodo (`IfcSpace.Name`; no Revit e no ArchiCAD é o "número" do ambiente).
+    /// O nome inteiro do cômodo vai sempre em `LongName`.
+    #[serde(default = "nome_comodo")]
+    pub comodo: String,
+    /// Nome do vazio de cada abertura.
+    #[serde(default = "nome_vazio")]
+    pub vazio: String,
+    /// Descrição do `IfcProject`, escrita só quando a obra tem cliente. `None`: sem descrição.
+    #[serde(default = "descricao_do_projeto")]
+    pub descricao_projeto: Option<String>,
 }
 
 fn nome_terreno() -> String {
@@ -172,6 +192,15 @@ fn nome_piso() -> String {
 fn nome_forro() -> String {
     "Forro {comodo}".to_owned()
 }
+fn nome_comodo() -> String {
+    "{comodo}".to_owned()
+}
+fn nome_vazio() -> String {
+    "Vão de {objeto}".to_owned()
+}
+fn descricao_do_projeto() -> Option<String> {
+    Some("Cliente: {cliente}".to_owned())
+}
 
 impl Default for Nomes {
     fn default() -> Self {
@@ -185,6 +214,9 @@ impl Default for Nomes {
             vao: nome_vao(),
             piso: nome_piso(),
             forro: nome_forro(),
+            comodo: nome_comodo(),
+            vazio: nome_vazio(),
+            descricao_projeto: descricao_do_projeto(),
         }
     }
 }
@@ -254,10 +286,21 @@ impl PerfilIfc {
             ));
         }
         let n = &self.nomes;
-        texto_obrigatorio(&mut erros, "nomes.terreno", &n.terreno);
-        texto_obrigatorio(&mut erros, "nomes.nivel_implicito", &n.nivel_implicito);
-        if let Some(e) = &n.edificio {
-            texto_obrigatorio(&mut erros, "nomes.edificio", e);
+        for (campo, valor) in [
+            ("nomes.terreno", Some(&n.terreno)),
+            ("nomes.nivel_implicito", Some(&n.nivel_implicito)),
+            ("nomes.edificio", n.edificio.as_ref()),
+        ] {
+            if let Some(valor) = valor {
+                texto_obrigatorio(&mut erros, campo, valor);
+                if valor.contains(['{', '}']) {
+                    erros.push(erro(campo, "este nome não aceita marcadores ({...})"));
+                }
+            }
+        }
+        if let Some(d) = &n.descricao_projeto {
+            texto_obrigatorio(&mut erros, "nomes.descricao_projeto", d);
+            marcadores_conhecidos(&mut erros, "nomes.descricao_projeto", d);
         }
         for (campo, valor) in [
             ("nomes.parede", &n.parede),
@@ -266,6 +309,8 @@ impl PerfilIfc {
             ("nomes.vao", &n.vao),
             ("nomes.piso", &n.piso),
             ("nomes.forro", &n.forro),
+            ("nomes.comodo", &n.comodo),
+            ("nomes.vazio", &n.vazio),
         ] {
             texto_obrigatorio(&mut erros, campo, valor);
             marcadores_conhecidos(&mut erros, campo, valor);
@@ -407,6 +452,10 @@ mod testes {
         p.nomes.parede = "Parede {numero}".into();
         p.nomes.porta = "Porta {n".into();
         p.nomes.piso = String::new();
+        p.nomes.terreno = "Terreno {n}".into();
+        p.nomes.edificio = Some("Ed {comodo}".into());
+        p.nomes.nivel_implicito = "Nível {ambiente}".into();
+        p.nomes.vazio = "Vão de {abertura}".into();
         let campos: Vec<String> = p.validar().into_iter().map(|e| e.campo).collect();
         for esperado in [
             "versao_formato",
@@ -415,6 +464,10 @@ mod testes {
             "nomes.parede",
             "nomes.porta",
             "nomes.piso",
+            "nomes.terreno",
+            "nomes.edificio",
+            "nomes.nivel_implicito",
+            "nomes.vazio",
         ] {
             assert!(
                 campos.iter().any(|c| c == esperado),

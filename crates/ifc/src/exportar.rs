@@ -36,7 +36,11 @@ pub struct ExportacaoIfc {
 pub enum ErroIfc {
     /// O perfil tem problemas (nunca sai arquivo parcial).
     PerfilInvalido(Vec<ErroPerfil>),
-    /// Um número do projeto não é finito ou passa de 10¹⁵ (o projeto validado nunca tem).
+    /// Um nível tem elevação ou pé-direito acima de 1.000 km (ou não finito): sem o nível não há
+    /// onde pôr o resto. Qualquer outro objeto nessa situação só sai de fora, com o aviso `IF011`.
+    ForaDaFaixa { objeto: String, detalhe: String },
+    /// Um número que ninguém conferiu chegou ao escritor e passa de 10³⁰ ou não é finito
+    /// (defesa final; os limites de cada objeto a evitam).
     NumeroInvalido(f64),
 }
 
@@ -50,8 +54,11 @@ impl fmt::Display for ErroIfc {
                 }
                 Ok(())
             }
+            ErroIfc::ForaDaFaixa { objeto, detalhe } => {
+                write!(f, "{objeto}: {detalhe}")
+            }
             ErroIfc::NumeroInvalido(v) => {
-                write!(f, "o projeto tem um número que o IFC não aceita: {v}")
+                write!(f, "o projeto tem um número que o IFC não aceita: {v:e}")
             }
         }
     }
@@ -74,7 +81,7 @@ pub fn exportar(
     if !erros.is_empty() {
         return Err(ErroIfc::PerfilInvalido(erros));
     }
-    let mut c = Construtor::novo(projeto, perfil, instante_unix);
+    let mut c = Construtor::novo(projeto, perfil, instante_unix)?;
     let paredes = c.paredes();
     c.aberturas(&paredes);
     let mut espacos = c.comodos();
@@ -82,6 +89,7 @@ pub fn exportar(
     c.forros(&mut espacos);
     c.moveis();
     c.malhas_omitidas();
+    c.aviso_do_nivel_implicito();
     c.finalizar(&espacos.objetos, &espacos.coberturas);
 
     if let Some(v) = c.e.numero_recusado() {
@@ -103,6 +111,33 @@ pub fn exportar(
 }
 
 impl Construtor<'_> {
+    /// Ambientes sem nível num projeto que tem níveis: vão para um nível extra de elevação zero,
+    /// que pode ficar sobreposto a um nível de verdade (ou ser o único que o arquiteto não
+    /// esperava).
+    pub fn aviso_do_nivel_implicito(&mut self) {
+        if self.ambientes_sem_nivel.is_empty() || self.projeto.niveis().is_empty() {
+            return;
+        }
+        let nomes: Vec<&str> = self
+            .ambientes_sem_nivel
+            .iter()
+            .take(5)
+            .map(String::as_str)
+            .collect();
+        let mais = self.ambientes_sem_nivel.len().saturating_sub(nomes.len());
+        let texto = format!(
+            "ambiente(s) sem nível ({}{}) foram para o nível \"{}\", de elevação 0, além dos níveis do projeto",
+            nomes.join(", "),
+            if mais > 0 {
+                format!(" e mais {mais}")
+            } else {
+                String::new()
+            },
+            self.perfil.nomes.nivel_implicito
+        );
+        self.aviso("IF006", texto);
+    }
+
     pub fn malhas_omitidas(&mut self) {
         let n = self.projeto.malhas().len();
         self.contagens.malhas_omitidas = n;
@@ -252,13 +287,38 @@ fn escrever_resumo(
     t.into_bytes()
 }
 
+/// Maior parte do nome da pasta vinda da obra e do perfil, em caracteres: o nome inteiro fica
+/// em ~110 caracteres (o limite de caminho do Windows pesa mais que o do nome).
+const TAMANHO_MAXIMO_DA_OBRA: usize = 50;
+const TAMANHO_MAXIMO_DO_PERFIL: usize = 40;
+
+fn parte_do_nome(texto: &str, maximo: usize) -> String {
+    let cortado: String = sanear_nome(texto).chars().take(maximo).collect();
+    let limpo = cortado.trim_matches([' ', '.']);
+    if limpo.is_empty() {
+        "sem-nome".to_owned()
+    } else {
+        limpo.to_owned()
+    }
+}
+
 fn nome_da_pasta(obra: &str, perfil: &str, data: &str) -> String {
     format!(
         "{}-ifc-{}-{}",
-        sanear_nome(obra),
-        sanear_nome(perfil),
+        parte_do_nome(obra, TAMANHO_MAXIMO_DA_OBRA),
+        parte_do_nome(perfil, TAMANHO_MAXIMO_DO_PERFIL),
         sanear_nome(data)
     )
+}
+
+/// Só nome simples de arquivo: sem separador, sem `..`.
+fn nome_de_arquivo_valido(nome: &str) -> bool {
+    !nome.is_empty()
+        && Path::new(nome)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        && !nome.contains(['/', '\\'])
+        && Path::new(nome).components().count() == 1
 }
 
 /// Grava a exportação em `<destino_pai>/<obra>-ifc-<perfil>-<data>` (cada parte passa por
@@ -271,6 +331,16 @@ pub fn gravar_pasta(
     perfil: &PerfilIfc,
     exportacao: &ExportacaoIfc,
 ) -> io::Result<PathBuf> {
+    if let Some(ruim) = exportacao
+        .arquivos
+        .keys()
+        .find(|n| !nome_de_arquivo_valido(n))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("nome de arquivo inválido: {ruim}"),
+        ));
+    }
     fs::create_dir_all(destino_pai)?;
     let base = nome_da_pasta(nome_obra, &perfil.identificacao.nome, &exportacao.data);
     let mut tentativa = 1u32;

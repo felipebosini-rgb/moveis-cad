@@ -1,11 +1,20 @@
 //! Móveis: um `IfcFurniture` por móvel, com as chapas como `IfcPlate` agregados (modo
 //! `partes`) ou todas num só corpo (modo `corpo_unico`).
 
-use modelo::{Id, Movel, Veio};
+use std::collections::BTreeSet;
 
-use crate::construtor::{ChaveNivel, Construtor, Valor, lista};
+use modelo::{Id, Material, Movel, Transformacao, Veio};
+
+use crate::construtor::{ChaveNivel, Construtor, Valor, lista, na_faixa};
 use crate::perfil::ModoMoveis;
 use crate::step::{guid_derivado, guid_ifc, rotulo, texto};
+
+/// Medida de chapa que não passa de zero (ou que arredonda para zero na escrita).
+const MEDIDA_MINIMA_MM: f64 = modelo::TOLERANCIA_POLIGONO;
+
+fn transformacao_na_faixa(t: &Transformacao) -> bool {
+    na_faixa(&t.translacao)
+}
 
 impl Construtor<'_> {
     pub fn moveis(&mut self) {
@@ -29,6 +38,19 @@ impl Construtor<'_> {
                 );
                 continue;
             };
+            let chapas_na_faixa = projeto
+                .chapas_do_movel(id)
+                .all(|(_, c)| transformacao_na_faixa(&c.posicao));
+            if !transformacao_na_faixa(&movel.posicao) || !chapas_na_faixa {
+                self.aviso(
+                    "IF011",
+                    format!(
+                        "{}: tem posição acima de 1.000 km (ou não numérica); ficou de fora",
+                        movel.nome
+                    ),
+                );
+                continue;
+            }
             let chave = self.chave_do_nivel(movel.ambiente);
             self.movel(id, movel, chave, &ambiente.nome.clone());
         }
@@ -46,13 +68,15 @@ impl Construtor<'_> {
         // Em corpo único, os sólidos de todas as chapas são o corpo do próprio móvel.
         let mut solidos_do_corpo = Vec::new();
         let mut plates = Vec::new();
+        let mut materiais_do_corpo: BTreeSet<Id<Material>> = BTreeSet::new();
+        let mut escritas = 0usize;
         for (id_chapa, chapa) in &chapas {
             let (c, l, e) = (
                 chapa.comprimento.mm(),
                 chapa.largura.mm(),
                 chapa.espessura.mm(),
             );
-            if c <= 0.0 || l <= 0.0 || e <= 0.0 {
+            if c <= MEDIDA_MINIMA_MM || l <= MEDIDA_MINIMA_MM || e <= MEDIDA_MINIMA_MM {
                 self.aviso(
                     "IF007",
                     format!(
@@ -71,6 +95,7 @@ impl Construtor<'_> {
                     let solido = self.extrusao(perfil, posicao, e);
                     self.pintar(solido, estilo);
                     solidos_do_corpo.push(solido);
+                    materiais_do_corpo.insert(chapa.material);
                 }
                 ModoMoveis::Partes => {
                     let solido = self.extrusao(perfil, self.eixo_identidade, e);
@@ -122,9 +147,10 @@ impl Construtor<'_> {
                     plates.push(objeto);
                 }
             }
+            escritas += 1;
             self.contagens.chapas += 1;
         }
-        if chapas.is_empty() {
+        if escritas == 0 {
             self.aviso(
                 "IF010",
                 format!("{}: móvel sem chapas; foi escrito sem corpo", movel.nome),
@@ -156,6 +182,33 @@ impl Construtor<'_> {
                 lista(&plates)
             ));
         }
+        // Em corpo único o móvel leva os materiais das chapas (um conjunto de constituintes).
+        if !materiais_do_corpo.is_empty() {
+            let mut constituintes = Vec::new();
+            for material in materiais_do_corpo {
+                if let Some((objeto_do_material, _)) = self.material(material) {
+                    let nome = self
+                        .projeto
+                        .obter(material)
+                        .map_or_else(String::new, |m| m.nome.clone());
+                    constituintes.push(self.e.nova(format!(
+                        "IFCMATERIALCONSTITUENT({},$,{objeto_do_material},$,$)",
+                        rotulo(&nome)
+                    )));
+                }
+            }
+            if !constituintes.is_empty() {
+                let conjunto = self.e.nova(format!(
+                    "IFCMATERIALCONSTITUENTSET($,$,({}))",
+                    lista(&constituintes)
+                ));
+                self.e.nova(format!(
+                    "IFCRELASSOCIATESMATERIAL('{}',{},$,$,({objeto}),{conjunto})",
+                    guid_derivado(base, "material"),
+                    self.dono
+                ));
+            }
+        }
         self.pset(
             base,
             objeto,
@@ -176,7 +229,7 @@ impl Construtor<'_> {
                 ),
                 (
                     "Chapas",
-                    Valor::Inteiro(i64::try_from(chapas.len()).unwrap_or(i64::MAX)),
+                    Valor::Inteiro(i64::try_from(escritas).unwrap_or(i64::MAX)),
                 ),
             ],
         );

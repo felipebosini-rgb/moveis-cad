@@ -15,6 +15,7 @@ use std::fmt;
 use modelo::{Fase, TipoAbertura};
 use serde::{Deserialize, Serialize};
 
+use crate::tabela::{campos_somados, casas_do_campo};
 use crate::xlsx::nome_de_aba_valido;
 
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
@@ -820,8 +821,31 @@ impl PerfilQuantitativos {
             if colunas.is_empty() {
                 erros.push(erro(&base, "o quadro precisa de pelo menos uma coluna"));
             }
+            // Com linhas de total, o rótulo ("Total", "Subtotal X") vai na primeira coluna de
+            // texto; sem ela as linhas de dado, subtotal e total ficariam indistinguíveis.
+            if self.arquivo.linhas_de_total
+                && !campos_somados(quadro).is_empty()
+                && !colunas.is_empty()
+                && colunas
+                    .iter()
+                    .all(|c| casas_do_campo(c.campo, &self.numeros, None).is_some())
+            {
+                erros.push(erro(
+                    &base,
+                    "com linhas_de_total ligado, o quadro precisa de pelo menos uma coluna de texto \
+                     para o rótulo das linhas de total",
+                ));
+            }
             let mut vistos: Vec<String> = Vec::new();
+            let mut campos_vistos: Vec<Campo> = Vec::new();
             for (i, c) in colunas.iter().enumerate() {
+                if campos_vistos.contains(&c.campo) {
+                    erros.push(erro(
+                        &format!("{base}[{i}].campo"),
+                        format!("campo repetido no quadro: {:?}", c.campo),
+                    ));
+                }
+                campos_vistos.push(c.campo);
                 if !quadro.aceita(c.campo) {
                     erros.push(erro(
                         &format!("{base}[{i}].campo"),
@@ -911,6 +935,44 @@ impl PerfilQuantitativos {
                     &format!("textos.{campo}"),
                     "texto com quebra de linha",
                 ));
+            }
+        }
+        for (grupo, campos) in [
+            (
+                "fase",
+                [
+                    ("fase_existente", &t.fase_existente),
+                    ("fase_demolir", &t.fase_demolir),
+                    ("fase_construir", &t.fase_construir),
+                ],
+            ),
+            (
+                "tipo",
+                [
+                    ("tipo_porta", &t.tipo_porta),
+                    ("tipo_janela", &t.tipo_janela),
+                    ("tipo_vao", &t.tipo_vao),
+                ],
+            ),
+        ] {
+            for (i, (campo, texto)) in campos.iter().enumerate() {
+                let nome = format!("textos.{campo}");
+                if texto.trim().is_empty() {
+                    erros.push(erro(
+                        &nome,
+                        format!("o texto de {grupo} não pode ser vazio"),
+                    ));
+                } else if campos[..i]
+                    .iter()
+                    .any(|(_, outro)| outro.trim() == texto.trim())
+                {
+                    erros.push(erro(
+                        &nome,
+                        format!(
+                            "texto de {grupo} repetido: {texto} (os três precisam ser distintos)"
+                        ),
+                    ));
+                }
             }
         }
         if !t.parede_modelo.contains(MARCA_DO_NUMERO) {

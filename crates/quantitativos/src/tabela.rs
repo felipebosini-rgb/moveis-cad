@@ -59,7 +59,11 @@ pub struct Tabela {
 
 /// Casas decimais do campo conforme o perfil: área, comprimento (e medidas lineares), volume
 /// ou contagem (0). `None` para campo de texto. `unidade` só vale para `Quantidade` da reforma.
-fn casas_do_campo(campo: Campo, n: &ConfigNumeros, unidade: Option<UnidadeDeMedida>) -> Option<u8> {
+pub(crate) fn casas_do_campo(
+    campo: Campo,
+    n: &ConfigNumeros,
+    unidade: Option<UnidadeDeMedida>,
+) -> Option<u8> {
     use Campo::*;
     match campo {
         Area | AreaPiso | ParedeBruta | VaosDescontados | ParedeLiquida | AreaForro | AreaBruta
@@ -80,7 +84,7 @@ fn casas_do_campo(campo: Campo, n: &ConfigNumeros, unidade: Option<UnidadeDeMedi
 }
 
 /// Campos que as linhas de subtotal e total somam, por quadro.
-fn campos_somados(quadro: Quadro) -> &'static [Campo] {
+pub(crate) fn campos_somados(quadro: Quadro) -> &'static [Campo] {
     use Campo::*;
     match quadro {
         Quadro::Areas => &[Area, Perimetro],

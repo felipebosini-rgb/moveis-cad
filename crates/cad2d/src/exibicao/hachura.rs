@@ -21,21 +21,43 @@
 //! O programa original levava 12 s com 100 ilhas (antes de ser consertado) e o teste dele exige
 //! menos de 2 s para 500 ilhas e menos de 8 s para 1000. Aqui o aninhamento pára de contar quando
 //! o contorno já passou do nível que importa (estilos 1 e 2), cada par de contornos olha primeiro
-//! a caixa de cada um, a votação "dentro ou fora" termina quando três votos de diferença decidem
-//! (nos contornos que não se cruzam todos os votos são iguais), cada ponto é conferido contra o
-//! outro contorno numa só passada (borda e dentro juntos) e cada linha do padrão só olha os
-//! contornos que ela alcança. Os números medidos estão em `docs/cad2d-rastreio.md`.
+//! a caixa de cada um, e a votação "dentro ou fora" termina quando três votos de diferença decidem
+//! (nos contornos que não se cruzam todos os votos são iguais), e cada ponto é conferido contra o
+//! outro contorno numa só passada (borda e dentro juntos).
+//!
+//! As retas do padrão **varrem** os pedaços do contorno: cada pedaço tem o intervalo que alcança
+//! na direção da normal da família, e as retas (que vêm em ordem de `k`, logo de `Nr.P`) só olham
+//! os pedaços cujo intervalo as contém. O tempo é (retas + pedaços) x log + cruzamentos, e não
+//! retas x pedaços (50 mil lados com espaçamento 0,01 levavam 14,5 s em release e levam 6 ms).
+//! Há ainda um teto de trabalho ([`TETO_DE_TRABALHO_DE_HACHURA`]). Os números medidos estão em
+//! `docs/cad2d-rastreio.md`.
+//!
+//! # Memória
+//!
+//! Os contornos em retas têm um teto de pontos por hachura ([`LimitesHachura::pontos`]): passando
+//! dele as curvas perdem lados (nunca abaixo de
+//! [`LADOS_MINIMOS_POR_VOLTA`](super::LADOS_MINIMOS_POR_VOLTA) por volta) e, se nem isso cabe, o
+//! contorno é cortado, sempre com aviso.
 
 use modelo::{BordaHachura, ContornoHachura, Hachura, Ponto2D};
 
-use super::geometria::{caixa_dos_pontos, lados_do_arco};
+use super::TETO_DE_PONTOS_POR_ENTIDADE;
+use super::geometria::{OrcamentoDeLados, caixa_dos_pontos, lados_do_arco, lados_minimos};
 
 /// Máximo de linhas (traços e pontos) desenhadas por hachura. Acima disso, aviso.
 pub const TETO_LINHAS_HACHURA: usize = 50_000;
 
 /// Máximo de pedaços de contorno por hachura (as splines viram 512 retas por trecho): acima
-/// disso o contorno é cortado, com aviso.
-const MAXIMO_DE_PEDACOS: usize = 400_000;
+/// disso o contorno é cortado, com aviso. Cada pedaço ocupa cerca de 130 bytes (26 MB no teto).
+const MAXIMO_DE_PEDACOS: usize = 200_000;
+
+/// Máximo de trabalho do padrão de uma hachura: soma, por reta do padrão, dos pedaços de contorno
+/// que a reta cruza (mais pares de cruzamento x trechos sobre a borda). Medido em release, uma
+/// visita (com a criação do traço) custa menos de 0,2 microssegundo: 1 milhão de visitas com 500
+/// mil traços criados levam 0,2 s, então o teto custa uns 4 s no pior caso. Acima dele as retas
+/// que faltam não são feitas, com aviso. (O teto de linhas, 50 mil, já limita quase todos os
+/// casos antes: cada visita que cruza gera meio traço.)
+pub const TETO_DE_TRABALHO_DE_HACHURA: usize = 20_000_000;
 
 /// Grau máximo de spline aceito (o AutoCAD vai até 25).
 const GRAU_MAXIMO: i32 = 25;
@@ -114,7 +136,6 @@ struct Laco<'a> {
     pedacos: Vec<Pedaco<'a>>,
     poligono: Vec<Ponto2D>,
     caixa: Caixa,
-    com_spline: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -255,25 +276,13 @@ fn spline_em_pedacos<'a>(b: &'a BordaHachura, saida: &mut Vec<Pedaco<'a>>, limit
     }
 }
 
-/// O contorno em pedaços e em pontos. `tol` é a flecha máxima das curvas. `cortado` sobe se o
+/// Os pedaços de um contorno (retas e cônicas), com as pontas já emendadas. `cortado` sobe se o
 /// limite de pedaços foi atingido.
-fn laco_do_contorno<'a>(
+fn pedacos_do_contorno<'a>(
     ct: &'a ContornoHachura,
-    tol: f64,
     orcamento: &mut usize,
     cortado: &mut bool,
-) -> Laco<'a> {
-    let vazio = || Laco {
-        pedacos: Vec::new(),
-        poligono: Vec::new(),
-        caixa: Caixa {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 0.0,
-            y1: 0.0,
-        },
-        com_spline: false,
-    };
+) -> Vec<Pedaco<'a>> {
     let mut l: Vec<Pedaco<'a>> = Vec::new();
     let limite = (*orcamento).min(MAXIMO_DE_PEDACOS);
     if ct.e_polilinha() {
@@ -376,7 +385,7 @@ fn laco_do_contorno<'a>(
     }
     *orcamento = orcamento.saturating_sub(l.len());
     if l.is_empty() {
-        return vazio();
+        return l;
     }
     // Tolerância de emenda: relativa ao tamanho do contorno.
     let mut tam = 0.0_f64;
@@ -406,31 +415,85 @@ fn laco_do_contorno<'a>(
         }
         l[j] = p;
     }
-    // O contorno em pontos: cada cônica em lados que não se afastam mais que `tol`.
-    let mut poligono = Vec::with_capacity(l.len());
-    for p in &l {
-        poligono.push(p.ini);
+    l
+}
+
+/// Lados ideais de uma cônica (a flecha não passa de `tol`) e o mínimo que ela guarda ao ser
+/// simplificada; um pedaço reto vale um ponto.
+fn lados_do_pedaco(p: &Pedaco<'_>, tol: f64) -> (usize, usize) {
+    if !p.conica {
+        return (1, 1);
+    }
+    let raio = p.u.x.hypot(p.u.y).max(p.v.x.hypot(p.v.y));
+    let varre = p.t1 - p.t0;
+    let ideal = lados_do_arco(raio, varre, tol).max(2);
+    (ideal, lados_minimos(varre).min(ideal))
+}
+
+/// Os contornos em pontos: cada cônica em lados que não se afastam mais que `tol`, dentro do
+/// orçamento de pontos da hachura (`pontos`, todos os contornos juntos). Faltando orçamento, as
+/// cônicas perdem lados (nunca abaixo de [`LADOS_MINIMOS_POR_VOLTA`](super::LADOS_MINIMOS_POR_VOLTA) por volta, `simplificado`);
+/// faltando até para o mínimo, o contorno é cortado nesse pedaço (`cortado`).
+fn lacos_em_pontos<'a>(
+    todos: Vec<Vec<Pedaco<'a>>>,
+    tol: f64,
+    pontos: usize,
+    cortado: &mut bool,
+    simplificado: &mut bool,
+) -> Vec<Laco<'a>> {
+    let (mut retos, mut curvos) = (0usize, 0usize);
+    for p in todos.iter().flatten() {
         if p.conica {
-            let raio = p.u.x.hypot(p.u.y).max(p.v.x.hypot(p.v.y));
-            let n = lados_do_arco(raio, p.t1 - p.t0, tol).max(2);
-            for j in 1..n {
-                let f = j as f64 / n as f64;
-                let t = if p.invertido {
-                    p.t1 - (p.t1 - p.t0) * f
-                } else {
-                    p.t0 + (p.t1 - p.t0) * f
-                };
-                poligono.push(p.ponto(t));
-            }
+            curvos += 1;
+        } else {
+            retos += 1;
         }
     }
-    let com_spline = l.iter().any(|p| p.spline.is_some());
-    Laco {
-        caixa: caixa_do_poligono(&poligono),
-        pedacos: l,
-        poligono,
-        com_spline,
+    // Os pontos dos pedaços retos entram primeiro na conta; o resto se reparte entre as cônicas.
+    let mut orc = OrcamentoDeLados::novo(pontos.saturating_sub(retos), curvos);
+    let mut saida = Vec::with_capacity(todos.len());
+    for mut l in todos {
+        if l.is_empty() {
+            continue;
+        }
+        let mut poligono: Vec<Ponto2D> = Vec::new();
+        let mut mantidos = l.len();
+        for (j, p) in l.iter().enumerate() {
+            let (ideal, minimo) = lados_do_pedaco(p, tol);
+            let n = if p.conica {
+                orc.pedir(ideal, minimo, 1)
+            } else {
+                Some(1)
+            };
+            let Some(n) = n else {
+                mantidos = j;
+                break;
+            };
+            poligono.push(p.ini);
+            if p.conica {
+                for k in 1..n {
+                    let f = k as f64 / n as f64;
+                    let t = if p.invertido {
+                        p.t1 - (p.t1 - p.t0) * f
+                    } else {
+                        p.t0 + (p.t1 - p.t0) * f
+                    };
+                    poligono.push(p.ponto(t));
+                }
+            }
+        }
+        if mantidos < l.len() {
+            *cortado = true;
+            l.truncate(mantidos);
+        }
+        saida.push(Laco {
+            caixa: caixa_do_poligono(&poligono),
+            pedacos: l,
+            poligono,
+        });
     }
+    *simplificado |= orc.reduzido;
+    saida
 }
 
 /// Pedaço cônico de uma borda de arco ou elipse. Horário (`anti_horario` falso): os ângulos
@@ -581,12 +644,21 @@ fn laco_dentro_de(a: &Laco<'_>, b: &Laco<'_>, ia: usize, ib: usize, tol: f64) ->
 
 /// Os contornos que valem pelo estilo de ilha (grupo 75): 0 todos, 1 níveis 0 e 1, 2 só o nível
 /// 0. O nível é a contagem de contornos em que o contorno está.
-fn lacos_pelo_estilo<'a>(h: &'a Hachura, tol: f64, cortado: &mut bool) -> Vec<Laco<'a>> {
+fn lacos_pelo_estilo<'a>(
+    h: &'a Hachura,
+    tol: f64,
+    pontos: usize,
+    cortado: &mut bool,
+    simplificado: &mut bool,
+) -> Vec<Laco<'a>> {
     let mut orcamento = MAXIMO_DE_PEDACOS;
-    let todos: Vec<Laco<'a>> = h
+    let pedacos: Vec<Vec<Pedaco<'a>>> = h
         .contornos
         .iter()
-        .map(|ct| laco_do_contorno(ct, tol, &mut orcamento, cortado))
+        .map(|ct| pedacos_do_contorno(ct, &mut orcamento, cortado))
+        .collect();
+    let todos: Vec<Laco<'a>> = lacos_em_pontos(pedacos, tol, pontos, cortado, simplificado)
+        .into_iter()
         .filter(|l| l.poligono.len() >= 2)
         .collect();
     let maximo = match h.estilo {
@@ -640,11 +712,11 @@ fn lacos_pelo_estilo<'a>(h: &'a Hachura, tol: f64, cortado: &mut bool) -> Vec<La
 // Linhas do padrão
 // ---------------------------------------------------------------------------------------
 
-/// Cruzamentos de uma reta do padrão com um contorno. A reta é `h(P) = Nr.P - Hk = 0` e a posição
-/// ao longo dela é `Ur.P`. Lado: `h > 0` "dentro", `h <= 0` "fora"; cada troca de lado entre
-/// pontas e meios conta uma vez (vértice tocado conta duas, ou nenhuma).
-fn cruzar_laco(
-    la: &Laco<'_>,
+/// Cruzamentos de uma reta do padrão com um pedaço de contorno. A reta é `h(P) = Nr.P - Hk = 0` e
+/// a posição ao longo dela é `Ur.P`. Lado: `h > 0` "dentro", `h <= 0` "fora"; cada troca de lado
+/// entre pontas e meios conta uma vez (vértice tocado conta duas, ou nenhuma).
+fn cruzar_pedaco(
+    p: &Pedaco<'_>,
     nr: Ponto2D,
     ur: Ponto2D,
     hk: f64,
@@ -655,91 +727,89 @@ fn cruzar_laco(
     let h = |q: Ponto2D| nr.x * q.x + nr.y * q.y - hk;
     let pos = |q: Ponto2D| ur.x * q.x + ur.y * q.y;
     let dois = std::f64::consts::TAU;
-    for p in &la.pedacos {
-        if !p.conica {
-            let (ha, hb) = (h(p.ini), h(p.fim));
-            if ha.abs() <= tol && hb.abs() <= tol {
-                // Reta do padrão em cima do contorno: o trecho não é desenhado (AutoCAD, cad12).
-                sobre.push(pos(p.ini));
-                sobre.push(pos(p.fim));
-            }
-            if (ha > 0.0) != (hb > 0.0) {
-                let x = if let Some(spline) = p.spline {
-                    // Refina na curva (a corda erra alguns milésimos).
-                    let (mut lo, mut hi) = (p.s0, p.s1);
-                    for _ in 0..60 {
-                        let mid = (lo + hi) / 2.0;
-                        if (h(ponto_da_spline(spline, mid)) > 0.0) == (ha > 0.0) {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
+    if !p.conica {
+        let (ha, hb) = (h(p.ini), h(p.fim));
+        if ha.abs() <= tol && hb.abs() <= tol {
+            // Reta do padrão em cima do contorno: o trecho não é desenhado (AutoCAD, cad12).
+            sobre.push(pos(p.ini));
+            sobre.push(pos(p.fim));
+        }
+        if (ha > 0.0) != (hb > 0.0) {
+            let x = if let Some(spline) = p.spline {
+                // Refina na curva (a corda erra alguns milésimos).
+                let (mut lo, mut hi) = (p.s0, p.s1);
+                for _ in 0..60 {
+                    let mid = (lo + hi) / 2.0;
+                    if (h(ponto_da_spline(spline, mid)) > 0.0) == (ha > 0.0) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
                     }
-                    ponto_da_spline(spline, (lo + hi) / 2.0)
-                } else {
-                    Ponto2D::novo(
-                        p.ini.x + (p.fim.x - p.ini.x) * ha / (ha - hb),
-                        p.ini.y + (p.fim.y - p.ini.y) * ha / (ha - hb),
-                    )
-                };
-                ts.push(pos(x));
-            }
-            continue;
-        }
-        // Cônica: h(t) = Kc + Ac cos t + Bc sin t = Kc + Rc cos(t - Fi).
-        let (e0, e1) = if p.invertido {
-            (p.fim, p.ini)
-        } else {
-            (p.ini, p.fim)
-        };
-        let kc = h(p.c);
-        let ac = nr.x * p.u.x + nr.y * p.u.y;
-        let bc = nr.x * p.v.x + nr.y * p.v.y;
-        let rc = ac.hypot(bc);
-        let mut raizes = [0.0_f64; 4];
-        let mut n_raiz = 0usize;
-        let raiz = |c: f64, raizes: &mut [f64; 4], n_raiz: &mut usize| {
-            let mut r = c + dois * ((p.t0 - c) / dois).ceil();
-            // No máximo uma volta e meia; ângulo enorme não pode travar.
-            for _ in 0..3 {
-                if !(r < p.t1) {
-                    break;
                 }
-                if r > p.t0 + 1e-12 && r < p.t1 - 1e-12 && *n_raiz < 4 {
-                    raizes[*n_raiz] = r;
-                    *n_raiz += 1;
-                }
-                r += dois;
-            }
-        };
-        if rc > 0.0 && kc.abs() <= rc {
-            let fi = bc.atan2(ac);
-            let de = (-kc / rc).clamp(-1.0, 1.0).acos();
-            raiz(fi - de, &mut raizes, &mut n_raiz);
-            if de > 1e-12 {
-                raiz(fi + de, &mut raizes, &mut n_raiz);
-            }
+                ponto_da_spline(spline, (lo + hi) / 2.0)
+            } else {
+                Ponto2D::novo(
+                    p.ini.x + (p.fim.x - p.ini.x) * ha / (ha - hb),
+                    p.ini.y + (p.fim.y - p.ini.y) * ha / (ha - hb),
+                )
+            };
+            ts.push(pos(x));
         }
-        raizes[..n_raiz].sort_by(f64::total_cmp);
-        // Lados: ponta t0, meios entre as raízes, ponta t1.
-        let mut lados = [false; 8];
-        let mut locais = [Ponto2D::default(); 7];
-        lados[0] = h(e0) > 0.0;
-        locais[0] = e0;
-        for i in 0..=n_raiz {
-            let ha = if i == 0 { p.t0 } else { raizes[i - 1] };
-            let hb = if i == n_raiz { p.t1 } else { raizes[i] };
-            lados[i + 1] = h(p.ponto((ha + hb) / 2.0)) > 0.0;
-            if i < n_raiz {
-                locais[i + 1] = p.ponto(raizes[i]);
+        return;
+    }
+    // Cônica: h(t) = Kc + Ac cos t + Bc sin t = Kc + Rc cos(t - Fi).
+    let (e0, e1) = if p.invertido {
+        (p.fim, p.ini)
+    } else {
+        (p.ini, p.fim)
+    };
+    let kc = h(p.c);
+    let ac = nr.x * p.u.x + nr.y * p.u.y;
+    let bc = nr.x * p.v.x + nr.y * p.v.y;
+    let rc = ac.hypot(bc);
+    let mut raizes = [0.0_f64; 4];
+    let mut n_raiz = 0usize;
+    let raiz = |c: f64, raizes: &mut [f64; 4], n_raiz: &mut usize| {
+        let mut r = c + dois * ((p.t0 - c) / dois).ceil();
+        // No máximo uma volta e meia; ângulo enorme não pode travar.
+        for _ in 0..3 {
+            if !(r < p.t1) {
+                break;
             }
+            if r > p.t0 + 1e-12 && r < p.t1 - 1e-12 && *n_raiz < 4 {
+                raizes[*n_raiz] = r;
+                *n_raiz += 1;
+            }
+            r += dois;
         }
-        lados[n_raiz + 2] = h(e1) > 0.0;
-        locais[n_raiz + 1] = e1;
-        for i in 0..=n_raiz + 1 {
-            if lados[i] != lados[i + 1] {
-                ts.push(pos(locais[i]));
-            }
+    };
+    if rc > 0.0 && kc.abs() <= rc {
+        let fi = bc.atan2(ac);
+        let de = (-kc / rc).clamp(-1.0, 1.0).acos();
+        raiz(fi - de, &mut raizes, &mut n_raiz);
+        if de > 1e-12 {
+            raiz(fi + de, &mut raizes, &mut n_raiz);
+        }
+    }
+    raizes[..n_raiz].sort_by(f64::total_cmp);
+    // Lados: ponta t0, meios entre as raízes, ponta t1.
+    let mut lados = [false; 8];
+    let mut locais = [Ponto2D::default(); 7];
+    lados[0] = h(e0) > 0.0;
+    locais[0] = e0;
+    for i in 0..=n_raiz {
+        let ha = if i == 0 { p.t0 } else { raizes[i - 1] };
+        let hb = if i == n_raiz { p.t1 } else { raizes[i] };
+        lados[i + 1] = h(p.ponto((ha + hb) / 2.0)) > 0.0;
+        if i < n_raiz {
+            locais[i + 1] = p.ponto(raizes[i]);
+        }
+    }
+    lados[n_raiz + 2] = h(e1) > 0.0;
+    locais[n_raiz + 1] = e1;
+    for i in 0..=n_raiz + 1 {
+        if lados[i] != lados[i + 1] {
+            ts.push(pos(locais[i]));
         }
     }
 }
@@ -747,43 +817,61 @@ fn cruzar_laco(
 /// Uma reta de traço (A a B) ou ponto (A = B), em coordenadas da hachura.
 pub type Traco = (Ponto2D, Ponto2D);
 
-/// Limites e extremos de um contorno na direção da normal de uma família de retas: `(min, max)`
-/// de `Nr.P` sobre a figura (exato para retas e cônicas; sem limite para spline).
-fn faixa_do_laco(la: &Laco<'_>, nr: Ponto2D) -> (f64, f64) {
-    if la.com_spline {
-        return (f64::NEG_INFINITY, f64::INFINITY);
-    }
-    let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in &la.pedacos {
-        if p.conica {
-            let c = nr.x * p.c.x + nr.y * p.c.y;
-            let r = (nr.x * p.u.x + nr.y * p.u.y).hypot(nr.x * p.v.x + nr.y * p.v.y);
-            mn = mn.min(c - r);
-            mx = mx.max(c + r);
-        } else {
-            for q in [p.ini, p.fim] {
-                let w = nr.x * q.x + nr.y * q.y;
-                mn = mn.min(w);
-                mx = mx.max(w);
-            }
-        }
-    }
-    (mn, mx)
+/// Um pedaço de contorno para a varredura das retas de uma família: `[lo, hi]` é o intervalo de
+/// `Nr.P` que o pedaço alcança (já alargado pela tolerância) e `la`/`pe` o acham nos laços.
+struct Item {
+    lo: f64,
+    hi: f64,
+    la: usize,
+    pe: usize,
 }
 
-/// As linhas do padrão recortadas pelos contornos. Devolve os traços e se chegou ao teto.
+/// Os pedaços de todos os laços com o intervalo que cada um alcança na direção da normal `nr`: a
+/// reta de `Nr.P = hk` só pode cruzar (ou correr sobre) o pedaço se `hk` está no intervalo. Reta
+/// e spline (cruzamento medido pela corda): as duas pontas; cônica: o centro mais ou menos o raio.
+fn itens_da_familia(lacos: &[Laco<'_>], nr: Ponto2D, tol: f64) -> Vec<Item> {
+    let mut itens = Vec::new();
+    for (la, laco) in lacos.iter().enumerate() {
+        for (pe, p) in laco.pedacos.iter().enumerate() {
+            let (lo, hi) = if p.conica {
+                let c = nr.x * p.c.x + nr.y * p.c.y;
+                let r = (nr.x * p.u.x + nr.y * p.u.y).hypot(nr.x * p.v.x + nr.y * p.v.y);
+                (c - r, c + r)
+            } else {
+                let (wa, wb) = (
+                    nr.x * p.ini.x + nr.y * p.ini.y,
+                    nr.x * p.fim.x + nr.y * p.fim.y,
+                );
+                (wa.min(wb), wa.max(wb))
+            };
+            itens.push(Item {
+                lo: lo - tol,
+                hi: hi + tol,
+                la,
+                pe,
+            });
+        }
+    }
+    itens
+}
+
+/// As linhas do padrão recortadas pelos contornos. Devolve os traços, se chegou ao teto de
+/// linhas e se chegou ao teto de trabalho (retas x pedaços visitados, `limites.trabalho`).
 fn tracos_da_hachura(
     h: &Hachura,
     lacos: &[Laco<'_>],
-    teto: usize,
+    limites: &LimitesHachura,
     avisos: &mut Vec<String>,
-) -> (Vec<Traco>, bool) {
+) -> (Vec<Traco>, bool, bool) {
+    let teto = limites.linhas;
     let mut saida: Vec<Traco> = Vec::new();
     let mut limitada = false;
+    let mut trabalho = 0usize;
+    let mut trabalho_cortado = false;
     let mut ts: Vec<f64> = Vec::new();
     let mut sobre: Vec<f64> = Vec::new();
     for lp in &h.linhas {
-        if limitada {
+        if limitada || trabalho_cortado {
             break;
         }
         let ang = lp.angulo.to_radians();
@@ -840,19 +928,57 @@ fn tracos_da_hachura(
         }
         let kmin = (a.floor() as i64).saturating_sub(1);
         let kmax = (b.ceil() as i64).saturating_add(1);
-        let faixas: Vec<(f64, f64)> = lacos.iter().map(|la| faixa_do_laco(la, nr)).collect();
+        // Varredura: as retas da família vêm em ordem de `k`, então `hk` só cresce (s > 0) ou só
+        // diminui (s < 0). Em `g = sinal * hk` ele sempre cresce: cada pedaço entra na lista de
+        // ativos quando `g` alcança o começo do intervalo dele e sai quando passa do fim, e cada
+        // reta só olha os ativos (e não todos os pedaços do contorno).
+        let sinal = if s > 0.0 { 1.0 } else { -1.0 };
+        let mut itens = itens_da_familia(lacos, nr, tol_h);
+        for it in &mut itens {
+            if sinal < 0.0 {
+                (it.lo, it.hi) = (-it.hi, -it.lo);
+            }
+        }
+        let mut ordem: Vec<usize> = (0..itens.len()).collect();
+        ordem.sort_by(|&p, &q| itens[p].lo.total_cmp(&itens[q].lo));
+        let mut proximo_item = 0usize;
+        let mut ativos: Vec<usize> = Vec::new();
         let mut k = kmin;
         while k <= kmax && saida.len() < teto {
             let hk = base_n + k as f64 * s;
             ts.clear();
             sobre.clear();
-            for (la, (fmin, fmax)) in lacos.iter().zip(&faixas) {
-                if hk < fmin - tol_h || hk > fmax + tol_h {
-                    continue;
-                }
-                cruzar_laco(la, nr, ur, hk, tol_h, &mut ts, &mut sobre);
+            let g = sinal * hk;
+            while proximo_item < ordem.len() && itens[ordem[proximo_item]].lo <= g {
+                ativos.push(ordem[proximo_item]);
+                proximo_item += 1;
+            }
+            ativos.retain(|&i| itens[i].hi >= g);
+            trabalho = trabalho.saturating_add(ativos.len() + 1);
+            if trabalho > limites.trabalho {
+                trabalho_cortado = true;
+                break;
+            }
+            for &i in &ativos {
+                let it = &itens[i];
+                cruzar_pedaco(
+                    &lacos[it.la].pedacos[it.pe],
+                    nr,
+                    ur,
+                    hk,
+                    tol_h,
+                    &mut ts,
+                    &mut sobre,
+                );
             }
             ts.sort_by(f64::total_cmp);
+            // Cada par de cruzamentos é recortado por cada trecho em que a reta corre sobre a
+            // borda: também conta como trabalho.
+            trabalho = trabalho.saturating_add((ts.len() / 2).saturating_mul(sobre.len() / 2));
+            if trabalho > limites.trabalho {
+                trabalho_cortado = true;
+                break;
+            }
             // Origem dos traços: base + k * deslocamento.
             let t0k = ur.x * (lp.base.x + k as f64 * lp.deslocamento.x)
                 + ur.y * (lp.base.y + k as f64 * lp.deslocamento.y);
@@ -931,12 +1057,33 @@ fn tracos_da_hachura(
             limitada = true;
         }
     }
-    (saida, limitada)
+    (saida, limitada, trabalho_cortado)
 }
 
 fn avisar(avisos: &mut Vec<String>, texto: &str) {
     if !avisos.iter().any(|a| a == texto) {
         avisos.push(texto.to_owned());
+    }
+}
+
+/// Os tetos de uma hachura (cada um com aviso quando corta).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitesHachura {
+    /// Máximo de linhas (traços e pontos) do padrão.
+    pub linhas: usize,
+    /// Máximo de pontos dos contornos em retas (todos os contornos da hachura juntos).
+    pub pontos: usize,
+    /// Máximo de trabalho do padrão: soma, por reta, dos pedaços de contorno que ela alcança.
+    pub trabalho: usize,
+}
+
+impl Default for LimitesHachura {
+    fn default() -> Self {
+        LimitesHachura {
+            linhas: TETO_LINHAS_HACHURA,
+            pontos: TETO_DE_PONTOS_POR_ENTIDADE,
+            trabalho: TETO_DE_TRABALHO_DE_HACHURA,
+        }
     }
 }
 
@@ -951,16 +1098,44 @@ pub struct HachuraCalculada {
     pub tracos: Vec<Traco>,
     /// Chegou ao teto de linhas.
     pub limitada: bool,
+    /// Chegou ao teto de trabalho: as retas que faltavam não foram feitas.
+    pub trabalho_cortado: bool,
     /// Contorno complexo demais, cortado.
     pub contorno_cortado: bool,
+    /// Os contornos não cabiam no teto de pontos: as curvas ficaram com menos lados que a
+    /// tolerância pedia (nunca menos que [`LADOS_MINIMOS_POR_VOLTA`](super::LADOS_MINIMOS_POR_VOLTA) por volta).
+    pub simplificada: bool,
     pub avisos: Vec<String>,
 }
 
 /// Calcula a hachura: os anéis (sólida) ou os traços (padrão), com as ilhas pelo estilo.
 /// `tolerancia` é a flecha máxima das curvas, na unidade da hachura; `teto` o máximo de linhas.
+/// Os outros limites são os padrões ([`LimitesHachura::default`]).
 pub fn calcular(h: &Hachura, tolerancia: f64, teto: usize) -> HachuraCalculada {
+    calcular_com_limites(
+        h,
+        tolerancia,
+        &LimitesHachura {
+            linhas: teto,
+            ..LimitesHachura::default()
+        },
+    )
+}
+
+/// [`calcular`] com todos os limites.
+pub fn calcular_com_limites(
+    h: &Hachura,
+    tolerancia: f64,
+    limites: &LimitesHachura,
+) -> HachuraCalculada {
     let mut r = HachuraCalculada::default();
-    let lacos = lacos_pelo_estilo(h, tolerancia, &mut r.contorno_cortado);
+    let lacos = lacos_pelo_estilo(
+        h,
+        tolerancia,
+        limites.pontos,
+        &mut r.contorno_cortado,
+        &mut r.simplificada,
+    );
     if lacos.is_empty() {
         r.sem_contorno = true;
         return r;
@@ -972,17 +1147,24 @@ pub fn calcular(h: &Hachura, tolerancia: f64, teto: usize) -> HachuraCalculada {
     if h.linhas.is_empty() {
         return r;
     }
-    let (tracos, limitada) = tracos_da_hachura(h, &lacos, teto, &mut r.avisos);
+    let (tracos, limitada, trabalho_cortado) = tracos_da_hachura(h, &lacos, limites, &mut r.avisos);
     r.tracos = tracos;
     r.limitada = limitada;
+    r.trabalho_cortado = trabalho_cortado;
     r
 }
 
 /// Só os anéis que valem pelo estilo de ilha (a solida e o nível), em pontos.
 pub fn aneis_do_estilo(h: &Hachura, tolerancia: f64) -> Vec<Vec<Ponto2D>> {
-    let mut cortado = false;
-    lacos_pelo_estilo(h, tolerancia, &mut cortado)
-        .into_iter()
-        .map(|l| l.poligono)
-        .collect()
+    let (mut cortado, mut simplificado) = (false, false);
+    lacos_pelo_estilo(
+        h,
+        tolerancia,
+        TETO_DE_PONTOS_POR_ENTIDADE,
+        &mut cortado,
+        &mut simplificado,
+    )
+    .into_iter()
+    .map(|l| l.poligono)
+    .collect()
 }

@@ -11,16 +11,20 @@ use modelo::{
 };
 
 use super::cores::CorExibicao;
-use super::geometria::{Matriz2D, lados_do_arco, mm_por_unidade, normalizar};
+use super::geometria::{
+    MAXIMO_DE_LADOS, Matriz2D, OrcamentoDeLados, lados_do_arco, lados_minimos, mm_por_unidade,
+    normalizar,
+};
 use super::hachura as hach;
-use super::janelas::{contorno_da_janela, matriz_da_janela, poligono_do_contorno};
+use super::janelas::{contorno_da_janela, matriz_da_janela, poligono_do_contorno_limitado};
 use super::mtexto::{
     TextoDesenhado, TrechoLocal, TrechoSimples, trecho_do_texto_simples, trechos_do_mtext,
 };
 use super::tracejado::{Padrao, Peca, Tracejador, Trecho, recortar, varredura};
 use super::{
-    ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO, OpcoesExibicao, Primitiva,
-    Recorte, aviso_de_teto,
+    CARACTERES_POR_TRECHO, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO,
+    OpcoesExibicao, Primitiva, Recorte, aviso_de_teto, aviso_de_teto_de_caracteres,
+    aviso_de_teto_de_pontos,
 };
 use crate::documento::{Documento2D, Folha};
 use crate::fonte::resolver_fonte_do_estilo;
@@ -94,6 +98,10 @@ struct Montador<'d, 'x> {
     origem: Option<modelo::Id<Entidade2D>>,
     profundidade: usize,
     visitas: usize,
+    /// Bytes de texto já lidos (medidos pela fonte), contra `teto_de_caracteres`: o tempo de um
+    /// texto cresce com o tamanho dele, e um bloco com texto grande pode ser inserido muitas
+    /// vezes.
+    texto_lido: usize,
     cheio: bool,
 }
 
@@ -203,6 +211,7 @@ impl<'d, 'x> Montador<'d, 'x> {
             origem: None,
             profundidade: 0,
             visitas: 0,
+            texto_lido: 0,
             cheio: false,
         }
     }
@@ -267,6 +276,26 @@ impl<'d, 'x> Montador<'d, 'x> {
         if !forma_finita(&forma) {
             self.avisar("Primitiva com número não finito não desenhada.");
             return;
+        }
+        match &forma {
+            FormaPrimitiva::Poligono { pontos, .. } => {
+                if self.x.pontos.saturating_add(pontos.len()) > self.opcoes.teto_de_pontos {
+                    self.x
+                        .avisar(aviso_de_teto_de_pontos(self.opcoes.teto_de_pontos));
+                    return;
+                }
+                self.x.pontos += pontos.len();
+            }
+            FormaPrimitiva::Texto(t) => {
+                let n = t.texto.chars().count();
+                if self.x.caracteres.saturating_add(n) > self.opcoes.teto_de_caracteres {
+                    self.x
+                        .avisar(aviso_de_teto_de_caracteres(self.opcoes.teto_de_caracteres));
+                    return;
+                }
+                self.x.caracteres += n;
+            }
+            _ => {}
         }
         let (origem, recorte) = match &self.recorte {
             None => (self.origem, None),
@@ -510,6 +539,9 @@ impl<'d, 'x> Montador<'d, 'x> {
 
     /// Entrada de toda entidade: a de topo (profundidade 0) vira a origem das primitivas.
     fn entidade(&mut self, e: &Entidade2D, ctx: &Ctx<'d>) {
+        if self.cheio {
+            return;
+        }
         self.visitas += 1;
         if self.visitas
             > self
@@ -618,6 +650,7 @@ impl<'d, 'x> Montador<'d, 'x> {
             }
             Forma2D::Arco(a) => {
                 let mut pecas = Vec::new();
+                let mut orc = OrcamentoDeLados::novo(MAXIMO_DE_LADOS, 1);
                 self.pecas_do_arco(
                     &m,
                     Ponto2D::novo(a.centro.x, a.centro.y),
@@ -627,11 +660,13 @@ impl<'d, 'x> Montador<'d, 'x> {
                     false,
                     false,
                     &mut pecas,
+                    &mut orc,
                 );
                 self.emitir_caminho(&base, &pecas, r.tipo, esc);
             }
             Forma2D::Circulo(c) => {
                 let mut pecas = Vec::new();
+                let mut orc = OrcamentoDeLados::novo(MAXIMO_DE_LADOS, 1);
                 self.pecas_do_arco(
                     &m,
                     Ponto2D::novo(c.centro.x, c.centro.y),
@@ -641,6 +676,7 @@ impl<'d, 'x> Montador<'d, 'x> {
                     true,
                     false,
                     &mut pecas,
+                    &mut orc,
                 );
                 self.emitir_caminho(&base, &pecas, r.tipo, esc);
             }
@@ -696,9 +732,10 @@ impl<'d, 'x> Montador<'d, 'x> {
         cheio: bool,
         inverso: bool,
         saida: &mut Vec<Peca>,
-    ) {
+        orc: &mut OrcamentoDeLados,
+    ) -> bool {
         if !(r > 0.0) {
-            return;
+            return true;
         }
         let (escala, semelhante) = m.escala_e_semelhanca();
         if !semelhante {
@@ -709,7 +746,11 @@ impl<'d, 'x> Montador<'d, 'x> {
                 if v == 0.0 { 360.0 } else { v }
             };
             let maior = m.a.hypot(m.c).max(m.b.hypot(m.d));
-            let n = lados_do_arco(r * maior, varre.to_radians(), self.tol).max(8);
+            let ideal = lados_do_arco(r * maior, varre.to_radians(), self.tol).max(8);
+            let minimo = lados_minimos(varre.to_radians()).min(ideal);
+            let Some(n) = orc.pedir(ideal, minimo, 1) else {
+                return false;
+            };
             let ponto = |k: usize| {
                 let k = if inverso { n - k } else { k };
                 let ang = (a1 + varre * k as f64 / n as f64).to_radians();
@@ -721,7 +762,7 @@ impl<'d, 'x> Montador<'d, 'x> {
                 saida.push(Peca::Reta { a: q0, b: q1 });
                 q0 = q1;
             }
-            return;
+            return true;
         }
         let centro = m.aplicar(c);
         let raio = r * escala;
@@ -734,7 +775,7 @@ impl<'d, 'x> Montador<'d, 'x> {
                 inverso: false,
                 circulo: true,
             });
-            return;
+            return true;
         }
         let v1 = m.vetor(a1.to_radians().cos(), a1.to_radians().sin());
         let v2 = m.vetor(a2.to_radians().cos(), a2.to_radians().sin());
@@ -756,6 +797,15 @@ impl<'d, 'x> Montador<'d, 'x> {
             inverso,
             circulo: false,
         });
+        true
+    }
+
+    /// Quantos pontos uma entidade pode gerar: o teto por entidade, ou o que sobra do teto da
+    /// montagem se for menos.
+    fn limite_de_pontos(&self) -> usize {
+        self.opcoes
+            .teto_de_pontos_por_entidade
+            .min(self.opcoes.teto_de_pontos.saturating_sub(self.x.pontos))
     }
 
     fn polilinha(
@@ -771,6 +821,9 @@ impl<'d, 'x> Montador<'d, 'x> {
             return;
         }
         let mut pecas: Vec<Peca> = Vec::new();
+        // Orçamento de pontos dos arcos da polilinha (bojo): os vértices retos não amplificam.
+        let arcos = pl.vertices.iter().filter(|v| v.bojo != 0.0).count();
+        let mut orc = OrcamentoDeLados::novo(self.limite_de_pontos(), arcos);
         for j in 0..n {
             if self.cheio {
                 return;
@@ -829,7 +882,7 @@ impl<'d, 'x> Montador<'d, 'x> {
                 } else {
                     ((a1 + teta).to_degrees(), a1.to_degrees(), true)
                 };
-                self.pecas_do_arco(
+                let coube = self.pecas_do_arco(
                     m,
                     Ponto2D::novo(cx, cy),
                     r,
@@ -838,11 +891,19 @@ impl<'d, 'x> Montador<'d, 'x> {
                     false,
                     inverso,
                     &mut pecas,
+                    &mut orc,
                 );
+                if !coube {
+                    break;
+                }
                 continue;
             }
-            // Arco largo: anel de R - W/2 a R + W/2 (o de dentro não passa do centro).
-            let q = lados_do_arco(r + w0.max(w1) / 2.0, teta, self.tol).max(4);
+            // Arco largo: anel de R - W/2 a R + W/2 (o de dentro não passa do centro). Cada lado
+            // custa dois pontos (a borda de fora e a de dentro).
+            let ideal = lados_do_arco(r + w0.max(w1) / 2.0, teta, self.tol).max(4);
+            let Some(q) = orc.pedir(ideal, lados_minimos(teta).max(4).min(ideal), 2) else {
+                break;
+            };
             let mut pts = vec![Ponto2D::default(); 2 * (q + 1)];
             for k in 0..=q {
                 let ang = a1 + teta * k as f64 / q as f64;
@@ -854,6 +915,13 @@ impl<'d, 'x> Montador<'d, 'x> {
                     m.aplicar(Ponto2D::novo(cx + ri * ang.cos(), cy + ri * ang.sin()));
             }
             self.poligono(base, pts, Vec::new());
+        }
+        if orc.esgotado {
+            self.avisar(
+                "Polilinha com arcos demais para o teto de pontos: o resto não foi desenhado.",
+            );
+        } else if orc.reduzido {
+            self.avisar("Polilinha com arcos demais para o teto de pontos: arcos com menos lados.");
         }
         self.emitir_caminho(base, &pecas, tipo, escala_tipo);
     }
@@ -877,23 +945,52 @@ impl<'d, 'x> Montador<'d, 'x> {
         let (si, co) = s.rotacao.to_radians().sin_cos();
         let u = m.vetor(co, si);
         let v = m.vetor(-si, co);
+        // Só os primeiros caracteres são desenhados (o resto nunca foi): não copia o texto todo.
+        let mut largura = s.largura;
+        let texto = match s.valor.char_indices().nth(CARACTERES_POR_TRECHO) {
+            Some((corte, _)) => {
+                largura *= CARACTERES_POR_TRECHO as f64 / s.valor.chars().count() as f64;
+                self.avisar(
+                    "Texto com mais de 10000 caracteres: só os primeiros foram desenhados.",
+                );
+                s.valor[..corte].to_owned()
+            }
+            None => s.valor.clone(),
+        };
         let t = TextoDesenhado {
-            texto: s.valor.clone(),
+            texto,
             base: m.aplicar(s.base),
             altura: s.altura * v.x.hypot(v.y),
-            largura: s.largura * u.x.hypot(u.y),
+            largura: largura * u.x.hypot(u.y),
             rotacao: normalizar(u.y.atan2(u.x).to_degrees()),
             espelhado: m.determinante() < 0.0,
         };
         self.por(base, FormaPrimitiva::Texto(t));
     }
 
+    /// Conta `bytes` de texto a ler; `false` (com aviso) se passa do teto de caracteres.
+    fn pode_ler_texto(&mut self, bytes: usize) -> bool {
+        if self.texto_lido.saturating_add(bytes) > self.opcoes.teto_de_caracteres {
+            self.x
+                .avisar(aviso_de_teto_de_caracteres(self.opcoes.teto_de_caracteres));
+            return false;
+        }
+        self.texto_lido += bytes;
+        true
+    }
+
     fn texto_simples(&mut self, m: &Matriz2D, base: &Base, t: &Texto) {
+        if !self.pode_ler_texto(t.valor.len()) {
+            return;
+        }
         let s = trecho_do_texto_simples(t);
         self.texto(m, base, &s);
     }
 
     fn mtexto(&mut self, m: &Matriz2D, base: &Base, t: &TextoMultilinha) {
+        if !self.pode_ler_texto(t.valor.len()) {
+            return;
+        }
         self.aviso_de_fonte(&t.estilo);
         let (trechos, cortado) = trechos_do_mtext(t);
         if cortado {
@@ -941,15 +1038,41 @@ impl<'d, 'x> Montador<'d, 'x> {
             self.tol
         };
         let _ = escala;
-        let r = hach::calcular(h, tol_local, self.opcoes.teto_de_linhas_de_hachura);
+        let pontos = self.limite_de_pontos();
+        if pontos == 0 {
+            // O teto de pontos da montagem já foi gasto.
+            self.x
+                .avisar(aviso_de_teto_de_pontos(self.opcoes.teto_de_pontos));
+            return;
+        }
+        let limites = hach::LimitesHachura {
+            linhas: self.opcoes.teto_de_linhas_de_hachura,
+            pontos,
+            trabalho: self.opcoes.teto_de_trabalho_de_hachura,
+        };
+        let r = hach::calcular_com_limites(h, tol_local, &limites);
         for a in &r.avisos {
             self.avisar(a);
         }
         if r.contorno_cortado {
             self.avisar("Hachura com contorno complexo demais: cortado.");
         }
+        if r.simplificada {
+            self.avisar(
+                "Hachura com contorno complexo demais: curvas desenhadas com menos lados \
+                 (teto de pontos).",
+            );
+        }
+        if r.trabalho_cortado {
+            self.avisar(
+                "Hachura com padrão de trabalho demais (muitas retas contra muitos lados do \
+                 contorno): só parte das linhas foi desenhada.",
+            );
+        }
         if r.sem_contorno {
-            self.avisar("Hachura sem contorno não desenhada.");
+            if !r.contorno_cortado {
+                self.avisar("Hachura sem contorno não desenhada.");
+            }
             return;
         }
         if h.solida {
@@ -1067,7 +1190,15 @@ impl<'d, 'x> Montador<'d, 'x> {
         let mut com_contorno = contorno.is_some();
         match contorno {
             Some(e) => {
-                poligono = poligono_do_contorno(e, self.tol);
+                let (pol, reduzido, cortado) =
+                    poligono_do_contorno_limitado(e, self.tol, self.limite_de_pontos());
+                poligono = pol;
+                if reduzido || cortado {
+                    self.avisar(
+                        "Janela do papel com contorno de recorte complexo demais: curvas com \
+                         menos lados ou contorno cortado (teto de pontos).",
+                    );
+                }
                 if poligono.len() < 3 {
                     self.avisar(
                         "Janela do papel com contorno de recorte de extrusão diferente de \

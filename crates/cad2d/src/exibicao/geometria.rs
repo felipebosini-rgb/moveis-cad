@@ -132,6 +132,64 @@ pub fn lados_do_arco(raio: f64, varre: f64, tolerancia: f64) -> usize {
     ((varre / passo).ceil() as usize).clamp(1, MAXIMO_DE_LADOS)
 }
 
+/// Lados por volta que um arco nunca perde ao ser simplificado por falta de orçamento de pontos
+/// (22,5 graus por lado): abaixo disso o arco deixa de parecer arco.
+pub const LADOS_MINIMOS_POR_VOLTA: usize = 16;
+
+/// Menor número de lados de um arco de varredura `varre` (radianos) na simplificação por
+/// orçamento: [`LADOS_MINIMOS_POR_VOLTA`] por volta, pelo menos 2.
+pub fn lados_minimos(varre: f64) -> usize {
+    let varre = varre.abs();
+    if !varre.is_finite() {
+        return 2;
+    }
+    let por_lado = std::f64::consts::TAU / LADOS_MINIMOS_POR_VOLTA as f64;
+    (((varre / por_lado).ceil()) as usize).clamp(2, LADOS_MINIMOS_POR_VOLTA)
+}
+
+/// Orçamento de pontos de uma entidade (um contorno de hachura, uma polilinha larga, o contorno
+/// de uma janela): reparte o que resta igualmente entre os arcos que faltam, de modo que o arco
+/// só perde lados quando o total não cabe. Nunca baixa de `minimo` lados por arco; se nem o mínimo
+/// cabe, devolve `None` e o resto da entidade é descartado (a quem chama cabe avisar).
+#[derive(Clone, Debug)]
+pub(crate) struct OrcamentoDeLados {
+    restante: usize,
+    arcos: usize,
+    /// Algum arco ficou com menos lados que o ideal.
+    pub reduzido: bool,
+    /// Faltou orçamento até para o mínimo: o resto da entidade foi descartado.
+    pub esgotado: bool,
+}
+
+impl OrcamentoDeLados {
+    /// `pontos`: o orçamento; `arcos`: quantos arcos ainda vão pedir lados.
+    pub fn novo(pontos: usize, arcos: usize) -> Self {
+        OrcamentoDeLados {
+            restante: pontos,
+            arcos,
+            reduzido: false,
+            esgotado: false,
+        }
+    }
+
+    /// Pede os lados de um arco que idealmente teria `ideal`, cada lado custando `custo` pontos.
+    pub fn pedir(&mut self, ideal: usize, minimo: usize, custo: usize) -> Option<usize> {
+        let custo = custo.max(1);
+        let parte = self.restante / self.arcos.max(1) / custo;
+        let n = ideal.min(parte.max(minimo)).max(1);
+        self.arcos = self.arcos.saturating_sub(1);
+        if n.saturating_mul(custo) > self.restante {
+            self.esgotado = true;
+            return None;
+        }
+        if n < ideal {
+            self.reduzido = true;
+        }
+        self.restante -= n * custo;
+        Some(n)
+    }
+}
+
 /// Fator que leva a unidade do desenho (`$INSUNITS`) para mm. Sem unidade (0) vale mm.
 pub fn mm_por_unidade(unidade: i32) -> f64 {
     match unidade {
@@ -198,6 +256,37 @@ mod testes {
         assert_eq!(lados_do_arco(1e9, std::f64::consts::TAU, 1e-30), 3600);
         assert_eq!(lados_do_arco(f64::NAN, 1.0, f64::NAN), 2);
         assert_eq!(lados_do_arco(1.0, f64::NAN, 0.01), 1);
+    }
+
+    #[test]
+    fn orcamento_reparte_e_respeita_o_minimo() {
+        // Cabe: cada arco fica com o ideal.
+        let mut o = OrcamentoDeLados::novo(20_000, 3);
+        assert_eq!(o.pedir(3600, 16, 1), Some(3600));
+        assert!(!o.reduzido);
+        // Não cabe: o arco perde lados, nunca abaixo do mínimo, e o total não passa do orçamento.
+        let mut o = OrcamentoDeLados::novo(1_000, 10);
+        let mut total = 0;
+        for _ in 0..10 {
+            let n = o.pedir(3600, 16, 1).unwrap_or(0);
+            assert!((16..=100).contains(&n), "{n}");
+            total += n;
+        }
+        assert!(total <= 1_000 && o.reduzido && !o.esgotado, "{total}");
+        // Nem o mínimo cabe: devolve None e marca.
+        let mut o = OrcamentoDeLados::novo(20, 5);
+        assert_eq!(o.pedir(3600, 16, 1), Some(16));
+        assert_eq!(o.pedir(3600, 16, 1), None);
+        assert!(o.esgotado);
+        // Custo por lado (anel de polilinha larga: 2 pontos por lado).
+        let mut o = OrcamentoDeLados::novo(100, 1);
+        assert_eq!(o.pedir(3600, 16, 2), Some(50));
+        assert_eq!(
+            lados_minimos(std::f64::consts::TAU),
+            LADOS_MINIMOS_POR_VOLTA
+        );
+        assert_eq!(lados_minimos(f64::NAN), 2);
+        assert_eq!(lados_minimos(0.0), 2);
     }
 
     #[test]

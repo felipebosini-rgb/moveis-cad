@@ -11,7 +11,8 @@ use cad2d::documento::{
     VerticePoli,
 };
 use cad2d::exibicao::{
-    Exibicao, FormaPrimitiva, OpcoesExibicao, TETO_LINHAS_HACHURA, TipoPrimitiva,
+    Exibicao, FormaPrimitiva, OpcoesExibicao, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA,
+    TipoPrimitiva,
 };
 use comum::vista::*;
 use comum::*;
@@ -571,4 +572,128 @@ impl Zero for Ponto2D {
     fn new_zero() -> Ponto2D {
         Ponto2D::novo(0.0, 0.0)
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Revisão do PR 32, achado I4: o tempo do padrão era (retas x pedaços do contorno). Cada reta
+// olhava todos os pedaços do laço que ela alcançava: 10 mil lados com espaçamento 0,01 levavam
+// 1 s e 50 mil lados 14,5 s em release (sonda s12). Agora as retas da família varrem os pedaços
+// em ordem (cada reta só olha os que ela cruza) e há um teto de trabalho.
+// ---------------------------------------------------------------------------------------
+
+/// Polilinha fechada de `n` lados num círculo de raio `r` (centro na origem).
+fn poligono_regular(n: usize, r: f64) -> Polilinha {
+    let mut p = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    for k in 0..n {
+        let a = std::f64::consts::TAU * k as f64 / n as f64;
+        p.acrescentar(r * a.cos(), r * a.sin(), 0.0);
+    }
+    p
+}
+
+fn limite_de_tempo(release_s: u64, debug_s: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(if cfg!(debug_assertions) {
+        debug_s
+    } else {
+        release_s
+    })
+}
+
+#[test]
+fn padrao_denso_em_contorno_de_muitos_lados_nao_e_linhas_vezes_pedacos() {
+    for n in [10_000usize, 50_000] {
+        let mut h = Hachura::default();
+        h.definir_usuario(0.0, 0.01, false);
+        h.acrescentar_polilinha(&poligono_regular(n, 1000.0), true);
+        let mut d = Documento2D::novo();
+        hachura_em(&mut d, h);
+        let t0 = Instant::now();
+        let x = montar(&d);
+        let decorrido = t0.elapsed();
+        // Chega ao teto de linhas (200 mil retas caberiam no contorno) e avisa.
+        assert_eq!(x.quantidade(), TETO_LINHAS_HACHURA, "{n} lados");
+        assert!(
+            x.avisos.iter().any(|a| a.contains("denso demais")),
+            "{n} lados: {:?}",
+            x.avisos
+        );
+        eprintln!("  [tempo] padrão 0,01 em {n} lados: {decorrido:?}");
+        // Antes: 1 s (10 mil lados) e 14,5 s (50 mil) em release.
+        assert!(
+            decorrido < limite_de_tempo(3, 30),
+            "{n} lados: {decorrido:?}"
+        );
+    }
+}
+
+// O mesmo contorno com espaçamento negativo (as retas vêm em ordem decrescente) dá as mesmas
+// retas: a varredura vale nos dois sentidos.
+#[test]
+fn padrao_com_espacamento_negativo_da_as_mesmas_retas() {
+    let comprimento = |esp: f64| {
+        let mut h = Hachura::default();
+        h.definir_usuario(30.0, esp, false);
+        h.acrescentar_polilinha(&poligono_regular(500, 100.0), true);
+        h.acrescentar_circulo(Ponto2D::novo(10.0, 5.0), 30.0, false);
+        let mut d = Documento2D::novo();
+        hachura_em(&mut d, h);
+        let x = montar(&d);
+        let total: f64 = segmentos(&x)
+            .iter()
+            .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
+            .sum();
+        (x.quantidade(), total)
+    };
+    let (n_mais, c_mais) = comprimento(5.0);
+    let (n_menos, c_menos) = comprimento(-5.0);
+    assert!(n_mais > 30, "{n_mais}");
+    assert_eq!(n_mais, n_menos);
+    assert!(
+        (c_mais - c_menos).abs() < 1e-6 * c_mais,
+        "{c_mais} {c_menos}"
+    );
+}
+
+// Teto de trabalho: passando dele, as retas que faltam não são feitas e há aviso (nunca laço
+// longo). Aqui com o teto baixo para o corte acontecer; o padrão está em
+// `TETO_DE_TRABALHO_DE_HACHURA` (20 milhões de visitas).
+#[test]
+fn padrao_com_trabalho_demais_corta_com_aviso() {
+    assert_eq!(TETO_DE_TRABALHO_DE_HACHURA, 20_000_000);
+    let mut h = Hachura::default();
+    h.definir_usuario(0.0, 1.0, false);
+    h.acrescentar_polilinha(&poligono_regular(2_000, 1000.0), true);
+    let mut d = Documento2D::novo();
+    hachura_em(&mut d, h);
+    let completo = montar(&d);
+    assert!(completo.quantidade() > 1_000, "{}", completo.quantidade());
+    assert!(
+        !completo
+            .avisos
+            .iter()
+            .any(|a| a.contains("trabalho demais")),
+        "{:?}",
+        completo.avisos
+    );
+    let o = OpcoesExibicao {
+        teto_de_trabalho_de_hachura: 300,
+        ..OpcoesExibicao::default()
+    };
+    let t0 = Instant::now();
+    let x = Exibicao::montar(&d, &o);
+    assert!(t0.elapsed() < limite_de_tempo(2, 10));
+    assert!(
+        x.quantidade() > 10 && x.quantidade() < completo.quantidade() / 2,
+        "{} de {}",
+        x.quantidade(),
+        completo.quantidade()
+    );
+    assert!(
+        x.avisos.iter().any(|a| a.contains("trabalho demais")),
+        "{:?}",
+        x.avisos
+    );
 }

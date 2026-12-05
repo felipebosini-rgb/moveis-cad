@@ -22,7 +22,10 @@
 use modelo::{Entidade2D, Forma2D, Id, Janela, Ponto2D};
 
 use super::Primitiva;
-use super::geometria::{Matriz2D, caixa_dos_pontos, lados_do_arco, ponto_no_poligono};
+use super::TETO_DE_PONTOS_POR_ENTIDADE;
+use super::geometria::{
+    Matriz2D, OrcamentoDeLados, caixa_dos_pontos, lados_do_arco, lados_minimos, ponto_no_poligono,
+};
 
 /// A matriz do modelo para a folha da janela.
 pub fn matriz_da_janela(j: &Janela) -> Matriz2D {
@@ -51,15 +54,31 @@ pub fn serve_de_contorno(e: &Entidade2D) -> bool {
 
 /// O polígono (coordenadas da folha) do contorno de recorte de uma janela: a polilinha (sempre
 /// fechada; os arcos do bojo em retas pela tolerância, na unidade da folha) ou o círculo. Vazio
-/// se é de outro tipo ou se a extrusão não é (0, 0, 1).
+/// se é de outro tipo ou se a extrusão não é (0, 0, 1). No máximo
+/// [`TETO_DE_PONTOS_POR_ENTIDADE`] pontos nos arcos (ver [`poligono_do_contorno_limitado`]).
 pub fn poligono_do_contorno(e: &Entidade2D, tolerancia: f64) -> Vec<Ponto2D> {
+    poligono_do_contorno_limitado(e, tolerancia, TETO_DE_PONTOS_POR_ENTIDADE).0
+}
+
+/// [`poligono_do_contorno`] com um teto de `pontos` para os arcos: se não cabem, perdem lados
+/// (nunca abaixo de [`LADOS_MINIMOS_POR_VOLTA`](super::LADOS_MINIMOS_POR_VOLTA) por volta). Devolve
+/// também se algum arco foi simplificado e se o contorno foi cortado por falta de orçamento
+/// (nesse caso o polígono sai vazio e a janela é recortada pelo retângulo).
+pub fn poligono_do_contorno_limitado(
+    e: &Entidade2D,
+    tolerancia: f64,
+    pontos: usize,
+) -> (Vec<Ponto2D>, bool, bool) {
     if !extrusao_de_cima(e) {
-        return Vec::new();
+        return (Vec::new(), false, false);
     }
     let mut pts: Vec<Ponto2D> = Vec::new();
+    let mut orc = OrcamentoDeLados::novo(pontos, 0);
     match &e.forma {
         Forma2D::Polilinha(p) => {
             let n = p.vertices.len();
+            orc =
+                OrcamentoDeLados::novo(pontos, p.vertices.iter().filter(|v| v.bojo != 0.0).count());
             for j in 0..n {
                 let (va, vb) = (p.vertices[j], p.vertices[(j + 1) % n]);
                 pts.push(Ponto2D::novo(va.x, va.y));
@@ -73,7 +92,10 @@ pub fn poligono_do_contorno(e: &Entidade2D, tolerancia: f64) -> Vec<Ponto2D> {
                 let cx = (va.x + vb.x) / 2.0 - dy * (1.0 - va.bojo * va.bojo) / (4.0 * va.bojo);
                 let cy = (va.y + vb.y) / 2.0 + dx * (1.0 - va.bojo * va.bojo) / (4.0 * va.bojo);
                 let a1 = (va.y - cy).atan2(va.x - cx);
-                let passos = lados_do_arco(r, teta, tolerancia).max(2);
+                let ideal = lados_do_arco(r, teta, tolerancia).max(2);
+                let Some(passos) = orc.pedir(ideal, lados_minimos(teta).min(ideal), 1) else {
+                    return (Vec::new(), orc.reduzido, true);
+                };
                 for k in 1..passos {
                     let a = a1 + teta * k as f64 / passos as f64;
                     pts.push(Ponto2D::novo(cx + r * a.cos(), cy + r * a.sin()));
@@ -98,9 +120,9 @@ pub fn poligono_do_contorno(e: &Entidade2D, tolerancia: f64) -> Vec<Ponto2D> {
         _ => {}
     }
     if pts.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
-        return Vec::new();
+        return (Vec::new(), orc.reduzido, false);
     }
-    pts
+    (pts, orc.reduzido, false)
 }
 
 /// A caixa do polígono do contorno: `(centro, largura, altura)`, o retângulo que a janela passa a

@@ -47,11 +47,32 @@
 //! # Limites contra entrada ruim
 //!
 //! Um bloco que insere muitos blocos, que inserem muitos blocos (a conta cresce com a potência
-//! do aninhamento), um padrão de hachura de espaçamento minúsculo e um tipo de linha de
-//! traços minúsculos não podem travar nem esgotar a memória: há um teto de primitivas por
-//! montagem ([`OpcoesExibicao::teto_de_primitivas`]), de linhas por hachura
-//! ([`TETO_LINHAS_HACHURA`]) e de traços por entidade ([`OpcoesExibicao::teto_de_tracos`]), e
-//! cada um avisa quando corta. Número não finito (NaN, infinito) nunca vira primitiva.
+//! do aninhamento), um contorno de poucos vértices com bojo grande, uma hachura de espaçamento
+//! minúsculo ou um texto enorme não podem travar nem esgotar a memória. Cada um dos tetos abaixo
+//! corta (ou simplifica) **com aviso** e nunca aborta; número não finito (NaN, infinito) nunca
+//! vira primitiva. Os valores padrão e o que custam (medidos com `size_of`: uma [`Primitiva`] tem
+//! 168 bytes, um ponto 16, um [`SegmentoDesenhado`] 128 e um [`TrianguloDesenhado`] 144):
+//!
+//! | Teto | Padrão | Memória no teto | Estourou |
+//! |---|---|---|---|
+//! | primitivas por montagem ([`OpcoesExibicao::teto_de_primitivas`]) | [`TETO_DE_PRIMITIVAS`] = 500 000 | 84 MB | para, avisa |
+//! | pontos de polígono por montagem ([`OpcoesExibicao::teto_de_pontos`]) | [`TETO_DE_PONTOS`] = 2 000 000 | 32 MB | o polígono não é desenhado, avisa |
+//! | pontos por entidade ([`OpcoesExibicao::teto_de_pontos_por_entidade`]): contorno de hachura, polilinha larga ou com bojo, contorno de janela | [`TETO_DE_PONTOS_POR_ENTIDADE`] = 500 000 | 8 MB | os arcos perdem lados (mínimo [`LADOS_MINIMOS_POR_VOLTA`] por volta); se nem isso cabe, corta, avisa |
+//! | lados de um arco ou círculo | [`MAXIMO_DE_LADOS`] = 4096 | 64 KB | (flecha de 0,1 grau por lado no mínimo) |
+//! | pedaços de contorno por hachura | 200 000 | 26 MB (passageiro) | corta o contorno, avisa |
+//! | linhas de padrão por hachura ([`TETO_LINHAS_HACHURA`]) | 50 000 | | para, avisa |
+//! | trabalho do padrão de hachura ([`OpcoesExibicao::teto_de_trabalho_de_hachura`]) | [`TETO_DE_TRABALHO_DE_HACHURA`] = 20 000 000 visitas | | para, avisa |
+//! | traços de um tipo de linha por entidade ([`OpcoesExibicao::teto_de_tracos`]) | 20 000 | | desenha contínua, avisa |
+//! | letras de um texto | 10 000 letras e [`TETO_DE_PONTOS_DE_TEXTO`] = 200 000 pontos de contorno | 3 MB (passageiro) | as letras que faltam não são desenhadas, avisa |
+//! | caracteres de texto por montagem ([`OpcoesExibicao::teto_de_caracteres`]) | [`TETO_DE_CARACTERES`] = 4 000 000 | 4 MB | o texto não é desenhado, avisa |
+//! | segmentos e triângulos de um [`Desenho`] | [`TETO_DE_SAIDA`] = 1 000 000 | 144 MB | para, avisa |
+//!
+//! No pior caso, então, a [`Exibicao`] passa pouco de 120 MB (primitivas, pontos e texto) e o
+//! [`Desenho`] de 144 MB, **qualquer que seja a entrada**: antes, 4 000 vértices com bojo de um
+//! contorno de hachura geravam 230 MB e 40 000 abortavam o processo. Uma entrada que só cresce
+//! com o tamanho do arquivo (uma lista de vértices retos, por exemplo) custa uns poucos bytes por
+//! vértice e não é multiplicada pelos tetos acima. Os testes `exibicao_tetos.rs` fixam os valores
+//! e medem o pico de memória (`VmHWM`) e o tempo de cada caso hostil.
 
 // Os `!(x > 0.0)` abaixo são de propósito: valem também para NaN (entrada ruim não desenha).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -69,9 +90,13 @@ pub mod tracejado;
 use std::sync::Arc;
 
 pub use cores::{CorExibicao, rgb_do_aci};
-pub use desenho::{Desenho, SegmentoDesenhado, TrianguloDesenhado, contornos_do_texto};
+pub use desenho::{
+    Desenho, SegmentoDesenhado, TETO_DE_PONTOS_DE_TEXTO, TETO_DE_SAIDA, TrianguloDesenhado,
+    contornos_do_texto,
+};
+pub use geometria::{LADOS_MINIMOS_POR_VOLTA, MAXIMO_DE_LADOS};
 pub use geometria::{Matriz2D, mm_por_unidade, normalizar, ponto_no_poligono};
-pub use hachura::TETO_LINHAS_HACHURA;
+pub use hachura::{LimitesHachura, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA};
 pub use janelas::{
     ajustar_janelas_do_contorno, caixa_do_contorno, dentro_do_recorte, poligono_do_contorno,
 };
@@ -85,6 +110,24 @@ use crate::documento::{Documento2D, Folha, Ganchos, atualizar_cotas};
 /// Máximo de níveis de blocos aninhados (inserção dentro de inserção). Um nível a mais e a
 /// inserção não é desenhada, com aviso.
 pub const NIVEL_MAXIMO: usize = 16;
+
+/// Máximo de primitivas de uma montagem (84 MB no teto).
+pub const TETO_DE_PRIMITIVAS: usize = 500_000;
+
+/// Máximo de pontos de polígonos de uma montagem (hachura sólida, polilinha larga, sólido, seta;
+/// 32 MB no teto).
+pub const TETO_DE_PONTOS: usize = 2_000_000;
+
+/// Máximo de pontos que uma só entidade (o contorno de uma hachura, uma polilinha com bojo ou
+/// larga, o contorno de uma janela) gera ao ligar as curvas em retas (8 MB no teto). Passando
+/// disso, os arcos perdem lados; ver [`LADOS_MINIMOS_POR_VOLTA`].
+pub const TETO_DE_PONTOS_POR_ENTIDADE: usize = 500_000;
+
+/// Máximo de caracteres de texto de uma montagem (4 MB no teto).
+pub const TETO_DE_CARACTERES: usize = 4_000_000;
+
+/// Máximo de caracteres de um trecho de texto: os que passam disso nunca eram desenhados.
+pub const CARACTERES_POR_TRECHO: usize = 10_000;
 
 /// Espessura de linha padrão (centésimos de mm) quando nada diz outra: 0,25 mm.
 pub const ESPESSURA_DE_LINHA_PADRAO: i32 = 25;
@@ -109,8 +152,19 @@ pub struct OpcoesExibicao {
     /// [`geometria`]). A tolerância é convertida para a unidade do desenho (`$INSUNITS`).
     /// Padrão: 0,01 mm.
     pub tolerancia_mm: f64,
-    /// Máximo de primitivas de uma montagem; passando disso a montagem para, com aviso.
+    /// Máximo de primitivas de uma montagem; passando disso a montagem para, com aviso
+    /// (padrão: [`TETO_DE_PRIMITIVAS`]).
     pub teto_de_primitivas: usize,
+    /// Máximo de pontos de polígonos de uma montagem (padrão: [`TETO_DE_PONTOS`]); passando
+    /// disso o polígono não é desenhado, com aviso.
+    pub teto_de_pontos: usize,
+    /// Máximo de pontos de uma entidade (padrão: [`TETO_DE_PONTOS_POR_ENTIDADE`]); passando disso
+    /// as curvas dela perdem lados, com aviso.
+    pub teto_de_pontos_por_entidade: usize,
+    /// Máximo de trabalho do padrão de uma hachura (padrão: [`TETO_DE_TRABALHO_DE_HACHURA`]).
+    pub teto_de_trabalho_de_hachura: usize,
+    /// Máximo de caracteres de texto de uma montagem (padrão: [`TETO_DE_CARACTERES`]).
+    pub teto_de_caracteres: usize,
     /// Máximo de traços (pedaços visíveis) de um tipo de linha numa entidade; passando disso a
     /// entidade é desenhada contínua, com aviso.
     pub teto_de_tracos: usize,
@@ -122,7 +176,11 @@ impl Default for OpcoesExibicao {
     fn default() -> Self {
         OpcoesExibicao {
             tolerancia_mm: 0.01,
-            teto_de_primitivas: 5_000_000,
+            teto_de_primitivas: TETO_DE_PRIMITIVAS,
+            teto_de_pontos: TETO_DE_PONTOS,
+            teto_de_pontos_por_entidade: TETO_DE_PONTOS_POR_ENTIDADE,
+            teto_de_trabalho_de_hachura: TETO_DE_TRABALHO_DE_HACHURA,
+            teto_de_caracteres: TETO_DE_CARACTERES,
             teto_de_tracos: 20_000,
             teto_de_linhas_de_hachura: TETO_LINHAS_HACHURA,
         }
@@ -199,6 +257,10 @@ pub struct Exibicao {
     pub primitivas: Vec<Primitiva>,
     /// O que não foi desenhado ou foi cortado, sem repetição.
     pub avisos: Vec<String>,
+    /// Pontos de polígonos já gastos do [`OpcoesExibicao::teto_de_pontos`].
+    pub(crate) pontos: usize,
+    /// Caracteres de texto já gastos do [`OpcoesExibicao::teto_de_caracteres`].
+    pub(crate) caracteres: usize,
 }
 
 impl Exibicao {
@@ -253,6 +315,8 @@ impl Exibicao {
     pub fn limpar(&mut self) {
         self.primitivas.clear();
         self.avisos.clear();
+        self.pontos = 0;
+        self.caracteres = 0;
     }
 
     pub fn quantidade(&self) -> usize {
@@ -346,4 +410,12 @@ impl Exibicao {
 /// Máximo de primitivas que o documento pode gerar antes do teto (só para o texto dos avisos).
 pub(crate) fn aviso_de_teto(teto: usize) -> String {
     format!("Exibição cortada: mais de {teto} primitivas (bloco que insere muitos blocos?).")
+}
+
+pub(crate) fn aviso_de_teto_de_pontos(teto: usize) -> String {
+    format!("Polígono não desenhado: a exibição já tem {teto} pontos de polígonos (teto).")
+}
+
+pub(crate) fn aviso_de_teto_de_caracteres(teto: usize) -> String {
+    format!("Texto não desenhado: a exibição já tem {teto} caracteres de texto (teto).")
 }

@@ -380,3 +380,403 @@ fn profundidade_maxima_cabe_na_pilha_pequena() {
     let avisos = h.join().expect("sem pânico nem estouro de pilha");
     assert!(avisos.iter().any(|a| a.contains("16 níveis")), "{avisos:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// Tetos de memória e de tempo (revisão do PR 32, achado B1)
+//
+// Poucos vértices com bojo grande, hachura sólida, polilinha larga e 40 mil vértices não podem
+// gerar centenas de MB: os tetos de pontos valem por entidade e por montagem, e o `Desenho` tem o
+// seu. Estourando, a exibição simplifica (menos lados por arco, nunca abaixo de 16 por volta) ou
+// corta, sempre com aviso. Os valores documentados estão em `exibicao/mod.rs`.
+// ---------------------------------------------------------------------------------------
+
+use std::time::{Duration, Instant};
+
+use cad2d::exibicao::janelas::poligono_do_contorno_limitado;
+use cad2d::exibicao::{
+    LADOS_MINIMOS_POR_VOLTA, TETO_DE_CARACTERES, TETO_DE_PONTOS, TETO_DE_PONTOS_DE_TEXTO,
+    TETO_DE_PONTOS_POR_ENTIDADE, TETO_DE_PRIMITIVAS, TETO_DE_SAIDA,
+};
+
+/// Folga larga para o tempo: o que importa é não ficar em minutos nem em laço sem fim; os casos
+/// leves levam milissegundos em release.
+fn limite_de_tempo(release_s: u64, debug_s: u64) -> Duration {
+    Duration::from_secs(if cfg!(debug_assertions) {
+        debug_s
+    } else {
+        release_s
+    })
+}
+
+/// Polilinha fechada com `n` vértices num círculo de raio 1000, todos com o mesmo bojo.
+fn roda_de_bojos(n: usize, bojo: f64) -> Polilinha {
+    let mut p = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    for k in 0..n {
+        let a = std::f64::consts::TAU * k as f64 / n as f64;
+        p.acrescentar(1000.0 * a.cos(), 1000.0 * a.sin(), bojo);
+    }
+    p
+}
+
+fn hachura_solida_de(p: &Polilinha) -> Hachura {
+    let mut h = Hachura::default();
+    h.definir_solida();
+    h.acrescentar_polilinha(p, true);
+    h
+}
+
+fn pontos_dos_poligonos(x: &Exibicao) -> usize {
+    x.primitivas
+        .iter()
+        .map(|p| match &p.forma {
+            FormaPrimitiva::Poligono { pontos, .. } => pontos.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn tem_aviso(avisos: &[String], trecho: &str) -> bool {
+    avisos.iter().any(|a| a.contains(trecho))
+}
+
+fn doc_com(e: Entidade2D) -> Documento2D {
+    let mut d = Documento2D::novo();
+    d.modelo.push(e);
+    d
+}
+
+#[test]
+fn tetos_padrao_sao_os_documentados() {
+    // Os valores escritos na tabela de `exibicao/mod.rs`: mudar um é mudar a garantia.
+    assert_eq!(TETO_DE_PRIMITIVAS, 500_000);
+    assert_eq!(TETO_DE_PONTOS, 2_000_000);
+    assert_eq!(TETO_DE_PONTOS_POR_ENTIDADE, 500_000);
+    assert_eq!(TETO_DE_CARACTERES, 4_000_000);
+    assert_eq!(TETO_DE_SAIDA, 1_000_000);
+    assert_eq!(TETO_DE_PONTOS_DE_TEXTO, 200_000);
+    assert_eq!(LADOS_MINIMOS_POR_VOLTA, 16);
+    let o = OpcoesExibicao::default();
+    assert_eq!(o.teto_de_primitivas, TETO_DE_PRIMITIVAS);
+    assert_eq!(o.teto_de_pontos, TETO_DE_PONTOS);
+    assert_eq!(o.teto_de_pontos_por_entidade, TETO_DE_PONTOS_POR_ENTIDADE);
+    assert_eq!(o.teto_de_caracteres, TETO_DE_CARACTERES);
+}
+
+// Sondas s10 e s23 da revisão: 4 000 vértices com bojo 1e6 davam 14,4 milhões de pontos (230 MB)
+// e 40 000 abortavam o processo (2,6 GB). Agora cada hachura fica nos pontos do teto por entidade.
+#[test]
+fn hachura_solida_com_bojos_enormes_tem_teto_de_pontos() {
+    for (n, simplifica) in [
+        (100usize, false),
+        (4_000, true),
+        (40_000, true),
+        (400_000, true),
+    ] {
+        let d = doc_com(Entidade2D::nova(Forma2D::Hachura(hachura_solida_de(
+            &roda_de_bojos(n, 1e6),
+        ))));
+        let t0 = Instant::now();
+        let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+        let pontos = pontos_dos_poligonos(&x);
+        let desenho = Desenho::montar(&x, 0.01);
+        assert!(
+            t0.elapsed() < limite_de_tempo(5, 60),
+            "{n} vértices: {:?}",
+            t0.elapsed()
+        );
+        assert!(
+            pontos <= TETO_DE_PONTOS_POR_ENTIDADE,
+            "{n} vértices: {pontos} pontos"
+        );
+        assert!(desenho.segmentos.len() + desenho.triangulos.len() <= TETO_DE_SAIDA);
+        let aviso = tem_aviso(&x.avisos, "menos lados") || tem_aviso(&x.avisos, "cortado");
+        assert_eq!(aviso, simplifica, "{n} vértices: avisos {:?}", x.avisos);
+        if n == 4_000 {
+            // Qualidade mínima: nenhum arco abaixo de 16 lados por volta (o bojo 1e6 é quase uma
+            // volta inteira por vértice), e o teto quase todo aproveitado.
+            assert!(
+                (n * (LADOS_MINIMOS_POR_VOLTA - 1)..=TETO_DE_PONTOS_POR_ENTIDADE).contains(&pontos),
+                "{n} vértices: {pontos} pontos"
+            );
+            assert!(pontos > TETO_DE_PONTOS_POR_ENTIDADE - 10 * n, "{pontos}");
+            assert!(!tem_aviso(&x.avisos, "cortado"), "{:?}", x.avisos);
+        }
+        if n >= 40_000 {
+            // O mínimo de 16 lados por volta não cabe em 500 mil pontos: corta, com aviso.
+            assert!(tem_aviso(&x.avisos, "cortado"), "{n}: {:?}", x.avisos);
+        }
+        if !simplifica {
+            // Cabe no teto: nada de qualidade perdida (3600 lados por arco).
+            assert!(pontos >= n * 3_000, "{n} vértices: {pontos} pontos");
+        }
+    }
+}
+
+// Sonda s11: polilinha larga com bojos enormes virava uma primitiva por vértice, 7 200 pontos cada.
+#[test]
+fn polilinha_larga_com_bojos_enormes_tem_teto_de_pontos() {
+    for n in [4_000usize, 40_000] {
+        let mut p = roda_de_bojos(n, 1e6);
+        p.largura_constante = 1.0;
+        let d = doc_com(Entidade2D::nova(Forma2D::Polilinha(p)));
+        let t0 = Instant::now();
+        let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+        let pontos = pontos_dos_poligonos(&x);
+        assert!(
+            t0.elapsed() < limite_de_tempo(5, 60),
+            "{n}: {:?}",
+            t0.elapsed()
+        );
+        // Dois pontos a mais por arco além do orçamento (o fecho do anel).
+        assert!(
+            pontos <= TETO_DE_PONTOS_POR_ENTIDADE + 2 * n,
+            "{n} vértices: {pontos} pontos"
+        );
+        assert!(pontos <= TETO_DE_PONTOS);
+        assert!(
+            tem_aviso(&x.avisos, "teto de pontos"),
+            "{n}: avisos {:?}",
+            x.avisos
+        );
+    }
+}
+
+// Polilinha fina com bojo dentro de uma inserção de escala não uniforme (o arco vira retas, uma
+// peça por lado): as peças também ficam no teto.
+#[test]
+fn polilinha_fina_com_bojos_sob_escala_nao_uniforme_tem_teto() {
+    let n = 40_000;
+    let mut d = Documento2D::novo();
+    let mut b = Bloco::novo("RODA");
+    b.entidades
+        .push(Entidade2D::nova(Forma2D::Polilinha(roda_de_bojos(n, 1e6))));
+    d.blocos.push(b);
+    d.modelo.push(Entidade2D::nova(Forma2D::Insercao(Insercao {
+        nome_bloco: "RODA".into(),
+        escala: Vetor3D::novo(1.0, 2.0, 1.0),
+        ..Insercao::default()
+    })));
+    let t0 = Instant::now();
+    let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+    assert!(t0.elapsed() < limite_de_tempo(5, 60), "{:?}", t0.elapsed());
+    assert!(
+        x.quantidade() <= TETO_DE_PONTOS_POR_ENTIDADE,
+        "{} primitivas",
+        x.quantidade()
+    );
+    assert!(x.quantidade() >= n * LADOS_MINIMOS_POR_VOLTA / 2);
+    assert!(tem_aviso(&x.avisos, "teto de pontos"), "{:?}", x.avisos);
+}
+
+#[test]
+fn contorno_de_janela_com_bojos_enormes_tem_teto_de_pontos() {
+    let contorno = |n: usize| Entidade2D::nova(Forma2D::Polilinha(roda_de_bojos(n, 1e6)));
+    // Cabe: 100 arcos de 3 600 lados.
+    let (pol, reduzido, cortado) = poligono_do_contorno_limitado(&contorno(100), 0.01, 500_000);
+    assert!(
+        pol.len() >= 300_000 && !reduzido && !cortado,
+        "{}",
+        pol.len()
+    );
+    // Não cabe: perde lados, mas guarda o mínimo por volta.
+    let (pol, reduzido, cortado) = poligono_do_contorno_limitado(&contorno(4_000), 0.01, 500_000);
+    assert!(reduzido && !cortado);
+    assert!(
+        (4_000 * LADOS_MINIMOS_POR_VOLTA / 2..=500_000).contains(&pol.len()),
+        "{}",
+        pol.len()
+    );
+    // Nem o mínimo cabe: o contorno é descartado (a janela vira o retângulo) e diz que cortou.
+    let t0 = Instant::now();
+    let (pol, _, cortado) = poligono_do_contorno_limitado(&contorno(40_000), 0.01, 500_000);
+    assert!(pol.is_empty() && cortado);
+    assert!(t0.elapsed() < limite_de_tempo(5, 60));
+}
+
+#[test]
+fn teto_de_pontos_da_montagem_vale_para_o_desenho_todo() {
+    // 100 hachuras de 500 000 pontos: 50 milhões no total, mas a montagem fica nos 2 milhões.
+    let mut d = Documento2D::novo();
+    for _ in 0..100 {
+        d.modelo
+            .push(Entidade2D::nova(Forma2D::Hachura(hachura_solida_de(
+                &roda_de_bojos(1_000, 1e6),
+            ))));
+    }
+    let t0 = Instant::now();
+    let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+    assert!(
+        t0.elapsed() < limite_de_tempo(10, 120),
+        "{:?}",
+        t0.elapsed()
+    );
+    let pontos = pontos_dos_poligonos(&x);
+    assert!(pontos <= TETO_DE_PONTOS, "{pontos}");
+    assert!(
+        pontos >= TETO_DE_PONTOS - TETO_DE_PONTOS_POR_ENTIDADE,
+        "{pontos}"
+    );
+    assert!(
+        tem_aviso(&x.avisos, "Polígono não desenhado"),
+        "{:?}",
+        x.avisos
+    );
+}
+
+#[test]
+fn arco_perde_lados_mas_guarda_o_minimo_de_qualidade() {
+    // 10 vértices, cada um quase uma volta: sem teto são 36 000 pontos.
+    let d = doc_com(Entidade2D::nova(Forma2D::Hachura(hachura_solida_de(
+        &roda_de_bojos(10, 1e6),
+    ))));
+    let com_teto = |pontos: usize| {
+        let o = OpcoesExibicao {
+            teto_de_pontos_por_entidade: pontos,
+            ..OpcoesExibicao::default()
+        };
+        Exibicao::montar(&d, &o)
+    };
+    let x = com_teto(400);
+    let pontos = pontos_dos_poligonos(&x);
+    assert!(
+        (10 * LADOS_MINIMOS_POR_VOLTA..=400).contains(&pontos),
+        "{pontos}"
+    );
+    assert!(tem_aviso(&x.avisos, "menos lados"), "{:?}", x.avisos);
+    // Nem o mínimo (10 x 16 = 160 pontos) cabe em 100: corta, com aviso, e nunca aborta.
+    let x = com_teto(100);
+    assert!(pontos_dos_poligonos(&x) <= 100);
+    assert!(tem_aviso(&x.avisos, "cortado"), "{:?}", x.avisos);
+}
+
+// Texto: as letras são triangularizadas uma a uma (antes, todas juntas: um texto de 29 letras dava
+// 209 mil triângulos) e o `Desenho` tem teto de segmentos e triângulos.
+#[test]
+fn texto_normal_nao_multiplica_triangulos_pelo_numero_de_letras() {
+    let d = doc_com(Entidade2D::nova(Forma2D::Texto(Texto {
+        valor: "Porta de correr 2100 x 900 mm".into(),
+        altura: 2.5,
+        ..Texto::default()
+    })));
+    let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+    let desenho = Desenho::montar(&x, 0.01);
+    assert!(
+        (100..60_000).contains(&desenho.triangulos.len()),
+        "{} triângulos",
+        desenho.triangulos.len()
+    );
+}
+
+// Sonda s18: 50 mil linhas de MTEXT davam 20 milhões de triângulos (2,8 GB).
+#[test]
+fn texto_enorme_tem_teto_de_segmentos_e_triangulos() {
+    let d = doc_com(Entidade2D::nova(Forma2D::TextoMultilinha(
+        TextoMultilinha {
+            valor: "ab\\P".repeat(2_000),
+            altura: 2.5,
+            ..TextoMultilinha::default()
+        },
+    )));
+    let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+    // Teto pequeno para o teste ser rápido em debug; o teto real (1 milhão) tem o teste de memória.
+    let teto = 20_000;
+    let t0 = Instant::now();
+    let desenho = Desenho::montar_com_teto(&x, 0.01, teto);
+    assert!(
+        t0.elapsed() < limite_de_tempo(10, 120),
+        "{:?}",
+        t0.elapsed()
+    );
+    let saida = desenho.segmentos.len() + desenho.triangulos.len();
+    assert!(saida <= teto, "{saida}");
+    assert!(saida >= teto - 5_000, "chegou perto do teto: {saida}");
+    assert!(
+        tem_aviso(&desenho.avisos, "Desenho cortado"),
+        "{:?}",
+        desenho.avisos
+    );
+}
+
+#[test]
+fn texto_de_muitas_letras_tem_teto_de_pontos_por_trecho() {
+    let d = doc_com(Entidade2D::nova(Forma2D::Texto(Texto {
+        valor: "W".repeat(5_000),
+        altura: 2.5,
+        ..Texto::default()
+    })));
+    let x = Exibicao::montar(&d, &OpcoesExibicao::default());
+    let pontos: usize = cad2d::exibicao::contornos_do_texto(
+        match &x.primitivas[0].forma {
+            FormaPrimitiva::Texto(t) => t,
+            _ => panic!("não é texto"),
+        },
+        0.01,
+    )
+    .iter()
+    .map(Vec::len)
+    .sum();
+    // O teto é conferido depois de cada letra: passa dele, no máximo, a letra que o estourou.
+    assert!(
+        (TETO_DE_PONTOS_DE_TEXTO..TETO_DE_PONTOS_DE_TEXTO + 1_000).contains(&pontos),
+        "{pontos}"
+    );
+    let desenho = Desenho::montar(&x, 0.01);
+    assert!(
+        tem_aviso(&desenho.avisos, "Texto longo demais"),
+        "{:?}",
+        desenho.avisos
+    );
+}
+
+// Um MTEXT grande num bloco inserido muitas vezes: cada cópia seria lida e guardada de novo (o
+// tempo e a memória cresciam com texto x inserções). Só os 10 000 primeiros caracteres de um
+// trecho são desenhados (os outros nunca foram) e a montagem tem teto de caracteres lidos.
+#[test]
+fn texto_grande_inserido_muitas_vezes_tem_teto_de_caracteres() {
+    let mut d = Documento2D::novo();
+    let mut b = Bloco::novo("T");
+    b.entidades.push(Entidade2D::nova(Forma2D::TextoMultilinha(
+        TextoMultilinha {
+            valor: "W".repeat(50_000),
+            altura: 2.5,
+            ..TextoMultilinha::default()
+        },
+    )));
+    d.blocos.push(b);
+    for _ in 0..30 {
+        d.modelo.push(Entidade2D::nova(Forma2D::Insercao(Insercao {
+            nome_bloco: "T".into(),
+            ..Insercao::default()
+        })));
+    }
+    let o = OpcoesExibicao {
+        teto_de_caracteres: 100_000,
+        ..OpcoesExibicao::default()
+    };
+    let t0 = Instant::now();
+    let x = Exibicao::montar(&d, &o);
+    assert!(
+        t0.elapsed() < limite_de_tempo(30, 120),
+        "{:?}",
+        t0.elapsed()
+    );
+    // Duas leituras de 50 000 cabem em 100 000; a terceira não. Cada uma desenha 10 000.
+    let caracteres: Vec<usize> = x
+        .primitivas
+        .iter()
+        .map(|p| match &p.forma {
+            FormaPrimitiva::Texto(t) => t.texto.chars().count(),
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(caracteres, vec![10_000, 10_000]);
+    assert!(tem_aviso(&x.avisos, "10000 caracteres"), "{:?}", x.avisos);
+    assert!(
+        tem_aviso(&x.avisos, "Texto não desenhado"),
+        "{:?}",
+        x.avisos
+    );
+}

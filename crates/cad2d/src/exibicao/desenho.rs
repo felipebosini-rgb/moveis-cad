@@ -24,8 +24,14 @@ use crate::fonte::{Fonte, ModoDeMedida};
 /// Máximo de operações (aresta x faixa) por polígono na triangulação; acima disso o polígono é
 /// descartado com aviso (entrada ruim, para não travar).
 const TETO_DE_TRABALHO: usize = 100_000_000;
-/// Máximo de triângulos e segmentos de um desenho.
-const TETO_DE_SAIDA: usize = 20_000_000;
+/// Máximo de triângulos e segmentos de um desenho: no teto o [`Desenho`] ocupa pouco mais de
+/// 140 MB (um triângulo tem 144 bytes). Passando disso o desenho para, com aviso.
+pub const TETO_DE_SAIDA: usize = 1_000_000;
+/// Máximo de pontos de contorno de letras de um trecho de texto (3,2 MB): as letras que faltam
+/// não são desenhadas, com aviso.
+pub const TETO_DE_PONTOS_DE_TEXTO: usize = 200_000;
+/// Máximo de letras de um trecho de texto.
+const MAXIMO_DE_LETRAS: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentoDesenhado {
@@ -53,23 +59,42 @@ pub struct Desenho {
     pub segmentos: Vec<SegmentoDesenhado>,
     pub triangulos: Vec<TrianguloDesenhado>,
     pub avisos: Vec<String>,
+    /// Teto de segmentos e triângulos desta montagem.
+    teto: usize,
 }
 
 impl Desenho {
     /// Liga as primitivas. `tolerancia` é a flecha máxima das curvas, na unidade do desenho.
     pub fn montar(x: &Exibicao, tolerancia: f64) -> Desenho {
+        Self::montar_com_teto(x, tolerancia, TETO_DE_SAIDA)
+    }
+
+    /// [`Desenho::montar`] com outro teto de segmentos e triângulos (o padrão é
+    /// [`TETO_DE_SAIDA`]): passando dele o desenho para, com aviso.
+    pub fn montar_com_teto(x: &Exibicao, tolerancia: f64, teto: usize) -> Desenho {
         let mut d = Desenho {
             avisos: x.avisos.clone(),
+            teto,
             ..Desenho::default()
         };
         for p in &x.primitivas {
-            if d.segmentos.len() + d.triangulos.len() >= TETO_DE_SAIDA {
+            if d.cheio() {
                 d.avisar("Desenho cortado: segmentos e triângulos demais.");
                 break;
             }
             d.primitiva(p, tolerancia);
         }
         d
+    }
+
+    /// Chegou ao teto de segmentos e triângulos?
+    fn cheio(&self) -> bool {
+        self.segmentos.len() + self.triangulos.len() >= self.teto
+    }
+
+    fn restante(&self) -> usize {
+        self.teto
+            .saturating_sub(self.segmentos.len() + self.triangulos.len())
     }
 
     fn avisar(&mut self, t: &str) {
@@ -95,8 +120,8 @@ impl Desenho {
     }
 
     fn triangulos_de(&mut self, p: &Primitiva, aneis: &[&[Ponto2D]]) {
-        match triangular(aneis) {
-            Some(ts) => {
+        match triangular(aneis, self.restante()) {
+            Ok(ts) => {
                 for pontos in ts {
                     if !pontos.iter().all(|q| ponto_finito(*q)) {
                         continue;
@@ -110,7 +135,12 @@ impl Desenho {
                     });
                 }
             }
-            None => self.avisar("Polígono complexo demais para preencher: não desenhado."),
+            Err(Falha::Complexo) => {
+                self.avisar("Polígono complexo demais para preencher: não desenhado.");
+            }
+            Err(Falha::Teto) => {
+                self.avisar("Desenho cortado: segmentos e triângulos demais.");
+            }
         }
     }
 
@@ -131,7 +161,12 @@ impl Desenho {
                     let v = v - 360.0 * (v / 360.0).floor();
                     if v == 0.0 { 360.0 } else { v }
                 };
-                let n = lados_do_arco(*raio, varre.to_radians(), tol);
+                let mut n = lados_do_arco(*raio, varre.to_radians(), tol);
+                if n > self.restante() {
+                    // Último arco que cabe: com os lados que sobram.
+                    n = self.restante().max(1);
+                    self.avisar("Desenho cortado: segmentos e triângulos demais.");
+                }
                 let ponto = |k: usize| {
                     let a = (angulo_inicio + varre * k as f64 / n as f64).to_radians();
                     Ponto2D::novo(centro.x + raio * a.cos(), centro.y + raio * a.sin())
@@ -151,9 +186,19 @@ impl Desenho {
                 self.triangulos_de(p, &aneis);
             }
             FormaPrimitiva::Texto(t) => {
-                let aneis = contornos_do_texto(t, tol);
-                let refs: Vec<&[Ponto2D]> = aneis.iter().map(Vec::as_slice).collect();
-                self.triangulos_de(p, &refs);
+                // Uma triangulação por letra: as letras quase nunca se sobrepõem, e juntar todas
+                // numa só multiplica os triângulos pelo número de letras.
+                let (letras, cortado) = contornos_por_letra(t, tol);
+                if cortado {
+                    self.avisar("Texto longo demais: as letras além do teto não foram desenhadas.");
+                }
+                for letra in letras {
+                    if self.cheio() {
+                        break;
+                    }
+                    let refs: Vec<&[Ponto2D]> = letra.iter().map(Vec::as_slice).collect();
+                    self.triangulos_de(p, &refs);
+                }
             }
         }
     }
@@ -180,16 +225,28 @@ fn separar_aneis<'a>(pontos: &'a [Ponto2D], inicio: &[usize]) -> Vec<&'a [Ponto2
 /// Os contornos fechados das letras do trecho, nas coordenadas do desenho. A letra é esticada na
 /// largura do trecho (a tinta vai de `base` até `base + largura`) e tem a altura do trecho;
 /// `tolerancia` define em quantas retas cada curva da letra é partida (a flecha máxima da
-/// curva).
+/// curva). No máximo 10 000 letras e [`TETO_DE_PONTOS_DE_TEXTO`] pontos por trecho.
 pub fn contornos_do_texto(t: &TextoDesenhado, tolerancia: f64) -> Vec<Vec<Ponto2D>> {
-    let mut saida: Vec<Vec<Ponto2D>> = Vec::new();
+    contornos_por_letra(t, tolerancia)
+        .0
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Como [`contornos_do_texto`], mas separado por letra (cada letra tem os anéis dela), e dizendo
+/// se o trecho foi cortado por passar do teto de letras ou de pontos.
+fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Ponto2D>>>, bool) {
+    let mut saida: Vec<Vec<Vec<Ponto2D>>> = Vec::new();
+    let mut cortado = false;
     let fonte = Fonte::padrao();
     let modo = ModoDeMedida::default();
     if !(t.altura.is_finite() && t.largura.is_finite() && t.altura > 0.0) || t.texto.is_empty() {
-        return saida;
+        return (saida, cortado);
     }
     // Medidas naturais (altura 1): a origem da primeira letra, o avanço de cada uma e a tinta.
-    let letras: Vec<char> = t.texto.chars().take(10_000).collect();
+    let letras: Vec<char> = t.texto.chars().take(MAXIMO_DE_LETRAS).collect();
+    cortado |= t.texto.chars().nth(MAXIMO_DE_LETRAS).is_some();
     let medidas: Vec<_> = letras
         .iter()
         .map(|&c| fonte.medidas_no_modo(c, modo))
@@ -205,7 +262,7 @@ pub fn contornos_do_texto(t: &TextoDesenhado, tolerancia: f64) -> Vec<Vec<Ponto2
         pena += m.avanco;
     }
     if !inicio_da_tinta.is_finite() {
-        return saida;
+        return (saida, cortado);
     }
     let tinta = fim_da_tinta - inicio_da_tinta;
     let sx = if tinta > 0.0 {
@@ -222,11 +279,13 @@ pub fn contornos_do_texto(t: &TextoDesenhado, tolerancia: f64) -> Vec<Vec<Ponto2
         6
     };
     let mut pena = 0.0;
+    let mut pontos = 0usize;
     for (c, m) in letras.iter().zip(&medidas) {
         let largura_da_pena = m.avanco;
         if let Some(ct) = fonte.contorno(*c) {
             // Posição da origem da letra em x (altura 1), a partir do começo da tinta.
             let dx = pena - inicio_da_tinta;
+            let mut aneis_da_letra: Vec<Vec<Ponto2D>> = Vec::new();
             for pol in ct.poligonos(passos, 1.0, 0.0, 0.0) {
                 let anel: Vec<Ponto2D> = pol
                     .iter()
@@ -237,18 +296,36 @@ pub fn contornos_do_texto(t: &TextoDesenhado, tolerancia: f64) -> Vec<Vec<Ponto2
                     })
                     .collect();
                 if anel.len() >= 3 {
-                    saida.push(anel);
+                    pontos += anel.len();
+                    aneis_da_letra.push(anel);
                 }
+            }
+            if !aneis_da_letra.is_empty() {
+                saida.push(aneis_da_letra);
+            }
+            if pontos > TETO_DE_PONTOS_DE_TEXTO {
+                // A letra que passou do teto fica; as seguintes não.
+                return (saida, true);
             }
         }
         pena += largura_da_pena;
     }
-    saida
+    (saida, cortado)
+}
+
+/// Por que a triangulação não saiu.
+#[derive(Debug, PartialEq, Eq)]
+enum Falha {
+    /// Não finito, ou trabalho demais.
+    Complexo,
+    /// Mais de `maximo` triângulos.
+    Teto,
 }
 
 /// Triangula os anéis pela regra par-ímpar (o ponto dentro de um número ímpar deles é pintado),
-/// por trapézios entre as alturas dos vértices. `None` se o trabalho passa do teto.
-pub fn triangular(aneis: &[&[Ponto2D]]) -> Option<Vec<[Ponto2D; 3]>> {
+/// por trapézios entre as alturas dos vértices. Erro se o trabalho passa do teto de trabalho
+/// ([`Falha::Complexo`]) ou se saem mais de `maximo` triângulos ([`Falha::Teto`]).
+fn triangular(aneis: &[&[Ponto2D]], maximo: usize) -> Result<Vec<[Ponto2D; 3]>, Falha> {
     struct Aresta {
         x0: f64,
         y0: f64,
@@ -266,7 +343,7 @@ pub fn triangular(aneis: &[&[Ponto2D]]) -> Option<Vec<[Ponto2D; 3]>> {
         for i in 0..n {
             let (a, b) = (anel[i], anel[(i + 1) % n]);
             if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
-                return None;
+                return Err(Falha::Complexo);
             }
             if a.y == b.y {
                 continue;
@@ -283,7 +360,7 @@ pub fn triangular(aneis: &[&[Ponto2D]]) -> Option<Vec<[Ponto2D; 3]>> {
         }
     }
     if arestas.is_empty() {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
     ys.sort_by(f64::total_cmp);
     ys.dedup();
@@ -302,7 +379,7 @@ pub fn triangular(aneis: &[&[Ponto2D]]) -> Option<Vec<[Ponto2D; 3]>> {
         ativas.retain(|&i| arestas[i].y1 >= y1);
         trabalho += ativas.len() + 1;
         if trabalho > TETO_DE_TRABALHO {
-            return None;
+            return Err(Falha::Complexo);
         }
         if ativas.len() < 2 {
             continue;
@@ -322,12 +399,12 @@ pub fn triangular(aneis: &[&[Ponto2D]]) -> Option<Vec<[Ponto2D; 3]>> {
             let (c, f) = (Ponto2D::novo(d.2, y1), Ponto2D::novo(e.2, y1));
             saida.push([a, b, c]);
             saida.push([a, c, f]);
-            if saida.len() > TETO_DE_SAIDA {
-                return None;
+            if saida.len() > maximo {
+                return Err(Falha::Teto);
             }
         }
     }
-    Some(saida)
+    Ok(saida)
 }
 
 #[cfg(test)]
@@ -356,7 +433,7 @@ mod testes {
     #[test]
     fn quadrado_vira_dois_triangulos() {
         let q = quadrado(0.0, 0.0, 10.0, 10.0);
-        let ts = triangular(&[&q]).unwrap_or_default();
+        let ts = triangular(&[&q], TETO_DE_SAIDA).unwrap_or_default();
         assert_eq!(ts.len(), 2);
         assert!((area(&ts) - 100.0).abs() < 1e-9);
     }
@@ -364,7 +441,7 @@ mod testes {
     #[test]
     fn furo_nao_e_pintado() {
         let (fora, furo) = (quadrado(0.0, 0.0, 10.0, 10.0), quadrado(2.0, 2.0, 5.0, 5.0));
-        let ts = triangular(&[&fora, &furo]).unwrap_or_default();
+        let ts = triangular(&[&fora, &furo], TETO_DE_SAIDA).unwrap_or_default();
         assert!((area(&ts) - (100.0 - 9.0)).abs() < 1e-9, "{}", area(&ts));
     }
 
@@ -372,7 +449,14 @@ mod testes {
     fn nao_finito_nao_triangula() {
         let mut q = quadrado(0.0, 0.0, 10.0, 10.0);
         q[2].x = f64::NAN;
-        assert!(triangular(&[&q]).is_none());
+        assert_eq!(triangular(&[&q], TETO_DE_SAIDA), Err(Falha::Complexo));
+    }
+
+    #[test]
+    fn triangulos_alem_do_maximo_dao_falha_de_teto() {
+        let q = quadrado(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(triangular(&[&q], 1), Err(Falha::Teto));
+        assert_eq!(triangular(&[&q], 2).map(|t| t.len()), Ok(2));
     }
 
     #[test]

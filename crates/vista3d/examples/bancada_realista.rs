@@ -32,9 +32,11 @@
 //! ```
 //!
 //! O tempo é de relógio de parede e **inclui a espera real da GPU** (`device.poll` até o fim do
-//! trabalho). Os números impressos são: o primeiro quadro (compila os shaders e calcula o céu na
-//! CPU), um quadro com o céu mudado (a hora muda e o IBL é refeito) e depois a média, o mínimo e o
-//! máximo de N quadros com a cena parada. Roda em qualquer sistema que o wgpu suporte (Vulkan,
+//! trabalho). Cada qualidade começa com um `Renderizador` novo. Os números impressos são: o primeiro
+//! quadro **frio** (compila os shaders, gera as texturas e calcula o céu na CPU), um quadro com o
+//! céu mudado (a hora muda e o IBL é refeito) e depois a média, o mínimo e o máximo de N quadros
+//! com a cena parada. A meta de tempo só vale como atendida se o primeiro quadro frio e a média
+//! ficam abaixo de 2 s. Roda em qualquer sistema que o wgpu suporte (Vulkan,
 //! DX12, Metal).
 //!
 //! # O dispositivo é o do app
@@ -381,8 +383,11 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             args.altura,
             args.ceu
         );
-        r.definir_cena(cena.clone(), camera.alvo);
         for (nome, qualidade) in qualidades.clone() {
+            // Um `Renderizador` novo para cada qualidade: o primeiro quadro é sempre **frio**
+            // (pipelines, céu e texturas feitos agora), como o primeiro clique em "imagem final".
+            r = Renderizador::novo(&d.device, &d.queue);
+            r.definir_cena(cena.clone(), camera.alvo);
             let mut opcoes: OpcoesRealista = (cenario.opcoes)(args.hora, qualidade);
             opcoes.ceu = ceu.clone();
             if let Some(ev) = args.ev {
@@ -415,7 +420,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             let primeiro = desenhar(&opcoes);
             linha!(
                 saida,
-                "primeiro quadro (shaders + céu na CPU): {primeiro:8.1} ms"
+                "primeiro quadro, frio (shaders + texturas + céu): {primeiro:8.1} ms"
             );
             let mut outra = opcoes.clone();
             if let OrigemDoSol::Geografica(l) = &mut outra.sol.origem {
@@ -587,28 +592,28 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         );
     }
     for f in resultados.iter().filter(|x| x.nome == "imagem final") {
-        let tempo = if f.media_ms < META_TEMPO_MS {
-            "ATENDIDA"
-        } else {
-            "NÃO atendida"
-        };
-        let memoria = if f.memoria_mib < META_MEMORIA_MIB {
-            "ATENDIDA"
-        } else {
-            "NÃO atendida"
-        };
+        let situacao = |ok: bool| if ok { "ATENDIDA" } else { "NÃO atendida" };
+        // O tempo só é atendido se o primeiro quadro frio **e** a média dos parados ficam abaixo.
+        let frio = f.primeiro_ms < META_TEMPO_MS;
+        let parado = f.media_ms < META_TEMPO_MS;
         linha!(
             saida,
-            "Cena {}: meta de tempo (imagem final < {:.0} s, média dos quadros parados): {tempo} | meta de memória (< {:.0} MiB): {memoria}",
+            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | meta de memória (< {:.0} MiB): {}",
             f.cenario,
             META_TEMPO_MS / 1000.0,
-            META_MEMORIA_MIB
+            situacao(frio && parado),
+            f.primeiro_ms,
+            situacao(frio),
+            f.media_ms,
+            situacao(parado),
+            META_MEMORIA_MIB,
+            situacao(f.memoria_mib < META_MEMORIA_MIB)
         );
     }
     if resultados.iter().any(|x| x.nome == "imagem final") {
         linha!(
             saida,
-            "O primeiro quadro inclui compilar os shaders, gerar as texturas e calcular o céu na CPU; a média é a de uma imagem final com a cena já pronta."
+            "O primeiro quadro é frio (Renderizador novo: compila os shaders, gera as texturas na GPU e calcula o céu na CPU); a média é a de uma imagem final com a cena já pronta."
         );
     }
     linha!(

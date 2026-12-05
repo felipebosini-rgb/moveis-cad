@@ -214,6 +214,7 @@ linha própria por código `V`.
 | QT005 | Abertura recebida por mais de dois cômodos: provável contorno sobreposto |
 | QT006 | Parede de comprimento ou altura zero: ignorada nas áreas |
 | QT007 | Cômodo com mais de 1 mm de contorno sem parede (divisa aberta): "Cômodo X: N,NN m do contorno sem parede (divisa aberta): não entram em parede nem rodapé." (um aviso por cômodo, N,NN com vírgula) |
+| QT008 | Duas aberturas da mesma parede se sobrepõem no plano da parede (área de sobreposição acima de 1e-6 m²): o vão seria descontado duas vezes. Demolir contra construir (troca de esquadria) não conta |
 
 Cada aviso traz o código, o texto em português e os nomes dos objetos (ambiente/cômodo e "Parede N"/código da
 esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.

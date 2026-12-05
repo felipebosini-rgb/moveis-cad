@@ -2,7 +2,7 @@
 //!
 //! [`exportar`] valida o perfil (perfil inválido é [`ErroExportacao::PerfilInvalido`], nunca
 //! saída parcial), calcula os quadros ([`calcular`]) e escreve, em memória, os arquivos que o
-//! perfil liga em `saidas`. Avisos (`QT001`..`QT007`) nunca bloqueiam: vão no `resumo.txt`.
+//! perfil liga em `saidas`. Avisos (`QT001`..`QT008`) nunca bloqueiam: vão no `resumo.txt`.
 //!
 //! # Arquivos
 //!

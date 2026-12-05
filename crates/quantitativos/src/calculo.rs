@@ -72,10 +72,10 @@ impl Unidade {
     }
 }
 
-/// Aviso de cálculo (`QT001`..`QT007`). Nunca bloqueia a exportação.
+/// Aviso de cálculo (`QT001`..`QT008`). Nunca bloqueia a exportação.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AvisoQuantitativo {
-    /// `QT001`..`QT007`.
+    /// `QT001`..`QT008`.
     pub codigo: &'static str,
     /// Texto em português, com os nomes dos objetos (nunca UUID).
     pub texto: String,
@@ -446,6 +446,50 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         por_parede.entry(i.parede_id).or_default().push(k);
         for (c, w) in &i.recebe {
             por_comodo[*c].push((k, *w));
+        }
+    }
+
+    // QT008: aberturas da mesma parede que se sobrepõem no plano da parede (o vão seria
+    // descontado em dobro). Demolir contra construir é a troca de esquadria: não conta.
+    for ks in por_parede.values() {
+        for (n, &k) in ks.iter().enumerate() {
+            for &l in &ks[n + 1..] {
+                let (a, b) = (&aberturas[k], &aberturas[l]);
+                let troca = matches!(
+                    (a.abertura.fase, b.abertura.fase),
+                    (Fase::Demolir, Fase::Construir) | (Fase::Construir, Fase::Demolir)
+                );
+                if troca {
+                    continue;
+                }
+                let (comp, alt) = (a.comprimento_parede, a.parede.altura);
+                let (Some(ra), Some(rb)) = (
+                    retangulo_do_vao(comp, alt, a.abertura),
+                    retangulo_do_vao(comp, alt, b.abertura),
+                ) else {
+                    continue;
+                };
+                let area = (ra.1.min(rb.1) - ra.0.max(rb.0)).max(0.0)
+                    * (ra.3.min(rb.3) - ra.2.max(rb.2)).max(0.0);
+                if area > AREA_MINIMA_DE_VAO_MM2 {
+                    let (primeira, segunda) =
+                        if descricao_da_abertura(a) <= descricao_da_abertura(b) {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        };
+                    avisos.push(AvisoQuantitativo {
+                        codigo: "QT008",
+                        texto: format!(
+                            "Aberturas {} e {} se sobrepõem em {} m² no plano da parede: o vão \
+                             é descontado duas vezes.",
+                            descricao_da_abertura(primeira),
+                            descricao_da_abertura(segunda),
+                            format!("{:.2}", area / MM2_POR_M2).replace('.', ",")
+                        ),
+                    });
+                }
+            }
         }
     }
 
@@ -2567,6 +2611,39 @@ mod testes {
         let ac = &q.acabamentos[0];
         assert_aprox(ac.vaos_descontados_m2, 1.68 + 1.2 + 1.0 + 0.3);
         assert_eq!(codigos(&q), vec!["QT004", "QT004"]);
+    }
+
+    #[test]
+    fn qt008_aberturas_sobrepostas_na_mesma_parede() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let norte = s.paredes[2];
+        let janela = |pos: f64, fase: Fase| {
+            abertura(
+                norte,
+                TipoAbertura::Janela,
+                pos,
+                1000.0,
+                1200.0,
+                1000.0,
+                fase,
+            )
+        };
+        // Janela duplicada: 1,0 x 1,2 = 1,20 m² de sobreposição.
+        s.inserir(janela(2000.0, Fase::Existente));
+        s.inserir(janela(2000.0, Fase::Existente));
+        // Só encosta (sem área) e troca de esquadria (demolir x construir): sem aviso.
+        s.inserir(janela(3000.0, Fase::Existente));
+        s.inserir(janela(4000.0, Fase::Demolir));
+        s.inserir(janela(4000.0, Fase::Construir));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let qt008: Vec<&AvisoQuantitativo> =
+            q.avisos.iter().filter(|a| a.codigo == "QT008").collect();
+        assert_eq!(qt008.len(), 1, "{:?}", q.avisos);
+        assert!(
+            qt008[0].texto.contains("1,20 m²") && qt008[0].texto.contains("Parede 4"),
+            "{}",
+            qt008[0].texto
+        );
     }
 
     #[test]

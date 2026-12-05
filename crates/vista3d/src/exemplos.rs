@@ -35,7 +35,9 @@
 use modelo::{Id, Transformacao};
 
 use crate::camera::CameraVista;
-use crate::cena::{Aparencia, CenaVista, EixoLocal, IdAparencia, MalhaMundo, ReferenciaObjeto};
+use crate::cena::{
+    Aparencia, CenaVista, EixoLocal, IdAparencia, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa,
+};
 use crate::matematica::{V3, cruz, normalizar, subtrair};
 use crate::realista::sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};
 use crate::realista::texturas::TexturaCena;
@@ -54,6 +56,26 @@ pub const COR_MEDIA_CARVALHO: [u8; 3] = [185, 145, 101];
 pub const COR_MEDIA_PISO: [u8; 3] = [206, 201, 191];
 pub const COR_MEDIA_GRANITO: [u8; 3] = [37, 38, 43];
 pub const COR_MEDIA_AZULEJO: [u8; 3] = [228, 230, 228];
+
+/// Os grupos da cozinha na ordem do protótipo (`GRUPOS` de `conferir.py`, sem o `vazio`), para o
+/// `-grupos.png` coincidir com o `cozinha-ids.png` dele (cinza = posição + 1, vezes 20).
+pub const GRUPOS_DO_PROTOTIPO: [&str; 12] = [
+    "Parede",
+    "Piso",
+    "Azulejo",
+    "Janela",
+    "Geladeira",
+    "Balcão",
+    "Forno",
+    "Bancada",
+    "Cooktop",
+    "Cuba",
+    "Aéreos",
+    "Painel",
+];
+
+/// Os grupos que são a envoltória do ambiente (tipo `Ambiente` nos passes da IA).
+const GRUPOS_DO_AMBIENTE: [&str; 4] = ["Parede", "Piso", "Azulejo", "Janela"];
 
 /// Os materiais da cozinha, na ordem em que entram na tabela de aparências da cena.
 struct Materiais {
@@ -75,6 +97,22 @@ struct Materiais {
     caixilho: IdAparencia,
     vidro_forno: IdAparencia,
     interior_forno: IdAparencia,
+}
+
+impl Materiais {
+    /// Os materiais que a marcenaria **fabrica** (a categoria `movel` do protótipo, na máscara):
+    /// frente branca, caixa, rodapé, carvalho, granito e plástico preto dos puxadores. O resto
+    /// (inox, vidro, vitrocerâmica, botão, paredes, piso...) é livre.
+    fn fabricados(&self) -> [IdAparencia; 6] {
+        [
+            self.branco,
+            self.caixa,
+            self.rodape,
+            self.carvalho,
+            self.granito,
+            self.preto,
+        ]
+    }
 }
 
 fn rgb_de_hex(h: u32) -> [u8; 3] {
@@ -197,15 +235,31 @@ impl Montador {
         .com_aparencia(material);
         // Cada peça mostra um trecho diferente da textura (as portas não repetem o mesmo nó).
         let (du, dv) = deslocamento_de_textura(mn);
-        self.adicionar(malha.com_deslocamento_de_uv(du, dv));
+        self.adicionar(malha.com_deslocamento_de_uv(du, dv), material);
     }
 
-    fn adicionar(&mut self, malha: MalhaMundo) {
+    fn adicionar(&mut self, malha: MalhaMundo, material: IdAparencia) {
         let nome = format!("{} {}", self.grupo, self.cena.objetos.len() + 1);
-        self.cena.adicionar(
+        let id = self.cena.adicionar(
             ReferenciaObjeto::Decoracao { malha: Id::novo() },
             nome,
             malha,
+        );
+        // Papel nos passes da IA: o grupo, e o tipo pelo grupo (o ambiente) ou pelo material (o que
+        // a marcenaria fabrica é chapa; o resto, eletrodoméstico, cuba, torneira..., é decoração).
+        let tipo = if GRUPOS_DO_AMBIENTE.contains(&self.grupo) {
+            TipoIa::Ambiente
+        } else if self.m.fabricados().contains(&material) {
+            TipoIa::Chapa
+        } else {
+            TipoIa::Decoracao
+        };
+        self.cena.definir_papel(
+            id,
+            PapelIa {
+                grupo: self.grupo.to_string(),
+                tipo,
+            },
         );
     }
 
@@ -247,7 +301,7 @@ impl Montador {
             sopa.push(([a, p1, p0], cor, material));
             sopa.push(([b, q0, q1], cor, material));
         }
-        self.adicionar(MalhaMundo::de_sopa_com_aparencia(sopa));
+        self.adicionar(MalhaMundo::de_sopa_com_aparencia(sopa), material);
     }
 }
 

@@ -49,12 +49,7 @@ impl JanelaImagem {
 }
 
 /// `m` com a janela aplicada, se houver.
-pub fn com_janela(
-    m: &Mat4,
-    janela: Option<&JanelaImagem>,
-    largura: u32,
-    altura: u32,
-) -> Mat4 {
+pub fn com_janela(m: &Mat4, janela: Option<&JanelaImagem>, largura: u32, altura: u32) -> Mat4 {
     match janela {
         Some(j) => j.aplicar(m, largura, altura),
         None => *m,
@@ -94,8 +89,11 @@ mod testes {
             };
             let (lt, at) = (3840, 2160);
             let vp = cam.matriz_visao_projecao(f64::from(lt) / f64::from(at));
-            for (x, y, l, a) in [(0, 0, 3840, 2160), (640, 544, 1984, 1500), (3000, 1700, 840, 460)]
-            {
+            for (x, y, l, a) in [
+                (0, 0, 3840, 2160),
+                (640, 544, 1984, 1500),
+                (3000, 1700, 840, 460),
+            ] {
                 let j = JanelaImagem {
                     x,
                     y,
@@ -103,10 +101,17 @@ mod testes {
                     altura_total: at,
                 };
                 let vp_j = j.aplicar(&vp, l, a);
-                for p in [[2000.0, 3000.0, 900.0], [3500.0, 2500.0, 1500.0], [1000.0, 3300.0, 100.0]] {
+                for p in [
+                    [2000.0, 3000.0, 900.0],
+                    [3500.0, 2500.0, 1500.0],
+                    [1000.0, 3300.0, 100.0],
+                ] {
                     let inteira = pixel(&vp, p, lt, at);
                     let do_bloco = pixel(&vp_j, p, l, a);
-                    assert!((inteira[0] - f64::from(x) - do_bloco[0]).abs() < 1e-6, "{projecao:?}");
+                    assert!(
+                        (inteira[0] - f64::from(x) - do_bloco[0]).abs() < 1e-6,
+                        "{projecao:?}"
+                    );
                     assert!((inteira[1] - f64::from(y) - do_bloco[1]).abs() < 1e-6);
                 }
             }

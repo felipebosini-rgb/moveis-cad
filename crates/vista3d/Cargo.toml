@@ -33,3 +33,8 @@ required-features = ["exemplos"]
 [[test]]
 name = "realista_gpu"
 required-features = ["exemplos"]
+
+# O teste de exportação e passes também usa a cozinha de teste.
+[[test]]
+name = "exportacao_gpu"
+required-features = ["exemplos"]

@@ -197,6 +197,8 @@ pub struct Renderizador {
     alvos: Option<Alvos>,
     /// O modo Realista: criado na primeira vez que ele é usado (os outros modos não pagam nada).
     realista: Option<RenderRealista>,
+    /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
+    ultima_janela: Option<JanelaImagem>,
 }
 
 fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
@@ -476,6 +478,7 @@ impl Renderizador {
             origem: [0.0; 3],
             alvos: None,
             realista: None,
+            ultima_janela: None,
         }
     }
 
@@ -611,6 +614,7 @@ impl Renderizador {
         altura: u32,
         janela: Option<JanelaImagem>,
     ) -> wgpu::Texture {
+        self.ultima_janela = janela;
         self.garantir_alvos(largura, altura);
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
             let mut r = RenderRealista::novo(&self.device, &self.queue);
@@ -992,6 +996,81 @@ impl Renderizador {
         alvos.cor.clone()
     }
 
+    /// Desenha os **passes para a IA** (albedo, id, normal, profundidade e aparência) do último
+    /// quadro Realista desenhado, com a mesma câmera, as mesmas opções e a mesma janela, e devolve a
+    /// região `(x, y, largura, altura)` do alvo. Ver [`crate::exportacao`].
+    pub(crate) fn desenhar_passes_do_ultimo_quadro(
+        &mut self,
+        camera: &CameraVista,
+        opcoes: &OpcoesRealista,
+        regiao: (u32, u32, u32, u32),
+    ) -> Result<crate::realista::render::PassesBrutosDoBloco, String> {
+        let (largura, altura) = self
+            .alvos
+            .as_ref()
+            .map(|a| (a.largura, a.altura))
+            .ok_or("nenhum quadro desenhado")?;
+        let caixa = self
+            .cena
+            .as_ref()
+            .map(|c| c.caixa())
+            .unwrap_or(crate::matematica::Caixa3::VAZIA);
+        let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
+        let destino = self
+            .alvos
+            .as_ref()
+            .map(|a| &a.cor)
+            .ok_or("nenhum quadro desenhado")?;
+        let r = self
+            .realista
+            .as_mut()
+            .ok_or("o modo Realista ainda não foi usado")?;
+        r.desenhar_passes(
+            &ContextoRealista {
+                camera,
+                largura,
+                altura,
+                origem: self.origem,
+                caixa,
+                geometria,
+                destino,
+                opcoes,
+                janela: self.ultima_janela,
+            },
+            regiao,
+        )
+    }
+
+    /// A cena desenhada agora (a última passada a [`definir_cena`](Self::definir_cena)).
+    pub(crate) fn cena_atual(&self) -> Option<Arc<CenaVista>> {
+        self.cena.clone()
+    }
+
+    /// O maior lado de textura 2D do dispositivo (`max_texture_dimension_2d`).
+    pub fn limite_de_textura(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Lê a região `(x, y, largura, altura)` do último quadro de cor (RGBA de 8 bits, sRGB).
+    pub(crate) fn ler_cor_da_regiao(
+        &self,
+        regiao: (u32, u32, u32, u32),
+    ) -> Result<Vec<u8>, String> {
+        let a = self.alvos.as_ref().ok_or("nenhum quadro desenhado")?;
+        let (x, y, l, h) = regiao;
+        if x + l > a.largura || y + h > a.altura {
+            return Err("região fora do quadro".to_string());
+        }
+        crate::leitura::ler_regiao(&self.device, &self.queue, &a.cor, 4, x, y, l, h)
+    }
+
+    /// A memória de GPU dos alvos dos passes para a IA (zero se ainda não foram pedidos).
+    pub fn memoria_dos_passes(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::memoria_dos_passes)
+    }
+
     /// Solta **todos** os recursos do modo Realista (alvos, sombras, céu, pipelines): a memória
     /// volta ao que era antes do primeiro uso, e o modo é recriado (com os shaders recompilados
     /// e o céu refeito) quando for desenhado de novo. Sem chamar isto, desenhar em outro modo já
@@ -1156,7 +1235,7 @@ impl Renderizador {
     }
 
     /// Copia uma região de uma textura para a CPU (bloqueia até terminar). Devolve as linhas
-    /// seguidas, sem o preenchimento de alinhamento.
+    /// seguidas, sem o preenchimento de alinhamento (zeros se a leitura falhar).
     fn ler_regiao(
         &self,
         textura: &wgpu::Texture,
@@ -1166,59 +1245,16 @@ impl Renderizador {
         largura: u32,
         altura: u32,
     ) -> Vec<u8> {
-        let linha = largura * bytes_por_pixel;
-        let alinhada =
-            linha.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("leitura"),
-            size: u64::from(alinhada) * u64::from(altura),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("leitura"),
-            });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: textura,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(alinhada),
-                    rows_per_image: Some(altura),
-                },
-            },
-            wgpu::Extent3d {
-                width: largura,
-                height: altura,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut saida = Vec::with_capacity((linha * altura) as usize);
-        let mapeado = matches!(rx.recv(), Ok(Ok(())));
-        if mapeado && let Ok(vista) = buffer.slice(..).get_mapped_range() {
-            for l in 0..altura as usize {
-                let ini = l * alinhada as usize;
-                saida.extend_from_slice(&vista[ini..ini + linha as usize]);
-            }
-            drop(vista);
-            buffer.unmap();
-        } else {
-            saida.resize((linha * altura) as usize, 0);
-        }
-        saida
+        crate::leitura::ler_regiao(
+            &self.device,
+            &self.queue,
+            textura,
+            bytes_por_pixel,
+            x,
+            y,
+            largura,
+            altura,
+        )
+        .unwrap_or_else(|_| vec![0; (largura * bytes_por_pixel * altura) as usize])
     }
 }

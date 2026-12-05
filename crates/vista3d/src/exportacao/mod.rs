@@ -9,6 +9,7 @@
 //! - [`medidas`] e [`json`]: o JSON de medidas por objeto.
 
 pub mod blocos;
+pub mod imagem;
 pub mod json;
 pub mod medidas;
 pub mod passes;
@@ -18,6 +19,7 @@ pub use blocos::{
     Bloco, LIMITE_MAIOR_LADO, ProporcaoDaImagem, Retangulo, TAMANHOS_PREDEFINIDOS,
     margem_necessaria, planejar_blocos, tamanho_pelo_maior_lado, validar_tamanho,
 };
+pub use imagem::{ArquivoExportado, ImagemExportada, PassesIa, PedidoExportacao};
 pub use passes::{ClasseIa, RegrasDeClasse};
 
 /// Por que uma exportação não pôde ser feita.
@@ -31,6 +33,8 @@ pub enum ErroExportacao {
     Png(String),
     /// A leitura da GPU não terminou (o dispositivo foi perdido, por exemplo).
     Gpu(String),
+    /// O chamador mandou parar (o `progresso` devolveu `false`).
+    Cancelada,
 }
 
 impl std::fmt::Display for ErroExportacao {
@@ -43,6 +47,7 @@ impl std::fmt::Display for ErroExportacao {
             ),
             ErroExportacao::Png(m) => write!(f, "Não foi possível gerar o PNG: {m}"),
             ErroExportacao::Gpu(m) => write!(f, "Falha ao ler a imagem da placa de vídeo: {m}"),
+            ErroExportacao::Cancelada => write!(f, "Exportação cancelada."),
         }
     }
 }

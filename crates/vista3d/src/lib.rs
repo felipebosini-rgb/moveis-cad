@@ -25,6 +25,7 @@ pub mod cena;
 pub mod exemplos;
 pub mod exportacao;
 pub mod gpu;
+mod leitura;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;

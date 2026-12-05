@@ -10,19 +10,31 @@
 //! | Luz | Intensidade |
 //! |---|---|
 //! | pontual | `I = Φ / 4π` (isotrópica) |
-//! | spot | `I = Φ / (2π (1 − cos α))`, `α` = meio-ângulo da abertura: o fluxo é o que cai **dentro do cone** |
+//! | spot | `I = Φ / (2π (1 − cos β))`, `β` = meio-ângulo da abertura (a de **meia intensidade**, como nos catálogos): o fluxo é o nominal, com ou sem suavidade (ver abaixo) |
 //! | fita | luz em linha com emissão de Lambert em torno de um eixo: `J0 = Φ_m / π` cd por metro de fita, `I(ω) = J0 · dl · cosθ_e` |
 //!
-//! A **fita** é integrada na GPU por amostras ao longo do segmento (centros de trechos iguais),
-//! em número crescente com o comprimento e decrescente com a distância (trechos de no máximo 35 %
-//! da distância ao segmento, de 2 a 32 amostras): perto dela o erro da soma discreta fica abaixo de
-//! 2 %, e o brilho não vira "bolinhas". Aproximação por pontos, sem solução analítica.
+//! A **fita** é tratada como uma linha de comprimento `L` com emissão de Lambert: o termo difuso é
+//! a **integral exata** da iluminância ao longo do segmento (forma fechada, com os trechos
+//! cortados onde o cosseno de emissão ou o de recepção muda de sinal), sem amostras e portanto sem
+//! "bolinhas" a qualquer distância; o termo especular usa o ponto da fita mais perto do raio
+//! refletido (ponto representativo, Karis 2013), com o lobo alargado pelo comprimento visto.
+//!
+//! # O cone do spot
+//!
+//! `abertura_graus` é o **ângulo total de meia intensidade** (50 % da intensidade do eixo), como nos
+//! catálogos e arquivos IES ("beam angle"). A `suavidade` abre uma transição suave (smoothstep no
+//! cosseno) em volta desse ângulo: o cosseno do ângulo de **meia intensidade** fica **no meio** da
+//! transição, de `cos β − h` (corte, intensidade 0) a `cos β + h` (miolo, intensidade 1), com
+//! `h = suavidade · min(1 − cos β, cos β)`. Como o smoothstep tem média 1/2 nessa faixa, o fluxo
+//! do cone é exatamente `I · 2π (1 − cos β)` para **qualquer** suavidade: o fluxo nominal se
+//! conserva (teste numérico em [`Luz::perfil_do_spot`]). Com `suavidade = 0` é um cone de borda
+//! dura em `β`.
 //!
 //! # Alcance e vazamento
 //!
-//! Cada luz vale até o **alcance** em que a iluminância cai a [`LIMIAR_LUX`] (0,5 lux),
-//! com uma suavização nos últimos 20 % (a luz some sem borda). Mais longe que isso a luz não conta
-//! (com a exposição de um interior à noite, 0,5 lux já é bem abaixo do que se enxerga).
+//! Cada luz vale até o **alcance** em que a iluminância cai ao limiar do quadro
+//! ([`limiar_para_ev`]: 0,5 lux no mínimo, e mais alto com a exposição de dia, onde uma iluminância
+//! menor nem aparece), com uma suavização nos últimos 20 % (a luz some sem borda).
 //!
 //! **Sombras**: só os spots principais têm sombra (até [`QualidadeRealista::sombras_spot`]; os de
 //! maior intensidade em candelas, desempate pela ordem da lista), e só se `sombra` estiver ligada.
@@ -35,11 +47,17 @@
 //! Sem buffers de armazenamento nem compute, a lista de luzes de cada pixel vem de uma **grade de
 //! regiões** de [`LADO_REGIAO_PX`] pixels feita na CPU a cada quadro ([`agrupar`]) e gravada em
 //! texturas: a grade (`R32Uint`: `(deslocamento << 8) | quantidade`) e a lista de índices
-//! (`R16Uint`). Uma região guarda até [`MAX_LUZES_POR_REGIAO`] luzes (as mais intensas); a cena,
-//! até [`MAX_LUZES`].
+//! (`R16Uint`). Uma região guarda até [`MAX_LUZES_POR_REGIAO`] luzes, **as que mais iluminam
+//! aquela região**: para cada região e luz estima-se a iluminância `I / d²_min` (com `d_min` a
+//! distância da luz ao volume que a região enxerga, da câmera até o fundo da cena), descarta-se a
+//! luz que não chega ao limiar (e o spot cujo cone não toca a região) e ordena-se pelo que
+//! sobrou. Assim, num apartamento com centenas de luzes, as luzes perto da câmera entram e as de
+//! outros cômodos saem. Cada espelho planar tem a sua grade, feita com a vista refletida. A cena
+//! guarda até [`MAX_LUZES`] luzes (as mais intensas, se passar).
 
 use crate::matematica::{
-    Mat4, V3, comprimento, dot, normalizar, olhar_para, perspectiva, recortar,
+    Mat4, V3, comprimento, dot, inversa, normalizar, olhar_para, perspectiva, recortar,
+    transformar_ponto,
 };
 
 use super::opcoes::QualidadeRealista;
@@ -81,9 +99,11 @@ pub enum Fluxo {
 pub enum TipoLuz {
     /// Isotrópica, num ponto.
     Pontual,
-    /// Cone: `direcao` (para onde a luz vai), `abertura_graus` (**ângulo total** do cone, como no
-    /// catálogo: 60° = 30° de cada lado do eixo) e `suavidade` (0 = borda dura, 1 = a intensidade
-    /// cai do eixo até a borda; o miolo sem queda é `1 − suavidade` do meio-ângulo).
+    /// Cone: `direcao` (para onde a luz vai), `abertura_graus` (**ângulo total de meia
+    /// intensidade**, como no catálogo: 60° = a intensidade cai a 50 % a 30° do eixo) e
+    /// `suavidade` (0 = borda dura nesse ângulo, 1 = a transição mais larga possível em volta
+    /// dele). O fluxo nominal vale para qualquer suavidade; ver "O cone do spot" no
+    /// [módulo](self).
     Spot {
         direcao: V3,
         abertura_graus: f64,
@@ -182,7 +202,8 @@ impl Luz {
         }
     }
 
-    /// Meio-ângulo do cone do spot, em radianos (π para as outras: toda a esfera).
+    /// Meio-ângulo do cone do spot (`β`, o de **meia intensidade**), em radianos (π para as
+    /// outras: toda a esfera).
     pub fn meio_angulo(&self) -> f64 {
         match self.tipo {
             TipoLuz::Spot { abertura_graus, .. } => {
@@ -193,6 +214,42 @@ impl Luz {
             }
             _ => std::f64::consts::PI,
         }
+    }
+
+    /// Cossenos `(interno, corte)` do perfil do spot: intensidade 1 até `interno` e 0 a partir de
+    /// `corte` (ver "O cone do spot" no [módulo](self)). Valem `cos β ± h`, com
+    /// `h = suavidade · min(1 − cos β, cos β)`; sem suavidade os dois são `cos β`.
+    pub fn cossenos_do_cone(&self) -> (f64, f64) {
+        let TipoLuz::Spot { suavidade, .. } = self.tipo else {
+            return (-1.0, -1.0);
+        };
+        let c = self.meio_angulo().cos();
+        let s = if suavidade.is_finite() {
+            suavidade.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // A borda dura (suavidade 0) tem uma transição mínima de 1e-4 no cosseno, centrada em `β`:
+        // a meia intensidade e o fluxo continuam valendo, e o shader não divide por zero.
+        let h = (s * (1.0 - c).min(c.max(0.0))).max(5.0e-5);
+        ((c + h).min(1.0), (c - h).max(-1.0))
+    }
+
+    /// Meio-ângulo em que o spot corta (intensidade 0), em radianos: o do cone **mais a
+    /// transição**. É o que limita a esfera de influência e o campo de visão do mapa de sombra.
+    pub fn angulo_de_corte(&self) -> f64 {
+        match self.tipo {
+            TipoLuz::Spot { .. } => self.cossenos_do_cone().1.clamp(-1.0, 1.0).acos(),
+            _ => std::f64::consts::PI,
+        }
+    }
+
+    /// Perfil do spot (0 a 1) para o cosseno do ângulo com o eixo: exatamente o que o shader faz
+    /// (smoothstep entre o cosseno de corte e o interno). 1 no miolo, 0 fora, 0,5 em `β`.
+    pub fn perfil_do_spot(&self, cos_angulo: f64) -> f64 {
+        let (interno, corte) = self.cossenos_do_cone();
+        let t = ((cos_angulo - corte) / (interno - corte).max(1.0e-4)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// Intensidade luminosa em candelas: a do eixo no spot e na pontual; na fita, a de **todo** o
@@ -215,7 +272,12 @@ impl Luz {
 
     /// Alcance em mm: onde a iluminância do eixo cai a [`LIMIAR_LUX`].
     pub fn alcance_mm(&self) -> f64 {
-        let metros = (self.intensidade_cd() / LIMIAR_LUX).sqrt();
+        self.alcance_para_mm(LIMIAR_LUX)
+    }
+
+    /// Alcance em mm: onde a iluminância do eixo cai a `limiar_lux` (ver [`limiar_para_ev`]).
+    pub fn alcance_para_mm(&self, limiar_lux: f64) -> f64 {
+        let metros = (self.intensidade_cd() / limiar_lux.max(1e-6)).sqrt();
         (metros * 1000.0).clamp(1.0, ALCANCE_MAXIMO_MM)
     }
 
@@ -296,10 +358,29 @@ pub fn cromaticidade_de_planck(kelvin: f64) -> (f64, f64) {
 pub struct LuzesPreparadas {
     /// A luz de cada posição e o índice dela na lista original.
     pub luzes: Vec<(usize, Luz)>,
+    /// Iluminância (lux) em que cada luz deixa de contar: define o alcance de todas.
+    pub limiar_lux: f64,
 }
 
-/// Valida e ordena as luzes.
+/// Iluminância (lux) abaixo da qual uma luz não aparece no quadro com a exposição `ev`: a
+/// luminância de um branco difuso, `E / π`, vezes o fator de exposição, menor que `2e-4` (metade
+/// de um degrau de 8 bits em luz linear). Nunca abaixo de [`LIMIAR_LUX`] nem acima de 20 lux:
+/// de noite (EV baixo) as luzes alcançam longe, de dia (EV 12 a 15) deixam de contar mais perto.
+pub fn limiar_para_ev(ev: f64) -> f64 {
+    if !ev.is_finite() {
+        return LIMIAR_LUX;
+    }
+    let lux = 2.0e-4 * std::f64::consts::PI * 1.2 * ev.clamp(-10.0, 25.0).exp2();
+    lux.clamp(LIMIAR_LUX, 20.0)
+}
+
+/// Valida e ordena as luzes (com o limiar padrão, [`LIMIAR_LUX`]).
 pub fn preparar(luzes: &[Luz]) -> LuzesPreparadas {
+    preparar_com_limiar(luzes, LIMIAR_LUX)
+}
+
+/// Como [`preparar`], com o limiar de iluminância do quadro (ver [`limiar_para_ev`]).
+pub fn preparar_com_limiar(luzes: &[Luz], limiar_lux: f64) -> LuzesPreparadas {
     let mut v: Vec<(usize, Luz)> = luzes
         .iter()
         .cloned()
@@ -312,7 +393,14 @@ pub fn preparar(luzes: &[Luz]) -> LuzesPreparadas {
             .then(a.0.cmp(&b.0))
     });
     v.truncate(MAX_LUZES);
-    LuzesPreparadas { luzes: v }
+    LuzesPreparadas {
+        luzes: v,
+        limiar_lux: if limiar_lux.is_finite() {
+            limiar_lux.max(1e-6)
+        } else {
+            LIMIAR_LUX
+        },
+    }
 }
 
 /// Uma luz com sombra: o índice dela em [`LuzesPreparadas::luzes`] e a matriz (mundo relativo →
@@ -352,11 +440,11 @@ impl LuzesPreparadas {
             } else {
                 [0.0, 0.0, 1.0]
             };
-            let meio = l.meio_angulo();
-            // Um pouco além da borda do cone, para o filtro PCF não cortar a sombra na borda.
-            let fov = (2.0 * meio * 1.06).min(170f64.to_radians());
+            // Um pouco além do corte do cone (fim da transição), para o filtro PCF não cortar a
+            // sombra na borda.
+            let fov = (2.0 * l.angulo_de_corte() * 1.06).min(170f64.to_radians());
             let visao = olhar_para(pos, alvo, cima);
-            let proj = perspectiva(fov, 1.0, 5.0, l.alcance_mm().max(10.0));
+            let proj = perspectiva(fov, 1.0, 5.0, l.alcance_para_mm(self.limiar_lux).max(10.0));
             r.push(SombraSpot {
                 indice: i,
                 matriz: crate::matematica::multiplicar(&proj, &visao),
@@ -373,7 +461,7 @@ impl LuzesPreparadas {
     /// |---|---|
     /// | 0 | posição (xyz) e tipo (0 pontual, 1 spot, 2 fita) |
     /// | 1 | cor × intensidade (rgb; fita: cd por metro de fita) e alcance em mm |
-    /// | 2 | spot: direção e cosseno do meio-ângulo; fita: eixo de emissão e comprimento (mm) |
+    /// | 2 | spot: direção e cosseno de **corte** do cone; fita: eixo de emissão e comprimento (mm) |
     /// | 3 | spot: cosseno interno, camada da sombra (−1 = sem) e escala do texel; fita: direção do segmento |
     pub fn texels(&self, origem: V3, sombras: &[SombraSpot]) -> Vec<f32> {
         let linhas = self.luzes.len().div_ceil(LUZES_POR_LINHA).max(1);
@@ -389,7 +477,7 @@ impl LuzesPreparadas {
                 ]
             };
             let cor = l.cor();
-            let alcance = l.alcance_mm() as f32;
+            let alcance = l.alcance_para_mm(self.limiar_lux) as f32;
             let p = rel(l.posicao);
             let (tipo, intensidade) = match l.tipo {
                 TipoLuz::Pontual => (0.0, l.intensidade_cd()),
@@ -409,12 +497,11 @@ impl LuzesPreparadas {
             ];
             let (t2, t3) = match l.tipo {
                 TipoLuz::Pontual => ([0.0; 4], [0.0, -1.0, 0.0, 0.0]),
-                TipoLuz::Spot {
-                    direcao, suavidade, ..
-                } => {
+                TipoLuz::Spot { direcao, .. } => {
                     let d = normalizar(direcao);
-                    let meio = l.meio_angulo();
-                    let interno = meio * (1.0 - suavidade.clamp(0.0, 1.0));
+                    // Cossenos de corte (intensidade 0) e interno (intensidade 1): a meia
+                    // intensidade fica no meio, em `cos β`.
+                    let (interno, corte) = l.cossenos_do_cone();
                     let camada = sombras
                         .iter()
                         .position(|s| s.indice == k)
@@ -424,8 +511,8 @@ impl LuzesPreparadas {
                         .find(|s| s.indice == k)
                         .map_or(0.0, |s| s.escala_texel as f32);
                     (
-                        [d[0] as f32, d[1] as f32, d[2] as f32, meio.cos() as f32],
-                        [interno.cos() as f32, camada, escala, 0.0],
+                        [d[0] as f32, d[1] as f32, d[2] as f32, corte as f32],
+                        [interno as f32, camada, escala, 0.0],
                     )
                 }
                 TipoLuz::Fita {
@@ -456,10 +543,12 @@ impl LuzesPreparadas {
         v
     }
 
-    /// Esfera que envolve a região de influência de uma luz: centro (mundo) e raio (mm).
+    /// Esfera que envolve a região de influência de uma luz: centro (mundo) e raio (mm). O spot
+    /// usa a menor esfera que envolve o **setor** do cone (da luz até o alcance), não a esfera
+    /// inteira em volta dele.
     fn esfera(&self, k: usize) -> (V3, f64) {
         let l = &self.luzes[k].1;
-        let alcance = l.alcance_mm();
+        let alcance = l.alcance_para_mm(self.limiar_lux);
         match l.tipo {
             TipoLuz::Fita { fim, .. } => {
                 let c = [
@@ -469,9 +558,172 @@ impl LuzesPreparadas {
                 ];
                 (c, l.comprimento_mm() * 0.5 + alcance)
             }
-            _ => (l.posicao, alcance),
+            TipoLuz::Spot { direcao, .. } => {
+                // Setor de raio R e meio-ângulo α < 60°: centro no eixo a R / (2 cos α), raio igual
+                // à distância ao vértice. Acima disso, a esfera de raio R na luz.
+                let alfa = l.angulo_de_corte();
+                if alfa < 60f64.to_radians() {
+                    let c = alcance / (2.0 * alfa.cos());
+                    let d = normalizar(direcao);
+                    (
+                        [
+                            l.posicao[0] + d[0] * c,
+                            l.posicao[1] + d[1] * c,
+                            l.posicao[2] + d[2] * c,
+                        ],
+                        c,
+                    )
+                } else {
+                    (l.posicao, alcance)
+                }
+            }
+            TipoLuz::Pontual => (l.posicao, alcance),
         }
     }
+
+    /// Estimativa da iluminância (lux) que a luz `l` (com a posição relativa à mesma origem de
+    /// `r`) joga na região `r` e, no spot, se o cone toca a região. `None` se o cone não toca (a
+    /// luz não conta nesta região).
+    fn iluminancia_na_regiao(l: &Luz, r: &RaioDaRegiao, limiar_lux: f64) -> Option<f64> {
+        let lux_de = |intensidade: f64, d_mm: f64| intensidade / (d_mm * d_mm * 1.0e-6);
+        match l.tipo {
+            TipoLuz::Pontual => {
+                let (d, _, _) = r.distancia_minima(l.posicao);
+                Some(lux_de(l.intensidade_cd(), d))
+            }
+            TipoLuz::Spot { direcao, .. } => {
+                // O cone pode cruzar o volume da região longe do ponto do raio mais perto da luz
+                // (o piso, atrás da luz): amostra o raio em `AMOSTRAS_CONE + 1` pontos, com o raio
+                // do volume ali somado a meio passo (conservador), e testa cada esfera contra o
+                // cone (Wronski, "Volumetric fog"/culling de luzes). A estimativa é a da
+                // amostra que o cone alcança e que está mais perto da luz.
+                let eixo = normalizar(direcao);
+                let (seno, cosseno) = l.angulo_de_corte().sin_cos();
+                let alcance = l.alcance_para_mm(limiar_lux);
+                let passo = r.comp / AMOSTRAS_CONE as f64;
+                let mut melhor: Option<f64> = None;
+                for i in 0..=AMOSTRAS_CONE {
+                    let t = passo * f64::from(i);
+                    let q = [
+                        r.o[0] + r.d[0] * t,
+                        r.o[1] + r.d[1] * t,
+                        r.o[2] + r.d[2] * t,
+                    ];
+                    let raio = r.raio_em(t) + 0.5 * passo;
+                    let v = subtrair_v(q, l.posicao);
+                    let ao_longo = dot(v, eixo);
+                    let ao_quadrado = dot(v, v);
+                    let lateral = (ao_quadrado - ao_longo * ao_longo).max(0.0).sqrt();
+                    let fora_do_cone = cosseno * lateral - ao_longo * seno > raio
+                        || ao_longo < -raio
+                        || ao_longo > raio + alcance;
+                    if fora_do_cone {
+                        continue;
+                    }
+                    let d = (ao_quadrado.sqrt() - raio).max(DISTANCIA_PISO_MM);
+                    let lux = lux_de(l.intensidade_cd(), d);
+                    melhor = Some(melhor.map_or(lux, |m: f64| m.max(lux)));
+                }
+                melhor
+            }
+            TipoLuz::Fita { fim, .. } => {
+                // Cinco amostras ao longo da fita, cada uma com um quinto do fluxo.
+                let mut total = 0.0;
+                for i in 0..5 {
+                    let t = f64::from(i) / 4.0;
+                    let p = [
+                        l.posicao[0] + (fim[0] - l.posicao[0]) * t,
+                        l.posicao[1] + (fim[1] - l.posicao[1]) * t,
+                        l.posicao[2] + (fim[2] - l.posicao[2]) * t,
+                    ];
+                    let (d, _, _) = r.distancia_minima(p);
+                    total += lux_de(l.intensidade_cd() / 5.0, d);
+                }
+                Some(total)
+            }
+        }
+    }
+}
+
+fn subtrair_v(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// O volume que uma região de pixels enxerga, como um tronco em volta do raio do centro dela:
+/// o raio vai do plano de perto até `comp` mm (o fundo da cena) e o raio do tronco cresce
+/// linearmente de `r0` a `r1` (exato para a perspectiva e para a projeção paralela).
+struct RaioDaRegiao {
+    o: V3,
+    d: V3,
+    comp: f64,
+    /// Comprimento total entre o plano de perto e o de longe (para interpolar o raio).
+    total: f64,
+    r0: f64,
+    r1: f64,
+}
+
+/// Menor distância que a estimativa admite (mm): uma luz dentro do volume da região vale como se
+/// estivesse a 20 mm (o shader limita em 8 mm).
+const DISTANCIA_PISO_MM: f64 = 20.0;
+
+/// Amostras do raio de cada região no teste do cone do spot.
+const AMOSTRAS_CONE: u32 = 16;
+
+impl RaioDaRegiao {
+    /// Raio do volume (mm) a `t` mm do plano de perto.
+    fn raio_em(&self, t: f64) -> f64 {
+        self.r0 + (self.r1 - self.r0) * (t / self.total.max(1e-9))
+    }
+
+    /// Distância mínima da luz em `p` ao volume da região, o ponto do raio mais perto dela e o
+    /// raio do volume ali.
+    fn distancia_minima(&self, p: V3) -> (f64, V3, f64) {
+        let t = dot(subtrair_v(p, self.o), self.d).clamp(0.0, self.comp);
+        let q = [
+            self.o[0] + self.d[0] * t,
+            self.o[1] + self.d[1] * t,
+            self.o[2] + self.d[2] * t,
+        ];
+        let raio = self.raio_em(t);
+        let d = (comprimento(subtrair_v(p, q)) - raio).max(DISTANCIA_PISO_MM);
+        (d, q, raio)
+    }
+}
+
+/// O volume da região `(rx, ry)`: `None` se a matriz não tem inversa ou a vista é degenerada.
+fn raio_da_regiao(
+    inv: &Mat4,
+    (rx, ry): (u32, u32),
+    (largura, altura): (u32, u32),
+    longe_mm: f64,
+) -> Option<RaioDaRegiao> {
+    let (w, h) = (f64::from(largura), f64::from(altura));
+    let lado = f64::from(LADO_REGIAO_PX);
+    let (x0, y0) = (f64::from(rx) * lado, f64::from(ry) * lado);
+    let (x1, y1) = ((x0 + lado).min(w), (y0 + lado).min(h));
+    let ndc =
+        |x: f64, y: f64, z: f64| transformar_ponto(inv, [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, z]);
+    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let (p0, p1) = (ndc(cx, cy, 0.0), ndc(cx, cy, 1.0));
+    let eixo = subtrair_v(p1, p0);
+    let total = comprimento(eixo);
+    if !total.is_finite() || total < 1e-9 || !p0.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut r0: f64 = 0.0;
+    let mut r1: f64 = 0.0;
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        r0 = r0.max(comprimento(subtrair_v(ndc(x, y, 0.0), p0)));
+        r1 = r1.max(comprimento(subtrair_v(ndc(x, y, 1.0), p1)));
+    }
+    Some(RaioDaRegiao {
+        o: p0,
+        d: normalizar(eixo),
+        comp: longe_mm.clamp(1.0, total),
+        total,
+        r0,
+        r1,
+    })
 }
 
 /// A grade de regiões: para cada região, as luzes que podem acendê-la.
@@ -537,19 +789,35 @@ fn regioes_da_esfera(
 
 /// Agrupa as luzes por região da tela. `vp` é a matriz de visão-projeção com o mundo relativo a
 /// `origem` (a que vai para a GPU, **sem** o deslocamento subpixel); a esfera de cada luz usa as
-/// posições relativas a `origem`. As luzes entram em cada região na ordem de intensidade.
+/// posições relativas a `origem`. `longe_mm` é o quanto a cena se estende à frente do plano de
+/// perto (a distância ao fundo da cena): limita o volume que cada região enxerga.
+///
+/// Em cada região entram as luzes que a iluminam acima do limiar, **da que mais ilumina para a que
+/// menos ilumina** (iluminância estimada `I / d²_min`; o spot só conta se o cone toca a região),
+/// até [`MAX_LUZES_POR_REGIAO`]. Empates se desfazem pela ordem das luzes preparadas.
 pub fn agrupar(
     luzes: &LuzesPreparadas,
     origem: V3,
     vp: &Mat4,
     largura: u32,
     altura: u32,
+    longe_mm: f64,
 ) -> Agrupamento {
     let (largura, altura) = (largura.max(1), altura.max(1));
     let regioes_x = largura.div_ceil(LADO_REGIAO_PX);
     let regioes_y = altura.div_ceil(LADO_REGIAO_PX);
-    let mut por_regiao: Vec<Vec<u16>> = vec![Vec::new(); (regioes_x * regioes_y) as usize];
-    let mut cheias = vec![false; por_regiao.len()];
+    let n_regioes = (regioes_x * regioes_y) as usize;
+    let inversa_vp = inversa(vp);
+    // O volume de cada região, calculado uma vez (`None`: sem estimativa; a luz entra sem ordem).
+    let raios: Vec<Option<RaioDaRegiao>> = (0..n_regioes)
+        .map(|i| {
+            let (rx, ry) = (i as u32 % regioes_x, i as u32 / regioes_x);
+            inversa_vp
+                .as_ref()
+                .and_then(|inv| raio_da_regiao(inv, (rx, ry), (largura, altura), longe_mm))
+        })
+        .collect();
+    let mut por_regiao: Vec<Vec<(f64, u16)>> = vec![Vec::new(); n_regioes];
     for k in 0..luzes.luzes.len() {
         let (c, r) = luzes.esfera(k);
         let c = [c[0] - origem[0], c[1] - origem[1], c[2] - origem[2]];
@@ -558,29 +826,46 @@ pub fn agrupar(
         else {
             continue;
         };
+        // As posições da luz relativas à origem (os raios das regiões estão nesse espaço).
+        let mut rel = luzes.luzes[k].1.clone();
+        rel.posicao = subtrair_v(rel.posicao, origem);
+        if let TipoLuz::Fita { fim, .. } = &mut rel.tipo {
+            *fim = subtrair_v(*fim, origem);
+        }
         for ry in y0..=y1 {
             for rx in x0..=x1 {
                 let i = (ry * regioes_x + rx) as usize;
-                if por_regiao[i].len() < MAX_LUZES_POR_REGIAO {
-                    por_regiao[i].push(k as u16);
-                } else {
-                    cheias[i] = true;
-                }
+                let lux = match &raios[i] {
+                    Some(raio) => {
+                        match LuzesPreparadas::iluminancia_na_regiao(&rel, raio, luzes.limiar_lux) {
+                            Some(lux) if lux >= luzes.limiar_lux => lux,
+                            _ => continue,
+                        }
+                    }
+                    None => 0.0,
+                };
+                por_regiao[i].push((lux, k as u16));
             }
         }
     }
-    let mut grade = Vec::with_capacity(por_regiao.len());
+    let mut grade = Vec::with_capacity(n_regioes);
     let mut lista = Vec::new();
-    for l in &por_regiao {
+    let mut cheias = 0;
+    for l in &mut por_regiao {
+        l.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        if l.len() > MAX_LUZES_POR_REGIAO {
+            cheias += 1;
+            l.truncate(MAX_LUZES_POR_REGIAO);
+        }
         grade.push(((lista.len() as u32) << 8) | l.len() as u32);
-        lista.extend_from_slice(l);
+        lista.extend(l.iter().map(|(_, k)| *k));
     }
     Agrupamento {
         regioes_x,
         regioes_y,
         grade,
         lista,
-        regioes_cheias: cheias.iter().filter(|c| **c).count() as u32,
+        regioes_cheias: cheias,
     }
 }
 
@@ -597,6 +882,9 @@ pub fn distancia_ate(a: V3, b: V3) -> f64 {
 mod testes {
     use super::*;
     use crate::camera::CameraVista;
+
+    /// Quanto a cena se estende, nos testes de agrupamento (mm).
+    const LONGE: f64 = 20_000.0;
 
     fn camera() -> CameraVista {
         CameraVista {
@@ -795,12 +1083,15 @@ mod testes {
         // Posição das luzes na ordem de intensidade: spot (cd alto), fita (Φ/π = 573), pontual (80).
         let ordem: Vec<usize> = p.luzes.iter().map(|(i, _)| *i).collect();
         assert_eq!(ordem, vec![1, 2, 0]);
-        // Spot: tipo 1, posição relativa (−100, 0, 2500), direção normalizada, cos(30°), interno
-        // cos(15°), camada 0.
+        // Spot de 60° e suavidade 0,5: β = 30°, h = 0,5 · min(1 − cos β, cos β) = 0,067; cosseno de
+        // corte cos β − h, interno cos β + h; tipo 1, posição relativa (−100, 0, 2500), direção
+        // normalizada, camada 0.
         assert_eq!(&t[0..4], &[-100.0, 0.0, 2500.0, 1.0]);
         assert!((t[8] - 0.0).abs() < 1e-6 && (t[10] + 1.0).abs() < 1e-6);
-        assert!((t[11] - 30f32.to_radians().cos()).abs() < 1e-6);
-        assert!((t[12] - 15f32.to_radians().cos()).abs() < 1e-6);
+        let c30 = 30f64.to_radians().cos();
+        let h = 0.5 * (1.0 - c30);
+        assert!((f64::from(t[11]) - (c30 - h)).abs() < 1e-6, "{}", t[11]);
+        assert!((f64::from(t[12]) - (c30 + h)).abs() < 1e-6, "{}", t[12]);
         assert_eq!(t[13], 0.0);
         assert!(t[14] > 0.0);
         // A cor × intensidade tem a proporção de 4000 K e o alcance bate com o da luz.
@@ -831,7 +1122,7 @@ mod testes {
         let dir = Luz::pontual([2800.0, 0.0, 1000.0], 15.0, 3000.0);
         assert!(esq.alcance_mm() < 1700.0);
         let p = preparar(&[esq, dir]);
-        let g = agrupar(&p, [0.0; 3], &m, l, a);
+        let g = agrupar(&p, [0.0; 3], &m, l, a, LONGE);
         assert_eq!((g.regioes_x, g.regioes_y), (20, 12));
         assert_eq!(g.grade.len(), 240);
         // Região da esquerda só tem a luz da esquerda; a da direita, a da direita; o centro, nenhuma.
@@ -858,10 +1149,10 @@ mod testes {
         let m = vp(&c, [0.0; 3], l, a);
         let longe = Luz::pontual([60_000.0, 0.0, 1000.0], 50.0, 3000.0);
         let p = preparar(&[longe]);
-        assert!(agrupar(&p, [0.0; 3], &m, l, a).lista.is_empty());
+        assert!(agrupar(&p, [0.0; 3], &m, l, a, LONGE).lista.is_empty());
         // Uma luz forte junto do olho (a esfera cruza o plano do olho): tela inteira.
         let perto = Luz::pontual([0.0, -4100.0, 1500.0], 5000.0, 3000.0);
-        let g = agrupar(&preparar(&[perto]), [0.0; 3], &m, l, a);
+        let g = agrupar(&preparar(&[perto]), [0.0; 3], &m, l, a, LONGE);
         assert_eq!(g.lista.len() as u32, g.regioes_x * g.regioes_y);
     }
 
@@ -874,7 +1165,7 @@ mod testes {
             .map(|i| Luz::pontual([0.0, 0.0, 1000.0], 500.0 + i as f64, 3000.0))
             .collect();
         let p = preparar(&luzes);
-        let g = agrupar(&p, [0.0; 3], &m, l, a);
+        let g = agrupar(&p, [0.0; 3], &m, l, a, LONGE);
         let (rx, ry) = (g.regioes_x / 2, g.regioes_y / 2);
         let no_centro = g.luzes_da_regiao(rx, ry);
         assert_eq!(no_centro.len(), MAX_LUZES_POR_REGIAO);
@@ -885,6 +1176,249 @@ mod testes {
             MAX_LUZES_POR_REGIAO - 1
         );
         assert!(g.regioes_cheias > 0);
+    }
+
+    #[test]
+    fn o_spot_conserva_o_fluxo_nominal_com_qualquer_suavidade_e_tem_meia_intensidade_na_abertura() {
+        for abertura in [20.0, 60.0, 70.0, 120.0, 170.0] {
+            for suavidade in [0.0, 0.3, 0.6, 1.0] {
+                let l = Luz::spot(
+                    [0.0; 3],
+                    [0.0, 0.0, -1.0],
+                    abertura,
+                    suavidade,
+                    1000.0,
+                    3000.0,
+                );
+                let beta = l.meio_angulo();
+                // Meia intensidade no ângulo da abertura (a borda dura passa por 0,5 no degrau).
+                let p = l.perfil_do_spot(beta.cos());
+                assert!((p - 0.5).abs() < 1e-9, "{abertura}° s={suavidade}: {p}");
+                if suavidade == 0.0 {
+                    // Borda dura: 1 logo dentro do cone e 0 logo fora.
+                    assert_eq!(l.perfil_do_spot(beta.cos() + 1e-3), 1.0);
+                    assert_eq!(l.perfil_do_spot(beta.cos() - 1e-3), 0.0);
+                }
+                assert!((l.perfil_do_spot(1.0) - 1.0).abs() < 1e-12);
+                assert!(l.perfil_do_spot(l.angulo_de_corte().cos() - 1e-3) == 0.0);
+                // Integral do perfil sobre a esfera: Φ = I · ∫ perfil dΩ (regra do ponto médio
+                // em ângulo, com muitos passos).
+                let n = 200_000;
+                let passo = std::f64::consts::PI / f64::from(n);
+                let mut integral = 0.0;
+                for i in 0..n {
+                    let teta = (f64::from(i) + 0.5) * passo;
+                    integral += l.perfil_do_spot(teta.cos()) * teta.sin() * passo;
+                }
+                integral *= 2.0 * std::f64::consts::PI;
+                let fluxo = l.intensidade_cd() * integral;
+                assert!(
+                    (fluxo - 1000.0).abs() < 1000.0 * 2e-3,
+                    "{abertura}° s={suavidade}: fluxo {fluxo} lm (esperado 1000)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_abertura_de_70_graus_do_catalogo_chega_a_meia_intensidade_a_35_graus() {
+        let l = Luz::spot([0.0; 3], [0.0, 0.0, -1.0], 70.0, 0.6, 900.0, 3000.0);
+        assert!((l.meio_angulo().to_degrees() - 35.0).abs() < 1e-9);
+        // O corte vai além de 35° e o miolo fica aquém: 21,9° a 44,8° com suavidade 0,6.
+        let (interno, corte) = l.cossenos_do_cone();
+        assert!(
+            (interno.acos().to_degrees() - 21.9).abs() < 0.1,
+            "{interno}"
+        );
+        assert!((corte.acos().to_degrees() - 44.8).abs() < 0.1, "{corte}");
+        assert!((l.perfil_do_spot(35f64.to_radians().cos()) - 0.5).abs() < 1e-9);
+        // A borda dura (suavidade 0) tem o corte e o miolo em 35°.
+        let dura = Luz::spot([0.0; 3], [0.0, 0.0, -1.0], 70.0, 0.0, 900.0, 3000.0);
+        assert!((dura.angulo_de_corte().to_degrees() - 35.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn o_limiar_sobe_com_a_exposicao_e_fica_entre_meio_lux_e_vinte() {
+        assert_eq!(limiar_para_ev(6.5), LIMIAR_LUX);
+        assert!(limiar_para_ev(12.5) > 2.0 && limiar_para_ev(12.5) < 8.0);
+        assert!(limiar_para_ev(13.0) > limiar_para_ev(12.5));
+        assert_eq!(limiar_para_ev(25.0), 20.0);
+        assert_eq!(limiar_para_ev(f64::NAN), LIMIAR_LUX);
+        // A mesma luz alcança menos de dia que de noite.
+        let l = Luz::spot([0.0; 3], [0.0, 0.0, -1.0], 60.0, 0.3, 500.0, 3000.0);
+        assert!(l.alcance_para_mm(limiar_para_ev(12.5)) < 0.5 * l.alcance_para_mm(LIMIAR_LUX));
+    }
+
+    /// Apartamento de 18 x 15 m com 120 spots de 500 lm (60°, para baixo) numa grade de 1,5 m, e
+    /// a câmera num cômodo do canto oposto às primeiras luzes da lista.
+    fn apartamento() -> (Vec<Luz>, CameraVista) {
+        let mut lista = Vec::new();
+        for i in 0..12 {
+            for j in 0..10 {
+                lista.push(Luz::spot(
+                    [
+                        750.0 + 1500.0 * f64::from(i),
+                        750.0 + 1500.0 * f64::from(j),
+                        2600.0,
+                    ],
+                    [0.0, 0.0, -1.0],
+                    60.0,
+                    0.5,
+                    500.0,
+                    3000.0,
+                ));
+            }
+        }
+        let camera = CameraVista {
+            olho: [16_000.0, 11_500.0, 1600.0],
+            alvo: [16_500.0, 14_500.0, 1000.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: crate::Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            perto: 100.0,
+            longe: 50_000.0,
+        };
+        (lista, camera)
+    }
+
+    #[test]
+    fn num_apartamento_com_120_spots_as_luzes_perto_da_camera_entram_em_cada_regiao() {
+        let (lista, cam) = apartamento();
+        let (l, a) = (1920, 1080);
+        let origem = cam.alvo;
+        let m = vp(&cam, origem, l, a);
+        for limiar in [LIMIAR_LUX, limiar_para_ev(12.5)] {
+            let prep = preparar_com_limiar(&lista, limiar);
+            let g = agrupar(&prep, origem, &m, l, a, 20_000.0);
+            let n = (g.regioes_x * g.regioes_y) as usize;
+            // A região cheia continua limitada, e a lista de cada região não passa de 64.
+            for ry in 0..g.regioes_y {
+                for rx in 0..g.regioes_x {
+                    assert!(g.luzes_da_regiao(rx, ry).len() <= MAX_LUZES_POR_REGIAO);
+                }
+            }
+            assert_eq!(g.grade.len(), n);
+            // O que a região vê: o ponto onde o raio do centro dela encontra o piso (z = 0) ou, se
+            // não houver, o alvo. Toda luz cujo cone ilumina esse ponto precisa estar na lista.
+            let inv = inversa(&m).unwrap();
+            let centro = |rx: u32, ry: u32| {
+                let (px, py) = (
+                    f64::from(rx * LADO_REGIAO_PX + LADO_REGIAO_PX / 2),
+                    f64::from(ry * LADO_REGIAO_PX + LADO_REGIAO_PX / 2),
+                );
+                let ndc = |z: f64| {
+                    transformar_ponto(
+                        &inv,
+                        [
+                            px / f64::from(l) * 2.0 - 1.0,
+                            1.0 - py / f64::from(a) * 2.0,
+                            z,
+                        ],
+                    )
+                };
+                let (p0, p1) = (ndc(0.0), ndc(1.0));
+                // Em coordenadas relativas à origem: o piso fica em z = -origem[2].
+                let t = (-origem[2] - p0[2]) / (p1[2] - p0[2]);
+                [
+                    p0[0] + (p1[0] - p0[0]) * t + origem[0],
+                    p0[1] + (p1[1] - p0[1]) * t + origem[1],
+                    0.0,
+                ]
+            };
+            let mut verificadas = 0;
+            let mut regioes = Vec::new();
+            for ry in (g.regioes_y - 8)..g.regioes_y {
+                for rx in [g.regioes_x / 4, g.regioes_x / 2, g.regioes_x * 3 / 4] {
+                    regioes.push((rx, ry));
+                }
+            }
+            for (rx, ry) in regioes {
+                let ponto = centro(rx, ry);
+                let na_regiao: Vec<usize> = g
+                    .luzes_da_regiao(rx, ry)
+                    .iter()
+                    .map(|k| prep.luzes[usize::from(*k)].0)
+                    .collect();
+                let iluminam: Vec<usize> = lista
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, luz)| {
+                        let v = [
+                            ponto[0] - luz.posicao[0],
+                            ponto[1] - luz.posicao[1],
+                            ponto[2] - luz.posicao[2],
+                        ];
+                        let d = comprimento(v);
+                        let c = dot(normalizar(v), [0.0, 0.0, -1.0]);
+                        // Dentro do miolo do cone e com iluminância acima do limiar.
+                        c >= luz.cossenos_do_cone().0
+                            && luz.intensidade_cd() / (d * d * 1e-6) > limiar * 2.0
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                for i in &iluminam {
+                    assert!(
+                        na_regiao.contains(i),
+                        "limiar {limiar}: a luz {i} ilumina {ponto:?} (região {rx},{ry}) e ficou \
+                         fora: {na_regiao:?}"
+                    );
+                }
+                verificadas += iluminam.len();
+            }
+            assert!(verificadas >= 12, "só {verificadas} conferências");
+        }
+    }
+
+    #[test]
+    fn o_agrupamento_nao_poe_todas_as_luzes_em_todas_as_regioes_nem_o_spot_que_olha_para_longe() {
+        let (lista, cam) = apartamento();
+        let (l, a) = (1920, 1080);
+        let m = vp(&cam, cam.alvo, l, a);
+        let prep = preparar_com_limiar(&lista, limiar_para_ev(12.5));
+        let g = agrupar(&prep, cam.alvo, &m, l, a, 20_000.0);
+        let cheias = (0..g.regioes_y)
+            .flat_map(|y| (0..g.regioes_x).map(move |x| (x, y)))
+            .filter(|(x, y)| g.luzes_da_regiao(*x, *y).len() == prep.luzes.len())
+            .count();
+        assert_eq!(cheias, 0, "nenhuma região deveria receber as 120 luzes");
+        // Um spot logo acima da câmera, apontado para cima: o cone não toca nada do que ela vê.
+        let mut para_cima = lista.clone();
+        para_cima.push(Luz::spot(
+            [16_000.0, 12_500.0, 2600.0],
+            [0.0, 0.0, 1.0],
+            40.0,
+            0.2,
+            3000.0,
+            3000.0,
+        ));
+        let mut para_baixo = para_cima.clone();
+        if let Some(Luz {
+            tipo: TipoLuz::Spot { direcao, .. },
+            ..
+        }) = para_baixo.last_mut()
+        {
+            *direcao = [0.0, 0.0, -1.0];
+        }
+        let conta = |luzes: &[Luz]| -> usize {
+            let p = preparar_com_limiar(luzes, limiar_para_ev(12.5));
+            let g = agrupar(&p, cam.alvo, &m, l, a, 20_000.0);
+            let ultima = luzes.len() - 1;
+            (0..g.regioes_y)
+                .flat_map(|y| (0..g.regioes_x).map(move |x| (x, y)))
+                .filter(|(x, y)| {
+                    g.luzes_da_regiao(*x, *y)
+                        .iter()
+                        .any(|k| p.luzes[usize::from(*k)].0 == ultima)
+                })
+                .count()
+        };
+        // O volume de cada região vai até o fundo da cena (20 m aqui) e o teste do cone é
+        // conservador, então o spot para cima ainda toca as regiões que veem longe e acima do
+        // teto; ele toca muito menos que o mesmo spot para baixo.
+        let (cima, baixo) = (conta(&para_cima), conta(&para_baixo));
+        assert!(baixo > 100, "{baixo}");
+        assert!(cima * 2 < baixo, "para cima {cima}, para baixo {baixo}");
     }
 
     #[test]
@@ -906,8 +1440,8 @@ mod testes {
             .collect();
         let p = preparar(&luzes);
         assert_eq!(
-            agrupar(&p, [10.0, 0.0, 0.0], &m, l, a),
-            agrupar(&p, [10.0, 0.0, 0.0], &m, l, a)
+            agrupar(&p, [10.0, 0.0, 0.0], &m, l, a, LONGE),
+            agrupar(&p, [10.0, 0.0, 0.0], &m, l, a, LONGE)
         );
     }
 }

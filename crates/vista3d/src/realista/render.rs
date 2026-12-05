@@ -42,7 +42,7 @@ use super::ibl::{
     tabela_brdf,
 };
 use super::luzes::{self, SombraSpot};
-use super::luzes_gpu::RecursosLuzes;
+use super::luzes_gpu::{self, RecursosLuzes};
 use super::materiais::{
     CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura,
     indices_opacos_e_vidro, texels_da_tabela,
@@ -104,6 +104,29 @@ struct GlobaisRealista {
     espelho_plano: [[f32; 4]; 2],
     /// x: quantos espelhos planares o quadro tem (0 na passada que desenha o reflexo).
     p7: [f32; 4],
+}
+
+/// Quanto a cena se estende a partir do olho (distância ao canto mais longe da caixa), para limitar
+/// o volume que cada região da grade de luzes enxerga. `olho` e a caixa em relação a `origem`;
+/// sem caixa (cena vazia), vale o `longe` da câmera.
+fn fundo_da_cena(olho: V3, caixa: &Caixa3, origem: V3, longe: f64) -> f64 {
+    if caixa.e_vazia() {
+        return longe;
+    }
+    caixa
+        .cantos()
+        .iter()
+        .map(|c| {
+            let d = [
+                c[0] - origem[0] - olho[0],
+                c[1] - origem[1] - olho[1],
+                c[2] - origem[2] - olho[2],
+            ];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .fold(0.0, f64::max)
+        .min(longe)
+        .max(1.0)
 }
 
 /// O que as luzes e os espelhos dizem sobre o quadro (para os uniformes).
@@ -1826,26 +1849,6 @@ impl RenderRealista {
             );
         }
 
-        // Luzes: ordenadas, com sombra para os spots mais fortes, agrupadas por região da tela.
-        let luzes_prep = luzes::preparar(&c.opcoes.luzes);
-        let sombras_spot = luzes_prep.sombras(&q, c.origem);
-        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
-        let agrupamento = (!luzes_prep.luzes.is_empty())
-            .then(|| luzes::agrupar(&luzes_prep, c.origem, &vp_sem_deslocamento, largura, altura));
-        self.luzes.atualizar(
-            &luzes_prep,
-            c.origem,
-            &sombras_spot,
-            &q,
-            &agrupamento.iter().collect::<Vec<_>>(),
-        );
-        for (i, sp) in sombras_spot.iter().enumerate() {
-            self.queue.write_buffer(
-                &self.buffer_cascatas,
-                (PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA,
-                cast_slice(&para_f32(&sp.matriz)),
-            );
-        }
         // Espelhos planares: os maiores visíveis, até o que a qualidade permite.
         let vistas_espelho: Vec<VistaEspelhada> = match (&self.cena, c.geometria) {
             (Some(cena), Some(_)) if q.espelhos_planares > 0 => {
@@ -1857,6 +1860,61 @@ impl RenderRealista {
             _ => Vec::new(),
         };
         self.garantir_espelhos(largura, altura, !vistas_espelho.is_empty());
+        // Luzes: ordenadas, com sombra para os spots mais fortes, agrupadas por região da tela:
+        // uma grade para a câmera e uma para a vista refletida de cada espelho (a luz que só o
+        // reflexo enxerga também precisa acender o que está nele).
+        let luzes_prep = luzes::preparar_com_limiar(
+            &c.opcoes.luzes,
+            luzes::limiar_para_ev(f64::from(c.opcoes.exposicao_ev)),
+        );
+        let sombras_spot = luzes_prep.sombras(&q, c.origem);
+        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
+        let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
+            luzes::agrupar(
+                &luzes_prep,
+                c.origem,
+                &vp_sem_deslocamento,
+                largura,
+                altura,
+                fundo_da_cena(rel_olho(c.camera.olho), &c.caixa, c.origem, c.camera.longe),
+            )
+        });
+        let agrupamentos_espelho: Vec<luzes::Agrupamento> = if luzes_prep.luzes.is_empty() {
+            Vec::new()
+        } else {
+            vistas_espelho
+                .iter()
+                .map(|v| {
+                    // O `vp_sem_corte` tem o mesmo x e y do oblíquo (o corte só mexe na
+                    // profundidade) e o z de uma projeção comum, que é o que a grade supõe.
+                    luzes::agrupar(
+                        &luzes_prep,
+                        c.origem,
+                        &v.vp_sem_corte,
+                        largura,
+                        altura,
+                        fundo_da_cena(v.olho, &c.caixa, c.origem, c.camera.longe),
+                    )
+                })
+                .collect()
+        };
+        let mut todos_agrupamentos: Vec<&luzes::Agrupamento> = agrupamento.iter().collect();
+        todos_agrupamentos.extend(agrupamentos_espelho.iter());
+        self.luzes.atualizar(
+            &luzes_prep,
+            c.origem,
+            &sombras_spot,
+            &q,
+            &todos_agrupamentos,
+        );
+        for (i, sp) in sombras_spot.iter().enumerate() {
+            self.queue.write_buffer(
+                &self.buffer_cascatas,
+                (PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA,
+                cast_slice(&para_f32(&sp.matriz)),
+            );
+        }
         let info_luzes = LuzesDoQuadro {
             n: luzes_prep.luzes.len(),
             regioes_x: agrupamento.as_ref().map_or(0, |a| a.regioes_x),
@@ -1881,7 +1939,6 @@ impl RenderRealista {
             Some(t) => (&t.vista_cor, &t.vista_normal),
             None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
         };
-        let vistas_luzes = self.luzes.vistas(0);
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let v_hdr = vista(&alvos.hdr);
         let v_prof = vista(&alvos.profundidade);
@@ -1890,7 +1947,9 @@ impl RenderRealista {
         let v_acum = vista(&alvos.acumulado);
         let v_destino = vista(c.destino);
 
-        let grupo_cena = |ao: &wgpu::TextureView, reflexo: &wgpu::TextureView| {
+        let grupo_cena = |ao: &wgpu::TextureView,
+                          reflexo: &wgpu::TextureView,
+                          vistas_luzes: &luzes_gpu::VistasLuzes<'_>| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("realista cena"),
                 layout: &self.layout_cena,
@@ -1971,9 +2030,18 @@ impl RenderRealista {
             Some(e) if !vistas_espelho.is_empty() => &e.vista_array,
             _ => &self.vista_espelho_vazio,
         };
-        let g_cena = grupo_cena(&v_ao_a, vista_reflexo);
-        // A passada do reflexo não lê o que ela mesma escreve: usa a camada vazia.
-        let g_cena_espelho = grupo_cena(&v_ao_a, &self.vista_espelho_vazio);
+        let g_cena = grupo_cena(&v_ao_a, vista_reflexo, &self.luzes.vistas(0));
+        // A passada do reflexo não lê o que ela mesma escreve: usa a camada vazia, e a grade de
+        // luzes da vista refletida de cada espelho.
+        let g_cena_espelho: Vec<wgpu::BindGroup> = (0..vistas_espelho.len())
+            .map(|i| {
+                grupo_cena(
+                    &v_ao_a,
+                    &self.vista_espelho_vazio,
+                    &self.luzes.vistas(1 + i),
+                )
+            })
+            .collect();
         let g_ao = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("realista ao"),
             layout: &self.layout_ao,
@@ -2158,7 +2226,7 @@ impl RenderRealista {
                         multiview_mask: None,
                     });
                     p.set_bind_group(0, &self.globais_espelho[i].1, &[]);
-                    p.set_bind_group(1, &g_cena_espelho, &[]);
+                    p.set_bind_group(1, &g_cena_espelho[i], &[]);
                     p.set_pipeline(&self.pipeline_principal);
                     desenhar_malha(&mut p, true);
                     p.set_pipeline(&self.pipeline_ceu);

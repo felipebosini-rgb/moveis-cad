@@ -13,6 +13,9 @@ use super::luzes::{
 use super::memoria::{BYTES_PROFUNDIDADE, BYTES_RGBA32F, bytes_de_textura};
 use super::opcoes::QualidadeRealista;
 
+/// Grades de regiões por quadro: a da câmera e uma por espelho planar.
+pub const GRADES_MAXIMAS: usize = 1 + super::opcoes::ESPELHOS_MAXIMOS as usize;
+
 /// Bytes por texel da grade (`R32Uint`) e da lista (`R16Uint`).
 const BYTES_GRADE: u64 = 4;
 const BYTES_LISTA: u64 = 2;
@@ -128,7 +131,7 @@ pub struct RecursosLuzes {
     queue: wgpu::Queue,
     vazias: Vazias,
     tabela: Option<Tabela>,
-    grades: [Option<Grade>; 2],
+    grades: [Option<Grade>; GRADES_MAXIMAS],
     sombra: Option<SombraSpotGpu>,
 }
 
@@ -189,7 +192,7 @@ impl RecursosLuzes {
                 ),
             },
             tabela: None,
-            grades: [None, None],
+            grades: [None, None, None],
             sombra: None,
         }
     }
@@ -206,7 +209,7 @@ impl RecursosLuzes {
     ) {
         if luzes.luzes.is_empty() {
             self.tabela = None;
-            self.grades = [None, None];
+            self.grades = [None, None, None];
             self.sombra = None;
             return;
         }
@@ -251,7 +254,7 @@ impl RecursosLuzes {
             );
         }
         // Grades.
-        for (i, ag) in agrupamentos.iter().enumerate().take(2) {
+        for (i, ag) in agrupamentos.iter().enumerate().take(GRADES_MAXIMAS) {
             let regioes = (ag.regioes_x, ag.regioes_y);
             if self.grades[i].as_ref().is_none_or(|g| g.regioes != regioes) {
                 self.grades[i] = Some(self.criar_grade(regioes));
@@ -292,8 +295,8 @@ impl RecursosLuzes {
                 },
             );
         }
-        if agrupamentos.len() < 2 {
-            self.grades[1] = None;
+        for i in agrupamentos.len().min(GRADES_MAXIMAS)..GRADES_MAXIMAS {
+            self.grades[i] = None;
         }
         // Sombras dos spots.
         if sombras.is_empty() {
@@ -383,7 +386,7 @@ impl RecursosLuzes {
         }
     }
 
-    /// As vistas da grade `i` (0 principal, 1 espelho).
+    /// As vistas da grade `i` (0 da câmera, `1 + k` do espelho `k`).
     pub fn vistas(&self, i: usize) -> VistasLuzes<'_> {
         match (&self.tabela, self.grades.get(i).and_then(Option::as_ref)) {
             (Some(t), Some(g)) => VistasLuzes {

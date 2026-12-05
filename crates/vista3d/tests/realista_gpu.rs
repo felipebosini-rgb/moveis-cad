@@ -1912,3 +1912,404 @@ fn o_vidro_reflete_o_ceu_alem_de_filtrar() {
         "a vidraça devia refletir o céu: com {com}, sem {sem}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Luzes (revisão do PR 2): cone de meia intensidade, fita sem "bolinhas", sombra rasante,
+// agrupamento por região e luz também no reflexo
+// ---------------------------------------------------------------------------------------------
+
+/// Adiciona uma caixa de cor lisa à cena.
+fn caixa_lisa(cena: &mut CenaVista, min: [f64; 3], max: [f64; 3], aparencia: u32) {
+    let m = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(min[0], min[1], min[2]),
+        max[0] - min[0],
+        max[1] - min[1],
+        max[2] - min[2],
+        [200, 200, 200, 255],
+    )
+    .com_aparencia(aparencia);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "caixa".into(),
+        m,
+    );
+}
+
+#[test]
+fn o_spot_chega_a_meia_intensidade_na_abertura_do_catalogo_com_qualquer_suavidade() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Spot de 40° (meia intensidade a 20° do eixo) a 800 mm da placa. Uma luz PONTUAL com a
+    // intensidade de meio eixo do spot (2π · I₀ lúmens = Φ / (1 − cos 20°)) acende o ponto a 20°
+    // do eixo exatamente como o spot: a mesma intensidade na mesma direção e distância. O fluxo
+    // nominal vale com ou sem suavidade, então a intensidade do eixo é a mesma nos dois casos.
+    let altura = 800.0;
+    let raio_da_abertura = altura * 20f64.to_radians().tan();
+    let lumens = 800.0;
+    let pontual = Luz::pontual(
+        [0.0, 0.0, 18.0 + altura],
+        lumens / (1.0 - 20f64.to_radians().cos()),
+        3000.0,
+    );
+    let mut o_ref = opcoes_so_luzes(vec![pontual]);
+    o_ref.exposicao_ev = 8.0;
+    let (ref_img, camera) = placa_com(&device, &queue, &o_ref);
+    let referencia = lum_da_placa(&ref_img, &camera, raio_da_abertura, 0.0);
+    assert!(referencia > 0.05, "a referência está escura: {referencia}");
+    for suavidade in [0.3, 0.8] {
+        let mut spot = Luz::spot(
+            [0.0, 0.0, 18.0 + altura],
+            [0.0, 0.0, -1.0],
+            40.0,
+            suavidade,
+            lumens,
+            3000.0,
+        );
+        spot.sombra = false;
+        let mut o = opcoes_so_luzes(vec![spot]);
+        o.exposicao_ev = 8.0;
+        let (img, camera) = placa_com(&device, &queue, &o);
+        let na_abertura = lum_da_placa(&img, &camera, raio_da_abertura, 0.0);
+        assert!(
+            (na_abertura - referencia).abs() < 0.12 * referencia,
+            "suavidade {suavidade}: a 20° do eixo {na_abertura}, a meia intensidade esperada {referencia}"
+        );
+        // No eixo o spot é o dobro da pontual de meia intensidade (mais claro).
+        let eixo = lum_da_placa(&img, &camera, 0.0, 0.0);
+        assert!(eixo > 1.2 * na_abertura, "{eixo} contra {na_abertura}");
+    }
+}
+
+/// Uma parede vertical lisa e brilhante (rugosidade 0,3) em y = 0 e uma fita de LED de 2940 mm
+/// paralela a ela, a 330 mm, em z = 1450, emitindo para baixo (a configuração da cozinha: fita sob
+/// os aéreos). A câmera, baixa e longe, vê o reflexo especular da fita na parede: com poucas
+/// amostras fixas ele aparece como uma fileira de manchas (as "bolinhas").
+fn parede_com_fita() -> (Arc<CenaVista>, CameraVista, Luz) {
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("parede", [200, 200, 200], 0.3, 0.0));
+    caixa_lisa(&mut c, [-3000.0, 0.0, 0.0], [3000.0, 60.0, 2400.0], cinza);
+    let camera = CameraVista {
+        olho: [0.0, -2500.0, 300.0],
+        alvo: [0.0, 0.0, 1300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let fita = Luz::fita(
+        [-1470.0, -330.0, 1450.0],
+        [1470.0, -330.0, 1450.0],
+        [0.0, 0.0, -1.0],
+        600.0,
+        3000.0,
+    );
+    (Arc::new(c), camera, fita)
+}
+
+#[test]
+fn a_fita_de_led_nao_faz_bolinhas_na_parede_brilhante() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, camera, fita) = parede_com_fita();
+    let (l, a) = (960, 540);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let mut o = opcoes_so_luzes(vec![fita]);
+    o.exposicao_ev = 4.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // Em cada linha da faixa de parede logo abaixo da fita, a ondulação do brilho ao longo de x no
+    // meio da fita (longe das pontas, onde o brilho cai de verdade) depois de tirar a tendência
+    // suave (média móvel de um período das manchas antigas, 245 mm = ~25 px): uma linha contínua dá
+    // ondulação quase nula; 12 amostras fixas dão uma fileira de manchas.
+    let (x0, y_alto) = pixel_de(&camera, [-900.0, 0.0, 1440.0], l, a);
+    let (x1, y_baixo) = pixel_de(&camera, [900.0, 0.0, 700.0], l, a);
+    let (pa, _) = pixel_de(&camera, [-122.5, 0.0, 1000.0], l, a);
+    let (pb, _) = pixel_de(&camera, [122.5, 0.0, 1000.0], l, a);
+    let janela = (pb - pa).max(3) as usize;
+    let mut pior = 0.0f32;
+    let mut media_geral = 0.0f32;
+    for y in y_alto..=y_baixo {
+        let linha: Vec<f32> = (x0..=x1).map(|x| media(&img, x, y, 1)).collect();
+        let m = linha.iter().sum::<f32>() / linha.len() as f32;
+        media_geral = media_geral.max(m);
+        // Tendência: média móvel de uma janela (um período) centrada.
+        let mut maior = 0.0f32;
+        for i in janela..linha.len().saturating_sub(janela) {
+            let tendencia =
+                linha[i - janela / 2..=i + janela / 2].iter().sum::<f32>() / (janela + 1) as f32;
+            maior = maior.max((linha[i] - tendencia).abs());
+        }
+        pior = pior.max(maior / m.max(0.05));
+    }
+    assert!(media_geral > 0.1, "a parede ficou escura: {media_geral}");
+    assert!(
+        pior < 0.02,
+        "ondulação de {:.1} % ao longo da fita (bolinhas)",
+        pior * 100.0
+    );
+}
+
+#[test]
+fn o_viés_da_sombra_do_spot_em_luz_rasante_nao_encurta_a_sombra_do_puxador() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Porta vertical (face em y = 0, voltada para -Y) e um puxador de 15 mm de altura que sai 28 mm
+    // dela. Spot a 302 mm da porta e 1900 mm acima do puxador, apontado para a porta.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("porta", [200, 200, 200], 0.9, 0.0));
+    caixa_lisa(&mut c, [-1500.0, 0.0, 0.0], [1500.0, 18.0, 2200.0], cinza);
+    let (z_base, z_topo) = (795.0, 810.0);
+    caixa_lisa(&mut c, [-300.0, -28.0, z_base], [300.0, 0.0, z_topo], cinza);
+    let spot_pos = [0.0, -302.0, z_base + 1900.0];
+    let alvo_do_spot = [0.0, 0.0, 1100.0];
+    let direcao = [
+        alvo_do_spot[0] - spot_pos[0],
+        alvo_do_spot[1] - spot_pos[1],
+        alvo_do_spot[2] - spot_pos[2],
+    ];
+    let camera = CameraVista {
+        olho: [0.0, -2200.0, 1000.0],
+        alvo: [0.0, 0.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    // Comprimento geométrico: o raio pela aresta de baixo da frente do puxador (y = -28, z = base)
+    // chega à porta (y = 0) em z_fim.
+    let t = (0.0 - spot_pos[1]) / (-28.0 - spot_pos[1]);
+    let z_fim = spot_pos[2] + (z_base - spot_pos[2]) * t;
+    let geometrico = z_base - z_fim;
+    assert!((geometrico - 195.0).abs() < 10.0, "{geometrico}");
+    let (l, a) = (960, 540);
+    let cena = Arc::new(c);
+    let perfil = |sombra: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena.clone(), camera.alvo);
+        let mut o = opcoes_so_luzes(vec![{
+            let mut s = Luz::spot(spot_pos, direcao, 70.0, 0.3, 1500.0, 3000.0);
+            s.sombra = sombra;
+            s
+        }]);
+        o.qualidade = QualidadeRealista::imagem_final();
+        o.qualidade.lado_textura = 256;
+        o.exposicao_ev = 6.0;
+        let img = desenhar_realista(&mut r, &camera, &o, l, a);
+        // Luminância da porta ao longo de z, no meio do puxador (x = 0), a cada 4 mm.
+        (400..=830)
+            .step_by(4)
+            .map(|z| {
+                let (px, py) = pixel_de(&camera, [0.0, -0.5, f64::from(z)], l, a);
+                (f64::from(z), media(&img, px, py, 1))
+            })
+            .collect::<Vec<_>>()
+    };
+    let com = perfil(true);
+    let sem = perfil(false);
+    // Sem sombra a porta é uniforme: o nível aceso de referência.
+    let aceso = sem
+        .iter()
+        .filter(|(z, _)| *z < z_base - 250.0)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        / sem.iter().filter(|(z, _)| *z < z_base - 250.0).count() as f32;
+    assert!(aceso > 0.04, "a porta ficou escura: {aceso}");
+    // Sem acne: abaixo da sombra, a porta com sombra tem o nível aceso da referência (±15 %).
+    let abaixo = com
+        .iter()
+        .filter(|(z, _)| *z < z_base - 250.0)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        / com.iter().filter(|(z, _)| *z < z_base - 250.0).count() as f32;
+    assert!(
+        (abaixo - aceso).abs() < 0.15 * aceso,
+        "acne ou vazamento: {abaixo} contra {aceso}"
+    );
+    // A sombra do puxador vai de z_base para baixo até onde a luminância volta a passar da
+    // metade entre o escuro e o aceso. Mede o fim (o ponto mais baixo ainda na sombra).
+    let escuro = com
+        .iter()
+        .filter(|(z, _)| *z > z_fim + 30.0 && *z < z_base - 20.0)
+        .map(|(_, v)| *v)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        escuro < 0.5 * aceso,
+        "não há sombra: {escuro} contra {aceso}"
+    );
+    let limiar = 0.5 * (escuro + aceso);
+    let fim_medido = com
+        .iter()
+        .filter(|(z, _)| *z < z_base - 10.0)
+        .rev()
+        .find(|(_, v)| *v >= limiar)
+        .map(|(z, _)| *z)
+        .expect("a sombra termina");
+    // O ponto mais baixo da sombra é o primeiro abaixo de `z_base` com luminância abaixo do
+    // limiar, contando de baixo para cima.
+    let mais_baixo = com
+        .iter()
+        .find(|(z, v)| *z > z_fim - 150.0 && *v < limiar)
+        .map(|(z, _)| *z)
+        .expect("há sombra");
+    let medido = z_base - mais_baixo;
+    assert!(
+        medido > 0.85 * geometrico && medido < 1.15 * geometrico,
+        "sombra de {medido} mm, geométrica {geometrico} mm (fim da transição em z = {fim_medido})"
+    );
+}
+
+#[test]
+fn num_apartamento_com_muitos_spots_as_luzes_perto_da_camera_acendem_o_chao_embaixo_delas() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // 12 x 10 spots de 500 lm (60°, para baixo) a 2600 mm, numa grade de 1,5 m; chão cinza.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("chao", [200, 200, 200], 0.9, 0.0));
+    caixa_lisa(&mut c, [0.0, 0.0, -20.0], [18_000.0, 15_000.0, 0.0], cinza);
+    let mut luzes = Vec::new();
+    for i in 0..12 {
+        for j in 0..10 {
+            let mut s = Luz::spot(
+                [
+                    750.0 + 1500.0 * f64::from(i),
+                    750.0 + 1500.0 * f64::from(j),
+                    2600.0,
+                ],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.5,
+                500.0,
+                3000.0,
+            );
+            s.sombra = false;
+            luzes.push(s);
+        }
+    }
+    let camera = CameraVista {
+        olho: [16_000.0, 10_000.0, 1700.0],
+        alvo: [16_500.0, 13_500.0, 0.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 50_000.0,
+    };
+    let (l, a) = (960, 540);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(c), camera.alvo);
+    let mut o = opcoes_so_luzes(luzes.clone());
+    o.exposicao_ev = 6.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // O chão logo abaixo de cada uma das luzes que a câmera enxerga perto (as 8 mais próximas do
+    // olho e dentro do quadro) está aceso, e o entre-luzes (no meio da grade) é mais escuro.
+    let mut perto: Vec<(f64, usize)> = luzes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let d = ((s.posicao[0] - camera.olho[0]).powi(2)
+                + (s.posicao[1] - camera.olho[1]).powi(2))
+            .sqrt();
+            (d, i)
+        })
+        .collect();
+    perto.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut conferidas = 0;
+    for (_, i) in perto.iter().filter(|(d, _)| *d < 8000.0).take(30) {
+        let p = luzes[*i].posicao;
+        let Some((x, y, _)) = camera.projetar([p[0], p[1], 0.0], f64::from(l), f64::from(a)) else {
+            continue;
+        };
+        if x < 4.0 || y < 4.0 || x > f64::from(l) - 4.0 || y > f64::from(a) - 4.0 {
+            continue;
+        }
+        let sob_a_luz = media(&img, x as u32, y as u32, 2);
+        assert!(
+            sob_a_luz > 0.1,
+            "o chão sob a luz {i} (perto da câmera) está escuro: {sob_a_luz}"
+        );
+        conferidas += 1;
+    }
+    assert!(conferidas >= 5, "só {conferidas} luzes dentro do quadro");
+}
+
+#[test]
+fn a_luz_de_alcance_curto_que_so_o_reflexo_enxerga_acende_a_face_no_espelho() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Sala escura 4 x 4 m: espelho na parede do fundo (y = 4000) e uma caixa branca na frente
+    // do espelho, FORA do quadro direto (à direita); uma luz de 2 lm (alcance ~0,5 m) ao lado
+    // dela. A câmera só vê a face dessa caixa pelo espelho.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("cinza", [120, 120, 120], 0.9, 0.0));
+    let branco = c.adicionar_aparencia(Aparencia::opaca("branco", [240, 240, 240], 0.9, 0.0));
+    let mut e = Aparencia::opaca("espelho", [240, 240, 240], 0.02, 0.0);
+    e.reflexo = 1.0;
+    let espelho = c.adicionar_aparencia(e);
+    caixa_lisa(
+        &mut c,
+        [-2000.0, -4000.0, -50.0],
+        [2000.0, 4000.0, 0.0],
+        cinza,
+    );
+    caixa_lisa(
+        &mut c,
+        [-2000.0, 4000.0, 0.0],
+        [2000.0, 4050.0, 2600.0],
+        cinza,
+    );
+    caixa_lisa(
+        &mut c,
+        [-1000.0, 3994.0, 500.0],
+        [1000.0, 4000.0, 2200.0],
+        espelho,
+    );
+    caixa_lisa(
+        &mut c,
+        [1000.0, 800.0, 1200.0],
+        [1150.0, 1200.0, 1800.0],
+        branco,
+    );
+    let cena = Arc::new(c);
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 1500.0],
+        alvo: [0.0, 4000.0, 1300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 30_000.0,
+    };
+    let luz = Luz::pontual([1075.0, 1400.0, 1500.0], 2.0, 4000.0);
+    let mut o = opcoes_so_luzes(vec![luz]);
+    o.exposicao_ev = 0.0;
+    o.qualidade = QualidadeRealista::navegacao();
+    let (l, a) = (640, 360);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // Onde a face acesa (y = 1200, virada para +Y... a luz está em y = 1400, do lado de +Y da caixa)
+    // aparece no espelho: o ponto refletido em y = 3994.
+    let refletido = [1075.0, 2.0 * 3994.0 - 1200.0, 1500.0];
+    let (px, py) = pixel_de(&camera, refletido, l, a);
+    let no_espelho = media(&img, px, py, 2);
+    // Referência: a mesma face vista direto por uma câmera diante dela.
+    let direta = CameraVista {
+        olho: [1075.0, 2500.0, 1500.0],
+        alvo: [1075.0, 1200.0, 1500.0],
+        ..camera
+    };
+    let mut r2 = Renderizador::novo(&device, &queue);
+    r2.definir_cena(cena, direta.alvo);
+    let img_d = desenhar_realista(&mut r2, &direta, &o, l, a);
+    let (qx, qy) = pixel_de(&direta, [1075.0, 1200.0, 1500.0], l, a);
+    let vista_direto = media(&img_d, qx, qy, 2);
+    assert!(
+        vista_direto > 0.05,
+        "a face acesa vista direto está escura: {vista_direto}"
+    );
+    assert!(
+        no_espelho > 0.5 * vista_direto,
+        "a face acesa no reflexo: {no_espelho}, vista direto: {vista_direto} (a luz falta na grade do espelho)"
+    );
+}

@@ -271,7 +271,12 @@ pub fn memoria_estimada_completa(
                     largura.max(1).div_ceil(super::luzes::LADO_REGIAO_PX),
                     altura.max(1).div_ceil(super::luzes::LADO_REGIAO_PX),
                 ),
-                1,
+                // A grade da câmera e, com espelho planar, uma por espelho (no máximo).
+                1 + if com_espelho {
+                    q.espelhos_planares.min(super::opcoes::ESPELHOS_MAXIMOS)
+                } else {
+                    0
+                },
                 spots,
                 q.tamanho_sombra_spot,
             )

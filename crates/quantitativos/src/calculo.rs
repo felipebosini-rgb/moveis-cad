@@ -1035,10 +1035,10 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 continue;
             };
             match a.fase {
-                Fase::Construir if area_da_diferenca(&[r], &atuais) > AREA_MINIMA_DE_VAO_MM2 => {
+                Fase::Construir if tem_parte_acima_da_tolerancia(&[r], &atuais) => {
                     abre_un += 1.0;
                 }
-                Fase::Demolir if area_da_diferenca(&[r], &finais) > AREA_MINIMA_DE_VAO_MM2 => {
+                Fase::Demolir if tem_parte_acima_da_tolerancia(&[r], &finais) => {
                     fecha_un += 1.0;
                 }
                 _ => {}
@@ -1139,8 +1139,7 @@ fn area_do_vao_na_parede(comprimento: f64, altura_parede: f64, abertura: &Abertu
 /// vertical), em mm.
 type Retangulo = (f64, f64, f64, f64);
 
-/// Área mínima (mm², 1e-6 m²) fora do outro estado para uma abertura contar como "un" de
-/// abertura ou de fechamento de vão.
+/// Área mínima (mm², 1e-6 m²) de sobreposição para o aviso QT008.
 const AREA_MINIMA_DE_VAO_MM2: f64 = 1.0;
 
 /// O vão de `abertura` no plano da parede, cortado ao comprimento e à altura da parede;
@@ -1154,6 +1153,34 @@ fn retangulo_do_vao(
     let z0 = abertura.peitoril.max(0.0);
     let z1 = (abertura.peitoril + abertura.altura).min(altura_parede);
     (z1 > z0).then_some((s0, s1, z0, z1))
+}
+
+/// Largura e altura mínimas (mm) da parte de uma abertura fora do outro estado para ela contar
+/// como "un" de abertura ou de fechamento de vão. Tolerância linear: uma porta redesenhada
+/// com 1 mm de diferença deixa só faixas de 1 mm e é troca de esquadria, não vão novo.
+const LADO_MINIMO_DE_VAO_MM: f64 = 1.0;
+
+/// `true` se `a` menos `b` (uniões de retângulos) tem alguma parte com largura e altura acima
+/// de [`LADO_MINIMO_DE_VAO_MM`]. Mesma grade de [`area_da_diferenca`]: uma célula da grade
+/// dentro de `a` e fora de `b` com os dois lados acima da tolerância.
+fn tem_parte_acima_da_tolerancia(a: &[Retangulo], b: &[Retangulo]) -> bool {
+    let mut ss: Vec<f64> = a.iter().chain(b).flat_map(|r| [r.0, r.1]).collect();
+    let mut zs: Vec<f64> = a.iter().chain(b).flat_map(|r| [r.2, r.3]).collect();
+    for v in [&mut ss, &mut zs] {
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+    }
+    let dentro = |rs: &[Retangulo], s: f64, z: f64| {
+        rs.iter()
+            .any(|r| s >= r.0 && s <= r.1 && z >= r.2 && z <= r.3)
+    };
+    ss.windows(2).any(|js| {
+        js[1] - js[0] > LADO_MINIMO_DE_VAO_MM
+            && zs.windows(2).any(|jz| {
+                let (sm, zm) = ((js[0] + js[1]) / 2.0, (jz[0] + jz[1]) / 2.0);
+                jz[1] - jz[0] > LADO_MINIMO_DE_VAO_MM && dentro(a, sm, zm) && !dentro(b, sm, zm)
+            })
+    })
 }
 
 /// Área (mm²) de `a` menos `b`, uniões de retângulos alinhados aos eixos, por compressão de
@@ -2031,6 +2058,33 @@ mod testes {
             ));
         });
         assert_eq!((m2_abre, un_abre, m2_fecha, un_fecha), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn troca_deslocada_1_mm_nao_conta_un_de_abertura_nem_de_fechamento() {
+        let casos = [
+            (1001.0, 800.0, 0.0, 0.0),
+            // 2 mm de deslocamento já passa da tolerância linear.
+            (1002.0, 800.0, 1.0, 1.0),
+            // Largura 1 mm maior: faixa de 1 mm, ainda troca.
+            (1000.0, 801.0, 0.0, 0.0),
+        ];
+        for (posicao, largura, un_abre, un_fecha) in casos {
+            let (_, abre, _, fecha) = vaos_da_reforma(|s| {
+                demolir_porta(s);
+                let sul = s.paredes[0];
+                s.inserir(abertura(
+                    sul,
+                    TipoAbertura::Porta,
+                    posicao,
+                    largura,
+                    2100.0,
+                    0.0,
+                    Fase::Construir,
+                ));
+            });
+            assert_eq!((abre, fecha), (un_abre, un_fecha), "posição {posicao}");
+        }
     }
 
     #[test]

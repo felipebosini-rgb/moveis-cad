@@ -179,6 +179,18 @@ fn linha_nova(e: &Entidade2D, extremo: Ponto2D, e_inicio: bool, ponto: Ponto2D) 
     n
 }
 
+/// As duas entidades são linhas com os mesmos extremos (dentro da tolerância de coincidência)?
+fn mesma_linha(a: &Entidade2D, b: &Entidade2D) -> bool {
+    let (Forma2D::Linha(x), Forma2D::Linha(y)) = (&a.forma, &b.forma) else {
+        return false;
+    };
+    let igual = |u: Vetor3D, v: Vetor3D| {
+        let (pu, pv) = (p(u.x, u.y), p(v.x, v.y));
+        dist(pu, pv) <= tolerancia(pu).max(tolerancia(pv)) && u.z == v.z
+    };
+    igual(x.inicio, y.inicio) && igual(x.fim, y.fim)
+}
+
 fn canto(
     documento: &mut Documento2D,
     a: (Id<Entidade2D>, Ponto2D),
@@ -287,13 +299,24 @@ fn canto(
     if altera {
         let ponto_a = if vivo { x } else { pa };
         let ponto_b = if vivo { x } else { pb };
-        plano.trocar(ea, linha_nova(ea, la.extremo, la.e_inicio, ponto_a));
-        plano.trocar(eb, linha_nova(eb, lb.extremo, lb.e_inicio, ponto_b));
+        // Só troca a linha que de fato muda: o canto que já está feito (raio 0 em linhas que já
+        // se encontram) não vira um passo de desfazer vazio (revisão do PR 38, M10).
+        for (e, l, q) in [(ea, &la, ponto_a), (eb, &lb, ponto_b)] {
+            let nova = linha_nova(e, l.extremo, l.e_inicio, q);
+            if !mesma_linha(e, &nova) {
+                plano.trocar(e, nova);
+            }
+        }
     }
     if let Some(f) = nova {
         plano.acrescentar(lista, Entidade2D::com_propriedades(f, ea.comuns.clone()));
     }
     if plano.vazio() {
+        if altera && vivo {
+            return recusa(invalido(
+                "As duas linhas já se encontram no canto: nada mudou.",
+            ));
+        }
         return recusa(MotivoDeComando::SemEfeito);
     }
     drop(indice);

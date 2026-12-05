@@ -326,3 +326,50 @@ fn cota_ligada_acompanha_o_canto_vivo() {
     let k = cota_do(&d, cota);
     assert!(perto(k.ponto14.x, 100.0), "{:?}", k.ponto14);
 }
+
+/// Revisão do PR 38, M10: raio 0 (ou chanfro 0 e 0) em linhas que já fazem o canto não muda
+/// nada: recusa com o motivo, o documento fica igual e não há passo de desfazer vazio.
+#[test]
+fn m10_canto_ja_feito_nao_muda_nada_e_nao_gera_passo_de_desfazer() {
+    let ctx = ctx();
+    for chanfro in [false, true] {
+        let mut d = Documento2D::novo();
+        let a = faz_linha(&mut d, 0.0, 0.0, 100.0, 0.0);
+        let b = faz_linha(&mut d, 100.0, 0.0, 100.0, 100.0);
+        let original = d.clone();
+        let mut cena = Cena::nova(d);
+        let r = cena.editar("Canto", |dd| {
+            if chanfro {
+                chanfrar(
+                    dd,
+                    (a, p(50.0, 0.0)),
+                    (b, p(100.0, 50.0)),
+                    0.0,
+                    0.0,
+                    true,
+                    &ctx,
+                )
+            } else {
+                concordar(dd, (a, p(50.0, 0.0)), (b, p(100.0, 50.0)), 0.0, true, &ctx)
+            }
+        });
+        assert!(!r.mudou, "chanfro={chanfro}: {}", r.mensagem());
+        assert!(r.mensagem().contains("nada mudou"), "{}", r.mensagem());
+        igual("canto pronto", cena.doc(), &original);
+        assert!(!cena.desfazer(), "não pode haver passo de desfazer vazio");
+    }
+    // Se uma das duas linhas ainda não chega ao canto, só ela muda.
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, 0.0, 0.0, 100.0, 0.0);
+    let b = faz_linha(&mut d, 100.0, 20.0, 100.0, 100.0);
+    let r = concordar(
+        &mut d,
+        (a, p(50.0, 0.0)),
+        (b, p(100.0, 50.0)),
+        0.0,
+        true,
+        &ctx,
+    );
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(r.ids_afetados, vec![b]);
+}

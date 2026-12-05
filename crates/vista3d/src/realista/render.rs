@@ -236,6 +236,8 @@ struct TexturasGpu {
     vista_normal: wgpu::TextureView,
     camadas_cor: u32,
     camadas_normal: u32,
+    /// Nenhuma textura tem normal: o array de normais é de 1 x 1.
+    sem_normais: bool,
     /// Onde cada fonte (na ordem de `chaves`) ficou, e por que as que não puderam ser usadas
     /// ficaram de fora (índice da fonte e o motivo).
     por_fonte: Vec<Option<CamadasDaTextura>>,
@@ -248,8 +250,21 @@ impl TexturasGpu {
     /// Bytes de GPU dos dois arrays (com os mipmaps).
     fn bytes(&self) -> u64 {
         let n = texturas::mips::niveis_da_cadeia(self.lado);
+        let lado_normal = self.lado_do_normal();
         bytes_de_textura(self.lado, self.lado, self.camadas_cor, n, 4)
-            + bytes_de_textura(self.lado, self.lado, self.camadas_normal, n, 4)
+            + bytes_de_textura(
+                lado_normal,
+                lado_normal,
+                self.camadas_normal,
+                texturas::mips::niveis_da_cadeia(lado_normal),
+                4,
+            )
+    }
+
+    /// O lado do array de normais: o da textura, ou 1 quando nenhuma textura tem relevo (só
+    /// fotos), para não gastar dezenas de MiB num array que ninguém lê.
+    fn lado_do_normal(&self) -> u32 {
+        if self.sem_normais { 1 } else { self.lado }
     }
 }
 
@@ -1200,8 +1215,7 @@ impl RenderRealista {
                 },
             }
         }
-        let niveis = texturas::mips::niveis_da_cadeia(lado);
-        let criar = |nome: &str, formato, n: u32| {
+        let criar = |nome: &str, formato, n: u32, lado: u32| {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(nome),
                 size: wgpu::Extent3d {
@@ -1209,7 +1223,7 @@ impl RenderRealista {
                     height: lado,
                     depth_or_array_layers: n.max(2),
                 },
-                mip_level_count: niveis,
+                mip_level_count: texturas::mips::niveis_da_cadeia(lado),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: formato,
@@ -1224,9 +1238,13 @@ impl RenderRealista {
             });
             (t, v)
         };
-        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, n_cor);
-        let (normal, vista_normal) =
-            criar("realista texturas normal", FORMATO_TEX_NORMAL, n_normal);
+        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, n_cor, lado);
+        let (normal, vista_normal) = criar(
+            "realista texturas normal",
+            FORMATO_TEX_NORMAL,
+            n_normal,
+            if n_normal == 0 { 1 } else { lado },
+        );
         let gerador = self
             .gerador
             .get_or_insert_with(|| GeradorGpu::novo(&self.device, &self.queue));
@@ -1271,6 +1289,7 @@ impl RenderRealista {
             vista_normal,
             camadas_cor: n_cor.max(2),
             camadas_normal: n_normal.max(2),
+            sem_normais: n_normal == 0,
             por_fonte,
             erros,
             camadas: Vec::new(),

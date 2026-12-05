@@ -1315,6 +1315,29 @@ fn alternar_a_qualidade_nao_regenera_as_texturas() {
     assert_eq!(b1.dados, b2.dados);
 }
 
+/// Só fotos (nenhuma textura com relevo): o array de normais é de 1 x 1 e a memória confere com a
+/// estimada.
+#[test]
+fn so_com_fotos_o_array_de_normais_e_de_1_por_1() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let foto = vista3d::realista::texturas::TexturaCena::foto(
+        png_metade_vermelha_metade_azul(),
+        [2000.0, 1000.0],
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(foto), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    desenhar_realista(&mut r, &camera, &opcoes, 64, 64);
+    let m = r.memoria_realista().unwrap();
+    let esperado = vista3d::realista::texturas::bytes_dos_arrays(256, 1, 0);
+    assert_eq!(m.texturas, esperado);
+    assert!(m.texturas < 2 * 1024 * 1024, "{} B", m.texturas);
+}
+
 #[test]
 fn a_foto_do_catalogo_cobre_o_tamanho_pedido_e_a_ruim_cai_na_cor_e_avisa() {
     let (_guarda, device, queue) = precisa_de_gpu!();

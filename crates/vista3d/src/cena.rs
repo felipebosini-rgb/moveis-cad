@@ -771,7 +771,11 @@ pub fn padrao_pelo_nome(nome: &str, cor: [u8; 3]) -> Option<(PadraoMaterial, boo
     if tem(&["concreto", "cimento"]) {
         return Some((PadraoMaterial::Concreto { cor, semente }, false));
     }
-    if tem(&["inox", "aco ", "aluminio", "escovado"]) {
+    // "aço" só como palavra inteira (não casa "braço" nem "espaço"), no meio ou no fim do nome.
+    let palavra_aco = n
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|palavra| palavra == "aco");
+    if palavra_aco || tem(&["inox", "aluminio", "escovado"]) {
         return Some((PadraoMaterial::MetalEscovado { cor, semente }, true));
     }
     None
@@ -1159,6 +1163,23 @@ const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
 mod testes {
     use super::*;
     use crate::realista::texturas::FonteTextura;
+
+    #[test]
+    fn aco_casa_como_palavra_inteira_no_meio_e_no_fim_do_nome() {
+        let metal = |nome: &str| {
+            matches!(
+                padrao_pelo_nome(nome, [128; 3]),
+                Some((PadraoMaterial::MetalEscovado { .. }, true))
+            )
+        };
+        assert!(metal("Aço"));
+        assert!(metal("Puxador Aço"));
+        assert!(metal("Aço escovado 2 mm"));
+        assert!(metal("Chapa de aço-carbono"));
+        // Sem a palavra inteira, "aço" dentro de outra não vira metal.
+        assert!(!metal("Espaço vazio"));
+        assert!(!metal("Braço"));
+    }
 
     #[test]
     fn caixa_tem_oito_vertices_doze_triangulos_doze_arestas() {

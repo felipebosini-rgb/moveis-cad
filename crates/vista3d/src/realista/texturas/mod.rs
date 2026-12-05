@@ -11,7 +11,8 @@
 //!
 //! - **cor + rugosidade**: `Rgba8UnormSrgb`; o alfa (linear) é o fator de rugosidade (128 = a do
 //!   material);
-//! - **normal**: `Rgba8Unorm`, só para as texturas que têm relevo (as fotos não têm).
+//! - **normal**: `Rgba8Unorm`, só para as texturas que têm relevo (as fotos não têm); sem nenhuma
+//!   textura com relevo o array é de 1 x 1.
 //!
 //! # Orçamento
 //!
@@ -180,9 +181,12 @@ pub fn camadas_necessarias(texturas: &[TexturaCena], maximo: usize) -> (u32, u32
 }
 
 /// Bytes de GPU de um conjunto de texturas de `lado`: `camadas_cor` + `camadas_normal` (cada array
-/// tem no mínimo 2 camadas, ver `memoria::CAMADAS_MINIMAS_DE_SOMBRA` para o motivo).
+/// tem no mínimo 2 camadas, ver `memoria::CAMADAS_MINIMAS_DE_SOMBRA` para o motivo). Sem nenhuma
+/// textura com relevo (`camadas_normal == 0`, só fotos) o array de normais é de 1 x 1.
 pub fn bytes_dos_arrays(lado: u32, camadas_cor: u32, camadas_normal: u32) -> u64 {
-    u64::from(camadas_cor.max(2) + camadas_normal.max(2)) * mips::bytes_da_cadeia(lado)
+    let lado_normal = if camadas_normal == 0 { 1 } else { lado };
+    u64::from(camadas_cor.max(2)) * mips::bytes_da_cadeia(lado)
+        + u64::from(camadas_normal.max(2)) * mips::bytes_da_cadeia(lado_normal)
 }
 
 /// O maior lado (potência de dois, de 64 a `lado_pedido`) cujos arrays cabem em `limite_bytes`.
@@ -241,6 +245,11 @@ mod testes {
         assert_eq!(escolher_lado(2048, 2, 2, b), 2048);
         assert_eq!(escolher_lado(2048, 2, 2, b - 1), 1024);
         assert_eq!(escolher_lado(2048, 5, 5, 100 * 1024 * 1024), 1024);
+        // Só fotos: o array de normais é de 1 x 1 e não pesa.
+        assert_eq!(
+            bytes_dos_arrays(2048, 2, 0),
+            2 * mips::bytes_da_cadeia(2048) + 2 * 4
+        );
         // Teto minúsculo: não passa de 64.
         assert_eq!(escolher_lado(2048, 5, 5, 1), 64);
         // Pedido fora da faixa.

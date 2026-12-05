@@ -118,7 +118,14 @@ fn texto(saida: &mut Vec<u8>, chave: &str, valor: &str) -> Result<(), ErroExport
             "palavra-chave de texto inválida: {chave:?}"
         )));
     }
-    let latin1 = valor.chars().all(|c| (c as u32) <= 0xFF && c != '\0');
+    // A especificação do PNG proíbe o NUL no texto (tEXt e iTXt): o valor com NUL é recusado, em
+    // vez de gravar um arquivo que outros leitores cortam ou rejeitam.
+    if valor.contains('\0') {
+        return Err(ErroExportacao::Png(format!(
+            "o texto de {chave:?} tem o caractere nulo (NUL), que o PNG não permite"
+        )));
+    }
+    let latin1 = valor.chars().all(|c| (c as u32) <= 0xFF);
     let mut dados = Vec::with_capacity(chave.len() + valor.len() + 8);
     dados.extend_from_slice(chave.as_bytes());
     dados.push(0);
@@ -270,6 +277,32 @@ mod testes {
                 &[(chave.to_string(), "v".to_string())],
             );
             assert!(r.is_err(), "{chave:?}");
+        }
+    }
+
+    #[test]
+    fn texto_com_nul_e_recusado_em_text_e_em_itxt() {
+        for valor in ["a\0b", "acentuação \0 e emoji 😀"] {
+            let r = codificar_png(
+                1,
+                1,
+                &[0; 3],
+                FormatoPng::Rgb8Srgb,
+                &[("Nota".to_string(), valor.to_string())],
+            );
+            assert!(r.is_err(), "{valor:?}");
+        }
+        // Sem NUL, os dois caminhos seguem funcionando.
+        for valor in ["a b", "acentuação 😀"] {
+            let png = codificar_png(
+                1,
+                1,
+                &[0; 3],
+                FormatoPng::Rgb8Srgb,
+                &[("Nota".to_string(), valor.to_string())],
+            )
+            .unwrap();
+            assert!(ler_textos(&png).contains(&("Nota".to_string(), valor.to_string())));
         }
     }
 

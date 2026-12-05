@@ -923,6 +923,42 @@ mod testes {
         }
     }
 
+    /// A câmera ortogonal: `"projecao": "ortogonal"` (a palavra do `Projecao::Ortogonal`),
+    /// `altura_ortogonal_mm` no lugar dos campos de visão, e os planos.
+    #[test]
+    fn camera_ortogonal_diz_ortogonal_e_a_altura_em_mm() {
+        let cam = CameraVista {
+            projecao: Projecao::Ortogonal { altura: 3200.0 },
+            ..camera()
+        };
+        let j = super::super::json::analisar(&camera_em_json(&cam, 1920, 1080).escrever()).unwrap();
+        assert_eq!(j.chave("projecao").unwrap().como_texto(), Some("ortogonal"));
+        assert_eq!(
+            j.chave("altura_ortogonal_mm").unwrap().como_numero(),
+            Some(3200.0)
+        );
+        assert!(j.chave("campo_de_visao_vertical_graus").is_none());
+        assert!(j.chave("campo_de_visao_horizontal_graus").is_none());
+        assert_eq!(
+            j.chave("plano_proximo_mm").unwrap().como_numero(),
+            Some(100.0)
+        );
+        // A perspectiva é o oposto.
+        let p = super::super::json::analisar(&camera_em_json(&camera(), 1920, 1080).escrever())
+            .unwrap();
+        assert_eq!(
+            p.chave("projecao").unwrap().como_texto(),
+            Some("perspectiva")
+        );
+        assert!(p.chave("altura_ortogonal_mm").is_none());
+        let h = p
+            .chave("campo_de_visao_horizontal_graus")
+            .unwrap()
+            .como_numero()
+            .unwrap();
+        assert!((h - 79.317).abs() < 0.01, "{h}"); // 2 atan(tan(25 graus) 16/9)
+    }
+
     #[test]
     fn objeto_escondido_ou_fora_do_quadro_tem_fracao_menor() {
         let cena = cena_de_duas_caixas();

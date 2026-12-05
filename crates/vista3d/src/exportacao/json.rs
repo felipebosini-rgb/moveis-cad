@@ -81,6 +81,11 @@ fn numero(n: f64, s: &mut String) {
         return;
     }
     let arredondado = (n * 1000.0).round() / 1000.0;
+    // `n * 1000` estoura para ~1,8e305 em diante: o JSON não tem infinito, nunca sai `inf`.
+    if !arredondado.is_finite() {
+        s.push_str("null");
+        return;
+    }
     if arredondado == arredondado.trunc() && arredondado.abs() < 1e15 {
         let _ = write!(s, "{}", arredondado as i64);
     } else {
@@ -350,11 +355,44 @@ mod testes {
             (52.0, "52"),
             (f64::NAN, "null"),
             (f64::INFINITY, "null"),
+            (f64::NEG_INFINITY, "null"),
+            // Tão grandes que `n * 1000` estoura: antes saía `inf`, que não é JSON.
+            (f64::MAX, "null"),
+            (-f64::MAX, "null"),
+            (1e306, "null"),
         ] {
             s.clear();
             numero(n, &mut s);
             assert_eq!(s, esperado, "{n}");
         }
+    }
+
+    #[test]
+    fn nunca_escreve_inf_nem_nan_e_o_leitor_aceita_o_que_sai() {
+        let v = Valor::Lista(
+            [
+                f64::NAN,
+                f64::INFINITY,
+                f64::MAX,
+                1e306,
+                1e20,
+                -1e20,
+                123_456_789.012_5,
+            ]
+            .iter()
+            .map(|&n| Valor::Numero(n))
+            .collect(),
+        );
+        let t = v.escrever();
+        assert!(
+            !t.to_lowercase().contains("inf") && !t.contains("NaN"),
+            "{t}"
+        );
+        let lido = analisar(&t).expect("JSON válido");
+        let n = lido.como_lista().unwrap();
+        assert_eq!(n[0], Valor::Nulo);
+        assert_eq!(n[2], Valor::Nulo);
+        assert!((n[4].como_numero().unwrap() / 1e20 - 1.0).abs() < 1e-9);
     }
 
     #[test]

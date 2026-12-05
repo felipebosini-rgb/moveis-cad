@@ -125,6 +125,28 @@ pub fn poligono_do_contorno_limitado(
     (pts, orc.reduzido, false)
 }
 
+/// O contorno dá um polígono de recorte? Só olha a extrusão e se os números do contorno são
+/// finitos e bastam (3 vértices, ou um círculo), sem calcular o polígono. Serve para decidir se o
+/// contorno é a borda da janela quando o modelo não vai ser desenhado nela (janela dentro de
+/// bloco): ver [`poligono_do_contorno_limitado`] para o polígono de verdade.
+pub(crate) fn contorno_com_poligono(e: &Entidade2D) -> bool {
+    if !extrusao_de_cima(e) {
+        return false;
+    }
+    match &e.forma {
+        Forma2D::Polilinha(p) => {
+            p.vertices.len() >= 3
+                && p.vertices
+                    .iter()
+                    .all(|v| v.x.is_finite() && v.y.is_finite() && v.bojo.is_finite())
+        }
+        Forma2D::Circulo(c) => {
+            c.centro.x.is_finite() && c.centro.y.is_finite() && c.raio.is_finite()
+        }
+        _ => false,
+    }
+}
+
 /// A caixa do polígono do contorno: `(centro, largura, altura)`, o retângulo que a janela passa a
 /// ter quando o contorno é editado. `None` se o contorno não dá polígono.
 pub fn caixa_do_contorno(e: &Entidade2D, tolerancia: f64) -> Option<(Ponto2D, f64, f64)> {

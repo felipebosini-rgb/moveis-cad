@@ -61,11 +61,23 @@
 //! | lados de um arco ou círculo | [`MAXIMO_DE_LADOS`] = 4096 | 64 KB | (flecha de 0,1 grau por lado no mínimo) |
 //! | pedaços de contorno por hachura | 200 000 | 26 MB (passageiro) | corta o contorno, avisa |
 //! | linhas de padrão por hachura ([`TETO_LINHAS_HACHURA`]) | 50 000 | | para, avisa |
-//! | trabalho do padrão de hachura ([`OpcoesExibicao::teto_de_trabalho_de_hachura`]) | [`TETO_DE_TRABALHO_DE_HACHURA`] = 20 000 000 visitas | | para, avisa |
+//! | visitas do padrão de uma hachura ([`OpcoesExibicao::teto_de_trabalho_de_hachura`]) | [`TETO_DE_TRABALHO_DE_HACHURA`] = 20 000 000 visitas | | para, avisa |
+//! | trabalho de **todas as hachuras da montagem** (preparo dos contornos, aninhamento das ilhas, preparo de cada família de linhas e visitas; [`OpcoesExibicao::teto_de_trabalho_da_montagem`]) | [`TETO_DE_TRABALHO_DA_MONTAGEM`] = 10 000 000 unidades (cerca de 0,3 s em release) | | a hachura que estourou e as seguintes não são desenhadas (o padrão, só em parte), avisa |
+//! | hachuras já calculadas (cache da montagem: a mesma hachura inserida N vezes é calculada uma vez) | 1 000 000 pontos | 16 MB | não guarda mais (a hachura volta a ser calculada a cada inserção, dentro do teto de trabalho) |
 //! | traços de um tipo de linha por entidade ([`OpcoesExibicao::teto_de_tracos`]) | 20 000 | | desenha contínua, avisa |
 //! | letras de um texto | 10 000 letras e [`TETO_DE_PONTOS_DE_TEXTO`] = 200 000 pontos de contorno | 3 MB (passageiro) | as letras que faltam não são desenhadas, avisa |
 //! | caracteres de texto por montagem ([`OpcoesExibicao::teto_de_caracteres`]) | [`TETO_DE_CARACTERES`] = 4 000 000 | 4 MB | o texto não é desenhado, avisa |
 //! | segmentos e triângulos de um [`Desenho`] (parâmetro de [`Desenho::montar_com_teto`], não é campo de [`OpcoesExibicao`]) | [`TETO_DE_SAIDA`] = 1 000 000 | 144 MB | para, avisa |
+//!
+//! **Tempo.** O tempo da montagem também tem teto, e não só a saída: a mesma hachura (o mesmo objeto
+//! do documento, na mesma tolerância) inserida por um leque de blocos é calculada **uma vez** por
+//! montagem, o resultado do cálculo é reaproveitado e só a transformação se repete por cópia; o
+//! trabalho de todas as hachuras juntas (contornos, ilhas, famílias de linhas) conta contra
+//! [`TETO_DE_TRABALHO_DA_MONTAGEM`]; e a janela dentro de bloco (que não é desenhada) não monta o
+//! polígono do contorno. Medido em release (`exibicao_tempo.rs`): 900 cópias de uma hachura de 100
+//! mil lados, de 6,7 s para 0,02 s; um leque de três níveis, de cerca de uma hora (27 mil cópias:
+//! 195 s em debug) para 0,2 s; 1000 famílias de linhas, de 2,6 s para 0,13 s (cortadas, com aviso);
+//! 20 mil anéis concêntricos com ilhas, de 4,0 s para 0,28 s (cortados, com aviso).
 //!
 //! As letras do [`Desenho`] ligam cada curva em tantas retas quantas a tolerância pede (uma curva
 //! quase reta fica com 1 reta, uma curva forte de letra de 2,5 mm com 0,01 mm de flecha, com 4 a
@@ -73,7 +85,8 @@
 //! 5 379 letras) saem com cerca de 500 mil triângulos, metade do teto, e nenhum é cortado
 //! (`exibicao_desenho_referencias.rs`); antes, 2,7 milhões.
 //!
-//! No pior caso, então, a [`Exibicao`] passa pouco de 120 MB (primitivas, pontos e texto) e o
+//! No pior caso, então, a [`Exibicao`] passa pouco de 140 MB (primitivas, pontos, texto e o cache de
+//! hachuras) e o
 //! [`Desenho`] de 144 MB, **qualquer que seja a entrada**: antes, 4 000 vértices com bojo de um
 //! contorno de hachura geravam 230 MB e 40 000 abortavam o processo. Uma entrada que só cresce
 //! com o tamanho do arquivo (uma lista de vértices retos, por exemplo) custa uns poucos bytes por
@@ -102,7 +115,9 @@ pub use desenho::{
 };
 pub use geometria::{LADOS_MINIMOS_POR_VOLTA, MAXIMO_DE_LADOS};
 pub use geometria::{Matriz2D, mm_por_unidade, normalizar, ponto_no_poligono};
-pub use hachura::{LimitesHachura, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA};
+pub use hachura::{
+    LimitesHachura, TETO_DE_TRABALHO_DA_MONTAGEM, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA,
+};
 pub use janelas::{
     ajustar_janelas_do_contorno, caixa_do_contorno, dentro_do_recorte, poligono_do_contorno,
 };
@@ -167,8 +182,13 @@ pub struct OpcoesExibicao {
     /// Máximo de pontos de uma entidade (padrão: [`TETO_DE_PONTOS_POR_ENTIDADE`]); passando disso
     /// as curvas dela perdem lados, com aviso.
     pub teto_de_pontos_por_entidade: usize,
-    /// Máximo de trabalho do padrão de uma hachura (padrão: [`TETO_DE_TRABALHO_DE_HACHURA`]).
+    /// Máximo de visitas do padrão de uma hachura (padrão: [`TETO_DE_TRABALHO_DE_HACHURA`]).
     pub teto_de_trabalho_de_hachura: usize,
+    /// Máximo de trabalho de **todas as hachuras da montagem** juntas, com os contornos, as ilhas
+    /// e as famílias de linhas (padrão: [`TETO_DE_TRABALHO_DA_MONTAGEM`]); a mesma hachura
+    /// inserida muitas vezes é calculada uma vez. Passando disso as hachuras que faltam não são
+    /// desenhadas, com aviso.
+    pub teto_de_trabalho_da_montagem: usize,
     /// Máximo de caracteres de texto de uma montagem (padrão: [`TETO_DE_CARACTERES`]).
     pub teto_de_caracteres: usize,
     /// Máximo de traços (pedaços visíveis) de um tipo de linha numa entidade; passando disso a
@@ -186,6 +206,7 @@ impl Default for OpcoesExibicao {
             teto_de_pontos: TETO_DE_PONTOS,
             teto_de_pontos_por_entidade: TETO_DE_PONTOS_POR_ENTIDADE,
             teto_de_trabalho_de_hachura: TETO_DE_TRABALHO_DE_HACHURA,
+            teto_de_trabalho_da_montagem: TETO_DE_TRABALHO_DA_MONTAGEM,
             teto_de_caracteres: TETO_DE_CARACTERES,
             teto_de_tracos: 20_000,
             teto_de_linhas_de_hachura: TETO_LINHAS_HACHURA,
@@ -424,4 +445,11 @@ pub(crate) fn aviso_de_teto_de_pontos(teto: usize) -> String {
 
 pub(crate) fn aviso_de_teto_de_caracteres(teto: usize) -> String {
     format!("Texto não desenhado: a exibição já tem {teto} caracteres de texto (teto).")
+}
+
+pub(crate) fn aviso_de_trabalho_da_montagem(teto: usize) -> String {
+    format!(
+        "Hachura não desenhada: as hachuras da exibição já gastaram o teto de trabalho \
+         ({teto}), trabalho demais."
+    )
 }

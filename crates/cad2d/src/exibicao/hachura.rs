@@ -29,8 +29,11 @@
 //! na direção da normal da família, e as retas (que vêm em ordem de `k`, logo de `Nr.P`) só olham
 //! os pedaços cujo intervalo as contém. O tempo é (retas + pedaços) x log + cruzamentos, e não
 //! retas x pedaços (50 mil lados com espaçamento 0,01 levavam 14,5 s em release e levam 6 ms).
-//! Há ainda um teto de trabalho ([`TETO_DE_TRABALHO_DE_HACHURA`]). Os números medidos estão em
-//! `docs/cad2d-rastreio.md`.
+//! Há ainda um teto de trabalho ([`TETO_DE_TRABALHO_DE_HACHURA`]) e outro, da montagem inteira,
+//! que também conta o preparo dos contornos, o aninhamento das ilhas e o preparo de cada família de
+//! linhas ([`TETO_DE_TRABALHO_DA_MONTAGEM`]). O intervalo de uma cônica na normal é o do arco (as
+//! pontas e, se o extremo cai dentro do arco, o do círculo): um bojo minúsculo não faz toda reta
+//! visitar todos os pedaços. Os números medidos estão em `docs/cad2d-rastreio.md`.
 //!
 //! # Memória
 //!
@@ -51,13 +54,69 @@ pub const TETO_LINHAS_HACHURA: usize = 50_000;
 /// disso o contorno é cortado, com aviso. Cada pedaço ocupa cerca de 130 bytes (26 MB no teto).
 const MAXIMO_DE_PEDACOS: usize = 200_000;
 
-/// Máximo de trabalho do padrão de uma hachura: soma, por reta do padrão, dos pedaços de contorno
-/// que a reta cruza (mais pares de cruzamento x trechos sobre a borda). Medido em release, uma
-/// visita (com a criação do traço) custa menos de 0,2 microssegundo: 1 milhão de visitas com 500
-/// mil traços criados levam 0,2 s, então o teto custa uns 4 s no pior caso. Acima dele as retas
-/// que faltam não são feitas, com aviso. (O teto de linhas, 50 mil, já limita quase todos os
-/// casos antes: cada visita que cruza gera meio traço.)
+/// Máximo de visitas do padrão de **uma** hachura: soma, por reta do padrão, dos pedaços de
+/// contorno que a reta cruza (mais pares de cruzamento x trechos sobre a borda). Medido em
+/// release, uma visita (com a criação do traço) custa menos de 0,2 microssegundo: 1 milhão de
+/// visitas com 500 mil traços criados levam 0,2 s. Acima dele as retas que faltam não são feitas,
+/// com aviso. (O teto de linhas, 50 mil, já limita quase todos os casos antes: cada visita que
+/// cruza gera meio traço.) O que a montagem inteira pode gastar com hachuras, contornos e ilhas
+/// incluídos, é o [`TETO_DE_TRABALHO_DA_MONTAGEM`], menor que este.
 pub const TETO_DE_TRABALHO_DE_HACHURA: usize = 20_000_000;
+
+/// Máximo de trabalho de **todas as hachuras de uma montagem** (a unidade é a mesma do
+/// [`TETO_DE_TRABALHO_DE_HACHURA`]: uma visita de reta do padrão; medido em release, de 25 a 30 ns
+/// por unidade). O que cada hachura gasta:
+///
+/// - preparo dos contornos: 2 por pedaço e 1 por 4 pontos;
+/// - aninhamento das ilhas (estilos 1 e 2): 1/4 por par de contornos e 1/8 por lado do contorno
+///   de fora a cada ponto conferido dentro da caixa dele;
+/// - cada família de linhas do padrão: 1 por pedaço, mais `log2(pedaços) / 16` por pedaço, mais 1
+///   por 16 pontos (a faixa, a lista de pedaços e a ordenação);
+/// - cada reta do padrão: 1 por pedaço que ela alcança, mais 1 por par de cruzamentos contra
+///   trecho sobre a borda.
+///
+/// A mesma hachura inserida muitas vezes é calculada **uma vez** por montagem. Passando do teto, a
+/// hachura que estourou não é desenhada (ou só parte das linhas, se foi no padrão) e as seguintes
+/// também não, sempre com aviso. Medido em release: 900 cópias de uma hachura de 100 mil lados em
+/// 0,02 s (eram 6,7 s), 20 mil anéis concêntricos com ilhas em 0,3 s (eram 4 s).
+pub const TETO_DE_TRABALHO_DA_MONTAGEM: usize = 10_000_000;
+
+/// O gasto de trabalho de uma hachura: o total (contornos, ilhas, famílias e visitas) contra o que
+/// a montagem ainda pode gastar, e só as visitas da varredura contra o teto da hachura.
+struct Gasto {
+    gasto: usize,
+    teto: usize,
+    visitas: usize,
+    teto_visitas: usize,
+}
+
+impl Gasto {
+    fn novo(teto: usize, teto_visitas: usize) -> Self {
+        Gasto {
+            gasto: 0,
+            teto,
+            visitas: 0,
+            teto_visitas,
+        }
+    }
+
+    /// Gasta `n` do total; `false` se passou do teto.
+    fn gastar(&mut self, n: usize) -> bool {
+        self.gasto = self.gasto.saturating_add(n);
+        self.gasto <= self.teto
+    }
+
+    /// Gasta `n` em visitas da varredura (contam também no total); `false` se passou de algum
+    /// dos dois tetos.
+    fn visitar(&mut self, n: usize) -> bool {
+        self.visitas = self.visitas.saturating_add(n);
+        self.gastar(n) && self.visitas <= self.teto_visitas
+    }
+
+    fn estourou(&self) -> bool {
+        self.gasto > self.teto
+    }
+}
 
 /// Grau máximo de spline aceito (o AutoCAD vai até 25).
 const GRAU_MAXIMO: i32 = 25;
@@ -544,10 +603,18 @@ enum Posicao {
     Fora,
 }
 
-fn posicao_do_ponto(q: Ponto2D, pol: &[Ponto2D], c: &Caixa, tol: f64) -> Posicao {
+fn posicao_do_ponto(
+    q: Ponto2D,
+    pol: &[Ponto2D],
+    c: &Caixa,
+    tol: f64,
+    custo: &mut usize,
+) -> Posicao {
     if q.x < c.x0 - tol || q.x > c.x1 + tol || q.y < c.y0 - tol || q.y > c.y1 + tol {
         return Posicao::Fora;
     }
+    // Um passo por lado do contorno (`custo` conta em oitavos de unidade de trabalho).
+    *custo = custo.saturating_add(pol.len());
     let tol2 = tol * tol;
     let mut dentro = false;
     let Some(mut j) = pol.len().checked_sub(1) else {
@@ -593,14 +660,24 @@ fn area_do_poligono(p: &[Ponto2D]) -> f64 {
     s.abs() / 2.0
 }
 
-/// O contorno A fica dentro do contorno B? Vota com os vértices de A e os meios entre eles; o
+/// O contorno A fica dentro do contorno B? (`custo` soma o trabalho em oitavos de unidade.) Vota com os vértices de A e os meios entre eles; o
 /// ponto na borda de B (contornos que se tocam) não vota. A votação pára quando a maioria já
 /// está decidida, ou quando um lado tem três votos a mais (contornos que não se cruzam votam
 /// todos igual). Todos na borda (contornos iguais ou um sobre o outro): o de área menor fica
 /// dentro; com áreas iguais, o que vem depois (`ia > ib`).
-fn laco_dentro_de(a: &Laco<'_>, b: &Laco<'_>, ia: usize, ib: usize, tol: f64) -> bool {
+fn laco_dentro_de(
+    a: &Laco<'_>,
+    b: &Laco<'_>,
+    ia: usize,
+    ib: usize,
+    tol: f64,
+    custo: &mut usize,
+) -> bool {
     let (ca, cb) = (&a.caixa, &b.caixa);
     let (pa, pb) = (&a.poligono, &b.poligono);
+    // O par custa 2 oitavos de unidade; cada voto dentro da caixa, 1 oitavo por lado do contorno
+    // de fora.
+    *custo = custo.saturating_add(2);
     // Caixas separadas: tudo fora.
     if !pa.is_empty()
         && (ca.x1 + tol < cb.x0
@@ -618,7 +695,7 @@ fn laco_dentro_de(a: &Laco<'_>, b: &Laco<'_>, ia: usize, ib: usize, tol: f64) ->
         let meio = Ponto2D::novo((pa[k].x + q.x) / 2.0, (pa[k].y + q.y) / 2.0);
         for ponto in [pa[k], meio] {
             faltam -= 1;
-            match posicao_do_ponto(ponto, pb, cb, tol) {
+            match posicao_do_ponto(ponto, pb, cb, tol, custo) {
                 Posicao::Borda => {}
                 Posicao::Dentro => dentro += 1,
                 Posicao::Fora => fora += 1,
@@ -642,12 +719,20 @@ fn laco_dentro_de(a: &Laco<'_>, b: &Laco<'_>, ia: usize, ib: usize, tol: f64) ->
     }
 }
 
+/// Quantos pedaços e quantos pontos os contornos têm.
+fn totais(lacos: &[Laco<'_>]) -> (usize, usize) {
+    lacos.iter().fold((0usize, 0usize), |(a, b), l| {
+        (a + l.pedacos.len(), b + l.poligono.len())
+    })
+}
+
 /// Os contornos que valem pelo estilo de ilha (grupo 75): 0 todos, 1 níveis 0 e 1, 2 só o nível
 /// 0. O nível é a contagem de contornos em que o contorno está.
 fn lacos_pelo_estilo<'a>(
     h: &'a Hachura,
     tol: f64,
     pontos: usize,
+    gasto: &mut Gasto,
     cortado: &mut bool,
     simplificado: &mut bool,
 ) -> Vec<Laco<'a>> {
@@ -661,6 +746,11 @@ fn lacos_pelo_estilo<'a>(
         .into_iter()
         .filter(|l| l.poligono.len() >= 2)
         .collect();
+    // O preparo: 2 por pedaço, 1 por 4 pontos.
+    let (n_pedacos, n_pontos) = totais(&todos);
+    if !gasto.gastar(n_pedacos.saturating_mul(2).saturating_add(n_pontos / 4)) {
+        return Vec::new();
+    }
     let maximo = match h.estilo {
         1 => 1,
         2 => 0,
@@ -691,13 +781,19 @@ fn lacos_pelo_estilo<'a>(
     let mut valem = Vec::with_capacity(todos.len());
     for (i, a) in todos.iter().enumerate() {
         let mut nivel = 0;
+        let mut custo = 0usize;
         for (j, b) in todos.iter().enumerate() {
-            if j != i && b.poligono.len() >= 3 && laco_dentro_de(a, b, i, j, tol_borda) {
+            if j != i && b.poligono.len() >= 3 && laco_dentro_de(a, b, i, j, tol_borda, &mut custo)
+            {
                 nivel += 1;
                 if nivel > maximo {
                     break;
                 }
             }
+        }
+        if !gasto.gastar(custo / 8) {
+            // Trabalho demais nas ilhas: sem o nível de cada contorno a hachura não vale.
+            return Vec::new();
         }
         valem.push(nivel <= maximo);
     }
@@ -826,6 +922,38 @@ struct Item {
     pe: usize,
 }
 
+/// O intervalo de `Nr.P` que uma cônica alcança: as duas pontas e, só se o ângulo do extremo cai
+/// dentro de `[t0, t1]`, o de `c + r` (máximo) e o de `c - r` (mínimo). Antes valia sempre o do
+/// círculo inteiro, e um bojo minúsculo (arco quase reto, de raio enorme) fazia toda reta visitar
+/// todos os pedaços.
+fn intervalo_da_conica(p: &Pedaco<'_>, nr: Ponto2D) -> (f64, f64) {
+    let c = nr.x * p.c.x + nr.y * p.c.y;
+    let a = nr.x * p.u.x + nr.y * p.u.y;
+    let b = nr.x * p.v.x + nr.y * p.v.y;
+    let r = a.hypot(b);
+    let fi = b.atan2(a);
+    if !(p.t0.is_finite() && p.t1.is_finite() && fi.is_finite() && r.is_finite()) {
+        return (c - r, c + r);
+    }
+    let (wa, wb) = (
+        nr.x * p.ini.x + nr.y * p.ini.y,
+        nr.x * p.fim.x + nr.y * p.fim.y,
+    );
+    let (mut lo, mut hi) = (wa.min(wb), wa.max(wb));
+    // O ângulo `x` (ou `x` mais voltas) está em `[t0, t1]`?
+    let dentro = |x: f64| {
+        let dois = std::f64::consts::TAU;
+        p.t1 - p.t0 >= dois || x + dois * ((p.t0 - x) / dois).ceil() <= p.t1
+    };
+    if dentro(fi) {
+        hi = hi.max(c + r);
+    }
+    if dentro(fi + std::f64::consts::PI) {
+        lo = lo.min(c - r);
+    }
+    (lo, hi)
+}
+
 /// Os pedaços de todos os laços com o intervalo que cada um alcança na direção da normal `nr`: a
 /// reta de `Nr.P = hk` só pode cruzar (ou correr sobre) o pedaço se `hk` está no intervalo. Reta
 /// e spline (cruzamento medido pela corda): as duas pontas; cônica: o centro mais ou menos o raio.
@@ -834,9 +962,7 @@ fn itens_da_familia(lacos: &[Laco<'_>], nr: Ponto2D, tol: f64) -> Vec<Item> {
     for (la, laco) in lacos.iter().enumerate() {
         for (pe, p) in laco.pedacos.iter().enumerate() {
             let (lo, hi) = if p.conica {
-                let c = nr.x * p.c.x + nr.y * p.c.y;
-                let r = (nr.x * p.u.x + nr.y * p.u.y).hypot(nr.x * p.v.x + nr.y * p.v.y);
-                (c - r, c + r)
+                intervalo_da_conica(p, nr)
             } else {
                 let (wa, wb) = (
                     nr.x * p.ini.x + nr.y * p.ini.y,
@@ -861,13 +987,19 @@ fn tracos_da_hachura(
     h: &Hachura,
     lacos: &[Laco<'_>],
     limites: &LimitesHachura,
+    gasto: &mut Gasto,
     avisos: &mut Vec<String>,
 ) -> (Vec<Traco>, bool, bool) {
     let teto = limites.linhas;
     let mut saida: Vec<Traco> = Vec::new();
     let mut limitada = false;
-    let mut trabalho = 0usize;
     let mut trabalho_cortado = false;
+    // O preparo de cada família: a faixa sobre os pontos, a lista dos pedaços e a ordenação.
+    let (n_pedacos, n_pontos) = totais(lacos);
+    let preparo = n_pedacos
+        .saturating_add(n_pedacos.saturating_mul(n_pedacos.max(2).ilog2() as usize) / 16)
+        .saturating_add(n_pontos / 16)
+        .saturating_add(1);
     let mut ts: Vec<f64> = Vec::new();
     let mut sobre: Vec<f64> = Vec::new();
     for lp in &h.linhas {
@@ -898,6 +1030,10 @@ fn tracos_da_hachura(
                 },
             );
             continue;
+        }
+        if !gasto.gastar(preparo) {
+            trabalho_cortado = true;
+            break;
         }
         // Faixa de retas que passam pelos contornos.
         let base_n = nr.x * lp.base.x + nr.y * lp.base.y;
@@ -954,8 +1090,7 @@ fn tracos_da_hachura(
                 proximo_item += 1;
             }
             ativos.retain(|&i| itens[i].hi >= g);
-            trabalho = trabalho.saturating_add(ativos.len() + 1);
-            if trabalho > limites.trabalho {
+            if !gasto.visitar(ativos.len() + 1) {
                 trabalho_cortado = true;
                 break;
             }
@@ -974,8 +1109,7 @@ fn tracos_da_hachura(
             ts.sort_by(f64::total_cmp);
             // Cada par de cruzamentos é recortado por cada trecho em que a reta corre sobre a
             // borda: também conta como trabalho.
-            trabalho = trabalho.saturating_add((ts.len() / 2).saturating_mul(sobre.len() / 2));
-            if trabalho > limites.trabalho {
+            if !gasto.visitar((ts.len() / 2).saturating_mul(sobre.len() / 2)) {
                 trabalho_cortado = true;
                 break;
             }
@@ -1073,8 +1207,12 @@ pub struct LimitesHachura {
     pub linhas: usize,
     /// Máximo de pontos dos contornos em retas (todos os contornos da hachura juntos).
     pub pontos: usize,
-    /// Máximo de trabalho do padrão: soma, por reta, dos pedaços de contorno que ela alcança.
+    /// Máximo de visitas do padrão de uma hachura: soma, por reta, dos pedaços de contorno que ela
+    /// alcança (padrão: [`TETO_DE_TRABALHO_DE_HACHURA`]).
     pub trabalho: usize,
+    /// Máximo de trabalho total da hachura, com o preparo dos contornos, as ilhas e as famílias de
+    /// linhas (padrão: [`TETO_DE_TRABALHO_DA_MONTAGEM`]; a montagem passa o que ainda sobra dele).
+    pub trabalho_total: usize,
 }
 
 impl Default for LimitesHachura {
@@ -1083,6 +1221,7 @@ impl Default for LimitesHachura {
             linhas: TETO_LINHAS_HACHURA,
             pontos: TETO_DE_PONTOS_POR_ENTIDADE,
             trabalho: TETO_DE_TRABALHO_DE_HACHURA,
+            trabalho_total: TETO_DE_TRABALHO_DA_MONTAGEM,
         }
     }
 }
@@ -1100,6 +1239,11 @@ pub struct HachuraCalculada {
     pub limitada: bool,
     /// Chegou ao teto de trabalho: as retas que faltavam não foram feitas.
     pub trabalho_cortado: bool,
+    /// O trabalho dos contornos e das ilhas passou do teto antes de a hachura ficar pronta: nada
+    /// foi calculado (`sem_contorno` também sobe).
+    pub sem_trabalho: bool,
+    /// O trabalho gasto (ver [`TETO_DE_TRABALHO_DA_MONTAGEM`]).
+    pub trabalho: usize,
     /// Contorno complexo demais, cortado.
     pub contorno_cortado: bool,
     /// Os contornos não cabiam no teto de pontos: as curvas ficaram com menos lados que a
@@ -1129,13 +1273,21 @@ pub fn calcular_com_limites(
     limites: &LimitesHachura,
 ) -> HachuraCalculada {
     let mut r = HachuraCalculada::default();
+    let mut gasto = Gasto::novo(limites.trabalho_total, limites.trabalho);
     let lacos = lacos_pelo_estilo(
         h,
         tolerancia,
         limites.pontos,
+        &mut gasto,
         &mut r.contorno_cortado,
         &mut r.simplificada,
     );
+    r.trabalho = gasto.gasto;
+    if gasto.estourou() {
+        r.sem_contorno = true;
+        r.sem_trabalho = true;
+        return r;
+    }
     if lacos.is_empty() {
         r.sem_contorno = true;
         return r;
@@ -1147,11 +1299,24 @@ pub fn calcular_com_limites(
     if h.linhas.is_empty() {
         return r;
     }
-    let (tracos, limitada, trabalho_cortado) = tracos_da_hachura(h, &lacos, limites, &mut r.avisos);
+    let (tracos, limitada, trabalho_cortado) =
+        tracos_da_hachura(h, &lacos, limites, &mut gasto, &mut r.avisos);
     r.tracos = tracos;
     r.limitada = limitada;
     r.trabalho_cortado = trabalho_cortado;
+    r.trabalho = gasto.gasto;
     r
+}
+
+impl HachuraCalculada {
+    /// Quanto o resultado pesa na memória, em pontos (um traço vale dois).
+    pub fn peso(&self) -> usize {
+        self.aneis
+            .iter()
+            .map(Vec::len)
+            .sum::<usize>()
+            .saturating_add(self.tracos.len().saturating_mul(2))
+    }
 }
 
 /// Só os anéis que valem pelo estilo de ilha (a solida e o nível), em pontos.
@@ -1161,6 +1326,7 @@ pub fn aneis_do_estilo(h: &Hachura, tolerancia: f64) -> Vec<Vec<Ponto2D>> {
         h,
         tolerancia,
         TETO_DE_PONTOS_POR_ENTIDADE,
+        &mut Gasto::novo(usize::MAX, usize::MAX),
         &mut cortado,
         &mut simplificado,
     )

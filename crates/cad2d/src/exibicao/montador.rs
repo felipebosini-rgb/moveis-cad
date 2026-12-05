@@ -16,7 +16,9 @@ use super::geometria::{
     normalizar,
 };
 use super::hachura as hach;
-use super::janelas::{contorno_da_janela, matriz_da_janela, poligono_do_contorno_limitado};
+use super::janelas::{
+    contorno_com_poligono, contorno_da_janela, matriz_da_janela, poligono_do_contorno_limitado,
+};
 use super::mtexto::{
     TextoDesenhado, TrechoLocal, TrechoSimples, trecho_do_texto_simples, trechos_do_mtext,
 };
@@ -24,7 +26,7 @@ use super::tracejado::{Padrao, Peca, Tracejador, Trecho, recortar, varredura};
 use super::{
     CARACTERES_POR_TRECHO, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO,
     OpcoesExibicao, Primitiva, Recorte, aviso_de_teto, aviso_de_teto_de_caracteres,
-    aviso_de_teto_de_pontos,
+    aviso_de_teto_de_pontos, aviso_de_trabalho_da_montagem,
 };
 use crate::cotas::PADRAO_DIMASZ;
 use crate::documento::{Documento2D, Folha};
@@ -104,8 +106,23 @@ struct Montador<'d, 'x> {
     /// texto cresce com o tamanho dele, e um bloco com texto grande pode ser inserido muitas
     /// vezes.
     texto_lido: usize,
+    /// Trabalho já gasto no cálculo das hachuras (ver [`super::TETO_DE_TRABALHO_DA_MONTAGEM`]).
+    trabalho_de_hachura: usize,
+    /// As hachuras já calculadas nesta montagem: a mesma hachura (o mesmo objeto do documento) na
+    /// mesma tolerância e no mesmo limite de pontos só é calculada uma vez, por maior que seja
+    /// o número de inserções dela. Chave: endereço da hachura, tolerância local e limite de
+    /// pontos.
+    hachuras_calculadas: HashMap<(usize, u64, usize), Arc<hach::HachuraCalculada>>,
+    /// Se os números de cada hachura e polilinha grande já conferidos são finitos.
+    finitas_das_grandes: HashMap<usize, bool>,
+    /// Peso (pontos) do que `hachuras_calculadas` guarda, contra [`PESO_DO_CACHE_DE_HACHURAS`].
+    peso_das_hachuras: usize,
     cheio: bool,
 }
+
+/// Máximo de pontos guardados no cache de hachuras de uma montagem (16 MB): passando disso a
+/// hachura é calculada de novo a cada inserção, como antes do cache.
+const PESO_DO_CACHE_DE_HACHURAS: usize = 1_000_000;
 
 pub(super) fn montar_modelo(doc: &Documento2D, opcoes: &OpcoesExibicao) -> Exibicao {
     let mut x = Exibicao::nova();
@@ -214,6 +231,10 @@ impl<'d, 'x> Montador<'d, 'x> {
             profundidade: 0,
             visitas: 0,
             texto_lido: 0,
+            trabalho_de_hachura: 0,
+            hachuras_calculadas: HashMap::new(),
+            finitas_das_grandes: HashMap::new(),
+            peso_das_hachuras: 0,
             cheio: false,
         }
     }
@@ -567,6 +588,27 @@ impl<'d, 'x> Montador<'d, 'x> {
         self.origem = antes;
     }
 
+    /// Os números da entidade são finitos? A conta lê a entidade toda, e uma hachura ou
+    /// polilinha grande inserida muitas vezes a refaria a cada inserção: o resultado dessas fica
+    /// guardado por montagem (a chave é o endereço da entidade no documento).
+    fn numeros_finitos(&mut self, e: &Entidade2D) -> bool {
+        let grande = match &e.forma {
+            Forma2D::Hachura(_) => true,
+            Forma2D::Polilinha(p) => p.vertices.len() > 64,
+            _ => false,
+        };
+        if !grande {
+            return e.numeros_finitos();
+        }
+        let chave = e as *const Entidade2D as usize;
+        if let Some(f) = self.finitas_das_grandes.get(&chave) {
+            return *f;
+        }
+        let f = e.numeros_finitos();
+        self.finitas_das_grandes.insert(chave, f);
+        f
+    }
+
     fn aviso_de_fonte(&mut self, estilo: &str) {
         if !self.estilos_vistos.insert(estilo.to_owned()) {
             return;
@@ -583,7 +625,7 @@ impl<'d, 'x> Montador<'d, 'x> {
         if matches!(e.forma, Forma2D::DefinicaoAtributo(_)) {
             return;
         }
-        if !e.numeros_finitos() {
+        if !self.numeros_finitos(e) {
             self.avisar("Entidade com número não finito não desenhada.");
             return;
         }
@@ -802,12 +844,19 @@ impl<'d, 'x> Montador<'d, 'x> {
         true
     }
 
-    /// Quantos pontos uma entidade pode gerar: o teto por entidade, ou o que sobra do teto da
-    /// montagem se for menos.
-    fn limite_de_pontos(&self) -> usize {
-        self.opcoes
-            .teto_de_pontos_por_entidade
-            .min(self.opcoes.teto_de_pontos.saturating_sub(self.x.pontos))
+    /// Quantos pontos uma entidade pode gerar. Se o que sai é guardado como polígono
+    /// (`poligono`), é o teto por entidade, ou o que sobra do teto da montagem se for menos
+    /// (para não calcular o que não vai caber). Se não (traços de uma hachura de padrão, pedaços
+    /// de uma polilinha fina), só o teto por entidade: o teto de pontos de polígonos da montagem
+    /// não tem nada a ver com isso.
+    fn limite_de_pontos(&self, poligono: bool) -> usize {
+        if poligono {
+            self.opcoes
+                .teto_de_pontos_por_entidade
+                .min(self.opcoes.teto_de_pontos.saturating_sub(self.x.pontos))
+        } else {
+            self.opcoes.teto_de_pontos_por_entidade
+        }
     }
 
     fn polilinha(
@@ -825,7 +874,13 @@ impl<'d, 'x> Montador<'d, 'x> {
         let mut pecas: Vec<Peca> = Vec::new();
         // Orçamento de pontos dos arcos da polilinha (bojo): os vértices retos não amplificam.
         let arcos = pl.vertices.iter().filter(|v| v.bojo != 0.0).count();
-        let mut orc = OrcamentoDeLados::novo(self.limite_de_pontos(), arcos);
+        // Só a polilinha com largura gera polígonos (o teto de pontos da montagem).
+        let larga = pl.largura_constante > 0.0
+            || pl
+                .vertices
+                .iter()
+                .any(|v| v.largura_inicio > 0.0 || v.largura_fim > 0.0);
+        let mut orc = OrcamentoDeLados::novo(self.limite_de_pontos(larga), arcos);
         for j in 0..n {
             if self.cheio {
                 return;
@@ -1040,19 +1095,43 @@ impl<'d, 'x> Montador<'d, 'x> {
             self.tol
         };
         let _ = escala;
-        let pontos = self.limite_de_pontos();
+        let pontos = self.limite_de_pontos(h.solida);
         if pontos == 0 {
-            // O teto de pontos da montagem já foi gasto.
+            // O teto de pontos de polígonos da montagem já foi gasto (e a hachura é um polígono).
             self.x
                 .avisar(aviso_de_teto_de_pontos(self.opcoes.teto_de_pontos));
             return;
         }
-        let limites = hach::LimitesHachura {
-            linhas: self.opcoes.teto_de_linhas_de_hachura,
-            pontos,
-            trabalho: self.opcoes.teto_de_trabalho_de_hachura,
+        let chave = (h as *const Hachura as usize, tol_local.to_bits(), pontos);
+        let r = match self.hachuras_calculadas.get(&chave) {
+            Some(r) => r.clone(),
+            None => {
+                let restante = self
+                    .opcoes
+                    .teto_de_trabalho_da_montagem
+                    .saturating_sub(self.trabalho_de_hachura);
+                if restante == 0 {
+                    self.avisar(&aviso_de_trabalho_da_montagem(
+                        self.opcoes.teto_de_trabalho_da_montagem,
+                    ));
+                    return;
+                }
+                let limites = hach::LimitesHachura {
+                    linhas: self.opcoes.teto_de_linhas_de_hachura,
+                    pontos,
+                    trabalho: self.opcoes.teto_de_trabalho_de_hachura,
+                    trabalho_total: restante,
+                };
+                let r = Arc::new(hach::calcular_com_limites(h, tol_local, &limites));
+                self.trabalho_de_hachura = self.trabalho_de_hachura.saturating_add(r.trabalho);
+                let peso = r.peso();
+                if self.peso_das_hachuras.saturating_add(peso) <= PESO_DO_CACHE_DE_HACHURAS {
+                    self.peso_das_hachuras += peso;
+                    self.hachuras_calculadas.insert(chave, r.clone());
+                }
+                r
+            }
         };
-        let r = hach::calcular_com_limites(h, tol_local, &limites);
         for a in &r.avisos {
             self.avisar(a);
         }
@@ -1067,9 +1146,16 @@ impl<'d, 'x> Montador<'d, 'x> {
         }
         if r.trabalho_cortado {
             self.avisar(
-                "Hachura com padrão de trabalho demais (muitas retas contra muitos lados do \
-                 contorno): só parte das linhas foi desenhada.",
+                "Hachura com padrão de trabalho demais (muitas famílias de linhas ou retas contra muitos \
+                 lados do contorno): só parte das linhas foi desenhada.",
             );
+        }
+        if r.sem_trabalho {
+            self.avisar(
+                "Hachura com contornos ou ilhas de trabalho demais (teto de trabalho): não \
+                 desenhada.",
+            );
+            return;
         }
         if r.sem_contorno {
             if !r.contorno_cortado {
@@ -1204,10 +1290,16 @@ impl<'d, 'x> Montador<'d, 'x> {
         let contorno = self.lista_folha.and_then(|l| contorno_da_janela(j, l));
         let mut poligono: Vec<Ponto2D> = Vec::new();
         let mut com_contorno = contorno.is_some();
+        // Janela dentro de janela ou de bloco não desenha o modelo (não existe no AutoCAD): o
+        // polígono do contorno (até 500 mil pontos) só serviria para o recorte que não vem, e
+        // calculá-lo a cada inserção do bloco era o custo sem teto da revisão. Aqui só se vê se o
+        // contorno vale como borda.
+        let sem_modelo = self.recorte.is_some() || ctx.nivel > 0;
         match contorno {
+            Some(e) if sem_modelo => com_contorno = contorno_com_poligono(e),
             Some(e) => {
                 let (pol, reduzido, cortado) =
-                    poligono_do_contorno_limitado(e, self.tol, self.limite_de_pontos());
+                    poligono_do_contorno_limitado(e, self.tol, self.limite_de_pontos(true));
                 poligono = pol;
                 if reduzido || cortado {
                     self.avisar(
@@ -1250,7 +1342,7 @@ impl<'d, 'x> Montador<'d, 'x> {
             );
             return;
         }
-        if self.recorte.is_some() || ctx.nivel > 0 {
+        if sem_modelo {
             // Janela dentro de janela ou de bloco: não existe no AutoCAD.
             return;
         }

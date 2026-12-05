@@ -58,13 +58,18 @@
 //!
 //! Linear no número de colapsos vezes o grau dos vértices (heap com revalidação preguiçosa). Medido
 //! em release, numa CPU de 4 núcleos (lavapipe), nas 12 decorações de ~160 mil triângulos do
-//! apartamento de teste (4 níveis cada, com a medida do desvio): **~43 s por milhão de triângulos
-//! em uma thread** (82 s para 1,9 milhão) e ~16 s por milhão com 3 threads
-//! ([`NiveisDaCena::gerar_em_paralelo`]). Por objeto de 160 mil triângulos: ~0,4 s montando os
-//! quádricos, 3,5 s nos colapsos dos 4 níveis e 1,7 s medindo o desvio (a medida era 14 s antes das
-//! podas exatas de [`GradeDeTriangulos::distancia`]). Roda em etapas:
-//! [`GeradorDeNiveis::avancar`] aceita um orçamento de colapsos, para o navegador (sem threads)
-//! dividir o trabalho em fatias; no desktop o programa o roda numa thread, fora da interface, e a
+//! apartamento de teste (3 níveis cada, com a medida do desvio): **~40 s por milhão de triângulos
+//! em uma thread** (76 s para 1,9 milhão; 40 a 55 s por milhão de rodada para rodada) e ~21 s por
+//! milhão com 2 threads ([`NiveisDaCena::gerar_em_paralelo`], metade dos núcleos). Por objeto de 160
+//! mil triângulos (medido com 4 níveis, antes de descartar o de 50 %): ~0,45 s montando o
+//! simplificador, 3,5 s nos colapsos e 1,7 s medindo o desvio (a medida era 14 s antes das podas
+//! exatas de [`GradeDeTriangulos::distancia`]). Roda em etapas:
+//! [`GeradorDeNiveis::avancar`] aceita um orçamento (colapsos; a medida do desvio, o trabalho de
+//! colapsos perto de vértices de grau alto e o preparo do simplificador gastam o mesmo orçamento),
+//! para o navegador (sem threads) dividir o trabalho em fatias e o app poder cancelar: no
+//! apartamento, fatias de 2000 colapsos levam no máximo ~0,56 s (eram 4,2 s). O paralelismo é por
+//! objeto (uma decoração única de 2 milhões de triângulos leva ~73 s em um núcleo). No desktop o
+//! programa roda numa thread, fora da interface, e a
 //! vista usa a malha completa até os níveis ficarem prontos.
 
 use std::borrow::Borrow;

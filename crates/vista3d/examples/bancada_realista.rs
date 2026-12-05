@@ -767,7 +767,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
 }
 
 /// Gera os níveis de detalhe da cena duas vezes, em sequência (uma thread, como o navegador) e em
-/// paralelo (como o app: todos os núcleos menos um), e imprime os tempos, as contagens e o erro de
+/// paralelo (como o app: metade dos núcleos), e imprime os tempos, as contagens e o erro de
 /// cada nível.
 fn gerar_niveis_medindo(saida: &mut Saida, cena: &Arc<CenaVista>) -> Arc<NiveisDaCena> {
     let config = ConfigNiveis::default();

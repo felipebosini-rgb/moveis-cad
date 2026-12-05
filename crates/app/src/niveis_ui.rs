@@ -3,12 +3,15 @@
 //! O que a navegação do Realista desenha em objetos de muitos triângulos (decorações importadas;
 //! chapas nunca) é uma versão simplificada, escolhida pelo tamanho na tela
 //! (`vista3d::simplificacao`). Gerar essas versões custa de segundos a minutos numa cena de
-//! milhões de triângulos, então roda **fora da thread da interface**, em todos os núcleos menos um,
-//! e a vista só passa a usá-las quando ficam prontas; até lá (e sempre na imagem final, na
+//! milhões de triângulos, então roda **fora da thread da interface**, em metade dos núcleos (no
+//! mínimo um) e **só no Realista**, e a vista só passa a usá-las quando ficam prontas; até lá (e sempre na imagem final, na
 //! exportação, na seleção e na medida) desenha a malha completa.
 //!
-//! - Uma só thread de geração por vez. Se a cena muda enquanto ela roda, a próxima geração começa
-//!   ao fim da atual, com a cena mais nova (as intermediárias são puladas).
+//! - Uma só thread de geração por vez. Se a cena muda enquanto ela roda, a geração em curso é
+//!   **cancelada** (uma época atômica conferida a cada fatia de trabalho) e a próxima começa com a
+//!   cena mais nova (as intermediárias são puladas). Sair do Realista também cancela; um projeto
+//!   novo esvazia o cache.
+//! - Só cenas com 500 mil triângulos ou mais de decoração pesada geram níveis.
 //! - O cache é por **conteúdo** (`CacheDeNiveis`): o mesmo recurso em vários lugares, e os objetos
 //!   que a edição não tocou, não são simplificados de novo.
 //! - Os níveis **não** vão para o arquivo do projeto: são recalculados a cada sessão.

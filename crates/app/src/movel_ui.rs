@@ -46,6 +46,17 @@ pub enum Acao {
         no: u32,
         gavetas: u8,
     },
+    QuantidadeGavetas {
+        no: u32,
+    },
+    PrateleiraFixa {
+        no: u32,
+    },
+    AlturaFrenteGaveta {
+        vao: u32,
+        item: u32,
+        indice: usize,
+    },
     /// Frente nova sobre um vão, com a dobradiça do catálogo ou do projeto.
     PortaNoVao {
         no: u32,
@@ -75,6 +86,7 @@ pub struct LinhaDoPainel {
     pub botoes: Vec<BotaoTela>,
     /// Quantos botões cabem na linha (a linha com menos deixa o resto vazio, sem esticar).
     pub por_linha: i32,
+    pub campo: Option<(usize, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +123,26 @@ impl Construtor {
         }
     }
 
+    fn campo(
+        &mut self,
+        titulo: &str,
+        detalhe: &str,
+        nivel: i32,
+        valor: String,
+        acao: Acao,
+    ) -> LinhaDoPainel {
+        let campo = Some((self.acoes.len(), valor));
+        self.acoes.push(acao);
+        LinhaDoPainel {
+            titulo: titulo.into(),
+            detalhe: detalhe.into(),
+            nivel,
+            botoes: Vec::new(),
+            por_linha: BOTOES_POR_LINHA as i32,
+            campo,
+        }
+    }
+
     fn linhas(
         titulo: &str,
         detalhe: &str,
@@ -134,6 +166,7 @@ impl Construtor {
                 nivel,
                 botoes,
                 por_linha: por_linha as i32,
+                campo: None,
             }];
         }
         botoes
@@ -149,6 +182,7 @@ impl Construtor {
                 nivel,
                 botoes: b.to_vec(),
                 por_linha: por_linha as i32,
+                campo: None,
             })
             .collect()
     }
@@ -425,6 +459,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 nivel: 0,
                 botoes: Vec::new(),
                 por_linha: BOTOES_POR_LINHA as i32,
+                campo: None,
             });
         }
         secoes.push(SecaoDoPainel {
@@ -504,7 +539,7 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
                     }),
                 )
             };
-            let tem_gaveteiro = itens.iter().any(|(_, t)| t.starts_with("Gaveteiro"));
+            let tem_gaveteiro = v.frentes_do_gaveteiro.is_some();
             let mut b = vec![
                 dividir(c, "Dividir ┃ 2", Sentido::Vertical, 2),
                 dividir(c, "Dividir ┃ 3", Sentido::Vertical, 3),
@@ -544,6 +579,43 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
                     Acao::Editar(EdicaoDoMovel::RemoverItem { no: *no }),
                 )];
                 linhas.extend(Construtor::linhas(texto, "", nivel + 1, b));
+            }
+            if !tem_gaveteiro {
+                linhas.push(c.campo(
+                    "Prateleira fixa",
+                    "altura interna em mm",
+                    nivel + 1,
+                    String::new(),
+                    Acao::PrateleiraFixa { no: v.no },
+                ));
+            }
+            if itens.is_empty() && !coberto {
+                linhas.push(c.campo(
+                    "Número de gavetas",
+                    "1 a 12",
+                    nivel + 1,
+                    String::new(),
+                    Acao::QuantidadeGavetas { no: v.no },
+                ));
+            }
+            if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
+                for (indice, altura) in frentes.iter().enumerate() {
+                    let valor = match altura {
+                        Tamanho::Fixo(m) => medida_em_mm(*m),
+                        Tamanho::Proporcao(p) => format!("{p}x"),
+                    };
+                    linhas.push(c.campo(
+                        &format!("Frente {}", indice + 1),
+                        "mm ou proporção (ex. 2x)",
+                        nivel + 1,
+                        valor,
+                        Acao::AlturaFrenteGaveta {
+                            vao: v.no,
+                            item: *item,
+                            indice,
+                        },
+                    ));
+                }
             }
             linhas
         }
@@ -704,6 +776,9 @@ pub fn executar(
                 puxador,
             }
         }
+        Acao::QuantidadeGavetas { .. }
+        | Acao::PrateleiraFixa { .. }
+        | Acao::AlturaFrenteGaveta { .. } => return Err("Informe o valor no campo.".into()),
         Acao::PortaNoVao { no } => {
             let dobradica = ferragem(sessao, catalogo, "dobradiça", e_dobradica).ok();
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -770,6 +845,61 @@ pub fn mudar_dimensao(
                 profundidade,
             },
         )
+        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+        .map_err(|e| e.to_string())
+}
+
+fn executar_campo(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    movel: Id<Movel>,
+    acao: &Acao,
+    texto: &str,
+) -> Result<Vec<String>, String> {
+    let medida = |texto: &str| {
+        let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+        Medida::de_mm(mm)
+            .map(Medida::arredondar_decimo)
+            .filter(|m| *m > Medida::ZERO)
+            .ok_or_else(|| "Informe uma medida positiva.".to_owned())
+    };
+    let edicao = match acao {
+        Acao::QuantidadeGavetas { no } => {
+            let gavetas = texto
+                .trim()
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=12).contains(n))
+                .ok_or("Informe um número inteiro de 1 a 12.")?;
+            return executar(sessao, catalogo, movel, &Acao::Gaveteiro { no: *no, gavetas });
+        }
+        Acao::PrateleiraFixa { no } => EdicaoDoMovel::PrateleiraFixa {
+            no: *no,
+            altura: medida(texto)?,
+        },
+        Acao::AlturaFrenteGaveta { vao, item, indice } => {
+            let altura = if let Some(peso) = texto.trim().strip_suffix('x') {
+                let peso = peso
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or("Informe uma proporção positiva, ex. 2x.")?;
+                Tamanho::Proporcao(peso)
+            } else {
+                Tamanho::Fixo(medida(texto)?)
+            };
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: *vao,
+                item: *item,
+                indice: *indice,
+                altura,
+            }
+        }
+        _ => return Err("Campo desconhecido.".into()),
+    };
+    sessao
+        .editar_movel(movel, edicao)
         .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
         .map_err(|e| e.to_string())
 }
@@ -906,6 +1036,12 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
                         detalhe: l.detalhe.as_str().into(),
                         nivel: l.nivel,
                         por_linha: l.por_linha,
+                        campo_acao: l.campo.as_ref().map_or(-1, |(acao, _)| *acao as i32),
+                        campo_valor: l
+                            .campo
+                            .as_ref()
+                            .map_or("", |(_, valor)| valor.as_str())
+                            .into(),
                         botoes: ModelRc::new(VecModel::from(
                             l.botoes
                                 .iter()
@@ -963,6 +1099,27 @@ pub fn ligar(ctx: &Ctx) {
                     .cloned()
                     .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
                 executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_valor_campo(move |i, texto| {
+            rodar(&ctx, |e, movel| {
+                let acao = e
+                    .painel_movel
+                    .painel
+                    .as_ref()
+                    .and_then(|p| p.acoes.get(usize::try_from(i).ok()?))
+                    .cloned()
+                    .ok_or("Esse campo não vale mais; tente de novo.")?;
+                executar_campo(
+                    &mut e.projeto.sessao,
+                    e.catalogo.catalogo(),
+                    movel,
+                    &acao,
+                    texto.as_str(),
+                )
             });
         });
     }
@@ -1241,6 +1398,58 @@ mod testes {
             botao(&p, "MATERIAIS", "Fita da frente", "Sem fita"),
         );
         assert!(s.parametros_do_movel(m).unwrap().fita_frente.is_none());
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn modulos_novos_geram_pecas_e_respeitam_largura_na_insercao() {
+        let c = catalogo();
+        let largura = Medida::de_decimos(11000);
+        for partida in PontoDePartida::TODOS {
+            let mut s = Sessao::nova();
+            let mut p = pedido();
+            p.partida = partida;
+            let m = s
+                .inserir_movel_com_medidas(&p, &c, [Some(largura), None, None])
+                .unwrap();
+            let params = s.parametros_do_movel(m).unwrap();
+            assert_eq!(params.largura, largura, "{partida:?}");
+            assert!(
+                s.projeto()
+                    .chapas()
+                    .iter()
+                    .any(|(_, chapa)| chapa.movel == m)
+            );
+            let tem_gavetas = params
+                .vaos
+                .iter()
+                .any(|v| v.frentes_do_gaveteiro.is_some());
+            assert_eq!(tem_gavetas, partida.usa_corredica(), "{partida:?}");
+            s.projeto().validar().unwrap();
+        }
+    }
+
+    #[test]
+    fn editar_altura_da_frente_preserva_gaveteiro() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let painel = montar(&s, &c, m).unwrap();
+        let (acao, _) = painel
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Frente 1")
+            .and_then(|l| l.campo.as_ref())
+            .unwrap();
+        executar_campo(&mut s, &c, m, &painel.acoes[*acao], "160").unwrap();
+        let params = s.parametros_do_movel(m).unwrap();
+        let (item, alturas) = params.vaos[0].frentes_do_gaveteiro.as_ref().unwrap();
+        assert_eq!(*item, 1);
+        assert_eq!(alturas[0], Tamanho::Fixo(Medida::de_decimos(1600)));
+        assert_eq!(alturas[2], Tamanho::Proporcao(2));
         s.projeto().validar().unwrap();
     }
 

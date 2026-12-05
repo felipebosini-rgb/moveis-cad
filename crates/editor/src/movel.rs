@@ -112,6 +112,16 @@ pub enum EdicaoDoMovel {
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
     },
+    PrateleiraFixa {
+        no: u32,
+        altura: Medida,
+    },
+    AlturaFrenteGaveta {
+        vao: u32,
+        item: u32,
+        indice: usize,
+        altura: Tamanho,
+    },
     /// Tira um item (prateleiras ou gaveteiro) pelo número de nó dele.
     RemoverItem {
         no: u32,
@@ -152,6 +162,8 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::TamanhoDaParte { .. } => "Mudar divisão de",
             EdicaoDoMovel::Prateleiras { .. } => "Mudar prateleiras de",
             EdicaoDoMovel::AdicionarGaveteiro { .. } => "Pôr gaveteiro em",
+            EdicaoDoMovel::PrateleiraFixa { .. } => "Pôr prateleira fixa em",
+            EdicaoDoMovel::AlturaFrenteGaveta { .. } => "Mudar frente de gaveta em",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
@@ -533,6 +545,47 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
             });
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
+        EdicaoDoMovel::PrateleiraFixa { no, altura } => {
+            let altura = posicao_positiva(*altura, "altura da prateleira")?;
+            let proximo = r.proximo_no;
+            let itens = vao_livre(r, *no)?;
+            if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+                return Err(ErroEdicao::VaoOcupado {
+                    no: *no,
+                    motivo: "tem gaveteiro; tire o gaveteiro antes de pôr prateleiras",
+                });
+            }
+            itens.push(Item::PrateleiraFixa {
+                no: proximo,
+                altura: Tamanho::Fixo(altura),
+            });
+            r.proximo_no = r.proximo_no.saturating_add(1);
+        }
+        EdicaoDoMovel::AlturaFrenteGaveta {
+            vao,
+            item,
+            indice,
+            altura,
+        } => {
+            match altura {
+                Tamanho::Fixo(m) => {
+                    posicao_positiva(*m, "altura da frente de gaveta")?;
+                }
+                Tamanho::Proporcao(0) => {
+                    return Err(ErroEdicao::MedidaInvalida("proporção da frente de gaveta"));
+                }
+                Tamanho::Proporcao(_) => {}
+            }
+            let itens = vao_livre(r, *vao)?;
+            let Some(Item::Gaveteiro { frentes, .. }) = itens.iter_mut().find(|i| i.no() == *item)
+            else {
+                return Err(ErroEdicao::ItemInexistente(*item));
+            };
+            let frente = frentes
+                .get_mut(*indice)
+                .ok_or(ErroEdicao::MedidaInvalida("a gaveta não existe mais"))?;
+            *frente = *altura;
+        }
         EdicaoDoMovel::RemoverItem { no } => {
             if !remover_item(&mut r.interior, *no) {
                 return Err(ErroEdicao::ItemInexistente(*no));
@@ -649,6 +702,7 @@ pub struct LinhaDeVao {
     /// O tamanho que esta parte tem dentro do vão dividido (`None` na raiz).
     pub tamanho: Option<Tamanho>,
     pub conteudo: ConteudoDoVao,
+    pub frentes_do_gaveteiro: Option<(u32, Vec<Tamanho>)>,
 }
 
 /// Uma linha da lista de frentes.
@@ -704,6 +758,10 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
             no: vao.no,
             nivel,
             tamanho,
+            frentes_do_gaveteiro: itens.iter().find_map(|item| match item {
+                Item::Gaveteiro { no, frentes, .. } => Some((*no, frentes.clone())),
+                _ => None,
+            }),
             conteudo: ConteudoDoVao::Livre(
                 itens
                     .iter()
@@ -738,6 +796,7 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                 no: vao.no,
                 nivel,
                 tamanho,
+                frentes_do_gaveteiro: None,
                 conteudo: ConteudoDoVao::Dividido {
                     sentido: *sentido,
                     partes: partes.len(),
@@ -807,20 +866,43 @@ pub enum PontoDePartida {
     Aereo,
     /// 600 × 2100 × 560.
     Torre,
+    Gaveteiro,
+    BalcaoMisto,
+    AereoBasculante,
+    Nicho,
+    BalcaoDePia,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 3] = [
+    pub const TODOS: [PontoDePartida; 8] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
+        PontoDePartida::Gaveteiro,
+        PontoDePartida::BalcaoMisto,
+        PontoDePartida::AereoBasculante,
+        PontoDePartida::Nicho,
+        PontoDePartida::BalcaoDePia,
     ];
+
+    pub fn suspenso(self) -> bool {
+        matches!(self, Self::Aereo | Self::AereoBasculante)
+    }
+
+    pub fn usa_corredica(self) -> bool {
+        matches!(self, Self::Gaveteiro | Self::BalcaoMisto)
+    }
 
     pub fn nome(self) -> &'static str {
         match self {
             PontoDePartida::Balcao => "Balcão",
             PontoDePartida::Aereo => "Aéreo",
             PontoDePartida::Torre => "Torre",
+            PontoDePartida::Gaveteiro => "Balcão gaveteiro",
+            PontoDePartida::BalcaoMisto => "Balcão misto",
+            PontoDePartida::AereoBasculante => "Aéreo basculante",
+            PontoDePartida::Nicho => "Nicho aberto",
+            PontoDePartida::BalcaoDePia => "Balcão de pia",
         }
     }
 }

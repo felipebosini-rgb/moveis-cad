@@ -37,6 +37,7 @@ use super::cascatas::{self, Cascata, ConfigCascatas};
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
 use super::espelhos::{self, PlanoEspelho, VistaEspelhada};
 use super::hdr::ImagemHdr;
+use super::janela::{JanelaImagem, com_janela};
 use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
@@ -105,6 +106,13 @@ struct GlobaisRealista {
     espelho_plano: [[f32; 4]; 2],
     /// x: quantos espelhos planares o quadro tem (0 na passada que desenha o reflexo).
     p7: [f32; 4],
+    /// Direção da imagem para a direita, no mundo relativo (os passes da IA).
+    cam_direita: [f32; 4],
+    /// Direção da imagem para cima, no mundo relativo (os passes da IA).
+    cam_cima: [f32; 4],
+    /// Janela do bloco: x e y do canto do alvo na imagem inteira (px), z e w: tamanho da imagem
+    /// inteira (px). `w = 0`: sem janela (o alvo é a imagem inteira).
+    janela: [f32; 4],
 }
 
 /// Quanto a cena se estende a partir do olho (distância ao canto mais longe da caixa), para limitar
@@ -283,6 +291,25 @@ pub struct ContextoRealista<'a> {
     /// Textura de cor de destino (`FORMATO_COR`).
     pub destino: &'a wgpu::Texture,
     pub opcoes: &'a OpcoesRealista,
+    /// Onde o alvo fica dentro de uma imagem maior (exportação em blocos); `None` = o alvo é a
+    /// imagem inteira. Com janela, `largura` e `altura` são as do **alvo** e a proporção da câmera
+    /// é a da imagem inteira.
+    pub janela: Option<JanelaImagem>,
+}
+
+impl ContextoRealista<'_> {
+    /// A proporção (largura / altura) da imagem inteira: a da câmera.
+    fn aspecto(&self) -> f64 {
+        match &self.janela {
+            Some(j) => f64::from(j.largura_total.max(1)) / f64::from(j.altura_total.max(1)),
+            None => f64::from(self.largura.max(1)) / f64::from(self.altura.max(1)),
+        }
+    }
+
+    /// Uma matriz da imagem inteira levada para o alvo.
+    fn na_janela(&self, m: &Mat4) -> Mat4 {
+        com_janela(m, self.janela.as_ref(), self.largura, self.altura)
+    }
 }
 
 /// Desenha o modo Realista. Ver o [módulo](self).
@@ -386,6 +413,12 @@ fn com_deslocamento(vp: &Mat4, dx_px: f64, dy_px: f64, largura: u32, altura: u32
 
 fn vec4(v: [f32; 3], w: f32) -> [f32; 4] {
     [v[0], v[1], v[2], w]
+}
+
+/// Os eixos da imagem no mundo (direita, cima): as linhas 0 e 1 da rotação da matriz de visão.
+fn eixos_da_imagem(camera: &CameraVista) -> (V3, V3) {
+    let m = camera.matriz_visao();
+    ([m[0], m[4], m[8]], [m[1], m[5], m[9]])
 }
 
 impl RenderRealista {
@@ -1708,12 +1741,12 @@ impl RenderRealista {
         luzes: &LuzesDoQuadro<'_>,
     ) -> GlobaisRealista {
         let camera = c.camera;
-        let aspecto = f64::from(c.largura) / f64::from(c.altura);
-        let vp_f64 = camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let aspecto = c.aspecto();
+        let vp_f64 = c.na_janela(&camera.matriz_visao_projecao_relativa(c.origem, aspecto));
         let vp = com_deslocamento(&vp_f64, deslocamento.0, deslocamento.1, c.largura, c.altura);
         let identidade = crate::matematica::IDENTIDADE;
         let vp_inv = inversa(&vp).unwrap_or(identidade);
-        let projecao = camera.matriz_projecao(aspecto);
+        let projecao = c.na_janela(&camera.matriz_projecao(aspecto));
         let proj_inv = inversa(&projecao).unwrap_or(identidade);
         let rel = |p: V3| {
             [
@@ -1794,6 +1827,17 @@ impl RenderRealista {
             g.espelho_plano[i] = [n[0] as f32, n[1] as f32, n[2] as f32, d as f32];
         }
         g.p7[0] = luzes.espelhos.len().min(2) as f32;
+        let (direita, cima) = eixos_da_imagem(camera);
+        g.cam_direita = vec4([direita[0] as f32, direita[1] as f32, direita[2] as f32], 0.0);
+        g.cam_cima = vec4([cima[0] as f32, cima[1] as f32, cima[2] as f32], 0.0);
+        if let Some(j) = &c.janela {
+            g.janela = [
+                j.x as f32,
+                j.y as f32,
+                j.largura_total as f32,
+                j.altura_total as f32,
+            ];
+        }
         g.p6 = [
             luzes.regioes_x as f32,
             luzes.n as f32,
@@ -1812,9 +1856,15 @@ impl RenderRealista {
         deslocamento: (f64, f64),
     ) -> GlobaisRealista {
         let mut g = *base;
-        let vp = com_deslocamento(&v.vp, deslocamento.0, deslocamento.1, c.largura, c.altura);
+        let vp = com_deslocamento(
+            &c.na_janela(&v.vp),
+            deslocamento.0,
+            deslocamento.1,
+            c.largura,
+            c.altura,
+        );
         let vp_ceu = com_deslocamento(
-            &v.vp_sem_corte,
+            &c.na_janela(&v.vp_sem_corte),
             deslocamento.0,
             deslocamento.1,
             c.largura,
@@ -1943,7 +1993,7 @@ impl RenderRealista {
             lux_cru[1] * intensidade,
             lux_cru[2] * intensidade,
         ];
-        let aspecto = f64::from(largura) / f64::from(altura);
+        let aspecto = c.aspecto();
         let cascatas: Vec<Cascata> = if c.opcoes.sol.sol_visivel() && c.geometria.is_some() {
             cascatas::calcular(
                 c.camera,
@@ -1994,7 +2044,8 @@ impl RenderRealista {
             luzes::limiar_para_ev(f64::from(c.opcoes.exposicao_ev)),
         );
         let sombras_spot = luzes_prep.sombras(&q, c.origem);
-        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let vp_sem_deslocamento =
+            c.na_janela(&c.camera.matriz_visao_projecao_relativa(c.origem, aspecto));
         let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
         let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
             self.agrupamentos.obter(
@@ -2019,7 +2070,7 @@ impl RenderRealista {
                         i + 1,
                         &luzes_prep,
                         c.origem,
-                        &v.vp_sem_corte,
+                        &c.na_janela(&v.vp_sem_corte),
                         (largura, altura),
                         fundo_da_cena(v.olho, &c.caixa, c.origem, c.camera.longe),
                     )

@@ -39,6 +39,7 @@ use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
     origem_precisa_mudar,
 };
+use crate::realista::janela::{JanelaImagem, com_janela};
 use crate::realista::render::{ContextoRealista, RenderRealista};
 use crate::realista::{MemoriaRealista, OpcoesRealista};
 
@@ -594,6 +595,22 @@ impl Renderizador {
         largura: u32,
         altura: u32,
     ) -> wgpu::Texture {
+        self.desenhar_em_janela(camera, opcoes, largura, altura, None)
+    }
+
+    /// Como [`desenhar`](Self::desenhar), mas desenha só um **bloco** de uma imagem maior: o alvo
+    /// tem `largura × altura` pixels e cada pixel dele é o pixel correspondente da imagem inteira
+    /// (`janela`: o canto do bloco e o tamanho da imagem inteira; a proporção da câmera é a da
+    /// imagem inteira). Com `janela = None` é o `desenhar` comum. É a base da exportação em
+    /// blocos ([`crate::exportacao`]).
+    pub fn desenhar_em_janela(
+        &mut self,
+        camera: &CameraVista,
+        opcoes: &OpcoesDesenho<'_>,
+        largura: u32,
+        altura: u32,
+        janela: Option<JanelaImagem>,
+    ) -> wgpu::Texture {
         self.garantir_alvos(largura, altura);
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
             let mut r = RenderRealista::novo(&self.device, &self.queue);
@@ -613,10 +630,18 @@ impl Renderizador {
             self.reenviar(origem_para(camera));
         }
         let (largura, altura) = (largura.max(1), altura.max(1));
-        let aspecto = f64::from(largura) / f64::from(altura);
+        let aspecto = match &janela {
+            Some(j) => f64::from(j.largura_total.max(1)) / f64::from(j.altura_total.max(1)),
+            None => f64::from(largura) / f64::from(altura),
+        };
 
         // Uniformes.
-        let vp = camera.matriz_visao_projecao_relativa(self.origem, aspecto);
+        let vp = com_janela(
+            &camera.matriz_visao_projecao_relativa(self.origem, aspecto),
+            janela.as_ref(),
+            largura,
+            altura,
+        );
         let olho_rel = [
             (camera.olho[0] - self.origem[0]) as f32,
             (camera.olho[1] - self.origem[1]) as f32,
@@ -812,6 +837,7 @@ impl Renderizador {
                     geometria,
                     destino: &alvos.cor,
                     opcoes: o,
+                    janela,
                 });
             }
         } else {

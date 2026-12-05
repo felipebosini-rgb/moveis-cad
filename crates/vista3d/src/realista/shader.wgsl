@@ -52,6 +52,12 @@ struct GR {
     espelho_plano: array<vec4<f32>, 2>,
     // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo).
     p7: vec4<f32>,
+    // Direcoes da imagem (para a direita e para cima), no mundo relativo (passes da IA).
+    cam_direita: vec4<f32>,
+    cam_cima: vec4<f32>,
+    // Janela do bloco: xy = canto do alvo na imagem inteira (px); zw = tamanho da imagem inteira
+    // (px); w = 0: sem janela.
+    janela: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GR;
@@ -812,10 +818,14 @@ fn fs_ao(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if (g.olho.w > 0.5) {
         escala_px = escala_px / max(-pc.z, 1.0);
     }
-    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * g.p1.y);
+    // O teto do raio acompanha a altura da imagem INTEIRA (num bloco, `janela.w`).
+    let altura_total = select(g.p1.y, g.janela.w, g.janela.w > 0.5);
+    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * altura_total);
 
-    let ruido1 = ruido_ign(p.xy);
-    let ruido2 = ruido_ign(p.xy + vec2<f32>(37.0, 17.0));
+    // Ruído fixo por pixel DA IMAGEM INTEIRA: num bloco, o deslocamento (`janela.xy`) o faz igual.
+    let pixel_global = p.xy + g.janela.xy;
+    let ruido1 = ruido_ign(pixel_global);
+    let ruido2 = ruido_ign(pixel_global + vec2<f32>(37.0, 17.0));
     var visibilidade = 0.0;
     for (var f = 0; f < fatias; f = f + 1) {
         let ang = (f32(f) + ruido1) / f32(fatias) * PI;
@@ -993,6 +1003,6 @@ fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
             cor = select(b, a, lb < lmin || lb > lmax);
         }
     }
-    let ruido = (ruido_ign(p.xy) - 0.5) / 255.0;
+    let ruido = (ruido_ign(p.xy + g.janela.xy) - 0.5) / 255.0;
     return vec4<f32>(clamp(cor + vec3<f32>(ruido), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

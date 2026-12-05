@@ -64,17 +64,85 @@ pub fn trecho_da_abertura(comprimento: f64, posicao: f64, largura: f64) -> Optio
     Some((s0, s1))
 }
 
+/// A parede no plano: eixo, direção `u`, normal à esquerda `n` e a faixa das faces com a
+/// tolerância. Base comum da associação de abertura e do trecho de contorno coberto por parede.
+struct ParedeNoPlano {
+    inicio: PontoPlanta,
+    comprimento: f64,
+    u: (f64, f64),
+    n: (f64, f64),
+    faixa_min: f64,
+    faixa_max: f64,
+}
+
+/// Onde uma aresta do contorno fica sobre uma parede que a recebe.
+struct ArestaNaParede {
+    /// Comprimento da aresta, em mm.
+    comprimento: f64,
+    /// Coordenada, ao longo do eixo, do início e do fim da aresta (`tp`, `tq`).
+    tp: f64,
+    tq: f64,
+}
+
+impl ParedeNoPlano {
+    /// `None` para parede de comprimento zero.
+    fn nova(eixo: &EixoDeParede, tolerancia_mm: f64) -> Option<Self> {
+        let comprimento = eixo.comprimento();
+        if comprimento <= TOLERANCIA_POLIGONO {
+            return None;
+        }
+        let u = (
+            (eixo.fim.x - eixo.inicio.x) / comprimento,
+            (eixo.fim.y - eixo.inicio.y) / comprimento,
+        );
+        let (face_min, face_max) = eixo.faixa();
+        Some(ParedeNoPlano {
+            inicio: eixo.inicio,
+            comprimento,
+            u,
+            n: (-u.1, u.0),
+            faixa_min: face_min - tolerancia_mm,
+            faixa_max: face_max + tolerancia_mm,
+        })
+    }
+
+    /// A regra comum de "a parede recebe a aresta `p -> q`": a aresta (de comprimento maior
+    /// que [`TOLERANCIA_POLIGONO`]) é paralela ao eixo (`|u × e_unit| <= 1e-3`) e a distância
+    /// assinada da reta ao eixo, ao longo de `n`, está em `[min(faces) - tol, max(faces) +
+    /// tol]`, medida no ponto médio da aresta para não depender do sentido do desenho.
+    fn receber_aresta(&self, p: &PontoPlanta, q: &PontoPlanta) -> Option<ArestaNaParede> {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        let le = dx.hypot(dy);
+        if le <= TOLERANCIA_POLIGONO {
+            return None;
+        }
+        let e_unit = (dx / le, dy / le);
+        let seno = self.u.0 * e_unit.1 - self.u.1 * e_unit.0;
+        if seno.abs() > SENO_MAXIMO_PARALELISMO {
+            return None;
+        }
+        let (mx, my) = (
+            (p.x + q.x) / 2.0 - self.inicio.x,
+            (p.y + q.y) / 2.0 - self.inicio.y,
+        );
+        let distancia = mx * self.n.0 + my * self.n.1;
+        if !(distancia >= self.faixa_min && distancia <= self.faixa_max) {
+            return None;
+        }
+        Some(ArestaNaParede {
+            comprimento: le,
+            tp: (p.x - self.inicio.x) * self.u.0 + (p.y - self.inicio.y) * self.u.1,
+            tq: (q.x - self.inicio.x) * self.u.0 + (q.y - self.inicio.y) * self.u.1,
+        })
+    }
+}
+
 /// Largura da abertura (mm) que o cômodo de `contorno` recebe.
 ///
-/// Uma aresta `p_i -> p_{i+1}` do contorno recebe a abertura quando:
-///
-/// - é paralela ao eixo (`|u × e_unit| <= 1e-3`, seno do ângulo);
-/// - a distância assinada da reta da aresta ao eixo, ao longo de `n`, está em
-///   `[min(faces) - tolerancia_mm, max(faces) + tolerancia_mm]` (vale contorno desenhado na
-///   face da parede e no eixo); a distância é medida no ponto médio da aresta, para não
-///   depender do sentido do desenho;
-/// - a projeção de `[s0, s1]` sobre a aresta se sobrepõe a ela em mais de
-///   [`TOLERANCIA_POLIGONO`].
+/// Uma aresta `p_i -> p_{i+1}` do contorno recebe a abertura quando a parede a recebe
+/// (paralela e na faixa das faces com a tolerância: vale contorno desenhado na face da parede
+/// e no eixo; ver `ParedeNoPlano::receber_aresta`) e a projeção de `[s0, s1]` sobre a aresta
+/// se sobrepõe a ela em mais de [`TOLERANCIA_POLIGONO`].
 ///
 /// A largura é a soma das sobreposições em todas as arestas que recebem, limitada a
 /// `s1 - s0`. Arestas e paredes de comprimento zero são ignoradas. Devolve 0 se nada
@@ -86,48 +154,97 @@ pub fn largura_recebida(
     contorno: &[PontoPlanta],
     tolerancia_mm: f64,
 ) -> f64 {
-    let comprimento = eixo.comprimento();
-    let Some((s0, s1)) = trecho_da_abertura(comprimento, posicao, largura) else {
+    let Some((s0, s1)) = trecho_da_abertura(eixo.comprimento(), posicao, largura) else {
         return 0.0;
     };
-    let u = (
-        (eixo.fim.x - eixo.inicio.x) / comprimento,
-        (eixo.fim.y - eixo.inicio.y) / comprimento,
-    );
-    let n = (-u.1, u.0);
-    let (face_min, face_max) = eixo.faixa();
-    let (faixa_min, faixa_max) = (face_min - tolerancia_mm, face_max + tolerancia_mm);
-
+    let Some(parede) = ParedeNoPlano::nova(eixo, tolerancia_mm) else {
+        return 0.0;
+    };
     let mut soma = 0.0;
     for (i, p) in contorno.iter().enumerate() {
         let q = &contorno[(i + 1) % contorno.len()];
-        let (dx, dy) = (q.x - p.x, q.y - p.y);
-        let le = dx.hypot(dy);
-        if le <= TOLERANCIA_POLIGONO {
+        let Some(aresta) = parede.receber_aresta(p, q) else {
             continue;
-        }
-        let e_unit = (dx / le, dy / le);
-        let seno = u.0 * e_unit.1 - u.1 * e_unit.0;
-        if seno.abs() > SENO_MAXIMO_PARALELISMO {
-            continue;
-        }
-        let (mx, my) = (
-            (p.x + q.x) / 2.0 - eixo.inicio.x,
-            (p.y + q.y) / 2.0 - eixo.inicio.y,
-        );
-        let distancia = mx * n.0 + my * n.1;
-        if !(distancia >= faixa_min && distancia <= faixa_max) {
-            continue;
-        }
-        let tp = (p.x - eixo.inicio.x) * u.0 + (p.y - eixo.inicio.y) * u.1;
-        let tq = (q.x - eixo.inicio.x) * u.0 + (q.y - eixo.inicio.y) * u.1;
-        let (t0, t1) = if tp <= tq { (tp, tq) } else { (tq, tp) };
+        };
+        let (t0, t1) = if aresta.tp <= aresta.tq {
+            (aresta.tp, aresta.tq)
+        } else {
+            (aresta.tq, aresta.tp)
+        };
         let sobreposicao = t1.min(s1) - t0.max(s0);
         if sobreposicao > TOLERANCIA_POLIGONO {
             soma += sobreposicao;
         }
     }
     soma.min(s1 - s0)
+}
+
+/// Quanto do contorno tem parede, em mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoberturaDoContorno {
+    /// Soma, por aresta, da união dos trechos cobertos por alguma parede.
+    pub coberto: f64,
+    /// Soma dos comprimentos das arestas (as de comprimento zero não contam).
+    pub total: f64,
+}
+
+impl CoberturaDoContorno {
+    /// Comprimento do contorno sem parede (divisa aberta), nunca negativo.
+    pub fn sem_parede(&self) -> f64 {
+        (self.total - self.coberto).max(0.0)
+    }
+}
+
+/// Trechos do contorno cobertos por parede.
+///
+/// Para cada aresta, o trecho coberto é a união das projeções, sobre a aresta, das paredes de
+/// `paredes` que a recebem pela mesma regra de [`largura_recebida`] (paralela, aresta na faixa
+/// das faces com a tolerância), cada uma limitada ao seu comprimento `[0, L]`. Quem chama
+/// escolhe quais paredes entram (as do estado final e do mesmo nível).
+pub fn cobertura_do_contorno(
+    contorno: &[PontoPlanta],
+    paredes: &[EixoDeParede],
+    tolerancia_mm: f64,
+) -> CoberturaDoContorno {
+    let paredes: Vec<ParedeNoPlano> = paredes
+        .iter()
+        .filter_map(|e| ParedeNoPlano::nova(e, tolerancia_mm))
+        .collect();
+    let (mut coberto, mut total) = (0.0, 0.0);
+    for (i, p) in contorno.iter().enumerate() {
+        let q = &contorno[(i + 1) % contorno.len()];
+        let le = (q.x - p.x).hypot(q.y - p.y);
+        if le <= TOLERANCIA_POLIGONO {
+            continue;
+        }
+        total += le;
+        // Intervalos `[d0, d1]` na aresta (distância desde `p`) cobertos por cada parede.
+        let mut intervalos: Vec<(f64, f64)> = paredes
+            .iter()
+            .filter_map(|w| {
+                let a = w.receber_aresta(p, q)?;
+                // A parede ocupa `t` em `[0, L]`; `d = t - tp` se a aresta segue o eixo e
+                // `d = tp - t` se vai contra.
+                let (d0, d1) = if a.tq >= a.tp {
+                    (-a.tp, w.comprimento - a.tp)
+                } else {
+                    (a.tp - w.comprimento, a.tp)
+                };
+                let (d0, d1) = (d0.max(0.0), d1.min(a.comprimento));
+                (d1 > d0).then_some((d0, d1))
+            })
+            .collect();
+        intervalos.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut ate = 0.0_f64;
+        for (d0, d1) in intervalos {
+            let inicio = d0.max(ate);
+            if d1 > inicio {
+                coberto += d1 - inicio;
+                ate = d1;
+            }
+        }
+    }
+    CoberturaDoContorno { coberto, total }
 }
 
 #[cfg(test)]
@@ -388,5 +505,75 @@ mod testes {
         ];
         let w = largura_recebida(&e, 500.0, 900.0, &vizinho, TOL);
         assert!((w - 900.0).abs() < 1e-9, "{w}");
+    }
+
+    #[test]
+    fn cobertura_do_contorno_so_conta_o_trecho_com_parede() {
+        let sul = EixoDeParede {
+            inicio: p(0.0, 0.0),
+            fim: p(7000.0, 0.0),
+            espessura: 150.0,
+            lado_referencia: LadoReferencia::Centro,
+        };
+        let leste = EixoDeParede {
+            inicio: p(4000.0, 0.0),
+            fim: p(4000.0, 3000.0),
+            espessura: 150.0,
+            lado_referencia: LadoReferencia::Centro,
+        };
+        // Sala de 4000 x 3000: o sul (parede mais longa que a aresta) cobre 4000.
+        let c = cobertura_do_contorno(&sala(0.0), &[sul], TOL);
+        assert_eq!(
+            (c.coberto, c.total, c.sem_parede()),
+            (4000.0, 14000.0, 10000.0)
+        );
+        // Com a parede da divisa leste, mais 3000.
+        let c = cobertura_do_contorno(&sala(0.0), &[sul, leste], TOL);
+        assert_eq!((c.coberto, c.sem_parede()), (7000.0, 7000.0));
+        // Sem paredes, nada coberto.
+        assert_eq!(cobertura_do_contorno(&sala(0.0), &[], TOL).coberto, 0.0);
+    }
+
+    #[test]
+    fn cobertura_une_paredes_sobrepostas_e_nao_depende_do_sentido() {
+        // Duas paredes no eixo x, de 500 a 2500 e de 2000 a 3000 (sobrepõem 500), e uma
+        // terceira de sentido contrário de 3500 a 4000: cobrem [500, 3000] e [3500, 4000].
+        let eixos = [
+            EixoDeParede {
+                inicio: p(500.0, 0.0),
+                fim: p(2500.0, 0.0),
+                espessura: 150.0,
+                lado_referencia: LadoReferencia::Centro,
+            },
+            EixoDeParede {
+                inicio: p(2000.0, 0.0),
+                fim: p(3000.0, 0.0),
+                espessura: 150.0,
+                lado_referencia: LadoReferencia::Centro,
+            },
+            EixoDeParede {
+                inicio: p(4000.0, 0.0),
+                fim: p(3500.0, 0.0),
+                espessura: 150.0,
+                lado_referencia: LadoReferencia::Centro,
+            },
+        ];
+        let mut horario = sala(0.0);
+        let anti = cobertura_do_contorno(&horario, &eixos, TOL);
+        assert!((anti.coberto - 3000.0).abs() < 1e-9, "{anti:?}");
+        horario.reverse();
+        let h = cobertura_do_contorno(&horario, &eixos, TOL);
+        assert!((h.coberto - 3000.0).abs() < 1e-9, "{h:?}");
+        // Parede fora da faixa (50 mm acima da aresta com tolerância 20) não cobre.
+        let longe = EixoDeParede {
+            inicio: p(0.0, 200.0),
+            fim: p(4000.0, 200.0),
+            espessura: 150.0,
+            lado_referencia: LadoReferencia::Centro,
+        };
+        assert_eq!(
+            cobertura_do_contorno(&sala(0.0), &[longe], TOL).coberto,
+            0.0
+        );
     }
 }

@@ -17,11 +17,16 @@ use modelo::{
     TipoAbertura,
 };
 
-use crate::associacao::{EixoDeParede, largura_recebida, trecho_da_abertura};
+use crate::associacao::{
+    EixoDeParede, cobertura_do_contorno, largura_recebida, trecho_da_abertura,
+};
 use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, TipoRevestimento};
 
 const MM_POR_M: f64 = 1_000.0;
 const MM2_POR_M2: f64 = 1_000_000.0;
+
+/// Contorno sem parede acima do qual o cômodo recebe QT007. Em mm.
+const TOLERANCIA_SEM_PAREDE_MM: f64 = 1.0;
 
 /// Peitoril até o qual a abertura chega ao chão (porta, vão): desconta rodapé. Em mm.
 const PEITORIL_ATE_O_CHAO_MM: f64 = 1.0;
@@ -55,10 +60,10 @@ impl Unidade {
     }
 }
 
-/// Aviso de cálculo (`QT001`..`QT006`). Nunca bloqueia a exportação.
+/// Aviso de cálculo (`QT001`..`QT007`). Nunca bloqueia a exportação.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AvisoQuantitativo {
-    /// `QT001`..`QT006`.
+    /// `QT001`..`QT007`.
     pub codigo: &'static str,
     /// Texto em português, com os nomes dos objetos (nunca UUID).
     pub texto: String,
@@ -436,6 +441,19 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         forros_do_comodo.entry(f.comodo).or_default().push(id);
     }
 
+    // Paredes do estado final (fase diferente de `demolir`) com o nível do ambiente da parede:
+    // são as que cobrem o contorno dos cômodos (a mesma regra de nível da associação).
+    let paredes_finais: Vec<(Option<Id<Nivel>>, EixoDeParede)> = paredes
+        .iter()
+        .filter(|(_, w)| w.fase != Fase::Demolir)
+        .map(|(_, w)| {
+            (
+                projeto.obter(w.ambiente).and_then(|a| a.nivel),
+                EixoDeParede::de(w),
+            )
+        })
+        .collect();
+
     // ---- Quadros 1 e 2: áreas e acabamentos por cômodo -------------------------------------
     let mut linhas_areas = Vec::with_capacity(comodos.len());
     let mut linhas_acabamentos = Vec::with_capacity(comodos.len());
@@ -501,9 +519,18 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
 
         let mut rodape_descontado = 0.0;
         let mut vaos = 0.0;
+        // Só o contorno com parede entra em parede e rodapé; a divisa aberta não.
+        let eixos: Vec<EixoDeParede> = paredes_finais
+            .iter()
+            .filter(|(nivel, _)| nivel.is_none_or(|n| c.nivel == n))
+            .map(|(_, eixo)| *eixo)
+            .collect();
+        let cobertura = cobertura_do_contorno(&c.contorno, &eixos, regras.tolerancia_associacao_mm);
+        let comprimento_de_parede = cobertura.coberto;
         for (k, w) in &por_comodo[ci] {
             let a = aberturas[*k].abertura;
-            if a.fase == Fase::Demolir {
+            // Fora do estado final: abertura demolida ou em parede demolida.
+            if a.fase == Fase::Demolir || aberturas[*k].parede.fase == Fase::Demolir {
                 continue;
             }
             if a.peitoril <= PEITORIL_ATE_O_CHAO_MM {
@@ -512,7 +539,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let area = w * parte_vertical(a.peitoril, a.altura, altura) / MM2_POR_M2;
             vaos += regras.desconto_vaos_acabamento.descontar(area);
         }
-        let bruta = perimetro * altura / MM2_POR_M2;
+        let bruta = comprimento_de_parede * altura / MM2_POR_M2;
 
         linhas_acabamentos.push(LinhaAcabamento {
             nivel_posicao: posicao(c.nivel),
@@ -520,7 +547,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             comodo: c.nome.clone(),
             piso: unir_distintos(pisos_finais.iter().map(|(_, p)| p.acabamento.clone())),
             area_piso_m2: area_piso / MM2_POR_M2,
-            rodape_m: (perimetro - rodape_descontado).max(0.0) / MM_POR_M,
+            rodape_m: (comprimento_de_parede - rodape_descontado).max(0.0) / MM_POR_M,
             altura_parede_m: altura / MM_POR_M,
             parede_bruta_m2: bruta,
             vaos_descontados_m2: vaos,
@@ -530,6 +557,19 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             altura_forro_m: altura_forro_minima.map(|h| h / MM_POR_M),
         });
 
+        // QT007: contorno sem parede (divisa aberta) acima de 1 mm.
+        let sem_parede = cobertura.sem_parede();
+        if sem_parede > TOLERANCIA_SEM_PAREDE_MM {
+            avisos.push(AvisoQuantitativo {
+                codigo: "QT007",
+                texto: format!(
+                    "Cômodo {}: {} m do contorno sem parede (divisa aberta): não entram em \
+                     parede nem rodapé.",
+                    c.nome,
+                    format!("{:.2}", sem_parede / MM_POR_M).replace('.', ",")
+                ),
+            });
+        }
         // QT001: sem piso no estado final.
         if pisos_finais.is_empty() {
             avisos.push(AvisoQuantitativo {
@@ -1940,6 +1980,27 @@ mod testes {
                 Fase::Existente,
             ),
         );
+        // Paredes externas, noutro ambiente (para não mudar a numeração "Parede N" acima).
+        let externas = inserir(&mut p, ambiente("Externas", 1));
+        for (de, ate) in [
+            ((0.0, 0.0), (7000.0, 0.0)),
+            ((7000.0, 0.0), (7000.0, 3000.0)),
+            ((7000.0, 3000.0), (0.0, 3000.0)),
+            ((0.0, 3000.0), (0.0, 0.0)),
+        ] {
+            inserir(
+                &mut p,
+                parede(
+                    externas,
+                    de,
+                    ate,
+                    150.0,
+                    2700.0,
+                    LadoReferencia::Centro,
+                    Fase::Existente,
+                ),
+            );
+        }
         let porta = inserir(
             &mut p,
             abertura(
@@ -2078,6 +2139,135 @@ mod testes {
         assert!(!codigos(&q).contains(&"QT003"));
     }
 
+    // ---- Contorno sem parede (QT007) -------------------------------------------------------
+
+    /// Sala (0..4000 x 0..4000) e cozinha (4000..7000 x 0..4000) integradas: paredes só no
+    /// contorno externo, nenhuma em `x = 4000` (sonda s08 da revisão).
+    fn sala_e_cozinha_integradas() -> Quantitativos {
+        let mut p = modelo::Projeto::novo("Integrado");
+        let n = inserir(&mut p, nivel("Térreo", 0, 2700.0));
+        let amb = inserir(&mut p, ambiente("Apto", 0));
+        let sala_id = inserir(
+            &mut p,
+            comodo("Sala", n, None, retangulo(0.0, 0.0, 4000.0, 4000.0)),
+        );
+        let coz = inserir(
+            &mut p,
+            comodo("Cozinha", n, None, retangulo(4000.0, 0.0, 7000.0, 4000.0)),
+        );
+        inserir(&mut p, piso(sala_id, "Porcelanato", Fase::Existente));
+        inserir(&mut p, piso(coz, "Porcelanato", Fase::Existente));
+        let cantos = [(0.0, 0.0), (7000.0, 0.0), (7000.0, 4000.0), (0.0, 4000.0)];
+        for i in 0..4 {
+            inserir(
+                &mut p,
+                parede(
+                    amb,
+                    cantos[i],
+                    cantos[(i + 1) % 4],
+                    150.0,
+                    2700.0,
+                    LadoReferencia::Centro,
+                    Fase::Existente,
+                ),
+            );
+        }
+        calcular(&p, &perfil_exato())
+    }
+
+    #[test]
+    fn divisa_sem_parede_nao_entra_em_parede_nem_rodape() {
+        let q = sala_e_cozinha_integradas();
+        let sala_l = q.acabamentos.iter().find(|l| l.comodo == "Sala").unwrap();
+        let coz_l = q
+            .acabamentos
+            .iter()
+            .find(|l| l.comodo == "Cozinha")
+            .unwrap();
+        // Sala: paredes reais de 4 + 4 + 4 = 12 m (e não os 16 m do perímetro).
+        assert_aprox(sala_l.rodape_m, 12.0);
+        assert_aprox(sala_l.parede_bruta_m2, 12.0 * 2.7);
+        assert_aprox(sala_l.parede_liquida_m2, 12.0 * 2.7);
+        // Cozinha: 3 + 4 + 3 = 10 m (e não os 14 m do perímetro).
+        assert_aprox(coz_l.rodape_m, 10.0);
+        assert_aprox(coz_l.parede_bruta_m2, 10.0 * 2.7);
+        // A divisa aberta de 4 m dá um QT007 em cada cômodo; o perímetro do quadro de áreas
+        // continua inteiro.
+        let qt007: Vec<&str> = q
+            .avisos
+            .iter()
+            .filter(|a| a.codigo == "QT007")
+            .map(|a| a.texto.as_str())
+            .collect();
+        assert_eq!(
+            qt007,
+            [
+                "Cômodo Cozinha: 4,00 m do contorno sem parede (divisa aberta): não entram em \
+                 parede nem rodapé.",
+                "Cômodo Sala: 4,00 m do contorno sem parede (divisa aberta): não entram em \
+                 parede nem rodapé.",
+            ]
+        );
+        assert_aprox(q.areas[0].perimetro_m + q.areas[1].perimetro_m, 30.0);
+    }
+
+    #[test]
+    fn sala_fechada_nao_da_qt007_e_parede_demolida_deixa_de_cobrir() {
+        for contorno in [Contorno::NoEixo, Contorno::NaFaceInterna] {
+            let s = sala_simples(contorno);
+            let q = calcular(&s.projeto, &perfil_exato());
+            assert!(!codigos(&q).contains(&"QT007"), "{contorno:?}");
+        }
+        // A parede sul (4 m, com a porta) é demolida: some do contorno coberto, e a porta,
+        // que estava nela, sai do rodapé e dos vãos do estado final.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let sul = s.paredes[0];
+        s.projeto
+            .transacao("demolir sul", |tx| {
+                tx.alterar(sul, |p: &mut Parede| p.fase = Fase::Demolir)
+            })
+            .unwrap();
+        let q = calcular(&s.projeto, &perfil_exato());
+        let a = &q.acabamentos[0];
+        assert_aprox(a.rodape_m, 10.0);
+        assert_aprox(a.parede_bruta_m2, 10.0 * 2.5);
+        assert_aprox(a.vaos_descontados_m2, 1.2);
+        assert!(
+            q.avisos
+                .iter()
+                .any(|x| x.codigo == "QT007" && x.texto.contains("4,00 m")),
+            "{:?}",
+            q.avisos
+        );
+        // Parede a construir cobre de novo.
+        s.projeto
+            .transacao("construir sul", |tx| {
+                tx.alterar(sul, |p: &mut Parede| p.fase = Fase::Construir)
+            })
+            .unwrap();
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_aprox(q.acabamentos[0].rodape_m, 13.2);
+        assert!(!codigos(&q).contains(&"QT007"));
+    }
+
+    #[test]
+    fn parede_que_cobre_so_parte_da_aresta_da_qt007_do_resto() {
+        // Parede sul só de 0 a 2000 sob a aresta de 4000: 2 m sem parede.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let sul = s.paredes[0];
+        s.projeto
+            .transacao("encurtar sul", |tx| {
+                tx.alterar(sul, |p: &mut Parede| p.fim = ponto(2000.0, 0.0))
+            })
+            .unwrap();
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_aprox(q.acabamentos[0].rodape_m, 12.0 - 0.8);
+        let qt007: Vec<&AvisoQuantitativo> =
+            q.avisos.iter().filter(|a| a.codigo == "QT007").collect();
+        assert_eq!(qt007.len(), 1);
+        assert!(qt007[0].texto.contains("2,00 m"), "{}", qt007[0].texto);
+    }
+
     // ---- Avisos ----------------------------------------------------------------------------
 
     #[test]
@@ -2196,9 +2386,11 @@ mod testes {
         s.inserir(piso(demolido, "Cerâmica", Fase::Demolir));
         let _ = vazio;
         let q = calcular(&s.projeto, &perfil_exato());
+        // Os cômodos deste teste não têm parede (QT007 não é o assunto).
         let textos: Vec<(&str, &str)> = q
             .avisos
             .iter()
+            .filter(|a| a.codigo != "QT007")
             .map(|a| (a.codigo, a.texto.as_str()))
             .collect();
         assert_eq!(textos.len(), 4, "{textos:?}");
@@ -2347,7 +2539,10 @@ mod testes {
         let mut ordenados = q.avisos.clone();
         ordenados.sort();
         assert_eq!(q.avisos, ordenados);
-        assert_eq!(codigos(&q), vec!["QT001", "QT001", "QT006"]);
+        assert_eq!(
+            codigos(&q),
+            vec!["QT001", "QT001", "QT006", "QT007", "QT007"]
+        );
         assert!(q.avisos[0].texto.contains("Alfa"));
     }
 

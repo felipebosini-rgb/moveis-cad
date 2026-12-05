@@ -65,6 +65,16 @@ entre si nem dão QT005. Quem deixa o ambiente sem nível e empilha plantas igua
 Uma porta entre dois cômodos é descontada dos dois (os dois lados são pintados). Arestas e paredes de comprimento
 zero são ignoradas.
 
+### Trecho do contorno coberto por parede
+
+Para cada aresta do contorno, o trecho coberto é a **união das projeções sobre a aresta** das paredes que a
+recebem, cada uma limitada ao seu comprimento `[0, L]`. Uma parede recebe a aresta pela mesma regra da associação de
+abertura (mesma função no código): aresta paralela ao eixo, na faixa das faces ± tolerância (distância medida no
+ponto médio da aresta), e do mesmo nível (regra do ambiente da parede). Só entram paredes do estado final (fase
+diferente de `demolir`); por isso a abertura de uma parede `demolir` também fica fora do rodapé e dos vãos do estado
+final. O comprimento de parede do cômodo é a soma dos trechos cobertos; o que sobra do perímetro é "contorno sem
+parede" (QT007).
+
 ## Altura de parede para acabamento
 
 `perfil.regras.altura_parede_acabamento`:
@@ -108,11 +118,13 @@ perímetro).
 Uma linha por cômodo, estado final (pisos e forros fora da fase `demolir`, aberturas fora da fase `demolir`):
 
 - piso: acabamentos dos pisos, distintos, ordenados, unidos por `"; "`; área de piso (soma das áreas efetivas);
-- rodapé (m): perímetro menos a largura recebida das aberturas com `peitoril <= 1 mm` (portas e vãos até o chão),
-  nunca negativo;
-- altura de parede (m) conforme a regra acima; parede bruta (m²) = perímetro × altura; vãos descontados (m²) pela
-  `desconto_vaos_acabamento`, com a área de cada vão = largura recebida × parte vertical do vão dentro de
-  `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
+- **comprimento de parede do cômodo** = soma dos trechos do contorno cobertos por parede (ver abaixo); só o contorno
+  com parede entra em parede e rodapé, a divisa aberta (sala e cozinha integradas, varanda com guarda-corpo) não;
+- rodapé (m): comprimento de parede do cômodo menos a largura recebida das aberturas com `peitoril <= 1 mm` (portas
+  e vãos até o chão), nunca negativo;
+- altura de parede (m) conforme a regra acima; parede bruta (m²) = comprimento de parede do cômodo × altura; vãos
+  descontados (m²) pela `desconto_vaos_acabamento`, com a área de cada vão = largura recebida × parte vertical do vão
+  dentro de `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
 - forro: acabamentos distintos, área de forro (soma), menor altura (m).
 
 `linhas_de_total`: linha "Total" somando as áreas, o rodapé e as paredes.
@@ -186,6 +198,7 @@ de fechamento; porta nova dá 1,68 m² de abertura. A troca de esquadria aparece
 | QT004 | Abertura que passa do fim da parede ou da altura da parede: cortada no cálculo |
 | QT005 | Abertura recebida por mais de dois cômodos: provável contorno sobreposto |
 | QT006 | Parede de comprimento ou altura zero: ignorada nas áreas |
+| QT007 | Cômodo com mais de 1 mm de contorno sem parede (divisa aberta): "Cômodo X: N,NN m do contorno sem parede (divisa aberta): não entram em parede nem rodapé." (um aviso por cômodo, N,NN com vírgula) |
 
 Cada aviso traz o código, o texto em português e os nomes dos objetos (ambiente/cômodo e "Parede N"/código da
 esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.

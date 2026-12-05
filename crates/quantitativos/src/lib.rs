@@ -6,7 +6,7 @@
 //!
 //! - [`perfil`]: o perfil (JSON versionado), a validação e os perfis de fábrica.
 //! - [`associacao`]: associação geométrica de abertura a cômodo (funções puras).
-//! - [`calculo`]: os seis quadros e os avisos `QT001`..`QT006`, em `f64`.
+//! - [`calculo`]: os seis quadros e os avisos `QT001`..`QT007`, em `f64`.
 //! - [`tabela`]: os quadros arredondados (inteiros em unidades de 10^-casas) com as colunas do
 //!   perfil e as linhas de subtotal e total, que somam os valores já arredondados.
 //! - [`csv`]: escrita dos quadros em CSV (separador, BOM, vírgula decimal, CRLF, aspas e

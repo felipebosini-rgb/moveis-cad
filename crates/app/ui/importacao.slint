@@ -21,6 +21,9 @@ export global ImportacaoUi {
     in property <string> formato;
     in property <string> resumo;
     in property <image> previa-textura;
+    // A prévia não cabe nos buffers da placa (arquivo de milhões de triângulos): o que ficou de
+    // fora do desenho; vazio = a prévia mostra tudo.
+    in property <string> previa-aviso;
     // Tamanho da prévia em pixels físicos (a textura é desenhada nesse tamanho).
     in-out property <int> previa-largura: 0;
     in-out property <int> previa-altura: 0;
@@ -364,6 +367,23 @@ export component TelaImportacao inherits Dialogo {
                         image-fit: fill;
                         width: parent.width;
                         height: parent.height;
+                    }
+                    if ImportacaoUi.previa-aviso != "": Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: texto-da-previa.preferred-height + 16px;
+                        background: Paleta.ambar-fundo;
+                        opacity: 0.95;
+                        texto-da-previa := Text {
+                            x: 12px;
+                            y: 8px;
+                            width: parent.width - 24px;
+                            text: ImportacaoUi.previa-aviso;
+                            font-size: 13px;
+                            color: Paleta.ambar-texto;
+                            wrap: word-wrap;
+                        }
                     }
                     toque := TouchArea {
                         mouse-cursor: MouseCursor.grab;

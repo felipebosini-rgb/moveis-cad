@@ -27,7 +27,16 @@ struct Parametros {
 @group(0) @binding(0) var<uniform> par: Parametros;
 // Alturas em ponto fixo (passe de normais).
 @group(0) @binding(1) var alturas: texture_2d<f32>;
-// Nível anterior (passes de mipmap); usa o binding 1 também.
+// Passes de mipmap: o array INTEIRO (todas as camadas) do nível anterior, e a camada que está sendo
+// reduzida num uniforme. A vista de uma camada só de um array não funciona no backend GL/WebGL2
+// do wgpu; com o array inteiro (só o nível `n - 1`) e `textureLoad(..., camada, 0)` funciona nele
+// e nos backends de vista de camada de verdade.
+@group(0) @binding(2) var anterior: texture_2d_array<f32>;
+struct CamadaDoMip {
+    // x: a camada; yzw: reservados.
+    v: vec4<u32>,
+};
+@group(0) @binding(3) var<uniform> alvo_mip: CamadaDoMip;
 
 struct SaidaTela {
     @builtin(position) posicao: vec4<f32>,
@@ -338,24 +347,26 @@ fn fs_normal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0);
 }
 
-// Mipmaps: o binding 1 é o nível anterior (cor sRGB ou normal).
+// Mipmaps: o binding 2 é o nível anterior (cor sRGB ou normal) de todas as camadas.
 @fragment
 fn fs_mip_cor(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let b = vec2<i32>(pos.xy) * 2;
-    let a = textureLoad(alturas, b, 0);
-    let c = textureLoad(alturas, b + vec2<i32>(1, 0), 0);
-    let d = textureLoad(alturas, b + vec2<i32>(0, 1), 0);
-    let e = textureLoad(alturas, b + vec2<i32>(1, 1), 0);
+    let l = i32(alvo_mip.v.x);
+    let a = textureLoad(anterior, b, l, 0);
+    let c = textureLoad(anterior, b + vec2<i32>(1, 0), l, 0);
+    let d = textureLoad(anterior, b + vec2<i32>(0, 1), l, 0);
+    let e = textureLoad(anterior, b + vec2<i32>(1, 1), l, 0);
     return (a + c + d + e) * 0.25;
 }
 
 @fragment
 fn fs_mip_normal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let b = vec2<i32>(pos.xy) * 2;
-    let a = textureLoad(alturas, b, 0).rgb * 2.0 - vec3<f32>(1.0);
-    let c = textureLoad(alturas, b + vec2<i32>(1, 0), 0).rgb * 2.0 - vec3<f32>(1.0);
-    let d = textureLoad(alturas, b + vec2<i32>(0, 1), 0).rgb * 2.0 - vec3<f32>(1.0);
-    let e = textureLoad(alturas, b + vec2<i32>(1, 1), 0).rgb * 2.0 - vec3<f32>(1.0);
+    let l = i32(alvo_mip.v.x);
+    let a = textureLoad(anterior, b, l, 0).rgb * 2.0 - vec3<f32>(1.0);
+    let c = textureLoad(anterior, b + vec2<i32>(1, 0), l, 0).rgb * 2.0 - vec3<f32>(1.0);
+    let d = textureLoad(anterior, b + vec2<i32>(0, 1), l, 0).rgb * 2.0 - vec3<f32>(1.0);
+    let e = textureLoad(anterior, b + vec2<i32>(1, 1), l, 0).rgb * 2.0 - vec3<f32>(1.0);
     let soma = a + c + d + e;
     let comp = max(length(soma), 1.0e-6);
     return vec4<f32>(soma / comp * 0.5 + vec3<f32>(0.5), 1.0);

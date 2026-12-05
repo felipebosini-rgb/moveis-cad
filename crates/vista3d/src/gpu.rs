@@ -30,18 +30,21 @@ use wgpu::util::DeviceExt as _;
 
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
+use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::limite_de_malha::{ExcessoDeMalha, ajustar_ao_limite};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices, origem_para,
-    origem_precisa_mudar,
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
+    montar_vertices_dos_niveis, origem_para, origem_precisa_mudar,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
-use crate::realista::render::{ContextoRealista, RenderRealista};
-use crate::realista::{MemoriaRealista, OpcoesRealista};
+use crate::realista::render::{ContextoRealista, NiveisParaDesenho, RenderRealista};
+use crate::realista::{Capacidades, MemoriaRealista, OpcoesRealista};
+use crate::simplificacao::NiveisDaCena;
 
 /// Formato da textura de cor (a que o Slint mostra). `Unorm` e não `UnormSrgb`: o shader
 /// grava os valores já codificados em sRGB, e o Slint mostra a textura sem converter (com
@@ -171,6 +174,15 @@ struct Alvos {
 struct Geometria {
     triangulos: Option<(wgpu::Buffer, u32)>,
     arestas: Option<(wgpu::Buffer, u32)>,
+    /// Os níveis simplificados dos objetos pesados (só o Realista na navegação os desenha).
+    niveis: Option<NiveisNaGpu>,
+}
+
+/// Os vértices dos níveis simplificados (32 bytes, como o buffer principal) e os dados por vértice
+/// do Realista deles. Criados no primeiro quadro do Realista na navegação e soltos ao sair dele.
+pub(crate) struct NiveisNaGpu {
+    pub vertices: wgpu::Buffer,
+    pub dados: Option<wgpu::Buffer>,
 }
 
 /// Desenha a cena. Ver o [módulo](self).
@@ -193,6 +205,21 @@ pub struct Renderizador {
     grupos: Vec<u32>,
     geometria: Geometria,
     cena: Option<Arc<CenaVista>>,
+    /// Os níveis de detalhe das decorações pesadas como foram dados (a cena pode ter mudado) e,
+    /// em `niveis`, só os que ainda valem para a cena atual.
+    niveis_dados: Option<Arc<NiveisDaCena>>,
+    niveis: Option<Arc<NiveisDaCena>>,
+    /// Onde cada objeto está nos buffers (e os níveis dele).
+    layout: Arc<LayoutDeMalhas>,
+    /// A cena não coube nos buffers da placa: o que ficou de fora do desenho (ver
+    /// [`crate::limite_de_malha`]).
+    excesso: Option<ExcessoDeMalha>,
+    /// Quantas vezes a malha completa subiu para a GPU (a medida do trabalho de `definir_cena`).
+    envios_da_malha: u32,
+    /// Uma exportação está em curso: usa sempre a malha completa.
+    exportando: bool,
+    /// O que a placa sabe fazer (formatos renderizáveis, adaptador).
+    capacidades: Capacidades,
     origem: V3,
     alvos: Option<Alvos>,
     /// O modo Realista: criado na primeira vez que ele é usado (os outros modos não pagam nada).
@@ -212,6 +239,17 @@ fn atributos_linha() -> [wgpu::VertexAttribute; 3] {
 impl Renderizador {
     /// Cria o renderizador sobre um dispositivo já existente.
     pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::novo_com_capacidades(device, queue, Capacidades::do_dispositivo(device))
+    }
+
+    /// Como [`novo`](Self::novo), com o que a placa sabe fazer já consultado (use
+    /// [`Capacidades::do_adaptador`] quando o programa tem o adaptador: é a consulta exata, e a
+    /// única que vale no navegador).
+    pub fn novo_com_capacidades(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        capacidades: Capacidades,
+    ) -> Self {
         let device = device.clone();
         let queue = queue.clone();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -473,8 +511,16 @@ impl Renderizador {
             geometria: Geometria {
                 triangulos: None,
                 arestas: None,
+                niveis: None,
             },
             cena: None,
+            niveis_dados: None,
+            niveis: None,
+            layout: Arc::new(LayoutDeMalhas::default()),
+            excesso: None,
+            envios_da_malha: 0,
+            exportando: false,
+            capacidades,
             origem: [0.0; 3],
             alvos: None,
             realista: None,
@@ -502,13 +548,109 @@ impl Renderizador {
 
     /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
+    ///
+    /// Uma cena maior que o `max_buffer_size` da placa **não derruba o programa**: os objetos mais
+    /// pesados (decorações primeiro) ficam de fora do desenho e [`malha_acima_do_limite`]
+    /// (Self::malha_acima_do_limite) diz quais (ver [`crate::limite_de_malha`]). A exportação de
+    /// imagem recusa uma cena assim (o render tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
+        let (cena, excesso) = ajustar_ao_limite(cena, self.device.limits().max_buffer_size);
+        self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
-        if let Some(r) = self.realista.as_mut() {
-            r.definir_cena(Arc::clone(&cena));
-        }
+        // Os níveis de antes só valem para os objetos que não mudaram.
+        self.niveis = self
+            .niveis_dados
+            .as_ref()
+            .map(|n| Arc::new(n.validar(&cena)));
         self.cena = Some(cena);
+        self.refazer_layout();
+        if let (Some(r), Some(c)) = (self.realista.as_mut(), self.cena.as_ref()) {
+            r.definir_cena(Arc::clone(c));
+        }
         self.reenviar(origem);
+    }
+
+    /// Define os níveis de detalhe das decorações pesadas (ver [`crate::simplificacao`]; gerados
+    /// uma vez, fora da thread da interface, e compartilhados). Só a navegação do Realista os
+    /// desenha; a imagem final, a exportação, a seleção e a medida usam sempre a malha completa.
+    /// Níveis de objetos que a cena atual não tem (ou que mudaram) são ignorados.
+    pub fn definir_niveis(&mut self, niveis: Arc<NiveisDaCena>) {
+        let validos = self
+            .cena
+            .as_ref()
+            .map_or_else(NiveisDaCena::default, |c| niveis.validar(c));
+        self.niveis_dados = Some(niveis);
+        self.niveis = Some(Arc::new(validos));
+        self.refazer_layout();
+        // Só os níveis mudam: o buffer da malha completa (centenas de MiB) não é refeito. O dos
+        // níveis sai no próximo quadro do Realista na navegação (e só nele).
+        self.geometria.niveis = None;
+    }
+
+    /// A cena como o renderizador a desenha: a cena dada a `definir_cena` sem os objetos deixados
+    /// de fora pelo limite da placa (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
+    /// detalhe devem ser gerados a partir dela, não da cena inteira. `None` antes da primeira cena.
+    pub fn cena_desenhada(&self) -> Option<Arc<CenaVista>> {
+        self.cena.clone()
+    }
+
+    /// A cena não coube nos buffers da placa (`max_buffer_size`): o que ficou de fora do desenho.
+    /// `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
+    /// a mensagem).
+    pub fn malha_acima_do_limite(&self) -> Option<&ExcessoDeMalha> {
+        self.excesso.as_ref()
+    }
+
+    /// O que a passada da câmera do último quadro Realista desenhou: objetos, recortados pela
+    /// visão, em nível simplificado e triângulos. `None` antes do primeiro quadro Realista.
+    pub fn estatisticas_realista(&self) -> Option<crate::desenho::EstatisticasDeDesenho> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::estatisticas)
+    }
+
+    /// Os formatos dos alvos de cor HDR e de oclusão que o Realista está usando (`None` se o modo
+    /// nunca foi usado): 16 bits de ponto flutuante, ou 8 bits no modo de compatibilidade sem
+    /// ponto flutuante renderizável.
+    pub fn formatos_dos_alvos_realista(
+        &self,
+    ) -> Option<(wgpu::TextureFormat, wgpu::TextureFormat)> {
+        self.realista
+            .as_ref()
+            .map(RenderRealista::formatos_dos_alvos)
+    }
+
+    /// As opções que o quadro realmente usa nesta placa (o modo de compatibilidade aplicado; ver
+    /// [`crate::realista::compat::opcoes_efetivas`]). A margem dos blocos e a estimativa de memória
+    /// da exportação partem destas.
+    pub fn opcoes_efetivas(&self, opcoes: &OpcoesRealista) -> OpcoesRealista {
+        crate::realista::compat::opcoes_efetivas(opcoes, &self.capacidades)
+    }
+
+    /// O que a placa sabe fazer (ver [`Capacidades`]).
+    pub fn capacidades(&self) -> &Capacidades {
+        &self.capacidades
+    }
+
+    /// Marca que uma exportação está em curso: o Realista usa só a malha completa.
+    pub(crate) fn definir_exportando(&mut self, exportando: bool) {
+        self.exportando = exportando;
+    }
+
+    /// Quantos objetos têm níveis de detalhe na cena atual.
+    pub fn objetos_com_niveis(&self) -> usize {
+        self.layout
+            .objetos
+            .iter()
+            .filter(|o| !o.niveis.is_empty())
+            .count()
+    }
+
+    fn refazer_layout(&mut self) {
+        self.layout = Arc::new(match &self.cena {
+            Some(c) => LayoutDeMalhas::novo(c, self.niveis.as_deref()),
+            None => LayoutDeMalhas::default(),
+        });
     }
 
     /// A origem (em `f64`) a que os vértices na GPU são relativos.
@@ -516,15 +658,22 @@ impl Renderizador {
         self.origem
     }
 
+    /// Sobe a malha completa e as arestas para a GPU, relativas a `origem`. Os níveis simplificados
+    /// **não** sobem aqui: só o Realista na navegação os usa, e eles são criados nesse quadro
+    /// ([`garantir_niveis_na_gpu`](Self::garantir_niveis_na_gpu)).
     fn reenviar(&mut self, origem: V3) {
         self.origem = origem;
         let Some(cena) = self.cena.as_ref() else {
             return;
         };
+        self.envios_da_malha += 1;
+        let limite = self.device.limits().max_buffer_size;
         let v = montar_vertices(cena, origem);
         let a = montar_arestas(cena, origem);
+        // Nunca cria um buffer acima do limite da placa (o wgpu entraria em pânico dentro de
+        // `create_buffer_init`): a cena já foi ajustada em `definir_cena`, isto é a segunda trava.
         let buffer = |nome: &str, dados: &[u8], n: usize| {
-            (n > 0).then(|| {
+            (n > 0 && dados.len() as u64 <= limite).then(|| {
                 self.device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some(nome),
@@ -533,10 +682,64 @@ impl Renderizador {
                     })
             })
         };
+        let triangulos = buffer("triangulos", cast_slice(&v), v.len()).map(|b| (b, v.len() as u32));
+        let arestas = buffer("arestas", cast_slice(&a), a.len()).map(|b| (b, a.len() as u32));
+        drop((v, a));
         self.geometria = Geometria {
-            triangulos: buffer("triangulos", cast_slice(&v), v.len()).map(|b| (b, v.len() as u32)),
-            arestas: buffer("arestas", cast_slice(&a), a.len()).map(|b| (b, a.len() as u32)),
+            triangulos,
+            arestas,
+            niveis: None,
         };
+    }
+
+    /// Cria o buffer de vértices dos níveis e os dados por vértice do Realista (aparência e UV),
+    /// se ainda não existem. Só o Realista na navegação chama (ver `desenhar_em_janela`): nos
+    /// outros modos os níveis não ocupam nada na GPU. Um buffer acima do `max_buffer_size` não é
+    /// criado (a navegação desenha então a malha completa).
+    fn garantir_niveis_na_gpu(&mut self) {
+        use wgpu::util::DeviceExt as _;
+        if self.geometria.niveis.is_some() || !self.layout.tem_niveis() {
+            return;
+        }
+        let (Some(cena), Some(niveis)) = (self.cena.as_ref(), self.niveis.as_ref()) else {
+            return;
+        };
+        let limite = self.device.limits().max_buffer_size;
+        let n_vertices: u64 = niveis
+            .por_objeto
+            .iter()
+            .flatten()
+            .map(|n| {
+                n.niveis
+                    .iter()
+                    .map(|k| k.malha.triangulos.len() as u64 * 3)
+                    .sum::<u64>()
+            })
+            .sum();
+        if n_vertices == 0 || n_vertices * size_of::<Vertice>() as u64 > limite {
+            return;
+        }
+        let nv = montar_vertices_dos_niveis(cena, niveis, self.origem);
+        let dados = crate::realista::materiais::dados_por_vertice_dos_niveis(cena, niveis);
+        debug_assert_eq!(dados.len(), nv.len());
+        let vertices = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("niveis"),
+                contents: cast_slice(&nv),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let dados_gpu = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("niveis dados por vertice"),
+                contents: cast_slice(&dados),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.geometria.niveis = Some(NiveisNaGpu {
+            vertices,
+            dados: Some(dados_gpu),
+        });
     }
 
     fn garantir_alvos(&mut self, largura: u32, altura: u32) {
@@ -617,7 +820,7 @@ impl Renderizador {
         self.ultima_janela = janela;
         self.garantir_alvos(largura, altura);
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
-            let mut r = RenderRealista::novo(&self.device, &self.queue);
+            let mut r = RenderRealista::novo(&self.device, &self.queue, &self.capacidades);
             if let Some(c) = &self.cena {
                 r.definir_cena(Arc::clone(c));
             }
@@ -769,6 +972,19 @@ impl Renderizador {
                 })
         });
 
+        // Níveis simplificados: só na navegação do Realista e nunca durante uma exportação.
+        let usa_niveis = em_realista
+            && !self.exportando
+            && opcoes.realista.map_or(
+                OpcoesRealista::default().qualidade.simplificar_malhas,
+                |o| o.qualidade.simplificar_malhas,
+            );
+        if usa_niveis {
+            self.garantir_niveis_na_gpu();
+        } else if !em_realista {
+            // Fora do Realista os níveis não ocupam nada na GPU (nem foram criados).
+            self.geometria.niveis = None;
+        }
         let Some(alvos) = self.alvos.as_ref() else {
             unreachable!("os alvos foram criados acima");
         };
@@ -781,6 +997,16 @@ impl Renderizador {
         let vista_prof = alvos
             .profundidade
             .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let recorte = em_realista
+            && opcoes.realista.map_or(
+                OpcoesRealista::default().qualidade.recorte_pela_visao,
+                |o| o.qualidade.recorte_pela_visao,
+            );
+        let plano_id: Option<PlanoDeDesenho> = recorte.then(|| {
+            let volume = Volume::novo(&vp, self.origem, Planos::TODOS, 1.5, largura.min(altura));
+            self.layout.listar(&[], &|c| volume.pode_ver(c))
+        });
 
         let mut enc = self
             .device
@@ -817,7 +1043,17 @@ impl Renderizador {
                 p.set_pipeline(&self.pipeline_id);
                 p.set_bind_group(0, &self.grupo_globais, &[]);
                 p.set_vertex_buffer(0, buf.slice(..));
-                p.draw(0..*n, 0..1);
+                // A imagem de id é sempre da malha completa (a seleção por clique não pode errar
+                // por causa de um nível simplificado); no Realista ela só deixa de fora o que a
+                // câmera não vê.
+                match &plano_id {
+                    Some(plano) => {
+                        for r in &plano.completo {
+                            p.draw(r.clone(), 0..1);
+                        }
+                    }
+                    None => p.draw(0..*n, 0..1),
+                }
             }
         }
 
@@ -831,6 +1067,17 @@ impl Renderizador {
                 .map(|c| c.caixa())
                 .unwrap_or(crate::matematica::Caixa3::VAZIA);
             let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
+            let niveis = self
+                .geometria
+                .niveis
+                .as_ref()
+                .filter(|_| usa_niveis)
+                .and_then(|n| {
+                    n.dados.as_ref().map(|d| NiveisParaDesenho {
+                        vertices: &n.vertices,
+                        dados: d,
+                    })
+                });
             if let Some(r) = self.realista.as_mut() {
                 r.desenhar(&ContextoRealista {
                     camera,
@@ -839,6 +1086,8 @@ impl Renderizador {
                     origem: self.origem,
                     caixa,
                     geometria,
+                    layout: Some(&self.layout),
+                    niveis,
                     destino: &alvos.cor,
                     opcoes: o,
                     janela,
@@ -1046,6 +1295,8 @@ impl Renderizador {
                 origem: self.origem,
                 caixa,
                 geometria,
+                layout: Some(&self.layout),
+                niveis: None,
                 destino: &destino,
                 opcoes,
                 janela: self.ultima_janela,
@@ -1141,6 +1392,29 @@ impl Renderizador {
     /// foi usado). Soma texturas e buffers criados; ver [`crate::realista::memoria`].
     pub fn memoria_realista(&self) -> Option<MemoriaRealista> {
         self.realista.as_ref().map(RenderRealista::memoria_alocada)
+    }
+
+    /// Bytes de GPU dos níveis simplificados (vértices e dados por vértice do Realista): 0 sem
+    /// níveis. Não entram em [`memoria_realista`](Self::memoria_realista): são do `Renderizador`,
+    /// como o buffer de vértices completo, e somam ao alocador do driver.
+    pub fn memoria_dos_niveis(&self) -> u64 {
+        self.geometria.niveis.as_ref().map_or(0, |n| {
+            n.vertices.size() + n.dados.as_ref().map_or(0, wgpu::Buffer::size)
+        })
+    }
+
+    /// Quantas vezes o buffer da malha completa foi refeito (`definir_cena` e a origem que se
+    /// afastou). `definir_niveis` **não** o refaz: só os níveis mudam.
+    pub fn envios_da_malha(&self) -> u32 {
+        self.envios_da_malha
+    }
+
+    /// Bytes do buffer de vértices da malha completa.
+    pub fn memoria_da_malha(&self) -> u64 {
+        self.geometria
+            .triangulos
+            .as_ref()
+            .map_or(0, |(b, _)| b.size())
     }
 
     /// Quantos conjuntos de textura o modo Realista gerou na GPU (os guardados que voltaram a
@@ -1248,6 +1522,7 @@ impl Renderizador {
     ) -> ImagemCor {
         let (largura, altura) = (largura.max(1), altura.max(1));
         let anterior = self.cena.clone();
+        let excesso_anterior = self.excesso.clone();
         let origem_anterior = self.origem;
         // Os alvos da janela saem de cena: o `desenhar` abaixo cria os da miniatura (320 × 240,
         // por exemplo) e eles são descartados no fim.
@@ -1286,9 +1561,13 @@ impl Renderizador {
                 self.geometria = Geometria {
                     triangulos: None,
                     arestas: None,
+                    niveis: None,
                 };
+                self.layout = Arc::new(LayoutDeMalhas::default());
             }
         }
+        // `anterior` já era a cena ajustada ao limite: o aviso dela volta como estava.
+        self.excesso = excesso_anterior;
         imagem
     }
 
@@ -1319,7 +1598,7 @@ impl Renderizador {
 
 /// O resultado de um futuro que já está pronto (o `pop` de um escopo de erro no wgpu nativo), ou
 /// `None` se ele não resolve na hora. Sem executor e sem dependência.
-fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::Output> {
+pub(crate) fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::Output> {
     let mut futuro = std::pin::pin!(futuro);
     let mut contexto = std::task::Context::from_waker(std::task::Waker::noop());
     match futuro.as_mut().poll(&mut contexto) {

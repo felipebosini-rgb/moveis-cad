@@ -96,6 +96,10 @@ impl MemoriaDaExportacao {
 /// A memória de exportar `largura × altura` num dispositivo cujas texturas vão até
 /// `limite_textura`, com as `opcoes`, para uma cena `cena`. `passes` diz se os passes para a IA vão
 /// junto. Dá o mesmo erro que [`planejar_blocos`] para tamanhos inválidos.
+///
+/// `opcoes` deve ser as **efetivas** (`Renderizador::opcoes_efetivas`): com o modo de
+/// compatibilidade ligado a margem é menor e o número de blocos também. A estimativa não desconta
+/// os alvos de 8 bits (placa sem float renderizável): erra para mais.
 pub fn memoria_da_exportacao(
     largura: u32,
     altura: u32,

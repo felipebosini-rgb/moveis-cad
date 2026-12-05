@@ -9,7 +9,9 @@
 //! 2. **normal**: um passe que lê as alturas (diferenças centrais com volta, a textura repete) e
 //!    grava o nível 0 da camada de normais;
 //! 3. **mipmaps**: um passe por nível e camada, média 2x2 (cor em luz linear: amostrar sRGB e
-//!    gravar em sRGB converte sozinho; normais renormalizadas).
+//!    gravar em sRGB converte sozinho; normais renormalizadas). Depois de **todos** os níveis 0, e
+//!    nível por nível: cada passe lê o array inteiro (vista `D2Array` do nível anterior, a camada
+//!    num uniforme, `textureLoad`), o que funciona também no backend GL/WebGL2 do wgpu.
 //!
 //! As fotos do catálogo sobem o nível 0 (já reamostrado na CPU) e também ganham os mipmaps aqui.
 //! Nada fica na CPU além do que o chamador já tinha; o determinismo é o do driver (mesma GPU e
@@ -248,7 +250,18 @@ impl GeradorGpu {
         };
         let layout_gerar = layout("gerador gerar", &[uniforme(0)]);
         let layout_normal = layout("gerador normal", &[uniforme(0), textura(1)]);
-        let layout_mip = layout("gerador mip", &[textura(1)]);
+        // O passe de mip lê o array inteiro (binding 2) e a camada vem num uniforme (binding 3).
+        let textura_array = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout_mip = layout("gerador mip", &[textura_array, uniforme(3)]);
         let pipeline = |nome: &str,
                         layout: &wgpu::BindGroupLayout,
                         fs: &str,
@@ -427,15 +440,6 @@ impl GeradorGpu {
                         &self.pipeline_normal,
                         &g_normal,
                     );
-                    self.mips(
-                        &mut enc,
-                        normal,
-                        *n,
-                        niveis,
-                        &self.pipeline_mip_normal,
-                        &vista,
-                    );
-                    self.mips(&mut enc, cor, *c, niveis, &self.pipeline_mip_cor, &vista);
                 }
                 Tarefa::Foto { imagem, cor: c } => {
                     self.queue.write_texture(
@@ -457,33 +461,98 @@ impl GeradorGpu {
                             depth_or_array_layers: 1,
                         },
                     );
-                    self.mips(&mut enc, cor, *c, niveis, &self.pipeline_mip_cor, &vista);
                 }
             }
+        }
+        // Mipmaps, **nível por nível** (e dentro dele camada por camada): cada passe lê o nível
+        // `n - 1` do array inteiro, então todas as camadas já têm de ter o nível `n - 1` pronto.
+        let mut camadas_cor = Vec::new();
+        let mut camadas_normal = Vec::new();
+        for tarefa in tarefas {
+            match tarefa {
+                Tarefa::Gerada {
+                    cor: c, normal: n, ..
+                } => {
+                    camadas_cor.push(self.uniforme_da_camada(*c));
+                    camadas_normal.push(self.uniforme_da_camada(*n));
+                }
+                Tarefa::Foto { cor: c, .. } => camadas_cor.push(self.uniforme_da_camada(*c)),
+            }
+        }
+        for nivel in 1..niveis {
+            self.mips(
+                &mut enc,
+                normal,
+                &camadas_normal,
+                nivel,
+                &self.pipeline_mip_normal,
+                &vista,
+            );
+            self.mips(
+                &mut enc,
+                cor,
+                &camadas_cor,
+                nivel,
+                &self.pipeline_mip_cor,
+                &vista,
+            );
         }
         self.queue.submit([enc.finish()]);
     }
 
-    /// Os níveis 1.. de uma camada, cada um a partir do anterior.
+    /// O uniforme que diz ao passe de mip qual camada reduzir.
+    fn uniforme_da_camada(&self, camada: u32) -> (u32, wgpu::Buffer) {
+        let b = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("gerador mip camada"),
+                contents: bytemuck::bytes_of(&[camada, 0u32, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        (camada, b)
+    }
+
+    /// O nível `nivel` das `camadas` de um array, a partir do nível `nivel - 1`.
+    ///
+    /// A origem é uma vista `D2Array` do array **inteiro** (todas as camadas, só o nível
+    /// `nivel - 1`) e a camada vai num uniforme: a vista de uma camada só de um array não existe no
+    /// backend GL/WebGL2 do wgpu. O destino é a vista de uma camada e um nível (o nível `nivel`,
+    /// que a origem não inclui: sem laço de realimentação).
     fn mips(
         &self,
         enc: &mut wgpu::CommandEncoder,
         textura: &wgpu::Texture,
-        camada: u32,
-        niveis: u32,
+        camadas: &[(u32, wgpu::Buffer)],
+        nivel: u32,
         pipeline: &wgpu::RenderPipeline,
         vista: &dyn Fn(&wgpu::Texture, u32, u32) -> wgpu::TextureView,
     ) {
-        for n in 1..niveis {
-            let origem = vista(textura, camada, n - 1);
-            let destino = vista(textura, camada, n);
+        if camadas.is_empty() {
+            return;
+        }
+        let origem = textura.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            base_mip_level: nivel - 1,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: None,
+            ..Default::default()
+        });
+        for (camada, uniforme) in camadas {
+            let destino = vista(textura, *camada, nivel);
             let g = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("gerador mip"),
                 layout: &self.layout_mip,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&origem),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&origem),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniforme.as_entire_binding(),
+                    },
+                ],
             });
             passe(enc, "mip", &[&destino], pipeline, &g);
         }

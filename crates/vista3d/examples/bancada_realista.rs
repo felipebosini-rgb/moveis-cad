@@ -17,8 +17,10 @@
 //!   --qualidade Q        navegacao, final ou ambas (padrão ambas)
 //!   --ev EV              exposição manual em EV (padrão: a das opções)
 //!   --cena C             cozinha (de dia, sem luzes), noite (a cozinha só com as luzes), espelho
-//!                        (a sala do espelho, com vidro, espelho planar e um spot) ou todas
-//!                        (padrão: as três, uma depois da outra)
+//!                        (a sala do espelho, com vidro, espelho planar e um spot), apartamento
+//!                        (~2 milhões de triângulos de decoração, mobília e 50 luzes: a cena
+//!                        pesada do PR 4, com a medida dos níveis de detalhe e do recorte) ou todas
+//!                        (padrão: as quatro, uma depois da outra)
 //!   --hora H             hora local decimal do sol (padrão 15,5)
 //!   --ceu C              procedural (padrão), hdr (o HDR embutido) ou arquivo.hdr
 //!   --largura L --altura A   tamanho do quadro (padrão 1920 1080)
@@ -28,6 +30,13 @@
 //!   --limites L          app (padrão: os do Slint, texturas até o limite do adaptador) ou webgl2
 //!                        (os "downlevel" puros, texturas até 2048, o caso do navegador)
 //!   --relatorio ARQUIVO  onde gravar o relatório (padrão: ao lado do executável)
+//!   --triangulos N       com a cena apartamento: triângulos de decoração (padrão 1,92 milhão; o PR 4
+//!                        pede ~2 milhões na cena toda)
+//!   --compatibilidade M  automatico (padrão), normal ou compativel: o modo de compatibilidade do
+//!                        Realista (sem GTAO na navegação, uma cascata, PCF pequeno, sem espelho
+//!                        planar, luzes limitadas e, sem float renderizável, alvos de 8 bits)
+//!   --sem-float          simula uma placa que não desenha em ponto flutuante (alvos de 8 bits): o
+//!                        modo de compatibilidade é forçado, como no WebGL2 sem `EXT_color_buffer_float`
 //!   --exportar           mede a EXPORTAÇÃO de imagem (PR 3) em vez dos quadros: uma exportação fria e N
 //!                        com a cena parada, no tamanho de --largura/--altura (a cena de --cena, a
 //!                        qualidade final); mostra o número de blocos, o pico de memória do processo
@@ -59,12 +68,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use vista3d::exemplos::{
-    camera_da_cozinha, camera_da_sala_do_espelho, cozinha_de_teste, opcoes_da_cozinha,
-    opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, sala_do_espelho,
+    TRIANGULOS_DO_APARTAMENTO, apartamento_com, camera_da_cozinha, camera_da_sala_do_espelho,
+    camera_do_apartamento, cozinha_de_teste, opcoes_da_cozinha, opcoes_da_cozinha_noite,
+    opcoes_da_sala_do_espelho, opcoes_do_apartamento, sala_do_espelho,
 };
+use vista3d::realista::ModoCompatibilidade;
 use vista3d::realista::materiais::triangulos_de_vidro;
 use vista3d::realista::texturas::camadas_necessarias;
 use vista3d::realista::{Ceu, ConteudoDaCena, ler_hdr, memoria_estimada_completa};
+use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::{
     CameraVista, CenaVista, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol,
     QualidadeRealista, Renderizador, VarianteMaquete, wgpu,
@@ -91,6 +103,9 @@ struct Args {
     pausa: bool,
     exportar: bool,
     passes: bool,
+    triangulos: usize,
+    compatibilidade: ModoCompatibilidade,
+    sem_float: bool,
 }
 
 fn ler_args() -> Args {
@@ -110,6 +125,9 @@ fn ler_args() -> Args {
         pausa: false,
         exportar: false,
         passes: false,
+        triangulos: TRIANGULOS_DO_APARTAMENTO,
+        compatibilidade: ModoCompatibilidade::Automatico,
+        sem_float: false,
     };
     let argumentos: Vec<String> = std::env::args().skip(1).collect();
     // Sem argumentos: aberto por duplo clique (ou pelo atalho). Espera o Enter no fim.
@@ -132,6 +150,17 @@ fn ler_args() -> Args {
             "--relatorio" => a.relatorio = Some(PathBuf::from(v())),
             "--exportar" => a.exportar = true,
             "--passes" => a.passes = true,
+            "--sem-float" => a.sem_float = true,
+            "--triangulos" => {
+                a.triangulos = v().parse().unwrap_or(TRIANGULOS_DO_APARTAMENTO).max(12)
+            }
+            "--compatibilidade" => {
+                a.compatibilidade = match v().as_str() {
+                    "normal" => ModoCompatibilidade::Normal,
+                    "compativel" | "compatível" => ModoCompatibilidade::Compativel,
+                    _ => ModoCompatibilidade::Automatico,
+                }
+            }
             "--pausa" => a.pausa = true,
             "--sem-pausa" => a.pausa = false,
             outro => eprintln!("opção desconhecida: {outro}"),
@@ -245,6 +274,24 @@ fn criar_dispositivo(args: &Args) -> Result<Dispositivo, String> {
     })
 }
 
+/// Um `Renderizador` novo: com as capacidades reais da placa, ou com as de uma placa sem float
+/// renderizável (`--sem-float`).
+fn novo_renderizador(args: &Args, d: &Dispositivo) -> Renderizador {
+    if args.sem_float {
+        Renderizador::novo_com_capacidades(
+            &d.device,
+            &d.queue,
+            vista3d::realista::Capacidades {
+                hdr_renderizavel: false,
+                ao_renderizavel: false,
+                nome: "simulada (--sem-float)".into(),
+            },
+        )
+    } else {
+        Renderizador::novo(&d.device, &d.queue)
+    }
+}
+
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
@@ -255,32 +302,45 @@ struct Cenario {
     cena: Arc<CenaVista>,
     camera: CameraVista,
     opcoes: fn(f64, QualidadeRealista) -> OpcoesRealista,
+    /// Tem decorações pesadas: a bancada gera os níveis de detalhe e mede com e sem eles.
+    pesada: bool,
 }
 
-fn cenarios(qual: &str) -> Vec<Cenario> {
+fn cenarios(qual: &str, triangulos_de_decoracao: usize) -> Vec<Cenario> {
     let cozinha = || Cenario {
         nome: "cozinha",
         cena: Arc::new(cozinha_de_teste()),
         camera: camera_da_cozinha(),
         opcoes: opcoes_da_cozinha,
+        pesada: false,
     };
     let noite = || Cenario {
         nome: "noite",
         cena: Arc::new(cozinha_de_teste()),
         camera: camera_da_cozinha(),
         opcoes: |_, q| opcoes_da_cozinha_noite(q),
+        pesada: false,
     };
     let espelho = || Cenario {
         nome: "espelho",
         cena: Arc::new(sala_do_espelho()),
         camera: camera_da_sala_do_espelho(),
         opcoes: |_, q| opcoes_da_sala_do_espelho(q),
+        pesada: false,
+    };
+    let apartamento = || Cenario {
+        nome: "apartamento",
+        cena: Arc::new(apartamento_com(triangulos_de_decoracao)),
+        camera: camera_do_apartamento(),
+        opcoes: |_, q| opcoes_do_apartamento(q),
+        pesada: true,
     };
     match qual {
         "cozinha" => vec![cozinha()],
         "noite" => vec![noite()],
         "espelho" => vec![espelho()],
-        _ => vec![cozinha(), noite(), espelho()],
+        "apartamento" => vec![apartamento()],
+        _ => vec![cozinha(), noite(), espelho(), apartamento()],
     }
 }
 
@@ -293,6 +353,10 @@ struct Resultado {
     media_ms: f64,
     max_ms: f64,
     memoria_mib: f64,
+    /// Tudo o que o driver alocou no dispositivo (inclui o buffer de vértices): `None` se o
+    /// backend não informa.
+    driver_mib: Option<f64>,
+    pesada: bool,
 }
 
 fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
@@ -360,7 +424,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         exportar_bancada(saida, args, &d, &ceu)?;
         return Ok(Vec::new());
     }
-    let mut r = Renderizador::novo(&d.device, &d.queue);
+    let mut r = novo_renderizador(args, &d);
     linha!(
         saida,
         "Metas: imagem final < {:.0} s e memória de GPU < {:.0} MiB",
@@ -375,7 +439,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             ("imagem final", QualidadeRealista::imagem_final()),
         ],
     };
-    let todos = cenarios(&args.cena);
+    let todos = cenarios(&args.cena, args.triangulos);
     let camera = todos[0].camera;
     let mut resultados = Vec::new();
     for cenario in &todos {
@@ -398,13 +462,16 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             args.altura,
             args.ceu
         );
+        // Cena pesada: gera os níveis de detalhe uma vez (como o app faz, fora do quadro) e mede.
+        let niveis = cenario.pesada.then(|| gerar_niveis_medindo(saida, cena));
         for (nome, qualidade) in qualidades.clone() {
             // Um `Renderizador` novo para cada qualidade: o primeiro quadro é sempre **frio**
             // (pipelines, céu e texturas feitos agora), como o primeiro clique em "imagem final".
-            r = Renderizador::novo(&d.device, &d.queue);
+            r = novo_renderizador(args, &d);
             r.definir_cena(cena.clone(), camera.alvo);
             let mut opcoes: OpcoesRealista = (cenario.opcoes)(args.hora, qualidade);
             opcoes.ceu = ceu.clone();
+            opcoes.compatibilidade = args.compatibilidade;
             if let Some(ev) = args.ev {
                 opcoes.exposicao_ev = ev;
             }
@@ -509,6 +576,33 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                     "  alocador do driver: este backend não informa (vale a conta acima)"
                 ),
             }
+            if let Some((hdr, ao)) = r.formatos_dos_alvos_realista() {
+                linha!(
+                    saida,
+                    "  modo de compatibilidade pedido: {:?} | alvos de cor {hdr:?}, de oclusão {ao:?}",
+                    args.compatibilidade
+                );
+            }
+            linha!(
+                saida,
+                "  buffer de vértices da malha completa {:.1} MiB | níveis de detalhe na GPU {:.1} MiB",
+                mib(r.memoria_da_malha()),
+                mib(r.memoria_dos_niveis())
+            );
+            if let Some(est) = r.estatisticas_realista() {
+                linha!(
+                    saida,
+                    "  último quadro: {} objetos desenhados, {} recortados pela visão, {} em nível simplificado, {} triângulos, {} chamadas",
+                    est.objetos,
+                    est.recortados,
+                    est.com_nivel,
+                    est.triangulos,
+                    est.chamadas
+                );
+            }
+            if let (Some(niveis), "navegação") = (&niveis, nome) {
+                medir_niveis(saida, args, &d, &mut r, cenario, &opcoes, niveis);
+            }
             if let Some(pasta) = &args.salvar {
                 let img = r.ler_imagem_cor().ok_or("sem imagem de cor para salvar")?;
                 std::fs::create_dir_all(pasta)
@@ -535,6 +629,10 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 .map_err(|e| format!("Não foi possível gravar {nome_arquivo}: {e}"))?;
                 linha!(saida, "PNG: {nome_arquivo}");
             }
+            let driver_mib_depois = d
+                .device
+                .generate_allocator_report()
+                .map(|r| mib(r.total_allocated_bytes));
             resultados.push(Resultado {
                 cenario: cenario.nome,
                 nome,
@@ -543,6 +641,8 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 media_ms: media,
                 max_ms: max,
                 memoria_mib: alocada.total_mib(),
+                driver_mib: driver_mib_depois,
+                pesada: cenario.pesada,
             });
         }
     }
@@ -583,6 +683,12 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         "Depois do Maquete, a memória do Realista caiu para {:.1} MiB (alvos e sombras soltos).",
         r.memoria_realista().unwrap_or_default().total_mib()
     );
+    linha!(
+        saida,
+        "Os níveis de detalhe saem da GPU junto com o Realista: {:.1} MiB depois do Maquete (buffer da malha completa {:.1} MiB).",
+        mib(r.memoria_dos_niveis()),
+        mib(r.memoria_da_malha())
+    );
 
     linha!(saida, "");
     linha!(saida, "== RESUMO ==");
@@ -596,33 +702,54 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
     for res in &resultados {
         linha!(
             saida,
-            "{:8} {:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória {:6.1} MiB",
+            "{:8} {:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória do Realista {:6.1} MiB | tudo no dispositivo (alocador) {}",
             res.cenario,
             res.nome,
             res.primeiro_ms,
             res.ceu_refeito_ms,
             res.media_ms,
             res.max_ms,
-            res.memoria_mib
+            res.memoria_mib,
+            res.driver_mib
+                .map_or("não informado".to_string(), |m| format!("{m:.1} MiB"))
         );
     }
     for f in resultados.iter().filter(|x| x.nome == "imagem final") {
         let situacao = |ok: bool| if ok { "ATENDIDA" } else { "NÃO atendida" };
+        // A memória que vale é a de tudo o que o driver alocou no dispositivo (inclui o buffer de
+        // vértices da cena e os alvos de id), quando o backend informa.
+        let total = f.driver_mib.unwrap_or(f.memoria_mib);
+        let memoria = format!(
+            "meta de memória (< {:.0} MiB, {:.0} MiB no dispositivo): {}",
+            META_MEMORIA_MIB,
+            total,
+            situacao(total < META_MEMORIA_MIB)
+        );
+        if f.pesada {
+            // A meta de 2 s é da cozinha (1500 triângulos); numa cena de ~2 milhões de triângulos
+            // o tempo é informativo.
+            linha!(
+                saida,
+                "Cena {}: tempo da imagem final: primeiro quadro {:.0} ms, média parada {:.0} ms (a meta de 2 s não se aplica: cena de ~2 milhões de triângulos) | {memoria}",
+                f.cenario,
+                f.primeiro_ms,
+                f.media_ms
+            );
+            continue;
+        }
         // O tempo só é atendido se o primeiro quadro frio **e** a média dos parados ficam abaixo.
         let frio = f.primeiro_ms < META_TEMPO_MS;
         let parado = f.media_ms < META_TEMPO_MS;
         linha!(
             saida,
-            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | meta de memória (< {:.0} MiB): {}",
+            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | {memoria}",
             f.cenario,
             META_TEMPO_MS / 1000.0,
             situacao(frio && parado),
             f.primeiro_ms,
             situacao(frio),
             f.media_ms,
-            situacao(parado),
-            META_MEMORIA_MIB,
-            situacao(f.memoria_mib < META_MEMORIA_MIB)
+            situacao(parado)
         );
     }
     if resultados.iter().any(|x| x.nome == "imagem final") {
@@ -637,6 +764,158 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         inicio.elapsed().as_secs_f64()
     );
     Ok(resultados)
+}
+
+/// Gera os níveis de detalhe da cena duas vezes, em sequência (uma thread, como o navegador) e em
+/// paralelo (como o app: metade dos núcleos), e imprime os tempos, as contagens e o erro de
+/// cada nível.
+fn gerar_niveis_medindo(saida: &mut Saida, cena: &Arc<CenaVista>) -> Arc<NiveisDaCena> {
+    let config = ConfigNiveis::default();
+    // Uma thread, em fatias de 2000 colapsos como o navegador faria: o tempo da maior fatia é o
+    // quanto uma aba travaria de cada vez.
+    const FATIA: usize = 2000;
+    let t = Instant::now();
+    let cache_seq = CacheDeNiveis::novo();
+    let mut gerador = vista3d::simplificacao::GeradorDaCena::novo(cena, config.clone());
+    let (mut chamadas, mut maior_fatia) = (0usize, 0.0f64);
+    loop {
+        let t_fatia = Instant::now();
+        let fim = gerador.avancar(cena, &cache_seq, FATIA);
+        maior_fatia = maior_fatia.max(t_fatia.elapsed().as_secs_f64() * 1000.0);
+        chamadas += 1;
+        if fim {
+            break;
+        }
+    }
+    let sequencial = gerador.concluir();
+    let seg_sequencial = t.elapsed().as_secs_f64();
+    linha!(
+        saida,
+        "  em fatias de {FATIA} colapsos (como o navegador): {chamadas} chamadas, a maior levou {maior_fatia:.0} ms"
+    );
+    let cache = CacheDeNiveis::novo();
+    let fios = vista3d::simplificacao::fios_padrao();
+    let t = Instant::now();
+    let niveis = NiveisDaCena::gerar_em_paralelo(cena, &cache, &config, fios);
+    let segundos = t.elapsed().as_secs_f64();
+    assert_eq!(niveis.chaves, sequencial.chaves);
+    let pesados: usize = cena
+        .objetos
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| matches!(niveis.por_objeto.get(*i), Some(Some(_))))
+        .map(|(_, o)| o.malha.triangulos.len())
+        .sum();
+    linha!(
+        saida,
+        "NÍVEIS DE DETALHE: {} objetos com níveis ({} triângulos nas malhas completas), {} entradas no cache",
+        niveis.objetos_com_niveis(),
+        pesados,
+        cache.len()
+    );
+    let por_milhao = |s: f64| s / (pesados.max(1) as f64 / 1.0e6);
+    linha!(
+        saida,
+        "  tempo de geração: {seg_sequencial:.1} s em 1 thread ({:.1} s por milhão de triângulos) | {segundos:.1} s em {fios} threads ({:.1} s por milhão)",
+        por_milhao(seg_sequencial),
+        por_milhao(segundos)
+    );
+    let mut soma_por_nivel: Vec<usize> = Vec::new();
+    let mut pior_erro: Vec<f64> = Vec::new();
+    for n in niveis.por_objeto.iter().flatten() {
+        for (k, nivel) in n.niveis.iter().enumerate() {
+            if soma_por_nivel.len() <= k {
+                soma_por_nivel.resize(k + 1, 0);
+                pior_erro.resize(k + 1, 0.0);
+            }
+            soma_por_nivel[k] += nivel.malha.triangulos.len();
+            pior_erro[k] = f64::max(pior_erro[k], nivel.erro_mm);
+        }
+    }
+    for (k, (t, e)) in soma_por_nivel.iter().zip(&pior_erro).enumerate() {
+        linha!(
+            saida,
+            "  nível {}: {} triângulos no total, erro máximo medido {:.2} mm",
+            k + 1,
+            t,
+            e
+        );
+    }
+    Arc::new(niveis)
+}
+
+/// Mede a navegação do apartamento sem níveis, com níveis e sem o recorte pela visão.
+fn medir_niveis(
+    saida: &mut Saida,
+    args: &Args,
+    d: &Dispositivo,
+    r: &mut Renderizador,
+    cenario: &Cenario,
+    opcoes: &OpcoesRealista,
+    niveis: &Arc<NiveisDaCena>,
+) {
+    linha!(saida, "  -- navegação: níveis de detalhe e recorte --");
+    let t = Instant::now();
+    r.definir_niveis(niveis.clone());
+    linha!(
+        saida,
+        "  entregar os níveis à vista (definir_niveis, sem refazer a malha completa; o buffer dos níveis sai no primeiro quadro abaixo): {:.1} ms; {} objetos com níveis",
+        t.elapsed().as_secs_f64() * 1000.0,
+        r.objetos_com_niveis()
+    );
+    let casos = [
+        ("sem níveis, sem recorte", false, false),
+        ("sem níveis, com recorte", false, true),
+        ("com níveis, com recorte", true, true),
+    ];
+    for (rotulo, simplificar, recortar) in casos {
+        let mut o = opcoes.clone();
+        o.qualidade.simplificar_malhas = simplificar;
+        o.qualidade.recorte_pela_visao = recortar;
+        let quadro = |r: &mut Renderizador| -> f64 {
+            let t = Instant::now();
+            r.desenhar(
+                &cenario.camera,
+                &OpcoesDesenho {
+                    modo: ModoVista::Realista,
+                    realista: Some(&o),
+                    ..OpcoesDesenho::default()
+                },
+                args.largura,
+                args.altura,
+            );
+            let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        let primeiro = quadro(r);
+        let tempos: Vec<f64> = (0..args.quadros).map(|_| quadro(r)).collect();
+        let media = tempos.iter().sum::<f64>() / tempos.len() as f64;
+        let minimo = tempos.iter().copied().fold(f64::MAX, f64::min);
+        let est = r.estatisticas_realista().unwrap_or_default();
+        linha!(
+            saida,
+            "  {rotulo:24}: primeiro {primeiro:8.1} ms | média {media:8.1} ms | mínimo {minimo:8.1} ms | {} objetos, {} recortados, {} em nível, {:.2} M triângulos, {} chamadas",
+            est.objetos,
+            est.recortados,
+            est.com_nivel,
+            f64::from(est.triangulos) / 1.0e6,
+            est.chamadas
+        );
+    }
+    linha!(
+        saida,
+        "  níveis de detalhe na GPU: {:.1} MiB (malha completa: {:.1} MiB)",
+        mib(r.memoria_dos_niveis()),
+        mib(r.memoria_da_malha())
+    );
+    if let Some(rel) = d.device.generate_allocator_report() {
+        linha!(
+            saida,
+            "  alocador do driver com os níveis: {:.1} MiB em uso, {:.1} MiB reservados",
+            mib(rel.total_allocated_bytes),
+            mib(rel.total_reserved_bytes)
+        );
+    }
 }
 
 /// Uma linha de `/proc/self/status` em KiB (Linux; 0 nos outros sistemas).
@@ -659,11 +938,14 @@ fn exportar_bancada(
     ceu: &Ceu,
 ) -> Result<(), String> {
     use vista3d::exportacao::{PedidoExportacao, memoria_da_exportacao};
-    let cenario = cenarios(if args.cena == "todas" {
-        "cozinha"
-    } else {
-        &args.cena
-    })
+    let cenario = cenarios(
+        if args.cena == "todas" {
+            "cozinha"
+        } else {
+            &args.cena
+        },
+        args.triangulos,
+    )
     .into_iter()
     .next()
     .ok_or("cena desconhecida")?;
@@ -724,7 +1006,7 @@ fn exportar_bancada(
         mib(est.cpu_leitura),
         est.total_mib()
     );
-    let mut r = Renderizador::novo(&d.device, &d.queue);
+    let mut r = novo_renderizador(args, d);
     r.definir_cena(cena.clone(), cenario.camera.alvo);
     let rss_antes = kib_do_processo("VmRSS:");
     let mut pedido = PedidoExportacao::nova(args.largura, args.altura, &opcoes);

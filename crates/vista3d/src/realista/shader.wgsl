@@ -42,7 +42,10 @@ struct GR {
     p3: vec4<f32>,
     // x: proj[0][0]; y: proj[1][1]; z: tamanho do mapa de sombra (texels); w: giro do céu (voltas).
     p4: vec4<f32>,
-    // x: cosseno do raio do disco do sol; y: 1 = desenha o disco (céu procedural).
+    // x: cosseno do raio do disco do sol; y: 1 = desenha o disco (céu procedural); z: 1 = alvos de
+    // cor de 8 bits (modo de compatibilidade: a curva de tom é aplicada já no sombreamento, no
+    // céu e na soma do vidro, e o passe de tom só copia); w: teto do raio do GTAO em pixels (0 = o
+    // normal, 0,3 da altura da imagem).
     p5: vec4<f32>,
     // Matriz (mundo relativo -> recorte) de cada spot com sombra.
     luz_sombra: array<mat4x4<f32>, 4>,
@@ -74,7 +77,10 @@ struct GR {
 @group(1) @binding(6) var materiais: texture_2d<f32>;
 @group(1) @binding(7) var equirret: texture_2d<f32>;
 @group(1) @binding(8) var amostrador_eq: sampler;
-@group(1) @binding(9) var profundidade: texture_depth_2d;
+// A profundidade da cena como `texture_2d<f32>` (não filtrável) e não `texture_depth_2d`: o GLSL
+// (backend GL/WebGL2) não tem `textureLoad` em textura de profundidade; um `Depth32Float` liga-se
+// como float não filtrável nos dois casos e o valor lido é o mesmo.
+@group(1) @binding(9) var profundidade: texture_2d<f32>;
 @group(1) @binding(10) var hdr: texture_2d<f32>;
 @group(1) @binding(11) var acumulado: texture_2d<f32>;
 // Texturas dos materiais: cor sRGB + rugosidade (alfa), e normais (só as que têm relevo).
@@ -664,6 +670,9 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     luz = luz + mat.emissao;
     // Exposição aplicada aqui; o limite evita o infinito do f16.
     let saida = min(luz * g.p0.x, vec3<f32>(1000.0));
+    if (g.p5.z > 0.5) {
+        return vec4<f32>(agx(select(vec3<f32>(0.0), saida, saida == saida)), 1.0);
+    }
     return vec4<f32>(saida, 1.0);
 }
 
@@ -720,7 +729,11 @@ fn fs_vidro_filtro(s: SaidaMalha) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_vidro_soma(s: SaidaMalha) -> @location(0) vec4<f32> {
-    return vec4<f32>(avalia_vidro(s).reflexo, 0.0);
+    let reflexo = avalia_vidro(s).reflexo;
+    if (g.p5.z > 0.5) {
+        return vec4<f32>(agx(select(vec3<f32>(0.0), reflexo, reflexo == reflexo)), 0.0);
+    }
+    return vec4<f32>(reflexo, 0.0);
 }
 
 // ---- Tela cheia ----
@@ -768,6 +781,9 @@ fn fs_ceu(e: SaidaTela) -> @location(0) vec4<f32> {
             cor = mix(cor, 40.0 * tinta, t);
         }
     }
+    if (g.p5.z > 0.5) {
+        return vec4<f32>(agx(select(vec3<f32>(0.0), cor, cor == cor)), 1.0);
+    }
     return vec4<f32>(min(cor, vec3<f32>(1000.0)), 1.0);
 }
 
@@ -776,7 +792,7 @@ fn fs_ceu(e: SaidaTela) -> @location(0) vec4<f32> {
 fn pos_vista(px: vec2<i32>) -> vec3<f32> {
     let dim = vec2<i32>(textureDimensions(profundidade));
     let c = clamp(px, vec2<i32>(0), dim - vec2<i32>(1));
-    let d = textureLoad(profundidade, c, 0);
+    let d = textureLoad(profundidade, c, 0).x;
     let ndc = vec2<f32>((f32(c.x) + 0.5) * g.p1.z * 2.0 - 1.0, 1.0 - (f32(c.y) + 0.5) * g.p1.w * 2.0);
     let h = g.proj_inv * vec4<f32>(ndc, d, 1.0);
     return h.xyz / h.w;
@@ -784,7 +800,7 @@ fn pos_vista(px: vec2<i32>) -> vec3<f32> {
 
 fn profundidade_em(px: vec2<i32>) -> f32 {
     let dim = vec2<i32>(textureDimensions(profundidade));
-    return textureLoad(profundidade, clamp(px, vec2<i32>(0), dim - vec2<i32>(1)), 0);
+    return textureLoad(profundidade, clamp(px, vec2<i32>(0), dim - vec2<i32>(1)), 0).x;
 }
 
 @fragment
@@ -820,7 +836,11 @@ fn fs_ao(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // O teto do raio acompanha a altura da imagem INTEIRA (num bloco, `janela.w`).
     let altura_total = select(g.p1.y, g.janela.w, g.janela.w > 0.5);
-    let raio_px = clamp(raio_mm * escala_px, 4.0, 0.3 * altura_total);
+    var teto_px = 0.3 * altura_total;
+    if (g.p5.w > 0.5) {
+        teto_px = min(teto_px, g.p5.w);
+    }
+    let raio_px = clamp(raio_mm * escala_px, 4.0, max(teto_px, 4.0));
 
     // Ruído fixo por pixel DA IMAGEM INTEIRA: num bloco, o deslocamento (`janela.xy`) o faz igual.
     let pixel_global = p.xy + g.janela.xy;
@@ -951,7 +971,11 @@ fn fs_tom(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     var c = textureLoad(hdr, vec2<i32>(p.xy), 0).rgb;
     // Proteção contra NaN e infinito.
     c = select(vec3<f32>(0.0), c, c == c);
-    let exibicao = agx(c);
+    // Com alvos de 8 bits o buffer já traz a luz depois da curva de tom.
+    var exibicao = c;
+    if (g.p5.z < 0.5) {
+        exibicao = agx(c);
+    }
     return vec4<f32>(exibicao * g.p3.x, g.p3.x);
 }
 

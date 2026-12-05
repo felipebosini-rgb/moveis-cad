@@ -11,6 +11,7 @@
 //!   `f64` → `f32` relativa, para nada tremer em obra grande). Código puro, sem GPU.
 //! - `exemplos` (feature de mesmo nome, ligada por padrão no pacote): cenas de exemplo (a cozinha de
 //!   teste do render realista). O app e o editor não a ligam.
+//! - [`simplificacao`]: simplificação de malhas pesadas por erro quadrático e níveis de detalhe.
 //! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
 //!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
@@ -21,15 +22,18 @@
 
 pub mod camera;
 pub mod cena;
+pub mod desenho;
 #[cfg(feature = "exemplos")]
 pub mod exemplos;
 pub mod exportacao;
 pub mod gpu;
 mod leitura;
+pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
 pub mod realista;
+pub mod simplificacao;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
@@ -40,6 +44,7 @@ pub use cena::{
     partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
+pub use limite_de_malha::ExcessoDeMalha;
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;

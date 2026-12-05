@@ -815,3 +815,1378 @@ fn area_do_vao_na_parede(comprimento: f64, altura_parede: f64, abertura: &Abertu
     };
     (s1 - s0) * parte_vertical(abertura.peitoril, abertura.altura, altura_parede)
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::perfil::DescontoVaos;
+    use crate::testes_comuns::*;
+    use modelo::{LadoReferencia, TipoAbertura};
+    use proptest::prelude::*;
+
+    fn com_descontos(d: DescontoVaos) -> PerfilQuantitativos {
+        let mut p = perfil_exato();
+        p.regras.desconto_vaos_alvenaria = d;
+        p.regras.desconto_vaos_acabamento = d;
+        p
+    }
+
+    fn codigos(q: &Quantitativos) -> Vec<&'static str> {
+        q.avisos.iter().map(|a| a.codigo).collect()
+    }
+
+    fn linha_da_parede<'a>(q: &'a Quantitativos, rotulo: &str) -> &'a LinhaParede {
+        q.paredes
+            .iter()
+            .find(|l| l.rotulo == rotulo)
+            .unwrap_or_else(|| panic!("sem {rotulo}"))
+    }
+
+    fn reforma_de(q: &Quantitativos, servico: &str, unidade: Unidade) -> f64 {
+        q.reforma
+            .iter()
+            .find(|l| l.servico == servico && l.unidade == unidade)
+            .unwrap_or_else(|| panic!("sem {servico} em {}", unidade.texto()))
+            .quantidade
+    }
+
+    // ---- Arredondamento -------------------------------------------------------------------
+
+    #[test]
+    fn arredondamento_em_unidades_inteiras() {
+        // Metade para longe do zero.
+        assert_eq!(arredondar_unidades(2.5, 0), 3);
+        assert_eq!(arredondar_unidades(-2.5, 0), -3);
+        assert_eq!(arredondar_unidades(0.125, 2), 13);
+        assert_eq!(arredondar_unidades(-0.125, 2), -13);
+        assert_eq!(arredondar_unidades(12.0, 2), 1200);
+        assert_eq!(arredondar_unidades(35.0, 2), 3500);
+        assert_eq!(arredondar_unidades(5.238, 3), 5238);
+        assert_eq!(arredondar_unidades(5.238, 2), 524);
+        assert_eq!(arredondar_unidades(1.23456, 4), 12346);
+        assert_eq!(arredondar_unidades(0.0004, 3), 0);
+        assert_eq!(arredondar_unidades(-0.0004, 3), 0);
+        // Sem pânico em valor estranho.
+        assert_eq!(arredondar_unidades(f64::NAN, 2), 0);
+        assert_eq!(arredondar_unidades(f64::INFINITY, 2), i64::MAX);
+        assert_eq!(arredondar_unidades(-1e300, 2), i64::MIN);
+    }
+
+    // ---- Quadros 1 e 2: cômodo de 4 m x 3 m ------------------------------------------------
+
+    #[test]
+    fn areas_do_comodo_de_4_por_3() {
+        for contorno in [Contorno::NoEixo, Contorno::NaFaceInterna] {
+            let s = sala_simples(contorno);
+            let q = calcular(&s.projeto, &perfil_exato());
+            assert_eq!(q.areas.len(), 1);
+            let l = &q.areas[0];
+            assert_eq!(l.nivel, "Térreo");
+            assert_eq!(l.comodo, "Sala");
+            assert_eq!(l.ambiente, "Estar");
+            assert_aprox(l.area_m2, 12.0);
+            assert_aprox(l.perimetro_m, 14.0);
+            assert_aprox(l.pe_direito_m, 2.7);
+            assert_eq!(q.avisos, vec![], "{contorno:?}");
+        }
+    }
+
+    #[test]
+    fn acabamentos_do_comodo_de_4_por_3_ate_o_forro() {
+        // Contorno no eixo e na face interna dão as mesmas contas.
+        for contorno in [Contorno::NoEixo, Contorno::NaFaceInterna] {
+            let s = sala_simples(contorno);
+            let q = calcular(&s.projeto, &perfil_exato());
+            let a = &q.acabamentos[0];
+            assert_eq!(a.piso, vec!["Porcelanato".to_owned()]);
+            assert_aprox(a.area_piso_m2, 12.0);
+            // Rodapé: 14 - 0,80 (a janela tem peitoril de 1,10 m e não entra).
+            assert_aprox(a.rodape_m, 13.2);
+            // Até o forro (2,50 m).
+            assert_aprox(a.altura_parede_m, 2.5);
+            assert_aprox(a.parede_bruta_m2, 35.0);
+            // Porta 0,80 x 2,10 = 1,68; janela 1,20 x 1,00 (de 1,10 a 2,10) = 1,20.
+            assert_aprox(a.vaos_descontados_m2, 2.88);
+            assert_aprox(a.parede_liquida_m2, 32.12);
+            assert_eq!(a.forro, vec!["Gesso".to_owned()]);
+            assert_aprox(a.area_forro_m2, 12.0);
+            assert_eq!(a.altura_forro_m.map(|h| (h * 1e9).round()), Some(2.5e9));
+        }
+    }
+
+    #[test]
+    fn acabamentos_ate_o_pe_direito_ignora_o_forro() {
+        let s = sala_simples(Contorno::NoEixo);
+        let mut perfil = perfil_exato();
+        perfil.regras.altura_parede_acabamento = AlturaParedeAcabamento::AteOPeDireito;
+        let a = &calcular(&s.projeto, &perfil).acabamentos[0];
+        assert_aprox(a.altura_parede_m, 2.7);
+        assert_aprox(a.parede_bruta_m2, 37.8);
+        assert_aprox(a.vaos_descontados_m2, 2.88);
+        assert_aprox(a.parede_liquida_m2, 34.92);
+        // O forro continua listado.
+        assert_aprox(a.area_forro_m2, 12.0);
+    }
+
+    #[test]
+    fn sem_forro_a_parede_vai_ate_o_pe_direito_e_forro_regional_nao_conta() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let comodo = s.comodo;
+        let forro_id = s.forro;
+        s.projeto
+            .transacao("remover forro", |tx| tx.remover(forro_id))
+            .unwrap();
+        let q = calcular(&s.projeto, &perfil_exato());
+        let a = &q.acabamentos[0];
+        assert_aprox(a.altura_parede_m, 2.7);
+        assert!(a.forro.is_empty());
+        assert_eq!(a.altura_forro_m, None);
+        assert_aprox(a.area_forro_m2, 0.0);
+        // Forro de uma região só (contorno próprio) não define a altura da parede.
+        let mut f = forro(comodo, "Sanca", 2300.0, Fase::Existente);
+        f.contorno = Some(retangulo(0.0, 0.0, 1000.0, 1000.0));
+        s.inserir(f);
+        let a = &calcular(&s.projeto, &perfil_exato()).acabamentos[0];
+        assert_aprox(a.altura_parede_m, 2.7);
+        assert_aprox(a.area_forro_m2, 1.0);
+        assert_eq!(a.altura_forro_m.map(|h| (h * 1e9).round()), Some(2.3e9));
+    }
+
+    #[test]
+    fn quatro_regras_de_desconto_no_acabamento_e_na_alvenaria() {
+        // Terceiro vão: 1,50 x 2,10 = 3,15 m², na parede norte (Parede 4), a 1 m do início.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let norte = s.paredes[2];
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Vao,
+            1000.0,
+            1500.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        // (regra, líquida do cômodo, líquida da Parede 4)
+        let casos = [
+            (DescontoVaos::Todos, 35.0 - 6.03, 10.8 - 3.15),
+            (DescontoVaos::Nenhum, 35.0, 10.8),
+            // Só o vão de 3,15 passa de 2 m²: desconta 1,15.
+            (
+                DescontoVaos::Excedente { limite_m2: 2.0 },
+                35.0 - 1.15,
+                10.8 - 1.15,
+            ),
+            // Só o vão de 3,15 passa de 2 m²: desconta ele inteiro.
+            (
+                DescontoVaos::AcimaDe { limite_m2: 2.0 },
+                35.0 - 3.15,
+                10.8 - 3.15,
+            ),
+        ];
+        for (regra, liquida_comodo, liquida_parede) in casos {
+            let q = calcular(&s.projeto, &com_descontos(regra));
+            let a = &q.acabamentos[0];
+            assert_aprox(a.parede_bruta_m2, 35.0);
+            assert_aprox(a.parede_liquida_m2, liquida_comodo);
+            assert_aprox(a.parede_bruta_m2 - a.vaos_descontados_m2, liquida_comodo);
+            // Rodapé: 14 - 0,80 (porta) - 1,50 (vão até o chão).
+            assert_aprox(a.rodape_m, 11.7);
+            let p = linha_da_parede(&q, "Parede 4");
+            assert_aprox(p.area_bruta_m2, 10.8);
+            assert_aprox(p.area_liquida_m2, liquida_parede);
+            // O volume é físico: todos os vãos descontados, qualquer que seja o critério.
+            assert_aprox(p.volume_m3, (10.8 - 3.15) * 0.15);
+        }
+    }
+
+    #[test]
+    fn vao_da_alvenaria_e_do_acabamento_usam_criterios_independentes() {
+        let s = sala_simples(Contorno::NoEixo);
+        let mut perfil = perfil_exato();
+        perfil.regras.desconto_vaos_alvenaria = DescontoVaos::Nenhum;
+        perfil.regras.desconto_vaos_acabamento = DescontoVaos::Todos;
+        let q = calcular(&s.projeto, &perfil);
+        assert_aprox(q.acabamentos[0].vaos_descontados_m2, 2.88);
+        assert_aprox(linha_da_parede(&q, "Parede 1").vaos_descontados_m2, 0.0);
+        assert_aprox(linha_da_parede(&q, "Parede 1").area_liquida_m2, 10.8);
+    }
+
+    #[test]
+    fn piso_e_forro_demolidos_ficam_fora_do_estado_final() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let (piso_id, forro_id, comodo) = (s.piso, s.forro, s.comodo);
+        s.projeto
+            .transacao("demolir", |tx| {
+                tx.alterar(piso_id, |p: &mut Piso| p.fase = Fase::Demolir)?;
+                tx.alterar(forro_id, |f: &mut Forro| f.fase = Fase::Demolir)
+            })
+            .unwrap();
+        s.inserir(piso(comodo, "Vinílico", Fase::Construir));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let a = &q.acabamentos[0];
+        assert_eq!(a.piso, vec!["Vinílico".to_owned()]);
+        assert_aprox(a.area_piso_m2, 12.0);
+        assert!(a.forro.is_empty());
+        // Sem forro no estado final, a parede vai até o pé-direito.
+        assert_aprox(a.altura_parede_m, 2.7);
+        assert_eq!(q.avisos, vec![]);
+    }
+
+    #[test]
+    fn abertura_demolida_nao_desconta_do_estado_final() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let porta = s.porta;
+        s.projeto
+            .transacao("demolir porta", |tx| {
+                tx.alterar(porta, |a: &mut Abertura| a.fase = Fase::Demolir)
+            })
+            .unwrap();
+        let a = &calcular(&s.projeto, &perfil_exato()).acabamentos[0];
+        assert_aprox(a.rodape_m, 14.0);
+        assert_aprox(a.vaos_descontados_m2, 1.2);
+    }
+
+    // ---- Quadro 4: paredes -----------------------------------------------------------------
+
+    #[test]
+    fn paredes_do_comodo_de_4_por_3() {
+        for contorno in [Contorno::NoEixo, Contorno::NaFaceInterna] {
+            let s = sala_simples(contorno);
+            let q = calcular(&s.projeto, &perfil_exato());
+            assert_eq!(q.paredes.len(), 4);
+            // Ordem: início (x, y): sul (0,0), oeste (0,3000), leste (4000,0), norte (4000,3000).
+            let rotulos: Vec<&str> = q.paredes.iter().map(|l| l.rotulo.as_str()).collect();
+            assert_eq!(rotulos, ["Parede 1", "Parede 2", "Parede 3", "Parede 4"]);
+            // (rótulo, comprimento, bruta, vãos, líquida, volume, aberturas)
+            let esperado = [
+                ("Parede 1", 4.0, 10.8, 1.68, 9.12, 9.12 * 0.15, 1),
+                ("Parede 2", 3.0, 8.1, 0.0, 8.1, 8.1 * 0.15, 0),
+                ("Parede 3", 3.0, 8.1, 1.2, 6.9, 6.9 * 0.15, 1),
+                ("Parede 4", 4.0, 10.8, 0.0, 10.8, 10.8 * 0.15, 0),
+            ];
+            for (rotulo, comprimento, bruta, vaos, liquida, volume, n) in esperado {
+                let l = linha_da_parede(&q, rotulo);
+                assert_eq!(l.ambiente, "Estar");
+                assert_eq!(l.fase, Fase::Existente);
+                assert_aprox(l.comprimento_m, comprimento);
+                assert_aprox(l.altura_m, 2.7);
+                assert_aprox(l.espessura_m, 0.15);
+                assert_aprox(l.area_bruta_m2, bruta);
+                assert_aprox(l.vaos_descontados_m2, vaos);
+                assert_aprox(l.area_liquida_m2, liquida);
+                assert_aprox(l.volume_m3, volume);
+                assert_eq!(l.numero_aberturas, n, "{rotulo}");
+            }
+            // Alvenaria total: (37,8 - 2,88) m² x 0,15 m = 5,238 m³.
+            let volume: f64 = q.paredes.iter().map(|l| l.volume_m3).sum();
+            assert_aprox(volume, 5.238);
+        }
+    }
+
+    #[test]
+    fn abertura_so_conta_como_vao_na_parede_conforme_a_fase() {
+        // Parede existente: conta o que existe hoje (existente, demolir), não o que será
+        // construído. Parede a construir: conta o que fica (existente, construir).
+        let mut s = sala_simples(Contorno::NoEixo);
+        let sul = s.paredes[0];
+        let norte = s.paredes[2];
+        // Sul (existente) já tem a porta existente (1,68). Mais: janela a construir (1,2 m²) e
+        // um vão a demolir (3,15 m²).
+        s.inserir(abertura(
+            sul,
+            TipoAbertura::Janela,
+            2000.0,
+            1200.0,
+            1000.0,
+            1100.0,
+            Fase::Construir,
+        ));
+        s.inserir(abertura(
+            sul,
+            TipoAbertura::Vao,
+            3000.0,
+            1000.0,
+            2000.0,
+            0.0,
+            Fase::Demolir,
+        ));
+        s.projeto
+            .transacao("norte a construir", |tx| {
+                tx.alterar(norte, |p: &mut Parede| p.fase = Fase::Construir)
+            })
+            .unwrap();
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Janela,
+            500.0,
+            1000.0,
+            1000.0,
+            1000.0,
+            Fase::Construir,
+        ));
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Janela,
+            2000.0,
+            1000.0,
+            1000.0,
+            1000.0,
+            Fase::Demolir,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let p1 = linha_da_parede(&q, "Parede 1");
+        assert_eq!(p1.numero_aberturas, 2);
+        assert_aprox(p1.vaos_descontados_m2, 1.68 + 2.0);
+        let p4 = linha_da_parede(&q, "Parede 4");
+        assert_eq!(p4.fase, Fase::Construir);
+        assert_eq!(p4.numero_aberturas, 1);
+        assert_aprox(p4.vaos_descontados_m2, 1.0);
+    }
+
+    // ---- Quadro 5: esquadrias --------------------------------------------------------------
+
+    #[test]
+    fn codigos_e_linhas_de_esquadria() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let norte = s.paredes[2];
+        // Mais uma porta de 0,90, um vão e uma porta de 0,80 a construir (mesmo código P1 em
+        // outra fase, outra linha).
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Porta,
+            500.0,
+            900.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Vao,
+            2000.0,
+            1500.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Porta,
+            3500.0,
+            800.0,
+            2100.0,
+            0.0,
+            Fase::Construir,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let resumo: Vec<(&str, Fase, usize)> = q
+            .esquadrias
+            .iter()
+            .map(|e| (e.codigo.as_str(), e.fase, e.quantidade))
+            .collect();
+        assert_eq!(
+            resumo,
+            [
+                ("P1", Fase::Existente, 1),
+                ("P1", Fase::Construir, 1),
+                ("P2", Fase::Existente, 1),
+                ("J1", Fase::Existente, 1),
+                ("V1", Fase::Existente, 1),
+            ]
+        );
+        let p1 = &q.esquadrias[0];
+        assert_eq!(p1.tipo, TipoAbertura::Porta);
+        assert_aprox(p1.largura_m, 0.8);
+        assert_aprox(p1.altura_m, 2.1);
+        assert_aprox(p1.peitoril_m, 0.0);
+        assert_aprox(p1.area_unitaria_m2, 1.68);
+        assert_aprox(p1.area_total_m2, 1.68);
+        assert_eq!(p1.comodos, vec!["Sala".to_owned()]);
+        assert_eq!(p1.ambientes, vec!["Estar".to_owned()]);
+        let j1 = &q.esquadrias[3];
+        assert_eq!(j1.codigo, "J1");
+        assert_aprox(j1.largura_m, 1.2);
+        assert_aprox(j1.altura_m, 1.0);
+        assert_aprox(j1.peitoril_m, 1.1);
+        assert_aprox(j1.area_total_m2, 1.2);
+    }
+
+    #[test]
+    fn quantidade_e_area_total_de_esquadrias_iguais() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let oeste = s.paredes[3];
+        s.inserir(abertura(
+            oeste,
+            TipoAbertura::Porta,
+            300.0,
+            800.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        // Medidas iguais até 0,05 mm (décimos de mm) são o mesmo código.
+        s.inserir(abertura(
+            oeste,
+            TipoAbertura::Porta,
+            1500.0,
+            800.04,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let p1 = &q.esquadrias[0];
+        assert_eq!(p1.codigo, "P1");
+        assert_eq!(p1.quantidade, 3);
+        assert_aprox(p1.area_total_m2, 3.0 * 1.68);
+        assert_eq!(q.esquadrias.len(), 2);
+    }
+
+    #[test]
+    fn medida_nova_renumera_os_codigos_seguintes() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let antes = calcular(&s.projeto, &perfil_exato());
+        assert_eq!(antes.esquadrias[0].codigo, "P1");
+        assert_aprox(antes.esquadrias[0].largura_m, 0.8);
+        let oeste = s.paredes[3];
+        s.inserir(abertura(
+            oeste,
+            TipoAbertura::Porta,
+            300.0,
+            700.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        let depois = calcular(&s.projeto, &perfil_exato());
+        let porta_08 = depois
+            .esquadrias
+            .iter()
+            .find(|e| (e.largura_m - 0.8).abs() < 1e-9)
+            .unwrap();
+        assert_eq!(porta_08.codigo, "P2");
+        // O prefixo vem do perfil.
+        let mut perfil = perfil_exato();
+        perfil.textos.prefixo_porta = "PT-".to_owned();
+        let q = calcular(&s.projeto, &perfil);
+        assert_eq!(q.esquadrias[0].codigo, "PT-1");
+    }
+
+    // ---- Quadro 3: resumo de acabamentos ---------------------------------------------------
+
+    #[test]
+    fn resumo_de_acabamentos_por_tipo_acabamento_e_fase() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let comodo = s.comodo;
+        let nivel_id = s.nivel;
+        let segundo = s.inserir(self::comodo(
+            "Antessala",
+            nivel_id,
+            None,
+            retangulo(5000.0, 0.0, 7000.0, 2000.0),
+        ));
+        s.inserir(piso(comodo, "Cerâmica", Fase::Demolir));
+        s.inserir(piso(segundo, "Porcelanato", Fase::Existente));
+        s.inserir(piso(segundo, "Cerâmica", Fase::Demolir));
+        let mut regiao = piso(comodo, "Porcelanato", Fase::Construir);
+        regiao.contorno = Some(retangulo(0.0, 0.0, 2000.0, 2000.0));
+        s.inserir(regiao);
+        s.inserir(forro(segundo, "Gesso", 2500.0, Fase::Construir));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let linhas: Vec<(TipoRevestimento, &str, Fase, usize, Vec<&str>)> = q
+            .resumo_acabamentos
+            .iter()
+            .map(|l| {
+                (
+                    l.tipo,
+                    l.acabamento.as_str(),
+                    l.fase,
+                    l.quantidade_comodos,
+                    l.comodos.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            linhas,
+            [
+                (
+                    TipoRevestimento::Piso,
+                    "Cerâmica",
+                    Fase::Demolir,
+                    2,
+                    vec!["Antessala", "Sala"]
+                ),
+                (
+                    TipoRevestimento::Piso,
+                    "Porcelanato",
+                    Fase::Existente,
+                    2,
+                    vec!["Antessala", "Sala"]
+                ),
+                (
+                    TipoRevestimento::Piso,
+                    "Porcelanato",
+                    Fase::Construir,
+                    1,
+                    vec!["Sala"]
+                ),
+                (
+                    TipoRevestimento::Forro,
+                    "Gesso",
+                    Fase::Existente,
+                    1,
+                    vec!["Sala"]
+                ),
+                (
+                    TipoRevestimento::Forro,
+                    "Gesso",
+                    Fase::Construir,
+                    1,
+                    vec!["Antessala"]
+                ),
+            ]
+        );
+        // Áreas: cerâmica 12 + 4; porcelanato existente 12 + 4; região 4; forros 12 e 4.
+        let areas: Vec<f64> = q.resumo_acabamentos.iter().map(|l| l.area_m2).collect();
+        for (a, e) in areas.iter().zip([16.0, 16.0, 4.0, 12.0, 4.0]) {
+            assert_aprox(*a, e);
+        }
+    }
+
+    // ---- Quadro 6: reforma -----------------------------------------------------------------
+
+    #[test]
+    fn reforma_tem_todas_as_linhas_mesmo_com_zero() {
+        let s = sala_simples(Contorno::NoEixo);
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_eq!(q.reforma.len(), 20);
+        assert!(q.reforma.iter().all(|l| l.quantidade == 0.0));
+        let servicos: Vec<(&str, &str)> = q
+            .reforma
+            .iter()
+            .map(|l| (l.servico.as_str(), l.unidade.texto()))
+            .collect();
+        assert_eq!(
+            servicos,
+            [
+                ("Demolição de alvenaria", "m²"),
+                ("Demolição de alvenaria", "m³"),
+                ("Demolição de alvenaria", "m"),
+                ("Construção de alvenaria", "m²"),
+                ("Construção de alvenaria", "m³"),
+                ("Construção de alvenaria", "m"),
+                ("Abertura de vão em parede existente", "m²"),
+                ("Abertura de vão em parede existente", "un"),
+                ("Fechamento de vão em parede existente", "m²"),
+                ("Fechamento de vão em parede existente", "un"),
+                ("Retirada de esquadrias (Porta)", "un"),
+                ("Retirada de esquadrias (Janela)", "un"),
+                ("Retirada de esquadrias (Vão)", "un"),
+                ("Instalação de esquadrias (Porta)", "un"),
+                ("Instalação de esquadrias (Janela)", "un"),
+                ("Instalação de esquadrias (Vão)", "un"),
+                ("Remoção de piso", "m²"),
+                ("Piso novo", "m²"),
+                ("Remoção de forro", "m²"),
+                ("Forro novo", "m²"),
+            ]
+        );
+    }
+
+    /// Obra de reforma: uma parede a demolir, uma existente com janela a construir e porta a
+    /// demolir, uma a construir com porta a construir; pisos e forros nas três fases.
+    fn obra_de_reforma() -> Quantitativos {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let (a, comodo) = (s.ambiente, s.comodo);
+        let (p_sul, p_leste, p_norte, p_oeste) =
+            (s.paredes[0], s.paredes[1], s.paredes[2], s.paredes[3]);
+        // Tira o que a sala traz de pronto para a conta ficar só com a reforma.
+        let (porta, janela, piso_id, forro_id) = (s.porta, s.janela, s.piso, s.forro);
+        s.projeto
+            .transacao("limpar", |tx| {
+                tx.remover(porta)?;
+                tx.remover(janela)?;
+                tx.remover(piso_id)?;
+                tx.remover(forro_id)?;
+                tx.remover(p_sul)?;
+                tx.remover(p_leste)?;
+                tx.remover(p_norte)?;
+                tx.remover(p_oeste)
+            })
+            .unwrap();
+        let w1 = s.inserir(parede(
+            a,
+            (0.0, 0.0),
+            (3000.0, 0.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Demolir,
+        ));
+        let w2 = s.inserir(parede(
+            a,
+            (0.0, 1000.0),
+            (4000.0, 1000.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ));
+        let w3 = s.inserir(parede(
+            a,
+            (0.0, 2000.0),
+            (2000.0, 2000.0),
+            100.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Construir,
+        ));
+        s.inserir(abertura(
+            w1,
+            TipoAbertura::Porta,
+            500.0,
+            800.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            w2,
+            TipoAbertura::Janela,
+            500.0,
+            1200.0,
+            1000.0,
+            1100.0,
+            Fase::Construir,
+        ));
+        s.inserir(abertura(
+            w2,
+            TipoAbertura::Porta,
+            2500.0,
+            800.0,
+            2100.0,
+            0.0,
+            Fase::Demolir,
+        ));
+        s.inserir(abertura(
+            w3,
+            TipoAbertura::Porta,
+            500.0,
+            900.0,
+            2100.0,
+            0.0,
+            Fase::Construir,
+        ));
+        s.inserir(piso(comodo, "Cerâmica", Fase::Demolir));
+        s.inserir(piso(comodo, "Porcelanato", Fase::Existente));
+        let mut regiao = piso(comodo, "Porcelanato", Fase::Construir);
+        regiao.contorno = Some(retangulo(0.0, 0.0, 2000.0, 2000.0));
+        s.inserir(regiao);
+        s.inserir(forro(comodo, "Forro de madeira", 2500.0, Fase::Demolir));
+        s.inserir(forro(comodo, "Gesso", 2500.0, Fase::Construir));
+        calcular(&s.projeto, &perfil_exato())
+    }
+
+    #[test]
+    fn reforma_de_paredes_aberturas_pisos_e_forros() {
+        let q = obra_de_reforma();
+        let r = |servico: &str, u: Unidade| reforma_de(&q, servico, u);
+        // Parede a demolir: 3,0 x 2,7 = 8,1 menos a porta existente (1,68) = 6,42 m².
+        assert_aprox(r("Demolição de alvenaria", Unidade::M2), 6.42);
+        assert_aprox(r("Demolição de alvenaria", Unidade::M3), 6.42 * 0.15);
+        assert_aprox(r("Demolição de alvenaria", Unidade::M), 3.0);
+        // Parede a construir: 2,0 x 2,7 = 5,4 menos a porta (0,90 x 2,10 = 1,89) = 3,51 m².
+        assert_aprox(r("Construção de alvenaria", Unidade::M2), 3.51);
+        assert_aprox(r("Construção de alvenaria", Unidade::M3), 3.51 * 0.10);
+        assert_aprox(r("Construção de alvenaria", Unidade::M), 2.0);
+        // Abertura construir em parede existente: a janela (1,2 m²); a porta a construir está
+        // numa parede a construir e não conta.
+        assert_aprox(r("Abertura de vão em parede existente", Unidade::M2), 1.2);
+        assert_aprox(r("Abertura de vão em parede existente", Unidade::Un), 1.0);
+        // Abertura demolir em parede existente: a porta de 1,68 m².
+        assert_aprox(
+            r("Fechamento de vão em parede existente", Unidade::M2),
+            1.68,
+        );
+        assert_aprox(r("Fechamento de vão em parede existente", Unidade::Un), 1.0);
+        // Esquadrias por tipo.
+        assert_aprox(r("Retirada de esquadrias (Porta)", Unidade::Un), 1.0);
+        assert_aprox(r("Retirada de esquadrias (Janela)", Unidade::Un), 0.0);
+        assert_aprox(r("Instalação de esquadrias (Porta)", Unidade::Un), 1.0);
+        assert_aprox(r("Instalação de esquadrias (Janela)", Unidade::Un), 1.0);
+        assert_aprox(r("Instalação de esquadrias (Vão)", Unidade::Un), 0.0);
+        // Pisos e forros.
+        assert_aprox(r("Remoção de piso", Unidade::M2), 12.0);
+        assert_aprox(r("Piso novo", Unidade::M2), 4.0);
+        assert_aprox(r("Remoção de forro", Unidade::M2), 12.0);
+        assert_aprox(r("Forro novo", Unidade::M2), 12.0);
+    }
+
+    #[test]
+    fn reforma_usa_o_criterio_do_perfil_para_o_m2_de_alvenaria() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let a = s.ambiente;
+        // Parede a demolir de 4 x 2,7 com um vão de 2,5 x 2,1 = 5,25 m².
+        let w = s.inserir(parede(
+            a,
+            (0.0, 5000.0),
+            (4000.0, 5000.0),
+            200.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Demolir,
+        ));
+        s.inserir(abertura(
+            w,
+            TipoAbertura::Vao,
+            500.0,
+            2500.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        let exato = calcular(&s.projeto, &com_descontos(DescontoVaos::Todos));
+        assert_aprox(
+            reforma_de(&exato, "Demolição de alvenaria", Unidade::M2),
+            10.8 - 5.25,
+        );
+        let tcpo = calcular(
+            &s.projeto,
+            &com_descontos(DescontoVaos::Excedente { limite_m2: 2.0 }),
+        );
+        assert_aprox(
+            reforma_de(&tcpo, "Demolição de alvenaria", Unidade::M2),
+            10.8 - 3.25,
+        );
+        // O volume não muda com o critério.
+        assert_aprox(
+            reforma_de(&exato, "Demolição de alvenaria", Unidade::M3),
+            (10.8 - 5.25) * 0.2,
+        );
+        assert_aprox(
+            reforma_de(&tcpo, "Demolição de alvenaria", Unidade::M3),
+            (10.8 - 5.25) * 0.2,
+        );
+    }
+
+    #[test]
+    fn resumo_do_estado_final_da_reforma() {
+        let q = obra_de_reforma();
+        let a = &q.acabamentos[0];
+        // Piso final: porcelanato existente (12) + região nova (4); sem a cerâmica demolida.
+        assert_eq!(a.piso, vec!["Porcelanato".to_owned()]);
+        assert_aprox(a.area_piso_m2, 16.0);
+        assert_eq!(a.forro, vec!["Gesso".to_owned()]);
+        assert_aprox(a.area_forro_m2, 12.0);
+        assert_eq!(q.resumo_acabamentos.len(), 5);
+    }
+
+    // ---- Associação no cálculo -------------------------------------------------------------
+
+    /// Duas salas lado a lado, 4 x 3 e 3 x 3, com uma parede entre elas (x = 4000) e uma porta.
+    fn duas_salas() -> (modelo::Projeto, Id<Comodo>, Id<Abertura>) {
+        use modelo::Id;
+        let mut p = modelo::Projeto::novo("Duas salas");
+        let n = inserir(&mut p, nivel("Térreo", 0, 2700.0));
+        let amb = inserir(&mut p, ambiente("Estar", 0));
+        inserir(
+            &mut p,
+            comodo("A", n, Some(amb), retangulo(0.0, 0.0, 4000.0, 3000.0)),
+        );
+        let b: Id<Comodo> = inserir(
+            &mut p,
+            comodo("B", n, Some(amb), retangulo(4000.0, 0.0, 7000.0, 3000.0)),
+        );
+        let w = inserir(
+            &mut p,
+            parede(
+                amb,
+                (4000.0, 0.0),
+                (4000.0, 3000.0),
+                150.0,
+                2700.0,
+                LadoReferencia::Centro,
+                Fase::Existente,
+            ),
+        );
+        let porta = inserir(
+            &mut p,
+            abertura(
+                w,
+                TipoAbertura::Porta,
+                1000.0,
+                800.0,
+                2100.0,
+                0.0,
+                Fase::Existente,
+            ),
+        );
+        (p, b, porta)
+    }
+
+    #[test]
+    fn porta_entre_dois_comodos_e_descontada_dos_dois() {
+        let (p, _, _) = duas_salas();
+        let q = calcular(&p, &perfil_exato());
+        assert_eq!(q.acabamentos.len(), 2);
+        let (a, b) = (&q.acabamentos[0], &q.acabamentos[1]);
+        assert_eq!((a.comodo.as_str(), b.comodo.as_str()), ("A", "B"));
+        assert_aprox(a.rodape_m, 14.0 - 0.8);
+        assert_aprox(b.rodape_m, 12.0 - 0.8);
+        assert_aprox(a.vaos_descontados_m2, 1.68);
+        assert_aprox(b.vaos_descontados_m2, 1.68);
+        // Sem forro e sem piso: pé-direito (2,7 m).
+        assert_aprox(a.parede_bruta_m2, 14.0 * 2.7);
+        assert_aprox(b.parede_liquida_m2, 12.0 * 2.7 - 1.68);
+        // A porta é uma só na tabela de esquadrias, recebida pelos dois cômodos.
+        assert_eq!(q.esquadrias.len(), 1);
+        assert_eq!(q.esquadrias[0].quantidade, 1);
+        assert_eq!(
+            q.esquadrias[0].comodos,
+            vec!["A".to_owned(), "B".to_owned()]
+        );
+        // QT001 nos dois (sem piso), nada de QT003/QT005.
+        assert_eq!(codigos(&q), vec!["QT001", "QT001"]);
+    }
+
+    #[test]
+    fn abertura_recebida_por_tres_comodos_da_qt005() {
+        let (mut p, _, _) = duas_salas();
+        let n = *p.niveis().ids().collect::<Vec<_>>().first().unwrap();
+        inserir(
+            &mut p,
+            comodo("C", n, None, retangulo(4000.0, 0.0, 7000.0, 3000.0)),
+        );
+        let q = calcular(&p, &perfil_exato());
+        let qt005: Vec<&AvisoQuantitativo> =
+            q.avisos.iter().filter(|a| a.codigo == "QT005").collect();
+        assert_eq!(qt005.len(), 1);
+        let texto = &qt005[0].texto;
+        assert!(
+            texto.contains("P1") && texto.contains("Parede 1") && texto.contains("A, B, C"),
+            "{texto}"
+        );
+        assert!(!codigos(&q).contains(&"QT003"));
+    }
+
+    // ---- Avisos ----------------------------------------------------------------------------
+
+    #[test]
+    fn qt003_abertura_que_nao_encosta_em_nenhum_comodo() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let a = s.ambiente;
+        // Parede distante de qualquer cômodo, com uma janela.
+        let longe = s.inserir(parede(
+            a,
+            (10000.0, 10000.0),
+            (12000.0, 10000.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            longe,
+            TipoAbertura::Janela,
+            300.0,
+            600.0,
+            600.0,
+            1000.0,
+            Fase::Existente,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let qt003: Vec<&AvisoQuantitativo> =
+            q.avisos.iter().filter(|a| a.codigo == "QT003").collect();
+        assert_eq!(qt003.len(), 1);
+        let texto = &qt003[0].texto;
+        // Nomes, nunca UUID: código da esquadria, parede e ambiente.
+        assert!(
+            texto.contains("J1") && texto.contains("Parede 5") && texto.contains("Estar"),
+            "{texto}"
+        );
+        assert!(texto.contains("300 mm"), "{texto}");
+        // Não foi descontada: o cômodo continua com as aberturas dele.
+        let ac = &q.acabamentos[0];
+        assert_aprox(ac.vaos_descontados_m2, 2.88);
+        assert_aprox(ac.rodape_m, 13.2);
+        assert_eq!(codigos(&q), vec!["QT003"]);
+    }
+
+    #[test]
+    fn qt004_abertura_que_passa_do_fim_ou_da_altura_da_parede() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let (norte, oeste) = (s.paredes[2], s.paredes[3]);
+        // Norte (4 m, a partir de x = 4000): janela de 3 m a 2 m do início, passa do fim; só 1 m
+        // fica na parede (e no cômodo): 1,0 x 1,0 = 1,0 m².
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Janela,
+            3000.0,
+            2000.0,
+            1000.0,
+            1100.0,
+            Fase::Existente,
+        ));
+        // Oeste (3 m): janela de 1 m com peitoril 2,2 m e altura 1 m: passa da altura da
+        // parede (2,7 m); na parede fica 0,5 m de altura (0,5 m²). No acabamento (forro a
+        // 2,5 m) fica 0,3 m (0,3 m²).
+        s.inserir(abertura(
+            oeste,
+            TipoAbertura::Janela,
+            500.0,
+            1000.0,
+            1000.0,
+            2200.0,
+            Fase::Existente,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let qt004: Vec<&AvisoQuantitativo> =
+            q.avisos.iter().filter(|a| a.codigo == "QT004").collect();
+        assert_eq!(qt004.len(), 2);
+        assert!(
+            qt004[0].texto.contains("Parede 2") && qt004[0].texto.contains("altura"),
+            "{}",
+            qt004[0].texto
+        );
+        assert!(
+            qt004[1].texto.contains("Parede 4") && qt004[1].texto.contains("fim"),
+            "{}",
+            qt004[1].texto
+        );
+        let p4 = linha_da_parede(&q, "Parede 4");
+        assert_aprox(p4.vaos_descontados_m2, 1.0);
+        let p2 = linha_da_parede(&q, "Parede 2");
+        assert_aprox(p2.vaos_descontados_m2, 0.5);
+        // Acabamento: 1,68 + 1,2 + 1,0 + 0,3.
+        let ac = &q.acabamentos[0];
+        assert_aprox(ac.vaos_descontados_m2, 1.68 + 1.2 + 1.0 + 0.3);
+        assert_eq!(codigos(&q), vec!["QT004", "QT004"]);
+    }
+
+    #[test]
+    fn qt001_e_qt002_de_piso_e_forro() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let (nivel_id, comodo_id) = (s.nivel, s.comodo);
+        // Segundo piso e segundo forro cobrindo o cômodo inteiro na mesma fase.
+        s.inserir(piso(comodo_id, "Vinílico", Fase::Existente));
+        s.inserir(forro(comodo_id, "PVC", 2400.0, Fase::Existente));
+        // Cômodo sem piso.
+        let vazio = s.inserir(comodo(
+            "Varanda",
+            nivel_id,
+            None,
+            retangulo(5000.0, 0.0, 7000.0, 2000.0),
+        ));
+        // Só o piso demolido: sem piso no estado final.
+        let demolido = s.inserir(comodo(
+            "Despensa",
+            nivel_id,
+            None,
+            retangulo(8000.0, 0.0, 9000.0, 2000.0),
+        ));
+        s.inserir(piso(demolido, "Cerâmica", Fase::Demolir));
+        let _ = vazio;
+        let q = calcular(&s.projeto, &perfil_exato());
+        let textos: Vec<(&str, &str)> = q
+            .avisos
+            .iter()
+            .map(|a| (a.codigo, a.texto.as_str()))
+            .collect();
+        assert_eq!(textos.len(), 4, "{textos:?}");
+        assert_eq!(textos[0].0, "QT001");
+        assert_eq!(textos[1].0, "QT001");
+        assert!(textos[0].1.contains("Despensa") && textos[1].1.contains("Varanda"));
+        assert_eq!(textos[2].0, "QT002");
+        assert!(
+            textos[2].1.contains("2 forros") && textos[2].1.contains("Existente"),
+            "{}",
+            textos[2].1
+        );
+        assert_eq!(textos[3].0, "QT002");
+        assert!(textos[3].1.contains("2 pisos"), "{}", textos[3].1);
+        // A altura da parede passa a ser a do menor forro (2,40 m).
+        let sala_ac = q.acabamentos.iter().find(|a| a.comodo == "Sala").unwrap();
+        assert_aprox(sala_ac.altura_parede_m, 2.4);
+    }
+
+    #[test]
+    fn qt006_parede_de_comprimento_ou_altura_zero() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let a = s.ambiente;
+        let ponto_so = s.inserir(parede(
+            a,
+            (100.0, 100.0),
+            (100.0, 100.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ));
+        s.inserir(parede(
+            a,
+            (200.0, 100.0),
+            (900.0, 100.0),
+            150.0,
+            0.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            ponto_so,
+            TipoAbertura::Porta,
+            0.0,
+            800.0,
+            2100.0,
+            0.0,
+            Fase::Existente,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let qt006 = q.avisos.iter().filter(|a| a.codigo == "QT006").count();
+        assert_eq!(qt006, 2);
+        // As duas ficam na tabela com área zero.
+        let zeros = q.paredes.iter().filter(|l| l.area_bruta_m2 == 0.0).count();
+        assert_eq!(zeros, 2);
+        assert!(q.paredes.iter().all(|l| l.volume_m3 >= 0.0));
+        // A abertura na parede de comprimento zero não encosta em nada (QT003), e não gera
+        // QT004 além do QT006 da parede.
+        assert_eq!(codigos(&q).iter().filter(|c| **c == "QT003").count(), 1);
+        assert_eq!(codigos(&q).iter().filter(|c| **c == "QT004").count(), 0);
+    }
+
+    #[test]
+    fn avisos_saem_ordenados_por_codigo_e_texto() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let (nivel_id, a) = (s.nivel, s.ambiente);
+        s.inserir(comodo(
+            "Zeta",
+            nivel_id,
+            None,
+            retangulo(5000.0, 0.0, 7000.0, 2000.0),
+        ));
+        s.inserir(comodo(
+            "Alfa",
+            nivel_id,
+            None,
+            retangulo(8000.0, 0.0, 9000.0, 2000.0),
+        ));
+        s.inserir(parede(
+            a,
+            (1.0, 1.0),
+            (1.0, 1.0),
+            150.0,
+            2700.0,
+            LadoReferencia::Centro,
+            Fase::Existente,
+        ));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let mut ordenados = q.avisos.clone();
+        ordenados.sort();
+        assert_eq!(q.avisos, ordenados);
+        assert_eq!(codigos(&q), vec!["QT001", "QT001", "QT006"]);
+        assert!(q.avisos[0].texto.contains("Alfa"));
+    }
+
+    // ---- Ordenação e determinismo ----------------------------------------------------------
+
+    #[test]
+    fn niveis_e_comodos_em_ordem_total() {
+        let mut p = modelo::Projeto::novo("Ordem");
+        let superior = inserir(&mut p, nivel("Superior", 1, 2700.0));
+        let terreo = inserir(&mut p, nivel("Térreo", 0, 2700.0));
+        // Mesmos nome e ordem: desempata pelo identificador, mas a ordem é estável.
+        for (nome, n) in [
+            ("Quarto", superior),
+            ("Cozinha", terreo),
+            ("Banho", superior),
+            ("Sala", terreo),
+        ] {
+            inserir(
+                &mut p,
+                comodo(nome, n, None, retangulo(0.0, 0.0, 2000.0, 2000.0)),
+            );
+        }
+        let q = calcular(&p, &perfil_exato());
+        let ordem: Vec<(&str, &str)> = q
+            .areas
+            .iter()
+            .map(|l| (l.nivel.as_str(), l.comodo.as_str()))
+            .collect();
+        assert_eq!(
+            ordem,
+            [
+                ("Térreo", "Cozinha"),
+                ("Térreo", "Sala"),
+                ("Superior", "Banho"),
+                ("Superior", "Quarto")
+            ]
+        );
+        assert_eq!(
+            q.areas.iter().map(|l| l.nivel_posicao).collect::<Vec<_>>(),
+            [0, 0, 1, 1]
+        );
+        let ordem_acab: Vec<&str> = q.acabamentos.iter().map(|l| l.comodo.as_str()).collect();
+        assert_eq!(ordem_acab, ["Cozinha", "Sala", "Banho", "Quarto"]);
+    }
+
+    #[test]
+    fn paredes_ordenadas_por_ambiente_e_coordenadas() {
+        let mut p = modelo::Projeto::novo("Paredes");
+        let b = inserir(&mut p, ambiente("B", 0));
+        let a = inserir(&mut p, ambiente("A", 1));
+        let esq = LadoReferencia::Centro;
+        // Ambiente B (ordem 0) vem antes de A (ordem 1).
+        inserir(
+            &mut p,
+            parede(
+                a,
+                (0.0, 0.0),
+                (1000.0, 0.0),
+                100.0,
+                2500.0,
+                esq,
+                Fase::Existente,
+            ),
+        );
+        inserir(
+            &mut p,
+            parede(
+                b,
+                (500.0, 0.0),
+                (500.0, 1000.0),
+                100.0,
+                2500.0,
+                esq,
+                Fase::Existente,
+            ),
+        );
+        inserir(
+            &mut p,
+            parede(
+                b,
+                (0.0, 800.0),
+                (0.0, 0.0),
+                100.0,
+                2500.0,
+                esq,
+                Fase::Existente,
+            ),
+        );
+        inserir(
+            &mut p,
+            parede(
+                b,
+                (0.0, 100.0),
+                (900.0, 100.0),
+                100.0,
+                2500.0,
+                esq,
+                Fase::Existente,
+            ),
+        );
+        let q = calcular(&p, &perfil_exato());
+        let ordem: Vec<(&str, &str, f64)> = q
+            .paredes
+            .iter()
+            .map(|l| (l.ambiente.as_str(), l.rotulo.as_str(), l.comprimento_m))
+            .collect();
+        assert_eq!(
+            ordem,
+            [
+                ("B", "Parede 1", 0.9),
+                ("B", "Parede 2", 0.8),
+                ("B", "Parede 3", 1.0),
+                ("A", "Parede 1", 1.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn mesma_entrada_mesma_saida() {
+        let s = sala_simples(Contorno::NoEixo);
+        let perfil = perfil_exato();
+        assert_eq!(calcular(&s.projeto, &perfil), calcular(&s.projeto, &perfil));
+        // Clone do projeto, mesma saída.
+        assert_eq!(
+            calcular(&s.projeto.clone(), &perfil),
+            calcular(&s.projeto, &perfil)
+        );
+    }
+
+    #[test]
+    fn projeto_vazio_tem_quadros_vazios_e_reforma_com_zeros() {
+        let q = calcular(&modelo::Projeto::novo("Vazio"), &perfil_exato());
+        assert!(q.areas.is_empty() && q.acabamentos.is_empty() && q.paredes.is_empty());
+        assert!(q.resumo_acabamentos.is_empty() && q.esquadrias.is_empty());
+        assert_eq!(q.reforma.len(), 20);
+        assert_eq!(q.avisos, vec![]);
+    }
+
+    // ---- Propriedade: o projeto inteiro transladado e girado dá as mesmas quantidades ------
+
+    type LinhaNumerica = Vec<f64>;
+
+    fn chave(l: &LinhaNumerica) -> Vec<i64> {
+        l.iter().map(|v| (v * 1e6).round() as i64).collect()
+    }
+
+    fn ordenadas(mut linhas: Vec<LinhaNumerica>) -> Vec<LinhaNumerica> {
+        linhas.sort_by_key(chave);
+        linhas
+    }
+
+    fn numeros(q: &Quantitativos) -> Vec<Vec<LinhaNumerica>> {
+        vec![
+            q.areas
+                .iter()
+                .map(|l| vec![l.area_m2, l.perimetro_m, l.pe_direito_m])
+                .collect(),
+            q.acabamentos
+                .iter()
+                .map(|l| {
+                    vec![
+                        l.area_piso_m2,
+                        l.rodape_m,
+                        l.altura_parede_m,
+                        l.parede_bruta_m2,
+                        l.vaos_descontados_m2,
+                        l.parede_liquida_m2,
+                        l.area_forro_m2,
+                        l.altura_forro_m.unwrap_or(-1.0),
+                    ]
+                })
+                .collect(),
+            q.resumo_acabamentos
+                .iter()
+                .map(|l| vec![l.area_m2, l.quantidade_comodos as f64])
+                .collect(),
+            // Os rótulos das paredes podem mudar de ordem ao girar; as linhas, não.
+            ordenadas(
+                q.paredes
+                    .iter()
+                    .map(|l| {
+                        vec![
+                            l.comprimento_m,
+                            l.altura_m,
+                            l.espessura_m,
+                            l.area_bruta_m2,
+                            l.vaos_descontados_m2,
+                            l.area_liquida_m2,
+                            l.volume_m3,
+                            l.numero_aberturas as f64,
+                        ]
+                    })
+                    .collect(),
+            ),
+            q.esquadrias
+                .iter()
+                .map(|l| {
+                    vec![
+                        l.largura_m,
+                        l.altura_m,
+                        l.peitoril_m,
+                        l.quantidade as f64,
+                        l.area_total_m2,
+                    ]
+                })
+                .collect(),
+            q.reforma.iter().map(|l| vec![l.quantidade]).collect(),
+        ]
+    }
+
+    fn mesmos_numeros(a: &Quantitativos, b: &Quantitativos) -> Result<(), String> {
+        let (na, nb) = (numeros(a), numeros(b));
+        for (quadro, (la, lb)) in na.iter().zip(&nb).enumerate() {
+            if la.len() != lb.len() {
+                return Err(format!(
+                    "quadro {quadro}: {} linhas contra {}",
+                    la.len(),
+                    lb.len()
+                ));
+            }
+            for (x, y) in la.iter().zip(lb) {
+                for (u, v) in x.iter().zip(y) {
+                    if (u - v).abs() > 1e-6 {
+                        return Err(format!("quadro {quadro}: {x:?} contra {y:?}"));
+                    }
+                }
+            }
+        }
+        if a.esquadrias
+            .iter()
+            .map(|e| &e.codigo)
+            .ne(b.esquadrias.iter().map(|e| &e.codigo))
+        {
+            return Err("códigos de esquadria diferentes".to_owned());
+        }
+        // O texto dos avisos cita "Parede N", e o número depende da ordem das coordenadas, que
+        // muda ao girar: compara só os códigos.
+        if codigos(a) != codigos(b) {
+            return Err(format!("avisos {:?} contra {:?}", a.avisos, b.avisos));
+        }
+        Ok(())
+    }
+
+    /// A sala com mais três aberturas (inclusive uma passando do fim, para o corte).
+    fn sala_com_extras(contorno: Contorno, mapa: &dyn Fn(f64, f64) -> (f64, f64)) -> Sala {
+        let mut s = sala(contorno, mapa);
+        let (norte, oeste) = (s.paredes[2], s.paredes[3]);
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Vao,
+            1000.0,
+            1500.0,
+            2100.0,
+            0.0,
+            Fase::Construir,
+        ));
+        s.inserir(abertura(
+            oeste,
+            TipoAbertura::Janela,
+            500.0,
+            1000.0,
+            1000.0,
+            2200.0,
+            Fase::Existente,
+        ));
+        s.inserir(abertura(
+            norte,
+            TipoAbertura::Janela,
+            3500.0,
+            1000.0,
+            1000.0,
+            1100.0,
+            Fase::Demolir,
+        ));
+        s
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn transladar_e_girar_o_projeto_nao_muda_as_quantidades(
+            angulo in 0.0..std::f64::consts::TAU,
+            tx in -1_000_000.0..1_000_000.0f64,
+            ty in -1_000_000.0..1_000_000.0f64,
+            na_face in any::<bool>(),
+            excedente in any::<bool>(),
+        ) {
+            let contorno = if na_face { Contorno::NaFaceInterna } else { Contorno::NoEixo };
+            let mut perfil = perfil_exato();
+            if excedente {
+                perfil.regras.desconto_vaos_acabamento = DescontoVaos::Excedente { limite_m2: 2.0 };
+                perfil.regras.desconto_vaos_alvenaria = DescontoVaos::AcimaDe { limite_m2: 2.0 };
+            }
+            let (c, sn) = (angulo.cos(), angulo.sin());
+            let base = sala_com_extras(contorno, &|x, y| (x, y));
+            let movida = sala_com_extras(contorno, &|x, y| (x * c - y * sn + tx, x * sn + y * c + ty));
+            let a = calcular(&base.projeto, &perfil);
+            let b = calcular(&movida.projeto, &perfil);
+            if let Err(e) = mesmos_numeros(&a, &b) {
+                prop_assert!(false, "{}", e);
+            }
+            // Fim da parede norte e altura da parede oeste: dois QT004, nos dois projetos.
+            prop_assert_eq!(a.avisos.iter().filter(|x| x.codigo == "QT004").count(), 2);
+        }
+    }
+}

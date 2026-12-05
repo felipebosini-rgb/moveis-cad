@@ -709,6 +709,92 @@ fn imagem_em_blocos_e_igual_a_imagem_inteira_na_imagem_final() {
     assert!(sem.media_nas_emendas > 5.0 * b.media_nas_emendas.max(0.01));
 }
 
+
+const PASTA_PROTOTIPO: &str = "/mnt/project-files/teste-render-ia/";
+
+fn imagem_do_prototipo(nome: &str) -> Option<image::DynamicImage> {
+    image::open(format!("{PASTA_PROTOTIPO}{nome}")).ok()
+}
+
+/// A cozinha em Rust contra as imagens do protótipo (three.js, 2560 x 1440): a mesma câmera, então
+/// as classes têm de cair nas mesmas regiões (a janela é uma abertura de verdade aqui e um painel
+/// lá, e os cilindros têm 32 lados: por isso a comparação é estrutural, com tolerância).
+#[test]
+fn passes_da_cozinha_conferem_com_as_imagens_do_prototipo() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let (Some(mascara), Some(ids), Some(albedo)) = (
+        imagem_do_prototipo("cozinha-mascara.png"),
+        imagem_do_prototipo("cozinha-ids.png"),
+        imagem_do_prototipo("cozinha-albedo.png"),
+    ) else {
+        eprintln!("AVISO: imagens do protótipo ausentes; comparação ignorada");
+        return;
+    };
+    let (mascara, ids, albedo) = (mascara.to_rgb8(), ids.to_rgb8(), albedo.to_rgb8());
+    assert_eq!(mascara.dimensions(), (2560, 1440));
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let (l, h) = (1280u32, 720u32);
+    let e = exportar(&mut r, &camera_da_cozinha(), &pedido(l, h, &opcoes));
+    let p = e.passes.unwrap();
+    // O protótipo é o dobro (deviceScaleFactor 2): o pixel (x, y) nosso é o (2x, 2y) dele.
+    let proto = |img: &image::RgbImage, x: u32, y: u32| img.get_pixel(2 * x, 2 * y).0;
+    // Nome do grupo pelo cinza, no protótipo (índice · 20) e no nosso (pelo JSON).
+    let json = analisar(&p.medidas).unwrap();
+    let nomes_nossos: std::collections::BTreeMap<u8, String> = json
+        .chave("grupos")
+        .unwrap()
+        .como_lista()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g.chave("cinza").unwrap().como_numero().unwrap() as u8,
+                g.chave("nome").unwrap().como_texto().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let (mut mascara_igual, mut grupo_igual, mut dif_albedo, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for y in 0..h {
+        for x in 0..l {
+            let i = (y * l + x) as usize;
+            n += 1;
+            let m = proto(&mascara, x, y)[0];
+            let classe = if m > 200 {
+                MASCARA_TRAVADO
+            } else if m > 40 {
+                MASCARA_LIVRE
+            } else {
+                MASCARA_VAZIO
+            };
+            mascara_igual += u64::from(classe == p.mascara[i]);
+            let g_proto = usize::from(proto(&ids, x, y)[0]) / 20;
+            let nome_proto = if g_proto == 0 {
+                None
+            } else {
+                Some(GRUPOS_DO_PROTOTIPO[g_proto - 1])
+            };
+            let nome_nosso = nomes_nossos.get(&p.grupos[i]).map(String::as_str);
+            grupo_igual += u64::from(nome_proto == nome_nosso);
+            let a = proto(&albedo, x, y);
+            for k in 0..3 {
+                dif_albedo += u64::from(a[k].abs_diff(p.albedo[i * 3 + k]));
+            }
+        }
+    }
+    let f = |v: u64| v as f64 / n as f64;
+    eprintln!(
+        "protótipo x Rust: máscara igual {:.4}, grupo igual {:.4}, albedo diferença média {:.2}/255",
+        f(mascara_igual),
+        f(grupo_igual),
+        dif_albedo as f64 / (n * 3) as f64
+    );
+    assert!(f(mascara_igual) > 0.99, "máscara {}", f(mascara_igual));
+    assert!(f(grupo_igual) > 0.98, "grupos {}", f(grupo_igual));
+    assert!(dif_albedo as f64 / (n * 3) as f64 <= 9.0);
+}
+
 #[test]
 #[ignore]
 fn depuracao_grava_pngs() {

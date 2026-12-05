@@ -1,0 +1,1446 @@
+//! Simplificação de malhas pesadas (só decorações importadas; chapas nunca).
+//!
+//! Colapso de arestas por **erro quadrático** (Garland e Heckbert, 1997, com a ponderação por
+//! área), escrito aqui, sem dependência, **determinístico** (nada de relógio, de aleatório nem de
+//! iteração sobre `HashMap`: a mesma malha dá sempre a mesma saída, byte a byte) e sem pânico em
+//! malha degenerada ou não manifold.
+//!
+//! # O que preserva
+//!
+//! - **Bordas abertas e costuras** (aresta de um só triângulo, aresta de três ou mais, e aresta
+//!   entre triângulos de **material, cor ou UV diferentes**) são *restrições*. Um vértice com
+//!   restrição **nunca se move**: ele só some se for um vértice "de corrente" (exatamente duas
+//!   arestas restritas) colapsado sobre o vizinho **ao longo da própria aresta restrita**, e o
+//!   custo desse colapso inclui planos de borda (perpendiculares à face, pela aresta) que medem o
+//!   quanto a borda se desvia. Vértices de quina da borda e de junção de costuras ficam. Assim
+//!   toda posição da borda da saída é uma posição da borda original.
+//! - **Não inverte faces**: um colapso só vale se, em todo triângulo que sobra em volta, a normal
+//!   nova faz com a antiga um ângulo menor que ~78 graus ([`COS_MINIMO_DA_DOBRA`]) e a área não
+//!   some. Também vale a condição de elo (não cria aresta não manifold).
+//! - A cor e a aparência de cada triângulo sobrevivente são as dele; os UV por canto, quando a malha
+//!   os tem, ficam os do canto (costura de UV é restrição).
+//!
+//! # O erro
+//!
+//! O erro **barato** de cada colapso é a raiz da média (ponderada por área) das distâncias ao
+//! quadrado aos planos das faces originais em volta do vértice colapsado. Ele só vale como guia da
+//! ordem dos colapsos e como teto aproximado: em malha pouco densa (poucas faces por ondulação) ele
+//! **subestima** a distância real em até uma ordem de grandeza (medido: de 1,7 a 20 vezes). Por
+//! isso, ao fechar cada nível, o erro **real** é medido ([`medir_desvio`]): distância (de Hausdorff
+//! por amostragem, nas duas direções, até [`AMOSTRAS_DA_MEDIDA`] pontos de cada lado) entre a malha
+//! original e o nível, e o `erro_mm` do nível é o maior dos dois. Um nível cujo desvio medido
+//! passa do erro máximo é descartado. A amostragem não vê o pior ponto de todos (um limite
+//! inferior do Hausdorff verdadeiro, em geral a menos de 10 %); o seletor de nível multiplica o
+//! erro por [`FATOR_DE_SEGURANCA_DO_ERRO`] (confirmado nos testes contra uma medida densa).
+//!
+//! # Tempo
+//!
+//! Linear no número de colapsos vezes o grau dos vértices (heap com revalidação preguiçosa). Em
+//! release, ~2 a 4 s por milhão de triângulos (os números medidos estão na bancada e na
+//! especificação). Roda em etapas: [`GeradorDeNiveis::avancar`] aceita um orçamento de colapsos,
+//! para o navegador (sem threads) dividir o trabalho em fatias; no desktop o programa o roda numa
+//! thread.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::{Arc, Mutex};
+
+use crate::camera::CameraVista;
+use crate::cena::{CenaVista, IdAparencia, MalhaMundo, ReferenciaObjeto};
+use crate::matematica::{Caixa3, V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
+
+/// Cosseno mínimo entre a normal de um triângulo antes e depois do colapso (0,2 = ~78 graus).
+pub const COS_MINIMO_DA_DOBRA: f64 = 0.2;
+/// Peso dos planos de borda e de costura (múltiplo do comprimento da aresta ao quadrado).
+const PESO_DA_BORDA: f64 = 100.0;
+/// Quantas vezes o `erro_mm` (já medido por amostragem) vale como erro projetado na tela: o
+/// Hausdorff denso medido nos testes fica em até 1,0 vez o `erro_mm` (a amostragem da medida é
+/// mais densa que a dos testes); 1,25 dá folga.
+pub const FATOR_DE_SEGURANCA_DO_ERRO: f64 = 1.25;
+/// Triângulos a partir dos quais uma decoração ganha níveis (menos que isso, desenha-se inteira).
+pub const TRIANGULOS_PARA_TER_NIVEIS: usize = 20_000;
+/// Fração de triângulos de cada nível, do mais fino ao mais grosso.
+pub const FRACOES_PADRAO: [f64; 4] = [0.5, 0.2, 0.08, 0.03];
+/// Erro máximo permitido, em fração da diagonal do objeto (2 %): se não dá para chegar ao alvo
+/// dentro dele, o nível sai com mais triângulos que o pedido (ou nem sai).
+pub const ERRO_MAXIMO_RELATIVO: f64 = 0.02;
+/// Tolerância padrão, em pixels, do erro projetado na escolha do nível.
+pub const TOLERANCIA_PADRAO_PX: f64 = 1.0;
+/// Quantos pontos de cada lado a medida do desvio usa (sorteio nenhum: passo fixo).
+pub const AMOSTRAS_DA_MEDIDA: usize = 150_000;
+/// Menos que isto, um nível não vale o desenho a mais.
+const TRIANGULOS_MINIMOS_DO_NIVEL: usize = 64;
+
+// ---------------------------------------------------------------------------------------------
+// Quadricas
+// ---------------------------------------------------------------------------------------------
+
+/// `[a2, ab, ac, ad, b2, bc, bd, c2, cd, d2]`: a forma quadrática `pᵀ·Q·p` de um plano `ax+by+cz+d`.
+type Quadrica = [f64; 10];
+
+fn quadrica_do_plano(n: V3, d: f64, peso: f64) -> Quadrica {
+    let (a, b, c) = (n[0], n[1], n[2]);
+    [
+        peso * a * a,
+        peso * a * b,
+        peso * a * c,
+        peso * a * d,
+        peso * b * b,
+        peso * b * c,
+        peso * b * d,
+        peso * c * c,
+        peso * c * d,
+        peso * d * d,
+    ]
+}
+
+fn somar_q(a: &mut Quadrica, b: &Quadrica) {
+    for i in 0..10 {
+        a[i] += b[i];
+    }
+}
+
+fn avaliar_q(q: &Quadrica, v: V3) -> f64 {
+    let (x, y, z) = (v[0], v[1], v[2]);
+    q[0] * x * x
+        + 2.0 * q[1] * x * y
+        + 2.0 * q[2] * x * z
+        + 2.0 * q[3] * x
+        + q[4] * y * y
+        + 2.0 * q[5] * y * z
+        + 2.0 * q[6] * y
+        + q[7] * z * z
+        + 2.0 * q[8] * z
+        + q[9]
+}
+
+/// A soma dos pesos (áreas): o traço do bloco 3x3.
+fn peso_q(q: &Quadrica) -> f64 {
+    q[0] + q[4] + q[7]
+}
+
+/// O ponto que minimiza a quádrica, se o sistema for bem condicionado.
+fn minimo_da_quadrica(q: &Quadrica) -> Option<V3> {
+    let (a, b, c) = (q[0], q[1], q[2]);
+    let (e, f, h) = (q[4], q[5], q[7]);
+    // Matriz simétrica [[a b c] [b e f] [c f h]].
+    let cof0 = e * h - f * f;
+    let cof1 = c * f - b * h;
+    let cof2 = b * f - c * e;
+    let det = a * cof0 + b * cof1 + c * cof2;
+    let escala = peso_q(q);
+    if !det.is_finite() || det.abs() <= 1e-9 * escala * escala * escala {
+        return None;
+    }
+    let r = [-q[3], -q[6], -q[8]];
+    let inv = 1.0 / det;
+    let x = (cof0 * r[0] + cof1 * r[1] + cof2 * r[2]) * inv;
+    let y = (cof1 * r[0] + (a * h - c * c) * r[1] + (b * c - a * f) * r[2]) * inv;
+    let z = (cof2 * r[0] + (b * c - a * f) * r[1] + (a * e - b * b) * r[2]) * inv;
+    let p = [x, y, z];
+    p.iter().all(|v| v.is_finite()).then_some(p)
+}
+
+// ---------------------------------------------------------------------------------------------
+// O simplificador
+// ---------------------------------------------------------------------------------------------
+
+/// Por que [`Simplificador::avancar`] parou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parada {
+    /// A contagem de triângulos chegou ao alvo.
+    AlvoAtingido,
+    /// O próximo colapso passaria do erro máximo.
+    ErroMaximo,
+    /// Não há mais colapso válido (bordas, costuras, dobras): a malha chegou ao que dá.
+    SemMaisColapsos,
+    /// O orçamento de colapsos desta chamada acabou: chame de novo.
+    Orcamento,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidato {
+    /// Bits do erro quadrático médio (positivo: a ordem dos bits é a ordem dos números).
+    chave: u64,
+    a: u32,
+    b: u32,
+}
+
+struct Avaliacao {
+    /// Erro quadrático médio (mm²) do colapso.
+    erro2: f64,
+    /// Quem sobra, quem some e onde o sobrevivente fica.
+    sobrevive: u32,
+    some: u32,
+    posicao: V3,
+}
+
+/// O simplificador de uma malha. Ver o [módulo](self).
+pub struct Simplificador {
+    /// Posições relativas ao centro da malha (melhor condicionamento).
+    centro: V3,
+    pos: Vec<V3>,
+    q: Vec<Quadrica>,
+    vivo: Vec<bool>,
+    estrela: Vec<Vec<u32>>,
+    tri: Vec<[u32; 3]>,
+    tri_vivo: Vec<bool>,
+    cor: Vec<[u8; 4]>,
+    aparencia: Vec<IdAparencia>,
+    uvs: Option<Vec<[[f32; 2]; 3]>>,
+    vivos: usize,
+    originais: usize,
+    heap: BinaryHeap<Reverse<Candidato>>,
+    erro_maximo2: f64,
+    /// Maior erro quadrático (mm²) executado até agora.
+    erro_atingido2: f64,
+    colapsos: usize,
+}
+
+impl Simplificador {
+    /// Prepara a simplificação de `malha`. Triângulos com coordenada não finita, com índice fora da
+    /// lista de posições ou com vértice repetido são ignorados.
+    pub fn novo(malha: &MalhaMundo) -> Self {
+        let caixa = Caixa3::de_pontos(
+            malha
+                .posicoes
+                .iter()
+                .copied()
+                .filter(|p| p.iter().all(|c| c.is_finite())),
+        );
+        let centro = if caixa.e_vazia() {
+            [0.0; 3]
+        } else {
+            caixa.centro()
+        };
+        let n = malha.posicoes.len();
+        let pos: Vec<V3> = malha
+            .posicoes
+            .iter()
+            .map(|p| {
+                if p.iter().all(|c| c.is_finite()) {
+                    subtrair(*p, centro)
+                } else {
+                    [0.0; 3]
+                }
+            })
+            .collect();
+        let finito: Vec<bool> = malha
+            .posicoes
+            .iter()
+            .map(|p| p.iter().all(|c| c.is_finite()))
+            .collect();
+        let tem_uv = !malha.uvs.is_empty() && malha.uvs.len() == malha.triangulos.len();
+        let mut s = Simplificador {
+            centro,
+            pos,
+            q: vec![[0.0; 10]; n],
+            vivo: vec![true; n],
+            estrela: vec![Vec::new(); n],
+            tri: Vec::new(),
+            tri_vivo: Vec::new(),
+            cor: Vec::new(),
+            aparencia: Vec::new(),
+            uvs: tem_uv.then(Vec::new),
+            vivos: 0,
+            originais: 0,
+            heap: BinaryHeap::new(),
+            erro_maximo2: f64::INFINITY,
+            erro_atingido2: 0.0,
+            colapsos: 0,
+        };
+        for (i, t) in malha.triangulos.iter().enumerate() {
+            let [a, b, c] = *t;
+            let dentro = |v: u32| (v as usize) < n && finito[v as usize];
+            if !(dentro(a) && dentro(b) && dentro(c)) || a == b || b == c || a == c {
+                continue;
+            }
+            let id = s.tri.len() as u32;
+            s.tri.push(*t);
+            s.tri_vivo.push(true);
+            s.cor.push(malha.cores.get(i).copied().unwrap_or([255; 4]));
+            s.aparencia.push(malha.aparencia_do_triangulo(i));
+            if let Some(uvs) = s.uvs.as_mut() {
+                uvs.push(malha.uvs[i]);
+            }
+            for v in [a, b, c] {
+                s.estrela[v as usize].push(id);
+            }
+        }
+        s.vivos = s.tri.len();
+        s.originais = s.vivos;
+        s.iniciar_quadricas();
+        s.iniciar_heap();
+        s
+    }
+
+    /// Triângulos vivos agora.
+    pub fn triangulos_vivos(&self) -> usize {
+        self.vivos
+    }
+
+    /// Triângulos da malha de entrada (depois de descartar os inválidos).
+    pub fn triangulos_originais(&self) -> usize {
+        self.originais
+    }
+
+    /// Colapsos feitos até agora.
+    pub fn colapsos(&self) -> usize {
+        self.colapsos
+    }
+
+    /// O erro (mm) do maior colapso feito até agora (ver "O erro" no módulo).
+    pub fn erro_mm(&self) -> f64 {
+        self.erro_atingido2.sqrt()
+    }
+
+    fn normal_do(&self, t: usize) -> (V3, f64) {
+        let [a, b, c] = self.tri[t];
+        let n = cruz(
+            subtrair(self.pos[b as usize], self.pos[a as usize]),
+            subtrair(self.pos[c as usize], self.pos[a as usize]),
+        );
+        let dobro_da_area = dot(n, n).sqrt();
+        (n, dobro_da_area)
+    }
+
+    fn iniciar_quadricas(&mut self) {
+        for t in 0..self.tri.len() {
+            let (n, dobro) = self.normal_do(t);
+            if dobro <= 1e-18 {
+                continue;
+            }
+            let u = [n[0] / dobro, n[1] / dobro, n[2] / dobro];
+            let [a, _, _] = self.tri[t];
+            let d = -dot(u, self.pos[a as usize]);
+            let q = quadrica_do_plano(u, d, dobro * 0.5);
+            for v in self.tri[t] {
+                somar_q(&mut self.q[v as usize], &q);
+            }
+        }
+        // Planos de borda e de costura: um por triângulo adjacente a uma aresta restrita.
+        for t in 0..self.tri.len() {
+            let (n, dobro) = self.normal_do(t);
+            if dobro <= 1e-18 {
+                continue;
+            }
+            let u = [n[0] / dobro, n[1] / dobro, n[2] / dobro];
+            let tr = self.tri[t];
+            for k in 0..3 {
+                let (a, b) = (tr[k], tr[(k + 1) % 3]);
+                if !self.aresta_restrita(a, b) {
+                    continue;
+                }
+                let e = subtrair(self.pos[b as usize], self.pos[a as usize]);
+                let comprimento2 = dot(e, e);
+                let p = normalizar(cruz(e, u));
+                if dot(p, p) < 0.5 {
+                    continue;
+                }
+                let d = -dot(p, self.pos[a as usize]);
+                let q = quadrica_do_plano(p, d, PESO_DA_BORDA * comprimento2);
+                somar_q(&mut self.q[a as usize], &q);
+                somar_q(&mut self.q[b as usize], &q);
+            }
+        }
+    }
+
+    fn iniciar_heap(&mut self) {
+        // Arestas em ordem fixa (a < b, ordenadas): sem depender de iteração de `HashMap`.
+        let mut arestas: Vec<(u32, u32)> = Vec::with_capacity(self.tri.len() * 3 / 2);
+        for t in &self.tri {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                arestas.push((a.min(b), a.max(b)));
+            }
+        }
+        arestas.sort_unstable();
+        arestas.dedup();
+        for (a, b) in arestas {
+            self.empurrar(a, b);
+        }
+    }
+
+    fn empurrar(&mut self, a: u32, b: u32) {
+        if let Some(av) = self.avaliar(a, b) {
+            self.heap.push(Reverse(Candidato {
+                chave: av.erro2.to_bits(),
+                a: a.min(b),
+                b: a.max(b),
+            }));
+        }
+    }
+
+    /// Os vizinhos de `v` (ordenados, sem repetição).
+    fn vizinhos(&self, v: u32) -> Vec<u32> {
+        let mut r: Vec<u32> = Vec::with_capacity(self.estrela[v as usize].len() + 2);
+        for &t in &self.estrela[v as usize] {
+            for w in self.tri[t as usize] {
+                if w != v {
+                    r.push(w);
+                }
+            }
+        }
+        r.sort_unstable();
+        r.dedup();
+        r
+    }
+
+    /// Quantos triângulos vivos contêm a aresta `(a, b)`.
+    fn triangulos_da_aresta(&self, a: u32, b: u32) -> Vec<u32> {
+        self.estrela[a as usize]
+            .iter()
+            .copied()
+            .filter(|&t| self.tri[t as usize].contains(&b))
+            .collect()
+    }
+
+    fn atributos_iguais_na_aresta(&self, t1: u32, t2: u32, a: u32, b: u32) -> bool {
+        let (i1, i2) = (t1 as usize, t2 as usize);
+        if self.cor[i1] != self.cor[i2] || self.aparencia[i1] != self.aparencia[i2] {
+            return false;
+        }
+        if let Some(uvs) = &self.uvs {
+            let canto = |t: usize, v: u32| self.tri[t].iter().position(|x| *x == v);
+            for v in [a, b] {
+                match (canto(i1, v), canto(i2, v)) {
+                    (Some(k1), Some(k2)) if uvs[i1][k1] == uvs[i2][k2] => {}
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// A aresta `(a, b)` é borda (um triângulo), junção (três ou mais) ou costura (atributos
+    /// diferentes dos dois lados)?
+    fn aresta_restrita(&self, a: u32, b: u32) -> bool {
+        let ts = self.triangulos_da_aresta(a, b);
+        match ts.len() {
+            2 => !self.atributos_iguais_na_aresta(ts[0], ts[1], a, b),
+            _ => true,
+        }
+    }
+
+    /// Os vizinhos de `v` ligados a ele por aresta restrita.
+    fn vizinhos_restritos(&self, v: u32) -> Vec<u32> {
+        self.vizinhos(v)
+            .into_iter()
+            .filter(|&w| self.aresta_restrita(v, w))
+            .collect()
+    }
+
+    /// Avalia o colapso da aresta `(a, b)`: `None` se ele é proibido.
+    fn avaliar(&self, a: u32, b: u32) -> Option<Avaliacao> {
+        if a == b || !self.vivo[a as usize] || !self.vivo[b as usize] {
+            return None;
+        }
+        let compartilhados = self.triangulos_da_aresta(a, b);
+        if compartilhados.is_empty() || compartilhados.len() > 2 {
+            return None;
+        }
+        // Condição de elo: os vizinhos comuns são só os vértices opostos dos triângulos da aresta.
+        let (va, vb) = (self.vizinhos(a), self.vizinhos(b));
+        let comuns = va.iter().filter(|v| vb.binary_search(v).is_ok()).count();
+        if comuns != compartilhados.len() {
+            return None;
+        }
+        let ra = self.vizinhos_restritos(a);
+        let rb = self.vizinhos_restritos(b);
+        let (ka, kb) = (!ra.is_empty(), !rb.is_empty());
+        let mut q = self.q[a as usize];
+        somar_q(&mut q, &self.q[b as usize]);
+        let peso = peso_q(&q).max(1e-30);
+        let erro2_em = |p: V3| (avaliar_q(&q, p).max(0.0)) / peso;
+        let (pa, pb) = (self.pos[a as usize], self.pos[b as usize]);
+
+        let (sobrevive, some, posicao) = match (ka, kb) {
+            (false, false) => {
+                let meio = [
+                    0.5 * (pa[0] + pb[0]),
+                    0.5 * (pa[1] + pb[1]),
+                    0.5 * (pa[2] + pb[2]),
+                ];
+                let mut melhor = (a, b, pa, erro2_em(pa));
+                for (s, r, p) in [(b, a, pb), (a, b, meio)] {
+                    let e = erro2_em(p);
+                    if e < melhor.3 {
+                        melhor = (s, r, p, e);
+                    }
+                }
+                if let Some(p) = minimo_da_quadrica(&q) {
+                    let aresta = distancia(pa, pb);
+                    // Longe demais do segmento = sistema mal condicionado; fica nos candidatos fixos.
+                    if distancia(p, meio) <= 2.0 * aresta {
+                        let e = erro2_em(p);
+                        if e < melhor.3 {
+                            melhor = (a, b, p, e);
+                        }
+                    }
+                }
+                (melhor.0, melhor.1, melhor.2)
+            }
+            (true, false) => (a, b, pa),
+            (false, true) => (b, a, pb),
+            (true, true) => {
+                if !ra.contains(&b) {
+                    return None;
+                }
+                // Só some um vértice "de corrente" (exatamente duas arestas restritas).
+                let a_some = rb.len() != 2 && ra.len() == 2;
+                let b_some = ra.len() != 2 && rb.len() == 2;
+                let ambos = ra.len() == 2 && rb.len() == 2;
+                if !(a_some || b_some || ambos) {
+                    return None;
+                }
+                // Quem sobra: o que fica com o menor erro entre os que podem sumir.
+                let mut candidatos: Vec<(u32, u32, V3)> = Vec::with_capacity(2);
+                if ra.len() == 2 {
+                    candidatos.push((b, a, pb));
+                }
+                if rb.len() == 2 {
+                    candidatos.push((a, b, pa));
+                }
+                let mut melhor = candidatos[0];
+                for c in &candidatos[1..] {
+                    if erro2_em(c.2) < erro2_em(melhor.2) {
+                        melhor = *c;
+                    }
+                }
+                melhor
+            }
+        };
+        if !self.sem_dobra(sobrevive, some, posicao) {
+            return None;
+        }
+        let erro2 = erro2_em(posicao);
+        if !erro2.is_finite() {
+            return None;
+        }
+        Some(Avaliacao {
+            erro2,
+            sobrevive,
+            some,
+            posicao,
+        })
+    }
+
+    /// Nenhum triângulo que sobra em volta de `s` e de `r` vira do avesso (nem some) com `s` e `r`
+    /// em `p`.
+    fn sem_dobra(&self, s: u32, r: u32, p: V3) -> bool {
+        for v in [s, r] {
+            for &t in &self.estrela[v as usize] {
+                let tr = self.tri[t as usize];
+                if tr.contains(&s) && tr.contains(&r) {
+                    continue;
+                }
+                let antes = self.normal_do(t as usize);
+                let ponto = |w: u32| {
+                    if w == s || w == r {
+                        p
+                    } else {
+                        self.pos[w as usize]
+                    }
+                };
+                let (pa, pb, pc) = (ponto(tr[0]), ponto(tr[1]), ponto(tr[2]));
+                let n = cruz(subtrair(pb, pa), subtrair(pc, pa));
+                let dobro_depois = dot(n, n).sqrt();
+                if antes.1 <= 1e-18 {
+                    continue;
+                }
+                // Um triângulo que some quase por completo é uma dobra.
+                if dobro_depois <= 1e-6 * antes.1 {
+                    return false;
+                }
+                let cos = dot(antes.0, n) / (antes.1 * dobro_depois);
+                if cos < COS_MINIMO_DA_DOBRA {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Faz colapsos até a malha ter no máximo `alvo` triângulos, até o erro passar de
+    /// `erro_maximo_mm` ou até gastar `orcamento` colapsos (o que vier primeiro).
+    pub fn avancar(&mut self, alvo: usize, erro_maximo_mm: f64, orcamento: usize) -> Parada {
+        self.erro_maximo2 = if erro_maximo_mm.is_finite() {
+            erro_maximo_mm * erro_maximo_mm
+        } else {
+            f64::INFINITY
+        };
+        let mut feitos = 0usize;
+        while self.vivos > alvo {
+            if feitos >= orcamento {
+                return Parada::Orcamento;
+            }
+            let Some(Reverse(c)) = self.heap.pop() else {
+                return Parada::SemMaisColapsos;
+            };
+            let Some(av) = self.avaliar(c.a, c.b) else {
+                continue;
+            };
+            let chave_nova = av.erro2.to_bits();
+            if chave_nova > c.chave {
+                // O custo mudou depois de a entrada entrar no heap: volta com o valor certo.
+                self.heap.push(Reverse(Candidato {
+                    chave: chave_nova,
+                    ..c
+                }));
+                continue;
+            }
+            if av.erro2 > self.erro_maximo2 {
+                // Devolve: o próximo `avancar` pode ter outro limite.
+                self.heap.push(Reverse(c));
+                return Parada::ErroMaximo;
+            }
+            self.colapsar(&av);
+            self.erro_atingido2 = self.erro_atingido2.max(av.erro2);
+            feitos += 1;
+            self.colapsos += 1;
+        }
+        Parada::AlvoAtingido
+    }
+
+    fn colapsar(&mut self, av: &Avaliacao) {
+        let (s, r) = (av.sobrevive, av.some);
+        let triangulos_de_r = std::mem::take(&mut self.estrela[r as usize]);
+        for t in triangulos_de_r {
+            let ti = t as usize;
+            if !self.tri_vivo[ti] {
+                continue;
+            }
+            if self.tri[ti].contains(&s) {
+                // O triângulo da aresta some; sai da lista do vértice oposto.
+                self.tri_vivo[ti] = false;
+                self.vivos -= 1;
+                for w in self.tri[ti] {
+                    if w != s && w != r {
+                        self.estrela[w as usize].retain(|x| *x != t);
+                    }
+                }
+                self.estrela[s as usize].retain(|x| *x != t);
+            } else {
+                for v in self.tri[ti].iter_mut() {
+                    if *v == r {
+                        *v = s;
+                    }
+                }
+                self.estrela[s as usize].push(t);
+            }
+        }
+        self.vivo[r as usize] = false;
+        let qr = self.q[r as usize];
+        somar_q(&mut self.q[s as usize], &qr);
+        self.pos[s as usize] = av.posicao;
+        for v in self.vizinhos(s) {
+            self.empurrar(s, v);
+        }
+    }
+
+    /// A malha de agora, compacta, nas coordenadas originais. Os vértices saem na ordem do primeiro
+    /// uso pelos triângulos (determinístico). Sem arestas de linha (o Realista não as usa).
+    pub fn extrair(&self) -> MalhaMundo {
+        let mut novo_indice: Vec<u32> = vec![u32::MAX; self.pos.len()];
+        let mut m = MalhaMundo::default();
+        for t in 0..self.tri.len() {
+            if !self.tri_vivo[t] {
+                continue;
+            }
+            let mut ids = [0u32; 3];
+            for (k, v) in self.tri[t].iter().enumerate() {
+                let slot = &mut novo_indice[*v as usize];
+                if *slot == u32::MAX {
+                    *slot = m.posicoes.len() as u32;
+                    let p = self.pos[*v as usize];
+                    m.posicoes.push([
+                        p[0] + self.centro[0],
+                        p[1] + self.centro[1],
+                        p[2] + self.centro[2],
+                    ]);
+                }
+                ids[k] = *slot;
+            }
+            m.triangulos.push(ids);
+            m.cores.push(self.cor[t]);
+            m.aparencias.push(self.aparencia[t]);
+            if let Some(uvs) = &self.uvs {
+                m.uvs.push(uvs[t]);
+            }
+        }
+        if m.aparencias.iter().all(|a| *a == 0) {
+            m.aparencias.clear();
+        }
+        m
+    }
+}
+
+/// Resultado de [`simplificar`].
+#[derive(Clone, Debug)]
+pub struct Simplificada {
+    pub malha: MalhaMundo,
+    /// O erro (mm) do maior colapso (ver o módulo).
+    pub erro_mm: f64,
+    /// A contagem pedida foi atingida?
+    pub atingiu_o_alvo: bool,
+}
+
+/// Simplifica `malha` até `alvo` triângulos (ou até onde as restrições e `erro_maximo_mm`
+/// deixam). Determinística.
+pub fn simplificar(malha: &MalhaMundo, alvo: usize, erro_maximo_mm: f64) -> Simplificada {
+    let mut s = Simplificador::novo(malha);
+    let parada = s.avancar(alvo, erro_maximo_mm, usize::MAX);
+    let saida = s.extrair();
+    let medido = medir_desvio(malha, &saida, AMOSTRAS_DA_MEDIDA);
+    Simplificada {
+        erro_mm: s.erro_mm().max(medido),
+        malha: saida,
+        atingiu_o_alvo: parada == Parada::AlvoAtingido,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Medida do desvio real
+// ---------------------------------------------------------------------------------------------
+
+/// O ponto do triângulo `(a, b, c)` mais perto de `p` (Ericson, "Real-Time Collision Detection",
+/// 5.1.5).
+pub fn ponto_mais_perto_do_triangulo(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let ab = subtrair(b, a);
+    let ac = subtrair(c, a);
+    let ap = subtrair(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = subtrair(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return somar(a, escalar(ab, d1 / (d1 - d3)));
+    }
+    let cp = subtrair(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return somar(a, escalar(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return somar(b, escalar(subtrair(c, b), w));
+    }
+    let soma = va + vb + vc;
+    if soma.abs() < 1e-300 {
+        return a;
+    }
+    let denom = 1.0 / soma;
+    somar(
+        a,
+        somar(escalar(ab, vb * denom), escalar(ac, vc * denom)),
+    )
+}
+
+/// Grade uniforme de triângulos para achar o mais perto de um ponto.
+struct GradeDeTriangulos<'a> {
+    malha: &'a MalhaMundo,
+    minimo: V3,
+    celula: f64,
+    dim: [usize; 3],
+    inicio: Vec<u32>,
+    lista: Vec<u32>,
+}
+
+impl<'a> GradeDeTriangulos<'a> {
+    fn nova(malha: &'a MalhaMundo) -> Option<Self> {
+        let valido = |t: &[u32; 3]| {
+            t.iter().all(|v| {
+                malha
+                    .posicoes
+                    .get(*v as usize)
+                    .is_some_and(|p| p.iter().all(|c| c.is_finite()))
+            })
+        };
+        let caixa = Caixa3::de_pontos(
+            malha
+                .triangulos
+                .iter()
+                .filter(|t| valido(t))
+                .flat_map(|t| t.map(|v| malha.posicoes[v as usize])),
+        );
+        if caixa.e_vazia() {
+            return None;
+        }
+        let diagonal = caixa.diagonal().max(1e-9);
+        let mut soma = 0.0;
+        let mut n = 0usize;
+        for t in malha.triangulos.iter().filter(|t| valido(t)) {
+            let (a, b) = (malha.posicoes[t[0] as usize], malha.posicoes[t[1] as usize]);
+            soma += distancia(a, b);
+            n += 1;
+        }
+        let medio = if n > 0 { soma / n as f64 } else { diagonal };
+        let extensao = subtrair(caixa.max, caixa.min);
+        let mut celula = medio.max(diagonal / 128.0).max(1e-9);
+        // No máximo ~4 milhões de células.
+        loop {
+            let d = [0, 1, 2].map(|k| ((extensao[k] / celula).floor() as usize + 1).max(1));
+            if d[0].saturating_mul(d[1]).saturating_mul(d[2]) <= 4_000_000 {
+                break;
+            }
+            celula *= 1.5;
+        }
+        let dim = [0, 1, 2].map(|k| ((extensao[k] / celula).floor() as usize + 1).max(1));
+        let mut g = GradeDeTriangulos {
+            malha,
+            minimo: caixa.min,
+            celula,
+            dim,
+            inicio: vec![0; dim[0] * dim[1] * dim[2] + 1],
+            lista: Vec::new(),
+        };
+        // Duas passadas (contar e preencher): ordem fixa.
+        for passada in 0..2 {
+            let mut proximo = g.inicio.clone();
+            for (i, t) in malha.triangulos.iter().enumerate() {
+                if !valido(t) {
+                    continue;
+                }
+                let pts = t.map(|v| malha.posicoes[v as usize]);
+                let (lo, hi) = g.faixa_de_celulas(&pts);
+                for z in lo[2]..=hi[2] {
+                    for y in lo[1]..=hi[1] {
+                        for x in lo[0]..=hi[0] {
+                            let c = g.indice(x, y, z);
+                            if passada == 0 {
+                                g.inicio[c + 1] += 1;
+                            } else {
+                                g.lista[proximo[c] as usize] = i as u32;
+                                proximo[c] += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if passada == 0 {
+                for c in 0..g.inicio.len() - 1 {
+                    g.inicio[c + 1] += g.inicio[c];
+                }
+                g.lista = vec![0; g.inicio[g.inicio.len() - 1] as usize];
+            }
+        }
+        Some(g)
+    }
+
+    fn indice(&self, x: usize, y: usize, z: usize) -> usize {
+        (z * self.dim[1] + y) * self.dim[0] + x
+    }
+
+    fn celula_de(&self, p: V3) -> [usize; 3] {
+        [0, 1, 2].map(|k| {
+            let f = ((p[k] - self.minimo[k]) / self.celula).floor();
+            if f.is_nan() {
+                0
+            } else {
+                (f.max(0.0) as usize).min(self.dim[k] - 1)
+            }
+        })
+    }
+
+    fn faixa_de_celulas(&self, pts: &[V3; 3]) -> ([usize; 3], [usize; 3]) {
+        let mut lo = [usize::MAX; 3];
+        let mut hi = [0usize; 3];
+        for p in pts {
+            let c = self.celula_de(*p);
+            for k in 0..3 {
+                lo[k] = lo[k].min(c[k]);
+                hi[k] = hi[k].max(c[k]);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Distância de `p` à superfície da malha.
+    fn distancia(&self, p: V3) -> f64 {
+        let c0 = self.celula_de(p);
+        let mut melhor = f64::INFINITY;
+        let maximo = self.dim[0].max(self.dim[1]).max(self.dim[2]);
+        for r in 0..=maximo {
+            let lo = [0, 1, 2].map(|k| c0[k].saturating_sub(r));
+            let hi = [0, 1, 2].map(|k| (c0[k] + r).min(self.dim[k] - 1));
+            for z in lo[2]..=hi[2] {
+                for y in lo[1]..=hi[1] {
+                    for x in lo[0]..=hi[0] {
+                        // Só a casca do cubo de raio `r`.
+                        let na_casca = r == 0
+                            || x == c0[0].wrapping_sub(r)
+                            || x == c0[0] + r
+                            || y == c0[1].wrapping_sub(r)
+                            || y == c0[1] + r
+                            || z == c0[2].wrapping_sub(r)
+                            || z == c0[2] + r;
+                        if !na_casca {
+                            continue;
+                        }
+                        let c = self.indice(x, y, z);
+                        for &t in &self.lista[self.inicio[c] as usize..self.inicio[c + 1] as usize]
+                        {
+                            let [a, b, cc] = self.malha.vertices_do_triangulo(t as usize);
+                            let q = ponto_mais_perto_do_triangulo(p, a, b, cc);
+                            melhor = melhor.min(distancia(p, q));
+                        }
+                    }
+                }
+            }
+            if melhor <= r as f64 * self.celula {
+                break;
+            }
+        }
+        melhor
+    }
+}
+
+/// Pontos de `m` para medir: os vértices usados, os centros dos triângulos e, em triângulos
+/// maiores que `espaco`, uma grade de pontos com esse espaçamento (até 16 por lado), num passo
+/// fixo que limita a `maximo` triângulos amostrados.
+fn amostras_para_medir(m: &MalhaMundo, espaco: f64, maximo: usize) -> Vec<V3> {
+    let passo = m.triangulos.len().div_ceil(maximo.max(1)).max(1);
+    let mut r = Vec::new();
+    let mut usados = vec![false; m.posicoes.len()];
+    for i in (0..m.triangulos.len()).step_by(passo) {
+        let t = m.triangulos[i];
+        if t.iter().any(|v| {
+            m.posicoes
+                .get(*v as usize)
+                .is_none_or(|p| p.iter().any(|c| !c.is_finite()))
+        }) {
+            continue;
+        }
+        let [a, b, c] = m.vertices_do_triangulo(i);
+        for v in t {
+            if !usados[v as usize] {
+                usados[v as usize] = true;
+                r.push(m.posicoes[v as usize]);
+            }
+        }
+        let maior = distancia(a, b).max(distancia(b, c)).max(distancia(c, a));
+        let n = ((maior / espaco.max(1e-9)).ceil() as usize).clamp(1, 16);
+        for i in 0..=n {
+            for j in 0..=(n - i) {
+                let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                let w = 1.0 - u - v;
+                r.push([
+                    a[0] * w + b[0] * u + c[0] * v,
+                    a[1] * w + b[1] * u + c[1] * v,
+                    a[2] * w + b[2] * u + c[2] * v,
+                ]);
+            }
+        }
+        r.push([
+            (a[0] + b[0] + c[0]) / 3.0,
+            (a[1] + b[1] + c[1]) / 3.0,
+            (a[2] + b[2] + c[2]) / 3.0,
+        ]);
+    }
+    r
+}
+
+/// Comprimento médio das arestas (primeira de cada triângulo válido).
+fn aresta_media(m: &MalhaMundo) -> f64 {
+    let (mut s, mut n) = (0.0, 0usize);
+    for t in &m.triangulos {
+        if let (Some(a), Some(b)) = (
+            m.posicoes.get(t[0] as usize),
+            m.posicoes.get(t[1] as usize),
+        ) {
+            let d = distancia(*a, *b);
+            if d.is_finite() {
+                s += d;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 { 0.0 } else { s / n as f64 }
+}
+
+/// O desvio real entre duas malhas: o maior valor, nas duas direções, da distância de um ponto
+/// amostrado (vértices e centros de triângulos, até `maximo_de_amostras` por malha) à superfície da
+/// outra. É a distância de Hausdorff **por amostragem** (um limite inferior do valor exato).
+/// Malha vazia dá 0.
+pub fn medir_desvio(a: &MalhaMundo, b: &MalhaMundo, maximo_de_amostras: usize) -> f64 {
+    let (Some(grade_a), Some(grade_b)) = (GradeDeTriangulos::nova(a), GradeDeTriangulos::nova(b))
+    else {
+        return 0.0;
+    };
+    let mut pior = 0.0f64;
+    // O espaçamento das amostras de cada lado é a aresta média do **outro** (o mais fino fixa a
+    // resolução): os triângulos grandes do nível grosso levam uma grade de pontos.
+    let espaco = aresta_media(a).min(aresta_media(b)).max(1e-9);
+    for p in amostras_para_medir(a, espaco, maximo_de_amostras) {
+        pior = pior.max(grade_b.distancia(p));
+    }
+    for p in amostras_para_medir(b, espaco, maximo_de_amostras) {
+        pior = pior.max(grade_a.distancia(p));
+    }
+    pior
+}
+
+// ---------------------------------------------------------------------------------------------
+// Níveis por objeto
+// ---------------------------------------------------------------------------------------------
+
+/// Quais níveis gerar e quando.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigNiveis {
+    /// Só objetos com pelo menos este número de triângulos ganham níveis.
+    pub triangulos_minimos: usize,
+    /// Fração de triângulos de cada nível (decrescente).
+    pub fracoes: Vec<f64>,
+    /// Erro máximo, em fração da diagonal da caixa do objeto.
+    pub erro_maximo_relativo: f64,
+}
+
+impl Default for ConfigNiveis {
+    fn default() -> Self {
+        ConfigNiveis {
+            triangulos_minimos: TRIANGULOS_PARA_TER_NIVEIS,
+            fracoes: FRACOES_PADRAO.to_vec(),
+            erro_maximo_relativo: ERRO_MAXIMO_RELATIVO,
+        }
+    }
+}
+
+/// Um nível: uma malha com menos triângulos e o erro dela.
+#[derive(Clone, Debug)]
+pub struct NivelDaMalha {
+    pub malha: MalhaMundo,
+    /// Erro (mm) da simplificação até aqui (ver o módulo; não é Hausdorff).
+    pub erro_mm: f64,
+}
+
+/// Os níveis de um objeto, gerados uma vez e compartilhados por `Arc`.
+#[derive(Clone, Debug)]
+pub struct NiveisDaMalha {
+    /// Do mais fino ao mais grosso. O nível 0 do desenho (a malha completa) não está aqui.
+    pub niveis: Vec<NivelDaMalha>,
+    pub triangulos_originais: usize,
+    /// `caixa.min` do objeto de onde os níveis saíram: as posições dos níveis estão nesse mundo.
+    pub referencia: V3,
+    /// Colapsos feitos para gerar (a medida do trabalho).
+    pub colapsos: usize,
+}
+
+impl NiveisDaMalha {
+    /// A malha do nível `i` (1 = o mais fino) para um objeto cuja caixa começa em `minimo_do_objeto`
+    /// (o mesmo recurso em outra posição: só a translação difere).
+    pub fn malha_do_nivel(&self, i: usize, minimo_do_objeto: V3) -> Option<MalhaMundo> {
+        let n = self.niveis.get(i.checked_sub(1)?)?;
+        let d = subtrair(minimo_do_objeto, self.referencia);
+        let mut m = n.malha.clone();
+        for p in &mut m.posicoes {
+            p[0] += d[0];
+            p[1] += d[1];
+            p[2] += d[2];
+        }
+        Some(m)
+    }
+
+    /// Triângulos do nível `i` (1 = o mais fino).
+    pub fn triangulos_do_nivel(&self, i: usize) -> usize {
+        i.checked_sub(1)
+            .and_then(|k| self.niveis.get(k))
+            .map_or(0, |n| n.malha.triangulos.len())
+    }
+}
+
+/// Gera os níveis de uma malha em etapas (para o navegador, sem threads, e para o app não travar).
+pub struct GeradorDeNiveis {
+    config: ConfigNiveis,
+    /// A malha original (para medir o desvio de cada nível); vazia se não há o que gerar.
+    original: MalhaMundo,
+    simplificador: Simplificador,
+    referencia: V3,
+    erro_maximo_mm: f64,
+    proximo: usize,
+    niveis: Vec<NivelDaMalha>,
+    triangulos_originais: usize,
+    concluido: bool,
+}
+
+impl GeradorDeNiveis {
+    pub fn novo(malha: &MalhaMundo, config: &ConfigNiveis) -> Self {
+        let caixa = malha.caixa();
+        let simplificador = Simplificador::novo(malha);
+        let originais = simplificador.triangulos_originais();
+        let nada_a_fazer = originais < config.triangulos_minimos.max(1) || config.fracoes.is_empty();
+        GeradorDeNiveis {
+            config: config.clone(),
+            original: if nada_a_fazer {
+                MalhaMundo::default()
+            } else {
+                malha.clone()
+            },
+            simplificador,
+            referencia: if caixa.e_vazia() { [0.0; 3] } else { caixa.min },
+            erro_maximo_mm: config.erro_maximo_relativo * caixa.diagonal(),
+            proximo: 0,
+            niveis: Vec::new(),
+            triangulos_originais: originais,
+            concluido: nada_a_fazer,
+        }
+    }
+
+    pub fn concluido(&self) -> bool {
+        self.concluido
+    }
+
+    /// Faz até `orcamento` colapsos. Devolve `true` quando terminou todos os níveis.
+    pub fn avancar(&mut self, orcamento: usize) -> bool {
+        let mut restante = orcamento;
+        while !self.concluido {
+            let fracao = self.config.fracoes[self.proximo];
+            let alvo = ((self.triangulos_originais as f64 * fracao).round() as usize)
+                .max(TRIANGULOS_MINIMOS_DO_NIVEL);
+            let antes = self.simplificador.colapsos();
+            let parada = self
+                .simplificador
+                .avancar(alvo, self.erro_maximo_mm, restante);
+            restante = restante.saturating_sub(self.simplificador.colapsos() - antes);
+            if parada == Parada::Orcamento {
+                return false;
+            }
+            // Fechou o nível (com o alvo ou com o que deu).
+            let atual = self.simplificador.triangulos_vivos();
+            let anterior = self.niveis.last().map_or(self.triangulos_originais, |n| {
+                n.malha.triangulos.len()
+            });
+            let mut travou = matches!(parada, Parada::SemMaisColapsos | Parada::ErroMaximo);
+            // Só vale um nível que tire pelo menos 10 % do anterior.
+            if (atual as f64) <= 0.9 * anterior as f64 {
+                let malha = self.simplificador.extrair();
+                let medido = medir_desvio(&self.original, &malha, AMOSTRAS_DA_MEDIDA);
+                if medido > self.erro_maximo_mm * 1.0001 {
+                    // O erro quadrático enganou: este nível (e os mais grossos) passaria do limite.
+                    travou = true;
+                } else {
+                    self.niveis.push(NivelDaMalha {
+                        malha,
+                        erro_mm: self.simplificador.erro_mm().max(medido),
+                    });
+                }
+            }
+            self.proximo += 1;
+            if travou || self.proximo >= self.config.fracoes.len() {
+                self.concluido = true;
+            }
+            if restante == 0 && !self.concluido {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Os níveis gerados (chame depois de [`avancar`](Self::avancar) devolver `true`).
+    pub fn concluir(self) -> NiveisDaMalha {
+        NiveisDaMalha {
+            niveis: self.niveis,
+            triangulos_originais: self.triangulos_originais,
+            referencia: self.referencia,
+            colapsos: self.simplificador.colapsos(),
+        }
+    }
+}
+
+/// Gera todos os níveis de uma malha de uma vez.
+pub fn gerar_niveis(malha: &MalhaMundo, config: &ConfigNiveis) -> NiveisDaMalha {
+    let mut g = GeradorDeNiveis::novo(malha, config);
+    while !g.avancar(usize::MAX) {}
+    g.concluir()
+}
+
+/// Impressão digital (FNV-1a de 64 bits) do **conteúdo** da malha, invariante à translação (as
+/// posições entram relativas à caixa e arredondadas a 1/1000 mm, a mesma tolerância da soldagem):
+/// duas instâncias do mesmo recurso, só em lugares diferentes, têm a mesma chave.
+pub fn chave_da_malha(malha: &MalhaMundo) -> u64 {
+    let caixa = malha.caixa();
+    let base = if caixa.e_vazia() { [0.0; 3] } else { caixa.min };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mistura = |x: u64| {
+        for b in x.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mistura(malha.posicoes.len() as u64);
+    mistura(malha.triangulos.len() as u64);
+    for p in &malha.posicoes {
+        for k in 0..3 {
+            mistura(((p[k] - base[k]) * 1000.0).round() as i64 as u64);
+        }
+    }
+    for t in &malha.triangulos {
+        for v in t {
+            mistura(u64::from(*v));
+        }
+    }
+    for c in &malha.cores {
+        mistura(u64::from(u32::from_le_bytes(*c)));
+    }
+    for a in &malha.aparencias {
+        mistura(u64::from(*a));
+    }
+    for uv in &malha.uvs {
+        for c in uv {
+            mistura(u64::from(c[0].to_bits()));
+            mistura(u64::from(c[1].to_bits()));
+        }
+    }
+    h
+}
+
+/// Os níveis já gerados, por conteúdo da malha (não entram no arquivo do projeto). Compartilhável
+/// entre threads.
+#[derive(Default)]
+pub struct CacheDeNiveis {
+    mapa: Mutex<BTreeMap<u64, Arc<NiveisDaMalha>>>,
+}
+
+impl CacheDeNiveis {
+    pub fn novo() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn obter(&self, chave: u64) -> Option<Arc<NiveisDaMalha>> {
+        self.mapa
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&chave).cloned())
+    }
+
+    pub fn guardar(&self, chave: u64, niveis: Arc<NiveisDaMalha>) {
+        if let Ok(mut m) = self.mapa.lock() {
+            m.insert(chave, niveis);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.mapa.lock().map_or(0, |m| m.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// O objeto é uma decoração pesada que pode ter níveis? (Chapas nunca; vidro e espelho nunca,
+/// porque os passes deles usam listas de índices e planos achados na malha completa.)
+pub fn pode_ter_niveis(cena: &CenaVista, indice: usize, config: &ConfigNiveis) -> bool {
+    let Some(o) = cena.objetos.get(indice) else {
+        return false;
+    };
+    if !matches!(o.referencia, ReferenciaObjeto::Decoracao { .. }) {
+        return false;
+    }
+    if o.malha.triangulos.len() < config.triangulos_minimos.max(1) {
+        return false;
+    }
+    (0..o.malha.triangulos.len()).all(|i| {
+        cena.aparencia(o.malha.aparencia_do_triangulo(i))
+            .is_none_or(|a| {
+                a.transparencia <= crate::realista::materiais::LIMIAR_VIDRO
+                    && a.reflexo <= crate::realista::materiais::LIMIAR_ESPELHO
+            })
+    })
+}
+
+/// Os níveis de todos os objetos de uma cena (índice = posição em `cena.objetos`).
+#[derive(Clone, Debug, Default)]
+pub struct NiveisDaCena {
+    pub por_objeto: Vec<Option<Arc<NiveisDaMalha>>>,
+    /// Chave do conteúdo de cada objeto no momento da geração: se a cena mudar, o nível daquele
+    /// objeto não vale mais (conferido em [`valido_para`](Self::valido_para)).
+    pub chaves: Vec<Option<u64>>,
+}
+
+impl NiveisDaCena {
+    /// Gera os níveis de uma cena inteira (bloqueante). Em etapas: [`GeradorDaCena`].
+    pub fn gerar(cena: &CenaVista, cache: &CacheDeNiveis, config: &ConfigNiveis) -> Self {
+        let mut g = GeradorDaCena::novo(cena, config.clone());
+        while !g.avancar(cena, cache, usize::MAX) {}
+        g.concluir()
+    }
+
+    /// Níveis do objeto `indice`, se existem **e** ainda correspondem à malha dele.
+    pub fn do_objeto(&self, cena: &CenaVista, indice: usize) -> Option<&Arc<NiveisDaMalha>> {
+        let n = self.por_objeto.get(indice)?.as_ref()?;
+        let chave = self.chaves.get(indice).copied().flatten()?;
+        let o = cena.objetos.get(indice)?;
+        (chave_da_malha(&o.malha) == chave && n.triangulos_originais > 0).then_some(n)
+    }
+
+    /// Quantos objetos têm níveis.
+    pub fn objetos_com_niveis(&self) -> usize {
+        self.por_objeto.iter().flatten().count()
+    }
+}
+
+/// Gera os níveis de uma cena em etapas.
+pub struct GeradorDaCena {
+    config: ConfigNiveis,
+    proximo: usize,
+    total: usize,
+    atual: Option<(usize, u64, GeradorDeNiveis)>,
+    resultado: NiveisDaCena,
+}
+
+impl GeradorDaCena {
+    pub fn novo(cena: &CenaVista, config: ConfigNiveis) -> Self {
+        let n = cena.objetos.len();
+        GeradorDaCena {
+            config,
+            proximo: 0,
+            total: n,
+            atual: None,
+            resultado: NiveisDaCena {
+                por_objeto: vec![None; n],
+                chaves: vec![None; n],
+            },
+        }
+    }
+
+    /// Quantos objetos já foram vistos, de quantos.
+    pub fn progresso(&self) -> (usize, usize) {
+        (self.proximo, self.total)
+    }
+
+    /// Faz até `orcamento` colapsos. `true` = terminou. `cena` deve ser a mesma de `novo`.
+    pub fn avancar(&mut self, cena: &CenaVista, cache: &CacheDeNiveis, orcamento: usize) -> bool {
+        let mut restante = orcamento;
+        loop {
+            if self.atual.is_none() {
+                // Procura o próximo objeto que pode ter níveis.
+                while self.proximo < self.total
+                    && !pode_ter_niveis(cena, self.proximo, &self.config)
+                {
+                    self.proximo += 1;
+                }
+                if self.proximo >= self.total {
+                    return true;
+                }
+                let i = self.proximo;
+                let malha = &cena.objetos[i].malha;
+                let chave = chave_da_malha(malha);
+                if let Some(feitos) = cache.obter(chave) {
+                    self.resultado.por_objeto[i] = Some(feitos);
+                    self.resultado.chaves[i] = Some(chave);
+                    self.proximo += 1;
+                    continue;
+                }
+                self.atual = Some((i, chave, GeradorDeNiveis::novo(malha, &self.config)));
+            }
+            let Some((i, chave, g)) = self.atual.as_mut() else {
+                continue;
+            };
+            let antes = g.simplificador.colapsos();
+            let terminou = g.avancar(restante);
+            restante = restante.saturating_sub(g.simplificador.colapsos() - antes);
+            if !terminou {
+                return false;
+            }
+            let (i, chave) = (*i, *chave);
+            if let Some((_, _, g)) = self.atual.take() {
+                let niveis = Arc::new(g.concluir());
+                // Objeto sem nenhum nível útil: não guarda (e o desenho usa a malha completa).
+                if !niveis.niveis.is_empty() {
+                    cache.guardar(chave, Arc::clone(&niveis));
+                    self.resultado.por_objeto[i] = Some(niveis);
+                    self.resultado.chaves[i] = Some(chave);
+                }
+            }
+            self.proximo += 1;
+            if restante == 0 && self.proximo < self.total {
+                return false;
+            }
+        }
+    }
+
+    pub fn concluir(self) -> NiveisDaCena {
+        self.resultado
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Escolha do nível pelo tamanho na tela
+// ---------------------------------------------------------------------------------------------
+
+/// Distância do ponto à caixa (0 se está dentro).
+pub fn distancia_a_caixa(p: V3, c: &Caixa3) -> f64 {
+    let mut s = 0.0;
+    for k in 0..3 {
+        let d = (c.min[k] - p[k]).max(0.0).max(p[k] - c.max[k]);
+        s += d * d;
+    }
+    s.sqrt()
+}
+
+/// Tamanho de um pixel, em mm, a `distancia` mm do olho (na perspectiva) ou em qualquer
+/// distância (na projeção paralela). `altura_px` é a altura da **imagem inteira**.
+pub fn mm_por_pixel(camera: &CameraVista, distancia: f64, altura_px: u32) -> f64 {
+    let h = f64::from(altura_px.max(1));
+    match camera.projecao {
+        modelo::Projecao::Perspectiva { campo_de_visao } => {
+            2.0 * distancia.max(camera.perto.max(1e-6)) * (campo_de_visao.to_radians() / 2.0).tan()
+                / h
+        }
+        modelo::Projecao::Ortogonal { altura } => altura / h,
+    }
+}
+
+/// O nível a desenhar de um objeto: `0` = a malha completa, `k >= 1` = `niveis[k - 1]`. Escolhe o
+/// **mais grosso** cujo erro projetado (`erro_mm * FATOR_DE_SEGURANCA_DO_ERRO`, em pixels, na
+/// parte da caixa mais perto do olho) não passa de `tolerancia_px`. Câmera dentro da caixa ou
+/// erro desconhecido: malha completa. Sem estado: o mesmo quadro dá sempre o mesmo nível.
+pub fn escolher_nivel(
+    niveis: &NiveisDaMalha,
+    caixa: &Caixa3,
+    camera: &CameraVista,
+    altura_px: u32,
+    tolerancia_px: f64,
+) -> usize {
+    let d = distancia_a_caixa(camera.olho, caixa);
+    let pixel = mm_por_pixel(camera, d, altura_px);
+    if !(pixel.is_finite() && pixel > 0.0) {
+        return 0;
+    }
+    let mut escolhido = 0;
+    for (i, n) in niveis.niveis.iter().enumerate() {
+        let erro_px = n.erro_mm * FATOR_DE_SEGURANCA_DO_ERRO / pixel;
+        if erro_px <= tolerancia_px {
+            escolhido = i + 1;
+        } else {
+            break;
+        }
+    }
+    escolhido
+}
+
+/// Mapa de apoio usado só nos testes e na bancada: contagem de triângulos por nível.
+pub fn contagens(niveis: &NiveisDaMalha) -> Vec<usize> {
+    niveis
+        .niveis
+        .iter()
+        .map(|n| n.malha.triangulos.len())
+        .collect()
+}
+
+#[cfg(test)]
+mod testes;

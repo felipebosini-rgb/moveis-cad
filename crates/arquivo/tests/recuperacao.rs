@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use arquivo::*;
 use comum::*;
-use modelo::{Projeto, Registro};
+use modelo::{
+    Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Linha, Projeto, Registro, Vetor3D,
+};
 
 /// Projeto gravado em `obra.axarq`, aberto para edição.
 fn preparar(nome: &str, projeto: Projeto) -> (PastaTemp, RelogioFalso, Aberto) {
@@ -776,4 +778,61 @@ fn ponta_a_ponta_historico_real_queda_e_recuperacao() {
         b.projeto, p,
         "a recuperação reproduz exatamente o estado final"
     );
+}
+
+/// Editar um desenho grande grava no diário só a diferença (poucos KB por passo, não o desenho
+/// inteiro antes e depois), e a recuperação refaz o mesmo projeto.
+#[test]
+fn edicao_de_desenho_grande_grava_so_a_diferenca_no_diario() {
+    let mut base = Projeto::novo("Grande");
+    let (desenho, _) = base
+        .transacao("desenho grande", |tx| {
+            let mut doc = Documento2D::novo();
+            for k in 0..3000 {
+                doc.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+                    inicio: Vetor3D::novo(k as f64, 0.0, 0.0),
+                    fim: Vetor3D::novo(k as f64, 10.0, 0.0),
+                })));
+            }
+            Ok(tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "Planta".into(),
+                documento: doc,
+            }))
+        })
+        .unwrap();
+    let (pasta, relogio, mut a) = preparar("diario-diferenca", base);
+    let mut p = a.projeto.clone();
+    for k in 0..5 {
+        let (_, r) = p
+            .transacao("Mover linha", |tx| {
+                tx.alterar(desenho, |d: &mut Desenho2D| {
+                    if let Forma2D::Linha(l) = &mut d.documento.modelo[1000 + k].forma {
+                        l.inicio.x += 5.0;
+                        l.fim.x += 5.0;
+                    }
+                })
+            })
+            .unwrap();
+        a.documento.registrar(&r).unwrap();
+    }
+    queda(a);
+    let diario = fs::read_to_string(rec(&pasta)).unwrap();
+    assert!(
+        diario.contains("\"tabela\":\"diferenca_desenho\""),
+        "{diario}"
+    );
+    assert!(
+        diario.len() < 12_000,
+        "o diário de 5 passos tem {} bytes",
+        diario.len()
+    );
+
+    let b = pendente(reabrir(&pasta, &relogio));
+    assert!(matches!(
+        b.situacao(),
+        SituacaoRecuperacao::Disponivel { passos: 5, .. }
+    ));
+    let b = b.aplicar().unwrap();
+    assert_eq!(b.projeto, p);
 }

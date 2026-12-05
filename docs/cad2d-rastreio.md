@@ -1161,7 +1161,7 @@ histórico em bytes (e não só em passos) evita estourar a memória nos desenho
   (ver a seção seguinte).
 - A tela (etapa 5), os grupos do histórico no arrasto e `Modificado` (comparar com o estado
   gravado): continuam para a etapa 5.
-- O custo do registro (acima): continua, sem mudança (a 3C não mudou o registro: a edição com cotas ligadas é uma transação como as outras).
+- O custo do registro (acima): continua, sem mudança (a 3C não mudou o registro: a edição com cotas ligadas é uma transação como as outras). **Resolvido na 4A** (registro por diferença).
 
 ## Etapa 3C: cota ligada (DIMASSOC, mover e apagar com cotas, contorno de janela, M4)
 
@@ -1333,7 +1333,11 @@ R2018: iguais). Duas diferenças que são da `acadrust`, não da conversão: no 
 não lida; e o DWG 2010 ou mais novo não grava a altura e a largura da caixa de texto (já em
 `leitor-dwg-achados.md`). MULTILEADER continua não lida (o leitor de DXF também não lê).
 
-### Etapa 4: como estender a ligação a um objeto do modelo (não implementado)
+### Etapa 4: como estender a ligação a um objeto do modelo (implementado na 4B, ver abaixo)
+
+> Esta seção é o plano que a 3C deixou. A 4B o implementou com **uma diferença**: a validação do projeto
+> **não** recusa `entidade` e `objeto` juntos nem confere que o objeto existe (a entidade tem
+> precedência, e o objeto que some é ligação solta com aviso). Ver "Etapa 4B", decisão D13.
 
 O plano aprovado diz que a cota ligada vira ligação geral: a uma entidade 2D **ou a um objeto do
 modelo**. Hoje só existe a entidade 2D (a que o DXF e o `DIMASSOC` conhecem). Preparado, sem
@@ -1471,6 +1475,438 @@ escopo desta correção.
   com `$CLAYER` PAREDE e a camada 0 congelada).
 - **Pendências**: AutoCAD para I5 e para a marca do I4; a gravação ainda é superlinear (acima); o
   leitor de DWG e o `CLAYER`; as observações 4 e 5.
+
+## Etapa 4A: Historico por diferença
+
+Decisão do Felipe (card): fazer o **registro por diferença com validação incremental já na etapa 4**,
+em vez de limitar o histórico em bytes ou só encolher o JSON. Esta parte (4A) é só o `modelo`: o
+`Historico`, o `Registro`, a `Tx` e a validação. A tela e os grupos do arrasto na interface são a
+parte B. Nenhuma dependência nova; o formato do `.axarq` continua o v3.
+
+### Decisão técnica
+
+**O que o registro guarda.** Um desenho que continua existindo agora vai no `Registro` como
+`Alteracao::DiferencaDesenho(AlteracaoDesenho)` (JSON `"tabela": "diferenca_desenho"`), no lugar do
+`Desenho2D` inteiro antes e depois. A `AlteracaoDesenho` tem o `Id`, a troca de `dono`/`nome`, se
+mudaram, e a `DiferencaDocumento`: cada campo solto do `Documento2D` (`unidade`, `camada_atual`...)
+como `Troca{antes, depois}` **só se mudou**, e cada lista como uma `DiferencaLista`:
+
+- `removidos` (valor inteiro e posição em `antes`), `inseridos` (valor inteiro e posição em
+  `depois`) e `alterados` (posição nas duas listas e a mudança), todos em ordem de posição;
+- `modelo` e as demais listas de entidades: por `Id` da entidade. As tabelas pequenas (camadas,
+  tipos de linha, estilos): pelo nome, com o valor inteiro da linha alterada;
+- `blocos` e `folhas` são elementos de lista que **têm listas de entidades dentro**: a mudança de um
+  bloco ou de uma folha carrega a diferença das entidades dele (mover 1 entidade de uma folha de 500
+  não copia a folha).
+
+Inserir e remover um desenho inteiro continuam sendo a `Entrada` com o desenho completo de um lado
+só (é o que a operação é). O desenho inserido numa transação também é validado por inteiro.
+
+**Algoritmo da diferença** (`modelo/src/diferenca/lista.rs`). `DiferencaLista::calcular` anda as duas
+listas juntas; onde as chaves coincidem compara o valor (`==`) e, se mudou, anota um alterado; onde
+não coincidem, olha até 32 posições à frente de cada lado para decidir remoção ou inserção (sem
+tabela hash), e só em mudança grande ou espalhada monta as tabelas `chave -> posição`. É **total**: para
+quaisquer duas listas, até com chave repetida, dá uma diferença que aplicada a `antes` resulta em
+`depois`; só o tamanho depende do caso (uma entidade que mudou de lugar vira um removido e um
+inserido). `conferir` verifica tudo o que a aplicação supõe (tamanhos, posições em ordem, o valor de
+cada removido, o estado de cada alterado nas posições e a tradução das posições), então aplicar nunca
+falha nem corrompe; `aplicar` mexe só nas posições tocadas (alterar é no lugar; remover e inserir
+movem o resto da lista uma vez só).
+
+**`fundir` e os grupos.** `DiferencaLista::compor` junta `A -> B` com `B -> C` em `A -> C` por
+junção das posições em `B`, em tempo linear nas mudanças, e **recusa** (`RegistrosDesconexos`) o que não
+se segue: tamanho de lista que não encaixa, removido com outro valor, alterado que não parte do estado a
+que o anterior chegou. `Registro::fundir` agora calcula todas as fusões antes de gravar (o registro
+fica como estava no erro). A regra "cada registro continua o anterior" vale para diferenças; o
+`Historico` não mudou.
+
+**Transação.** `tx.alterar(desenho, ...)` continua sendo o caminho do `editar_desenho` (a API não
+mudou): o fecho edita o documento como sempre; no fim a `Tx` compara com a cópia do "antes" e guarda a
+diferença, e a cópia some (antes eram duas cópias do desenho no registro). Aplicar um registro
+(desfazer, refazer, recuperação) com diferença **não copia o desenho**: confere e aplica nas
+posições (`Tx::aplicar_diferenca_desenho`).
+
+**Validação incremental** (`validacao::validar_incremental`). A transação valida as tabelas por
+inteiro (como antes), o `dono` de todos os desenhos, e do documento dos desenhos tocados só o que
+mudou: números finitos nas entidades inseridas e alteradas, nas tabelas e nos campos que mudaram;
+a camada atual; `Id` único só das entidades inseridas (uma passada pelo desenho, só quando há
+inserção); ligação de cota e contorno de janela das entidades inseridas ou alteradas e de quem
+apontava para uma entidade removida da lista. Parte da invariante de que o desenho era válido antes.
+A completa continua em `Projeto::validar` e ao abrir arquivo. Mover uma linha que não é cota nem janela
+custa o número da própria linha e a camada atual.
+
+**Teste diferencial** (`modelo/src/diferenca/testes.rs`): a incremental **nunca aceita o que a
+completa recusa** e nunca recusa o que a completa aceita (e dá o mesmo erro quando há uma só
+violação). 12 mil rodadas de um documento válido (modelo, cotas ligadas, blocos, folhas com janela e
+contorno) com mutações sorteadas, muitas hostis: `Id` repetido na lista, entre listas e por
+cópia, `Id` trocado pelo de outra entidade, camada atual inexistente, `0` escrita, congelada, camada
+atual congelada ou apagada depois, cota ligada a entidade removida, a entidade de outra lista ou
+inexistente, contorno de janela que falta, NaN e infinito em entidade, bloco, tipo de linha, estilo
+e escala, bloco e folha criados, apagados, renomeados e trocados de lugar, entidade levada de uma
+lista para outra. Mais 29 casos nomeados e um teste pela transação (4 mil rodadas) que confere que
+`Projeto::transacao` aceita exatamente o que a validação completa aceita, que o aceito deixa o
+projeto válido e que desfazer e refazer pelo registro voltam o projeto `==`.
+
+**Compatibilidade.** O registro antigo (`{"tabela": "desenhos", "antes": {...}, "depois": {...}}`)
+continua sendo lido, aplicado (vira diferença no registro devolvido), invertido e fundido com o novo
+nos dois sentidos. `registro-v3.json`, os `projeto-v*.json` e os fixtures do pacote `arquivo` não
+foram tocados (`registro_completo()` dos testes do `modelo` converte a diferença de volta para a forma
+antiga, que é a do arquivo). Exemplo novo, da forma por diferença:
+`modelo/tests/dados/registro-v3-desenho-por-diferenca.json`.
+`Alteracao` ganhou uma variante: quem faz `match` sem `_` precisa tratá-la (só o
+`chapas::verificacao::afetados` fazia; já tratado).
+
+### Medidas, antes e depois
+
+`--release`, 4 núcleos, a mesma máquina das seções anteriores (o "antes" é o `main` desta etapa, medido
+com a mesma sonda). Linhas simples, mover 1 linha do meio. Sonda:
+`cargo test -p cad2d --release --test historico_capacidade -- --ignored --nocapture --test-threads=1`
+(com um alocador que conta os bytes vivos).
+
+| Medida (100 mil linhas) | Antes | Depois |
+|---|---|---|
+| registro de mover 1 linha na memória | **132,9 MB** | **3,0 KB** (3 061 bytes) |
+| memória por passo no `Historico` (média de 20) | 132,9 MB | 3,1 KB |
+| registro em JSON (o que vai ao diário) compacto | 58,3 MB | 805 bytes |
+| registro em JSON "pretty" | 154,3 MB | 2,2 KB |
+| transação que não toca no desenho | 10,4 ms | 0,0 ms |
+| transação que toca no desenho e não muda nada | 106,1 ms | 49 a 58 ms |
+| transação que move 1 linha (à mão) | 95,9 ms | 52 ms |
+| `editar_desenho` que move 1 linha pelas alças | 152,6 ms | 102 a 103 ms |
+| desfazer 1 passo | 267 ms | 0,7 ms |
+| refazer 1 passo | 157 ms | 0,0 ms |
+| desfazer 20 passos | 4 979 ms | 0,7 ms |
+| apagar 1 linha do meio: registro, desfazer, refazer | (um desenho inteiro) | 495 bytes, 4,2 ms, 3,1 ms |
+| arrasto de 30 movimentos: passos / fusão mais lenta | 30 passos | 1 passo / 0,8 ms |
+| pico de memória durante a transação | 133 MB | 66,5 MB |
+
+Com 10 mil linhas: registro 13,3 MB -> 3,0 KB, JSON 5,8 MB -> 797 bytes, transação à mão 3,0 -> 2 a
+2,8 ms, `editar_desenho` 6,9 -> 4,4 a 6,1 ms, desfazer 11,3 -> 0,0 ms. O tamanho do registro **não
+depende do tamanho do desenho** (teste de CI `registro_de_mover_uma_linha_e_pequeno`: 2 mil e 20 mil
+linhas dão o mesmo registro, menos de 8 KB).
+
+A transação que sobra (50 ms com 100 mil linhas) é, quase toda, **a cópia do desenho "antes"**
+(40 a 48 ms) mais a comparação com ele (11 ms). Nesta máquina a cópia é limitada pela memória:
+tocar 70 MB de páginas novas leva 30 ms só em Python puro (medido), e a cópia tem 66 MB. Os 100
+ms do `editar_desenho` pelas alças são esses 50 ms mais os ~50 ms da própria edição (o
+`IndiceEntidades::novo` do `cad2d`, que faz um mapa de 100 mil `Id` a cada alça), que não mudaram.
+
+### Limites e pendências
+
+- **A cópia do "antes" e a comparação seguem O(tamanho do desenho)** por transação (50 ms com 100 mil
+  linhas, 2 ms com 10 mil; não é o "≪ 103 ms" inteiro: é metade). Para ir a O(mudanças) o fecho
+  precisa avisar o que mexe: ou **rastreio de mutação** (uma `Edicao` que dá `&mut Entidade2D` por
+  posição e anota o "antes" só da entidade tocada; exige mudar as funções do `cad2d/edicao` de
+  `&mut Documento2D` para essa interface) ou um **espelho** do desenho mantido pela `Tx` (dobra a memória
+  do desenho aberto). Não feito: muda a interface das edições, que esta etapa não pedia. Fica como
+  pendência da etapa 4B, junto do `IndiceEntidades` guardado entre alças (o outro O(n) por edição).
+- **Sinal do zero.** A diferença é por `==`: uma entidade que só trocou `-0.0` por `0.0` não conta
+  como alterada. Já era assim no `Alteracao::e_nula` (registro inteiro igual não entrava); a
+  diferença só deixa de gravar esse zero **se a entidade não mudou em mais nada**.
+- **Reordenar** (trazer à frente, enviar para trás, levar entidade para outra lista), **renomear
+  bloco ou folha** (a chave é o nome) e **trocar o `Id`** viram removido + inserido, com o valor
+  inteiro dos dois lados: 1 entidade são poucos KB, mas reordenar 50 mil de uma vez guarda 100 mil
+  entidades. Não há teto; um limite do `Historico` em bytes continua sendo um bom freio para esse
+  caso e para inserir/remover um desenho grande inteiro (o registro continua o desenho inteiro).
+- **Remover e inserir movem o resto da lista** uma vez por chamada (apagar uma linha do meio em
+  100 mil: desfazer 4,2 ms, refazer 3,1 ms).
+- **A validação das demais tabelas continua completa** a cada transação (0,0 ms nos testes; com
+  dezenas de milhares de chapas ainda não foi medida). Só a do desenho 2D é incremental.
+- **Conferência do `antes` na aplicação é local**: aplicar uma diferença confere as posições e os
+  valores que ela toca, não o desenho todo (o registro antigo conferia o objeto inteiro). Um diário
+  que não é deste projeto, mas bate nas posições tocadas, passaria pela conferência; a validação
+  incremental depois dela ainda confere o que mudou. O diário só é aplicado se o cabeçalho (projeto e
+  gravação) bate, o que já protegia contra isso.
+- **Diário `versao: 2` com linhas novas.** A versão do arquivo de recuperação não mudou (a linha nova é
+  só uma variante a mais do registro). Um programa **anterior** a esta etapa que lesse esse diário
+  pararia na primeira linha de desenho por diferença ("linha estragada no meio para ali") e
+  recuperaria só os passos de antes dela. Programa novo lê os diários antigos normalmente
+  (`edicao_de_desenho_grande_grava_so_a_diferenca_no_diario` e o `registro-completo.json` do pacote
+  `arquivo` conferem os dois).
+- `cargo check -p cad2d --target wasm32-unknown-unknown` não foi rodado na 4A (o alvo não estava instalado);
+  rodado na 4B: passa. O código é Rust puro, sem `std::time`, arquivos nem threads.
+- O arrasto da interface (`iniciar_grupo`/`registrar_no_grupo` a cada movimento do mouse) agora custa
+  a transação (50 ms com 100 mil linhas, a cópia do "antes") mais 1 ms da fusão: a tela (parte B) deve
+  atualizar a prévia por `esboco_da_alca` (que não grava) e só gravar ao soltar, ou usar o rastreio
+  acima.
+
+## Etapa 4B: planta e vistas do modelo
+
+Primeira parte da etapa 4 que **usa** o modelo (`Projeto`): gera planta, elevação, corte e detalhe
+de móvel como `Documento2D`, cota tudo ligado aos objetos do projeto e exporta para DXF. `cad2d`
+continua dependendo só de `modelo`, sem interface, e compila para `wasm32` (`cargo check -p cad2d
+--target wasm32-unknown-unknown` rodado nesta etapa, depois de `rustup target add`: passa). Não há
+equivalente no Pascal: o CAD 2D original não gera vistas de um modelo 3D (as plantas dele eram
+desenhadas à mão no editor). O que vale aqui é o plano aprovado e, **em termos gerais**, as normas de
+representação (NBR 6492 para o projeto de arquitetura, NBR 10067 para o desenho técnico e a
+cotagem), sem citar item: tudo o que depende de um valor exato da norma está em [CONFERIR] abaixo.
+
+### O que foi feito (commits B1 a B3 na branch `claude/project-thread-nvnoc5`)
+
+| Item | Onde | Testes |
+|---|---|---|
+| B1 vistas | `crates/cad2d/src/vistas/` (`planta`, `parede`, `movel`, `vertical`, `geo`, `ids`, `construtor`, `svg`) | `tests/vistas_planta.rs` (15), `tests/vistas_verticais.rs` (10), unitários de `geo` e `ids` (10) |
+| B2 cotas ligadas | `vistas/cotagem.rs`, `vistas/avaliador.rs`, `vistas/religar.rs`; `modelo::{LigacaoObjeto, ReferenciaObjeto}`; `edicao::AlvoDaLigacao::Objeto` | `tests/vistas_cotas.rs` (20, uma é `proptest`), `modelo/tests/ligacao_objeto.rs` (4, um deles `#[ignore]` que regrava o ouro), ouro `cota-ligada-a-objeto-v3.json` |
+| B3 DXF | `vistas/dxf.rs` (`para_dxf`) | `tests/vistas_dxf.rs` (4), auditoria do ezdxf |
+| capacidade | `tests/vistas_capacidade.rs` | 500 paredes e 5 000 móveis |
+| exemplo | `examples/gerar_vistas_exemplo.rs` | grava SVG e DXF de planta, elevação, corte e detalhe |
+
+API: `gerar_planta(&Projeto, Escopo, &ParametrosVista)`, `gerar_elevacao(&Projeto, Id<Parede>, Olhar,
+&ParametrosVista)`, `gerar_corte(&Projeto, Escopo, de, ate, Olhar, &ParametrosVista)`,
+`gerar_detalhe_do_movel(&Projeto, Id<Movel>, &ParametrosVista)`, todas devolvendo `Vista { documento,
+avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Documento2D, &ProjecaoDaVista,
+&ParametrosVista)`; `para_dxf(&Vista)`; `para_svg(&mut Documento2D, escala)`.
+
+### Decisões técnicas (cada convenção de desenho é uma decisão)
+
+- **D1. Vista gerada, nunca gravada.** Mudar o modelo e gerar de novo dá a vista nova; nada entra no
+  `.axarq` (continua v3). Parede, abertura e móvel são **o mesmo modelo** que o 3D mostra (mesma
+  tabela do `Projeto`): não há conversão de ida e volta.
+- **D2. Unidades e escala.** Tudo em mm do modelo, documento com `$INSUNITS` 4. Texto, setas, hachura e
+  afastamento das cotas valem em **mm de papel** e são multiplicados pela escala (`ParametrosVista::escala`,
+  50 = 1:50; valor ruim vale 50); `$LTSCALE` e `DIMSCALE` recebem a escala. Texto de 2,5 mm de papel.
+- **D3. Camadas** (nome, cor ACI, tipo de linha, espessura em centésimos de mm de papel):
+  `AX-PAREDE` (7, contínua, 0,50), `AX-PAREDE-DEMOLIR` (2, tracejada), `AX-PAREDE-CONSTRUIR` (1),
+  `AX-HACHURA` (8, 0,13), `AX-ABERTURA` (4, 0,25), `AX-ABERTURA-GIRO` (4, tracejada), `AX-MOVEL` (5),
+  `AX-MOVEL-ACIMA` (5, tracejada: móvel acima do corte), `AX-CHAPA` (8), `AX-COTA` (3), `AX-TEXTO` (7),
+  `AX-EIXO` (1, traço-ponto), `AX-PISO` (7, 0,70), `AX-LAJE` (8, tracejada). Os seis nomes pedidos são
+  `AX-PAREDE`, `AX-ABERTURA`, `AX-MOVEL`, `AX-COTA`, `AX-TEXTO` e `AX-EIXO`; as outras são auxiliares
+  (fase da parede, hachura, chapa, piso e laje).
+- **D4. Altura do corte da planta: 1 500 mm** acima do piso (`altura_de_corte`), em termos gerais a
+  altura de corte do projeto de arquitetura. Móvel que **começa** acima dela sai tracejado
+  (`AX-MOVEL-ACIMA`); o resto, contínuo.
+- **D5. Parede na planta.** Eixo `u`, normal `n = (-u.y, u.x)`, faces `f[0] < f[1]` (`centro` -e/2..e/2,
+  `esquerdo` -e..0, `direito` 0..e): a mesma convenção do `quantitativos` e do IFC. Contorno **da
+  união** das paredes (sem linha entre paredes que se juntam), cada parede com a hachura dela:
+  diagonal a 45 graus (`existente`), 135 graus (`demolir`), sólida (`construir`); espaçamento de 2 mm
+  de papel. Hachura por parede, contorno pela união: assim a fase de cada uma continua visível.
+- **D6. Junções (só no mesmo nível).** Duas pontas a até **1 mm** formam um canto em **esquadria** (cada
+  face encontra a face do mesmo lado da outra parede, aos pares `esquerda de uma` com `direita da
+  outra`); uma ponta no meio do eixo de outra parede forma um **T** (a ponta termina na face da outra
+  que está do seu lado). Esquadria que passa de **20 espessuras** (ângulo agudo demais) ou que consome
+  a parede curta fica sem ajuste, com aviso `JuncaoAguda`. Mais de uma candidata na mesma ponta: vale
+  a primeira por `Id`.
+- **D7. Abertura.** O **vão** (`TipoAbertura::Vao`) é **só o corte** na parede (sem desenho). A
+  **janela** são três linhas (as duas faces e o meio). A **porta** é a folha aberta a 90 graus (um
+  retângulo fino de 40 mm) e o **arco** de giro; a dobradiça fica na ponta do vão que o `sentido` indica:
+  quem olha do lado de referência vê o fim do eixo à esquerda quando esse lado é `+n` (`esquerdo` e
+  `centro` valem `+n`, `direito`, `-n`); `abre_para_referencia` diz para que lado a folha gira. Sem
+  `sentido`: dobradiça à esquerda, abre para o lado de referência.
+- **D8. Móvel na planta.** Retângulo da caixa das chapas levado pela `posicao` do móvel (exato quando
+  gira só em torno de Z; inclinado vira a **caixa envolvente** alinhada aos eixos, com aviso
+  `MovelInclinado`). A **frente** (Y mínimo do móvel, a porta) é marcada por uma linha paralela a ela,
+  um pouco para dentro (8 % da profundidade, entre 10 e 60 mm). Nome do móvel dentro do contorno,
+  girado para ler (nunca de cabeça para baixo); `nomes_dos_moveis` liga e desliga.
+- **D9. Elevação.** `Olhar` diz de que lado o observador está: `ParaEsquerda` olha para o lado `+n` do
+  eixo e vê `h` = distância ao longo do eixo; `ParaDireita` espelha (`h = comprimento - distância`). A
+  parede aparece de frente em contorno fino (não é cortada: sem hachura), com piso e laje, as aberturas
+  (janela com moldura, porta com o triângulo de giro que converge na dobradiça) e os móveis com
+  `encostado_em` nela; as frentes (porta, frente de gaveta, frente fixa) só aparecem se a frente do
+  móvel aponta contra a direção do olhar.
+- **D10. Corte simples** por um plano vertical que passa por dois pontos da planta. Só aparece o que o
+  plano **corta**: paredes (contorno grosso e hachura; onde o plano passa por uma abertura sobram a
+  **soleira** e a **verga**), móveis (contorno), piso e laje. O que está além do plano não é desenhado.
+  O `h` do corte é arredondado a 1e-6 mm (tira o ruído de ponto flutuante; dá números exatos).
+- **D11. Detalhe de móvel**: frontal, superior (abaixo) e lateral esquerda (à direita) no **1º diedro**
+  (NBR 10067), no sistema do próprio móvel, com o contorno de cada chapa; folga entre vistas de 12 mm
+  de papel.
+- **D12. `Id` estáveis e determinismo.** O `Id` de cada entidade deriva de (tipo de vista, `Id` do
+  objeto, papel, índice) por FNV-1a duplo + splitmix64, UUID versão 8; regerar dá os mesmos `Id` e o mesmo
+  JSON (a seleção e as ligações não se perdem). Nenhum sorteio, nenhum relógio (não existe no
+  navegador), nenhuma ordem de tabela hash na saída. Os desenhos **dentro** dos blocos `*D` das cotas
+  também ganham `Id` derivados (o redesenho das cotas sorteia). Exceção esperada: abrir um vão novo na
+  parede divide o contorno e os pedaços ganham `Id` novos.
+- **D13. Cota ligada a objeto do projeto.** `LigacaoCota` ganha `objeto: Option<LigacaoObjeto>` com
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`: o **formato continua v3**, os exemplos
+  v1/v2/v3 e o SHA do `exemplo-v3.axarq` não mudam (teste), e um ouro novo
+  (`cota-ligada-a-objeto-v3.json`) fixa o JSON novo. `LigacaoObjeto { objeto: IdQualquer, referencia,
+  vista }`; `ReferenciaObjeto`: `Parede { fim, face, topo }` (face 0 e 1 = faces já com a junção, 2 = o
+  eixo), `ParedeNoMeio { face }` (para a espessura), `Abertura { fim, face, topo }` (borda do vão),
+  `Movel { x_max, y_max, z_max }` (canto da caixa, em eixos do móvel). `vista` distingue as três vistas
+  do detalhe. **Desvios do plano da 3C**: (a) a entidade tem **precedência** sobre o objeto, em vez de a
+  validação recusar os dois juntos (a validação do projeto não vê o que a vista quer); (b) a validação
+  **não** confere que o objeto existe: ele pode sumir do projeto sem a vista saber, e quem religar solta a
+  ligação com aviso. `Cota::ligada()` continua só para **entidade** (o `DIMASSOC`); uma cota ligada só a
+  objeto é, para o DXF, uma cota sem associação (regra por posição, como sempre).
+- **D14. O mesmo avaliador gera e religa.** `Avaliador` calcula onde o ponto do objeto está **agora** e
+  `ProjecaoDaVista` (planta, elevação de uma parede, corte, detalhe) diz onde ele cai no desenho. A geração
+  das cotas e `religar_cotas` usam as duas, então cota nova e cota religada ficam nos mesmos pontos (teste:
+  religar o desenho antigo dá o mesmo que gerar do modelo novo, cota por cota). Religar leva as pontas
+  e a linha de cota (regra de `completar_cota_ligada`, a mesma da cota ligada a entidade), redesenha o
+  bloco e **solta** (`objeto = None`, aviso `LigacaoSolta`) a ponta cujo objeto não existe, não tem corpo ou
+  tem tabela e referência que não combinam. Nunca há pânico.
+- **D15. Quais cotas e onde** (afastamento: 7 mm de papel da referência, mais 7 mm por camada).
+  Planta, **do lado de fora** da fachada (o lado com menos paredes ao lado; no empate, o que se afasta do
+  centro das paredes): camada **detalhe** = cadeia de vãos (trecho, largura do vão, trecho...);
+  **intermediária** = comprimento interno (de canto a canto das faces de dentro) e, numa fachada de
+  várias paredes alinhadas, o comprimento externo de cada uma; **total** = comprimento externo (da
+  parede, ou da fachada toda). A **espessura** é uma cota atravessando a parede no meio (não sai se o
+  meio cai num vão). Móvel: largura (do lado da frente) e profundidade (do lado direito). Elevação:
+  em cima os vãos e o comprimento, à esquerda soleira/altura/verga e a altura da parede, embaixo a
+  largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
+  superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
+  os pontos são interseções do plano com o objeto, não pontos do objeto).
+- **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro
+  da classe, em subcamadas: dois trechos que se sobrepõem nunca ficam na mesma linha; os que só se
+  encostam (a cadeia) dividem a linha. Teste: nenhuma dupla de cotas colineares se sobrepõe (planta,
+  elevação, detalhe, corte e propriedade aleatória).
+- **D17. Cotas em lote e blocos `*D` criados junto.** As cotas entram como `desatualizada` e um único
+  `atualizar_cotas` desenha todas. Sem bloco a cota fazia o redesenho em lote **refazer a tabela de
+  blocos a cada cota** (custo quadrático: 11 500 cotas em 11 s). Cada cota agora nasce com o bloco
+  `*Dn` vazio já na lista; o redesenho só troca o conteúdo (11 500 cotas em 0,7 s, release).
+- **D18. DXF.** `para_dxf` usa `gravar_dxf_com_cotas` (R2000, ANSI_1252): camadas nomeadas com cor e
+  tipo de linha por camada, mm. A ligação a objeto **não existe no DXF**; a leitura nunca devolve
+  `objeto`. Ida e volta pelo leitor do programa: mesmas camadas, entidades e cotas (teste).
+- **D19. SVG para conferir.** `para_svg` passa pelas primitivas da exibição (o caminho da tela); serve
+  para olhar e para relatório, não é formato de impressão. Exemplos em `/mnt/project-files/cad2d-etapa4/`.
+
+### Medidas (esta máquina; release salvo onde dito)
+
+| O quê | Resultado |
+|---|---|
+| Planta de 500 paredes e 5 000 móveis, sem cotas | 232 ms (16 501 entidades); debug 3,5 s |
+| A mesma com cotas (11 500 cotas: 500 x 3 + 5 000 x 2) | 712 ms (28 001 entidades, 11 500 blocos); debug 7,9 s |
+| Antes de criar o bloco junto da cota (D17) | 11,2 s (quadrático: 920 cotas 44 ms, 1 840 148 ms, 3 680 632 ms, 7 360 3,7 s) |
+| Pico de memória (`VmHWM`) do teste | de 31 MiB (projeto montado) a 197 MiB com três documentos de 16 a 28 mil entidades vivos |
+| ezdxf 1.4.5 (venv fora do repositório, `pip install ezdxf==1.4.5`) | 4 arquivos (planta, elevação, corte, detalhe): versão AC1015, **0 erros, 0 correções** |
+| `cargo check -p cad2d --target wasm32-unknown-unknown` | passa |
+
+### [CONFERIR] com o Felipe no AutoCAD
+
+- **Cor, espessura e tipo de linha de cada camada** (D3) contra o padrão do escritório; as cores são ACI.
+- **Altura de corte de 1 500 mm** (D4) e se móvel acima dela deve ser tracejado ou omitido.
+- **Hachura** das paredes (45 graus, 2 mm de papel; 135 graus na demolição; sólida na construção) e se a
+  hachura deve ficar **numa camada própria** (hoje `AX-HACHURA`).
+- **Dobradiça e giro da porta** (D7): confirmar com portas reais, nos quatro casos (dobradiça esquerda ou
+  direita, abre para a referência ou contra ela), nas três posições do lado de referência.
+- **Convenção do `Olhar`** (D9): qual lado o usuário espera como "de dentro" e como "de fora" na
+  elevação.
+- **Cotas**: afastamento de 7 mm de papel, passo de 7 mm, texto de 2,5 mm, setas cheias (o programa ainda
+  não desenha o tique de arquitetura, `DIMTSZ`), número inteiro em mm; ordem das camadas
+  detalhe/intermediária/total; cota **interna** do lado de fora com as chamadas atravessando a parede.
+- **Cota da espessura** atravessando a parede no meio e o texto dela (150 numa parede de 150 mm não cabe
+  entre as chamadas: o texto sai ao lado).
+- **Junção** em esquadria e em T contra paredes de espessuras e lados de referência diferentes, e o
+  limite de 20 espessuras.
+- **Abrir o DXF** no AutoCAD (só o ezdxf auditou): camadas, `DIMENSION` com o bloco `*D`, hachuras.
+
+### Limites e pendências
+
+- **Só o que o plano da planta corta.** Parede, janela e porta **acima** do corte (janela alta) não
+  aparecem em linha tracejada; `AX-MOVEL-ACIMA` vale só para móvel.
+- **Junção**: só paredes do mesmo nível; mais de duas paredes numa ponta, parede que cruza outra no meio
+  (cruz) e esquadria agudíssima ficam como T/ponta livre, sem ajuste fino. Aberturas encostadas no fim da
+  parede (dentro da esquadria) usam o corte reto.
+- **Móvel inclinado** (rotação fora de Z) é desenhado pela caixa envolvente e **não ganha cota** na
+  planta.
+- **Lado de fora da fachada** é heurística (paredes ao lado + centro das paredes). Uma sala em L tem
+  paredes de reentrância cujo "fora" pode cair para dentro do cômodo; o `Comodo.contorno`, quando existe,
+  decidiria melhor (não usado).
+- **Cotas de partição interna** (uma divisória em T) são cotadas como qualquer parede: sem cota de
+  "distância entre divisórias". **Cotas entre objetos** (parede a móvel, móvel a móvel) não existem
+  ainda, embora `LigacaoObjeto` já permita (cada ponta é independente).
+- **Cotas do corte não são ligadas** (D15); **`religar_cotas` não cria nem apaga cota** (se um vão novo
+  aparece, a cadeia nova só sai ao gerar de novo; a cota órfã fica solta).
+- **Elevação**: móvel só aparece se tem `encostado_em`; sem hachura nem material.
+- **Tetos** (`LimitesDaVista`): 20 000 paredes, 20 000 móveis, 300 000 entidades, 20 000 cotas e 50
+  milhões de passos de trabalho (contagem, não relógio). Passando, a vista sai parcial com aviso.
+- **Memória do teste** é o pico do processo todo (vários documentos vivos); uma vista sozinha usa menos.
+- **Espaço em disco.** Durante a etapa o disco da máquina encheu (`target/debug/incremental` com 23 GB):
+  o cache de compilação incremental foi apagado e os testes rodaram com `CARGO_INCREMENTAL=0`.
+- O `.axarq` não ganha nada com a 4B; a **tela** (mostrar a vista no editor) é a parte seguinte.
+
+## Correções da revisão do PR 36
+
+Revisão do Opus ao PR 36 (etapa 4, 4A e 4B): aprova com correções, um bloqueador (B1). Uma correção por
+commit, cada uma com teste que falha antes e passa depois. Relatório e sondas do revisor ficam fora do
+repositório; o que serviu virou teste do repositório.
+
+### O que foi corrigido
+
+- **B1 (bloqueador): "alterado" que troca a chave.** O "alterado" por troca (entidade 2D, camada, tipo
+  de linha, estilo de texto e de cota) só conferia o lado do registro que valia (`antes` ou `depois`).
+  Uma diferença adulterada (diário, sincronização futura) que trocasse o `Id` no `depois` passava pela
+  validação incremental, que olha as chaves só dos inseridos e dos removidos: `Id` repetido ou cota
+  órfã aceitos, e o projeto não reabria. Agora `delta_por_troca::confere` exige
+  `antes.mesma_chave(depois)` (e `compor` também); bloco e folha já eram seguros (a chave não está no
+  delta). Testes: registros adulterados aplicados por `Projeto::aplicar` (modelo, bloco, folha,
+  camada, cota órfã; a recusa não muda o projeto) e um diferencial novo
+  (`validacao_incremental_com_diferenca_adulterada_nunca_aceita_o_que_a_completa_recusa`, 12 000
+  rodadas) que adultera a chave de alterados sorteados e confere que a conferência recusa sempre, e
+  que, no que ela aceita, a incremental e a completa dão o mesmo veredito.
+- **I1: ouro do JSON das listas de diferença.** Arquivo novo
+  `crates/modelo/tests/dados/registro-v3-diferenca-listas.json` (nenhum existente foi regravado) com
+  um registro que insere, remove, altera e reordena entidades do modelo, de um bloco e de uma folha,
+  muda camada, estilo e `camada_atual`, e cria e remove bloco e folha. O teste `diferenca_ouro`
+  compara o registro de hoje com o arquivo (ida e volta), aplica, desfaz e confere que dá o mesmo da
+  forma antiga. O gravador é `#[ignore]` e se recusa a regravar.
+- **I2: custo quadrático no `Avaliador`.** Cada ponta ligada a abertura varria todas as aberturas do
+  projeto (`vaos_por_parede`) e achava a parede por `find` linear. Agora há, por nível, o índice das
+  paredes por `Id` e os vãos de todas as paredes, calculados uma vez. Teste novo
+  `vistas_capacidade_aberturas` (400, 800 e 1 600 paredes, 3 aberturas por parede): a razão ao dobrar
+  fica em ~2 (teto do teste 3,5).
+
+  | 1 600 paredes, 4 800 aberturas | antes | depois |
+  |---|---|---|
+  | gerar, `opt-level 0` (perfil de teste) | 9,8 s | 1,5 s |
+  | religar, `opt-level 0` | 16,5 s | 0,04 s |
+  | gerar, `opt-level 1` (o do revisor: 1,1 s) | | 0,29 s |
+  | religar, `opt-level 1` (o do revisor: 1,7 s) | | 0,010 s |
+
+  Razões ao dobrar (`opt-level 0`): gerar x1,9 e x2,1; religar x1,8 e x2,1. Antes: x3,4 e x4,1 só
+  de 400 para 800.
+- **M1: soma que estoura.** `origem + por.len() != destino + tirar.len()` em `DiferencaLista::conferir`
+  entrava em pânico (depuração) com tamanhos hostis; agora é `checked_add` e a diferença é recusada.
+  Testes: unidade (tamanhos no máximo, direto e inverso) e registro JSON hostil pela transação (recusa
+  sem pânico, projeto intacto, o inverso também).
+- **M4: `religar_cotas` e a projeção.** O avaliador agora distingue `ObjetoSumiu` (solta a ligação,
+  aviso `LigacaoSolta`, como antes) de `ProjecaoInvalida` (parede da elevação inexistente, corte sem
+  comprimento, desenho de outro tipo de vista): nesse caso a ligação **fica**, a cota não mexe e sai o
+  aviso novo `CodigoDeAviso::LigacaoNaoAvaliavel`. Uma falha passageira (parede apagada e depois
+  desfeita) não destrói mais as ligações do desenho guardado.
+- **M5: móvel do outro lado da parede.** A elevação não desenha (contorno, nome e cotas) o móvel
+  encostado cujo centro está além do eixo no sentido em que o observador olha. Dois testes antigos
+  usavam o olhar errado para um balcão de dentro (`ParaEsquerda`, que olha para o lado +n) e foram
+  trocados para `ParaDireita`; o teste "frentes só do lado da frente" agora confere que de fora o
+  móvel não aparece, e um teste novo cobre o móvel de costas para o observador (contorno sem frentes).
+- **O4: nome duplicado.** `cad2d::vistas::Projecao` virou `ProjecaoDaVista` (colidia com
+  `modelo::Projecao`); só o `cad2d` o usava.
+- **M3: documentado como invariante** (comentário em `DiferencaLista::conferir`): a conferência do
+  `antes` é local; toda mudança do desenho passa pelo `Historico`, que aplica os passos em ordem.
+
+### Verificação
+
+`cargo fmt --all -- --check`, 0; `cargo clippy --workspace --all-targets --locked -- -D warnings`, 0;
+`cargo test --workspace --locked`, 0 (3 287 passaram, 0 falharam, 21 ignorados); o mesmo com pilha
+reduzida (`RUST_MIN_STACK=524288` só pelo `runner` do cargo, sem `leitor_dwg`), 0;
+`cargo check -p cad2d --target wasm32-unknown-unknown --locked`, 0; ezdxf 1.4.5 nos DXF da planta,
+da elevação, do corte e do detalhe: 0 erros, 0 correções.
+
+### O que ficou pendente
+
+- **M2**: `compor` não cancela "removido + inserido do mesmo valor na mesma posição"; um arrasto que
+  leva uma entidade para o fim e a traz de volta vira um passo vazio no histórico (Ctrl+Z não faz
+  nada). Exige cancelar pares pelo tradutor de posições ou ensinar `e_nula`; não é barato nem
+  trivialmente seguro, fica para uma rodada própria.
+- **M3 (impressão do "antes")**: a alternativa a documentar é guardar na diferença uma impressão barata
+  do "antes" (por exemplo, o `Id` dos vizinhos de cada inserção). Muda o formato em disco; não feito.
+- **M6**: o `Historico` não tem limite em **bytes** (`LIMITE_PADRAO = 200` passos). Reordenar muitas
+  entidades, renomear bloco ou folha grande, importar ou substituir o documento e inserir ou remover
+  desenho inteiro guardam o dobro do desenho por passo. Fazer antes da tela expor "selecionar tudo +
+  enviar para trás".
+- **O1**: sinal do zero (`0.0` → `-0.0`) depois de desfazer muda os bytes do `.axarq` (o DXF não
+  muda). Aceito e documentado.
+- **O2**: `VERSAO_RECUPERACAO` não subiu (programa antigo com diário novo para na primeira linha de
+  diferença e guarda o original de lado). Falha segura; registrar na nota de versão.
+- **O3**: variante nova de `ReferenciaObjeto` (ou tabela nova em `IdQualquer`) num arquivo v3 faz o
+  projeto inteiro não abrir. Considerar uma variante "Desconhecida" que vira ligação solta.
+- **O5** (gravador DXF, pré-existente): caractere fora do plano básico sai `\U+XXXXX` (5 dígitos) e
+  volta errado, sem aviso; trocar por `?` com aviso.
+- **O6**: parede solta (sem junção) ganha duas cotas iguais (externa e interna); não gerar a interna
+  quando coincide. Mexe nas contagens de cota de vários testes.
+- **O7**: transação O(tamanho do desenho); lado de fora da fachada heurístico (sala em L); tetos das
+  vistas lentos com 5 000 paredes idênticas ou em estrela (4 a 12 s em `opt-level 1`); medir em
+  release antes da tela.
 
 ## Entidades que o leitor não lê
 
@@ -1632,6 +2068,10 @@ Opções (nada foi implementado):
 
 Medidas da etapa 3B (edição pelo `Historico`, com memória por passo e a recomendação): ver "Etapa 3B:
 edição", seção "Capacidade: custo do registro do documento inteiro".
+
+**Resolvido na etapa 4A** (registro por diferença e validação incremental do desenho 2D): ver "Etapa
+4A: Historico por diferença". O JSON "pretty" do desenho inteiro no `.axarq` (o limite de 64 MiB por
+entrada) continua como está.
 
 ### Segunda revisão do PR 34 (menores deixados)
 

@@ -12,6 +12,7 @@ use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
 use crate::construcao::{Comodo, Forro, Nivel, Piso};
+use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
@@ -100,10 +101,19 @@ macro_rules! tabelas {
         /// No JSON: `{"tabela": "chapas", "id": "<uuid>", "antes": {...} | null,
         /// "depois": {...} | null}`; para os dados gerais,
         /// `{"tabela": "meta", "antes": {...}, "depois": {...}}`.
+        ///
+        /// **Desenho 2D.** Um desenho que continua existindo é alterado por
+        /// [`Alteracao::DiferencaDesenho`] (só o que mudou: ver [`AlteracaoDesenho`]), não pelo
+        /// desenho inteiro antes e depois. A entrada `desenhos` com `antes` e `depois` dos dois
+        /// lados é a forma antiga (diário e arquivos já gravados): continua sendo lida e
+        /// aplicada, mas nenhuma transação nova a produz. Inserir e remover um desenho usam a
+        /// entrada `desenhos` com um lado só.
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "tabela", rename_all = "snake_case")]
         pub enum Alteracao {
             Meta { antes: Meta, depois: Meta },
+            /// O que mudou num desenho 2D que continua existindo.
+            DiferencaDesenho(Box<AlteracaoDesenho>),
             $( $variante(Box<Entrada<$tipo>>), )*
         }
 
@@ -129,6 +139,7 @@ macro_rules! tabelas {
             pub fn objeto(&self) -> IdQualquer {
                 match self {
                     Alteracao::Meta { .. } => IdQualquer::meta(),
+                    Alteracao::DiferencaDesenho(a) => IdQualquer::de(a.id),
                     $( Alteracao::$variante(e) => e.objeto(), )*
                 }
             }
@@ -140,6 +151,9 @@ macro_rules! tabelas {
                         antes: depois.clone(),
                         depois: antes.clone(),
                     },
+                    Alteracao::DiferencaDesenho(a) => {
+                        Alteracao::DiferencaDesenho(Box::new(a.inverso()))
+                    }
                     $( Alteracao::$variante(e) => Alteracao::$variante(Box::new(e.inverso())), )*
                 }
             }
@@ -148,40 +162,47 @@ macro_rules! tabelas {
             pub fn e_nula(&self) -> bool {
                 match self {
                     Alteracao::Meta { antes, depois } => antes == depois,
+                    Alteracao::DiferencaDesenho(a) => a.e_nula(),
                     $( Alteracao::$variante(e) => e.antes == e.depois, )*
                 }
             }
 
-            /// Se `seguinte` continua esta: o mesmo objeto, e o "antes" dela é o "depois"
-            /// desta.
-            pub(crate) fn continua_em(&self, seguinte: &Alteracao) -> bool {
+            /// A alteração que junta esta com `seguinte`, aplicada logo depois (para cada
+            /// objeto, o "antes" mais antigo e o "depois" mais novo). `None` se `seguinte` não
+            /// continua esta: não é o mesmo objeto, ou o "antes" dela não é o "depois" desta.
+            ///
+            /// Duas diferenças de desenho se compõem sem o desenho inteiro; uma diferença
+            /// seguida (ou precedida) da forma antiga, com o desenho inteiro, vira a forma
+            /// antiga (custa uma cópia do desenho).
+            pub(crate) fn fundir_com(&self, seguinte: &Alteracao) -> Option<Alteracao> {
                 match (self, seguinte) {
-                    (Alteracao::Meta { depois, .. }, Alteracao::Meta { antes, .. }) => {
-                        depois == antes
+                    (Alteracao::Meta { antes, depois }, Alteracao::Meta { antes: a2, depois: d2 }) => {
+                        (depois == a2).then(|| Alteracao::Meta {
+                            antes: antes.clone(),
+                            depois: d2.clone(),
+                        })
                     }
+                    (Alteracao::DiferencaDesenho(a), Alteracao::DiferencaDesenho(b)) => a
+                        .compor(b)
+                        .map(|c| Alteracao::DiferencaDesenho(Box::new(c))),
+                    (Alteracao::Desenhos(e), Alteracao::DiferencaDesenho(b)) => b
+                        .depois_da_entrada(e)
+                        .map(|c| Alteracao::Desenhos(Box::new(c))),
+                    (Alteracao::DiferencaDesenho(a), Alteracao::Desenhos(s)) => a
+                        .antes_da_entrada(s)
+                        .map(|c| Alteracao::Desenhos(Box::new(c))),
                     $(
                         (Alteracao::$variante(e), Alteracao::$variante(s)) => {
-                            e.id == s.id && e.depois == s.antes
+                            (e.id == s.id && e.depois == s.antes).then(|| {
+                                Alteracao::$variante(Box::new(Entrada {
+                                    id: e.id,
+                                    antes: e.antes.clone(),
+                                    depois: s.depois.clone(),
+                                }))
+                            })
                         }
                     )*
-                    _ => false,
-                }
-            }
-
-            /// Junta a alteração seguinte do mesmo objeto: fica o "antes" desta e o "depois"
-            /// da seguinte. Quem chama garante que é o mesmo objeto.
-            pub(crate) fn absorver(&mut self, seguinte: Alteracao) {
-                match (self, seguinte) {
-                    (Alteracao::Meta { depois, .. }, Alteracao::Meta { depois: novo, .. }) => {
-                        *depois = novo;
-                    }
-                    $(
-                        (Alteracao::$variante(e), Alteracao::$variante(novo)) => {
-                            e.depois = novo.depois;
-                        }
-                    )*
-                    // Objetos diferentes: quem chama nunca junta (ver `Registro::fundir`).
-                    _ => {}
+                    _ => None,
                 }
             }
 
@@ -189,6 +210,11 @@ macro_rules! tabelas {
             pub(crate) fn restaurar_antes(&self, d: &mut Dados) {
                 match self {
                     Alteracao::Meta { antes, .. } => d.meta = antes.clone(),
+                    Alteracao::DiferencaDesenho(a) => {
+                        if let Some(desenho) = d.desenhos.obter_mut(a.id) {
+                            a.aplicar(desenho, false);
+                        }
+                    }
                     $( Alteracao::$variante(e) => e.restaurar_antes(d), )*
                 }
             }
@@ -197,6 +223,8 @@ macro_rules! tabelas {
             pub(crate) fn preencher_depois(&mut self, d: &Dados) {
                 match self {
                     Alteracao::Meta { depois, .. } => *depois = d.meta.clone(),
+                    // A diferença já nasce completa (ver `Tx`).
+                    Alteracao::DiferencaDesenho(_) => {}
                     $( Alteracao::$variante(e) => e.preencher_depois(d), )*
                 }
             }
@@ -214,6 +242,7 @@ macro_rules! tabelas {
                         tx.alterar_meta(|m| *m = depois);
                         Ok(())
                     }
+                    Alteracao::DiferencaDesenho(a) => tx.aplicar_diferenca_desenho(a),
                     $( Alteracao::$variante(e) => e.aplicar(tx), )*
                 }
             }

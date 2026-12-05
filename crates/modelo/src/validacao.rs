@@ -11,8 +11,15 @@
 //! furo que sai da peça, ferragem sem as duas chapas, ajuste órfão...) fica para as
 //! verificações do pacote `chapas`, que avisam sem impedir a edição.
 //!
-//! A validação percorre o projeto inteiro a cada transação, em ordem determinística, e
-//! devolve o primeiro problema encontrado.
+//! A validação percorre as tabelas do projeto em ordem determinística e devolve o primeiro
+//! problema encontrado. Há duas versões:
+//!
+//! - [`validar`], **completa**: tudo, inclusive o documento de cada desenho 2D. É a de abrir
+//!   arquivo e de `Projeto::validar`;
+//! - [`validar_incremental`], a **de cada transação**: as mesmas tabelas por inteiro, mas dos
+//!   desenhos 2D só o que a transação tocou (ver [`documento_incremental`]). Parte da
+//!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
+//!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -24,6 +31,7 @@ use crate::catalogo::{
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
+use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
@@ -40,14 +48,35 @@ use crate::usinagem::{OrigemUsinagem, Usinagem};
 
 type R = Result<(), Erro>;
 
+/// Um desenho 2D que a transação tocou: `mudanca` é a diferença para o estado anterior; `None`
+/// se não há (desenho novo, ou sem diferença calculada): o documento é conferido por inteiro.
+pub(crate) struct DesenhoTocado<'a> {
+    pub id: Id<Desenho2D>,
+    pub mudanca: Option<&'a AlteracaoDesenho>,
+}
+
+/// Validação completa: o projeto inteiro, inclusive o documento de cada desenho 2D.
 pub(crate) fn validar(d: &Dados) -> R {
+    validar_com(d, None)
+}
+
+/// Validação de uma transação: as tabelas por inteiro; dos desenhos 2D, o dono de todos e o
+/// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados).
+pub(crate) fn validar_incremental(d: &Dados, tocados: &[DesenhoTocado<'_>]) -> R {
+    validar_com(d, Some(tocados))
+}
+
+fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     if d.meta.versao_formato != VERSAO_FORMATO {
         return Err(Erro::VersaoDeFormato {
             encontrada: d.meta.versao_formato,
             esperada: VERSAO_FORMATO,
         });
     }
-    let v = Validador { d };
+    let v = Validador {
+        d,
+        tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
+    };
     v.niveis()?;
     v.ambientes()?;
     v.paredes()?;
@@ -70,6 +99,8 @@ pub(crate) fn validar(d: &Dados) -> R {
 
 struct Validador<'a> {
     d: &'a Dados,
+    /// `None`: validação completa. `Some`: só estes desenhos têm o documento conferido.
+    tocados: Option<HashMap<Id<Desenho2D>, Option<&'a AlteracaoDesenho>>>,
 }
 
 fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
@@ -1219,7 +1250,14 @@ impl Validador<'_> {
             if let crate::apresentacao::DonoDesenho::Ambiente { ambiente } = desenho.dono {
                 referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
             }
-            documento_2d(id, &desenho.documento)?;
+            match &self.tocados {
+                None => documento_2d(id, &desenho.documento)?,
+                Some(tocados) => match tocados.get(&id) {
+                    Some(Some(a)) => documento_incremental(id, &desenho.documento, &a.documento)?,
+                    Some(None) => documento_2d(id, &desenho.documento)?,
+                    None => {}
+                },
+            }
         }
         Ok(())
     }
@@ -1262,33 +1300,38 @@ impl Validador<'_> {
     }
 }
 
+/// A camada atual: a `0` é `None`; senão tem de existir e não estar congelada (C5).
+fn camada_atual_valida(id: Id<Desenho2D>, doc: &Documento2D) -> R {
+    let Some(nome) = &doc.camada_atual else {
+        return Ok(());
+    };
+    let invalida = |motivo| Erro::CamadaAtualInvalida {
+        desenho: id,
+        nome: nome.clone(),
+        motivo,
+    };
+    if mesmo_nome(nome, "0") {
+        return Err(invalida(MotivoCamadaAtual::ZeroExplicita));
+    }
+    match doc.camada(nome) {
+        None => Err(invalida(MotivoCamadaAtual::Inexistente)),
+        Some(c) if c.congelada => Err(invalida(MotivoCamadaAtual::Congelada)),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Integridade do documento de um desenho 2D: números finitos (senão o JSON não volta),
 /// identificadores de entidade únicos no desenho todo, e as referências por identificador (a
 /// ponta de uma cota ligada, o contorno que recorta uma janela) apontando para uma entidade
 /// da mesma lista (modelo ou a mesma folha), que é o que o DXF permite.
-fn documento_2d(id: Id<Desenho2D>, doc: &Documento2D) -> R {
+pub(crate) fn documento_2d(id: Id<Desenho2D>, doc: &Documento2D) -> R {
     if let Some(caminho) = doc.primeiro_numero_invalido() {
         return Err(Erro::NumeroInvalido {
             objeto: IdQualquer::de(id),
             campo: format!("documento.{caminho}"),
         });
     }
-    // A camada atual: a `0` é `None`; senão tem de existir e não estar congelada (C5).
-    if let Some(nome) = &doc.camada_atual {
-        let invalida = |motivo| Erro::CamadaAtualInvalida {
-            desenho: id,
-            nome: nome.clone(),
-            motivo,
-        };
-        if mesmo_nome(nome, "0") {
-            return Err(invalida(MotivoCamadaAtual::ZeroExplicita));
-        }
-        match doc.camada(nome) {
-            None => return Err(invalida(MotivoCamadaAtual::Inexistente)),
-            Some(c) if c.congelada => return Err(invalida(MotivoCamadaAtual::Congelada)),
-            Some(_) => {}
-        }
-    }
+    camada_atual_valida(id, doc)?;
     let mut vistos: HashSet<Id<Entidade2D>> = HashSet::new();
     for lista in doc.listas() {
         for e in lista {
@@ -1364,4 +1407,307 @@ fn base(o: IdQualquer, campo: &str, b: &Base) -> R {
         }
         Base::Chao | Base::Suspenso => Ok(()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validação incremental do documento de um desenho 2D (etapa 4A).
+//
+// Parte da invariante de que o desenho **era válido antes** da transação (todo `Projeto` é) e
+// confere só o que a diferença `dif` pode ter quebrado, com as mesmas regras e as mesmas
+// mensagens de `documento_2d`:
+//
+// 1. números finitos: os campos soltos, as tabelas que mudaram e as entidades (e blocos) que
+//    entraram ou mudaram;
+// 2. a camada atual (barato: olha uma camada);
+// 3. identificadores únicos: só as entidades **inseridas** podem repetir um `Id`; cada uma é
+//    procurada no desenho todo (uma passada pelas listas, só quando há inserção);
+// 4. referências (ligação de cota, contorno de janela) na mesma lista: as das entidades
+//    inseridas ou alteradas, e as das que apontam para uma entidade removida da lista. O que
+//    não mudou continua válido.
+//
+// Mover uma entidade que não é cota nem janela custa só o item 1 para ela e o item 2.
+// ---------------------------------------------------------------------------------------------
+
+/// O que uma lista de entidades ganhou e perdeu, com as posições na lista de depois.
+struct MudancaDeLista<'a> {
+    inseridas: Vec<(usize, &'a Entidade2D)>,
+    alteradas: Vec<(usize, &'a Entidade2D)>,
+    removidas: Vec<Id<Entidade2D>>,
+}
+
+impl<'a> MudancaDeLista<'a> {
+    fn da_diferenca(d: &'a DiferencaLista<Entidade2D>) -> Self {
+        MudancaDeLista {
+            inseridas: d.inseridos.iter().map(|i| (i.em, &i.valor)).collect(),
+            alteradas: d
+                .alterados
+                .iter()
+                .map(|a| (a.em, &a.delta.depois))
+                .collect(),
+            removidas: d.removidos.iter().map(|r| r.valor.id).collect(),
+        }
+    }
+
+    /// Uma lista que entrou inteira (bloco ou folha novos).
+    fn lista_nova(lista: &'a [Entidade2D]) -> Self {
+        MudancaDeLista {
+            inseridas: lista.iter().enumerate().collect(),
+            alteradas: Vec::new(),
+            removidas: Vec::new(),
+        }
+    }
+
+    /// As entidades inseridas e alteradas, na ordem da lista.
+    fn novas(&self) -> Vec<(usize, &'a Entidade2D)> {
+        let mut todas: Vec<_> = self
+            .inseridas
+            .iter()
+            .chain(&self.alteradas)
+            .copied()
+            .collect();
+        todas.sort_by_key(|x| x.0);
+        todas
+    }
+}
+
+/// Mudança de cada folha que entrou ou mudou, pela posição dela na lista de depois.
+fn mudancas_das_folhas(
+    d: &DiferencaLista<crate::desenho2d::Folha>,
+) -> Vec<(usize, MudancaDeLista<'_>)> {
+    let mut v: Vec<_> = d
+        .inseridos
+        .iter()
+        .map(|i| (i.em, MudancaDeLista::lista_nova(&i.valor.entidades)))
+        .chain(
+            d.alterados
+                .iter()
+                .map(|a| (a.em, MudancaDeLista::da_diferenca(&a.delta.entidades))),
+        )
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v
+}
+
+/// Mudança de cada bloco que entrou ou mudou: posição, se o ponto base é novo e as entidades.
+fn mudancas_dos_blocos(
+    d: &DiferencaLista<crate::desenho2d::Bloco>,
+) -> Vec<(usize, bool, MudancaDeLista<'_>)> {
+    let mut v: Vec<_> = d
+        .inseridos
+        .iter()
+        .map(|i| (i.em, true, MudancaDeLista::lista_nova(&i.valor.entidades)))
+        .chain(d.alterados.iter().map(|a| {
+            (
+                a.em,
+                a.delta.ponto_base.is_some(),
+                MudancaDeLista::da_diferenca(&a.delta.entidades),
+            )
+        }))
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v
+}
+
+/// Conjunto de identificadores de entidade: lista simples enquanto é pequeno (mais rápido que
+/// o hash numa passada por 100 mil entidades), tabela hash quando cresce.
+enum ConjuntoDeIds {
+    Pequeno(Vec<Id<Entidade2D>>),
+    Grande(HashSet<Id<Entidade2D>>),
+}
+
+impl ConjuntoDeIds {
+    const LIMITE: usize = 8;
+
+    fn de(ids: impl IntoIterator<Item = Id<Entidade2D>>) -> Self {
+        let ids: Vec<_> = ids.into_iter().collect();
+        if ids.len() <= Self::LIMITE {
+            ConjuntoDeIds::Pequeno(ids)
+        } else {
+            ConjuntoDeIds::Grande(ids.into_iter().collect())
+        }
+    }
+
+    fn contem(&self, id: Id<Entidade2D>) -> bool {
+        match self {
+            ConjuntoDeIds::Pequeno(v) => v.contains(&id),
+            ConjuntoDeIds::Grande(h) => h.contains(&id),
+        }
+    }
+
+    fn e_vazio(&self) -> bool {
+        match self {
+            ConjuntoDeIds::Pequeno(v) => v.is_empty(),
+            ConjuntoDeIds::Grande(h) => h.is_empty(),
+        }
+    }
+}
+
+/// As referências por identificador de uma entidade: `(k, alvo)`, com `k` o índice da ligação
+/// da cota (ou `usize::MAX` para o contorno da janela).
+fn referencias_da_entidade(e: &Entidade2D) -> Vec<(usize, Id<Entidade2D>)> {
+    match &e.forma {
+        Forma2D::Cota(c) => c
+            .ligacoes
+            .iter()
+            .enumerate()
+            .filter_map(|(k, l)| l.entidade.map(|alvo| (k, alvo)))
+            .collect(),
+        Forma2D::Janela(j) => j
+            .contorno
+            .map(|alvo| (usize::MAX, alvo))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Como [`documento_2d`], mas só o que a diferença `dif` (já aplicada em `doc`) pode ter
+/// quebrado. Ver o comentário do bloco acima.
+pub(crate) fn documento_incremental(
+    id: Id<Desenho2D>,
+    doc: &Documento2D,
+    dif: &DiferencaDocumento,
+) -> R {
+    let modelo = MudancaDeLista::da_diferenca(&dif.modelo);
+    let blocos = mudancas_dos_blocos(&dif.blocos);
+    let folhas = mudancas_das_folhas(&dif.folhas);
+
+    // 1. Números finitos, na mesma ordem de `primeiro_numero_invalido`.
+    let invalido = (|| {
+        if let Some(c) = doc.escalar_invalido() {
+            return Some(c);
+        }
+        if !dif.tipos_linha.e_vazia()
+            && let Some(c) = doc.tipo_linha_invalido()
+        {
+            return Some(c);
+        }
+        if !dif.estilos_texto.e_vazia()
+            && let Some(c) = doc.estilo_texto_invalido()
+        {
+            return Some(c);
+        }
+        for (i, ponto_base_novo, m) in &blocos {
+            if *ponto_base_novo && doc.blocos.get(*i).is_some_and(|b| !b.ponto_base.finito()) {
+                return Some(format!("blocos[{i}].ponto_base"));
+            }
+            if let Some((j, _)) = m.novas().into_iter().find(|(_, e)| e.finito().is_some()) {
+                return Some(format!("blocos[{i}].entidades[{j}]"));
+            }
+        }
+        if let Some((j, _)) = modelo
+            .novas()
+            .into_iter()
+            .find(|(_, e)| e.finito().is_some())
+        {
+            return Some(format!("modelo[{j}]"));
+        }
+        for (i, m) in &folhas {
+            if let Some((j, _)) = m.novas().into_iter().find(|(_, e)| e.finito().is_some()) {
+                return Some(format!("folhas[{i}].entidades[{j}]"));
+            }
+        }
+        None
+    })();
+    if let Some(caminho) = invalido {
+        return Err(Erro::NumeroInvalido {
+            objeto: IdQualquer::de(id),
+            campo: format!("documento.{caminho}"),
+        });
+    }
+
+    // 2. A camada atual.
+    camada_atual_valida(id, doc)?;
+
+    // 3. Identificadores únicos: cada entidade inserida aparece uma vez só no desenho todo.
+    let novos = ConjuntoDeIds::de(
+        modelo
+            .inseridas
+            .iter()
+            .map(|x| x.1.id)
+            .chain(
+                blocos
+                    .iter()
+                    .flat_map(|b| b.2.inseridas.iter().map(|x| x.1.id)),
+            )
+            .chain(
+                folhas
+                    .iter()
+                    .flat_map(|f| f.1.inseridas.iter().map(|x| x.1.id)),
+            ),
+    );
+    if !novos.e_vazio() {
+        let mut vistos: HashSet<Id<Entidade2D>> = HashSet::new();
+        for lista in doc.listas() {
+            for e in lista {
+                if novos.contem(e.id) && !vistos.insert(e.id) {
+                    return Err(Erro::EntidadeRepetida {
+                        desenho: id,
+                        entidade: e.id,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Referências na mesma lista.
+    referencias_da_lista(id, &doc.modelo, "modelo", &modelo)?;
+    for (f, m) in &folhas {
+        if let Some(folha) = doc.folhas.get(*f) {
+            referencias_da_lista(id, &folha.entidades, &format!("folhas[{f}].entidades"), m)?;
+        }
+    }
+    Ok(())
+}
+
+/// As referências por identificador das entidades da lista apontam para uma entidade da mesma
+/// lista? Confere as das entidades novas ou alteradas e as de quem apontava para uma removida.
+fn referencias_da_lista(
+    id: Id<Desenho2D>,
+    lista: &[Entidade2D],
+    onde: &str,
+    mudanca: &MudancaDeLista<'_>,
+) -> R {
+    // (posição, k, alvo)
+    let mut a_conferir: Vec<(usize, usize, Id<Entidade2D>)> = Vec::new();
+    for (pos, e) in mudanca.novas() {
+        for (k, alvo) in referencias_da_entidade(e) {
+            a_conferir.push((pos, k, alvo));
+        }
+    }
+    let removidas = ConjuntoDeIds::de(mudanca.removidas.iter().copied());
+    if !removidas.e_vazio() {
+        for (pos, e) in lista.iter().enumerate() {
+            for (k, alvo) in referencias_da_entidade(e) {
+                if removidas.contem(alvo) {
+                    a_conferir.push((pos, k, alvo));
+                }
+            }
+        }
+    }
+    if a_conferir.is_empty() {
+        return Ok(());
+    }
+    // Quais alvos estão na lista.
+    let alvos = ConjuntoDeIds::de(a_conferir.iter().map(|x| x.2));
+    let mut presentes: HashSet<Id<Entidade2D>> = HashSet::new();
+    for e in lista {
+        if alvos.contem(e.id) {
+            presentes.insert(e.id);
+        }
+    }
+    a_conferir.sort_by_key(|x| (x.0, x.1));
+    if let Some(&(pos, k, alvo)) = a_conferir.iter().find(|x| !presentes.contains(&x.2)) {
+        let campo = if k == usize::MAX {
+            format!("documento.{onde}[{pos}].contorno")
+        } else {
+            format!("documento.{onde}[{pos}].ligacoes[{k}].entidade")
+        };
+        return Err(Erro::ReferenciaDeDesenhoInvalida {
+            desenho: id,
+            campo,
+            entidade: alvo,
+        });
+    }
+    Ok(())
 }

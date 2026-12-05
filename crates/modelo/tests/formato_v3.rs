@@ -9,7 +9,7 @@ mod comum;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use comum::completo::{exemplo_completo, registro_completo};
+use comum::completo::{exemplo_completo, registro_completo, registro_completo_com_diferenca};
 use comum::*;
 use modelo::*;
 use serde::Serialize;
@@ -49,6 +49,33 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
     // O registro lido se aplica ao exemplo e o inverso volta.
     let mut p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
     p.aplicar(&lido).unwrap();
+    assert_ne!(p, exemplo_completo());
+    p.aplicar(&lido.inverso()).unwrap();
+    assert_eq!(p, exemplo_completo());
+}
+
+/// A forma nova do registro (etapa 4A): o desenho 2D alterado por diferença, não o desenho
+/// inteiro. O arquivo de exemplo é novo (os anteriores não mudam) e o registro de hoje é igual a
+/// ele. Aplica ao exemplo, o inverso volta, e o resultado é o mesmo da forma antiga.
+#[test]
+fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
+    let texto = ler("registro-v3-desenho-por-diferenca.json");
+    let lido: Registro = serde_json::from_str(&texto).expect("o registro por diferença abre");
+    assert_eq!(lido, registro_completo_com_diferenca());
+    let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
+    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(gravado_hoje, do_arquivo);
+    assert!(
+        texto.contains("\"tabela\": \"diferenca_desenho\""),
+        "o desenho 2D tem de estar por diferença"
+    );
+
+    let mut p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    p.aplicar(&lido).unwrap();
+    // O mesmo projeto que a forma antiga dá.
+    let mut q: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    q.aplicar(&registro_completo()).unwrap();
+    assert_eq!(p, q);
     assert_ne!(p, exemplo_completo());
     p.aplicar(&lido.inverso()).unwrap();
     assert_eq!(p, exemplo_completo());
@@ -890,6 +917,20 @@ fn conferidor_acusa_variante_que_falta() {
         vec![Tampo::Inteiro, Tampo::Nenhum],
     );
     assert_eq!(falta, vec!["Nenhum (em [\"caixa.tampo\"])".to_owned()]);
+}
+
+/// Grava o exemplo novo da forma por diferença (nunca regrava um que já existe).
+#[test]
+#[ignore = "grava o exemplo do registro por diferença se ele ainda não existe"]
+fn gravar_exemplo_v3_por_diferenca() {
+    if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
+        return;
+    }
+    let destino = caminho("registro-v3-desenho-por-diferenca.json");
+    assert!(!destino.exists(), "o exemplo já existe: não se regrava");
+    let mut texto = serde_json::to_string_pretty(&registro_completo_com_diferenca()).unwrap();
+    texto.push('\n');
+    std::fs::write(destino, texto).unwrap();
 }
 
 #[test]

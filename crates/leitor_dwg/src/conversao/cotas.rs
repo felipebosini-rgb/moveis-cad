@@ -420,5 +420,6 @@ fn referencia_tratada(r: Option<&AssocDimensionReference>) -> Option<LigacaoCota
         parametro: r.osnap_distance,
         ponto: v3(&r.osnap_point),
         ultimo: 0,
+        objeto: None,
     })
 }

@@ -15,11 +15,14 @@
 //! - O resultado vale para qualquer cena que ainda tenha os mesmos objetos: o `Renderizador`
 //!   confere cada objeto pela chave de conteúdo e ignora os que mudaram.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use slint::ComponentHandle as _;
 use vista3d::CenaVista;
-use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena, fios_padrao};
+use vista3d::simplificacao::{
+    CacheDeNiveis, ConfigNiveis, NiveisDaCena, cena_precisa_de_niveis, fios_padrao,
+};
 
 use crate::Janela;
 
@@ -37,6 +40,11 @@ struct Fila {
 pub struct EstadoDosNiveis {
     cache: Arc<CacheDeNiveis>,
     fila: Arc<Mutex<Fila>>,
+    /// Sobe a cada pedido novo, cancelamento ou troca de projeto; a geração em curso confere entre
+    /// as fatias de trabalho e para quando o número mudou desde que ela começou.
+    epoca: Arc<AtomicU64>,
+    /// A versão da cena (da sessão) cujos níveis já foram pedidos: não se pede de novo.
+    pedida: Option<u64>,
 }
 
 impl Default for EstadoDosNiveis {
@@ -44,6 +52,8 @@ impl Default for EstadoDosNiveis {
         EstadoDosNiveis {
             cache: CacheDeNiveis::novo(),
             fila: Arc::new(Mutex::new(Fila::default())),
+            epoca: Arc::new(AtomicU64::new(0)),
+            pedida: None,
         }
     }
 }
@@ -52,21 +62,58 @@ fn travar(fila: &Mutex<Fila>) -> MutexGuard<'_, Fila> {
     fila.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A cena tem algum objeto com triângulos para valer a pena simplificar?
-pub fn precisa_de_niveis(cena: &CenaVista, config: &ConfigNiveis) -> bool {
-    cena.objetos
-        .iter()
-        .any(|o| o.malha.triangulos.len() >= config.triangulos_minimos)
-}
-
 impl EstadoDosNiveis {
-    /// Pede os níveis da cena (depois de `definir_cena`). Não bloqueia; sem objeto pesado, não faz
-    /// nada.
-    pub fn pedir(&self, app: &Janela, cena: Arc<CenaVista>) {
-        let config = ConfigNiveis::default();
-        if !precisa_de_niveis(&cena, &config) {
+    /// Os níveis só existem no modo Realista: chamado a cada quadro desenhado, pede a geração
+    /// **só** quando a vista está no Realista e a cena (identificada por `versao`) ainda não foi
+    /// pedida, e **cancela** a que estiver em curso quando a vista sai do Realista. Quem volta ao
+    /// Realista com a cena que mudou nesse meio tempo pede na hora. Não bloqueia; uma cena sem
+    /// decoração pesada o bastante (500 mil triângulos por padrão) não gera nada.
+    pub fn atualizar(
+        &mut self,
+        app: &Janela,
+        em_realista: bool,
+        versao: u64,
+        cena: impl FnOnce() -> Arc<CenaVista>,
+    ) {
+        if !em_realista {
+            self.cancelar();
             return;
         }
+        if self.pedida == Some(versao) {
+            return;
+        }
+        self.pedida = Some(versao);
+        self.pedir(app, cena());
+    }
+
+    /// A cena mudou (ou o projeto): a geração em curso, que é de uma cena velha, para na próxima
+    /// fatia e o resultado que ainda não foi pego é descartado.
+    pub fn cena_mudou(&mut self) {
+        self.cancelar();
+    }
+
+    /// Outro projeto: além de cancelar, esvazia o cache (o que foi gerado para o projeto anterior
+    /// não serve e ocuparia a memória).
+    pub fn novo_projeto(&mut self) {
+        self.cancelar();
+        self.cache.limpar();
+    }
+
+    fn cancelar(&mut self) {
+        self.epoca.fetch_add(1, Ordering::SeqCst);
+        self.pedida = None;
+        let mut f = travar(&self.fila);
+        f.proxima = None;
+        f.entrega = None;
+    }
+
+    fn pedir(&self, app: &Janela, cena: Arc<CenaVista>) {
+        let config = ConfigNiveis::default();
+        if !cena_precisa_de_niveis(&cena, &config) {
+            return;
+        }
+        // Um pedido novo cancela a geração da cena velha (que segue até a próxima fatia).
+        self.epoca.fetch_add(1, Ordering::SeqCst);
         {
             let mut f = travar(&self.fila);
             f.proxima = Some(cena);
@@ -75,9 +122,10 @@ impl EstadoDosNiveis {
             }
             f.rodando = true;
         }
-        let (fila, cache, janela) = (
+        let (fila, cache, epoca, janela) = (
             Arc::clone(&self.fila),
             Arc::clone(&self.cache),
+            Arc::clone(&self.epoca),
             app.as_weak(),
         );
         let lancada = std::thread::Builder::new()
@@ -90,11 +138,23 @@ impl EstadoDosNiveis {
                             travar(&fila).rodando = false;
                             break;
                         };
+                        let desta = epoca.load(Ordering::SeqCst);
+                        let parar = || epoca.load(Ordering::SeqCst) != desta;
                         // Uma malha que derrube a geração não derruba o programa: fica sem níveis.
                         let feito = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            NiveisDaCena::gerar_em_paralelo(&cena, &cache, &config, fios_padrao())
+                            NiveisDaCena::gerar_em_paralelo_cancelavel(
+                                &cena,
+                                &cache,
+                                &config,
+                                fios_padrao(),
+                                &parar,
+                            )
                         }));
-                        if let Ok(niveis) = feito {
+                        // Cancelada (a cena mudou, o projeto trocou, a vista saiu do Realista): nada
+                        // é entregue.
+                        if let Ok(Some(niveis)) = feito
+                            && !parar()
+                        {
                             travar(&fila).entrega = Some(Arc::new(niveis));
                             let _ =
                                 janela.upgrade_in_event_loop(|app| app.window().request_redraw());
@@ -103,7 +163,7 @@ impl EstadoDosNiveis {
                 }
             });
         if lancada.is_err() {
-            travar(&fila).rodando = false;
+            travar(&self.fila).rodando = false;
         }
     }
 
@@ -145,12 +205,42 @@ mod testes {
     }
 
     #[test]
-    fn so_cena_com_objeto_pesado_pede_niveis() {
+    fn so_cena_com_decoracao_pesada_demais_pede_niveis() {
         let config = ConfigNiveis::default();
-        assert!(!precisa_de_niveis(&CenaVista::vazia(), &config));
-        // 2 x 30² = 1800 triângulos: leve.
-        assert!(!precisa_de_niveis(&cena_com_decoracao(30), &config));
-        // 2 x 110² = 24200 triângulos: pesada.
-        assert!(precisa_de_niveis(&cena_com_decoracao(110), &config));
+        assert!(!cena_precisa_de_niveis(&CenaVista::vazia(), &config));
+        // 2 x 30² = 1800 triângulos: leve. 2 x 110² = 24200: pesada, mas abaixo das 500 mil.
+        assert!(!cena_precisa_de_niveis(&cena_com_decoracao(30), &config));
+        assert!(!cena_precisa_de_niveis(&cena_com_decoracao(110), &config));
+        // 2 x 510² = 520 200 triângulos: passa do limite de decoração pesada.
+        assert!(cena_precisa_de_niveis(&cena_com_decoracao(510), &config));
+    }
+
+    #[test]
+    fn cena_nova_cancela_e_projeto_novo_esvazia_o_cache() {
+        let mut e = EstadoDosNiveis::default();
+        e.cache.guardar(
+            7,
+            Arc::new(vista3d::simplificacao::NiveisDaMalha {
+                niveis: Vec::new(),
+                triangulos_originais: 0,
+                referencia: [0.0; 3],
+                colapsos: 0,
+            }),
+        );
+        e.pedida = Some(3);
+        travar(&e.fila).entrega = Some(Arc::new(NiveisDaCena::default()));
+        let antes = e.epoca.load(Ordering::SeqCst);
+        // A cena mudou: a geração em curso para (a época sobe), o resultado velho some e o cache
+        // continua (a edição quase não muda os objetos).
+        e.cena_mudou();
+        assert!(e.epoca.load(Ordering::SeqCst) > antes);
+        assert!(e.receber().is_none());
+        assert_eq!(e.pedida, None);
+        assert_eq!(e.cache.len(), 1);
+        // Outro projeto: o cache sai também.
+        let antes = e.epoca.load(Ordering::SeqCst);
+        e.novo_projeto();
+        assert!(e.epoca.load(Ordering::SeqCst) > antes);
+        assert!(e.cache.is_empty());
     }
 }

@@ -23,7 +23,6 @@ mod projeto_aberto;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{Pedido, TelaDeImportacao};
@@ -1397,11 +1396,27 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     let versao = sessao.versao_da_cena();
     if versao != *versao_da_cena {
         let cena = sessao.cena();
-        render.definir_cena(Arc::clone(&cena), camera.alvo);
-        // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano.
-        niveis.pedir(app, cena);
+        render.definir_cena(cena, camera.alvo);
+        // A geração de níveis da cena velha (se houver) para na próxima fatia.
+        niveis.cena_mudou();
         *versao_da_cena = versao;
+        // Uma cena maior que o buffer que a placa aceita: a decoração mais pesada não é desenhada
+        // (o programa segue funcionando); a pessoa é avisada na barra, sem pânico.
+        if let Some(excesso) = render.malha_acima_do_limite() {
+            let texto = excesso.to_string();
+            sessao.definir_mensagem(texto.clone());
+            app.set_ferramenta_dica(texto.into());
+        }
     }
+    // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
+    // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o
+    // pedido sai agora; ao sair, a geração em curso é cancelada.
+    niveis.atualizar(
+        app,
+        sessao.modo_vista() == ModoVista::Realista,
+        versao,
+        || sessao.cena(),
+    );
     let selecionados = sessao.ids_destacados();
     let anotacoes = sessao.anotacoes();
     let textura = render.desenhar(

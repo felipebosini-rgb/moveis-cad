@@ -363,6 +363,8 @@ pub fn substituir(
     drop(antigo);
     e.faixa = textos.join(" ");
     e.versao_da_cena = 0;
+    // Os níveis de detalhe do projeto anterior não servem a este: cancela e esvazia o cache.
+    e.niveis.novo_projeto();
     e.chave_das_bandejas = None;
     e.ultimo_clique = None;
     e.caixa_inicio = None;

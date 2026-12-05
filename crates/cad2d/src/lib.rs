@@ -11,6 +11,9 @@
 //! - [`selecao`]: seleção por clique (mira, ciclo de cliques repetidos), por janela e por
 //!   cruzamento, sobre as primitivas da exibição; respeita as camadas (travada, desligada,
 //!   congelada) e nunca muda o documento.
+//! - [`edicao`]: o núcleo de edição sobre o documento: alças, mover alça, apagar, texto da cota,
+//!   camadas e escala dos tipos de linha, e o registro no desfazer do `modelo` (sem tela e sem
+//!   pilha de desfazer própria).
 //! - [`setas`]: os 19 blocos de seta do AutoCAD e os nomes das setas.
 //! - [`cotas`]: cotas lineares e alinhadas (número, posição do texto, setas, bloco `*D`) e os
 //!   ganchos reais ([`GanchosCotas`]) que `gravar_dxf_com` usa para redesenhar.
@@ -23,6 +26,7 @@ pub mod auditoria;
 pub mod cotas;
 pub mod documento;
 pub mod dxf;
+pub mod edicao;
 pub mod exibicao;
 pub mod fonte;
 pub mod indice;

@@ -144,7 +144,12 @@ fn variavel_texto(documento: &Documento2D, cota: &Cota, codigo: i32) -> String {
 }
 
 /// A variável como inteiro (arredondamento do Pascal: meio para o par).
-fn variavel_inteira(documento: &Documento2D, cota: &Cota, codigo: i32, padrao: i32) -> i32 {
+pub(crate) fn variavel_inteira(
+    documento: &Documento2D,
+    cota: &Cota,
+    codigo: i32,
+    padrao: i32,
+) -> i32 {
     arredondar(variavel(documento, cota, codigo, f64::from(padrao)))
 }
 

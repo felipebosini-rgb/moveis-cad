@@ -28,13 +28,28 @@ const MM2_POR_M2: f64 = 1_000_000.0;
 /// Contorno sem parede acima do qual o cômodo recebe QT007. Em mm.
 const TOLERANCIA_SEM_PAREDE_MM: f64 = 1.0;
 
+/// Folga relativa que empurra o valor escalado para longe do zero antes do `round`. Um valor
+/// que é uma metade decimal exata (1,005 m² = 1005000 mm²) não tem representação binária
+/// exata e cai um ulp abaixo da metade (`1.005 * 100 = 100.49999999999999`); a folga, bem
+/// maior que o erro de ponto flutuante das somas e bem menor que qualquer medida real
+/// (1e-11 de 100 m² é 0,001 mm²), devolve a metade ao arredondamento "para longe do zero",
+/// como o `ARRED` do Excel.
+const FOLGA_DE_METADE_DECIMAL: f64 = 1e-11;
+
 /// Arredonda `v` a `casas` casas decimais e devolve o valor em unidades de 10^-casas:
-/// `(v * 10^casas).round() as i64` (metade para longe do zero). Totais e subtotais somam
-/// estes inteiros, para que a soma conferida na planilha bata com o total escrito. Valor
-/// não numérico vira 0 e valor enorme satura, sem pânico.
+/// `(v * 10^casas).round() as i64` (metade para longe do zero, inclusive nas metades decimais
+/// exatas: 1,005 com 2 casas dá 101). Totais e subtotais somam estes inteiros, para que a
+/// soma conferida na planilha bata com o total escrito. Valor não numérico vira 0 e valor
+/// enorme satura, sem pânico. `casas` acima de [`CASAS_MAXIMAS_DE_SAIDA`] é limitado a ele.
 pub fn arredondar_unidades(v: f64, casas: u8) -> i64 {
-    (v * 10f64.powi(i32::from(casas))).round() as i64
+    let escalado = v * 10f64.powi(i32::from(casas.min(CASAS_MAXIMAS_DE_SAIDA)));
+    (escalado * (1.0 + FOLGA_DE_METADE_DECIMAL)).round() as i64
 }
+
+/// Maior número de casas decimais que as funções públicas de arredondamento e de formatação
+/// aceitam (acima disso o inteiro de unidades estouraria o `i64`). Mais que as 4 casas que o
+/// perfil permite.
+pub const CASAS_MAXIMAS_DE_SAIDA: u8 = 15;
 
 /// Unidade de uma quantidade do quadro de reforma.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -780,7 +795,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         }
         grupo.ambientes.insert(nome_do_ambiente(i.parede.ambiente));
     }
-    let casas_area = perfil.numeros.casas_area;
+    let casas_area = perfil.numeros.casas_area.min(CASAS_MAXIMAS_DE_SAIDA);
     let linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
         .map(|((medidas, _), (fase, grupo))| {
@@ -1058,6 +1073,53 @@ mod testes {
     }
 
     // ---- Arredondamento -------------------------------------------------------------------
+
+    #[test]
+    fn metades_decimais_exatas_arredondam_para_longe_do_zero() {
+        // 1,005 m² (1005 x 1000 mm) é uma metade decimal exata; em f64 ela cai um ulp abaixo.
+        assert_eq!(arredondar_unidades(1.005, 2), 101);
+        assert_eq!(arredondar_unidades(-1.005, 2), -101);
+        assert_eq!(arredondar_unidades(1005.0 * 1000.0 / MM2_POR_M2, 2), 101);
+        assert_eq!(arredondar_unidades(0.125, 2), 13);
+        assert_eq!(arredondar_unidades(-0.125, 2), -13);
+        assert_eq!(arredondar_unidades(2.675, 2), 268);
+        assert_eq!(arredondar_unidades(0.285, 2), 29);
+        assert_eq!(arredondar_unidades(1.0005, 3), 1001);
+        assert_eq!(arredondar_unidades(0.5, 0), 1);
+        assert_eq!(arredondar_unidades(-0.5, 0), -1);
+        // O que não é metade continua indo para o lado certo.
+        assert_eq!(arredondar_unidades(1.0049, 2), 100);
+        assert_eq!(arredondar_unidades(1.004999, 2), 100);
+        assert_eq!(arredondar_unidades(1.0051, 2), 101);
+        assert_eq!(arredondar_unidades(-1.0049, 2), -100);
+        assert_eq!(arredondar_unidades(0.0, 2), 0);
+        assert_eq!(arredondar_unidades(f64::NAN, 2), 0);
+        assert_eq!(arredondar_unidades(f64::INFINITY, 2), i64::MAX);
+        // Somas de f64 que erram o último dígito também acertam a metade.
+        let soma = 0.1 + 0.2 + 0.705;
+        assert_eq!(arredondar_unidades(soma, 2), 101);
+    }
+
+    #[test]
+    fn comodo_de_1_005_m2_sai_1_01() {
+        let mut p = Projeto::novo("Obra de teste");
+        let n = inserir(&mut p, nivel("Térreo", 0, 2700.0));
+        inserir(
+            &mut p,
+            comodo("Quarto", n, None, retangulo(0.0, 0.0, 1005.0, 1000.0)),
+        );
+        let q = calcular(&p, &perfil_exato());
+        assert_aprox(q.areas[0].area_m2, 1.005);
+        let t = crate::tabela::tabela_do_quadro(&q, &perfil_exato(), crate::Quadro::Areas);
+        let celulas = &t.linhas[0].celulas;
+        assert!(
+            celulas.contains(&crate::Celula::Numero {
+                unidades: 101,
+                casas: 2
+            }),
+            "{celulas:?}"
+        );
+    }
 
     #[test]
     fn arredondamento_em_unidades_inteiras() {

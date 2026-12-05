@@ -32,7 +32,10 @@ Plano aprovado: "Axiordos Arq para arquitetos: plano" (Modo Arquitetura, etapa 3
 | Espessura de piso e forro | mm | 0 |
 | Quantidade | un | 0 |
 
-Arredondamento: metade para longe do zero, no valor em unidades de 10^-casas (`(v * 10^c).round()` como `i64`).
+Arredondamento: metade para longe do zero, no valor em unidades de 10^-casas (`(v * 10^c).round()` como `i64`), **inclusive
+nas metades decimais exatas**: 1,005 m² (1005 x 1000 mm) sai 1,01, como o `ARRED` do Excel, e 0,6075 m³ sai 0,608. Em
+`f64` essas metades caem um ulp abaixo, então o valor escalado leva uma folga relativa de 1e-11 antes do `round` (1e-11
+de 100 m² é 0,001 mm²). Valor não numérico vira 0, valor enorme satura, e as funções públicas limitam `casas` a 15.
 
 ## Associação de abertura a cômodo (geométrica)
 

@@ -64,7 +64,11 @@ impl Ctx<'_> {
             if !layer.line_type.is_empty() {
                 camada.tipo_linha = layer.line_type.clone();
             }
-            camada.espessura = espessura(&layer.line_weight);
+            camada.espessura = if self.espessura_antiga {
+                ESPESSURA_PADRAO
+            } else {
+                espessura(&layer.line_weight)
+            };
             camada.imprime = layer.is_plottable;
             match self.saida.camada_mut(&layer.name) {
                 Some(existente) => *existente = camada,

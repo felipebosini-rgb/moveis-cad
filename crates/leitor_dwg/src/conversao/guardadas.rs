@@ -7,7 +7,6 @@ use acadrust::types::Vector3;
 use cad2d::dxf::numero_dxf;
 use modelo::{Entidade2D, Forma2D, GrupoDxf};
 
-use super::entidades::propriedades;
 use super::Ctx;
 use acadrust::entities::EntityType;
 
@@ -59,11 +58,7 @@ impl Grupos {
 }
 
 impl Ctx<'_> {
-    fn guardada(
-        &mut self,
-        tipo: &str,
-        grupos: Grupos,
-    ) -> Forma2D {
+    fn guardada(&mut self, tipo: &str, grupos: Grupos) -> Forma2D {
         if !grupos.valido {
             // Um número não finito: a lista fica vazia e a entidade será descartada pelo
             // chamador (`Guardada` não é conferida; marcamos pelo tipo vazio).
@@ -184,7 +179,8 @@ impl Ctx<'_> {
         g.normal(&s.normal);
         let forma = self.guardada("TRACE", g);
         let handle = e.common().handle;
-        let entidade = Entidade2D::com_propriedades(forma, propriedades(e.common(), &s.normal));
+        let entidade =
+            Entidade2D::com_propriedades(forma, self.propriedades(e.common(), &s.normal));
         self.aceitar(handle, entidade)
     }
 }

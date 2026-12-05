@@ -35,8 +35,16 @@ pub(crate) fn cor(cor: &Color) -> (i32, Option<u32>) {
     }
 }
 
-/// Propriedades comuns da entidade.
-pub(crate) fn propriedades(comuns: &EntityCommon, normal: &Vector3) -> Propriedades {
+impl Ctx<'_> {
+    /// Propriedades comuns da entidade. O DWG anterior ao R2000 não tem espessura de linha: a
+    /// leitura do DXF desse tempo dá "por camada", e a conversão também.
+    pub(crate) fn propriedades(&self, comuns: &EntityCommon, normal: &Vector3) -> Propriedades {
+        propriedades(comuns, normal, self.espessura_antiga)
+    }
+}
+
+/// Propriedades comuns da entidade (ver [`Ctx::propriedades`]).
+fn propriedades(comuns: &EntityCommon, normal: &Vector3, sem_espessura: bool) -> Propriedades {
     let (c, rgb) = cor(&comuns.color);
     let mut tipo_linha = comuns.linetype.clone();
     if tipo_linha.eq_ignore_ascii_case("ByLayer") {
@@ -48,7 +56,11 @@ pub(crate) fn propriedades(comuns: &EntityCommon, normal: &Vector3) -> Proprieda
         cor_rgb: rgb,
         tipo_linha,
         escala_tipo: comuns.linetype_scale,
-        espessura: espessura(&comuns.line_weight),
+        espessura: if sem_espessura {
+            modelo::ESPESSURA_POR_CAMADA
+        } else {
+            espessura(&comuns.line_weight)
+        },
         invisivel: comuns.invisible,
         extrusao: v3(normal),
     }
@@ -148,7 +160,7 @@ impl Ctx<'_> {
         };
         Some(Entidade2D::com_propriedades(
             forma,
-            propriedades(e.common(), &normal),
+            self.propriedades(e.common(), &normal),
         ))
     }
 }
@@ -159,8 +171,7 @@ fn polilinha_2d(p: &Polyline2D) -> Option<Forma2D> {
     if p.flags.bits() & (2 | 4 | 8 | 16 | 32 | 64) != 0 {
         return None;
     }
-    if p
-        .vertices
+    if p.vertices
         .iter()
         .any(|v| v.flags.bits() & (1 | 8 | 16 | 32 | 64 | 128) != 0)
     {

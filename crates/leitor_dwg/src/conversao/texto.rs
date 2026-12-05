@@ -7,7 +7,6 @@ use acadrust::entities::{
 use acadrust::types::Vector3;
 use modelo::{Atributo, DefinicaoAtributo, Forma2D, Insercao, Texto, TextoMultilinha, Vetor3D};
 
-use super::entidades::propriedades;
 use super::{Ctx, graus, v3};
 
 fn alinhamento_h(h: TextHorizontalAlignment) -> i32 {
@@ -32,7 +31,12 @@ fn alinhamento_v(v: TextVerticalAlignment) -> i32 {
 
 /// O ponto de alinhamento vale (e é gravado) só com alinhamento diferente do padrão; no padrão
 /// o leitor de DXF o iguala à posição, e a conversão faz o mesmo.
-fn ponto_de_alinhamento(h: i32, v: i32, posicao: Vetor3D, alinhamento: Option<&Vector3>) -> Vetor3D {
+fn ponto_de_alinhamento(
+    h: i32,
+    v: i32,
+    posicao: Vetor3D,
+    alinhamento: Option<&Vector3>,
+) -> Vetor3D {
     if h == 0 && v == 0 {
         posicao
     } else {
@@ -116,7 +120,7 @@ impl Ctx<'_> {
 
     fn atributo(&self, a: &AttributeEntity) -> Atributo {
         Atributo {
-            comuns: propriedades(&a.common, &a.normal),
+            comuns: self.propriedades(&a.common, &a.normal),
             texto: self.texto_de_atributo(
                 &a.value,
                 &a.insertion_point,

@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use acadrust::objects::ObjectType;
 use acadrust::entities::Viewport;
+use acadrust::objects::ObjectType;
 use acadrust::types::Handle;
 use modelo::{Bloco, Entidade2D, Folha, Forma2D, Janela, Vetor3D};
 

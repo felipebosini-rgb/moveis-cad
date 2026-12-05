@@ -35,9 +35,9 @@ mod texto;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use acadrust::CadDocument;
 use acadrust::entities::EntityType;
 use acadrust::types::{Handle, Vector2, Vector3};
-use acadrust::CadDocument;
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, Vetor3D};
 
 /// O documento convertido e os avisos da conversão.
@@ -98,6 +98,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) camada_por_handle: HashMap<Handle, String>,
     /// Janelas do papel com contorno de recorte: (handle da janela, handle do contorno).
     pub(crate) recortes: Vec<(Handle, Handle)>,
+    /// O DWG é anterior ao R2000 (AC1015): não tem espessura de linha.
+    pub(crate) espessura_antiga: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -111,6 +113,7 @@ impl<'a> Ctx<'a> {
             ids: HashMap::new(),
             camada_por_handle: HashMap::new(),
             recortes: Vec::new(),
+            espessura_antiga: doc.version < acadrust::types::DxfVersion::AC1015,
         }
     }
 

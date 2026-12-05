@@ -21,6 +21,7 @@
 //! O custo é `O(n)` com uma tabela por posição (sem comparar todos os pares).
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::PI;
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, Polilinha};
 
@@ -30,7 +31,7 @@ use crate::indice::{IndiceEntidades, ListaRef};
 
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
-use super::geo::{Caminho, Origem, Trecho, dist, mesmo_ponto, p, tolerancia};
+use super::geo::{Caminho, Origem, Trecho, dist, finito, mesmo_ponto, p, tolerancia};
 
 fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
     ResultadoEdicao::recusado(Recusa::Comando(m))
@@ -209,7 +210,9 @@ pub fn unir(
 // ---------------------------------------------------------------------------------------
 
 struct ChaveDeReta {
+    /// Ângulo da direção em `[0, π)` (a reta não tem sentido).
     angulo: f64,
+    /// Distância com sinal da reta à origem, em unidades do desenho (mm).
     deslocamento: f64,
 }
 
@@ -221,50 +224,82 @@ fn chave_da_reta(c: &Caminho) -> Option<ChaveDeReta> {
         return None;
     }
     let (mut ux, mut uy) = (dx / l, dy / l);
-    if ux < 0.0 || (ux == 0.0 && uy < 0.0) {
+    // O semiplano de cima (a reta não tem sentido): ângulo em `[0, π)`.
+    if uy < 0.0 || (uy == 0.0 && ux < 0.0) {
         ux = -ux;
         uy = -uy;
     }
+    let mut angulo = uy.atan2(ux);
+    if !(0.0..PI).contains(&angulo) {
+        angulo = 0.0;
+    }
     Some(ChaveDeReta {
-        angulo: uy.atan2(ux),
+        angulo,
         deslocamento: t.a.y * ux - t.a.x * uy,
     })
 }
 
+/// A tolerância de colinearidade do lote, em mm: **uma só** para todas as linhas (a mesma de
+/// [`tolerancia`] no ponto de maior magnitude do lote, no mínimo `1e-9`). Ela não pode variar de
+/// linha para linha: a reta é a mesma, esteja onde estiver.
+fn tolerancia_do_lote(linhas: &[(Id<Entidade2D>, Caminho)]) -> f64 {
+    let maior = linhas
+        .iter()
+        .flat_map(|(_, c)| c.trechos.first())
+        .flat_map(|t| [t.a, t.b])
+        .filter(|q| finito(*q))
+        .map(|q| q.x.abs().max(q.y.abs()))
+        .fold(1.0_f64, f64::max);
+    (1e-9 * maior).max(1e-9)
+}
+
 /// Os grupos (índices em `linhas`) de linhas na mesma reta; a linha sozinha forma um grupo.
+///
+/// Uma grade de dois eixos (ângulo em `[0, π)` e distância à origem, as duas em células
+/// **iguais para o lote todo**); a busca olha as células vizinhas, e a do ângulo dá a volta em
+/// `π` (uma vertical com ruído de um lado ou de outro do corte é a mesma reta). A grade só
+/// sugere candidatas: a confirmação é [`colinear`], com a tolerância real do lote em mm.
 fn agrupar_colineares(linhas: &[(Id<Entidade2D>, Caminho)]) -> Vec<Vec<usize>> {
+    /// Largura da célula do ângulo (rad); a grade dá a volta em `π`.
     const CELULA_ANGULO: f64 = 1e-7;
+    let tol = tolerancia_do_lote(linhas);
+    // A reta pode estar deslocada até `tol` no ponto de referência e ainda mais, pelo ângulo,
+    // longe dele: as células de distância têm 4 tolerâncias e a busca olha uma vizinha de cada
+    // lado.
+    let celula_d = tol * 4.0;
+    let voltas = (PI / CELULA_ANGULO).ceil() as i64;
     let mut cabecas: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let mut grupo_de: Vec<usize> = Vec::with_capacity(linhas.len());
     let mut grupos: Vec<Vec<usize>> = Vec::new();
-    let mut chaves: Vec<Option<ChaveDeReta>> = Vec::with_capacity(linhas.len());
-    for (_, c) in linhas {
-        chaves.push(chave_da_reta(c));
-    }
+    let chaves: Vec<Option<ChaveDeReta>> = linhas.iter().map(|(_, c)| chave_da_reta(c)).collect();
     for (k, ch) in chaves.iter().enumerate() {
         let Some(ch) = ch else {
             grupo_de.push(usize::MAX);
             continue;
         };
         let t = linhas[k].1.trechos[0];
-        let tol = tolerancia(t.a).max(1e-9);
-        let celula_d = (tol * 4.0).max(1e-9);
-        let qa = (ch.angulo / CELULA_ANGULO).floor() as i64;
+        let qa = ((ch.angulo / CELULA_ANGULO).floor() as i64).rem_euclid(voltas);
         let qd = (ch.deslocamento / celula_d).floor() as i64;
         let mut achou: Option<usize> = None;
         'busca: for da in -1..=1 {
-            for dd in -1..=1 {
-                let Some(v) = cabecas.get(&(qa.saturating_add(da), qd.saturating_add(dd))) else {
+            // Do outro lado do corte em `π` a direção da reta se inverte e a distância com sinal
+            // à origem troca de sinal: a vizinha é a espelhada.
+            let (ini, fim) = if (0..voltas).contains(&(qa + da)) {
+                (qd.saturating_sub(1), qd.saturating_add(1))
+            } else {
+                (
+                    qd.saturating_neg().saturating_sub(2),
+                    qd.saturating_neg().saturating_add(1),
+                )
+            };
+            for dd in ini..=fim {
+                let celula = ((qa + da).rem_euclid(voltas), dd);
+                let Some(v) = cabecas.get(&celula) else {
                     continue;
                 };
                 for &h in v {
-                    let (Some(ch_h), t_h) = (&chaves[h], linhas[h].1.trechos[0]) else {
-                        continue;
-                    };
-                    // Mesma reta: o ângulo difere pouco e os dois extremos ficam a menos de
-                    // `tol` da reta da cabeça.
-                    let _ = ch_h;
-                    if colinear(&t_h, &t, tol) {
+                    // Mesma reta: os dois extremos ficam a menos de `tol` da reta da cabeça.
+                    if colinear(&linhas[h].1.trechos[0], &t, tol) {
                         achou = Some(grupo_de[h]);
                         break 'busca;
                     }

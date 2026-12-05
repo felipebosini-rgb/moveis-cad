@@ -199,3 +199,154 @@ fn unir_desfaz_em_um_passo_e_hostil() {
     let ar = faz_arco(&mut h, 0.0, 0.0, 1e300, 0.0, 360.0);
     let _ = unir(&mut h, &[z, n, g1, g2, ar], &ctx);
 }
+
+// ---------------------------------------------------------------------------------------
+// Revisão do PR 38, B1: a reta de linhas colineares não pode depender de onde o desenho está.
+// ---------------------------------------------------------------------------------------
+
+/// E4 (se tocam) e E5 (com folga) numa reta horizontal em `y`, com a origem em `x0`.
+fn une_horizontal(
+    x0: f64,
+    y: f64,
+    tocam: bool,
+) -> (
+    Documento2D,
+    cad2d::documento::Id<cad2d::documento::Entidade2D>,
+    bool,
+) {
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, x0, y, x0 + 50.0, y);
+    let seg_ini = if tocam { 50.0 } else { 60.0 };
+    let b = faz_linha(&mut d, x0 + seg_ini, y, x0 + 100.0, y);
+    let ctx = ctx();
+    let r = unir(&mut d, &[a, b], &ctx);
+    (d, a, r.mudou)
+}
+
+#[test]
+fn b1_e4_e_e5_em_qualquer_y_e_escala_viram_uma_linha() {
+    for &(x0, y) in &[
+        (0.0, 3.0),
+        (0.0, -3.0),
+        (0.0, 1200.0),
+        (1.0e5, 3.0),
+        (1.0e5, 1.0e5),
+        (-7.5e4, 4.2e4),
+        (0.3, 0.7),
+        (0.0, 1e-3),
+    ] {
+        for tocam in [true, false] {
+            let (d, a, mudou) = une_horizontal(x0, y, tocam);
+            assert!(mudou, "x0={x0} y={y} tocam={tocam}");
+            assert_eq!(d.modelo.len(), 1, "x0={x0} y={y} tocam={tocam}");
+            let (p0, p1) = pontas(&d, a);
+            assert!(
+                matches!(d.modelo[0].forma, Forma2D::Linha(_)),
+                "tem de continuar LINE: {:?}",
+                d.modelo[0].forma
+            );
+            assert!(
+                (p0.0 - x0).abs() < 1e-6 && (p1.0 - (x0 + 100.0)).abs() < 1e-6,
+                "{p0:?} {p1:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn b1_colineares_inclinadas_longe_da_origem_unem() {
+    // Reta a 30 graus passando por (1000, 2000), com pedaços de magnitudes bem diferentes.
+    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let ponto = |t: f64| (1000.0 + t * c, 2000.0 + t * s);
+    let mut d = Documento2D::novo();
+    let (a0, a1) = (ponto(-3000.0), ponto(-2000.0));
+    let (b0, b1) = (ponto(0.0), ponto(10.0));
+    let (c0, c1) = (ponto(5000.0), ponto(4000.0)); // desenhada ao contrário
+    let a = faz_linha(&mut d, a0.0, a0.1, a1.0, a1.1);
+    let b = faz_linha(&mut d, b0.0, b0.1, b1.0, b1.1);
+    let cc = faz_linha(&mut d, c0.0, c0.1, c1.0, c1.1);
+    let ctx = ctx();
+    let r = unir(&mut d, &[a, b, cc], &ctx);
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(d.modelo.len(), 1);
+    let (p0, p1) = pontas(&d, a);
+    let esperado0 = ponto(-3000.0);
+    let esperado1 = ponto(5000.0);
+    assert!(
+        (p0.0 - esperado0.0).abs() < 1e-6 && (p0.1 - esperado0.1).abs() < 1e-6,
+        "{p0:?}"
+    );
+    assert!(
+        (p1.0 - esperado1.0).abs() < 1e-6 && (p1.1 - esperado1.1).abs() < 1e-6,
+        "{p1:?}"
+    );
+}
+
+#[test]
+fn b1_vertical_com_ruido_une_com_vertical_exata_nos_dois_sentidos() {
+    // Vertical "quase" exata (dx = +-1e-13): o ângulo cai dos dois lados do corte em +-90 graus.
+    for ruido in [1e-13, -1e-13] {
+        for (x, escala) in [(0.0, 1.0), (500.0, 1.0), (0.0, 1.0e4)] {
+            let mut d = Documento2D::novo();
+            let a = faz_linha(&mut d, x, 100.0 * escala, x + ruido, 60.0 * escala);
+            let b = faz_linha(&mut d, x, 0.0, x, 50.0 * escala);
+            let ctx = ctx();
+            let r = unir(&mut d, &[a, b], &ctx);
+            assert!(r.mudou, "ruido={ruido} x={x}: {}", r.mensagem());
+            assert_eq!(d.modelo.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn b1_horizontal_com_ruido_une_com_horizontal_exata_nos_dois_sentidos() {
+    // O mesmo corte em 0 graus (a direção é normalizada para o semiplano).
+    for ruido in [1e-13, -1e-13] {
+        let mut d = Documento2D::novo();
+        let a = faz_linha(&mut d, 0.0, 5.0, 40.0, 5.0 + ruido);
+        let b = faz_linha(&mut d, 60.0, 5.0, 100.0, 5.0);
+        let ctx = ctx();
+        let r = unir(&mut d, &[a, b], &ctx);
+        assert!(r.mudou, "ruido={ruido}: {}", r.mensagem());
+        assert_eq!(d.modelo.len(), 1);
+    }
+}
+
+#[test]
+fn b1_paralelas_proximas_nao_sao_colineares() {
+    // Duas horizontais a 0,01 mm uma da outra não são a mesma reta: não unem.
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, 0.0, 3.0, 50.0, 3.0);
+    let b = faz_linha(&mut d, 60.0, 3.01, 100.0, 3.01);
+    let original = d.clone();
+    let ctx = ctx();
+    let r = unir(&mut d, &[a, b], &ctx);
+    assert!(!r.mudou && d == original, "{}", r.mensagem());
+}
+
+#[test]
+fn b1_muitas_retas_em_alturas_diferentes_unem_cada_uma_no_seu_y() {
+    // 40 retas horizontais (y = 0, 7, 14, ...), cada uma com dois pedaços de pontas em
+    // magnitudes diferentes. Cada reta vira uma linha só.
+    let mut d = Documento2D::novo();
+    let mut ids = Vec::new();
+    for k in 0..40 {
+        let y = k as f64 * 7.0 + 0.5;
+        ids.push(faz_linha(&mut d, 0.0, y, 30.0, y));
+        ids.push(faz_linha(&mut d, 5000.0, y, 40.0, y));
+    }
+    let ctx = ctx();
+    let r = unir(&mut d, &ids, &ctx);
+    assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(d.modelo.len(), 40, "uma linha por reta");
+    for e in &d.modelo {
+        let Forma2D::Linha(l) = &e.forma else {
+            panic!("{:?}", e.forma)
+        };
+        assert!(
+            (l.inicio.x - 0.0).abs() < 1e-6 && (l.fim.x - 5000.0).abs() < 1e-6,
+            "{l:?}"
+        );
+        assert_eq!(l.inicio.y, l.fim.y);
+    }
+}

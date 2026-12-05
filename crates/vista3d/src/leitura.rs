@@ -57,6 +57,9 @@ pub(crate) fn ler_regiao(
     // (leitura) durante toda a espera, e o `present` da superfície do Slint, que o pede para
     // escrita, ficaria parado até a GPU terminar (segundos num 4K numa integrada): a janela
     // congelaria. Com `poll(Poll)` o trava é solto entre as consultas. O resultado é o mesmo.
+    // Atenção (wasm): `std::thread::sleep` entra em pânico no wasm32-unknown-unknown. Hoje nenhum
+    // caminho do navegador chama `ler_regiao`; se um dia chamar, esta espera precisa de outra
+    // forma (a leitura assíncrona do navegador).
     let mut voltas = 0u32;
     loop {
         let _ = device.poll(wgpu::PollType::Poll);

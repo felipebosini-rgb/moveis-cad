@@ -20,12 +20,13 @@
 //!
 //! CPU, por pixel da imagem inteira:
 //! - a cor: 3 B/px;
-//! - os passes: albedo 3 + profundidade 2 + normais 3 + ids 4 + materiais 2 + máscara 1 + grupos 1
-//!   + contornos 1 = 17 B/px;
+//! - os passes: albedo 3 + profundidade 2 + normais 3 + ids 4 + materiais 2 + máscara 1 + grupos 2
+//!   (`Vec<u16>`) + contornos 1 = 18 B/px;
 //! - a leitura de um bloco: a cor em RGBA (4 B/px do conteúdo do maior bloco) e, nos passes, uma
 //!   faixa de 256 linhas de 4 alvos RGBA (16 B/px da faixa), uma coisa de cada vez;
-//! - os PNG já codificados: no pior caso (incompressível) o tamanho cru de cada arquivo, 3 + 2 + 3
-//!   + 3 + 1 + 1 + 1 = 14 B/px com passes e 3 sem (na prática é uma fração disso).
+//! - os PNG já codificados: no pior caso (incompressível) o tamanho cru de cada arquivo, ou seja
+//!   3 + 2 + 3 + 3 + 1 + 2 + 1 = 15 B/px com passes (os grupos em PNG de 16 bits, o pior caso) e
+//!   3 sem (na prática é uma fração disso).
 
 use super::ErroExportacao;
 use super::blocos::{margem_necessaria, planejar_blocos, validar_tamanho};
@@ -40,9 +41,9 @@ pub const BYTES_POR_PIXEL_DA_LEITURA: u64 = 4;
 /// Bytes por pixel da imagem final no processo (RGB de 8 bits).
 pub const BYTES_POR_PIXEL_DA_COR: u64 = 3;
 /// Bytes por pixel dos passes no processo (ver o cabeçalho).
-pub const BYTES_POR_PIXEL_DOS_PASSES_NA_CPU: u64 = 3 + 2 + 3 + 4 + 2 + 1 + 1 + 1;
+pub const BYTES_POR_PIXEL_DOS_PASSES_NA_CPU: u64 = 3 + 2 + 3 + 4 + 2 + 1 + 2 + 1;
 /// Bytes por pixel dos PNG no pior caso, com e sem os passes.
-pub const BYTES_POR_PIXEL_DOS_PNG_COM_PASSES: u64 = 3 + 2 + 3 + 3 + 1 + 1 + 1;
+pub const BYTES_POR_PIXEL_DOS_PNG_COM_PASSES: u64 = 3 + 2 + 3 + 3 + 1 + 2 + 1;
 pub const BYTES_POR_PIXEL_DOS_PNG_SO_COR: u64 = 3;
 
 /// Memória de uma exportação, em bytes.
@@ -216,7 +217,7 @@ mod testes {
         assert_eq!(sem.gpu_passes, 0);
         assert_eq!(sem.cpu_passes, 0);
         assert_eq!(com.gpu_passes, 1920 * 1080 * 20);
-        assert_eq!(com.cpu_passes, 1920 * 1080 * 17);
+        assert_eq!(com.cpu_passes, 1920 * 1080 * 18);
         assert_eq!(sem.cpu_cor, 1920 * 1080 * 3);
         // Um bloco só com passes: o pico da GPU é o da fase da cor ou o da fase dos passes.
         let fase_da_cor = com.gpu_realista.total() + com.gpu_renderizador + com.gpu_leitura;

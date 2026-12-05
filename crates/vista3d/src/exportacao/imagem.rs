@@ -230,7 +230,7 @@ impl Renderizador {
         self.soltar_alvos_dos_passes();
         match erro_de_gpu {
             Some((true, texto)) => Err(ErroExportacao::MemoriaInsuficiente(texto)),
-            Some((false, texto)) => Err(ErroExportacao::Gpu(texto)),
+            Some((false, texto)) => Err(ErroExportacao::ErroDaPlaca(texto)),
             None => resultado,
         }
     }

@@ -1421,8 +1421,10 @@ fn exportar_imagem_devolve_erro_e_nao_panico_quando_o_wgpu_recusa_um_buffer() {
         r.exportar_imagem(&camera, &grande, None)
     }));
     match resultado {
-        Ok(Err(ErroExportacao::Gpu(texto) | ErroExportacao::MemoriaInsuficiente(texto))) => {
-            assert!(!texto.is_empty());
+        Ok(Err(erro @ ErroExportacao::ErroDaPlaca(_))) => {
+            let texto = erro.to_string();
+            assert!(texto.starts_with("Erro da placa de vídeo"), "{texto}");
+            assert!(!texto.contains("ler a imagem"), "{texto}");
         }
         Ok(outro) => panic!(
             "esperava um erro da GPU, veio {:?}",

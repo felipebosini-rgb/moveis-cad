@@ -41,6 +41,9 @@ pub enum ErroExportacao {
     Png(String),
     /// A leitura da GPU não terminou (o dispositivo foi perdido, por exemplo).
     Gpu(String),
+    /// O wgpu recusou uma operação (erro de validação, como um buffer maior que o limite do
+    /// dispositivo), capturado pelo escopo de erro da exportação (o texto vem do wgpu).
+    ErroDaPlaca(String),
     /// A placa de vídeo ficou sem memória ao criar os alvos da imagem (o texto vem do wgpu).
     MemoriaInsuficiente(String),
     /// O chamador mandou parar (o `progresso` devolveu `false`).
@@ -57,6 +60,7 @@ impl std::fmt::Display for ErroExportacao {
             ),
             ErroExportacao::Png(m) => write!(f, "Não foi possível gerar o PNG: {m}"),
             ErroExportacao::Gpu(m) => write!(f, "Falha ao ler a imagem da placa de vídeo: {m}"),
+            ErroExportacao::ErroDaPlaca(m) => write!(f, "Erro da placa de vídeo: {m}"),
             ErroExportacao::MemoriaInsuficiente(m) => write!(
                 f,
                 "Memória da placa de vídeo insuficiente para exportar a imagem neste tamanho (tente um tamanho menor): {m}"

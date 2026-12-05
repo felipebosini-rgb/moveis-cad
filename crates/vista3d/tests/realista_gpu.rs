@@ -2106,6 +2106,77 @@ fn a_fita_de_led_nao_faz_bolinhas_na_parede_brilhante() {
     );
 }
 
+/// Média da luminância da parede sob a fita (a região visível entre x = -600 e 600, z = 600 a
+/// 1400) para uma parede de aparência dada, iluminada por `luzes`.
+fn media_da_parede_sob_a_fita(
+    device: &wgpu_::Device,
+    queue: &wgpu_::Queue,
+    aparencia: Aparencia,
+    luzes: Vec<Luz>,
+) -> f32 {
+    let mut c = CenaVista::vazia();
+    let ap = c.adicionar_aparencia(aparencia);
+    caixa_lisa(&mut c, [-3000.0, 0.0, 0.0], [3000.0, 60.0, 2400.0], ap);
+    let (_, camera, _) = parede_com_fita();
+    let (l, a) = (480, 270);
+    let mut r = Renderizador::novo(device, queue);
+    r.definir_cena(Arc::new(c), camera.alvo);
+    let mut o = opcoes_so_luzes(luzes);
+    o.exposicao_ev = 4.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    let (xa, ya) = pixel_de(&camera, [-600.0, 0.0, 1400.0], l, a);
+    let (xb, yb) = pixel_de(&camera, [600.0, 0.0, 600.0], l, a);
+    let mut soma = 0.0;
+    let mut n = 0.0;
+    for y in ya..yb {
+        for x in xa..xb {
+            soma += luminancia(&img, x, y);
+            n += 1.0;
+        }
+    }
+    soma / n
+}
+
+/// A fita analítica e N luzes pontuais ao longo dela, com o mesmo pico de intensidade total (o
+/// fluxo por metro vezes o comprimento), têm de dar o mesmo brilho médio numa parede de metal: o
+/// termo especular da fita não pode sumir (erro de unidade de ~1000x já houve). A razão fica um
+/// pouco abaixo de 1 porque os pontos são isotrópicos e a fita é Lambert.
+#[test]
+fn a_fita_de_led_acende_o_reflexo_especular_na_parede_de_metal() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (_cena, _camera, fita) = parede_com_fita();
+    let lumens_por_m = 600.0_f64;
+    let (x0, x1) = (-1470.0_f64, 1470.0_f64);
+    let comprimento_m = (x1 - x0) / 1000.0;
+    let n = 60;
+    // Intensidade (cd) de cada ponto = J0 * L / n, com J0 = (lúmens por metro) / pi.
+    let cd = lumens_por_m / std::f64::consts::PI * comprimento_m / f64::from(n);
+    let pontos: Vec<Luz> = (0..n)
+        .map(|i| {
+            let x = x0 + (x1 - x0) * (f64::from(i) + 0.5) / f64::from(n);
+            Luz::pontual(
+                [x, -330.0, 1450.0],
+                cd * 4.0 * std::f64::consts::PI,
+                3000.0,
+            )
+        })
+        .collect();
+    for rugosidade in [0.25_f32, 0.5] {
+        let metal = Aparencia::opaca("parede de metal", [230, 230, 230], rugosidade, 1.0);
+        let da_fita = media_da_parede_sob_a_fita(&device, &queue, metal.clone(), vec![fita.clone()]);
+        let dos_pontos = media_da_parede_sob_a_fita(&device, &queue, metal, pontos.clone());
+        assert!(
+            dos_pontos > 0.2,
+            "rugosidade {rugosidade}: os pontos deviam iluminar a parede: {dos_pontos}"
+        );
+        let razao = da_fita / dos_pontos;
+        assert!(
+            (0.5..1.2).contains(&razao),
+            "rugosidade {rugosidade}: fita {da_fita}, pontos {dos_pontos}, razão {razao} (esperada entre 0,5 e 1,2)"
+        );
+    }
+}
+
 #[test]
 fn o_viés_da_sombra_do_spot_em_luz_rasante_nao_encurta_a_sombra_do_puxador() {
     let (_guarda, device, queue) = precisa_de_gpu!();

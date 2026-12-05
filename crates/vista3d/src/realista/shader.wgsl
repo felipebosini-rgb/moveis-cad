@@ -482,7 +482,9 @@ fn luz_da_fita(t0: vec4<f32>, t1: vec4<f32>, t2: vec4<f32>, t3: vec4<f32>, pos: 
     let ee = vec2<f32>(-dot(e, wp), -dot(e, u));
     let nn = vec2<f32>(dot(n, wp), dot(n, u));
     let e_dif = linha_integral(aa, b, comp, ee, nn) * 1000.0 * janela;
-    let e_perp = linha_integral(aa, b, comp, ee, vec2<f32>(1.0, 0.0)) * 1000.0 * janela;
+    // Para o especular a normal e a que aponta do ponto para a reta (perpendicular a ela): n . d = b,
+    // um COMPRIMENTO em mm (e nao 1, que dividiria o termo por ~r em mm).
+    let e_perp = linha_integral(aa, b, comp, ee, vec2<f32>(b, 0.0)) * 1000.0 * janela;
     var total = difusa / PI * t1.rgb * e_dif;
     // Especular: ponto representativo (Karis) no segmento.
     let r = reflect(-v, n);

@@ -48,6 +48,10 @@ struct GR {
     luz_sombra: array<mat4x4<f32>, 4>,
     // x: regioes na horizontal; y: quantidade de luzes; z: lado da regiao (px); w: lado do mapa de sombra dos spots.
     p6: vec4<f32>,
+    // Plano (normal, d) de cada espelho planar do quadro (mundo relativo).
+    espelho_plano: array<vec4<f32>, 2>,
+    // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo).
+    p7: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GR;
@@ -77,6 +81,8 @@ struct GR {
 @group(1) @binding(16) var luz_grade: texture_2d<u32>;
 @group(1) @binding(17) var luz_lista: texture_2d<u32>;
 @group(1) @binding(18) var luz_sombras: texture_depth_2d_array;
+// O reflexo dos espelhos planares: a cena vista pela camera refletida, uma camada por espelho.
+@group(1) @binding(19) var reflexo_espelho: texture_2d_array<f32>;
 
 // ---- Vértices da malha ----
 
@@ -484,10 +490,35 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
         n = perturba_normal(n, dp1, dp2, mat.duv1, mat.duv2, mat.normal_tex);
     }
     let n_v = max(dot(n, v), 1e-4);
-    let rug = clamp(mat.rugosidade, 0.045, 1.0);
+
+    // Espelho plano: o pixel que cai num dos planos do quadro mostra o reflexo desenhado a parte.
+    var camada_espelho = -1;
+    if (mat.reflexo > 0.5) {
+        let ns = normalize(s.normal);
+        let n_espelhos = i32(g.p7.x + 0.5);
+        for (var i = 0; i < 2; i = i + 1) {
+            let plano = g.espelho_plano[i];
+            if (i < n_espelhos && abs(dot(plano.xyz, s.rel) + plano.w) < 1.5 && abs(dot(ns, plano.xyz)) > 0.99) {
+                camada_espelho = i;
+            }
+        }
+    }
+    if (camada_espelho >= 0) {
+        let refletido = textureLoad(reflexo_espelho, vec2<i32>(s.posicao.xy), camada_espelho, 0).rgb;
+        return vec4<f32>(min(refletido * clamp(mat.base, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1000.0)), 1.0);
+    }
+    // Espelho sem reflexo planar (fora do quadro, acima do limite ou na passada do reflexo):
+    // metal liso, que reflete o ambiente (IBL).
+    var metalico = mat.metalico;
+    var rugosidade = mat.rugosidade;
+    if (mat.reflexo > 0.5) {
+        metalico = 1.0;
+        rugosidade = min(rugosidade, 0.08);
+    }
+    let rug = clamp(rugosidade, 0.045, 1.0);
     let alfa = rug * rug;
-    let f0 = mix(vec3<f32>(0.04), mat.base, mat.metalico);
-    let difusa = mat.base * (1.0 - mat.metalico);
+    let f0 = mix(vec3<f32>(0.04), mat.base, metalico);
+    let difusa = mat.base * (1.0 - metalico);
 
     var luz = vec3<f32>(0.0);
 

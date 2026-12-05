@@ -109,6 +109,9 @@ pub struct MemoriaRealista {
     pub uniformes: u64,
     /// Luzes: tabela, grade de regiões, lista e mapas de sombra dos spots.
     pub luzes: u64,
+    /// Espelhos planares: o reflexo (2 camadas HDR) e a profundidade da passada, só com espelho
+    /// visível, mais a camada vazia de 1 texel.
+    pub espelhos: u64,
 }
 
 impl MemoriaRealista {
@@ -122,6 +125,7 @@ impl MemoriaRealista {
             + self.texturas
             + self.uniformes
             + self.luzes
+            + self.espelhos
     }
 
     pub fn total_mib(&self) -> f64 {
@@ -137,7 +141,12 @@ pub fn bytes_dos_alvos(largura: u32, altura: u32) -> u64 {
 
 /// Bytes dos uniformes (o struct de globais e 8 matrizes alinhadas em 256: 4 cascatas do sol e 4
 /// spots com sombra).
-pub const BYTES_UNIFORMES: u64 = 1072 + 8 * 256;
+pub const BYTES_UNIFORMES: u64 = 3 * 1120 + 8 * 256;
+/// Camadas do reflexo dos espelhos planares: sempre 2 (uma textura em array precisa de ao menos 2
+/// camadas no GL; ver [`CAMADAS_MINIMAS_DE_SOMBRA`]) e é o máximo de espelhos por quadro.
+pub const CAMADAS_DE_ESPELHO: u32 = 2;
+/// Bytes da camada vazia (2 camadas de 1 x 1 `Rgba16Float`), criada uma vez.
+pub const BYTES_ESPELHO_VAZIO: u64 = 2 * BYTES_RGBA16F;
 
 /// A memória de GPU que o modo Realista usa para um quadro `largura × altura`, com as `opcoes`,
 /// `triangulos` triângulos na cena e `aparencias` aparências. É função pura: serve para o
@@ -159,6 +168,9 @@ pub struct ConteudoDaCena {
     pub aparencias: usize,
     /// `(camadas de cor, camadas de normal)` das texturas (só as geradas têm normal).
     pub texturas: (u32, u32),
+    /// A cena tem espelhos planos: se a qualidade pede reflexo planar, os alvos do reflexo são
+    /// contados (como se um espelho estivesse visível).
+    pub com_espelho: bool,
     /// Triângulos de vidro: com vidro, o Realista guarda índices (4 bytes) de todos os triângulos.
     pub triangulos_de_vidro: usize,
 }
@@ -182,6 +194,7 @@ pub fn memoria_estimada_com_texturas(
             triangulos,
             aparencias,
             texturas,
+            com_espelho: false,
             triangulos_de_vidro: 0,
         },
     )
@@ -198,6 +211,7 @@ pub fn memoria_estimada_completa(
         triangulos,
         aparencias,
         texturas,
+        com_espelho,
         triangulos_de_vidro,
     } = *cena;
     let q = opcoes.qualidade.validada(2048);
@@ -241,6 +255,13 @@ pub fn memoria_estimada_completa(
             super::texturas::bytes_dos_arrays(lado, texturas.0, texturas.1)
         },
         uniformes: BYTES_UNIFORMES,
+        espelhos: BYTES_ESPELHO_VAZIO
+            + if com_espelho && q.espelhos_planares > 0 {
+                bytes_de_textura(largura, altura, CAMADAS_DE_ESPELHO, 1, BYTES_RGBA16F)
+                    + bytes_de_textura(largura, altura, 1, 1, BYTES_PROFUNDIDADE)
+            } else {
+                0
+            },
         luzes: {
             let prep = super::luzes::preparar(&opcoes.luzes);
             let spots = prep.sombras(&q, [0.0; 3]).len() as u32;
@@ -307,7 +328,10 @@ mod testes {
                 + m.texturas
                 + m.uniformes
                 + m.luzes
+                + m.espelhos
         );
+        // Sem espelho só há a camada vazia.
+        assert_eq!(m.espelhos, BYTES_ESPELHO_VAZIO);
         // Sem luzes só há as texturas vazias de 1 texel.
         assert_eq!(m.luzes, super::super::luzes_gpu::BYTES_LUZES_VAZIAS);
     }

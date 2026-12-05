@@ -47,10 +47,15 @@ pub struct QualidadeRealista {
     pub sombras_spot: u32,
     /// Lado do mapa de sombra de cada spot, em texels (256 a 2048).
     pub tamanho_sombra_spot: u32,
+    /// Espelhos planos com reflexo de verdade (a cena desenhada de novo, vista pelo espelho): os
+    /// maiores visíveis; 0 desliga (os espelhos refletem só o céu).
+    pub espelhos_planares: u32,
 }
 
 /// Máximo de spots com sombra.
 pub const SOMBRAS_SPOT_MAXIMAS: u32 = 4;
+/// Máximo de espelhos planos por quadro.
+pub const ESPELHOS_MAXIMOS: u32 = 2;
 
 impl QualidadeRealista {
     /// **Navegação**: o que cabe em quadros interativos numa Intel UHD 620. Sombras de 1024 em 3
@@ -70,6 +75,7 @@ impl QualidadeRealista {
             orcamento_texturas_mib: 128,
             sombras_spot: 2,
             tamanho_sombra_spot: 512,
+            espelhos_planares: 1,
         }
     }
 
@@ -91,6 +97,7 @@ impl QualidadeRealista {
             orcamento_texturas_mib: 384,
             sombras_spot: 4,
             tamanho_sombra_spot: 1024,
+            espelhos_planares: 2,
         }
     }
 
@@ -118,6 +125,7 @@ impl QualidadeRealista {
                 256,
                 2048.min(limite_textura.max(256)),
             ),
+            espelhos_planares: self.espelhos_planares.min(ESPELHOS_MAXIMOS),
         }
     }
 }
@@ -240,8 +248,10 @@ mod testes {
             orcamento_texturas_mib: 0,
             sombras_spot: 99,
             tamanho_sombra_spot: 5,
+            espelhos_planares: 9,
         }
         .validada(2048);
+        assert_eq!(q.espelhos_planares, ESPELHOS_MAXIMOS);
         assert_eq!((q.lado_textura, q.orcamento_texturas_mib), (2048, 8));
         assert_eq!(
             (q.sombras_spot, q.tamanho_sombra_spot),

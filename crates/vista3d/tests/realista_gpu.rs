@@ -431,7 +431,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             .map(|a| a.size)
             .sum()
     };
-    let grupos: [&[&str]; 9] = [
+    let grupos: [&[&str]; 10] = [
         &[
             "realista hdr",
             "realista profundidade",
@@ -444,7 +444,11 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         &["realista tabela brdf"],
         &["realista materiais", "realista materiais vazios"],
         &["realista dados por vertice"],
-        &["realista globais", "realista cascatas"],
+        &[
+            "realista globais",
+            "realista globais espelho",
+            "realista cascatas",
+        ],
         &[
             "realista texturas cor",
             "realista texturas normal",
@@ -460,6 +464,11 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             "realista luzes vazia grade",
             "realista luzes vazia lista",
             "realista luzes vazia sombra",
+        ],
+        &[
+            "realista espelhos cor",
+            "realista espelhos profundidade",
+            "realista espelho vazio",
         ],
     ];
     for a in &relatorio.allocations {
@@ -481,6 +490,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         uniformes: soma(grupos[6]),
         texturas: soma(grupos[7]),
         luzes: soma(grupos[8]),
+        espelhos: soma(grupos[9]),
     })
 }
 
@@ -563,6 +573,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
                 confere_grupo("texturas", estimada.texturas, d.texturas);
                 confere_grupo("uniformes", estimada.uniformes, d.uniformes);
                 confere_grupo("luzes", estimada.luzes, d.luzes);
+                confere_grupo("espelhos", estimada.espelhos, d.espelhos);
             }
             None => eprintln!(
                 "AVISO: o backend não informa as alocações; só a soma interna foi conferida"
@@ -1609,6 +1620,7 @@ fn o_vidro_deixa_ver_o_que_esta_atras_e_sem_transparencia_vira_parede() {
                 triangulos,
                 aparencias: 2,
                 texturas: (1, 1),
+                com_espelho: false,
                 triangulos_de_vidro: 12,
             },
         )
@@ -1624,5 +1636,183 @@ fn o_vidro_deixa_ver_o_que_esta_atras_e_sem_transparencia_vira_parede() {
     assert!(
         b_op > b_dir * 1.2,
         "a chapa branca é mais clara: {b_op} contra {b_dir}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Espelho plano
+// ---------------------------------------------------------------------------------------------
+
+/// Espelho de 1 m x 1 m na parede do fundo (face para -Y, em y = 1000) e, ATRÁS da câmera, uma
+/// caixa vermelha em +X e uma verde em -X: elas só aparecem no espelho.
+fn cena_do_espelho(com_espelho: bool) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut e = Aparencia::opaca("espelho", [235, 235, 235], 0.02, 0.0);
+    e.reflexo = if com_espelho { 1.0 } else { 0.0 };
+    let espelho_id = c.adicionar_aparencia(e);
+    let parede_id = c.adicionar_aparencia(Aparencia::opaca("parede", [120, 120, 120], 0.9, 0.0));
+    let vermelho = c.adicionar_aparencia(Aparencia::opaca("vermelho", [220, 20, 20], 0.8, 0.0));
+    let verde = c.adicionar_aparencia(Aparencia::opaca("verde", [20, 200, 20], 0.8, 0.0));
+    let caixas = [
+        (
+            "espelho",
+            Transformacao::translacao(-500.0, 1000.0, 200.0),
+            [1000.0, 6.0, 1000.0],
+            espelho_id,
+        ),
+        (
+            "parede",
+            Transformacao::translacao(-3000.0, 1006.0, 0.0),
+            [6000.0, 60.0, 2500.0],
+            parede_id,
+        ),
+        (
+            "chao",
+            Transformacao::translacao(-3000.0, -4000.0, -20.0),
+            [6000.0, 5100.0, 20.0],
+            parede_id,
+        ),
+        (
+            "vermelha",
+            Transformacao::translacao(250.0, -3100.0, 0.0),
+            [300.0, 300.0, 1500.0],
+            vermelho,
+        ),
+        (
+            "verde",
+            Transformacao::translacao(-550.0, -3100.0, 0.0),
+            [300.0, 300.0, 1500.0],
+            verde,
+        ),
+    ];
+    for (nome, t, d, id) in caixas {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            MalhaMundo::caixa_orientada(&t, d[0], d[1], d[2], [128, 128, 128, 255])
+                .com_aparencia(id),
+        );
+    }
+    Arc::new(c)
+}
+
+fn camera_do_espelho() -> CameraVista {
+    CameraVista {
+        olho: [0.0, -2500.0, 700.0],
+        alvo: [0.0, 1000.0, 700.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 30_000.0,
+    }
+}
+
+#[test]
+fn o_espelho_mostra_o_que_esta_atras_da_camera_do_lado_certo() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_do_espelho();
+    let (l, a) = (480, 270);
+    let desenhar = |planares: u32, com_espelho: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_do_espelho(com_espelho), camera.alvo);
+        let mut opcoes = opcoes_manual(200.0, 50.0);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.qualidade.espelhos_planares = planares;
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        (
+            img,
+            r.memoria_realista().expect("o Realista foi usado"),
+            opcoes,
+        )
+    };
+    // No espelho, à direita do centro vê-se o vermelho (a caixa em +X) e à esquerda o verde.
+    let ponto = |x: f64| {
+        let (px, py) = pixel_de(&camera, [x, 1000.0, 700.0], l, a);
+        (px, py)
+    };
+    let cor = |img: &ImagemCor, x: f64| {
+        let (px, py) = ponto(x);
+        let mut soma = [0.0f32; 3];
+        for dy in 0..5 {
+            for dx in 0..5 {
+                let c = cor_em(img, px - 2 + dx, py - 2 + dy);
+                for k in 0..3 {
+                    soma[k] += c[k] / 25.0;
+                }
+            }
+        }
+        soma
+    };
+    let (com, memoria, opcoes) = desenhar(1, true);
+    let direita = cor(&com, 190.0);
+    let esquerda = cor(&com, -190.0);
+    assert!(
+        direita[0] > 1.5 * direita[1] && direita[0] > 0.12,
+        "à direita devia estar o vermelho: {direita:?}"
+    );
+    assert!(
+        esquerda[1] > 1.5 * esquerda[0] && esquerda[1] > 0.12,
+        "à esquerda devia estar o verde: {esquerda:?}"
+    );
+    // Os alvos do reflexo entraram na memória, e a estimativa bate com o que o Realista criou.
+    assert!(memoria.espelhos > 2 * u64::from(l) * u64::from(a) * 8);
+    assert_eq!(
+        memoria,
+        vista3d::realista::memoria_estimada_completa(
+            l,
+            a,
+            &opcoes,
+            &vista3d::realista::ConteudoDaCena {
+                triangulos: 60,
+                aparencias: 4,
+                texturas: (0, 0),
+                com_espelho: true,
+                triangulos_de_vidro: 0,
+            },
+        )
+    );
+    // Desligado (0 espelhos planares) ou sem o reflexo no material, o mesmo ponto é só ambiente.
+    let (sem_planar, memoria0, _) = desenhar(0, true);
+    let (sem_material, _, _) = desenhar(1, false);
+    for img in [&sem_planar, &sem_material] {
+        let d = cor(img, 190.0);
+        assert!(
+            !(d[0] > 1.5 * d[1] && d[0] > 0.12),
+            "sem o reflexo planar não há vermelho: {d:?}"
+        );
+    }
+    assert!(memoria0.espelhos < memoria.espelhos);
+    // Fora do espelho a imagem é a mesma (a parede cinza).
+    let (px, py) = pixel_de(&camera, [1500.0, 1000.0, 700.0], l, a);
+    let (c1, c2) = (cor_em(&com, px, py), cor_em(&sem_planar, px, py));
+    for k in 0..3 {
+        assert!((c1[k] - c2[k]).abs() < 0.02, "a parede muda: {c1:?} {c2:?}");
+    }
+}
+
+#[test]
+fn o_espelho_vale_na_imagem_acumulada_e_e_deterministico() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_do_espelho();
+    let (l, a) = (320, 180);
+    let desenhar = || {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_do_espelho(true), camera.alvo);
+        let mut opcoes = opcoes_manual(200.0, 50.0);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.qualidade.amostras_antisserrilhado = 3;
+        opcoes.qualidade.fxaa = false;
+        opcoes.qualidade.espelhos_planares = 2;
+        desenhar_realista(&mut r, &camera, &opcoes, l, a)
+    };
+    let (a1, a2) = (desenhar(), desenhar());
+    assert!(a1.dados == a2.dados, "mesmo quadro, mesmos bytes");
+    let (px, py) = pixel_de(&camera, [190.0, 1000.0, 700.0], l, a);
+    let c = cor_em(&a1, px, py);
+    assert!(
+        c[0] > 1.5 * c[1] && c[0] > 0.12,
+        "vermelho no espelho: {c:?}"
     );
 }

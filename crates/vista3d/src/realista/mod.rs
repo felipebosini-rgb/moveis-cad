@@ -18,6 +18,7 @@
 
 pub mod cascatas;
 pub mod ceu;
+pub mod espelhos;
 pub mod hdr;
 pub mod ibl;
 pub mod luzes;

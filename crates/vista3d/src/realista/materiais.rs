@@ -134,6 +134,36 @@ pub fn dados_por_vertice(cena: &CenaVista) -> Vec<DadosVertice> {
     v
 }
 
+/// Transparência a partir da qual um triângulo vai para o passe de vidro.
+pub const LIMIAR_VIDRO: f32 = 0.02;
+/// Reflexo a partir do qual uma superfície plana é espelho.
+pub const LIMIAR_ESPELHO: f32 = 0.5;
+
+/// Os índices (de vértice, na ordem de [`dados_por_vertice`]) dos triângulos opacos e dos de
+/// vidro (`transparencia` > [`LIMIAR_VIDRO`]). O vidro não entra nos passes de profundidade nem de
+/// sombra: não esconde o que está atrás e não projeta sombra (aproximação documentada).
+pub fn indices_opacos_e_vidro(cena: &CenaVista) -> (Vec<u32>, Vec<u32>) {
+    let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
+    let mut base = 0u32;
+    for o in &cena.objetos {
+        for i in 0..o.malha.triangulos.len() {
+            let id = o.malha.aparencia_do_triangulo(i) as usize;
+            let e_vidro = id > 0
+                && id <= cena.aparencias.len().min(CAPACIDADE)
+                && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO;
+            let destino = if e_vidro { &mut vidro } else { &mut opacos };
+            destino.extend_from_slice(&[base, base + 1, base + 2]);
+            base += 3;
+        }
+    }
+    (opacos, vidro)
+}
+
+/// Quantos triângulos da cena são de vidro.
+pub fn triangulos_de_vidro(cena: &CenaVista) -> usize {
+    indices_opacos_e_vidro(cena).1.len() / 3
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -230,5 +260,39 @@ mod testes {
         assert_eq!(srgb_para_linear(0), 0.0);
         assert!((srgb_para_linear(255) - 1.0).abs() < 1e-6);
         assert!((srgb_para_linear(128) - 0.2159).abs() < 0.001);
+    }
+
+    #[test]
+    fn o_vidro_vai_para_a_lista_dele_e_o_resto_fica_opaco() {
+        let mut c = CenaVista::vazia();
+        let mut vidro = Aparencia::opaca("vidro", [255; 3], 0.05, 0.0);
+        vidro.transparencia = 0.9;
+        let v = c.adicionar_aparencia(vidro);
+        let o = c.adicionar_aparencia(Aparencia::opaca("madeira", [150, 100, 50], 0.7, 0.0));
+        for (nome, id) in [("a", o), ("b", v), ("c", 0)] {
+            let m =
+                MalhaMundo::caixa_orientada(&Transformacao::identidade(), 1.0, 1.0, 1.0, [1; 4]);
+            let m = if id == 0 { m } else { m.com_aparencia(id) };
+            c.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                nome.into(),
+                m,
+            );
+        }
+        let (opacos, vidro) = indices_opacos_e_vidro(&c);
+        // Uma caixa tem 12 triângulos: 36 vértices.
+        assert_eq!(vidro.len(), 36);
+        assert_eq!(opacos.len(), 72);
+        assert_eq!(triangulos_de_vidro(&c), 12);
+        // O vidro é o segundo objeto: vértices 36..72; cada triângulo usa 3 vértices seguidos.
+        assert_eq!(vidro[0], 36);
+        assert_eq!(*vidro.last().expect("vidro"), 71);
+        assert_eq!(opacos[36], 72);
+        // Nenhum índice repetido nem perdido.
+        let mut todos: Vec<u32> = opacos.iter().chain(&vidro).copied().collect();
+        todos.sort_unstable();
+        assert_eq!(todos, (0..108).collect::<Vec<u32>>());
+        // Sem vidro, a lista dele é vazia.
+        assert_eq!(triangulos_de_vidro(&cena()), 0);
     }
 }

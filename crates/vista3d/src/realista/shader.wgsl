@@ -207,6 +207,9 @@ struct Material {
     // Derivadas do UV no espaço da textura (já girado e dividido pelo tamanho), para o referencial.
     duv1: vec2<f32>,
     duv2: vec2<f32>,
+    // 0 opaco .. 1 transparente (vidro); reflexo > 0,5 = espelho plano.
+    transparencia: f32,
+    reflexo: f32,
 };
 
 // Gradientes (em mm) do UV da superfície, calculados em fluxo uniforme (fora de qualquer `if`).
@@ -226,6 +229,8 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
     m.tem_normal = false;
     m.duv1 = gu.dx;
     m.duv2 = gu.dy;
+    m.transparencia = 0.0;
+    m.reflexo = 0.0;
     if (id == 0u) {
         m.base = srgb_para_linear(cor_vertice);
         m.rugosidade = 0.6;
@@ -243,6 +248,8 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
     m.base = t0.rgb;
     m.rugosidade = t1.x;
     m.metalico = t1.y;
+    m.reflexo = t1.z;
+    m.transparencia = t1.w;
     m.emissao = t2.rgb;
     if (t3.x > 0.5) {
         // Textura: o UV em mm gira (rotação extra do veio) e divide pelo tamanho físico.
@@ -519,6 +526,62 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Exposição aplicada aqui; o limite evita o infinito do f16.
     let saida = min(luz * g.p0.x, vec3<f32>(1000.0));
     return vec4<f32>(saida, 1.0);
+}
+
+// ---- Vidro (passe transparente, sem refracao) ----
+//
+// Duas subpassadas sobre o HDR ja sombreado: o filtro multiplica o fundo pela transmissao
+// (1 - Fresnel) * transparencia * cor, e a soma acrescenta o reflexo (Fresnel * ambiente + brilho
+// do sol e das luzes). Multiplicar e somar nao dependem da ordem entre as vidracas.
+
+struct DadosVidro {
+    reflexo: vec3<f32>,
+    transmissao: vec3<f32>,
+};
+
+fn avalia_vidro(s: SaidaMalha) -> DadosVidro {
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
+    var n = normalize(s.normal);
+    var v = g.para_olho.xyz;
+    if (g.olho.w > 0.5) {
+        v = normalize(g.olho.xyz - s.rel);
+    }
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let n_v = max(dot(n, v), 1e-4);
+    let rug = clamp(mat.rugosidade, 0.045, 1.0);
+    let alfa = rug * rug;
+    let f0 = vec3<f32>(0.04);
+    let brdf = textureSampleLevel(tabela_brdf, amostrador, vec2<f32>(n_v, rug), 0.0).rg;
+    let fresnel = f0.x * brdf.x + brdf.y;
+    // Reflexo do ambiente.
+    let r = reflect(-v, n);
+    let pref = textureSampleLevel(cubo, amostrador, r, rug * g.p0.w).rgb * ESCALA_AMBIENTE * g.p0.y;
+    var refl = pref * fresnel;
+    // Brilho do sol e das luzes (sem sombra: o vidro reflete para fora do que a sombra cobre).
+    if (g.sol_dir.w > 0.5) {
+        refl = refl + brdf_direta(g.sol_dir.xyz, v, n, n_v, alfa, f0, vec3<f32>(0.0), g.sol_cor.rgb);
+    }
+    refl = refl + luzes_diretas(s.posicao.xy, s.rel, n, n, v, n_v, alfa, f0, vec3<f32>(0.0));
+    var d: DadosVidro;
+    d.reflexo = min(refl * g.p0.x, vec3<f32>(1000.0));
+    d.transmissao = (1.0 - fresnel) * mat.transparencia * clamp(mat.base, vec3<f32>(0.0), vec3<f32>(1.0));
+    return d;
+}
+
+@fragment
+fn fs_vidro_filtro(s: SaidaMalha) -> @location(0) vec4<f32> {
+    return vec4<f32>(avalia_vidro(s).transmissao, 1.0);
+}
+
+@fragment
+fn fs_vidro_soma(s: SaidaMalha) -> @location(0) vec4<f32> {
+    return vec4<f32>(avalia_vidro(s).reflexo, 0.0);
 }
 
 // ---- Tela cheia ----

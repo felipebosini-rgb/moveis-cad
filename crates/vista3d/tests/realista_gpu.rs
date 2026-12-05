@@ -1511,3 +1511,118 @@ fn as_luzes_sao_deterministicas_e_mil_luzes_nao_quebram() {
     assert!(a.dados == b.dados, "mesmas luzes, mesmos bytes");
     assert!(lum_da_placa(&a, &camera, 0.0, 0.0) > 0.05);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Vidro
+// ---------------------------------------------------------------------------------------------
+
+/// A placa com madeira em preto e branco e, sobre a metade de +X dela, uma vidraça de 4 mm a 80 mm
+/// de altura (branca, com a transparência dada).
+fn cena_da_placa_com_vidraca(transparencia: f32) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca("placa", [128, 128, 128], 0.9, 0.0);
+    a.textura_cor = Some(c.adicionar_textura(madeira_preto_e_branco()));
+    let placa_id = c.adicionar_aparencia(a);
+    let mut v = Aparencia::opaca("vidraca", [255, 255, 255], 0.05, 0.0);
+    v.transparencia = transparencia;
+    let vidro_id = c.adicionar_aparencia(v);
+    let placa = MalhaMundo::caixa_orientada_veio(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+        vista3d::EixoLocal::X,
+    )
+    .com_aparencia(placa_id);
+    let vidraca = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(0.0, -500.0, 80.0),
+        500.0,
+        1000.0,
+        4.0,
+        [255, 255, 255, 255],
+    )
+    .com_aparencia(vidro_id);
+    for (nome, m) in [("placa", placa), ("vidraca", vidraca)] {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            m,
+        );
+    }
+    Arc::new(c)
+}
+
+#[test]
+fn o_vidro_deixa_ver_o_que_esta_atras_e_sem_transparencia_vira_parede() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_de_textura();
+    // Menos exposição: a curva de tom comprime os claros e esconderia o filtro do vidro.
+    opcoes.exposicao_ev = 15.0;
+    let desenhar = |transparencia: f32| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_placa_com_vidraca(transparencia), camera.alvo);
+        let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 256);
+        let m = r.memoria_realista().expect("o Realista foi usado");
+        (img, m)
+    };
+    // A mesma placa sem a vidraça: a referência do que há "atrás" do vidro.
+    let sem_vidraca = {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(
+            cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+            camera.alvo,
+        );
+        desenhar_realista(&mut r, &camera, &opcoes, 256, 256)
+    };
+    // Um bloco de 64 x 64 px dentro da placa, sob o vidro (metade de +X), com a madeira de listras
+    // pretas e brancas.
+    let (dir, lado, y0) = (150, 64, 96);
+    let medida = |img: &ImagemCor, x0: u32| {
+        let (gx, gy) = gradientes(img, x0, y0, lado);
+        let brilho = media(img, x0 + lado / 2, y0 + lado / 2, lado / 2 - 2);
+        (gx + gy, brilho)
+    };
+
+    let (vidro, memoria) = desenhar(0.9);
+    let (g_esq, b_esq) = medida(&sem_vidraca, dir);
+    let (g_dir, b_dir) = medida(&vidro, dir);
+    // Sob o vidro ainda se vê a madeira (o contraste continua alto), um pouco mais escura.
+    assert!(
+        g_dir > 0.45 * g_esq,
+        "contraste sob o vidro {g_dir} contra {g_esq}"
+    );
+    assert!(
+        b_dir < 0.98 * b_esq && b_dir > 0.4 * b_esq,
+        "o vidro filtra: {b_dir} contra {b_esq}"
+    );
+    // Com vidro, os índices opacos e de vidro entram na geometria da memória.
+    let triangulos = 24;
+    assert_eq!(
+        memoria,
+        vista3d::realista::memoria_estimada_completa(
+            256,
+            256,
+            &opcoes,
+            &vista3d::realista::ConteudoDaCena {
+                triangulos,
+                aparencias: 2,
+                texturas: (1, 1),
+                triangulos_de_vidro: 12,
+            },
+        )
+    );
+
+    // Sem transparência a vidraça é uma chapa branca opaca: esconde a madeira.
+    let (opaco, _) = desenhar(0.0);
+    let (g_op, b_op) = medida(&opaco, dir);
+    assert!(
+        g_op < 0.2 * g_dir,
+        "opaca esconde a madeira: {g_op} contra {g_dir}"
+    );
+    assert!(
+        b_op > b_dir * 1.2,
+        "a chapa branca é mais clara: {b_op} contra {b_dir}"
+    );
+}

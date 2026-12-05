@@ -33,6 +33,9 @@ pub mod tom;
 pub use ceu::Ceu;
 pub use hdr::{ErroHdr, ImagemHdr, ler_hdr};
 pub use luzes::{Fluxo, Luz, TipoLuz};
-pub use memoria::{MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas};
+pub use memoria::{
+    ConteudoDaCena, MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas,
+    memoria_estimada_completa,
+};
 pub use opcoes::{OpcoesRealista, QualidadeRealista};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

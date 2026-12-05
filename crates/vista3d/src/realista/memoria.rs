@@ -27,6 +27,8 @@ pub const BYTES_RG16F: u64 = 4;
 /// num buffer só dele. Os 32 bytes de posição, normal e cor (`BYTES_VERTICE_DO_RENDERIZADOR`) ficam no buffer de vértices do
 /// [`Renderizador`](crate::Renderizador), que existe em todos os modos e o Realista só lê.
 pub const BYTES_POR_VERTICE: u64 = 12;
+/// Bytes por índice (`u32`) das listas de triângulos opacos e de vidro.
+pub const BYTES_POR_INDICE: u64 = 4;
 /// Bytes por vértice do buffer do `Renderizador` (compartilhado, **não** contado em
 /// [`MemoriaRealista`]): some `triângulos × 3 × 32` ao orçamento de uma cena grande.
 pub const BYTES_VERTICE_DO_RENDERIZADOR: u64 = 32;
@@ -150,6 +152,17 @@ pub fn memoria_estimada(
     memoria_estimada_com_texturas(largura, altura, opcoes, triangulos, aparencias, (0, 0))
 }
 
+/// O que a cena traz e muda a conta de memória.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConteudoDaCena {
+    pub triangulos: usize,
+    pub aparencias: usize,
+    /// `(camadas de cor, camadas de normal)` das texturas (só as geradas têm normal).
+    pub texturas: (u32, u32),
+    /// Triângulos de vidro: com vidro, o Realista guarda índices (4 bytes) de todos os triângulos.
+    pub triangulos_de_vidro: usize,
+}
+
 /// Como [`memoria_estimada`], com `texturas = (camadas de cor, camadas de normal)` (texturas
 /// diferentes na cena; só as geradas têm normal). O lado das texturas é o da qualidade, reduzido
 /// até caber no orçamento (`escolher_lado`).
@@ -161,6 +174,32 @@ pub fn memoria_estimada_com_texturas(
     aparencias: usize,
     texturas: (u32, u32),
 ) -> MemoriaRealista {
+    memoria_estimada_completa(
+        largura,
+        altura,
+        opcoes,
+        &ConteudoDaCena {
+            triangulos,
+            aparencias,
+            texturas,
+            triangulos_de_vidro: 0,
+        },
+    )
+}
+
+/// A estimativa completa, para uma cena descrita por [`ConteudoDaCena`].
+pub fn memoria_estimada_completa(
+    largura: u32,
+    altura: u32,
+    opcoes: &OpcoesRealista,
+    cena: &ConteudoDaCena,
+) -> MemoriaRealista {
+    let ConteudoDaCena {
+        triangulos,
+        aparencias,
+        texturas,
+        triangulos_de_vidro,
+    } = *cena;
     let q = opcoes.qualidade.validada(2048);
     let (eq_l, eq_a) = dimensoes_da_equirretangular(&opcoes.ceu);
     let niveis = niveis_do_cubo(q.resolucao_ceu);
@@ -184,7 +223,12 @@ pub fn memoria_estimada_com_texturas(
             BYTES_RG16F,
         ),
         materiais: bytes_de_textura(ml, ma, 1, 1, BYTES_RGBA32F) + BYTES_MATERIAIS_VAZIOS,
-        geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE,
+        geometria: triangulos as u64 * 3 * BYTES_POR_VERTICE
+            + if triangulos_de_vidro > 0 {
+                triangulos as u64 * 3 * BYTES_POR_INDICE
+            } else {
+                0
+            },
         texturas: if texturas.0 == 0 {
             0
         } else {

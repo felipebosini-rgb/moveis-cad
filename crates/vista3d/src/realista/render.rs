@@ -43,7 +43,8 @@ use super::ibl::{
 use super::luzes::{self, SombraSpot};
 use super::luzes_gpu::RecursosLuzes;
 use super::materiais::{
-    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura, texels_da_tabela,
+    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura,
+    indices_opacos_e_vidro, texels_da_tabela,
 };
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
@@ -170,6 +171,12 @@ struct AlvosRealista {
 struct CenaGpu {
     aparencias: Option<wgpu::Buffer>,
     n_vertices: u32,
+    /// Há triângulos de vidro: os passes opacos desenham só os índices opacos.
+    com_vidro: bool,
+    /// Só com vidro na cena: os índices dos triângulos opacos (profundidade, sombras, sombreamento)
+    /// e dos de vidro (passe transparente), com a quantidade de índices de cada um.
+    indices_opacos: Option<(wgpu::Buffer, u32)>,
+    indices_vidro: Option<(wgpu::Buffer, u32)>,
     vista_materiais: wgpu::TextureView,
     bytes_materiais: u64,
 }
@@ -226,6 +233,8 @@ pub struct RenderRealista {
     pipeline_desfoque_v: wgpu::RenderPipeline,
     pipeline_principal: wgpu::RenderPipeline,
     pipeline_ceu: wgpu::RenderPipeline,
+    pipeline_vidro_filtro: wgpu::RenderPipeline,
+    pipeline_vidro_soma: wgpu::RenderPipeline,
     pipeline_tom: wgpu::RenderPipeline,
     pipeline_final: wgpu::RenderPipeline,
     amostrador_comparacao: wgpu::Sampler,
@@ -583,6 +592,56 @@ impl RenderRealista {
             cache: None,
         });
 
+        // Vidro: o filtro multiplica o que já está no HDR; a soma acrescenta o reflexo.
+        let pipeline_vidro = |nome: &str, fs: &str, mistura: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&pl_cena),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_principal"),
+                    buffers: &[Some(buf_cor.clone()), Some(buf_aparencia.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[alvo(FORMATO_HDR, Some(mistura))],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let mantem_alfa = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipeline_vidro_filtro = pipeline_vidro(
+            "realista vidro filtro",
+            "fs_vidro_filtro",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::Src,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: mantem_alfa,
+            },
+        );
+        let pipeline_vidro_soma = pipeline_vidro(
+            "realista vidro soma",
+            "fs_vidro_soma",
+            wgpu::BlendState {
+                color: aditivo,
+                alpha: mantem_alfa,
+            },
+        );
+
         let globais = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista globais"),
             size: std::mem::size_of::<GlobaisRealista>() as u64,
@@ -751,6 +810,8 @@ impl RenderRealista {
             pipeline_desfoque_v,
             pipeline_principal,
             pipeline_ceu,
+            pipeline_vidro_filtro,
+            pipeline_vidro_soma,
             pipeline_tom,
             pipeline_final,
             amostrador_comparacao,
@@ -791,9 +852,37 @@ impl RenderRealista {
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
         let vista_materiais = self.escrever_tabela(&cena, &[]);
+        let (opacos, vidro) = indices_opacos_e_vidro(&cena);
+        let buffer_de_indices = |nome: &str, v: &[u32]| {
+            (!v.is_empty()).then(|| {
+                (
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(nome),
+                            contents: cast_slice(v),
+                            usage: wgpu::BufferUsages::INDEX,
+                        }),
+                    v.len() as u32,
+                )
+            })
+        };
+        // Sem vidro, desenha-se tudo de uma vez (sem índices). Com vidro, cada lista que não está
+        // vazia ganha o seu buffer (um buffer vazio não é criado).
+        let com_vidro = !vidro.is_empty();
+        let (indices_opacos, indices_vidro) = if com_vidro {
+            (
+                buffer_de_indices("realista indices opacos", &opacos),
+                buffer_de_indices("realista indices vidro", &vidro),
+            )
+        } else {
+            (None, None)
+        };
         self.cena = Some(CenaGpu {
             aparencias,
             n_vertices: por_vertice.len() as u32,
+            com_vidro,
+            indices_opacos,
+            indices_vidro,
             vista_materiais,
             bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
         });
@@ -1097,7 +1186,13 @@ impl RenderRealista {
         m.luzes = self.luzes.memoria();
         if let Some(c) = &self.cena {
             m.materiais += c.bytes_materiais;
-            m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE;
+            m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE
+                + c.indices_opacos
+                    .as_ref()
+                    .map_or(0, |(_, n)| u64::from(*n) * 4)
+                + c.indices_vidro
+                    .as_ref()
+                    .map_or(0, |(_, n)| u64::from(*n) * 4);
         }
         m
     }
@@ -1749,8 +1844,15 @@ impl RenderRealista {
 
         let geometria = c.geometria;
         let aparencias = materiais.and_then(|m| m.aparencias.as_ref());
-        let desenhar_malha = |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool| {
-            if let Some((buf, n)) = geometria {
+        let com_vidro = materiais.is_some_and(|m| m.com_vidro);
+        let indices_opacos = materiais.and_then(|m| m.indices_opacos.as_ref());
+        let indices_vidro = materiais.and_then(|m| m.indices_vidro.as_ref());
+        // `vidro`: só os triângulos de vidro; senão, os opacos (todos, se a cena não tem vidro).
+        let desenhar_malha_de =
+            |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool, vidro: bool| {
+                let Some((buf, n)) = geometria else {
+                    return;
+                };
                 p.set_vertex_buffer(0, buf.slice(..));
                 if com_aparencias {
                     if let Some(a) = aparencias {
@@ -1761,8 +1863,18 @@ impl RenderRealista {
                         return;
                     }
                 }
-                p.draw(0..n, 0..1);
-            }
+                if vidro || com_vidro {
+                    let lista = if vidro { indices_vidro } else { indices_opacos };
+                    if let Some((ind, k)) = lista {
+                        p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                        p.draw_indexed(0..*k, 0, 0..1);
+                    }
+                } else {
+                    p.draw(0..n, 0..1);
+                }
+            };
+        let desenhar_malha = |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool| {
+            desenhar_malha_de(p, com_aparencias, false);
         };
         let passe_profundidade = |enc: &mut wgpu::CommandEncoder,
                                   nome: &str,
@@ -1859,6 +1971,34 @@ impl RenderRealista {
                     desenhar_malha(&mut p, true);
                     p.set_pipeline(&self.pipeline_ceu);
                     p.draw(0..3, 0..1);
+                }
+                if indices_vidro.is_some() {
+                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("vidro"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &v_hdr,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &v_prof,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    p.set_bind_group(0, &self.grupo_globais, &[]);
+                    p.set_bind_group(1, &g_cena, &[]);
+                    p.set_pipeline(&self.pipeline_vidro_filtro);
+                    desenhar_malha_de(&mut p, true, true);
+                    p.set_pipeline(&self.pipeline_vidro_soma);
+                    desenhar_malha_de(&mut p, true, true);
                 }
                 passe_tela(
                     enc,

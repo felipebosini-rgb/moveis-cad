@@ -189,6 +189,9 @@ fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String
             ErroExportacao::Cancelada => "Exportação interrompida.".to_string(),
             outro => outro.to_string(),
         })?;
+    if t.parar.load(Ordering::Relaxed) {
+        return Err("Exportação interrompida.".to_string());
+    }
     aviso(format!("Gravando os arquivos de {l} × {a}…"), 1.0);
     let escrever = |caminho: &Path, bytes: &[u8]| {
         std::fs::write(caminho, bytes)

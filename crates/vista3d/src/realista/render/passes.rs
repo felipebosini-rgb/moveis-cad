@@ -158,13 +158,14 @@ impl RenderRealista {
     /// Usa os uniformes do quadro (sem deslocamento subpixel): cada pixel é o centro do pixel da
     /// imagem, e a profundidade e os ids saem exatos (sem antisserrilhado).
     /// Desenha os passes uma vez e entrega a `regiao` em **faixas** de até [`LINHAS_POR_FAIXA`]
-    /// linhas: `faixa(y, passes)` recebe o `y` da faixa dentro da região e os bytes dela. Assim a
+    /// linhas: `faixa(y, passes)` recebe o `y` da faixa dentro da região e os bytes dela e devolve
+    /// `false` para parar (as faixas que faltam não são lidas). Assim a
     /// memória do processo guarda uma faixa por vez, não os quatro alvos inteiros.
     pub fn desenhar_passes(
         &mut self,
         c: &ContextoRealista<'_>,
         regiao: (u32, u32, u32, u32),
-        faixa: &mut dyn FnMut(u32, PassesBrutosDoBloco),
+        faixa: &mut dyn FnMut(u32, PassesBrutosDoBloco) -> bool,
     ) -> Result<(), String> {
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
         if self.ultimo_quadro != Some((largura, altura, c.janela)) {
@@ -277,7 +278,7 @@ impl RenderRealista {
                     altura_da_faixa,
                 )
             };
-            faixa(
+            let continuar = faixa(
                 y,
                 PassesBrutosDoBloco {
                     largura: rl,
@@ -288,6 +289,9 @@ impl RenderRealista {
                     extra: ler(&alvos.extra)?,
                 },
             );
+            if !continuar {
+                break;
+            }
             y += altura_da_faixa;
         }
         Ok(())

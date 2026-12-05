@@ -1173,3 +1173,57 @@ fn nomes_repetidos_nao_misturam_grupos_nem_medidas() {
         assert_eq!(ids_do_grupo(c).len(), 1);
     }
 }
+
+/// "Parar" cancela em **qualquer** ponto do progresso, inclusive na imagem de um bloco só e na
+/// chamada final: o resultado é `Cancelada` e nada é devolvido.
+#[test]
+fn parar_cancela_em_qualquer_ponto_inclusive_com_um_bloco() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    cozinha(&mut r);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let cam = camera_da_cozinha();
+    for (limite, passes) in [(None, true), (None, false), (Some(100), true)] {
+        let mut p = PedidoExportacao::nova(160, 90, &opcoes);
+        p.limite_de_textura = limite;
+        if limite.is_some() {
+            p.margem_forcada = Some(8); // só interessa o número de blocos
+        }
+        if passes {
+            p = p.com_passes();
+        }
+        // Quantas vezes o progresso é chamado numa exportação sem cancelar.
+        let mut chamadas = Vec::new();
+        let mut contar = |feito: usize, total: usize| {
+            chamadas.push((feito, total));
+            true
+        };
+        let ok = r
+            .exportar_imagem(&cam, &p, Some(&mut contar))
+            .expect("sem cancelar");
+        let total = ok.blocos;
+        assert_eq!(limite.is_none(), total == 1, "{total} blocos");
+        // Antes de cada bloco, depois da cor e (com passes) a cada faixa, mais a final.
+        assert!(
+            chamadas.len() >= 2 * total + 1,
+            "{} chamadas para {total} bloco(s): {chamadas:?}",
+            chamadas.len()
+        );
+        assert_eq!(chamadas.last(), Some(&(total, total)));
+        // Cancelando na chamada de número `n` (de 0 em diante), dá `Cancelada`, para toda `n`.
+        for n in 0..chamadas.len() {
+            let mut k = 0;
+            let mut parar_em_n = |_: usize, _: usize| {
+                k += 1;
+                k - 1 != n
+            };
+            let res = r.exportar_imagem(&cam, &p, Some(&mut parar_em_n));
+            assert!(
+                matches!(res, Err(ErroExportacao::Cancelada)),
+                "cancelando na chamada {n} de {} ({total} bloco(s), passes {passes}): {:?}",
+                chamadas.len(),
+                res.map(|i| i.blocos)
+            );
+        }
+    }
+}

@@ -1004,7 +1004,7 @@ impl Renderizador {
         camera: &CameraVista,
         opcoes: &OpcoesRealista,
         regiao: (u32, u32, u32, u32),
-        faixa: &mut dyn FnMut(u32, crate::realista::render::PassesBrutosDoBloco),
+        faixa: &mut dyn FnMut(u32, crate::realista::render::PassesBrutosDoBloco) -> bool,
     ) -> Result<(), String> {
         let (largura, altura) = self
             .alvos

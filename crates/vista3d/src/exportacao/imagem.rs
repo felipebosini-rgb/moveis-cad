@@ -196,9 +196,12 @@ impl Renderizador {
     /// margem para os efeitos de tela (ver [`super::blocos`]); cada pixel sai igual ao da imagem
     /// inteira, a menos de arredondamentos de `f32` em bordas de triângulos.
     ///
-    /// `progresso(feitos, total)` é chamado antes de cada bloco e ao fim; devolver `false` cancela
-    /// (erro [`ErroExportacao::Cancelada`]). O desenho bloqueia a thread que chama: o app deve
-    /// chamá-lo fora da thread da interface.
+    /// `progresso(feitos, total)` é chamado antes de cada bloco, **de novo** depois de a cor do
+    /// bloco ser lida (antes dos passes), a cada faixa de linhas dos passes e ao fim; devolver
+    /// `false` em **qualquer** desses pontos cancela (erro [`ErroExportacao::Cancelada`]; nada é
+    /// devolvido). Vale também para a imagem de um bloco só. Um desenho já enviado à GPU não é
+    /// interrompido: o cancelamento vale a partir do ponto seguinte. O desenho bloqueia a thread
+    /// que chama: o app deve chamá-lo fora da thread da interface.
     pub fn exportar_imagem(
         &mut self,
         camera: &CameraVista,
@@ -221,25 +224,20 @@ impl Renderizador {
         let mut brutos = pedido.passes.then(|| BrutosDosPasses::novos(n_pixels));
 
         for (i, bloco) in blocos.iter().enumerate() {
-            if let Some(p) = progresso.as_mut()
-                && !p(i, total)
-            {
-                return Err(ErroExportacao::Cancelada);
-            }
+            continuar(&mut progresso, i, total)?;
             self.desenhar_bloco(
                 camera,
                 pedido,
                 bloco,
-                total == 1,
+                (i, total),
                 largura,
                 altura,
                 &mut cor,
                 brutos.as_mut(),
+                &mut progresso,
             )?;
         }
-        if let Some(p) = progresso.as_mut() {
-            p(total, total);
-        }
+        continuar(&mut progresso, total, total)?;
 
         let passes = match (brutos, self.cena_atual()) {
             (Some(b), Some(cena)) => Some(b.concluir(
@@ -276,12 +274,14 @@ impl Renderizador {
         camera: &CameraVista,
         pedido: &PedidoExportacao<'_>,
         bloco: &Bloco,
-        inteira: bool,
+        (indice, total): (usize, usize),
         largura: u32,
         altura: u32,
         cor: &mut [u8],
         brutos: Option<&mut BrutosDosPasses>,
+        progresso: &mut Option<&mut dyn FnMut(usize, usize) -> bool>,
     ) -> Result<(), ErroExportacao> {
+        let inteira = total == 1;
         let janela = (!inteira).then_some(JanelaImagem {
             x: bloco.alvo.x,
             y: bloco.alvo.y,
@@ -310,8 +310,11 @@ impl Renderizador {
             .ler_cor_da_regiao(regiao)
             .map_err(ErroExportacao::Gpu)?;
         copiar_para_rgb(&rgba, 4, &bloco.conteudo, largura, cor);
+        // A pessoa pode ter apertado "Parar" enquanto a GPU desenhava a cor.
+        continuar(progresso, indice, total)?;
         if let Some(b) = brutos {
             let conteudo = bloco.conteudo;
+            let mut cancelada = false;
             self.desenhar_passes_do_ultimo_quadro(camera, pedido.opcoes, regiao, &mut |y, p| {
                 // A faixa é um retângulo de largura inteira do conteúdo, `p.altura` linhas.
                 let r = super::blocos::Retangulo {
@@ -321,11 +324,30 @@ impl Renderizador {
                     altura: p.altura,
                 };
                 b.guardar(&p, &r, largura);
+                cancelada = continuar(progresso, indice, total).is_err();
+                !cancelada
             })
             .map_err(ErroExportacao::Gpu)?;
+            if cancelada {
+                return Err(ErroExportacao::Cancelada);
+            }
         }
         Ok(())
     }
+}
+
+/// Chama o progresso (se há) e devolve `Cancelada` se ele pediu para parar.
+fn continuar(
+    progresso: &mut Option<&mut dyn FnMut(usize, usize) -> bool>,
+    feitos: usize,
+    total: usize,
+) -> Result<(), ErroExportacao> {
+    if let Some(p) = progresso.as_mut()
+        && !p(feitos, total)
+    {
+        return Err(ErroExportacao::Cancelada);
+    }
+    Ok(())
 }
 
 /// Copia `rgba` (ou RGB; `bytes_por_pixel`) do retângulo `r` para a imagem `rgb` de largura

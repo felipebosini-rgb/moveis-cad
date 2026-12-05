@@ -51,6 +51,12 @@ pub fn passos_da_roda(delta: f64) -> f64 {
     }
 }
 
+/// O tamanho da área da planta em pixels físicos, como a janela informa (inteiros que podem vir
+/// negativos ou zerados enquanto a aba está escondida). `None` quando não há o que desenhar.
+pub fn tamanho_da_area(largura: i32, altura: i32) -> Option<(u32, u32)> {
+    (largura > 0 && altura > 0).then_some((largura as u32, altura as u32))
+}
+
 /// O rótulo da escala: `1:19` (a escala de impressão que o zoom de agora daria a 96 dpi), ou
 /// `5:1` quando se amplia. `unidades_por_pixel` é da vista (pixels físicos, mm do desenho);
 /// `escala_da_tela`, os pixels físicos por pixel lógico.
@@ -296,6 +302,7 @@ mod testes {
     use super::*;
     use editor::exemplo::projeto_de_exemplo_com_obra;
     use editor::planta::QueMostrar;
+    use vista3d::desenho2d::Renderizador2D;
 
     fn sessao() -> Sessao {
         Sessao::com_projeto(projeto_de_exemplo_com_obra())
@@ -524,6 +531,258 @@ mod testes {
             OpcaoDeVista::de(&s.planta().que_mostrar()),
             OpcaoDeVista::Planta
         );
+    }
+
+    #[test]
+    fn o_tamanho_da_area_so_vale_quando_ha_o_que_desenhar() {
+        assert_eq!(tamanho_da_area(1000, 700), Some((1000, 700)));
+        // A aba escondida (largura 0 no Slint) e o que vem negativo no meio de uma animação.
+        assert_eq!(tamanho_da_area(0, 700), None);
+        assert_eq!(tamanho_da_area(1000, 0), None);
+        assert_eq!(tamanho_da_area(-5, 700), None);
+        assert_eq!(tamanho_da_area(i32::MIN, i32::MIN), None);
+    }
+
+    #[test]
+    fn o_estado_nasce_pedindo_quadro_e_sem_renderizador() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        assert!(
+            e.render.is_none(),
+            "o renderizador só vem com o dispositivo do Slint"
+        );
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        // Sem renderizador não há textura, e o quadro nem é montado (nada de trabalho à toa).
+        assert!(e.desenhar(&mut s, 0, (1000, 700), 1.0).is_none());
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+    }
+
+    #[test]
+    fn mudar_o_projeto_pede_quadro_novo() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let v = s.versao_do_projeto();
+        assert!(!e.precisa_de_quadro(v, (1000, 700)));
+        // Qualquer transação do modelo sobe a versão e pede um quadro.
+        s.marcar_como_alterado();
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+    }
+
+    #[test]
+    fn dividida_a_planta_ocupa_a_metade_e_o_redimensionar_mantem_a_vista() {
+        let mut s = sessao();
+        assert_eq!(s.abas().visiveis(), vec![editor::Aba::Vista3d]);
+        s.abas_mut().selecionar(editor::Aba::Planta);
+        assert_eq!(s.abas().visiveis(), vec![editor::Aba::Planta]);
+        s.abas_mut().dividir();
+        // Lado a lado: a planta à esquerda, o 3D à direita; as duas visíveis.
+        assert_eq!(
+            s.abas().visiveis(),
+            vec![editor::Aba::Planta, editor::Aba::Vista3d]
+        );
+        assert!(s.abas().esta_visivel(editor::Aba::Planta));
+        assert!(s.abas().esta_visivel(editor::Aba::Vista3d));
+
+        let mut e = EstadoDaPlanta::default();
+        let inteira = e.preparar(&mut s, 0, (1200, 700), 1.0);
+        let escala = s.planta().visao().escala();
+        // A janela dividiu a área: a planta passa a ter metade da largura.
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (600, 700)));
+        let metade = e.preparar(&mut s, 0, (600, 700), 1.0);
+        assert_eq!((metade.largura, metade.altura), (600, 700));
+        assert_eq!(s.planta().visao().tamanho(), (600.0, 700.0));
+        assert_eq!(s.planta().visao().escala(), escala, "o zoom não muda");
+        assert_eq!(
+            inteira.cena.geracao, metade.cena.geracao,
+            "o modelo é o mesmo"
+        );
+        // Unir de novo devolve o tamanho cheio; o quadro seguinte usa a área inteira.
+        s.abas_mut().unir();
+        assert_eq!(s.abas().visiveis(), vec![editor::Aba::Planta]);
+        let volta = e.preparar(&mut s, 0, (1200, 700), 1.0);
+        assert_eq!((volta.largura, volta.altura), (1200, 700));
+        assert_eq!(s.planta().visao().tamanho(), (1200.0, 700.0));
+    }
+
+    #[test]
+    fn redimensionar_varias_vezes_nao_perde_a_ancora_do_zoom() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        for tam in [
+            (1000, 700),
+            (640, 480),
+            (1920, 1080),
+            (300, 200),
+            (1000, 700),
+        ] {
+            let _ = e.preparar(&mut s, 0, tam, 1.0);
+            assert_eq!(
+                s.planta().visao().tamanho(),
+                (f64::from(tam.0), f64::from(tam.1))
+            );
+            // Depois de qualquer tamanho, o zoom no cursor ainda deixa o ponto sob o mouse parado.
+            let cursor = (f64::from(tam.0) / 3.0, f64::from(tam.1) / 4.0);
+            let sob = s.planta().visao().para_desenho(cursor);
+            assert!(e.roda(&mut s, 60.0, cursor.0, cursor.1));
+            let depois = s.planta().visao().para_desenho(cursor);
+            assert!((sob.x - depois.x).abs() < 1e-6 && (sob.y - depois.y).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn esquerdo_apertado_movido_e_solto_chega_na_sessao_e_a_caixa_aparece_e_some() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let t = Instant::now();
+        // Aperta no desenho livre... (a seleção por caixa só existe nele; a vista gerada é leitura)
+        e.escolher_vista(&mut s, 7);
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let antes = *s.planta().visao();
+        assert!(e.ponteiro(&mut s, 0, 0, 200.0, 200.0, sem_mods(), t));
+        assert!(e.suja);
+        // ...anda além do limiar de arrasto: a caixa de seleção aparece no quadro.
+        assert!(e.ponteiro(&mut s, 0, 2, 320.0, 300.0, sem_mods(), t));
+        let q = s.planta_com(|p, m| p.quadro(m));
+        assert!(q.caixa.is_some(), "arrasto com o esquerdo abre a caixa");
+        // O botão esquerdo não desloca a vista.
+        assert_eq!(*s.planta().visao(), antes);
+        // Solta: a caixa some.
+        assert!(e.ponteiro(&mut s, 0, 1, 320.0, 300.0, sem_mods(), t));
+        let q = s.planta_com(|p, m| p.quadro(m));
+        assert!(q.caixa.is_none(), "soltar fecha a caixa");
+        // O cursor acompanhou o último ponto.
+        let c = s.planta().visao().para_desenho((320.0, 300.0));
+        assert_eq!(q.cursor, Some(c));
+    }
+
+    #[test]
+    fn o_botao_direito_nao_desloca_e_o_cancelado_e_ignorado() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let t = Instant::now();
+        let antes = *s.planta().visao();
+        // Nenhum esquema de mouse desloca a planta só com o botão direito.
+        assert!(e.ponteiro(&mut s, 2, 0, 500.0, 350.0, sem_mods(), t));
+        assert!(e.ponteiro(&mut s, 2, 2, 470.0, 380.0, sem_mods(), t));
+        assert!(e.ponteiro(&mut s, 2, 1, 470.0, 380.0, sem_mods(), t));
+        assert_eq!(*s.planta().visao(), antes);
+        // Tipo 3 (cancelado) não faz nada e não pede quadro.
+        e.suja = false;
+        assert!(!e.ponteiro(&mut s, 0, 3, 1.0, 1.0, sem_mods(), t));
+        assert!(!e.suja);
+    }
+
+    #[test]
+    fn a_roda_e_o_ponteiro_sujam_e_o_quadro_limpa() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.suja);
+        assert!(e.roda(&mut s, 60.0, 100.0, 100.0));
+        assert!(e.suja);
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.suja);
+        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        // A escala do rótulo acompanha o zoom (aproximar muda o 1:N).
+        let a = e.preparar(&mut s, 0, (1000, 700), 1.0).rotulos.escala;
+        assert!(e.roda(&mut s, 240.0, 500.0, 350.0));
+        let b = e.preparar(&mut s, 0, (1000, 700), 1.0).rotulos.escala;
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_escala_da_tela_muda_o_rotulo_mas_nao_o_alvo() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let a = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let b = e.preparar(&mut s, 0, (1000, 700), 2.0);
+        assert_ne!(a.rotulos.escala, b.rotulos.escala, "HiDPI: o 1:N muda");
+        assert_eq!((a.largura, a.altura), (b.largura, b.altura));
+    }
+
+    /// O caminho inteiro com GPU: o renderizador 2D de software (lavapipe), a textura do tamanho
+    /// pedido, papel no canto, tinta no meio, e o segundo quadro sem mudança sem reenviar a
+    /// estática. Sem adaptador avisa e passa; `AXIORDOS_EXIGIR_GPU=1` transforma a falta em falha.
+    #[test]
+    fn com_gpu_o_estado_desenha_a_textura_do_tamanho_da_area() {
+        let Some((device, queue)) = dispositivo_de_teste() else {
+            if std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0") {
+                panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+            }
+            eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+            return;
+        };
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        e.render = Some(Renderizador2D::novo(&device, &queue));
+        let (textura, rotulos) = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("textura");
+        assert_eq!((textura.width(), textura.height()), (800, 500));
+        assert!(rotulos.escala.starts_with("Escala 1:"));
+        let img = e.render.as_ref().unwrap().ler_imagem_cor().expect("imagem");
+        assert_eq!((img.largura, img.altura), (800, 500));
+        let papel = |x: usize, y: usize| {
+            let i = (y * 800 + x) * 4;
+            img.dados[i..i + 3] == vista3d::desenho2d::FUNDO_PAPEL[..3]
+        };
+        assert!(papel(1, 1), "o canto do quadro é papel");
+        let com_tinta = (0..500)
+            .flat_map(|y| (0..800).map(move |x| (x, y)))
+            .filter(|&(x, y)| !papel(x, y))
+            .count();
+        assert!(com_tinta > 2000, "a planta tem tinta ({com_tinta} px)");
+        // Sem mudança: o quadro não é refeito (a janela nem chama), e o renderizador só enviou a
+        // estática uma vez mesmo depois de um pan.
+        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        assert!(e.ponteiro(&mut s, 1, 0, 400.0, 250.0, sem_mods(), Instant::now()));
+        assert!(e.ponteiro(&mut s, 1, 2, 440.0, 250.0, sem_mods(), Instant::now()));
+        let _ = e
+            .desenhar(&mut s, 0, (800, 500), 1.0)
+            .expect("segundo quadro");
+        assert_eq!(
+            e.render.as_ref().unwrap().estatisticas().envios_da_estatica,
+            1
+        );
+        assert_eq!(e.render.as_ref().unwrap().estatisticas().quadros, 2);
+    }
+
+    /// Um dispositivo wgpu de software, sem janela (o `pollster` não é dependência do `app`: um
+    /// executor mínimo basta, porque `request_adapter` e `request_device` já voltam prontos).
+    fn dispositivo_de_teste() -> Option<(vista3d::wgpu::Device, vista3d::wgpu::Queue)> {
+        use std::future::Future;
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct Nada;
+        impl Wake for Nada {
+            fn wake(self: Arc<Self>) {}
+        }
+        fn esperar<T>(f: impl Future<Output = T>) -> T {
+            let mut f = std::pin::pin!(f);
+            let w = Waker::from(Arc::new(Nada));
+            let mut cx = Context::from_waker(&w);
+            loop {
+                if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                    return v;
+                }
+                std::thread::yield_now();
+            }
+        }
+        use vista3d::wgpu as w;
+        let instancia =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adaptador = esperar(instancia.request_adapter(&w::RequestAdapterOptions {
+            power_preference: w::PowerPreference::LowPower,
+            ..Default::default()
+        }))
+        .ok()?;
+        esperar(adaptador.request_device(&w::DeviceDescriptor {
+            required_limits: w::Limits::downlevel_webgl2_defaults(),
+            ..Default::default()
+        }))
+        .ok()
     }
 
     #[test]

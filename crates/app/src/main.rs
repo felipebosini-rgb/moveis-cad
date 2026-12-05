@@ -1542,11 +1542,12 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
 /// Desenha a aba Planta se ela está visível e algo mudou (mouse, roda, seletor, tamanho da área,
 /// modelo). O tamanho vem da própria área (pixels físicos); a textura 2D é a que o Slint mostra.
 fn desenhar_planta(app: &Janela, e: &mut Estado) {
-    let tamanho = (
-        app.get_planta_largura().max(0) as u32,
-        app.get_planta_altura().max(0) as u32,
-    );
-    if tamanho.0 == 0 || tamanho.1 == 0 || e.planta.render.is_none() {
+    let Some(tamanho) =
+        planta_ui::tamanho_da_area(app.get_planta_largura(), app.get_planta_altura())
+    else {
+        return;
+    };
+    if e.planta.render.is_none() {
         return;
     }
     let trocas = e.trocas_de_projeto;

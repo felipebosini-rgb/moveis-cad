@@ -278,6 +278,116 @@ impl Plano {
     }
 }
 
+/// O que o plano fez com as ligações das entidades que saem.
+#[derive(Default)]
+struct Orfas {
+    /// Pontas de cota religadas a uma entidade nova que tem o ponto delas.
+    religadas: usize,
+    /// Pontas de cota, contornos de janela e anotações de chamada soltos.
+    soltas: usize,
+}
+
+/// As entidades que o plano tira (têm o `Id` em `substituir` sem nenhuma entidade de volta com
+/// ele: unir, explodir, deslocar apagando a origem...) podem estar ligadas a cotas, janelas
+/// (contorno) e chamadas (anotação). A ligação não pode ficar apontando para um `Id` que não
+/// existe (a auditoria a aponta, e a validação do projeto a recusa). **A regra** (revisão do PR
+/// 38, I5): a ponta de cota é **religada** à entidade do plano que tem o mesmo ponto como início,
+/// fim ou centro (ver [`religar`]); se nenhuma tem, ou se é contorno de janela ou anotação de
+/// chamada, a ligação é **solta**, como o apagar faz. Quem chama avisa.
+fn tratar_orfas(documento: &Documento2D, indice: &IndiceEntidades, plano: &mut Plano) -> Orfas {
+    let mut saida = Orfas::default();
+    let removidas: HashSet<Id<Entidade2D>> = plano
+        .substituir
+        .iter()
+        .filter(|(id, v)| !v.iter().any(|e| e.id == **id))
+        .map(|(id, _)| *id)
+        .collect();
+    if removidas.is_empty() {
+        return saida;
+    }
+    // As entidades que o plano põe (parte do que as cotas podem passar a ligar), por lista.
+    let mut candidatas: Vec<(ListaRef, Entidade2D)> = Vec::new();
+    for (id, v) in &plano.substituir {
+        let Some(pos) = indice.posicao(*id) else {
+            continue;
+        };
+        candidatas.extend(v.iter().map(|e| (pos.lista, e.clone())));
+    }
+    candidatas.extend(plano.acrescentar.iter().cloned());
+
+    let mut listas: Vec<(ListaRef, &[Entidade2D])> = vec![(ListaRef::Modelo, &documento.modelo)];
+    for (n, f) in documento.folhas.iter().enumerate() {
+        listas.push((ListaRef::Folha(n), &f.entidades));
+    }
+    let mut novas: Vec<Entidade2D> = Vec::new();
+    for (ref_lista, lista) in listas {
+        for e in lista {
+            if removidas.contains(&e.id) {
+                continue;
+            }
+            // Parte da versão que o plano já põe (cota que seguiu), senão a do documento.
+            let mut versao = plano
+                .substituir
+                .get(&e.id)
+                .and_then(|v| v.first())
+                .cloned()
+                .unwrap_or_else(|| e.clone());
+            let mut mudou = false;
+            match &mut versao.forma {
+                Forma2D::Cota(c) => {
+                    for ponta in 0..c.ligacoes.len() {
+                        let Some(AlvoDaLigacao::Entidade(x)) = alvo_da_ligacao(&c.ligacoes[ponta])
+                        else {
+                            continue;
+                        };
+                        if !removidas.contains(&x) {
+                            continue;
+                        }
+                        let ponto = indice
+                            .entidade(documento, x)
+                            .and_then(|a| ponto_da_ligacao(a, &c.ligacoes[ponta]));
+                        let partes: Vec<&Entidade2D> = candidatas
+                            .iter()
+                            .filter(|(l, _)| *l == ref_lista)
+                            .map(|(_, e)| e)
+                            .collect();
+                        match ponto.and_then(|q| religar(&c.ligacoes[ponta], q, &partes)) {
+                            Some(nova) => {
+                                c.ligacoes[ponta] = nova;
+                                saida.religadas += 1;
+                            }
+                            None => {
+                                c.ligacoes[ponta] = LigacaoCota::default();
+                                saida.soltas += 1;
+                            }
+                        }
+                        mudou = true;
+                    }
+                }
+                Forma2D::Janela(j) if j.contorno.is_some_and(|c| removidas.contains(&c)) => {
+                    j.contorno = None;
+                    saida.soltas += 1;
+                    mudou = true;
+                }
+                Forma2D::Chamada(c) if c.anotacao.is_some_and(|a| removidas.contains(&a)) => {
+                    c.anotacao = None;
+                    saida.soltas += 1;
+                    mudou = true;
+                }
+                _ => {}
+            }
+            if mudou {
+                novas.push(versao);
+            }
+        }
+    }
+    for e in novas {
+        plano.ids.push(e.id);
+        plano.substituir.insert(e.id, vec![e]);
+    }
+    saida
+}
+
 fn cota_a_redesenhar(e: &Entidade2D) -> bool {
     matches!(&e.forma, Forma2D::Cota(c) if c.desatualizada && cota_com_alcas(c.tipo))
 }
@@ -327,6 +437,9 @@ pub(crate) fn efetivar(
             Err(r) => return ResultadoEdicao::recusado(r),
         }
     }
+
+    // As ligações das entidades que saem: religadas ou soltas (nunca apontando para o vazio).
+    let orfas = tratar_orfas(documento, &indice, &mut plano);
 
     // As cotas que precisam ser redesenhadas depois da mudança.
     let redesenhar: Vec<Id<Entidade2D>> = plano
@@ -436,6 +549,7 @@ pub(crate) fn efetivar(
         1 => r.avisar("1 cota ligada foi refeita."),
         n => r.avisar(format!("{n} cotas ligadas foram refeitas.")),
     }
+    let (religadas, soltas) = (religadas + orfas.religadas, soltas + orfas.soltas);
     if soltas > 0 {
         r.avisar(format!(
             "{soltas} ligação(ões) de cota, janela ou chamada perderam o objeto de origem e \

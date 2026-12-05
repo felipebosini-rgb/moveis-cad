@@ -97,10 +97,28 @@ pub struct ArquivoExportado {
     pub bytes: Vec<u8>,
 }
 
+/// Os sufixos dos arquivos dos passes, depois do nome base (sem extensão da imagem): os oito
+/// arquivos que [`PassesIa::arquivos`] devolve, nesta ordem. Quem grava usa a lista para achar
+/// passes antigos com o mesmo nome base.
+pub const SUFIXOS_DOS_PASSES: [&str; 8] = [
+    "-albedo.png",
+    "-profundidade.png",
+    "-normais.png",
+    "-ids.png",
+    "-grupos.png",
+    "-mascara.png",
+    "-contornos.png",
+    "-medidas.json",
+];
+
 impl PassesIa {
     /// Os arquivos dos passes, com o `nome_base` sem extensão: `-albedo.png`, `-profundidade.png`,
     /// `-normais.png`, `-ids.png`, `-grupos.png`, `-mascara.png`, `-contornos.png` e
-    /// `-medidas.json`. Os PNG levam `textos` além do padrão.
+    /// `-medidas.json` ([`SUFIXOS_DOS_PASSES`]). Os PNG levam `textos` além do padrão.
+    ///
+    /// O `nome` de cada [`ArquivoExportado`] é `nome_base` + sufixo. Quem tem um nome que não é
+    /// UTF-8 (um caminho do sistema) passa `""` como `nome_base` e junta o sufixo ao caminho dele
+    /// como `OsString`, sem passar por texto.
     pub fn arquivos(
         &self,
         nome_base: &str,
@@ -114,47 +132,30 @@ impl PassesIa {
             .iter()
             .flat_map(|&id| super::passes::codificar_id(id))
             .collect();
-        let arq = |sufixo: &str, bytes| ArquivoExportado {
-            nome: format!("{nome_base}-{sufixo}"),
-            bytes,
-        };
-        Ok(vec![
-            arq(
-                "albedo.png",
-                codificar_png(l, a, &self.albedo, FormatoPng::Rgb8Srgb, &t)?,
-            ),
-            arq(
-                "profundidade.png",
-                codificar_png(
-                    l,
-                    a,
-                    bytemuck::cast_slice(&self.profundidade),
-                    FormatoPng::Cinza16,
-                    &t,
-                )?,
-            ),
-            arq(
-                "normais.png",
-                codificar_png(l, a, &self.normais, FormatoPng::Rgb8Dados, &t)?,
-            ),
-            arq(
-                "ids.png",
-                codificar_png(l, a, &ids_rgb, FormatoPng::Rgb8Dados, &t)?,
-            ),
-            arq(
-                "grupos.png",
-                codificar_png(l, a, &self.grupos, FormatoPng::Cinza8, &t)?,
-            ),
-            arq(
-                "mascara.png",
-                codificar_png(l, a, &self.mascara, FormatoPng::Cinza8, &t)?,
-            ),
-            arq(
-                "contornos.png",
-                codificar_png(l, a, &self.contornos, FormatoPng::Cinza8, &t)?,
-            ),
-            arq("medidas.json", self.medidas.clone().into_bytes()),
-        ])
+        let conteudos = [
+            codificar_png(l, a, &self.albedo, FormatoPng::Rgb8Srgb, &t)?,
+            codificar_png(
+                l,
+                a,
+                bytemuck::cast_slice(&self.profundidade),
+                FormatoPng::Cinza16,
+                &t,
+            )?,
+            codificar_png(l, a, &self.normais, FormatoPng::Rgb8Dados, &t)?,
+            codificar_png(l, a, &ids_rgb, FormatoPng::Rgb8Dados, &t)?,
+            codificar_png(l, a, &self.grupos, FormatoPng::Cinza8, &t)?,
+            codificar_png(l, a, &self.mascara, FormatoPng::Cinza8, &t)?,
+            codificar_png(l, a, &self.contornos, FormatoPng::Cinza8, &t)?,
+            self.medidas.clone().into_bytes(),
+        ];
+        Ok(SUFIXOS_DOS_PASSES
+            .iter()
+            .zip(conteudos)
+            .map(|(sufixo, bytes)| ArquivoExportado {
+                nome: format!("{nome_base}{sufixo}"),
+                bytes,
+            })
+            .collect())
     }
 }
 
@@ -485,5 +486,49 @@ impl BrutosDosPasses {
             contornos,
             medidas: medidas.texto,
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn passes_de_2x2() -> PassesIa {
+        PassesIa {
+            largura: 2,
+            altura: 2,
+            albedo: vec![255; 12],
+            profundidade: vec![0; 4],
+            normais: vec![128; 12],
+            ids: vec![0; 4],
+            materiais: vec![0; 4],
+            mascara: vec![0; 4],
+            grupos: vec![0; 4],
+            contornos: vec![0; 4],
+            medidas: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn os_nomes_dos_arquivos_sao_o_nome_base_mais_o_sufixo() {
+        let p = passes_de_2x2();
+        let com_base = p.arquivos("cozinha", &[]).unwrap();
+        let nomes: Vec<_> = com_base.iter().map(|a| a.nome.clone()).collect();
+        let esperados: Vec<_> = SUFIXOS_DOS_PASSES
+            .iter()
+            .map(|s| format!("cozinha{s}"))
+            .collect();
+        assert_eq!(nomes, esperados);
+        // Sem nome base (o app junta o sufixo ao caminho como OsString): só os sufixos.
+        let sem_base = p.arquivos("", &[]).unwrap();
+        assert!(
+            sem_base
+                .iter()
+                .map(|a| a.nome.as_str())
+                .eq(SUFIXOS_DOS_PASSES)
+        );
+        // Os PNG começam com a assinatura e o JSON é o texto.
+        assert_eq!(&sem_base[0].bytes[1..4], b"PNG");
+        assert_eq!(sem_base[7].bytes, b"{}");
     }
 }

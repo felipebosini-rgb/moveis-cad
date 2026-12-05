@@ -1218,7 +1218,7 @@ fn parar_cancela_em_qualquer_ponto_inclusive_com_um_bloco() {
         assert_eq!(limite.is_none(), total == 1, "{total} blocos");
         // Antes de cada bloco, depois da cor e (com passes) a cada faixa, mais a final.
         assert!(
-            chamadas.len() >= 2 * total + 1,
+            chamadas.len() > 2 * total,
             "{} chamadas para {total} bloco(s): {chamadas:?}",
             chamadas.len()
         );

@@ -18,6 +18,23 @@
 //! Arquivos gravados (com `nome` = o escolhido sem `.png`): `nome.png` (a imagem final) e, com
 //! "passes para a IA", `nome-albedo.png`, `-profundidade.png`, `-normais.png`, `-ids.png`,
 //! `-grupos.png`, `-mascara.png`, `-contornos.png` e `-medidas.json`.
+//!
+//! # Gravação (`gravar_conjunto`)
+//!
+//! - **Tudo ou nada**: cada arquivo vai para um temporário na mesma pasta (`nome.png.parcial`...) e
+//!   só quando todos foram gravados os temporários são renomeados para os nomes finais. Uma falha
+//!   (disco cheio, permissão) apaga os temporários e não altera nenhum arquivo existente: nunca
+//!   fica um PNG truncado nem um conjunto misto de passes novos e velhos.
+//! - **Nomes**: o nome base é um caminho do sistema (`OsString`); o programa nunca o converte para
+//!   texto para montar os nomes, então os passes têm exatamente o nome da imagem, mesmo no Linux com
+//!   nomes que não são UTF-8.
+//! - **Sobrescrita**: o diálogo "Salvar como" do sistema confirma só `nome.png`. Os arquivos dos
+//!   passes com o mesmo nome base são **substituídos sem nova pergunta**, e a mensagem final diz
+//!   quantos foram.
+//! - **Exportar sem passes por cima de uma exportação com passes**: os passes antigos **não são
+//!   apagados** (o programa não apaga arquivos do usuário), mas a mensagem final **avisa** que eles
+//!   existem e que não são desta imagem. Quem junta os arquivos para a IA deve conferir a
+//!   `largura`/`altura` do `-medidas.json` com a imagem, ou exportar com os passes.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::ComponentHandle;
 use vista3d::exportacao::{
-    ErroExportacao, MemoriaDaExportacao, PedidoExportacao, ProporcaoDaImagem,
+    ErroExportacao, MemoriaDaExportacao, PedidoExportacao, ProporcaoDaImagem, SUFIXOS_DOS_PASSES,
     TAMANHOS_PREDEFINIDOS, memoria_da_exportacao, tamanho_pelo_maior_lado,
 };
 use vista3d::realista::ConteudoDaCena;
@@ -196,30 +213,114 @@ fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String
         return Err("Exportação interrompida.".to_string());
     }
     aviso(format!("Gravando os arquivos de {l} × {a}…"), 1.0);
-    let escrever = |caminho: &Path, bytes: &[u8]| {
-        std::fs::write(caminho, bytes)
-            .map_err(|e| format!("Não foi possível gravar {}: {e}", caminho.display()))
-    };
     let imagem = caminho_da_imagem(&t.destino);
-    escrever(&imagem, &img.png_da_cor(&[]).map_err(|e| e.to_string())?)?;
-    let mut n = 1;
+    let base = nome_base(&t.destino);
+    let mut arquivos = vec![(
+        imagem.clone(),
+        img.png_da_cor(&[]).map_err(|e| e.to_string())?,
+    )];
     if let Some(p) = &img.passes {
-        let base = nome_base(&t.destino);
-        let nome = base
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "imagem".to_string());
-        let pasta = base.parent().map(Path::to_path_buf).unwrap_or_default();
-        for arquivo in p.arquivos(&nome, &[]).map_err(|e| e.to_string())? {
-            escrever(&pasta.join(&arquivo.nome), &arquivo.bytes)?;
-            n += 1;
+        // Sem passar o nome por texto: o sufixo é juntado ao caminho como `OsString`.
+        for a in p.arquivos("", &[]).map_err(|e| e.to_string())? {
+            arquivos.push((com_sufixo(&base, &a.nome), a.bytes));
         }
     }
-    Ok(format!(
+    let antigos = if img.passes.is_none() {
+        passes_antigos(&base)
+    } else {
+        Vec::new()
+    };
+    // O "Salvar como" do sistema já confirmou a imagem principal; os passes são sobrescritos sem
+    // pergunta, e a mensagem diz quantos foram.
+    let imagem_existia = imagem.exists();
+    let substituidos = gravar_conjunto(&arquivos)?.saturating_sub(usize::from(imagem_existia));
+    let n = arquivos.len();
+    let mut texto = format!(
         "Imagem exportada ({l} × {a}, {n} arquivo{}): {}",
         if n == 1 { "" } else { "s" },
         imagem.display()
-    ))
+    );
+    if substituidos > 1 || (substituidos == 1 && n > 1) {
+        texto.push_str(&format!(
+            " Substituiu {substituidos} arquivo(s) que já existiam."
+        ));
+    }
+    if !antigos.is_empty() {
+        texto.push_str(&format!(
+            " Atenção: já existiam {} arquivo(s) de passes para a IA com este nome ({}…) de uma exportação anterior; eles NÃO são desta imagem e não foram apagados.",
+            antigos.len(),
+            antigos[0].display()
+        ));
+    }
+    Ok(texto)
+}
+
+/// `base` com `sufixo` colado ao nome (`/pasta/cozinha` + `-ids.png`), sem converter para texto.
+pub fn com_sufixo(base: &Path, sufixo: &str) -> PathBuf {
+    let mut s = base.as_os_str().to_os_string();
+    s.push(sufixo);
+    PathBuf::from(s)
+}
+
+/// Os arquivos de passes que já existem com o nome base (de uma exportação anterior com passes).
+pub fn passes_antigos(base: &Path) -> Vec<PathBuf> {
+    SUFIXOS_DOS_PASSES
+        .iter()
+        .map(|s| com_sufixo(base, s))
+        .filter(|c| c.exists())
+        .collect()
+}
+
+/// O nome do arquivo temporário de `destino`: ao lado dele, na mesma pasta (o `rename` só é
+/// atômico dentro do mesmo sistema de arquivos).
+fn temporario_de(destino: &Path) -> PathBuf {
+    com_sufixo(destino, ".parcial")
+}
+
+/// Grava o conjunto de arquivos **de uma vez só**: cada um vai primeiro para um temporário na mesma
+/// pasta (`nome.parcial`) e só quando todos foram gravados os temporários são renomeados para os
+/// nomes finais. Se algo falha antes dos renomeios (disco cheio, permissão), os temporários são
+/// apagados e **nenhum arquivo existente é alterado**: sem PNG truncado nem conjunto misto de
+/// passes novos e velhos. Devolve quantos dos arquivos já existiam (e foram substituídos).
+///
+/// Um destino que é uma pasta é recusado antes de qualquer gravação. O renomeio em si só falha por
+/// condições raras (o arquivo ficou em uso, a pasta sumiu); nesse caso os temporários que sobraram
+/// são apagados e os arquivos já renomeados ficam.
+pub fn gravar_conjunto(arquivos: &[(PathBuf, Vec<u8>)]) -> Result<usize, String> {
+    for (destino, _) in arquivos {
+        if destino.is_dir() {
+            return Err(format!(
+                "Não foi possível gravar {}: já existe uma pasta com esse nome.",
+                destino.display()
+            ));
+        }
+    }
+    let temporarios: Vec<PathBuf> = arquivos.iter().map(|(d, _)| temporario_de(d)).collect();
+    let apagar = |lista: &[PathBuf]| {
+        for t in lista {
+            let _ = std::fs::remove_file(t);
+        }
+    };
+    for ((destino, bytes), temporario) in arquivos.iter().zip(&temporarios) {
+        if let Err(e) = std::fs::write(temporario, bytes) {
+            apagar(&temporarios);
+            return Err(format!(
+                "Não foi possível gravar {}: {e}",
+                destino.display()
+            ));
+        }
+    }
+    let substituidos = arquivos.iter().filter(|(d, _)| d.exists()).count();
+    for (i, ((destino, _), temporario)) in arquivos.iter().zip(&temporarios).enumerate() {
+        if let Err(e) = std::fs::rename(temporario, destino) {
+            apagar(&temporarios[i..]);
+            return Err(format!(
+                "Não foi possível gravar {}: {e}",
+                destino.display()
+            ));
+        }
+    }
+    Ok(substituidos)
 }
 
 /// Zera `ocupada` ao sair do escopo, por qualquer caminho (inclusive o pânico).
@@ -487,6 +588,150 @@ mod testes {
             assert_eq!(p.as_deref(), Some(esperado));
             assert!(!ocupada.load(Ordering::Relaxed));
         }
+    }
+
+    /// Uma pasta nova e vazia em `temp_dir`, apagada ao sair do escopo.
+    struct PastaDeTeste(PathBuf);
+
+    impl PastaDeTeste {
+        fn nova(nome: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("axiordos-{nome}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            PastaDeTeste(p)
+        }
+
+        fn arquivos(&self) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+
+    impl Drop for PastaDeTeste {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn grava_o_conjunto_inteiro_sem_deixar_temporarios() {
+        let pasta = PastaDeTeste::nova("conjunto");
+        let base = pasta.0.join("cozinha");
+        let arquivos = vec![
+            (caminho_da_imagem(&base), b"imagem".to_vec()),
+            (com_sufixo(&base, "-ids.png"), b"ids".to_vec()),
+            (com_sufixo(&base, "-medidas.json"), b"{}".to_vec()),
+        ];
+        assert_eq!(gravar_conjunto(&arquivos), Ok(0));
+        assert_eq!(
+            pasta.arquivos(),
+            ["cozinha-ids.png", "cozinha-medidas.json", "cozinha.png"]
+        );
+        assert_eq!(
+            std::fs::read(com_sufixo(&base, "-ids.png")).unwrap(),
+            b"ids"
+        );
+        // De novo por cima: tudo substituído e nenhum temporário sobra.
+        let novos: Vec<_> = arquivos
+            .iter()
+            .map(|(c, _)| (c.clone(), b"novo".to_vec()))
+            .collect();
+        assert_eq!(gravar_conjunto(&novos), Ok(3));
+        assert_eq!(std::fs::read(caminho_da_imagem(&base)).unwrap(), b"novo");
+        assert_eq!(pasta.arquivos().len(), 3);
+    }
+
+    #[test]
+    fn uma_falha_no_meio_nao_altera_nenhum_arquivo_existente() {
+        let pasta = PastaDeTeste::nova("falha");
+        let base = pasta.0.join("v");
+        let imagem = caminho_da_imagem(&base);
+        std::fs::write(&imagem, b"antiga").unwrap();
+        std::fs::write(com_sufixo(&base, "-ids.png"), b"ids antigo").unwrap();
+        // O terceiro temporário não pode ser criado (já existe uma pasta com o nome dele).
+        std::fs::create_dir(temporario_de(&com_sufixo(&base, "-mascara.png"))).unwrap();
+        let arquivos = vec![
+            (imagem.clone(), b"nova".to_vec()),
+            (com_sufixo(&base, "-ids.png"), b"ids novo".to_vec()),
+            (com_sufixo(&base, "-mascara.png"), b"mascara".to_vec()),
+        ];
+        let erro = gravar_conjunto(&arquivos).unwrap_err();
+        assert!(erro.contains("Não foi possível gravar"), "{erro}");
+        // Os antigos intactos, nenhum temporário dos gravados, nada do que faltava.
+        assert_eq!(std::fs::read(&imagem).unwrap(), b"antiga");
+        assert_eq!(
+            std::fs::read(com_sufixo(&base, "-ids.png")).unwrap(),
+            b"ids antigo"
+        );
+        assert_eq!(
+            pasta.arquivos(),
+            ["v-ids.png", "v-mascara.png.parcial", "v.png"]
+        );
+        // Um destino que é pasta é recusado antes de gravar qualquer coisa.
+        std::fs::create_dir(com_sufixo(&base, "-albedo.png")).unwrap();
+        let arquivos = vec![
+            (imagem.clone(), b"nova".to_vec()),
+            (com_sufixo(&base, "-albedo.png"), b"x".to_vec()),
+        ];
+        assert!(gravar_conjunto(&arquivos).unwrap_err().contains("pasta"));
+        assert_eq!(std::fs::read(&imagem).unwrap(), b"antiga");
+        // Pasta que não existe: erro e nada criado.
+        let sumida = vec![(pasta.0.join("nao-existe").join("a.png"), b"x".to_vec())];
+        assert!(gravar_conjunto(&sumida).is_err());
+    }
+
+    #[test]
+    fn passes_antigos_sao_achados_pelo_nome_base() {
+        let pasta = PastaDeTeste::nova("antigos");
+        let base = pasta.0.join("sala");
+        assert!(passes_antigos(&base).is_empty());
+        std::fs::write(com_sufixo(&base, "-ids.png"), b"x").unwrap();
+        std::fs::write(com_sufixo(&base, "-medidas.json"), b"{}").unwrap();
+        // Outro nome base não conta.
+        std::fs::write(pasta.0.join("sala2-ids.png"), b"x").unwrap();
+        let achados = passes_antigos(&base);
+        assert_eq!(
+            achados,
+            [
+                com_sufixo(&base, "-ids.png"),
+                com_sufixo(&base, "-medidas.json")
+            ]
+        );
+    }
+
+    /// O nome-base que não é UTF-8 (possível no Linux) não é alterado: os passes têm o mesmo nome
+    /// da imagem, byte a byte.
+    #[cfg(unix)]
+    #[test]
+    fn nome_que_nao_e_utf8_vale_para_os_passes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let pasta = PastaDeTeste::nova("bytes");
+        let estranho = OsStr::from_bytes(b"cozinha-\xff\xfe");
+        assert!(estranho.to_str().is_none());
+        let base = pasta.0.join(estranho);
+        let arquivos = vec![
+            (caminho_da_imagem(&base), b"i".to_vec()),
+            (com_sufixo(&base, "-ids.png"), b"d".to_vec()),
+        ];
+        assert_eq!(gravar_conjunto(&arquivos), Ok(0));
+        let mut nomes: Vec<Vec<u8>> = std::fs::read_dir(&pasta.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().as_bytes().to_vec())
+            .collect();
+        nomes.sort();
+        assert_eq!(
+            nomes,
+            [
+                b"cozinha-\xff\xfe-ids.png".to_vec(),
+                b"cozinha-\xff\xfe.png".to_vec()
+            ]
+        );
+        assert_eq!(passes_antigos(&base), [com_sufixo(&base, "-ids.png")]);
     }
 
     #[test]

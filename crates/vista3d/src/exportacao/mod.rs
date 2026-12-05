@@ -21,7 +21,9 @@ pub use blocos::{
     Bloco, LIMITE_MAIOR_LADO, ProporcaoDaImagem, Retangulo, TAMANHOS_PREDEFINIDOS,
     margem_necessaria, planejar_blocos, tamanho_pelo_maior_lado, validar_tamanho,
 };
-pub use imagem::{ArquivoExportado, ImagemExportada, PassesIa, PedidoExportacao};
+pub use imagem::{
+    ArquivoExportado, ImagemExportada, PassesIa, PedidoExportacao, SUFIXOS_DOS_PASSES,
+};
 pub use memoria::{MemoriaDaExportacao, memoria_da_exportacao};
 pub use passes::{ClasseIa, RegrasDeClasse};
 

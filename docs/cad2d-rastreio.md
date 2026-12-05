@@ -443,8 +443,8 @@ texto horizontal ela não foi medida.
 - **Etapa 2 parte B** (exibição): **feita**, ver "Etapa 2B" (tipos de linha, hachura, MTEXT
   desenhado, texto empilhado, janelas, LEADER, `%%c` por `Ø` na tela, primitivas das cotas, caso C6
   e as partes de tela dos testes `TTesteExibicao`).
-- **Etapa 3** (edição): `ligacao_por_posicao`, mover a ponta com o mouse (a regra de
-  associatividade do C1 e do C2), os casos C4, C5 e C7.
+- **Etapa 3, parte C** (cota ligada): `ligacao_por_posicao`, mover a ponta com o mouse (a regra de
+  associatividade do C1 e do C2). Os casos C4, C5 e C7 estão feitos na 3B.
 - Cotas de raio, diâmetro, angular e ordenada **sem** bloco do AutoCAD (o programa só desenha a
   linear e a alinhada; as outras caem do arquivo, com aviso).
 - DIMTOL, DIMLIM, DIMALT, DIMLUNIT diferente de decimal.
@@ -456,10 +456,10 @@ texto horizontal ela não foi medida.
 | C1 | cota alinhada entre as pontas de uma linha de 100; a ponta vai a 120 | **feito no redesenho**: marca, `atualizar_cotas`, o bloco mostra 120 e o arquivo traz 120. Mover a ponta arrastando e a associatividade 2 são da etapa 3 | `caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta` |
 | C2 | a mesma cota com associatividade 1 | **feito no redesenho**: a cota não marcada não é refeita, continua 100 | `caso_c2_cota_nao_associada_continua_100` |
 | C3 | texto `<> TIP.` numa medida de 25 | feito: "25 TIP." no texto da cota, no bloco e depois da ida e volta | `caso_c3_texto_com_marcador_mostra_25_tip` |
-| C4 | apagar ou renomear a camada 0 | etapa 3 (edição de camada) | |
-| C5 | congelar a camada atual | etapa 3 | |
+| C4 | apagar ou renomear a camada 0 | **feito** (etapa 3B): recusado, documento igual | `caso_c4_camada_zero_nao_se_apaga_nem_se_renomeia` |
+| C5 | congelar a camada atual | **feito** (etapa 3B): recusado; a atual também não se apaga | `caso_c5_camada_atual_nao_se_congela` |
 | C6 | objeto da camada 0 num bloco, inserido na camada PAREDE | **feito** (etapa 2B): o desenho herda a camada, a cor e o tipo de linha da inserção; o objeto da camada `0` com cor e tipo "por bloco" também | `exibicao_entidades::caso_c6_objeto_da_camada_0_herda_a_parede` |
-| C7 | escala global de tipo de linha 0 ou negativa | etapa 3 (a escala do documento é editada no programa) | |
+| C7 | escala global de tipo de linha 0 ou negativa | **feito** (etapa 3B): recusada (e NaN, infinito) | `caso_c7_escala_de_tipo_de_linha_zero_ou_negativa_e_recusada` |
 
 ## Etapa 2B: exibição, parte B
 
@@ -973,6 +973,188 @@ no mesmo documento sem passar pelo lote.
   comandos de edição (E1 a E16).
 - `nome_livre` em lote fora do redesenho (acima).
 
+## Etapa 3B: edição (alças, mover, apagar, texto, camadas e desfazer)
+
+A **parte B** da etapa 3 é o módulo `cad2d::edicao`: o núcleo da edição **sem a cota ligada** (que é
+a parte C). A base do Pascal é a mesma (`4bdf0eb`: `cad.edicao.pas`, `teste.edicao.pas`,
+`teste.selecao.pas`), lida como especificação de comportamento, não traduzida linha a linha; o
+OpenCADStudio (GPL) não foi aberto, só a especificação de sala limpa (seções 4 e 12, casos C4, C5
+e C7). A parte A (índice e seleção) foi reaproveitada (`Selecao`, `Cenario`, `IndiceEntidades`,
+`LIMITE_ENTIDADES_COM_ALCAS`).
+
+Commits: `9316d96` (modelo: `camada_atual`), `5cb390c` (alças), `d0649ce` (mover alça),
+`023084e` (apagar e texto), `ef48642` (camadas, C4, C5 e C7), `761e904` (desfazer); esta seção vai
+no commit de documentação.
+
+### Módulos: Pascal e Rust
+
+| Pascal (`Cad.Edicao`) | Rust (`cad2d::edicao::`) | Observação |
+|---|---|---|
+| `Alcas`, `AlcaDe`, `AcharAlca` | `alcas`: `alcas_da_entidade`, `alcas_da_selecao` (até 100 entidades), `achar_alca`; `TipoAlca`, `Alca`, `AlcaDeEntidade` | linha, polilinha, círculo, arco, texto, MTEXT, inserção, ponto e a cota linear e alinhada; sem alça: hachura, sólido, janela, chamada, spline, elipse, outras cotas e entidades fora do plano XY |
+| alça da cota (`MoverAlcaDaCota`, `DIMTEDIT`) | `cota`: `mover_alca_da_cota`, `esboco_da_cota`, `pontos_depois_da_alca`, `mudar_texto_cota`, `texto_no_lugar_padrao` | a semântica é a do AutoCAD 2020 medida no cad15 e no cad16 |
+| `MoverAlca`, esboço do arrasto | `mover`: `mover_alca`, `mover_alca_de`, `esboco_da_alca` | recusa tipada; documento idêntico se recusar |
+| geometria das alças das entidades comuns | `entidades`: `aplicar_alca`, `PontoMovido`; `geometria` | o arco por três pontos continua "[CONFERIR]" (nenhum arquivo do AutoCAD o mede) |
+| `ApagarSelecao` | `apagar`: `apagar_entidades`, `cotas_ligadas_a` (ponto de extensão da parte C, devolve vazio) | |
+| (não existia) | `camadas`: `apagar_camada`, `renomear_camada`, `congelar_camada`, `definir_camada_atual`, `definir_escala_tipos_linha` | casos C4, C5 e C7 |
+| `TEdicao.Desfazer`, `Refazer`, `TPassoDesfazer` | `projeto`: `editar_desenho` + `modelo::Historico` | **não há pilha própria** (ver as diferenças) |
+| redesenho das cotas marcadas | `redesenho` (privado): `Salvaguarda` | volta tudo se uma cota não for redesenhada |
+
+### Tabela de `TTesteEdicao` (43 testes)
+
+Os 5 de seleção (3 só da 3A e 2 que também têm a parte das alças aqui) já estavam portados em
+`selecao.rs`. Dos outros 38: **14 portados, 5 em parte, 3 não portados (gravação em arquivo ou
+exemplo para o AutoCAD) e 16 da parte C**. Nenhum com `#[ignore]`.
+
+| Pascal (`TTesteEdicao.`) | Rust | Situação |
+|---|---|---|
+| `ExibicaoSabeAEntidadeDeOrigem`, `AcharEntidadePeloPonto`, `DistanciaDasPrimitivas` | `selecao::...` | 3A |
+| `AlcasDaCotaLinear` | `edicao_alcas::alcas_da_cota_linear` | portado |
+| `AlcasComoAutoCadCad15` | `alcas_como_autocad_cad15`, `cad15_editado_tem_as_setas_do_autocad` | portado: as 15 cotas editadas pelas alças saem iguais ao "depois" do AutoCAD (pontos 10, 11, 13, 14, medida, bit 128, MTEXT, linhas e setas) |
+| `AlcaQueNaoMudaNadaNaoEmpilha` | `edicao_alcas::alca_que_nao_muda_nada_nao_muda_o_documento`, `edicao_desfazer::alca_que_nao_muda_nada_nao_empilha` | portado (o `Ed.Modificado` virou "o projeto é `==` ao de antes") |
+| `AlcaNoProprioPontoNaoMudaNada` | `alca_no_proprio_ponto_nao_muda_nada` | portado: 75 alças das 15 cotas do cad15 |
+| `MaisDeCemPassosContinuaModificado` | `edicao_desfazer::mais_passos_que_o_limite_continua_modificado`, `limite_padrao_de_duzentos_passos_com_o_cad15` | **em parte**: traduzido para o limite do `Historico` (10 e o padrão 200); `Modificado` e `MarcarSalvo` são do programa (comparar com o estado gravado), não do núcleo |
+| `MedidaZeroAvisaENaoQuebra` | `edicao_alcas::medida_zero_avisa_e_nao_quebra` | portado |
+| `GravarPorCimaDoOriginal` | | **não portado**: é a gravação atômica do arquivo, que não é da edição; coberta por `revisao_pr18::m2_gravar_arquivo_nao_deixa_temporario_e_nao_toca_arquivo_do_usuario` e as outras `m2_` |
+| `SelecionarEntidadeDeFolhaDoCad14` | `entidade_de_folha_do_cad14_tem_alcas_e_no_proprio_ponto_nao_muda` | portado (a parte das alças; a da seleção é da 3A) |
+| `DesfazerVoltaOBlocoAntigo` | `edicao_desfazer::desfazer_volta_o_bloco_antigo` | portado |
+| `DesfazerVariosPassos` | `desfazer_varios_passos` | **em parte**: 17 passos do cad15, desfazer e refazer um a um (estado igual ao de cada passo); o trecho "salvo no meio / Modificado" é do programa |
+| `MudarTextoDaCota` | `edicao_texto_e_apagar::mudar_texto_da_cota` | portado |
+| `CotaDeRaioSoMudaOTexto` | `cota_de_raio_so_muda_o_texto`, `edicao_alcas::cota_de_raio_nao_tem_alcas` | portado |
+| `GravarEReabrirDaAMesmaCota` | `edicao_alcas::gravar_e_reabrir_da_mesma_cota` | portado |
+| `SelecionarNaoMudaOArquivo` | `alca_que_nao_sai_do_lugar_no_cad8_nao_muda_o_arquivo` | portado (a parte das alças) |
+| `ExemploEditadoParaOAutoCad` | | **não portado**: só gera `cad15-editado.dxf` para auditar à mão no AutoCAD; a conferência por arquivo de referência é `cad15_editado_tem_as_setas_do_autocad` |
+| `AlcasDasEntidadesComuns` | `alcas_das_entidades_comuns` | portado |
+| `AlcasNovasNoProprioPontoNaoMudamNada` | `alcas_novas_no_proprio_ponto_nao_mudam_nada` | portado |
+| `CirculoComCotaDeRaioAvisa` | | **parte C**: a cota de raio ligada ao círculo "por posição" (sem DIMASSOC) é a cota ligada; hoje o círculo se edita sem olhar a cota |
+| `LinhaCotadaComoAutoCadCad16` | `edicao_alcas::linhas_como_autocad_cad16` | **em parte**: as 5 linhas ficam como no AutoCAD e a c4 não associativa não é tocada; as cotas c1, c2, c3 e c5 acompanharem a linha são da **parte C** |
+| `CotasComoAutoCadCad16` | `cotas_como_autocad_cad16` | portado: cotas 6 a 11 e as nove curtas e0 a e8 (sem diferença conhecida) |
+| `DesfazerLinhaCotadaVoltaByteAByte` | `edicao_desfazer::desfazer_linha_cotada_volta_byte_a_byte` | **em parte**: mover a origem da cota, a ponta e a linha inteira, e desfazer igual byte a byte (blocos intocados, mesmo nome e lugar do bloco); a cota que acompanha a linha, a mensagem "1 cota ligada foi refeita." e a medida 120 são da **parte C** |
+| `LinhaECotaEmFolha` | | **parte C** (cota ligada na mesma folha) |
+| `ApagarComDesfazer` | `edicao_texto_e_apagar::apagar_linha_e_apagar_cota_do_cad16`, `edicao_desfazer::apagar_em_dois_passos_e_desfazer` | **em parte**: apagar a linha (a cota fica), apagar a cota (o bloco sai junto), desfazer na mesma posição; o aviso "1 cota" ligada é da **parte C** |
+| `ExemploCad16EditadoParaOAutoCad` | | **parte C** (gera arquivo com as cotas ligadas) |
+| `CotaVizinhaNaoEArrastada`, `MedidaZeroAoEditarEntidadeAvisa` | | **parte C** |
+| `ArcoAnguloSempreAbaixoDe360EPontasIguais` | `arco_angulo_sempre_abaixo_de_360_e_pontas_iguais` | portado |
+| `GravarPreservaAtributosEAnterior` | | **não portado**: gravação em arquivo (atributo oculto, `.anterior`); fora da edição |
+| `Cad22LidoComAsLigacoesDoAutoCad`, `Cad22EditadoComoAutoCad`, `Cad22IdaEVoltaMantemLigacoes`, `DimassocComHandlesCoerentes`, `DesfazerDevolveALigacao`, `ApagarSoltaACotaEDesfazerDevolve`, `SemDimassocGravaLigacaoPelaPosicao`, `CotaVizinhaSemDimassoc`, `ExemploCad22ParaOAutoCad`, `Cad22SalvoPeloAutoCadMantemLigacoes` | | **parte C** (DIMASSOC e a cota ligada) |
+| `GravarDepoisDeDesfazerComEntidadePulada` | `edicao_desfazer::gravar_depois_de_desfazer_com_entidade_pulada` | portado (mudar o texto, desfazer; as ligações à inserção e à janela ficam no documento e a gravação as pula com aviso) |
+| `CotaLinearGuardaDistanciaDaOrigemMaisProxima` | | **parte C** (arrastar a ponta da linha ligada) |
+
+### Parte B de `TTesteSelecao`
+
+| Pascal (`TTesteSelecao.`) | Rust (`edicao_texto_e_apagar::`) | Situação |
+|---|---|---|
+| `CotasQueDividemOBloco` | `cotas_que_dividem_o_bloco` | **em parte**: apagar uma e as duas, texto e alça dão bloco próprio à cota mudada; as cotas ligadas à mesma ponta são da **parte C** (`CotasLigadasAMesmaPonta` inteiro) |
+| `CotasLigadasAMesmaPonta` | | **parte C** |
+| `TextoSemRedesenhoEmBlocoDivididoERecusado` | `texto_sem_redesenho_em_bloco_dividido_e_recusado` | portado |
+| `ApagarVariasEDesfazer` | `apagar_varias_tira_so_as_selecionadas_e_os_blocos_das_cotas`, `edicao_desfazer::desfazer_apagar_devolve_na_mesma_posicao_com_o_mesmo_id` | portado |
+| `ApagarContornoDaJanelaComOutras` | `apagar_contorno_da_janela_com_outras` (+ `apagar_so_o_contorno...`, e o desfazer em `edicao_desfazer`) | portado |
+| `JanelasDaFolhaNaoSeApagam` | `janelas_da_folha_nao_se_apagam` | portado |
+| `DesfazerTiraDaSelecaoOQueSaiu` | `edicao_desfazer::desfazer_tira_da_selecao_o_que_saiu` | portado (a seleção não é do histórico: quem a guarda chama `filtrar`) |
+| `AlcasDeVariasELimite` | `alcas_de_varias_e_limite` | portado (100 entidades: 300 alças e a recusa com `GRIPOBJLIMIT`; 101: nenhuma) |
+| `TextoSoMudaComUmaCota` | `texto_so_muda_com_uma_cota` | portado |
+| `MuitasEntidadesEmTempoLinear` | | continua "em parte" da 3A; apagar e desfazer em massa não têm teste de tempo próprio (ver "Capacidade") |
+
+### Casos C4, C5 e C7
+
+| Caso | Teste (`casos_especificacao::`) | Resultado |
+|---|---|---|
+| **C4** apagar ou renomear a camada 0 | `caso_c4_camada_zero_nao_se_apaga_nem_se_renomeia` | recusado (`Recusa::CamadaZero`), documento `==`; renomear outra camada para `0` também é recusado |
+| **C5** congelar a camada atual | `caso_c5_camada_atual_nao_se_congela` | recusado (`Recusa::CamadaAtual`) em qualquer grafia; a que não é a atual congela; a congelada não vira a atual |
+| **C7** escala de tipo de linha 0 ou negativa | `caso_c7_escala_de_tipo_de_linha_zero_ou_negativa_e_recusada` | recusado também NaN e infinito (`Recusa::EscalaInvalida`); a boa vale e volta no `$LTSCALE` |
+
+Mais 9 testes em `edicao_camadas.rs`: camada com entidades (a mensagem diz quantas, contando o
+modelo, os blocos, as folhas e os atributos), camada atual, `Defpoints`, renomear leva tudo o que
+cita a camada, nome inválido ou repetido, congelar e a camada atual.
+
+### Testes novos
+
+**64**: 23 em `edicao_alcas.rs`, 14 em `edicao_texto_e_apagar.rs`, 13 em `edicao_desfazer.rs`,
+9 em `edicao_camadas.rs`, 3 casos em `casos_especificacao.rs` e 2 em `modelo` (`formato_v3.rs`, o
+ouro da camada atual).
+
+### Diferenças intencionais em relação ao Pascal
+
+- **Sem pilha de desfazer própria.** O `TPassoDesfazer` guardava o bloco `*D` antigo e a geometria
+  de cada entidade. Aqui a edição é uma transação do projeto (`editar_desenho`: `Projeto::transacao`
+  e `Tx::alterar` no `Desenho2D`) e o `Registro` (o documento inteiro, antes e depois) vai ao
+  `Historico`. Desfazer volta o documento idêntico (`==` e DXF byte a byte), com os mesmos `Id`, e
+  as entidades apagadas na mesma posição da lista. O custo está abaixo.
+- **Recusa tipada.** `ResultadoEdicao { mudou, recusa: Option<Recusa>, avisos, ids_afetados,
+  cotas_a_redesenhar, cotas_refeitas }` no lugar do `Boolean` mais `Mensagem`; a mensagem em
+  português sai de `Recusa::Display`. Quem recusa deixa o documento `==`; quem muda o deixa válido
+  para a validação do projeto (números finitos, `Id` único, ligação e contorno na mesma lista).
+- **Edição que não muda nada não vira passo** (o registro vazio é ignorado pelo `Historico`, e não
+  apaga o que há para refazer).
+- **`camada_atual`** (`Documento2D`, `None` = a `0`, só aparece no JSON quando existe: os arquivos v3
+  já gravados continuam iguais). O Pascal não tinha camada atual; o C5 pede.
+- **Apagar solta as referências.** A cota que ficava ligada a uma entidade apagada perde a ligação
+  e o contorno de janela apagado devolve a janela ao retângulo; sem isso a validação do projeto
+  recusaria a transação. A cota **não** é apagada junto.
+- **Camadas** (não existia no Pascal): a `0` e a `Defpoints` não se apagam nem se renomeiam
+  (`Defpoints` é escolha nossa: as cotas a recriam); camada com entidades não se apaga; renomear
+  leva entidades, blocos, folhas, atributos, a camada atual e as camadas congeladas por janela.
+- **Redesenho tudo-ou-nada.** Se uma cota marcada não pode ser redesenhada, a edição inteira é
+  recusada e a `Salvaguarda` devolve as cotas, os blocos `*D`, a lista de blocos e as camadas
+  (o redesenho cria a `Defpoints`).
+- **Grupos do histórico.** `editar_desenho` registra um passo por chamada; o arrasto (um passo por
+  movimento do mouse) usa `iniciar_grupo`/`registrar_no_grupo` do `Historico`, na etapa 5.
+
+### Capacidade: custo do registro do documento inteiro (medido na 3B)
+
+Sonda temporária (apagada antes do commit), `--release`, linhas simples, a mesma máquina das
+medidas anteriores (as de antes: transação sem tocar no desenho 19,8 ms e mover 1 linha 103 ms
+com 100 mil linhas; aqui a mesma ordem, com variação entre rodadas):
+
+| Medida | 10 mil linhas | 100 mil linhas |
+|---|---|---|
+| inserir o desenho (valida o projeto) | 5 a 10 ms | 142 ms |
+| `mover_alca` sozinha (alças, índice e mover) | 2,6 a 3,4 ms | 38 ms |
+| `editar_desenho` que não muda nada | 6,6 a 10,7 ms | 125 ms |
+| `editar_desenho` que move 1 linha | 6,6 a 7,8 ms | 125 a 134 ms |
+| desfazer | 24 ms | 276 a 292 ms |
+| refazer | 8 ms | 209 ms |
+| `Registro` em JSON compacto | 5,8 MB | 58,3 MB |
+| `Registro` em JSON "pretty" | 15,4 MB | 154 MB |
+| memória por passo no histórico | **13,9 MB** | **133 MB** |
+
+`size_of::<Entidade2D>()` é 696 bytes (a `Forma2D` é um `enum` com a variante maior). Cada passo
+guarda dois `Desenho2D` inteiros **na memória** (o `Registro` é tipado, não JSON). Com o limite
+padrão de 200 passos, um desenho de 10 mil linhas chega a cerca de 2,8 GB de histórico, e um de 100
+mil, a cerca de 26 GB; editar uma linha de um desenho de 100 mil linhas custa 130 ms, e a
+transação gasta quase tudo em clonar e validar o desenho todo (a edição em si custa 38 ms).
+Nada disso foi resolvido (não era o pedido).
+
+**O que eu recomendo**: o **registro por diferença das entidades** do `Desenho2D` (um `Registro`
+que guarda só as entidades inseridas, removidas e alteradas, com a posição na lista e o `Id`),
+junto com a **validação incremental** (só o que a transação tocou). As outras três opções da seção
+"Capacidade" (`skip_serializing_if`, JSON compacto) só diminuem o arquivo e o diário; não mexem na
+memória nem no tempo por edição, que é onde a 3B pesa. Enquanto isso não vem, um limite do
+histórico em bytes (e não só em passos) evita estourar a memória nos desenhos grandes.
+
+### Decisões técnicas
+
+- `editar_desenho` fica no `cad2d` (depende de `modelo`, que o `cad2d` já usa) e não cria
+  dependência nova; compila para `wasm32`.
+- A alça da cota que arrasta a origem **não** solta a ligação (parte C; está marcado em
+  `mover_alca_da_cota`).
+- A cota de raio, diâmetro, angular e ordenada não tem alça e não é redesenhada: só o texto muda,
+  direto no desenho do AutoCAD (a recusa diz quando o bloco `*D` é dividido com outra entidade).
+- Um `Id` novo é sorteado a cada edição que redesenha uma cota (as entidades do bloco `*D` são
+  novas): duas execuções da mesma edição dão arquivos DXF iguais, mas documentos `==` só se for o
+  mesmo histórico. Os testes comparam o DXF quando comparam duas execuções.
+- O arco por três pontos (alça da ponta e do meio) continua "[CONFERIR]".
+
+### Pendências (parte C)
+
+- A cota ligada: `cotas_ligadas_a`, mover a ponta da linha refazer a cota, soltar a ligação ao
+  arrastar a origem, o aviso de quantas cotas ficaram ligadas, o DIMASSOC e a ligação pela posição,
+  e o desfazer que devolve a ligação. Os testes de Pascal marcados "parte C" acima (16 inteiros, as
+  partes de 3 "em parte" de `TTesteEdicao` e `CotasLigadasAMesmaPonta`/`CotasQueDividemOBloco` de
+  `TTesteSelecao`).
+- A tela (etapa 5), os grupos do histórico no arrasto e `Modificado` (comparar com o estado
+  gravado).
+- O custo do registro (acima).
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são
@@ -1130,3 +1312,6 @@ Opções (nada foi implementado):
 - JSON compacto (sem "pretty") para `desenhos/*.json`;
 - registro por entidade, ou por diferença, para o `Desenho2D`, em vez do documento inteiro;
 - validação incremental (só o que a transação tocou).
+
+Medidas da etapa 3B (edição pelo `Historico`, com memória por passo e a recomendação): ver "Etapa 3B:
+edição", seção "Capacidade: custo do registro do documento inteiro".

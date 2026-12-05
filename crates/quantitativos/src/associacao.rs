@@ -328,7 +328,6 @@ pub(crate) fn cobertura_do_contorno_sem_filtro(
 /// paredes (de `todas`) que tocam a ponta, ou 0 se nenhuma toca. "Toca" é o ponto da ponta
 /// estar na faixa das faces da outra (com a tolerância) e dentro do comprimento dela
 /// (também com a tolerância).
-#[allow(dead_code)]
 fn extensao_das_pontas(i: usize, todas: &[(ParedeNoPlano, f64)], tolerancia_mm: f64) -> (f64, f64) {
     let w = &todas[i].0;
     let estender = |t: f64| {
@@ -367,9 +366,13 @@ fn cobertura_do_contorno_com(
             ParedeNoPlano::nova(e, tolerancia_mm).map(|w| (w, h.min(altura_maxima_mm)))
         })
         .collect();
+    // A extensão de uma ponta é a metade da maior espessura entre duas paredes, no máximo a
+    // metade da maior espessura do conjunto: a caixa de cada parede cresce isso nas duas
+    // pontas, para o pré-filtro não descartar aresta que a extensão faria cobrir.
+    let meia_maior_espessura = paredes.iter().map(|(w, _)| w.espessura).fold(0.0, f64::max) / 2.0;
     let caixas: Vec<Caixa> = paredes
         .iter()
-        .map(|(w, _)| w.caixa(0.0, w.comprimento))
+        .map(|(w, _)| w.caixa(-meia_maior_espessura, w.comprimento + meia_maior_espessura))
         .collect();
     // Extensão das pontas, calculada só para a parede que alguma aresta recebe.
     let mut extensoes: Vec<Option<(f64, f64)>> = vec![None; paredes.len()];
@@ -390,7 +393,8 @@ fn cobertura_do_contorno_com(
             let Some(a) = w.receber_aresta(p, q) else {
                 continue;
             };
-            let (antes, depois) = *extensoes[k].get_or_insert((0.0, 0.0));
+            let (antes, depois) = *extensoes[k]
+                .get_or_insert_with(|| extensao_das_pontas(k, &paredes, tolerancia_mm));
             // A parede ocupa `t` em `[-antes, L + depois]`; `d = t - tp` se a aresta segue o
             // eixo e `d = tp - t` se vai contra.
             let (d0, d1) = if a.tq >= a.tp {
@@ -759,6 +763,36 @@ mod testes {
             cobertura_do_contorno(&sala(0.0), &[longe], TOL).coberto,
             0.0
         );
+    }
+
+    #[test]
+    fn so_a_ponta_que_toca_outra_parede_se_estende_pela_metade_da_maior_espessura() {
+        // Sul de 500 a 2000 (150 mm, no eixo) e leste vertical em x = 2000 (300 mm, cruzando o
+        // eixo da sul): a ponta em 2000 toca o leste e se estende (300 / 2) até 2150; a ponta
+        // solta em 500 não se estende.
+        let sul = EixoDeParede {
+            inicio: p(500.0, 0.0),
+            fim: p(2000.0, 0.0),
+            espessura: 150.0,
+            lado_referencia: LadoReferencia::Centro,
+        };
+        let leste = EixoDeParede {
+            inicio: p(2000.0, -1000.0),
+            fim: p(2000.0, 1000.0),
+            espessura: 300.0,
+            lado_referencia: LadoReferencia::Centro,
+        };
+        let sozinha = cobertura_do_contorno(&sala(0.0), &[sul], TOL);
+        assert!((sozinha.coberto - 1500.0).abs() < 1e-9, "{sozinha:?}");
+        let junto = cobertura_do_contorno(&sala(0.0), &[sul, leste], TOL);
+        assert!((junto.coberto - 1650.0).abs() < 1e-9, "{junto:?}");
+        // A ponta a mais de uma tolerância do comprimento da outra parede não toca.
+        let curta = EixoDeParede {
+            fim: p(2000.0, -100.0),
+            ..leste
+        };
+        let longe = cobertura_do_contorno(&sala(0.0), &[sul, curta], TOL);
+        assert!((longe.coberto - 1500.0).abs() < 1e-9, "{longe:?}");
     }
 
     mod pre_filtro {

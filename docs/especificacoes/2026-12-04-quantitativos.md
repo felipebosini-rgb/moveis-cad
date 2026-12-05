@@ -71,7 +71,22 @@ zero são ignoradas.
 ### Trecho do contorno coberto por parede
 
 Para cada aresta do contorno, o trecho coberto é a **união das projeções sobre a aresta** das paredes que a
-recebem, cada uma limitada ao seu comprimento `[0, L]`. Uma parede recebe a aresta pela mesma regra da associação de
+recebem, cada uma limitada ao seu comprimento `[0, L]`, **estendido nas pontas que tocam outra parede** (e depois
+limitado à aresta). Isso cobre o contorno desenhado no eixo com uma parede terminando na face da outra, sem QT007 falso
+e sem perder parede e rodapé no canto. A regra, exata:
+
+- uma ponta toca outra parede do mesmo conjunto (as que entram no cálculo: estado final, mesmo nível, comprimento e
+  altura positivos) quando o ponto da ponta está na faixa das faces da outra ± tolerância (medida ao longo da normal
+  dela) e dentro do comprimento dela ± tolerância (ao longo do eixo dela);
+- a ponta que toca se estende, ao longo do próprio eixo e para fora, pela **metade da maior espessura** entre as duas
+  paredes (se tocar várias, a maior espessura entre todas e a própria);
+- ponta solta não se estende: uma divisa aberta ao lado do fim de uma parede continua inteira e dá QT007;
+- paredes sobrepostas na mesma linha também se tocam: a ponta de uma que cai dentro da outra se estende pela mesma
+  regra, e a união dos trechos (maior altura onde se sobrepõem) segue valendo.
+
+O pré-filtro por caixa alarga a caixa de cada parede, nas duas pontas, pela metade da maior espessura do conjunto, para
+não descartar aresta que a extensão faria cobrir; o resultado com e sem o filtro é idêntico (teste de propriedade). 
+Uma parede recebe a aresta pela mesma regra da associação de
 abertura (mesma função no código): aresta paralela ao eixo, na faixa das faces ± tolerância (distância medida no
 ponto médio da aresta), e do mesmo nível (regra do ambiente da parede). Só entram paredes do estado final (fase
 diferente de `demolir`); por isso a abertura de uma parede `demolir` também fica fora do rodapé e dos vãos do estado
@@ -111,7 +126,7 @@ pintura); por isso é perfil, não código. Limite finito e não negativo.
 ## Quadros
 
 Ordem dos níveis: `(ordem, nome, id)`. Dos cômodos: `(nível, nome, id)`. Das paredes: `(ordem do ambiente, nome do
-ambiente, inicio.x, inicio.y, fim.x, fim.y, id)`. Texto comparado byte a byte (sem localidade). A fase "final" de
+ambiente, id do ambiente, inicio.x, inicio.y, fim.x, fim.y, id)`. Texto comparado byte a byte (sem localidade). A fase "final" de
 uma obra = `existente` + `construir`.
 
 ### 1. Áreas (`areas.csv`, aba "Áreas")
@@ -255,7 +270,8 @@ esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.
   Perfil sem o campo abre com os nomes da tabela acima e sem código;
 - `planilha`: nomes das abas (`aba_areas`, `aba_acabamentos`, `aba_resumo_acabamentos`, `aba_paredes`,
   `aba_esquadrias`, `aba_reforma`, `aba_avisos`, `aba_vazia`), válidos (1 a 31 caracteres, sem `[]:*?/\`, sem `'` nas
-  pontas) e distintos entre si sem diferenciar maiúsculas (a aba vazia sai sozinha e pode repetir), e os títulos
+  pontas, sem caractere de controle, não vazios após o `trim` e diferentes de `History`, reservado pelo Excel, sem
+  diferenciar maiúsculas) e distintos entre si sem diferenciar maiúsculas (a aba vazia sai sozinha e pode repetir), e os títulos
   `titulo_aviso_codigo` e `titulo_aviso_texto` da aba de avisos. Perfil sem o campo abre com os nomes de sempre.
 
 `PerfilQuantitativos::validar() -> Vec<ErroPerfil>` roda ao salvar o perfil e no começo da exportação (perfil
@@ -304,7 +320,13 @@ Nomes de aba até 31 caracteres, sem `[]:*?/\`.
   ou iguais entre si; quadro só com colunas numéricas quando `linhas_de_total` está ligado (o rótulo do total não
   teria onde ir). Campos desconhecidos no JSON do perfil são aceitos e ignorados, de propósito, para um perfil
   gravado por uma versão mais nova abrir numa mais antiga.
-- Valor que satura o inteiro de arredondamento (coordenada finita enorme na parede) sai saturado, sem aviso próprio.
+- Valor que satura o inteiro de arredondamento (coordenada finita enorme) sai saturado, sem aviso próprio; vale para
+  parede e para abertura.
+- A ordem das paredes nos quadros desempata pelo nome, depois pelo id do ambiente e, no fim, pelo id da parede. Projeto
+  remontado com nomes iguais pode mudar a ordem; o mesmo arquivo dá sempre os mesmos bytes.
+- Textos dos avisos, separadores de lista e nomes dos arquivos exportados são fixos no código (não vêm do perfil).
+- Retirada e instalação de esquadrias têm um só código de serviço para Porta e Janela; no SINAPI podem ser composições
+  diferentes. Fica para depois.
 - A distância entre a aresta do contorno e o eixo da parede é medida no ponto médio da aresta; aresta muito longa e
   quase paralela pode ser aceita ou recusada pelo meio.
 - Forro com região própria igual ao contorno do cômodo é tratado como forro parcial (não define a altura da parede).

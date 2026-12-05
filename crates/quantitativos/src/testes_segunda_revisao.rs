@@ -73,9 +73,11 @@ fn onde_duas_paredes_cobrem_o_mesmo_trecho_vale_a_maior_altura() {
     ));
     let q = calcular(&s.projeto, &perfil_exato());
     let l = &q.acabamentos[0];
-    // Norte: 2 m de mureta (1,10) e 2 m de parede cheia; as outras 3 paredes têm 10 m.
+    // Norte: as pontas da parede cheia (1000 a 3000) tocam a mureta e se estendem 75 mm
+    // (150 / 2) cada uma: cobre 2,15 m e a mureta (1,10) fica com 1,85 m. As outras 3 paredes
+    // têm 10 m.
     let h = l.altura_parede_m;
-    assert_aprox(l.parede_bruta_m2, 10.0 * h + 2.0 * 1.1 + 2.0 * h);
+    assert_aprox(l.parede_bruta_m2, 10.0 * h + 1.85 * 1.1 + 2.15 * h);
     assert_aprox(l.rodape_m, 13.2);
 }
 
@@ -170,4 +172,58 @@ fn qt009_com_uma_casa_para_075_e_080() {
     let avisos: Vec<_> = q.avisos.iter().filter(|a| a.codigo == "QT009").collect();
     assert_eq!(avisos.len(), 1, "{:?}", q.avisos);
     assert!(avisos[0].texto.contains("com 1 casa decimal"), "{avisos:?}");
+}
+
+// ---- m5 -------------------------------------------------------------------------------------
+
+fn trocar_eixo(s: &mut Sala, indice: usize, inicio: (f64, f64), fim: (f64, f64)) {
+    let id = s.paredes[indice];
+    s.projeto
+        .transacao("eixo", |tx| {
+            tx.alterar(id, |p: &mut Parede| {
+                p.inicio = ponto(inicio.0, inicio.1);
+                p.fim = ponto(fim.0, fim.1);
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn contorno_no_eixo_com_parede_aparada_na_face_da_outra_nao_da_qt007() {
+    // Sul e norte de canto a canto; leste e oeste aparadas na face interna das outras (75 mm),
+    // com o contorno no eixo (sonda i2_paredes_aparadas_na_face_com_contorno_no_eixo).
+    let mut s = sala_simples(Contorno::NoEixo);
+    trocar_eixo(&mut s, 0, (-75.0, 0.0), (4075.0, 0.0));
+    trocar_eixo(&mut s, 1, (4000.0, 75.0), (4000.0, 2925.0));
+    trocar_eixo(&mut s, 2, (4075.0, 3000.0), (-75.0, 3000.0));
+    trocar_eixo(&mut s, 3, (0.0, 2925.0), (0.0, 75.0));
+    let q = calcular(&s.projeto, &perfil_exato());
+    let l = &q.acabamentos[0];
+    assert!(!codigos(&q).contains(&"QT007"), "{:?}", q.avisos);
+    // 14 m de contorno menos a porta (0,80); a parede bruta cobre os 14 m.
+    assert_aprox(l.rodape_m, 13.2);
+    assert_aprox(l.parede_bruta_m2, 14.0 * l.altura_parede_m);
+}
+
+#[test]
+fn sala_fechada_desenhada_na_face_continua_igual() {
+    let s = sala_simples(Contorno::NaFaceInterna);
+    let q = calcular(&s.projeto, &perfil_exato());
+    let l = &q.acabamentos[0];
+    assert!(!codigos(&q).contains(&"QT007"), "{:?}", q.avisos);
+    assert_aprox(l.rodape_m, 13.2);
+    assert_aprox(l.parede_bruta_m2, 14.0 * l.altura_parede_m);
+}
+
+#[test]
+fn ponta_solta_ao_lado_de_divisa_aberta_nao_se_estende() {
+    // Parede sul só até 2000: a ponta em 2000 não toca outra parede, então a divisa aberta
+    // continua inteira (2,00 m) e o rodapé não ganha nada.
+    let mut s = sala_simples(Contorno::NoEixo);
+    trocar_eixo(&mut s, 0, (0.0, 0.0), (2000.0, 0.0));
+    let q = calcular(&s.projeto, &perfil_exato());
+    assert_aprox(q.acabamentos[0].rodape_m, 12.0 - 0.8);
+    let qt007: Vec<_> = q.avisos.iter().filter(|a| a.codigo == "QT007").collect();
+    assert_eq!(qt007.len(), 1, "{:?}", q.avisos);
+    assert!(qt007[0].texto.contains("2,00 m"), "{}", qt007[0].texto);
 }

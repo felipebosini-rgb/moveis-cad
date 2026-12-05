@@ -79,7 +79,7 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
     let mut pela_posicao: HashSet<Id<Entidade2D>> = HashSet::new();
     for lista in documento.listas() {
         if !documento.tem_associacao && !lista_tem_ligacao(lista) {
-            for (_, cota) in cotas_ligadas_a_todas(lista, &apagar, false) {
+            for (_, cota) in cotas_ligadas_a_todas(lista, &conjunto, false) {
                 if !conjunto.contains(&cota) {
                     pela_posicao.insert(cota);
                 }

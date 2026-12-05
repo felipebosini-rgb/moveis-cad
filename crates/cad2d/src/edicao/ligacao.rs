@@ -26,6 +26,8 @@
 //! `LigacaoCota::entidade`, para a etapa 4 acrescentar a segunda variante num lugar só. Ver o
 //! rastreio ("Etapa 3C") para como estender sem mudar o formato do arquivo.
 
+use std::collections::{HashMap, HashSet};
+
 use modelo::{Cota, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D, TipoCota, Vetor3D};
 
 use super::alcas::{cota_com_alcas, ponto_de_insercao};
@@ -301,7 +303,8 @@ pub fn cotas_ligadas_a(
     doc_associativo: bool,
 ) -> Vec<Id<Entidade2D>> {
     let associativa = doc_associativo || lista_tem_ligacao(lista);
-    cotas_ligadas_a_todas(lista, std::slice::from_ref(&entidade.id), associativa)
+    let alvos: HashSet<Id<Entidade2D>> = std::iter::once(entidade.id).collect();
+    cotas_ligadas_a_todas(lista, &alvos, associativa)
         .into_iter()
         .map(|(_, cota)| cota)
         .collect()
@@ -311,15 +314,16 @@ pub fn cotas_ligadas_a(
 /// das cotas. `associativa` escolhe a regra (ver o módulo). O resultado é `(alvo, cota)`, sem
 /// repetir o par; uma cota ligada às duas pontas ao mesmo alvo sai uma vez.
 ///
-/// Custo: com associação, uma passada pela lista; sem, uma ordenação das origens das cotas e uma
-/// busca binária por ponto dos alvos (e a conta de pertença por cota, que olha cada entidade uma
-/// vez), de modo que apagar muitas entidades de um desenho com muitas cotas não fica quadrático.
+/// Custo (revisão do PR 34, I1 e I2): com associação, uma passada pela lista. Sem, uma árvore das
+/// origens das cotas (busca por faixa nos **dois** eixos, então uma coluna de cotas no mesmo X não
+/// vira busca linear), uma busca por ponto dos alvos e a conta de pertença **só das cotas
+/// candidatas** (as que têm uma origem em cima de um ponto de um alvo): editar uma entidade custa
+/// o mesmo que ler a lista, e apagar muitas custa `n log n`, não `n²`.
 pub(crate) fn cotas_ligadas_a_todas(
     lista: &[Entidade2D],
-    alvos: &[Id<Entidade2D>],
+    alvos: &HashSet<Id<Entidade2D>>,
     associativa: bool,
 ) -> Vec<(Id<Entidade2D>, Id<Entidade2D>)> {
-    let conjunto: std::collections::HashSet<Id<Entidade2D>> = alvos.iter().copied().collect();
     let mut saida: Vec<(Id<Entidade2D>, Id<Entidade2D>)> = Vec::new();
     if associativa {
         for e in lista {
@@ -333,7 +337,7 @@ pub(crate) fn cotas_ligadas_a_todas(
                 else {
                     continue;
                 };
-                if conjunto.contains(&x) && !vistos.contains(&x) {
+                if alvos.contains(&x) && !vistos.contains(&x) {
                     vistos.push(x);
                     saida.push((x, e.id));
                 }
@@ -345,39 +349,44 @@ pub(crate) fn cotas_ligadas_a_todas(
     if mapa.vazio() {
         return saida;
     }
-    let donas = mapa.donas(lista);
+    // Os pares (posição da entidade alvo, posição da cota com uma origem em cima de um ponto dela).
+    let mut pares: Vec<(usize, usize)> = Vec::new();
     let mut pontos: Vec<Ponto2D> = Vec::new();
+    let mut achadas: Vec<usize> = Vec::new();
     for (j, f) in lista.iter().enumerate() {
-        if !conjunto.contains(&f.id) || matches!(f.forma, Forma2D::Cota(_)) {
+        if !alvos.contains(&f.id) || matches!(f.forma, Forma2D::Cota(_)) {
             continue;
         }
         pontos.clear();
         pontos.extend(pontos_da_entidade(&f.forma));
-        let mut achadas: Vec<usize> = Vec::new();
+        achadas.clear();
         for &p in &pontos {
             mapa.em_cima_de(p, |entrada| achadas.push(entrada.cota));
         }
         achadas.sort_unstable();
         achadas.dedup();
-        for cota in achadas {
-            // `donas`: as entidades que têm as duas origens da cota. Nenhuma dona, ou esta entre
-            // elas: a cota segue.
-            if donas
-                .get(&cota)
-                .is_none_or(|d| d.is_empty() || d.contains(&j))
-            {
-                saida.push((f.id, lista[cota].id));
-            }
+        pares.extend(achadas.iter().map(|&cota| (j, cota)));
+    }
+    if pares.is_empty() {
+        return saida;
+    }
+    // `donas`: as entidades que têm as duas origens da cota, só das cotas candidatas. Nenhuma dona,
+    // ou esta entre elas: a cota segue.
+    let mut candidatas: Vec<usize> = pares.iter().map(|&(_, cota)| cota).collect();
+    candidatas.sort_unstable();
+    candidatas.dedup();
+    let donas = MapaDeOrigens::de_cotas(lista, &candidatas).donas(lista);
+    // Na ordem da lista das cotas (como o laço do original); a ordem estável mantém, na mesma
+    // cota, a ordem das entidades.
+    pares.sort_by_key(|&(_, cota)| cota);
+    for (j, cota) in pares {
+        if donas
+            .get(&cota)
+            .is_none_or(|d| d.is_empty() || d.contains(&j))
+        {
+            saida.push((lista[j].id, lista[cota].id));
         }
     }
-    // Na ordem da lista das cotas (como o laço do original).
-    let posicao: std::collections::HashMap<Id<Entidade2D>, usize> = lista
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| matches!(e.forma, Forma2D::Cota(_)))
-        .map(|(k, e)| (e.id, k))
-        .collect();
-    saida.sort_by_key(|(_, cota)| posicao.get(cota).copied().unwrap_or(usize::MAX));
     saida
 }
 
@@ -392,18 +401,51 @@ pub(crate) struct Origem {
     pub ponta: u8,
 }
 
-/// As origens das cotas lineares e alinhadas de uma lista, ordenadas por X: achar as cotas que
-/// têm uma origem em cima de um ponto custa uma busca binária.
+fn coordenada(o: &Origem, eixo: usize) -> f64 {
+    if eixo == 0 { o.x } else { o.y }
+}
+
+/// Arruma `v` como árvore k-d implícita: o elemento do meio de cada fatia é o pivô (no eixo da
+/// fatia, X e Y alternados por nível); à esquerda ficam os de coordenada menor ou igual, à direita
+/// os de coordenada maior ou igual.
+fn arrumar(v: &mut [Origem], eixo: usize) {
+    if v.len() <= 1 {
+        return;
+    }
+    let meio = v.len() / 2;
+    v.select_nth_unstable_by(meio, |a, b| {
+        coordenada(a, eixo).total_cmp(&coordenada(b, eixo))
+    });
+    let (esquerda, resto) = v.split_at_mut(meio);
+    arrumar(esquerda, 1 - eixo);
+    arrumar(&mut resto[1..], 1 - eixo);
+}
+
+/// As origens das cotas lineares e alinhadas de uma lista, numa árvore k-d: achar as cotas que têm
+/// uma origem em cima de um ponto custa `O(raiz(n) + achadas)` no pior caso (e `O(log n)` no
+/// comum), qualquer que seja a distribuição. Ordenar só por X (como a primeira versão) fazia a
+/// busca varrer todas as origens do mesmo X: uma coluna de cotas virava `O(n²)` (I1 da revisão do
+/// PR 34).
 pub(crate) struct MapaDeOrigens {
     origens: Vec<Origem>,
 }
 
 impl MapaDeOrigens {
+    /// Todas as cotas lineares e alinhadas da lista.
     pub(crate) fn novo(lista: &[Entidade2D]) -> Self {
+        Self::coletar(lista, |_| true)
+    }
+
+    /// Só as cotas lineares e alinhadas nas posições `posicoes` (ordenadas, sem repetição).
+    pub(crate) fn de_cotas(lista: &[Entidade2D], posicoes: &[usize]) -> Self {
+        Self::coletar(lista, |k| posicoes.binary_search(&k).is_ok())
+    }
+
+    fn coletar(lista: &[Entidade2D], serve: impl Fn(usize) -> bool) -> Self {
         let mut origens = Vec::new();
         for (k, e) in lista.iter().enumerate() {
             let Forma2D::Cota(c) = &e.forma else { continue };
-            if !matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) {
+            if !matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) || !serve(k) {
                 continue;
             }
             for (ponta, p) in [(0u8, c.ponto13), (1u8, c.ponto14)] {
@@ -417,7 +459,7 @@ impl MapaDeOrigens {
                 }
             }
         }
-        origens.sort_by(|a, b| a.x.total_cmp(&b.x));
+        arrumar(&mut origens, 0);
         MapaDeOrigens { origens }
     }
 
@@ -425,30 +467,39 @@ impl MapaDeOrigens {
         self.origens.is_empty()
     }
 
-    /// Chama `f` para cada origem em cima de `p` (a tolerância é a de `p`).
+    /// Chama `f` para cada origem em cima de `p` (a tolerância é a de `p`), em qualquer ordem.
     pub(crate) fn em_cima_de(&self, p: Ponto2D, mut f: impl FnMut(&Origem)) {
         if !(p.x.is_finite() && p.y.is_finite()) {
             return;
         }
         let tol = tolerancia_associacao(p);
-        let inicio = self.origens.partition_point(|o| o.x < p.x - tol);
-        for o in &self.origens[inicio..] {
-            if o.x > p.x + tol {
-                break;
-            }
-            if (o.x - p.x).hypot(o.y - p.y) <= tol {
-                f(o);
-            }
+        Self::faixa(&self.origens, 0, p, tol, &mut f);
+    }
+
+    fn faixa(v: &[Origem], eixo: usize, p: Ponto2D, tol: f64, f: &mut impl FnMut(&Origem)) {
+        if v.is_empty() {
+            return;
+        }
+        let meio = v.len() / 2;
+        let o = &v[meio];
+        let alvo = if eixo == 0 { p.x } else { p.y };
+        // A diferença é monótona em `coordenada`: a conta é a mesma da comparação final.
+        let dc = coordenada(o, eixo) - alvo;
+        if dc >= -tol {
+            Self::faixa(&v[..meio], 1 - eixo, p, tol, f);
+        }
+        if (o.x - p.x).hypot(o.y - p.y) <= tol {
+            f(o);
+        }
+        if dc <= tol {
+            Self::faixa(&v[meio + 1..], 1 - eixo, p, tol, f);
         }
     }
 
     /// Para cada cota do mapa (pela posição na lista), as posições das entidades que têm **as
-    /// duas** origens em pontos delas (as donas da cota). Sem cota nem janela entre as donas.
-    pub(crate) fn donas(
-        &self,
-        lista: &[Entidade2D],
-    ) -> std::collections::HashMap<usize, Vec<usize>> {
-        let mut donas: std::collections::HashMap<usize, Vec<usize>> =
+    /// duas** origens em pontos delas (as donas da cota). Sem cota entre as donas.
+    pub(crate) fn donas(&self, lista: &[Entidade2D]) -> HashMap<usize, Vec<usize>> {
+        let mut donas: HashMap<usize, Vec<usize>> =
             self.origens.iter().map(|o| (o.cota, Vec::new())).collect();
         let mut pontos: Vec<Ponto2D> = Vec::new();
         let mut achadas: Vec<(usize, u8)> = Vec::new();

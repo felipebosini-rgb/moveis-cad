@@ -21,6 +21,8 @@
 //! Se alguma cota ligada não puder ser redesenhada, a edição inteira é recusada e o documento fica
 //! como estava (tudo ou nada).
 
+use std::collections::HashSet;
+
 use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TipoCota, Vetor3D};
 
 use super::alcas::{Alca, cota_com_alcas};
@@ -205,7 +207,8 @@ pub(crate) fn mover_entidade_e_cotas(
     // As cotas que a entidade pode levar, antes de ela mudar: com associação do documento (ou de
     // alguma cota da lista), as ligadas a ela; sem, as que têm uma origem em cima de um ponto dela.
     let associativa = documento.tem_associacao || lista_tem_ligacao(lista);
-    let candidatas: Vec<Id<Entidade2D>> = cotas_ligadas_a_todas(lista, &[entidade], associativa)
+    let alvo: HashSet<Id<Entidade2D>> = std::iter::once(entidade).collect();
+    let candidatas: Vec<Id<Entidade2D>> = cotas_ligadas_a_todas(lista, &alvo, associativa)
         .into_iter()
         .map(|(_, cota)| cota)
         .collect();

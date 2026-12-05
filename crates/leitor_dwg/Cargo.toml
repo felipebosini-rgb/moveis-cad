@@ -1,0 +1,13 @@
+[package]
+name = "leitor_dwg"
+description = "Leitor de DWG somente leitura (etapa 0): embrulha a biblioteca acadrust com limites, tempo máximo e proteção contra panic, e mede o que ela entrega."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+acadrust.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

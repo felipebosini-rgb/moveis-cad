@@ -1,8 +1,8 @@
-# CAD 2D, etapas 1 e 2A: rastreio dos testes do Pascal
+# CAD 2D, etapas 1, 2A e 2B: rastreio dos testes do Pascal
 
 Este documento liga cada teste do original em Pascal a um teste do `cad2d` e diz o que foi
-portado, o que ficou para as etapas 2 (parte B) e 3 e o que difere do original. As seções
-"Etapa 2A" (exibição e cotas, parte A) estão depois dos casos da especificação.
+portado, o que ficou para a etapa 3 e o que difere do original. As seções "Etapa 2A" (cotas,
+parte A) e "Etapa 2B" (exibição, parte B) estão depois dos casos da especificação.
 
 ## Origem
 
@@ -176,6 +176,7 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`, `documento_novo_grava_o_standard`, `arquivo_sem_standard_continua_sem`, `seta_que_nao_existe_e_tirada_na_gravacao` | o que o Pascal conferia com `Cad.Cotas`, na parte que não depende dele (os ganchos padrão da etapa 1) |
 | `folhas_e_janelas::contorno_da_janela_e_um_id_da_mesma_folha` | o contorno da janela é um `Id` da mesma folha |
 | `casos_especificacao::*` | os testes dos casos A1 a A14 e C1 a C3 da especificação de comportamento (seções abaixo) |
+| `exibicao_*::*` | os testes da exibição (etapa 2B): os 42 do `TTesteExibicao` e os novos, ver "Etapa 2B" |
 | `todos_os_dxf::ida_e_volta_de_todos_os_dxf_com_os_ganchos_das_cotas` | os 47 arquivos de referência com `GanchosCotas`: mesma ida e volta, mesmos bytes e mesmos avisos dos ganchos padrão (a estabilidade da etapa 1 não quebrou) |
 | `cotas_robustez::*` (proptest) | cota linear e alinhada com pontos (NaN, infinito, 1e300), rotação, ajustes e texto quaisquer: sem pânico, e o que sai grava e lê de volta; largura e caixa do texto finitas; cota sem bloco de qualquer tipo grava |
 | `cotas_autocad::medida_so_da_fonte_difere_do_autocad_em_numeros_conhecidos` | quantas cotas de cada arquivo ainda saem iguais ao AutoCAD só com a Liberation Sans, sem a tabela calibrada (ver "Liberation Sans x Arial") |
@@ -199,7 +200,10 @@ de teste. Na etapa 2A, `cargo run -p cad2d --example gravar_cotas_do_programa --
 arquivos com cotas feitas pelo programa (cotas novas, uma por tipo de seta, cota sem bloco e cota
 mudada e redesenhada ao gravar) e o mesmo auditor foi rodado neles (ezdxf 1.4.5 num ambiente
 virtual fora do repositório): 4 arquivos, 0 reprovados, 0 erros, 0 correções; e nos 52 do
-`gravar_referencias`, 0 reprovados.
+`gravar_referencias`, 0 reprovados. Na etapa 2B, com a LEADER lida e gravada,
+`gravar_referencias` de novo: **52 arquivos, 0 com erro**, e `gravar_cotas_do_programa`: 4 arquivos, 0
+reprovados (ezdxf 1.4.5 em ambiente virtual fora do repositório). O `a10-entidades.dxf` volta com 2
+LEADER que o ezdxf lê (a chamada e a ligada ao texto) e 0 erros no AUDIT.
 
 ## Casos da especificação de comportamento (A1 a A14)
 
@@ -214,13 +218,13 @@ comportamento`. Os DXF de teste são montados no próprio teste ou ficam em `tes
 | A2 | booleano 290 a 299 lido como booleano | feito | `caso_a2_booleano_290_volta_verdadeiro` | grupos 290 a 299 das entidades guardadas e do LAYOUT e da janela são normalizados para `0`/`1` (`1`, ` 1`, `1.0` valem o mesmo; o que não é número fica como veio); o 290 da camada (`imprime`) já era booleano. HELIX não existe no R2000: avisado e não lido |
 | A3 | inclinação do estilo de texto em graus | já funcionava; teste novo | `caso_a3_inclinacao_do_estilo_vai_em_graus` | grupo 50 do STYLE em graus, 15 vai e volta 15, e 5 repetições de gravar e ler dão os mesmos bytes (sem acúmulo) |
 | A4 | camada de fundo (underlay) girada, sem acumular | **fora da etapa 1** (depois do MVP) | `caso_a4_camada_de_fundo_e_avisada_e_nao_derruba_a_leitura` | PDFUNDERLAY, DWFUNDERLAY e DGNUNDERLAY são avisadas e não lidas; o resto do arquivo abre. A rotação em graus (nunca em radianos) fica registrada para quando entrar |
-| A5 | chamada (LEADER) com direção e ligação ao texto | **fora da etapa 1** (etapa 2 parte B) | `caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura` | LEADER avisada e não lida; a ligação (340) e os vetores (211 a 213) entram com o redesenho |
+| A5 | chamada (LEADER) com direção e ligação ao texto | **feito** (etapa 2B) | `caso_a5_*` (leitura, ida e volta, ligação à anotação, ligação solta, JSON) em `casos_especificacao.rs`; o desenho está em `exibicao_entidades::chamada_*` | `Forma2D::Chamada` (estilo, bandeiras, vértices, direção horizontal, os dois deslocamentos 211 a 213 e a ligação 340 como `Id` da mesma lista). A leitura resolve o handle no fim e avisa se a anotação é de tipo não lido; a gravação reserva o handle e lista a chamada entre os reatores da anotação. Ver "Etapa 2B" |
 | A6 | estilo de cota guarda o estilo de texto pelo nome | feito | `caso_a6_estilo_de_cota_guarda_o_estilo_de_texto_pelo_nome`, `caso_a6_estilo_de_texto_inexistente_vira_standard_com_aviso`, `caso_a6_a8_json_antigo_sem_os_campos_novos_continua_abrindo` | `EstiloCota::estilo_texto` (DIMTXSTY): o handle do grupo 340 do DIMSTYLE vira o nome na leitura (o mapa handle-nome é montado varrendo o arquivo, então a ordem das tabelas não importa) e volta com o handle do STYLE na gravação. O ajuste 340 do XDATA DSTYLE da cota (1070 340, 1005 handle) é guardado como `ajustes[340] = nome`. Estilo que não existe: `Standard` com aviso, no estilo de cota e no ajuste. "ROMANS" volta "ROMANS" |
 | A7 | ATTDEF invisível e constante, centralizado, largura 0,8, inclinação | já funcionava; teste novo | `caso_a7_definicao_de_atributo_volta_igual` | 70, 72, 74, 11, 41 e 51 voltam iguais, no ATTDEF e no valor do atributo da inserção |
 | A8 | descrição do bloco (grupo 4) | feito | `caso_a8_descricao_do_bloco_volta_igual` | `Bloco::descricao`; o grupo 4 só é escrito se não está vazia |
 | A9 | tabela com células mescladas | **fora da etapa 1** (depois do MVP) | `caso_a9_tabela_e_avisada_e_nao_derruba_a_leitura` | TABLE avisada e não lida |
-| A10 | 35 entidades, uma de cada tipo, com lista fixa de diferenças | feito | `caso_a10_uma_entidade_de_cada_tipo_na_ida_e_volta`, `caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu` | `tests/dxf/casos/a10-entidades.dxf` (gerado por `gerar-a10.py`): 60 entidades de 51 tipos (os do DXF R2000 a R2018: 14 lidos, 6 guardados, 31 não lidos; as cotas são uma de cada um dos 7 tipos). A lista `DIFERENCAS_CONHECIDAS` tem 31 itens, todos "não lida"; o teste falha se aparecer diferença nova (tipo não lido, contagem ou campo que muda na ida e volta) ou se uma conhecida sumir |
-| A11 | fonte ausente: abre com fonte substituta e avisa | feito (a escolha da fonte e o aviso; o desenho do texto na tela é da etapa 2 parte B) | `caso_a11_estilo_com_fonte_inexistente_abre_e_volta`, `caso_a11_fonte_ausente_usa_a_substituta_e_avisa` | STYLE com fonte (e fonte grande) inexistente é lido e regravado sem erro, com o nome da fonte. `fonte::resolver_fonte_do_estilo` devolve a Liberation Sans e o aviso "Fonte X não disponível no programa; usada a Liberation Sans no lugar." para `.shx` e para fonte que o programa não tem; `arial.ttf`, vazio e `LiberationSans` não avisam. Caractere que a fonte não tem usa o `.notdef` dela |
+| A10 | 35 entidades, uma de cada tipo, com lista fixa de diferenças | feito | `caso_a10_uma_entidade_de_cada_tipo_na_ida_e_volta`, `caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu` | `tests/dxf/casos/a10-entidades.dxf` (gerado por `gerar-a10.py`): 60 entidades de 51 tipos (os do DXF R2000 a R2018: 15 lidos (agora com a chamada), 6 guardados, 30 não lidos; as cotas são uma de cada um dos 7 tipos). A lista `DIFERENCAS_CONHECIDAS` tem 30 itens (a LEADER saiu quando passou a ser lida), todos "não lida"; o teste falha se aparecer diferença nova (tipo não lido, contagem ou campo que muda na ida e volta) ou se uma conhecida sumir |
+| A11 | fonte ausente: abre com fonte substituta e avisa | feito (a escolha da fonte e o aviso; o desenho do texto e o aviso por estilo na exibição, etapa 2B) | `caso_a11_estilo_com_fonte_inexistente_abre_e_volta`, `caso_a11_fonte_ausente_usa_a_substituta_e_avisa` | STYLE com fonte (e fonte grande) inexistente é lido e regravado sem erro, com o nome da fonte. `fonte::resolver_fonte_do_estilo` devolve a Liberation Sans e o aviso "Fonte X não disponível no programa; usada a Liberation Sans no lugar." para `.shx` e para fonte que o programa não tem; `arial.ttf`, vazio e `LiberationSans` não avisam. Caractere que a fonte não tem usa o `.notdef` dela |
 | A12 | registro estragado: recuperação, relatório, o resto abre | feito, como **opção** | `caso_a12_registro_estragado_e_pulado_no_modo_de_recuperacao`, `caso_a12_tabela_e_estrutura_no_modo_de_recuperacao` | ver abaixo |
 | A13 | auditoria sem e com conserto, um único desfazer | feito | `caso_a13_auditar_nao_muda_e_consertar_tem_um_unico_desfazer`, `caso_a13_cada_problema_tem_o_seu_conserto` | `cad2d::auditoria::{auditar, consertar}`; o desfazer único é provado com o modelo (ver abaixo) |
 | A14 | gravar por cima de arquivo que não é o aberto: recusado, salvo autorização | feito (no pacote); o "arquivo aberto" é do editor | `caso_a14_gravar_por_cima_de_arquivo_existente_e_recusado` | `gravar_dxf_arquivo(doc, caminho, Sobrescrever)`; ver abaixo |
@@ -268,7 +272,7 @@ que existe e não é o aberto passa `Nao` e, se o usuário confirmar, `Sim`.
 A etapa 2 do CAD 2D foi dividida em duas. A **parte A** (esta) é tudo o que as cotas pedem sem
 tela: a fonte (métricas do texto), as setas, o desenho e o número da cota, os ganchos reais e os
 testes. A **parte B** (exibição: tipos de linha, hachura, MTEXT desenhado, texto empilhado,
-janelas, LEADER) ainda não foi feita. A base do Pascal é o commit `4bdf0eb` (branch
+janelas, LEADER) foi feita depois: ver "Etapa 2B". A base do Pascal é o commit `4bdf0eb` (branch
 `dxf16-dimassoc`), usado só como especificação de comportamento; nada foi traduzido linha a linha
 e o código de terceiros (OpenCADStudio) não foi aberto (só o texto de comportamento dos casos C1 a
 C7).
@@ -293,7 +297,8 @@ Commits (um por assunto): `562c664` fonte, `5d28ad6` setas, `4f452c7` cotas e ga
 ### Testes de `TTesteExibicao` que são só de cota
 
 Portados no que não precisa de tela (`crates/cad2d/tests/cotas_programa.rs`, comentário
-`// Pascal: TTesteExibicao.Nome`); a parte que desenha na tela fica para a parte B.
+`// Pascal: TTesteExibicao.Nome`); a parte que desenha na tela foi portada na parte B
+(`exibicao_cotas.rs`, ver a tabela completa em "Etapa 2B").
 
 | Pascal (`TTesteExibicao.`) | Rust (`cotas_programa::`) | Situação |
 |---|---|---|
@@ -434,10 +439,9 @@ texto horizontal ela não foi medida.
 
 ### O que ficou para depois
 
-- **Etapa 2 parte B** (exibição): tipos de linha, hachura, MTEXT desenhado, texto empilhado,
-  janelas, LEADER (caso A5), a troca de `%%c` por `Ø` na tela, as primitivas das cotas, o caso C6
-  (o objeto da camada 0 num bloco herda as propriedades da camada da inserção) e as partes de tela
-  dos testes `TTesteExibicao` listadas acima.
+- **Etapa 2 parte B** (exibição): **feita**, ver "Etapa 2B" (tipos de linha, hachura, MTEXT
+  desenhado, texto empilhado, janelas, LEADER, `%%c` por `Ø` na tela, primitivas das cotas, caso C6
+  e as partes de tela dos testes `TTesteExibicao`).
 - **Etapa 3** (edição): `ligacao_por_posicao`, mover a ponta com o mouse (a regra de
   associatividade do C1 e do C2), os casos C4, C5 e C7.
 - Cotas de raio, diâmetro, angular e ordenada **sem** bloco do AutoCAD (o programa só desenha a
@@ -453,15 +457,205 @@ texto horizontal ela não foi medida.
 | C3 | texto `<> TIP.` numa medida de 25 | feito: "25 TIP." no texto da cota, no bloco e depois da ida e volta | `caso_c3_texto_com_marcador_mostra_25_tip` |
 | C4 | apagar ou renomear a camada 0 | etapa 3 (edição de camada) | |
 | C5 | congelar a camada atual | etapa 3 | |
-| C6 | objeto da camada 0 num bloco, inserido na camada PAREDE | parte B (exibição) | |
+| C6 | objeto da camada 0 num bloco, inserido na camada PAREDE | **feito** (etapa 2B): o desenho herda a camada, a cor e o tipo de linha da inserção; o objeto da camada `0` com cor e tipo "por bloco" também | `exibicao_entidades::caso_c6_objeto_da_camada_0_herda_a_parede` |
 | C7 | escala global de tipo de linha 0 ou negativa | etapa 3 (a escala do documento é editada no programa) | |
+
+## Etapa 2B: exibição, parte B
+
+A **parte B** da etapa 2 é o módulo `cad2d::exibicao`: a montagem das primitivas que a tela
+desenha, sem depender de tela nenhuma (segmentos, arcos, polígonos preenchidos e textos, cada um
+com camada, cor RGB, espessura, origem e recorte). `Desenho::montar` leva as primitivas a
+segmentos e triângulos prontos para qualquer biblioteca gráfica. A base do Pascal é a mesma da 2A
+(`4bdf0eb`, `cad.exibicao.pas` e `teste.exibicao.pas`), só como especificação de comportamento;
+nada foi traduzido linha a linha e o OpenCADStudio (GPL) não foi aberto.
+
+Commits (um por assunto): `99037b3` LEADER (caso A5), `515dfe5` módulo, `94c2135` testes de cota,
+texto, entidades e C6, `7d4ebd4` testes de hachura, folhas e benchmark, `6497bf1` proptest de
+robustez (e duas correções que ele achou). O commit desta documentação vem depois.
+
+### Módulos: Pascal e Rust
+
+| Pascal (`Cad.Exibicao`) | Rust (`cad2d::exibicao`) | Observação |
+|---|---|---|
+| `TExibicao` (`Montar`, `MontarFolha`, `Acrescentar`, contagens) | `Exibicao::{montar, montar_folha, montar_atualizando, montar_com_cotas, acrescentar, quantos, quantidade, limites}`, `OpcoesExibicao`, `Primitiva`, `FormaPrimitiva` | sem estado global; os avisos vão em `Exibicao::avisos` |
+| inserção, camada, cor, espessura e tipo "por bloco/camada" | `montador` (cache de camada, bloco e tipo) e `cores` (`rgb_do_aci`) | o caso C6 sai daqui |
+| hachura com ilhas, linhas do padrão | `hachura::calcular` | contagem geométrica de ilhas, votação otimizada |
+| tipo de linha (o original só desenhava contínuo) | `tracejado` (`Padrao`, `Tracejador`, `Peca`) | contínuo pelo caminho inteiro |
+| `TrechosDoMText`, texto simples, `%%` | `mtexto` (`trechos_do_mtext`, `trecho_do_texto_simples`, `trocar_porcentos`) | |
+| janelas do papel, recorte por contorno | `janelas` (`ajustar_janelas_do_contorno`, `desfazer_ajuste_das_janelas`, `caixa_do_contorno`, `poligono_do_contorno`, `dentro_do_recorte`, `matriz_da_janela`) | |
+| (a tela) | `desenho` (`Desenho::montar`, `contornos_do_texto`, `triangular`) | segmentos e triângulos par-ímpar; contornos das letras da Liberation Sans |
+
+### Tabela de `TTesteExibicao`
+
+O original tem **42** testes publicados (mais o auxiliar `ConferirCotasDoArquivo`). **Todos os 42
+estão portados** (nenhum com `#[ignore]`), com o comentário `// Pascal: TTesteExibicao.Nome` na
+linha de cima. Os 12 que são só de cota foram portados em dois pedaços: o dado (bloco, na 2A, em
+`cotas_programa.rs`) e o que a tela mostra (2B, em `exibicao_cotas.rs`).
+
+| Pascal (`TTesteExibicao.`) | Rust | Situação |
+|---|---|---|
+| `CotaLinearDoPrograma` | `exibicao_cotas::cota_linear_do_programa` | portado (as 6 primitivas e o centro do texto) |
+| `CotaComTextoNoMeioQuebraALinha` | `exibicao_cotas::cota_com_texto_no_meio_quebra_a_linha` | portado |
+| `CotaGiradaEAlinhadaGiramOTexto` | `exibicao_cotas::cota_girada_e_alinhada_giram_o_texto` | portado |
+| `CotasDoAutoCadCad3` | `exibicao_cotas::cotas_do_autocad_cad3` | portado |
+| `CotasDoAutoCadCad6` | `exibicao_cotas::cotas_do_autocad_cad6` | portado |
+| `SetasPorInsercao` | `exibicao_cotas::setas_por_insercao` | portado |
+| `CotaLinearQueNaoSeRedesenhaAvisa` | `cotas_programa::cota_linear_que_nao_se_redesenha_avisa` | portado na 2A (só ganchos, sem tela) |
+| `CotaMudadaRedesenhaNaTelaENoArquivo` | `exibicao_cotas::cota_mudada_redesenha_na_tela_e_no_arquivo` | portado; o "gravar refaz" não vale (a gravação não muda o documento, diferença 4 da 2A) |
+| `CotaMudadaQueNaoSabeRedesenharAvisa` | `exibicao_cotas::cota_mudada_que_nao_sabe_redesenhar_avisa_na_tela` | portado |
+| `CotaMudadaPeloTextoEPeloAjuste` | `exibicao_cotas::cota_mudada_pelo_texto_e_pelo_ajuste` | portado |
+| `CotaMudadaSemDiferencaNaoMarca` | `cotas_programa::cota_mudada_sem_diferenca_nao_marca` | portado na 2A (compara bytes; não tem tela) |
+| `CotaMudadaSemRotinaDeRedesenhoAvisa` | `cotas_programa::cota_mudada_sem_rotina_de_redesenho_avisa` | portado na 2A (`GanchosPadrao`; não tem tela) |
+| `TextoMultilinhaMontado` | `exibicao_texto::texto_multilinha_montado` | portado |
+| `TextoEmpilhado` | `exibicao_texto::texto_empilhado` | portado |
+| `CodigosDoMText` | `exibicao_texto::codigos_do_mtext` | portado |
+| `TextoAlinhadoAjustaAAltura` | `exibicao_texto::texto_alinhado_ajusta_a_altura` | portado |
+| `AtributoPorBloco` | `exibicao_texto::atributo_por_bloco` | portado |
+| `EmpilhadoDoAutoCadCad13` | `exibicao_texto::empilhado_do_autocad_cad13` | portado (bate com o MTEXT explodido pelo AutoCAD 2020) |
+| `EmpilhadoDoAutoCadCad18` | `exibicao_texto::empilhado_do_autocad_cad18` | portado, **com os desvios do y travados** (ver "Pendências") |
+| `SimbolosNoEmpilhadoCad18` | `exibicao_texto::simbolos_no_empilhado_cad18` | portado |
+| `InsercaoAninhadaComEspelho` | `exibicao_entidades::insercao_aninhada_com_espelho` | portado |
+| `Cores` | `exibicao_entidades::cores` | portado |
+| `PaletaAci` | `exibicao_entidades::paleta_aci` | portado |
+| `HachuraEExtrusaoFicamDeFora` | `exibicao_entidades::hachura_e_extrusao_ficam_de_fora` | portado (a hachura sem contorno e a entidade com extrusão fora de (0,0,1) não são desenhadas, com um aviso cada) |
+| `SolidoDeQuatroCantos` | `exibicao_entidades::solido_de_quatro_cantos` | portado |
+| `PolilinhaComBojoELargura` | `exibicao_entidades::polilinha_com_bojo_e_largura` | portado (bojo em arco por tolerância) |
+| `CamadaDesligadaOuCongeladaNaInsercao` | `exibicao_entidades::camada_desligada_ou_congelada_na_insercao` | portado |
+| `BlocoQueInsereASiMesmo` | `exibicao_entidades::bloco_que_insere_a_si_mesmo` | portado |
+| `LimitesDoArco` | `exibicao_entidades::limites_do_arco` | portado |
+| `HachurasDoAutoCadCad12` | `exibicao_hachura::hachuras_do_autocad_cad12` | portado (bate com o EXPLODE do AutoCAD) |
+| `HachuraDensaDemaisTemTeto` | `exibicao_hachura::hachura_densa_demais_tem_teto` | portado |
+| `IlhaQueEncostaNaBorda` | `exibicao_hachura::ilha_que_encosta_na_borda` | portado |
+| `IlhaDeNivelDoisQueEncosta` | `exibicao_hachura::ilha_de_nivel_dois_que_encosta` | portado |
+| `MuitasIlhasCirculares` | `exibicao_hachura::muitas_ilhas_circulares` | portado (benchmark, números abaixo) |
+| `FolhaMostraModeloNaEscalaDaJanela` | `exibicao_folhas::folha_mostra_modelo_na_escala_da_janela` | portado |
+| `CamadaCongeladaSoNaJanelaCad17` | `exibicao_folhas::camada_congelada_so_na_janela_cad17` | portado |
+| `RecortePorContornoCad17` | `exibicao_folhas::recorte_por_contorno_cad17` | portado |
+| `VistaGiradaCad17` | `exibicao_folhas::vista_girada_cad17` | portado |
+| `ContornoApagadoVoltaAoRetangulo` | `exibicao_folhas::contorno_apagado_volta_ao_retangulo` | **portado em parte**: a janela volta ao retângulo e o DXF grava sem o 340; "apagar pela seleção" e "desfazer byte a byte" são de `Cad.Edicao` (**etapa 3**) |
+| `ContornoEditadoAcompanhaAJanela` | `exibicao_folhas::contorno_editado_acompanha_a_janela` | **portado em parte**: o ajuste (`ajustar_janelas_do_contorno`) é conferido; a alça e o desfazer são da **etapa 3** |
+| `ContornoAchatadoNaoMudaAJanela` | `exibicao_folhas::contorno_achatado_nao_muda_a_janela` | **portado em parte**: idem, o desfazer é da **etapa 3** |
+| `ContornoComExtrusaoNaoRecorta` | `exibicao_folhas::contorno_com_extrusao_nao_recorta` | portado |
+
+Totais: 42 do original, **42 portados** (39 inteiros, 3 em parte por depender de `TEdicao`; as
+partes de edição ficam na etapa 3, sem `#[ignore]`). Arquivos: `exibicao_cotas.rs` (9),
+`exibicao_texto.rs` (8), `exibicao_entidades.rs` (25), `exibicao_hachura.rs` (14),
+`exibicao_folhas.rs` (10), `exibicao_robustez.rs` (5, proptest), mais os de `cotas_programa.rs` da 2A.
+
+### Testes novos da 2B (sem equivalente no Pascal)
+
+| Rust | O que confere |
+|---|---|
+| `exibicao_entidades::caso_c6_objeto_da_camada_0_herda_a_parede` | caso C6: objeto da camada `0` num bloco inserido na camada PAREDE herda camada, cor e tipo de linha da inserção |
+| `exibicao_entidades::*tipo_de_linha*`, `escala_*`, `tracejado_*`, `ponto_do_tipo_*`, `tipo_inexistente_*` | tipos de linha: tracejado, LTSCALE x escala da entidade (a escala da inserção não conta), por camada e por bloco, contínuo pelo caminho da polilinha e do arco, ponto como segmento de comprimento zero, tipo com traços demais ou inexistente vira contínuo (com aviso quando é o caso) |
+| `exibicao_entidades::estilo_com_fonte_shx_usa_a_padrao_e_avisa` | caso A11 na exibição: aviso por estilo, uma vez |
+| `exibicao_entidades::chamada_vira_retas_e_seta_cheia` | LEADER desenhada (retas e seta cheia; caminho curvo em retas com aviso) |
+| `exibicao_entidades::numero_nao_finito_nao_vira_primitiva`, `teto_de_primitivas_corta_com_aviso`, `blocos_em_cadeia_que_explodem_tem_teto_de_trabalho`, `nivel_maximo_de_blocos`, `escala_diferente_em_x_e_y_vira_retas` | tetos, nível máximo (16) e filtro de números não finitos |
+| `casos_especificacao::caso_a5_*` | LEADER lida, gravada, ligação 340 e JSON (caso A5) |
+| `exibicao_hachura::aneis_concentricos_tem_tempo_razoavel` | benchmark de anéis concêntricos (números abaixo); estilo 0 desenha todos |
+| `exibicao_hachura::padrao_do_usuario_horizontal_num_quadrado`, `ilha_do_padrao_parte_a_linha`, `padrao_cruzado_e_inclinado`, `contorno_circular_recorta_o_padrao`, `contorno_de_arco_com_bojo_e_borda_de_linha`, `padrao_com_tracos_e_pontos`, `espacamento_zero_e_so_espaco_nao_desenham_e_avisam`, `hachura_degenerada_nao_trava` | padrão do usuário e do AutoCAD, ilha que parte a linha, contorno de círculo e de arco com bojo, traços e pontos, espaçamento zero com aviso, hachura degenerada |
+| `exibicao_robustez::*` (proptest) | entidades com NaN, infinito e 1e300; blocos que se inserem (a si mesmos e uns aos outros); aninhamento mais fundo que o limite; hachura degenerada e MTEXT com códigos quebrados; o aninhamento de 200 níveis numa thread de 512 KiB. Afirma: sem pânico, primitivas finitas, `Desenho::montar` também finito |
+| `modelo/tests/formato_v3.rs` (alterado) | o teste de variantes do formato v3 filtra a variante `Chamada` (que o exemplo v3 não tem) e ganhou teste próprio; ver "Decisões" |
+
+### Benchmark de ilhas de hachura
+
+`MuitasIlhasCirculares` do Pascal (círculos de raio 5, hachura de padrão, estilo 1) e os
+anéis concêntricos (círculos de raio 10 a 5000, até 1750 lados cada, estilos 1 e 2). Tempo só da
+montagem da hachura, em milissegundos, na máquina deste ambiente (sem `fpc` no
+ambiente, então o Pascal **não foi rodado de novo**: os números dele são os que o teste
+original registrava).
+
+| Caso | Pascal (medido no original) | Limite do teste Pascal | Rust, debug | Rust, release | Limite nos testes Rust |
+|---|---|---|---|---|---|
+| 100 ilhas circulares | 0 a 15 ms | 8000 ms | 0,67 ms | 0,25 ms | 8000 ms |
+| 500 ilhas circulares | 16 a 32 ms | 2000 ms | ~5 ms | 1,46 ms | 2000 ms |
+| 1000 ilhas circulares | 62 ms | 8000 ms | ~15 ms | 3,36 ms | 8000 ms |
+| 100 anéis concêntricos (estilo 1 / 2) | sem medida | sem limite | 9,1 / 5,3 ms | 2,8 / 1,6 ms | 8000 ms |
+| 300 anéis concêntricos (estilo 1 / 2) | sem medida | sem limite | 49 / 27 ms | 13,4 / 8,1 ms | 8000 ms |
+| 500 anéis concêntricos (estilo 1 / 2) | sem medida | sem limite | 97 / 59 ms | 26,9 / 17,4 ms | 8000 ms |
+
+Conclusão: nas ilhas circulares o Rust é igual ou mais rápido que o Pascal (em release, de 10 a
+20 vezes mais rápido com 500 e 1000 ilhas), muito abaixo do limite folgado (2 s e 8 s, os do original). Os limites ficaram assim
+de propósito: o teste só deve falhar se o algoritmo piorar muito, não por barulho da máquina
+(os testes rodam em debug, sem otimização). Os anéis concêntricos (500 círculos de até 1750 lados
+cada) não existem no Pascal; ficam com o limite folgado de 8 s e levam menos de 100 ms em debug.
+
+### Diferenças intencionais da etapa 2B
+
+1. **Arco por tolerância em mm, não por graus.** O Pascal dividia o arco em passos de 5° e o
+   círculo em 72 lados (bojo e círculo de janela também). O Rust usa `OpcoesExibicao::tolerancia_mm`
+   (padrão 0,01 mm): o passo é `2·acos(1 − tol/r)`, limitado entre 0,1° e 45° (no máximo 3600 lados
+   por volta). A tolerância é convertida pela unidade do desenho (`$INSUNITS`). Um círculo
+   pequeno continua tendo poucos lados; um grande não fica poligonal. O contorno circular de janela
+   tem sempre um número de lados múltiplo de 4, para os quadrantes caírem em vértices.
+2. **Tipos de linha desenhados.** O Pascal só mostrava linha contínua. A escala é `$LTSCALE` x a
+   escala da entidade (grupo 48); a escala da inserção **não** entra; o padrão continua pelo
+   caminho da polilinha e do arco (não recomeça a cada trecho). Por camada e por bloco funcionam.
+3. **Hachura por ilhas contadas geometricamente.** A linha que passa pela borda de uma ilha não é
+   desenhada onde está sobre a borda (só se subtrai esse pedaço, o resto da linha fica).
+4. **Tetos de trabalho** (o Pascal só tinha o das linhas de hachura): `teto_de_primitivas`
+   (5 000 000), `teto_de_tracos` (20 000), `teto_de_linhas_de_hachura` (50 000) e um teto de
+   visitas de bloco (4 x o de primitivas). Ao chegar a um teto a montagem **para com aviso**, não
+   dá pânico nem fica sem fim. Nível de aninhamento máximo 16 (`NIVEL_MAXIMO`).
+5. **Número não finito**: entidade com NaN ou infinito é descartada, a montagem continua. Se um
+   número finito estoura na conta (1e300 x escala), `Desenho::montar` descarta o segmento ou
+   triângulo que ficou infinito.
+6. **Aviso de fonte por estilo** (caso A11): `.shx` ou fonte que o programa não tem usa a Liberation
+   Sans e avisa, uma vez por estilo.
+7. **Cotas só pelo bloco `*D`**: a exibição não redesenha a cota; desenha o bloco que o arquivo
+   (ou `atualizar_cotas`) deixou. A troca de `%%c` por `Ø` é feita na hora de desenhar.
+8. **Chamada (LEADER)** desenhada como retas e seta cheia na primeira ponta (comprimento DIMASZ
+   x DIMSCALE, largura 1/3). Caminho curvo (spline) vira retas, com aviso; a cor DIMCLRD da chamada
+   não é aplicada (usa a da entidade).
+9. **`#![allow(clippy::neg_cmp_op_on_partial_ord)]`** em `exibicao/mod.rs`: o `!(x > 0.0)` é o
+   jeito de rejeitar NaN junto com o zero e o negativo; trocar por `x <= 0.0` deixaria o NaN passar.
+
+### Pendências da etapa 2B
+
+- **Posição vertical do texto empilhado** (`\S`): travada no teste do `cad18` por uma **tabela de
+  desvios** (cada linha traz o desvio, em mm, entre o y que o programa calcula e o y do MTEXT
+  explodido pelo AutoCAD). As constantes do empilhado foram medidas só com a altura 10.
+  **[CONFERIR] no AutoCAD** com outras alturas, antes de apertar a tolerância.
+- **Fonte única**: o texto é desenhado com a Liberation Sans Regular (calibrada contra a Arial, ver
+  "Liberation Sans x Arial"). Estilo com fonte diferente de Arial usa a mesma, e letra fora da
+  tabela calibrada cai no contorno da fonte. A tabela calibrada **não foi mexida**.
+- **TEXT**: inclinação (oblíqua) e "geração" (espelho e de cabeça para baixo) do estilo não são
+  aplicadas ao contorno da letra.
+- **Recorte de janela**: o recorte é um polígono por tolerância (item 1 acima), não a curva exata
+  do AutoCAD. Janela dentro de janela é ignorada (não aparece).
+- **[CONFERIR] no AutoCAD**: o ajuste do retângulo da janela quando o contorno de recorte é movido
+  (`ajustar_janelas_do_contorno`; o centro da vista compensa e o conteúdo fica parado).
+- **Etapa 3** (edição, `Cad.Edicao`): alças e desfazer do contorno de janela, apagar pela seleção,
+  e os casos C4, C5 e C7. S, P e E (as três mudanças de edição) são só anotadas aqui e **não** foram
+  feitas.
+- **Chamada**: spline em retas e a cor DIMCLRD, ver o item 8.
+
+### Decisões e dúvidas da etapa 2B
+
+- **Formato do `.axarq` não mudou.** A variante `Forma2D::Chamada` só aparece no JSON de documento
+  que tenha uma chamada; documento sem chamada serializa igual (campos novos têm valor padrão e
+  não são escritos quando vazios). O `exemplo-v3.axarq` **não foi regravado** e mantém o SHA, e as
+  fixtures v1, v2 e v3 também. **A versão do formato não subiu.** Dúvida para o responsável: um
+  leitor v3 antigo recusaria um arquivo com chamada (variante desconhecida); se isso for um
+  problema, é preciso decidir se a chamada pede o formato v4. Por isso o `formato_v3.rs` foi
+  alterado só para filtrar a variante nova (com teste próprio), sem enfraquecer o resto.
+- **Tolerância configurável**, e não fixa, porque a tela quer 0,01 mm e a impressão quer menos.
+- **O proptest achou dois defeitos reais**, já corrigidos: o índice da reta da hachura estourava
+  (`i64`, subtração) com escala enorme, e `Desenho::montar` devolvia segmentos e triângulos com
+  infinito quando uma altura de 1e300 estourava nos contornos das letras.
+- **Pilha de 512 KiB nos testes.** Como no CI, a variável vai pelo `runner` do cargo
+  (`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env RUST_MIN_STACK=524288" cargo test -p cad2d
+  --lib --bins --tests`), não pelo ambiente do comando: com `RUST_MIN_STACK` no ambiente o próprio
+  `rustc` (e o rustdoc, dos doctests) estoura a pilha e pode contaminar o `target/`. Foi o que
+  aconteceu uma vez nesta etapa (o `rustc` deu SIGSEGV até o `target/.rustc_info.json` ser
+  refeito); não é problema do código.
 
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são
 gravadas:
 
-- MLEADER, LEADER, MLINE, TOLERANCE, SHAPE;
+- MLEADER, MLINE, TOLERANCE, SHAPE (a LEADER passou a ser lida na etapa 2B);
 - IMAGE, WIPEOUT, OLE2FRAME, PDF e outras referências externas;
 - 3DSOLID e outros sólidos ACIS (REGION, BODY), MESH, LIGHT, proxies;
 - POLYLINE 3D, malha poligonal ou de faces e polilinha com vértices de ajuste de curva ou de
@@ -474,7 +668,7 @@ gravadas:
 - bloco de referência externa ou com nome repetido (aviso "Bloco ... não lido").
 
 Lidas e interpretadas: LINE, LWPOLYLINE (e a POLYLINE 2D antiga, que vira polilinha leve), CIRCLE, ARC, TEXT, ATTDEF, ATTRIB (dentro de INSERT),
-INSERT, MTEXT, HATCH, DIMENSION, POINT, SOLID, VIEWPORT. Lidas e guardadas como vieram:
+INSERT, MTEXT, HATCH, DIMENSION, POINT, SOLID, VIEWPORT, LEADER (chamada). Lidas e guardadas como vieram:
 ELLIPSE, SPLINE, 3DFACE, RAY, XLINE, TRACE.
 
 ## Comportamento herdado, conferir

@@ -19,12 +19,11 @@ modelo.workspace = true
 importador.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+# Só PNG e JPEG (a dependência aprovada): decodifica as fotos do catálogo e grava os PNG da bancada.
+image.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
-# Só a bancada (grava o PNG com `--salvar`) usa. Entra em [dependencies] quando o PR 2 (texturas do
-# catálogo) passar a decodificar PNG/JPEG na biblioteca.
-image.workspace = true
 
 [[example]]
 name = "bancada_realista"

@@ -7,6 +7,7 @@
 //! - [`sol`]: posição do sol (NOAA), direção manual, luz do sol em lux.
 //! - [`ceu`], [`hdr`], [`ibl`]: céu de Preetham ou HDR, e a luz de ambiente (CPU).
 //! - [`cascatas`]: matrizes das sombras em cascata, estáveis.
+//! - [`texturas`]: texturas geradas por código e fotos do catálogo, mipmaps, cache.
 //! - [`tom`]: exposição e AgX.
 //! - [`materiais`]: a tabela de aparências na GPU.
 //! - [`opcoes`]: [`OpcoesRealista`] e as duas qualidades.
@@ -23,6 +24,7 @@ pub mod memoria;
 pub mod opcoes;
 pub mod render;
 pub mod sol;
+pub mod texturas;
 pub mod tom;
 
 pub use ceu::Ceu;

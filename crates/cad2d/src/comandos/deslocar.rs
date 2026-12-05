@@ -287,19 +287,21 @@ fn deslocar_trecho(t: &Trecho, d: f64) -> Option<Trecho> {
 enum Junta {
     /// Os dois trechos terminam e começam neste ponto.
     Ponto(Ponto2D),
-    /// Não há canto: um trecho reto liga o fim do primeiro ao começo do segundo.
-    Ponte(Ponto2D, Ponto2D),
+    /// Os deslocados não se encontram: um trecho liga o fim do primeiro ao começo do segundo. O
+    /// terceiro número é o bojo dele: 0 é um trecho reto; não nulo é o arco de raio `|d|`
+    /// centrado no vértice (canto externo com arco, ver [`junta`]).
+    Ponte(Ponto2D, Ponto2D, f64),
 }
 
 impl Junta {
     fn fim_do_anterior(&self) -> Ponto2D {
         match self {
-            Junta::Ponto(q) | Junta::Ponte(q, _) => *q,
+            Junta::Ponto(q) | Junta::Ponte(q, ..) => *q,
         }
     }
     fn inicio_do_seguinte(&self) -> Ponto2D {
         match self {
-            Junta::Ponto(q) | Junta::Ponte(_, q) => *q,
+            Junta::Ponto(q) | Junta::Ponte(_, q, _) => *q,
         }
     }
 }
@@ -320,7 +322,41 @@ fn junta(v: Ponto2D, x: &Trecho, y: &Trecho, d: f64) -> Junta {
             return Junta::Ponto(q);
         }
     }
-    Junta::Ponte(x.b, y.a)
+    Junta::Ponte(x.b, y.a, bojo_da_junta_redonda(v, x, y, d))
+}
+
+/// Canto **externo** com um arco: os dois deslocados terminam a `|d|` do vértice `v` (cada
+/// ponta é a original empurrada `d` pela normal) e, se os prolongamentos não se cruzam, uma reta
+/// entre eles passaria a `|d| cos(θ/2)` do vértice, mais perto que `d`. Liga-se então com o
+/// **arco de raio `|d|` centrado no vértice** (a junta redonda do OFFSETGAPTYPE 1), que fica a
+/// `d` exatos do original (revisão do PR 38, M16). O bojo é o do arco que gira como o
+/// caminho (`θ` entre as duas tangentes); retas, cantos internos e pontas que não estão a `|d|`
+/// do vértice ficam com a reta (bojo 0, como antes).
+///
+/// [CONFERIR] com o AutoCAD o que `OFFSETGAPTYPE 0` faz quando os arcos não se encontram.
+fn bojo_da_junta_redonda(v: Ponto2D, x: &Trecho, y: &Trecho, d: f64) -> f64 {
+    if !(x.e_arco() || y.e_arco()) {
+        return 0.0;
+    }
+    let (Some(tx), Some(ty)) = (x.tangente(false), y.tangente(true)) else {
+        return 0.0;
+    };
+    let cruz = tx.0 * ty.1 - tx.1 * ty.0;
+    let ponto = tx.0 * ty.0 + tx.1 * ty.1;
+    // Externo: o deslocamento fica do lado de fora da curva (à esquerda, `d > 0`, de uma curva
+    // para a direita, e ao contrário).
+    if d * cruz >= 0.0 {
+        return 0.0;
+    }
+    let tol = tolerancia(v).max(1e-6 * d.abs());
+    if (dist(v, x.b) - d.abs()).abs() > tol || (dist(v, y.a) - d.abs()).abs() > tol {
+        return 0.0;
+    }
+    let theta = cruz.atan2(ponto);
+    if theta.abs() <= 1e-9 || theta.abs() >= PI - 1e-9 {
+        return 0.0;
+    }
+    bojo_de(theta)
 }
 
 /// A área com sinal (anti-horário positivo) de um caminho fechado, com os segmentos de arco.
@@ -408,8 +444,12 @@ pub fn deslocar_caminho(c: &Caminho, d: f64) -> Result<Caminho, MotivoDeComando>
         let mut trechos: Vec<Trecho> = Vec::with_capacity(n * 2);
         for (i, t) in feitos.iter().enumerate() {
             trechos.push(*t);
-            if let Some(Junta::Ponte(a, b)) = juntas.get(i) {
-                trechos.push(Trecho::reto(*a, *b));
+            if let Some(Junta::Ponte(a, b, bojo)) = juntas.get(i) {
+                trechos.push(Trecho {
+                    a: *a,
+                    b: *b,
+                    bojo: *bojo,
+                });
             }
         }
         let resultado = Caminho {

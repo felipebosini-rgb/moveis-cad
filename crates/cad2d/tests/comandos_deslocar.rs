@@ -10,6 +10,7 @@ use cad2d::edicao::Recusa;
 use comum::comandos::*;
 use comum::edicao::igual;
 use proptest::prelude::*;
+use std::f64::consts::FRAC_PI_2;
 
 fn padrao() -> OpcoesDeDeslocar {
     OpcoesDeDeslocar::default()
@@ -548,3 +549,75 @@ proptest! {
 
 #[allow(dead_code)]
 fn _usa(_: Id<Entidade2D>) {}
+
+/// M16 (revisão do PR 38): canto externo entre dois arcos cujos deslocados não se cruzam. A
+/// junta era uma reta entre as pontas, que passa a `d cos(θ/2)` do vértice (0,655 com d = 1,66,
+/// giro de 134 graus); agora é o arco de raio `d` centrado no vértice, a `d` exatos do original.
+#[test]
+fn m16_canto_externo_entre_arcos_que_nao_se_cruzam_fica_a_distancia_d() {
+    use cad2d::comandos::deslocar::deslocar_caminho;
+    use cad2d::comandos::geo::Caminho;
+    use cad2d::documento::Polilinha;
+    let r = 16.0f64;
+    let d = 1.66;
+    let giro = 134f64.to_radians();
+    // O vértice na origem; o primeiro arco chega a ele com a tangente em +X e curva à esquerda
+    // (centro em (0, r)); o segundo sai dele girado 134 graus para a direita e curva à esquerda.
+    let varre = 60f64.to_radians();
+    let bojo = (varre / 4.0).tan();
+    let c1 = (0.0, r);
+    let inicio1 = (
+        c1.0 + r * (-FRAC_PI_2 - varre).cos(),
+        c1.1 + r * (-FRAC_PI_2 - varre).sin(),
+    );
+    let t_saida = -giro;
+    let c2 = (r * (-t_saida.sin()), r * t_saida.cos());
+    let a_ini2 = (0.0 - c2.1).atan2(0.0 - c2.0);
+    let fim2 = (
+        c2.0 + r * (a_ini2 + varre).cos(),
+        c2.1 + r * (a_ini2 + varre).sin(),
+    );
+    let mut pl = Polilinha::default();
+    pl.acrescentar(inicio1.0, inicio1.1, bojo);
+    pl.acrescentar(0.0, 0.0, bojo);
+    pl.acrescentar(fim2.0, fim2.1, 0.0);
+    let original = Caminho::de_forma(&Forma2D::Polilinha(pl))
+        .expect("caminho")
+        .0;
+    // Os deslocados (círculos de raio r - d) não se tocam: é o caso da revisão.
+    let centros = ((c1.0 - c2.0).hypot(c1.1 - c2.1), 2.0 * (r - d));
+    assert!(
+        centros.0 > centros.1,
+        "o caso precisa ser o dos círculos que não se cruzam"
+    );
+    let novo = deslocar_caminho(&original, d).expect("desloca");
+    assert_eq!(
+        novo.trechos.len(),
+        3,
+        "arco, junta e arco: {:?}",
+        novo.trechos
+    );
+    // Toda amostra do resultado fica a pelo menos d do original (a menos de erro numérico) e a
+    // junta, a exatamente d.
+    let n = novo.trechos.len() as f64;
+    let mut menor = f64::INFINITY;
+    let mut k = 0.0;
+    while k < n {
+        let q = novo.ponto_em(k);
+        let (_, _, dist) = original.mais_proximo(q).expect("distância");
+        menor = menor.min(dist);
+        k += 0.01;
+    }
+    assert!(
+        menor >= d - 1e-6,
+        "ponto do resultado a {menor} do original (d = {d})"
+    );
+    let junta = novo.trechos[1];
+    let a = junta.arco().expect("a junta é um arco");
+    assert!((a.r - d).abs() < 1e-6, "raio da junta {}", a.r);
+    assert!(
+        a.c.x.abs() < 1e-6 && a.c.y.abs() < 1e-6,
+        "centro da junta {:?}",
+        a.c
+    );
+}

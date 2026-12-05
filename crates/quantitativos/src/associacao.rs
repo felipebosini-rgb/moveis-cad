@@ -341,7 +341,7 @@ fn cobertura_do_contorno_com(
                 (d1 > d0).then_some((d0, d1))
             })
             .collect();
-        intervalos.sort_by(|a, b| a.0.total_cmp(&b.0));
+        intervalos.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut ate = 0.0_f64;
         for (d0, d1) in intervalos {
             let inicio = d0.max(ate);

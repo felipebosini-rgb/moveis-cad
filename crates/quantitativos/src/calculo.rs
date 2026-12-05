@@ -264,6 +264,15 @@ fn tipo_da_ordem(ordem: u8) -> TipoAbertura {
     }
 }
 
+/// Soma de `f64` que não depende da ordem das parcelas: ordena (`total_cmp`) e soma do menor
+/// para o maior. As parcelas vêm de coleções em ordem de id (pisos, forros, aberturas); com a
+/// soma ordenada, um projeto remontado com outros ids dá os mesmos bytes (M18).
+fn soma_estavel(valores: impl IntoIterator<Item = f64>) -> f64 {
+    let mut v: Vec<f64> = valores.into_iter().collect();
+    v.sort_by(f64::total_cmp);
+    v.iter().fold(0.0, |a, b| a + b)
+}
+
 /// Calcula os seis quadros e os avisos do projeto, conforme o perfil.
 ///
 /// O perfil não é validado aqui (quem exporta valida antes). Quantidades em `f64`, em m, m²
@@ -556,14 +565,16 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             .filter(|(_, f)| f.fase != Fase::Demolir)
             .collect();
 
-        let area_piso: f64 = pisos_finais
-            .iter()
-            .map(|(id, _)| projeto.area_efetiva_piso(*id).unwrap_or(0.0))
-            .sum();
-        let area_forro: f64 = forros_finais
-            .iter()
-            .map(|(id, _)| projeto.area_efetiva_forro(*id).unwrap_or(0.0))
-            .sum();
+        let area_piso = soma_estavel(
+            pisos_finais
+                .iter()
+                .map(|(id, _)| projeto.area_efetiva_piso(*id).unwrap_or(0.0)),
+        );
+        let area_forro = soma_estavel(
+            forros_finais
+                .iter()
+                .map(|(id, _)| projeto.area_efetiva_forro(*id).unwrap_or(0.0)),
+        );
         let altura_forro_minima = forros_finais
             .iter()
             .map(|(_, f)| f.altura)
@@ -579,8 +590,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             AlturaParedeAcabamento::AteOPeDireito => pe_direito,
         };
 
-        let mut rodape_descontado = 0.0;
-        let mut vaos = 0.0;
+        let mut rodape_descontado = Vec::new();
+        let mut vaos = Vec::new();
         // Só o contorno com parede entra em parede e rodapé; a divisa aberta não.
         let eixos: Vec<EixoDeParede> = paredes_finais
             .iter()
@@ -596,11 +607,12 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 continue;
             }
             if a.peitoril <= regras.peitoril_maximo_rodape_mm {
-                rodape_descontado += w;
+                rodape_descontado.push(*w);
             }
             let area = w * parte_vertical(a.peitoril, a.altura, altura) / MM2_POR_M2;
-            vaos += regras.desconto_vaos_acabamento.descontar(area);
+            vaos.push(regras.desconto_vaos_acabamento.descontar(area));
         }
+        let (rodape_descontado, vaos) = (soma_estavel(rodape_descontado), soma_estavel(vaos));
         let bruta = comprimento_de_parede * altura / MM2_POR_M2;
 
         linhas_acabamentos.push(LinhaAcabamento {
@@ -718,7 +730,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     // ---- Quadro 3: resumo de acabamentos ---------------------------------------------------
     #[derive(Default)]
     struct Soma {
-        area_mm2: f64,
+        areas_mm2: Vec<f64>,
         comodos: BTreeSet<Id<Comodo>>,
     }
     let mut resumo: BTreeMap<(TipoRevestimento, String, u8), (Fase, Soma)> = BTreeMap::new();
@@ -730,7 +742,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 ordem_da_fase(p.fase),
             ))
             .or_insert_with(|| (p.fase, Soma::default()));
-        soma.area_mm2 += projeto.area_efetiva_piso(id).unwrap_or(0.0);
+        soma.areas_mm2
+            .push(projeto.area_efetiva_piso(id).unwrap_or(0.0));
         soma.comodos.insert(p.comodo);
     }
     for (id, f) in projeto.forros().iter() {
@@ -741,7 +754,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 ordem_da_fase(f.fase),
             ))
             .or_insert_with(|| (f.fase, Soma::default()));
-        soma.area_mm2 += projeto.area_efetiva_forro(id).unwrap_or(0.0);
+        soma.areas_mm2
+            .push(projeto.area_efetiva_forro(id).unwrap_or(0.0));
         soma.comodos.insert(f.comodo);
     }
     let linhas_resumo: Vec<LinhaResumoAcabamento> = resumo
@@ -757,7 +771,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 tipo,
                 acabamento,
                 fase,
-                area_m2: soma.area_mm2 / MM2_POR_M2,
+                area_m2: soma_estavel(soma.areas_mm2.iter().copied()) / MM2_POR_M2,
                 quantidade_comodos: soma.comodos.len(),
                 comodos: nomes,
             }
@@ -785,15 +799,21 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             })
             .collect();
         let bruta = comprimento * altura / MM2_POR_M2;
-        let mut descontados = 0.0;
-        let mut descontados_demolicao = 0.0;
-        let mut todos = 0.0;
-        for i in &contam {
-            let area = area_do_vao_na_parede(comprimento, altura, i.abertura) / MM2_POR_M2;
-            descontados += regras.desconto_vaos_alvenaria.descontar(area);
-            descontados_demolicao += regras.desconto_vaos_demolicao.descontar(area);
-            todos += area;
-        }
+        let areas: Vec<f64> = contam
+            .iter()
+            .map(|i| area_do_vao_na_parede(comprimento, altura, i.abertura) / MM2_POR_M2)
+            .collect();
+        let descontados = soma_estavel(
+            areas
+                .iter()
+                .map(|a| regras.desconto_vaos_alvenaria.descontar(*a)),
+        );
+        let descontados_demolicao = soma_estavel(
+            areas
+                .iter()
+                .map(|a| regras.desconto_vaos_demolicao.descontar(*a)),
+        );
+        let todos = soma_estavel(areas.iter().copied());
         area_de_demolicao.push((bruta - descontados_demolicao).max(0.0));
         linhas_paredes.push(LinhaParede {
             ambiente: nome_do_ambiente(p.ambiente),
@@ -992,18 +1012,20 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         ),
     ] {
         let area: f64 = match tipo {
-            TipoRevestimento::Piso => projeto
-                .pisos()
-                .iter()
-                .filter(|(_, p)| p.fase == fase)
-                .map(|(id, _)| projeto.area_efetiva_piso(id).unwrap_or(0.0))
-                .sum(),
-            TipoRevestimento::Forro => projeto
-                .forros()
-                .iter()
-                .filter(|(_, f)| f.fase == fase)
-                .map(|(id, _)| projeto.area_efetiva_forro(id).unwrap_or(0.0))
-                .sum(),
+            TipoRevestimento::Piso => soma_estavel(
+                projeto
+                    .pisos()
+                    .iter()
+                    .filter(|(_, p)| p.fase == fase)
+                    .map(|(id, _)| projeto.area_efetiva_piso(id).unwrap_or(0.0)),
+            ),
+            TipoRevestimento::Forro => soma_estavel(
+                projeto
+                    .forros()
+                    .iter()
+                    .filter(|(_, f)| f.fase == fase)
+                    .map(|(id, _)| projeto.area_efetiva_forro(id).unwrap_or(0.0)),
+            ),
         };
         linha(
             servico.nome.clone(),
@@ -3192,6 +3214,53 @@ mod testes {
             gasto < std::time::Duration::from_secs(10),
             "calcular levou {gasto:?}"
         );
+    }
+
+    #[test]
+    fn soma_estavel_nao_depende_da_ordem_das_parcelas() {
+        let base = [1.0e16, 3.0, -1.0e16, 3.0, 0.1, 1.0e-3, 7.0];
+        let esperado = soma_estavel(base).to_bits();
+        // O mesmo conjunto em várias ordens (rotações e inversões) dá os mesmos bits.
+        for giro in 0..base.len() {
+            let mut v = base.to_vec();
+            v.rotate_left(giro);
+            assert_eq!(soma_estavel(v.iter().copied()).to_bits(), esperado);
+            v.reverse();
+            assert_eq!(soma_estavel(v.iter().copied()).to_bits(), esperado);
+        }
+        // A soma comum, em ordem de parcelas, muda de resultado: a ordenação é necessária.
+        let direta: f64 = base.iter().sum();
+        let invertida: f64 = base.iter().rev().sum();
+        assert_ne!(direta.to_bits(), invertida.to_bits());
+        // Sem parcelas, zero sem sinal.
+        assert_eq!(soma_estavel([]).to_bits(), 0.0f64.to_bits());
+    }
+
+    #[test]
+    fn somas_de_piso_nao_dependem_dos_ids() {
+        // Pisos de áreas muito diferentes no mesmo cômodo: a soma em ordem de id mudaria os
+        // bits conforme o sorteio dos ids. Cada rodada monta o projeto de novo (ids novos).
+        let rodada = || {
+            let mut s = sala_simples(Contorno::NoEixo);
+            let areas = [
+                (1.0e8, 1.0e8),
+                (3.0, 3.0),
+                (3.0, 3.0),
+                (5.0, 3.0),
+                (7.0, 11.0),
+                (1.0e4, 1.0e4),
+            ];
+            for (k, (lx, ly)) in areas.iter().enumerate() {
+                let mut p = piso(s.comodo, "Porcelanato", Fase::Construir);
+                p.contorno = Some(retangulo(10.0 * k as f64, 0.0, 10.0 * k as f64 + lx, *ly));
+                s.inserir(p);
+            }
+            calcular(&s.projeto, &perfil_exato())
+        };
+        let primeira = rodada();
+        for _ in 0..12 {
+            assert_eq!(rodada(), primeira);
+        }
     }
 
     #[test]

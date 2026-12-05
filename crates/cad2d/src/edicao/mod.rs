@@ -35,6 +35,7 @@
 //! - `projeto`: [`editar_desenho`], o registro no desfazer do `modelo`.
 
 pub mod alcas;
+pub mod apagar;
 pub mod cota;
 pub mod entidades;
 pub mod geometria;
@@ -46,6 +47,7 @@ use std::fmt;
 use modelo::{Entidade2D, Id};
 
 pub use alcas::{Alca, AlcaDeEntidade, TipoAlca, achar_alca, alcas_da_entidade, alcas_da_selecao};
+pub use apagar::{apagar_entidades, cotas_ligadas_a};
 pub use cota::{
     PontosDaCota, esboco_da_cota, mudar_texto_cota, pontos_depois_da_alca, texto_no_lugar_padrao,
 };

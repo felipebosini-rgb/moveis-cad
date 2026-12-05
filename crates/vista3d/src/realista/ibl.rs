@@ -214,14 +214,14 @@ pub fn hammersley(i: u32, n: u32) -> (f32, f32) {
 }
 
 /// Direção da meia-vetor `H` (no espaço tangente, +Z = normal) amostrada pela GGX.
-fn amostra_ggx(u: (f32, f32), alfa: f32) -> [f32; 3] {
+pub(crate) fn amostra_ggx(u: (f32, f32), alfa: f32) -> [f32; 3] {
     let fi = 2.0 * PI * u.0;
     let cos_t = ((1.0 - u.1) / (1.0 + (alfa * alfa - 1.0) * u.1)).sqrt();
     let sen_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
     [sen_t * fi.cos(), sen_t * fi.sin(), cos_t]
 }
 
-fn d_ggx(n_h: f32, alfa: f32) -> f32 {
+pub(crate) fn d_ggx(n_h: f32, alfa: f32) -> f32 {
     let a2 = alfa * alfa;
     let d = n_h * n_h * (a2 - 1.0) + 1.0;
     a2 / (PI * d * d).max(1e-12)

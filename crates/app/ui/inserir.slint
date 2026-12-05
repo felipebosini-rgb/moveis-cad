@@ -21,6 +21,7 @@ export global InserirUi {
     callback escolher-partida(int);
     callback ciclar(int, int);
     callback nome-editado(string);
+    callback dimensao-editada(int, string);
     callback confirmar();
     callback cancelar();
 }
@@ -98,7 +99,7 @@ component LinhaDeCampo inherits HorizontalLayout {
 
 export component TelaInserir inherits Dialogo {
     largura: 660px;
-    altura: 800px;
+    altura: 895px;
     esc := FocusScope {
         height: root.altura-util;
         init => { self.focus(); }
@@ -119,22 +120,22 @@ export component TelaInserir inherits Dialogo {
                 color: Paleta.petroleo;
             }
             Text {
-                text: "Escolha o ponto de partida e o que o móvel usa. As chapas e ferragens saem do catálogo da empresa; as medidas e a divisão se ajustam depois, no painel do móvel.";
+                text: "Escolha o ponto de partida e o que o móvel usa. As chapas e ferragens saem do catálogo da empresa.";
                 font-family: Paleta.sans;
                 font-size: 13px;
                 color: Paleta.texto-suave;
                 wrap: word-wrap;
             }
             RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            HorizontalLayout {
+            for linha in 2: HorizontalLayout {
                 spacing: 8px;
-                for nome[i] in InserirUi.partidas: Botao {
-                    texto: nome;
-                    altura: 40px;
-                    ativo: i == InserirUi.partida;
-                    clicado => { InserirUi.escolher-partida(i); }
+                for coluna in 4: Botao {
+                    property <int> indice: linha * 4 + coluna;
+                    texto: InserirUi.partidas[indice];
+                    altura: 36px;
+                    ativo: indice == InserirUi.partida;
+                    clicado => { InserirUi.escolher-partida(indice); }
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
             RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
             Rectangle {
@@ -162,6 +163,38 @@ export component TelaInserir inherits Dialogo {
                     font-size: 13px;
                     color: Paleta.rotulo;
                     vertical-alignment: center;
+                }
+            }
+            RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
+            HorizontalLayout {
+                spacing: 8px;
+                for rotulo[i] in ["Largura", "Altura", "Profundidade"]: Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    border-color: medida.has-focus ? Paleta.petroleo : Paleta.borda;
+                    background: Paleta.campo;
+                    Text {
+                        x: 8px;
+                        text: rotulo;
+                        visible: medida.text == "";
+                        vertical-alignment: center;
+                        color: Paleta.rotulo;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                    }
+                    medida := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        single-line: true;
+                        font-family: Paleta.mono;
+                        font-size: 14px;
+                        color: Paleta.texto;
+                        vertical-alignment: center;
+                        edited => { InserirUi.dimensao-editada(i, self.text); }
+                    }
                 }
             }
             RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }

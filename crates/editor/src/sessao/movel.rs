@@ -4,9 +4,14 @@
 use std::collections::BTreeMap;
 
 use catalogo::CatalogoDaEmpresa;
-use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, aereo, balcao, torre};
+use chapas::pontos_de_partida::{
+    FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia, balcao_misto,
+    gaveteiro, nicho, torre,
+};
 use chapas::{IdsAleatorios, recalcular_movel};
-use modelo::{Ambiente, Id, ItemFerragem, Material, Movel, Registro, RegraFuracao, Transformacao};
+use modelo::{
+    Ambiente, Id, ItemFerragem, Material, Medida, Movel, Registro, RegraFuracao, Transformacao,
+};
 
 use super::Sessao;
 use crate::movel::{
@@ -191,7 +196,17 @@ impl Sessao {
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
     ) -> Result<Id<Movel>, ErroEdicao> {
-        let resultado = self.inserir_sem_mensagem(pedido, catalogo);
+        self.inserir_movel_com_medidas(pedido, catalogo, [None; 3])
+    }
+
+    /// Usa as dimensões informadas já na inserção e na primeira geração de peças.
+    pub fn inserir_movel_com_medidas(
+        &mut self,
+        pedido: &PedidoDeInsercao,
+        catalogo: &CatalogoDaEmpresa,
+        medidas: [Option<Medida>; 3],
+    ) -> Result<Id<Movel>, ErroEdicao> {
+        let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
             Ok(id) => {
                 let nome = self
@@ -210,10 +225,15 @@ impl Sessao {
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
+        medidas: [Option<Medida>; 3],
     ) -> Result<Id<Movel>, ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
+        if medidas.iter().flatten().any(|m| *m <= Medida::ZERO) {
+            return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
+        }
+        let [largura, altura, profundidade] = medidas;
         // Confere o pedido contra o catálogo antes de tocar no projeto.
         let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
             let m = catalogo.material(codigo).ok_or_else(|| {
@@ -283,9 +303,25 @@ impl Sessao {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
 
+        let corredica = if pedido.partida.usa_corredica() {
+            Some(
+                catalogo
+                    .itens
+                    .iter()
+                    .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+                    .ok_or_else(|| {
+                        ErroEdicao::Catalogo(
+                            "cadastre uma corrediça telescópica para inserir este módulo".into(),
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
+
         // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
         let obra = self.cena().caixa();
-        let z = if pedido.partida == PontoDePartida::Aereo {
+        let z = if pedido.partida.suspenso() {
             ALTURA_DO_AEREO
         } else {
             0.0
@@ -369,11 +405,30 @@ impl Sessao {
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
                 };
-                let receita = match partida {
-                    PontoDePartida::Balcao => balcao(&m, &f),
-                    PontoDePartida::Aereo => aereo(&m, &f),
-                    PontoDePartida::Torre => torre(&m, &f),
+                let mut receita = match (partida, corredica) {
+                    (PontoDePartida::Balcao, _) => balcao(&m, &f),
+                    (PontoDePartida::Aereo, _) => aereo(&m, &f),
+                    (PontoDePartida::Torre, _) => torre(&m, &f),
+                    (PontoDePartida::AereoBasculante, _) => aereo_basculante(&m, &f),
+                    (PontoDePartida::Nicho, _) => nicho(&m, &f),
+                    (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(&m, &f),
+                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, copiar_item(tx, i)),
+                    (PontoDePartida::BalcaoMisto, Some(i)) => {
+                        balcao_misto(&m, &f, copiar_item(tx, i))
+                    }
+                    (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
+                        unreachable!("a corrediça foi conferida antes da transação")
+                    }
                 };
+                if let Some(largura) = largura {
+                    receita.caixa.largura = largura;
+                }
+                if let Some(altura) = altura {
+                    receita.caixa.altura = altura;
+                }
+                if let Some(profundidade) = profundidade {
+                    receita.caixa.profundidade = profundidade;
+                }
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {

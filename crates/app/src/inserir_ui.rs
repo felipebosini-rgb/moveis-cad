@@ -6,8 +6,8 @@
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida};
-use modelo::RegraFuracao;
+use editor::{PedidoDeInsercao, PontoDePartida, ler_medida};
+use modelo::{Medida, RegraFuracao};
 
 /// A ordem dos campos do diálogo.
 const CAIXA: usize = 0;
@@ -45,6 +45,7 @@ pub struct EstadoDeInsercao {
     pub aberta: bool,
     partida: PontoDePartida,
     nome: String,
+    dimensoes: [String; 3],
     campos: Vec<Campo>,
     erro: String,
 }
@@ -55,6 +56,7 @@ impl Default for EstadoDeInsercao {
             aberta: false,
             partida: PontoDePartida::Balcao,
             nome: String::new(),
+            dimensoes: Default::default(),
             campos: Vec::new(),
             erro: String::new(),
         }
@@ -128,6 +130,7 @@ impl EstadoDeInsercao {
         }
         self.campos = campos;
         self.nome.clear();
+        self.dimensoes = Default::default();
         self.erro.clear();
         self.aberta = true;
     }
@@ -149,6 +152,29 @@ impl EstadoDeInsercao {
 
     pub fn definir_nome(&mut self, nome: &str) {
         self.nome = nome.to_owned();
+    }
+
+    fn definir_dimensao(&mut self, i: usize, texto: &str) {
+        if let Some(campo) = self.dimensoes.get_mut(i) {
+            *campo = texto.to_owned();
+        }
+    }
+
+    fn medidas(&self) -> Result<[Option<Medida>; 3], String> {
+        let mut medidas = [None; 3];
+        for (i, rotulo) in ["Largura", "Altura", "Profundidade"].into_iter().enumerate() {
+            let texto = self.dimensoes[i].trim();
+            if !texto.is_empty() {
+                let mm = ler_medida(texto).map_err(|e| format!("{rotulo}: {e}"))?;
+                medidas[i] = Some(
+                    Medida::de_mm(mm)
+                        .map(Medida::arredondar_decimo)
+                        .filter(|m| *m > Medida::ZERO)
+                        .ok_or_else(|| format!("{rotulo}: informe uma medida positiva."))?,
+                );
+            }
+        }
+        Ok(medidas)
     }
 
     pub fn erro(&self) -> &str {
@@ -365,6 +391,16 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        ui.on_dimensao_editada(move |i, texto| {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut()
+                && let Ok(i) = usize::try_from(i)
+            {
+                e.insercao.definir_dimensao(i, texto.as_str());
+            }
+        });
+    }
+    {
+        let ctx = ctx.clone();
         ui.on_confirmar(move || {
             mudar(&ctx, |e| {
                 let pedido = match e.insercao.pedido() {
@@ -374,11 +410,18 @@ pub fn ligar(ctx: &Ctx) {
                         return;
                     }
                 };
-                match e
-                    .projeto
-                    .sessao
-                    .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
-                {
+                let medidas = match e.insercao.medidas() {
+                    Ok(medidas) => medidas,
+                    Err(erro) => {
+                        e.insercao.definir_erro(erro);
+                        return;
+                    }
+                };
+                match e.projeto.sessao.inserir_movel_com_medidas(
+                    &pedido,
+                    e.catalogo.catalogo(),
+                    medidas,
+                ) {
                     Ok(_) => {
                         e.insercao.fechar();
                         e.projeto.sessao.enquadrar_selecao();

@@ -3135,6 +3135,66 @@ mod testes {
     }
 
     #[test]
+    fn projeto_grande_calcula_dentro_do_limite_de_tempo() {
+        // 40 cômodos de 500 pontos (polígonos quase circulares) e 400 aberturas: o laço
+        // abertura x cômodo x aresta precisa do pré-filtro por caixa. Limite folgado, para
+        // não oscilar em máquina lenta ou compilação sem otimização.
+        let mut projeto = modelo::Projeto::novo("Obra grande");
+        let (nivel_id, amb_id) = projeto
+            .transacao("base", |tx| {
+                Ok((
+                    tx.inserir(nivel("Térreo", 0, 2700.0)),
+                    tx.inserir(ambiente("Estar", 0)),
+                ))
+            })
+            .unwrap()
+            .0;
+        projeto
+            .transacao("comodos e paredes", |tx| {
+                for k in 0..40usize {
+                    let (cx, cy) = ((k % 8) as f64 * 10_000.0, (k / 8) as f64 * 10_000.0);
+                    let contorno: Vec<_> = (0..500)
+                        .map(|i| {
+                            let a = std::f64::consts::TAU * i as f64 / 500.0;
+                            ponto(cx + 4000.0 * a.cos(), cy + 4000.0 * a.sin())
+                        })
+                        .collect();
+                    tx.inserir(comodo(&format!("C{k}"), nivel_id, Some(amb_id), contorno));
+                    let id = tx.inserir(parede(
+                        amb_id,
+                        (cx - 4000.0, cy - 4000.0),
+                        (cx + 4000.0, cy - 4000.0),
+                        150.0,
+                        2700.0,
+                        LadoReferencia::Centro,
+                        Fase::Existente,
+                    ));
+                    for j in 0..10 {
+                        tx.inserir(abertura(
+                            id,
+                            TipoAbertura::Janela,
+                            500.0 + 700.0 * j as f64,
+                            600.0,
+                            1000.0,
+                            1100.0,
+                            Fase::Existente,
+                        ));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let inicio = std::time::Instant::now();
+        let q = calcular(&projeto, &perfil_exato());
+        let gasto = inicio.elapsed();
+        assert_eq!(q.areas.len(), 40);
+        assert!(
+            gasto < std::time::Duration::from_secs(10),
+            "calcular levou {gasto:?}"
+        );
+    }
+
+    #[test]
     fn peitoril_do_rodape_e_configuravel() {
         // Janela de 1,2 m na parede leste, a 1,1 m do chão ou no chão. A porta (0,80) sempre
         // desconta. A janela só interrompe o rodapé quando o peitoril dela é menor ou igual ao

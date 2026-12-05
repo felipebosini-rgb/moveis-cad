@@ -75,6 +75,28 @@ struct ParedeNoPlano {
     faixa_max: f64,
 }
 
+/// Caixa envolvente alinhada aos eixos, em mm.
+#[derive(Clone, Copy, Debug)]
+struct Caixa {
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+}
+
+impl Caixa {
+    /// A caixa da aresta `p -> q` pode tocar esta, alargada de `folga` em todos os lados?
+    fn pode_tocar(&self, p: &PontoPlanta, q: &PontoPlanta, folga: f64) -> bool {
+        p.x.min(q.x) <= self.x_max + folga
+            && p.x.max(q.x) >= self.x_min - folga
+            && p.y.min(q.y) <= self.y_max + folga
+            && p.y.max(q.y) >= self.y_min - folga
+    }
+}
+
+/// Folga extra, em mm, que absorve o arredondamento do `f64` na caixa.
+const FOLGA_DA_CAIXA_MM: f64 = 1.0;
+
 /// Onde uma aresta do contorno fica sobre uma parede que a recebe.
 struct ArestaNaParede {
     /// Comprimento da aresta, em mm.
@@ -104,6 +126,38 @@ impl ParedeNoPlano {
             faixa_min: face_min - tolerancia_mm,
             faixa_max: face_max + tolerancia_mm,
         })
+    }
+
+    /// Caixa envolvente do retângulo `[s0, s1]` (ao longo do eixo) x `[faixa_min, faixa_max]`
+    /// (ao longo da normal, já com a tolerância).
+    fn caixa(&self, s0: f64, s1: f64) -> Caixa {
+        let mut c = Caixa {
+            x_min: f64::INFINITY,
+            x_max: f64::NEG_INFINITY,
+            y_min: f64::INFINITY,
+            y_max: f64::NEG_INFINITY,
+        };
+        for s in [s0, s1] {
+            for f in [self.faixa_min, self.faixa_max] {
+                let x = self.inicio.x + self.u.0 * s + self.n.0 * f;
+                let y = self.inicio.y + self.u.1 * s + self.n.1 * f;
+                c.x_min = c.x_min.min(x);
+                c.x_max = c.x_max.max(x);
+                c.y_min = c.y_min.min(y);
+                c.y_max = c.y_max.max(y);
+            }
+        }
+        c
+    }
+
+    /// Pré-filtro por caixa: `false` só quando a aresta `p -> q` não pode ser recebida com
+    /// sobreposição em `caixa` (a caixa do trecho `[s0, s1]` da parede). Conservador: a aresta
+    /// aceita pela regra tem o ponto médio na faixa e inclina até `seno <= 1e-3`, então
+    /// qualquer ponto dela se afasta do ponto médio, ao longo da normal, no máximo
+    /// `5e-4 * comprimento`; `|dx| + |dy|` limita o comprimento sem `hypot`.
+    fn aresta_perto(caixa: &Caixa, p: &PontoPlanta, q: &PontoPlanta) -> bool {
+        let desvio = 0.5 * SENO_MAXIMO_PARALELISMO * ((q.x - p.x).abs() + (q.y - p.y).abs());
+        caixa.pode_tocar(p, q, desvio + FOLGA_DA_CAIXA_MM)
     }
 
     /// A regra comum de "a parede recebe a aresta `p -> q`": a aresta (de comprimento maior
@@ -154,15 +208,42 @@ pub fn largura_recebida(
     contorno: &[PontoPlanta],
     tolerancia_mm: f64,
 ) -> f64 {
+    largura_recebida_com(eixo, posicao, largura, contorno, tolerancia_mm, true)
+}
+
+/// [`largura_recebida`] sem o pré-filtro por caixa: a referência dos testes.
+#[cfg(test)]
+pub(crate) fn largura_recebida_sem_filtro(
+    eixo: &EixoDeParede,
+    posicao: f64,
+    largura: f64,
+    contorno: &[PontoPlanta],
+    tolerancia_mm: f64,
+) -> f64 {
+    largura_recebida_com(eixo, posicao, largura, contorno, tolerancia_mm, false)
+}
+
+fn largura_recebida_com(
+    eixo: &EixoDeParede,
+    posicao: f64,
+    largura: f64,
+    contorno: &[PontoPlanta],
+    tolerancia_mm: f64,
+    filtrar: bool,
+) -> f64 {
     let Some((s0, s1)) = trecho_da_abertura(eixo.comprimento(), posicao, largura) else {
         return 0.0;
     };
     let Some(parede) = ParedeNoPlano::nova(eixo, tolerancia_mm) else {
         return 0.0;
     };
+    let caixa = parede.caixa(s0, s1);
     let mut soma = 0.0;
     for (i, p) in contorno.iter().enumerate() {
         let q = &contorno[(i + 1) % contorno.len()];
+        if filtrar && !ParedeNoPlano::aresta_perto(&caixa, p, q) {
+            continue;
+        }
         let Some(aresta) = parede.receber_aresta(p, q) else {
             continue;
         };
@@ -206,9 +287,32 @@ pub fn cobertura_do_contorno(
     paredes: &[EixoDeParede],
     tolerancia_mm: f64,
 ) -> CoberturaDoContorno {
-    let paredes: Vec<ParedeNoPlano> = paredes
+    cobertura_do_contorno_com(contorno, paredes, tolerancia_mm, true)
+}
+
+/// [`cobertura_do_contorno`] sem o pré-filtro por caixa: a referência dos testes.
+#[cfg(test)]
+pub(crate) fn cobertura_do_contorno_sem_filtro(
+    contorno: &[PontoPlanta],
+    paredes: &[EixoDeParede],
+    tolerancia_mm: f64,
+) -> CoberturaDoContorno {
+    cobertura_do_contorno_com(contorno, paredes, tolerancia_mm, false)
+}
+
+fn cobertura_do_contorno_com(
+    contorno: &[PontoPlanta],
+    paredes: &[EixoDeParede],
+    tolerancia_mm: f64,
+    filtrar: bool,
+) -> CoberturaDoContorno {
+    let paredes: Vec<(ParedeNoPlano, Caixa)> = paredes
         .iter()
         .filter_map(|e| ParedeNoPlano::nova(e, tolerancia_mm))
+        .map(|w| {
+            let caixa = w.caixa(0.0, w.comprimento);
+            (w, caixa)
+        })
         .collect();
     let (mut coberto, mut total) = (0.0, 0.0);
     for (i, p) in contorno.iter().enumerate() {
@@ -221,7 +325,10 @@ pub fn cobertura_do_contorno(
         // Intervalos `[d0, d1]` na aresta (distância desde `p`) cobertos por cada parede.
         let mut intervalos: Vec<(f64, f64)> = paredes
             .iter()
-            .filter_map(|w| {
+            .filter_map(|(w, caixa)| {
+                if filtrar && !ParedeNoPlano::aresta_perto(caixa, p, q) {
+                    return None;
+                }
                 let a = w.receber_aresta(p, q)?;
                 // A parede ocupa `t` em `[0, L]`; `d = t - tp` se a aresta segue o eixo e
                 // `d = tp - t` se vai contra.
@@ -575,5 +682,95 @@ mod testes {
             cobertura_do_contorno(&sala(0.0), &[longe], TOL).coberto,
             0.0
         );
+    }
+
+    mod pre_filtro {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Giro e translação do plano, para sair dos eixos e chegar longe da origem.
+        fn mover(x: f64, y: f64, ang: f64, tx: f64, ty: f64) -> PontoPlanta {
+            let (c, s) = (ang.cos(), ang.sin());
+            p(x * c - y * s + tx, x * s + y * c + ty)
+        }
+
+        fn lado(i: u8) -> LadoReferencia {
+            match i % 3 {
+                0 => LadoReferencia::Centro,
+                1 => LadoReferencia::Esquerdo,
+                _ => LadoReferencia::Direito,
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(48))]
+
+            /// Contornos e paredes numa grade de 1 m, com pequenos desvios, para as arestas
+            /// caírem na faixa das paredes; o resultado com e sem o filtro tem de ser idêntico.
+            #[test]
+            fn filtro_por_caixa_nao_muda_o_resultado(
+                grade in proptest::collection::vec((0u32..5, 0u32..5, -6i32..6, -6i32..6), 3..14),
+                paredes in proptest::collection::vec(
+                    (0u32..5, 0u32..5, 0u32..5, 0u32..5, 0u32..300, 0u8..3), 1..8),
+                aberturas in proptest::collection::vec((-500.0..7000.0f64, 0.0..2500.0f64), 1..6),
+                ang in prop_oneof![Just(0.0), 0.0..std::f64::consts::TAU],
+                tx in -1.0e9..1.0e9f64,
+                ty in -1.0e9..1.0e9f64,
+                tolerancia in 0.0..60.0f64,
+            ) {
+                let contorno: Vec<PontoPlanta> = grade
+                    .iter()
+                    .map(|&(x, y, dx, dy)| {
+                        mover(f64::from(x) * 1000.0 + f64::from(dx) * 0.5,
+                              f64::from(y) * 1000.0 + f64::from(dy) * 0.5, ang, tx, ty)
+                    })
+                    .collect();
+                let eixos: Vec<EixoDeParede> = paredes
+                    .iter()
+                    .map(|&(x0, y0, x1, y1, e, l)| EixoDeParede {
+                        inicio: mover(f64::from(x0) * 1000.0, f64::from(y0) * 1000.0, ang, tx, ty),
+                        fim: mover(f64::from(x1) * 1000.0, f64::from(y1) * 1000.0, ang, tx, ty),
+                        espessura: f64::from(e),
+                        lado_referencia: lado(l),
+                    })
+                    .collect();
+                for eixo in &eixos {
+                    for &(posicao, largura) in &aberturas {
+                        let com = largura_recebida(eixo, posicao, largura, &contorno, tolerancia);
+                        let sem = largura_recebida_sem_filtro(eixo, posicao, largura, &contorno, tolerancia);
+                        prop_assert_eq!(com.to_bits(), sem.to_bits());
+                    }
+                }
+                let com = cobertura_do_contorno(&contorno, &eixos, tolerancia);
+                let sem = cobertura_do_contorno_sem_filtro(&contorno, &eixos, tolerancia);
+                prop_assert_eq!(com.coberto.to_bits(), sem.coberto.to_bits());
+                prop_assert_eq!(com.total.to_bits(), sem.total.to_bits());
+            }
+        }
+
+        #[test]
+        fn filtro_descarta_parede_longe_e_mantem_a_vizinha() {
+            let contorno = sala(0.0);
+            let perto = eixo(LadoReferencia::Centro);
+            let longe = EixoDeParede {
+                inicio: p(0.0, 90_000.0),
+                fim: p(4000.0, 90_000.0),
+                ..perto
+            };
+            for e in [perto, longe] {
+                assert_eq!(
+                    largura_recebida(&e, 1000.0, 800.0, &contorno, 20.0),
+                    largura_recebida_sem_filtro(&e, 1000.0, 800.0, &contorno, 20.0)
+                );
+            }
+            assert_eq!(
+                largura_recebida(&perto, 1000.0, 800.0, &contorno, 20.0),
+                800.0
+            );
+            assert_eq!(
+                largura_recebida(&longe, 1000.0, 800.0, &contorno, 20.0),
+                0.0
+            );
+        }
     }
 }

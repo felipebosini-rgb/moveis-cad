@@ -174,7 +174,11 @@ mod testes {
         // A navegação gira em órbita e não pode ter as bordas das sombras saltando; a imagem
         // final não gira e usa o alcance justo (texel menor). Vale também depois de validar.
         assert!(QualidadeRealista::navegacao().alcance_estavel);
-        assert!(QualidadeRealista::navegacao().validada(2048).alcance_estavel);
+        assert!(
+            QualidadeRealista::navegacao()
+                .validada(2048)
+                .alcance_estavel
+        );
         assert!(!QualidadeRealista::imagem_final().alcance_estavel);
         assert!(OpcoesRealista::default().qualidade.alcance_estavel);
         assert!(

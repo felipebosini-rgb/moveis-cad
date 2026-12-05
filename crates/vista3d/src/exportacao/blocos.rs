@@ -202,9 +202,63 @@ pub fn planejar_blocos(
     Ok(blocos)
 }
 
+/// A **maior altura** de imagem (até [`LIMITE_MAIOR_LADO`]) que a exportação consegue num
+/// dispositivo cuja textura máxima é `limite_textura`, com a qualidade e o GTAO dados, **na largura
+/// máxima** de 3840 (o pior caso: a largura também é dividida em blocos com essa margem); `None` se
+/// nem a menor ([`LADO_MINIMO`]) cabe.
+///
+/// A margem dos blocos acompanha a **altura da imagem inteira** (o teto do raio do GTAO é
+/// `0,3 · altura`) e um bloco do meio tem margem dos dois lados, então acima de certa altura a
+/// margem não deixa área útil e o plano dá [`ErroExportacao::LimiteBaixoDemais`]. Com textura de
+/// **2048** (o navegador e os testes) a altura máxima é **3276 px** na imagem final (GTAO sem FXAA:
+/// `ceil(0,3 · 3276) + 9 = 992` de margem, `2 · 992 < 2048`) e **3246 px** com FXAA (a navegação):
+/// 2160 x 3840 e 3840 x 3840 não saem, 3840 x 3276 sai. Com texturas de 4096 ou mais (o app) toda
+/// altura até 3840 serve.
+pub fn maior_altura_exportavel(
+    limite_textura: u32,
+    qualidade: &QualidadeRealista,
+    oclusao_ambiente: bool,
+) -> Option<u32> {
+    (LADO_MINIMO..=LIMITE_MAIOR_LADO).rev().find(|&altura| {
+        let margem = margem_necessaria(qualidade, oclusao_ambiente, altura);
+        planejar_blocos(LIMITE_MAIOR_LADO, altura, limite_textura, margem).is_ok()
+    })
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_altura_maxima_com_textura_de_2048_e_3276() {
+        let q = QualidadeRealista::imagem_final();
+        assert!(!q.fxaa);
+        assert_eq!(maior_altura_exportavel(2048, &q, true), Some(3276));
+        // Com FXAA (a navegação) a margem tem 9 a mais: 3246.
+        assert_eq!(
+            maior_altura_exportavel(2048, &QualidadeRealista::navegacao(), true),
+            Some(3246)
+        );
+        let falha = |altura| {
+            let m = margem_necessaria(&q, true, altura);
+            planejar_blocos(3840, altura, 2048, m)
+        };
+        assert!(falha(3276).is_ok());
+        assert!(matches!(
+            falha(3277),
+            Err(ErroExportacao::LimiteBaixoDemais { limite: 2048, .. })
+        ));
+        // Os casos da revisão: nenhum dos dois cabe.
+        assert!(falha(3840).is_err());
+        // Com texturas maiores (o app) toda altura serve; sem GTAO e FXAA, também com 2048.
+        assert_eq!(maior_altura_exportavel(4096, &q, true), Some(3840));
+        assert_eq!(
+            maior_altura_exportavel(2048, &QualidadeRealista::navegacao(), false),
+            Some(3840)
+        );
+        // Uma textura minúscula não deixa área útil nem para a largura de 3840.
+        assert_eq!(maior_altura_exportavel(64, &q, true), None);
+    }
 
     #[test]
     fn os_tamanhos_predefinidos_sao_validos_e_o_4k_e_o_limite() {

@@ -519,6 +519,25 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
     assert!(ids.dados.iter().all(|i| !e.omitidos.contains(i)));
     // A cena do app (seleção, medida) é a mesma: nada foi esvaziado nela.
     assert!(*cena == antes);
+    // A cena desenhada (a de que saem os níveis de detalhe) não tem os objetos deixados de fora.
+    let desenhada = r.cena_desenhada().expect("cena desenhada");
+    assert_eq!(desenhada.objetos.len(), cena.objetos.len());
+    for o in &desenhada.objetos {
+        assert_eq!(
+            o.malha.triangulos.is_empty(),
+            e.omitidos.contains(&o.id),
+            "{}: só os omitidos ficam sem malha",
+            o.nome
+        );
+    }
+    let config = vista3d::simplificacao::ConfigNiveis {
+        triangulos_minimos: 1000,
+        ..Default::default()
+    };
+    assert!(
+        vista3d::simplificacao::triangulos_de_decoracao_pesada(&desenhada, &config)
+            < vista3d::simplificacao::triangulos_de_decoracao_pesada(&cena, &config)
+    );
     // A exportação não entrega uma imagem sem a decoração.
     let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
     match r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None) {

@@ -8,9 +8,12 @@ import {
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
 } from "estilo.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
+import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
+import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
-export { ImportacaoUi, LinhaImpUi }
+export { InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 
 export struct CampoUi {
     rotulo: string,
@@ -363,9 +366,11 @@ export component Janela inherits Window {
                     MenuCab {
                         titulo: "Móveis";
                         largura-menu: 260px;
-                        ItemMenu { texto: "Inserir móvel"; atalho: "I"; habilitado: false; }
+                        ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Biblioteca de móveis"; habilitado: false; }
                         ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
+                        SeparadorMenu { }
+                        ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
                     }
                     MenuCab {
                         titulo: "Fabricação";
@@ -995,7 +1000,7 @@ export component Janela inherits Window {
                                 color: Paleta.rotulo;
                                 wrap: word-wrap;
                             }
-                            if root.sel-campos.length > 0: GridLayout {
+                            if root.sel-campos.length > 0 && !MovelUi.ativo: GridLayout {
                                 spacing: 10px;
                                 Row {
                                     CampoLeitura {
@@ -1066,6 +1071,8 @@ export component Janela inherits Window {
                                 }
                             }
                         }
+
+                        if MovelUi.ativo: PainelDoMovel { }
 
                         Secao {
                             espacamento: 10px;
@@ -1274,6 +1281,8 @@ export component Janela inherits Window {
     // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
     // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
     if ImportacaoUi.aberta: TelaImportacao { }
+    if CatalogoUi.aberta: TelaCatalogo { }
+    if InserirUi.aberta: TelaInserir { }
 
     // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
     if root.dlg-visivel: Dialogo {

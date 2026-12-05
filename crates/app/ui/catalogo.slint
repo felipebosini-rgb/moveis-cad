@@ -1,0 +1,309 @@
+// Tela do catálogo da empresa: abrir a planilha de chapas, fitas e ferragens, conferir a prévia
+// (novos, alterados, removidos) e confirmar. Tudo ou nada: planilha com erro não muda nada. A
+// lógica mora no pacote `catalogo` (e em `catalogo_ui.rs`); aqui só se desenha.
+
+import { Paleta, Botao, Selo, Dialogo, RotuloGrupo } from "estilo.slint";
+
+export struct LinhaCatUi {
+    tipo: string,
+    codigo: string,
+    nome: string,
+    detalhe: string,
+    // 0 = no catálogo, 1 = novo, 2 = alterado, 3 = removido.
+    situacao: int,
+}
+
+export global CatalogoUi {
+    in property <bool> aberta: false;
+    in property <string> resumo;
+    in property <string> mensagem;
+    in property <bool> tem-previa: false;
+    in property <bool> previa-muda: false;
+    in property <string> arquivo-da-previa;
+    in property <string> resumo-da-previa;
+    in property <[LinhaCatUi]> linhas;
+    in property <[string]> erros;
+    in property <[string]> avisos;
+
+    callback abrir-tela();
+    callback abrir-planilha();
+    callback aplicar();
+    callback descartar();
+    callback baixar-modelo();
+    callback exportar();
+    callback fechar();
+}
+
+component SeloDeSituacao inherits Rectangle {
+    in property <int> situacao;
+    width: 82px;
+    height: 22px;
+    border-radius: 4px;
+    background: root.situacao == 1 ? #dcebd8 : (root.situacao == 2 ? Paleta.ambar-fundo : (root.situacao == 3 ? #f3d9d3 : Paleta.hover));
+    visible: root.situacao > 0;
+    Text {
+        text: root.situacao == 1 ? "NOVO" : (root.situacao == 2 ? "ALTERADO" : "REMOVIDO");
+        font-family: Paleta.mono;
+        font-size: 11px;
+        font-weight: 600;
+        color: root.situacao == 1 ? #2f6b2a : (root.situacao == 2 ? Paleta.ambar-texto : #8a2d1c);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component LinhaDoCatalogo inherits Rectangle {
+    in property <LinhaCatUi> linha;
+    height: 40px;
+    border-radius: 4px;
+    background: root.linha.situacao == 3 ? #fbeeea : (area.has-hover ? Paleta.campo : transparent);
+    area := TouchArea { }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        Text {
+            width: 74px;
+            text: root.linha.tipo;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.rotulo;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 130px;
+            text: root.linha.codigo;
+            font-family: Paleta.mono;
+            font-size: 13px;
+            font-weight: 500;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 240px;
+            text: root.linha.nome;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.linha.detalhe;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            SeloDeSituacao { situacao: root.linha.situacao; }
+        }
+    }
+}
+
+export component TelaCatalogo inherits Dialogo {
+    largura: 1040px;
+    altura: 720px;
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                CatalogoUi.fechar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Catálogo da empresa";
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    Text {
+                        text: "Chapas, fitas e ferragens. A planilha é a fonte: o que ela não traz sai do catálogo (os projetos já feitos guardam a sua cópia).";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    Selo { texto: CatalogoUi.resumo; }
+                }
+            }
+
+            // ---- ações da planilha
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                Botao {
+                    texto: "Abrir planilha…";
+                    ativo: !CatalogoUi.tem-previa;
+                    altura: 40px;
+                    clicado => { CatalogoUi.abrir-planilha(); }
+                }
+                Botao {
+                    texto: "Baixar modelo em branco";
+                    altura: 40px;
+                    clicado => { CatalogoUi.baixar-modelo(); }
+                }
+                Botao {
+                    texto: "Exportar catálogo atual";
+                    altura: 40px;
+                    clicado => { CatalogoUi.exportar(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // ---- faixa de mensagem
+            if CatalogoUi.mensagem != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                background: Paleta.creme;
+                height: msg.preferred-height + 16px;
+                msg := Text {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    text: CatalogoUi.mensagem;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---- erros da planilha recusada
+            if CatalogoUi.erros.length > 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #c98b7e;
+                background: #fbeeea;
+                vertical-stretch: 1;
+                Flickable {
+                    content-height: lista-erros.preferred-height + 16px;
+                    lista-erros := VerticalLayout {
+                        padding: 8px;
+                        padding-left: 12px;
+                        spacing: 4px;
+                        alignment: start;
+                        Text {
+                            text: "Erros encontrados (corrija na planilha e abra de novo):";
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: #8a2d1c;
+                        }
+                        for e in CatalogoUi.erros: Text {
+                            text: "• " + e;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: #8a2d1c;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // ---- avisos da planilha lida
+            if CatalogoUi.avisos.length > 0 && CatalogoUi.erros.length == 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: faixa-avisos.preferred-height;
+                faixa-avisos := VerticalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    spacing: 2px;
+                    for a in CatalogoUi.avisos: Text {
+                        text: a;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ---- lista (catálogo em uso ou prévia)
+            if CatalogoUi.erros.length == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        RotuloGrupo {
+                            text: CatalogoUi.tem-previa ? "PRÉVIA · " + CatalogoUi.arquivo-da-previa : "CATÁLOGO EM USO";
+                            font-size: 11px;
+                        }
+                        Text {
+                            text: CatalogoUi.resumo-da-previa;
+                            font-family: Paleta.mono;
+                            font-size: 12px;
+                            color: Paleta.texto-suave;
+                            horizontal-alignment: right;
+                        }
+                    }
+                    if CatalogoUi.linhas.length == 0: Text {
+                        text: CatalogoUi.tem-previa ? "A planilha não muda nada no catálogo." : "O catálogo está vazio. Baixe o modelo em branco, preencha as três abas e abra a planilha.";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: itens.preferred-height;
+                        itens := VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for linha in CatalogoUi.linhas: LinhaDoCatalogo { linha: linha; }
+                        }
+                    }
+                }
+            }
+
+            // ---- rodapé
+            HorizontalLayout {
+                spacing: 10px;
+                height: 44px;
+                Rectangle { horizontal-stretch: 1; }
+                if CatalogoUi.tem-previa || CatalogoUi.erros.length > 0: Botao {
+                    texto: "Descartar planilha";
+                    clicado => { CatalogoUi.descartar(); }
+                }
+                if CatalogoUi.tem-previa: Botao {
+                    texto: "Aplicar ao catálogo";
+                    ativo: true;
+                    habilitado: CatalogoUi.previa-muda;
+                    clicado => { CatalogoUi.aplicar(); }
+                }
+                Botao {
+                    texto: "Fechar";
+                    clicado => { CatalogoUi.fechar(); }
+                }
+            }
+        }
+    }
+}

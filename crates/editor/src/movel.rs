@@ -130,6 +130,9 @@ pub enum EdicaoDoMovel {
         no: u32,
         alteracao: AlteracaoDeFrente,
     },
+    /// Não muda a receita: só recalcula as chapas e as ferragens com o motor de agora (para o
+    /// móvel gerado por uma versão anterior do motor). Os ajustes manuais são preservados.
+    Recalcular,
 }
 
 impl EdicaoDoMovel {
@@ -153,6 +156,7 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
             EdicaoDoMovel::Frente { .. } => "Mudar frente de",
+            EdicaoDoMovel::Recalcular => "Recalcular",
         };
         format!("{o_que} {movel}")
     }
@@ -323,7 +327,7 @@ pub fn aplicar(receita: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), Erro
 
 fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroEdicao> {
     match edicao {
-        EdicaoDoMovel::Nome(_) => {}
+        EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
         EdicaoDoMovel::Dimensoes {
             largura,
             altura,

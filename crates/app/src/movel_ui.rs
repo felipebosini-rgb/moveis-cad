@@ -1,0 +1,1425 @@
+//! O painel "Propriedades do móvel" da bandeja direita: o que ele mostra e o que cada botão faz.
+//!
+//! Toda a regra (editar a receita, recalcular as chapas, desfazer) mora no pacote `editor`
+//! (`Sessao::editar_movel`); aqui se monta o **texto e os botões** a partir de
+//! `ParametrosDoMovel` e se traduz cada clique numa [`Acao`]. Nada aqui toca no Slint, para dar
+//! para testar sem janela. O espelho na interface fica em `main.rs`.
+//!
+//! O painel é uma lista de seções, cada uma com linhas, cada linha com até três botões (a
+//! bandeja é estreita). Cada botão guarda só o **número** da sua ação; as ações ficam numa
+//! lista do painel, então o Slint nunca monta uma edição.
+
+use catalogo::CatalogoDaEmpresa;
+use editor::movel::{ConteudoDoVao, LinhaDeFrente, LinhaDeVao};
+use editor::{AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, Sessao, ler_medida};
+use modelo::{
+    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, LadoPorta, Material, Medida, Movel,
+    PadraoConstrutivo, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
+};
+
+use crate::formato;
+
+/// Quantos botões cabem numa linha da bandeja.
+const BOTOES_POR_LINHA: usize = 3;
+/// Quantos materiais do catálogo o painel oferece por papel.
+const MAXIMO_DE_OPCOES: usize = 9;
+
+/// O que um botão faz.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Acao {
+    Editar(EdicaoDoMovel),
+    /// Troca o material de um papel por um do catálogo (traz a cópia para o projeto).
+    MaterialDoCatalogo {
+        papel: PapelDoMaterial,
+        codigo: String,
+    },
+    /// Troca a fita de um papel por uma do catálogo (ou tira a fita).
+    FitaDoCatalogo {
+        papel: PapelDaFita,
+        codigo: Option<String>,
+    },
+    /// Gaveteiro com a corrediça do catálogo ou do projeto.
+    Gaveteiro {
+        no: u32,
+        gavetas: u8,
+    },
+    /// Frente nova sobre um vão, com a dobradiça do catálogo ou do projeto.
+    PortaNoVao {
+        no: u32,
+    },
+    /// Põe a dobradiça numa frente que não tem.
+    DobradicaNaFrente {
+        no: u32,
+    },
+    /// Põe o puxador numa frente que não tem.
+    PuxadorNaFrente {
+        no: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotaoTela {
+    pub texto: String,
+    pub ativo: bool,
+    pub acao: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaDoPainel {
+    pub titulo: String,
+    pub detalhe: String,
+    pub nivel: i32,
+    pub botoes: Vec<BotaoTela>,
+    /// Quantos botões cabem na linha (a linha com menos deixa o resto vazio, sem esticar).
+    pub por_linha: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecaoDoPainel {
+    pub titulo: String,
+    pub linhas: Vec<LinhaDoPainel>,
+}
+
+/// O painel de um móvel: o que desenhar e a lista de ações dos botões.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Painel {
+    pub movel: Id<Movel>,
+    /// Largura, altura e profundidade em mm, como texto.
+    pub dimensoes: [String; 3],
+    pub secoes: Vec<SecaoDoPainel>,
+    pub acoes: Vec<Acao>,
+    /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
+    pub motor_defasado: bool,
+}
+
+/// Monta as linhas de um grupo de opções, com poucos botões por linha (a bandeja é estreita);
+/// só a primeira linha leva o título.
+struct Construtor {
+    acoes: Vec<Acao>,
+}
+
+impl Construtor {
+    fn botao(&mut self, texto: impl Into<String>, ativo: bool, acao: Acao) -> BotaoTela {
+        self.acoes.push(acao);
+        BotaoTela {
+            texto: texto.into(),
+            ativo,
+            acao: self.acoes.len() - 1,
+        }
+    }
+
+    fn linhas(
+        titulo: &str,
+        detalhe: &str,
+        nivel: i32,
+        botoes: Vec<BotaoTela>,
+    ) -> Vec<LinhaDoPainel> {
+        Self::linhas_de(titulo, detalhe, nivel, botoes, BOTOES_POR_LINHA)
+    }
+
+    fn linhas_de(
+        titulo: &str,
+        detalhe: &str,
+        nivel: i32,
+        botoes: Vec<BotaoTela>,
+        por_linha: usize,
+    ) -> Vec<LinhaDoPainel> {
+        if botoes.is_empty() {
+            return vec![LinhaDoPainel {
+                titulo: titulo.into(),
+                detalhe: detalhe.into(),
+                nivel,
+                botoes,
+                por_linha: por_linha as i32,
+            }];
+        }
+        botoes
+            .chunks(por_linha)
+            .enumerate()
+            .map(|(i, b)| LinhaDoPainel {
+                titulo: if i == 0 { titulo.into() } else { String::new() },
+                detalhe: if i == 0 {
+                    detalhe.into()
+                } else {
+                    String::new()
+                },
+                nivel,
+                botoes: b.to_vec(),
+                por_linha: por_linha as i32,
+            })
+            .collect()
+    }
+}
+
+fn nome_do_tipo(t: TipoFrente) -> &'static str {
+    match t {
+        TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        } => "Porta esq.",
+        TipoFrente::Porta {
+            lado: LadoPorta::Direita,
+        } => "Porta dir.",
+        TipoFrente::ParDePortas => "Par de portas",
+        TipoFrente::Basculante => "Basculante",
+        TipoFrente::Fixa => "Fixa",
+        TipoFrente::Aberto => "Aberto",
+    }
+}
+
+fn nome_da_sobreposicao(s: Sobreposicao) -> &'static str {
+    match s {
+        Sobreposicao::Total => "Total",
+        Sobreposicao::Meia => "Meia",
+        Sobreposicao::Embutida => "Embutida",
+    }
+}
+
+fn tamanho_em_texto(t: Option<Tamanho>) -> String {
+    match t {
+        None => String::new(),
+        Some(Tamanho::Fixo(m)) => format!("{} mm", formato::mm(m.mm())),
+        Some(Tamanho::Proporcao(p)) => format!("proporção {p}"),
+    }
+}
+
+/// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
+/// ambíguo) e com vírgula nos decimais.
+fn medida_em_mm(m: Medida) -> String {
+    let mm = m.mm();
+    if (mm - mm.round()).abs() < 1e-9 {
+        format!("{}", mm.round() as i64)
+    } else {
+        format!("{mm:.1}").replace('.', ",")
+    }
+}
+
+fn eh_porta(t: TipoFrente) -> bool {
+    matches!(t, TipoFrente::Porta { .. } | TipoFrente::ParDePortas)
+}
+
+/// O painel do móvel, ou `None` se ele não existe ou não tem receita (móvel livre).
+pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -> Option<Painel> {
+    let p = sessao.parametros_do_movel(movel)?;
+    let projeto = sessao.projeto();
+    let padrao = PadraoConstrutivo::default();
+    let mut c = Construtor { acoes: Vec::new() };
+    let mut secoes: Vec<SecaoDoPainel> = Vec::new();
+
+    // ---- junção
+    {
+        let mut b = Vec::new();
+        for (j, nome) in [
+            (JuncaoCaixa::MinifixCavilha, "Minifix + cavilha"),
+            (JuncaoCaixa::Cavilha, "Cavilha"),
+            (JuncaoCaixa::Parafuso, "Parafuso"),
+        ] {
+            b.push(c.botao(nome, p.juncao == j, Acao::Editar(EdicaoDoMovel::Juncao(j))));
+        }
+        secoes.push(SecaoDoPainel {
+            titulo: "JUNÇÃO DA CAIXA".into(),
+            linhas: Construtor::linhas_de("", "", 0, b, 2),
+        });
+    }
+
+    // ---- fundo
+    {
+        let rasgo = match p.fundo {
+            Fundo::Rasgo { .. } => p.fundo,
+            _ => padrao.fundo,
+        };
+        let b = vec![
+            c.botao(
+                "Encaixado em rasgo",
+                matches!(p.fundo, Fundo::Rasgo { .. }),
+                Acao::Editar(EdicaoDoMovel::Fundo(rasgo)),
+            ),
+            c.botao(
+                "Sobreposto",
+                matches!(p.fundo, Fundo::Sobreposto),
+                Acao::Editar(EdicaoDoMovel::Fundo(Fundo::Sobreposto)),
+            ),
+        ];
+        secoes.push(SecaoDoPainel {
+            titulo: "FUNDO".into(),
+            linhas: Construtor::linhas_de("", "", 0, b, 2),
+        });
+    }
+
+    // ---- base e tampo
+    {
+        let pes = match p.base {
+            Base::Pes { .. } => p.base,
+            _ => match padrao.base {
+                Base::Pes { .. } => padrao.base,
+                _ => Base::Pes {
+                    altura: Medida::de_decimos(1000),
+                    recuo_rodape: Medida::de_decimos(500),
+                },
+            },
+        };
+        let rodape = match p.base {
+            Base::Rodape { .. } => p.base,
+            _ => Base::Rodape {
+                altura: Medida::de_decimos(1000),
+                recuo: Medida::de_decimos(500),
+            },
+        };
+        let opcoes = [
+            ("Pés", matches!(p.base, Base::Pes { .. }), pes),
+            ("Rodapé", matches!(p.base, Base::Rodape { .. }), rodape),
+            ("Chão", matches!(p.base, Base::Chao), Base::Chao),
+            ("Suspenso", matches!(p.base, Base::Suspenso), Base::Suspenso),
+        ];
+        let b = opcoes
+            .into_iter()
+            .map(|(n, ativo, base)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Base(base))))
+            .collect();
+        secoes.push(SecaoDoPainel {
+            titulo: "BASE".into(),
+            linhas: Construtor::linhas_de("", "", 0, b, 2),
+        });
+
+        let travessas = match p.tampo {
+            Tampo::Travessas { .. } => p.tampo,
+            _ => Tampo::Travessas {
+                largura: Medida::de_decimos(1000),
+            },
+        };
+        let opcoes = [
+            ("Inteiro", matches!(p.tampo, Tampo::Inteiro), Tampo::Inteiro),
+            (
+                "Travessas",
+                matches!(p.tampo, Tampo::Travessas { .. }),
+                travessas,
+            ),
+            ("Nenhum", matches!(p.tampo, Tampo::Nenhum), Tampo::Nenhum),
+        ];
+        let b = opcoes
+            .into_iter()
+            .map(|(n, ativo, t)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Tampo(t))))
+            .collect();
+        secoes.push(SecaoDoPainel {
+            titulo: "TAMPO".into(),
+            linhas: Construtor::linhas("", "", 0, b),
+        });
+
+        let [esq, dir] = p.lateral_a_vista;
+        let b = vec![
+            c.botao(
+                "Esquerda",
+                esq,
+                Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    esquerda: !esq,
+                    direita: dir,
+                }),
+            ),
+            c.botao(
+                "Direita",
+                dir,
+                Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    esquerda: esq,
+                    direita: !dir,
+                }),
+            ),
+        ];
+        secoes.push(SecaoDoPainel {
+            titulo: "LATERAL À VISTA".into(),
+            linhas: Construtor::linhas_de("", "", 0, b, 2),
+        });
+    }
+
+    // ---- materiais (as opções vêm do catálogo da empresa)
+    {
+        let mut linhas = Vec::new();
+        let codigo_de = |id: Id<Material>| projeto.obter(id).map(|m| m.codigo.clone());
+        for (rotulo, atual, papel) in [
+            ("Caixa", &p.material_caixa, PapelDoMaterial::Caixa),
+            ("Fundo", &p.material_fundo, PapelDoMaterial::Fundo),
+            ("Frente", &p.material_frente, PapelDoMaterial::Frente),
+        ] {
+            let codigo_atual = atual.as_ref().and_then(|m| codigo_de(m.id));
+            let b = catalogo
+                .chapas()
+                .take(MAXIMO_DE_OPCOES)
+                .map(|m| {
+                    let ativo = codigo_atual.as_deref() == Some(m.codigo.as_str());
+                    c.botao(
+                        m.codigo.clone(),
+                        ativo,
+                        Acao::MaterialDoCatalogo {
+                            papel,
+                            codigo: m.codigo.clone(),
+                        },
+                    )
+                })
+                .collect();
+            let nome = atual.as_ref().map_or("—".to_owned(), |m| m.nome.clone());
+            linhas.extend(Construtor::linhas(rotulo, &nome, 0, b));
+        }
+        for (rotulo, atual, papel) in [
+            ("Fita da caixa", &p.fita_caixa, PapelDaFita::Caixa),
+            ("Fita da frente", &p.fita_frente, PapelDaFita::Frente),
+        ] {
+            let codigo_atual = atual.as_ref().and_then(|m| codigo_de(m.id));
+            let mut b = vec![c.botao(
+                "Sem fita",
+                atual.is_none(),
+                Acao::FitaDoCatalogo {
+                    papel,
+                    codigo: None,
+                },
+            )];
+            b.extend(catalogo.fitas().take(MAXIMO_DE_OPCOES).map(|m| {
+                let ativo = codigo_atual.as_deref() == Some(m.codigo.as_str());
+                c.botao(
+                    m.codigo.clone(),
+                    ativo,
+                    Acao::FitaDoCatalogo {
+                        papel,
+                        codigo: Some(m.codigo.clone()),
+                    },
+                )
+            }));
+            let nome = atual
+                .as_ref()
+                .map_or("sem fita".to_owned(), |m| m.nome.clone());
+            linhas.extend(Construtor::linhas(rotulo, &nome, 0, b));
+        }
+        let titulo = if catalogo.materiais.is_empty() {
+            "MATERIAIS (importe o catálogo para trocar)"
+        } else {
+            "MATERIAIS"
+        };
+        secoes.push(SecaoDoPainel {
+            titulo: titulo.into(),
+            linhas,
+        });
+    }
+
+    // ---- vãos
+    {
+        let mut linhas = Vec::new();
+        for v in &p.vaos {
+            linhas.extend(linhas_do_vao(&mut c, v));
+        }
+        secoes.push(SecaoDoPainel {
+            titulo: "VÃOS".into(),
+            linhas,
+        });
+    }
+
+    // ---- frentes
+    {
+        let mut linhas = Vec::new();
+        for f in &p.frentes {
+            linhas.extend(linhas_da_frente(&mut c, f));
+        }
+        if linhas.is_empty() {
+            linhas.push(LinhaDoPainel {
+                titulo: "Sem frentes".into(),
+                detalhe: "Use \"Porta\" num vão para pôr uma.".into(),
+                nivel: 0,
+                botoes: Vec::new(),
+                por_linha: BOTOES_POR_LINHA as i32,
+            });
+        }
+        secoes.push(SecaoDoPainel {
+            titulo: "FRENTES".into(),
+            linhas,
+        });
+    }
+
+    Some(Painel {
+        movel,
+        dimensoes: [
+            medida_em_mm(p.largura),
+            medida_em_mm(p.altura),
+            medida_em_mm(p.profundidade),
+        ],
+        secoes,
+        acoes: c.acoes,
+        motor_defasado: p.motor_defasado,
+    })
+}
+
+fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao) -> Vec<LinhaDoPainel> {
+    let nivel = v.nivel as i32;
+    let titulo = if v.nivel == 0 {
+        format!("Vão {} (inteiro)", v.no)
+    } else {
+        format!("Vão {}", v.no)
+    };
+    match &v.conteudo {
+        ConteudoDoVao::Dividido { sentido, partes } => {
+            let como = match sentido {
+                Sentido::Vertical => "lado a lado",
+                Sentido::Horizontal => "empilhadas",
+            };
+            let detalhe = format!("{} · {partes} partes {como}", tamanho_em_texto(v.tamanho));
+            let b = vec![c.botao(
+                "Juntar",
+                false,
+                Acao::Editar(EdicaoDoMovel::JuntarVao { no: v.no }),
+            )];
+            Construtor::linhas(&titulo, detalhe.trim_start_matches(" · "), nivel, b)
+        }
+        ConteudoDoVao::Livre(itens) => {
+            let dividir = |c: &mut Construtor, texto: &str, sentido, partes| {
+                c.botao(
+                    texto,
+                    false,
+                    Acao::Editar(EdicaoDoMovel::DividirVao {
+                        no: v.no,
+                        sentido,
+                        partes,
+                    }),
+                )
+            };
+            let tem_gaveteiro = itens.iter().any(|(_, t)| t.starts_with("Gaveteiro"));
+            let mut b = vec![
+                dividir(c, "Dividir ┃ 2", Sentido::Vertical, 2),
+                dividir(c, "Dividir ┃ 3", Sentido::Vertical, 3),
+                dividir(c, "Dividir ━ 2", Sentido::Horizontal, 2),
+                dividir(c, "Dividir ━ 3", Sentido::Horizontal, 3),
+            ];
+            if !tem_gaveteiro {
+                for n in 1..=3u8 {
+                    b.push(c.botao(
+                        format!("{n} prat."),
+                        false,
+                        Acao::Editar(EdicaoDoMovel::Prateleiras {
+                            no: v.no,
+                            quantidade: n,
+                        }),
+                    ));
+                }
+            }
+            if itens.is_empty() {
+                b.push(c.botao(
+                    "Gaveteiro 3",
+                    false,
+                    Acao::Gaveteiro {
+                        no: v.no,
+                        gavetas: 3,
+                    },
+                ));
+            }
+            b.push(c.botao("Porta", false, Acao::PortaNoVao { no: v.no }));
+            let mut linhas = Construtor::linhas(&titulo, &tamanho_em_texto(v.tamanho), nivel, b);
+            for (no, texto) in itens {
+                let b = vec![c.botao(
+                    "Tirar",
+                    false,
+                    Acao::Editar(EdicaoDoMovel::RemoverItem { no: *no }),
+                )];
+                linhas.extend(Construtor::linhas(texto, "", nivel + 1, b));
+            }
+            linhas
+        }
+    }
+}
+
+fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel> {
+    let titulo = format!("Frente {}: {}", f.no, nome_do_tipo(f.tipo));
+    let vaos = f
+        .cobre
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detalhe = format!("cobre o vão {vaos}");
+    let tipos = [
+        TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        TipoFrente::Porta {
+            lado: LadoPorta::Direita,
+        },
+        TipoFrente::ParDePortas,
+        TipoFrente::Basculante,
+        TipoFrente::Fixa,
+        TipoFrente::Aberto,
+    ];
+    let b: Vec<BotaoTela> = tipos
+        .into_iter()
+        .map(|t| {
+            c.botao(
+                nome_do_tipo(t),
+                t == f.tipo,
+                Acao::Editar(EdicaoDoMovel::Frente {
+                    no: f.no,
+                    alteracao: AlteracaoDeFrente::Tipo(t),
+                }),
+            )
+        })
+        .collect();
+    let mut linhas = Construtor::linhas(&titulo, &detalhe, 0, b);
+    let b: Vec<BotaoTela> = [
+        Sobreposicao::Total,
+        Sobreposicao::Meia,
+        Sobreposicao::Embutida,
+    ]
+    .into_iter()
+    .map(|s| {
+        c.botao(
+            nome_da_sobreposicao(s),
+            s == f.sobreposicao,
+            Acao::Editar(EdicaoDoMovel::Frente {
+                no: f.no,
+                alteracao: AlteracaoDeFrente::Sobreposicao(s),
+            }),
+        )
+    })
+    .collect();
+    linhas.extend(Construtor::linhas("Sobreposição", "", 0, b));
+    let mut b = Vec::new();
+    if eh_porta(f.tipo) && f.dobradica.is_none() {
+        b.push(c.botao("Pôr dobradiça", false, Acao::DobradicaNaFrente { no: f.no }));
+    }
+    if !matches!(f.tipo, TipoFrente::Aberto) && f.puxador.is_none() {
+        b.push(c.botao("Pôr puxador", false, Acao::PuxadorNaFrente { no: f.no }));
+    }
+    b.push(c.botao(
+        "Remover frente",
+        false,
+        Acao::Editar(EdicaoDoMovel::RemoverFrente { no: f.no }),
+    ));
+    linhas.extend(Construtor::linhas_de("", "", 0, b, 2));
+    linhas
+}
+
+// ------------------------------------------------------------------------------------------
+// Executar
+// ------------------------------------------------------------------------------------------
+
+/// A ferragem do projeto (ou, na falta, do catálogo) que serve ao `serve`.
+fn ferragem(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    para: &str,
+    serve: fn(&RegraFuracao) -> bool,
+) -> Result<Id<ItemFerragem>, String> {
+    if let Some((id, _)) = sessao
+        .projeto()
+        .itens_ferragem()
+        .iter()
+        .find(|(_, i)| serve(&i.regra))
+    {
+        return Ok(id);
+    }
+    let codigo = catalogo
+        .itens
+        .iter()
+        .find(|i| serve(&i.regra))
+        .map(|i| i.codigo.clone())
+        .ok_or_else(|| {
+            format!("Não há {para} no projeto nem no catálogo. Importe o catálogo da empresa.")
+        })?;
+    sessao
+        .trazer_item_do_catalogo(catalogo, &codigo)
+        .map_err(|e| e.to_string())
+}
+
+fn e_corredica(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::CorredicaTelescopica(_))
+}
+fn e_dobradica(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::DobradicaCaneco(_))
+}
+fn e_puxador(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Puxador(_))
+}
+
+/// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
+/// sessão deixa a mensagem da barra de status.
+pub fn executar(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    movel: Id<Movel>,
+    acao: &Acao,
+) -> Result<Vec<String>, String> {
+    let edicao = match acao {
+        Acao::Editar(e) => e.clone(),
+        Acao::MaterialDoCatalogo { papel, codigo } => {
+            let material = sessao
+                .trazer_material_do_catalogo(catalogo, codigo)
+                .map_err(|e| e.to_string())?;
+            EdicaoDoMovel::Material {
+                papel: *papel,
+                material,
+            }
+        }
+        Acao::FitaDoCatalogo { papel, codigo } => {
+            let material = match codigo {
+                Some(c) => Some(
+                    sessao
+                        .trazer_material_do_catalogo(catalogo, c)
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
+            EdicaoDoMovel::Fita {
+                papel: *papel,
+                material,
+            }
+        }
+        Acao::Gaveteiro { no, gavetas } => {
+            let corredica = ferragem(sessao, catalogo, "corrediça", e_corredica)?;
+            let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
+            EdicaoDoMovel::AdicionarGaveteiro {
+                no: *no,
+                gavetas: *gavetas,
+                corredica,
+                puxador,
+            }
+        }
+        Acao::PortaNoVao { no } => {
+            let dobradica = ferragem(sessao, catalogo, "dobradiça", e_dobradica).ok();
+            let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
+            EdicaoDoMovel::AdicionarFrente {
+                cobre: vec![*no],
+                tipo: TipoFrente::Porta {
+                    lado: LadoPorta::Esquerda,
+                },
+                dobradica,
+                puxador,
+            }
+        }
+        Acao::DobradicaNaFrente { no } => {
+            let id = ferragem(sessao, catalogo, "dobradiça", e_dobradica)?;
+            EdicaoDoMovel::Frente {
+                no: *no,
+                alteracao: AlteracaoDeFrente::Dobradica(Some(id)),
+            }
+        }
+        Acao::PuxadorNaFrente { no } => {
+            let id = ferragem(sessao, catalogo, "puxador", e_puxador)?;
+            EdicaoDoMovel::Frente {
+                no: *no,
+                alteracao: AlteracaoDeFrente::Puxador(Some(id)),
+            }
+        }
+    };
+    sessao
+        .editar_movel(movel, edicao)
+        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Muda uma das três medidas (0 = largura, 1 = altura, 2 = profundidade) a partir do texto
+/// digitado ("720", "72cm", "0,72m"). Texto igual ao que já vale não faz nada.
+pub fn mudar_dimensao(
+    sessao: &mut Sessao,
+    movel: Id<Movel>,
+    indice: usize,
+    texto: &str,
+) -> Result<Vec<String>, String> {
+    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+    let nova = Medida::de_mm(mm)
+        .map(Medida::arredondar_decimo)
+        .ok_or("medida fora do que o programa aceita")?;
+    let atual = sessao
+        .parametros_do_movel(movel)
+        .ok_or("o móvel não tem caixa para editar")?;
+    let antiga = [atual.largura, atual.altura, atual.profundidade][indice];
+    if nova == antiga {
+        return Ok(Vec::new());
+    }
+    let mut edicao = [None, None, None];
+    edicao[indice] = Some(nova);
+    let [largura, altura, profundidade] = edicao;
+    sessao
+        .editar_movel(
+            movel,
+            EdicaoDoMovel::Dimensoes {
+                largura,
+                altura,
+                profundidade,
+            },
+        )
+        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Recalcula o móvel com o motor de agora.
+pub fn recalcular(sessao: &mut Sessao, movel: Id<Movel>) -> Result<Vec<String>, String> {
+    sessao
+        .editar_movel(movel, EdicaoDoMovel::Recalcular)
+        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+        .map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------------------------------
+// A ligação com a janela (Slint).
+// ------------------------------------------------------------------------------------------
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::arquivo_ui::Ctx;
+use crate::{BotaoMovelUi, Estado, Janela, LinhaMovelUi, MovelUi, SecaoMovelUi};
+use editor::Item;
+
+/// O que a bandeja guarda do painel entre um quadro e outro.
+#[derive(Default)]
+pub struct EstadoDoPainel {
+    painel: Option<Painel>,
+    /// Para que cena, móvel e geração o painel foi montado.
+    chave: Option<(u64, Id<Movel>, u64)>,
+    /// Sobe a cada clique, mudança de catálogo ou recusa: força montar o painel de novo.
+    geracao: u64,
+    erro: String,
+    pendencias: Vec<String>,
+    /// De que móvel são o erro e as pendências (somem ao trocar de móvel).
+    do_movel: Option<Id<Movel>>,
+}
+
+impl EstadoDoPainel {
+    /// Pede para montar o painel de novo (o catálogo mudou, por exemplo).
+    pub fn refazer(&mut self) {
+        self.geracao += 1;
+    }
+
+    fn registrar(&mut self, movel: Id<Movel>, resultado: Result<Vec<String>, String>) {
+        self.geracao += 1;
+        self.do_movel = Some(movel);
+        match resultado {
+            Ok(p) => {
+                self.erro.clear();
+                self.pendencias = p;
+            }
+            Err(e) => {
+                self.erro = e;
+                self.pendencias.clear();
+            }
+        }
+    }
+}
+
+/// O móvel (com receita) a que a seleção se refere: um móvel só, ou chapas de um móvel só.
+fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
+    let projeto = sessao.projeto();
+    let mut dono = None;
+    for item in sessao.selecao().itens() {
+        let este = match item {
+            Item::Movel(m) => m,
+            Item::Chapa(c) => projeto.obter(c)?.movel,
+            Item::Decoracao(_) => return None,
+        };
+        match dono {
+            None => dono = Some(este),
+            Some(d) if d == este => {}
+            Some(_) => return None,
+        }
+    }
+    dono
+}
+
+/// Copia o painel do móvel selecionado para a janela (só refaz o que mudou).
+pub fn espelhar(app: &Janela, e: &mut Estado) {
+    let movel = movel_selecionado(&e.projeto.sessao);
+    if e.painel_movel.do_movel != movel {
+        e.painel_movel.do_movel = None;
+        e.painel_movel.erro.clear();
+        e.painel_movel.pendencias.clear();
+    }
+    let ui = app.global::<MovelUi>();
+    let Some(movel) = movel else {
+        e.painel_movel.painel = None;
+        e.painel_movel.chave = None;
+        ui.set_ativo(false);
+        return;
+    };
+    let chave = (
+        e.projeto.sessao.versao_da_cena(),
+        movel,
+        e.painel_movel.geracao,
+    );
+    if e.painel_movel.chave == Some(chave) {
+        return;
+    }
+    e.painel_movel.chave = Some(chave);
+    let Some(painel) = montar(&e.projeto.sessao, e.catalogo.catalogo(), movel) else {
+        // Móvel livre (só chapas soltas): não há caixa para editar.
+        e.painel_movel.painel = None;
+        ui.set_ativo(false);
+        return;
+    };
+    ui.set_ativo(true);
+    ui.set_versao(e.painel_movel.geracao as i32);
+    ui.set_dimensoes(ModelRc::new(VecModel::from(
+        painel
+            .dimensoes
+            .iter()
+            .map(|d| SharedString::from(d.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    let secoes: Vec<SecaoMovelUi> = painel
+        .secoes
+        .iter()
+        .map(|s| SecaoMovelUi {
+            titulo: s.titulo.as_str().into(),
+            linhas: ModelRc::new(VecModel::from(
+                s.linhas
+                    .iter()
+                    .map(|l| LinhaMovelUi {
+                        titulo: l.titulo.as_str().into(),
+                        detalhe: l.detalhe.as_str().into(),
+                        nivel: l.nivel,
+                        por_linha: l.por_linha,
+                        botoes: ModelRc::new(VecModel::from(
+                            l.botoes
+                                .iter()
+                                .map(|b| BotaoMovelUi {
+                                    texto: b.texto.as_str().into(),
+                                    ativo: b.ativo,
+                                    acao: b.acao as i32,
+                                })
+                                .collect::<Vec<_>>(),
+                        )),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    ui.set_secoes(ModelRc::new(VecModel::from(secoes)));
+    ui.set_motor_defasado(painel.motor_defasado);
+    ui.set_erro(e.painel_movel.erro.as_str().into());
+    ui.set_pendencias(ModelRc::new(VecModel::from(
+        e.painel_movel
+            .pendencias
+            .iter()
+            .map(|p| SharedString::from(p.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    e.painel_movel.painel = Some(painel);
+}
+
+/// Liga os callbacks do painel.
+pub fn ligar(ctx: &Ctx) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let ui = app.global::<MovelUi>();
+
+    /// Roda `f` sobre o móvel mostrado e guarda o resultado para a próxima montagem.
+    fn rodar(ctx: &Ctx, f: impl FnOnce(&mut Estado, Id<Movel>) -> Result<Vec<String>, String>) {
+        ctx.com_estado_e_janela(|app, e| {
+            let Some(movel) = e.painel_movel.painel.as_ref().map(|p| p.movel) else {
+                return;
+            };
+            let resultado = f(e, movel);
+            e.painel_movel.registrar(movel, resultado);
+            crate::redesenhar(app, e);
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        ui.on_acao(move |i| {
+            rodar(&ctx, |e, movel| {
+                let acao = e
+                    .painel_movel
+                    .painel
+                    .as_ref()
+                    .and_then(|p| p.acoes.get(usize::try_from(i).ok()?))
+                    .cloned()
+                    .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
+                executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_dimensao(move |i, texto| {
+            rodar(&ctx, |e, movel| {
+                let indice = usize::try_from(i)
+                    .ok()
+                    .filter(|i| *i < 3)
+                    .ok_or("campo desconhecido")?;
+                mudar_dimensao(&mut e.projeto.sessao, movel, indice, texto.as_str())
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_recalcular(move || {
+            rodar(&ctx, |e, movel| recalcular(&mut e.projeto.sessao, movel));
+        });
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use editor::{PedidoDeInsercao, PontoDePartida};
+    use modelo::TipoMaterial;
+
+    fn chapa(codigo: &str, nome: &str, espessura_mm: i32) -> Material {
+        Material {
+            nome: nome.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: Medida::de_decimos(espessura_mm * 10),
+                comprimento: Medida::de_decimos(27500),
+                largura: Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: Medida::ZERO,
+            },
+            cor: Some([200, 200, 200]),
+            textura: None,
+        }
+    }
+
+    fn fita(codigo: &str) -> Material {
+        Material {
+            nome: "Fita branca".into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Fita {
+                largura: Medida::de_decimos(220),
+                espessura: Medida::de_um(450),
+                combina_com: None,
+            },
+            cor: None,
+            textura: None,
+        }
+    }
+
+    fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+        ItemFerragem {
+            nome: codigo.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            tipo: "ferragem".into(),
+            unidade: "un".into(),
+            pecas_por_unidade: 1,
+            codigos_externos: Default::default(),
+            regra,
+            conferido_em: None,
+        }
+    }
+
+    fn catalogo() -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais: vec![
+                chapa("MDF-B18", "MDF Branco 18", 18),
+                chapa("MDF-B06", "MDF Branco 6", 6),
+                chapa("MDF-M18", "MDF Madeirado 18", 18),
+                fita("FITA-B"),
+            ],
+            itens: vec![
+                item("MINIFIX", RegraFuracao::minifix()),
+                item("CAVILHA", RegraFuracao::cavilha()),
+                item("SUPORTE", RegraFuracao::suporte_prateleira()),
+                item("DOB-35", RegraFuracao::dobradica_caneco()),
+                item("PUX-128", RegraFuracao::puxador()),
+                item("COR-45", RegraFuracao::corredica_telescopica()),
+            ],
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    fn pedido() -> PedidoDeInsercao {
+        PedidoDeInsercao {
+            partida: PontoDePartida::Balcao,
+            nome: None,
+            ambiente: None,
+            material_caixa: "MDF-B18".into(),
+            material_fundo: "MDF-B06".into(),
+            material_frente: "MDF-M18".into(),
+            fita_caixa: Some("FITA-B".into()),
+            fita_frente: Some("FITA-B".into()),
+            minifix: Some("MINIFIX".into()),
+            cavilha: Some("CAVILHA".into()),
+            parafuso: None,
+            suporte_prateleira: Some("SUPORTE".into()),
+            dobradica: Some("DOB-35".into()),
+            puxador: Some("PUX-128".into()),
+        }
+    }
+
+    fn com_balcao() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s.inserir_movel_de_partida(&pedido(), &c).unwrap();
+        (s, m, c)
+    }
+
+    /// Acha o botão pelo texto (e pelo título da linha, se mais de um tem o mesmo texto).
+    fn botao<'a>(p: &'a Painel, secao: &str, titulo: &str, texto: &str) -> &'a BotaoTela {
+        let s = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo.starts_with(secao))
+            .unwrap_or_else(|| panic!("sem seção {secao}"));
+        // Só a primeira linha de um grupo leva o título; as seguintes vêm sem título.
+        let mut dentro = titulo.is_empty();
+        for l in &s.linhas {
+            if !l.titulo.is_empty() {
+                dentro = l.titulo.starts_with(titulo);
+            }
+            if dentro && let Some(b) = l.botoes.iter().find(|b| b.texto == texto) {
+                return b;
+            }
+        }
+        panic!("sem botão {texto:?} em {secao}/{titulo}")
+    }
+
+    fn clicar(s: &mut Sessao, c: &CatalogoDaEmpresa, m: Id<Movel>, p: &Painel, b: &BotaoTela) {
+        executar(s, c, m, &p.acoes[b.acao]).unwrap();
+    }
+
+    #[test]
+    fn o_painel_mostra_as_medidas_a_juncao_ativa_e_as_secoes() {
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        assert_eq!(p.dimensoes, ["800", "720", "560"]);
+        // Medida com decimal vai com vírgula (o campo lê assim).
+        assert_eq!(medida_em_mm(Medida::de_decimos(7205)), "720,5");
+        assert!(!p.motor_defasado);
+        let titulos: Vec<&str> = p.secoes.iter().map(|s| s.titulo.as_str()).collect();
+        assert_eq!(
+            titulos,
+            [
+                "JUNÇÃO DA CAIXA",
+                "FUNDO",
+                "BASE",
+                "TAMPO",
+                "LATERAL À VISTA",
+                "MATERIAIS",
+                "VÃOS",
+                "FRENTES"
+            ]
+        );
+        assert!(botao(&p, "JUNÇÃO", "", "Minifix + cavilha").ativo);
+        assert!(!botao(&p, "JUNÇÃO", "", "Parafuso").ativo);
+        assert!(botao(&p, "FUNDO", "", "Encaixado em rasgo").ativo);
+        // A caixa usa a chapa branca de 18: o botão dela está aceso.
+        assert!(botao(&p, "MATERIAIS", "Caixa", "MDF-B18").ativo);
+        assert!(!botao(&p, "MATERIAIS", "Caixa", "MDF-M18").ativo);
+        // Nenhuma linha passa de três botões (a bandeja é estreita).
+        assert!(
+            p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .all(|l| l.botoes.len() <= BOTOES_POR_LINHA)
+        );
+        // Todo botão aponta para uma ação que existe.
+        assert!(
+            p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .flat_map(|l| &l.botoes)
+                .all(|b| b.acao < p.acoes.len())
+        );
+    }
+
+    #[test]
+    fn cada_botao_e_uma_edicao_com_um_passo_so_de_desfazer() {
+        let (mut s, m, c) = com_balcao();
+        let antes = s.projeto().clone();
+        let passos = s.historico().passos_desfazer();
+
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "JUNÇÃO", "", "Cavilha"));
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().juncao,
+            JuncaoCaixa::Cavilha
+        );
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "JUNÇÃO", "", "Cavilha").ativo);
+        clicar(&mut s, &c, m, &p, botao(&p, "FUNDO", "", "Sobreposto"));
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().fundo,
+            Fundo::Sobreposto
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FUNDO", "", "Encaixado em rasgo"),
+        );
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().fundo,
+            Fundo::Rasgo { .. }
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "BASE", "", "Suspenso"));
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().base,
+            Base::Suspenso
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "TAMPO", "", "Nenhum"));
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().tampo,
+            Tampo::Nenhum
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "LATERAL", "", "Esquerda"));
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().lateral_a_vista,
+            [true, false]
+        );
+
+        s.projeto().validar().unwrap();
+        for _ in 0..6 {
+            s.desfazer().unwrap();
+        }
+        assert_eq!(s.projeto(), &antes);
+    }
+
+    #[test]
+    fn trocar_material_traz_a_copia_do_catalogo_e_regrava_as_chapas() {
+        let (mut s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "MATERIAIS", "Frente", "MDF-B18"),
+        );
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "MATERIAIS", "Frente", "MDF-B18").ativo);
+        assert!(!botao(&p, "MATERIAIS", "Frente", "MDF-M18").ativo);
+        // Tirar a fita da frente.
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "MATERIAIS", "Fita da frente", "Sem fita"),
+        );
+        assert!(s.parametros_do_movel(m).unwrap().fita_frente.is_none());
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn dividir_gaveteiro_porta_prateleiras_e_juntar() {
+        let (mut s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        // O balcão de partida tem um vão só (com uma prateleira) e um par de portas.
+        let inicial = s.parametros_do_movel(m).unwrap();
+        assert_eq!(inicial.vaos.len(), 1);
+        let n_frentes = inicial.frentes.len();
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Dividir ┃ 2"));
+        let vaos = s.parametros_do_movel(m).unwrap().vaos;
+        assert_eq!(vaos.len(), 3, "o vão dividido e as duas partes");
+        let (raiz, primeira, segunda) = (vaos[0].no, vaos[1].no, vaos[2].no);
+
+        // Gaveteiro (corrediça do catálogo) na parte vazia: a prateleira ficou na primeira.
+        let p = montar(&s, &c, m).unwrap();
+        let titulo = format!("Vão {segunda}");
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "Gaveteiro 3"));
+        assert!(
+            s.projeto()
+                .itens_ferragem()
+                .iter()
+                .any(|(_, i)| i.codigo == "COR-45")
+        );
+        let frentes = s.parametros_do_movel(m).unwrap().frentes.len();
+        // As frentes das gavetas moram no gaveteiro, não na lista de frentes do móvel.
+        assert_eq!(frentes, n_frentes);
+        let p = montar(&s, &c, m).unwrap();
+        assert!(
+            p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .any(|l| l.titulo == "Gaveteiro de 3 gavetas")
+        );
+
+        // Porta na primeira parte, com dobradiça e puxador.
+        let titulo = format!("Vão {primeira}");
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "Porta"));
+        let params = s.parametros_do_movel(m).unwrap();
+        assert_eq!(params.frentes.len(), frentes + 1);
+        let porta = params.frentes.last().unwrap();
+        assert!(porta.dobradica.is_some() && porta.puxador.is_some());
+
+        // Duas prateleiras na primeira parte; o painel mostra e oferece "Tirar".
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "2 prat."));
+        let p = montar(&s, &c, m).unwrap();
+        let tirar = botao(&p, "VÃOS", "2 prateleiras", "Tirar");
+        clicar(&mut s, &c, m, &p, tirar);
+        let p = montar(&s, &c, m).unwrap();
+        assert!(
+            !p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .any(|l| l.titulo.contains("prateleira"))
+        );
+
+        // Juntar o vão inicial: as partes (e o que havia nelas) saem.
+        let titulo = format!("Vão {raiz}");
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "Juntar"));
+        assert_eq!(s.parametros_do_movel(m).unwrap().vaos.len(), 1);
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn frente_muda_de_tipo_e_sobreposicao_sai_e_volta_pelo_botao_porta() {
+        let (mut s, m, c) = com_balcao();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        let titulo = format!("Frente {no}");
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "FRENTES", &titulo, "Par de portas").ativo);
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", &titulo, "Basculante"),
+        );
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().frentes[0].tipo,
+            TipoFrente::Basculante
+        );
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "FRENTES", &titulo, "Basculante").ativo);
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Meia"),
+        );
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().frentes[0].sobreposicao,
+            Sobreposicao::Meia
+        );
+        let p = montar(&s, &c, m).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Remover frente"),
+        );
+        assert!(s.parametros_do_movel(m).unwrap().frentes.is_empty());
+        let p = montar(&s, &c, m).unwrap();
+        assert!(
+            p.secoes
+                .iter()
+                .any(|s| s.titulo == "FRENTES" && s.linhas[0].titulo == "Sem frentes")
+        );
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Porta"));
+        let f = &s.parametros_do_movel(m).unwrap().frentes;
+        assert_eq!(f.len(), 1);
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn porta_sem_dobradica_oferece_poe_la_do_catalogo() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.dobradica = None;
+        pedido.puxador = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .dobradica
+                .is_none()
+        );
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Pôr dobradiça"),
+        );
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .dobradica
+                .is_some()
+        );
+        let p = montar(&s, &c, m).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Pôr puxador"),
+        );
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .puxador
+                .is_some()
+        );
+        // Com a dobradiça posta, o botão some.
+        let p = montar(&s, &c, m).unwrap();
+        let f = p.secoes.iter().find(|s| s.titulo == "FRENTES").unwrap();
+        assert!(
+            !f.linhas
+                .iter()
+                .flat_map(|l| &l.botoes)
+                .any(|b| b.texto == "Pôr dobradiça" || b.texto == "Pôr puxador")
+        );
+    }
+
+    #[test]
+    fn sem_catalogo_o_painel_avisa_e_as_acoes_que_precisam_dele_recusam() {
+        let (mut s, m, _) = com_balcao();
+        let vazio = CatalogoDaEmpresa::default();
+        let p = montar(&s, &vazio, m).unwrap();
+        assert!(
+            p.secoes
+                .iter()
+                .any(|s| s.titulo.contains("importe o catálogo"))
+        );
+        // O balcão já tem dobradiça e puxador no projeto: a porta entra mesmo sem catálogo.
+        let porta = executar(&mut s, &vazio, m, &Acao::PortaNoVao { no: 0 });
+        assert!(porta.is_ok(), "{porta:?}");
+        // Já a corrediça não está no projeto nem no catálogo: a recusa explica.
+        let e = executar(&mut s, &vazio, m, &Acao::Gaveteiro { no: 0, gavetas: 3 }).unwrap_err();
+        assert!(e.contains("corrediça") && e.contains("catálogo"), "{e}");
+    }
+
+    #[test]
+    fn dimensao_aceita_unidades_recusa_lixo_e_texto_igual_nao_faz_nada() {
+        let (mut s, m, c) = com_balcao();
+        let passos = s.historico().passos_desfazer();
+        mudar_dimensao(&mut s, m, 0, "1000").unwrap();
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().largura,
+            Medida::de_decimos(10000)
+        );
+        mudar_dimensao(&mut s, m, 1, "0,9m").unwrap();
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().altura,
+            Medida::de_decimos(9000)
+        );
+        mudar_dimensao(&mut s, m, 2, "60cm").unwrap();
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().profundidade,
+            Medida::de_decimos(6000)
+        );
+        assert_eq!(s.historico().passos_desfazer(), passos + 3);
+
+        // Igual ao que já vale: nenhum passo novo.
+        mudar_dimensao(&mut s, m, 0, "1000").unwrap();
+        assert_eq!(s.historico().passos_desfazer(), passos + 3);
+
+        let antes = s.projeto().clone();
+        assert!(mudar_dimensao(&mut s, m, 0, "abc").is_err());
+        assert!(mudar_dimensao(&mut s, m, 0, "-5").is_err());
+        assert!(mudar_dimensao(&mut s, m, 0, "0").is_err());
+        assert_eq!(s.projeto(), &antes, "recusa não muda o projeto");
+        let p = montar(&s, &c, m).unwrap();
+        assert_eq!(p.dimensoes, ["1000", "900", "600"]);
+    }
+
+    #[test]
+    fn movel_livre_ou_inexistente_nao_tem_painel() {
+        let (s, _, c) = com_balcao();
+        assert!(montar(&s, &c, Id::novo()).is_none());
+    }
+}

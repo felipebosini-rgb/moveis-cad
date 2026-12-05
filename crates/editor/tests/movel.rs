@@ -685,3 +685,32 @@ fn movel_livre_so_aceita_nome_e_movel_que_nao_existe_e_recusado() {
         ErroEdicao::MovelInexistente
     );
 }
+
+#[test]
+fn recalcular_poe_o_movel_de_motor_antigo_na_versao_de_agora_num_passo_so() {
+    let (s, m, _) = com_balcao();
+    // Um projeto aberto de um arquivo gravado por um motor mais antigo.
+    let mut projeto = s.projeto().clone();
+    let mut antigo = projeto.obter(m).unwrap().clone();
+    antigo.receita.as_mut().unwrap().motor = 0;
+    let (_, _) = projeto
+        .transacao("simular motor antigo", |tx| {
+            tx.substituir(m, antigo)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    assert!(s.parametros_do_movel(m).unwrap().motor_defasado);
+    let passos = s.historico().passos_desfazer();
+    let antes = s.projeto().clone();
+
+    s.editar_movel(m, EdicaoDoMovel::Recalcular).unwrap();
+    assert!(!s.parametros_do_movel(m).unwrap().motor_defasado);
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(s.mensagem(), "Recalcular Balcão");
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert!(s.parametros_do_movel(m).unwrap().motor_defasado);
+}

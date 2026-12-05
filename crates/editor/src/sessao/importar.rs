@@ -275,6 +275,7 @@ impl Sessao {
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {
+                        codigo: 0,
                         nome: "Ambiente 1".into(),
                         pe_direito: 2700.0,
                         ordem: 0,
@@ -309,6 +310,7 @@ impl Sessao {
                 if !a_converter.is_empty() {
                     let materiais = materiais_provisorios(tx, &pedidos);
                     let movel = tx.inserir_movel(Movel {
+                        proximo_numero_peca: 1,
                         ambiente,
                         nome: nome.clone(),
                         posicao,
@@ -322,6 +324,7 @@ impl Sessao {
                     for ((s, pose), material) in a_converter.iter().zip(materiais) {
                         let medida = |mm: f64| Medida::de_decimos((mm * 10.0).round() as i32);
                         resultado.chapas.push(tx.inserir(Chapa {
+                            numero: 0,
                             movel,
                             nome: None,
                             origem: Origem::Manual,

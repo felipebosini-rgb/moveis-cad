@@ -115,6 +115,7 @@ fn nivel(nome: &str, ordem: u32, elevacao: f64, pe_direito: f64) -> Nivel {
 
 fn ambiente(nome: &str, ordem: u32, pe_direito: f64, nivel: Id<Nivel>) -> Ambiente {
     Ambiente {
+        codigo: 0,
         nome: nome.to_owned(),
         pe_direito,
         ordem,

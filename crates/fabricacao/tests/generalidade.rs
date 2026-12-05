@@ -138,11 +138,9 @@ fn ciencia_do_aviso_segue_a_chapa_e_nao_o_numero_da_peca() {
     assert!(chaves.iter().all(|c| !c.contains("A-0")), "{chaves:?}");
     exportar(&e.projeto, &p, DATA, &chaves).expect("com ciência, exporta");
 
-    // Uma peça nova com chave menor no mesmo móvel renumera as seguintes.
-    let numero_antes: Vec<String> = pecas_do_projeto(&e.projeto, &p)
-        .into_iter()
-        .map(|x| x.numero)
-        .collect();
+    // Uma peça nova com chave menor no mesmo móvel NÃO renumera as outras: o número é fixo e a
+    // nova ganha o próximo.
+    let antes_da_nova = pecas_do_projeto(&e.projeto, &p);
     let mut nova = e
         .projeto
         .chapas()
@@ -158,19 +156,23 @@ fn ciencia_do_aviso_segue_a_chapa_e_nao_o_numero_da_peca() {
         })
         .expect("transação");
     let depois = pecas_do_projeto(&e.projeto, &p);
-    let numero_depois: Vec<String> = depois.iter().map(|x| x.numero.clone()).collect();
-    let da_chapa_1 = |pecas: &[fabricacao::PecaFabricacao]| {
-        pecas
+    assert_eq!(depois.len(), antes_da_nova.len() + 1);
+    for antes in &antes_da_nova {
+        let agora = depois
             .iter()
-            .find(|x| x.chapa == chapa_id(1))
-            .map(|x| x.numero.clone())
-    };
-    assert_ne!(
-        da_chapa_1(&depois),
-        Some("A-01-01".to_owned()),
-        "{numero_depois:?}"
+            .find(|x| x.chapa == antes.chapa)
+            .expect("segue");
+        assert_eq!(agora.numero, antes.numero, "o número da peça não muda");
+    }
+    let da_nova = depois
+        .iter()
+        .find(|x| x.chapa == chapa_id(0))
+        .expect("nova");
+    assert!(
+        antes_da_nova.iter().all(|x| x.numero != da_nova.numero),
+        "a nova tem número próprio: {}",
+        da_nova.numero
     );
-    assert_ne!(numero_antes, numero_depois);
     // A ciência continua valendo para as mesmas chapas, com os números novos.
     exportar(&e.projeto, &p, DATA, &chaves).expect("a ciência segue a chapa");
     // E não vale para outra peça: sem a chave da chapa 5, o aviso volta.

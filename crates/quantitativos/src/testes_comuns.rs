@@ -51,6 +51,7 @@ pub fn nivel(nome: &str, ordem: u32, pe_direito: f64) -> Nivel {
 
 pub fn ambiente(nome: &str, ordem: u32) -> Ambiente {
     Ambiente {
+        codigo: 0,
         nome: nome.to_owned(),
         pe_direito: 2700.0,
         ordem,

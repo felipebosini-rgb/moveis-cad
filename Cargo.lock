@@ -257,6 +257,8 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "arquivo",
+ "catalogo",
+ "chrono",
  "editor",
  "fabricacao",
  "importador",
@@ -767,6 +769,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalogo"
+version = "0.1.0"
+dependencies = [
+ "modelo",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,6 +1272,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 name = "editor"
 version = "0.1.0"
 dependencies = [
+ "catalogo",
  "chapas",
  "importador",
  "modelo",
@@ -2728,7 +2742,10 @@ name = "leitor_dwg"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "cad2d",
+ "modelo",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

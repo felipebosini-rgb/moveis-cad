@@ -1,0 +1,561 @@
+//! O diálogo "Inserir móvel": o ponto de partida (balcão, aéreo, torre), o nome e os materiais e
+//! ferragens do **catálogo da empresa** que o móvel vai usar.
+//!
+//! Aqui se guarda só a **escolha** da pessoa e se monta o [`PedidoDeInsercao`]; quem confere o
+//! pedido contra o catálogo, copia o que falta para o projeto e gera as chapas é
+//! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
+
+use catalogo::CatalogoDaEmpresa;
+use editor::{PedidoDeInsercao, PontoDePartida};
+use modelo::RegraFuracao;
+
+/// A ordem dos campos do diálogo.
+const CAIXA: usize = 0;
+const FUNDO: usize = 1;
+const FRENTE: usize = 2;
+const FITA_CAIXA: usize = 3;
+const FITA_FRENTE: usize = 4;
+const MINIFIX: usize = 5;
+const CAVILHA: usize = 6;
+const PARAFUSO: usize = 7;
+const SUPORTE: usize = 8;
+const DOBRADICA: usize = 9;
+const PUXADOR: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Campo {
+    rotulo: &'static str,
+    /// (código, texto mostrado).
+    opcoes: Vec<(String, String)>,
+    obrigatorio: bool,
+    atual: Option<usize>,
+}
+
+/// O que a janela mostra de um campo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampoTela {
+    pub rotulo: String,
+    pub valor: String,
+    /// Tem mais de uma opção para escolher.
+    pub pode_trocar: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct EstadoDeInsercao {
+    pub aberta: bool,
+    partida: PontoDePartida,
+    nome: String,
+    campos: Vec<Campo>,
+    erro: String,
+}
+
+impl Default for EstadoDeInsercao {
+    fn default() -> Self {
+        EstadoDeInsercao {
+            aberta: false,
+            partida: PontoDePartida::Balcao,
+            nome: String::new(),
+            campos: Vec::new(),
+            erro: String::new(),
+        }
+    }
+}
+
+fn texto_do(codigo: &str, nome: &str) -> String {
+    if nome.is_empty() || nome == codigo {
+        codigo.to_owned()
+    } else {
+        format!("{codigo} · {nome}")
+    }
+}
+
+impl EstadoDeInsercao {
+    /// Abre o diálogo com a escolha de partida: a primeira chapa para caixa e frente, a mais
+    /// fina para o fundo, a primeira fita e a primeira ferragem de cada tipo (menos o parafuso
+    /// de montagem, que a junção padrão não usa).
+    pub fn abrir(&mut self, catalogo: &CatalogoDaEmpresa) {
+        let chapas: Vec<_> = catalogo.chapas().collect();
+        let opcoes_de_chapa: Vec<(String, String)> = chapas
+            .iter()
+            .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
+            .collect();
+        let opcoes_de_fita: Vec<(String, String)> = catalogo
+            .fitas()
+            .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
+            .collect();
+        let mais_fina = chapas
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, m)| m.espessura().map(|e| e.um()))
+            .map(|(i, _)| i);
+        let ferragens = |serve: fn(&RegraFuracao) -> bool| -> Vec<(String, String)> {
+            catalogo
+                .itens
+                .iter()
+                .filter(|i| serve(&i.regra))
+                .map(|i| (i.codigo.clone(), texto_do(&i.codigo, &i.nome)))
+                .collect()
+        };
+        let primeira = |o: &Vec<(String, String)>| if o.is_empty() { None } else { Some(0) };
+        let mut campos = Vec::new();
+        let mut campo =
+            |rotulo, opcoes: Vec<(String, String)>, obrigatorio, atual: Option<usize>| {
+                campos.push(Campo {
+                    rotulo,
+                    opcoes,
+                    obrigatorio,
+                    atual,
+                });
+            };
+        let c0 = primeira(&opcoes_de_chapa);
+        campo("Chapa da caixa", opcoes_de_chapa.clone(), true, c0);
+        campo("Chapa do fundo", opcoes_de_chapa.clone(), true, mais_fina);
+        campo("Chapa da frente", opcoes_de_chapa, true, c0);
+        let f0 = primeira(&opcoes_de_fita);
+        campo("Fita da caixa", opcoes_de_fita.clone(), false, f0);
+        campo("Fita da frente", opcoes_de_fita, false, f0);
+        for (rotulo, serve, padrao) in [
+            ("Minifix", e_minifix as fn(&RegraFuracao) -> bool, true),
+            ("Cavilha", e_cavilha, true),
+            ("Parafuso de montagem", e_parafuso, false),
+            ("Suporte de prateleira", e_suporte, true),
+            ("Dobradiça", e_dobradica, true),
+            ("Puxador", e_puxador, true),
+        ] {
+            let o = ferragens(serve);
+            let atual = if padrao { primeira(&o) } else { None };
+            campo(rotulo, o, false, atual);
+        }
+        self.campos = campos;
+        self.nome.clear();
+        self.erro.clear();
+        self.aberta = true;
+    }
+
+    pub fn fechar(&mut self) {
+        self.aberta = false;
+        self.erro.clear();
+    }
+
+    pub fn partida(&self) -> PontoDePartida {
+        self.partida
+    }
+
+    pub fn escolher_partida(&mut self, i: usize) {
+        if let Some(p) = PontoDePartida::TODOS.get(i) {
+            self.partida = *p;
+        }
+    }
+
+    pub fn definir_nome(&mut self, nome: &str) {
+        self.nome = nome.to_owned();
+    }
+
+    pub fn erro(&self) -> &str {
+        &self.erro
+    }
+
+    pub fn definir_erro(&mut self, erro: impl Into<String>) {
+        self.erro = erro.into();
+    }
+
+    /// O catálogo não tem uma chapa sequer: não há com o que montar o móvel.
+    pub fn sem_chapas(&self) -> bool {
+        self.campos.get(CAIXA).is_none_or(|c| c.opcoes.is_empty())
+    }
+
+    /// Passa para a opção seguinte (`+1`) ou anterior (`-1`) do campo. Os campos opcionais têm
+    /// "(nenhum)" entre a última e a primeira opção.
+    pub fn ciclar(&mut self, campo: usize, passo: i32) {
+        let Some(c) = self.campos.get_mut(campo) else {
+            return;
+        };
+        let n = c.opcoes.len();
+        if n == 0 {
+            return;
+        }
+        // Posições 0..n são as opções; o opcional ganha a posição n para "(nenhum)".
+        let total = if c.obrigatorio { n } else { n + 1 };
+        let hoje = c.atual.unwrap_or(n);
+        let nova = (hoje as i64 + i64::from(passo)).rem_euclid(total as i64) as usize;
+        c.atual = if nova < n { Some(nova) } else { None };
+    }
+
+    pub fn campos(&self) -> Vec<CampoTela> {
+        self.campos
+            .iter()
+            .map(|c| CampoTela {
+                rotulo: c.rotulo.to_owned(),
+                valor: match (c.atual, c.opcoes.is_empty()) {
+                    (Some(i), _) => c.opcoes[i].1.clone(),
+                    (None, true) => "(o catálogo não tem opções)".to_owned(),
+                    (None, false) => "(nenhum)".to_owned(),
+                },
+                pode_trocar: c.opcoes.len() > 1 || (!c.obrigatorio && !c.opcoes.is_empty()),
+            })
+            .collect()
+    }
+
+    /// O pedido para a sessão, ou a razão de ainda não dar.
+    pub fn pedido(&self) -> Result<PedidoDeInsercao, String> {
+        let codigo = |i: usize| -> Option<String> {
+            let c = self.campos.get(i)?;
+            c.atual.map(|a| c.opcoes[a].0.clone())
+        };
+        let exigido = |i: usize| -> Result<String, String> {
+            codigo(i).ok_or_else(|| {
+                format!(
+                    "Escolha a {}. Importe o catálogo da empresa se ela não aparece.",
+                    self.campos[i].rotulo.to_lowercase()
+                )
+            })
+        };
+        if self.campos.is_empty() {
+            return Err("O catálogo da empresa está vazio. Importe a planilha primeiro.".into());
+        }
+        let nome = self.nome.trim();
+        Ok(PedidoDeInsercao {
+            partida: self.partida,
+            nome: if nome.is_empty() {
+                None
+            } else {
+                Some(nome.to_owned())
+            },
+            ambiente: None,
+            material_caixa: exigido(CAIXA)?,
+            material_fundo: exigido(FUNDO)?,
+            material_frente: exigido(FRENTE)?,
+            fita_caixa: codigo(FITA_CAIXA),
+            fita_frente: codigo(FITA_FRENTE),
+            minifix: codigo(MINIFIX),
+            cavilha: codigo(CAVILHA),
+            parafuso: codigo(PARAFUSO),
+            suporte_prateleira: codigo(SUPORTE),
+            dobradica: codigo(DOBRADICA),
+            puxador: codigo(PUXADOR),
+        })
+    }
+}
+
+fn e_minifix(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Minifix(_))
+}
+fn e_cavilha(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Cavilha(_))
+}
+fn e_parafuso(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::ParafusoMontagem(_))
+}
+fn e_suporte(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::SuportePrateleira(_))
+}
+fn e_dobradica(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::DobradicaCaneco(_))
+}
+fn e_puxador(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Puxador(_))
+}
+
+// ------------------------------------------------------------------------------------------
+// A ligação com a janela (Slint).
+// ------------------------------------------------------------------------------------------
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::arquivo_ui::Ctx;
+use crate::{CampoInserirUi, Estado, InserirUi, Janela};
+
+/// Copia o estado do diálogo para a janela.
+pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
+    let ui = app.global::<InserirUi>();
+    ui.set_aberta(i.aberta);
+    if !i.aberta {
+        return;
+    }
+    ui.set_partidas(ModelRc::new(VecModel::from(
+        PontoDePartida::TODOS
+            .iter()
+            .map(|p| SharedString::from(p.nome()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_partida(
+        PontoDePartida::TODOS
+            .iter()
+            .position(|p| *p == i.partida())
+            .unwrap_or(0) as i32,
+    );
+    ui.set_campos(ModelRc::new(VecModel::from(
+        i.campos()
+            .into_iter()
+            .map(|c| CampoInserirUi {
+                rotulo: c.rotulo.into(),
+                valor: c.valor.into(),
+                pode_trocar: c.pode_trocar,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_erro(i.erro().into());
+    ui.set_sem_chapas(i.sem_chapas());
+}
+
+/// Liga os callbacks do diálogo.
+pub fn ligar(ctx: &Ctx) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let ui = app.global::<InserirUi>();
+
+    fn mudar(ctx: &Ctx, f: impl FnOnce(&mut Estado)) {
+        ctx.com_estado_e_janela(|app, e| {
+            f(e);
+            espelhar(app, &e.insercao);
+            crate::redesenhar(app, e);
+        });
+    }
+
+    // Só em compilações de teste (capturas de tela sob Xvfb, onde ninguém clica):
+    // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida.
+    if cfg!(debug_assertions)
+        && let Some(modo) = std::env::var_os("AXIORDOS_TESTE_INSERIR")
+    {
+        let confirmar = modo == "inserir";
+        mudar(ctx, |e| {
+            e.insercao.abrir(e.catalogo.catalogo());
+            if confirmar
+                && let Ok(p) = e.insercao.pedido()
+                && e.projeto
+                    .sessao
+                    .inserir_movel_de_partida(&p, e.catalogo.catalogo())
+                    .is_ok()
+            {
+                e.insercao.fechar();
+                e.projeto.sessao.enquadrar_selecao();
+            }
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        ui.on_abrir_tela(move || {
+            mudar(&ctx, |e| e.insercao.abrir(e.catalogo.catalogo()));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_cancelar(move || mudar(&ctx, |e| e.insercao.fechar()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_partida(move |i| {
+            mudar(&ctx, |e| e.insercao.escolher_partida(i.max(0) as usize));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_ciclar(move |campo, passo| {
+            mudar(&ctx, |e| e.insercao.ciclar(campo.max(0) as usize, passo));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        // O nome digitado não precisa redesenhar o diálogo: só guarda o texto.
+        ui.on_nome_editado(move |texto| {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                e.insercao.definir_nome(texto.as_str());
+            }
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_confirmar(move || {
+            mudar(&ctx, |e| {
+                let pedido = match e.insercao.pedido() {
+                    Ok(p) => p,
+                    Err(erro) => {
+                        e.insercao.definir_erro(erro);
+                        return;
+                    }
+                };
+                match e
+                    .projeto
+                    .sessao
+                    .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+                {
+                    Ok(_) => {
+                        e.insercao.fechar();
+                        e.projeto.sessao.enquadrar_selecao();
+                    }
+                    // A sessão já deixou a frase na barra de status; o diálogo mostra também.
+                    Err(erro) => e
+                        .insercao
+                        .definir_erro(format!("Não foi possível inserir: {erro}")),
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use editor::Sessao;
+    use modelo::{ItemFerragem, Material, Medida, TipoMaterial};
+
+    fn chapa(codigo: &str, esp: i32) -> Material {
+        Material {
+            nome: format!("MDF {esp}"),
+            codigo: codigo.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: Medida::de_decimos(esp * 10),
+                comprimento: Medida::de_decimos(27500),
+                largura: Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: Medida::ZERO,
+            },
+            cor: None,
+            textura: None,
+        }
+    }
+
+    fn fita(codigo: &str) -> Material {
+        Material {
+            nome: "Fita".into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Fita {
+                largura: Medida::de_decimos(220),
+                espessura: Medida::de_um(450),
+                combina_com: None,
+            },
+            cor: None,
+            textura: None,
+        }
+    }
+
+    fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+        ItemFerragem {
+            nome: codigo.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            tipo: "ferragem".into(),
+            unidade: "un".into(),
+            pecas_por_unidade: 1,
+            codigos_externos: Default::default(),
+            regra,
+            conferido_em: None,
+        }
+    }
+
+    fn catalogo() -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais: vec![
+                chapa("B18", 18),
+                chapa("B06", 6),
+                chapa("M18", 18),
+                fita("F1"),
+            ],
+            itens: vec![
+                item("MINIFIX", RegraFuracao::minifix()),
+                item("CAVILHA", RegraFuracao::cavilha()),
+                item("SUPORTE", RegraFuracao::suporte_prateleira()),
+                item("DOB", RegraFuracao::dobradica_caneco()),
+                item("PUX", RegraFuracao::puxador()),
+                item("COR", RegraFuracao::corredica_telescopica()),
+            ],
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    #[test]
+    fn abre_com_a_escolha_de_partida_e_gera_um_pedido_valido() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        assert!(e.aberta && !e.sem_chapas());
+        let p = e.pedido().unwrap();
+        assert_eq!(p.partida, PontoDePartida::Balcao);
+        assert_eq!(p.nome, None);
+        assert_eq!(p.material_caixa, "B18");
+        assert_eq!(p.material_fundo, "B06", "o fundo começa na chapa mais fina");
+        assert_eq!(p.material_frente, "B18");
+        assert_eq!(p.fita_caixa.as_deref(), Some("F1"));
+        assert_eq!(p.minifix.as_deref(), Some("MINIFIX"));
+        assert_eq!(
+            p.parafuso, None,
+            "a junção padrão não usa parafuso de montagem"
+        );
+        assert_eq!(p.dobradica.as_deref(), Some("DOB"));
+
+        // E a sessão aceita o pedido: o móvel entra e fica selecionado.
+        let mut s = Sessao::nova();
+        let id = s.inserir_movel_de_partida(&p, &catalogo()).unwrap();
+        assert!(s.parametros_do_movel(id).is_some());
+    }
+
+    #[test]
+    fn ciclar_passa_pelas_opcoes_e_o_opcional_tem_nenhum() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        // Chapa da frente (obrigatória): B18 → B06 → M18 → B18.
+        e.ciclar(FRENTE, 1);
+        assert_eq!(e.pedido().unwrap().material_frente, "B06");
+        e.ciclar(FRENTE, 1);
+        e.ciclar(FRENTE, 1);
+        assert_eq!(e.pedido().unwrap().material_frente, "B18");
+        e.ciclar(FRENTE, -1);
+        assert_eq!(e.pedido().unwrap().material_frente, "M18");
+        // Fita (opcional, uma só): F1 → nenhum → F1.
+        e.ciclar(FITA_CAIXA, 1);
+        assert_eq!(e.pedido().unwrap().fita_caixa, None);
+        assert_eq!(e.campos()[FITA_CAIXA].valor, "(nenhum)");
+        e.ciclar(FITA_CAIXA, 1);
+        assert_eq!(e.pedido().unwrap().fita_caixa.as_deref(), Some("F1"));
+        // Campo desconhecido não faz nada.
+        e.ciclar(99, 1);
+        // Chapa obrigatória com uma opção só não troca.
+        assert!(e.campos()[CAIXA].pode_trocar);
+    }
+
+    #[test]
+    fn nome_partida_e_recusa_sem_catalogo() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_nome("  Balcão da pia  ");
+        e.escolher_partida(2);
+        let p = e.pedido().unwrap();
+        assert_eq!(p.nome.as_deref(), Some("Balcão da pia"));
+        assert_eq!(p.partida, PontoDePartida::Torre);
+        e.escolher_partida(9);
+        assert_eq!(e.partida(), PontoDePartida::Torre);
+
+        let mut vazio = EstadoDeInsercao::default();
+        vazio.abrir(&CatalogoDaEmpresa::default());
+        assert!(vazio.sem_chapas());
+        let erro = vazio.pedido().unwrap_err();
+        assert!(erro.contains("Importe"), "{erro}");
+        assert_eq!(vazio.campos()[CAIXA].valor, "(o catálogo não tem opções)");
+        vazio.ciclar(CAIXA, 1);
+        assert_eq!(vazio.campos()[CAIXA].valor, "(o catálogo não tem opções)");
+    }
+
+    #[test]
+    fn catalogo_so_com_fitas_nao_deixa_inserir() {
+        let c = CatalogoDaEmpresa {
+            materiais: vec![fita("F1")],
+            ..CatalogoDaEmpresa::default()
+        };
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let erro = e.pedido().unwrap_err();
+        assert!(erro.contains("chapa da caixa"), "{erro}");
+    }
+
+    #[test]
+    fn fechar_esconde_e_limpa_o_erro() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_erro("não deu");
+        e.fechar();
+        assert!(!e.aberta && e.erro().is_empty());
+    }
+}

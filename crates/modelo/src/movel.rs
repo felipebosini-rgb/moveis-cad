@@ -38,10 +38,29 @@ pub struct Movel {
     /// dá o número. Ausente no JSON vale `0`, e `0` não é gravado.
     #[serde(default, skip_serializing_if = "numero_zero")]
     pub numero: u32,
+    /// Próximo número fixo de peça livre neste móvel (ver [`Chapa::numero`](crate::Chapa::numero)).
+    /// Só cresce: o número de uma peça nunca é reaproveitado, nem quando a chapa é removida. A
+    /// validação exige `>= 1` e maior que o número de toda chapa do móvel. Ausente no JSON vale
+    /// `1`, e `1` não é gravado. Quem mantém é a transação ([`Projeto::transacao`](crate::Projeto::transacao)).
+    #[serde(
+        default = "contador_inicial",
+        skip_serializing_if = "contador_no_inicio"
+    )]
+    pub proximo_numero_peca: u32,
 }
 
-fn numero_zero(numero: &u32) -> bool {
+pub(crate) fn numero_zero(numero: &u32) -> bool {
     *numero == 0
+}
+
+/// Valor inicial de um contador de números (o primeiro número é 1).
+pub(crate) fn contador_inicial() -> u32 {
+    1
+}
+
+/// O contador ainda está no valor inicial (e por isso não é gravado).
+pub(crate) fn contador_no_inicio(contador: &u32) -> bool {
+    *contador == 1
 }
 
 /// Uma ferragem física (uma dobradiça, um minifix, um puxador) aplicada a uma ou duas chapas.

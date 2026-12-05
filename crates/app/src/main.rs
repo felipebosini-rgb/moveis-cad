@@ -9,10 +9,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod arquivo_ui;
+mod catalogo_ui;
 mod configuracao_disco;
 mod exportacao_ui;
 mod formato;
 mod importacao_ui;
+mod inserir_ui;
+mod movel_ui;
 mod projeto_aberto;
 
 use std::cell::{Cell, RefCell};
@@ -87,6 +90,12 @@ struct Estado {
     /// aberta: só as linhas que mudaram são atualizadas (trocar o modelo inteiro instancia de
     /// novo todas as linhas da árvore, que não é virtualizada).
     linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
+    /// O catálogo da empresa em uso e a tela dele.
+    catalogo: catalogo_ui::EstadoDoCatalogo,
+    /// O painel "Propriedades do móvel" da bandeja direita.
+    painel_movel: movel_ui::EstadoDoPainel,
+    /// O diálogo "Inserir móvel".
+    insercao: inserir_ui::EstadoDeInsercao,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -352,6 +361,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
         app.set_medida_texto("".into());
     }
     sincronizar_bandejas(app, e);
+    movel_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -967,6 +977,11 @@ fn main() {
         versao_da_previa: 0,
         previa_suja: false,
         linhas_importacao: None,
+        catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
+            configuracao_disco::pasta_de_configuracao().as_deref(),
+        ),
+        painel_movel: movel_ui::EstadoDoPainel::default(),
+        insercao: inserir_ui::EstadoDeInsercao::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1029,6 +1044,9 @@ fn main() {
     }
 
     ligar_importacao(&app, &estado);
+    catalogo_ui::ligar(&ctx);
+    movel_ui::ligar(&ctx);
+    inserir_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -1265,6 +1283,15 @@ fn main() {
         arquivo_ui::iniciar_recuperacoes(&app, &mut e);
     }
 
+    // Só em compilações de teste: `AXIORDOS_TESTE_JANELA=1440x2000` muda o tamanho da janela
+    // (para capturar a bandeja inteira sob Xvfb).
+    if cfg!(debug_assertions)
+        && let Some(t) = std::env::var("AXIORDOS_TESTE_JANELA").ok()
+        && let Some((l, a)) = t.split_once('x')
+        && let (Ok(l), Ok(a)) = (l.parse::<u32>(), a.parse::<u32>())
+    {
+        app.window().set_size(slint::PhysicalSize::new(l, a));
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);

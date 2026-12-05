@@ -174,6 +174,7 @@ pub fn aereo() -> Movel {
         fita_em(Borda::L2, Some(id(FITA))),
     ]);
     Movel {
+        proximo_numero_peca: 1,
         ambiente: id(COZINHA),
         nome: "Aéreo".into(),
         posicao: Transformacao::translacao(0.0, 0.0, 1500.0),
@@ -192,6 +193,7 @@ pub fn torre() -> Movel {
         ..PadraoConstrutivo::default()
     };
     Movel {
+        proximo_numero_peca: 1,
         ambiente: id(COZINHA),
         nome: "Torre".into(),
         posicao: Transformacao::rotacao_z(180.0).com_translacao(3000.0, 600.0, 0.0),
@@ -232,6 +234,7 @@ pub fn torre() -> Movel {
 /// manual.
 pub fn movel_livre() -> Movel {
     Movel {
+        proximo_numero_peca: 1,
         ambiente: id(COZINHA),
         nome: "Painel livre".into(),
         posicao: Transformacao::identidade(),
@@ -245,6 +248,7 @@ pub fn movel_livre() -> Movel {
 
 pub fn chapa_livre() -> Chapa {
     Chapa {
+        numero: 0,
         movel: id(LIVRE),
         nome: Some("Painel ripado".into()),
         origem: Origem::Manual,

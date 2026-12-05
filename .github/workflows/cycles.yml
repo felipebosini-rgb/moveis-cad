@@ -2,25 +2,16 @@ name: Cycles (render externo)
 
 # Prova de conceito da fase C do render: compila o Cycles com o adaptador `axiordos-render`,
 # renderiza a cozinha de teste, confere a imagem, mede tempo e tamanho e audita as licenças.
-# Só roda quando mudam os arquivos do render externo (ou à mão). Ver render-cycles/README.md.
+# Agora só roda à mão (workflow_dispatch) para poupar minutos do Actions. O job Windows
+# (experimental, custo 2x) só roda se marcar a opção `windows`. Ver render-cycles/README.md.
 
 on:
-  pull_request:
-    paths:
-      - "render-cycles/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/cycles.yml"
-  push:
-    branches: [main]
-    paths:
-      - "render-cycles/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/cycles.yml"
   workflow_dispatch:
+    inputs:
+      windows:
+        description: "Rodar também o job Windows (experimental, custo 2x)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -116,6 +107,7 @@ jobs:
     # Experimental: o script ainda não foi executado num Windows de verdade. Quando o primeiro run
     # ficar verde, tirar o continue-on-error.
     name: Windows (experimental)
+    if: ${{ inputs.windows }}
     runs-on: windows-latest
     continue-on-error: true
     timeout-minutes: 120

@@ -248,6 +248,7 @@ pub fn projeto_com(receita: Option<Receita>) -> Projeto {
         tx.inserir_com_id(
             id(AMBIENTE),
             Ambiente {
+                codigo: 0,
                 nome: "Cozinha".into(),
                 pe_direito: 2600.0,
                 ordem: 1,
@@ -258,6 +259,7 @@ pub fn projeto_com(receita: Option<Receita>) -> Projeto {
         tx.inserir_com_id(
             id(MOVEL),
             Movel {
+                proximo_numero_peca: 1,
                 ambiente: id(AMBIENTE),
                 nome: "Móvel".into(),
                 posicao: Transformacao::identidade(),

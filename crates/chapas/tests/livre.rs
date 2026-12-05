@@ -21,6 +21,7 @@ fn chapa_em(
         o,
     );
     Chapa {
+        numero: 0,
         movel: id(movel),
         nome: None,
         origem: Origem::Manual,

@@ -3,13 +3,16 @@ members = [
     "crates/modelo",
     "crates/chapas",
     "crates/fabricacao",
+    "crates/quantitativos",
     "crates/importador",
     "crates/arquivo",
+    "crates/catalogo",
     "crates/cad2d",
     "crates/leitor_dwg",
     "crates/vista3d",
     "crates/editor",
     "crates/app",
+    "crates/render-cena",
 ]
 resolver = "3"
 
@@ -28,14 +31,26 @@ proptest = "1"
 chapas = { path = "crates/chapas" }
 cad2d = { path = "crates/cad2d" }
 fabricacao = { path = "crates/fabricacao" }
+quantitativos = { path = "crates/quantitativos" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
-vista3d = { path = "crates/vista3d" }
+# Sem a feature `exemplos` (cozinha de teste): só os testes e a bancada do próprio vista3d a usam.
+vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }
 arquivo = { path = "crates/arquivo" }
+catalogo = { path = "crates/catalogo" }
+render-cena = { path = "crates/render-cena" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"
+# Data local da exportação (fuso do computador, com horário de verão). Já vem dentro do Slint;
+# só o relógio local (`clock`), sem serde, sem nomes de fuso.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Leitura de texturas (PNG e JPEG) e gravação de PNG. É a 0.25 que o Slint já traz no Cargo.lock; só
+# os decodificadores de PNG e JPEG (sem rayon, sem outros formatos, sem gerenciamento de cor
+# opcional). Aprovado pelo Felipe para o render Realista. Por ora só a bancada do `vista3d` a usa
+# (dev-dependency); vira dependência normal no PR 2 (texturas do catálogo).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

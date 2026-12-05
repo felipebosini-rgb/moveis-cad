@@ -163,7 +163,13 @@ fn substituir_devolve_anterior() {
             tx.substituir(id(COZINHA), a)
         })
         .unwrap();
-    assert_eq!(anterior, ambiente());
+    assert_eq!(
+        anterior,
+        Ambiente {
+            codigo: 1,
+            ..ambiente()
+        }
+    );
     assert_eq!(reg.alteracoes.len(), 1);
     assert_eq!(p.obter(id::<Ambiente>(COZINHA)).unwrap().nome, "Sala");
 }

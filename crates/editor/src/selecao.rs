@@ -171,6 +171,11 @@ impl Selecao {
         }
     }
 
+    /// Entra no móvel e seleciona só a chapa (o que "Ver peça" da exportação pede).
+    pub fn selecionar_chapa(&mut self, movel: Id<Movel>, chapa: Id<Chapa>) {
+        self.duplo_clique(Some(ReferenciaObjeto::Chapa { chapa, movel }));
+    }
+
     /// Esc: dentro de um móvel, sai e deixa o móvel selecionado; fora, limpa a seleção.
     pub fn esc(&mut self) {
         match self.contexto {

@@ -129,7 +129,7 @@ pub fn chave_do_aviso(v: &Verificacao) -> String {
     format!("{}|{}", v.codigo, referencia)
 }
 
-fn saidas_ligadas(perfil: &Perfil) -> Saidas {
+pub(crate) fn saidas_ligadas(perfil: &Perfil) -> Saidas {
     let s = &perfil.identificacao.saidas;
     Saidas {
         lista: s.lista,
@@ -142,7 +142,7 @@ fn saidas_ligadas(perfil: &Perfil) -> Saidas {
 }
 
 /// As saídas ligadas que nenhum erro bloqueia.
-fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
+pub(crate) fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
     Saidas {
         lista: ligadas.lista && !bloqueadas.lista,
         orcamento: ligadas.orcamento && !bloqueadas.orcamento,
@@ -153,13 +153,41 @@ fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
     }
 }
 
-fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
+pub(crate) fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
     (bloqueadas.lista && ligadas.lista)
         || (bloqueadas.orcamento && ligadas.orcamento)
         || (bloqueadas.etiquetas && ligadas.etiquetas)
         || (bloqueadas.furacao_na_etiqueta && ligadas.furacao_na_etiqueta)
         || (bloqueadas.dxf && ligadas.dxf)
         || (bloqueadas.plano && ligadas.plano)
+}
+
+/// Roda as mesmas travas que [`exportar`] usa (`FB...` do perfil e `CH...` das chapas), sem gerar
+/// arquivo nenhum, na ordem determinística da exportação (nível, código, número da peça,
+/// mensagem). Nenhum aviso vem aceito por conta própria (só os `CH` que o projeto já marca): a
+/// ciência do usuário entra em [`exportar`] por `avisos_aceitos` (ver [`chave_do_aviso`]). Não
+/// valida o perfil: confira [`Perfil::validar`] antes.
+pub fn verificar_exportacao(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
+    let pecas = pecas_do_projeto(projeto, perfil);
+    verificar_com_pecas(projeto, perfil, &pecas)
+}
+
+fn verificar_com_pecas(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+) -> Vec<Verificacao> {
+    let mut verificacoes = verificar(projeto, perfil, pecas);
+    verificacoes.extend(verificar_chapas(projeto));
+    verificacoes.sort_by(|a, b| {
+        (a.nivel, a.codigo, &a.numero_peca, &a.mensagem).cmp(&(
+            b.nivel,
+            b.codigo,
+            &b.numero_peca,
+            &b.mensagem,
+        ))
+    });
+    verificacoes
 }
 
 /// Gera os arquivos de saída do perfil (ver o módulo). `data` é escrita no resumo e no nome da
@@ -176,21 +204,12 @@ pub fn exportar(
     }
     let pecas = pecas_do_projeto(projeto, perfil);
     let ferragens = ferragens_do_projeto(projeto, perfil);
-    let mut verificacoes = verificar(projeto, perfil, &pecas);
-    verificacoes.extend(verificar_chapas(projeto));
+    let mut verificacoes = verificar_com_pecas(projeto, perfil, &pecas);
     for v in &mut verificacoes {
         if v.nivel == Nivel::Aviso && avisos_aceitos.contains(&chave_do_aviso(v)) {
             v.aceito = true;
         }
     }
-    verificacoes.sort_by(|a, b| {
-        (a.nivel, a.codigo, &a.numero_peca, &a.mensagem).cmp(&(
-            b.nivel,
-            b.codigo,
-            &b.numero_peca,
-            &b.mensagem,
-        ))
-    });
 
     let ligadas = saidas_ligadas(perfil);
     let erros: Vec<Verificacao> = verificacoes

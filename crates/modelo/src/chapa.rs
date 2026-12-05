@@ -8,7 +8,7 @@ use crate::chave::{Chave, Origem, Papel};
 use crate::geometria::Transformacao;
 use crate::id::Id;
 use crate::medida::{Medida, Ponto3};
-use crate::movel::Movel;
+use crate::movel::{Movel, numero_zero};
 use crate::usinagem::{Borda, Dimensoes, Face, Usinagem};
 
 /// Sentido do veio do material na chapa.
@@ -93,6 +93,19 @@ pub struct Chapa {
     /// Posição da chapa dentro do móvel: leva o sistema local da chapa para o do móvel.
     pub posicao: Transformacao,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Número fixo da peça dentro do móvel (1, 2, 3...), a última parte do número da etiqueta
+    /// (`C-03-12`: ambiente, móvel, peça). Vem do contador
+    /// [`Movel::proximo_numero_peca`](crate::Movel::proximo_numero_peca), que só cresce: o
+    /// número **nunca é reaproveitado**, nem quando a chapa é removida, e é único dentro do
+    /// móvel. Acrescentar, remover ou recalcular chapas não muda o número das outras.
+    ///
+    /// A transação dá o número a toda chapa nova ([`Projeto::transacao`](crate::Projeto::transacao)),
+    /// e uma chapa trocada por [`Tx::substituir`](crate::Tx::substituir) com `numero == 0`
+    /// mantém o que tinha. `0` = ainda sem número (arquivo antigo);
+    /// [`Tx::numerar_pendentes`](crate::Tx::numerar_pendentes) dá o número. Ausente no JSON vale
+    /// `0`, e `0` não é gravado.
+    #[serde(default, skip_serializing_if = "numero_zero")]
+    pub numero: u32,
 }
 
 impl Chapa {

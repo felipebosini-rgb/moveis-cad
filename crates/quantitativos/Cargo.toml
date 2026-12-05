@@ -1,0 +1,17 @@
+[package]
+name = "quantitativos"
+description = "Quantitativos de arquitetura: áreas, acabamentos, paredes, esquadrias e reforma calculados do projeto, conforme um perfil."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

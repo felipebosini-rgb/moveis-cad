@@ -257,7 +257,10 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "arquivo",
+ "catalogo",
+ "chrono",
  "editor",
+ "fabricacao",
  "importador",
  "modelo",
  "rfd",
@@ -767,6 +770,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalogo"
+version = "0.1.0"
+dependencies = [
+ "modelo",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,6 +1273,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 name = "editor"
 version = "0.1.0"
 dependencies = [
+ "catalogo",
  "chapas",
  "importador",
  "modelo",
@@ -2716,7 +2731,10 @@ name = "leitor_dwg"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "cad2d",
+ "modelo",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]
@@ -3872,6 +3890,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "quantitativos"
+version = "0.1.0"
+dependencies = [
+ "modelo",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zip",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4042,6 +4072,17 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "render-cena"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "modelo",
+ "serde",
+ "serde_json",
+ "vista3d",
+]
 
 [[package]]
 name = "renderdoc-sys"
@@ -5217,6 +5258,7 @@ name = "vista3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "importador",
  "modelo",
  "pollster 0.4.0",

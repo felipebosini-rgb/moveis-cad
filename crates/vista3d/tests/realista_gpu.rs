@@ -1,0 +1,1061 @@
+//! Testes de GPU do modo Realista. Mesmo padrão de `gpu.rs`: sem adaptador cada teste avisa e
+//! passa; com `AXIORDOS_EXIGIR_GPU=1` a falta dele é falha. O dispositivo tem os limites
+//! "downlevel" do Slint.
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use modelo::{Id, Transformacao};
+use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
+use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada};
+use vista3d::wgpu as wgpu_;
+use vista3d::{
+    Aparencia, CameraVista, CenaVista, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho,
+    OpcoesRealista, OpcoesSol, OrigemDoSol, Projecao, QualidadeRealista, ReferenciaObjeto,
+    Renderizador, VarianteMaquete,
+};
+
+fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let instancia =
+        wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
+    let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
+        power_preference: wgpu_::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .ok()?;
+    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
+        required_limits: wgpu_::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    }))
+    .ok()
+}
+
+/// Dispositivo único do processo (ver `gpu.rs`: o lavapipe não gosta de criar e destruir vários).
+fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    static DISPOSITIVO: OnceLock<Option<(wgpu_::Device, wgpu_::Queue)>> = OnceLock::new();
+    DISPOSITIVO.get_or_init(criar_dispositivo).clone()
+}
+
+fn trava_de_gpu() -> MutexGuard<'static, ()> {
+    static TRAVA: Mutex<()> = Mutex::new(());
+    TRAVA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn exigir_gpu() -> bool {
+    std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+macro_rules! precisa_de_gpu {
+    () => {{
+        let guarda = trava_de_gpu();
+        match dispositivo() {
+            Some((device, queue)) => (guarda, device, queue),
+            None => {
+                if exigir_gpu() {
+                    panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+                }
+                eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+                return;
+            }
+        }
+    }};
+}
+
+fn luminancia(img: &ImagemCor, x: u32, y: u32) -> f32 {
+    let i = ((y * img.largura + x) * 4) as usize;
+    let c = |k: usize| f32::from(img.dados[i + k]) / 255.0;
+    0.2126 * c(0) + 0.7152 * c(1) + 0.0722 * c(2)
+}
+
+/// Luminância média de um bloco `(2r+1)²` em torno de `(x, y)`.
+fn media(img: &ImagemCor, x: u32, y: u32, r: u32) -> f32 {
+    let mut soma = 0.0;
+    let mut n = 0.0;
+    for yy in y.saturating_sub(r)..=(y + r).min(img.altura - 1) {
+        for xx in x.saturating_sub(r)..=(x + r).min(img.largura - 1) {
+            soma += luminancia(img, xx, yy);
+            n += 1.0;
+        }
+    }
+    soma / n
+}
+
+fn opcoes_manual(azimute: f64, altura: f64) -> OpcoesRealista {
+    OpcoesRealista {
+        sol: OpcoesSol {
+            origem: OrigemDoSol::Manual {
+                azimute_graus: azimute,
+                altura_graus: altura,
+            },
+            ..OpcoesSol::default()
+        },
+        exposicao_ev: 14.0,
+        ..OpcoesRealista::default()
+    }
+}
+
+fn desenhar_realista(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    opcoes: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> ImagemCor {
+    r.desenhar(
+        camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Realista,
+            realista: Some(opcoes),
+            ..OpcoesDesenho::default()
+        },
+        largura,
+        altura,
+    );
+    r.ler_imagem_cor().expect("imagem de cor")
+}
+
+/// Chão de 6 m e uma chapa de 18 mm de espessura em pé (1 m de comprimento ao longo de Y,
+/// 500 mm de altura), com aparência opaca cinza claro.
+fn cena_da_chapa() -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("cinza", [190, 190, 190], 0.7, 0.0));
+    let chao = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-3000.0, -3000.0, -20.0),
+        6000.0,
+        6000.0,
+        20.0,
+        [190, 190, 190, 255],
+    )
+    .com_aparencia(cinza);
+    let chapa = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-9.0, -500.0, 0.0),
+        18.0,
+        1000.0,
+        500.0,
+        [190, 190, 190, 255],
+    )
+    .com_aparencia(cinza);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "chao".into(),
+        chao,
+    );
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "chapa".into(),
+        chapa,
+    );
+    Arc::new(c)
+}
+
+fn camera_da_chapa() -> CameraVista {
+    CameraVista {
+        olho: [0.0, -1800.0, 1100.0],
+        alvo: [0.0, 0.0, 100.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    }
+}
+
+/// Pixel `(x, y)` (inteiros) de um ponto do mundo.
+fn pixel_de(camera: &CameraVista, p: [f64; 3], l: u32, a: u32) -> (u32, u32) {
+    let (x, y, _) = camera
+        .projetar(p, f64::from(l), f64::from(a))
+        .expect("projeta");
+    (x.round() as u32, y.round() as u32)
+}
+
+#[test]
+fn a_sombra_do_sol_cai_do_lado_certo() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let cena = cena_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    // Sol a leste (+X), 35° de altura: a sombra da chapa vai para −X, com 500/tan35° = 714 mm.
+    let (l, a) = (1280, 720);
+    let mut opcoes = opcoes_manual(90.0, 35.0);
+    opcoes.exposicao_ev = 15.5;
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+    let sombra = media(&img, xs, ys, 3);
+    let luz = media(&img, xl, yl, 3);
+    assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
+    assert!(luz > 0.15, "o chão iluminado ficou escuro demais: {luz}");
+    // A sombra acaba onde deve: 900 mm atrás da chapa (além dos 714 mm) o chão já está iluminado.
+    let (xf, yf) = pixel_de(&camera, [-900.0, 0.0, 0.0], l, a);
+    let alem = media(&img, xf, yf, 3);
+    assert!(
+        alem > 0.8 * luz,
+        "o chão além da sombra: {alem} (luz {luz})"
+    );
+}
+
+#[test]
+fn sem_acne_o_chao_iluminado_tem_o_brilho_da_referencia_sem_sombra() {
+    // O chão iluminado, longe da chapa, precisa ter o MESMO brilho que o do mesmo quadro com as
+    // sombras fora de alcance (`alcance_sombra_mm` mínimo = nenhuma sombra). Acne (o chão
+    // sombreando a si mesmo) escurece o chão iluminado: sem o viés do receptor ele perde 3 a 5 %
+    // aqui. Medir contra a referência pega isso; "o chão é uniforme" não pega, porque a acne é
+    // uniforme.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (1280, 720);
+    for altura in [10.0, 35.0] {
+        let mut opcoes = opcoes_manual(90.0, altura);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.oclusao_ambiente = false;
+        let com = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        opcoes.alcance_sombra_mm = 1.0;
+        let sem = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        let mut pior = 0.0f32;
+        for dx in [250.0, 450.0, 800.0] {
+            for dy in [-300.0, 0.0, 300.0] {
+                let (x, y) = pixel_de(&camera, [dx, dy, 0.0], l, a);
+                let (c, s) = (media(&com, x, y, 1), media(&sem, x, y, 1));
+                assert!(s > 0.05, "a referência ficou escura: {s}");
+                pior = pior.max((s - c) / s);
+            }
+        }
+        assert!(
+            pior < 0.01,
+            "acne a {altura} graus: o chão iluminado perde {:.2} % contra a referência sem sombra",
+            pior * 100.0
+        );
+    }
+}
+
+#[test]
+fn sem_peter_panning_a_sombra_encosta_na_chapa() {
+    // A sombra tem de começar no pé da chapa. Perto, com texel de 1 a 2 mm, 25 mm do pé já seria
+    // escuro até com um viés exagerado; por isso o teste mede a 8 mm do pé (a chapa tem 18 mm) numa
+    // vista longe (câmera a 6 m, na última cascata, com texel de alguns mm): ali um viés 4 vezes
+    // maior empurra o ponto para o outro lado da chapa e a luz vaza.
+    //
+    // Com o mapa de 1024 um viés 2 vezes maior vaza só 2 % da luz, a 3 mm do pé: menos que um
+    // degrau de 8 bits, então não dá para testar sem fragilidade. Por isso há uma segunda medida,
+    // com o mapa de 512 (texel 2 vezes maior, e o viés em milímetros cresce junto): o viés atual
+    // ainda vaza até uns 9 mm do pé, e de 12 mm em diante o chão está inteiro na sombra (0 % da
+    // luz, contra o limite de 25 %). Com o viés 1,5 vez maior vazam uns 35 % a 12 mm, e com 2 vezes
+    // 40 a 50 %; um viés 1,25 vez maior ainda passa.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = CameraVista {
+        olho: [0.0, -6000.0, 2500.0],
+        alvo: [0.0, 0.0, 100.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 14.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (1920, 1080);
+    // (tamanho do mapa de sombra, distâncias do pé da chapa, em mm). A 512 o vazamento legítimo do
+    // viés atual vai até uns 9 mm, por isso só se mede dali em diante.
+    for (tamanho, distancias) in [(1024, [8.0, 10.0, 14.0]), (512, [12.0, 14.0, 16.0])] {
+        let mut opcoes = opcoes_manual(90.0, 35.0);
+        opcoes.exposicao_ev = 15.5;
+        opcoes.oclusao_ambiente = false;
+        opcoes.qualidade.tamanho_sombra = tamanho;
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+        let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+        let (sombra, luz) = (media(&img, xs, ys, 2), media(&img, xl, yl, 2));
+        assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
+        for distancia_do_pe in distancias {
+            let (x, y) = pixel_de(&camera, [-9.0 - distancia_do_pe, 0.0, 0.0], l, a);
+            let junto_ao_pe = media(&img, x, y, 0);
+            assert!(
+                junto_ao_pe < sombra + 0.25 * (luz - sombra),
+                "sombra descolada da chapa a {distancia_do_pe} mm do pé (mapa de {tamanho}): {junto_ao_pe} (sombra {sombra}, luz {luz})"
+            );
+        }
+    }
+}
+
+#[test]
+fn com_o_sol_abaixo_do_horizonte_nao_ha_sombra_do_sol() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (640, 360);
+    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+    let com_sol = desenhar_realista(&mut r, &camera, &opcoes_manual(90.0, 35.0), l, a);
+    let sem_sol = desenhar_realista(&mut r, &camera, &opcoes_manual(90.0, -5.0), l, a);
+    // Dos dois lados da chapa o chão recebe só a luz do céu: igual (a chapa tapa pouco céu).
+    let (esq, dir) = (media(&sem_sol, xs, ys, 3), media(&sem_sol, xl, yl, 3));
+    assert!(
+        (esq - dir).abs() < 0.15 * esq.max(dir).max(0.01),
+        "{esq} {dir}"
+    );
+    // E bem mais escuro que o chão com o sol.
+    assert!(dir < 0.5 * media(&com_sol, xl, yl, 3), "{dir}");
+    // Sol desligado nas opções, com o sol alto: o mesmo que abaixo do horizonte, quanto à sombra.
+    let mut desligado = opcoes_manual(90.0, 35.0);
+    desligado.sol.ligado = false;
+    let img = desenhar_realista(&mut r, &camera, &desligado, l, a);
+    let (esq, dir) = (media(&img, xs, ys, 3), media(&img, xl, yl, 3));
+    assert!(
+        (esq - dir).abs() < 0.15 * esq.max(dir).max(0.01),
+        "{esq} {dir}"
+    );
+}
+
+#[test]
+fn o_ceu_e_mais_claro_ao_meio_dia_que_ao_entardecer() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Cena vazia: só o céu. A câmera olha quase para o zênite.
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 1000.0],
+        alvo: [0.0, 300.0, 3000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let brilho = |img: &ImagemCor| media(img, img.largura / 2, img.altura / 2, 8);
+    let meio_dia = desenhar_realista(&mut r, &camera, &opcoes_manual(180.0, 65.0), 64, 64);
+    let tarde = desenhar_realista(&mut r, &camera, &opcoes_manual(180.0, 3.0), 64, 64);
+    let (m, t) = (brilho(&meio_dia), brilho(&tarde));
+    assert!(m > 1.3 * t, "meio-dia {m} entardecer {t}");
+    assert!(m > 0.1 && m < 1.0, "meio-dia fora de faixa: {m}");
+    // Ao meio-dia o céu é azulado (azul acima do vermelho no pixel do céu).
+    let i = ((32 * 64 + 32) * 4) as usize;
+    assert!(
+        meio_dia.dados[i + 2] > meio_dia.dados[i],
+        "{:?}",
+        &meio_dia.dados[i..i + 3]
+    );
+}
+
+#[test]
+fn a_mesma_cena_e_as_mesmas_opcoes_dao_os_mesmos_bytes() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    for qualidade in [
+        QualidadeRealista::navegacao(),
+        QualidadeRealista::imagem_final(),
+    ] {
+        let opcoes = opcoes_da_cozinha(16.0, qualidade);
+        let mut a = Renderizador::novo(&device, &queue);
+        a.definir_cena(cena.clone(), camera.alvo);
+        let primeira = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
+        let segunda = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
+        assert!(
+            primeira == segunda,
+            "duas renderizações do mesmo Renderizador diferem"
+        );
+        // Outro Renderizador no mesmo dispositivo.
+        let mut b = Renderizador::novo(&device, &queue);
+        b.definir_cena(cena.clone(), camera.alvo);
+        let terceira = desenhar_realista(&mut b, &camera, &opcoes, 320, 180);
+        assert!(primeira == terceira, "dois Renderizadores diferem");
+        // Entre um quadro com o céu mudado e a volta à hora original, nada fica para trás.
+        let outra = opcoes_da_cozinha(9.0, qualidade);
+        let diferente = desenhar_realista(&mut a, &camera, &outra, 320, 180);
+        assert!(diferente != primeira);
+        let de_volta = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
+        assert!(
+            de_volta == primeira,
+            "voltar à hora original não repete a imagem"
+        );
+    }
+}
+
+#[test]
+fn o_maquete_nao_muda_por_causa_do_realista() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    let maquete = |r: &mut Renderizador| {
+        r.desenhar(
+            &camera,
+            &OpcoesDesenho {
+                modo: ModoVista::Maquete {
+                    variante: VarianteMaquete::Colorida,
+                },
+                ..OpcoesDesenho::default()
+            },
+            320,
+            180,
+        );
+        r.ler_imagem_cor().unwrap()
+    };
+    let antes = maquete(&mut r);
+    // Usar o Realista (e as opções dele nas opções do quadro) não toca o Maquete.
+    let _ = desenhar_realista(
+        &mut r,
+        &camera,
+        &opcoes_da_cozinha(12.0, QualidadeRealista::navegacao()),
+        320,
+        180,
+    );
+    let depois = maquete(&mut r);
+    assert!(antes == depois, "o Maquete mudou depois do Realista");
+    // Um Renderizador que nunca usou o Realista dá a mesma imagem.
+    let mut novo = Renderizador::novo(&device, &queue);
+    novo.definir_cena(cena, camera.alvo);
+    assert!(maquete(&mut novo) == antes);
+    // E os modos antigos seguem sem o Realista criado.
+    assert!(novo.memoria_realista().is_none());
+}
+
+/// Memória de GPU que o alocador do dispositivo reservou para cada grupo de recursos do Realista,
+/// somando as alocações pelo rótulo (só o Vulkan informa; nos outros backends, `None`). Uma
+/// alocação com rótulo `realista ...` que não está em nenhum grupo derruba o teste: um recurso novo
+/// precisa entrar na conta de `memoria_estimada`.
+fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::MemoriaRealista> {
+    let relatorio = device.generate_allocator_report()?;
+    let soma = |rotulos: &[&str]| -> u64 {
+        relatorio
+            .allocations
+            .iter()
+            .filter(|a| rotulos.contains(&a.name.as_str()))
+            .map(|a| a.size)
+            .sum()
+    };
+    let grupos: [&[&str]; 7] = [
+        &[
+            "realista hdr",
+            "realista profundidade",
+            "realista ao a",
+            "realista ao b",
+            "realista acumulado",
+        ],
+        &["realista sombras"],
+        &["realista ceu cubo", "realista ceu equirretangular"],
+        &["realista tabela brdf"],
+        &["realista materiais", "realista materiais vazios"],
+        &["realista aparencias por vertice"],
+        &["realista globais", "realista cascatas"],
+    ];
+    for a in &relatorio.allocations {
+        if a.name.starts_with("realista ") {
+            assert!(
+                grupos.iter().any(|g| g.contains(&a.name.as_str())),
+                "recurso do Realista fora da conta de memória: {}",
+                a.name
+            );
+        }
+    }
+    Some(vista3d::realista::MemoriaRealista {
+        alvos: soma(grupos[0]),
+        sombra: soma(grupos[1]),
+        ceu: soma(grupos[2]),
+        tabela_brdf: soma(grupos[3]),
+        materiais: soma(grupos[4]),
+        geometria: soma(grupos[5]),
+        uniformes: soma(grupos[6]),
+    })
+}
+
+/// O alocado (que inclui o preenchimento do driver) nunca é menor que o estimado e, nos grupos
+/// grandes, passa dele em até 5 %; nos pequenos, em até 256 KiB (o lavapipe arredonda tudo para
+/// cima).
+fn confere_grupo(nome: &str, estimado: u64, alocado: u64) {
+    let folga = if estimado > 4 << 20 {
+        estimado / 20
+    } else {
+        256 << 10
+    };
+    assert!(
+        alocado >= estimado.saturating_sub(estimado / 100) && alocado <= estimado + folga,
+        "{nome}: estimado {estimado} B, alocado pelo driver {alocado} B"
+    );
+}
+
+#[test]
+fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
+    for (qualidade, ceu) in [
+        (QualidadeRealista::navegacao(), Ceu::default()),
+        (QualidadeRealista::imagem_final(), Ceu::HdrEmbutido),
+    ] {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena.clone(), camera.alvo);
+        let mut opcoes = opcoes_da_cozinha(15.0, qualidade);
+        opcoes.ceu = ceu;
+        desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
+        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+        let rastreada = r.memoria_realista().expect("o Realista foi usado");
+        let estimada = memoria_estimada(400, 225, &opcoes, triangulos, cena.aparencias.len());
+        // Por baixo, o que o próprio renderizador soma dos descritores que criou.
+        assert_eq!(rastreada, estimada);
+        assert!(rastreada.total() > 1_000_000);
+        // O que o driver reservou de fato (Vulkan).
+        match alocado_pelo_driver(&device) {
+            Some(d) => {
+                confere_grupo("alvos", estimada.alvos, d.alvos);
+                confere_grupo("sombra", estimada.sombra, d.sombra);
+                confere_grupo("céu", estimada.ceu, d.ceu);
+                confere_grupo("tabela BRDF", estimada.tabela_brdf, d.tabela_brdf);
+                confere_grupo("materiais", estimada.materiais, d.materiais);
+                confere_grupo("geometria", estimada.geometria, d.geometria);
+                confere_grupo("uniformes", estimada.uniformes, d.uniformes);
+            }
+            None => eprintln!(
+                "AVISO: o backend não informa as alocações; só a soma interna foi conferida"
+            ),
+        }
+    }
+}
+
+#[test]
+fn sem_cena_a_tabela_de_materiais_vazia_e_criada_uma_vez_so() {
+    // Antes, cada quadro sem cena criava uma textura nova ("materiais vazios").
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let camera = camera_da_chapa();
+    for _ in 0..4 {
+        desenhar_realista(&mut r, &camera, &opcoes_manual(90.0, 35.0), 64, 64);
+        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+    }
+    let m = r.memoria_realista().expect("o Realista foi usado");
+    assert_eq!(m.geometria, 0);
+    assert_eq!(
+        m.materiais,
+        vista3d::realista::memoria::BYTES_MATERIAIS_VAZIOS
+    );
+    if let Some(rel) = device.generate_allocator_report() {
+        let vazias = rel
+            .allocations
+            .iter()
+            .filter(|a| a.name == "realista materiais vazios")
+            .count();
+        assert_eq!(
+            vazias, 1,
+            "uma textura de materiais vazios por quadro vaza memória"
+        );
+    }
+}
+
+#[test]
+fn uma_cascata_tem_sombra_e_a_textura_tem_ao_menos_duas_camadas() {
+    // Com uma camada só, o wgpu cria no GL/WebGL uma textura 2D simples e a vista em array não
+    // casa; por isso a textura de sombra tem sempre 2 camadas ou mais.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (640, 360);
+    let mut opcoes = opcoes_manual(90.0, 35.0);
+    opcoes.exposicao_ev = 15.5;
+    opcoes.qualidade.cascatas = 1;
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+    let (sombra, luz) = (media(&img, xs, ys, 3), media(&img, xl, yl, 3));
+    assert!(luz > 1.35 * sombra, "1 cascata: sombra {sombra} luz {luz}");
+    let m = r.memoria_realista().expect("o Realista foi usado");
+    let lado = u64::from(opcoes.qualidade.tamanho_sombra);
+    assert_eq!(m.sombra, 2 * lado * lado * 4);
+    assert_eq!(
+        m,
+        memoria_estimada(l, a, &opcoes, 24, 1),
+        "a estimativa conta as 2 camadas"
+    );
+}
+
+#[test]
+fn sair_do_realista_solta_os_alvos_e_as_sombras() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::imagem_final());
+    let antes = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    let usada = r.memoria_realista().expect("o Realista foi usado");
+    assert!(usada.alvos > 0 && usada.sombra > 0);
+    // Um quadro em outro modo solta o que é grande e depende do tamanho do quadro.
+    r.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Maquete {
+                variante: VarianteMaquete::Colorida,
+            },
+            ..OpcoesDesenho::default()
+        },
+        320,
+        180,
+    );
+    let fora = r.memoria_realista().expect("o Realista continua criado");
+    assert_eq!((fora.alvos, fora.sombra), (0, 0));
+    // O que é pequeno e caro de refazer (céu, materiais, tabela BRDF) fica.
+    assert_eq!(fora.ceu, usada.ceu);
+    assert_eq!(fora.materiais, usada.materiais);
+    // Voltar ao Realista recria tudo e dá a mesma imagem.
+    let depois = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    assert!(antes == depois, "a imagem mudou depois de sair e voltar");
+    assert_eq!(r.memoria_realista(), Some(usada));
+    // `liberar_realista` solta tudo, e o modo nunca usado volta a "não criado".
+    r.liberar_realista();
+    assert!(r.memoria_realista().is_none());
+    let de_novo = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
+    assert!(
+        antes == de_novo,
+        "a imagem mudou depois de recriar o Realista"
+    );
+}
+
+#[test]
+fn o_reflexo_do_ceu_vem_da_direcao_certa() {
+    // Convenção das faces da cubemap (CPU) contra a da GPU: uma chapa de metal liso olhando
+    // para o leste reflete o céu do leste, onde está o sol baixo, e fica bem mais clara que a
+    // olhando para o oeste. O sol direto fica desligado (só o ambiente conta).
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut c = CenaVista::vazia();
+    let espelho = c.adicionar_aparencia(Aparencia::opaca("metal", [230, 230, 230], 0.08, 1.0));
+    // Chapa em x = 0 (normal ±X), 2 m por 2 m.
+    let chapa = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-5.0, -1000.0, 0.0),
+        10.0,
+        2000.0,
+        2000.0,
+        [230; 4],
+    )
+    .com_aparencia(espelho);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "chapa".into(),
+        chapa,
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(c), [0.0; 3]);
+    let mut opcoes = opcoes_manual(90.0, 8.0);
+    opcoes.sol.ligado = false;
+    opcoes.oclusao_ambiente = false;
+    // Câmera a oeste olhando para leste vê a face de −X da chapa (reflete o oeste); a câmera a
+    // leste olhando para oeste vê a face de +X (reflete o leste, onde está o sol).
+    let olhar = |de: f64| CameraVista {
+        olho: [de, 0.0, 1000.0],
+        alvo: [0.0, 0.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 30.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let do_leste = desenhar_realista(&mut r, &olhar(3000.0), &opcoes, 64, 64);
+    let do_oeste = desenhar_realista(&mut r, &olhar(-3000.0), &opcoes, 64, 64);
+    let (le, lo) = (media(&do_leste, 32, 32, 6), media(&do_oeste, 32, 32, 6));
+    assert!(le > 1.25 * lo, "reflexo do leste {le}, do oeste {lo}");
+}
+
+#[test]
+fn o_hdr_embutido_ilumina_e_aparece_no_fundo() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cena = Arc::new(cozinha_de_teste());
+    let camera = camera_da_cozinha();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let mut opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::navegacao());
+    opcoes.ceu = Ceu::HdrEmbutido;
+    opcoes.sol.origem = OrigemDoSol::Manual {
+        azimute_graus: 36.0,
+        altura_graus: 10.0,
+    };
+    let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 144);
+    // Sem pixels pretos puros em massa nem saturados em massa: a imagem tem conteúdo.
+    let m: f32 = (0..img.altura)
+        .flat_map(|y| (0..img.largura).map(move |x| (x, y)))
+        .map(|(x, y)| luminancia(&img, x, y))
+        .sum::<f32>()
+        / (img.largura * img.altura) as f32;
+    assert!(m > 0.05 && m < 0.9, "luminância média {m}");
+    // Fundo de um HDR: a câmera olhando para fora, sem geometria, vê o HDR (não um cinza liso).
+    let mut vazio = Renderizador::novo(&device, &queue);
+    vazio.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let fora = CameraVista {
+        olho: [0.0, 0.0, 1000.0],
+        alvo: [0.0, 1000.0, 1800.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 90.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let ceu = desenhar_realista(&mut vazio, &fora, &opcoes, 64, 64);
+    let valores: Vec<f32> = (0..64).map(|x| luminancia(&ceu, x, 32)).collect();
+    let (mn, mx) = valores
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(mx - mn > 0.02, "o fundo do HDR é liso: {mn}..{mx}");
+}
+
+#[test]
+fn a_oclusao_de_ambiente_escurece_a_quina_e_a_qualidade_final_nao_quebra() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Câmera a leste, olhando a face da chapa (+X) de frente.
+    let camera = CameraVista {
+        olho: [1800.0, 0.0, 1100.0],
+        ..camera_da_chapa()
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_da_chapa(), camera.alvo);
+    let (l, a) = (640, 360);
+    // Sol desligado e céu iluminando: só a luz de ambiente, que o GTAO modula.
+    let mut opcoes = opcoes_manual(90.0, 40.0);
+    opcoes.sol.ligado = false;
+    let com_ao = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    opcoes.oclusao_ambiente = false;
+    let sem_ao = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    // No pé da chapa (quina entre o chão e a chapa) o GTAO escurece; longe dela, quase nada.
+    let (xq, yq) = pixel_de(&camera, [45.0, 0.0, 0.0], l, a);
+    let (xo, yo) = pixel_de(&camera, [300.0, 1300.0, 0.0], l, a);
+    let (quina_com, quina_sem) = (media(&com_ao, xq, yq, 1), media(&sem_ao, xq, yq, 1));
+    let (aberto_com, aberto_sem) = (media(&com_ao, xo, yo, 1), media(&sem_ao, xo, yo, 1));
+    assert!(
+        quina_com < 0.95 * quina_sem,
+        "quina: {quina_com} contra {quina_sem}"
+    );
+    assert!(
+        aberto_com > 0.93 * aberto_sem,
+        "chão aberto: {aberto_com} contra {aberto_sem}"
+    );
+}
+
+/// HDR de uma cor só (para testar a troca do céu).
+fn hdr_uniforme(largura: usize, altura: usize, cor: [f32; 3]) -> ImagemHdr {
+    ImagemHdr {
+        largura,
+        altura,
+        pixels: vec![cor; largura * altura],
+    }
+}
+
+fn camera_do_ceu() -> CameraVista {
+    CameraVista {
+        olho: [0.0, 0.0, 1000.0],
+        alvo: [0.0, 1000.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    }
+}
+
+#[test]
+fn um_hdr_mais_alto_que_largo_nao_derruba_o_programa() {
+    // Achado da revisão: 16 x 4096 era aceito pelo leitor e virava uma textura de altura 4096,
+    // acima do limite de 2048 do dispositivo: erro de validação do wgpu (pânico).
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    for (l, a) in [(16usize, 4096usize), (4096, 16)] {
+        let mut bytes =
+            format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {a} +X {l}\n").into_bytes();
+        for _ in 0..l * a {
+            bytes.extend_from_slice(&[128, 128, 128, 129]);
+        }
+        let img = ler_hdr(&bytes).expect("o leitor aceita o arquivo");
+        assert_eq!((img.largura, img.altura), (l, a));
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_chapa(), [0.0; 3]);
+        let mut opcoes = opcoes_manual(90.0, 35.0);
+        opcoes.ceu = Ceu::Hdr(Arc::new(img));
+        let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desenhar_realista(&mut r, &camera_da_chapa(), &opcoes, 64, 64)
+        }))
+        .expect("o desenho com o HDR fora de proporção entrou em pânico");
+        assert!(
+            img.dados
+                .chunks(4)
+                .any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0)
+        );
+        // A textura de céu cabe no limite e a memória estimada é a da alocada.
+        let m = r.memoria_realista().expect("o Realista foi usado");
+        let e = memoria_estimada(64, 64, &opcoes, 24, 1);
+        assert_eq!(m.ceu, e.ceu);
+    }
+}
+
+#[test]
+fn um_hdr_montado_a_mao_e_invalido_cai_no_ceu_procedural_sem_panico() {
+    // Os campos de `ImagemHdr` são públicos: a quantidade de pixels pode não bater com as dimensões.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let procedural = desenhar_realista(&mut r, &camera_do_ceu(), &opcoes_manual(0.0, 40.0), 32, 32);
+    let invalidas = [
+        ImagemHdr {
+            largura: 8,
+            altura: 4,
+            pixels: vec![[1.0; 3]; 5],
+        },
+        ImagemHdr {
+            largura: 0,
+            altura: 4,
+            pixels: vec![],
+        },
+        ImagemHdr {
+            largura: 100_000,
+            altura: 100_000,
+            pixels: vec![],
+        },
+    ];
+    for imagem in invalidas {
+        let mut opcoes = opcoes_manual(0.0, 40.0);
+        opcoes.ceu = Ceu::Hdr(Arc::new(imagem));
+        let img = desenhar_realista(&mut r, &camera_do_ceu(), &opcoes, 32, 32);
+        assert!(
+            img == procedural,
+            "o HDR inválido deveria virar o céu procedural"
+        );
+    }
+}
+
+#[test]
+fn trocar_o_hdr_de_arquivo_sempre_troca_o_ceu() {
+    // A chave do céu segura o `Arc` do HDR (e compara com `ptr_eq`): o endereço de um HDR solto não
+    // pode ser reaproveitado por outro e enganar a chave (ABA).
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(CenaVista::vazia()), [0.0; 3]);
+    let camera = camera_do_ceu();
+    let i = ((16 * 32 + 16) * 4) as usize;
+    let mut opcoes = opcoes_manual(0.0, 40.0);
+    opcoes.exposicao_ev = 12.0;
+    for k in 0..40 {
+        let cor = if k % 2 == 0 {
+            [1.0, 0.02, 0.02]
+        } else {
+            [0.02, 0.02, 1.0]
+        };
+        // O antigo sai de `opcoes` antes de o novo nascer.
+        opcoes.ceu = Ceu::default();
+        opcoes.ceu = Ceu::Hdr(Arc::new(hdr_uniforme(64, 32, cor)));
+        let img = desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+        let azul = img.dados[i + 2] > img.dados[i];
+        assert_eq!(
+            azul,
+            k % 2 == 1,
+            "k={k}: o céu não acompanhou a troca do HDR"
+        );
+    }
+    // O renderizador mantém o HDR vivo enquanto ele é o céu atual (é isso que impede o reuso do
+    // endereço) e o solta quando o céu muda.
+    let hdr = Arc::new(hdr_uniforme(64, 32, [1.0; 3]));
+    let fraca = Arc::downgrade(&hdr);
+    opcoes.ceu = Ceu::Hdr(hdr);
+    desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+    opcoes.ceu = Ceu::default();
+    assert!(
+        fraca.upgrade().is_some(),
+        "a chave do céu devia segurar o HDR"
+    );
+    desenhar_realista(&mut r, &camera, &opcoes, 32, 32);
+    assert!(
+        fraca.upgrade().is_none(),
+        "o HDR devia ser solto ao trocar o céu"
+    );
+}
+
+#[test]
+fn o_reflexo_do_ceu_nos_eixos_z_e_y() {
+    // Convenção do cubo nos três eixos (o teste do eixo X está acima). Z: um espelho horizontal
+    // visto de cima reflete o céu (claro) e visto de baixo reflete o chão (escuro). Y: um espelho
+    // voltado para o norte reflete o norte, onde está o sol baixo, e fica mais claro que voltado
+    // para o sul. Trocar Y e Z no `reflect`, ou inverter o Y, derruba estes testes.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let espelho = |t: Transformacao, c: f64, l: f64, e: f64| {
+        let mut cena = CenaVista::vazia();
+        let m = cena.adicionar_aparencia(Aparencia::opaca("metal", [230; 3], 0.08, 1.0));
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "espelho".into(),
+            MalhaMundo::caixa_orientada(&t, c, l, e, [230; 4]).com_aparencia(m),
+        );
+        Arc::new(cena)
+    };
+    let mut opcoes = opcoes_manual(0.0, 8.0);
+    opcoes.sol.ligado = false;
+    opcoes.oclusao_ambiente = false;
+    let camera = |olho: [f64; 3], alvo: [f64; 3]| CameraVista {
+        olho,
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 20.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    // Z: chapa horizontal de 2 x 2 m em z = 0.
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        espelho(
+            Transformacao::translacao(-1000.0, -1000.0, -5.0),
+            2000.0,
+            2000.0,
+            10.0,
+        ),
+        [0.0; 3],
+    );
+    let de_cima = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, 3000.0], [0.0; 3]),
+        &opcoes,
+        64,
+        64,
+    );
+    let de_baixo = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, -3000.0], [0.0; 3]),
+        &opcoes,
+        64,
+        64,
+    );
+    let (c, b) = (media(&de_cima, 32, 32, 4), media(&de_baixo, 32, 32, 4));
+    // Certo: cerca de 4 vezes; com Y e Z trocados no `reflect`, cerca de 1,3.
+    assert!(c > 2.0 * b, "de cima {c}, de baixo {b}");
+    // Y: chapa vertical em y = 0 (normal ±Y); o sol está ao norte (+Y com norte 0).
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        espelho(
+            Transformacao::translacao(-1000.0, -5.0, 0.0),
+            2000.0,
+            10.0,
+            2000.0,
+        ),
+        [0.0; 3],
+    );
+    let do_norte = desenhar_realista(
+        &mut r,
+        &camera([0.0, 3000.0, 1000.0], [0.0, 0.0, 1000.0]),
+        &opcoes,
+        64,
+        64,
+    );
+    let do_sul = desenhar_realista(
+        &mut r,
+        &camera([0.0, -3000.0, 1000.0], [0.0, 0.0, 1000.0]),
+        &opcoes,
+        64,
+        64,
+    );
+    let (n, s) = (media(&do_norte, 32, 32, 4), media(&do_sul, 32, 32, 4));
+    assert!(n > 1.25 * s, "do norte {n}, do sul {s}");
+}
+
+fn srgb_para_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[test]
+fn o_antisserrilhado_da_imagem_final_soma_em_luz_linear() {
+    // A média dos quadros do acúmulo é feita em linear, e só depois vem a codificação sRGB. Num
+    // pixel de borda meio coberto por um objeto claro sobre um fundo escuro, a média em luz dá um
+    // valor mais alto que a média dos valores já codificados em sRGB (que escurece a borda).
+    // Referência: a mesma cena com o dobro da resolução (1 amostra, sem FXAA), reduzida por blocos
+    // 2 x 2 em luz linear e em sRGB; nos pixels de borda a imagem final tem de ficar bem mais
+    // perto da primeira.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Um bloco escuro de 1 x 1 m, de frente para a câmera, diante do céu claro e do chão.
+    let mut cena = CenaVista::vazia();
+    let escuro = cena.adicionar_aparencia(Aparencia::opaca("escuro", [20, 20, 20], 0.9, 0.0));
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "bloco".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(-500.0, -50.0, 200.0),
+            1000.0,
+            100.0,
+            1000.0,
+            [20; 4],
+        )
+        .com_aparencia(escuro),
+    );
+    let camera = CameraVista {
+        olho: [300.0, -3500.0, 700.0],
+        alvo: [0.0, 0.0, 700.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 30.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(cena), camera.alvo);
+    let mut final_ = opcoes_manual(90.0, 35.0);
+    final_.qualidade = QualidadeRealista::imagem_final();
+    final_.exposicao_ev = 14.0;
+    let (l, a) = (240u32, 135u32);
+    let boa = desenhar_realista(&mut r, &camera, &final_, l, a);
+    let mut grande = final_.clone();
+    grande.qualidade.amostras_antisserrilhado = 1;
+    grande.qualidade.fxaa = false;
+    let ref2x = desenhar_realista(&mut r, &camera, &grande, 2 * l, 2 * a);
+    let (mut vies_lin, mut vies_srgb, mut bordas) = (0.0f32, 0.0f32, 0u32);
+    for y in 0..a {
+        for x in 0..l {
+            let sub: Vec<f32> = (0..4)
+                .map(|k| {
+                    let (xx, yy) = (2 * x + (k & 1), 2 * y + (k >> 1));
+                    luminancia(&ref2x, xx, yy)
+                })
+                .collect();
+            let (mn, mx) = sub
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(p, q), v| (p.min(*v), q.max(*v)));
+            if mx - mn < 0.3 {
+                continue;
+            }
+            bordas += 1;
+            let i = ((y * l + x) * 4 + 1) as usize;
+            let obtido = f32::from(boa.dados[i]) / 255.0;
+            let (mut soma_lin, mut soma_srgb) = (0.0f32, 0.0f32);
+            for k in 0..4u32 {
+                let j = (((2 * y + (k >> 1)) * 2 * l + 2 * x + (k & 1)) * 4 + 1) as usize;
+                soma_lin += srgb_para_linear(ref2x.dados[j]);
+                soma_srgb += f32::from(ref2x.dados[j]) / 255.0;
+            }
+            let ref_lin = {
+                let v = soma_lin / 4.0;
+                if v <= 0.003_130_8 {
+                    v * 12.92
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                }
+            };
+            vies_lin += obtido - ref_lin;
+            vies_srgb += obtido - soma_srgb / 4.0;
+        }
+    }
+    assert!(bordas >= 20, "poucos pixels de borda: {bordas}");
+    let (vies_lin, vies_srgb) = (vies_lin / bordas as f32, vies_srgb / bordas as f32);
+    // Média em luz: o viés contra a referência linear fica perto de zero (+0,02 aqui). Média em sRGB:
+    // as bordas escurecem (−0,06) e ficam perto da referência em sRGB.
+    assert!(
+        vies_lin > -0.03 && vies_lin.abs() < 0.5 * vies_srgb.abs(),
+        "bordas ({bordas} pixels): viés contra a média em luz {vies_lin}, contra a média em sRGB {vies_srgb}"
+    );
+}

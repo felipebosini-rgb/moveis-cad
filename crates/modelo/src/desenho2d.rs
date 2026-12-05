@@ -181,8 +181,8 @@ impl Entidade2D {
         self.forma.nome_dxf()
     }
 
-    /// Todos os números da entidade (propriedades e forma) são finitos? Uma entidade com NaN
-    /// ou infinito não vai para o JSON; a exibição não a desenha.
+    /// Todos os números da entidade são finitos (nem `NaN` nem infinito)? Só assim ela cabe no
+    /// JSON do projeto e no DXF.
     pub fn numeros_finitos(&self) -> bool {
         self.finito().is_none()
     }

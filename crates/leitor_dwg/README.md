@@ -1,10 +1,16 @@
 # leitor_dwg
 
-Pacote da **etapa 0** da leitura de arquivos .dwg no programa.
+Pacote da leitura de arquivos .dwg no programa: **etapa 0** (leitura protegida e teste de aprovação da `acadrust`) e **etapa 1** (conversão para o documento do CAD 2D, [docs/leitor-dwg-conversao.md](../../docs/leitor-dwg-conversao.md)).
+
+## Etapa 1: o que o pacote entrega agora
+
+`ler_desenho_arquivo` e `ler_desenho_bytes` abrem o DWG pela leitura protegida da etapa 0 e já entregam um `modelo::Documento2D` (o mesmo que o leitor de DXF do `cad2d` entrega), mais os avisos em português do que não foi convertido. `converter` faz só a conversão de um `CadDocument`. O que converte, o que não converte e as diferenças conhecidas estão em `docs/leitor-dwg-conversao.md`. Os testes comparam a conversão com o leitor de DXF (`tests/conversao_oraculo.rs`).
+
+## Etapa 0: leitura protegida
 
 ## O que é a etapa 0
 
-Antes de depender da biblioteca [acadrust](https://crates.io/crates/acadrust) (versão fixa 0.6.9, licença MPL-2.0) para abrir arquivos .dwg, fazemos um **teste de aprovação**: embrulhamos a biblioteca com proteções e medimos o que ela entrega em arquivos de verdade. Esta etapa **não converte nada para os tipos do nosso programa**; só abre, conta e relata. Se a acadrust falhar, a falha é registrada (arquivo, linha, como reproduzir) e relatada, sem esconder nem ignorar teste. A biblioteca em si não é modificada.
+Antes de depender da biblioteca [acadrust](https://crates.io/crates/acadrust) (versão fixa 0.6.9, licença MPL-2.0) para abrir arquivos .dwg, fazemos um **teste de aprovação**: embrulhamos a biblioteca com proteções e medimos o que ela entrega em arquivos de verdade. Esta etapa **não converte nada para os tipos do nosso programa** (a conversão é a etapa 1); só abre, conta e relata. Se a acadrust falhar, a falha é registrada (arquivo, linha, como reproduzir) e relatada, sem esconder nem ignorar teste. A biblioteca em si não é modificada.
 
 ## O que o pacote faz
 
@@ -16,7 +22,7 @@ O programa abre arquivos .dwg por uma leitura protegida:
 - **limites padrão**: arquivo de até 500 MB, 2 GB no total descomprimido, 30 segundos por arquivo e 2 milhões de entidades;
 - **modo tolerante** (failsafe) ligado: o que der para ler é aproveitado, e os avisos viram parte do relatório.
 
-O código fica em `src/` (`opcoes.rs`, `erro.rs`, `versao.rs`, `relatorio.rs` e a leitura em `lib.rs`).
+O código fica em `src/` (`opcoes.rs`, `erro.rs`, `versao.rs`, `relatorio.rs` e a leitura em `lib.rs`); a conversão fica em `src/conversao/`.
 
 ## Como rodar os testes
 

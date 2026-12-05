@@ -656,8 +656,28 @@ impl Validador<'_> {
     }
 
     fn ambientes(&self) -> R {
+        let proximo = self.d.meta.proximo_codigo_ambiente;
+        if proximo == 0 {
+            return Err(Erro::ContadorDeAmbientesZerado);
+        }
+        let mut codigos: HashSet<u32> = HashSet::new();
         for (id, a) in self.d.ambientes.iter() {
             let o = IdQualquer::de(id);
+            if a.codigo != 0 {
+                if a.codigo >= proximo {
+                    return Err(Erro::CodigoDeAmbienteForaDoContador {
+                        ambiente: id,
+                        codigo: a.codigo,
+                        proximo,
+                    });
+                }
+                if !codigos.insert(a.codigo) {
+                    return Err(Erro::CodigoDeAmbienteRepetido {
+                        ambiente: id,
+                        codigo: a.codigo,
+                    });
+                }
+            }
             obra(o, "pe_direito", a.pe_direito)?;
             if let Some(nivel) = a.nivel {
                 referencia(self.d, o, "nivel", nivel)?;
@@ -718,6 +738,9 @@ impl Validador<'_> {
                         numero: m.numero,
                     });
                 }
+            }
+            if m.proximo_numero_peca == 0 {
+                return Err(Erro::ContadorDePecasZerado { movel: id });
             }
             referencia(d, o, "ambiente", m.ambiente)?;
             transformacao(o, "posicao", &m.posicao)?;
@@ -931,9 +954,27 @@ impl Validador<'_> {
     fn chapas(&self) -> R {
         let d = self.d;
         let mut chaves: HashSet<(Id<Movel>, &Chave)> = HashSet::new();
+        let mut numeros: HashSet<(Id<Movel>, u32)> = HashSet::new();
         for (id, c) in d.chapas.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "movel", c.movel)?;
+            if c.numero != 0 {
+                // O móvel existe (a referência acabou de ser conferida).
+                let proximo = d.moveis.obter(c.movel).map_or(1, |m| m.proximo_numero_peca);
+                if c.numero >= proximo {
+                    return Err(Erro::NumeroDePecaForaDoContador {
+                        chapa: id,
+                        numero: c.numero,
+                        proximo,
+                    });
+                }
+                if !numeros.insert((c.movel, c.numero)) {
+                    return Err(Erro::NumeroDePecaRepetido {
+                        chapa: id,
+                        numero: c.numero,
+                    });
+                }
+            }
             gerada_em_movel_com_receita(d, o, c.chave().is_some(), c.movel)?;
             if let Some(chave) = c.chave()
                 && !chaves.insert((c.movel, chave))

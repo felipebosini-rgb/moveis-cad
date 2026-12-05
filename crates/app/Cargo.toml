@@ -17,8 +17,11 @@ modelo.workspace = true
 arquivo.workspace = true
 vista3d.workspace = true
 importador.workspace = true
+catalogo.workspace = true
+fabricacao.workspace = true
 slint.workspace = true
 rfd.workspace = true
+chrono.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

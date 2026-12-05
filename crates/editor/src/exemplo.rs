@@ -54,6 +54,7 @@ pub fn projeto_de_exemplo() -> Projeto {
                     [196, 152, 104],
                 ));
                 let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
                     nome: "Cozinha".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -82,6 +83,7 @@ pub fn projeto_de_exemplo() -> Projeto {
         let (movel, _): (Id<Movel>, _) = projeto
             .transacao(&format!("Inserir {nome}"), |tx| {
                 Ok(tx.inserir_movel(Movel {
+                    proximo_numero_peca: 1,
                     ambiente,
                     nome: nome.into(),
                     posicao: Transformacao::translacao(x, 0.0, z),

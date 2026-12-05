@@ -221,6 +221,7 @@ fn apartamento_com_niveis() -> (Arc<CenaVista>, Arc<NiveisDaCena>) {
     let cena = Arc::new(apartamento_com(12 * 6000));
     let config = ConfigNiveis {
         triangulos_minimos: 3000,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let niveis = Arc::new(NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config));

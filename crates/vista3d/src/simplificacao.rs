@@ -46,6 +46,7 @@
 //! dividir o trabalho em fatias; no desktop o programa o roda numa thread, fora da interface, e a
 //! vista usa a malha completa até os níveis ficarem prontos.
 
+use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Arc, Mutex};
@@ -64,8 +65,26 @@ const PESO_DA_BORDA: f64 = 100.0;
 pub const FATOR_DE_SEGURANCA_DO_ERRO: f64 = 1.25;
 /// Triângulos a partir dos quais uma decoração ganha níveis (menos que isso, desenha-se inteira).
 pub const TRIANGULOS_PARA_TER_NIVEIS: usize = 20_000;
-/// Fração de triângulos de cada nível, do mais fino ao mais grosso.
-pub const FRACOES_PADRAO: [f64; 4] = [0.5, 0.2, 0.08, 0.03];
+/// Fração de triângulos de cada nível, do mais fino ao mais grosso. **Sem o nível de 50 %**: ele
+/// custava 120 dos 195 MiB de GPU dos níveis do apartamento de teste (os níveis não têm índice) e
+/// só servia a objetos médios; sem ele a navegação desenha 1,15 milhão de triângulos em vez de
+/// 0,87 e poupa 120 MiB.
+pub const FRACOES_PADRAO: [f64; 3] = [0.2, 0.08, 0.03];
+/// A cena só ganha níveis se as decorações que podem tê-los (importadas, de
+/// [`TRIANGULOS_PARA_TER_NIVEIS`] triângulos ou mais, sem vidro nem espelho) somarem pelo menos
+/// isto: abaixo disso o ganho de desenho não paga a CPU da geração (minutos de uma ou mais threads)
+/// nem a memória de GPU dos níveis. Configurável em [`ConfigNiveis::triangulos_de_decoracao_para_gerar`].
+pub const TRIANGULOS_DE_DECORACAO_PARA_GERAR: usize = 500_000;
+/// Quantas amostras da medida do desvio valem um colapso no orçamento das fatias de trabalho
+/// ([`GeradorDeNiveis::avancar`]). Medido (release, lavapipe, esfera de 159 mil triângulos): um
+/// colapso custa 24 us e uma consulta de distância 0,32 us, ou seja, ~75 consultas por colapso (~96
+/// no apartamento de teste, de superfície ondulada); 64 cobra as consultas um pouco a mais.
+pub const AMOSTRAS_POR_COLAPSO: usize = 64;
+/// Colapsos por fatia quando o trabalho confere o cancelamento entre fatias (~0,2 s por fatia).
+pub const FATIA_DE_COLAPSOS: usize = 5_000;
+/// Teto de memória do cache de níveis (bytes estimados): ao passar dele, saem primeiro os níveis
+/// que a cena atual não usa, do mais antigo ao mais novo ([`CacheDeNiveis::aparar`]).
+pub const TETO_DO_CACHE_BYTES: usize = 128 << 20;
 /// Erro máximo permitido, em fração da diagonal do objeto (2 %): se não dá para chegar ao alvo
 /// dentro dele, o nível sai com mais triângulos que o pedido (ou nem sai).
 pub const ERRO_MAXIMO_RELATIVO: f64 = 0.02;
@@ -753,8 +772,11 @@ pub fn ponto_mais_perto_do_triangulo(p: V3, a: V3, b: V3, c: V3) -> V3 {
 }
 
 /// Grade uniforme de triângulos para achar o mais perto de um ponto.
-struct GradeDeTriangulos<'a> {
-    malha: &'a MalhaMundo,
+///
+/// Dona da malha (`M` = `Arc<MalhaMundo>`) ou só emprestada (`M` = `&MalhaMundo`): a medida em lotes
+/// guarda a grade da malha original entre os níveis, em vez de refazê-la a cada um.
+struct GradeDeTriangulos<M: Borrow<MalhaMundo>> {
+    malha: M,
     minimo: V3,
     celula: f64,
     dim: [usize; 3],
@@ -762,8 +784,9 @@ struct GradeDeTriangulos<'a> {
     lista: Vec<u32>,
 }
 
-impl<'a> GradeDeTriangulos<'a> {
-    fn nova(malha: &'a MalhaMundo) -> Option<Self> {
+impl<M: Borrow<MalhaMundo>> GradeDeTriangulos<M> {
+    fn nova(dona: M) -> Option<Self> {
+        let malha: &MalhaMundo = dona.borrow();
         let valido = |t: &[u32; 3]| {
             t.iter().all(|v| {
                 malha
@@ -803,12 +826,21 @@ impl<'a> GradeDeTriangulos<'a> {
         }
         let dim = [0, 1, 2].map(|k| ((extensao[k] / celula).floor() as usize + 1).max(1));
         let mut g = GradeDeTriangulos {
-            malha,
+            malha: dona,
             minimo: caixa.min,
             celula,
             dim,
             inicio: vec![0; dim[0] * dim[1] * dim[2] + 1],
             lista: Vec::new(),
+        };
+        let malha: &MalhaMundo = g.malha.borrow();
+        let valido = |t: &[u32; 3]| {
+            t.iter().all(|v| {
+                malha
+                    .posicoes
+                    .get(*v as usize)
+                    .is_some_and(|p| p.iter().all(|c| c.is_finite()))
+            })
         };
         // Duas passadas (contar e preencher): ordem fixa.
         for passada in 0..2 {
@@ -907,7 +939,8 @@ impl<'a> GradeDeTriangulos<'a> {
                             for &t in
                                 &self.lista[self.inicio[c] as usize..self.inicio[c + 1] as usize]
                             {
-                                let [a, b, cc] = self.malha.vertices_do_triangulo(t as usize);
+                                let [a, b, cc] =
+                                    self.malha.borrow().vertices_do_triangulo(t as usize);
                                 let q = ponto_mais_perto_do_triangulo(p, a, b, cc);
                                 let d = distancia(p, q);
                                 if d < melhor {
@@ -1022,26 +1055,110 @@ fn aresta_media(m: &MalhaMundo) -> f64 {
     if n == 0 { 0.0 } else { s / n as f64 }
 }
 
+type GradeDaMalha = GradeDeTriangulos<Arc<MalhaMundo>>;
+
+/// A medida do desvio em lotes (ver [`medir_desvio`]): o navegador não tem threads e o app confere
+/// o cancelamento entre fatias, então a medida, que são centenas de milhares de consultas de
+/// distância, não pode ser uma chamada só.
+///
+/// O que **não** é dividido: montar as duas grades e a lista de amostras (feito em
+/// [`novo`](Self::novo), proporcional ao número de triângulos).
+struct MedidorDeDesvio {
+    /// Grade da malha original (compartilhada entre os níveis do mesmo objeto).
+    grade_a: Option<Arc<GradeDaMalha>>,
+    /// Grade do nível medido.
+    grade_b: Option<GradeDaMalha>,
+    amostras_a: Vec<V3>,
+    amostras_b: Vec<V3>,
+    feitas: usize,
+    pior: f64,
+}
+
+impl MedidorDeDesvio {
+    /// `grade_a` é a grade de `a` se já existe (senão é montada aqui e devolvida por
+    /// [`grade_original`](Self::grade_original) para o próximo nível).
+    fn novo(
+        a: &Arc<MalhaMundo>,
+        grade_a: Option<Arc<GradeDaMalha>>,
+        b: Arc<MalhaMundo>,
+        maximo_de_amostras: usize,
+    ) -> Self {
+        let grade_a = grade_a.or_else(|| GradeDeTriangulos::nova(Arc::clone(a)).map(Arc::new));
+        let grade_b = GradeDeTriangulos::nova(Arc::clone(&b));
+        if grade_a.is_none() || grade_b.is_none() {
+            return MedidorDeDesvio {
+                grade_a,
+                grade_b,
+                amostras_a: Vec::new(),
+                amostras_b: Vec::new(),
+                feitas: 0,
+                pior: 0.0,
+            };
+        }
+        // O espaçamento das amostras de cada lado é a aresta média do **outro** (o mais fino fixa a
+        // resolução): os triângulos grandes do nível grosso levam uma grade de pontos.
+        let espaco = aresta_media(a).min(aresta_media(&b)).max(1e-9);
+        MedidorDeDesvio {
+            amostras_a: amostras_para_medir(a, espaco, maximo_de_amostras),
+            amostras_b: amostras_para_medir(&b, espaco, maximo_de_amostras),
+            grade_a,
+            grade_b,
+            feitas: 0,
+            pior: 0.0,
+        }
+    }
+
+    fn grade_original(&self) -> Option<Arc<GradeDaMalha>> {
+        self.grade_a.clone()
+    }
+
+    fn total(&self) -> usize {
+        self.amostras_a.len() + self.amostras_b.len()
+    }
+
+    /// Quantas consultas faltam.
+    fn restantes(&self) -> usize {
+        self.total() - self.feitas
+    }
+
+    fn concluido(&self) -> bool {
+        self.restantes() == 0
+    }
+
+    /// Faz até `lote` consultas; devolve quantas fez.
+    fn avancar(&mut self, lote: usize) -> usize {
+        let (Some(grade_a), Some(grade_b)) = (self.grade_a.as_ref(), self.grade_b.as_ref()) else {
+            return 0;
+        };
+        let fim = self.feitas.saturating_add(lote).min(self.total());
+        let n_a = self.amostras_a.len();
+        for i in self.feitas..fim {
+            let d = if i < n_a {
+                grade_b.distancia(self.amostras_a[i])
+            } else {
+                grade_a.distancia(self.amostras_b[i - n_a])
+            };
+            self.pior = self.pior.max(d);
+        }
+        let feitas = fim - self.feitas;
+        self.feitas = fim;
+        feitas
+    }
+}
+
 /// O desvio real entre duas malhas: o maior valor, nas duas direções, da distância de um ponto
 /// amostrado (vértices e centros de triângulos, até `maximo_de_amostras` por malha) à superfície da
 /// outra. É a distância de Hausdorff **por amostragem** (um limite inferior do valor exato).
 /// Malha vazia dá 0.
 pub fn medir_desvio(a: &MalhaMundo, b: &MalhaMundo, maximo_de_amostras: usize) -> f64 {
-    let (Some(grade_a), Some(grade_b)) = (GradeDeTriangulos::nova(a), GradeDeTriangulos::nova(b))
-    else {
-        return 0.0;
-    };
-    let mut pior = 0.0f64;
-    // O espaçamento das amostras de cada lado é a aresta média do **outro** (o mais fino fixa a
-    // resolução): os triângulos grandes do nível grosso levam uma grade de pontos.
-    let espaco = aresta_media(a).min(aresta_media(b)).max(1e-9);
-    for p in amostras_para_medir(a, espaco, maximo_de_amostras) {
-        pior = pior.max(grade_b.distancia(p));
-    }
-    for p in amostras_para_medir(b, espaco, maximo_de_amostras) {
-        pior = pior.max(grade_a.distancia(p));
-    }
-    pior
+    let mut m = MedidorDeDesvio::novo(
+        &Arc::new(a.clone()),
+        None,
+        Arc::new(b.clone()),
+        maximo_de_amostras,
+    );
+    m.avancar(usize::MAX);
+    m.pior
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1053,6 +1170,9 @@ pub fn medir_desvio(a: &MalhaMundo, b: &MalhaMundo, maximo_de_amostras: usize) -
 pub struct ConfigNiveis {
     /// Só objetos com pelo menos este número de triângulos ganham níveis.
     pub triangulos_minimos: usize,
+    /// Só gera níveis se as decorações elegíveis da cena somarem pelo menos este número de
+    /// triângulos (ver [`TRIANGULOS_DE_DECORACAO_PARA_GERAR`]); 0 = sempre que houver uma.
+    pub triangulos_de_decoracao_para_gerar: usize,
     /// Fração de triângulos de cada nível (decrescente).
     pub fracoes: Vec<f64>,
     /// Erro máximo, em fração da diagonal da caixa do objeto.
@@ -1063,6 +1183,7 @@ impl Default for ConfigNiveis {
     fn default() -> Self {
         ConfigNiveis {
             triangulos_minimos: TRIANGULOS_PARA_TER_NIVEIS,
+            triangulos_de_decoracao_para_gerar: TRIANGULOS_DE_DECORACAO_PARA_GERAR,
             fracoes: FRACOES_PADRAO.to_vec(),
             erro_maximo_relativo: ERRO_MAXIMO_RELATIVO,
         }
@@ -1104,6 +1225,21 @@ impl NiveisDaMalha {
         Some(m)
     }
 
+    /// Bytes de memória de CPU que estes níveis ocupam (estimativa: os vetores das malhas).
+    pub fn bytes_estimados(&self) -> usize {
+        self.niveis
+            .iter()
+            .map(|n| {
+                let m = &n.malha;
+                m.posicoes.len() * size_of::<V3>()
+                    + m.triangulos.len() * size_of::<[u32; 3]>()
+                    + m.cores.len() * size_of::<[u8; 4]>()
+                    + m.aparencias.len() * size_of::<IdAparencia>()
+                    + m.uvs.len() * size_of::<[[f32; 2]; 3]>()
+            })
+            .sum()
+    }
+
     /// Triângulos do nível `i` (1 = o mais fino).
     pub fn triangulos_do_nivel(&self, i: usize) -> usize {
         i.checked_sub(1)
@@ -1112,16 +1248,30 @@ impl NiveisDaMalha {
     }
 }
 
-/// Gera os níveis de uma malha em etapas (para o navegador, sem threads, e para o app não travar).
+/// Uma medida de desvio em andamento (o nível já extraído, esperando o resultado).
+struct Medicao {
+    medidor: MedidorDeDesvio,
+    malha: MalhaMundo,
+    /// O simplificador já parou neste nível (erro máximo ou sem mais colapsos): se o nível sair,
+    /// é o último.
+    travou: bool,
+}
+
+/// Gera os níveis de uma malha em etapas (para o navegador, sem threads, e para o app poder
+/// cancelar). O orçamento de [`avancar`](Self::avancar) conta **colapsos**, e a medida do desvio
+/// gasta [`AMOSTRAS_POR_COLAPSO`] consultas por colapso do mesmo orçamento.
 pub struct GeradorDeNiveis {
     config: ConfigNiveis,
     /// A malha original (para medir o desvio de cada nível); vazia se não há o que gerar.
-    original: MalhaMundo,
+    original: Arc<MalhaMundo>,
+    /// A grade da original, montada na primeira medida e reaproveitada nos outros níveis.
+    grade_original: Option<Arc<GradeDaMalha>>,
     simplificador: Simplificador,
     referencia: V3,
     erro_maximo_mm: f64,
     proximo: usize,
     niveis: Vec<NivelDaMalha>,
+    medindo: Option<Medicao>,
     triangulos_originais: usize,
     concluido: bool,
 }
@@ -1135,16 +1285,18 @@ impl GeradorDeNiveis {
             originais < config.triangulos_minimos.max(1) || config.fracoes.is_empty();
         GeradorDeNiveis {
             config: config.clone(),
-            original: if nada_a_fazer {
+            original: Arc::new(if nada_a_fazer {
                 MalhaMundo::default()
             } else {
                 malha.clone()
-            },
+            }),
+            grade_original: None,
             simplificador,
             referencia: if caixa.e_vazia() { [0.0; 3] } else { caixa.min },
             erro_maximo_mm: config.erro_maximo_relativo * caixa.diagonal(),
             proximo: 0,
             niveis: Vec::new(),
+            medindo: None,
             triangulos_originais: originais,
             concluido: nada_a_fazer,
         }
@@ -1154,51 +1306,99 @@ impl GeradorDeNiveis {
         self.concluido
     }
 
-    /// Faz até `orcamento` colapsos. Devolve `true` quando terminou todos os níveis.
+    /// Faz até `orcamento` colapsos (a medida do desvio gasta o mesmo orçamento, à razão de
+    /// [`AMOSTRAS_POR_COLAPSO`] consultas por colapso). Devolve `true` quando terminou todos os
+    /// níveis.
+    ///
+    /// O que uma chamada **não** divide: montar o simplificador (em [`novo`](Self::novo)), montar
+    /// a grade da malha original e a do nível e a lista de amostras (uma vez por nível, antes da
+    /// medida) e extrair o nível. Cada um é proporcional ao número de triângulos do objeto (ver
+    /// "Tempo" no módulo para os valores medidos).
     pub fn avancar(&mut self, orcamento: usize) -> bool {
         let mut restante = orcamento;
         while !self.concluido {
-            let fracao = self.config.fracoes[self.proximo];
-            let alvo = ((self.triangulos_originais as f64 * fracao).round() as usize)
-                .max(TRIANGULOS_MINIMOS_DO_NIVEL);
-            let antes = self.simplificador.colapsos();
-            let parada = self
-                .simplificador
-                .avancar(alvo, self.erro_maximo_mm, restante);
-            restante = restante.saturating_sub(self.simplificador.colapsos() - antes);
-            if parada == Parada::Orcamento {
-                return false;
+            if self.medindo.is_none() {
+                self.simplificar_o_proximo_nivel(&mut restante);
+                if self.medindo.is_none() && !self.concluido && restante == 0 {
+                    return false;
+                }
             }
-            // Fechou o nível (com o alvo ou com o que deu).
-            let atual = self.simplificador.triangulos_vivos();
-            let anterior = self
-                .niveis
-                .last()
-                .map_or(self.triangulos_originais, |n| n.malha.triangulos.len());
-            let mut travou = matches!(parada, Parada::SemMaisColapsos | Parada::ErroMaximo);
-            // Só vale um nível que tire pelo menos 10 % do anterior.
-            if (atual as f64) <= 0.9 * anterior as f64 {
-                let malha = self.simplificador.extrair();
-                let medido = medir_desvio(&self.original, &malha, AMOSTRAS_DA_MEDIDA);
+            if let Some(m) = self.medindo.as_mut() {
+                let lote = restante.saturating_mul(AMOSTRAS_POR_COLAPSO);
+                let feitas = m.medidor.avancar(lote);
+                restante = restante.saturating_sub(feitas.div_ceil(AMOSTRAS_POR_COLAPSO));
+                if !m.medidor.concluido() {
+                    return false;
+                }
+                let m = self.medindo.take().expect("medição em andamento");
+                let medido = m.medidor.pior;
+                let mut travou = m.travou;
                 if medido > self.erro_maximo_mm * 1.0001 {
                     // O erro quadrático enganou: este nível (e os mais grossos) passaria do limite.
                     travou = true;
                 } else {
                     self.niveis.push(NivelDaMalha {
-                        malha,
+                        malha: m.malha,
                         erro_mm: self.simplificador.erro_mm().max(medido),
                     });
                 }
-            }
-            self.proximo += 1;
-            if travou || self.proximo >= self.config.fracoes.len() {
-                self.concluido = true;
+                self.fechar_nivel(travou);
             }
             if restante == 0 && !self.concluido {
                 return false;
             }
         }
         true
+    }
+
+    /// Faz os colapsos do nível `proximo`. Se ele fechou e vale a pena medir, deixa a medição em
+    /// `medindo`; se não vale, fecha o nível; se o orçamento acabou, não muda nada.
+    fn simplificar_o_proximo_nivel(&mut self, restante: &mut usize) {
+        let fracao = self.config.fracoes[self.proximo];
+        let alvo = ((self.triangulos_originais as f64 * fracao).round() as usize)
+            .max(TRIANGULOS_MINIMOS_DO_NIVEL);
+        let antes = self.simplificador.colapsos();
+        let parada = self
+            .simplificador
+            .avancar(alvo, self.erro_maximo_mm, *restante);
+        *restante = restante.saturating_sub(self.simplificador.colapsos() - antes);
+        if parada == Parada::Orcamento {
+            return;
+        }
+        // Fechou o nível (com o alvo ou com o que deu).
+        let atual = self.simplificador.triangulos_vivos();
+        let anterior = self
+            .niveis
+            .last()
+            .map_or(self.triangulos_originais, |n| n.malha.triangulos.len());
+        let travou = matches!(parada, Parada::SemMaisColapsos | Parada::ErroMaximo);
+        // Só vale um nível que tire pelo menos 10 % do anterior.
+        if (atual as f64) <= 0.9 * anterior as f64 {
+            let malha = self.simplificador.extrair();
+            let medidor = MedidorDeDesvio::novo(
+                &self.original,
+                self.grade_original.clone(),
+                Arc::new(malha.clone()),
+                AMOSTRAS_DA_MEDIDA,
+            );
+            self.grade_original = medidor.grade_original();
+            // Montar as grades e as amostras não se divide: cobra o que ele pesa no orçamento.
+            *restante = restante.saturating_sub(medidor.total() / (AMOSTRAS_POR_COLAPSO * 4));
+            self.medindo = Some(Medicao {
+                medidor,
+                malha,
+                travou,
+            });
+        } else {
+            self.fechar_nivel(travou);
+        }
+    }
+
+    fn fechar_nivel(&mut self, travou: bool) {
+        self.proximo += 1;
+        if travou || self.proximo >= self.config.fracoes.len() {
+            self.concluido = true;
+        }
     }
 
     /// Os níveis gerados (chame depois de [`avancar`](Self::avancar) devolver `true`).
@@ -1212,11 +1412,13 @@ impl GeradorDeNiveis {
     }
 }
 
-/// Quantas threads o programa usa para gerar níveis: todos os núcleos menos um (a interface e o
-/// desenho ficam com o outro), no mínimo uma.
+/// Quantas threads o programa usa para gerar níveis: **metade dos núcleos** (a interface, o driver
+/// e o resto do sistema ficam com a outra metade; num notebook de 2 núcleos físicos e 4 lógicos, 2
+/// threads), no mínimo uma. Todos os núcleos menos um brigava com a interface: na Intel a CPU e a
+/// GPU dividem o mesmo limite de potência.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fios_padrao() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1))
 }
 
 /// Gera todos os níveis de uma malha de uma vez.
@@ -1224,6 +1426,25 @@ pub fn gerar_niveis(malha: &MalhaMundo, config: &ConfigNiveis) -> NiveisDaMalha 
     let mut g = GeradorDeNiveis::novo(malha, config);
     while !g.avancar(usize::MAX) {}
     g.concluir()
+}
+
+/// Como [`gerar_niveis`], em fatias de [`FATIA_DE_COLAPSOS`], conferindo `parar` entre elas: se
+/// ele devolver `true` a geração é abandonada (`None`). Fora o que [`GeradorDeNiveis::avancar`]
+/// não divide, a latência do cancelamento é de uma fatia (~0,2 s).
+pub fn gerar_niveis_cancelavel(
+    malha: &MalhaMundo,
+    config: &ConfigNiveis,
+    parar: &dyn Fn() -> bool,
+) -> Option<NiveisDaMalha> {
+    let mut g = GeradorDeNiveis::novo(malha, config);
+    loop {
+        if parar() {
+            return None;
+        }
+        if g.avancar(FATIA_DE_COLAPSOS) {
+            return Some(g.concluir());
+        }
+    }
 }
 
 /// Impressão digital (FNV-1a de 64 bits) do **conteúdo** da malha, invariante à translação (as
@@ -1267,10 +1488,18 @@ pub fn chave_da_malha(malha: &MalhaMundo) -> u64 {
 }
 
 /// Os níveis já gerados, por conteúdo da malha (não entram no arquivo do projeto). Compartilhável
-/// entre threads.
+/// entre threads. Não cresce sem limite: [`aparar`](Self::aparar) tira o que a cena atual não usa
+/// quando passa do teto, e o app o esvazia ao trocar de projeto ([`limpar`](Self::limpar)).
 #[derive(Default)]
 pub struct CacheDeNiveis {
-    mapa: Mutex<BTreeMap<u64, Arc<NiveisDaMalha>>>,
+    estado: Mutex<EstadoDoCache>,
+}
+
+#[derive(Default)]
+struct EstadoDoCache {
+    /// chave → (último uso, níveis).
+    mapa: BTreeMap<u64, (u64, Arc<NiveisDaMalha>)>,
+    relogio: u64,
 }
 
 impl CacheDeNiveis {
@@ -1278,22 +1507,70 @@ impl CacheDeNiveis {
         Arc::new(Self::default())
     }
 
+    fn travar(&self) -> std::sync::MutexGuard<'_, EstadoDoCache> {
+        self.estado.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Os níveis de uma chave (e marca o uso: o mais usado por último é o último a sair).
     pub fn obter(&self, chave: u64) -> Option<Arc<NiveisDaMalha>> {
-        self.mapa.lock().ok().and_then(|m| m.get(&chave).cloned())
+        let mut e = self.travar();
+        e.relogio += 1;
+        let agora = e.relogio;
+        e.mapa.get_mut(&chave).map(|(uso, n)| {
+            *uso = agora;
+            Arc::clone(n)
+        })
     }
 
     pub fn guardar(&self, chave: u64, niveis: Arc<NiveisDaMalha>) {
-        if let Ok(mut m) = self.mapa.lock() {
-            m.insert(chave, niveis);
-        }
+        let mut e = self.travar();
+        e.relogio += 1;
+        let agora = e.relogio;
+        e.mapa.insert(chave, (agora, niveis));
     }
 
     pub fn len(&self) -> usize {
-        self.mapa.lock().map_or(0, |m| m.len())
+        self.travar().mapa.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Bytes estimados de tudo o que está guardado.
+    pub fn bytes_estimados(&self) -> usize {
+        self.travar()
+            .mapa
+            .values()
+            .map(|(_, n)| n.bytes_estimados())
+            .sum()
+    }
+
+    /// Esvazia o cache (outro projeto: o que foi gerado para o anterior não serve).
+    pub fn limpar(&self) {
+        self.travar().mapa.clear();
+    }
+
+    /// Mantém o cache dentro de `teto_de_bytes`: enquanto passar dele, sai a entrada **que a cena
+    /// atual não usa** (`em_uso` são as chaves dela) usada há mais tempo. Nunca tira uma entrada em
+    /// uso, mesmo que só elas passem do teto.
+    pub fn aparar(&self, em_uso: &[u64], teto_de_bytes: usize) {
+        let mut e = self.travar();
+        let mut total: usize = e.mapa.values().map(|(_, n)| n.bytes_estimados()).sum();
+        while total > teto_de_bytes {
+            let Some(chave) = e
+                .mapa
+                .iter()
+                .filter(|(k, _)| !em_uso.contains(k))
+                .min_by_key(|(k, (uso, _))| (*uso, **k))
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some((_, n)) = e.mapa.remove(&chave) {
+                total -= n.bytes_estimados();
+            }
+        }
     }
 }
 
@@ -1318,6 +1595,22 @@ pub fn pode_ter_niveis(cena: &CenaVista, indice: usize, config: &ConfigNiveis) -
     })
 }
 
+/// Triângulos das decorações da cena que podem ter níveis (ver [`pode_ter_niveis`]).
+pub fn triangulos_de_decoracao_pesada(cena: &CenaVista, config: &ConfigNiveis) -> usize {
+    (0..cena.objetos.len())
+        .filter(|&i| pode_ter_niveis(cena, i, config))
+        .map(|i| cena.objetos[i].malha.triangulos.len())
+        .sum()
+}
+
+/// A cena vale a geração de níveis? Só se a decoração pesada dela soma pelo menos
+/// [`ConfigNiveis::triangulos_de_decoracao_para_gerar`] triângulos (500 mil por padrão): uma cena
+/// com um vaso de 25 mil triângulos não paga a CPU, a memória e o segundo buffer de GPU.
+pub fn cena_precisa_de_niveis(cena: &CenaVista, config: &ConfigNiveis) -> bool {
+    let total = triangulos_de_decoracao_pesada(cena, config);
+    total > 0 && total >= config.triangulos_de_decoracao_para_gerar
+}
+
 /// Os níveis de todos os objetos de uma cena (índice = posição em `cena.objetos`).
 #[derive(Clone, Debug, Default)]
 pub struct NiveisDaCena {
@@ -1339,8 +1632,9 @@ impl NiveisDaCena {
     /// navegador, que não tem threads). O resultado é **o mesmo** de `gerar`, byte a byte: cada
     /// malha é simplificada sozinha e a ordem em que as threads terminam não entra em nada. Objetos
     /// com a mesma chave (o mesmo recurso em vários lugares) são gerados uma vez. Os maiores vão
-    /// primeiro, para as threads terminarem juntas. O programa usa `fios_padrao()` (todos os núcleos
-    /// menos um, para a interface não engasgar).
+    /// primeiro, para as threads terminarem juntas. O programa usa `fios_padrao()` (metade dos
+    /// núcleos, para a interface não engasgar). Sem [`cena_precisa_de_niveis`], devolve a cena sem
+    /// nenhum nível.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn gerar_em_paralelo(
         cena: &CenaVista,
@@ -1348,8 +1642,31 @@ impl NiveisDaCena {
         config: &ConfigNiveis,
         fios: usize,
     ) -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        Self::gerar_em_paralelo_cancelavel(cena, cache, config, fios, &|| false).unwrap_or_default()
+    }
+
+    /// Como [`gerar_em_paralelo`](Self::gerar_em_paralelo), mas confere `parar` entre os objetos e
+    /// entre as fatias de cada um ([`gerar_niveis_cancelavel`]): se ele devolver `true`, as threads
+    /// param e o resultado é `None` (o que já foi feito fica no cache, para a próxima vez). Termina
+    /// um objeto de uma fatia de cada vez, então a latência do cancelamento é de décimos de
+    /// segundo, não a do objeto inteiro (um de 2 milhões de triângulos leva ~70 s).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gerar_em_paralelo_cancelavel(
+        cena: &CenaVista,
+        cache: &CacheDeNiveis,
+        config: &ConfigNiveis,
+        fios: usize,
+        parar: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Self> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let n = cena.objetos.len();
+        let mut r = NiveisDaCena {
+            por_objeto: vec![None; n],
+            chaves: vec![None; n],
+        };
+        if !cena_precisa_de_niveis(cena, config) {
+            return Some(r);
+        }
         let candidatos: Vec<(usize, u64)> = (0..n)
             .filter(|&i| pode_ter_niveis(cena, i, config))
             .map(|i| (i, chave_da_malha(&cena.objetos[i].malha)))
@@ -1362,11 +1679,16 @@ impl NiveisDaCena {
         }
         unicos.sort_by_key(|&(_, i)| (Reverse(cena.objetos[i].malha.triangulos.len()), i));
         let proximo = AtomicUsize::new(0);
+        let abandonada = AtomicBool::new(false);
         let fios = fios.clamp(1, unicos.len().max(1));
         std::thread::scope(|escopo| {
             for _ in 0..fios {
                 escopo.spawn(|| {
                     loop {
+                        if abandonada.load(Ordering::Relaxed) || parar() {
+                            abandonada.store(true, Ordering::Relaxed);
+                            break;
+                        }
                         let j = proximo.fetch_add(1, Ordering::Relaxed);
                         let Some(&(chave, i)) = unicos.get(j) else {
                             break;
@@ -1374,7 +1696,13 @@ impl NiveisDaCena {
                         if cache.obter(chave).is_some() {
                             continue;
                         }
-                        let feitos = gerar_niveis(&cena.objetos[i].malha, config);
+                        let parada = || abandonada.load(Ordering::Relaxed) || parar();
+                        let Some(feitos) =
+                            gerar_niveis_cancelavel(&cena.objetos[i].malha, config, &parada)
+                        else {
+                            abandonada.store(true, Ordering::Relaxed);
+                            break;
+                        };
                         // Objeto sem nenhum nível útil: não guarda (desenha-se a malha completa).
                         if !feitos.niveis.is_empty() {
                             cache.guardar(chave, Arc::new(feitos));
@@ -1383,17 +1711,24 @@ impl NiveisDaCena {
                 });
             }
         });
-        let mut r = NiveisDaCena {
-            por_objeto: vec![None; n],
-            chaves: vec![None; n],
-        };
+        if abandonada.load(Ordering::Relaxed) {
+            return None;
+        }
         for (i, chave) in candidatos {
             if let Some(feitos) = cache.obter(chave) {
                 r.por_objeto[i] = Some(feitos);
                 r.chaves[i] = Some(chave);
             }
         }
-        r
+        r.aparar_o_cache(cache);
+        Some(r)
+    }
+
+    /// Mantém o cache dentro do teto ([`TETO_DO_CACHE_BYTES`]) tirando primeiro o que esta cena não
+    /// usa.
+    pub fn aparar_o_cache(&self, cache: &CacheDeNiveis) {
+        let em_uso: Vec<u64> = self.chaves.iter().flatten().copied().collect();
+        cache.aparar(&em_uso, TETO_DO_CACHE_BYTES);
     }
 
     /// A cópia só com os níveis que **ainda correspondem** à cena (a malha do objeto tem a mesma
@@ -1443,6 +1778,9 @@ impl NiveisDaCena {
 /// Gera os níveis de uma cena em etapas.
 pub struct GeradorDaCena {
     config: ConfigNiveis,
+    /// A cena passou do limite de decoração pesada ([`cena_precisa_de_niveis`]); senão não há
+    /// nada a gerar.
+    ativo: bool,
     proximo: usize,
     total: usize,
     atual: Option<(usize, u64, GeradorDeNiveis)>,
@@ -1453,6 +1791,7 @@ impl GeradorDaCena {
     pub fn novo(cena: &CenaVista, config: ConfigNiveis) -> Self {
         let n = cena.objetos.len();
         GeradorDaCena {
+            ativo: cena_precisa_de_niveis(cena, &config),
             config,
             proximo: 0,
             total: n,
@@ -1475,12 +1814,14 @@ impl GeradorDaCena {
         loop {
             if self.atual.is_none() {
                 // Procura o próximo objeto que pode ter níveis.
-                while self.proximo < self.total
+                while self.ativo
+                    && self.proximo < self.total
                     && !pode_ter_niveis(cena, self.proximo, &self.config)
                 {
                     self.proximo += 1;
                 }
-                if self.proximo >= self.total {
+                if !self.ativo || self.proximo >= self.total {
+                    self.resultado.aparar_o_cache(cache);
                     return true;
                 }
                 let i = self.proximo;

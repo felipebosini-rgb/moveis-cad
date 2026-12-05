@@ -196,6 +196,7 @@ fn os_niveis_vao_para_o_segundo_buffer_e_a_escolha_troca_o_intervalo() {
     );
     let config = ConfigNiveis {
         triangulos_minimos: 100,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let niveis = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);
@@ -245,6 +246,7 @@ fn escolher_niveis_usa_a_distancia_do_olho() {
     );
     let config = ConfigNiveis {
         triangulos_minimos: 100,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let niveis = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);

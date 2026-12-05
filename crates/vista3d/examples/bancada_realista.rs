@@ -683,6 +683,12 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         "Depois do Maquete, a memória do Realista caiu para {:.1} MiB (alvos e sombras soltos).",
         r.memoria_realista().unwrap_or_default().total_mib()
     );
+    linha!(
+        saida,
+        "Os níveis de detalhe saem da GPU junto com o Realista: {:.1} MiB depois do Maquete (buffer da malha completa {:.1} MiB).",
+        mib(r.memoria_dos_niveis()),
+        mib(r.memoria_da_malha())
+    );
 
     linha!(saida, "");
     linha!(saida, "== RESUMO ==");
@@ -765,9 +771,28 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
 /// cada nível.
 fn gerar_niveis_medindo(saida: &mut Saida, cena: &Arc<CenaVista>) -> Arc<NiveisDaCena> {
     let config = ConfigNiveis::default();
+    // Uma thread, em fatias de 2000 colapsos como o navegador faria: o tempo da maior fatia é o
+    // quanto uma aba travaria de cada vez.
+    const FATIA: usize = 2000;
     let t = Instant::now();
-    let sequencial = NiveisDaCena::gerar(cena, &CacheDeNiveis::novo(), &config);
+    let cache_seq = CacheDeNiveis::novo();
+    let mut gerador = vista3d::simplificacao::GeradorDaCena::novo(cena, config.clone());
+    let (mut chamadas, mut maior_fatia) = (0usize, 0.0f64);
+    loop {
+        let t_fatia = Instant::now();
+        let fim = gerador.avancar(cena, &cache_seq, FATIA);
+        maior_fatia = maior_fatia.max(t_fatia.elapsed().as_secs_f64() * 1000.0);
+        chamadas += 1;
+        if fim {
+            break;
+        }
+    }
+    let sequencial = gerador.concluir();
     let seg_sequencial = t.elapsed().as_secs_f64();
+    linha!(
+        saida,
+        "  em fatias de {FATIA} colapsos (como o navegador): {chamadas} chamadas, a maior levou {maior_fatia:.0} ms"
+    );
     let cache = CacheDeNiveis::novo();
     let fios = vista3d::simplificacao::fios_padrao();
     let t = Instant::now();
@@ -834,7 +859,7 @@ fn medir_niveis(
     r.definir_niveis(niveis.clone());
     linha!(
         saida,
-        "  enviar os níveis à GPU (definir_niveis): {:.1} ms; {} objetos com níveis",
+        "  entregar os níveis à vista (definir_niveis, sem refazer a malha completa; o buffer dos níveis sai no primeiro quadro abaixo): {:.1} ms; {} objetos com níveis",
         t.elapsed().as_secs_f64() * 1000.0,
         r.objetos_com_niveis()
     );

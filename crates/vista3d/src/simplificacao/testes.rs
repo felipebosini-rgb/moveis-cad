@@ -497,10 +497,16 @@ fn os_niveis_diminuem_e_o_erro_cresce() {
     let m = esfera(400.0, 80, 120, [0.0; 3]); // ~ 15 mil triângulos
     let config = ConfigNiveis {
         triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let n = gerar_niveis(&m, &config);
-    assert_eq!(n.niveis.len(), 4, "contagens: {:?}", contagens(&n));
+    assert_eq!(
+        n.niveis.len(),
+        FRACOES_PADRAO.len(),
+        "contagens: {:?}",
+        contagens(&n)
+    );
     let c = contagens(&n);
     for k in 1..c.len() {
         assert!(c[k] < c[k - 1]);
@@ -517,6 +523,7 @@ fn o_nivel_vai_para_outra_posicao_so_por_translacao() {
     let m = esfera(400.0, 40, 56, [0.0; 3]);
     let config = ConfigNiveis {
         triangulos_minimos: 100,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let n = gerar_niveis(&m, &config);
@@ -548,6 +555,7 @@ fn escolha_do_nivel_pelo_tamanho_na_tela() {
     let m = esfera(400.0, 80, 120, [0.0; 3]);
     let config = ConfigNiveis {
         triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let n = gerar_niveis(&m, &config);
@@ -667,6 +675,7 @@ fn o_gerador_da_cena_so_pega_decoracao_pesada_sem_vidro_e_usa_o_cache() {
     );
     let config = ConfigNiveis {
         triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let cache = CacheDeNiveis::default();
@@ -709,6 +718,7 @@ fn gerar_em_etapas_da_o_mesmo_que_de_uma_vez() {
     }
     let config = ConfigNiveis {
         triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let de_uma_vez = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);
@@ -786,6 +796,7 @@ fn gerar_em_paralelo_da_exatamente_o_mesmo_que_gerar_em_sequencia() {
     }
     let config = ConfigNiveis {
         triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
         ..ConfigNiveis::default()
     };
     let sequencial = NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config);
@@ -855,4 +866,299 @@ fn a_distancia_da_grade_com_podas_e_a_mesma_da_busca_exaustiva() {
         }
         assert_eq!(n, 14 * 14 * 9);
     }
+}
+
+// --- R1: sem o nível de 50 % e só com decoração pesada demais ---------------------------------
+
+fn cena_de_decoracoes(n: usize, aneis: u32, setores: u32) -> CenaVista {
+    use crate::cena::ReferenciaObjeto;
+    use modelo::Id;
+    let mut cena = CenaVista::vazia();
+    for k in 0..n {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("o{k}"),
+            esfera(300.0 + k as f64 * 40.0, aneis, setores, [0.0; 3]),
+        );
+    }
+    cena
+}
+
+#[test]
+fn os_niveis_padrao_nao_tem_o_de_50_por_cento() {
+    assert_eq!(FRACOES_PADRAO, [0.2, 0.08, 0.03]);
+    let m = esfera(400.0, 80, 120, [0.0; 3]);
+    let config = ConfigNiveis {
+        triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let n = gerar_niveis(&m, &config);
+    // O primeiro nível já é o de ~20 %: nada entre ele e a malha completa.
+    assert!(n.niveis[0].malha.triangulos.len() as f64 <= 0.25 * m.triangulos.len() as f64);
+}
+
+#[test]
+fn so_gera_niveis_quando_a_decoracao_pesada_passa_do_limite_da_cena() {
+    // 3 esferas de ~7 mil triângulos (21 mil no total): pesadas por objeto (mínimo de 1000), mas
+    // a cena inteira fica longe das 500 mil.
+    let cena = cena_de_decoracoes(3, 50, 70);
+    let padrao = ConfigNiveis {
+        triangulos_minimos: 1000,
+        ..ConfigNiveis::default()
+    };
+    assert_eq!(padrao.triangulos_de_decoracao_para_gerar, 500_000);
+    let total = triangulos_de_decoracao_pesada(&cena, &padrao);
+    assert!(total > 15_000 && total < 500_000, "{total}");
+    assert!(!cena_precisa_de_niveis(&cena, &padrao));
+    // Em nenhum dos caminhos (sequencial, em etapas, paralelo) sai nível.
+    let sem = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &padrao);
+    assert_eq!(sem.objetos_com_niveis(), 0);
+    let paralelo = NiveisDaCena::gerar_em_paralelo(&cena, &CacheDeNiveis::default(), &padrao, 2);
+    assert_eq!(paralelo.objetos_com_niveis(), 0);
+    // O limite é configurável: o mesmo conteúdo, com o limite no total exato, gera.
+    let no_limite = ConfigNiveis {
+        triangulos_de_decoracao_para_gerar: total,
+        ..padrao.clone()
+    };
+    assert!(cena_precisa_de_niveis(&cena, &no_limite));
+    let com = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &no_limite);
+    assert_eq!(com.objetos_com_niveis(), 3);
+    let um_a_mais = ConfigNiveis {
+        triangulos_de_decoracao_para_gerar: total + 1,
+        ..padrao
+    };
+    assert!(!cena_precisa_de_niveis(&cena, &um_a_mais));
+}
+
+// --- R3: cancelamento, cache com teto, metade dos núcleos, orçamento na medida ----------------
+
+#[test]
+fn a_geracao_cancelavel_para_entre_as_fatias_e_nao_entrega_nada() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let m = esfera(400.0, 160, 240, [0.0; 3]); // ~ 77 mil triângulos
+    let config = ConfigNiveis {
+        triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    // Sem cancelar: termina e é igual ao de uma vez.
+    let conferidas = AtomicUsize::new(0);
+    let inteiro = gerar_niveis_cancelavel(&m, &config, &|| {
+        conferidas.fetch_add(1, Ordering::SeqCst);
+        false
+    })
+    .expect("sem cancelamento");
+    assert!(
+        conferidas.load(Ordering::SeqCst) > 5,
+        "o cancelamento precisa ser conferido a cada fatia, não só no começo"
+    );
+    assert_eq!(contagens(&inteiro), contagens(&gerar_niveis(&m, &config)));
+    // Cancelando na terceira conferência: abandona, sem terminar.
+    let n = AtomicUsize::new(0);
+    let r = gerar_niveis_cancelavel(&m, &config, &|| n.fetch_add(1, Ordering::SeqCst) >= 2);
+    assert!(r.is_none());
+    assert_eq!(n.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_geracao_da_cena_em_paralelo_cancelada_devolve_none_e_a_nao_cancelada_o_mesmo_de_sempre() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let cena = cena_de_decoracoes(3, 90, 130);
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    // Já cancelada antes de começar: nada é gerado nem guardado.
+    let cache = CacheDeNiveis::default();
+    let r = NiveisDaCena::gerar_em_paralelo_cancelavel(&cena, &cache, &config, 2, &|| true);
+    assert!(r.is_none());
+    assert!(cache.is_empty());
+    // Cancelada no meio do primeiro objeto (a quinta conferência): para antes de acabar os três.
+    let n = AtomicUsize::new(0);
+    let r = NiveisDaCena::gerar_em_paralelo_cancelavel(&cena, &cache, &config, 1, &|| {
+        n.fetch_add(1, Ordering::SeqCst) >= 4
+    });
+    assert!(r.is_none());
+    assert!(
+        cache.len() < 3,
+        "cancelou, mas gerou os três: {}",
+        cache.len()
+    );
+    // Sem cancelar: igual ao sequencial.
+    let paralelo = NiveisDaCena::gerar_em_paralelo_cancelavel(&cena, &cache, &config, 2, &|| false)
+        .expect("sem cancelamento");
+    let sequencial = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);
+    assert_eq!(paralelo.chaves, sequencial.chaves);
+    assert_eq!(paralelo.objetos_com_niveis(), 3);
+}
+
+fn niveis_de_teste(triangulos: usize) -> Arc<NiveisDaMalha> {
+    let mut m = esfera(100.0, 6, 8, [0.0; 3]);
+    // Engorda a malha com cópias de triângulos só para o cache ter tamanho.
+    let t = m.triangulos.clone();
+    let c = m.cores.clone();
+    while m.triangulos.len() < triangulos {
+        m.triangulos.extend_from_slice(&t);
+        m.cores.extend_from_slice(&c);
+    }
+    Arc::new(NiveisDaMalha {
+        niveis: vec![NivelDaMalha {
+            malha: m,
+            erro_mm: 1.0,
+        }],
+        triangulos_originais: triangulos * 4,
+        referencia: [0.0; 3],
+        colapsos: 0,
+    })
+}
+
+#[test]
+fn o_cache_com_teto_tira_primeiro_o_que_a_cena_nao_usa_do_mais_antigo_ao_mais_novo() {
+    let cache = CacheDeNiveis::default();
+    let tamanho = niveis_de_teste(2000).bytes_estimados();
+    assert!(tamanho > 0);
+    for chave in 1..=4 {
+        cache.guardar(chave, niveis_de_teste(2000));
+    }
+    assert_eq!(cache.len(), 4);
+    assert_eq!(cache.bytes_estimados(), 4 * tamanho);
+    // A chave 1 é a mais antiga, mas foi usada agora há pouco.
+    assert!(cache.obter(1).is_some());
+    // Cena atual usa a 3. Teto de 2 entradas: saem a 2 e a 4 (as mais antigas fora de uso), e
+    // ficam a 1 (recente) e a 3 (em uso).
+    cache.aparar(&[3], 2 * tamanho);
+    assert_eq!(cache.len(), 2);
+    assert!(cache.obter(1).is_some() && cache.obter(3).is_some());
+    assert!(cache.obter(2).is_none() && cache.obter(4).is_none());
+    // O que está em uso nunca sai, mesmo passando do teto.
+    cache.aparar(&[1, 3], 0);
+    assert_eq!(cache.len(), 2);
+    cache.limpar();
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn a_geracao_da_cena_apara_o_cache_ao_terminar() {
+    let cena = cena_de_decoracoes(2, 36, 52);
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let cache = CacheDeNiveis::default();
+    // Lixo de outro projeto, acima do teto: sai quando a geração desta cena termina.
+    let lixo = niveis_de_teste(100_000);
+    for chave in 1000..1100 {
+        cache.guardar(chave, Arc::clone(&lixo));
+    }
+    assert!(cache.bytes_estimados() > TETO_DO_CACHE_BYTES);
+    let n = NiveisDaCena::gerar(&cena, &cache, &config);
+    assert!(cache.bytes_estimados() <= TETO_DO_CACHE_BYTES + 8 * n_bytes(&n));
+    for chave in n.chaves.iter().flatten() {
+        assert!(
+            cache.obter(*chave).is_some(),
+            "os níveis da cena atual ficam"
+        );
+    }
+}
+
+fn n_bytes(n: &NiveisDaCena) -> usize {
+    n.por_objeto
+        .iter()
+        .flatten()
+        .map(|x| x.bytes_estimados())
+        .sum()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn as_threads_de_geracao_sao_metade_dos_nucleos_no_minimo_uma() {
+    let nucleos = std::thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(fios_padrao(), (nucleos / 2).max(1));
+    assert!(fios_padrao() >= 1);
+}
+
+#[test]
+fn a_medida_do_desvio_tambem_gasta_o_orcamento_da_fatia() {
+    let m = esfera(400.0, 60, 90, [0.0; 3]); // ~ 10 mil triângulos
+    let config = ConfigNiveis {
+        triangulos_minimos: 500,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let de_uma_vez = gerar_niveis(&m, &config);
+    let mut g = GeradorDeNiveis::novo(&m, &config);
+    let (mut medindo_e_devolveu, mut chamadas) = (0, 0);
+    while !g.avancar(40) {
+        chamadas += 1;
+        if g.medindo.is_some() {
+            medindo_e_devolveu += 1;
+        }
+        assert!(chamadas < 1_000_000);
+    }
+    // Com 40 colapsos (320 consultas) por fatia, a medida de cada nível (milhares de consultas) é
+    // dividida em muitas fatias: antes ela era uma chamada só.
+    assert!(
+        medindo_e_devolveu >= 3 * de_uma_vez.niveis.len(),
+        "a medida não foi dividida: {medindo_e_devolveu} fatias em medição"
+    );
+    let em_fatias = g.concluir();
+    assert_eq!(contagens(&em_fatias), contagens(&de_uma_vez));
+    for (a, b) in em_fatias.niveis.iter().zip(&de_uma_vez.niveis) {
+        assert_eq!(a.erro_mm.to_bits(), b.erro_mm.to_bits());
+        assert_eq!(a.malha, b.malha);
+    }
+    // Orçamento zero não trava nem avança: devolve "não terminou".
+    let mut g = GeradorDeNiveis::novo(&m, &config);
+    assert!(!g.avancar(0));
+}
+
+/// Calibra [`AMOSTRAS_POR_COLAPSO`] e mede as partes que uma fatia não divide (para a
+/// especificação): `cargo test --release -p vista3d --lib custo_das_partes -- --ignored --nocapture`.
+#[test]
+#[ignore = "só imprime tempos"]
+fn custo_das_partes() {
+    use std::time::Instant;
+    let m = esfera(400.0, 200, 400, [0.0; 3]);
+    println!("malha de {} triângulos", m.triangulos.len());
+    let t = Instant::now();
+    let mut s = Simplificador::novo(&m);
+    println!(
+        "Simplificador::novo: {:.0} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let alvo = (m.triangulos.len() as f64 * 0.2) as usize;
+    let t = Instant::now();
+    s.avancar(alvo, f64::INFINITY, usize::MAX);
+    let seg = t.elapsed().as_secs_f64();
+    let por_colapso = seg / s.colapsos() as f64;
+    println!(
+        "{} colapsos em {:.0} ms = {:.1} us por colapso",
+        s.colapsos(),
+        seg * 1e3,
+        por_colapso * 1e6
+    );
+    let t = Instant::now();
+    let nivel = s.extrair();
+    println!("extrair: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let original = Arc::new(m);
+    let t = Instant::now();
+    let mut medidor = MedidorDeDesvio::novo(&original, None, Arc::new(nivel), AMOSTRAS_DA_MEDIDA);
+    println!(
+        "MedidorDeDesvio::novo (2 grades e {} amostras): {:.0} ms",
+        medidor.total(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let t = Instant::now();
+    let feitas = medidor.avancar(usize::MAX);
+    let seg = t.elapsed().as_secs_f64();
+    let por_consulta = seg / feitas as f64;
+    println!(
+        "{feitas} consultas em {:.0} ms = {:.2} us por consulta; um colapso = {:.1} consultas",
+        seg * 1e3,
+        por_consulta * 1e6,
+        por_colapso / por_consulta
+    );
 }

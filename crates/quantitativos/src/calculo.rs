@@ -538,15 +538,22 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             });
         }
         // QT002: mais de um piso (ou forro) cobrindo o cômodo inteiro na mesma fase.
+        let contar_pisos = |fases: &[Fase]| {
+            pisos
+                .iter()
+                .filter(|(_, p)| fases.contains(&p.fase) && p.contorno.is_none())
+                .count()
+        };
+        let contar_forros = |fases: &[Fase]| {
+            forros
+                .iter()
+                .filter(|(_, f)| fases.contains(&f.fase) && f.contorno.is_none())
+                .count()
+        };
+        const FINAIS: [Fase; 2] = [Fase::Existente, Fase::Construir];
         for fase in [Fase::Existente, Fase::Demolir, Fase::Construir] {
-            let inteiros_piso = pisos
-                .iter()
-                .filter(|(_, p)| p.fase == fase && p.contorno.is_none())
-                .count();
-            let inteiros_forro = forros
-                .iter()
-                .filter(|(_, f)| f.fase == fase && f.contorno.is_none())
-                .count();
+            let inteiros_piso = contar_pisos(&[fase]);
+            let inteiros_forro = contar_forros(&[fase]);
             for (n, tipo) in [
                 (inteiros_piso, TipoRevestimento::Piso),
                 (inteiros_forro, TipoRevestimento::Forro),
@@ -568,6 +575,40 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                         ),
                     });
                 }
+            }
+        }
+        // QT002 no estado final: piso (ou forro) existente mantido mais um novo cobrindo o
+        // cômodo inteiro. Não repete o aviso da fase quando ele já diz o mesmo (todos os
+        // inteiros do estado final na mesma fase).
+        for (n_final, tipo, n_por_fase) in [
+            (
+                contar_pisos(&FINAIS),
+                TipoRevestimento::Piso,
+                FINAIS.map(|f| contar_pisos(&[f])),
+            ),
+            (
+                contar_forros(&FINAIS),
+                TipoRevestimento::Forro,
+                FINAIS.map(|f| contar_forros(&[f])),
+            ),
+        ] {
+            if n_final > 1 && !n_por_fase.contains(&n_final) {
+                avisos.push(AvisoQuantitativo {
+                    codigo: "QT002",
+                    texto: format!(
+                        "Cômodo {} tem {} {} cobrindo o cômodo inteiro no estado final ({} + \
+                         {}): a área do estado final está em dobro (contada {} vezes).",
+                        c.nome,
+                        n_final,
+                        match tipo {
+                            TipoRevestimento::Piso => "pisos",
+                            TipoRevestimento::Forro => "forros",
+                        },
+                        textos.fase(Fase::Existente),
+                        textos.fase(Fase::Construir),
+                        n_final
+                    ),
+                });
             }
         }
     }
@@ -2175,6 +2216,62 @@ mod testes {
         // A altura da parede passa a ser a do menor forro (2,40 m).
         let sala_ac = q.acabamentos.iter().find(|a| a.comodo == "Sala").unwrap();
         assert_aprox(sala_ac.altura_parede_m, 2.4);
+    }
+
+    #[test]
+    fn qt002_no_estado_final_piso_e_forro_existentes_mais_novos() {
+        // Sonda s02 da revisão: piso e forro existentes mantidos mais um piso e um forro
+        // novos cobrindo o cômodo inteiro, sem demolir os antigos.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let comodo_id = s.comodo;
+        s.inserir(piso(comodo_id, "Vinílico", Fase::Construir));
+        s.inserir(forro(comodo_id, "PVC", 2400.0, Fase::Construir));
+        let q = calcular(&s.projeto, &perfil_exato());
+        let textos: Vec<&str> = q
+            .avisos
+            .iter()
+            .filter(|a| a.codigo == "QT002")
+            .map(|a| a.texto.as_str())
+            .collect();
+        assert_eq!(textos.len(), 2, "{:?}", q.avisos);
+        assert!(
+            textos[0].contains("2 forros")
+                && textos[0].contains("Sala")
+                && textos[0].contains("estado final")
+                && textos[0].contains("em dobro"),
+            "{}",
+            textos[0]
+        );
+        assert!(textos[1].contains("2 pisos"), "{}", textos[1]);
+        // Piso demolido, ou região de piso, não dispara.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let comodo_id = s.comodo;
+        s.inserir(piso(comodo_id, "Vinílico", Fase::Demolir));
+        let mut regiao = piso(comodo_id, "Vinílico", Fase::Construir);
+        regiao.contorno = Some(retangulo(0.0, 0.0, 1000.0, 1000.0));
+        s.inserir(regiao);
+        assert_eq!(
+            codigos(&calcular(&s.projeto, &perfil_exato())),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn qt002_do_estado_final_nao_repete_o_aviso_da_mesma_fase() {
+        // Dois pisos existentes: só o aviso da fase; com um construir a mais, o do estado
+        // final (3 pisos) vem além do da fase existente.
+        let mut s = sala_simples(Contorno::NoEixo);
+        let comodo_id = s.comodo;
+        s.inserir(piso(comodo_id, "Vinílico", Fase::Existente));
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_eq!(codigos(&q), vec!["QT002"]);
+        assert!(!q.avisos[0].texto.contains("estado final"));
+        s.inserir(piso(comodo_id, "Laminado", Fase::Construir));
+        let q = calcular(&s.projeto, &perfil_exato());
+        assert_eq!(codigos(&q), vec!["QT002", "QT002"]);
+        assert!(
+            q.avisos[1].texto.contains("3 pisos") && q.avisos[1].texto.contains("estado final")
+        );
     }
 
     #[test]

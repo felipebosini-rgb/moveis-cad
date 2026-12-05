@@ -181,7 +181,7 @@ de fechamento; porta nova dá 1,68 m² de abertura. A troca de esquadria aparece
 | Código | Quando |
 | --- | --- |
 | QT001 | Cômodo sem piso no estado final |
-| QT002 | Cômodo com mais de um piso (ou forro) cobrindo o cômodo inteiro na mesma fase: área contada duas vezes |
+| QT002 | Cômodo com mais de um piso (ou forro) cobrindo o cômodo inteiro na mesma fase: área contada duas vezes. Também no estado final: mais de um piso (ou forro) inteiro entre os de fase `existente` e `construir` (piso novo sobre existente sem demolir): a área do estado final está em dobro. Não repete o aviso quando todos os inteiros do estado final são da mesma fase (o da fase já diz o mesmo) |
 | QT003 | Abertura que não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé |
 | QT004 | Abertura que passa do fim da parede ou da altura da parede: cortada no cálculo |
 | QT005 | Abertura recebida por mais de dois cômodos: provável contorno sobreposto |

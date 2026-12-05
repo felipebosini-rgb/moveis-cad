@@ -1033,6 +1033,7 @@ fn main() {
                     if let slint::GraphicsAPI::WGPU30 { device, queue, .. } = api {
                         let mut e = estado.borrow_mut();
                         e.render = Some(Renderizador::novo(device, queue));
+                        e.niveis.renderizador_novo();
                         e.render_previa = Some(Renderizador::novo(device, queue));
                         e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
@@ -1397,8 +1398,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     if versao != *versao_da_cena {
         let cena = sessao.cena();
         render.definir_cena(cena, camera.alvo);
-        // A geração de níveis da cena velha (se houver) para na próxima fatia.
-        niveis.cena_mudou();
+        // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
+        // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;
         // Uma cena maior que o buffer que a placa aceita: a decoração mais pesada não é desenhada
         // (o programa segue funcionando); a pessoa é avisada na barra, sem pânico.
@@ -1411,11 +1412,13 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o
     // pedido sai agora; ao sair, a geração em curso é cancelada.
+    // Os níveis saem da cena que o renderizador **desenha**, sem as decorações deixadas de fora
+    // pelo limite da placa (simplificá-las seria CPU jogada fora).
     niveis.atualizar(
         app,
         sessao.modo_vista() == ModoVista::Realista,
         versao,
-        || sessao.cena(),
+        || render.cena_desenhada(),
     );
     let selecionados = sessao.ids_destacados();
     let anotacoes = sessao.anotacoes();

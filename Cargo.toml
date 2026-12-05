@@ -5,6 +5,7 @@ members = [
     "crates/fabricacao",
     "crates/importador",
     "crates/arquivo",
+    "crates/cad2d",
     "crates/leitor_dwg",
     "crates/vista3d",
     "crates/editor",
@@ -25,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 proptest = "1"
 chapas = { path = "crates/chapas" }
+cad2d = { path = "crates/cad2d" }
 fabricacao = { path = "crates/fabricacao" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }

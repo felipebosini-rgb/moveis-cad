@@ -1,0 +1,26 @@
+FILEDIA 0
+CMDDIA 0
+OSMODE 0
+INSUNITS 4
+-LAYER N T
+
+(defun mt (x y s a) (entmake (list '(0 . "MTEXT") '(100 . "AcDbEntity") '(8 . "T") '(100 . "AcDbMText") (list 10 x y 0.0) '(40 . 10.0) (cons 71 a) '(7 . "Standard") (cons 1 s))))
+(defun tx (x y s) (entmake (list '(0 . "TEXT") '(8 . "T") (list 10 x y 0.0) '(40 . 10.0) '(7 . "Standard") (cons 1 s))))
+(mt 0.0 0.0 (strcat "1" (chr 92) "S1/2;") 1)
+(mt 100.0 0.0 (strcat "1" (chr 92) "S1^2;") 1)
+(mt 200.0 0.0 (strcat "1" (chr 92) "S1#2;") 1)
+(mt 300.0 0.0 (strcat "" (chr 92) "S12/345;") 1)
+(mt 400.0 0.0 (strcat "" (chr 92) "S12^345;") 1)
+(mt 500.0 0.0 (strcat "%%d%%p%%c") 1)
+(mt 600.0 0.0 (strcat "A" (chr 92) "PB" (chr 92) "S1/2;") 1)
+(mt 700.0 0.0 (strcat "1" (chr 92) "S1/2;") 5)
+(tx 0.0 -100.0 "45%%d")
+(tx 100.0 -100.0 "%%p0.5")
+(tx 200.0 -100.0 "%%c10")
+(foreach s '("0" "00" "%%d" "0%%d0" "%%p" "0%%p0" "%%c" "0%%c0" "45%%d" "%%p0.5") (print (list s (textbox (list (cons 1 s) '(40 . 10.0) '(7 . "Standard"))))))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad13-r2018.dxf"
+SAVEAS DXF V 2000 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad13-r2000.dxf"
+(setq ss (ssget "X" '((0 . "MTEXT"))) i 0)
+(repeat (sslength ss) (command "_.EXPLODE" (ssname ss i)) (setq i (1+ i)))
+SAVEAS DXF V 2018 16 "C:\Projetos\CAD-Consultoria\testes\dxf\autocad-2020-cad13-explodido-r2018.dxf"
+QUIT Y

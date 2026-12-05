@@ -30,15 +30,27 @@ pub struct Conversao {
     pub converter: fn(&mut DadosJson) -> Result<(), String>,
 }
 
-/// As conversões reais, uma por versão antiga: hoje só a 1 → 2 ([`de_1_para_2`]).
+/// As conversões reais, uma por versão antiga:
+///
+/// - 1 → 2: objetos de construção do Modo Arquitetura ([`de_1_para_2`]);
+/// - 2 → 3: o desenho 2D troca o texto opaco `conteudo` pelo `documento` do CAD 2D
+///   ([`de_2_para_3`]).
+///
+/// Um arquivo da versão 1 passa pelas duas, em cadeia.
 ///
 /// O diário de recuperação não é convertido: ele guarda registros da versão em que foi
 /// escrito, e um diário de outra versão do formato é guardado ao lado, intacto, e nunca
 /// aplicado (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
-pub const CONVERSOES: &[Conversao] = &[Conversao {
-    de: 1,
-    converter: de_1_para_2,
-}];
+pub const CONVERSOES: &[Conversao] = &[
+    Conversao {
+        de: 1,
+        converter: de_1_para_2,
+    },
+    Conversao {
+        de: 2,
+        converter: de_2_para_3,
+    },
+];
 
 /// Tabelas que a versão 2 acrescenta ao projeto (objetos de construção), vazias na conversão.
 const TABELAS_NOVAS_V2: [&str; 4] = ["niveis", "comodos", "pisos", "forros"];
@@ -118,6 +130,72 @@ pub fn de_1_para_2(dados: &mut DadosJson) -> Result<(), String> {
     }
     if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("versao_formato".into(), Value::from(2));
+    }
+    Ok(())
+}
+
+/// 2 → 3 (CAD 2D, etapa 1): em cada desenho 2D, `conteudo` (texto opaco reservado nas
+/// versões 1 e 2) vira `documento`.
+///
+/// - `conteudo` vazio: `documento` é um documento vazio (`{}`: todo campo do documento tem
+///   valor padrão ao ler).
+/// - `conteudo` com texto (o exemplo da versão 1 tem `{"reservado":true}`): `documento` é um
+///   documento vazio com o texto antigo guardado em `legado_texto`, sem perder dado.
+///
+/// Também passa `meta.versao_formato` do projeto para 3 (o do manifesto é atualizado pela
+/// cadeia). Exige `meta.versao_formato == 2` no projeto e `conteudo` (texto) em todo desenho:
+/// se faltar ou divergir, a conversão falha sem mexer em nada.
+pub fn de_2_para_3(dados: &mut DadosJson) -> Result<(), String> {
+    // Confere tudo antes de mexer, para não deixar o JSON pela metade.
+    let meta = dados
+        .projeto
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(2) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 2, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 2, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    for (id, desenho) in &dados.desenhos {
+        let objeto = desenho
+            .as_object()
+            .ok_or_else(|| format!("o desenho {id} não é um objeto JSON"))?;
+        match objeto.get("conteudo") {
+            Some(Value::String(_)) => {}
+            Some(_) => return Err(format!("o conteudo do desenho {id} não é texto")),
+            None => return Err(format!("o desenho {id} não tem conteudo")),
+        }
+        if objeto.contains_key("documento") {
+            return Err(format!(
+                "o desenho {id} já tem documento, mas não deveria na versão 2"
+            ));
+        }
+    }
+    for desenho in dados.desenhos.values_mut() {
+        let Some(objeto) = desenho.as_object_mut() else {
+            continue;
+        };
+        let Some(Value::String(conteudo)) = objeto.remove("conteudo") else {
+            continue;
+        };
+        let mut documento = Map::new();
+        if !conteudo.is_empty() {
+            documento.insert("legado_texto".into(), Value::String(conteudo));
+        }
+        objeto.insert("documento".into(), Value::Object(documento));
+    }
+    if let Some(meta) = dados.projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(3));
     }
     Ok(())
 }

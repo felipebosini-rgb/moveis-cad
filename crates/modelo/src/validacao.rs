@@ -17,9 +17,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
+use crate::apresentacao::Desenho2D;
 use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
+use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
 use crate::erro::{Erro, TipoEsperado};
 use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
@@ -1091,6 +1093,7 @@ impl Validador<'_> {
             if let crate::apresentacao::DonoDesenho::Ambiente { ambiente } = desenho.dono {
                 referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
             }
+            documento_2d(id, &desenho.documento)?;
         }
         Ok(())
     }
@@ -1131,6 +1134,68 @@ impl Validador<'_> {
         }
         Ok(())
     }
+}
+
+/// Integridade do documento de um desenho 2D: números finitos (senão o JSON não volta),
+/// identificadores de entidade únicos no desenho todo, e as referências por identificador (a
+/// ponta de uma cota ligada, o contorno que recorta uma janela) apontando para uma entidade
+/// da mesma lista (modelo ou a mesma folha), que é o que o DXF permite.
+fn documento_2d(id: Id<Desenho2D>, doc: &Documento2D) -> R {
+    if let Some(caminho) = doc.primeiro_numero_invalido() {
+        return Err(Erro::NumeroInvalido {
+            objeto: IdQualquer::de(id),
+            campo: format!("documento.{caminho}"),
+        });
+    }
+    let mut vistos: HashSet<Id<Entidade2D>> = HashSet::new();
+    for lista in doc.listas() {
+        for e in lista {
+            if !vistos.insert(e.id) {
+                return Err(Erro::EntidadeRepetida {
+                    desenho: id,
+                    entidade: e.id,
+                });
+            }
+        }
+    }
+    let confere = |lista: &[Entidade2D], onde: String| -> R {
+        let na_lista: HashSet<Id<Entidade2D>> = lista.iter().map(|e| e.id).collect();
+        for (i, e) in lista.iter().enumerate() {
+            let invalida = |campo: String, entidade| Erro::ReferenciaDeDesenhoInvalida {
+                desenho: id,
+                campo,
+                entidade,
+            };
+            match &e.forma {
+                Forma2D::Cota(c) => {
+                    for (k, l) in c.ligacoes.iter().enumerate() {
+                        if let Some(alvo) = l.entidade
+                            && !na_lista.contains(&alvo)
+                        {
+                            return Err(invalida(
+                                format!("documento.{onde}[{i}].ligacoes[{k}].entidade"),
+                                alvo,
+                            ));
+                        }
+                    }
+                }
+                Forma2D::Janela(j) => {
+                    if let Some(alvo) = j.contorno
+                        && !na_lista.contains(&alvo)
+                    {
+                        return Err(invalida(format!("documento.{onde}[{i}].contorno"), alvo));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    confere(&doc.modelo, "modelo".to_owned())?;
+    for (f, folha) in doc.folhas.iter().enumerate() {
+        confere(&folha.entidades, format!("folhas[{f}].entidades"))?;
+    }
+    Ok(())
 }
 
 /// Chapa ou ferragem com chave (gerada pela receita) só em móvel que tem receita.

@@ -1,6 +1,6 @@
 # Render Realista: luz indireta (fase B, PR B1: BVH e caminho de luz de referência na CPU)
 
-Origem: o plano da fase B do render próprio ("Realista fiel"). O B1 entrega a **base** da luz indireta, sem tela e sem GPU: uma BVH da mesma malha que o Realista desenha e um caminho de luz de **referência na CPU**, com testes físicos. Os PRs seguintes (B2: compute em WGSL; B3: materiais e texturas; B4: remoção de ruído com OIDN; B5: exportação) **não** foram feitos aqui. Estado: implementado na branch `claude/project-thread-mba2ff`; as correções da revisão do PR 39 (travessia, céu contado duas vezes, testes fracos e os recomendados) estão nos commits seguintes ao primeiro. **A composição com a fase A (seção própria abaixo) está pendente de confirmação do Felipe.**
+Origem: o plano da fase B do render próprio ("Realista fiel"). O B1 entrega a **base** da luz indireta, sem tela e sem GPU: uma BVH da mesma malha que o Realista desenha e um caminho de luz de **referência na CPU**, com testes físicos. Os PRs seguintes (B2: compute em WGSL; B3: materiais e texturas; B4: remoção de ruído com OIDN; B5: exportação) **não** foram feitos aqui. Estado: implementado na branch `claude/project-thread-mba2ff`; as correções da revisão do PR 39 (travessia, céu contado duas vezes, testes fracos e os recomendados) estão nos commits seguintes ao primeiro. **A composição com a fase A (seção própria abaixo) foi decidida pelo Felipe em 2026-12-05: trocar o céu da fase A pelo calculado.**
 
 ## O que faz
 
@@ -81,7 +81,7 @@ Três vetores de structs `#[repr(C)]` e `bytemuck::Pod`, sem ponteiros, só índ
 - **Amostras inválidas.** O caminho zera em silêncio uma amostra NaN ou infinita; agora ela é **contada** (`AmostraDoPixel::invalida`, `Acumulador::amostras_invalidas`): numa cena sã o número é 0, e um número que cresce é defeito (ou céu HDR com NaN). O B2 deve ter o mesmo contador.
 - **Texturas.** Vale a `cor_base` (a cor de reserva que a fase A guarda como média da textura nos exemplos). A cor média real por textura é do B3.
 
-## Composição com a fase A (O2): decisão pendente do Felipe
+## Composição com a fase A (O2): decidida pelo Felipe
 
 **O problema** (medido na revisão do PR 39). O plano aprovado dizia "B soma só o rebatimento: `imagem = direta (fase A) + indireta`". Mas a luz de ambiente da fase A (`shader.wgsl`: SH de irradiância × `intensidade_ceu` × `ao_multibounce`, mais a cubemap especular) **não tem oclusão** além do GTAO de tela, e `intensidade_ceu` (0,35 na cozinha) é, nas palavras da própria opção, a **compensação de a fase A não ter iluminação global**. Somar a indireta traçada a esse ambiente conta duas vezes a luz que entra no cômodo. Na cozinha às 10 h, só difuso, cd/m²:
 
@@ -108,7 +108,7 @@ onde `direta_sem_ambiente` é a luz direta da fase A **sem o termo de ambiente s
 
 Neste PR a fórmula vale para a **imagem de inspeção da CPU** (`Acumulador::imagem_soma`: direta da CPU + `ceu_visivel` + `indireta`) e para esta especificação; a **fase A na GPU só muda no B2**.
 
-**Pendente:** o Felipe confirma por card. A composição está isolada em `composicao.rs` (uma função de dez linhas e um teste) e `FontesDeLuz::intensidade_ceu` continua guardado, para trocar sem mexer no caminho. Alternativas já discutidas: manter o ambiente da fase A e somar só o rebatimento com um fator próprio no céu traçado (volta a contar o céu duas vezes, atenuado); ou um parâmetro próprio de intensidade do céu na luz indireta.
+**Decidido (Felipe, card, 2026-12-05 14:40 UTC):** com a câmera parada e a luz indireta ligada, o céu sem oclusão da fase A sai e entram `ceu_visivel` + `indireta`; em movimento fica igual à fase A. O B2 aplica isso na GPU. A composição está isolada em `composicao.rs` (uma função de dez linhas e um teste) e `FontesDeLuz::intensidade_ceu` continua guardado, para trocar sem mexer no caminho. Alternativas já discutidas: manter o ambiente da fase A e somar só o rebatimento com um fator próprio no céu traçado (volta a contar o céu duas vezes, atenuado); ou um parâmetro próprio de intensidade do céu na luz indireta.
 
 ## Medidas
 

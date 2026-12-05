@@ -69,7 +69,7 @@ fn lateral_a_vista_exporta_o_dxf_com_o_rasgo_do_fundo_recortado() {
         // A lateral esquerda tem fita em L1 e L2 e o rasgo do fundo de ponta a ponta.
         let lateral = pecas
             .iter()
-            .find(|pc| pc.numero == "B-01-01")
+            .find(|pc| pc.numero == "A-01-01")
             .expect("lateral esquerda");
         assert!(lateral.fitas.l1.is_some() && lateral.fitas.l2.is_some());
         // O contorno desenhado: o de corte antes da fita; o final depois dela.
@@ -110,13 +110,13 @@ fn lateral_a_vista_exporta_o_dxf_com_o_rasgo_do_fundo_recortado() {
             .keys()
             .filter(|k| k.starts_with("dxf/"))
             .collect();
-        // 10 peças, e 2 delas (B-01-04 e B-01-05) têm usinagem no verso.
+        // 10 peças, e 2 delas (A-01-04 e A-01-05) têm usinagem no verso.
         assert_eq!(dxfs.len(), 12, "{dxfs:?}");
 
         // O DXF da lateral: o rasgo vai de 0 ao comprimento de corte, sem passar do contorno.
         let chave = dxfs
             .iter()
-            .find(|k| k.contains("B-01-01"))
+            .find(|k| k.contains("A-01-01"))
             .expect("DXF da lateral");
         let d = ler(&x.arquivos[*chave]);
         let rasgos: Vec<_> = d

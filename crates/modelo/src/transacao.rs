@@ -1,6 +1,6 @@
 //! Transação: o único caminho para alterar o projeto.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::DonoDesenho;
@@ -42,11 +42,15 @@ impl Projeto {
         };
         let r = f(&mut tx)?;
         tx.apagar_conferencias_vencidas();
+        tx.numerar_tocados();
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
 }
+
+/// Chapa tocada na transação e, se já existia, o móvel e o número que tinha antes.
+type ChapaAntes = (Id<Chapa>, Option<(Id<Movel>, u32)>);
 
 /// Acesso de escrita ao projeto durante uma transação. Ver [`Projeto::transacao`].
 ///
@@ -139,6 +143,170 @@ impl Tx<'_> {
             let _ = self.alterar(id, |m| m.numero = numero);
         }
         total
+    }
+
+    /// Dá número fixo a tudo que ainda não tem, no projeto inteiro: móveis (ver
+    /// [`Tx::numerar_moveis_sem_numero`]), ambientes (`Ambiente::codigo`) e chapas
+    /// (`Chapa::numero`). Serve para o arquivo de antes da numeração fixa. A ordem é a mesma
+    /// em qualquer máquina: ambientes por `ordem` e identificador; as chapas de cada móvel pela
+    /// chave estável (as sem chave, manuais, depois), que é a ordem em que a fábrica já as
+    /// numerava por posição. Devolve quantos objetos numerou. Quem já tem número não muda.
+    pub fn numerar_pendentes(&mut self) -> usize {
+        let moveis = self.numerar_moveis_sem_numero();
+        let mut ambientes: Vec<(u32, Id<Ambiente>)> = self
+            .projeto
+            .ambientes()
+            .iter()
+            .filter(|(_, a)| a.codigo == 0)
+            .map(|(id, a)| (a.ordem, id))
+            .collect();
+        ambientes.sort();
+        let ambientes = ambientes.into_iter().map(|(_, id)| id).collect();
+        let mut chapas: Vec<Id<Chapa>> = self
+            .projeto
+            .chapas()
+            .iter()
+            .filter(|(_, c)| c.numero == 0)
+            .map(|(id, _)| id)
+            .collect();
+        chapas.sort();
+        moveis + self.numerar_ambientes(ambientes) + self.numerar_chapas(chapas)
+    }
+
+    /// Dá código aos ambientes sem código da lista, na ordem da lista (sem repetir).
+    fn numerar_ambientes(&mut self, mut ids: Vec<Id<Ambiente>>) -> usize {
+        let mut vistos = HashSet::new();
+        ids.retain(|id| {
+            self.projeto.obter(*id).is_some_and(|a| a.codigo == 0) && vistos.insert(*id)
+        });
+        for id in &ids {
+            let codigo = self.alterar_meta(|meta| {
+                let codigo = meta.proximo_codigo_ambiente.max(1);
+                meta.proximo_codigo_ambiente = codigo.saturating_add(1);
+                codigo
+            });
+            // O ambiente existe (acabou de ser lido).
+            let _ = self.alterar(*id, |a| a.codigo = codigo);
+        }
+        ids.len()
+    }
+
+    /// Dá número às chapas sem número da lista, móvel a móvel, com o contador
+    /// `proximo_numero_peca` do móvel: primeiro as geradas, pela chave estável; depois as
+    /// manuais, na ordem da lista (sem repetir).
+    fn numerar_chapas(&mut self, mut ids: Vec<Id<Chapa>>) -> usize {
+        let mut vistos = HashSet::new();
+        ids.retain(|id| {
+            self.projeto.obter(*id).is_some_and(|c| c.numero == 0) && vistos.insert(*id)
+        });
+        let mut por_movel: BTreeMap<Id<Movel>, Vec<Id<Chapa>>> = BTreeMap::new();
+        for id in &ids {
+            if let Some(c) = self.projeto.obter(*id) {
+                por_movel.entry(c.movel).or_default().push(*id);
+            }
+        }
+        for (movel, mut chapas) in por_movel {
+            // Ordenação estável: as manuais (sem chave) ficam na ordem da lista.
+            chapas.sort_by_key(|id| {
+                let c = self.projeto.obter(*id);
+                (
+                    c.is_none_or(|c| c.chave().is_none()),
+                    c.and_then(|c| c.chave().cloned()),
+                )
+            });
+            for id in chapas {
+                // O móvel existe: a referência é validada no fim da transação, e uma chapa
+                // sem móvel fica sem número (a validação a recusa).
+                let Some(numero) = self
+                    .alterar(movel, |m| {
+                        let numero = m.proximo_numero_peca.max(1);
+                        m.proximo_numero_peca = numero.saturating_add(1);
+                        numero
+                    })
+                    .ok()
+                else {
+                    continue;
+                };
+                let _ = self.alterar(id, |c| c.numero = numero);
+            }
+        }
+        ids.len()
+    }
+
+    /// Fim da transação: dá número aos ambientes e às chapas que nasceram nela. Só mexe nos
+    /// objetos tocados.
+    ///
+    /// - Objeto trocado (por [`Tx::substituir`]) que volta com número `0` mantém o que tinha.
+    /// - Chapa que passou para outro móvel é renumerada no móvel novo (o número é do móvel).
+    /// - Objeto **novo** que traz um número que não vale (já é de outro do mesmo móvel ou
+    ///   projeto, ou não é menor que o contador), como a cópia de uma chapa, é renumerado: o
+    ///   número é do objeto, não se copia.
+    fn numerar_tocados(&mut self) {
+        let mut ambientes: Vec<Id<Ambiente>> = Vec::new();
+        let mut chapas: Vec<Id<Chapa>> = Vec::new();
+        let mut ambientes_antes: Vec<(Id<Ambiente>, Option<u32>)> = Vec::new();
+        let mut chapas_antes: Vec<ChapaAntes> = Vec::new();
+        for a in &self.diario {
+            match a {
+                Alteracao::Ambientes(e) => {
+                    ambientes.push(e.id);
+                    ambientes_antes.push((e.id, e.antes.as_ref().map(|a| a.codigo)));
+                }
+                Alteracao::Chapas(e) => {
+                    chapas.push(e.id);
+                    chapas_antes.push((e.id, e.antes.as_ref().map(|c| (c.movel, c.numero))));
+                }
+                _ => {}
+            }
+        }
+        ambientes_antes.sort();
+        chapas_antes.sort();
+        for (id, antes) in ambientes_antes {
+            let Some(atual) = self.projeto.obter(id).map(|a| a.codigo) else {
+                continue;
+            };
+            let proximo = self.projeto.dados.meta.proximo_codigo_ambiente;
+            let repetido = || {
+                self.projeto
+                    .ambientes()
+                    .iter()
+                    .any(|(outro, a)| outro != id && a.codigo == atual)
+            };
+            let novo = match antes {
+                Some(anterior) if atual == 0 => anterior,
+                None if atual != 0 && (atual >= proximo || repetido()) => 0,
+                _ => atual,
+            };
+            if novo != atual {
+                let _ = self.alterar(id, |a| a.codigo = novo);
+            }
+        }
+        for (id, antes) in chapas_antes {
+            let Some((movel, atual)) = self.projeto.obter(id).map(|c| (c.movel, c.numero)) else {
+                continue;
+            };
+            let proximo = self
+                .projeto
+                .obter(movel)
+                .map_or(1, |m| m.proximo_numero_peca);
+            let repetido = || {
+                self.projeto
+                    .chapas_do_movel(movel)
+                    .any(|(outra, c)| outra != id && c.numero == atual)
+            };
+            let novo = match antes {
+                // Passou para outro móvel: o número era do móvel de antes.
+                Some((movel_antes, _)) if movel_antes != movel => 0,
+                Some((_, anterior)) if atual == 0 => anterior,
+                None if atual != 0 && (atual >= proximo || repetido()) => 0,
+                _ => atual,
+            };
+            if novo != atual {
+                let _ = self.alterar(id, |c| c.numero = novo);
+            }
+        }
+        self.numerar_ambientes(ambientes);
+        self.numerar_chapas(chapas);
     }
 
     /// Tira o próximo número de móvel do contador do projeto.

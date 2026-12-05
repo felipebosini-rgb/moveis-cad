@@ -44,6 +44,14 @@ pub struct Meta {
         skip_serializing_if = "contador_de_moveis_inicial"
     )]
     pub proximo_numero_movel: u32,
+    /// Próximo código fixo de ambiente livre (ver [`Ambiente::codigo`](crate::Ambiente::codigo)).
+    /// Só cresce. A validação exige `>= 1` e maior que o código de todo ambiente. Ausente no
+    /// JSON vale `1`, e `1` não é gravado.
+    #[serde(
+        default = "contador_inicial_de_moveis",
+        skip_serializing_if = "contador_de_moveis_inicial"
+    )]
+    pub proximo_codigo_ambiente: u32,
 }
 
 fn contador_inicial_de_moveis() -> u32 {
@@ -105,6 +113,7 @@ impl Projeto {
                     codigos_externos: BTreeMap::new(),
                     versao_formato: VERSAO_FORMATO,
                     proximo_numero_movel: contador_inicial_de_moveis(),
+                    proximo_codigo_ambiente: contador_inicial_de_moveis(),
                 },
                 niveis: Tabela::default(),
                 ambientes: Tabela::default(),

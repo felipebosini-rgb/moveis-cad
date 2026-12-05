@@ -43,6 +43,7 @@ fn projeto() -> Projeto {
         tx.inserir_com_id(
             b(),
             Movel {
+                proximo_numero_peca: 1,
                 ambiente: id(AMBIENTE),
                 nome: "Livre".into(),
                 posicao: Transformacao::identidade(),

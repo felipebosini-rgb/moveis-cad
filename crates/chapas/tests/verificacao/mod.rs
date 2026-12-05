@@ -134,6 +134,7 @@ pub fn chapa_alinhada(
         }
     }
     Chapa {
+        numero: 0,
         movel: id(MOVEL),
         nome: None,
         origem: Origem::Gerada {
@@ -352,6 +353,7 @@ impl Cenario {
         moveis.insert(
             MOVEL,
             Movel {
+                proximo_numero_peca: 1,
                 ambiente: id(AMBIENTE),
                 nome: "Armário".into(),
                 posicao: Transformacao::identidade(),
@@ -556,6 +558,7 @@ impl Cenario {
             tx.inserir_com_id(
                 id(AMBIENTE),
                 Ambiente {
+                    codigo: 0,
                     nome: "Cozinha".into(),
                     pe_direito: 2600.0,
                     ordem: 1,

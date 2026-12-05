@@ -173,6 +173,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
     match op {
         Op::NovoAmbiente(nome) => transacionar(p, "novo ambiente", |tx| {
             tx.inserir(Ambiente {
+                codigo: 0,
                 nome: nome.clone(),
                 pe_direito: 2600.0,
                 ordem: 0,

@@ -3,9 +3,10 @@
 use std::fmt;
 
 use crate::ajuste::Alvo;
-use crate::ambiente::Parede;
+use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Desenho2D;
 use crate::catalogo::Material;
+use crate::chapa::Chapa;
 use crate::desenho2d::Entidade2D;
 use crate::geometria::{COORDENADA_MAXIMA, MAX_PONTOS_CONTORNO};
 use crate::id::Id;
@@ -243,6 +244,26 @@ pub enum Erro {
     },
     /// Contador de números de móvel zerado (o primeiro número é 1).
     ContadorDeMoveisZerado,
+    /// Dois ambientes com o mesmo código fixo.
+    CodigoDeAmbienteRepetido { ambiente: Id<Ambiente>, codigo: u32 },
+    /// Ambiente com código igual ou maior que o contador `proximo_codigo_ambiente`.
+    CodigoDeAmbienteForaDoContador {
+        ambiente: Id<Ambiente>,
+        codigo: u32,
+        proximo: u32,
+    },
+    /// Contador de códigos de ambiente zerado (o primeiro código é 1).
+    ContadorDeAmbientesZerado,
+    /// Duas chapas do mesmo móvel com o mesmo número de peça.
+    NumeroDePecaRepetido { chapa: Id<Chapa>, numero: u32 },
+    /// Chapa com número igual ou maior que o contador `proximo_numero_peca` do móvel.
+    NumeroDePecaForaDoContador {
+        chapa: Id<Chapa>,
+        numero: u32,
+        proximo: u32,
+    },
+    /// Contador de números de peça de um móvel zerado (o primeiro número é 1).
+    ContadorDePecasZerado { movel: Id<Movel> },
     /// Item de ferragem com `pecas_por_unidade` igual a zero (o mínimo é 1).
     PecasPorUnidadeZero { objeto: IdQualquer },
     /// Versão do formato diferente da que este programa entende.
@@ -557,6 +578,40 @@ impl fmt::Display for Erro {
             Erro::ContadorDeMoveisZerado => write!(
                 f,
                 "dados do projeto: o contador de números de móvel precisa ser pelo menos 1"
+            ),
+            Erro::CodigoDeAmbienteRepetido { ambiente, codigo } => {
+                write!(
+                    f,
+                    "ambiente {ambiente}: o código {codigo} já é de outro ambiente"
+                )
+            }
+            Erro::CodigoDeAmbienteForaDoContador {
+                ambiente,
+                codigo,
+                proximo,
+            } => write!(
+                f,
+                "ambiente {ambiente}: o código {codigo} não é menor que o contador de códigos de ambiente ({proximo})"
+            ),
+            Erro::ContadorDeAmbientesZerado => write!(
+                f,
+                "dados do projeto: o contador de códigos de ambiente precisa ser pelo menos 1"
+            ),
+            Erro::NumeroDePecaRepetido { chapa, numero } => write!(
+                f,
+                "chapa {chapa}: o número de peça {numero} já é de outra chapa do móvel"
+            ),
+            Erro::NumeroDePecaForaDoContador {
+                chapa,
+                numero,
+                proximo,
+            } => write!(
+                f,
+                "chapa {chapa}: o número de peça {numero} não é menor que o contador de números de peça do móvel ({proximo})"
+            ),
+            Erro::ContadorDePecasZerado { movel } => write!(
+                f,
+                "móvel {movel}: o contador de números de peça precisa ser pelo menos 1"
             ),
             Erro::PecasPorUnidadeZero { objeto } => write!(
                 f,

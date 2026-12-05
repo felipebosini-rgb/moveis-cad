@@ -381,14 +381,14 @@ impl ProjetoAberto {
             .map(|(nome, bytes)| (nome.clone(), bytes.len() as u64))
             .collect();
         let mut aberto = Self::montar(sessao, Some(documento), cfg, entregues);
-        // Arquivo de antes da numeração das peças: os móveis sem número ganham o seu agora, para
-        // a exportação para a fábrica não recusar o projeto (FB012).
-        let numerados = aberto.sessao.numerar_pendentes();
-        if numerados > 0 {
-            textos.push(format!(
-                "Este arquivo é de uma versão anterior: {numerados} móvel(is) receberam número fixo \
-                 (é ele que vai nas etiquetas das peças). Salve o projeto para guardá-lo."
-            ));
+        // Arquivo de antes da numeração fixa: ambientes, móveis e peças sem número ganham o seu
+        // agora, para a exportação para a fábrica não recusar o projeto (FB012).
+        if aberto.sessao.numerar_pendentes() > 0 {
+            textos.push(
+                "Este arquivo é de uma versão anterior: ambientes, móveis e peças receberam a \
+                 numeração fixa que vai nas etiquetas. Salve o projeto para guardá-la."
+                    .to_owned(),
+            );
         }
         (aberto, textos)
     }
@@ -1552,6 +1552,7 @@ mod testes {
         projeto
             .transacao("moveis", |tx| {
                 let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
                     nome: "Cozinha".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -1560,6 +1561,7 @@ mod testes {
                 });
                 for nome in ["Balcão", "Aéreo"] {
                     tx.inserir(modelo::Movel {
+                        proximo_numero_peca: 1,
                         ambiente,
                         nome: nome.into(),
                         posicao: modelo::Transformacao::identidade(),
@@ -1609,7 +1611,7 @@ mod testes {
         );
         assert!(r.alterado(), "numerar muda o projeto: pede para salvar");
         assert!(
-            textos.iter().any(|t| t.contains("2 móvel(is)")),
+            textos.iter().any(|t| t.contains("numeração fixa")),
             "{textos:?}"
         );
         assert_eq!(r.sessao.projeto().meta().proximo_numero_movel, 3);
@@ -2105,6 +2107,7 @@ mod sondas {
             .transacao("Importar", |tx| {
                 let recurso = tx.inserir(rec.clone());
                 let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
@@ -2348,6 +2351,7 @@ mod sondas {
             .transacao("Importar", |tx| {
                 let recurso = tx.inserir(rec.clone());
                 let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,

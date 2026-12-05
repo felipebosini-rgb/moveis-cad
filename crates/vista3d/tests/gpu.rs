@@ -837,6 +837,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 textura: None,
             });
             let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
@@ -844,6 +845,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {
+                proximo_numero_peca: 1,
                 ambiente,
                 nome: "Móvel".into(),
                 posicao: Transformacao::identidade(),
@@ -859,6 +861,7 @@ fn projeto_de_teste() -> modelo::Projeto {
             };
             for (c, l, posicao) in [(800, 500, Transformacao::identidade()), (800, 600, de_pe)] {
                 tx.inserir(Chapa {
+                    numero: 0,
                     movel,
                     nome: None,
                     origem: Origem::Manual,

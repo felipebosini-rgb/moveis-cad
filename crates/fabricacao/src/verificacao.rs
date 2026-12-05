@@ -14,7 +14,7 @@
 //! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
 //! | FB010 | Móvel gerado por versão do motor diferente da deste programa (anterior: recalcular; mais nova: atualizar o programa) | Erro |
 //! | FB011 | Medida escrita na lista (corte, final, espessura) com mais precisão que as casas do perfil | Aviso |
-//! | FB012 | Móvel sem número fixo (o número da peça não é confiável) | Erro |
+//! | FB012 | Ambiente sem código fixo, móvel sem número fixo ou chapa sem número fixo (o número da peça não é confiável) | Erro |
 //! | FB013 | Usinagem que o DXF não leva e que não é de bancada (rasgo ou rebaixo de borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada, geometria degenerada) | Aviso |
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
@@ -33,8 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chapas::VERSAO_MOTOR;
 use modelo::{
-    Borda, Chapa, Face, Id, ItemFerragem, Material, Medida, Movel, OrigemUsinagem, Projeto,
-    RefObjeto, TipoMaterial, Usinagem, Veio,
+    Ambiente, Borda, Chapa, Face, Id, ItemFerragem, Material, Medida, Movel, OrigemUsinagem,
+    Projeto, RefObjeto, TipoMaterial, Usinagem, Veio,
 };
 
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
@@ -835,9 +835,22 @@ fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 }
 
 fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
-    let mut vistos: BTreeSet<Id<Movel>> = BTreeSet::new();
+    let mut ambientes: BTreeSet<Id<Ambiente>> = BTreeSet::new();
+    let mut moveis: BTreeSet<Id<Movel>> = BTreeSet::new();
+    // Móvel -> (nome, quantas chapas sem número).
+    let mut chapas: BTreeMap<Id<Movel>, (String, usize)> = BTreeMap::new();
     for p in pecas {
-        if p.numero_movel == 0 && vistos.insert(p.movel) {
+        if p.codigo_ambiente == 0 && ambientes.insert(p.ambiente) {
+            v.push(Verificacao::nova(
+                "FB012",
+                Nivel::Erro,
+                format!(
+                    "O ambiente \"{}\" ainda não tem código fixo e o número das peças ({}) não vale. Abra o projeto de novo no programa para numerar, ou salve-o.",
+                    p.nome_ambiente, p.numero
+                ),
+            ));
+        }
+        if p.numero_movel == 0 && moveis.insert(p.movel) {
             let mut achado = Verificacao::nova(
                 "FB012",
                 Nivel::Erro,
@@ -849,6 +862,23 @@ fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             achado.movel = Some(p.movel);
             v.push(achado);
         }
+        if p.numero_na_peca == 0 {
+            chapas
+                .entry(p.movel)
+                .or_insert_with(|| (p.nome_movel.clone(), 0))
+                .1 += 1;
+        }
+    }
+    for (movel, (nome, quantas)) in chapas {
+        let mut achado = Verificacao::nova(
+            "FB012",
+            Nivel::Erro,
+            format!(
+                "O móvel \"{nome}\" tem {quantas} peça(s) sem número fixo e o número delas não vale. Numere o projeto antes de exportar."
+            ),
+        );
+        achado.movel = Some(movel);
+        v.push(achado);
     }
 }
 
@@ -1288,6 +1318,37 @@ mod testes {
             .unwrap();
         let r = rodar(&c, &perfil());
         assert_eq!(com_codigo(&r, "FB012").len(), 1);
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+    }
+
+    /// Projeto vindo de fora (arquivo antigo aberto sem numerar): a transação sempre numera, então
+    /// só o JSON traz ambiente sem código e chapa sem número.
+    #[test]
+    fn fb012_ambiente_sem_codigo_e_chapa_sem_numero() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        assert!(com_codigo(&rodar(&c, &perfil()), "FB012").is_empty());
+        let sem = |tabela: &str, campo: &str, c: &Cena| -> Projeto {
+            let mut json = serde_json::to_value(&c.projeto).unwrap();
+            for objeto in json[tabela].as_object_mut().unwrap().values_mut() {
+                objeto.as_object_mut().unwrap().remove(campo);
+            }
+            serde_json::from_value(json).expect("projeto antigo abre")
+        };
+
+        let mut velho = cena();
+        velho.projeto = sem("ambientes", "codigo", &c);
+        let r = rodar(&velho, &perfil());
+        let achados = com_codigo(&r, "FB012");
+        assert_eq!(achados.len(), 1, "{achados:?}");
+        assert!(achados[0].mensagem.contains("ambiente"), "{achados:?}");
+        assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
+
+        velho.projeto = sem("chapas", "numero", &c);
+        let r = rodar(&velho, &perfil());
+        let achados = com_codigo(&r, "FB012");
+        assert_eq!(achados.len(), 1, "{achados:?}");
+        assert!(achados[0].mensagem.contains("sem número"), "{achados:?}");
         assert_eq!(saidas_bloqueadas(&r), Saidas::TODAS);
     }
 

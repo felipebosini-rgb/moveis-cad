@@ -906,6 +906,13 @@ impl Sessao {
         }
     }
 
+    /// Largura de referência para inserção. Uma medida inclinada não representa a largura do vão.
+    pub fn largura_da_fita(&self) -> Option<f64> {
+        let medicao = self.guias.last()?;
+        ((medicao.fim[2] - medicao.inicio[2]).abs() <= 0.05 && medicao.distancia > 0.0)
+            .then_some(medicao.distancia)
+    }
+
     pub fn limpar_guias(&mut self) {
         self.guias.clear();
     }

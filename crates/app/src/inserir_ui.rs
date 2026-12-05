@@ -361,7 +361,16 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_abrir_tela(move || {
-            mudar(&ctx, |e| e.insercao.abrir(e.catalogo.catalogo()));
+            ctx.com_estado_e_janela(|app, e| {
+                e.insercao.abrir(e.catalogo.catalogo());
+                let referencia = e.projeto.sessao.largura_da_fita().map_or_else(
+                    String::new,
+                    |mm| format!("{mm:.1}").replace('.', ","),
+                );
+                app.global::<InserirUi>().set_referencia(referencia.into());
+                espelhar(app, &e.insercao);
+                crate::redesenhar(app, e);
+            });
         });
     }
     {

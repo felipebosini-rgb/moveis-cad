@@ -2,6 +2,7 @@
 // empresa. A escolha e a conferência moram em `inserir_ui.rs` e no pacote `editor`.
 
 import { Paleta, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
 
 export struct CampoInserirUi {
     rotulo: string,
@@ -16,6 +17,7 @@ export global InserirUi {
     in property <[CampoInserirUi]> campos;
     in property <string> erro;
     in property <bool> sem-chapas: false;
+    in property <string> referencia;
 
     callback abrir-tela();
     callback escolher-partida(int);
@@ -97,6 +99,41 @@ component LinhaDeCampo inherits HorizontalLayout {
     }
 }
 
+component EntradaDimensao inherits Rectangle {
+    in property <string> rotulo;
+    in property <int> indice;
+    public function preencher(valor: string) {
+        medida.text = valor;
+        InserirUi.dimensao-editada(root.indice, valor);
+    }
+    horizontal-stretch: 1;
+    height: 34px;
+    border-width: 1px;
+    border-radius: 6px;
+    border-color: medida.has-focus ? Paleta.petroleo : Paleta.borda;
+    background: Paleta.campo;
+    Text {
+        x: 8px;
+        text: root.rotulo;
+        visible: medida.text == "";
+        vertical-alignment: center;
+        color: Paleta.rotulo;
+        font-family: Paleta.sans;
+        font-size: 13px;
+    }
+    medida := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        single-line: true;
+        font-family: Paleta.mono;
+        font-size: 14px;
+        color: Paleta.texto;
+        vertical-alignment: center;
+        edited => { InserirUi.dimensao-editada(root.indice, self.text); }
+    }
+}
+
 export component TelaInserir inherits Dialogo {
     largura: 660px;
     altura: 895px;
@@ -168,44 +205,28 @@ export component TelaInserir inherits Dialogo {
             RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
             HorizontalLayout {
                 spacing: 8px;
-                for rotulo[i] in ["Largura", "Altura", "Profundidade"]: Rectangle {
-                    horizontal-stretch: 1;
-                    height: 34px;
-                    border-width: 1px;
-                    border-radius: 6px;
-                    border-color: medida.has-focus ? Paleta.petroleo : Paleta.borda;
-                    background: Paleta.campo;
-                    Text {
-                        x: 8px;
-                        text: rotulo;
-                        visible: medida.text == "";
-                        vertical-alignment: center;
-                        color: Paleta.rotulo;
-                        font-family: Paleta.sans;
-                        font-size: 13px;
-                    }
-                    medida := TextInput {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        single-line: true;
-                        font-family: Paleta.mono;
-                        font-size: 14px;
-                        color: Paleta.texto;
-                        vertical-alignment: center;
-                        edited => { InserirUi.dimensao-editada(i, self.text); }
-                    }
-                }
+                largura := EntradaDimensao { rotulo: "Largura"; indice: 0; }
+                EntradaDimensao { rotulo: "Altura"; indice: 1; }
+                EntradaDimensao { rotulo: "Profundidade"; indice: 2; }
+            }
+            if InserirUi.referencia != "": Botao {
+                texto: "Usar medida da fita como largura (" + InserirUi.referencia + " mm)";
+                altura: 32px;
+                clicado => { largura.preencher(InserirUi.referencia); }
             }
             RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
-            VerticalLayout {
-                spacing: 2px;
-                for campo[i] in InserirUi.campos: LinhaDeCampo {
-                    campo: campo;
-                    indice: i;
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 90px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    spacing: 2px;
+                    for campo[i] in InserirUi.campos: LinhaDeCampo {
+                        campo: campo;
+                        indice: i;
+                    }
                 }
             }
-            Rectangle { vertical-stretch: 1; }
             if InserirUi.erro != "": Text {
                 text: InserirUi.erro;
                 font-family: Paleta.sans;

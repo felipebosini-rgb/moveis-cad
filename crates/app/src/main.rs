@@ -18,6 +18,7 @@ mod importacao_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
+mod planta_ui;
 mod projeto_aberto;
 
 use std::cell::{Cell, RefCell};
@@ -28,13 +29,14 @@ use std::time::{Duration, Instant};
 use crate::importacao_ui::{Pedido, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use editor::bandejas::{self, TipoSelecao};
-use editor::exemplo::projeto_de_exemplo;
+use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
     AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use vista3d::desenho2d::Renderizador2D;
 use vista3d::realista::ModoCompatibilidade;
 use vista3d::{
     FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
@@ -103,6 +105,8 @@ struct Estado {
     imagem: imagem_ui::EstadoDaImagem,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
     niveis: niveis_ui::EstadoDosNiveis,
+    /// A aba Planta (o renderizador 2D, o conversor do quadro e o relógio do duplo clique).
+    planta: planta_ui::EstadoDaPlanta,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -982,7 +986,8 @@ fn main() {
     // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
     // não deixa arquivos para trás.
     let cfg_arquivo = arquivo::Configuracao::padrao();
-    let (mut projeto, aviso_inicial) = ProjetoAberto::novo(projeto_de_exemplo(), &cfg_arquivo);
+    let (mut projeto, aviso_inicial) =
+        ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
 
     let app = Janela::new().expect("Não foi possível criar a janela");
@@ -1019,6 +1024,7 @@ fn main() {
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
+        planta: planta_ui::EstadoDaPlanta::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1044,6 +1050,8 @@ fn main() {
                         e.render = Some(Renderizador::novo(device, queue));
                         e.niveis.renderizador_novo();
                         e.render_previa = Some(Renderizador::novo(device, queue));
+                        e.planta.render = Some(Renderizador2D::novo(device, queue));
+                        e.planta.suja = true;
                         e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
                         e.versao_da_previa = 0;
@@ -1056,11 +1064,13 @@ fn main() {
                     let mut e = estado.borrow_mut();
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
+                    desenhar_planta(&app, &mut e);
                 }
                 slint::RenderingState::RenderingTeardown => {
                     let mut e = estado.borrow_mut();
                     e.render = None;
                     e.render_previa = None;
+                    e.planta.render = None;
                     e.imagem.gpu = None;
                 }
                 _ => {}
@@ -1122,6 +1132,60 @@ fn main() {
         let passos = (f64::from(delta) / PIXELS_POR_PASSO).clamp(-5.0, 5.0);
         e.projeto.sessao.roda(passos, (f64::from(x), f64::from(y)));
         redesenhar(&app, e);
+    });
+    // ---- aba Planta: o ponteiro e a roda passam pela sessão (`Sessao::planta_com`)
+    app.set_planta_opcoes(ModelRc::new(VecModel::from(
+        editor::planta::OpcaoDeVista::TODAS
+            .iter()
+            .map(|o| SharedString::from(o.rotulo()))
+            .collect::<Vec<_>>(),
+    )));
+    ligar!(on_planta_ponteiro, |app,
+                                e,
+                                botao,
+                                tipo,
+                                x,
+                                y,
+                                shift,
+                                ctrl,
+                                alt| {
+        if e.importacao.is_some() {
+            return;
+        }
+        let mods = Modificadores { shift, ctrl, alt };
+        let desenhar = e.planta.ponteiro(
+            &mut e.projeto.sessao,
+            botao,
+            tipo,
+            f64::from(x),
+            f64::from(y),
+            mods,
+            Instant::now(),
+        );
+        if desenhar {
+            app.window().request_redraw();
+        }
+    });
+    ligar!(on_planta_roda, |app, e, delta, x, y| {
+        if e.importacao.is_some() {
+            return;
+        }
+        if e.planta.roda(
+            &mut e.projeto.sessao,
+            f64::from(delta),
+            f64::from(x),
+            f64::from(y),
+        ) {
+            app.window().request_redraw();
+        }
+    });
+    ligar!(on_planta_escolher_vista, |app, e, i| {
+        e.planta.escolher_vista(&mut e.projeto.sessao, i);
+        app.window().request_redraw();
+    });
+    ligar!(on_planta_enquadrar, |app, e| {
+        e.planta.enquadrar_tudo(&mut e.projeto.sessao);
+        app.window().request_redraw();
     });
     {
         let ctx = ctx.clone();
@@ -1338,6 +1402,28 @@ fn main() {
     {
         app.window().set_size(slint::PhysicalSize::new(l, a));
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_ABA=planta|dividida|3d` abre a área de vistas
+    // na aba pedida e `AXIORDOS_TESTE_PLANTA_VISTA=<índice do seletor>` escolhe a vista da
+    // planta (para capturar a tela sob Xvfb, sem clicar).
+    if cfg!(debug_assertions) {
+        let mut e = estado.borrow_mut();
+        match std::env::var("AXIORDOS_TESTE_ABA").as_deref() {
+            Ok("planta") => e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta),
+            Ok("dividida") => {
+                e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta);
+                e.projeto.sessao.abas_mut().dividir();
+            }
+            _ => {}
+        }
+        if let Some(i) = std::env::var("AXIORDOS_TESTE_PLANTA_VISTA")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            let Estado { planta, .. } = &mut *e;
+            planta.pedir_vista_inicial(i);
+        }
+        sincronizar(&app, &mut e);
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
@@ -1451,6 +1537,37 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+}
+
+/// Desenha a aba Planta se ela está visível e algo mudou (mouse, roda, seletor, tamanho da área,
+/// modelo). O tamanho vem da própria área (pixels físicos); a textura 2D é a que o Slint mostra.
+fn desenhar_planta(app: &Janela, e: &mut Estado) {
+    let tamanho = (
+        app.get_planta_largura().max(0) as u32,
+        app.get_planta_altura().max(0) as u32,
+    );
+    if tamanho.0 == 0 || tamanho.1 == 0 || e.planta.render.is_none() {
+        return;
+    }
+    let trocas = e.trocas_de_projeto;
+    let versao = e.projeto.sessao.versao_do_projeto();
+    if !e.planta.precisa_de_quadro(versao, tamanho) {
+        return;
+    }
+    let escala = f64::from(app.window().scale_factor());
+    let Some((textura, rotulos)) =
+        e.planta
+            .desenhar(&mut e.projeto.sessao, trocas, tamanho, escala)
+    else {
+        return;
+    };
+    if let Ok(imagem) = slint::Image::try_from(textura) {
+        app.set_planta_textura(imagem);
+    }
+    app.set_planta_vista(rotulos.opcao);
+    app.set_planta_escala(rotulos.escala.into());
+    app.set_planta_cursor(rotulos.cursor.into());
+    app.set_planta_aviso(rotulos.aviso.into());
 }
 
 #[cfg(test)]

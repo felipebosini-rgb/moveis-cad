@@ -16,12 +16,10 @@ impl Aba {
         }
     }
 
-    /// Texto da aba que ainda não tem conteúdo.
+    /// Texto da aba que ainda não tem conteúdo. Desde a etapa 5D-1 nenhuma aba está vazia: a Planta
+    /// mostra a vista gerada e o desenho livre.
     pub fn texto_vazio(self) -> Option<&'static str> {
-        match self {
-            Aba::Planta => Some("Planta 2D em breve"),
-            Aba::Vista3d => None,
-        }
+        None
     }
 }
 
@@ -135,8 +133,8 @@ mod testes {
     }
 
     #[test]
-    fn planta_esta_vazia_com_texto() {
-        assert_eq!(Aba::Planta.texto_vazio(), Some("Planta 2D em breve"));
+    fn nenhuma_aba_esta_vazia_e_os_titulos_batem() {
+        assert_eq!(Aba::Planta.texto_vazio(), None);
         assert_eq!(Aba::Vista3d.texto_vazio(), None);
         assert_eq!(Aba::Planta.titulo(), "Planta");
         assert_eq!(Aba::Vista3d.titulo(), "3D");

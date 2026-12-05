@@ -6,6 +6,7 @@ import { AboutSlint, CheckBox } from "std-widgets.slint";
 import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
+    SeletorDeVista,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
@@ -96,7 +97,14 @@ export component Janela inherits Window {
     in property <length> caixa-y;
     in property <length> caixa-largura;
     in property <length> caixa-altura;
-    in property <string> texto-planta: "Planta 2D em breve";
+    // Aba Planta (CAD 2D): a textura desenhada pelo renderizador 2D, o seletor de vista e os
+    // rótulos da barra de baixo.
+    in property <image> planta-textura;
+    in property <[string]> planta-opcoes;
+    in property <int> planta-vista;
+    in property <string> planta-escala;
+    in property <string> planta-cursor;
+    in property <string> planta-aviso;
     in property <string> nome-projeto;
     // arquivo do projeto: cabeçalho, título da janela e menu
     in property <string> estado-arquivo;
@@ -131,12 +139,21 @@ export component Janela inherits Window {
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
+    // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
+    out property <int> planta-largura: planta-quadro.width / 1phx;
+    out property <int> planta-altura: planta-quadro.height / 1phx;
     property <bool> em-maquete: root.modo-vista >= 4 && root.modo-vista <= 6;
     property <bool> em-realista: root.modo-vista == 7;
 
     // ---- chamadas para o Rust
     callback ponteiro(int, int, float, float, bool, bool, bool);
     callback roda(float, float, float);
+    // Planta 2D: ponteiro (botão, tipo, x, y, shift, ctrl, alt; tipo 0 apertou, 1 soltou, 2 moveu),
+    // roda (rolagem, x, y), escolha no seletor de vista e "Enquadrar tudo".
+    callback planta-ponteiro(int, int, float, float, bool, bool, bool);
+    callback planta-roda(float, float, float);
+    callback planta-escolher-vista(int);
+    callback planta-enquadrar();
     callback tecla(string, bool, bool);
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
@@ -942,15 +959,116 @@ export component Janela inherits Window {
                     y: 0px;
                     width: area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px;
                     height: parent.height;
-                    background: Paleta.campo;
-                    Text {
-                        text: root.texto-planta;
-                        font-family: Paleta.titulo;
-                        font-weight: 600;
-                        font-size: 22px;
-                        color: Paleta.petroleo;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    clip: true;
+                    // O papel do desenho: o mesmo `#fffdf8` do fundo que o renderizador 2D pinta.
+                    background: Paleta.papel;
+
+                    // O quadro do desenho: a área menos a barra de baixo (a textura 2D é desenhada
+                    // exatamente nesse tamanho, em pixels físicos).
+                    planta-quadro := Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - 28px;
+                        clip: true;
+
+                        Image {
+                            source: root.planta-textura;
+                            image-fit: fill;
+                            width: parent.width;
+                            height: parent.height;
+                        }
+
+                        // Ponteiro e roda da planta. O clique de desenho e a linha de comando na
+                        // tela vêm na etapa seguinte; os eventos já passam pela sessão.
+                        planta-toque := TouchArea {
+                            mouse-cursor: MouseCursor.crosshair;
+                            pointer-event(ev) => {
+                                root.planta-ponteiro(
+                                    ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),
+                                    ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : (ev.kind == PointerEventKind.move ? 2 : 3)),
+                                    planta-toque.mouse-x / 1phx,
+                                    planta-toque.mouse-y / 1phx,
+                                    ev.modifiers.shift,
+                                    ev.modifiers.control,
+                                    ev.modifiers.alt);
+                            }
+                            scroll-event(ev) => {
+                                root.planta-roda(ev.delta-y / 1px, planta-toque.mouse-x / 1phx, planta-toque.mouse-y / 1phx);
+                                accept
+                            }
+                        }
+                    }
+
+                    // Seletor de vista (planta, elevações, corte, detalhe) e "Enquadrar tudo".
+                    HorizontalLayout {
+                        x: 12px;
+                        y: 12px;
+                        height: 36px;
+                        width: parent.width - 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        SeletorDeVista {
+                            opcoes: root.planta-opcoes;
+                            atual: root.planta-vista;
+                            escolhida(i) => { root.planta-escolher-vista(i); }
+                        }
+                        Botao {
+                            altura: 36px;
+                            texto: "Enquadrar tudo";
+                            clicado => { root.planta-enquadrar(); }
+                        }
+                    }
+
+                    // O que a vista gerada avisou ou o motivo de a opção não valer.
+                    if root.planta-aviso != "": Rectangle {
+                        x: 12px;
+                        y: 56px;
+                        width: min(parent.width - 24px, aviso-planta.preferred-width + 20px);
+                        height: 26px;
+                        border-radius: 13px;
+                        background: Paleta.ambar-fundo;
+                        aviso-planta := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: root.planta-aviso;
+                            font-size: 12px;
+                            color: Paleta.ambar-texto;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // A barra de baixo: coordenadas do cursor e escala.
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: 28px;
+                        background: Paleta.papel;
+                        Rectangle {
+                            height: 1px;
+                            background: Paleta.borda;
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 12px;
+                            Text {
+                                text: root.planta-cursor;
+                                font-family: Paleta.mono;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.planta-escala;
+                                font-family: Paleta.mono;
+                                font-size: 12px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                 }
 

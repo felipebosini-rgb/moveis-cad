@@ -1047,6 +1047,13 @@ impl Sessao {
         std::mem::take(&mut self.registros_aplicados)
     }
 
+    /// O contador de mudanças do projeto: sobe a cada transação, desfazer e refazer aplicados. A
+    /// tela da planta o compara com o do quadro anterior para saber se o modelo mudou (sem montar
+    /// a cena 3D, que [`Sessao::versao_da_cena`] monta).
+    pub fn versao_do_projeto(&self) -> u64 {
+        self.versao_do_projeto
+    }
+
     /// Há registros na fila ainda não tomados.
     pub fn tem_registros_pendentes(&self) -> bool {
         !self.registros_aplicados.is_empty()

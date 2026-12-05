@@ -21,14 +21,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TipoCota, Vetor3D};
+use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D, TipoCota, Vetor3D};
 
 use crate::documento::{CotaExt, Ganchos};
 use crate::edicao::alcas::cota_com_alcas;
 use crate::edicao::entidades::{PontoMovido, pontos_da_entidade};
 use crate::edicao::geometria::tolerancia_de_coincidencia;
 use crate::edicao::ligacao::{
-    AlvoDaLigacao, alvo_da_ligacao, cotas_ligadas_a_todas, lista_tem_ligacao, ponto_da_ligacao,
+    AlvoDaLigacao, alvo_da_ligacao, cotas_ligadas_a_todas, em_cima, ligacao_do_ponto,
+    lista_tem_ligacao, ponto_da_ligacao,
 };
 use crate::edicao::redesenho::{Salvaguarda, redesenhar_cotas_marcadas};
 use crate::edicao::{Recusa, ResultadoEdicao, acompanhar};
@@ -306,10 +307,13 @@ pub(crate) fn efetivar(
     // As cotas ligadas que seguem.
     let mut seguidas_ids: Vec<Id<Entidade2D>> = Vec::new();
     let mut presas = 0usize;
+    let (mut religadas, mut soltas) = (0usize, 0usize);
     if seguir && !plano.pares.is_empty() {
         match seguir_cotas(documento, &indice, &plano) {
             Ok(s) => {
                 presas = s.presas;
+                religadas = s.religadas;
+                soltas = s.soltas;
                 for (id, nova) in s.novas {
                     let Some(mut e) = indice.entidade(documento, id).cloned() else {
                         continue;
@@ -432,6 +436,17 @@ pub(crate) fn efetivar(
         1 => r.avisar("1 cota ligada foi refeita."),
         n => r.avisar(format!("{n} cotas ligadas foram refeitas.")),
     }
+    if soltas > 0 {
+        r.avisar(format!(
+            "{soltas} ligação(ões) de cota, janela ou chamada perderam o objeto de origem e \
+             foram soltas; o desenho fica como está."
+        ));
+    }
+    if religadas > 0 {
+        r.avisar(format!(
+            "{religadas} ponta(s) de cota foram ligadas ao objeto novo que tem o mesmo ponto."
+        ));
+    }
     for a in plano.avisos {
         r.avisar(a);
     }
@@ -501,6 +516,41 @@ fn aplicar_plano(documento: &mut Documento2D, indice: &IndiceEntidades, plano: &
 pub(crate) struct Seguidas {
     pub novas: Vec<(Id<Entidade2D>, Cota)>,
     pub presas: usize,
+    /// Pontas de cota que seguem uma entidade dividida e foram **religadas** à parte que ainda
+    /// tem o ponto delas.
+    pub religadas: usize,
+    /// Pontas de cota que seguiam uma entidade dividida, cujo ponto não existe mais em nenhuma
+    /// parte: **soltas**.
+    pub soltas: usize,
+}
+
+/// Quando uma entidade se divide ou sai, a ponta de cota que a media (`ponto`, o lugar dela
+/// **antes**) é religada à parte que ainda tem esse ponto como início, fim, centro..., do mesmo
+/// tipo de ponto. `None` se nenhuma parte o tem (o ponto foi cortado fora): a ponta se solta.
+///
+/// **A regra** (revisão do PR 38, I4 e I5): a ligação segue a **ponta que a cota mede**, não o
+/// `Id`. Dividir uma linha no meio não faz a cota que media a ponta de lá passar a medir até o
+/// ponto de corte.
+pub(crate) fn religar(
+    original: &LigacaoCota,
+    ponto: Ponto2D,
+    partes: &[&Entidade2D],
+) -> Option<LigacaoCota> {
+    let ponta = |o: i32| o == 13 || o == 1;
+    for parte in partes {
+        for (i, q) in pontos_da_entidade(&parte.forma).into_iter().enumerate() {
+            if !em_cima(ponto, q) {
+                continue;
+            }
+            let Some(nova) = ligacao_do_ponto(parte, i) else {
+                continue;
+            };
+            if nova.osnap == original.osnap || (ponta(nova.osnap) && ponta(original.osnap)) {
+                return Some(nova);
+            }
+        }
+    }
+    None
 }
 
 /// Os pontos que andaram, com busca por coincidência em tempo `log n` (o "primeiro da lista" que a
@@ -573,6 +623,8 @@ fn seguir_cotas(
     let mut saida = Seguidas {
         novas: Vec::new(),
         presas: 0,
+        religadas: 0,
+        soltas: 0,
     };
     let mut listas: Vec<ListaRef> = por_lista.keys().copied().collect();
     listas.sort_by_key(|l| match l {
@@ -590,6 +642,8 @@ fn seguir_cotas(
         }
         let associativa = documento.tem_associacao || lista_tem_ligacao(lista);
         let alvos: HashSet<Id<Entidade2D>> = antes_da_lista.iter().map(|e| e.id).collect();
+        let antes_de: HashMap<Id<Entidade2D>, &Entidade2D> =
+            antes_da_lista.iter().map(|e| (e.id, *e)).collect();
         let mut depois_de: HashMap<Id<Entidade2D>, &Entidade2D> = HashMap::new();
         let mut movidos: Vec<PontoMovido> = Vec::new();
         for antes in antes_da_lista {
@@ -597,6 +651,11 @@ fn seguir_cotas(
                 continue;
             };
             depois_de.insert(antes.id, depois);
+            // Entidade dividida em partes: nenhum ponto "anda" (o ponto cortado fora não tem
+            // para onde ir), então a regra por posição não a segue.
+            if plano.substituir.get(&antes.id).is_some_and(|v| v.len() > 1) {
+                continue;
+            }
             let (pa, pd) = (
                 pontos_da_entidade(&antes.forma),
                 pontos_da_entidade(&depois.forma),
@@ -631,7 +690,9 @@ fn seguir_cotas(
             {
                 continue;
             }
-            let nova_origem = |ponta: usize, q: Vetor3D| -> Vetor3D {
+            let mut ligacoes = cota.ligacoes;
+            let mut ligacoes_mudaram = false;
+            let mut nova_origem = |ponta: usize, q: Vetor3D| -> Vetor3D {
                 if !associativa {
                     return busca.origem_movida(q);
                 }
@@ -639,6 +700,26 @@ fn seguir_cotas(
                 else {
                     return q;
                 };
+                // A entidade se dividiu: a ponta fica onde estava e a ligação passa para a parte
+                // que ainda tem o ponto; se nenhuma tem, solta (nunca pula para o ponto de corte).
+                if let Some(partes) = plano.substituir.get(&x).filter(|v| v.len() > 1) {
+                    let ponto = antes_de
+                        .get(&x)
+                        .and_then(|a| ponto_da_ligacao(a, &cota.ligacoes[ponta]));
+                    let refs: Vec<&Entidade2D> = partes.iter().collect();
+                    match ponto.and_then(|pt| religar(&cota.ligacoes[ponta], pt, &refs)) {
+                        Some(nova) => {
+                            ligacoes[ponta] = nova;
+                            saida.religadas += 1;
+                        }
+                        None => {
+                            ligacoes[ponta] = LigacaoCota::default();
+                            saida.soltas += 1;
+                        }
+                    }
+                    ligacoes_mudaram = true;
+                    return q;
+                }
                 let Some(depois) = depois_de.get(&x) else {
                     return q;
                 };
@@ -660,7 +741,8 @@ fn seguir_cotas(
             nova.mudar_ponto(14, n14);
             nova.mudar_ponto(10, n10);
             nova.mudar_ponto(11, n11);
-            if nova.desatualizada {
+            nova.ligacoes = ligacoes;
+            if nova.desatualizada || ligacoes_mudaram {
                 saida.novas.push((id, nova));
             }
         }

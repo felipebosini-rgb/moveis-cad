@@ -1,6 +1,6 @@
-# Render Realista (PR 1 e PR 2 da fase A, "Realista rápido")
+# Render Realista (PR 1, PR 2 e PR 3 da fase A, "Realista rápido")
 
-Origem: o plano de render próprio do Axiordos Arq. O PR 1 entregou o modo de vista **Realista**, que desenha o projeto com luz física, sol com hora do dia, céu, sombras, oclusão de ambiente e curva de tom, tudo em wgpu 30, sem ray tracing e sem recursos opcionais do adaptador. O PR 2 (seção "PR 2", mais abaixo) acrescenta texturas com veio, luzes artificiais, vidro e espelho. Estado: implementado na branch `claude/project-thread-gaebxx`, para revisão.
+Origem: o plano de render próprio do Axiordos Arq. O PR 1 entregou o modo de vista **Realista**, que desenha o projeto com luz física, sol com hora do dia, céu, sombras, oclusão de ambiente e curva de tom, tudo em wgpu 30, sem ray tracing e sem recursos opcionais do adaptador. O PR 2 (seção "PR 2", mais abaixo) acrescenta texturas com veio, luzes artificiais, vidro e espelho. O PR 3 (seção "PR 3") exporta a imagem final em PNG até 4K e os passes para a IA. Estado: implementado na branch `claude/project-thread-gaebxx`, para revisão.
 
 ## O que faz
 
@@ -140,6 +140,132 @@ Referência do PR 1 (cozinha sem texturas): 239 ms na navegação e 611 ms na im
 - **Imagem de ids entre execuções.** A cor dos modos antigos sai igual byte a byte, mas a imagem de ids é uma permutação entre execuções (inclusive na `main`): `Id::novo` é UUID v4 e ordena os objetos. Não é regressão, mas impede comparar ids byte a byte entre execuções.
 - **Tamanhos físicos mínimos.** O modelo aceita 0,01 mm; o gerador prende `espacamento_mm` em [1, 200] e `grao_mm` em [0,5, 100]. Um azulejo de "0,01 mm" vale e repete ~30 000 vezes numa chapa; talvez subir o mínimo das peças para 0,5 mm na validação do modelo.
 
+## PR 3: exportação de imagem (PNG até 4K) e passes para a IA
+
+Código em `crates/vista3d/src/exportacao/` (`blocos`, `png`, `passes`, `json`, `medidas`, `memoria`, `imagem`), `realista/janela.rs`, `realista/render/passes.rs` e, no app, `crates/app/src/imagem_ui.rs`. O `vista3d` continua sem relógio, sem sistema e sem gravar arquivos: ele devolve bytes (`ImagemExportada`, `PassesIa::arquivos`) e o app grava.
+
+### API
+
+```text
+let pedido = PedidoExportacao::nova(largura, altura, &opcoes).com_passes();   // passes são opcionais
+let img = renderizador.exportar_imagem(&camera, &pedido, Some(&mut |feito, total| continuar))?;
+img.png_da_cor(&textos)?                         // o PNG da imagem final
+img.passes.unwrap().arquivos("nome", &textos)?   // nome-albedo.png, -profundidade.png, ... -medidas.json
+```
+
+`progresso(feito, total)` é chamado antes de cada bloco (e no fim com `total, total`); devolver `false` cancela (`ErroExportacao::Cancelada`). `ErroExportacao` também diz tamanho inválido, limite de textura baixo demais para a margem e falha de leitura da GPU.
+
+### Tamanhos
+
+Predefinidos: 1280 x 720, 1920 x 1080, 2560 x 1440 e 3840 x 2160 (`TAMANHOS_PREDEFINIDOS`). Personalizado: cada lado de 16 a **3840 px** (`LIMITE_MAIOR_LADO`; o limite vale para os dois lados), na proporção da vista (`ProporcaoDaImagem::DaVista`) ou numa escolhida (`Fixa`); `tamanho_pelo_maior_lado` converte "maior lado + proporção" em largura e altura. A câmera é a da vista: o ângulo de visão vertical fica e a largura segue a proporção da imagem (uma vista fora de 16:9 enquadra mais ou menos nas laterais do que a exportação 16:9; use "proporção da vista" para o mesmo quadro).
+
+### Imagem em blocos
+
+O Realista só desenha em alvos de até o limite de textura do dispositivo (2048 nos testes e no WebGL2, o do adaptador no app: 16384 no lavapipe). Acima disso, a imagem é feita em **blocos com margem** (`planejar_blocos`):
+
+- Cada bloco é desenhado por inteiro com uma matriz de **janela** (`JanelaImagem`: o canto do bloco e o tamanho da imagem inteira): o pixel do alvo é o pixel da imagem inteira (a matriz de projeção é multiplicada por uma escala e um deslocamento em NDC). O ruído do GTAO, o dither e o teto do raio do GTAO (`0,3 x altura_total`) usam coordenadas e altura da **imagem inteira**, não do bloco; a grade das luzes tem o mesmo alinhamento (margem múltipla de 32 px). Só o conteúdo (sem a margem) vai para a imagem.
+- **Margem** (`margem_necessaria`): `ceil(0,3 x H) + 1` (alcance do GTAO e normal pelos vizinhos) + 8 (os dois desfoques do GTAO, 4 + 4) + 9 com FXAA (8 de alcance + 1), arredondada para cima a múltiplo de 32; 0 sem GTAO e sem FXAA. Nas bordas da imagem a margem é cortada (a leitura prende na borda como na imagem inteira). A 4K com limite 2048 são 24 blocos de até 1984 x 1760 e margem de 672 px (a margem grande vem do teto do raio do GTAO, que acompanha a altura da imagem).
+- **Teste contra a imagem inteira** (`imagem_em_blocos_e_igual_a_imagem_inteira_*`, em navegação e em imagem final, 4 blocos): diferença média 0,0012 em 255, 3 a 5 pixels acima da tolerância e **0 nas emendas** (média 0,0012 a 0,0016). O controle sem margem (`margem_forcada = Some(0)`) dá 12,5 a 13,0 nas emendas e mais de 1500 pixels ruins: o teste reprova sem a margem. As sombras das cascatas são refeitas por bloco (ver pendências).
+
+### PNG
+
+Crate `image` (`png`, já no projeto), 8 bits sRGB para a imagem e os passes coloridos, cinza de 8 e de 16 bits para os outros; compressão rápida e filtro adaptativo. Texto: `Software = "Axiordos Arq (vista3d) <versão>"` e o que o chamador passar em `textos` (chunks `tEXt`, ou `iTXt` se tiver acento), mais o chunk `sRGB` nos coloridos. **Sem data e hora** (o `vista3d` não tem relógio). Os chunks são inseridos logo depois do `IHDR` (CRC-32 próprio, conferido em teste).
+
+### Os passes
+
+Todos no mesmo quadro, câmera e tamanho da imagem final, desenhados **depois** dela, num só desenho com 4 alvos `Rgba8Unorm` (`fs_passes`), sem antialiasing (nenhum valor é misturado: um id tem de ser exato) e com a mesma geometria, matriz e janela. O desenho dos passes e o da cor usam os mesmos vértices e a mesma matriz, e os testes conferem o alinhamento pixel a pixel (0 divergências em 120 000 pixels de uma cena de 3 caixas). Quando a imagem final tem antialiasing, a borda dela é mais suave que a dos passes: é o esperado.
+
+| Arquivo | Formato | Significado |
+|---|---|---|
+| `nome-albedo.png` | RGB 8 bits sRGB | cor base do material no pixel, sem luz nem sombra (vazio = branco 255,255,255) |
+| `nome-profundidade.png` | cinza **16 bits** | distância (mm) do ponto ao **plano da câmera**, ao longo da direção de visão; **1 mm por degrau**; 0 = vazio; satura em 65534 (65,5 m) |
+| `nome-normais.png` | RGB 8 bits | normal **geométrica** no espaço da câmera: x para a direita da imagem, y para cima, z para a câmera; cor = `(n + 1) / 2 x 255` (vazio = 128,128,255); sem mapa de normais |
+| `nome-ids.png` | RGB 8 bits | id do objeto = `R + 256 G + 65536 B` (os mesmos ids do passe de seleção; 0 = vazio) |
+| `nome-grupos.png` | cinza 8 bits | índice do **grupo** (móvel) x passo, como o protótipo (`ids/` do `cozinha-mascara`): passo 20 até 12 grupos e `255 / n` depois; 0 = vazio; os índices e nomes estão no JSON |
+| `nome-mascara.png` | cinza 8 bits | **255 = travado**, **128 (0x80) = livre**, **0 = vazio** (as cores do protótipo) |
+| `nome-contornos.png` | cinza 8 bits | 255 onde o objeto **ou o material** muda para um vizinho de 4 (linha de 2 px); o resto 0 |
+| `nome-medidas.json` | JSON UTF-8 | o contrato abaixo |
+
+**Regra de classificação travado/livre** (um único ponto de mudança: `RegrasDeClasse` em `exportacao/passes.rs`, e o `PapelIa` do objeto, que sobrepõe a regra): `ReferenciaObjeto::Chapa` (peça de móvel fabricado) é **travada** (a IA só muda a luz, a forma e a cor são nossas); decoração e eletrodoméstico/cuba/objeto importado são **livres** (a IA pode dar acabamento realista); o ambiente (paredes, piso) é **livre**; `RegrasDeClasse::forcadas` sobrepõe por id. Quem monta a cena pode dar `PapelIa { grupo, tipo }` ao objeto (a cozinha de exemplo e o `montar_com_imagens` fazem isso: grupo = nome do móvel).
+
+### JSON de medidas (contrato com o serviço de IA)
+
+`PassesIa::medidas` / `nome-medidas.json`. Chaves em ordem fixa, números sem zeros inúteis, **versão 1** (campo `versao`; mudar o significado de uma chave sobe a versão). Unidade mm; eixos do mundo: X e Y no piso e Z para cima.
+
+```text
+{ "formato": "axiordos-medidas", "versao": 1, "unidade": "mm", "eixos_do_mundo": "...",
+  "imagem": { "largura": 1920, "altura": 1080 },
+  "camera": { "projecao": "perspectiva" | "paralela", "posicao_mm": [x,y,z], "alvo_mm": [x,y,z], "cima": [x,y,z],
+              "campo_de_visao_vertical_graus": 52, "campo_de_visao_horizontal_graus": 81.856,
+              "plano_proximo_mm": 100, "plano_distante_mm": 50000 },
+  "passes": { "albedo": {...}, "profundidade": {...}, ... },     // a tabela acima, legível por máquina
+  "grupos": [ { "indice": 5, "nome": "Geladeira", "tipo": "movel" | "decoracao" | "ambiente",
+                "classe": "travado" | "livre", "cinza": 100,
+                "dimensoes_mm": { "largura": 750, "profundidade": 750, "altura": 1900,
+                                  "origem": "movel" | "caixa_do_mundo" },
+                "retangulo": { "x", "y", "largura", "altura" },     // em pixels da imagem
+                "pixels_visiveis": 258785, "objetos": [ids] } ],
+  "objetos": [ { "id", "nome", "tipo": "movel" | "chapa" | "decoracao" | "ambiente", "classe", "grupo", "grupo_indice",
+                 "caixa_mm": { "minimo": [..], "maximo": [..], "largura", "profundidade", "altura" },   // do mundo
+                 "peca_mm": { "comprimento", "largura", "espessura" },   // só nas chapas (medida real da peça)
+                 "retangulo": { "x", "y", "largura", "altura" },
+                 "pixels_visiveis", "pixels_sem_oclusao", "fracao_visivel": 0..1,
+                 "parcialmente_fora_do_quadro": true | false } ] }
+```
+
+Só entram objetos **visíveis** (algum pixel nos ids). As chapas ficam agrupadas pelo móvel (`grupo`, `grupo_indice`); `dimensoes_mm` do grupo de móvel vem do **quadro do próprio móvel** (largura x altura x profundidade do móvel inteiro, `origem: "movel"`; por construção não depende de o móvel estar girado no mundo, mas **não há teste com móvel girado**) e, para decoração e ambiente, da caixa no mundo (`caixa_do_mundo`). `fracao_visivel` = pixels visíveis / pixels que o objeto cobriria sem nada na frente (rasterização na CPU com corte de plano próximo e distante, amostra no centro do pixel), no máximo 1; `parcialmente_fora_do_quadro` avisa que a fração só vale para o que está no quadro. Teste (`o_json_da_cozinha_traz_as_medidas_da_cena_de_teste`): balcão 3000 x 870 x 606, aéreos 3000 x 700 x 395, geladeira 750 x 1900 x 750 e bancada 3020 x 40 x 620 batem com a cena de teste.
+
+### Comparação com o protótipo (`teste-render-ia/cozinha-*.png`)
+
+Mesma câmera (o protótipo tem 2560 x 1440 = 1280 x 720 com `deviceScaleFactor` 2; comparamos pixel a pixel a 1280 x 720 amostrando o dobro). Teste `passes_da_cozinha_conferem_com_as_imagens_do_prototipo` (ignora com aviso se as imagens não existem): **máscara igual em 99,85 % dos pixels, grupo igual em 99,77 %, diferença média do albedo 5,9 / 255** (as diferenças são as da geometria: a janela é uma abertura aqui e um painel lá, cilindros de 32 lados). Os scripts `conferir.py` e `analisar.py` do protótipo precisam de `cv2`, que **não está** instalado neste ambiente (`python3 -I -c "import cv2"` falha) e nada foi instalado: **não foram executados**; a conferência estrutural acima é a que vale.
+
+### Memória (4K em menos de 1 GB)
+
+`exportacao::memoria_da_exportacao` (função pura) estima GPU (alvos do Realista no **maior bloco**, alvos do `Renderizador` 12 B/px, alvos dos passes 20 B/px, buffer de leitura) e processo (cor 3 B/px; passes 17 B/px; PNG no pior caso; a leitura dos passes é em **faixas de 256 linhas**, não os quatro alvos inteiros). Medido no lavapipe (release; `bancada_realista --exportar`, o relatório está em `pr3-bench-lavapipe-exportacao.txt`):
+
+| Tamanho (limite de textura) | Passes | Blocos | GPU estimada / alocador do driver | Pico do processo (VmHWM)* |
+|---|---|---|---|---|
+| 1920 x 1080 (16384) | não | 1 | 358 / 351 MiB | 527 MiB |
+| 1920 x 1080 (16384) | sim | 1 | 397 / 390 MiB | 599 MiB |
+| 3840 x 2160 (16384) | não | 1 | 595 / 564 MiB | 799 MiB |
+| 3840 x 2160 (16384) | sim | 1 | 753 / 722 MiB | 1079 MiB |
+| 3840 x 2160 (2048, como o WebGL2) | não | 24 | 400 / 334 MiB | 662 MiB |
+| 3840 x 2160 (2048, como o WebGL2) | sim | 24 | 467 / 364 MiB | 826 MiB |
+
+\* No lavapipe a "GPU" é a própria RAM do processo, então o pico inclui a placa de vídeo emulada e os 94 MiB do programa parado. Numa GPU de verdade a conta separa: 4K com passes numa imagem só usa **cerca de 0,72 GiB de memória de vídeo** e **cerca de 0,3 GiB de RAM**, cada parte abaixo de 1 GB, **mas a soma passa um pouco de 1 GB (1,05 GiB estimado)**; sem os passes (0,6 + 0,05 GiB) e em blocos a soma cabe. Numa GPU integrada (memória compartilhada) o 4K com passes pede, portanto, ~1,1 GiB no total. O teste unitário `quatro_k_cabe_em_um_gigabyte_na_gpu_e_no_processo` exige as duas partes abaixo de 1 GiB e a soma abaixo de 1 GiB nos casos que cabem.
+
+### Tempo (lavapipe, CPU de 4 núcleos, release, cozinha, qualidade final)
+
+| Tamanho | Passes | Exportação fria | Com a cena pronta | Com os PNG |
+|---|---|---|---|---|
+| 1920 x 1080 | não | 2,7 s | 1,1 s | 1,1 s |
+| 1920 x 1080 | sim | 3,1 s | 1,3 s | 1,4 s |
+| 3840 x 2160 | não | 6,6 s | 4,6 s | 4,7 s |
+| 3840 x 2160 | sim | 7,9 s | 5,2 s | 5,4 s |
+| 3840 x 2160, em 24 blocos (limite 2048) | não / sim | 37 / 39 s | 34 / 36 s | |
+
+Os passes custam cerca de 20 % a mais (um desenho a mais, leitura e PNG). **Em blocos o custo é de 7 a 8 vezes o da imagem inteira**: a margem de 672 px multiplica por 10 os pixels desenhados e as sombras das cascatas são refeitas em cada bloco. No app (limite de textura da GPU, 8192 ou mais) o 4K é desenhado **inteiro**; os blocos só valem para GPUs de limite pequeno e para o navegador. Não medido: Intel UHD 620 / Iris Xe.
+
+### App
+
+Na barra do Realista, **Exportar imagem** abre o diálogo (tamanho HD, Full HD, QHD ou 4K; "usar a proporção da vista"; "salvar também os passes para a IA"; um resumo com o tamanho, os blocos e a memória estimada) e depois o "Salvar como" do sistema (`rfd::AsyncFileDialog`, sem travar o laço de eventos). A exportação roda **numa thread própria** com um `Renderizador` novo sobre o mesmo `Device` e `Queue` do Slint e uma `Arc<CenaVista>` imutável; a faixa de andamento no rodapé da área de abas mostra o bloco em curso, tem o botão "Parar" e, no fim, o resultado (com o caminho). O Slint continua desenhando (a captura `pr3-app-exportando-faixa.png` foi tirada com o 4K em andamento). Arquivos: `nome.png` e, com os passes, `nome-albedo.png`, `-profundidade.png`, `-normais.png`, `-ids.png`, `-grupos.png`, `-mascara.png`, `-contornos.png` e `-medidas.json`. Variáveis só de compilação de teste: `AXIORDOS_TESTE_IMAGEM=abrir|exportar`, `_TAMANHO`, `_PASSES`, `_SAIDA`. A qualidade da exportação é a imagem final com o resto das opções da vista (hora do sol, norte).
+
+### Testes (e se reprovam sem a função)
+
+Unitários: blocos e margens, tamanhos e limites, codificação de profundidade e de normal, PNG (chunks, CRC), classificação, grupos, contornos, JSON (escrita e leitura), medidas, janela, memória. De GPU (`tests/exportacao_gpu.rs`): ids = passe de seleção; passes alinhados à imagem de cor; profundidade e normais contra a interseção raio-plano analítica; determinismo byte a byte (duas renderizações, dois `Renderizador`, PNG); modos antigos iguais antes e depois de exportar em blocos; erros de tamanho; JSON da cozinha; blocos contra imagem inteira (navegação e final, com o controle sem margem); protótipo. Cada teste foi conferido **reprovando** com a função sabotada: degrau da profundidade, y da normal (na CPU e no shader), classificação da chapa, id da máscara deslocado, janela sem deslocamento, ids desalinhados, contador estático (determinismo), janela do último bloco vazando para o desenho comum e a margem zero. Uma observação: com as medidas dos grupos ignoradas, só o teste unitário de medidas reprova (na cozinha todos os móveis estão alinhados aos eixos, então a caixa do mundo dá a mesma medida; o teste unitário usa medidas de grupo diferentes da caixa do mundo).
+
+### O que não entrou e limitações (pendências)
+
+- **Os passes não têm antialiasing** (de propósito: ids exatos); a imagem final tem.
+- **As sombras são refeitas por bloco** (e a 4K em blocos o custo é 7 a 8 vezes o da imagem inteira); guardar os mapas entre blocos (as cascatas não mudam) e reduzir a margem do GTAO nos blocos são as otimizações óbvias, não feitas.
+- **Passes em cenas com espelho planar e vidro**: os passes mostram a geometria e o material do **primeiro** objeto na linha de visão (o vidro aparece como o vidro, sem o que está atrás; o espelho como uma superfície, sem o reflexo). É o que serve para ids e máscara; para a IA, o vidro como "livre" ou "travado" depende da regra acima.
+- **A profundidade satura em 65,5 m** e a escala de 1 mm é fixa; uma cena muito maior (uma rua) não cabe sem mudar a escala (subir a versão do JSON).
+- **O limite de 3840 px** vale para os dois lados; 8K ficou para uma decisão de produto (memória).
+- **A faixa de andamento fica sob as abas**, não no rodapé do programa (a barra de status de baixo é da fita métrica); a exportação não tem prévia nem ajuste de câmera próprio (usa a vista atual).
+- **Medidas de móvel girado**: as dimensões do móvel vêm do quadro dele (`montar_com_imagens`), mas só a cozinha (alinhada aos eixos) é testada de ponta a ponta.
+- **Não medido**: Intel UHD 620 / Iris Xe e as GPUs do alvo; o tempo e a memória aqui são do lavapipe (CPU).
+- **cv2 ausente**: `conferir.py` e `analisar.py` do protótipo não foram executados.
+
 ## Igualdade de bytes entre GPUs
 
 Garantida **no lavapipe** (mesma cena e opções, mesmos bytes, entre duas renderizações e entre dois `Renderizador`). **Entre GPUs diferentes não se exige igualdade de bytes**: o arredondamento de ponto flutuante, a filtragem e a precisão de `f16` mudam de um driver para outro. Os testes que comparam números usam tolerâncias.
@@ -153,8 +279,8 @@ Garantida **no lavapipe** (mesma cena e opções, mesmos bytes, entre duas rende
 - **Peter-panning residual.** O viés no receptor (alguns texels da primeira cascata) é invisível a 1080p em chapas de 15 mm, mas pode aparecer em vistas muito próximas das cascatas distantes.
 - **Texturas, luzes, vidro e espelho**: entraram no PR 2, com as limitações da seção "PR 2".
 - **Seleção/contorno no Realista**: usa o passe de ids antigo; não foi refeito para o look realista.
-- **Imagem final automática no app**: ainda não. O app mostra a qualidade de navegação; a imagem final só sai pela API e pela bancada.
-- **Limite de 2048 nos recursos do Realista**: os alvos de tela seguem o tamanho da vista (que no app pode ir até o limite de textura da GPU, 16384 nas placas comuns), mas o mapa de sombra e a equirretangular do céu ficam em até 2048 de lado. No navegador (WebGL2) e nos testes o limite do dispositivo é 2048 e uma vista maior que isso não cabe (vale para todos os modos). Para 4K (PR 3), usar as dimensões de textura do adaptador (como o Slint já pede) ou renderizar em blocos.
+- **Imagem final no app**: o PR 3 trouxe o botão "Exportar imagem" (a vista continua na qualidade de navegação; a imagem final é gerada só na exportação).
+- **Limite de 2048 nos recursos do Realista**: os alvos de tela seguem o tamanho da vista (que no app pode ir até o limite de textura da GPU, 16384 nas placas comuns), mas o mapa de sombra e a equirretangular do céu ficam em até 2048 de lado. No navegador (WebGL2) e nos testes o limite do dispositivo é 2048 e uma vista maior que isso não cabe no desenho comum; **a exportação do PR 3 resolve isso desenhando em blocos** (seção "PR 3").
 
 ## Para o PR 4 (navegador / WebGL2): formatos de ponto flutuante como alvo
 
@@ -164,7 +290,7 @@ Os alvos `Rgba16Float` (cor HDR e acúmulo) e `R16Float` (GTAO), e a mistura adi
 
 ## O que fica para os PRs seguintes
 
-- **PR 3**: PNG até 4K (limites de dispositivo ou blocos) e passes para IA (cor, albedo, máscara, ids, profundidade, normais), imagem final automática no app.
+- **PR 3**: entregue (seção "PR 3"); as pendências dele estão em "PR 3 > O que não entrou e limitações".
 - **PR 4**: simplificação de malhas pesadas e modo de compatibilidade (sem GTAO e com sombra mais simples, para GPUs fracas e navegador), incluindo os alvos de ponto flutuante do WebGL2 (seção acima) e o reflexo planar e as luzes nesse modo, e o gerador de texturas no backend GL (a vista de uma camada do passe de mip; ver a seção acima).
 - **Pendências do PR 2** (listadas na seção "PR 2", em "O que não entrou e limitações").
 

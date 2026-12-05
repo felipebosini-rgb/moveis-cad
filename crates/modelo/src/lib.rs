@@ -94,7 +94,10 @@ pub use geometria::{
 };
 pub use historico::{Historico, LIMITE_PADRAO};
 pub use id::Id;
-pub use malha::{DicasChapa, Eixo, ObjetoMalha, Recurso};
+pub use malha::{
+    DicasChapa, Eixo, ImpressaoDaParte, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
+    MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Recurso,
+};
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};

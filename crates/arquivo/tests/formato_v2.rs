@@ -9,6 +9,11 @@
 //! "consertar" este teste: `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v2 --
 //! --ignored`. O `.axarq` nunca é sobrescrito: se já existe, o teste de gravar recusa (para
 //! uma versão nova, grave `exemplo-v3.axarq`).
+//!
+//! Exceção já feita: campos **acrescentados** à versão 2 com valor padrão ao ler (hoje os
+//! limites de espessura de chapa em `padrao.limites`) não estão nos arquivos de exemplo, que
+//! seguem como foram gravados; o teste de "gravar hoje" tira esses campos antes de comparar, e o
+//! teste de abrir prova que o arquivo antigo, sem eles, abre igual ao esperado.
 
 mod comum;
 
@@ -18,6 +23,32 @@ use std::path::Path;
 
 use arquivo::*;
 use comum::*;
+
+/// Campos acrescentados à versão 2 depois dos arquivos de exemplo, sempre com valor padrão ao
+/// ler (por isso o exemplo antigo continua abrindo, igual ao esperado). Hoje: os limites de
+/// espessura de chapa na importação, em `padrao.limites`. O que se grava hoje os traz; o arquivo
+/// antigo não. Não é mudança de formato (a versão continua 2).
+const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 2] = ["espessura_minima_chapa", "espessura_maxima_chapa"];
+
+/// Tira de um JSON os [`CAMPOS_ACRESCENTADOS_DEPOIS`], em qualquer profundidade, e devolve
+/// quantos tirou (para conferir que estavam lá).
+fn sem_campos_acrescentados(valor: &mut serde_json::Value) -> usize {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            let mut tirados = 0;
+            for campo in CAMPOS_ACRESCENTADOS_DEPOIS {
+                tirados += usize::from(mapa.remove(campo).is_some());
+            }
+            tirados
+                + mapa
+                    .values_mut()
+                    .map(sem_campos_acrescentados)
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_campos_acrescentados).sum(),
+        _ => 0,
+    }
+}
 
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[
@@ -83,21 +114,33 @@ fn exemplo_v2_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, 2);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que
-    // o git pode fazer ao baixar no Windows).
+    // Gravar hoje dá o mesmo conteúdo do exemplo (no JSON, fora a troca de fim de linha que
+    // o git pode fazer ao baixar no Windows e fora os campos acrescentados depois, que o
+    // arquivo antigo não tem: conferimos que o que se grava hoje os traz, tiramos e comparamos).
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
+    let mut tirados = 0;
+    let sem_acrescimos = |v: Vec<Entrada>, tirados: &mut usize| -> Vec<Entrada> {
         v.into_iter()
             .map(|mut e| {
                 if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
+                    let mut valor: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
+                    *tirados += sem_campos_acrescentados(&mut valor);
+                    e.bytes = serde_json::to_vec(&valor).unwrap();
                 }
                 e
             })
             .collect()
     };
-    assert_eq!(gravado, sem_cr(entradas));
+    let gravado = sem_acrescimos(gravado, &mut tirados);
+    assert!(tirados > 0, "o que se grava hoje traz os campos novos");
+    let mut do_arquivo_tirados = 0;
+    let do_arquivo = sem_acrescimos(entradas, &mut do_arquivo_tirados);
+    assert_eq!(
+        do_arquivo_tirados, 0,
+        "o arquivo antigo não tem os campos novos"
+    );
+    assert_eq!(gravado, do_arquivo);
 }
 
 #[test]

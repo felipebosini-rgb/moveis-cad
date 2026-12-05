@@ -9,7 +9,8 @@
 //!   caixas; decorações importadas viram malhas), com um id numérico por objeto.
 //! - [`montagem`]: vértices para a GPU, **relativos a uma origem perto da câmera** (conversão
 //!   `f64` → `f32` relativa, para nada tremer em obra grande). Código puro, sem GPU.
-//! - [`exemplos`]: cenas de exemplo (a cozinha de teste do render realista).
+//! - `exemplos` (feature de mesmo nome, ligada por padrão no pacote): cenas de exemplo (a cozinha de
+//!   teste do render realista). O app e o editor não a ligam.
 //! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
 //!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
@@ -20,6 +21,7 @@
 
 pub mod camera;
 pub mod cena;
+#[cfg(feature = "exemplos")]
 pub mod exemplos;
 pub mod gpu;
 pub mod maquete;

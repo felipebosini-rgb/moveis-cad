@@ -1,0 +1,15 @@
+# axiordos-render: adaptador pequeno entre o Axiordos Arq e o Cycles.
+#
+# NÃO é um projeto CMake independente: é adicionado ao build do Cycles pelo patch
+# `patches/0002-adicionar-axiordos-render.patch` (uma linha em src/app/CMakeLists.txt) e
+# usa as variáveis e bibliotecas que o Cycles define ali (LIB e cycles_external_libraries_append).
+# Ver render-cycles/README.md.
+
+find_package(nlohmann_json REQUIRED)
+
+add_executable(axiordos-render main.cpp glb.cpp)
+target_include_directories(axiordos-render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(axiordos-render PRIVATE ${LIB} nlohmann_json::nlohmann_json)
+target_compile_features(axiordos-render PRIVATE cxx_std_17)
+
+install(TARGETS axiordos-render DESTINATION ${CMAKE_INSTALL_PREFIX})

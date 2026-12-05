@@ -186,6 +186,86 @@ fn conferir<T: Serialize + std::fmt::Debug>(
     }
 }
 
+/// A chamada (LEADER) é uma variante acrescentada à `Forma2D` depois do exemplo v3: o exemplo
+/// (que não é regravado) continua abrindo e igual, um documento com chamada vai e volta pelo
+/// JSON, e o JSON de um documento sem chamada não muda.
+#[test]
+fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3() {
+    let lido: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    assert_eq!(lido, exemplo_completo());
+    assert!(!ler("projeto-v3.json").contains("chamada"));
+
+    let mut c = Chamada::default();
+    c.vertices.push(Vetor3D::novo(1.0, 2.0, 0.0));
+    c.anotacao = Some(id(7));
+    let e = Entidade2D::nova(Forma2D::Chamada(c));
+    let json = serde_json::to_value(&e).unwrap();
+    assert_eq!(json["forma"], "chamada");
+    assert_eq!(serde_json::from_value::<Entidade2D>(json).unwrap(), e);
+}
+
+/// Ouro fixo de uma chamada (LEADER) e da anotação ligada a ela. O arquivo foi gravado uma vez
+/// e é independente de `projeto-v3.json` e do `exemplo-v3.axarq`, que seguem como estavam
+/// (decisão "manter v3": a chamada é variante acrescentada, não muda a versão do formato).
+/// Se o formato virar v4, este ouro é regravado junto com os demais.
+fn entidades_com_chamada_esperadas() -> Vec<Entidade2D> {
+    let mut texto = Entidade2D::nova(Forma2D::TextoMultilinha(TextoMultilinha {
+        valor: "Furo passante".into(),
+        altura: 2.5,
+        posicao: Vetor3D::novo(36.0, 15.0, 0.0),
+        ..TextoMultilinha::default()
+    }));
+    texto.id = id(0xa1);
+    let chamada = Chamada {
+        estilo: "Standard".into(),
+        seta: true,
+        caminho: 1,
+        tipo_anotacao: 0,
+        direcao_gancho: 1,
+        com_gancho: true,
+        altura_anotacao: 2.5,
+        largura_anotacao: 12.25,
+        vertices: vec![
+            Vetor3D::novo(0.0, 0.0, 0.0),
+            Vetor3D::novo(20.0, 15.0, 0.0),
+            Vetor3D::novo(35.0, 15.0, 0.0),
+        ],
+        cor_da_chamada: 3,
+        anotacao: Some(id(0xa1)),
+        direcao_horizontal: Vetor3D::novo(-1.0, 0.0, 0.0),
+        deslocamento_do_bloco: Vetor3D::novo(4.5, -2.0, 0.0),
+        deslocamento_da_anotacao: Vetor3D::novo(5.25, 1.5, 0.0),
+    };
+    let mut e = Entidade2D::nova(Forma2D::Chamada(chamada));
+    e.id = id(0xa2);
+    e.comuns.camada = "COTAS".into();
+    vec![texto, e]
+}
+
+#[test]
+fn ouro_da_chamada_abre_e_e_igual_ao_esperado() {
+    let texto = ler("entidades-com-chamada-v3.json");
+    let lido: Vec<Entidade2D> = serde_json::from_str(&texto).expect("o ouro da chamada abre");
+    assert_eq!(lido, entidades_com_chamada_esperadas());
+    assert!(matches!(&lido[1].forma, Forma2D::Chamada(c) if c.anotacao == Some(lido[0].id)));
+
+    // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
+    let gravado_hoje = serde_json::to_value(entidades_com_chamada_esperadas()).unwrap();
+    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(gravado_hoje, do_arquivo);
+}
+
+#[test]
+fn ouro_da_chamada_faz_ida_e_volta() {
+    let lido: Vec<Entidade2D> =
+        serde_json::from_str(&ler("entidades-com-chamada-v3.json")).unwrap();
+    let gravado = serde_json::to_string_pretty(&lido).unwrap();
+    let de_novo: Vec<Entidade2D> = serde_json::from_str(&gravado).unwrap();
+    assert_eq!(de_novo, lido);
+    // Gravar de novo reproduz o arquivo byte a byte (menos a quebra de linha final).
+    assert_eq!(gravado, ler("entidades-com-chamada-v3.json").trim_end());
+}
+
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
     let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
@@ -642,26 +722,35 @@ fn exemplo_v3_tem_todas_as_variantes() {
             DonoDesenho::Ambiente { ambiente: id(1) } => DonoDesenho::Ambiente { .. },
         ],
     );
+    // A chamada (LEADER, `Forma2D::Chamada`) entrou depois do exemplo, como variante nova que não
+    // muda nada do que já estava gravado (o exemplo não é regravado): fica de fora desta conferência
+    // e tem o teste `chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3`. A lista abaixo
+    // continua exaustiva (o `match` da macro não compila se faltar uma variante).
+    let formas = variantes![Forma2D:
+        Forma2D::Linha(Linha::default()) => Forma2D::Linha(_),
+        Forma2D::Polilinha(Polilinha::default()) => Forma2D::Polilinha(_),
+        Forma2D::Circulo(Circulo::default()) => Forma2D::Circulo(_),
+        Forma2D::Arco(Arco::default()) => Forma2D::Arco(_),
+        Forma2D::Texto(Texto::default()) => Forma2D::Texto(_),
+        Forma2D::DefinicaoAtributo(DefinicaoAtributo::default()) => Forma2D::DefinicaoAtributo(_),
+        Forma2D::Insercao(Insercao::default()) => Forma2D::Insercao(_),
+        Forma2D::TextoMultilinha(TextoMultilinha::default()) => Forma2D::TextoMultilinha(_),
+        Forma2D::Hachura(Hachura::default()) => Forma2D::Hachura(_),
+        Forma2D::Ponto(PontoCad::default()) => Forma2D::Ponto(_),
+        Forma2D::Solido(Solido::default()) => Forma2D::Solido(_),
+        Forma2D::Cota(Cota::default()) => Forma2D::Cota(_),
+        Forma2D::Janela(Janela::default()) => Forma2D::Janela(_),
+        Forma2D::Guardada { tipo: String::new(), grupos: vec![] } => Forma2D::Guardada { .. },
+        Forma2D::Chamada(Chamada::default()) => Forma2D::Chamada(_),
+    ];
     conferir(
         &a,
         &mut falta,
         &["documento.modelo", "documento.entidades", "entidades"],
-        variantes![Forma2D:
-            Forma2D::Linha(Linha::default()) => Forma2D::Linha(_),
-            Forma2D::Polilinha(Polilinha::default()) => Forma2D::Polilinha(_),
-            Forma2D::Circulo(Circulo::default()) => Forma2D::Circulo(_),
-            Forma2D::Arco(Arco::default()) => Forma2D::Arco(_),
-            Forma2D::Texto(Texto::default()) => Forma2D::Texto(_),
-            Forma2D::DefinicaoAtributo(DefinicaoAtributo::default()) => Forma2D::DefinicaoAtributo(_),
-            Forma2D::Insercao(Insercao::default()) => Forma2D::Insercao(_),
-            Forma2D::TextoMultilinha(TextoMultilinha::default()) => Forma2D::TextoMultilinha(_),
-            Forma2D::Hachura(Hachura::default()) => Forma2D::Hachura(_),
-            Forma2D::Ponto(PontoCad::default()) => Forma2D::Ponto(_),
-            Forma2D::Solido(Solido::default()) => Forma2D::Solido(_),
-            Forma2D::Cota(Cota::default()) => Forma2D::Cota(_),
-            Forma2D::Janela(Janela::default()) => Forma2D::Janela(_),
-            Forma2D::Guardada { tipo: String::new(), grupos: vec![] } => Forma2D::Guardada { .. },
-        ],
+        formas
+            .into_iter()
+            .filter(|f| !matches!(f, Forma2D::Chamada(_)))
+            .collect(),
     );
     conferir(
         &a,

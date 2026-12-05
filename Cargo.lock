@@ -716,6 +716,7 @@ dependencies = [
  "modelo",
  "proptest",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]

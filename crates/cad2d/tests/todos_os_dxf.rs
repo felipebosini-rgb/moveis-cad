@@ -103,9 +103,11 @@ fn assinatura(d: &Documento2D) -> String {
     s
 }
 
-fn conferir_arquivo(nome: &str) {
+type Gravador = fn(&Documento2D) -> Result<cad2d::Gravacao, cad2d::ErroDxf>;
+
+fn conferir_arquivo(nome: &str, gravador: Gravador) {
     let l1 = ler(nome);
-    let g1 = gravar_dxf(&l1.documento).unwrap_or_else(|e| panic!("{nome}: gravar: {e}"));
+    let g1 = gravador(&l1.documento).unwrap_or_else(|e| panic!("{nome}: gravar: {e}"));
     let l2 = ler_dxf(&g1.bytes).unwrap_or_else(|e| panic!("{nome}: reler: {e}"));
     assert_eq!(l2.documento.versao_lida, "AC1015", "{nome}");
     let (a, b) = (assinatura(&l1.documento), assinatura(&l2.documento));
@@ -113,7 +115,7 @@ fn conferir_arquivo(nome: &str) {
         a == b,
         "{nome}: o documento mudou na ida e volta\n--- lido\n{a}\n--- relido\n{b}"
     );
-    let g2 = gravar_dxf(&l2.documento).unwrap_or_else(|e| panic!("{nome}: gravar de novo: {e}"));
+    let g2 = gravador(&l2.documento).unwrap_or_else(|e| panic!("{nome}: gravar de novo: {e}"));
     assert!(
         g1.bytes == g2.bytes,
         "{nome}: a gravação não é um ponto fixo"
@@ -132,10 +134,9 @@ fn conferir_arquivo(nome: &str) {
     );
 }
 
-// Etapa 1: lê, grava, relê e confere o conteúdo e o ponto fixo, para cada arquivo da pasta. Os
-// arquivos se repartem entre as threads para o tempo ficar perto do maior (o cad8, 2,8 MB).
-#[test]
-fn ida_e_volta_de_todos_os_dxf() {
+/// Roda `conferir` em cada arquivo da pasta, repartidos entre as threads para o tempo ficar perto
+/// do maior (o cad8, 2,8 MB).
+fn em_todos_os_arquivos(conferir: impl Fn(&str) + Sync) {
     let todos = arquivos();
     assert!(
         todos.len() >= 47,
@@ -159,7 +160,7 @@ fn ida_e_volta_de_todos_os_dxf() {
                     let Some(nome) = fila.lock().unwrap().pop() else {
                         break;
                     };
-                    conferir_arquivo(&nome);
+                    conferir(&nome);
                 }
             }));
         }
@@ -168,5 +169,30 @@ fn ida_e_volta_de_todos_os_dxf() {
                 std::panic::resume_unwind(e);
             }
         }
+    });
+}
+
+// Etapa 1: lê, grava, relê e confere o conteúdo e o ponto fixo, para cada arquivo da pasta.
+#[test]
+fn ida_e_volta_de_todos_os_dxf() {
+    em_todos_os_arquivos(|nome| conferir_arquivo(nome, gravar_dxf));
+}
+
+// Etapa 2: com os ganchos reais das cotas a ida e volta dos 47 arquivos continua igual, e os
+// bytes são os mesmos dos ganchos padrão (nenhuma cota lida do AutoCAD é refeita sem ser
+// marcada: o desenho do AutoCAD vale).
+#[test]
+fn ida_e_volta_de_todos_os_dxf_com_os_ganchos_das_cotas() {
+    em_todos_os_arquivos(|nome| {
+        conferir_arquivo(nome, cad2d::cotas::gravar_dxf_com_cotas);
+        let l = ler(nome);
+        let padrao = gravar_dxf(&l.documento).unwrap_or_else(|e| panic!("{nome}: gravar: {e}"));
+        let cotas = cad2d::cotas::gravar_dxf_com_cotas(&l.documento)
+            .unwrap_or_else(|e| panic!("{nome}: gravar com os ganchos das cotas: {e}"));
+        assert!(
+            padrao.bytes == cotas.bytes,
+            "{nome}: os bytes com os ganchos das cotas mudaram"
+        );
+        assert_eq!(padrao.avisos, cotas.avisos, "{nome}: avisos");
     });
 }

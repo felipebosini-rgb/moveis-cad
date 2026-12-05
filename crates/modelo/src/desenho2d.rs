@@ -219,6 +219,8 @@ pub enum Forma2D {
     Solido(Solido),
     Cota(Cota),
     Janela(Janela),
+    /// Chamada (LEADER): linha com seta que aponta para uma anotação (caso A5 da especificação).
+    Chamada(Chamada),
     /// Entidade do DXF que o programa não interpreta mas guarda e regrava como veio
     /// (ELLIPSE, SPLINE, 3DFACE e outras simples do R2000): o tipo e os grupos, sem handles
     /// (5), dono (330), reatores e dicionários (102 ... 102, 360) nem dados estendidos (1000
@@ -246,6 +248,7 @@ impl Forma2D {
             Forma2D::Solido(_) => "SOLID",
             Forma2D::Cota(_) => "DIMENSION",
             Forma2D::Janela(_) => "VIEWPORT",
+            Forma2D::Chamada(_) => "LEADER",
             Forma2D::Guardada { tipo, .. } => tipo,
         }
     }
@@ -296,6 +299,7 @@ impl Forma2D {
                     && j.altura_vista.is_finite()
                     && j.giro.is_finite()
             }
+            Forma2D::Chamada(c) => c.finito(),
             Forma2D::Guardada { .. } => true,
         }
     }
@@ -1035,6 +1039,79 @@ impl Janela {
     /// A camada está congelada só nesta janela? (nome sem diferença de maiúsculas)
     pub fn congela_camada(&self, nome: &str) -> bool {
         self.camadas_congeladas.iter().any(|c| mesmo_nome(c, nome))
+    }
+}
+
+/// Chamada (LEADER): uma linha de vértices, normalmente com seta na primeira ponta, que aponta
+/// para uma anotação (texto, MTEXT, tolerância ou bloco) da mesma lista. O desenho do texto é da
+/// entidade ligada; aqui ficam o caminho, a direção do gancho e a ligação (caso A5 da
+/// especificação de comportamento). A normal do plano é a extrusão das propriedades comuns
+/// (grupos 210, 220 e 230).
+///
+/// No JSON a forma é `"forma": "chamada"`; todos os campos têm valor padrão, e a ligação só é
+/// escrita quando existe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chamada {
+    /// Grupo 3: nome do estilo de cota (DIMSTYLE) que dá o tamanho da seta.
+    pub estilo: String,
+    /// Grupo 71: com seta na primeira ponta.
+    pub seta: bool,
+    /// Grupo 72: 0 segmentos retos, 1 curva (spline).
+    pub caminho: i32,
+    /// Grupo 73: o que a chamada aponta. 0 texto, 1 tolerância, 2 bloco, 3 nada.
+    pub tipo_anotacao: i32,
+    /// Grupo 74: 0 gancho no sentido contrário ao do vetor horizontal, 1 no mesmo sentido.
+    pub direcao_gancho: i32,
+    /// Grupo 75: tem linha de gancho (a perna horizontal junto do texto).
+    pub com_gancho: bool,
+    /// Grupo 40: altura da anotação.
+    pub altura_anotacao: f64,
+    /// Grupo 41: largura da anotação.
+    pub largura_anotacao: f64,
+    /// Grupos 10, 20 e 30 repetidos: os vértices, da seta para a anotação.
+    pub vertices: Vec<Vetor3D>,
+    /// Grupo 77: cor da chamada quando o DIMCLRD do estilo é "por bloco".
+    pub cor_da_chamada: i32,
+    /// Grupo 340: a anotação ligada (entidade da mesma lista), se houver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anotacao: Option<Id<Entidade2D>>,
+    /// Grupos 211, 212 e 213, nesta ordem: a direção "horizontal" da chamada e os deslocamentos
+    /// do último vértice em relação ao ponto de inserção do bloco e ao ponto da anotação.
+    pub direcao_horizontal: Vetor3D,
+    pub deslocamento_do_bloco: Vetor3D,
+    pub deslocamento_da_anotacao: Vetor3D,
+}
+
+impl Default for Chamada {
+    fn default() -> Self {
+        Chamada {
+            estilo: "Standard".into(),
+            seta: true,
+            caminho: 0,
+            tipo_anotacao: 3,
+            direcao_gancho: 0,
+            com_gancho: false,
+            altura_anotacao: 0.0,
+            largura_anotacao: 0.0,
+            vertices: Vec::new(),
+            cor_da_chamada: 0,
+            anotacao: None,
+            direcao_horizontal: Vetor3D::novo(1.0, 0.0, 0.0),
+            deslocamento_do_bloco: Vetor3D::default(),
+            deslocamento_da_anotacao: Vetor3D::default(),
+        }
+    }
+}
+
+impl Chamada {
+    fn finito(&self) -> bool {
+        self.altura_anotacao.is_finite()
+            && self.largura_anotacao.is_finite()
+            && self.vertices.iter().all(Vetor3D::finito)
+            && self.direcao_horizontal.finito()
+            && self.deslocamento_do_bloco.finito()
+            && self.deslocamento_da_anotacao.finito()
     }
 }
 

@@ -1,0 +1,94 @@
+[
+  {
+    "id": "00000000-0000-0000-0000-0000000000a1",
+    "comuns": {
+      "camada": "0",
+      "cor": 256,
+      "cor_rgb": null,
+      "tipo_linha": "",
+      "escala_tipo": 1.0,
+      "espessura": -1,
+      "invisivel": false,
+      "extrusao": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+      }
+    },
+    "forma": "texto_multilinha",
+    "posicao": {
+      "x": 36.0,
+      "y": 15.0,
+      "z": 0.0
+    },
+    "altura": 2.5,
+    "largura_caixa": 0.0,
+    "anexo": 1,
+    "direcao": 1,
+    "rotacao": 0.0,
+    "valor": "Furo passante",
+    "estilo": "Standard",
+    "estilo_espacamento": 1,
+    "fator_espacamento": 1.0
+  },
+  {
+    "id": "00000000-0000-0000-0000-0000000000a2",
+    "comuns": {
+      "camada": "COTAS",
+      "cor": 256,
+      "cor_rgb": null,
+      "tipo_linha": "",
+      "escala_tipo": 1.0,
+      "espessura": -1,
+      "invisivel": false,
+      "extrusao": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+      }
+    },
+    "forma": "chamada",
+    "estilo": "Standard",
+    "seta": true,
+    "caminho": 1,
+    "tipo_anotacao": 0,
+    "direcao_gancho": 1,
+    "com_gancho": true,
+    "altura_anotacao": 2.5,
+    "largura_anotacao": 12.25,
+    "vertices": [
+      {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      {
+        "x": 20.0,
+        "y": 15.0,
+        "z": 0.0
+      },
+      {
+        "x": 35.0,
+        "y": 15.0,
+        "z": 0.0
+      }
+    ],
+    "cor_da_chamada": 3,
+    "anotacao": "00000000-0000-0000-0000-0000000000a1",
+    "direcao_horizontal": {
+      "x": -1.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "deslocamento_do_bloco": {
+      "x": 4.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    "deslocamento_da_anotacao": {
+      "x": 5.25,
+      "y": 1.5,
+      "z": 0.0
+    }
+  }
+]

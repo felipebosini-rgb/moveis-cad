@@ -73,6 +73,10 @@ sha2 = { version = "0.11", default-features = false }
 # controlam), `render` (wgpu, fontdue, image: o app já tem o wgpu 30 do Slint e não pode ganhar uma segunda versão), `import`
 # e `export` (quick-xml, serde_json, GLB: conversões de formatos que não usamos), `serde`.
 acadrust = { version = "=0.6.9", default-features = false }
+# Leitor de fontes TrueType (MIT/Apache-2.0), puro Rust, sem `unsafe` e sem alocação na leitura de medidas. Usado pelo `cad2d` para
+# tirar da própria fonte embutida (Liberation Sans) o avanço e o contorno das letras. Sem as features opcionais (layout OpenType,
+# nomes de glifos, fontes variáveis): só `std`.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 
 # A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
 # 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.

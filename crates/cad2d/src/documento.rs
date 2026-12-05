@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 pub use modelo::Id;
 pub use modelo::{
-    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
+    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
     ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
     Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
@@ -21,11 +21,20 @@ pub use modelo::{
 // Ganchos das etapas seguintes
 // ---------------------------------------------------------------------------------------
 
+/// O que um gancho que refaz ou gera o desenho de uma cota devolve: se conseguiu e o que o desenho
+/// avisou (por exemplo, a cota que ganhou bloco próprio porque o dela era dividido com outra).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResultadoDoGancho {
+    pub feito: bool,
+    pub avisos: Vec<String>,
+}
+
 /// Pontos de extensão que dependem de módulos das etapas seguintes do CAD 2D. Os métodos têm
-/// um comportamento padrão da etapa 1 ([`GanchosPadrao`]): nada é redesenhado nem criado.
+/// um comportamento padrão da etapa 1 ([`GanchosPadrao`]): nada é redesenhado nem criado. Os
+/// ganchos da etapa 2 estão em `cad2d::cotas::GanchosCotas`.
 ///
 /// - **Etapa 2** (`Cad.Cotas` e `Cad.Setas` do programa original): [`redesenhar_cota`],
-///   [`gerar_bloco_cota`] e [`garantir_bloco_de_seta`].
+///   [`gerar_bloco_cota`] e [`garantir_bloco_de_seta`] (feitos em `GanchosCotas`).
 /// - **Etapa 3** (`Cad.Edicao`): [`ligacao_por_posicao`].
 ///
 /// [`redesenhar_cota`]: Ganchos::redesenhar_cota
@@ -46,10 +55,37 @@ pub trait Ganchos {
         false
     }
 
+    /// Como [`Ganchos::redesenhar_cota`], mas devolvendo também os avisos do redesenho
+    /// ([`atualizar_cotas`] os repassa a quem chamou). Padrão: o que `redesenhar_cota` faz, sem
+    /// avisos.
+    fn redesenhar_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        ResultadoDoGancho {
+            feito: self.redesenhar_cota(documento, cota),
+            avisos: Vec::new(),
+        }
+    }
+
     /// Gera o bloco `*D` de uma cota que não tem bloco (só a linear e a alinhada, no programa
     /// original), e põe o nome dele na cota. `false` se não consegue: a cota não é gravada.
     fn gerar_bloco_cota(&self, _documento: &mut Documento2D, _cota: Id<Entidade2D>) -> bool {
         false
+    }
+
+    /// Como [`Ganchos::gerar_bloco_cota`], mas devolvendo também os avisos do desenho. Padrão: o
+    /// que `gerar_bloco_cota` faz, sem avisos.
+    fn gerar_bloco_cota_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cota: Id<Entidade2D>,
+    ) -> ResultadoDoGancho {
+        ResultadoDoGancho {
+            feito: self.gerar_bloco_cota(documento, cota),
+            avisos: Vec::new(),
+        }
     }
 
     /// Garante que o bloco de seta `nome` existe no documento, criando o bloco padrão do
@@ -78,6 +114,101 @@ pub trait Ganchos {
     ) -> Option<LigacaoCota> {
         None
     }
+}
+
+/// A cota com o `Id` (no modelo, nas folhas ou nos blocos).
+pub fn cota_por_id(documento: &Documento2D, id: Id<Entidade2D>) -> Option<&Cota> {
+    documento
+        .listas()
+        .flat_map(<[Entidade2D]>::iter)
+        .find(|e| e.id == id)
+        .and_then(|e| match &e.forma {
+            Forma2D::Cota(c) => Some(c),
+            _ => None,
+        })
+}
+
+/// A cota com o `Id`, para mudar (no modelo, nas folhas ou nos blocos).
+pub fn cota_por_id_mut(documento: &mut Documento2D, id: Id<Entidade2D>) -> Option<&mut Cota> {
+    let listas = std::iter::once(&mut documento.modelo)
+        .chain(documento.folhas.iter_mut().map(|f| &mut f.entidades))
+        .chain(documento.blocos.iter_mut().map(|b| &mut b.entidades));
+    for lista in listas {
+        if let Some(e) = lista.iter_mut().find(|e| e.id == id)
+            && let Forma2D::Cota(c) = &mut e.forma
+        {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// O que [`atualizar_cotas`] fez.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AtualizacaoDeCotas {
+    /// Quantas cotas marcadas como desatualizadas foram redesenhadas.
+    pub refeitas: usize,
+    /// O que não pôde ser refeito (a cota fica com o desenho antigo), sem repetição.
+    pub avisos: Vec<String>,
+}
+
+/// Redesenha as cotas marcadas como `desatualizada` (as mudadas pela API de [`CotaExt`]) com os
+/// ganchos dados e tira a marca de todas, refeitas ou não. Com os ganchos da etapa 1
+/// ([`GanchosPadrao`]) nada é refeito e o aviso diz isso; com os de `cad2d::cotas` as cotas
+/// linear e alinhada são refeitas no mesmo bloco `*D`.
+pub fn atualizar_cotas(documento: &mut Documento2D, ganchos: &dyn Ganchos) -> AtualizacaoDeCotas {
+    // Junta antes de redesenhar: o redesenho muda a lista de blocos.
+    let fila: Vec<(Id<Entidade2D>, TipoCota, String)> = documento
+        .listas()
+        .flat_map(<[Entidade2D]>::iter)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Cota(c) if c.desatualizada => Some((e.id, c.tipo, c.nome_bloco.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut r = AtualizacaoDeCotas::default();
+    let avisar = |r: &mut AtualizacaoDeCotas, texto: String| {
+        if !r.avisos.contains(&texto) {
+            r.avisos.push(texto);
+        }
+    };
+    for (id, tipo, bloco) in fila {
+        if let Some(c) = cota_por_id_mut(documento, id) {
+            c.desatualizada = false;
+        }
+        if !ganchos.redesenha_cotas() {
+            avisar(
+                &mut r,
+                "Cota mudou e não foi redesenhada: o programa está sem a rotina de redesenho \
+                 (etapa 2 do CAD 2D); o desenho dela ficou o antigo."
+                    .to_owned(),
+            );
+        } else {
+            let g = ganchos.redesenhar_cota_avisando(documento, id);
+            for a in g.avisos {
+                avisar(&mut r, a);
+            }
+            if g.feito {
+                r.refeitas += 1;
+            } else if !matches!(tipo, TipoCota::Linear | TipoCota::Alinhada) {
+                avisar(
+                    &mut r,
+                    "Cota que não é linear nem alinhada mudou e não foi redesenhada; o desenho \
+                     dela ficou o antigo."
+                        .to_owned(),
+                );
+            } else {
+                avisar(
+                    &mut r,
+                    format!(
+                        "Cota linear ou alinhada ({bloco}) mudou, mas o desenho novo não pôde ser \
+                         gerado; o desenho dela ficou o antigo."
+                    ),
+                );
+            }
+        }
+    }
+    r
 }
 
 /// O contorno de recorte de uma janela é válido na lista: a entidade está nela e é uma polilinha
@@ -169,8 +300,8 @@ pub trait CotaExt {
     /// Solta as pontas ligadas a `alvo` (`None` = todas). Devolve quantas soltou.
     fn soltar_de(&mut self, alvo: Option<Id<Entidade2D>>) -> usize;
     /// Muda um ponto da cota pelo grupo do DXF (10, 11, 13, 14, 15 ou 16) e marca o bloco como
-    /// desatualizado. Outro grupo: `false` e nada muda. Ponto igual ao atual: `true`, sem
-    /// marcar.
+    /// desatualizado. Outro grupo, ou ponto com número que não é finito (NaN, infinito): `false` e
+    /// nada muda. Ponto igual ao atual: `true`, sem marcar.
     fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool;
     /// Edições pela API: mudam e marcam o bloco como desatualizado, só se o valor mudou.
     fn mudar_texto(&mut self, texto: &str);
@@ -200,6 +331,11 @@ impl CotaExt for Cota {
     }
 
     fn mudar_ponto(&mut self, grupo: i32, ponto: Vetor3D) -> bool {
+        // Ponto com NaN ou infinito é recusado: a cota ficaria sem desenho possível e o documento
+        // inteiro deixaria de gravar em DXF.
+        if !(ponto.x.is_finite() && ponto.y.is_finite() && ponto.z.is_finite()) {
+            return false;
+        }
         let atual = match grupo {
             10 => &mut self.ponto_definicao,
             11 => &mut self.ponto_texto,
@@ -252,16 +388,33 @@ impl CotaExt for Cota {
     }
 }
 
-/// Solta as pontas das cotas da lista ligadas a `alvo` (antes de tirar a entidade da lista).
-/// Devolve quantas pontas soltou.
+/// Solta as pontas das cotas e a anotação das chamadas (LEADER) da lista ligadas a `alvo` (antes
+/// de tirar a entidade da lista). Devolve quantas ligações soltou.
 pub fn soltar_ligacoes(lista: &mut [Entidade2D], alvo: Id<Entidade2D>) -> usize {
     lista
         .iter_mut()
         .map(|e| match &mut e.forma {
             Forma2D::Cota(c) => c.soltar_de(Some(alvo)),
+            Forma2D::Chamada(c) if c.anotacao == Some(alvo) => {
+                c.anotacao = None;
+                1
+            }
             _ => 0,
         })
         .sum()
+}
+
+/// A entidade `alvo` serve de anotação da chamada `chamada` (da mesma `lista`)? Ela tem de estar
+/// na lista, não ser a própria chamada e não ser uma janela do papel.
+pub fn anotacao_valida(
+    lista: &[Entidade2D],
+    chamada: Id<Entidade2D>,
+    alvo: Id<Entidade2D>,
+) -> bool {
+    alvo != chamada
+        && lista
+            .iter()
+            .any(|x| x.id == alvo && !matches!(x.forma, Forma2D::Janela(_)))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -621,6 +774,11 @@ pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
                     j.centro.z,
                 ),
             );
+        }
+        Forma2D::Chamada(k) => {
+            for v in &k.vertices {
+                somar(c, *v);
+            }
         }
         Forma2D::Guardada { .. } => {}
     }

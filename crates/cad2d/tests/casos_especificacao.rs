@@ -1,4 +1,4 @@
-//! Os casos A1 a A14 da especificação de comportamento (seção 12), um teste por caso.
+//! Os casos A1 a A14 e C1 a C7 da especificação de comportamento (seção 12), um teste por caso.
 //!
 //! A especificação é um texto de comportamento observável; nada aqui vem de código de terceiros.
 //! Cada DXF é montado no próprio teste (texto mínimo, uma linha por grupo, `código valor`) ou
@@ -415,11 +415,348 @@ fn caso_a4_camada_de_fundo_e_avisada_e_nao_derruba_a_leitura() {
     conferir_nao_lida(&["PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY"]);
 }
 
-// Caso A5 da especificação de comportamento: chamada (LEADER). Fora da etapa 1; fica para a
-// etapa 2, junto com as cotas.
+// Caso A5 da especificação de comportamento: chamada (LEADER) com direção horizontal, os dois
+// deslocamentos (grupos 211, 212 e 213) e a ligação ao texto (grupo 340). Feito na etapa 2,
+// parte B: `Forma2D::Chamada`.
+const CHAMADA_COM_TEXTO: &str = "
+0 LEADER
+5 2B
+8 0
+100 AcDbLeader
+3 Standard
+71 1
+72 0
+73 0
+74 1
+75 1
+40 2.5
+41 12.25
+76 3
+10 0
+20 0
+30 0
+10 20
+20 15
+30 0
+10 35
+20 15
+30 0
+77 3
+340 2A
+210 0
+220 0
+230 1
+211 -1
+221 0
+231 0
+212 4.5
+222 -2
+232 0
+213 5.25
+223 1.5
+233 0
+0 MTEXT
+5 2A
+8 0
+100 AcDbMText
+10 36
+20 15
+30 0
+40 2.5
+71 1
+1 Nota
+";
+
+fn chamada_do(l: &[Entidade2D]) -> &cad2d::documento::Chamada {
+    match &l.iter().find(|e| e.nome_dxf() == "LEADER").unwrap().forma {
+        Forma2D::Chamada(c) => c,
+        _ => unreachable!(),
+    }
+}
+
 #[test]
-fn caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura() {
-    conferir_nao_lida(&["LEADER"]);
+fn caso_a5_chamada_volta_com_os_vetores_e_a_ligacao_ao_texto() {
+    let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();
+    assert!(l.avisos.is_empty(), "{:?}", l.avisos);
+    let m = &l.documento.modelo;
+    assert_eq!(m.len(), 2);
+    let texto = m.iter().find(|e| e.nome_dxf() == "MTEXT").unwrap();
+    let c = chamada_do(m);
+    assert_eq!(c.vertices.len(), 3);
+    assert_eq!((c.vertices[2].x, c.vertices[2].y), (35.0, 15.0));
+    assert_eq!(
+        c.anotacao,
+        Some(texto.id),
+        "a ligação (340) vira o Id do texto"
+    );
+    assert_eq!(
+        (c.direcao_horizontal.x, c.direcao_horizontal.y),
+        (-1.0, 0.0)
+    );
+    assert_eq!(
+        (c.deslocamento_do_bloco.x, c.deslocamento_do_bloco.y),
+        (4.5, -2.0)
+    );
+    assert_eq!(
+        (c.deslocamento_da_anotacao.x, c.deslocamento_da_anotacao.y),
+        (5.25, 1.5)
+    );
+    assert!(c.seta && c.com_gancho);
+    assert_eq!(
+        (c.tipo_anotacao, c.direcao_gancho, c.cor_da_chamada),
+        (0, 1, 3)
+    );
+    assert_eq!((c.altura_anotacao, c.largura_anotacao), (2.5, 12.25));
+
+    // Ida e volta: os três vetores e a ligação voltam iguais (com o Id novo do texto).
+    let g = gravar_dxf(&l.documento).unwrap();
+    assert!(g.avisos.is_empty(), "{:?}", g.avisos);
+    let v = ler_dxf(&g.bytes).unwrap();
+    assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    let vm = &v.documento.modelo;
+    let vtexto = vm.iter().find(|e| e.nome_dxf() == "MTEXT").unwrap();
+    let vc = chamada_do(vm);
+    assert_eq!(vc.anotacao, Some(vtexto.id));
+    let mut esperado = c.clone();
+    esperado.anotacao = vc.anotacao;
+    assert_eq!(*vc, esperado);
+    // A normal vai na extrusão comum, e o texto lista a chamada entre os reatores (330).
+    let pares = pares_de(&g.bytes);
+    let reg = registro_com(&pares, "LEADER", 100, "AcDbLeader").expect("LEADER gravada");
+    assert_eq!(primeiro(reg, 76), Some("3"));
+    let h_anotacao = primeiro(reg, 340).expect("340 gravado");
+    let reg_texto = registro_com(&pares, "MTEXT", 5, h_anotacao).expect("MTEXT com o handle");
+    let h_chamada = primeiro(reg, 5).unwrap();
+    assert!(
+        reg_texto.iter().any(|p| p.0 == 330 && p.1 == h_chamada),
+        "o texto tem a chamada como reator"
+    );
+    // Segunda volta: os mesmos bytes.
+    assert_eq!(gravar_dxf(&v.documento).unwrap().bytes, g.bytes);
+}
+
+#[test]
+fn caso_a5_chamada_sem_anotacao_ou_com_anotacao_que_nao_existe() {
+    // Sem 340: sem ligação. Com 340 para um handle que não existe: sem ligação e com aviso.
+    let sem = ler_dxf(&dxf_entidades(
+        "0 LEADER\n8 0\n100 AcDbLeader\n76 2\n10 0\n20 0\n30 0\n10 5\n20 5\n30 0",
+    ))
+    .unwrap();
+    assert!(sem.avisos.is_empty(), "{:?}", sem.avisos);
+    let c = chamada_do(&sem.documento.modelo);
+    assert_eq!(c.anotacao, None);
+    assert_eq!(c.vertices.len(), 2);
+    assert_eq!(c.direcao_horizontal.x, 1.0, "padrão (1, 0, 0)");
+
+    let solta = ler_dxf(&dxf_entidades(
+        "0 LEADER\n8 0\n100 AcDbLeader\n76 1\n10 0\n20 0\n30 0\n340 FFFF",
+    ))
+    .unwrap();
+    assert_eq!(chamada_do(&solta.documento.modelo).anotacao, None);
+    assert!(
+        avisos_juntos(&solta.avisos).contains("chamada(s) (LEADER) ficaram sem a anotação"),
+        "{:?}",
+        solta.avisos
+    );
+
+    // Gravar uma chamada ligada a uma entidade que não está na lista: sai sem o 340, com aviso.
+    let mut doc = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO))
+        .unwrap()
+        .documento;
+    doc.modelo.retain(|e| e.nome_dxf() == "LEADER");
+    let g = gravar_dxf(&doc).unwrap();
+    assert!(avisos_juntos(&g.avisos).contains("anotação que não está na mesma lista"));
+    let pares = pares_de(&g.bytes);
+    let reg = registro_com(&pares, "LEADER", 100, "AcDbLeader").unwrap();
+    assert_eq!(primeiro(reg, 340), None);
+}
+
+// Revisão do PR 32, achado I1: o DXF exige pelo menos 2 vértices numa LEADER (o ezdxf apaga a
+// entidade: "Deleted entity LEADER with invalid vertex count", e o AUDIT do AutoCAD a acusa).
+// Decisão: ler com aviso, gravar só as válidas e dizer quais ficaram de fora. O arquivo
+// `a5-leader-com-0-1-e-2-vertices.dxf` também passa pelo `gravar_referencias` e pela auditoria
+// do ezdxf no CI.
+#[test]
+fn caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada() {
+    let l = ler_dxf(&caso("a5-leader-com-0-1-e-2-vertices.dxf")).unwrap();
+    assert_eq!(
+        contar(&l.documento.modelo, "LEADER"),
+        3,
+        "as três são lidas"
+    );
+    let avisos = avisos_juntos(&l.avisos);
+    assert!(avisos.contains("LEADER com 0 vértice(s)"), "{avisos}");
+    assert!(avisos.contains("LEADER com 1 vértice(s)"), "{avisos}");
+    assert!(!avisos.contains("LEADER com 2 vértice"), "{avisos}");
+
+    let g = gravar_dxf(&l.documento).unwrap();
+    let gravados = avisos_juntos(&g.avisos);
+    assert!(
+        gravados.contains("com 0 vértice(s) não gravada"),
+        "{gravados}"
+    );
+    assert!(
+        gravados.contains("com 1 vértice(s) não gravada"),
+        "{gravados}"
+    );
+    // Só a válida sai, e ela volta inteira, sem aviso, com bytes estáveis.
+    let pares = pares_de(&g.bytes);
+    assert_eq!(
+        pares.iter().filter(|p| p.0 == 0 && p.1 == "LEADER").count(),
+        1
+    );
+    let volta = ler_dxf(&g.bytes).unwrap();
+    assert!(volta.avisos.is_empty(), "{:?}", volta.avisos);
+    let c = chamada_do(&volta.documento.modelo);
+    assert_eq!(c.vertices.len(), 2);
+    let g2 = gravar_dxf(&volta.documento).unwrap();
+    assert!(g2.avisos.is_empty(), "{:?}", g2.avisos);
+    assert_eq!(g.bytes, g2.bytes);
+
+    // O mesmo pela API (documento montado à mão, sem passar pela leitura).
+    let mut d = Documento2D::novo();
+    for n in [0usize, 1, 2, 3] {
+        let c = cad2d::documento::Chamada {
+            vertices: (0..n).map(|k| v3(10.0 * k as f64, 0.0)).collect(),
+            ..Default::default()
+        };
+        d.modelo.push(Entidade2D::nova(Forma2D::Chamada(c)));
+    }
+    let g = gravar_dxf(&d).unwrap();
+    assert_eq!(g.avisos.len(), 2, "{:?}", g.avisos);
+    let volta = ler_dxf(&g.bytes).unwrap();
+    assert_eq!(contar(&volta.documento.modelo, "LEADER"), 2);
+}
+
+// Revisão do PR 32, achado M3: a ligação da chamada à anotação (340) não era tratada como a das
+// cotas. `soltar_ligacoes` (chamada quando a anotação sai da lista) não a soltava, a auditoria
+// não a conhecia (a gravação limpava, mas o `.axarq` guardava o `Id` pendurado) e o aviso da
+// chamada ligada a si mesma dizia "anotação que não está na mesma lista".
+fn chamada_ligada_a(
+    d: &mut Documento2D,
+    alvo: Option<modelo::Id<Entidade2D>>,
+) -> modelo::Id<Entidade2D> {
+    let c = cad2d::documento::Chamada {
+        vertices: vec![v3(0.0, 0.0), v3(10.0, 10.0)],
+        anotacao: alvo,
+        ..Default::default()
+    };
+    let e = Entidade2D::nova(Forma2D::Chamada(c));
+    let id = e.id;
+    d.modelo.push(e);
+    id
+}
+
+fn anotacao_da(d: &Documento2D, id: modelo::Id<Entidade2D>) -> Option<modelo::Id<Entidade2D>> {
+    match &d.modelo.iter().find(|e| e.id == id).unwrap().forma {
+        Forma2D::Chamada(c) => c.anotacao,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada() {
+    let mut d = Documento2D::novo();
+    let texto = Entidade2D::nova(Forma2D::Texto(Texto::default()));
+    let id_texto = texto.id;
+    d.modelo.push(texto);
+    let chamada = chamada_ligada_a(&mut d, Some(id_texto));
+    let outra = chamada_ligada_a(&mut d, None);
+    assert_eq!(anotacao_da(&d, chamada), Some(id_texto));
+    assert_eq!(
+        cad2d::documento::soltar_ligacoes(&mut d.modelo, id_texto),
+        1
+    );
+    assert_eq!(anotacao_da(&d, chamada), None);
+    assert_eq!(anotacao_da(&d, outra), None);
+}
+
+#[test]
+fn caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada() {
+    let mut d = Documento2D::novo();
+    let boa = {
+        let texto = Entidade2D::nova(Forma2D::Texto(Texto::default()));
+        let id = texto.id;
+        d.modelo.push(texto);
+        chamada_ligada_a(&mut d, Some(id))
+    };
+    let sumida = chamada_ligada_a(
+        &mut d,
+        Some(Entidade2D::nova(Forma2D::Linha(Linha::default())).id),
+    );
+    let a_si_mesma = chamada_ligada_a(&mut d, None);
+    if let Some(Forma2D::Chamada(c)) = d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == a_si_mesma)
+        .map(|e| &mut e.forma)
+    {
+        c.anotacao = Some(a_si_mesma);
+    }
+    let r = auditar(&d);
+    assert_eq!(r.erros, 2, "{:?}", r.lista);
+    assert!(
+        r.lista
+            .iter()
+            .all(|p| p.tipo == TipoProblema::LigacaoInvalida)
+    );
+    let com_problema: Vec<_> = r.lista.iter().filter_map(|p| p.entidade).collect();
+    assert!(com_problema.contains(&sumida) && com_problema.contains(&a_si_mesma));
+    assert!(!com_problema.contains(&boa));
+    // `auditar` não muda nada; `consertar` solta as duas e deixa a boa.
+    assert!(anotacao_da(&d, sumida).is_some());
+    let r = consertar(&mut d);
+    assert_eq!((r.erros, r.consertos, r.restantes), (2, 2, 0));
+    assert_eq!(anotacao_da(&d, sumida), None);
+    assert_eq!(anotacao_da(&d, a_si_mesma), None);
+    assert!(anotacao_da(&d, boa).is_some());
+    assert_eq!(auditar(&d).erros, 0);
+}
+
+#[test]
+fn caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio() {
+    let mut d = Documento2D::novo();
+    let id = chamada_ligada_a(&mut d, None);
+    if let Some(Forma2D::Chamada(c)) = d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id)
+        .map(|e| &mut e.forma)
+    {
+        c.anotacao = Some(id);
+    }
+    let g = gravar_dxf(&d).unwrap();
+    let avisos = avisos_juntos(&g.avisos);
+    assert!(avisos.contains("ligada a si mesma"), "{avisos}");
+    assert!(!avisos.contains("não está na mesma lista"), "{avisos}");
+    // E a ligação a um id que não existe continua com o aviso da outra lista.
+    let mut d = Documento2D::novo();
+    chamada_ligada_a(
+        &mut d,
+        Some(Entidade2D::nova(Forma2D::Linha(Linha::default())).id),
+    );
+    let avisos = avisos_juntos(&gravar_dxf(&d).unwrap().avisos);
+    assert!(avisos.contains("não está na mesma lista"), "{avisos}");
+}
+
+#[test]
+fn caso_a5_chamada_vai_e_volta_pelo_json() {
+    let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();
+    let json = serde_json::to_string(&l.documento).unwrap();
+    let volta: Documento2D = serde_json::from_str(&json).unwrap();
+    assert_eq!(volta, l.documento);
+    // Campos com valor padrão: `{"forma": "chamada"}` basta.
+    let e: Entidade2D = serde_json::from_str(&format!(
+        r#"{{"id": "{}", "comuns": {}, "forma": "chamada"}}"#,
+        modelo::Id::<Entidade2D>::novo(),
+        serde_json::to_string(&cad2d::documento::Propriedades::default()).unwrap()
+    ))
+    .unwrap();
+    assert!(
+        matches!(&e.forma, Forma2D::Chamada(c) if c.vertices.is_empty() && c.anotacao.is_none())
+    );
+    // Ligação vazia não é escrita.
+    assert!(!serde_json::to_string(&e).unwrap().contains("\"anotacao\""));
 }
 
 // Caso A9 da especificação de comportamento: tabela (TABLE). Fora da etapa 1; fica para
@@ -650,7 +987,9 @@ fn caso_a8_descricao_do_bloco_volta_igual() {
 ///
 /// Não lidas na etapa 1 (entram nos avisos da leitura): entidades que não existem no R2000 ou
 /// que dependem de outros objetos (MLEADER, IMAGE, sólidos ACIS, superfícies, camadas de fundo,
-/// tabela, proxy ...), a chamada (LEADER, etapa 2), a POLYLINE 3D e a malha.
+/// tabela, proxy ...), a POLYLINE 3D e a malha. A LEADER do exemplo tem um vértice só: é lida e
+/// não é gravada (o DXF exige 2, achado I1 da revisão do PR 32); a LEADER válida está nos testes
+/// do caso A5.
 const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "3DSOLID: não lida",
     "ACAD_PROXY_ENTITY: não lida",
@@ -663,7 +1002,7 @@ const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "HELIX: não lida",
     "IMAGE: não lida",
     "LARGE_RADIAL_DIMENSION: não lida",
-    "LEADER: não lida",
+    "LEADER: contagem mudou na ida e volta",
     "LIGHT: não lida",
     "LOFTEDSURFACE: não lida",
     "MESH: não lida",
@@ -840,8 +1179,8 @@ fn caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu() {
 // A11: fonte ausente
 // ---------------------------------------------------------------------------------------
 
-// Caso A11 da especificação de comportamento: a exibição com fonte substituta é da etapa 2;
-// aqui, o estilo com fonte que não existe abre e volta sem erro, com o nome da fonte.
+// Caso A11 da especificação de comportamento (etapa 1): o estilo com fonte que não existe abre e
+// volta sem erro, com o nome da fonte. A fonte substituta e o aviso são o caso seguinte.
 #[test]
 fn caso_a11_estilo_com_fonte_inexistente_abre_e_volta() {
     let texto = "
@@ -1268,4 +1607,182 @@ fn caso_a14_gravar_por_cima_de_arquivo_existente_e_recusado() {
     // A leitura por caminho usa as mesmas opções.
     let l = ler_dxf_de_arquivo_com(&alvo, &OpcoesLeitura::default()).unwrap();
     assert_eq!(l.documento.modelo.len(), d2.modelo.len());
+}
+
+// Caso A11 da especificação de comportamento (etapa 2): estilo de texto com fonte que o programa
+// não tem (.shx ou outra) abre com a fonte substituta (a Liberation Sans, embutida) e avisa; as
+// fontes que ocupam o mesmo espaço da Arial não avisam. Nada falha.
+#[test]
+fn caso_a11_fonte_ausente_usa_a_substituta_e_avisa() {
+    use cad2d::fonte::{Fonte, resolver_fonte, resolver_fonte_do_estilo};
+    let mut e = EstiloTexto::novo("FANTASMA");
+    e.fonte = "fonte_que_nao_existe_em_lugar_nenhum.shx".into();
+    let r = resolver_fonte_do_estilo(&e);
+    assert!(std::ptr::eq(r.fonte, Fonte::padrao()), "fonte substituta");
+    let aviso = r.aviso.expect("avisa");
+    assert!(
+        aviso.contains("fonte_que_nao_existe_em_lugar_nenhum.shx"),
+        "o aviso diz qual fonte: {aviso}"
+    );
+    for nome in ["romans.shx", "txt.shx", "times.ttf", "Calibri.ttf"] {
+        assert!(resolver_fonte(nome).aviso.is_some(), "{nome} avisa");
+    }
+    for nome in ["", "arial.ttf", "Arial", "C:\\Windows\\Fonts\\ARIAL.TTF"] {
+        assert!(resolver_fonte(nome).aviso.is_none(), "{nome:?} não avisa");
+    }
+    // A medida do texto com a fonte substituta existe e o programa não falha com o caractere que
+    // a fonte não tem.
+    assert!(r.fonte.medidas('A').avanco > 0.0);
+    assert!(
+        r.fonte.medidas('\u{4E2D}').avanco > 0.0,
+        "caractere que falta: .notdef"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// C1 a C7: cotas e camadas
+// ---------------------------------------------------------------------------------------
+//
+// Da etapa 2 só entram C1, C2 e C3, no que é redesenho e cálculo da cota (o que a edição
+// interativa faz com o mouse é da etapa 3: mover a ponta da linha arrastando, a regra de
+// associatividade 1 e 2, a escolha da ponta). C4, C5 e C7 são regras de edição de camada e de
+// escala global (recusar apagar a camada 0, congelar a atual, escala de tipo de linha <= 0) e
+// ficam para a etapa 3; C6 (objeto da camada 0 num bloco herda as propriedades da camada da
+// inserção) é de exibição e fica para a etapa 2 parte B.
+
+use cad2d::cotas::{atualizar_cotas, gravar_dxf_com_cotas, nova_cota_alinhada, texto_da_cota};
+use cad2d::documento::CotaExt;
+use comum::cotas::{cota_de, texto_do_bloco_da_cota, volta_com_cotas};
+
+/// Linha de (0,0) a (100,0) e a cota alinhada entre as pontas dela (as duas ligadas à linha).
+fn cota_entre_as_pontas_da_linha() -> (Documento2D, modelo::Id<Entidade2D>, modelo::Id<Entidade2D>)
+{
+    let mut d = Documento2D::novo();
+    let linha = Entidade2D::nova(Forma2D::Linha(Linha {
+        inicio: v3(0.0, 0.0),
+        fim: v3(100.0, 0.0),
+    }));
+    let id_linha = linha.id;
+    d.modelo.push(linha);
+    let n = nova_cota_alinhada(&mut d, (0.0, 0.0), (100.0, 0.0), (50.0, -10.0), "Standard")
+        .expect("cota alinhada");
+    // Ligada às duas pontas da linha (subentidade 2 = ponta, como o AutoCAD grava).
+    let c = cad2d::documento::cota_por_id_mut(&mut d, n.id).expect("cota");
+    for (k, ponto) in [v3(0.0, 0.0), v3(100.0, 0.0)].into_iter().enumerate() {
+        c.ligacoes[k] = LigacaoCota {
+            entidade: Some(id_linha),
+            subentidade: 2,
+            ponto,
+            ..LigacaoCota::default()
+        };
+    }
+    (d, id_linha, n.id)
+}
+
+// Caso C1 da especificação de comportamento (parte da etapa 2: o redesenho). Cota alinhada entre
+// as pontas de uma linha de 100; a ponta vai para 120 e a cota segue (associatividade 2: o
+// editor, na etapa 3, é quem decide mover o ponto 14 junto com a ponta); a cota marcada é
+// redesenhada e passa a mostrar 120.
+#[test]
+fn caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta() {
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    assert_eq!(cota_de(&d, id_cota).medida, 100.0);
+    assert_eq!(texto_do_bloco_da_cota(&d, &cota_de(&d, id_cota)), "100");
+    assert!(
+        cota_de(&d, id_cota).ligada_a(1, id_linha),
+        "ponta 14 ligada à linha"
+    );
+    // A ponta da linha vai para 120 e a cota, ligada a ela, acompanha.
+    if let Forma2D::Linha(l) = &mut d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id_linha)
+        .expect("linha")
+        .forma
+    {
+        l.fim = v3(120.0, 0.0);
+    }
+    assert!(
+        cad2d::documento::cota_por_id_mut(&mut d, id_cota)
+            .expect("cota")
+            .mudar_ponto(14, v3(120.0, 0.0))
+    );
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1, "{:?}", r.avisos);
+    let c = cota_de(&d, id_cota);
+    perto(120.0, c.medida, 1e-9);
+    assert_eq!(texto_da_cota(&d, &c), "120");
+    assert_eq!(
+        texto_do_bloco_da_cota(&d, &c),
+        "120",
+        "o desenho mostra 120"
+    );
+    // E é isso que vai para o arquivo.
+    let v = volta_com_cotas(&d).documento;
+    let cv = cota(achar(&v.modelo, "DIMENSION", 0));
+    assert_eq!(texto_do_bloco_da_cota(&v, cv), "120");
+}
+
+// Caso C2 da especificação de comportamento (parte da etapa 2: o redesenho). Com associatividade
+// 1 a cota não segue a linha: não é marcada, não é redesenhada e continua mostrando 100, e o
+// arquivo é o mesmo byte a byte.
+#[test]
+fn caso_c2_cota_nao_associada_continua_100() {
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    let antes = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
+    if let Forma2D::Linha(l) = &mut d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id_linha)
+        .expect("linha")
+        .forma
+    {
+        l.fim = v3(120.0, 0.0);
+    }
+    assert!(
+        !cota_de(&d, id_cota).desatualizada,
+        "a cota não foi marcada"
+    );
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 0, "nada refeito");
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = cota_de(&d, id_cota);
+    perto(100.0, c.medida, 1e-9);
+    assert_eq!(texto_do_bloco_da_cota(&d, &c), "100", "continua 100");
+    // A linha mudou no arquivo e a cota não: só a linha difere (o texto da cota é o mesmo).
+    let depois = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
+    assert_ne!(antes, depois, "a linha mudou");
+    let v = volta_com_cotas(&d).documento;
+    assert_eq!(
+        texto_do_bloco_da_cota(&v, cota(achar(&v.modelo, "DIMENSION", 0))),
+        "100"
+    );
+}
+
+// Caso C3 da especificação de comportamento. Texto da cota `<> TIP.` numa medida de 25: mostra
+// "25 TIP." (o `<>` vira o número), no texto da cota e no MTEXT do bloco; a cota alinhada de
+// (0,0) a (25,0) com o texto digitado.
+#[test]
+fn caso_c3_texto_com_marcador_mostra_25_tip() {
+    let mut d = Documento2D::novo();
+    let n = nova_cota_alinhada(&mut d, (0.0, 0.0), (25.0, 0.0), (12.5, -10.0), "Standard")
+        .expect("cota");
+    let mut c = cota_de(&d, n.id);
+    perto(25.0, c.medida, 1e-9);
+    c.mudar_texto("<> TIP.");
+    assert!(c.desatualizada);
+    assert_eq!(texto_da_cota(&d, &c), "25 TIP.");
+    *cad2d::documento::cota_por_id_mut(&mut d, n.id).expect("cota") = c;
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1);
+    let c = cota_de(&d, n.id);
+    assert_eq!(texto_do_bloco_da_cota(&d, &c), "25 TIP.");
+    let v = volta_com_cotas(&d).documento;
+    let cv = cota(achar(&v.modelo, "DIMENSION", 0));
+    assert_eq!(
+        cv.texto, "<> TIP.",
+        "o texto digitado volta como foi digitado"
+    );
+    assert_eq!(texto_do_bloco_da_cota(&v, cv), "25 TIP.");
+    assert_eq!(texto_da_cota(&v, cv), "25 TIP.");
 }

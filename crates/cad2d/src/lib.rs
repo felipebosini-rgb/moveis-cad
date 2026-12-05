@@ -31,6 +31,7 @@
 
 pub mod auditoria;
 pub mod captura;
+pub mod comandos;
 pub mod coordenadas;
 pub mod cotas;
 pub mod documento;

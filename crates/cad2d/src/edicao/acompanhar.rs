@@ -83,14 +83,14 @@ pub(crate) fn completar_cota_ligada(c: &Cota, n13: Vetor3D, n14: Vetor3D) -> (Ve
 }
 
 /// O índice do ponto movido cujo "antes" está em cima de `q`, ou `None`. O primeiro vale.
-fn ponto_em_cima(pontos: &[PontoMovido], q: Vetor3D) -> Option<usize> {
+pub(crate) fn ponto_em_cima(pontos: &[PontoMovido], q: Vetor3D) -> Option<usize> {
     pontos.iter().position(|m| {
         (q.x - m.antes.x).hypot(q.y - m.antes.y) <= tolerancia_de_coincidencia(m.antes)
     })
 }
 
 /// A origem `q` depois da mudança: o ponto novo de onde ela estava, ou ela mesma.
-fn origem_movida(pontos: &[PontoMovido], q: Vetor3D) -> Vetor3D {
+pub(crate) fn origem_movida(pontos: &[PontoMovido], q: Vetor3D) -> Vetor3D {
     match ponto_em_cima(pontos, q) {
         Some(k) => Vetor3D::novo(pontos[k].depois.x, pontos[k].depois.y, q.z),
         None => q,
@@ -127,7 +127,7 @@ fn origens_novas(
 
 /// Uma cota que o programa não refaz (raio, diâmetro, angular, ordenada) está presa a um ponto que
 /// andou (ou ao círculo que mudou)? Sem associação, pela posição; com associação, pela ligação.
-fn cota_presa_sem_refazer(
+pub(crate) fn cota_presa_sem_refazer(
     c: &Cota,
     e: Id<Entidade2D>,
     antes: &Entidade2D,
@@ -214,7 +214,7 @@ fn ligacoes_depois_da_inversao(cota: &Cota, arco: &Entidade2D) -> Option<[Ligaca
 /// A entidade `contorno` (já mudada) é contorno de recorte de janelas da folha `lista`: o retângulo e
 /// a vista de cada janela seguem a caixa nova do contorno ([`ajustar_janelas_do_contorno`]). Devolve
 /// as janelas que mudaram. O desfazer é o do passo (o `modelo` guarda o documento de antes).
-fn ajustar_janelas(
+pub(crate) fn ajustar_janelas(
     documento: &mut Documento2D,
     lista: ListaRef,
     contorno: Id<Entidade2D>,

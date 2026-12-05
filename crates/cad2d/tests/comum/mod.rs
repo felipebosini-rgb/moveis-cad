@@ -2,6 +2,7 @@
 //! construtores dos documentos de exemplo.
 #![allow(dead_code)]
 
+pub mod comandos;
 pub mod cotas;
 pub mod edicao;
 pub mod vista;

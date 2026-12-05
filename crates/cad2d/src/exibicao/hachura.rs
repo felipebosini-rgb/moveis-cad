@@ -856,54 +856,68 @@ fn tracos_da_hachura(
             // Origem dos traços: base + k * deslocamento.
             let t0k = ur.x * (lp.base.x + k as f64 * lp.deslocamento.x)
                 + ur.y * (lp.base.y + k as f64 * lp.deslocamento.y);
-            let mut i = 0;
-            while i + 1 < ts.len() {
-                let (ta, tb) = (ts[i], ts[i + 1]);
-                i += 2;
-                let folga = 1e-9 * (1.0_f64).max(ta.abs().max(tb.abs()));
-                if tb - ta <= folga {
-                    continue;
-                }
-                let meio = (ta + tb) / 2.0;
-                let em_cima = sobre
-                    .chunks_exact(2)
-                    .any(|c| meio >= c[0].min(c[1]) && meio <= c[0].max(c[1]));
-                if em_cima {
-                    continue;
-                }
-                let por = |t1: f64, t2: f64, saida: &mut Vec<Traco>, limitada: &mut bool| {
-                    if saida.len() >= teto {
-                        *limitada = true;
-                        return;
-                    }
-                    saida.push((
-                        Ponto2D::novo(t1 * ur.x + hk * nr.x, t1 * ur.y + hk * nr.y),
-                        Ponto2D::novo(t2 * ur.x + hk * nr.x, t2 * ur.y + hk * nr.y),
-                    ));
-                };
-                if lp.tracos.is_empty() {
-                    por(ta, tb, &mut saida, &mut limitada);
-                    continue;
-                }
-                let mut ini = t0k + periodo * ((ta - t0k) / periodo).floor();
-                let mut voltas = 0usize;
-                while ini <= tb + folga && !limitada {
-                    let mut pos = ini;
-                    for &d in &lp.tracos {
-                        if d > 0.0 {
-                            if pos + d > ta + folga && pos < tb - folga {
-                                por(pos.max(ta), (pos + d).min(tb), &mut saida, &mut limitada);
-                            }
-                        } else if d == 0.0 && pos >= ta - folga && pos <= tb + folga {
-                            por(pos, pos, &mut saida, &mut limitada);
+            let mut partes: Vec<(f64, f64)> = Vec::new();
+            for par in ts.chunks_exact(2) {
+                // O trecho dentro do contorno sem os pedaços em que a reta corre sobre a borda
+                // (esses não são desenhados, como o AutoCAD).
+                partes.clear();
+                partes.push((par[0], par[1]));
+                for c in sobre.chunks_exact(2) {
+                    let (s0, s1) = (c[0].min(c[1]), c[0].max(c[1]));
+                    let mut novas: Vec<(f64, f64)> = Vec::with_capacity(partes.len() + 1);
+                    for &(a, b) in &partes {
+                        if s1 <= a || s0 >= b {
+                            novas.push((a, b));
+                            continue;
                         }
-                        pos += d.abs();
+                        if s0 > a {
+                            novas.push((a, s0));
+                        }
+                        if s1 < b {
+                            novas.push((s1, b));
+                        }
                     }
-                    ini += periodo;
-                    voltas += 1;
-                    if voltas > 4 * teto {
-                        limitada = true;
-                        break;
+                    partes = novas;
+                }
+                for &(ta, tb) in &partes {
+                    let folga = 1e-9 * (1.0_f64).max(ta.abs().max(tb.abs()));
+                    if tb - ta <= folga {
+                        continue;
+                    }
+                    let por = |t1: f64, t2: f64, saida: &mut Vec<Traco>, limitada: &mut bool| {
+                        if saida.len() >= teto {
+                            *limitada = true;
+                            return;
+                        }
+                        saida.push((
+                            Ponto2D::novo(t1 * ur.x + hk * nr.x, t1 * ur.y + hk * nr.y),
+                            Ponto2D::novo(t2 * ur.x + hk * nr.x, t2 * ur.y + hk * nr.y),
+                        ));
+                    };
+                    if lp.tracos.is_empty() {
+                        por(ta, tb, &mut saida, &mut limitada);
+                        continue;
+                    }
+                    let mut ini = t0k + periodo * ((ta - t0k) / periodo).floor();
+                    let mut voltas = 0usize;
+                    while ini <= tb + folga && !limitada {
+                        let mut pos = ini;
+                        for &d in &lp.tracos {
+                            if d > 0.0 {
+                                if pos + d > ta + folga && pos < tb - folga {
+                                    por(pos.max(ta), (pos + d).min(tb), &mut saida, &mut limitada);
+                                }
+                            } else if d == 0.0 && pos >= ta - folga && pos <= tb + folga {
+                                por(pos, pos, &mut saida, &mut limitada);
+                            }
+                            pos += d.abs();
+                        }
+                        ini += periodo;
+                        voltas += 1;
+                        if voltas > 4 * teto {
+                            limitada = true;
+                            break;
+                        }
                     }
                 }
             }

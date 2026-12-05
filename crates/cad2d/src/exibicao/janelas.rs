@@ -81,7 +81,12 @@ pub fn poligono_do_contorno(e: &Entidade2D, tolerancia: f64) -> Vec<Ponto2D> {
             }
         }
         Forma2D::Circulo(c) => {
-            let passos = lados_do_arco(c.raio, std::f64::consts::TAU, tolerancia).max(8);
+            // Múltiplo de 4: os quatro extremos do círculo são vértices e a caixa do polígono é a do
+            // círculo (a janela segue a caixa do contorno).
+            let passos = lados_do_arco(c.raio, std::f64::consts::TAU, tolerancia)
+                .max(8)
+                .div_ceil(4)
+                * 4;
             for k in 0..passos {
                 let a = std::f64::consts::TAU * k as f64 / passos as f64;
                 pts.push(Ponto2D::novo(

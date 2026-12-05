@@ -13,6 +13,7 @@ mod catalogo_ui;
 mod configuracao_disco;
 mod exportacao_ui;
 mod formato;
+mod imagem_ui;
 mod importacao_ui;
 mod inserir_ui;
 mod movel_ui;
@@ -96,6 +97,8 @@ struct Estado {
     painel_movel: movel_ui::EstadoDoPainel,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
+    /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
+    imagem: imagem_ui::EstadoDaImagem,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -982,6 +985,7 @@ fn main() {
         ),
         painel_movel: movel_ui::EstadoDoPainel::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        imagem: imagem_ui::EstadoDaImagem::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1006,6 +1010,7 @@ fn main() {
                         let mut e = estado.borrow_mut();
                         e.render = Some(Renderizador::novo(device, queue));
                         e.render_previa = Some(Renderizador::novo(device, queue));
+                        e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
                         e.versao_da_previa = 0;
                         e.previa_suja = true;
@@ -1022,6 +1027,7 @@ fn main() {
                     let mut e = estado.borrow_mut();
                     e.render = None;
                     e.render_previa = None;
+                    e.imagem.gpu = None;
                 }
                 _ => {}
             })
@@ -1047,6 +1053,7 @@ fn main() {
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,

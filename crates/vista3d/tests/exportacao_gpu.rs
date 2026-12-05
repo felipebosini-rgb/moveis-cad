@@ -777,8 +777,8 @@ fn passes_da_cozinha_conferem_com_as_imagens_do_prototipo() {
             let nome_nosso = nomes_nossos.get(&p.grupos[i]).map(String::as_str);
             grupo_igual += u64::from(nome_proto == nome_nosso);
             let a = proto(&albedo, x, y);
-            for k in 0..3 {
-                dif_albedo += u64::from(a[k].abs_diff(p.albedo[i * 3 + k]));
+            for (k, &canal) in a.iter().enumerate() {
+                dif_albedo += u64::from(canal.abs_diff(p.albedo[i * 3 + k]));
             }
         }
     }

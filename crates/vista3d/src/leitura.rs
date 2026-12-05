@@ -3,6 +3,7 @@
 /// Copia a região `(x, y, largura × altura)` de `textura` (nível 0, camada 0) para a CPU e devolve
 /// as linhas seguidas, sem o preenchimento de alinhamento da cópia. `bytes_por_pixel` é o do
 /// formato da textura (que precisa ter `COPY_SRC`). Erro se o mapeamento do buffer falhar.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ler_regiao(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

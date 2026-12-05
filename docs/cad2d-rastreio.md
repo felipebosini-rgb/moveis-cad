@@ -1,7 +1,8 @@
-# CAD 2D, etapa 1: rastreio dos testes do Pascal
+# CAD 2D, etapas 1 e 2A: rastreio dos testes do Pascal
 
 Este documento liga cada teste do original em Pascal a um teste do `cad2d` e diz o que foi
-portado, o que ficou para as etapas 2 e 3 e o que difere do original.
+portado, o que ficou para as etapas 2 (parte B) e 3 e o que difere do original. As seções
+"Etapa 2A" (exibição e cotas, parte A) estão depois dos casos da especificação.
 
 ## Origem
 
@@ -11,7 +12,10 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
 - Não existem nessa base `Cad.Cotas`, `Cad.Setas` (etapa 2) nem `Cad.Edicao` (etapa 3). O
   que dependia delas está nos pontos de extensão `Ganchos` (`crates/cad2d/src/documento.rs`) e
   os testes que as exigem **não foram portados**, nem com `#[ignore]`: ficam na tabela como
-  "etapa 2" ou "etapa 3", com o motivo.
+  "etapa 2" ou "etapa 3", com o motivo. **Atualização da etapa 2A:** `Cad.Cotas` e `Cad.Setas`
+  foram escritos (módulos `cotas`, `setas` e `fonte`), e os 29 testes "etapa 2" e os 4 "portado
+  em parte" estão portados por inteiro (ver "Etapa 2A"). A base do Pascal da etapa 2A é o commit
+  **`4bdf0eb`** (branch `dxf16-dimassoc`); o `TTesteDxf` dele tem os mesmos 75 testes do `6083bc8`.
 - `TTesteDxf` tem **75** testes publicados (`published`), mais 8 auxiliares
   (`ConferirCad2` ... `ConferirCad17`, `ConferirAutoCad`, `Pasta`). O briefing falava em 82;
   o número conferido no arquivo é 75.
@@ -48,9 +52,13 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
    bytes pararem de mudar, e os avisos são os de todas as passadas (a conferência da primeira, que olha o documento dado, mais a releitura e a regravação das seguintes, sem repetição). Com isso gravar, ler e
    gravar de novo dá os mesmos bytes nos 47 arquivos de referência.
 8. **Ganchos.** `Ganchos` (`redesenhar_cota`, `gerar_bloco_cota`, `garantir_bloco_de_seta`,
-   `nome_da_seta`, `ligacao_por_posicao`) com o padrão da etapa 1: nada é redesenhado nem
-   criado. Cota sem bloco `*D` não é gravada (aviso); cota marcada como `desatualizada` é
-   gravada com o desenho antigo (aviso).
+   `nome_da_seta`, `ligacao_por_posicao`) com o padrão da etapa 1 (`GanchosPadrao`): nada é
+   redesenhado nem criado. Cota sem bloco `*D` não é gravada (aviso); cota marcada como
+   `desatualizada` é gravada com o desenho antigo (aviso). **Etapa 2A:** `cad2d::cotas::GanchosCotas`
+   implementa os ganchos reais (redesenha, gera o bloco que falta, cria as setas); só
+   `ligacao_por_posicao` continua o padrão (etapa 3). `GanchosPadrao` continua sendo o padrão de
+   `gravar_dxf` e `gravar_dxf_arquivo`; `gravar_dxf_com_cotas` e `gravar_dxf_arquivo_com` são o
+   caminho de alto nível com os ganchos reais.
 9. **Texto 1252 ambíguo.** Ver o item 1 de "Comportamento herdado".
 10. **Polilinha antiga, descrição do bloco, estilo de texto da cota** (casos A1, A8 e A6, ver a
     seção dos casos): o Pascal não lia a `POLYLINE` com `VERTEX`, nem guardava o grupo 4 do
@@ -63,9 +71,9 @@ portado, o que ficou para as etapas 2 e 3 e o que difere do original.
 
 | Situação | Testes |
 |---|---|
-| portado | 42 |
-| portado em parte (o resto é da etapa 2) | 4 |
-| etapa 2 (precisa de `Cad.Cotas` ou `Cad.Setas`) | 29 |
+| portado (etapa 1: 42; etapa 2A: 4 completados e 29 portados) | 75 |
+| portado em parte | 0 |
+| etapa 2 parte B (precisa de exibição) | 0 |
 | etapa 3 (precisa de `Cad.Edicao`) | 0 |
 | não se aplica | 0 |
 | **Total** | **75** |
@@ -100,46 +108,46 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `LeCotasR2018` | `cotas::le_cotas_r2018` | portado |  |
 | `LeCotasR2000` | `cotas::le_cotas_r2000` | portado |  |
 | `IdaEVoltaCotas` | `cotas::ida_e_volta_cotas` | portado |  |
-| `CotaLinearCriadaNoPrograma` | | etapa 2 | `NovaCotaLinear` e `TextoDaCota` (Cad.Cotas). |
-| `CotaSemBlocoGanhaBloco` | | etapa 2 | no original o gravador gera o bloco da cota linear/alinhada sem bloco (Cad.Cotas). Na etapa 1, com os ganchos padrão, a cota sem bloco não é gravada e avisa: `cota_sem_bloco_nao_e_gravada_e_avisa` e `cota_sem_bloco_e_de_tipo_qualquer_nao_e_gravada`. |
+| `CotaLinearCriadaNoPrograma` | `cotas_programa::cota_linear_criada_no_programa` | portado (etapa 2A) |  |
+| `CotaSemBlocoGanhaBloco` | `cotas_programa::cota_sem_bloco_ganha_bloco` | portado (etapa 2A) | com os ganchos reais (`gravar_dxf_com_cotas`) a alinhada sem bloco ganha o bloco e o raio sem bloco cai, com aviso. Com os ganchos padrão da etapa 1 continua valendo `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`. O aviso vem em `Gravacao::avisos`, não em `Doc.Avisos` |
 | `LeAjustesDeCotaR2018` | `cotas::le_ajustes_de_cota_r2018` | portado |  |
 | `LeAjustesDeCotaR2000` | `cotas::le_ajustes_de_cota_r2000` | portado |  |
 | `IdaEVoltaAjustesDeCota` | `cotas::ida_e_volta_ajustes_de_cota` | portado |  |
-| `AjusteValeMaisQueOEstilo` | | etapa 2 | usa `GerarBlocoCota` (Cad.Cotas). A parte do modelo (`Ajustar` troca o valor em vez de repetir) está em `cota_sem_bloco_nao_e_gravada_e_avisa`. |
-| `NumeroDaCotaIgualAoAutoCadR2000` | | etapa 2 | `TextoDaCota` e `GerarBlocoCota` contra o MTEXT do AutoCAD (cad6, cad4). |
-| `NumeroDaCotaIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
-| `TextoMovidoEmLinhaVertical` | | etapa 2 | `GerarBlocoCota` com texto movido. |
-| `TextoMovidoSemChamada` | | etapa 2 | `GerarBlocoCota` com DIMTMOVE 1. |
-| `TextoNaLinhaDeChamada` | | etapa 2 | `GerarBlocoCota` e `LarguraDoTexto`. |
-| `TextoForaDaLinhaComTad2NaoParalelo` | | etapa 2 | `GerarBlocoCota` com DIMTAD 2 e texto não paralelo. |
-| `LinhaInteiraComToflESoxd` | | etapa 2 | `GerarBlocoCota` com os ajustes DIMTOFL e DIMSOXD. |
-| `TextoDaCotaIgualAoAutoCadR2000` | | etapa 2 | `TextoDaCota` contra o do AutoCAD. |
-| `TextoDaCotaIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
-| `CotaQueNaoCabeIgualAoAutoCadR2000` | | etapa 2 | compara o bloco refeito com o do AutoCAD (cad8). |
-| `CotaQueNaoCabeIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
-| `CotaPendenteIgualAoAutoCadR2000` | | etapa 2 | compara o bloco refeito com o do AutoCAD (cad10); a cota 50 é uma divergência conhecida do original. |
-| `CotaPendenteIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
-| `CotaDaRevisaoIgualAoAutoCadR2000` | | etapa 2 | compara o texto/bloco refeito por `GerarBlocoCota` com o do AutoCAD (cad11). |
-| `CotaDaRevisaoIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
-| `CotaRestanteIgualAoAutoCadR2000` | | etapa 2 | compara o bloco refeito com o do AutoCAD (cad19); há 20 divergências conhecidas do original. |
-| `CotaRestanteIgualAoAutoCadR2018` | | etapa 2 | idem, R2018. |
+| `AjusteValeMaisQueOEstilo` | `cotas_programa::ajuste_vale_mais_que_o_estilo` | portado (etapa 2A) |  |
+| `NumeroDaCotaIgualAoAutoCadR2000` | `cotas_autocad::numero_da_cota_igual_ao_autocad_r2000` | portado (etapa 2A) | cad6 (59 cotas) e cad4 (4) |
+| `NumeroDaCotaIgualAoAutoCadR2018` | `cotas_autocad::numero_da_cota_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018; o Standard do cad6 não diz DIMZIN nem DIMDEC |
+| `TextoMovidoEmLinhaVertical` | `cotas_programa::texto_movido_em_linha_vertical` | portado (etapa 2A) |  |
+| `TextoMovidoSemChamada` | `cotas_programa::texto_movido_sem_chamada` | portado (etapa 2A) |  |
+| `TextoNaLinhaDeChamada` | `cotas_programa::texto_na_linha_de_chamada` | portado (etapa 2A) |  |
+| `TextoForaDaLinhaComTad2NaoParalelo` | `cotas_programa::texto_fora_da_linha_com_tad2_nao_paralelo` | portado (etapa 2A) |  |
+| `LinhaInteiraComToflESoxd` | `cotas_programa::linha_inteira_com_tofl_e_soxd` | portado (etapa 2A) |  |
+| `TextoDaCotaIgualAoAutoCadR2000` | `cotas_autocad::texto_da_cota_igual_ao_autocad_r2000` | portado (etapa 2A) | cad7: 682 conferidas, 0 diferentes |
+| `TextoDaCotaIgualAoAutoCadR2018` | `cotas_autocad::texto_da_cota_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018 |
+| `CotaQueNaoCabeIgualAoAutoCadR2000` | `cotas_autocad::cota_que_nao_cabe_igual_ao_autocad_r2000` | portado (etapa 2A) | cad8: 907 conferidas, 0 diferentes |
+| `CotaQueNaoCabeIgualAoAutoCadR2018` | `cotas_autocad::cota_que_nao_cabe_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018 |
+| `CotaPendenteIgualAoAutoCadR2000` | `cotas_autocad::cota_pendente_igual_ao_autocad_r2000` | portado (etapa 2A) | cad10: 463 conferidas e a lista fechada `[50]` |
+| `CotaPendenteIgualAoAutoCadR2018` | `cotas_autocad::cota_pendente_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018 |
+| `CotaDaRevisaoIgualAoAutoCadR2000` | `cotas_autocad::cota_da_revisao_igual_ao_autocad_r2000` | portado (etapa 2A) | cad11: 72 conferidas, 0 diferentes |
+| `CotaDaRevisaoIgualAoAutoCadR2018` | `cotas_autocad::cota_da_revisao_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018 |
+| `CotaRestanteIgualAoAutoCadR2000` | `cotas_autocad::cota_restante_igual_ao_autocad_r2000` | portado (etapa 2A) | cad19: 258 conferidas e a lista fechada de 20 (G3) |
+| `CotaRestanteIgualAoAutoCadR2018` | `cotas_autocad::cota_restante_igual_ao_autocad_r2018` | portado (etapa 2A) | idem, R2018 |
 | `StandardAntigoGanhaTextoAcima` | `cotas::standard_antigo_ganha_texto_acima` | portado |  |
-| `CaixaDoTextoPelaFonte` | | etapa 2 | `MetadeCaixaDoTexto` e `LarguraDoTexto` são do Cad.Cotas (métricas da fonte Arial). |
-| `LarguraDoTextoSemCodigos` | | etapa 2 | `XDoTextoComJustificado` usa `GerarBlocoCota` e `LarguraDoTexto`. |
-| `TextoSuprimidoENaoCortaALinha` | | etapa 2 | `NovaCotaLinear` e `GerarBlocoCota`. |
-| `TextoDaCotaDoProgramaFicaAcima` | | etapa 2 | `NovaCotaLinear` e `TextoDaCota`. |
-| `NumeroDaCotaCriadaNoPrograma` | | etapa 2 | `TextoDaCota` e `TextoDeCotaNova`. |
+| `CaixaDoTextoPelaFonte` | `cotas_programa::caixa_do_texto_pela_fonte` | portado (etapa 2A) | os números são os da Arial; a tinta vem da tabela calibrada (ver "Liberation Sans x Arial") |
+| `LarguraDoTextoSemCodigos` | `cotas_programa::largura_do_texto_sem_codigos` | portado (etapa 2A) |  |
+| `TextoSuprimidoENaoCortaALinha` | `cotas_programa::texto_suprimido_e_nao_corta_a_linha` | portado (etapa 2A) |  |
+| `TextoDaCotaDoProgramaFicaAcima` | `cotas_programa::texto_da_cota_do_programa_fica_acima` | portado (etapa 2A) |  |
+| `NumeroDaCotaCriadaNoPrograma` | `cotas_programa::numero_da_cota_criada_no_programa` | portado (etapa 2A) | `texto_de_cota_nova` (o `TextoDeCotaNova`) está em `tests/comum/cotas.rs` |
 | `LeSetasR2018` | `cotas::le_setas_r2018` | portado |  |
 | `LeSetasR2000` | `cotas::le_setas_r2000` | portado |  |
 | `IdaEVoltaSetas` | `cotas::ida_e_volta_setas` | portado |  |
-| `BlocosDeSetaIguaisAoAutoCad` | | etapa 2 | compara os 19 blocos de seta de `GarantirBlocoDeSeta` (Cad.Setas) com os do AutoCAD. |
-| `CotaComSetasDoPrograma` | | etapa 2 | `NovaCotaLinear` e `GerarBlocoCota` (Cad.Cotas e Cad.Setas). |
-| `SetaQueNaoExisteViraCheia` | `cotas::seta_que_nao_existe_vira_cheia` | portado em parte | a gravação avisa e tira do estilo e do ajuste da cota a seta que não existe; o desenho da cota nova (`NovaCotaLinear`) é da etapa 2 |
-| `PadroesAusentesIguaisAoAutoCad` | `cotas::padroes_ausentes_iguais_ao_autocad` | portado em parte | só o que o AutoCAD gravou (estilos sem variável, texto de 0,18); a comparação com o bloco refeito (`GerarBlocoCota`) é da etapa 2 |
-| `StandardDoProgramaLevaOsMm` | `cotas::standard_do_programa_leva_os_mm` | portado em parte | os mm do Standard do programa e a volta; o desenho da cota nova e o estilo `VAZIO` com cota criada são da etapa 2 |
-| `DimlfacNoLeitorEIdaEVolta` | `cotas::dimlfac_no_leitor_e_ida_e_volta` | portado em parte | o leitor divide o 42 pelo fator, o gravador multiplica, o MTEXT do bloco do AutoCAD confere; o `TextoDaCota` do programa e a cota criada no programa são da etapa 2 |
-| `ArredondamentoComNumeroGrande` | | etapa 2 | usa `TextoDeCotaNova` (Cad.Cotas): arredondamento do número da cota. |
-| `GravaSemStandardQuandoOArquivoNaoTinha` | | etapa 2 | usa `NovaCotaLinear`. As partes do estilo estão em `documento_novo_grava_o_standard` e `arquivo_sem_standard_continua_sem`. |
+| `BlocosDeSetaIguaisAoAutoCad` | `setas::blocos_de_seta_iguais_ao_autocad` | portado (etapa 2A) | os 19 blocos |
+| `CotaComSetasDoPrograma` | `cotas_programa::cota_com_setas_do_programa` | portado (etapa 2A) |  |
+| `SetaQueNaoExisteViraCheia` | `cotas_programa::seta_que_nao_existe_vira_cheia` | portado (etapa 2A) | completo; a parte da etapa 1 (cota lida do cad4, ganchos padrão) ficou como `cotas::seta_que_nao_existe_e_tirada_na_gravacao` |
+| `PadroesAusentesIguaisAoAutoCad` | `cotas_programa::padroes_ausentes_iguais_ao_autocad` | portado (etapa 2A) | completo: o bloco refeito é comparado com o do AutoCAD (cad9, 3 cotas, R2000 e R2018) |
+| `StandardDoProgramaLevaOsMm` | `cotas_programa::standard_do_programa_leva_os_mm` | portado (etapa 2A) | completo |
+| `DimlfacNoLeitorEIdaEVolta` | `cotas_programa::dimlfac_no_leitor_e_ida_e_volta` | portado (etapa 2A) | completo: texto do programa, ida e volta e a cota criada no programa |
+| `ArredondamentoComNumeroGrande` | `cotas_programa::arredondamento_com_numero_grande` | portado (etapa 2A) | o arquivo inteiro do cad9 (48 cotas) está em `cotas_autocad::arredondamento_com_numero_grande_no_arquivo_do_autocad` |
+| `GravaSemStandardQuandoOArquivoNaoTinha` | `cotas_programa::grava_sem_standard_quando_o_arquivo_nao_tinha` | portado (etapa 2A) | a gravação do arquivo de exemplo `cad9-sem-standard.dxf` para o AutoCAD **não** foi portada (a auditoria é a do ezdxf); as partes do estilo também estão em `cotas::documento_novo_grava_o_standard` e `cotas::arquivo_sem_standard_continua_sem` |
 | `LeFolhasR2018` | `folhas_e_janelas::le_folhas_r2018` | portado |  |
 | `LeFolhasR2000` | `folhas_e_janelas::le_folhas_r2000` | portado |  |
 | `LayoutSemBlocoAvisa` | `folhas_e_janelas::layout_sem_bloco_avisa` | portado |  |
@@ -165,9 +173,15 @@ Não há teste do `TTesteDxf` que dependa de `Cad.Edicao`: o único gancho da et
 | `robustez::cota_desatualizada_chama_o_gancho_de_redesenho`, `ganchos_padrao_so_aceitam_seta_que_existe`, `cota_sem_bloco_e_de_tipo_qualquer_nao_e_gravada` | pontos de extensão das etapas 2 e 3 |
 | `robustez::documento_qualquer_vai_e_volta`, `texto_qualquer_volta_igual` (proptest) | documentos pequenos quaisquer (linha, círculo, arco, polilinha, texto, hachura, inserção de bloco, cota linear e guardada) e textos com acento do 1252 e de fora dele; o que volta é comparado campo a campo com o que foi dado (tolerância relativa de 1e-9), sem aviso |
 | `revisao_pr18::*` | regressões da revisão do PR 18 (seção "Revisão do PR 18" abaixo) |
-| `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`, `documento_novo_grava_o_standard`, `arquivo_sem_standard_continua_sem` | o que o Pascal conferia com `Cad.Cotas`, na parte que não depende dele |
+| `cotas::cota_sem_bloco_nao_e_gravada_e_avisa`, `documento_novo_grava_o_standard`, `arquivo_sem_standard_continua_sem`, `seta_que_nao_existe_e_tirada_na_gravacao` | o que o Pascal conferia com `Cad.Cotas`, na parte que não depende dele (os ganchos padrão da etapa 1) |
 | `folhas_e_janelas::contorno_da_janela_e_um_id_da_mesma_folha` | o contorno da janela é um `Id` da mesma folha |
-| `casos_especificacao::*` | os 20 testes dos casos A1 a A14 da especificação de comportamento (seção abaixo) |
+| `casos_especificacao::*` | os testes dos casos A1 a A14 e C1 a C3 da especificação de comportamento (seções abaixo) |
+| `todos_os_dxf::ida_e_volta_de_todos_os_dxf_com_os_ganchos_das_cotas` | os 47 arquivos de referência com `GanchosCotas`: mesma ida e volta, mesmos bytes e mesmos avisos dos ganchos padrão (a estabilidade da etapa 1 não quebrou) |
+| `cotas_robustez::*` (proptest) | cota linear e alinhada com pontos (NaN, infinito, 1e300), rotação, ajustes e texto quaisquer: sem pânico, e o que sai grava e lê de volta; largura e caixa do texto finitas; cota sem bloco de qualquer tipo grava |
+| `cotas_autocad::medida_so_da_fonte_difere_do_autocad_em_numeros_conhecidos` | quantas cotas de cada arquivo ainda saem iguais ao AutoCAD só com a Liberation Sans, sem a tabela calibrada (ver "Liberation Sans x Arial") |
+| `cotas_programa::gravar_com_os_ganchos_redesenha_a_cota_desatualizada` | `gravar_dxf_com_cotas` redesenha a cota marcada, e o documento dado continua marcado |
+| `setas::nome_da_seta_normaliza`, `seta_encurta_linha_e_garante_o_bloco` | nomes das setas do AutoCAD e criação do bloco que falta |
+| testes de unidade em `src/fonte.rs` | avanço e contorno vêm da fonte, letra que falta, fonte substituta com aviso |
 | testes de unidade em `src/` (`texto`, `documento`) | número do DXF, `\U+XXXX`, texto 1252 ambíguo, linhas do texto, DIMLFAC |
 
 Também há, fora do `cad2d`, os testes das conversões do formato (1 → 2 da main e 2 → 3 do
@@ -181,7 +195,11 @@ O CI (Linux) instala `ezdxf==1.4.5`, grava os 47 arquivos de referência e os 4 
 roda
 `crates/cad2d/tests/auditar_ezdxf.py`: cada arquivo tem de abrir, ser R2000 (`AC1015`) e ter
 **zero erros** em `doc.audit()` (51 arquivos, zero erros e zero correções). O ezdxf é só ferramenta
-de teste.
+de teste. Na etapa 2A, `cargo run -p cad2d --example gravar_cotas_do_programa -- <saida>` grava 4
+arquivos com cotas feitas pelo programa (cotas novas, uma por tipo de seta, cota sem bloco e cota
+mudada e redesenhada ao gravar) e o mesmo auditor foi rodado neles (ezdxf 1.4.5 num ambiente
+virtual fora do repositório): 4 arquivos, 0 reprovados, 0 erros, 0 correções; e nos 52 do
+`gravar_referencias`, 0 reprovados.
 
 ## Casos da especificação de comportamento (A1 a A14)
 
@@ -196,13 +214,13 @@ comportamento`. Os DXF de teste são montados no próprio teste ou ficam em `tes
 | A2 | booleano 290 a 299 lido como booleano | feito | `caso_a2_booleano_290_volta_verdadeiro` | grupos 290 a 299 das entidades guardadas e do LAYOUT e da janela são normalizados para `0`/`1` (`1`, ` 1`, `1.0` valem o mesmo; o que não é número fica como veio); o 290 da camada (`imprime`) já era booleano. HELIX não existe no R2000: avisado e não lido |
 | A3 | inclinação do estilo de texto em graus | já funcionava; teste novo | `caso_a3_inclinacao_do_estilo_vai_em_graus` | grupo 50 do STYLE em graus, 15 vai e volta 15, e 5 repetições de gravar e ler dão os mesmos bytes (sem acúmulo) |
 | A4 | camada de fundo (underlay) girada, sem acumular | **fora da etapa 1** (depois do MVP) | `caso_a4_camada_de_fundo_e_avisada_e_nao_derruba_a_leitura` | PDFUNDERLAY, DWFUNDERLAY e DGNUNDERLAY são avisadas e não lidas; o resto do arquivo abre. A rotação em graus (nunca em radianos) fica registrada para quando entrar |
-| A5 | chamada (LEADER) com direção e ligação ao texto | **fora da etapa 1** (etapa 2, junto com as cotas) | `caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura` | LEADER avisada e não lida; a ligação (340) e os vetores (211 a 213) entram com o redesenho |
+| A5 | chamada (LEADER) com direção e ligação ao texto | **fora da etapa 1** (etapa 2 parte B) | `caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura` | LEADER avisada e não lida; a ligação (340) e os vetores (211 a 213) entram com o redesenho |
 | A6 | estilo de cota guarda o estilo de texto pelo nome | feito | `caso_a6_estilo_de_cota_guarda_o_estilo_de_texto_pelo_nome`, `caso_a6_estilo_de_texto_inexistente_vira_standard_com_aviso`, `caso_a6_a8_json_antigo_sem_os_campos_novos_continua_abrindo` | `EstiloCota::estilo_texto` (DIMTXSTY): o handle do grupo 340 do DIMSTYLE vira o nome na leitura (o mapa handle-nome é montado varrendo o arquivo, então a ordem das tabelas não importa) e volta com o handle do STYLE na gravação. O ajuste 340 do XDATA DSTYLE da cota (1070 340, 1005 handle) é guardado como `ajustes[340] = nome`. Estilo que não existe: `Standard` com aviso, no estilo de cota e no ajuste. "ROMANS" volta "ROMANS" |
 | A7 | ATTDEF invisível e constante, centralizado, largura 0,8, inclinação | já funcionava; teste novo | `caso_a7_definicao_de_atributo_volta_igual` | 70, 72, 74, 11, 41 e 51 voltam iguais, no ATTDEF e no valor do atributo da inserção |
 | A8 | descrição do bloco (grupo 4) | feito | `caso_a8_descricao_do_bloco_volta_igual` | `Bloco::descricao`; o grupo 4 só é escrito se não está vazia |
 | A9 | tabela com células mescladas | **fora da etapa 1** (depois do MVP) | `caso_a9_tabela_e_avisada_e_nao_derruba_a_leitura` | TABLE avisada e não lida |
 | A10 | 35 entidades, uma de cada tipo, com lista fixa de diferenças | feito | `caso_a10_uma_entidade_de_cada_tipo_na_ida_e_volta`, `caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu` | `tests/dxf/casos/a10-entidades.dxf` (gerado por `gerar-a10.py`): 60 entidades de 51 tipos (os do DXF R2000 a R2018: 14 lidos, 6 guardados, 31 não lidos; as cotas são uma de cada um dos 7 tipos). A lista `DIFERENCAS_CONHECIDAS` tem 31 itens, todos "não lida"; o teste falha se aparecer diferença nova (tipo não lido, contagem ou campo que muda na ida e volta) ou se uma conhecida sumir |
-| A11 | fonte ausente: abre com fonte substituta e avisa | **exibição na etapa 2**; leitura e gravação feitas | `caso_a11_estilo_com_fonte_inexistente_abre_e_volta` | STYLE com fonte (e fonte grande) inexistente é lido e regravado sem erro, com o nome da fonte; a fonte substituta e o aviso de exibição dependem do desenho do texto (etapa 2) |
+| A11 | fonte ausente: abre com fonte substituta e avisa | feito (a escolha da fonte e o aviso; o desenho do texto na tela é da etapa 2 parte B) | `caso_a11_estilo_com_fonte_inexistente_abre_e_volta`, `caso_a11_fonte_ausente_usa_a_substituta_e_avisa` | STYLE com fonte (e fonte grande) inexistente é lido e regravado sem erro, com o nome da fonte. `fonte::resolver_fonte_do_estilo` devolve a Liberation Sans e o aviso "Fonte X não disponível no programa; usada a Liberation Sans no lugar." para `.shx` e para fonte que o programa não tem; `arial.ttf`, vazio e `LiberationSans` não avisam. Caractere que a fonte não tem usa o `.notdef` dela |
 | A12 | registro estragado: recuperação, relatório, o resto abre | feito, como **opção** | `caso_a12_registro_estragado_e_pulado_no_modo_de_recuperacao`, `caso_a12_tabela_e_estrutura_no_modo_de_recuperacao` | ver abaixo |
 | A13 | auditoria sem e com conserto, um único desfazer | feito | `caso_a13_auditar_nao_muda_e_consertar_tem_um_unico_desfazer`, `caso_a13_cada_problema_tem_o_seu_conserto` | `cad2d::auditoria::{auditar, consertar}`; o desfazer único é provado com o modelo (ver abaixo) |
 | A14 | gravar por cima de arquivo que não é o aberto: recusado, salvo autorização | feito (no pacote); o "arquivo aberto" é do editor | `caso_a14_gravar_por_cima_de_arquivo_existente_e_recusado` | `gravar_dxf_arquivo(doc, caminho, Sobrescrever)`; ver abaixo |
@@ -244,6 +262,199 @@ estava (o temporário é apagado) e uma queda de energia não deixa o arquivo va
 criar; em sistema de arquivos sem ligação física volta a `exists` mais `rename`). Quem sabe qual
 é o arquivo aberto é o editor: "Salvar" no arquivo aberto passa `Sim`; "Salvar como" num caminho
 que existe e não é o aberto passa `Nao` e, se o usuário confirmar, `Sim`.
+
+## Etapa 2A: exibição e cotas, parte A
+
+A etapa 2 do CAD 2D foi dividida em duas. A **parte A** (esta) é tudo o que as cotas pedem sem
+tela: a fonte (métricas do texto), as setas, o desenho e o número da cota, os ganchos reais e os
+testes. A **parte B** (exibição: tipos de linha, hachura, MTEXT desenhado, texto empilhado,
+janelas, LEADER) ainda não foi feita. A base do Pascal é o commit `4bdf0eb` (branch
+`dxf16-dimassoc`), usado só como especificação de comportamento; nada foi traduzido linha a linha
+e o código de terceiros (OpenCADStudio) não foi aberto (só o texto de comportamento dos casos C1 a
+C7).
+
+Commits (um por assunto): `562c664` fonte, `5d28ad6` setas, `4f452c7` cotas e ganchos,
+`e8eb37d` testes; depois deles, o exemplo de auditoria e esta documentação.
+
+### Módulos: Pascal e Rust
+
+| Pascal | Rust | Observação |
+|---|---|---|
+| métricas do texto (tabela de letras da Arial em `Cad.Cotas`) | `cad2d::fonte` (`Fonte`, `MedidasDaLetra`, `ModoDeMedida`, `resolver_fonte`) | `ttf-parser` (aprovada), Liberation Sans Regular 2.1.5 embutida em `crates/cad2d/assets/`, licença OFL ao lado e aviso em `docs/fonte-liberation-sans.md` |
+| `NomesDeSeta`, `NomeDaSeta`, `SetaEncurtaLinha`, `GarantirBlocoDeSeta` (`Cad.Setas`) | `cad2d::setas` (`NOMES_DE_SETA`, `nome_da_seta`, `seta_encurta_linha`, `garantir_bloco_de_seta`) | os 19 blocos iguais aos do AutoCAD |
+| `NovaCotaLinear`, `NovaCotaAlinhada` | `cotas::nova_cota_linear`, `nova_cota_alinhada` | devolvem `Result<CotaNova, ErroCota>` (`id` da cota no modelo e os avisos do desenho) |
+| `GerarBlocoCota` | `cotas::gerar_bloco_cota` (bloco novo) e `redesenhar_bloco_cota` (mesmo bloco, mesmo lugar na lista) | só cota linear e alinhada; as outras precisam do bloco do AutoCAD |
+| `TextoDaCota`, `FatorDeEscalaLinear` | `cotas::texto_da_cota`, `documento::fator_de_escala_linear` | DIMRND, DIMDEC, DIMZIN, DIMDSEP, DIMPOST, DIMLFAC |
+| `MetadeCaixaDoTexto`, `LarguraDoTexto` | `cotas::metade_da_caixa_do_texto`, `largura_do_texto` | as variantes `_no_modo` escolhem como medir (ver "Liberation Sans x Arial") |
+| `RedesenharCota` (variável global de procedimento) | `Ganchos::redesenhar_cota` e `cotas::GanchosCotas` | sem estado global |
+| `Doc.AtualizarCotas` | `documento::atualizar_cotas(doc, &dyn Ganchos)` e `cotas::atualizar_cotas(doc)` | mesmas mensagens de aviso |
+| gravar com o redesenho ligado | `cotas::gravar_dxf_com_cotas`, `gravar_dxf_arquivo_com` | a cota sem bloco ganha o bloco, a `desatualizada` é refeita, as setas que faltam são criadas |
+
+### Testes de `TTesteExibicao` que são só de cota
+
+Portados no que não precisa de tela (`crates/cad2d/tests/cotas_programa.rs`, comentário
+`// Pascal: TTesteExibicao.Nome`); a parte que desenha na tela fica para a parte B.
+
+| Pascal (`TTesteExibicao.`) | Rust (`cotas_programa::`) | Situação |
+|---|---|---|
+| `CotaLinearDoPrograma` | `cota_linear_do_programa` | portado no bloco (3 linhas, 2 setas, 3 pontos na Defpoints, MTEXT no ponto do grupo 11). **Parte B:** as 6 primitivas da tela e o centro do texto desenhado |
+| `CotaComTextoNoMeioQuebraALinha` | `cota_com_texto_no_meio_quebra_a_linha` | portado no bloco (4 linhas). **Parte B:** os 4 segmentos na tela |
+| `CotaGiradaEAlinhadaGiramOTexto` | `cota_girada_e_alinhada_giram_o_texto` | portado no bloco (ângulo e posição do MTEXT). **Parte B:** o ângulo e o centro do texto desenhado |
+| `CotasDoAutoCadCad3`, `CotasDoAutoCadCad6` | `cotas_do_autocad_cad3`, `cotas_do_autocad_cad6` | só o dado (o texto `∅800` e `%%c5.0000` está no bloco). **Parte B:** primitivas por entidade e a troca de `%%c` por `Ø` na tela |
+| `SetasPorInsercao` | `setas_por_insercao` | só o dado (`INSERT` de `_ClosedBlank` em (2000,-300), escala 40, giro 180; `_Dot` em 6000 e 7000). **Parte B:** os vértices das setas expandidos e os polígonos cheios do `_Dot` |
+| `CotaLinearQueNaoSeRedesenhaAvisa` | `cota_linear_que_nao_se_redesenha_avisa` | portado, com `Ganchos` que falham |
+| `CotaMudadaRedesenhaNaTelaENoArquivo` | `cota_mudada_redesenha_na_tela_e_no_arquivo` | portado sem a tela: `atualizar_cotas` faz o que `X.Montar` fazia e a linha de chamada é conferida no bloco. **Parte B:** `TemVerticalEm(X, ...)` |
+| `CotaMudadaQueNaoSabeRedesenharAvisa` | `cota_mudada_que_nao_sabe_redesenhar_avisa` | portado |
+| `CotaMudadaPeloTextoEPeloAjuste` | `cota_mudada_pelo_texto_e_pelo_ajuste` | portado (`atualizar_cotas` no lugar de `X.Montar`) |
+| `CotaMudadaSemDiferencaNaoMarca` | `cota_mudada_sem_diferenca_nao_marca` | portado (bytes iguais com `gravar_dxf_com_cotas`) |
+| `CotaMudadaSemRotinaDeRedesenhoAvisa` | `cota_mudada_sem_rotina_de_redesenho_avisa` | portado com `GanchosPadrao` |
+
+### Totais das cotas: Pascal e Rust
+
+Cada cota do arquivo do AutoCAD é refeita pelo programa e comparada (posição e ângulo do MTEXT,
+grupo 11, linhas, setas; 0,001 mm, ou 0,002 mm nos arquivos que o Pascal já tratava assim). Os
+números do Pascal são os dos testes (`Esperadas` e as listas de conhecidas).
+
+| Arquivo | Cotas | Conferidas no Pascal | Conferidas no Rust | Conhecidas diferentes (Pascal e Rust) |
+|---|---|---|---|---|
+| cad7 (R2000 e R2018) | 682 | 682 | 682 | 0 |
+| cad8 | 907 | 907 | 907 | 0 |
+| cad10 | 464 | 463 | 463 | 1 (a 50) |
+| cad11 | 72 | 72 | 72 | 0 |
+| cad19 | 278 | 258 | 258 | 20 (G3) |
+| cad6 e cad4 (só o número) | 59 e 4 | 59 e 4 | 59 e 4 | 0 |
+| cad9 (só o número) | 48 | 48 | 48 | 0 |
+
+### Lista fechada de divergências conhecidas
+
+No Pascal os testes `CotaPendente*` e `CotaRestante*` contam as cotas diferentes e comparam só o
+**número** com o das conhecidas. No Rust a lista é um oráculo fechado: o teste falha se aparecer
+uma cota diferente que não está na lista, **ou** se uma da lista passar a conferir (então o
+número de conferidas muda e a lista deixa de ser igual).
+
+- **cad10: `[50]`** (E2, DIMGAP 0, 30 graus, DIMTMOVE 1): o AutoCAD não desenha a linha de
+  chamada na cota 50, mas desenha na 49 (0 grau, mesmos valores).
+- **cad19: `[155, 156, 157, 158, 159, 160, 161, 162, 165, 166, 167, 169, 172, 174, 176, 177, 178,
+  180, 183, 185]`** (G3, DIMGAP 0, DIMTOH 0, DIMTMOVE 1): a chamada aparece ou some sem seguir um
+  limite (DIMEXE 1,2, 1,4, 1,6, 1,7, 1,9 e 2,2 com chamada; 1,25, 1,3, 1,5, 1,8 e 2,0 sem). As que
+  conferem são as que o limite do programa acerta por acaso: com DIMGAP 0 a subida do texto e o
+  limite da chamada dão o mesmo valor, e o AutoCAD decide no arredondamento (empate numérico).
+  O G4 (DIMTMOVE 1 sem chamada, DIMASZ 3 a 6, 0 a 90 graus) confere inteiro.
+
+São as mesmas listas do Pascal; o programa Rust erra exatamente as mesmas cotas.
+
+### Liberation Sans x Arial
+
+O AutoCAD mediu as cotas com a Arial; a Arial não pode ser distribuída. A Liberation Sans
+Regular (SIL OFL 1.1) tem os mesmos avanços (a largura de cada letra) da Arial, mas o **desenho**
+das letras, e portanto a tinta (o primeiro e o último ponto pintado de cada letra), é outro. A
+posição do texto da cota depende da tinta (centro da caixa, fim do texto, onde a linha de cota é
+cortada). Medido, em unidades da fonte (1466 por altura de texto), Liberation e Arial:
+
+| Letra | início da tinta | fim da tinta | base | topo | avanço |
+|---|---|---|---|---|---|
+| `0` | 80 e 85 | 1059 e 1041 | -20 e -25 | 1430 e 1472 | 1139 e 1139 |
+| `1` | 156 e 223 | 1039 e 763 | 0 e 0 | 1409 e 1472 | 1139 e 1139 |
+| `4` | 47 e 26 | 1079 e 1040 | 0 e 0 | 1409 e 1466 | 1139 e 1139 |
+| `R` | 168 e 161 | 1384 e 1453 | 0 e 0 | 1409 e 1466 | 1479 e 1479 |
+| `A` | 4 e -3 | 1362 e 1369 | 0 e 0 | 1409 e 1466 | 1366 e 1369 (o avanço efetivo é o maior entre o avanço e o fim da tinta) |
+| `.` | 187 e 186 | 382 e 391 | 0 e 0 | 219 e 205 | 569 e 569 |
+| `+` | 100 e 114 | 1095 e 1082 | 180 e 237 | 1182 e 1206 | 1196 e 1196 |
+
+Decisão: **o modo padrão (`ModoDeMedida::CalibradoNoAutoCad`) usa, para os 26 caracteres que o
+AutoCAD mediu nos arquivos de referência** (algarismos, `. , - + =`, `m x R L A B X`, espaço,
+`°`, `±`, `Ø`; a tabela `fonte::CALIBRACAO_AUTOCAD`, a mesma tabela de letras do Pascal), **a
+tinta medida no AutoCAD**, e o avanço da fonte; qualquer outro caractere vem só da Liberation
+Sans. `ModoDeMedida::SoDaFonte` mede tudo só pela fonte embutida. Com a tabela, os totais acima
+são os do Pascal; sem ela (`cotas_autocad::medida_so_da_fonte_difere_do_autocad_em_numeros_conhecidos`,
+arquivos R2000, cotas **iguais** ao AutoCAD):
+
+| Arquivo | Cotas | Iguais só pela fonte | Iguais com a tabela |
+|---|---|---|---|
+| cad7 | 682 | 5 | 682 |
+| cad8 | 907 | 197 | 907 |
+| cad10 | 464 | 35 | 463 |
+| cad11 | 72 | 2 | 72 |
+| cad19 | 278 | 64 | 258 |
+
+O desvio da posição do texto (a primeira diferença de cada cota, no maior caso do arquivo) é de
+0,145 mm em X e 0,07 mm em Y no cad7 e de 0,075 e 0,054 mm no cad11; quando a largura diferente
+muda a decisão de o texto caber ou não entre as setas, o desvio é de milímetros ou dezenas de
+milímetros (cad10: 4,4 mm; cad19: 20 mm; cad8: 24 mm). **Dúvida aberta:** um texto digitado
+com letra fora dos 26 caracteres medidos (por exemplo `TIP.`) usa a tinta da Liberation e pode
+desviar do AutoCAD na ordem de décimos de mm; ampliar a tabela exige medir mais letras no AutoCAD.
+
+Outras regras do texto (testadas em `fonte`): o espaço e o caractere sem contorno têm a tinta do
+ponto final na horizontal e nada na vertical (o que o AutoCAD mede no `TEXTBOX`); **caractere que
+a fonte não tem** vale o `.notdef` dela (avanço e caixa do quadrado de "letra desconhecida"), sem
+tabela de outra fonte; `U+F8FC` a `U+F8FE` (o que o AutoCAD cria ao explodir `%%c`, `%%p` e `%%d`)
+valem `Ø`, `±` e `°`.
+
+### Regra do ponto Q (DIMTMOVE 1 sem chamada)
+
+Portada **como está** no Pascal, por decisão do Felipe. Com DIMTMOVE 1, sem linha de chamada,
+DIMTAD 0 e texto horizontal, Q é o ponto em que a horizontal que passa pelo ponto do texto corta
+a reta da linha de cota. Se Q fica entre as pontas, o texto fica encostado no ponto do texto, a 3
+DIMGAP do lado da ponta, e a linha de cota sai inteira, sem pouso (regime 2). Se Q fica fora das
+pontas e o ponto do texto está a pelo menos meia caixa mais DIMASZ de Q, o texto vai para além da
+cauda da linha de cota, na altura dela, e a linha de chamada vai da horizontal do texto até Q e de
+Q até a cauda (regime 1); se Q cai antes do fim da cauda, Q e o ponto do texto andam ao longo da
+linha até Q chegar à cauda. Nos outros casos vale o texto de fora com pouso de DIMASZ. A regra foi
+conferida contra as medidas do cad19 (G4) e do cad11, que conferem inteiros; fora de DIMTAD 0 e do
+texto horizontal ela não foi medida.
+
+### Diferenças intencionais da etapa 2A
+
+1. **Fonte**: Liberation Sans no lugar da Arial, com a tabela calibrada (acima).
+2. **`Result` no lugar de exceção ou de `False`**: `nova_cota_linear`, `nova_cota_alinhada`,
+   `gerar_bloco_cota` e `redesenhar_bloco_cota` devolvem `Result<_, ErroCota>` (tipo que não se
+   desenha, pontos iguais, cota que não existe). Pontos não finitos e números enormes não dão
+   pânico (`cotas_robustez`).
+3. **Avisos no resultado**: a seta que não existe e virou a cheia aparece em
+   `CotaNova::bloco.avisos`/`BlocoGerado::avisos`; a gravação avisa em `Gravacao::avisos`; não há
+   `Doc.Avisos`.
+4. **A gravação não muda o documento**: `gravar_dxf_com_cotas` redesenha uma cópia; a cota marcada
+   como `desatualizada` do documento dado **continua marcada** (o Pascal fazia
+   `AssertFalse('gravar refaz', C.Desatualizada)`). Quem quer a cota refeita no documento chama
+   `atualizar_cotas`.
+5. **`gerar_bloco_cota` cria sempre um bloco novo** (`*D<n>` com o primeiro número livre); o
+   redesenho (`redesenhar_bloco_cota`, usado pelos ganchos e por `atualizar_cotas`) refaz no
+   mesmo bloco e na mesma posição da lista, então a cota mudada não deixa bloco órfão nem muda a
+   ordem do arquivo.
+6. **Pontos como `(f64, f64)`** no lugar de `TPonto2D`, e o estilo é um parâmetro obrigatório
+   (`"Standard"` para o padrão).
+7. **Arredondamento**: `Round` do Free Pascal arredonda o meio para o par; no Rust,
+   `f64::round_ties_even` (por exemplo na redução do ângulo da cota alinhada).
+8. **Estilo de texto do MTEXT da cota**: o `DIMTXSTY` do estilo se existe no documento; senão
+   `Standard`.
+9. **`TextoDeCotaNova`** (função auxiliar do teste) está em `tests/comum/cotas.rs`, junto com
+   `cota_com_ajustes`, `conferir_texto_do_arquivo` e os outros ajudantes.
+10. **`GravaSemStandardQuandoOArquivoNaoTinha`** não grava o arquivo de exemplo para o AutoCAD
+    (`bin\exemplos\cad9-sem-standard.dxf`); a auditoria do formato é a do ezdxf.
+
+### O que ficou para depois
+
+- **Etapa 2 parte B** (exibição): tipos de linha, hachura, MTEXT desenhado, texto empilhado,
+  janelas, LEADER (caso A5), a troca de `%%c` por `Ø` na tela, as primitivas das cotas, o caso C6
+  (o objeto da camada 0 num bloco herda as propriedades da camada da inserção) e as partes de tela
+  dos testes `TTesteExibicao` listadas acima.
+- **Etapa 3** (edição): `ligacao_por_posicao`, mover a ponta com o mouse (a regra de
+  associatividade do C1 e do C2), os casos C4, C5 e C7.
+- Cotas de raio, diâmetro, angular e ordenada **sem** bloco do AutoCAD (o programa só desenha a
+  linear e a alinhada; as outras caem do arquivo, com aviso).
+- DIMTOL, DIMLIM, DIMALT, DIMLUNIT diferente de decimal.
+
+### Casos C1 a C7 da especificação de comportamento
+
+| Caso | O que pede | Situação | Teste (`casos_especificacao::`) |
+|---|---|---|---|
+| C1 | cota alinhada entre as pontas de uma linha de 100; a ponta vai a 120 | **feito no redesenho**: marca, `atualizar_cotas`, o bloco mostra 120 e o arquivo traz 120. Mover a ponta arrastando e a associatividade 2 são da etapa 3 | `caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta` |
+| C2 | a mesma cota com associatividade 1 | **feito no redesenho**: a cota não marcada não é refeita, continua 100 | `caso_c2_cota_nao_associada_continua_100` |
+| C3 | texto `<> TIP.` numa medida de 25 | feito: "25 TIP." no texto da cota, no bloco e depois da ida e volta | `caso_c3_texto_com_marcador_mostra_25_tip` |
+| C4 | apagar ou renomear a camada 0 | etapa 3 (edição de camada) | |
+| C5 | congelar a camada atual | etapa 3 | |
+| C6 | objeto da camada 0 num bloco, inserido na camada PAREDE | parte B (exibição) | |
+| C7 | escala global de tipo de linha 0 ou negativa | etapa 3 (a escala do documento é editada no programa) | |
 
 ## Entidades que o leitor não lê
 
@@ -288,10 +499,10 @@ corrigiu; precisam de uma decisão:
    DIMDSEP (78, 271, 278) ganha DIMTIH 0, DIMTOH 0 e DIMTAD 1; qualquer outro `Standard` não é
    mexido. É a regra por conteúdo do Pascal, mantida; se um arquivo do AutoCAD trouxesse só
    essas três variáveis ele seria migrado também.
-6. **Divergências conhecidas do original (etapa 2).** Os testes `CotaPendente*` e
-   `CotaRestante*` aceitam uma lista de cotas que o programa desenha diferente do AutoCAD
-   (a 50 do cad10 e 20 do cad19, em que o AutoCAD decide a chamada "sem ordem"). Ficam para a
-   etapa 2.
+6. **Divergências conhecidas do original.** Os testes `CotaPendente*` e `CotaRestante*`
+   aceitam uma lista de cotas que o programa desenha diferente do AutoCAD (a 50 do cad10 e 20 do
+   cad19, em que o AutoCAD decide a chamada "sem ordem"). **Feito na etapa 2A:** a lista virou
+   **fechada** (uma a mais ou uma a menos falha o teste), ver "Etapa 2A, lista fechada".
 
 ## Decisões técnicas da etapa 1
 

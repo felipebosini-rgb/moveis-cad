@@ -1075,6 +1075,34 @@ impl Sessao {
         self.somente_leitura
     }
 
+    /// Dá número fixo aos móveis que ainda não têm (arquivo de antes da numeração das peças),
+    /// por [`Tx::numerar_moveis_sem_numero`](modelo::Tx::numerar_moveis_sem_numero). Devolve
+    /// quantos numerou.
+    ///
+    /// O passo vai para o arquivo (diário de recuperação e "alterado") mas **não** entra no
+    /// desfazer: desfazê-lo devolveria o projeto ao estado sem número, que a exportação para a
+    /// fábrica recusa (`FB012`). Não faz nada em sessão somente leitura. Se o projeto não
+    /// aceita a transação, nada muda e a mensagem de status diz por quê.
+    pub fn numerar_pendentes(&mut self) -> usize {
+        if self.somente_leitura || self.projeto.moveis().iter().all(|(_, m)| m.numero != 0) {
+            return 0;
+        }
+        match self
+            .projeto
+            .transacao("Numerar móveis de arquivo antigo", |tx| {
+                Ok(tx.numerar_moveis_sem_numero())
+            }) {
+            Ok((quantos, registro)) => {
+                self.registrar_aplicado(&registro);
+                quantos
+            }
+            Err(e) => {
+                self.mensagem = format!("Não foi possível numerar os móveis do arquivo: {e}");
+                0
+            }
+        }
+    }
+
     // ------------------------------------------------------------ desfazer
 
     pub fn pode_desfazer(&self) -> bool {

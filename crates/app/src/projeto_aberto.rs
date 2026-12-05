@@ -380,10 +380,17 @@ impl ProjetoAberto {
             .iter()
             .map(|(nome, bytes)| (nome.clone(), bytes.len() as u64))
             .collect();
-        (
-            Self::montar(sessao, Some(documento), cfg, entregues),
-            textos,
-        )
+        let mut aberto = Self::montar(sessao, Some(documento), cfg, entregues);
+        // Arquivo de antes da numeração das peças: os móveis sem número ganham o seu agora, para
+        // a exportação para a fábrica não recusar o projeto (FB012).
+        let numerados = aberto.sessao.numerar_pendentes();
+        if numerados > 0 {
+            textos.push(format!(
+                "Este arquivo é de uma versão anterior: {numerados} móvel(is) receberam número fixo \
+                 (é ele que vai nas etiquetas das peças). Salve o projeto para guardá-lo."
+            ));
+        }
+        (aberto, textos)
     }
 
     /// Abre um arquivo para edição.
@@ -1537,6 +1544,129 @@ mod testes {
             let t = texto_do_aviso(&a);
             assert!(!t.is_empty() && !t.contains("Aviso do arquivo:"), "{t}");
         }
+    }
+
+    /// Projeto com dois móveis sem número (como o de um arquivo de antes da numeração).
+    fn projeto_com_moveis_sem_numero() -> Projeto {
+        let mut projeto = Projeto::novo("Obra");
+        projeto
+            .transacao("moveis", |tx| {
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    nome: "Cozinha".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                for nome in ["Balcão", "Aéreo"] {
+                    tx.inserir(modelo::Movel {
+                        ambiente,
+                        nome: nome.into(),
+                        posicao: modelo::Transformacao::identidade(),
+                        receita: None,
+                        ajustes: vec![],
+                        encostado_em: None,
+                        etiquetas: vec![],
+                        numero: 0,
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        projeto
+    }
+
+    fn numeros_dos_moveis(p: &ProjetoAberto) -> Vec<(String, u32)> {
+        let mut v: Vec<_> = p
+            .sessao
+            .projeto()
+            .moveis()
+            .iter()
+            .map(|(_, m)| (m.nome.clone(), m.numero))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn abrir_arquivo_antigo_numera_os_moveis_sem_numero_e_avisa() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("antigo.axarq");
+        let (mut p, _) = ProjetoAberto::novo(projeto_com_moveis_sem_numero(), &cfg);
+        // Um projeto novo não é numerado sozinho: só a abertura de um arquivo.
+        assert_eq!(
+            numeros_dos_moveis(&p),
+            [("Aéreo".into(), 0), ("Balcão".into(), 0)]
+        );
+        p.salvar_como(&destino).unwrap();
+        p.encerrar(false).unwrap();
+
+        let (mut r, textos) = pronta(ProjetoAberto::abrir(&destino, &cfg));
+        assert_eq!(
+            numeros_dos_moveis(&r),
+            [("Aéreo".into(), 1), ("Balcão".into(), 2)]
+        );
+        assert!(r.alterado(), "numerar muda o projeto: pede para salvar");
+        assert!(
+            textos.iter().any(|t| t.contains("2 móvel(is)")),
+            "{textos:?}"
+        );
+        assert_eq!(r.sessao.projeto().meta().proximo_numero_movel, 3);
+        // Não entra no desfazer: desfazer devolveria o projeto ao estado sem número.
+        assert!(!r.sessao.pode_desfazer());
+        assert!(r.drenar().is_empty());
+        r.salvar().unwrap();
+        r.encerrar(false).unwrap();
+
+        // Depois de salvo, reabrir não numera de novo, não avisa e não altera.
+        let (r2, textos) = pronta(ProjetoAberto::abrir(&destino, &cfg));
+        assert_eq!(
+            numeros_dos_moveis(&r2),
+            [("Aéreo".into(), 1), ("Balcão".into(), 2)]
+        );
+        assert!(textos.is_empty(), "{textos:?}");
+        assert!(!r2.alterado());
+    }
+
+    #[test]
+    fn numeracao_da_abertura_sobrevive_a_queda_pela_recuperacao() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("antigo.axarq");
+        let (mut p, _) = ProjetoAberto::novo(projeto_com_moveis_sem_numero(), &cfg);
+        p.salvar_como(&destino).unwrap();
+        p.encerrar(false).unwrap();
+        let (mut r, _) = pronta(ProjetoAberto::abrir(&destino, &cfg));
+        assert!(r.drenar().is_empty());
+        // "Queda": o programa some sem salvar. O passo da numeração está no diário.
+        drop(r);
+        let Aberta::Recuperacao(pendente) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
+            panic!("devia oferecer a recuperação");
+        };
+        assert_eq!(pendente.passos(), 1, "a numeração");
+        let (r2, _) = ProjetoAberto::recuperar(*pendente, &cfg).unwrap();
+        assert_eq!(
+            numeros_dos_moveis(&r2),
+            [("Aéreo".into(), 1), ("Balcão".into(), 2)]
+        );
+    }
+
+    #[test]
+    fn abrir_somente_leitura_nao_numera() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("antigo.axarq");
+        let (mut p, _) = ProjetoAberto::novo(projeto_com_moveis_sem_numero(), &cfg);
+        p.salvar_como(&destino).unwrap();
+        p.encerrar(false).unwrap();
+        let (r, textos) = ProjetoAberto::abrir_somente_leitura(&destino, &cfg).unwrap();
+        assert_eq!(
+            numeros_dos_moveis(&r),
+            [("Aéreo".into(), 0), ("Balcão".into(), 0)]
+        );
+        assert!(textos.is_empty(), "{textos:?}");
+        assert!(!r.alterado());
     }
 }
 

@@ -15,20 +15,26 @@
 //! - **alinhada**: o 10 fica à mesma distância da reta 13-14 nova, do mesmo lado da origem 2;
 //! - texto movido (bit 128): anda o mesmo que o 10 `[CONFERIR]`.
 //!
+//! - **arco que inverte o sentido** (a alça da ponta e a do meio o refazem por três pontos, e
+//!   quando os pontos ficam no sentido horário início e fim se trocam): as ligações das cotas ao
+//!   arco em osnap 1 (fim) e 13 (início) trocam, e o parâmetro passa a ser o ângulo da ponta nova,
+//!   no mesmo passo. A cota continua na **mesma ponta física** (`[CONFERIR]` no AutoCAD: nenhum
+//!   arquivo de referência mede este caso, e o Pascal original não trocava).
+//!
 //! As cotas de raio, diâmetro, angular e ordenada presas à entidade **não** são refeitas (o programa
 //! não as redesenha): a edição avisa quantas ficaram para trás.
 //!
 //! Se alguma cota ligada não puder ser redesenhada, a edição inteira é recusada e o documento fica
 //! como estava (tudo ou nada).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TipoCota, Vetor3D};
+use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D, TipoCota, Vetor3D};
 
-use super::alcas::{Alca, cota_com_alcas};
+use super::alcas::{Alca, TipoAlca, cota_com_alcas};
 use super::cota::direcao_da_cota;
 use super::entidades::{PontoMovido, aplicar_alca};
-use super::geometria::{distancia, p2, tolerancia_de_coincidencia};
+use super::geometria::{distancia, p2, ponto_do_arco, tolerancia_de_coincidencia};
 use super::ligacao::{
     alguma_ponta_ligada_a, cotas_ligadas_a_todas, lista_tem_ligacao, ponta_ligada_a,
     ponto_da_ligacao,
@@ -153,6 +159,58 @@ fn cota_presa_sem_refazer(
     no_circulo(c.ponto15) || (c.tipo == TipoCota::Diametro && no_circulo(c.ponto_definicao))
 }
 
+/// O arco inverteu o sentido ao ser refeito por três pontos ([`super::geometria::arco_por_3_pontos`]
+/// troca início e fim quando os três pontos ficam no sentido horário)? Isso acontece na alça da
+/// ponta e na do meio: a ponta que o usuário não mexeu (ou, no meio, cada ponta) passa a ser o
+/// outro extremo do arco. Compara onde ficou o novo início com onde ele ficaria sem a troca.
+fn arco_inverteu(antes: &Entidade2D, depois: &Entidade2D, alca: &Alca, para: Ponto2D) -> bool {
+    let (Forma2D::Arco(a0), Forma2D::Arco(a1)) = (&antes.forma, &depois.forma) else {
+        return false;
+    };
+    let inicio_antes = ponto_do_arco(a0, a0.angulo_inicio);
+    let fim_antes = ponto_do_arco(a0, a0.angulo_fim);
+    // (onde o início fica sem a troca, onde fica com a troca)
+    let (sem_troca, com_troca) = match (alca.tipo, alca.indice) {
+        (TipoAlca::Ponta, 0) => (para, fim_antes),
+        (TipoAlca::Ponta, _) => (inicio_antes, para),
+        (TipoAlca::MeioArco, _) => (inicio_antes, fim_antes),
+        _ => return false,
+    };
+    let inicio_depois = ponto_do_arco(a1, a1.angulo_inicio);
+    distancia(inicio_depois, com_troca) < distancia(inicio_depois, sem_troca)
+}
+
+/// As ligações da cota depois de o arco `arco` (já mudado) inverter o sentido: as ligações a ele
+/// em osnap 1 (fim) e 13 (início) trocam, para continuarem na **mesma ponta física** (a que não
+/// andou fica ligada, agora com o outro osnap), e o parâmetro (o ângulo da ponta, em radianos) é o
+/// da ponta nova. `None` se a cota não tem ligação a trocar.
+fn ligacoes_depois_da_inversao(cota: &Cota, arco: &Entidade2D) -> Option<[LigacaoCota; 4]> {
+    let Forma2D::Arco(a) = &arco.forma else {
+        return None;
+    };
+    let mut novas = cota.ligacoes;
+    let mut mudou = false;
+    for l in novas.iter_mut() {
+        if l.entidade != Some(arco.id) {
+            continue;
+        }
+        match l.osnap {
+            13 => {
+                l.osnap = 1;
+                l.parametro = a.angulo_fim.to_radians();
+                mudou = true;
+            }
+            1 => {
+                l.osnap = 13;
+                l.parametro = a.angulo_inicio.to_radians();
+                mudou = true;
+            }
+            _ => {}
+        }
+    }
+    mudou.then_some(novas)
+}
+
 /// A entidade `contorno` (já mudada) é contorno de recorte de janelas da folha `lista`: o retângulo e
 /// a vista de cada janela seguem a caixa nova do contorno ([`ajustar_janelas_do_contorno`]). Devolve
 /// as janelas que mudaram. O desfazer é o do passo (o `modelo` guarda o documento de antes).
@@ -218,6 +276,20 @@ pub(crate) fn mover_entidade_e_cotas(
         .map(|e| e.id)
         .collect();
 
+    // As cotas da lista (de qualquer tipo) ligadas a um arco que a alça pode refazer: se o arco
+    // inverter o sentido, as ligações das pontas trocam (abaixo).
+    let cotas_do_arco: Vec<Id<Entidade2D>> = if matches!(antes.forma, Forma2D::Arco(_))
+        && matches!(alca.tipo, TipoAlca::Ponta | TipoAlca::MeioArco)
+    {
+        lista
+            .iter()
+            .filter(|x| matches!(&x.forma, Forma2D::Cota(c) if alguma_ponta_ligada_a(c, entidade)))
+            .map(|x| x.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // A entidade muda.
     let Some(e) = indice.entidade_mut(documento, entidade) else {
         return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
@@ -240,11 +312,35 @@ pub(crate) fn mover_entidade_e_cotas(
         }
     };
 
+    // Arco que inverteu o sentido (alça da ponta ou do meio): as ligações em osnap 1 e 13 trocam
+    // para a cota continuar na mesma ponta física do arco (I5 da revisão do PR 34).
+    let mut trocas: HashMap<Id<Entidade2D>, [LigacaoCota; 4]> = HashMap::new();
+    if !cotas_do_arco.is_empty() && arco_inverteu(&antes, &depois, alca, para) {
+        for &id in &cotas_do_arco {
+            if let Some(cota) = indice.cota(documento, id)
+                && let Some(novas) = ligacoes_depois_da_inversao(cota, &depois)
+            {
+                trocas.insert(id, novas);
+            }
+        }
+    }
+
     // As cotas lineares e alinhadas que acompanham: os pontos novos de cada uma.
     let mut novas: Vec<(Id<Entidade2D>, Cota)> = Vec::new();
     for &id in &candidatas {
-        let Some(cota) = indice.cota(documento, id) else {
+        let Some(cota_no_documento) = indice.cota(documento, id) else {
             continue;
+        };
+        // A cota com as ligações trocadas (se o arco inverteu): é a que vale para as origens.
+        let trocada: Cota;
+        let cota = match trocas.get(&id) {
+            Some(ligacoes) => {
+                let mut c = cota_no_documento.clone();
+                c.ligacoes = *ligacoes;
+                trocada = c;
+                &trocada
+            }
+            None => cota_no_documento,
         };
         if !associativa
             && ponto_em_cima(&pontos, cota.ponto13).is_none()
@@ -303,6 +399,19 @@ pub(crate) fn mover_entidade_e_cotas(
             .count();
     }
 
+    // As ligações trocadas das cotas que o redesenho não refez (as refeitas já as levam).
+    let mut trocadas: Vec<Id<Entidade2D>> = Vec::new();
+    for id in cotas_do_arco {
+        if let Some(ligacoes) = trocas.remove(&id)
+            && let Some(destino) = indice.cota_mut(documento, id)
+        {
+            destino.ligacoes = ligacoes;
+            if !ids.contains(&id) {
+                trocadas.push(id);
+            }
+        }
+    }
+
     // Contorno de recorte de janela da folha: o retângulo e a vista das janelas seguem o contorno
     // novo. Não falha, então vem depois do redesenho (que ainda pode recusar a edição).
     let janelas = ajustar_janelas(documento, posicao.lista, entidade);
@@ -310,6 +419,7 @@ pub(crate) fn mover_entidade_e_cotas(
     let mut r = ResultadoEdicao::feito();
     r.ids_afetados.push(entidade);
     r.ids_afetados.extend(ids.iter().copied());
+    r.ids_afetados.extend(trocadas);
     r.ids_afetados.extend(janelas);
     r.cotas_a_redesenhar = ids.clone();
     r.cotas_refeitas = ids.len();

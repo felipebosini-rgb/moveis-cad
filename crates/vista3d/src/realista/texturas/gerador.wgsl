@@ -55,9 +55,25 @@ fn mistura32(entrada: u32) -> u32 {
     return x;
 }
 
-fn hash2(ix: u32, iy: u32, semente: u32) -> f32 {
-    let h = mistura32((ix * 0x9e3779b1u) ^ mistura32(iy + 0x85ebca6bu) ^ mistura32(semente + 0xc2b2ae35u));
+// O hash de um ponto do reticulado e `mistura32(ix * K ^ mistura32(iy + K2) ^ mistura32(semente + K3))`:
+// os dois termos de dentro dependem so da linha e da semente, entao quem amostra varios pontos
+// calcula cada um uma vez (a semente por oitava, a linha uma vez para os dois cantos) e so refaz
+// o ultimo `mistura32` por canto. A conta e a mesma de `hash2` (bytes iguais).
+fn hash_da_semente(semente: u32) -> u32 {
+    return mistura32(semente + 0xc2b2ae35u);
+}
+
+fn hash_da_linha(iy: u32) -> u32 {
+    return mistura32(iy + 0x85ebca6bu);
+}
+
+fn hash2_com(ix: u32, hash_linha: u32, hash_semente: u32) -> f32 {
+    let h = mistura32((ix * 0x9e3779b1u) ^ hash_linha ^ hash_semente);
     return f32(h >> 8u) / 16777216.0;
+}
+
+fn hash2(ix: u32, iy: u32, semente: u32) -> f32 {
+    return hash2_com(ix, hash_da_linha(iy), hash_da_semente(semente));
 }
 
 fn suave(t: f32) -> f32 {
@@ -73,10 +89,15 @@ fn valor_periodico(x: f32, y: f32, periodo_x: u32, periodo_y: u32, semente: u32)
     let ty = suave(y - fy);
     let ix = u32(fx);
     let iy = u32(fy);
-    let v00 = hash2(ix % px, iy % py, semente);
-    let v10 = hash2((ix + 1u) % px, iy % py, semente);
-    let v01 = hash2(ix % px, (iy + 1u) % py, semente);
-    let v11 = hash2((ix + 1u) % px, (iy + 1u) % py, semente);
+    let hs = hash_da_semente(semente);
+    let jx0 = ix % px;
+    let jx1 = (ix + 1u) % px;
+    let hl0 = hash_da_linha(iy % py);
+    let hl1 = hash_da_linha((iy + 1u) % py);
+    let v00 = hash2_com(jx0, hl0, hs);
+    let v10 = hash2_com(jx1, hl0, hs);
+    let v01 = hash2_com(jx0, hl1, hs);
+    let v11 = hash2_com(jx1, hl1, hs);
     let em_cima = v00 + (v10 - v00) * tx;
     let embaixo = v01 + (v11 - v01) * tx;
     return em_cima + (embaixo - em_cima) * ty;
@@ -138,10 +159,11 @@ fn madeira(u: f32, v: f32) -> Ponto {
     let largo = fbm_periodico(u, v, 1u, 3u, 2u, semente ^ 0x13u) - 0.5;
     var r = v * aneis + desvio * 9.0 + largo * 14.0;
     var escurece = 0.0;
+    let hs = hash_da_semente(semente);
     for (var k = 0u; k < 2u; k = k + 1u) {
-        let ku = 0.12 + 0.76 * hash2(k, 11u, semente);
-        let kv = 0.12 + 0.76 * hash2(k, 23u, semente);
-        let raio = min(22.0 + 26.0 * hash2(k, 37u, semente), tam.y * 0.2);
+        let ku = 0.12 + 0.76 * hash2_com(k, hash_da_linha(11u), hs);
+        let kv = 0.12 + 0.76 * hash2_com(k, hash_da_linha(23u), hs);
+        let raio = min(22.0 + 26.0 * hash2_com(k, hash_da_linha(37u), hs), tam.y * 0.2);
         let du = volta(u - ku) * tam.x / (raio * 2.2);
         let dv = volta(v - kv) * tam.y / raio;
         let d2 = du * du + dv * dv;

@@ -14,14 +14,25 @@ fn mistura(mut x: u32) -> u32 {
     x
 }
 
+/// Os termos do hash que dependem só da semente: calculados uma vez por oitava.
+fn hash_da_semente(semente: u32) -> u32 {
+    mistura(semente.wrapping_add(0xc2b2_ae35))
+}
+
+/// O termo do hash que depende só da linha do reticulado: uma vez para os dois cantos da linha.
+fn hash_da_linha(iy: u32) -> u32 {
+    mistura(iy.wrapping_add(0x85eb_ca6b))
+}
+
+/// [`hash2`] com os dois termos de dentro já calculados.
+fn hash2_com(ix: u32, hash_linha: u32, hash_semente: u32) -> f32 {
+    let h = mistura(ix.wrapping_mul(0x9e37_79b1) ^ hash_linha ^ hash_semente);
+    (h >> 8) as f32 / 16_777_216.0
+}
+
 /// Hash de um ponto do reticulado com a semente, em `[0, 1)`.
 pub fn hash2(ix: u32, iy: u32, semente: u32) -> f32 {
-    let h = mistura(
-        ix.wrapping_mul(0x9e37_79b1)
-            ^ mistura(iy.wrapping_add(0x85eb_ca6b))
-            ^ mistura(semente.wrapping_add(0xc2b2_ae35)),
-    );
-    (h >> 8) as f32 / 16_777_216.0
+    hash2_com(ix, hash_da_linha(iy), hash_da_semente(semente))
 }
 
 /// Curva de suavização quíntica (continuidade até a segunda derivada).
@@ -36,14 +47,14 @@ pub fn valor_periodico(x: f32, y: f32, periodo_x: u32, periodo_y: u32, semente: 
     let (fx, fy) = (x.floor(), y.floor());
     let (tx, ty) = (suave(x - fx), suave(y - fy));
     let (ix, iy) = (fx as i64, fy as i64);
-    let a = |dx: i64, dy: i64| {
-        hash2(
-            (ix + dx).rem_euclid(i64::from(px)) as u32,
-            (iy + dy).rem_euclid(i64::from(py)) as u32,
-            semente,
-        )
-    };
-    let (v00, v10, v01, v11) = (a(0, 0), a(1, 0), a(0, 1), a(1, 1));
+    // O hash da semente vale para as quatro amostras e o da linha para os dois cantos dela.
+    let hs = hash_da_semente(semente);
+    let coluna = |dx: i64| (ix + dx).rem_euclid(i64::from(px)) as u32;
+    let linha = |dy: i64| hash_da_linha((iy + dy).rem_euclid(i64::from(py)) as u32);
+    let (hl0, hl1) = (linha(0), linha(1));
+    let (c0, c1) = (coluna(0), coluna(1));
+    let (v00, v10) = (hash2_com(c0, hl0, hs), hash2_com(c1, hl0, hs));
+    let (v01, v11) = (hash2_com(c0, hl1, hs), hash2_com(c1, hl1, hs));
     let em_cima = v00 + (v10 - v00) * tx;
     let embaixo = v01 + (v11 - v01) * tx;
     em_cima + (embaixo - em_cima) * ty
@@ -125,5 +136,47 @@ mod testes {
         let a = fbm_periodico(0.0, 0.4, 4, 3, 3, 5);
         let b = fbm_periodico(1.0, 0.4, 4, 3, 3, 5);
         assert!((a - b).abs() < 1e-5);
+    }
+
+    /// A forma com termos reaproveitados dá os mesmos bits que a conta direta de três misturas por
+    /// ponto (a que o gerador tinha antes de calcular a semente e a linha uma vez só).
+    #[test]
+    fn o_hash_reaproveitado_e_a_mesma_conta_da_forma_direta() {
+        let direto = |ix: u32, iy: u32, semente: u32| {
+            let h = mistura(
+                ix.wrapping_mul(0x9e37_79b1)
+                    ^ mistura(iy.wrapping_add(0x85eb_ca6b))
+                    ^ mistura(semente.wrapping_add(0xc2b2_ae35)),
+            );
+            (h >> 8) as f32 / 16_777_216.0
+        };
+        for semente in [0, 1, 0x11, 0x0100_0193, 0xdead_beef, u32::MAX] {
+            for ix in [0, 1, 7, 200, 65_535, u32::MAX] {
+                for iy in [0, 1, 5, 11, 4095, u32::MAX] {
+                    assert_eq!(
+                        hash2(ix, iy, semente).to_bits(),
+                        direto(ix, iy, semente).to_bits()
+                    );
+                }
+            }
+        }
+        // E o ruído de valor, com os termos reaproveitados, dá o mesmo que amostrar por `hash2`.
+        for (x, y, px, py, semente) in [
+            (0.3, 0.7, 4, 4, 9),
+            (13.9, 6.2, 24, 7, 0x33),
+            (2.0, 3.0, 1, 1, 5),
+        ] {
+            let (fx, fy) = (f32::floor(x), f32::floor(y));
+            let (tx, ty) = (suave(x - fx), suave(y - fy));
+            let (ix, iy) = (fx as u32, fy as u32);
+            let h = |dx: u32, dy: u32| hash2((ix + dx) % px, (iy + dy) % py, semente);
+            let em_cima = h(0, 0) + (h(1, 0) - h(0, 0)) * tx;
+            let embaixo = h(0, 1) + (h(1, 1) - h(0, 1)) * tx;
+            let esperado = em_cima + (embaixo - em_cima) * ty;
+            assert_eq!(
+                valor_periodico(x, y, px, py, semente).to_bits(),
+                esperado.to_bits()
+            );
+        }
     }
 }

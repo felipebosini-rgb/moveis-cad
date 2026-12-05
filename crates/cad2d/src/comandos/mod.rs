@@ -33,6 +33,7 @@
 mod apagar;
 mod base;
 pub mod comando;
+pub mod cortar;
 pub mod desenho;
 pub mod geo;
 mod motivo;

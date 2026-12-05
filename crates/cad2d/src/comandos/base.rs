@@ -251,7 +251,23 @@ impl Plano {
     }
 
     /// A entidade sai e dá lugar a `novas` (0, 1 ou mais).
-    #[allow(dead_code)]
+    /// A entidade vira `depois` (mesmo `Id`, as cotas ligadas seguem) e `extras` entram logo
+    /// depois dela.
+    pub(crate) fn trocar_com_extras(
+        &mut self,
+        antes: &Entidade2D,
+        depois: Entidade2D,
+        extras: Vec<Entidade2D>,
+    ) {
+        self.ids.push(antes.id);
+        self.ids.extend(extras.iter().map(|e| e.id));
+        self.pares.push(antes.clone());
+        let mut v = vec![depois];
+        v.extend(extras);
+        self.substituir.insert(antes.id, v);
+    }
+
+    /// A entidade sai e dá lugar a `novas` (0, 1 ou mais).
     pub(crate) fn expandir(&mut self, id: Id<Entidade2D>, novas: Vec<Entidade2D>) {
         self.ids.push(id);
         self.ids.extend(novas.iter().map(|e| e.id));
@@ -591,7 +607,7 @@ fn seguir_cotas(
         let mut depois_de: HashMap<Id<Entidade2D>, &Entidade2D> = HashMap::new();
         let mut movidos: Vec<PontoMovido> = Vec::new();
         for antes in antes_da_lista {
-            let Some([depois]) = plano.substituir.get(&antes.id).map(Vec::as_slice) else {
+            let Some(depois) = plano.substituir.get(&antes.id).and_then(|v| v.first()) else {
                 continue;
             };
             depois_de.insert(antes.id, depois);

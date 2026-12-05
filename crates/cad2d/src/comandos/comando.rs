@@ -22,6 +22,7 @@ use crate::edicao::{ResultadoEdicao, editar_desenho};
 
 use super::apagar::apagar;
 use super::base::Contexto;
+use super::cortar::{self, Arestas};
 use super::desenho::{self, PadraoDeHachura, PontoDaCota};
 use super::movimento;
 
@@ -122,6 +123,8 @@ pub enum NomeDoComando {
     ArranjoRetangular,
     ArranjoPolar,
     Apagar,
+    Aparar,
+    Estender,
 }
 
 /// O tipo de resposta que um pedido espera (para a máquina de estados da 5C).
@@ -246,6 +249,8 @@ impl NomeDoComando {
         NomeDoComando::ArranjoRetangular,
         NomeDoComando::ArranjoPolar,
         NomeDoComando::Apagar,
+        NomeDoComando::Aparar,
+        NomeDoComando::Estender,
     ];
 
     /// O nome em português (o que o histórico mostra).
@@ -271,6 +276,8 @@ impl NomeDoComando {
             ArranjoRetangular => "Arranjo retangular",
             ArranjoPolar => "Arranjo polar",
             Apagar => "Apagar",
+            Aparar => "Aparar",
+            Estender => "Estender",
         }
     }
 
@@ -297,6 +304,8 @@ impl NomeDoComando {
             ArranjoRetangular => "ARRAYRECT",
             ArranjoPolar => "ARRAYPOLAR",
             Apagar => "E",
+            Aparar => "TR",
+            Estender => "EX",
         }
     }
 
@@ -430,6 +439,29 @@ impl NomeDoComando {
                     .com_valor("S"),
             ],
             Self::Apagar => vec![sel()],
+            Self::Aparar => vec![
+                Pedido::novo(T::Selecao, "Selecione as arestas de corte")
+                    .com_valor("selecionar tudo"),
+                Pedido::novo(T::Selecao, "Selecione o objeto a aparar (Shift estende)")
+                    .com_opcoes(&[
+                        "Cerca",
+                        "Cruzamento",
+                        "Projeção",
+                        "Aresta",
+                        "aPagar",
+                        "Desfazer",
+                    ])
+                    .com_valor(match m.modo_aparar {
+                        ModoDeAparar::Rapido => "rápido",
+                        ModoDeAparar::Padrao => "padrão",
+                    }),
+            ],
+            Self::Estender => vec![
+                Pedido::novo(T::Selecao, "Selecione as arestas limite")
+                    .com_valor("selecionar tudo"),
+                Pedido::novo(T::Selecao, "Selecione o objeto a estender (Shift apara)")
+                    .com_opcoes(&["Cerca", "Cruzamento", "Projeção", "Aresta", "Desfazer"]),
+            ],
         }
     }
 }
@@ -569,6 +601,20 @@ pub enum Comando {
     Apagar {
         ids: Vec<Id<Entidade2D>>,
     },
+    /// `arestas` vazio = modo rápido (todo objeto visível corta).
+    Aparar {
+        arestas: Vec<Id<Entidade2D>>,
+        alvos: Vec<(Id<Entidade2D>, Ponto2D)>,
+        shift: bool,
+        arestas_estendidas: bool,
+    },
+    /// `limites` vazio = todo objeto visível limita.
+    Estender {
+        limites: Vec<Id<Entidade2D>>,
+        alvos: Vec<(Id<Entidade2D>, Ponto2D)>,
+        shift: bool,
+        limites_estendidos: bool,
+    },
 }
 
 impl Comando {
@@ -597,6 +643,8 @@ impl Comando {
             ArranjoRetangular { .. } => NomeDoComando::ArranjoRetangular,
             ArranjoPolar { .. } => NomeDoComando::ArranjoPolar,
             Apagar { .. } => NomeDoComando::Apagar,
+            Aparar { .. } => NomeDoComando::Aparar,
+            Estender { .. } => NomeDoComando::Estender,
         }
     }
 }
@@ -750,11 +798,45 @@ pub fn aplicar(
             ctx,
         ),
         Apagar { ids } => apagar(documento, ids),
+        Aparar {
+            arestas,
+            alvos,
+            shift,
+            arestas_estendidas,
+        } => cortar::aparar(
+            documento,
+            lista_de_arestas(arestas),
+            alvos,
+            *shift,
+            *arestas_estendidas,
+            ctx,
+        ),
+        Estender {
+            limites,
+            alvos,
+            shift,
+            limites_estendidos,
+        } => cortar::estender(
+            documento,
+            lista_de_arestas(limites),
+            alvos,
+            *shift,
+            *limites_estendidos,
+            ctx,
+        ),
     };
     if r.mudou {
         lembrar(comando, memoria);
     }
     r
+}
+
+fn lista_de_arestas(ids: &[Id<Entidade2D>]) -> Arestas<'_> {
+    if ids.is_empty() {
+        Arestas::Todas
+    } else {
+        Arestas::Lista(ids)
+    }
 }
 
 /// Os valores que o comando deixa na memória da sessão.
@@ -778,6 +860,16 @@ fn lembrar(comando: &Comando, m: &mut MemoriaDosComandos) {
             m.colunas_do_arranjo = *colunas;
         }
         ArranjoPolar { itens, .. } => m.itens_do_arranjo_polar = *itens,
+        Aparar { arestas, .. }
+        | Estender {
+            limites: arestas, ..
+        } => {
+            m.modo_aparar = if arestas.is_empty() {
+                ModoDeAparar::Rapido
+            } else {
+                ModoDeAparar::Padrao
+            };
+        }
         _ => {}
     }
 }

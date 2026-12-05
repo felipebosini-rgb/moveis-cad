@@ -37,6 +37,7 @@
 //! Fora: DIMTOL, DIMLIM, DIMALT, DIMLUNIT diferente de decimal, cota angular, de raio, de
 //! diâmetro e ordenada (precisam do bloco do AutoCAD).
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::documento::{
@@ -46,6 +47,7 @@ use crate::documento::{
 };
 use crate::fonte::Fonte;
 pub use crate::fonte::ModoDeMedida;
+use crate::indice::{IndiceEntidades, UsoDeBlocos};
 use crate::setas::{garantir_bloco_de_seta, nome_da_seta, seta_encurta_linha};
 
 // ---------------------------------------------------------------------------------------
@@ -518,27 +520,27 @@ pub fn metade_da_caixa_do_texto_no_modo(texto: &str, modo: ModoDeMedida) -> f64 
 
 /// Primeiro nome `*Dn` que nenhum bloco do documento usa.
 pub fn nome_livre(documento: &Documento2D) -> String {
-    // Uma passada pelos blocos: os números `n` de todo `*Dn` que existe.
     let usados: std::collections::HashSet<u64> = documento
         .blocos
         .iter()
-        .filter_map(|b| {
-            let n = b
-                .nome
-                .strip_prefix("*D")
-                .or_else(|| b.nome.strip_prefix("*d"))?;
-            // Só os números escritos como `nome_livre` os escreve (sem zero à frente).
-            if n.starts_with('0') {
-                return None;
-            }
-            n.parse::<u64>().ok()
-        })
+        .filter_map(|b| numero_de_bloco_de_cota(&b.nome))
         .collect();
     let mut k = 1;
     while usados.contains(&k) {
         k += 1;
     }
     format!("*D{k}")
+}
+
+/// O `n` de um bloco `*Dn` escrito como `nome_livre` o escreve (sem zero à frente).
+fn numero_de_bloco_de_cota(nome: &str) -> Option<u64> {
+    let n = nome
+        .strip_prefix("*D")
+        .or_else(|| nome.strip_prefix("*d"))?;
+    if n.starts_with('0') {
+        return None;
+    }
+    n.parse::<u64>().ok()
 }
 
 fn ponto3(x: f64, y: f64) -> Vetor3D {
@@ -827,6 +829,17 @@ pub fn gerar_bloco_cota_no_modo(
     cota: &mut Cota,
     modo: ModoDeMedida,
 ) -> Result<BlocoGerado, ErroCota> {
+    gerar_bloco_cota_com_nome(documento, cota, modo, None)
+}
+
+/// [`gerar_bloco_cota_no_modo`] com o nome do bloco já escolhido (o lote de cotas sabe o próximo
+/// nome livre sem varrer os blocos); `None` escolhe com [`nome_livre`].
+fn gerar_bloco_cota_com_nome(
+    documento: &mut Documento2D,
+    cota: &mut Cota,
+    modo: ModoDeMedida,
+    nome_pronto: Option<String>,
+) -> Result<BlocoGerado, ErroCota> {
     if !matches!(cota.tipo, TipoCota::Linear | TipoCota::Alinhada) {
         return Err(ErroCota::TipoNaoDesenhado(cota.tipo));
     }
@@ -835,7 +848,7 @@ pub fn gerar_bloco_cota_no_modo(
     }
     // O bloco novo entra na lista antes das setas que o desenho possa criar.
     let marca = Marca::de(documento);
-    let nome = nome_livre(documento);
+    let nome = nome_pronto.unwrap_or_else(|| nome_livre(documento));
     documento.blocos.push(Bloco::novo(nome.clone()));
     let indice = documento.blocos.len() - 1;
     let mut feita = cota.clone();
@@ -899,21 +912,115 @@ pub fn redesenhar_bloco_cota_no_modo(
     cota: &mut Cota,
     modo: ModoDeMedida,
 ) -> Result<BlocoGerado, ErroCota> {
+    redesenhar_bloco_cota_em_lote(documento, cota, modo, None)
+}
+
+/// O que o redesenho de **muitas** cotas monta uma vez e mantém em dia a cada cota: o índice
+/// `Id` → posição (para achar a cota), a posição de cada bloco pelo nome e quantas entidades usam
+/// cada bloco `*D` (para saber se o bloco é só da cota). Sem isso cada cota varre o documento
+/// inteiro e o conjunto fica quadrático (M5 da revisão do PR 32).
+///
+/// O redesenho só troca o conteúdo de blocos `*D` (as entidades de lá ganham `Id` novos: as
+/// posições delas ficam velhas, mas as cotas redesenhadas estão no modelo ou nas folhas) e
+/// acrescenta blocos no fim; as contagens de uso e as posições dos blocos novos são atualizadas
+/// aqui mesmo, nos pontos em que o redesenho muda o documento.
+struct LoteDeCotas {
+    indice: IndiceEntidades,
+    usos: UsoDeBlocos,
+    /// Nome do bloco (minúsculas ASCII) → posição do primeiro bloco com esse nome.
+    blocos: HashMap<String, usize>,
+    /// Os `n` dos blocos `*Dn` que existem, e o menor `n` que pode estar livre (só cresce: o lote
+    /// só acrescenta blocos).
+    numeros: std::collections::HashSet<u64>,
+    proximo_numero: u64,
+}
+
+impl LoteDeCotas {
+    fn novo(documento: &Documento2D) -> Self {
+        let mut lote = LoteDeCotas {
+            indice: IndiceEntidades::novo(documento),
+            usos: UsoDeBlocos::novo(documento),
+            blocos: HashMap::new(),
+            numeros: std::collections::HashSet::new(),
+            proximo_numero: 1,
+        };
+        lote.registrar_blocos(documento, 0);
+        lote
+    }
+
+    /// Anota os blocos de `a_partir_de` em diante (o primeiro de cada nome vale).
+    fn registrar_blocos(&mut self, documento: &Documento2D, a_partir_de: usize) {
+        for (k, b) in documento.blocos.iter().enumerate().skip(a_partir_de) {
+            self.blocos.entry(b.nome.to_ascii_lowercase()).or_insert(k);
+            if let Some(n) = numero_de_bloco_de_cota(&b.nome) {
+                self.numeros.insert(n);
+            }
+        }
+    }
+
+    /// O mesmo nome que [`nome_livre`] daria agora (os blocos novos entram por
+    /// `registrar_blocos`), sem varrer os blocos.
+    fn nome_livre(&mut self) -> String {
+        while self.numeros.contains(&self.proximo_numero) {
+            self.proximo_numero += 1;
+        }
+        format!("*D{}", self.proximo_numero)
+    }
+
+    /// A posição do bloco `nome` (o primeiro com esse nome, sem diferença de maiúsculas ASCII).
+    /// A posição guardada é conferida: se o documento mudou (bloco cortado por um redesenho
+    /// recusado, por exemplo) refaz a tabela.
+    fn posicao_do_bloco(&mut self, documento: &Documento2D, nome: &str) -> Option<usize> {
+        let chave = nome.to_ascii_lowercase();
+        match self.blocos.get(&chave) {
+            Some(&k)
+                if documento
+                    .blocos
+                    .get(k)
+                    .is_some_and(|b| b.nome.eq_ignore_ascii_case(nome)) =>
+            {
+                Some(k)
+            }
+            _ => {
+                // Não está na tabela ou a tabela está velha: uma passada refaz tudo.
+                self.blocos.clear();
+                self.registrar_blocos(documento, 0);
+                self.blocos.get(&chave).copied()
+            }
+        }
+    }
+}
+
+/// O redesenho de [`redesenhar_bloco_cota_no_modo`], com o lote que acelera a busca do bloco e o
+/// teste de bloco exclusivo (`None`: uma cota só, varrendo o documento).
+fn redesenhar_bloco_cota_em_lote(
+    documento: &mut Documento2D,
+    cota: &mut Cota,
+    modo: ModoDeMedida,
+    mut lote: Option<&mut LoteDeCotas>,
+) -> Result<BlocoGerado, ErroCota> {
     if !matches!(cota.tipo, TipoCota::Linear | TipoCota::Alinhada) {
         return Err(ErroCota::TipoNaoDesenhado(cota.tipo));
     }
-    let Some(indice) = documento
-        .blocos
-        .iter()
-        .position(|b| b.nome.eq_ignore_ascii_case(&cota.nome_bloco))
-    else {
-        return gerar_bloco_cota_no_modo(documento, cota, modo);
+    let achado = match lote.as_deref_mut() {
+        Some(l) => l.posicao_do_bloco(documento, &cota.nome_bloco),
+        None => documento
+            .blocos
+            .iter()
+            .position(|b| b.nome.eq_ignore_ascii_case(&cota.nome_bloco)),
     };
-    if !bloco_exclusivo_da_cota(documento, &cota.nome_bloco) {
+    let Some(indice) = achado else {
+        return gerar_bloco_em_lote(documento, cota, modo, lote);
+    };
+    let exclusivo = match lote.as_deref() {
+        Some(l) => l.usos.exclusivo(&cota.nome_bloco),
+        None => bloco_exclusivo_da_cota(documento, &cota.nome_bloco),
+    };
+    if !exclusivo {
         // Bloco de usuário ("PORTA") ou `*D` que outra cota (ou uma inserção) também usa:
         // refazer nele apagaria o desenho da outra. A cota ganha um bloco próprio.
         let antigo = documento.blocos[indice].nome.clone();
-        let mut gerado = gerar_bloco_cota_no_modo(documento, cota, modo)?;
+        let mut gerado = gerar_bloco_em_lote(documento, cota, modo, lote)?;
         gerado.avisos.push(format!(
             "Cota com o bloco {antigo}, que não é só dela (bloco que não é de cota, ou usado por \
              outra cota ou inserção): ganhou o bloco próprio {} e o {antigo} ficou como estava.",
@@ -932,11 +1039,41 @@ pub fn redesenhar_bloco_cota_no_modo(
         return Err(ErroCota::NumeroInvalido);
     }
     *cota = feita;
+    if let Some(l) = lote {
+        // Os blocos que o desenho acrescentou (setas) e a troca do conteúdo do bloco da cota.
+        l.registrar_blocos(documento, marca.blocos);
+        for b in documento.blocos.iter().skip(marca.blocos) {
+            l.usos.somar_entidades(&b.entidades);
+        }
+        l.usos.tirar_entidades(&documento.blocos[indice].entidades);
+        l.usos.somar_entidades(&saida.entidades);
+    }
     documento.blocos[indice].entidades = saida.entidades;
     Ok(BlocoGerado {
         nome: documento.blocos[indice].nome.clone(),
         avisos: saida.avisos,
     })
+}
+
+/// [`gerar_bloco_cota_no_modo`] mantendo em dia o lote: os blocos que entraram no fim da lista.
+/// O uso que a própria cota faz do bloco novo (a troca de `nome_bloco`) é do chamador, que é
+/// quem grava a cota no documento.
+fn gerar_bloco_em_lote(
+    documento: &mut Documento2D,
+    cota: &mut Cota,
+    modo: ModoDeMedida,
+    mut lote: Option<&mut LoteDeCotas>,
+) -> Result<BlocoGerado, ErroCota> {
+    let antes = documento.blocos.len();
+    let nome = lote.as_deref_mut().map(LoteDeCotas::nome_livre);
+    let r = gerar_bloco_cota_com_nome(documento, cota, modo, nome)?;
+    if let Some(l) = lote {
+        l.registrar_blocos(documento, antes);
+        for b in documento.blocos.iter().skip(antes) {
+            l.usos.somar_entidades(&b.entidades);
+        }
+    }
+    Ok(r)
 }
 
 /// O desenho da cota (linear ou alinhada). Põe em `c` a medida, o ponto de definição, o ponto do
@@ -1761,6 +1898,36 @@ impl GanchosCotas {
         }
         Ok(r)
     }
+
+    /// Como [`GanchosCotas::com_cota`] (sempre refazendo), mas achando a cota pelo índice e
+    /// mantendo em dia o lote (posição dos blocos, uso de cada bloco `*D`).
+    fn refazer_no_lote(
+        &self,
+        documento: &mut Documento2D,
+        id: Id<Entidade2D>,
+        lote: &mut LoteDeCotas,
+    ) -> Result<BlocoGerado, ErroCota> {
+        // A posição da cota pode ter ficado velha (cota dentro de um bloco `*D` que um redesenho
+        // anterior trocou): refaz o índice uma vez e tenta de novo.
+        if lote.indice.cota(documento, id).is_none() {
+            lote.indice.reconstruir(documento);
+        }
+        let mut c = lote
+            .indice
+            .cota(documento, id)
+            .cloned()
+            .ok_or(ErroCota::CotaNaoEncontrada)?;
+        let nome_antes = c.nome_bloco.clone();
+        let r = redesenhar_bloco_cota_em_lote(documento, &mut c, self.modo, Some(&mut *lote))?;
+        if c.nome_bloco != nome_antes {
+            lote.usos.tirar(&nome_antes);
+            lote.usos.somar(&c.nome_bloco);
+        }
+        if let Some(destino) = lote.indice.cota_mut(documento, id) {
+            *destino = c;
+        }
+        Ok(r)
+    }
 }
 
 /// O resultado do desenho de uma cota como os ganchos o devolvem: se deu certo e o que o desenho
@@ -1790,6 +1957,20 @@ impl Ganchos for GanchosCotas {
         cota: Id<Entidade2D>,
     ) -> ResultadoDoGancho {
         resultado_do_gancho(self.com_cota(documento, cota, true))
+    }
+
+    fn redesenhar_cotas_avisando(
+        &self,
+        documento: &mut Documento2D,
+        cotas: &[Id<Entidade2D>],
+    ) -> Vec<ResultadoDoGancho> {
+        // Um índice e uma contagem de usos para o lote todo: o resultado é o de refazer cada
+        // cota sozinha, mas sem varrer o documento inteiro a cada uma.
+        let mut lote = LoteDeCotas::novo(documento);
+        cotas
+            .iter()
+            .map(|&id| resultado_do_gancho(self.refazer_no_lote(documento, id, &mut lote)))
+            .collect()
     }
 
     fn gerar_bloco_cota(&self, documento: &mut Documento2D, cota: Id<Entidade2D>) -> bool {

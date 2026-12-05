@@ -1416,14 +1416,26 @@ pub fn escolher_nivel(
     altura_px: u32,
     tolerancia_px: f64,
 ) -> usize {
+    let erros: Vec<f64> = niveis.niveis.iter().map(|n| n.erro_mm).collect();
+    escolher_nivel_por_erros(&erros, caixa, camera, altura_px, tolerancia_px)
+}
+
+/// Como [`escolher_nivel`], só com os erros (mm) dos níveis, do mais fino ao mais grosso.
+pub fn escolher_nivel_por_erros(
+    erros_mm: &[f64],
+    caixa: &Caixa3,
+    camera: &CameraVista,
+    altura_px: u32,
+    tolerancia_px: f64,
+) -> usize {
     let d = distancia_a_caixa(camera.olho, caixa);
     let pixel = mm_por_pixel(camera, d, altura_px);
     if !(pixel.is_finite() && pixel > 0.0) {
         return 0;
     }
     let mut escolhido = 0;
-    for (i, n) in niveis.niveis.iter().enumerate() {
-        let erro_px = n.erro_mm * FATOR_DE_SEGURANCA_DO_ERRO / pixel;
+    for (i, erro) in erros_mm.iter().enumerate() {
+        let erro_px = erro * FATOR_DE_SEGURANCA_DO_ERRO / pixel;
         if erro_px <= tolerancia_px {
             escolhido = i + 1;
         } else {
@@ -1443,4 +1455,4 @@ pub fn contagens(niveis: &NiveisDaMalha) -> Vec<usize> {
 }
 
 #[cfg(test)]
-mod testes;
+pub(crate) mod testes;

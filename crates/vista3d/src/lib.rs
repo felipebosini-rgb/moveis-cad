@@ -22,6 +22,7 @@
 
 pub mod camera;
 pub mod cena;
+pub mod desenho;
 #[cfg(feature = "exemplos")]
 pub mod exemplos;
 pub mod exportacao;

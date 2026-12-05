@@ -9,10 +9,9 @@ mod comum;
 
 use std::path::{Path, PathBuf};
 
-use cad2d::gravar_dxf_com_cotas;
 use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, Vista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
-    gerar_planta, para_svg,
+    gerar_planta, para_dxf, para_svg,
 };
 use modelo::{LadoPorta, LadoReferencia, PontoPlanta, Projeto, TipoAbertura, Transformacao};
 
@@ -84,7 +83,7 @@ fn gravar(pasta: &Path, nome: &str, mut v: Vista, escala: f64) {
         para_svg(&mut v.documento, escala),
     )
     .expect("gravar o SVG");
-    let g = gravar_dxf_com_cotas(&v.documento).expect("gravar o DXF");
+    let g = para_dxf(&v).expect("gravar o DXF");
     std::fs::write(pasta.join(format!("{nome}.dxf")), g.bytes).expect("gravar o DXF");
     for a in &v.avisos {
         eprintln!("[{nome}] aviso: {:?}: {}", a.codigo, a.mensagem);

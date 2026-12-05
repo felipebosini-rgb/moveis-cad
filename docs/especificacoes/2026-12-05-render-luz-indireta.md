@@ -175,3 +175,64 @@ Ou seja, 64 amostras por pixel a 540p levam ~15 s na cozinha: a CPU serve de **r
 8. **P1. Espelho e vidro na composição.** O espelho plano da fase A devolve o reflexo planar e sai cedo (`shader.wgsl:620-623`). No B1 o espelho é metal liso, então `ceu_visivel` + `indireta` de um pixel de espelho **já são** o reflexo: somá-los ao reflexo planar conta a cena duas vezes. Com a indireta ligada, usar um ou outro, nunca os dois. O vidro reflete `cubemap × intensidade_ceu` (`shader.wgsl:710-712`): continua sem oclusão e no fator 0,35, enquanto o resto da imagem passa ao céu físico; decidir o que fazer com ele.
 9. **P2. Transição parado / em movimento.** Ao parar a câmera o interior fica até +46 % mais claro (azulejo) ou igual (piso) em relação à fase A, e isso antes do GTAO, que escurece mais a fase A. Prever uma transição (mistura no tempo) e reconferir a exposição da cozinha (EV 12,5 foi calibrada com o 0,35 de `intensidade_ceu`).
 10. **P3. Escolha de luz com visibilidade.** O peso da escolha não vê a oclusão, e onde as luzes fortes estão ocultas a luz útil sai raramente (~1e-5): sem viés, mas com ruído. No WGSL, o reservatório pode usar um raio de sombra por candidato barato, ou ao menos descartar as luzes atrás do plano do receptor.
+
+---
+
+# B2: o caminho de luz em compute WGSL e a acumulação progressiva na vista Realista
+
+Branch `claude/project-thread-wz8bk1` (só commits locais). O B2 leva o caminho de luz do B1 para a GPU, abre o dispositivo do Slint à mão para ter compute e pôr a luz indireta na vista Realista, com a câmera parada. **Fora do B2**: materiais com textura no rebatimento, remoção de ruído, exportação e o vidro (B3 a B5, abaixo).
+
+## O que o B2 faz
+
+1. **Abertura manual do dispositivo** (`vista3d::abertura`, `app::abertura_gpu`). O Slint abria com `downlevel_webgl2_defaults` (sem compute nem armazenamento). Agora o programa abre `wgpu` com `WGPUConfiguration::Manual`: escolhe o adaptador (`WGPU_ADAPTER_NAME`, senão a preferência de energia), pede os limites que a placa oferece (`max_storage_buffer_binding_size`, buffers de armazenamento por estágio, tamanho do grupo de trabalho) e decide, por uma função pura (`decidir_limites`), se a luz indireta vale (compute, 7 buffers de armazenamento, binding de pelo menos 32 MiB). Se a abertura falha por qualquer motivo, volta ao modo `Automatic` de antes: o programa nunca deixa de abrir por isso. O motivo de não haver luz indireta vira um aviso de uma linha no terminal e o botão fica "indisponível".
+2. **O caminho de luz em WGSL** (`indireta/caminho.wgsl`, `indireta/gpu.rs`): o mesmo algoritmo da CPU. Hash `pcg4d` em `(pixel, amostra, rebatimento, dimensão)` **igual bit a bit**; travessia da BVH com pilha de `u32` (384 B por invocação, metade da do B1) e raios hostis (origem nos planos das caixas, direções com `±0`, mirando vértices); base ortonormal com `n.z >= 0`; luz por duas passadas (sem vetor); roleta russa a partir do 2º rebatimento; canais `indireta` e `ceu_visivel`; contador atômico de amostras inválidas. Dois modos de ponto primário: **raio da câmera** (igual à CPU, para os testes e a bancada) e **G-buffer da fase A** (profundidade, normal, albedo com textura, rugosidade e metálico; o resultado sai dividido pelo albedo, a composição o multiplica de volta). **Divisão do buffer de triângulos em até 2 bindings** (`planejar_bindings`, pura) quando um só passa do limite; com um limite menor que o necessário o envio devolve `ErroDeEnvio::NaoCabe` (sem pânico e sem erro de validação).
+3. **Acumulação progressiva e composição** (`render/indireta_vista.rs`, `compor.wgsl`, `fs_gbuffer` em `shader.wgsl`). Com `luz_indireta` ligada (`OpcoesRealista`, desligada por padrão; teto `amostras_indireta_maximas` de 1 a 1024) e a câmera parada há 300 ms, a vista:
+   - na **primeira** passada de um quadro novo desenha a fase A duas vezes até antes do vidro: o cache **A** (com o ambiente) e o **B** (sem os dois termos de ambiente: o SH difuso com `ao_multibounce` **e** a cubemap especular, controlados pelo flag `p7.y` dos uniformes); grava o G-buffer e zera o acumulador;
+   - em **cada** quadro soma as amostras que cabem em ~30 ms (o custo por amostra vem de `on_submitted_work_done`), até o teto;
+   - **compõe** na GPU: `B + exposição × (ceu_visivel + indireta) × albedo`, misturado com A por `min(1, amostras / 8)` (P2: sem salto de brilho quando a câmera para), antes da curva de tom; depois **redesenha o vidro** (o da fase A) por cima, e vêm o tom e o passe final de sempre;
+   - **espelho planar** (P1) e **céu** ficam com a fase A: o G-buffer marca o espelho com metálico −1 e o compute não o conta; o pixel é o de A.
+   Em movimento a vista é a fase A **byte a byte** (testado). A chave do quadro (uniformes, luzes, cena, tamanho, opções) decide o reinício; sem mudança, os quadros seguintes pulam sombras, GTAO e os caches.
+4. **BVH** pela `ReconstrutorDaBvh` (thread, cancelável) com a cena que o renderizador desenha. A primeira tentativa usa a malha completa; se nem dividida em 2 bindings ela cabe, tenta uma vez com os **níveis de detalhe**; se ainda não couber, ou se a montagem falhar, a vista segue como a fase A e o motivo vai para `EstadoDaIndireta::Indisponivel` e para `avisos` (`decidir`, `se_nao_couber`, funções puras com testes).
+5. **App**: botão "Luz indireta: …" (desligada, preparando a cena…, 128/1024, 1024 (completa), indisponível) ao lado do de compatibilidade; um relógio de 100 ms dá a câmera por parada e pede quadros; `Renderizador::definir_camera_parada`, `pede_novo_quadro`, `estado_da_indireta`.
+6. **Memória**: `MemoriaRealista::indireta` (BVH, fontes, acumulador, os dois caches e o G-buffer) entra no `total()`. Por pixel: acumulador 24 B + caches 16 B + G-buffer 16 B = **56 B**; a 1920 × 1080 são **116 MiB**, mais a BVH (apartamento de 2,8 M triângulos: 182,7 MiB; cozinha: 0,1 MiB) e as fontes (2 MiB). Medido na cozinha a 160 × 120: 3,12 MiB (o total do Realista passa de 14,5 para 17,6 MiB).
+
+## Decisões técnicas e por quê
+
+- **Flag `p7.y` em vez de zerar `intensidade_ceu`** para tirar o ambiente do cache B: `p0.y` também escala o reflexo do vidro, e o vidro tem de continuar como na fase A. O céu desenhado (`fs_ceu`) também não usa `p0.y`.
+- **Dois caches antes do vidro** e o vidro redesenhado depois da composição: o vidro multiplica o que está atrás dele; compor depois dele deixaria a luz indireta passar sem a transmissão. (A luz indireta que o vidro deixa passar continua pendência do B3.)
+- **G-buffer com o mesmo material do `fs_principal`** (`fs_gbuffer` chama o mesmo `carrega_material` e `perturba_normal`): a silhueta e o albedo com textura são os da fase A (pendência 2 do B1).
+- **Só na vista** (um quadro, sem janela, não é imagem final): a exportação e a imagem final não usam a luz indireta neste PR (B5).
+- **Passadas adaptativas** em vez de um número fixo: o custo varia de 10× entre uma Intel UHD 620 e uma placa dedicada.
+- **Sem dependência nova**: wgpu 30, `bytemuck` e `obvhs` já existiam; sem `rayon`.
+
+## Medidas (lavapipe, CPU de 4 núcleos; **não há placa de verdade neste ambiente**)
+
+`bancada_indireta --gpu --medir-taxa`, caminho de luz no modo do raio da câmera:
+
+| cena | CPU (4 fios) 540p | GPU (lavapipe) 540p | CPU 1080p | GPU 1080p |
+|---|---|---|---|---|
+| cozinha | 2,51 Mamostras/s | 2,26 | 2,50 | 2,26 |
+| cornell | 2,48 | 2,19 | 2,46 | 2,25 |
+| apartamento (2,8 M triângulos) | 1,20 | 0,77 | 1,21 | 0,77 |
+
+O lavapipe é a própria CPU emulando a GPU, então a taxa serve só para ver que o compute **funciona e escala**; a velocidade real numa placa **não foi medida** (pendência para o Felipe: rodar `bancada_indireta --gpu` numa Intel UHD 620 e numa dedicada). Os PNG do compute (`*-gpu-indireta.png`, `*-gpu-ceu-visivel.png`) ficam iguais aos da CPU a olho nu (cozinha, cornell, apartamento a 480 × 270, 64 amostras, 0 amostras inválidas).
+
+**P2: o brilho da cozinha** (10 h, EV 12,5, `intensidade_ceu` 0,35, 64 amostras, 160 × 120): luminância média **0,4455 na fase A** e **0,4911 com a luz indireta**, razão **1,10** (+10 %). **A exposição padrão não foi mexida**; o número fica registrado. A mistura no tempo (`min(1, amostras/8)`) evita o salto.
+
+## Testes
+
+- `vista3d` (unitários): abertura e decisão de limites (5), `planejar_bindings` e o tamanho do uniforme (5), `decidir`, `se_nao_couber`, `peso_da_mistura`, `passadas_do_quadro` (5); `app`: texto do botão e `configuracao_de` (3).
+- `tests/abertura_gpu.rs` (2): o dispositivo abre com compute e os limites negociados.
+- `tests/indireta_gpu.rs` (13, GPU × CPU): hash **bit a bit** (mais de 100 mil entradas); base e direções com `-0.0`; céu bilinear; travessia nos raios hostis (cozinha, cornell) dentro de 8 ulp + 3e-4; divisão em 2 bindings **idêntica** ao inteiro (travessia e imagem); recusa com limite minúsculo; imagem GPU × CPU por blocos de 8 × 8 com o ruído medido (cozinha, cozinha à noite, cornell); determinismo e continuação (2 + 2 amostras = 4); `zerar`.
+- `tests/indireta_vista_gpu.rs` (7, de ponta a ponta no `Renderizador`): em movimento a imagem é a da fase A byte a byte; parada acumula até o teto, é determinística (duas execuções) e depois do teto não muda; mexer na câmera reinicia, sem mexer continua, em movimento não avança; com a luz indireta `intensidade_ceu` **não muda a imagem** (os dois termos de ambiente saíram; na fase A muda); o espelho planar fica como na fase A; o G-buffer dá o mesmo ponto que o raio da câmera (a razão acumulador da CPU / da GPU é o albedo, constante na parede branca); brilho da cozinha e memória.
+- **Mutações** (o teste reprova sem a função): normal do G-buffer trocada (pega o teste do G-buffer); NEE sem 1/p (só o cenário da cozinha à noite pega); 4 de 7 mutações da travessia pegas, 3 sobreviventes equivalentes no lavapipe.
+- Números: `cargo test --workspace --locked --exclude leitor_dwg`: **3620 passam, 0 falham, 24 ignorados**; `vista3d` com `WGPU_BACKEND=gl`: **477 passam, 0 falham**; `cargo fmt --all --check` e `cargo clippy --workspace --all-targets --locked -- -D warnings` limpos; `cargo check --target x86_64-pc-windows-gnu` passa para `vista3d` (com a bancada) e `app`. Os testes de GPU avisam e passam sem adaptador com compute (`AXIORDOS_EXIGIR_GPU=1` os torna falha). No backend GL do lavapipe alguns bytes (menos de 0,1 %) saem 1 diferentes no teste de `intensidade_ceu`; o teste tolera isso só nesse caso (no Vulkan é exato).
+
+## O que ficou de fora e pendências (B3 a B5)
+
+- **B3**: cor média das texturas no rebatimento (hoje a `cor_base`), conservação de energia (o difuso sem `(1 − F)`), teto de brilho padrão para `k ≥ 2`; **vidro**: a luz indireta que passa por ele (hoje o vidro é o da fase A, redesenhado por cima, e a superfície atrás recebe a luz indireta sem a transmissão); **P3, reservatório com visibilidade**: a escolha da luz ainda não vê a oclusão (sem viés, mas com ruído onde as luzes fortes estão ocultas); o reservatório com um raio de sombra por candidato fica para o B3.
+- **B4**: remoção de ruído (OIDN). **B5**: exportação em blocos (o índice do pixel é o da imagem inteira) e a imagem final com luz indireta.
+- **Sem medida em placa de verdade**: as taxas acima são do lavapipe. O orçamento de 30 ms por quadro é adaptativo, mas o custo de uma amostra a 1080p numa Intel UHD 620 é desconhecido.
+- **Reinício custa 3 passadas de desenho** (fase A, fase A sem ambiente, G-buffer) no quadro em que a câmera para; sombras e GTAO são feitos uma vez. Não há reuso entre reinícios próximos.
+- **A BVH é pedida com a cena inteira** e só cai para os níveis se não couber; não há teste de GPU com limite pequeno **no renderizador** (a recusa é testada em `planejar_bindings` e em `BvhNaGpu::enviar`, e a decisão em `decidir` e `se_nao_couber`).
+- **Fragmentos de storage na composição**: a composição lê o acumulador em um fragment shader (1 buffer de armazenamento no estágio de fragmento); `limites_servem_a_indireta` já exige isso.

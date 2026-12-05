@@ -141,6 +141,47 @@ fn diferenca_media(a: &ImagemCor, b: &ImagemCor) -> f64 {
     soma as f64 / a.dados.len() as f64
 }
 
+/// Compara duas imagens byte a byte; a mensagem de falha resume (quantos bytes, o maior desvio)
+/// em vez de despejar as imagens.
+fn confere_iguais(nome: &str, a: &ImagemCor, b: &ImagemCor) {
+    assert_eq!(a.dados.len(), b.dados.len(), "{nome}: tamanhos");
+    let difs: Vec<u8> = a
+        .dados
+        .iter()
+        .zip(&b.dados)
+        .map(|(x, y)| x.abs_diff(*y))
+        .filter(|d| *d > 0)
+        .collect();
+    assert!(
+        difs.is_empty(),
+        "{nome}: {} de {} bytes diferem (maior desvio {})",
+        difs.len(),
+        a.dados.len(),
+        difs.iter().max().copied().unwrap_or(0)
+    );
+}
+
+/// Como [`confere_iguais`], com a folga que o backend GL do lavapipe pede: no GL alguns bytes
+/// (menos de 0,1 %) saem 1 acima ou abaixo (arredondamento do Rgba16Float para o 8 bits); no Vulkan
+/// as duas imagens são idênticas.
+fn confere_quase_iguais(nome: &str, a: &ImagemCor, b: &ImagemCor) {
+    assert_eq!(a.dados.len(), b.dados.len(), "{nome}: tamanhos");
+    let difs: Vec<u8> = a
+        .dados
+        .iter()
+        .zip(&b.dados)
+        .map(|(x, y)| x.abs_diff(*y))
+        .filter(|d| *d > 0)
+        .collect();
+    let maior = difs.iter().max().copied().unwrap_or(0);
+    assert!(
+        maior <= 1 && difs.len() * 1000 <= a.dados.len(),
+        "{nome}: {} de {} bytes diferem (maior desvio {maior})",
+        difs.len(),
+        a.dados.len(),
+    );
+}
+
 fn luminancia_media(img: &ImagemCor) -> f64 {
     let mut s = 0.0;
     for p in img.dados.chunks_exact(4) {
@@ -162,7 +203,7 @@ fn em_movimento_a_imagem_e_a_da_fase_a_byte_a_byte() {
 
     let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
     let fase_a = quadro(&mut ref_r, &camera, &opcoes_cornell(false, 64));
-    assert_eq!(em_movimento.dados, fase_a.dados);
+    confere_iguais("em movimento", &em_movimento, &fase_a);
 }
 
 #[test]
@@ -182,12 +223,12 @@ fn parada_acumula_ate_o_teto_e_e_deterministica() {
         assert!(!r.pede_novo_quadro());
         // Outro quadro depois do teto não muda nada.
         let mais = quadro(&mut r, &camera, &o);
-        assert_eq!(mais.dados, img.dados);
+        confere_iguais("depois do teto", &mais, &img);
         img
     };
     let um = fazer();
     let dois = fazer();
-    assert_eq!(um.dados, dois.dados, "duas execuções, a mesma imagem");
+    confere_iguais("duas execuções", &um, &dois);
 
     // E a luz indireta mudou a imagem em relação à fase A.
     let mut r = renderizador(a, cornell_de_teste(), &camera);
@@ -256,10 +297,7 @@ fn com_luz_indireta_o_ambiente_da_fase_a_sai_e_intensidade_ceu_nao_muda_a_imagem
     // Com a luz indireta o ambiente da fase A saiu: a imagem não depende dela.
     let baixa = com(0.2, true);
     let alta = com(1.5, true);
-    assert_eq!(
-        baixa.dados, alta.dados,
-        "o ambiente da fase A continua na imagem"
-    );
+    confere_quase_iguais("o ambiente da fase A continua na imagem", &baixa, &alta);
 }
 
 #[test]
@@ -320,6 +358,20 @@ fn a_cozinha_parada_nao_escurece_nem_estoura_em_relacao_a_fase_a() {
     let mut r1 = renderizador(a, cozinha_de_teste(), &camera);
     esperar_a_bvh(&mut r1, &camera, &ind_o);
     let parada = acumular_ate_o_teto(&mut r1, &camera, &ind_o);
+    let mem = r1.memoria_realista().expect("memória");
+    let sem = r0.memoria_realista().expect("memória");
+    // A memória da luz indireta entra no total (BVH, fontes, acumulador, caches e G-buffer).
+    assert_eq!(sem.indireta, 0);
+    assert!(mem.indireta > 0 && mem.total() > sem.total());
+    // 56 bytes por pixel (acumulador 24 + dois caches HDR 16 + dois G-buffers 16) mais a BVH e as
+    // fontes (céu 512 x 256 x 16 B = 2 MiB).
+    assert!(mem.indireta >= u64::from(L * A) * 56 + 2 * 1024 * 1024);
+    eprintln!(
+        "cozinha {L}x{A}: memória da luz indireta {:.2} MiB (total do Realista {:.1} MiB, sem ela {:.1} MiB)",
+        mem.indireta as f64 / 1048576.0,
+        mem.total_mib(),
+        sem.total_mib()
+    );
     let (la, lp) = (luminancia_media(&fase_a), luminancia_media(&parada));
     eprintln!(
         "cozinha 10 h: luminância média fase A {la:.4}, parada (64 amostras) {lp:.4}, razão {:.3}",

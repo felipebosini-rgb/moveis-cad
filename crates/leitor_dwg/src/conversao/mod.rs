@@ -137,6 +137,7 @@ impl<'a> Ctx<'a> {
         self.estilos_de_cota();
         self.blocos_e_modelo();
         self.folhas();
+        self.associacoes();
     }
 
     fn concluir(mut self) -> Conversao {

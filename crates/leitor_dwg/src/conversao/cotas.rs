@@ -234,3 +234,181 @@ fn real_como_no_dxf(v: f64) -> String {
     }
     texto
 }
+
+// ---------------------------------------------------------------------------------------
+// Cota associativa (DIMASSOC)
+// ---------------------------------------------------------------------------------------
+
+use acadrust::objects::{AssocDimensionReference, AssociativeData, ObjectType};
+use modelo::{Entidade2D, Id, LigacaoCota};
+
+/// Onde uma entidade ficou no documento: no modelo ou na folha de índice dado.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lista {
+    Modelo,
+    Folha(usize),
+}
+
+impl Ctx<'_> {
+    fn lista_de(&self, id: Id<Entidade2D>) -> Option<(Lista, usize)> {
+        if let Some(p) = self.saida.modelo.iter().position(|e| e.id == id) {
+            return Some((Lista::Modelo, p));
+        }
+        self.saida.folhas.iter().enumerate().find_map(|(f, folha)| {
+            folha
+                .entidades
+                .iter()
+                .position(|e| e.id == id)
+                .map(|p| (Lista::Folha(f), p))
+        })
+    }
+
+    fn entidade_em(&self, lista: Lista, posicao: usize) -> Option<&Entidade2D> {
+        match lista {
+            Lista::Modelo => self.saida.modelo.get(posicao),
+            Lista::Folha(f) => self.saida.folhas.get(f)?.entidades.get(posicao),
+        }
+    }
+
+    fn entidade_em_mut(&mut self, lista: Lista, posicao: usize) -> Option<&mut Entidade2D> {
+        match lista {
+            Lista::Modelo => self.saida.modelo.get_mut(posicao),
+            Lista::Folha(f) => self.saida.folhas.get_mut(f)?.entidades.get_mut(posicao),
+        }
+    }
+
+    /// Liga as pontas das cotas às entidades pelos objetos DIMASSOC, como o leitor de DXF.
+    /// Só vale a ligação entre entidades da mesma lista (modelo ou a mesma folha); entidade
+    /// dentro de bloco, de outro espaço ou referência que o documento não trata deixa a ponta
+    /// solta, e a conversão avisa uma vez.
+    pub(super) fn associacoes(&mut self) {
+        let doc = self.doc;
+        // Ordem estável: pelo handle do objeto.
+        let mut objetos: Vec<_> = doc
+            .objects
+            .iter()
+            .filter_map(|(h, o)| match o {
+                ObjectType::Associative(a) => match &a.data {
+                    AssociativeData::DimensionAssociation(d) if !d.dimension.is_null() => {
+                        Some((*h, d))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        objetos.sort_by_key(|(h, _)| *h);
+        if objetos.is_empty() {
+            return;
+        }
+        self.saida.tem_associacao = true;
+        let mut soltas = 0usize;
+        for (_, assoc) in objetos {
+            let Some(id_cota) = self.ids.get(&assoc.dimension).copied() else {
+                continue;
+            };
+            let Some((lista, pos)) = self.lista_de(id_cota) else {
+                continue;
+            };
+            if !matches!(
+                self.entidade_em(lista, pos).map(|e| &e.forma),
+                Some(Forma2D::Cota(_))
+            ) {
+                continue;
+            }
+            let bits = assoc.associativity & 15;
+            let mut ligacoes: [Option<LigacaoCota>; 4] = [None; 4];
+            let correntes_validas = (0..4)
+                .filter(|j| bits & (1 << j) != 0)
+                .all(|j| assoc.references[j].len() <= 1);
+            for (j, ligacao_j) in ligacoes.iter_mut().enumerate() {
+                if bits & (1 << j) == 0 {
+                    continue;
+                }
+                let referencia = assoc.references[j].first();
+                // Com ponta encadeada o leitor de DXF não consegue casar bits e pontas:
+                // todas ficam soltas.
+                let Some(ligacao) = (correntes_validas)
+                    .then(|| referencia_tratada(referencia))
+                    .flatten()
+                else {
+                    soltas += 1;
+                    continue;
+                };
+                let alvo = referencia
+                    .and_then(|r| r.xrefs.first())
+                    .and_then(|h| self.ids.get(h).copied())
+                    .and_then(|id| self.lista_de(id).map(|(l, p)| (id, l, p)))
+                    .filter(|(_, l, p)| {
+                        *l == lista
+                            && !matches!(
+                                self.entidade_em(*l, *p).map(|e| &e.forma),
+                                Some(Forma2D::Cota(_))
+                            )
+                    });
+                match alvo {
+                    Some((id_alvo, _, _)) => {
+                        let mut l = ligacao;
+                        l.entidade = Some(id_alvo);
+                        *ligacao_j = Some(l);
+                    }
+                    None => soltas += 1,
+                }
+            }
+            if let Some(e) = self.entidade_em_mut(lista, pos)
+                && let Forma2D::Cota(c) = &mut e.forma
+            {
+                c.ligacao_espaco = i32::from(assoc.trans_space);
+                c.ligacao_rotacao = i32::from(assoc.rotated_type);
+                for (j, l) in ligacoes.iter().enumerate() {
+                    if let Some(l) = l {
+                        c.ligacoes[j] = *l;
+                    }
+                }
+            }
+        }
+        if soltas > 0 {
+            self.avisar(format!(
+                "{soltas} ponta(s) de cota associativa ficaram soltas: a entidade está dentro de \
+                 bloco, em outro espaço, é de tipo não lido ou a referência não é tratada nesta versão."
+            ));
+        }
+    }
+}
+
+/// A ligação que uma referência `AcDbOsnapPointRef` descreve, ou `None` se o documento não a
+/// trata (outra classe, mais de um objeto, interseção, caminho externo): a mesma regra do
+/// leitor de DXF.
+fn referencia_tratada(r: Option<&AssocDimensionReference>) -> Option<LigacaoCota> {
+    let padrao = AssocDimensionReference::default();
+    let r = r.unwrap_or(&padrao);
+    if !r.class_name.eq_ignore_ascii_case("AcDbOsnapPointRef") {
+        return None;
+    }
+    if r.xrefs.len() > 1
+        || !r.xref_paths.is_empty()
+        || !r.intersection_objects.is_empty()
+        || !r.intersection_xref_paths.is_empty()
+    {
+        return None;
+    }
+    let guarda_principal =
+        AssocDimensionReference::stores_main_subentity(r.osnap_type, r.xrefs.len());
+    Some(LigacaoCota {
+        entidade: None,
+        osnap: i32::from(r.osnap_type),
+        subentidade: if guarda_principal {
+            r.main_subent_type
+        } else {
+            2
+        },
+        marcador: if guarda_principal {
+            r.main_gs_marker
+        } else {
+            0
+        },
+        parametro: r.osnap_distance,
+        ponto: v3(&r.osnap_point),
+        ultimo: 0,
+    })
+}

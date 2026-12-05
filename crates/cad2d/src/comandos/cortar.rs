@@ -230,38 +230,48 @@ impl Grade {
     }
 }
 
-/// A caixa onde procurar as arestas do `alvo` na grade.
+/// Onde procurar as arestas do `alvo` na grade.
+enum Busca {
+    /// Uma caixa só: a do alvo (aparar), ou o círculo do arco que se estende.
+    Caixa((Ponto2D, Ponto2D)),
+    /// Estender uma reta: a ponta e o prolongamento (a semirreta) até a borda da grade. Procura-se
+    /// por trechos crescentes dela, parando assim que o limite achado cabe no trecho já visto,
+    /// então o custo é o da distância até o limite, não o da grade inteira.
+    Prolongamento {
+        caixa: (Ponto2D, Ponto2D),
+        ponta: Ponto2D,
+        no_fim: bool,
+        direcao: (f64, f64),
+        alcance: f64,
+    },
+}
+
+/// Como procurar as arestas do `alvo`:
 ///
 /// - **Aparar** (sem arestas estendidas): só corta o que toca o alvo, então a caixa do alvo.
-/// - **Estender**: o limite fica **além** da ponta, fora da caixa do alvo; a caixa é a do alvo
-///   mais o prolongamento da ponta que vai ser estendida: a semirreta, cortada na caixa de todas
-///   as arestas (reta), ou o círculo inteiro (arco). Uma aresta que o prolongamento cruza tem a
-///   caixa naquele ponto, então as células dele a trazem.
-fn caixa_de_busca(alvo: &Alvo, acao: Acao, grade: &Grade) -> Option<(Ponto2D, Ponto2D)> {
+/// - **Estender**: o limite fica **além** da ponta, fora da caixa do alvo (antes da revisão do PR
+///   38, B2, a busca usava só a caixa do alvo e deixava de achar a parede, ou parava numa aresta
+///   mais longe). Reta: o prolongamento da ponta até a borda da grade; arco: o círculo inteiro.
+///   Uma aresta que o prolongamento cruza tem a caixa naquele ponto, então as células dele a
+///   trazem.
+fn busca_do_alvo(alvo: &Alvo, acao: Acao, grade: &Grade) -> Option<Busca> {
     let caixa = alvo.caminho.caixa()?;
     if acao == Acao::Aparar {
-        return Some(caixa);
+        return Some(Busca::Caixa(caixa));
     }
     let cam = &alvo.caminho;
     let (ini, fim) = (cam.inicio()?, cam.fim()?);
     let no_fim = dist(alvo.clique, fim) < dist(alvo.clique, ini);
     let t = cam.trechos[if no_fim { cam.n() - 1 } else { 0 }];
-    let uniao = |a: (Ponto2D, Ponto2D), b: (Ponto2D, Ponto2D)| {
-        (
-            p(a.0.x.min(b.0.x), a.0.y.min(b.0.y)),
-            p(a.1.x.max(b.1.x), a.1.y.max(b.1.y)),
-        )
-    };
     if let Some(a) = t.arco() {
         let c = (p(a.c.x - a.r, a.c.y - a.r), p(a.c.x + a.r, a.c.y + a.r));
-        return Some(uniao(caixa, c));
+        return Some(Busca::Caixa(uniao_de_caixas(caixa, c)));
     }
-    // Reta: da ponta até onde a semirreta sai da caixa de todas as arestas.
     let (ponta, de) = if no_fim { (t.b, t.a) } else { (t.a, t.b) };
     let (dx, dy) = (ponta.x - de.x, ponta.y - de.y);
     let l = dx.hypot(dy);
     if !(l > 0.0 && l.is_finite()) {
-        return Some(caixa);
+        return Some(Busca::Caixa(caixa));
     }
     let (ux, uy) = (dx / l, dy / l);
     let saida = |u: f64, o: f64, lo: f64, hi: f64| {
@@ -277,18 +287,49 @@ fn caixa_de_busca(alvo: &Alvo, acao: Acao, grade: &Grade) -> Option<(Ponto2D, Po
         .min(saida(uy, ponta.y, grade.min.y, grade.max.y))
         .max(0.0);
     if !alcance.is_finite() {
-        return Some(caixa);
+        return Some(Busca::Caixa(caixa));
     }
     let folga = 1e-9 * grade.max.x.abs().max(grade.max.y.abs()).max(1.0);
+    Some(Busca::Prolongamento {
+        caixa,
+        ponta,
+        no_fim,
+        direcao: (ux, uy),
+        alcance: alcance + folga,
+    })
+}
+
+fn uniao_de_caixas(a: (Ponto2D, Ponto2D), b: (Ponto2D, Ponto2D)) -> (Ponto2D, Ponto2D) {
+    (
+        p(a.0.x.min(b.0.x), a.0.y.min(b.0.y)),
+        p(a.1.x.max(b.1.x), a.1.y.max(b.1.y)),
+    )
+}
+
+/// A caixa do alvo mais os primeiros `comprimento` do prolongamento da ponta.
+fn caixa_do_prolongamento(
+    caixa: (Ponto2D, Ponto2D),
+    ponta: Ponto2D,
+    direcao: (f64, f64),
+    comprimento: f64,
+) -> (Ponto2D, Ponto2D) {
     let longe = p(
-        ponta.x + ux * (alcance + folga),
-        ponta.y + uy * (alcance + folga),
+        ponta.x + direcao.0 * comprimento,
+        ponta.y + direcao.1 * comprimento,
     );
     let rastro = (
         p(ponta.x.min(longe.x), ponta.y.min(longe.y)),
         p(ponta.x.max(longe.x), ponta.y.max(longe.y)),
     );
-    Some(uniao(caixa, rastro))
+    uniao_de_caixas(caixa, rastro)
+}
+
+/// O quanto a `ponta` (o fim, se `no_fim`) andou no caminho estendido.
+fn extensao_feita(pedacos: &[Caminho], ponta: Ponto2D, no_fim: bool) -> f64 {
+    pedacos
+        .first()
+        .and_then(|c| if no_fim { c.fim() } else { c.inicio() })
+        .map_or(0.0, |q| dist(q, ponta))
 }
 
 struct Alvo {
@@ -466,26 +507,58 @@ fn cortar_ou_estender(
     let mut feitos = 0usize;
     for alvo in &lista_de_alvos {
         let todas = &arestas_por_lista[&alvo.lista];
-        let candidatas: Vec<&Aresta> = match grades
+        let busca = grades
             .get(&alvo.lista)
-            .and_then(|g| caixa_de_busca(alvo, acao, g).map(|c| (g, c)))
-        {
-            Some((g, c)) if !estendidas => g
-                .vizinhas(c)
+            .and_then(|g| busca_do_alvo(alvo, acao, g).map(|b| (g, b)))
+            .filter(|_| !estendidas);
+        let da_grade = |g: &Grade, caixa| -> Vec<&Aresta> {
+            g.vizinhas(caixa)
                 .into_iter()
                 .filter_map(|k| todas.get(k as usize))
                 .filter(|(id, _)| *id != alvo.id)
                 .map(|(_, a)| a)
-                .collect(),
-            _ => todas
-                .iter()
-                .filter(|(id, _)| *id != alvo.id)
-                .map(|(_, a)| a)
-                .collect(),
+                .collect()
         };
-        let resultado = match acao {
-            Acao::Aparar => aparar_alvo(alvo, &candidatas, estendidas),
-            Acao::Estender => estender_alvo(alvo, &candidatas, estendidas),
+        let resultado = match busca {
+            Some((g, Busca::Caixa(c))) => {
+                let candidatas = da_grade(g, c);
+                executar(acao, alvo, &candidatas, estendidas)
+            }
+            Some((
+                g,
+                Busca::Prolongamento {
+                    caixa,
+                    ponta,
+                    no_fim,
+                    direcao,
+                    alcance,
+                },
+            )) => {
+                // Trechos do prolongamento cada vez maiores; o primeiro que traz um limite já
+                // dentro do trecho visto vale (nada mais perto está fora dele).
+                let mut passo = g.celula.max(1e-9);
+                loop {
+                    let comprimento = passo.min(alcance);
+                    let c = caixa_do_prolongamento(caixa, ponta, direcao, comprimento);
+                    let candidatas = da_grade(g, c);
+                    let r = executar(acao, alvo, &candidatas, estendidas);
+                    let dentro = r.as_ref().is_ok_and(|p| {
+                        extensao_feita(p, ponta, no_fim) <= comprimento - 1e-9 * alcance.max(1.0)
+                    });
+                    if dentro || comprimento >= alcance {
+                        break r;
+                    }
+                    passo *= 4.0;
+                }
+            }
+            None => {
+                let candidatas: Vec<&Aresta> = todas
+                    .iter()
+                    .filter(|(id, _)| *id != alvo.id)
+                    .map(|(_, a)| a)
+                    .collect();
+                executar(acao, alvo, &candidatas, estendidas)
+            }
         };
         match resultado {
             Ok(pedacos) => {
@@ -541,6 +614,18 @@ fn cortar_ou_estender(
         resolvidos.avisar(&mut r);
     }
     r
+}
+
+fn executar(
+    acao: Acao,
+    alvo: &Alvo,
+    candidatas: &[&Aresta],
+    estendidas: bool,
+) -> Result<Vec<Caminho>, MotivoDeComando> {
+    match acao {
+        Acao::Aparar => aparar_alvo(alvo, candidatas, estendidas),
+        Acao::Estender => estender_alvo(alvo, candidatas, estendidas),
+    }
 }
 
 fn nome_do_alvo(documento: &Documento2D, indice: &IndiceEntidades, id: Id<Entidade2D>) -> String {

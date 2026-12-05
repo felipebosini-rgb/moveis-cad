@@ -422,3 +422,143 @@ fn i6_tres_arcos_em_qualquer_ordem_e_dois_semicirculos_viram_arco_e_circulo() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Revisão do PR 38, I9: E4, E5 e E7 só passavam por coincidência (y = 0, ordem a, b). Os testes
+// abaixo falham se a lógica estiver errada: outras alturas, ordem invertida, sentido contrário,
+// e os controles negativos (o que NÃO deve virar linha nem arco).
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn i9_e4_e_e5_em_varias_alturas_ordens_e_sentidos() {
+    // Cada caso: (y, folga). Seleção em quatro ordens/sentidos; o resultado é sempre uma LINE do
+    // menor ao maior x, com o Id do primeiro da seleção.
+    for &y in &[0.0, 3.0, -250.0, 1200.0, 4.0e4] {
+        for &folga in &[0.0, 10.0] {
+            for variante in 0..4 {
+                let mut d = Documento2D::novo();
+                let (a0, a1, b0, b1) = (0.0, 50.0, 50.0 + folga, 100.0 + folga);
+                let (a, b) = match variante {
+                    0 => (
+                        faz_linha(&mut d, a0, y, a1, y),
+                        faz_linha(&mut d, b0, y, b1, y),
+                    ),
+                    // Segunda desenhada ao contrário.
+                    1 => (
+                        faz_linha(&mut d, a0, y, a1, y),
+                        faz_linha(&mut d, b1, y, b0, y),
+                    ),
+                    // Primeira desenhada ao contrário.
+                    2 => (
+                        faz_linha(&mut d, a1, y, a0, y),
+                        faz_linha(&mut d, b0, y, b1, y),
+                    ),
+                    // As duas ao contrário.
+                    _ => (
+                        faz_linha(&mut d, a1, y, a0, y),
+                        faz_linha(&mut d, b1, y, b0, y),
+                    ),
+                };
+                for sel in [[a, b], [b, a]] {
+                    let mut dd = d.clone();
+                    let ctx = ctx();
+                    let r = unir(&mut dd, &sel, &ctx);
+                    let rotulo = format!(
+                        "y={y} folga={folga} variante={variante} sel0={:?}",
+                        sel[0] == a
+                    );
+                    assert!(r.mudou, "{rotulo}: {}", r.mensagem());
+                    assert_eq!(dd.modelo.len(), 1, "{rotulo}");
+                    assert_eq!(
+                        dd.modelo[0].id, sel[0],
+                        "{rotulo}: o primeiro da seleção guarda o Id"
+                    );
+                    let Forma2D::Linha(l) = &dd.modelo[0].forma else {
+                        panic!("{rotulo}: virou {:?}", dd.modelo[0].forma);
+                    };
+                    let (mn, mx) = (l.inicio.x.min(l.fim.x), l.inicio.x.max(l.fim.x));
+                    assert!(
+                        perto(mn, 0.0)
+                            && perto(mx, 100.0 + folga)
+                            && perto(l.inicio.y, y)
+                            && perto(l.fim.y, y),
+                        "{rotulo}: {l:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn i9_controles_negativos_do_e4_e_e5() {
+    let ctx = ctx();
+    // Se tocam mas não são colineares: viram polilinha, nunca uma LINE reta.
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, 0.0, 5.0, 50.0, 5.0);
+    let b = faz_linha(&mut d, 50.0, 5.0, 80.0, 35.0);
+    assert!(unir(&mut d, &[a, b], &ctx).mudou);
+    assert!(
+        matches!(&d.modelo[0].forma, Forma2D::Polilinha(pl) if pl.vertices.len() == 3),
+        "{:?}",
+        d.modelo[0].forma
+    );
+    // Colineares só em direção (paralelas deslocadas) com folga: nada se une.
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, 0.0, 5.0, 50.0, 5.0);
+    let b = faz_linha(&mut d, 60.0, 5.5, 100.0, 5.5);
+    let original = d.clone();
+    let r = unir(&mut d, &[a, b], &ctx);
+    assert!(!r.mudou && d == original, "{}", r.mensagem());
+    // Mesma reta com ângulo quase igual mas que se afasta (0,5 mm em 100): não é colinear.
+    let mut d = Documento2D::novo();
+    let a = faz_linha(&mut d, 0.0, 5.0, 50.0, 5.0);
+    let b = faz_linha(&mut d, 60.0, 5.3, 160.0, 5.8);
+    let original = d.clone();
+    assert!(!unir(&mut d, &[a, b], &ctx).mudou && d == original);
+}
+
+#[test]
+fn i9_e7_confere_centro_raio_ids_e_os_controles_negativos() {
+    let ctx = ctx();
+    // Dois arcos seguidos do mesmo círculo: um arco com o centro e o raio certos e o Id do primeiro.
+    for invertida in [false, true] {
+        let mut d = Documento2D::novo();
+        let a = faz_arco(&mut d, 7.0, -3.0, 12.0, 20.0, 80.0);
+        let b = faz_arco(&mut d, 7.0, -3.0, 12.0, 80.0, 170.0);
+        let sel = if invertida { [b, a] } else { [a, b] };
+        assert!(unir(&mut d, &sel, &ctx).mudou);
+        assert_eq!(d.modelo.len(), 1);
+        assert_eq!(d.modelo[0].id, sel[0]);
+        let Forma2D::Arco(x) = &d.modelo[0].forma else {
+            panic!("{:?}", d.modelo[0].forma)
+        };
+        assert!(perto(x.centro.x, 7.0) && perto(x.centro.y, -3.0) && perto(x.raio, 12.0));
+        assert!(
+            perto(x.angulo_inicio, 20.0) && perto(x.angulo_fim, 170.0),
+            "{x:?}"
+        );
+    }
+    // Arcos que se tocam mas são de círculos diferentes: viram polilinha, não um arco.
+    let mut d = Documento2D::novo();
+    let a = faz_arco(&mut d, 0.0, 0.0, 10.0, 0.0, 90.0);
+    // Começa em (0,10), onde o primeiro termina, mas de outro centro e outro raio.
+    let b = faz_arco(&mut d, 0.0, 15.0, 5.0, 270.0, 360.0);
+    let r = unir(&mut d, &[a, b], &ctx);
+    assert!(r.mudou, "{}", r.mensagem());
+    assert!(
+        matches!(d.modelo[0].forma, Forma2D::Polilinha(_)),
+        "{:?}",
+        d.modelo[0].forma
+    );
+    // Arcos do mesmo círculo mas de sentidos opostos de uma volta que passa de 360: não é arco.
+    let mut d = Documento2D::novo();
+    let a = faz_arco(&mut d, 0.0, 0.0, 10.0, 0.0, 200.0);
+    let b = faz_arco(&mut d, 0.0, 0.0, 10.0, 200.0, 40.0);
+    assert!(unir(&mut d, &[a, b], &ctx).mudou);
+    assert!(
+        !matches!(&d.modelo[0].forma, Forma2D::Arco(_)),
+        "uma volta e meia não é um arco: {:?}",
+        d.modelo[0].forma
+    );
+}

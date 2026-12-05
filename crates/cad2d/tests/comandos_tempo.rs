@@ -125,6 +125,11 @@ fn grade_com_cortes(n: usize) -> (Documento2D, Vec<Id<Entidade2D>>, Vec<Id<Entid
     (d, ids, cortes)
 }
 
+/// A coluna e a linha da grade do `k`-ésimo item.
+fn coluna_e_linha(k: usize) -> (f64, f64) {
+    ((k % 1000) as f64, (k / 1000) as f64)
+}
+
 fn clique_de(ids_k: usize) -> cad2d::documento::Ponto2D {
     let (i, j) = ((ids_k % 1000) as f64, (ids_k / 1000) as f64);
     p(i * 10.0 + 7.0, j * 10.0)
@@ -150,19 +155,43 @@ fn medidas_de_aparar_estender_deslocar_esticar_com_100_mil_linhas() {
                 aparar(&mut x, Arestas::Todas, &alvos, false, false, &ctx)
             });
             assert!(r.mudou, "{}", r.mensagem());
+            // Aparar: o clique fica à direita do corte (x = 10 i + 4), então sobra [10 i, 10 i + 4].
+            for (q, (id, _)) in alvos.iter().enumerate() {
+                let (i, _) = coluna_e_linha(meio + q);
+                let e = x.modelo.iter().find(|e| e.id == *id).expect("alvo");
+                let Forma2D::Linha(l) = &e.forma else {
+                    panic!("o alvo não é linha: {:?}", e.forma)
+                };
+                assert!(
+                    (l.fim.x - (i * 10.0 + 4.0)).abs() < 1e-9
+                        && (l.inicio.x - i * 10.0).abs() < 1e-9,
+                    "aparar {k}: o alvo {q} ficou {l:?}"
+                );
+            }
             let mut x = d.clone();
-            let alvos_e: Vec<_> = (0..k)
-                .map(|q| {
-                    (
-                        ids[meio + q],
-                        p((meio + q) as f64 % 1000.0 * 10.0 + 6.0, 0.0),
-                    )
-                })
-                .collect();
-            let _ = alvos_e;
-            let (_r, _) = medir(&format!("estender {k} alvo(s), modo rápido"), || {
+            let (r, _) = medir(&format!("estender {k} alvo(s), modo rápido"), || {
                 estender(&mut x, Arestas::Todas, &alvos, false, false, &ctx)
             });
+            // A medida só vale se o resultado confere (revisão do PR 38, I9): todos os alvos
+            // chegam ao corte seguinte (x = 10 i + 14) e nenhum para antes nem passa dele.
+            assert!(r.mudou, "{}", r.mensagem());
+            for (q, (id, _)) in alvos.iter().enumerate() {
+                let (i, _) = coluna_e_linha(meio + q);
+                let e = x.modelo.iter().find(|e| e.id == *id).expect("alvo");
+                let Forma2D::Linha(l) = &e.forma else {
+                    panic!("o alvo não é linha: {:?}", e.forma)
+                };
+                // A última coluna não tem corte à direita: fica como estava.
+                let esperado = if i >= 999.0 {
+                    i * 10.0 + 8.0
+                } else {
+                    i * 10.0 + 14.0
+                };
+                assert!(
+                    (l.fim.x - esperado).abs() < 1e-9 && (l.inicio.x - i * 10.0).abs() < 1e-9,
+                    "estender {k}: o alvo {q} ficou {l:?} (esperado fim em {esperado})"
+                );
+            }
         }
         let mut x = d.clone();
         let (r, _) = medir("deslocar 1 linha", || {

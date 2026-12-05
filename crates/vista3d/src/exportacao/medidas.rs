@@ -971,6 +971,71 @@ mod testes {
         assert_eq!(de_novo.texto, m.texto);
     }
 
+    /// Os vãos só saem entre grupos VISÍVEIS (que estão no JSON), mas um grupo escondido ainda
+    /// ocupa o lugar dele: o grupo B, que nenhum pixel mostra, não dá vão com A nem com C, e
+    /// também impede o vão A-C (há um móvel entre eles). Só o vão C-D, os dois visíveis, sai.
+    #[test]
+    fn grupo_escondido_nao_sai_nos_vaos_mas_ainda_bloqueia() {
+        let mut cena = CenaVista::vazia();
+        for (nome, x) in [("A", 0.0), ("B", 800.0), ("C", 1400.0), ("D", 2100.0)] {
+            cena.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                nome.into(),
+                MalhaMundo::caixa_orientada(
+                    &Transformacao::translacao(x, 0.0, 0.0),
+                    600.0,
+                    500.0,
+                    800.0,
+                    [200, 0, 0, 255],
+                ),
+            );
+        }
+        // Só A, C e D aparecem na imagem de ids; o B (id 2) está escondido.
+        let (l, a) = (160u32, 90u32);
+        let mut ids = vec![0u32; (l * a) as usize];
+        for (id, x0) in [(1u32, 10u32), (3, 40), (4, 70)] {
+            for y in 30..50 {
+                for x in x0..x0 + 20 {
+                    ids[(y * l + x) as usize] = id;
+                }
+            }
+        }
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &camera(),
+            largura: l,
+            altura: a,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let nomes: Vec<&str> = j
+            .chave("grupos")
+            .unwrap()
+            .como_lista()
+            .unwrap()
+            .iter()
+            .map(|g| g.chave("nome").unwrap().como_texto().unwrap())
+            .collect();
+        assert_eq!(nomes, ["A", "C", "D"], "o escondido não está no JSON");
+        let vaos: Vec<(String, String, f64)> = j
+            .chave("vaos")
+            .unwrap()
+            .como_lista()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v.chave("nome_a").unwrap().como_texto().unwrap().to_string(),
+                    v.chave("nome_b").unwrap().como_texto().unwrap().to_string(),
+                    v.chave("vao_mm").unwrap().como_numero().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(vaos, [("C".to_string(), "D".to_string(), 100.0)]);
+    }
+
     /// O retângulo de cada objeto e de cada grupo é, valor por valor, a caixa dos pixels dele na
     /// imagem de ids (inclusiva: largura = x1 - x0 + 1).
     #[test]

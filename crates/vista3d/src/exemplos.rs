@@ -27,8 +27,8 @@
 //! - [`luzes_da_cozinha`]: uma **fita de LED** sob os armários aéreos e **2 spots** no teto, com
 //!   posições **estimadas** (a referência não tem luz artificial): a fita de 800 lm/m a 3000 K corre
 //!   de x = 980 a 3920 mm, a 20 mm da frente da caixa do armário (z = 330 mm no three.js),
-//!   emitindo para baixo; os spots de 900 lm, 3000 K e 70° ficam no teto em x = 1700 e 3200 mm, a 900 mm da
-//!   parede do fundo, apontados para a bancada.
+//!   emitindo para baixo; os spots de 900 lm, 3000 K e 60° (a intensidade cai a 50 % nessa abertura)
+//!   ficam no teto em x = 1700 e 3200 mm, a 650 mm da parede do fundo, apontados para baixo.
 //! - A rugosidade e o metálico de cada material são **estimados** (a referência não os tem).
 //! - Sem as linhas de aresta pretas do modo de referência (elas existem nos modos de modelagem).
 
@@ -451,22 +451,12 @@ pub fn luzes_da_cozinha() -> Vec<Luz> {
         800.0,
         3000.0,
     );
+    // Spots embutidos no teto, a 650 mm da parede do fundo (acima do tampo da bancada, que tem
+    // ~600 mm de fundo), apontados para baixo. Abertura de 60° (a intensidade cai a 50 % nela) e
+    // transição curta: ilumina o tampo e o azulejo sem lavar a cozinha toda.
     let spot = |x: f64| {
-        let posicao = [x, PROFUNDIDADE_MM - 900.0, ALTURA_MM - 10.0];
-        // Aponta para o tampo da bancada, 300 mm da parede do fundo.
-        let alvo = [x, PROFUNDIDADE_MM - 300.0, 910.0];
-        Luz::spot(
-            posicao,
-            [
-                alvo[0] - posicao[0],
-                alvo[1] - posicao[1],
-                alvo[2] - posicao[2],
-            ],
-            70.0,
-            0.6,
-            900.0,
-            3000.0,
-        )
+        let posicao = [x, PROFUNDIDADE_MM - 650.0, ALTURA_MM - 10.0];
+        Luz::spot(posicao, [0.0, 0.0, -1.0], 60.0, 0.35, 900.0, 3000.0)
     };
     vec![fita, spot(1700.0), spot(3200.0)]
 }

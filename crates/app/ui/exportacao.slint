@@ -89,7 +89,8 @@ component LinhaDeAchado inherits Rectangle {
     in property <int> indice;
     callback ciente(bool);
     callback ver-peca();
-    height: 56px;
+    // A altura acompanha o texto da mensagem (mínimo de 56px): nada fica cortado.
+    height: max(56px, msg.preferred-height + 16px);
     background: root.linha.nivel == 0 ? #f8e4e0 : root.linha.nivel == 1 ? Paleta.ambar-fundo : Paleta.papel;
     border-width: 1px;
     border-color: Paleta.linha-tabela;
@@ -125,14 +126,17 @@ component LinhaDeAchado inherits Rectangle {
                 overflow: elide;
             }
         }
-        Text {
-            text: root.linha.mensagem;
-            font-size: 13px;
-            color: Paleta.texto;
-            wrap: word-wrap;
-            overflow: elide;
-            vertical-alignment: center;
+        VerticalLayout {
+            padding-top: 8px;
+            alignment: start;
             horizontal-stretch: 1;
+            msg := Text {
+                text: root.linha.mensagem;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -264,7 +268,7 @@ export component TelaExportacao inherits Dialogo {
         }
         ComboBox {
             model: Exportacao.perfis;
-            current-index: Exportacao.perfil-indice;
+            current-index <=> Exportacao.perfil-indice;
             width: 360px;
             selected(_) => { Exportacao.escolher-perfil(self.current-index); }
         }
@@ -378,7 +382,7 @@ export component TelaExportacao inherits Dialogo {
                 Botao {
                     texto: "Salvar";
                     altura: 34px;
-                    ativo: true;
+                    ativo: !Exportacao.perfil-de-fabrica;
                     habilitado: !Exportacao.perfil-de-fabrica;
                     clicado => { Exportacao.salvar-perfil(Exportacao.ed); }
                 }

@@ -244,6 +244,9 @@ pub struct TelaDeExportacao {
     linhas: Vec<LinhaDaTela>,
     /// Texto do último resultado (exportação feita ou recusada).
     pub resultado: String,
+    /// Quantas trocas de projeto o editor tinha quando esta tela olhou pela última vez
+    /// (ver `Estado::trocas_de_projeto`).
+    trocas_vistas: u64,
 }
 
 impl TelaDeExportacao {
@@ -257,6 +260,18 @@ impl TelaDeExportacao {
             sessao: SessaoDeExportacao::nova(primeiro),
             linhas: Vec::new(),
             resultado: String::new(),
+            trocas_vistas: 0,
+        }
+    }
+
+    /// O projeto aberto trocou (novo, abrir, fechar): a conferência e as ciências eram do outro.
+    /// Descarta a sessão (fica no mesmo perfil, sem verificação nem ciência) e a lista.
+    pub fn projeto_trocou(&mut self, trocas: u64) {
+        if self.trocas_vistas != trocas {
+            self.trocas_vistas = trocas;
+            self.sessao = SessaoDeExportacao::nova(self.sessao.perfil().clone());
+            self.linhas.clear();
+            self.resultado.clear();
         }
     }
 
@@ -362,9 +377,9 @@ impl TelaDeExportacao {
     }
 
     /// "2 erros, 3 avisos, 1 informação. 3 avisos sem ciência."
-    pub fn resumo(&self) -> String {
+    pub fn resumo(&self, projeto: &Projeto) -> String {
         if self.linhas.is_empty()
-            && self.sessao.pode_exportar().is_err_and(|m| {
+            && self.sessao.pode_exportar(projeto).is_err_and(|m| {
                 matches!(m, fabricacao::sessao_de_exportacao::Motivo::NaoVerificado)
             })
         {
@@ -388,8 +403,8 @@ impl TelaDeExportacao {
     }
 
     /// Pode exportar, e o texto da situação (parcial, ou por que não).
-    pub fn situacao(&self) -> (bool, String) {
-        match self.sessao.pode_exportar() {
+    pub fn situacao(&self, projeto: &Projeto) -> (bool, String) {
+        match self.sessao.pode_exportar(projeto) {
             Ok(l) => (true, l.mensagem.unwrap_or_default()),
             Err(m) => (false, m.to_string()),
         }
@@ -488,7 +503,7 @@ fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
 type Compartilhada = Rc<RefCell<Option<TelaDeExportacao>>>;
 
 /// Escreve na interface o que a conferência mostra (lista, resumo, botões, seletor).
-fn espelhar(app: &Janela, t: &TelaDeExportacao) {
+fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
     let g = app.global::<Exportacao>();
     let linhas: Vec<LinhaExportacao> = t.linhas().iter().map(linha_para_ui).collect();
     g.set_linhas(ModelRc::new(VecModel::from(linhas)));
@@ -496,8 +511,8 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao) {
     g.set_perfis(ModelRc::new(VecModel::from(rotulos)));
     g.set_perfil_indice(i32::try_from(t.indice_do_perfil()).unwrap_or(0));
     g.set_perfil_de_fabrica(t.perfil_e_de_fabrica());
-    g.set_resumo(t.resumo().into());
-    let (pode, situacao) = t.situacao();
+    g.set_resumo(t.resumo(projeto).into());
+    let (pode, situacao) = t.situacao(projeto);
     g.set_pode_exportar(pode);
     let mut situacao = situacao;
     if let Some(p) = t.problemas_do_catalogo() {
@@ -533,8 +548,9 @@ fn agir(
         return;
     };
     let t = t.get_or_insert_with(TelaDeExportacao::do_disco);
+    t.projeto_trocou(e.trocas_de_projeto);
     f(&app, t, &mut e);
-    espelhar(&app, t);
+    espelhar(&app, t, e.projeto.sessao.projeto());
 }
 
 /// Abre o diálogo do sistema para escolher a pasta de destino, sem travar o laço de eventos
@@ -566,7 +582,11 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_abrir(move || {
-            agir(&ctx, &tela, |app, t, _| carregar_edicao(app, t, None));
+            // Confere de novo ao abrir: o projeto pode ter mudado desde a última vez.
+            agir(&ctx, &tela, |app, t, e| {
+                carregar_edicao(app, t, None);
+                t.verificar(e.projeto.sessao.projeto());
+            });
         });
     }
     if abrir_ja {

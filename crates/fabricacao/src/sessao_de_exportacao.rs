@@ -35,6 +35,8 @@ use crate::verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas};
 pub enum Motivo {
     /// Falta chamar [`SessaoDeExportacao::verificar`] (nada foi conferido ainda).
     NaoVerificado,
+    /// O projeto passado não é o que foi conferido (trocou ou foi alterado depois).
+    ProjetoMudou,
     PerfilInvalido(Vec<ErroPerfil>),
     /// Há erro e nenhuma das saídas ligadas fica livre.
     Erros(usize),
@@ -46,6 +48,10 @@ impl fmt::Display for Motivo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Motivo::NaoVerificado => write!(f, "confira o projeto antes de exportar"),
+            Motivo::ProjetoMudou => write!(
+                f,
+                "o projeto mudou depois da conferência: confira de novo antes de exportar"
+            ),
             Motivo::PerfilInvalido(e) => write!(f, "o perfil tem {} problema(s)", e.len()),
             Motivo::Erros(n) => write!(
                 f,
@@ -132,6 +138,8 @@ pub struct SessaoDeExportacao {
     perfil: Perfil,
     /// `None` até a primeira [`verificar`](Self::verificar) deste perfil.
     verificacoes: Option<Vec<Verificacao>>,
+    /// Cópia do projeto que foi conferido: a conferência e as ciências só valem para ele.
+    conferido: Option<Projeto>,
     avisos_aceitos: BTreeSet<String>,
 }
 
@@ -163,6 +171,7 @@ impl SessaoDeExportacao {
         SessaoDeExportacao {
             perfil,
             verificacoes: None,
+            conferido: None,
             avisos_aceitos: BTreeSet::new(),
         }
     }
@@ -180,6 +189,7 @@ impl SessaoDeExportacao {
         }
         self.perfil = perfil;
         self.verificacoes = None;
+        self.conferido = None;
         self.avisos_aceitos.clear();
         Ok(())
     }
@@ -192,6 +202,7 @@ impl SessaoDeExportacao {
         self.avisos_aceitos.retain(|k| existentes.contains(k));
         let n = achados.len();
         self.verificacoes = Some(achados);
+        self.conferido = Some(projeto.clone());
         n
     }
 
@@ -281,14 +292,20 @@ impl SessaoDeExportacao {
     /// Pode exportar? `Ok` diz o que sai (e se é parcial); `Err` diz por quê não. Erro que
     /// bloqueia todas as saídas ligadas impede tudo; erro só de usinagem (`FB004`, `FB005`,
     /// `FB009`, `FB014`) deixa sair o que não é usinagem, e a [`Liberacao`] avisa.
-    pub fn pode_exportar(&self) -> Result<Liberacao, Motivo> {
+    ///
+    /// `projeto` é o projeto que se quer exportar: se não for igual ao que foi conferido
+    /// ([`Motivo::ProjetoMudou`]), é preciso conferir de novo.
+    pub fn pode_exportar(&self, projeto: &Projeto) -> Result<Liberacao, Motivo> {
         let erros_do_perfil = self.perfil.validar();
         if !erros_do_perfil.is_empty() {
             return Err(Motivo::PerfilInvalido(erros_do_perfil));
         }
-        let Some(_) = &self.verificacoes else {
+        let (Some(_), Some(conferido)) = (&self.verificacoes, &self.conferido) else {
             return Err(Motivo::NaoVerificado);
         };
+        if conferido != projeto {
+            return Err(Motivo::ProjetoMudou);
+        }
         let verificacoes = self.verificacoes();
         let ligadas = saidas_ligadas(&self.perfil);
         let erros = verificacoes
@@ -329,16 +346,16 @@ impl SessaoDeExportacao {
     }
 
     /// Gera e grava `<destino>/<obra>-<perfil>-<data>` (ver [`gravar_pasta`]). `data` é escrita
-    /// no resumo e no nome da pasta como veio (a interface passa a data local). Exige verificação
-    /// feita e ciência dada; as travas rodam de novo na geração, então um projeto que mudou depois
-    /// da conferência não passa.
+    /// no resumo e no nome da pasta como veio. Exige verificação
+    /// feita **deste mesmo projeto** e ciência dada: um projeto diferente do conferido é recusado
+    /// com [`Motivo::ProjetoMudou`]. As travas ainda rodam de novo na geração.
     pub fn exportar(
         &self,
         projeto: &Projeto,
         destino: &Path,
         data: &str,
     ) -> Result<ResultadoDaExportacao, ErroDaSessao> {
-        self.pode_exportar().map_err(ErroDaSessao::NaoPode)?;
+        self.pode_exportar(projeto).map_err(ErroDaSessao::NaoPode)?;
         let e = exportar(projeto, &self.perfil, data, &self.avisos_aceitos)
             .map_err(ErroDaSessao::Exportacao)?;
         let pasta = gravar_pasta(destino, &projeto.meta().nome, &self.perfil, data, &e)
@@ -416,8 +433,9 @@ mod testes {
 
     #[test]
     fn sem_verificar_nao_exporta() {
+        let c = cena();
         let s = SessaoDeExportacao::nova(perfil());
-        assert_eq!(s.pode_exportar(), Err(Motivo::NaoVerificado));
+        assert_eq!(s.pode_exportar(&c.projeto), Err(Motivo::NaoVerificado));
         assert!(s.linhas_para_tela().is_empty());
     }
 
@@ -442,8 +460,8 @@ mod testes {
         let mut s = SessaoDeExportacao::nova(perfil());
         s.verificar(&c.projeto);
         s.aceitar_todos();
-        let Err(Motivo::Erros(n)) = s.pode_exportar() else {
-            panic!("devia bloquear: {:?}", s.pode_exportar());
+        let Err(Motivo::Erros(n)) = s.pode_exportar(&c.projeto) else {
+            panic!("devia bloquear: {:?}", s.pode_exportar(&c.projeto));
         };
         assert!(n >= 1);
         assert!(s.contagem(Nivel::Erro) >= 1);
@@ -468,7 +486,7 @@ mod testes {
         s.escolher_perfil(perfis_de_fabrica().remove(0))
             .expect("perfil");
         assert!(s.avisos_aceitos().is_empty());
-        assert_eq!(s.pode_exportar(), Err(Motivo::NaoVerificado));
+        assert_eq!(s.pode_exportar(&c.projeto), Err(Motivo::NaoVerificado));
         // Perfil inválido: recusado, sessão intacta.
         let mut ruim = perfil();
         ruim.lista.colunas.clear();

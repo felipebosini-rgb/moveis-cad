@@ -11,14 +11,14 @@
 //!   nome (sem distinguir maiúsculas), desempate pelo nome exato.
 //! - [`CatalogoDePerfis::carregar_de`] nunca falha: arquivo ilegível, JSON quebrado, perfil
 //!   inválido ou nome repetido é ignorado e vai para [`CatalogoDePerfis::problemas`].
-//! - [`CatalogoDePerfis::gravar_em`] escreve cada perfil num temporário (`.tmp`) e renomeia, então
-//!   um corte de energia não deixa JSON pela metade. Só apaga arquivos de perfis que o próprio
+//! - [`CatalogoDePerfis::gravar_em`] escreve cada perfil num temporário (`.tmp`), força o disco (`sync_all`) e
+//!   renomeia, então um corte de energia não deixa JSON pela metade. Só apaga arquivos de perfis que o próprio
 //!   catálogo conhecia e que saíram dele (removidos ou renomeados); nunca arquivos com problema.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use crate::exportar::sanear_nome;
@@ -345,8 +345,25 @@ impl CatalogoDePerfis {
                 n += 1;
             };
             let temporario = pasta.join(format!("{arquivo}.tmp"));
+            // Renomeado só na caixa ("Serraria" -> "serraria"): leva o arquivo antigo para o
+            // nome novo antes de gravar. Em sistema que diferencia maiúsculas o antigo seria
+            // outro arquivo e a versão velha reapareceria ao reabrir; em sistema que não
+            // diferencia, é o mesmo arquivo e nada pode apagá-lo depois.
+            if let Some(antigo) = self.arquivos.get(&chave(&perfil.identificacao.nome))
+                && *antigo != arquivo
+                && antigo.to_lowercase() == arquivo.to_lowercase()
+            {
+                match fs::rename(pasta.join(antigo), pasta.join(&arquivo)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(disco(e)),
+                }
+            }
             let escrever = || -> io::Result<()> {
-                fs::write(&temporario, perfil.para_json())?;
+                let mut f = fs::File::create(&temporario)?;
+                f.write_all(perfil.para_json().as_bytes())?;
+                f.sync_all()?;
+                drop(f);
                 fs::rename(&temporario, pasta.join(&arquivo))
             };
             if let Err(e) = escrever() {
@@ -355,6 +372,8 @@ impl CatalogoDePerfis {
             }
             novos.insert(chave(&perfil.identificacao.nome), arquivo);
         }
+        // Compara sem caixa de propósito: onde o sistema não diferencia maiúsculas, `A.json` e
+        // `a.json` são o mesmo arquivo, e apagar um apagaria o que acabou de ser gravado.
         let mantidos: BTreeSet<String> = novos.values().map(|a| a.to_lowercase()).collect();
         for antigo in self.arquivos.values() {
             if !mantidos.contains(&antigo.to_lowercase()) {
@@ -560,6 +579,37 @@ mod testes {
         assert!(!pasta.join("A.json").exists());
         assert!(!pasta.join("B.json").exists());
         assert!(pasta.join("B2.json").exists());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomear_so_a_caixa_nao_perde_a_edicao() {
+        let pasta = pasta_de_teste("caixa");
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar(&nome_de_fabrica(), "Serraria").expect("cria");
+        c.gravar_em(&pasta).expect("grava");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        let mut p = c.buscar("Serraria").expect("perfil").clone();
+        p.identificacao.nome = "serraria".into();
+        p.lista.agrupar_iguais = !p.lista.agrupar_iguais;
+        let agrupar = p.lista.agrupar_iguais;
+        c.substituir("Serraria", p).expect("renomeia");
+        c.gravar_em(&pasta).expect("regrava");
+        let arquivos: Vec<String> = fs::read_dir(&pasta)
+            .expect("pasta")
+            .map(|e| {
+                e.expect("entrada")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(arquivos, ["serraria.json".to_owned()], "{arquivos:?}");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        let p = lido.buscar("serraria").expect("perfil");
+        assert_eq!(p.identificacao.nome, "serraria");
+        assert_eq!(p.lista.agrupar_iguais, agrupar);
         let _ = fs::remove_dir_all(&pasta);
     }
 

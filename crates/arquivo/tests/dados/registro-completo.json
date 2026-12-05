@@ -367,7 +367,9 @@
                 }
               ],
               "largura_maxima_porta": 600.0,
-              "medida_minima_peca": null
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
             },
             "puxador": {
               "porta": "canto_oposto_a_dobradica",
@@ -512,7 +514,9 @@
                 }
               ],
               "largura_maxima_porta": 600.0,
-              "medida_minima_peca": null
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
             },
             "puxador": {
               "porta": "canto_oposto_a_dobradica",

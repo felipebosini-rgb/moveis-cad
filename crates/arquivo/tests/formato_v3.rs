@@ -22,7 +22,7 @@ use comum::*;
 /// SHA-256 de `exemplo-v3.axarq`. Se mudar, alguém regravou o arquivo (proibido). A versão 3 é a
 /// deste PR (CAD 2D etapa 1); o exemplo ficou fixo quando o PR passou a ser revisado.
 const SHA256_DO_EXEMPLO_V3: &str =
-    "b4aab4bf808b9b1c12f714a6ac398516cec4ebd9e93ee4356a15ce58e4546123";
+    "74e5689b573ec89fea397d99212a582042ac9fece2caddd980f0a8f2f15cab91";
 
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[

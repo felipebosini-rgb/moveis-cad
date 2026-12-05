@@ -12,17 +12,17 @@ Cada achado também tem um teste que **passa** e prova a garantia do nosso pacot
 
 | # | Achado | Gravidade | Teste que passa (nossa garantia) | Reprodução estrita (`#[ignore]`) |
 |---|---|---|---|---|
-| 1 | Lentidão por contagem de vértices sem checar os bits restantes | média (até segundos num arquivo de 62 KB) | `contagem_absurda_de_vertices_volta_no_prazo_com_ok_ou_erro` | `contagem_absurda_de_vertices_nao_prende_a_leitura` |
+| 1 | Lentidão e memória por contagem de vértices sem checar os bits restantes | **alta** (um arquivo de 62 KB chega a 1,78 GB de memória; repetido, derruba o processo por falta de memória; mitigado pelo limite de leituras simultâneas) | `contagem_absurda_de_vertices_volta_no_prazo_com_ok_ou_erro` | `contagem_absurda_de_vertices_nao_prende_a_leitura` |
 | 2 | Overflow no mapa de páginas do DWG 2007 (AC1021) | baixa (vira erro, mas pelo motivo errado) | `mapa_de_paginas_ac1021_estourado_vira_erro` | `mapa_de_paginas_ac1021_estourado_e_recusado_com_erro_de_validacao` |
 | 3 | Modo tolerante devolve `Ok` com documento vazio quando nem o cabeçalho foi lido | média (engana quem não olha as notificações) | `arquivo_cortado_no_cabecalho_vira_erro_e_nao_desenho_vazio` | `modo_tolerante_sem_cabecalho_devolve_erro_na_acadrust` |
-| 4 | Cancelamento só chega via callback de progresso, em poucos pontos | baixa (não prende o chamador, mas a thread continua gastando CPU) | `descompressao_pesada_nao_prende_o_chamador` (e `tests/cancelamento.rs`) | `cancelar_durante_a_descompressao_devolve_rapido` |
+| 4 | Cancelamento só chega via callback de progresso, em poucos pontos | baixa (não prende o chamador, mas a thread continua gastando CPU e memória; ver achado 1) | `descompressao_pesada_nao_prende_o_chamador` (e `tests/cancelamento.rs`) | `cancelar_durante_a_descompressao_devolve_rapido` |
 | 5 | Estilo de cota: o nome do estilo de texto é ignorado na gravação (só vale o handle) | baixa (armadilha de API) | `a6_estilo_de_cota_so_com_o_nome_do_estilo_de_texto` (diferença conhecida) | não se aplica |
 
 Observações sem gravidade (comportamentos que o teste de comportamento `tests/especificacao.rs` documenta, não são bugs) estão no fim, na seção "Outras observações".
 
 ---
 
-## Achado 1: lentidão por contagem de vértices sem checar os bits restantes
+## Achado 1: lentidão e memória por contagem de vértices sem checar os bits restantes
 
 **Onde:** `src/io/dwg/dwg_document_builder.rs`, função `read_owned_vertex_handles` (linha 427), chamada nas linhas 4967, 4983, 5210 e 5674.
 
@@ -34,16 +34,16 @@ fn read_owned_vertex_handles(reader: &mut DwgMergedReader, owned_count: i32) -> 
 }
 ```
 
-**Causa:** o número de handles de filhos de uma polilinha (`owned_count`) vem do arquivo e só é limitado a `1 << 24` (16,7 milhões). O laço **não olha quantos bits ainda restam no registro**: a leitura de handles além do fim do registro não gera erro (a pilha da lentidão está dentro de `read_handle`), então o laço roda as 16,7 milhões de vezes e monta um `Vec<u64>` de até 134 MB. Isso acontece por registro estragado, e dentro do `catch_unwind` de cada registro, sem consultar o callback de progresso. Vários registros estragados no mesmo arquivo somam.
+**Causa:** o número de handles de filhos de uma polilinha (`owned_count`) vem do arquivo e só é limitado a `1 << 24` (16,7 milhões). O laço **não olha quantos bits ainda restam no registro**: a leitura de handles além do fim do registro não gera erro (a pilha da lentidão está dentro de `read_handle`), então o laço roda as 16,7 milhões de vezes e monta um `Vec<u64>` de até 134 MB por registro. Isso acontece por registro estragado, e dentro do `catch_unwind` de cada registro, sem consultar o callback de progresso. Vários registros estragados no mesmo arquivo somam.
 
-**Efeito medido:** arquivo de 62 KB com um campo estragado leva cerca de 3 s (acadrust otimizada) ou 16 s (sem otimizar), contra 5 ms do arquivo íntegro. Nos testes de arquivos estragados (`tests/estragados.rs`) apareceram leituras de 10 s a mais de 30 s.
+**Efeito medido:** arquivo de 62 KB com um campo estragado leva cerca de 3 s (acadrust otimizada) ou 16 s (sem otimizar), contra 5 ms do arquivo íntegro. Nos testes de arquivos estragados (`tests/estragados.rs`) apareceram leituras de 10 s a mais de 30 s. **Memória:** o pico de memória residente do processo chegou a **1,78 GB (1.784 MB)** a partir desse arquivo de 62 KB, **fora do limite de 2 GB de descompressão** (que só vale para os buffers das seções, não para os `Vec` que a montagem dos registros aloca). Com o tempo máximo de 100 ms, o chamador volta em 100 ms, mas a thread continua viva por mais cerca de 3 s; 16 tentativas seguidas (o "abrir de novo") deixaram 16 threads vivas, 3,7 GB medidos e o processo **morto pelo sistema por falta de memória** (OOM). Para o produto, isso é queda do programa, não só lentidão: por isso a gravidade é **alta**. Falta de memória não é pega por `catch_unwind`.
 
 **Reprodução:** `documento_grande(AC1032, 400)` (62.732 bytes, gravação determinística) com os 4 bytes no deslocamento `0x6E8A` trocados por `FF FF FF FF`. Pilha na lentidão: `read_owned_vertex_handles(owned_count = 1080074240)` -> `DwgMergedReader::read_handle`.
 
 - Teste que passa: `contagem_absurda_de_vertices_volta_no_prazo_com_ok_ou_erro` (limite de 0,5 s: o chamador volta com `TempoEsgotado` em cerca de 0,5 s).
 - Reprodução estrita: `contagem_absurda_de_vertices_nao_prende_a_leitura` (espera menos de 1 s; hoje leva cerca de 3 s).
 
-**Nosso contorno:** o `tempo_maximo` devolve o controle ao chamador. A thread de leitura **não pode ser interrompida** (esse laço não consulta o cancelamento) e continua gastando CPU até o fim do laço (achado 4).
+**Nosso contorno:** o `tempo_maximo` devolve o controle ao chamador. A thread de leitura **não pode ser interrompida** (esse laço não consulta o cancelamento) e continua gastando CPU e memória até o fim do laço (achado 4). Para a memória não se acumular, um contador global de leituras ativas (`leituras_em_andamento()`, que inclui as threads soltas depois de um tempo esgotado) recusa novas leituras com `Erro::Ocupado` ("uma leitura anterior de .dwg ainda está terminando; tente de novo em alguns segundos") enquanto `Opcoes::leituras_simultaneas_maximas` (padrão 1) estiver cheio. Isto limita o estrago a **uma** thread solta de cada vez (até cerca de 1,8 GB neste arquivo), mas **não o elimina**: um único arquivo assim ainda pode custar esse tanto de memória num computador pequeno. Teste: `tests/ocupado.rs`.
 
 **Sugestão de correção:** limitar `owned_count` pelo que cabe no registro (cada handle ocupa pelo menos um byte, então `owned_count <= bits_restantes / 8`), recusar com erro quando a contagem excede isso, e só então alocar. Vale o mesmo cuidado para as outras contagens lidas do arquivo e usadas em `Vec::with_capacity` ou em laços.
 
@@ -111,7 +111,7 @@ e recusar `size < 0` e ids fora de `i32`.
 
 **Efeito medido:** DWG de 560 KB que descomprime 32 MB (uma MTEXT grande): o cancelamento pedido 10 ms depois do aviso 50 só é visto no aviso 55, cerca de 85% do tempo da leitura depois (385 ms de 456 ms). Em 60.000 linhas, a pós-passagem 925 a 930 leva cerca de 20% do tempo.
 
-**Nosso contorno:** o chamador não espera (`recv_timeout`); a thread continua até o próximo ponto de consulta e termina sozinha. Em arquivo comum, o cancelamento é visto em poucos milissegundos (`tests/cancelamento.rs`).
+**Nosso contorno:** o chamador não espera (`recv_timeout`); a thread continua até o próximo ponto de consulta e termina sozinha. Em arquivo comum, o cancelamento é visto em poucos milissegundos: `tests/cancelamento.rs` exige que a thread acabe em menos da metade do que levaria sem cancelamento (e falha se o cancelamento for removido; verificado).
 
 - Teste que passa: `descompressao_pesada_nao_prende_o_chamador` (tempo máximo de 100 ms, o chamador volta em menos de 2,1 s).
 - Reprodução estrita: `cancelar_durante_a_descompressao_devolve_rapido` (espera menos da metade do tempo normal).

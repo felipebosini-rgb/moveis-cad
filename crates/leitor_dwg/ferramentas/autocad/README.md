@@ -45,7 +45,8 @@ Coloque depois do nome do script, separadas por espaço:
 | `-Saida "D:\resultado"` | onde gravar (use uma pasta sem acentos) |
 | `-AutoCAD "caminho\accoreconsole.exe"` | se o AutoCAD estiver em outro lugar |
 | `-TimeoutSegundos 300` | tempo máximo por arquivo (padrão: 120) |
-| `-Retomar` | continua de onde parou, pulando o que já foi gerado |
+| `-Retomar` | continua de onde parou, pulando o que já foi gerado (só vale arquivo com a assinatura certa e mais de 1 KB) |
+| `-IdiomaIngles` | acrescenta `/l en-US` na chamada do AutoCAD; deixe desligado, a não ser que o `-Teste` mostre comandos não reconhecidos |
 | `-SemPausa` | não pede Enter no final |
 
 ## Quanto tempo demora
@@ -61,7 +62,7 @@ Na Área de Trabalho, pasta `dwg-referencia`:
 - `log-geracao.csv`: uma linha por arquivo e versão, com OK ou FALHA (abre no Excel)
 - `logs`: o que o AutoCAD respondeu em cada gravação
 
-Um DWG só conta como sucesso se o arquivo existe **e** os 6 primeiros bytes são o código certo da versão (AC1015, AC1018, AC1021, AC1024, AC1027, AC1032).
+Um DWG só conta como sucesso se o AutoCAD terminou com código de saída 0, o arquivo existe, tem **mais de 1 KB**, os 6 primeiros bytes são o código certo da versão (AC1015, AC1018, AC1021, AC1024, AC1027, AC1032) **e** o log do AutoCAD não diz que o DXF deixou de abrir (essa conferência do log ainda não foi testada num AutoCAD de verdade). Quando passa do tempo ou falha, o DWG parcial é **apagado**, para o `-Retomar` nunca aceitar um arquivo cortado.
 
 ## Para onde mandar o resultado
 
@@ -72,6 +73,6 @@ Atenção: se os desenhos forem de clientes, envie só se você tiver permissão
 
 ## Detalhes técnicos (pode pular)
 
-- `regravar-modelo.scr` é o roteiro do AutoCAD: desliga janelas (`FILEDIA 0`), grava com `_.SAVEAS` na versão pedida e sai com `_.QUIT` descartando alterações. O script troca `{FORMATO}` e `{SAIDA}`, apaga linhas em branco e comentários (no .scr, linha em branco vale como Enter) e grava o roteiro temporário em ANSI, terminando com quebra de linha.
-- O AutoCAD é chamado assim: `accoreconsole.exe /i "arquivo.dxf" /s "roteiro.scr" /l en-US`.
-- Feito para o Windows PowerShell 5.1 (o que já vem no Windows 10 e 11).
+- `regravar-modelo.scr` é o roteiro do AutoCAD: desliga janelas (`FILEDIA 0`), grava com `_.SAVEAS` na versão pedida, devolve `FILEDIA 1` (a variável fica gravada no registro) e sai com `_.QUIT` descartando alterações. O script troca `{FORMATO}` e `{SAIDA}`, apaga linhas em branco e comentários (no .scr, linha em branco vale como Enter) e grava o roteiro temporário em ANSI, terminando com quebra de linha.
+- O AutoCAD é chamado assim: `accoreconsole.exe /i "arquivo.dxf" /s "roteiro.scr"` (com `/l en-US` no fim só se você usar `-IdiomaIngles`). O log dele costuma sair em UTF-16 e o script o lê assim. Se `-Entrada` for a própria pasta `<Saida>\dxf`, a cópia do DXF é pulada.
+- Feito para o Windows PowerShell 5.1 (o que já vem no Windows 10 e 11); a página de código ANSI do roteiro é escolhida de forma explícita, então o PowerShell 7 também serve. Nenhum dos dois foi testado num AutoCAD de verdade.

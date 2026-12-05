@@ -7,11 +7,14 @@
   (2000, 2004, 2007, 2010, 2013, 2018), abre o DXF no accoreconsole e grava um DWG.
   Resultado: <Saida>\<versao>\<nome>.dwg, mais uma copia do DXF em <Saida>\dxf\<nome>.dxf
   (par DXF/DWG com o mesmo nome) e o log log-geracao.csv.
-  Sucesso = o .dwg existe e os 6 primeiros bytes sao o codigo da versao (AC1015, AC1018,
-  AC1021, AC1024, AC1027, AC1032).
+  Sucesso = o accoreconsole terminou com codigo de saida 0, o .dwg existe, tem mais de 1 KB
+  e os 6 primeiros bytes sao o codigo da versao (AC1015, AC1018, AC1021, AC1024, AC1027,
+  AC1032), e o log nao indica que o DXF deixou de abrir. Em tempo esgotado ou falha, o .dwg
+  parcial e apagado (para o -Retomar nunca aceitar um arquivo cortado).
 
   PRIMEIRA VERSAO, NAO TESTADA NUM AUTOCAD REAL. Rode primeiro com -Teste.
-  Compativel com Windows PowerShell 5.1.
+  Compativel com Windows PowerShell 5.1 e com PowerShell 7 (a pagina de codigo ANSI do .scr e
+  escolhida de forma explicita, nao pelo padrao de cada versao).
 
 .PARAMETER Entrada
   Pasta com os .dxf. Padrao: C:\Projetos\CAD-Consultoria\testes\dxf
@@ -29,7 +32,14 @@
   Tempo maximo por arquivo e versao; passou disso, o processo e encerrado. Padrao: 120.
 
 .PARAMETER Retomar
-  Pula o que ja existe na saida com a assinatura certa (para continuar depois de uma interrupcao).
+  Pula o que ja existe na saida com a assinatura certa e mais de 1 KB (para continuar depois de
+  uma interrupcao).
+
+.PARAMETER IdiomaIngles
+  Acrescenta /l en-US na chamada do accoreconsole. Desligado por padrao: os comandos do .scr ja
+  usam o prefixo "_" (valem em qualquer idioma) e, numa instalacao sem o pacote de idioma
+  ingles, o /l pode impedir o accoreconsole de abrir. Ligue so se o -Teste mostrar comandos
+  nao reconhecidos.
 
 .PARAMETER SemPausa
   Nao pede Enter no fim (util ao rodar de um terminal).
@@ -42,10 +52,28 @@ param(
     [int]$TimeoutSegundos = 120,
     [switch]$Teste,
     [switch]$Retomar,
+    [switch]$IdiomaIngles,
     [switch]$SemPausa
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Menor tamanho aceito para um .dwg gerado (um desenho cortado ou vazio fica abaixo disso).
+$tamanhoMinimo = 1024
+
+# Pagina de codigo ANSI do sistema, escolhida de forma explicita: no Windows PowerShell 5.1,
+# [Text.Encoding]::Default e a pagina ANSI, mas no PowerShell 7 e UTF-8 (a checagem de caminho e a
+# gravacao do .scr passariam a ver UTF-8, que o AutoCAD nao le assim).
+function Obter-Ansi {
+    try { [System.Text.Encoding]::RegisterProvider([System.Text.CodePagesEncodingProvider]::Instance) } catch { }
+    try {
+        return [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
+    }
+    catch {
+        return [System.Text.Encoding]::GetEncoding(1252)
+    }
+}
+$ansi = Obter-Ansi
 
 # Versao do DWG (como o AutoCAD 2020 pede no SAVEAS) e codigo gravado nos 6 primeiros bytes.
 $todasVersoes = @(
@@ -83,14 +111,33 @@ function Ler-Assinatura([string]$Caminho) {
     return [System.Text.Encoding]::ASCII.GetString($buf)
 }
 
+# Le um log do accoreconsole como texto. A saida dele costuma ser UTF-16LE (as vezes sem BOM), que o
+# Get-Content leria como ANSI, com caracteres NUL no meio: detecta o UTF-16 pelo BOM ou pelos bytes
+# zero alternados e le como Unicode; senao le como ANSI.
+function Ler-Log([string]$Caminho) {
+    if (-not (Test-Path -LiteralPath $Caminho -PathType Leaf)) { return '' }
+    $bytes = [System.IO.File]::ReadAllBytes($Caminho)
+    if ($bytes.Length -eq 0) { return '' }
+    $n = [Math]::Min($bytes.Length, 400)
+    $zeros = 0
+    for ($i = 1; $i -lt $n; $i += 2) { if ($bytes[$i] -eq 0) { $zeros++ } }
+    $comBom = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE)
+    if ($comBom -or ($zeros -gt ($n / 2) * 0.4)) {
+        $texto = [System.Text.Encoding]::Unicode.GetString($bytes)
+    }
+    else {
+        $texto = $ansi.GetString($bytes)
+    }
+    return $texto.TrimStart([char]0xFEFF)
+}
+
 # O .scr e gravado em ANSI; caracteres fora da pagina de codigo viram '?'. Avisa antes.
 function Caminho-Cabe-Em-Ansi([string]$Texto) {
-    $enc = [System.Text.Encoding]::Default
-    return ($enc.GetString($enc.GetBytes($Texto)) -ceq $Texto)
+    return ($ansi.GetString($ansi.GetBytes($Texto)) -ceq $Texto)
 }
 
 # Monta o .scr: tira comentarios (;) e linhas em branco (linha em branco = Enter no AutoCAD),
-# troca os marcadores e termina com quebra de linha. Grava em ANSI (Default), sem BOM.
+# troca os marcadores e termina com quebra de linha. Grava em ANSI ($ansi), sem BOM.
 function Gravar-Scr([string]$Modelo, [string]$Formato, [string]$CaminhoDwg, [string]$CaminhoScr) {
     $linhasScr = New-Object 'System.Collections.Generic.List[string]'
     foreach ($linha in ($Modelo -split "`r?`n")) {
@@ -100,7 +147,7 @@ function Gravar-Scr([string]$Modelo, [string]$Formato, [string]$CaminhoDwg, [str
         $linhasScr.Add($t.Replace('{FORMATO}', $Formato).Replace('{SAIDA}', $CaminhoDwg))
     }
     $texto = ($linhasScr -join "`r`n") + "`r`n"
-    [System.IO.File]::WriteAllText($CaminhoScr, $texto, [System.Text.Encoding]::Default)
+    [System.IO.File]::WriteAllText($CaminhoScr, $texto, $ansi)
 }
 
 # Gera um DWG de uma versao. Devolve um objeto com o resultado (nunca lanca erro).
@@ -125,8 +172,8 @@ function Converter-Um($Dxf, $Versao, [string]$PastaTrabalho, [string]$Modelo) {
 
         if ($Retomar -and (Test-Path -LiteralPath $dwg -PathType Leaf)) {
             $lido = Ler-Assinatura $dwg
-            if ($lido -ceq $Versao.Codigo) {
-                $tamanho = (Get-Item -LiteralPath $dwg).Length
+            $tamanho = (Get-Item -LiteralPath $dwg).Length
+            if (($lido -ceq $Versao.Codigo) -and ($tamanho -gt $tamanhoMinimo)) {
                 $resultado = 'OK'
                 $mensagem = 'ja existia (retomado)'
                 return [pscustomobject]@{ Resultado = $resultado; Lido = $lido; Tamanho = $tamanho; Segundos = 0; Mensagem = $mensagem; Log = $logArq }
@@ -138,55 +185,84 @@ function Converter-Um($Dxf, $Versao, [string]$PastaTrabalho, [string]$Modelo) {
             return [pscustomobject]@{ Resultado = 'ERRO'; Lido = ''; Tamanho = 0; Segundos = 0; Mensagem = $mensagem; Log = $logArq }
         }
 
+        # Saida anterior que nao serve (assinatura errada ou pequena demais, p.ex. cortada) tambem sai daqui.
+        $lido = ''
+        $tamanho = 0
         # Apaga saida anterior: se existisse, o SAVEAS perguntaria "substituir?" e travaria o script.
         if (Test-Path -LiteralPath $dwg) { Remove-Item -LiteralPath $dwg -Force }
 
         Gravar-Scr $Modelo $Versao.Nome $dwg $scr
         if ($Teste) {
             Write-Host '--- script .scr gerado ---' -ForegroundColor DarkGray
-            Write-Host (Get-Content -LiteralPath $scr -Raw) -NoNewline
+            Write-Host ([System.IO.File]::ReadAllText($scr, $ansi)) -NoNewline
             Write-Host '--------------------------' -ForegroundColor DarkGray
         }
 
-        # /i = desenho de entrada, /s = script, /l = idioma dos comandos (ingles)
-        $argumentos = '/i "' + $Dxf.FullName + '" /s "' + $scr + '" /l en-US'
+        # /i = desenho de entrada, /s = script; /l en-US (idioma dos comandos) so com -IdiomaIngles
+        $argumentos = '/i "' + $Dxf.FullName + '" /s "' + $scr + '"'
+        if ($IdiomaIngles) { $argumentos += ' /l en-US' }
         $proc = Start-Process -FilePath $AutoCAD -ArgumentList $argumentos -WorkingDirectory $PastaTrabalho `
             -NoNewWindow -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
         $null = $proc.Handle   # garante que o ExitCode fique disponivel no Windows PowerShell 5.1
 
-        if (-not $proc.WaitForExit($TimeoutSegundos * 1000)) {
+        $terminou = $proc.WaitForExit($TimeoutSegundos * 1000)
+        if (-not $terminou) {
             try { $proc.Kill() } catch { }
             $null = $proc.WaitForExit(5000)
             $resultado = 'TIMEOUT'
-            $mensagem = 'passou de ' + $TimeoutSegundos + ' s; processo encerrado'
+            $mensagem = 'passou de ' + $TimeoutSegundos + ' s; processo encerrado; .dwg parcial apagado'
         }
         else {
+            $saiu = $proc.ExitCode
             if (-not (Test-Path -LiteralPath $dwg -PathType Leaf)) {
                 $resultado = 'FALHA'
-                $mensagem = 'o .dwg nao foi gerado (codigo de saida ' + $proc.ExitCode + ')'
+                $mensagem = 'o .dwg nao foi gerado (codigo de saida ' + $saiu + ')'
             }
             else {
-                $info = Get-Item -LiteralPath $dwg
-                $tamanho = $info.Length
+                $tamanho = (Get-Item -LiteralPath $dwg).Length
                 $lido = Ler-Assinatura $dwg
-                if ($lido -ceq $Versao.Codigo) {
-                    $resultado = 'OK'
+                if ($saiu -ne 0) {
+                    $resultado = 'FALHA'
+                    $mensagem = 'o accoreconsole terminou com codigo de saida ' + $saiu + ' (esperado 0); .dwg apagado'
+                }
+                elseif ($lido -cne $Versao.Codigo) {
+                    $resultado = 'FALHA'
+                    $mensagem = 'assinatura "' + $lido + '" em vez de "' + $Versao.Codigo + '"; .dwg apagado'
+                }
+                elseif ($tamanho -le $tamanhoMinimo) {
+                    $resultado = 'FALHA'
+                    $mensagem = 'o .dwg tem so ' + $tamanho + ' bytes (minimo aceito: mais de ' + $tamanhoMinimo + '); .dwg apagado'
                 }
                 else {
-                    $resultado = 'FALHA'
-                    $mensagem = 'assinatura "' + $lido + '" em vez de "' + $Versao.Codigo + '"'
+                    $resultado = 'OK'
                 }
             }
         }
 
         # Junta a saida e os erros do accoreconsole num log por arquivo e versao.
         $partes = @()
-        if (Test-Path -LiteralPath $logOut) { $partes += (Get-Content -LiteralPath $logOut -Raw) }
-        if ((Test-Path -LiteralPath $logErr) -and ((Get-Item -LiteralPath $logErr).Length -gt 0)) {
+        $textoOut = Ler-Log $logOut
+        $textoErr = Ler-Log $logErr
+        if ($textoOut) { $partes += $textoOut }
+        if ($textoErr) {
             $partes += '--- erros ---'
-            $partes += (Get-Content -LiteralPath $logErr -Raw)
+            $partes += $textoErr
         }
-        Set-Content -LiteralPath $logArq -Value ($partes -join "`r`n") -Encoding UTF8
+        [System.IO.File]::WriteAllText($logArq, ($partes -join "`r`n"), (New-Object System.Text.UTF8Encoding($true)))
+
+        # DXF que nao abriu: o SAVEAS ainda grava um desenho vazio com a assinatura certa. Procura no log
+        # frases de falha ao abrir (nao verificado num AutoCAD real: o -Teste mostra o log para ajustar).
+        if ($resultado -eq 'OK') {
+            $falhaAoAbrir = '(?i)(cannot open|can''t open|could not open|unable to open|failed to open|not a valid (drawing|dxf)|invalid dxf|nao foi possivel abrir|n.o foi poss.vel abrir|erro ao abrir)'
+            if (($textoOut + "`n" + $textoErr) -match $falhaAoAbrir) {
+                $resultado = 'FALHA'
+                $mensagem = 'o log do accoreconsole indica que o DXF nao abriu; .dwg apagado'
+            }
+        }
+        # Falha ou tempo esgotado: nenhum .dwg parcial fica na saida (o -Retomar so conhece o que deu certo).
+        if ($resultado -ne 'OK') {
+            Remove-Item -LiteralPath $dwg -Force -ErrorAction SilentlyContinue
+        }
         if ($Teste) {
             Write-Host '--- log do accoreconsole ---' -ForegroundColor DarkGray
             Write-Host ($partes -join "`r`n")
@@ -196,6 +272,7 @@ function Converter-Um($Dxf, $Versao, [string]$PastaTrabalho, [string]$Modelo) {
     catch {
         $resultado = 'ERRO'
         $mensagem = $_.Exception.Message
+        Remove-Item -LiteralPath $dwg -Force -ErrorAction SilentlyContinue
     }
     finally {
         Remove-Item -LiteralPath $scr, $logOut, $logErr -Force -ErrorAction SilentlyContinue
@@ -228,7 +305,7 @@ $modeloCaminho = Join-Path $PSScriptRoot 'regravar-modelo.scr'
 if (-not (Test-Path -LiteralPath $modeloCaminho -PathType Leaf)) {
     Encerrar ('Nao achei regravar-modelo.scr ao lado do script: ' + $modeloCaminho) 2
 }
-$modelo = [System.IO.File]::ReadAllText($modeloCaminho, [System.Text.Encoding]::Default)
+$modelo = [System.IO.File]::ReadAllText($modeloCaminho, $ansi)
 
 $arquivos = @(Get-ChildItem -LiteralPath $Entrada -File | Where-Object { $_.Extension -ieq '.dxf' } | Sort-Object Name)
 if ($arquivos.Count -eq 0) {
@@ -260,7 +337,13 @@ $contador = 0
 try {
     foreach ($arq in $arquivos) {
         $base = [System.IO.Path]::GetFileNameWithoutExtension($arq.Name)
-        Copy-Item -LiteralPath $arq.FullName -Destination (Join-Path $pastaDxf ($base + '.dxf')) -Force
+        # Copia o DXF para <Saida>\dxf, menos quando a origem e o proprio destino (-Entrada dentro da saida):
+        # copiar um arquivo sobre ele mesmo da erro. Uma falha na copia vira aviso, nao derruba o script.
+        $destinoDxf = Join-Path $pastaDxf ($base + '.dxf')
+        if ([System.IO.Path]::GetFullPath($arq.FullName) -ine [System.IO.Path]::GetFullPath($destinoDxf)) {
+            try { Copy-Item -LiteralPath $arq.FullName -Destination $destinoDxf -Force }
+            catch { Write-Host ('Aviso: nao consegui copiar ' + $arq.Name + ' para a pasta dxf: ' + $_.Exception.Message) -ForegroundColor Yellow }
+        }
 
         foreach ($v in $versoes) {
             $contador++

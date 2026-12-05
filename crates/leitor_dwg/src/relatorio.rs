@@ -1,10 +1,10 @@
 //! O que um arquivo lido contém e o que a leitura encontrou pelo caminho.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use acadrust::notification::NotificationType;
-use acadrust::{CadDocument, Entity, ReadStats, TableEntry};
+use acadrust::{CadDocument, Entity, Handle, ReadStats, TableEntry};
 
 /// Gravidade de um aviso da biblioteca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,27 +151,33 @@ impl Relatorio {
 
 /// Conta as entidades de um documento por grupo e tipo, e as tabelas.
 pub(crate) fn contar(documento: &CadDocument, relatorio: &mut Relatorio) {
-    let mut contadas = 0usize;
+    // Cada entidade conta uma vez só, mesmo que a lista de dois blocos a cite (arquivo estranho
+    // ou estragado): assim `entidades_sem_dono` nunca precisa de subtração que esconda erro.
+    let mut contadas: HashSet<Handle> = HashSet::new();
     for bloco in documento.block_records.iter() {
         let nome = bloco.name();
         let alvo = if nome.eq_ignore_ascii_case("*Model_Space") {
-            Some(&mut relatorio.entidades_modelo)
+            &mut relatorio.entidades_modelo
         } else if nome.to_ascii_lowercase().starts_with("*paper_space") {
             relatorio.folhas += 1;
-            Some(&mut relatorio.entidades_folhas)
+            &mut relatorio.entidades_folhas
         } else {
             relatorio.blocos += 1;
-            Some(&mut relatorio.entidades_blocos)
+            &mut relatorio.entidades_blocos
         };
-        let Some(alvo) = alvo else { continue };
         for &handle in &bloco.entity_handles {
-            if let Some(entidade) = documento.get_entity(handle) {
+            if let Some(entidade) = documento.get_entity(handle)
+                && contadas.insert(handle)
+            {
                 *alvo.entry(entidade.entity_type().to_string()).or_default() += 1;
-                contadas += 1;
             }
         }
     }
-    relatorio.entidades_sem_dono = documento.entities().count().saturating_sub(contadas);
+    // Todo handle contado existe em `entities()` (veio de `get_entity`), então `contadas` nunca
+    // passa do total; se passasse, seria erro nosso e o `debug_assert` avisa.
+    let total = documento.entities().count();
+    debug_assert!(contadas.len() <= total);
+    relatorio.entidades_sem_dono = total - contadas.len().min(total);
     relatorio.camadas = documento.layers.len();
     relatorio.estilos_texto = documento.text_styles.len();
     relatorio.estilos_cota = documento.dim_styles.len();

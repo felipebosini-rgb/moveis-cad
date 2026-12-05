@@ -7,7 +7,7 @@
 mod comum;
 
 use acadrust::types::DxfVersion;
-use comum::{documento_de_teste, gravar_dwg, gravar_dxf, ler_dxf, opcoes_de_teste};
+use comum::{documento_de_teste, documento_r12, gravar_dwg, gravar_dxf, ler_dxf, opcoes_de_teste};
 use leitor_dwg::comparacao::comparar;
 use leitor_dwg::ler_bytes;
 
@@ -19,7 +19,7 @@ fn sem_medida_de_cota(versao: DxfVersion, diferencas: Vec<String>) -> Vec<String
         diferencas
             .into_iter()
             .filter(|d| {
-                !(d.starts_with("DIMENSION_") && d.contains("): medida: ") && !d.contains("; "))
+                !(d.starts_with("DIMENSION_") && d.contains(": medida: ") && !d.contains("; "))
             })
             .collect()
     } else {
@@ -122,4 +122,23 @@ fn desenho_vazio_abre_em_todas_as_versoes() {
         });
         assert_eq!(leitura.relatorio.total_entidades(), 0, "{nome}");
     }
+}
+
+/// R12 (AC1009): o gravador só dá conta de linhas e círculos (ver `documento_r12`), então o
+/// teste é menor que o das outras versões, mas confere o mesmo: abre, conta e as coordenadas
+/// voltam iguais.
+#[test]
+fn dwg_r12_linhas_e_circulos() {
+    let original = documento_r12(300);
+    let dwg = gravar_dwg(&original).expect("gravar DWG R12");
+    assert_eq!(&dwg[..6], b"AC1009");
+    let leitura = ler_bytes(dwg, &opcoes_de_teste())
+        .unwrap_or_else(|e| panic!("DWG R12 gravado não abre: {e} / {:?}", e.detalhe_tecnico()));
+    assert_eq!(leitura.relatorio.versao_codigo, "AC1009");
+    assert_eq!(leitura.relatorio.total_entidades(), 600);
+    let por_tipo = leitura.relatorio.entidades_por_tipo();
+    assert_eq!(por_tipo.get("LINE"), Some(&300), "{por_tipo:?}");
+    assert_eq!(por_tipo.get("CIRCLE"), Some(&300), "{por_tipo:?}");
+    let c = comparar(&original, &leitura.documento, true, 8);
+    assert!(c.sao_iguais(), "{c:?}");
 }

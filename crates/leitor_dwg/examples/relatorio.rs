@@ -9,7 +9,8 @@
 //! pico de memória.
 //!
 //! - Por padrão a saída é **anonimizada**: "Arquivo 1", "Arquivo 2"...; nenhum nome de arquivo,
-//!   de camada, de bloco ou texto do desenho aparece. `--com-nomes` mostra os nomes dos
+//!   de camada, de bloco ou texto do desenho aparece, nem coordenadas ou medidas (as diferenças saem só
+//!   com tipo e campo) nem mensagens da `acadrust` (os erros do DXF saem só como categoria fixa). `--com-nomes` mostra os nomes dos
 //!   arquivos e os textos dos avisos (que podem conter nomes do desenho): só para quem é dono
 //!   dos arquivos.
 //! - Se existir um `.dxf` com o mesmo nome na pasta, o desenho lido do DWG é comparado com o do DXF.
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant};
 use acadrust::{CadDocument, DxfReader, DxfWriter};
 use leitor_dwg::comparacao::{Comparacao, comparar};
 use leitor_dwg::relatorio::{ContagemPorTipo, TipoAviso};
-use leitor_dwg::{Opcoes, Relatorio, ler_arquivo};
+use leitor_dwg::{Opcoes, Relatorio, leituras_em_andamento, ler_arquivo};
 
 /// Alocador que conta os bytes vivos e o maior valor que essa conta atingiu.
 struct Contador;
@@ -185,16 +186,42 @@ fn texto_do_panic(carga: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic sem texto".to_string())
 }
 
+/// Falha ao lidar com um DXF. A `categoria` é um texto fixo, sempre seguro de imprimir. O
+/// `detalhe` (mensagem da `acadrust`, texto de panic) pode ecoar linhas do arquivo, ou seja, nomes
+/// e textos do desenho: só aparece com `--com-nomes`.
+struct ErroDxf {
+    categoria: &'static str,
+    detalhe: String,
+}
+
+impl ErroDxf {
+    fn novo(categoria: &'static str, detalhe: impl std::fmt::Display) -> Self {
+        Self {
+            categoria,
+            detalhe: detalhe.to_string(),
+        }
+    }
+
+    /// Texto para o relatório: no modo anônimo, só a categoria.
+    fn texto(&self, anonimo: bool) -> String {
+        if anonimo {
+            self.categoria.to_string()
+        } else {
+            format!("{} ({})", self.categoria, self.detalhe)
+        }
+    }
+}
+
 /// Lê um DXF com a `acadrust`, sem deixar um panic derrubar o relatório.
-fn ler_dxf(bytes: Vec<u8>) -> Result<CadDocument, String> {
-    let leitor =
-        DxfReader::from_reader(Cursor::new(bytes)).map_err(|e| format!("o DXF não abriu ({e})"))?;
+fn ler_dxf(bytes: Vec<u8>) -> Result<CadDocument, ErroDxf> {
+    let leitor = DxfReader::from_reader(Cursor::new(bytes))
+        .map_err(|e| ErroDxf::novo("o DXF não abriu", e))?;
     match catch_unwind(AssertUnwindSafe(|| leitor.read())) {
         Ok(Ok(documento)) => Ok(documento),
-        Ok(Err(e)) => Err(format!("a leitura do DXF falhou ({e})")),
-        Err(c) => Err(format!(
-            "a leitura do DXF deu panic ({})",
-            texto_do_panic(c.as_ref())
+        Ok(Err(e)) => Err(ErroDxf::novo("a leitura do DXF falhou", e)),
+        Err(c) => Err(ErroDxf::novo(
+            "a leitura do DXF deu panic",
+            texto_do_panic(c.as_ref()),
         )),
     }
 }
@@ -202,7 +229,7 @@ fn ler_dxf(bytes: Vec<u8>) -> Result<CadDocument, String> {
 /// Resultado da ida e volta de um arquivo.
 struct IdaEVolta {
     /// Comparação do original com o desenho relido, ou o motivo de não ter chegado lá.
-    resultado: Result<Comparacao, String>,
+    resultado: Result<Comparacao, ErroDxf>,
     tamanho_dxf: usize,
     tempo: Duration,
     pico: u64,
@@ -222,23 +249,26 @@ fn ida_e_volta(documento: &CadDocument, anonimo: bool) -> IdaEVolta {
                 catch_unwind(AssertUnwindSafe(|| {
                     let bytes = DxfWriter::new(documento)
                         .write_to_vec()
-                        .map_err(|e| format!("a gravação do DXF falhou ({e})"))?;
+                        .map_err(|e| ErroDxf::novo("a gravação do DXF falhou", e))?;
                     let tamanho = bytes.len();
                     let lido = ler_dxf(bytes)?;
-                    Ok::<_, String>((tamanho, comparar(documento, &lido, anonimo, 8)))
+                    Ok::<_, ErroDxf>((tamanho, comparar(documento, &lido, anonimo, 8)))
                 }))
                 .unwrap_or_else(|c| {
-                    Err(format!(
-                        "a gravação do DXF deu panic ({})",
-                        texto_do_panic(c.as_ref())
+                    Err(ErroDxf::novo(
+                        "a gravação do DXF deu panic",
+                        texto_do_panic(c.as_ref()),
                     ))
                 })
             });
         match tarefa {
             Ok(t) => t
                 .join()
-                .unwrap_or_else(|_| Err("a thread da ida e volta caiu".to_string())),
-            Err(e) => Err(format!("não foi possível criar a thread ({e})")),
+                .unwrap_or_else(|_| Err(ErroDxf::novo("a thread da ida e volta caiu", ""))),
+            Err(e) => Err(ErroDxf::novo(
+                "não foi possível criar a thread da ida e volta",
+                e,
+            )),
         }
     });
     let resultado = resultado.map(|(tamanho, comparacao)| {
@@ -251,6 +281,19 @@ fn ida_e_volta(documento: &CadDocument, anonimo: bool) -> IdaEVolta {
         tempo: inicio.elapsed(),
         pico: pico(),
     }
+}
+
+/// Espera as threads de leitura soltas (de um `TempoEsgotado` anterior) terminarem, por até 5
+/// minutos. Devolve quanto esperou, ou `None` se não havia nada para esperar.
+fn aguardar_leituras_soltas() -> Option<Duration> {
+    if leituras_em_andamento() == 0 {
+        return None;
+    }
+    let inicio = Instant::now();
+    while leituras_em_andamento() > 0 && inicio.elapsed() < Duration::from_secs(300) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(inicio.elapsed())
 }
 
 /// Tudo o que o relatório guarda de um arquivo para o resumo final.
@@ -456,6 +499,18 @@ fn main() {
         };
         let _ = writeln!(saida, "## {titulo}\n");
 
+        // Uma leitura anterior abandonada por tempo esgotado ainda pode estar viva (e gastando memória, que
+        // entraria no pico deste arquivo, além de ser recusada com `Ocupado`): espera ela terminar.
+        match aguardar_leituras_soltas() {
+            Some(espera) if espera > Duration::from_millis(500) => {
+                let _ = writeln!(
+                    saida,
+                    "- Aguardei {:.1} s a thread solta da leitura anterior terminar antes de ler este arquivo\n",
+                    espera.as_secs_f64()
+                );
+            }
+            _ => {}
+        }
         zerar_pico();
         let inicio = Instant::now();
         let resultado = ler_arquivo(caminho, &opcoes);
@@ -529,7 +584,7 @@ fn main() {
         // DWG x DXF do mesmo nome.
         if let Some(dxf) = dxf_do_mesmo_nome(caminho, &dxfs) {
             let comparado = std::fs::read(&dxf)
-                .map_err(|e| format!("não li o DXF ({:?})", e.kind()))
+                .map_err(|e| ErroDxf::novo("não li o DXF", format!("{:?}", e.kind())))
                 .and_then(ler_dxf)
                 .map(|doc| comparar(&leitura.documento, &doc, anonimo, 8));
             match comparado {
@@ -544,7 +599,11 @@ fn main() {
                 }
                 Err(motivo) => {
                     totais.dwg_dxf_falhas += 1;
-                    let _ = writeln!(saida, "- DWG x DXF do mesmo nome: {motivo}");
+                    let _ = writeln!(
+                        saida,
+                        "- DWG x DXF do mesmo nome: **falhou**: {}",
+                        motivo.texto(anonimo)
+                    );
                 }
             }
         }
@@ -571,7 +630,8 @@ fn main() {
                     totais.ida_volta_falhas += 1;
                     let _ = writeln!(
                         saida,
-                        "- Ida e volta: **falhou**: {motivo} ({:.2} s)",
+                        "- Ida e volta: **falhou**: {} ({:.2} s)",
+                        motivo.texto(anonimo),
                         ida.tempo.as_secs_f64()
                     );
                 }

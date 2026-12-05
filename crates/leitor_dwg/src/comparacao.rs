@@ -10,7 +10,7 @@
 //! (ponto de definição, medida e, na linear, os dois pontos). Os demais tipos só entram na
 //! contagem.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use acadrust::entities::{Dimension, Entity, EntityType};
 use acadrust::{CadDocument, Handle};
@@ -161,13 +161,17 @@ fn iguais(a: f64, b: f64) -> bool {
     (a.is_nan() && b.is_nan()) || a == b || (a - b).abs() <= TOLERANCIA
 }
 
-/// Diferenças entre duas assinaturas. Com `anonimo`, o conteúdo de texto e o nome do bloco
-/// (que vêm do desenho) nunca entram na mensagem.
+/// Diferenças entre duas assinaturas. Com `anonimo`, nada que vem do desenho entra na mensagem:
+/// nem texto, nem nome de bloco, nem coordenadas e medidas; só o nome do campo.
 fn diferencas_da_assinatura(a: &Assinatura, b: &Assinatura, anonimo: bool) -> Vec<String> {
     let mut saida = Vec::new();
     for ((nome, x), (_, y)) in a.numeros.iter().zip(&b.numeros) {
         if !iguais(*x, *y) {
-            saida.push(format!("{nome}: {x} x {y}"));
+            if anonimo {
+                saida.push(format!("{nome}: valor diferente (valores omitidos)"));
+            } else {
+                saida.push(format!("{nome}: {x} x {y}"));
+            }
         }
     }
     if a.numeros.len() != b.numeros.len() {
@@ -232,16 +236,24 @@ pub fn comparar(
                 format!("{tipo}: quantidade {} x {}", lista_a.len(), lista_b.len()),
             );
         }
-        // Casamento: primeiro por handle, depois por ordem entre as que sobraram.
+        // Casamento: primeiro por handle (com um mapa do lado B: sem ele, o custo seria
+        // quadrático por tipo), depois por ordem entre as que sobraram. Handle repetido no lado B
+        // casa na ordem em que aparece.
         let mut usadas_b = vec![false; lista_b.len()];
         let mut pares: Vec<(usize, usize)> = Vec::new();
         let mut sem_par_a = Vec::new();
+        let mut por_handle: HashMap<Handle, Vec<usize>> = HashMap::new();
+        for (j, (handle, _)) in lista_b.iter().enumerate().rev() {
+            if handle.value() != 0 {
+                por_handle.entry(*handle).or_default().push(j);
+            }
+        }
         for (i, (handle, _)) in lista_a.iter().enumerate() {
-            let achado = lista_b
-                .iter()
-                .enumerate()
-                .find(|(j, (h, _))| !usadas_b[*j] && h == handle && handle.value() != 0)
-                .map(|(j, _)| j);
+            let achado = if handle.value() == 0 {
+                None
+            } else {
+                por_handle.get_mut(handle).and_then(Vec::pop)
+            };
             match achado {
                 Some(j) => {
                     usadas_b[j] = true;
@@ -264,15 +276,18 @@ pub fn comparar(
             if dif.is_empty() {
                 resultado.iguais += 1;
             } else {
-                registrar(
-                    &mut resultado,
+                let texto = if anonimo {
+                    // Só tipo e campo: nem handle, nem valor.
+                    format!("{tipo}: {}", dif.join("; "))
+                } else {
                     format!(
                         "{tipo} (handle {:X} x {:X}): {}",
                         ha.value(),
                         hb.value(),
                         dif.join("; ")
-                    ),
-                );
+                    )
+                };
+                registrar(&mut resultado, texto);
             }
         }
     }
@@ -318,6 +333,11 @@ mod testes {
             !texto.contains("segredo") && !texto.contains("outro"),
             "{texto}"
         );
+        // Nem coordenadas nem handles: só tipo e campo.
+        assert!(
+            !texto.contains("10") && !texto.contains("11") && !texto.contains("handle"),
+            "{texto}"
+        );
         let aberto = comparar(
             &documento(10.0, "segredo"),
             &documento(10.0, "outro"),
@@ -325,6 +345,26 @@ mod testes {
             10,
         );
         assert!(aberto.diferencas.join("\n").contains("segredo"));
+    }
+
+    #[test]
+    fn casamento_por_handle_de_muitas_entidades() {
+        // 30 mil linhas com os mesmos handles nos dois lados: o casamento por handle usa um mapa
+        // (o laço antigo era quadrático por tipo) e acha todos os pares.
+        let monta = || {
+            let mut d = CadDocument::with_version(DxfVersion::AC1032);
+            for i in 0..30_000 {
+                let x = f64::from(i);
+                d.add_entity(EntityType::Line(Line::from_coords(
+                    x, 0.0, 0.0, x, 1.0, 0.0,
+                )))
+                .unwrap();
+            }
+            d
+        };
+        let r = comparar(&monta(), &monta(), true, 10);
+        assert!(r.sao_iguais(), "{r:?}");
+        assert_eq!((r.total_comparado, r.iguais), (30_000, 30_000));
     }
 
     #[test]

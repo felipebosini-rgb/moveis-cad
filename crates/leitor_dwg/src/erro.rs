@@ -15,6 +15,14 @@ pub enum Erro {
         /// Categoria do erro do sistema.
         tipo: ErrorKind,
     },
+    /// O caminho existe, mas não é um arquivo comum (pasta, FIFO, dispositivo...).
+    NaoEArquivo,
+    /// O tamanho do arquivo mudou entre a conferência e o fim da leitura (por exemplo, o
+    /// programa de CAD ainda estava salvando).
+    ArquivoMudou,
+    /// Já há leituras ativas demais no processo: uma anterior, abandonada por tempo esgotado,
+    /// ainda não terminou. Tente de novo em alguns segundos.
+    Ocupado,
     /// Os primeiros bytes não são os de um DWG (inclui o arquivo vazio).
     NaoEDwg,
     /// DWG de uma versão que a biblioteca não conhece (em geral, mais nova).
@@ -101,6 +109,15 @@ impl fmt::Display for Erro {
                 };
                 write!(f, "Não foi possível abrir o arquivo: {motivo}.")
             }
+            Self::NaoEArquivo => {
+                f.write_str("Não foi possível abrir: o caminho indicado não é um arquivo.")
+            }
+            Self::ArquivoMudou => f.write_str(
+                "O arquivo mudou enquanto era lido (talvez ainda estivesse sendo salvo). Tente de novo.",
+            ),
+            Self::Ocupado => f.write_str(
+                "Uma leitura anterior de .dwg ainda está terminando; tente de novo em alguns segundos.",
+            ),
             Self::NaoEDwg => f.write_str("O arquivo não é um desenho .dwg válido."),
             Self::VersaoNaoSuportada { codigo, mais_nova } => {
                 if *mais_nova {
@@ -136,11 +153,17 @@ impl fmt::Display for Erro {
             Self::Danificado { .. } => f.write_str(
                 "O arquivo está danificado ou tem algo que este programa não sabe abrir.",
             ),
-            Self::TempoEsgotado { limite } => write!(
-                f,
-                "A leitura passou de {} segundos e foi interrompida. O arquivo pode ser pesado demais ou estar danificado.",
-                limite.as_secs()
-            ),
+            Self::TempoEsgotado { limite } => {
+                let tempo = if limite.as_secs() >= 1 {
+                    format!("{} segundos", limite.as_secs())
+                } else {
+                    format!("{} ms", limite.as_millis())
+                };
+                write!(
+                    f,
+                    "A leitura passou de {tempo} e foi interrompida. O arquivo pode ser pesado demais ou estar danificado."
+                )
+            }
             Self::EntidadesDemais { quantidade, limite } => write!(
                 f,
                 "O desenho tem {quantidade} objetos e o limite é {limite}. \
@@ -163,9 +186,29 @@ mod testes {
     }
 
     #[test]
+    fn tempo_esgotado_abaixo_de_um_segundo_mostra_milissegundos() {
+        let curto = Erro::TempoEsgotado {
+            limite: Duration::from_millis(100),
+        }
+        .to_string();
+        assert!(
+            curto.contains("100 ms") && !curto.contains("0 segundos"),
+            "{curto}"
+        );
+        let longo = Erro::TempoEsgotado {
+            limite: Duration::from_secs(30),
+        }
+        .to_string();
+        assert!(longo.contains("30 segundos"), "{longo}");
+    }
+
+    #[test]
     fn mensagens_nao_vazam_termos_internos() {
         let erros = [
             Erro::NaoEDwg,
+            Erro::NaoEArquivo,
+            Erro::ArquivoMudou,
+            Erro::Ocupado,
             Erro::danificado("panic em DwgReader::read"),
             Erro::TempoEsgotado {
                 limite: Duration::from_secs(30),

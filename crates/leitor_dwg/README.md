@@ -11,7 +11,8 @@ Antes de depender da biblioteca [acadrust](https://crates.io/crates/acadrust) (v
 O programa abre arquivos .dwg por uma leitura protegida:
 
 - o **arquivo inteiro é lido para a memória** (nunca se usa mmap);
-- a leitura roda em **thread separada**, com **proteção contra panic**: se a biblioteca travar ou quebrar, o programa continua de pé e recebe um erro em português;
+- a leitura roda em **thread separada**, com **proteção contra panic** e **tempo máximo**: se a biblioteca der panic ou demorar demais, o programa continua de pé e recebe um erro em português. Isso **não cobre falta de memória nem estouro de pilha**, que derrubam o processo inteiro (o `catch_unwind` não os pega). A thread de uma leitura abandonada por tempo esgotado continua viva até a biblioteca consultar o cancelamento (um arquivo estragado de 62 KB chegou a 1,78 GB de memória, achado 1); por isso um contador global recusa nova leitura com `Erro::Ocupado` enquanto houver uma ativa (`leituras_em_andamento()`);
+- o disco é lido na thread de quem chama e **não entra no tempo máximo**; pasta, FIFO e arquivo que muda durante a leitura são recusados;
 - **limites padrão**: arquivo de até 500 MB, 2 GB no total descomprimido, 30 segundos por arquivo e 2 milhões de entidades;
 - **modo tolerante** (failsafe) ligado: o que der para ler é aproveitado, e os avisos viram parte do relatório.
 
@@ -25,19 +26,21 @@ Testes normais (não precisam de arquivo nenhum):
 cargo test -p leitor_dwg
 ```
 
+Os arquivos estragados (`tests/estragados.rs`) usam semente fixa, para repetir sempre os mesmos casos; `LEITOR_DWG_SEMENTE=aleatoria` sorteia outra (impressa no resumo, com `-- --nocapture`), `LEITOR_DWG_CASOS` muda a quantidade e `LEITOR_DWG_TEMPO` o tempo por arquivo, em segundos.
+
 Testes com arquivos reais (ficam ignorados por padrão; você aponta a pasta):
 
 ```
 LEITOR_DWG_REAIS=<pasta> cargo test -p leitor_dwg --release --test reais -- --ignored --nocapture
 ```
 
-Relatório de uma pasta de arquivos:
+Relatório de uma pasta de arquivos (a saída é anônima: sem nomes, textos nem coordenadas; os erros saem só como categoria fixa):
 
 ```
-cargo run -p leitor_dwg --release --example relatorio -- <pasta>
+cargo run -p leitor_dwg --release --example relatorio -- <pasta> [--ida-e-volta]
 ```
 
-Não rode `cargo test --workspace` (é pesado por causa do Slint e do wgpu); use sempre `-p leitor_dwg`. Antes de enviar mudanças: `cargo clippy -p leitor_dwg --all-targets -- -D warnings` e `cargo fmt --all`.
+O CI roda este pacote num job próprio (`leitor_dwg`), e o `cargo test --workspace` dos outros jobs o exclui (`--exclude leitor_dwg`). Localmente, não rode `cargo test --workspace` (é pesado por causa do Slint e do wgpu); use `-p leitor_dwg`. Antes de enviar mudanças: `cargo clippy -p leitor_dwg --all-targets -- -D warnings` e `cargo fmt --all`.
 
 ## Regra: arquivos reais nunca entram no repositório
 

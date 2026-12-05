@@ -19,6 +19,9 @@ FILEDIA
 _.SAVEAS
 {FORMATO}
 "{SAIDA}"
+; Devolve FILEDIA ao valor normal: e uma variavel gravada no registro e nao pode ficar em 0 no AutoCAD de uso.
+FILEDIA
+1
 ; Sai descartando qualquer alteracao ("N" responde Nao a "salvar alteracoes?").
 ; Depois do SAVEAS nao deve haver alteracao pendente; se o prompt nao aparecer, o "N" e inofensivo.
 _.QUIT

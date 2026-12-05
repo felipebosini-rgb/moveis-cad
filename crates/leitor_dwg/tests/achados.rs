@@ -27,7 +27,7 @@ use acadrust::notification::NotificationType;
 use acadrust::types::DxfVersion;
 use acadrust::types::Vector3;
 use acadrust::{CadDocument, DwgReadOptions, DwgReader};
-use comum::{documento_de_teste, documento_grande, gravar_dwg, opcoes_de_teste};
+use comum::{documento_de_teste, documento_grande, gravar_dwg, opcoes_de_teste, opcoes_padrao};
 use leitor_dwg::{Erro, Opcoes, ler_bytes};
 
 /// Folga entre o `tempo_maximo` e a volta de `ler_bytes` (agendamento, criação da thread).
@@ -385,7 +385,7 @@ fn dwg_de_descompressao_pesada() -> Vec<u8> {
 fn opcoes_grandes() -> Opcoes {
     Opcoes {
         total_descomprimido_maximo: 512 * 1024 * 1024,
-        ..Opcoes::default()
+        ..opcoes_padrao()
     }
 }
 

@@ -3,13 +3,16 @@
 //!
 //! Como a leitura é protegida:
 //!
-//! 1. O arquivo é lido **inteiro** para um `Vec<u8>` (nunca `mmap`), depois de conferir o
-//!    tamanho pelos metadados contra [`Opcoes::tamanho_maximo_arquivo`].
+//! 1. O arquivo é lido **inteiro** para um `Vec<u8>` (nunca `mmap`), depois de conferir que é um
+//!    arquivo comum (não pasta nem FIFO) e o tamanho pelos metadados contra
+//!    [`Opcoes::tamanho_maximo_arquivo`]. A leitura do disco acontece na thread de quem chamou e
+//!    **não entra** no [`Opcoes::tempo_maximo`].
 //! 2. Os primeiros bytes são conferidos por [`versao::conferir_assinatura`] antes de chamar a
 //!    `acadrust`: arquivo que não é DWG ou versão desconhecida nem chega a ela.
 //! 3. A `acadrust` roda numa thread própria (pilha de 64 MB), dentro de `catch_unwind`. Um
 //!    panic vira [`Erro::Danificado`] com o texto técnico guardado em
-//!    [`Erro::detalhe_tecnico`]; o processo segue.
+//!    [`Erro::detalhe_tecnico`]; o processo segue. Isto vale **só para panic**: falta de memória e
+//!    estouro de pilha abortam o processo e não são pegos por `catch_unwind` (ver "Memória").
 //! 4. Quem chamou espera com `recv_timeout`; passado [`Opcoes::tempo_maximo`], devolve
 //!    [`Erro::TempoEsgotado`] e **cancela de verdade** a leitura (ver "Cancelamento").
 //! 5. Depois de ler, confere o limite de entidades e monta o [`Relatorio`].
@@ -23,9 +26,25 @@
 //! passada, fora dos `catch_unwind` por registro. Aqui o callback consulta um `AtomicBool` e,
 //! cancelado, **sai por `resume_unwind`** (que não passa pelo panic hook, então não imprime
 //! nada); o `catch_unwind` externo da `acadrust` o transforma em erro e a thread termina.
-//! Limite: o cancelamento só é visto entre lotes. A descompressão das seções e o mapa de
-//! objetos (antes da segunda passada) não consultam o callback e terminam sozinhos, em tempo
-//! linear no tamanho já limitado; até lá a thread continua viva, sem prender o chamador.
+//!
+//! Limite: o cancelamento só é visto entre lotes. A descompressão das seções, o mapa de
+//! objetos (antes da segunda passada) e o laço de vértices do achado 1 não consultam o
+//! callback: **não terminam em tempo linear no tamanho do arquivo** (um arquivo de 62 KB
+//! estragado segurou a thread por cerca de 3 s e chegou a 1,78 GB de memória, fora do limite
+//! de descompressão). Depois de um [`Erro::TempoEsgotado`] a thread **continua viva** até o
+//! próximo ponto de consulta, sem prender o chamador.
+//!
+//! # Memória e leituras soltas
+//!
+//! Como a thread solta pode segurar gigabytes, um contador global de leituras ativas
+//! ([`leituras_em_andamento`]) limita quantas existem ao mesmo tempo: com a conta cheia
+//! ([`Opcoes::leituras_simultaneas_maximas`], padrão 1), `ler_bytes` e `ler_arquivo` devolvem
+//! [`Erro::Ocupado`] em vez de abrir mais uma. O contador sobe antes de criar a thread e desce
+//! quando a thread de leitura termina (num guarda que roda no `Drop`, dentro dela), inclusive
+//! as soltas depois do tempo esgotado. **Falta de memória e estouro de pilha não são pegos por
+//! `catch_unwind`**: abortam o processo inteiro. O limite de descompressão só cobre os buffers das
+//! seções, não as estruturas que a montagem dos registros aloca; o que protege o processo, até a
+//! `acadrust` ser corrigida, é o `tempo_maximo` junto com o limite de leituras simultâneas.
 //!
 //! # Panic
 //!
@@ -49,7 +68,7 @@ pub mod versao;
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
@@ -83,45 +102,90 @@ impl std::fmt::Debug for Leitura {
 
 /// Lê um arquivo .dwg do disco.
 ///
-/// Confere o tamanho pelos metadados antes de ler o conteúdo (e limita a leitura a esse
-/// tamanho, caso o arquivo cresça no meio), lê tudo para a memória e segue como
-/// [`ler_bytes`]. O [`Relatorio::tempo_disco`] fica preenchido.
+/// Recusa o que não é arquivo comum (pasta, FIFO...) antes de abrir, confere o tamanho pelos
+/// metadados contra o limite, lê no máximo `limite + 1` bytes e exige que o que foi lido tenha
+/// o tamanho dos metadados ([`Erro::ArquivoMudou`] se não tiver); depois segue como
+/// [`ler_bytes`]. O [`Relatorio::tempo_disco`] fica preenchido. A leitura do disco acontece na
+/// thread de quem chamou: **não entra no [`Opcoes::tempo_maximo`]** e não pode ser cancelada
+/// (num disco de rede lento, ler 500 MB pode demorar).
 pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
     let inicio = Instant::now();
+    let caminho = caminho.as_ref();
     let nao_abriu = |e: std::io::Error| Erro::NaoAbriu { tipo: e.kind() };
-    let mut arquivo = std::fs::File::open(caminho.as_ref()).map_err(nao_abriu)?;
-    let tamanho = arquivo.metadata().map_err(nao_abriu)?.len();
-    if tamanho > opcoes.tamanho_maximo_arquivo {
-        return Err(Erro::ArquivoGrande {
-            tamanho,
-            limite: opcoes.tamanho_maximo_arquivo,
-        });
+    // Antes do `open`: abrir um FIFO bloquearia para sempre.
+    if !std::fs::metadata(caminho).map_err(nao_abriu)?.is_file() {
+        return Err(Erro::NaoEArquivo);
     }
-    // `take` protege contra um arquivo que cresce entre os metadados e a leitura.
-    let teto = tamanho
-        .saturating_add(1)
-        .min(opcoes.tamanho_maximo_arquivo.saturating_add(1));
+    // Com a conta de leituras cheia não adianta gastar disco: a leitura seguinte seria recusada.
+    if leituras_em_andamento() >= opcoes.leituras_simultaneas_maximas {
+        return Err(Erro::Ocupado);
+    }
+    let mut arquivo = std::fs::File::open(caminho).map_err(nao_abriu)?;
+    let metadados = arquivo.metadata().map_err(nao_abriu)?;
+    if !metadados.is_file() {
+        return Err(Erro::NaoEArquivo);
+    }
+    let tamanho = metadados.len();
+    let limite = opcoes.tamanho_maximo_arquivo;
+    if tamanho > limite {
+        return Err(Erro::ArquivoGrande { tamanho, limite });
+    }
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(usize::try_from(tamanho).unwrap_or(usize::MAX))
-        .map_err(|_| Erro::ArquivoGrande {
-            tamanho,
-            limite: opcoes.tamanho_maximo_arquivo,
-        })?;
+        .try_reserve_exact(usize::try_from(tamanho.min(limite)).unwrap_or(usize::MAX))
+        .map_err(|_| Erro::ArquivoGrande { tamanho, limite })?;
+    // `take(limite + 1)`: protege a memória mesmo que o arquivo cresça (ou que os metadados
+    // mintam, como em alguns sistemas de arquivos virtuais); o que passar do limite é recusado.
     (&mut arquivo)
-        .take(teto)
+        .take(limite.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(nao_abriu)?;
-    if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
+    let lidos = bytes.len() as u64;
+    if lidos > limite {
         return Err(Erro::ArquivoGrande {
-            tamanho: bytes.len() as u64,
-            limite: opcoes.tamanho_maximo_arquivo,
+            tamanho: lidos,
+            limite,
         });
+    }
+    if lidos != tamanho {
+        return Err(Erro::ArquivoMudou);
     }
     let tempo_disco = inicio.elapsed();
     let mut leitura = ler_bytes(bytes, opcoes)?;
     leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(leitura)
+}
+
+/// Leituras da `acadrust` ativas agora no processo: as que o chamador ainda espera e as que ele
+/// abandonou por [`Erro::TempoEsgotado`], mas cuja thread ainda não terminou. Quando chega a
+/// [`Opcoes::leituras_simultaneas_maximas`], novas leituras devolvem [`Erro::Ocupado`].
+pub fn leituras_em_andamento() -> usize {
+    LEITURAS_ATIVAS.load(Ordering::SeqCst)
+}
+
+/// Contador global (um por processo: a memória que as leituras soltas seguram também é do processo).
+static LEITURAS_ATIVAS: AtomicUsize = AtomicUsize::new(0);
+
+/// Uma vaga no contador. Vive dentro da thread de leitura e devolve a vaga no `Drop`, qualquer
+/// que seja o jeito de a thread acabar (resultado, erro, panic).
+struct Vaga;
+
+impl Vaga {
+    /// Reserva uma vaga, ou `Err(Ocupado)` se já houver `maximo` leituras ativas.
+    fn reservar(maximo: usize) -> Result<Self, Erro> {
+        LEITURAS_ATIVAS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |ativas| {
+                (ativas < maximo).then_some(ativas + 1)
+            })
+            .map(|_| Self)
+            .map_err(|_| Erro::Ocupado)
+    }
+}
+
+impl Drop for Vaga {
+    fn drop(&mut self) {
+        LEITURAS_ATIVAS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Lê um desenho DWG que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).
@@ -174,6 +238,10 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
     let limite_entidades = opcoes.entidades_maximas;
     let limite_conteudo = opcoes.total_descomprimido_maximo;
 
+    // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar (se a thread não
+    // puder ser criada, a vaga some junto com a função e é devolvida também).
+    let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
+
     let cancelar = Arc::new(AtomicBool::new(false));
     let cancelar_thread = Arc::clone(&cancelar);
     let (envio, recebimento) = mpsc::channel::<Resultado>();
@@ -183,6 +251,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
         .name("leitor_dwg".to_string())
         .stack_size(PILHA_THREAD)
         .spawn(move || {
+            let vaga = vaga;
             let resultado = catch_unwind(AssertUnwindSafe(|| {
                 let saida = leitor(bytes, opcoes_acadrust, cancelar_thread)
                     .map_err(|e| traduzir_erro(&e, senha_informada, limite_conteudo))?;
@@ -202,11 +271,15 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
                     texto_do_panic(carga.as_ref())
                 )))
             });
+            // A vaga é devolvida ANTES de entregar o resultado: quem recebe o resultado e já lê de
+            // novo não pode esbarrar na própria thread, que ainda estaria saindo.
+            drop(vaga);
             // O chamador pode ter desistido (tempo esgotado): sem receptor, o resultado some.
             let _ = envio.send(resultado);
         });
     // A thread fica solta de propósito (sem `join`): no tempo esgotado o chamador segue em
-    // frente e a thread termina sozinha, assim que o cancelamento for visto.
+    // frente e a thread termina quando o cancelamento for visto (pode demorar: ver "Cancelamento");
+    // até lá ela ocupa uma vaga em `leituras_em_andamento`.
     if let Err(e) = thread {
         return Err(Erro::danificado(format!(
             "não foi possível criar a thread de leitura: {e}"
@@ -243,13 +316,26 @@ fn montar_leitura(
     // objetos foi lida: devolve um documento vazio e deixa o motivo nos avisos. Para quem usa
     // o leitor isso é "não abriu", não "desenho vazio".
     if !stats.has_usable_drawing_data() {
-        let motivo = document
+        // Procura a causa conhecida (senha, orçamento) em TODAS as notificações de erro: a primeira
+        // nem sempre é a que explica. Sem causa conhecida, vale a primeira, como "danificado".
+        let mensagens: Vec<&str> = document
             .notifications
             .iter()
-            .find(|n| n.notification_type == NotificationType::Error)
-            .map(|n| n.message.clone())
-            .unwrap_or_else(|| "nenhum registro do desenho pôde ser lido".to_string());
-        return Err(traduzir_mensagem(&motivo, senha_informada, limite_conteudo));
+            .filter(|n| n.notification_type == NotificationType::Error)
+            .map(|n| n.message.as_str())
+            .collect();
+        let conhecido = mensagens
+            .iter()
+            .map(|m| traduzir_mensagem(m, senha_informada, limite_conteudo))
+            .find(|e| !matches!(e, Erro::Danificado { .. }));
+        return Err(conhecido.unwrap_or_else(|| {
+            Erro::danificado(
+                mensagens
+                    .first()
+                    .copied()
+                    .unwrap_or("nenhum registro do desenho pôde ser lido"),
+            )
+        }));
     }
     // Atenção: a conferência vem depois da leitura. A memória das entidades já foi gasta; o
     // limite protege o que vem a seguir (conversão, desenho), não a própria leitura.

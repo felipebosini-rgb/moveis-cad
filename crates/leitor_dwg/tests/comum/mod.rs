@@ -27,12 +27,23 @@ pub const VERSOES: &[(DxfVersion, &str, &str)] = &[
     (DxfVersion::AC1032, "AC1032", "2018"),
 ];
 
+/// Opções padrão do produto, mas sem a trava de leituras simultâneas: os testes de um mesmo
+/// binário rodam em paralelo (e alguns deixam threads soltas de propósito), e a trava de 1
+/// leitura por processo faria um teste esbarrar no outro. A trava é testada em `ocupado.rs`,
+/// um binário com um único teste.
+pub fn opcoes_padrao() -> Opcoes {
+    Opcoes {
+        leituras_simultaneas_maximas: usize::MAX,
+        ..Opcoes::default()
+    }
+}
+
 /// Opções para testes: limites do produto, mas com o total descomprimido menor para uma
 /// leitura de arquivo estragado não alocar absurdos no CI.
 pub fn opcoes_de_teste() -> Opcoes {
     Opcoes {
         total_descomprimido_maximo: 256 * 1024 * 1024,
-        ..Opcoes::default()
+        ..opcoes_padrao()
     }
 }
 
@@ -200,6 +211,28 @@ pub fn documento_grande(versao: DxfVersion, extras: usize) -> CadDocument {
             (x + 2.0, 0.0),
         ]))))
         .expect("polilinha");
+    }
+    doc
+}
+
+/// Desenho de R12 (AC1009) com `quantidade` linhas e círculos. Só isso: o gravador da `acadrust`
+/// não grava o `documento_de_teste` em R12 (falha com "R12 entity references missing table
+/// entry", limite do gravador e não do leitor), mas grava linhas e círculos.
+pub fn documento_r12(quantidade: usize) -> CadDocument {
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    for i in 0..quantidade {
+        let x = i as f64 * 3.0;
+        doc.add_entity(EntityType::Line(Line::from_coords(
+            x,
+            0.0,
+            0.0,
+            x + 1.0,
+            7.0,
+            0.0,
+        )))
+        .expect("linha");
+        doc.add_entity(EntityType::Circle(Circle::from_coords(x, 5.0, 0.0, 2.0)))
+            .expect("círculo");
     }
     doc
 }

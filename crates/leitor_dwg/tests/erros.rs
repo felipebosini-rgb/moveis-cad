@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use acadrust::types::DxfVersion;
-use comum::{documento_de_teste, gravar_dwg, opcoes_de_teste};
+use comum::{
+    VERSOES, documento_de_teste, documento_grande, gravar_dwg, opcoes_de_teste, opcoes_padrao,
+};
 use leitor_dwg::interno_para_testes::{
     leitor_com_panic, leitor_com_panic_sem_texto, leitor_lento, ler_bytes_com_leitor,
 };
@@ -26,7 +28,7 @@ fn arquivo_que_nao_e_dwg() {
         b"AC",
         b"ACABCDEF",
     ] {
-        let erro = ler_bytes(bytes, &Opcoes::default()).unwrap_err();
+        let erro = ler_bytes(bytes, &opcoes_padrao()).unwrap_err();
         assert_eq!(erro, Erro::NaoEDwg, "{bytes:?}");
         assert!(erro.to_string().contains("não é um desenho"));
     }
@@ -35,7 +37,7 @@ fn arquivo_que_nao_e_dwg() {
 #[test]
 fn arquivo_vazio() {
     assert_eq!(
-        ler_bytes(Vec::new(), &Opcoes::default()).unwrap_err(),
+        ler_bytes(Vec::new(), &opcoes_padrao()).unwrap_err(),
         Erro::NaoEDwg
     );
 }
@@ -44,7 +46,7 @@ fn arquivo_vazio() {
 fn versao_desconhecida() {
     let mut bytes = b"AC1040".to_vec();
     bytes.extend_from_slice(&[0u8; 200]);
-    match ler_bytes(bytes, &Opcoes::default()).unwrap_err() {
+    match ler_bytes(bytes, &opcoes_padrao()).unwrap_err() {
         Erro::VersaoNaoSuportada { codigo, mais_nova } => {
             assert_eq!(codigo, "AC1040");
             assert!(mais_nova);
@@ -55,7 +57,7 @@ fn versao_desconhecida() {
     let mut r10 = b"AC1006".to_vec();
     r10.extend_from_slice(&[0u8; 200]);
     assert!(matches!(
-        ler_bytes(r10, &Opcoes::default()).unwrap_err(),
+        ler_bytes(r10, &opcoes_padrao()).unwrap_err(),
         Erro::VersaoNaoSuportada {
             mais_nova: false,
             ..
@@ -68,7 +70,7 @@ fn maior_que_o_limite() {
     let bytes = dwg_2018();
     let opcoes = Opcoes {
         tamanho_maximo_arquivo: 1000,
-        ..Opcoes::default()
+        ..opcoes_padrao()
     };
     assert!(bytes.len() > 1000);
     match ler_bytes(bytes.clone(), &opcoes).unwrap_err() {
@@ -102,7 +104,7 @@ fn arquivo_em_disco_confere_o_tamanho_antes_de_ler() {
     std::fs::write(&caminho, dwg_2018()).unwrap();
     let pequeno = Opcoes {
         tamanho_maximo_arquivo: 500,
-        ..Opcoes::default()
+        ..opcoes_padrao()
     };
     assert!(matches!(
         ler_arquivo(&caminho, &pequeno).unwrap_err(),
@@ -119,16 +121,68 @@ fn arquivo_em_disco_confere_o_tamanho_antes_de_ler() {
 }
 
 #[test]
-fn arquivo_inexistente_e_diretorio() {
+fn arquivo_inexistente_diretorio_e_fifo() {
     let pasta = Pasta::nova("inexistente");
-    match ler_arquivo(pasta.0.join("nao_existe.dwg"), &Opcoes::default()).unwrap_err() {
+    match ler_arquivo(pasta.0.join("nao_existe.dwg"), &opcoes_padrao()).unwrap_err() {
         Erro::NaoAbriu { tipo } => assert_eq!(tipo, std::io::ErrorKind::NotFound),
         outro => panic!("{outro:?}"),
     }
-    assert!(matches!(
-        ler_arquivo(&pasta.0, &Opcoes::default()).unwrap_err(),
-        Erro::NaoAbriu { .. } | Erro::NaoEDwg
-    ));
+    // Pasta: erro próprio, igual em qualquer sistema.
+    let erro = ler_arquivo(&pasta.0, &opcoes_padrao()).unwrap_err();
+    assert_eq!(erro, Erro::NaoEArquivo);
+    assert!(erro.to_string().contains("não é um arquivo"), "{erro}");
+}
+
+/// FIFO: abrir bloquearia para sempre; a conferência dos metadados recusa antes do `open`.
+/// O teste roda numa thread com prazo para um defeito aparecer como falha, não como travamento.
+#[cfg(unix)]
+#[test]
+fn fifo_e_recusado_sem_abrir() {
+    let pasta = Pasta::nova("fifo");
+    let fifo = pasta.0.join("canal.dwg");
+    let estado = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("o comando mkfifo precisa existir neste sistema");
+    assert!(estado.success(), "mkfifo falhou");
+    let (envio, recebimento) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = envio.send(ler_arquivo(&fifo, &opcoes_padrao()));
+    });
+    let resultado = recebimento
+        .recv_timeout(Duration::from_secs(10))
+        .expect("ler_arquivo travou num FIFO");
+    assert_eq!(resultado.unwrap_err(), Erro::NaoEArquivo);
+}
+
+/// O tamanho dos metadados (0, no procfs) não bate com o que se lê: o arquivo "mudou", e não
+/// virou um `NaoEDwg` por ter sido cortado em 1 byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn tamanho_dos_metadados_diferente_do_lido() {
+    let erro = ler_arquivo("/proc/self/status", &opcoes_padrao()).unwrap_err();
+    assert_eq!(erro, Erro::ArquivoMudou, "{erro:?}");
+}
+
+/// Arquivo que passa do limite na leitura (metadados mentem): a leitura para em `limite + 1`.
+#[cfg(target_os = "linux")]
+#[test]
+fn leitura_maior_que_o_limite_mesmo_com_metadados_pequenos() {
+    let pequeno = Opcoes {
+        tamanho_maximo_arquivo: 100,
+        ..opcoes_padrao()
+    };
+    let erro = ler_arquivo("/proc/self/status", &pequeno).unwrap_err();
+    assert!(
+        matches!(
+            erro,
+            Erro::ArquivoGrande {
+                tamanho: 101,
+                limite: 100
+            }
+        ),
+        "{erro:?}"
+    );
 }
 
 #[test]
@@ -150,7 +204,7 @@ fn entidades_demais() {
 fn total_descomprimido_pequeno_demais() {
     let opcoes = Opcoes {
         total_descomprimido_maximo: 1024,
-        ..Opcoes::default()
+        ..opcoes_padrao()
     };
     let erro = ler_bytes(dwg_2018(), &opcoes).unwrap_err();
     assert!(
@@ -160,12 +214,41 @@ fn total_descomprimido_pequeno_demais() {
     );
 }
 
+/// Limite de 64 KiB: maior que as primeiras seções e menor que a de objetos. Em todas as
+/// versões o estouro tem que sair como `ConteudoGrande` (e não como "arquivo danificado", que
+/// era o que a checagem de tamanho por seção produzia nas versões 2004 em diante).
+#[test]
+fn secao_maior_que_o_limite_e_conteudo_grande_em_todas_as_versoes() {
+    for &(versao, codigo, nome) in VERSOES {
+        let bytes =
+            gravar_dwg(&documento_grande(versao, 400)).unwrap_or_else(|e| panic!("{nome}: {e}"));
+        assert_eq!(&bytes[..6], codigo.as_bytes());
+        // Sem o limite apertado, o arquivo abre.
+        ler_bytes(bytes.clone(), &opcoes_de_teste()).unwrap_or_else(|e| {
+            panic!(
+                "{nome}: o arquivo deveria abrir: {e} {:?}",
+                e.detalhe_tecnico()
+            )
+        });
+        let opcoes = Opcoes {
+            total_descomprimido_maximo: 64 * 1024,
+            ..opcoes_padrao()
+        };
+        let erro = ler_bytes(bytes, &opcoes).unwrap_err();
+        assert!(
+            matches!(erro, Erro::ConteudoGrande { limite } if limite == 64 * 1024),
+            "{nome} ({codigo}): esperava ConteudoGrande, veio {erro:?} / {:?}",
+            erro.detalhe_tecnico()
+        );
+    }
+}
+
 #[test]
 fn tempo_esgotado_com_leitor_lento_que_ignora_o_cancelamento() {
     let terminou = Arc::new(AtomicBool::new(false));
     let opcoes = Opcoes {
         tempo_maximo: Duration::from_millis(100),
-        ..Opcoes::default()
+        ..opcoes_padrao()
     };
     let leitor = leitor_lento(Duration::from_secs(3), false, Arc::clone(&terminou));
     let inicio = Instant::now();
@@ -193,7 +276,7 @@ fn tempo_esgotado_cancela_o_leitor_que_respeita_o_cancelamento() {
     let terminou = Arc::new(AtomicBool::new(false));
     let opcoes = Opcoes {
         tempo_maximo: Duration::from_millis(50),
-        ..Opcoes::default()
+        ..opcoes_padrao()
     };
     let leitor = leitor_lento(Duration::from_secs(60), true, Arc::clone(&terminou));
     let erro = ler_bytes_com_leitor(dwg_2018(), &opcoes, leitor).unwrap_err();
@@ -212,7 +295,7 @@ fn tempo_esgotado_cancela_o_leitor_que_respeita_o_cancelamento() {
 fn panic_vira_erro_e_o_processo_segue() {
     let erro = ler_bytes_com_leitor(
         dwg_2018(),
-        &Opcoes::default(),
+        &opcoes_padrao(),
         leitor_com_panic("índice fora do limite 77"),
     )
     .unwrap_err();
@@ -231,7 +314,7 @@ fn panic_vira_erro_e_o_processo_segue() {
     );
 
     // Panic com carga que não é texto.
-    let erro = ler_bytes_com_leitor(dwg_2018(), &Opcoes::default(), leitor_com_panic_sem_texto())
+    let erro = ler_bytes_com_leitor(dwg_2018(), &opcoes_padrao(), leitor_com_panic_sem_texto())
         .unwrap_err();
     assert!(matches!(erro, Erro::Danificado { .. }));
 
@@ -248,7 +331,7 @@ fn varios_panics_seguidos_e_em_paralelo() {
                 for _ in 0..3 {
                     let erro = ler_bytes_com_leitor(
                         dwg_2018(),
-                        &Opcoes::default(),
+                        &opcoes_padrao(),
                         leitor_com_panic("falha de teste"),
                     )
                     .unwrap_err();

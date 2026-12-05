@@ -140,6 +140,24 @@ pub fn fator_de_escala_linear(documento: &Documento2D, cota: &Cota) -> f64 {
     if fator > 0.0 { fator } else { 1.0 }
 }
 
+/// A medida (grupo 42) que a cota leva para o arquivo, e se ficou sem o fator.
+///
+/// O arquivo do AutoCAD traz o 42 já multiplicado por DIMLFAC; o programa guarda a medida sem
+/// o fator. A leitura deixa a medida crua (sem dividir) quando a divisão estoura, e a gravação
+/// não pode zerá-la na volta: se o produto não é finito, ou é menor que 1e-12 (que o arquivo
+/// escreve como zero) sendo a medida maior que isso, grava a medida como está e devolve
+/// `true` (o chamador avisa). Assim a medida lida crua volta crua, e a gravação nunca zera a
+/// medida calada.
+pub fn medida_no_arquivo(documento: &Documento2D, cota: &Cota) -> (f64, bool) {
+    let produto = cota.medida * fator_de_escala_linear(documento, cota);
+    let some = produto.abs() < 1e-12 && cota.medida.abs() >= 1e-12;
+    if !produto.is_finite() || some {
+        (cota.medida, true)
+    } else {
+        (produto, false)
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Operações da cota
 // ---------------------------------------------------------------------------------------

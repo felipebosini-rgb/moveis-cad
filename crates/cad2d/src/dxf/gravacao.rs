@@ -16,8 +16,8 @@ use super::{Avisos, ErroDxf, Gravacao, Leitura};
 use crate::documento::{
     Atributo, BordaHachura, Cota, DefinicaoAtributo, Documento2D, Entidade2D, Forma2D, Ganchos,
     GanchosPadrao, GrupoDxf, Hachura, Insercao, Janela, LigacaoCota, Propriedades, Texto,
-    TextoMultilinha, TipoCota, Vetor3D, codigo_de_seta, contorno_valido, fator_de_escala_linear,
-    limites, tipo_xdata_de_cota,
+    TextoMultilinha, TipoCota, Vetor3D, codigo_de_seta, contorno_valido, limites,
+    medida_no_arquivo, tipo_xdata_de_cota,
 };
 use crate::documento::{Camada, ESPESSURA_POR_CAMADA};
 
@@ -1442,7 +1442,14 @@ impl<'a> Gravador<'a> {
         self.gi(71, c.anexo.clamp(1, 9));
         if matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) {
             // Como o AutoCAD: já multiplicado pelo DIMLFAC.
-            self.gr(42, c.medida * fator_de_escala_linear(self.d, c));
+            let (medida, sem_fator) = medida_no_arquivo(self.d, c);
+            if sem_fator {
+                self.avisos.avisar(
+                    "Fator de escala linear (DIMLFAC) minúsculo demais: a medida da cota foi \
+                     gravada sem a multiplicação pelo fator.",
+                );
+            }
+            self.gr(42, medida);
         } else {
             self.gr(42, c.medida);
         }

@@ -8,9 +8,10 @@
 //!
 //! # Abas
 //!
-//! Uma por quadro ligado (nomes em [`nome_da_aba`]) e "Avisos" (código, texto) quando há
-//! aviso. Se nada sobra para escrever, sai uma aba vazia "Quantitativos": uma pasta de
-//! trabalho sem aba não abre no Excel. A primeira linha é o cabeçalho (negrito, congelada).
+//! Uma por quadro ligado (nomes em [`nome_da_aba`]) e a aba de avisos (código, texto) quando
+//! há aviso; todos os nomes e os títulos da aba de avisos vêm do perfil ([`ConfigPlanilha`]).
+//! Se nada sobra para escrever, sai uma aba vazia: uma pasta de trabalho sem aba não abre no
+//! Excel. A primeira linha é o cabeçalho (negrito, congelada).
 //!
 //! # Células
 //!
@@ -31,17 +32,11 @@ use zip::{CompressionMethod, DateTime, System, ZipWriter};
 
 use crate::calculo::AvisoQuantitativo;
 use crate::csv::formatar_unidades;
-use crate::perfil::Quadro;
+use crate::perfil::{ConfigPlanilha, Quadro};
 use crate::tabela::{Celula, LinhaTabela, Tabela};
 
 /// Tamanho máximo do nome de uma aba.
 pub const TAMANHO_MAXIMO_DO_NOME_DA_ABA: usize = 31;
-
-/// Nome da aba de avisos.
-pub const ABA_DE_AVISOS: &str = "Avisos";
-
-/// Nome da aba vazia que sai quando não há mais nada para escrever.
-pub const ABA_VAZIA: &str = "Quantitativos";
 
 /// Limite de caracteres de uma célula de texto no Excel.
 const MAXIMO_DE_CARACTERES_DA_CELULA: usize = 32767;
@@ -67,16 +62,9 @@ const TIPO_PLANILHA: &str =
 const TIPO_ESTILOS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
 
-/// Nome da aba de um quadro.
-pub const fn nome_da_aba(quadro: Quadro) -> &'static str {
-    match quadro {
-        Quadro::Areas => "Áreas",
-        Quadro::Acabamentos => "Acabamentos",
-        Quadro::ResumoAcabamentos => "Resumo de acabamentos",
-        Quadro::Paredes => "Paredes",
-        Quadro::Esquadrias => "Esquadrias",
-        Quadro::Reforma => "Reforma",
-    }
+/// Nome da aba de um quadro, como o perfil manda.
+pub fn nome_da_aba(planilha: &ConfigPlanilha, quadro: Quadro) -> &str {
+    planilha.aba_do_quadro(quadro)
 }
 
 /// Uma aba pronta para escrever.
@@ -89,19 +77,22 @@ pub struct Aba {
 
 impl Aba {
     /// A aba de um quadro (mesmos títulos, linhas e totais do CSV).
-    pub fn do_quadro(tabela: &Tabela) -> Aba {
+    pub fn do_quadro(tabela: &Tabela, planilha: &ConfigPlanilha) -> Aba {
         Aba {
-            nome: nome_da_aba(tabela.quadro).to_owned(),
+            nome: nome_da_aba(planilha, tabela.quadro).to_owned(),
             titulos: tabela.titulos.clone(),
             linhas: tabela.linhas.clone(),
         }
     }
 
     /// A aba "Avisos": código e texto de cada aviso.
-    pub fn de_avisos(avisos: &[AvisoQuantitativo]) -> Aba {
+    pub fn de_avisos(avisos: &[AvisoQuantitativo], planilha: &ConfigPlanilha) -> Aba {
         Aba {
-            nome: ABA_DE_AVISOS.to_owned(),
-            titulos: vec!["Código".to_owned(), "Texto".to_owned()],
+            nome: planilha.aba_avisos.clone(),
+            titulos: vec![
+                planilha.titulo_aviso_codigo.clone(),
+                planilha.titulo_aviso_texto.clone(),
+            ],
             linhas: avisos
                 .iter()
                 .map(|a| LinhaTabela {
@@ -418,12 +409,12 @@ fn opcoes_do_zip() -> SimpleFileOptions {
 }
 
 /// Escreve a planilha com as abas dadas, na ordem dada. Sem abas, sai a aba vazia
-/// [`ABA_VAZIA`]. Nome de aba inválido ou repetido (sem diferenciar maiúsculas) é erro.
-pub fn escrever_abas(abas: &[Aba]) -> Result<Vec<u8>, ErroXlsx> {
+/// `aba_vazia` do perfil (`nome_da_aba_vazia`). Nome de aba inválido ou repetido (sem diferenciar maiúsculas) é erro.
+pub fn escrever_abas(abas: &[Aba], nome_da_aba_vazia: &str) -> Result<Vec<u8>, ErroXlsx> {
     let vazia;
     let abas = if abas.is_empty() {
         vazia = [Aba {
-            nome: ABA_VAZIA.to_owned(),
+            nome: nome_da_aba_vazia.to_owned(),
             titulos: Vec::new(),
             linhas: Vec::new(),
         }];
@@ -470,12 +461,19 @@ pub fn escrever_abas(abas: &[Aba]) -> Result<Vec<u8>, ErroXlsx> {
 }
 
 /// Escreve a planilha dos quadros (na ordem dada) e, quando há avisos, a aba "Avisos".
-pub fn escrever(tabelas: &[&Tabela], avisos: &[AvisoQuantitativo]) -> Result<Vec<u8>, ErroXlsx> {
-    let mut abas: Vec<Aba> = tabelas.iter().map(|t| Aba::do_quadro(t)).collect();
+pub fn escrever(
+    tabelas: &[&Tabela],
+    avisos: &[AvisoQuantitativo],
+    planilha: &ConfigPlanilha,
+) -> Result<Vec<u8>, ErroXlsx> {
+    let mut abas: Vec<Aba> = tabelas
+        .iter()
+        .map(|t| Aba::do_quadro(t, planilha))
+        .collect();
     if !avisos.is_empty() {
-        abas.push(Aba::de_avisos(avisos));
+        abas.push(Aba::de_avisos(avisos, planilha));
     }
-    escrever_abas(&abas)
+    escrever_abas(&abas, &planilha.aba_vazia)
 }
 
 #[cfg(test)]
@@ -483,6 +481,11 @@ mod testes {
     use super::*;
     use std::io::Read;
     use zip::ZipArchive;
+
+    /// Escreve com a aba vazia padrão do perfil.
+    fn escrever_abas(abas: &[Aba]) -> Result<Vec<u8>, ErroXlsx> {
+        super::escrever_abas(abas, &ConfigPlanilha::default().aba_vazia)
+    }
 
     fn partes(bytes: &[u8]) -> Vec<(String, String)> {
         let mut z = ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
@@ -547,13 +550,16 @@ mod testes {
             assert!(!nome_de_aba_valido(ruim), "{ruim}");
         }
         for q in Quadro::TODOS {
-            assert!(nome_de_aba_valido(nome_da_aba(q)));
+            assert!(nome_de_aba_valido(nome_da_aba(
+                &ConfigPlanilha::default(),
+                q
+            )));
         }
         let repetida = [
-            Aba::de_avisos(&[]),
+            Aba::de_avisos(&[], &ConfigPlanilha::default()),
             Aba {
                 nome: "AVISOS".to_owned(),
-                ..Aba::de_avisos(&[])
+                ..Aba::de_avisos(&[], &ConfigPlanilha::default())
             },
         ];
         assert!(matches!(
@@ -562,7 +568,7 @@ mod testes {
         ));
         let ruim = Aba {
             nome: "a/b".to_owned(),
-            ..Aba::de_avisos(&[])
+            ..Aba::de_avisos(&[], &ConfigPlanilha::default())
         };
         assert!(escrever_abas(&[ruim]).is_err());
     }
@@ -583,7 +589,7 @@ mod testes {
     fn partes_do_zip_em_ordem_e_com_declaracao() {
         let bytes = escrever_abas(&[
             aba_de_teste(vec![Celula::Texto("x".to_owned())], false),
-            Aba::de_avisos(&[]),
+            Aba::de_avisos(&[], &ConfigPlanilha::default()),
         ])
         .expect("xlsx");
         let p = partes(&bytes);
@@ -702,7 +708,7 @@ mod testes {
 
     #[test]
     fn sem_abas_sai_aba_vazia_que_abre() {
-        let bytes = escrever(&[], &[]).expect("xlsx");
+        let bytes = escrever(&[], &[], &ConfigPlanilha::default()).expect("xlsx");
         let p = partes(&bytes);
         assert!(p[2].1.contains("name=\"Quantitativos\""));
         let f = folha(&bytes, 1);
@@ -716,8 +722,8 @@ mod testes {
             codigo: "QT003",
             texto: "Porta \"P1\" & cia".to_owned(),
         }];
-        let a = escrever(&[], &avisos).expect("a");
-        let b = escrever(&[], &avisos).expect("b");
+        let a = escrever(&[], &avisos, &ConfigPlanilha::default()).expect("a");
+        let b = escrever(&[], &avisos, &ConfigPlanilha::default()).expect("b");
         assert_eq!(a, b);
         let p = partes(&a);
         assert!(p[2].1.contains("name=\"Avisos\""));

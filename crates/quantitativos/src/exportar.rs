@@ -113,8 +113,8 @@ pub fn exportar(
             .iter()
             .filter(|t| perfil.saidas.quadro_ligado(t.quadro))
             .collect();
-        let planilha =
-            xlsx::escrever(&ligadas, &quantitativos.avisos).map_err(ErroExportacao::Planilha)?;
+        let planilha = xlsx::escrever(&ligadas, &quantitativos.avisos, &perfil.planilha)
+            .map_err(ErroExportacao::Planilha)?;
         arquivos.insert(NOME_DO_XLSX.to_owned(), planilha);
     }
 

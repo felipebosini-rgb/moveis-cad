@@ -75,7 +75,7 @@ fn casas_do_campo(campo: Campo, n: &ConfigNumeros, unidade: Option<UnidadeDeMedi
             Some(UnidadeDeMedida::Un) | None => 0,
         }),
         Nivel | Comodo | Ambiente | Piso | Forro | Tipo | Acabamento | Fase | Comodos | Parede
-        | Codigo | Ambientes | Servico | Unidade => None,
+        | Codigo | Ambientes | Servico | Unidade | CodigoServico => None,
     }
 }
 
@@ -284,6 +284,7 @@ pub fn tabela_do_quadro(q: &Quantitativos, perfil: &PerfilQuantitativos, quadro:
                     .iter()
                     .map(|c| match c.campo {
                         Campo::Servico => texto(&l.servico),
+                        Campo::CodigoServico => texto(&l.codigo),
                         Campo::Unidade => texto(l.unidade.texto()),
                         Campo::Quantidade => grandeza(c.campo, l.quantidade, n, Some(l.unidade)),
                         _ => Celula::Vazia,

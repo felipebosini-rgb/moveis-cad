@@ -59,9 +59,10 @@ pub use exportar::{
 };
 pub use perfil::{
     AlturaParedeAcabamento, Campo, Codificacao, Coluna, ColunasDoQuadro, ConfigArquivo,
-    ConfigNumeros, ConfigQuadros, DescontoVaos, ErroPerfil, Identificacao, PerfilQuantitativos,
-    Quadro, Regras, SaidasLigadas, SeparadorColunas, SeparadorDecimal, Textos, TipoRevestimento,
-    VERSAO_FORMATO_PERFIL_QUANTITATIVOS, perfis_de_fabrica,
+    ConfigNumeros, ConfigPlanilha, ConfigQuadros, DescontoVaos, ErroPerfil, Identificacao,
+    PerfilQuantitativos, Quadro, Regras, SaidasLigadas, SeparadorColunas, SeparadorDecimal,
+    Servico, ServicosReforma, Textos, TipoRevestimento, VERSAO_FORMATO_PERFIL_QUANTITATIVOS,
+    perfis_de_fabrica,
 };
 pub use resumo::{escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use tabela::{Celula, LinhaTabela, Tabela, tabela_do_quadro, tabelas};

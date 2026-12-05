@@ -15,6 +15,8 @@ use std::fmt;
 use modelo::{Fase, TipoAbertura};
 use serde::{Deserialize, Serialize};
 
+use crate::xlsx::nome_de_aba_valido;
+
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
 pub const VERSAO_FORMATO_PERFIL_QUANTITATIVOS: u32 = 1;
 
@@ -26,6 +28,12 @@ pub const TOLERANCIA_ASSOCIACAO_PADRAO_MM: f64 = 20.0;
 
 /// Maior tolerância de associação aceita, em mm.
 pub const TOLERANCIA_ASSOCIACAO_MAXIMA_MM: f64 = 1000.0;
+
+/// Peitoril padrão (mm) até o qual a abertura desconta do rodapé.
+pub const PEITORIL_RODAPE_PADRAO_MM: f64 = 1.0;
+
+/// Maior `peitoril_maximo_rodape_mm` aceito (mm).
+pub const PEITORIL_RODAPE_MAXIMO_MM: f64 = 3000.0;
 
 /// Perfil de quantitativos completo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +47,14 @@ pub struct PerfilQuantitativos {
     pub regras: Regras,
     #[serde(default)]
     pub textos: Textos,
+    /// Nome (e código opcional da tabela de preço do escritório) de cada serviço do quadro
+    /// de reforma. Perfis antigos, sem o campo, abrem com os nomes de sempre e sem código.
+    #[serde(default)]
+    pub servicos_reforma: ServicosReforma,
+    /// Nomes das abas do `.xlsx` e títulos da aba de avisos. Perfis antigos, sem o campo,
+    /// abrem com os nomes de sempre.
+    #[serde(default)]
+    pub planilha: ConfigPlanilha,
 }
 
 /// Quem é o perfil.
@@ -230,7 +246,7 @@ impl Quadro {
                 Comodos,
                 Ambientes,
             ],
-            Quadro::Reforma => &[Servico, Unidade, Quantidade],
+            Quadro::Reforma => &[Servico, Unidade, Quantidade, CodigoServico],
         }
     }
 
@@ -288,6 +304,9 @@ pub enum Campo {
     // Reforma.
     Servico,
     Unidade,
+    /// Código do serviço na tabela de preço do escritório (só no quadro de reforma; vazio
+    /// enquanto o perfil não preencher o `codigo` do serviço). Fora das colunas padrão.
+    CodigoServico,
 }
 
 impl Campo {
@@ -332,6 +351,7 @@ impl Campo {
             Campo::Ambientes => "Ambientes",
             Campo::Servico => "Serviço",
             Campo::Unidade => "Unidade",
+            Campo::CodigoServico => "Código do serviço",
         }
     }
 }
@@ -356,6 +376,8 @@ impl ColunasDoQuadro {
             colunas: quadro
                 .campos_aceitos()
                 .iter()
+                // O código do serviço só sai quando o escritório pede a coluna.
+                .filter(|c| **c != Campo::CodigoServico)
                 .map(|c| Coluna {
                     campo: *c,
                     titulo: c.titulo_padrao().to_owned(),
@@ -475,6 +497,15 @@ pub struct Regras {
     /// Folga, em mm, da faixa da espessura da parede na associação de abertura a cômodo
     /// (finita, 0 a [`TOLERANCIA_ASSOCIACAO_MAXIMA_MM`]).
     pub tolerancia_associacao_mm: f64,
+    /// Peitoril (mm) até o qual a abertura desconta do rodapé: o rodapé só é interrompido por
+    /// vão que chega ao chão (finito, 0 a [`PEITORIL_RODAPE_MAXIMO_MM`]). Perfis antigos,
+    /// sem o campo, abrem com 1 mm.
+    #[serde(default = "peitoril_rodape_padrao")]
+    pub peitoril_maximo_rodape_mm: f64,
+}
+
+fn peitoril_rodape_padrao() -> f64 {
+    PEITORIL_RODAPE_PADRAO_MM
 }
 
 /// Tipo de revestimento do resumo de acabamentos.
@@ -503,6 +534,8 @@ pub struct Textos {
     pub subtotal: String,
     pub revestimento_piso: String,
     pub revestimento_forro: String,
+    /// Modelo do rótulo de parede; `{n}` vira o número da parede no ambiente (`Parede 1`).
+    pub parede_modelo: String,
 }
 
 impl Default for Textos {
@@ -521,6 +554,7 @@ impl Default for Textos {
             subtotal: "Subtotal".to_owned(),
             revestimento_piso: "Piso".to_owned(),
             revestimento_forro: "Forro".to_owned(),
+            parede_modelo: "Parede {n}".to_owned(),
         }
     }
 }
@@ -553,12 +587,156 @@ impl Textos {
         }
     }
 
+    /// Rótulo da parede de número `n` no ambiente.
+    pub fn rotulo_da_parede(&self, n: usize) -> String {
+        self.parede_modelo.replace(MARCA_DO_NUMERO, &n.to_string())
+    }
+
     /// Texto do tipo de revestimento.
     pub fn revestimento(&self, tipo: TipoRevestimento) -> &str {
         match tipo {
             TipoRevestimento::Piso => &self.revestimento_piso,
             TipoRevestimento::Forro => &self.revestimento_forro,
         }
+    }
+}
+
+/// Marca do número da parede no modelo de rótulo.
+const MARCA_DO_NUMERO: &str = "{n}";
+
+/// Um serviço do quadro de reforma: o nome escrito e o código opcional da tabela de preço do
+/// escritório (SINAPI, TCPO, tabela própria...). Código vazio = sem código.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Servico {
+    pub nome: String,
+    pub codigo: String,
+}
+
+impl Servico {
+    fn novo(nome: &str) -> Self {
+        Servico {
+            nome: nome.to_owned(),
+            codigo: String::new(),
+        }
+    }
+}
+
+/// Os serviços do quadro de reforma, na ordem em que saem.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServicosReforma {
+    pub demolicao_alvenaria: Servico,
+    pub construcao_alvenaria: Servico,
+    pub abertura_de_vao: Servico,
+    pub fechamento_de_vao: Servico,
+    /// Sai um por tipo de esquadria: `<nome> (<tipo>)`.
+    pub retirada_de_esquadrias: Servico,
+    /// Sai um por tipo de esquadria: `<nome> (<tipo>)`.
+    pub instalacao_de_esquadrias: Servico,
+    pub remocao_de_piso: Servico,
+    pub piso_novo: Servico,
+    pub remocao_de_forro: Servico,
+    pub forro_novo: Servico,
+}
+
+impl Default for ServicosReforma {
+    fn default() -> Self {
+        ServicosReforma {
+            demolicao_alvenaria: Servico::novo("Demolição de alvenaria"),
+            construcao_alvenaria: Servico::novo("Construção de alvenaria"),
+            abertura_de_vao: Servico::novo("Abertura de vão em parede existente"),
+            fechamento_de_vao: Servico::novo("Fechamento de vão em parede existente"),
+            retirada_de_esquadrias: Servico::novo("Retirada de esquadrias"),
+            instalacao_de_esquadrias: Servico::novo("Instalação de esquadrias"),
+            remocao_de_piso: Servico::novo("Remoção de piso"),
+            piso_novo: Servico::novo("Piso novo"),
+            remocao_de_forro: Servico::novo("Remoção de forro"),
+            forro_novo: Servico::novo("Forro novo"),
+        }
+    }
+}
+
+impl ServicosReforma {
+    /// Os serviços com o nome do campo no JSON, na ordem de saída.
+    fn todos(&self) -> [(&'static str, &Servico); 10] {
+        [
+            ("demolicao_alvenaria", &self.demolicao_alvenaria),
+            ("construcao_alvenaria", &self.construcao_alvenaria),
+            ("abertura_de_vao", &self.abertura_de_vao),
+            ("fechamento_de_vao", &self.fechamento_de_vao),
+            ("retirada_de_esquadrias", &self.retirada_de_esquadrias),
+            ("instalacao_de_esquadrias", &self.instalacao_de_esquadrias),
+            ("remocao_de_piso", &self.remocao_de_piso),
+            ("piso_novo", &self.piso_novo),
+            ("remocao_de_forro", &self.remocao_de_forro),
+            ("forro_novo", &self.forro_novo),
+        ]
+    }
+}
+
+/// Nomes das abas do `.xlsx` e títulos da aba de avisos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigPlanilha {
+    pub aba_areas: String,
+    pub aba_acabamentos: String,
+    pub aba_resumo_acabamentos: String,
+    pub aba_paredes: String,
+    pub aba_esquadrias: String,
+    pub aba_reforma: String,
+    pub aba_avisos: String,
+    /// Aba que sai sozinha quando nenhum quadro está ligado e não há aviso.
+    pub aba_vazia: String,
+    /// Título da coluna do código do aviso na aba de avisos.
+    pub titulo_aviso_codigo: String,
+    /// Título da coluna do texto do aviso na aba de avisos.
+    pub titulo_aviso_texto: String,
+}
+
+impl Default for ConfigPlanilha {
+    fn default() -> Self {
+        ConfigPlanilha {
+            aba_areas: "Áreas".to_owned(),
+            aba_acabamentos: "Acabamentos".to_owned(),
+            aba_resumo_acabamentos: "Resumo de acabamentos".to_owned(),
+            aba_paredes: "Paredes".to_owned(),
+            aba_esquadrias: "Esquadrias".to_owned(),
+            aba_reforma: "Reforma".to_owned(),
+            aba_avisos: "Avisos".to_owned(),
+            aba_vazia: "Quantitativos".to_owned(),
+            titulo_aviso_codigo: "Código".to_owned(),
+            titulo_aviso_texto: "Texto".to_owned(),
+        }
+    }
+}
+
+impl ConfigPlanilha {
+    /// Nome da aba do quadro.
+    pub fn aba_do_quadro(&self, quadro: Quadro) -> &str {
+        match quadro {
+            Quadro::Areas => &self.aba_areas,
+            Quadro::Acabamentos => &self.aba_acabamentos,
+            Quadro::ResumoAcabamentos => &self.aba_resumo_acabamentos,
+            Quadro::Paredes => &self.aba_paredes,
+            Quadro::Esquadrias => &self.aba_esquadrias,
+            Quadro::Reforma => &self.aba_reforma,
+        }
+    }
+
+    /// Nomes de aba com o campo do JSON. Só as abas que podem sair juntas precisam ser
+    /// distintas entre si (a vazia sai sozinha), mas todas precisam ser nomes válidos.
+    fn nomes(&self) -> [(&'static str, &str); 8] {
+        [
+            ("aba_areas", &self.aba_areas),
+            ("aba_acabamentos", &self.aba_acabamentos),
+            ("aba_resumo_acabamentos", &self.aba_resumo_acabamentos),
+            ("aba_paredes", &self.aba_paredes),
+            ("aba_esquadrias", &self.aba_esquadrias),
+            ("aba_reforma", &self.aba_reforma),
+            ("aba_avisos", &self.aba_avisos),
+            ("aba_vazia", &self.aba_vazia),
+        ]
     }
 }
 
@@ -605,6 +783,8 @@ impl PerfilQuantitativos {
         self.validar_quadros(&mut erros);
         self.validar_regras(&mut erros);
         self.validar_textos(&mut erros);
+        self.validar_servicos_reforma(&mut erros);
+        self.validar_planilha(&mut erros);
         erros
     }
 
@@ -699,6 +879,13 @@ impl PerfilQuantitativos {
                 format!("precisa ser finita, de 0 a {TOLERANCIA_ASSOCIACAO_MAXIMA_MM} mm"),
             ));
         }
+        let p = r.peitoril_maximo_rodape_mm;
+        if !p.is_finite() || !(0.0..=PEITORIL_RODAPE_MAXIMO_MM).contains(&p) {
+            erros.push(erro(
+                "regras.peitoril_maximo_rodape_mm",
+                format!("precisa ser finito, de 0 a {PEITORIL_RODAPE_MAXIMO_MM} mm"),
+            ));
+        }
     }
 
     fn validar_textos(&self, erros: &mut Vec<ErroPerfil>) {
@@ -717,6 +904,7 @@ impl PerfilQuantitativos {
             ("subtotal", &t.subtotal),
             ("revestimento_piso", &t.revestimento_piso),
             ("revestimento_forro", &t.revestimento_forro),
+            ("parede_modelo", &t.parede_modelo),
         ] {
             if texto.contains(['\n', '\r']) {
                 erros.push(erro(
@@ -724,6 +912,12 @@ impl PerfilQuantitativos {
                     "texto com quebra de linha",
                 ));
             }
+        }
+        if !t.parede_modelo.contains(MARCA_DO_NUMERO) {
+            erros.push(erro(
+                "textos.parede_modelo",
+                format!("o modelo do rótulo precisa conter {MARCA_DO_NUMERO}"),
+            ));
         }
         let prefixos = [
             ("textos.prefixo_porta", &t.prefixo_porta),
@@ -739,6 +933,80 @@ impl PerfilQuantitativos {
                     campo,
                     format!("prefixo repetido: {prefixo} (os três precisam ser distintos)"),
                 ));
+            }
+        }
+    }
+
+    fn validar_servicos_reforma(&self, erros: &mut Vec<ErroPerfil>) {
+        let mut nomes: Vec<String> = Vec::new();
+        for (campo, s) in self.servicos_reforma.todos() {
+            if s.nome.trim().is_empty() {
+                erros.push(erro(
+                    &format!("servicos_reforma.{campo}.nome"),
+                    "o nome do serviço não pode ser vazio",
+                ));
+            }
+            if s.nome.contains(['\n', '\r']) {
+                erros.push(erro(
+                    &format!("servicos_reforma.{campo}.nome"),
+                    "nome com quebra de linha",
+                ));
+            }
+            if s.codigo.contains(['\n', '\r']) {
+                erros.push(erro(
+                    &format!("servicos_reforma.{campo}.codigo"),
+                    "código com quebra de linha",
+                ));
+            }
+            let chave = s.nome.trim().to_lowercase();
+            if !chave.is_empty() {
+                if nomes.contains(&chave) {
+                    erros.push(erro(
+                        &format!("servicos_reforma.{campo}.nome"),
+                        format!("nome de serviço repetido: {}", s.nome),
+                    ));
+                }
+                nomes.push(chave);
+            }
+        }
+    }
+
+    fn validar_planilha(&self, erros: &mut Vec<ErroPerfil>) {
+        let p = &self.planilha;
+        let mut vistos: Vec<String> = Vec::new();
+        for (campo, nome) in p.nomes() {
+            let caminho = format!("planilha.{campo}");
+            if nome.contains(['\n', '\r']) {
+                erros.push(erro(&caminho, "nome de aba com quebra de linha"));
+            }
+            if !nome_de_aba_valido(nome) {
+                erros.push(erro(
+                    &caminho,
+                    format!(
+                        "nome de aba inválido: {nome:?} (de 1 a 31 caracteres, sem [ ] : * ? / \\ e sem ' nas pontas)"
+                    ),
+                ));
+            }
+            // A aba vazia sai sozinha: não disputa nome com as outras.
+            if campo == "aba_vazia" {
+                continue;
+            }
+            let chave = nome.to_lowercase();
+            if vistos.contains(&chave) {
+                erros.push(erro(&caminho, format!("nome de aba repetido: {nome}")));
+            }
+            vistos.push(chave);
+        }
+        for (campo, titulo) in [
+            ("titulo_aviso_codigo", &p.titulo_aviso_codigo),
+            ("titulo_aviso_texto", &p.titulo_aviso_texto),
+        ] {
+            let caminho = format!("planilha.{campo}");
+            if titulo.trim().is_empty() {
+                erros.push(erro(&caminho, "título vazio"));
+            }
+            if titulo.contains(['\n', '\r']) {
+                erros.push(erro(&caminho, "título com quebra de linha"));
             }
         }
     }
@@ -790,8 +1058,11 @@ fn perfil_de_fabrica(nome: &str, descricao: &str, desconto: DescontoVaos) -> Per
             desconto_vaos_demolicao: DescontoVaos::Todos,
             altura_parede_acabamento: AlturaParedeAcabamento::AteOForro,
             tolerancia_associacao_mm: TOLERANCIA_ASSOCIACAO_PADRAO_MM,
+            peitoril_maximo_rodape_mm: PEITORIL_RODAPE_PADRAO_MM,
         },
         textos: Textos::default(),
+        servicos_reforma: ServicosReforma::default(),
+        planilha: ConfigPlanilha::default(),
     }
 }
 

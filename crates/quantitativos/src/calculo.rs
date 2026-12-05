@@ -28,9 +28,6 @@ const MM2_POR_M2: f64 = 1_000_000.0;
 /// Contorno sem parede acima do qual o cômodo recebe QT007. Em mm.
 const TOLERANCIA_SEM_PAREDE_MM: f64 = 1.0;
 
-/// Peitoril até o qual a abertura chega ao chão (porta, vão): desconta rodapé. Em mm.
-const PEITORIL_ATE_O_CHAO_MM: f64 = 1.0;
-
 /// Arredonda `v` a `casas` casas decimais e devolve o valor em unidades de 10^-casas:
 /// `(v * 10^casas).round() as i64` (metade para longe do zero). Totais e subtotais somam
 /// estes inteiros, para que a soma conferida na planilha bata com o total escrito. Valor
@@ -164,6 +161,8 @@ pub struct LinhaEsquadria {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaReforma {
     pub servico: String,
+    /// Código do serviço na tabela de preço do escritório; vazio quando o perfil não traz.
+    pub codigo: String,
     pub unidade: Unidade,
     pub quantidade: f64,
 }
@@ -307,7 +306,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     for (id, p) in &paredes {
         let n = contagem_no_ambiente.entry(p.ambiente).or_insert(0);
         *n += 1;
-        rotulos.insert(*id, format!("Parede {n}"));
+        rotulos.insert(*id, textos.rotulo_da_parede(*n));
     }
     let rotulo_da_parede = |id: Id<Parede>| rotulos.get(&id).cloned().unwrap_or_default();
     let nome_do_ambiente =
@@ -534,7 +533,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             if a.fase == Fase::Demolir || aberturas[*k].parede.fase == Fase::Demolir {
                 continue;
             }
-            if a.peitoril <= PEITORIL_ATE_O_CHAO_MM {
+            if a.peitoril <= regras.peitoril_maximo_rodape_mm {
                 rodape_descontado += w;
             }
             let area = w * parte_vertical(a.peitoril, a.altura, altura) / MM2_POR_M2;
@@ -814,16 +813,18 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
 
     // ---- Quadro 6: reforma -----------------------------------------------------------------
     let mut linhas_reforma: Vec<LinhaReforma> = Vec::new();
-    let mut linha = |servico: String, unidade: Unidade, quantidade: f64| {
+    let servicos = &perfil.servicos_reforma;
+    let mut linha = |servico: String, codigo: &str, unidade: Unidade, quantidade: f64| {
         linhas_reforma.push(LinhaReforma {
             servico,
+            codigo: codigo.to_owned(),
             unidade,
             quantidade,
         });
     };
     for (servico, fase) in [
-        ("Demolição de alvenaria", Fase::Demolir),
-        ("Construção de alvenaria", Fase::Construir),
+        (&servicos.demolicao_alvenaria, Fase::Demolir),
+        (&servicos.construcao_alvenaria, Fase::Construir),
     ] {
         let (mut m2, mut m3, mut m) = (0.0, 0.0, 0.0);
         for (l, demolicao) in linhas_paredes.iter().zip(&area_de_demolicao) {
@@ -838,9 +839,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             m3 += l.volume_m3;
             m += l.comprimento_m;
         }
-        linha(servico.to_owned(), Unidade::M2, m2);
-        linha(servico.to_owned(), Unidade::M3, m3);
-        linha(servico.to_owned(), Unidade::M, m);
+        linha(servico.nome.clone(), &servico.codigo, Unidade::M2, m2);
+        linha(servico.nome.clone(), &servico.codigo, Unidade::M3, m3);
+        linha(servico.nome.clone(), &servico.codigo, Unidade::M, m);
     }
     // Vãos de paredes existentes: no plano da parede, A = vãos de hoje (existente + demolir) e
     // N = vãos finais (existente + construir). Abre-se N - A e fecha-se A - N; trocar a
@@ -884,15 +885,15 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         }
     }
     for (servico, m2, un) in [
-        ("Abertura de vão em parede existente", abre_m2, abre_un),
-        ("Fechamento de vão em parede existente", fecha_m2, fecha_un),
+        (&servicos.abertura_de_vao, abre_m2, abre_un),
+        (&servicos.fechamento_de_vao, fecha_m2, fecha_un),
     ] {
-        linha(servico.to_owned(), Unidade::M2, m2);
-        linha(servico.to_owned(), Unidade::Un, un);
+        linha(servico.nome.clone(), &servico.codigo, Unidade::M2, m2);
+        linha(servico.nome.clone(), &servico.codigo, Unidade::Un, un);
     }
     for (servico, fase) in [
-        ("Retirada de esquadrias", Fase::Demolir),
-        ("Instalação de esquadrias", Fase::Construir),
+        (&servicos.retirada_de_esquadrias, Fase::Demolir),
+        (&servicos.instalacao_de_esquadrias, Fase::Construir),
     ] {
         // Vão sem folha não é esquadria: só portas e janelas.
         for tipo in [TipoAbertura::Porta, TipoAbertura::Janela] {
@@ -901,17 +902,30 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 .filter(|i| i.abertura.fase == fase && i.abertura.tipo == tipo)
                 .count();
             linha(
-                format!("{} ({})", servico, textos.tipo_abertura(tipo)),
+                format!("{} ({})", servico.nome, textos.tipo_abertura(tipo)),
+                &servico.codigo,
                 Unidade::Un,
                 n as f64,
             );
         }
     }
     for (servico, tipo, fase) in [
-        ("Remoção de piso", TipoRevestimento::Piso, Fase::Demolir),
-        ("Piso novo", TipoRevestimento::Piso, Fase::Construir),
-        ("Remoção de forro", TipoRevestimento::Forro, Fase::Demolir),
-        ("Forro novo", TipoRevestimento::Forro, Fase::Construir),
+        (
+            &servicos.remocao_de_piso,
+            TipoRevestimento::Piso,
+            Fase::Demolir,
+        ),
+        (&servicos.piso_novo, TipoRevestimento::Piso, Fase::Construir),
+        (
+            &servicos.remocao_de_forro,
+            TipoRevestimento::Forro,
+            Fase::Demolir,
+        ),
+        (
+            &servicos.forro_novo,
+            TipoRevestimento::Forro,
+            Fase::Construir,
+        ),
     ] {
         let area: f64 = match tipo {
             TipoRevestimento::Piso => projeto
@@ -927,7 +941,12 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 .map(|(id, _)| projeto.area_efetiva_forro(id).unwrap_or(0.0))
                 .sum(),
         };
-        linha(servico.to_owned(), Unidade::M2, area / MM2_POR_M2);
+        linha(
+            servico.nome.clone(),
+            &servico.codigo,
+            Unidade::M2,
+            area / MM2_POR_M2,
+        );
     }
 
     avisos

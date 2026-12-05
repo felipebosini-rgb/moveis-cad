@@ -30,8 +30,11 @@
 //! # Custo
 //!
 //! O modo rápido faz uma passada pelas entidades da lista (caixas), constrói as curvas só das
-//! que tocam a caixa dos alvos, e com mais de um alvo usa uma grade de caixas: o custo é `O(n)`
-//! mais `O(alvos x vizinhas)`, nunca `O(n^2)` na seleção típica (medido no rastreio).
+//! que tocam a caixa dos alvos, e com mais de um alvo usa uma grade de caixas **das arestas**: o
+//! custo é `O(n)` mais `O(alvos x vizinhas)`, nunca `O(n^2)` na seleção típica (medido no
+//! rastreio). A caixa de busca do aparar é a do alvo; a do estender inclui o **prolongamento** da
+//! ponta (a semirreta até a borda da grade, ou o círculo do arco), porque o limite fica além do
+//! alvo. O resultado é o mesmo do caminho de um alvo só (teste diferencial).
 
 use std::collections::{HashMap, HashSet};
 
@@ -155,6 +158,9 @@ fn arestas_da_entidade(e: &Entidade2D) -> Option<Aresta> {
 
 /// Grade de caixas para achar as arestas vizinhas de um alvo sem varrer todas.
 struct Grade {
+    /// A caixa que contém todas as arestas indexadas.
+    min: Ponto2D,
+    max: Ponto2D,
     celula: f64,
     celulas: HashMap<(i64, i64), Vec<u32>>,
     grandes: Vec<u32>,
@@ -172,6 +178,8 @@ impl Grade {
         let lado = (max.x - min.x).max(max.y - min.y);
         let celula = (2.0 * lado / (caixas.len() as f64).sqrt().max(1.0)).max(1e-9 * lado.max(1.0));
         let mut g = Grade {
+            min,
+            max,
             celula: if celula.is_finite() && celula > 0.0 {
                 celula
             } else {
@@ -220,6 +228,67 @@ impl Grade {
         v.dedup();
         v
     }
+}
+
+/// A caixa onde procurar as arestas do `alvo` na grade.
+///
+/// - **Aparar** (sem arestas estendidas): só corta o que toca o alvo, então a caixa do alvo.
+/// - **Estender**: o limite fica **além** da ponta, fora da caixa do alvo; a caixa é a do alvo
+///   mais o prolongamento da ponta que vai ser estendida: a semirreta, cortada na caixa de todas
+///   as arestas (reta), ou o círculo inteiro (arco). Uma aresta que o prolongamento cruza tem a
+///   caixa naquele ponto, então as células dele a trazem.
+fn caixa_de_busca(alvo: &Alvo, acao: Acao, grade: &Grade) -> Option<(Ponto2D, Ponto2D)> {
+    let caixa = alvo.caminho.caixa()?;
+    if acao == Acao::Aparar {
+        return Some(caixa);
+    }
+    let cam = &alvo.caminho;
+    let (ini, fim) = (cam.inicio()?, cam.fim()?);
+    let no_fim = dist(alvo.clique, fim) < dist(alvo.clique, ini);
+    let t = cam.trechos[if no_fim { cam.n() - 1 } else { 0 }];
+    let uniao = |a: (Ponto2D, Ponto2D), b: (Ponto2D, Ponto2D)| {
+        (
+            p(a.0.x.min(b.0.x), a.0.y.min(b.0.y)),
+            p(a.1.x.max(b.1.x), a.1.y.max(b.1.y)),
+        )
+    };
+    if let Some(a) = t.arco() {
+        let c = (p(a.c.x - a.r, a.c.y - a.r), p(a.c.x + a.r, a.c.y + a.r));
+        return Some(uniao(caixa, c));
+    }
+    // Reta: da ponta até onde a semirreta sai da caixa de todas as arestas.
+    let (ponta, de) = if no_fim { (t.b, t.a) } else { (t.a, t.b) };
+    let (dx, dy) = (ponta.x - de.x, ponta.y - de.y);
+    let l = dx.hypot(dy);
+    if !(l > 0.0 && l.is_finite()) {
+        return Some(caixa);
+    }
+    let (ux, uy) = (dx / l, dy / l);
+    let saida = |u: f64, o: f64, lo: f64, hi: f64| {
+        if u > 0.0 {
+            (hi - o) / u
+        } else if u < 0.0 {
+            (lo - o) / u
+        } else {
+            f64::INFINITY
+        }
+    };
+    let alcance = saida(ux, ponta.x, grade.min.x, grade.max.x)
+        .min(saida(uy, ponta.y, grade.min.y, grade.max.y))
+        .max(0.0);
+    if !alcance.is_finite() {
+        return Some(caixa);
+    }
+    let folga = 1e-9 * grade.max.x.abs().max(grade.max.y.abs()).max(1.0);
+    let longe = p(
+        ponta.x + ux * (alcance + folga),
+        ponta.y + uy * (alcance + folga),
+    );
+    let rastro = (
+        p(ponta.x.min(longe.x), ponta.y.min(longe.y)),
+        p(ponta.x.max(longe.x), ponta.y.max(longe.y)),
+    );
+    Some(uniao(caixa, rastro))
 }
 
 struct Alvo {
@@ -397,8 +466,11 @@ fn cortar_ou_estender(
     let mut feitos = 0usize;
     for alvo in &lista_de_alvos {
         let todas = &arestas_por_lista[&alvo.lista];
-        let candidatas: Vec<&Aresta> = match (grades.get(&alvo.lista), alvo.caminho.caixa()) {
-            (Some(g), Some(c)) if !estendidas => g
+        let candidatas: Vec<&Aresta> = match grades
+            .get(&alvo.lista)
+            .and_then(|g| caixa_de_busca(alvo, acao, g).map(|c| (g, c)))
+        {
+            Some((g, c)) if !estendidas => g
                 .vizinhas(c)
                 .into_iter()
                 .filter_map(|k| todas.get(k as usize))

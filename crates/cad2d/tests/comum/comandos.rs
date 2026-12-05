@@ -110,7 +110,7 @@ pub fn proximos(a: &Documento2D, b: &Documento2D, tol: f64) -> Result<(), String
     json_proximo("", &ja, &jb, tol)
 }
 
-fn json_proximo(
+pub fn json_proximo(
     caminho: &str,
     a: &serde_json::Value,
     b: &serde_json::Value,

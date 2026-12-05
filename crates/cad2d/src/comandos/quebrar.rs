@@ -32,7 +32,9 @@ use crate::indice::IndiceEntidades;
 
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
-use super::geo::{Caminho, Origem, Trecho, angulo, bojo_de, dist, em_polar, finito, p, tolerancia};
+use super::geo::{
+    Caminho, Elevacao, Origem, Trecho, angulo, bojo_de, dist, em_polar, finito, p, tolerancia,
+};
 use super::motivo::invalido;
 
 fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
@@ -156,8 +158,9 @@ fn quebrar_geral(
         _ => None,
     };
     let mut formas: Vec<Forma2D> = Vec::new();
+    let z = Elevacao::da_forma(&e.forma);
     for c in &pedacos {
-        match c.para_forma(origem, modelo_poli) {
+        match c.para_forma(origem, modelo_poli, &z) {
             Some(f) => formas.push(f),
             None => return recusa(MotivoDeComando::GeometriaDegenerada),
         }
@@ -261,7 +264,7 @@ pub fn alongar(
                 Forma2D::Polilinha(pl) => Some(pl),
                 _ => None,
             };
-            novo.para_forma(origem, modelo_poli)
+            novo.para_forma(origem, modelo_poli, &Elevacao::da_forma(&e.forma))
                 .ok_or(MotivoDeComando::GeometriaDegenerada)
         });
         match resultado {

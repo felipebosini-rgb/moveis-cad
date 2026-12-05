@@ -49,8 +49,9 @@ impl Janela {
     }
 }
 
-fn v3(q: Ponto2D) -> Vetor3D {
-    Vetor3D::novo(q.x, q.y, 0.0)
+/// O ponto `q` com o Z `z` (o esticar não mexe na elevação).
+fn v3(q: Ponto2D, z: f64) -> Vetor3D {
+    Vetor3D::novo(q.x, q.y, z)
 }
 
 /// Estica os `ids` que a `janela` (dois cantos) apanha, de `base` para `destino`.
@@ -103,10 +104,10 @@ pub fn esticar(
                         let mut n = e.clone();
                         if let Forma2D::Linha(nl) = &mut n.forma {
                             if di {
-                                nl.inicio = v3(p(i.x + dx, i.y + dy));
+                                nl.inicio = v3(p(i.x + dx, i.y + dy), nl.inicio.z);
                             }
                             if df {
-                                nl.fim = v3(p(f.x + dx, f.y + dy));
+                                nl.fim = v3(p(f.x + dx, f.y + dy), nl.fim.z);
                             }
                         }
                         Some(n)

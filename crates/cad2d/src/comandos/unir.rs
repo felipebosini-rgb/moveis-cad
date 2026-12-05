@@ -31,7 +31,15 @@ use crate::indice::{IndiceEntidades, ListaRef};
 
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
-use super::geo::{Caminho, Origem, Trecho, dist, finito, mesmo_ponto, p, tolerancia};
+use super::geo::{Caminho, Elevacao, Origem, Trecho, dist, finito, mesmo_ponto, p, tolerancia};
+
+/// As duas elevações são o mesmo Z único?
+fn mesma_elevacao(a: &Elevacao, b: &Elevacao) -> bool {
+    match (a.z_unico(), b.z_unico()) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(1.0),
+        _ => a == b,
+    }
+}
 
 fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
     ResultadoEdicao::recusado(Recusa::Comando(m))
@@ -153,6 +161,7 @@ pub fn unir(
 
     let mut plano = Plano::default();
     let mut unidos = 0usize;
+    let mut elevacoes_diferentes = false;
     for cadeia in &cadeias {
         let membros: Vec<Id<Entidade2D>> = cadeia
             .iter()
@@ -173,7 +182,17 @@ pub fn unir(
         let Some(antes) = indice.entidade(documento, guardiao) else {
             continue;
         };
-        let Some(forma) = resultado.para_forma(Origem::Arco, modelo_poli.as_ref()) else {
+        // A elevação é a do guardião (o primeiro da seleção); membros em outra elevação não a
+        // mudam, mas o comando avisa.
+        let z = Elevacao::da_forma(&antes.forma);
+        if membros.iter().any(|m| {
+            indice
+                .entidade(documento, *m)
+                .is_some_and(|e| !mesma_elevacao(&z, &Elevacao::da_forma(&e.forma)))
+        }) {
+            elevacoes_diferentes = true;
+        }
+        let Some(forma) = resultado.para_forma(Origem::Arco, modelo_poli.as_ref(), &z) else {
             continue;
         };
         let mut depois = antes.clone();
@@ -195,6 +214,12 @@ pub fn unir(
         return r;
     }
     plano.avisar(format!("{unidos} objeto(s) unidos."));
+    if elevacoes_diferentes {
+        plano.avisar(
+            "Os objetos estavam em elevações (Z) diferentes: o resultado ficou na do primeiro."
+                .to_owned(),
+        );
+    }
     for a in avisos {
         plano.avisar(a);
     }

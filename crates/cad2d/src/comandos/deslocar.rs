@@ -32,8 +32,8 @@ use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
 use super::desenho::propriedades_novas;
 use super::geo::{
-    BOJO_MAXIMO, Caminho, Curva, Trecho, angulo, bojo_de, ccw, dist, finito, interseccoes,
-    norm_2pi, p, tolerancia,
+    BOJO_MAXIMO, Caminho, Curva, Elevacao, Trecho, angulo, bojo_de, ccw, dist, finito,
+    interseccoes, norm_2pi, p, tolerancia,
 };
 use super::motivo::invalido;
 
@@ -198,8 +198,9 @@ pub fn deslocar(
         }
     }
 
+    let z = Elevacao::da_forma(&e.forma);
     for c in &caminhos {
-        let Some(forma) = c.para_forma(tipo, modelo_poli.as_ref()) else {
+        let Some(forma) = c.para_forma(tipo, modelo_poli.as_ref(), &z) else {
             return recusa(MotivoDeComando::GeometriaDegenerada);
         };
         plano.acrescentar(lista, Entidade2D::com_propriedades(forma, comuns.clone()));

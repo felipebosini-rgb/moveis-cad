@@ -509,48 +509,55 @@ impl Caminho {
         v
     }
 
-    /// A polilinha equivalente (com a elevação e a largura da original, quando há).
-    pub fn para_polilinha(&self, modelo: Option<&Polilinha>) -> Polilinha {
+    /// A polilinha equivalente (com a largura da original, quando há, e a elevação de `z` no
+    /// começo do caminho).
+    pub fn para_polilinha(&self, modelo: Option<&Polilinha>, z: &Elevacao) -> Polilinha {
         Polilinha {
             vertices: self.vertices(),
             fechada: self.fechado,
             largura_constante: modelo.map_or(0.0, |m| m.largura_constante),
-            elevacao: modelo.map_or(0.0, |m| m.elevacao),
+            elevacao: self.inicio().map_or(0.0, |q| z.em(q)),
         }
     }
 
     /// A forma que representa o caminho, no tipo mais simples: um trecho reto vira linha; trechos
     /// em arco de um mesmo círculo viram arco (ou círculo, se fecham). `origem` diz de onde ele
-    /// veio: a polilinha continua polilinha.
-    pub fn para_forma(&self, origem: Origem, modelo: Option<&Polilinha>) -> Option<Forma2D> {
+    /// veio: a polilinha continua polilinha. `z` é a elevação da entidade de origem, que a forma
+    /// nova mantém (ver [`Elevacao`]).
+    pub fn para_forma(
+        &self,
+        origem: Origem,
+        modelo: Option<&Polilinha>,
+        z: &Elevacao,
+    ) -> Option<Forma2D> {
         if self.trechos.is_empty() {
             return None;
         }
         if origem == Origem::Polilinha {
-            return Some(Forma2D::Polilinha(self.para_polilinha(modelo)));
+            return Some(Forma2D::Polilinha(self.para_polilinha(modelo, z)));
         }
         if self.trechos.len() == 1 && !self.fechado && !self.trechos[0].e_arco() {
             let t = &self.trechos[0];
             return Some(Forma2D::Linha(modelo::Linha {
-                inicio: Vetor3D::novo(t.a.x, t.a.y, 0.0),
-                fim: Vetor3D::novo(t.b.x, t.b.y, 0.0),
+                inicio: Vetor3D::novo(t.a.x, t.a.y, z.em(t.a)),
+                fim: Vetor3D::novo(t.b.x, t.b.y, z.em(t.b)),
             }));
         }
         if let Some((c, r, ini, varre)) = self.como_arco_unico() {
             if varre >= TAU - 1e-9 {
                 return Some(Forma2D::Circulo(Circulo {
-                    centro: Vetor3D::novo(c.x, c.y, 0.0),
+                    centro: Vetor3D::novo(c.x, c.y, z.em(c)),
                     raio: r,
                 }));
             }
             return Some(Forma2D::Arco(Arco {
-                centro: Vetor3D::novo(c.x, c.y, 0.0),
+                centro: Vetor3D::novo(c.x, c.y, z.em(c)),
                 raio: r,
                 angulo_inicio: ini.to_degrees(),
                 angulo_fim: (ini + varre).to_degrees(),
             }));
         }
-        Some(Forma2D::Polilinha(self.para_polilinha(modelo)))
+        Some(Forma2D::Polilinha(self.para_polilinha(modelo, z)))
     }
 
     /// Se todos os trechos são arcos do mesmo círculo, anti-horários e seguidos: (centro, raio,
@@ -610,6 +617,70 @@ fn caminho_da_polilinha(pl: &Polilinha) -> Option<Caminho> {
         trechos,
         fechado: pl.fechada,
     })
+}
+
+/// A elevação (Z) de uma entidade de origem, para as formas que um comando reconstrói (aparar,
+/// quebrar, alongar, unir, deslocar, concordar e explodir). O 2D trabalha no plano XY, mas o
+/// desenho pode vir com Z (DXF): o comando **não zera** a elevação, leva-a até o resultado.
+///
+/// - Arco e círculo: o Z do centro. Polilinha: a elevação. Constante em toda a entidade.
+/// - Linha: o Z de cada extremo; um ponto qualquer recebe o Z interpolado pela projeção dele na
+///   linha original (numa linha horizontal em Z, é o mesmo Z em todo ponto).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elevacao {
+    a: Ponto2D,
+    za: f64,
+    b: Ponto2D,
+    zb: f64,
+}
+
+impl Elevacao {
+    /// O mesmo Z em todo ponto.
+    pub fn constante(z: f64) -> Self {
+        let o = Ponto2D::novo(0.0, 0.0);
+        Elevacao {
+            a: o,
+            za: z,
+            b: o,
+            zb: z,
+        }
+    }
+
+    /// A elevação da forma de origem (zero para as que não têm).
+    pub fn da_forma(f: &Forma2D) -> Self {
+        match f {
+            Forma2D::Linha(l) => Elevacao {
+                a: p2(l.inicio),
+                za: l.inicio.z,
+                b: p2(l.fim),
+                zb: l.fim.z,
+            },
+            Forma2D::Arco(a) => Self::constante(a.centro.z),
+            Forma2D::Circulo(c) => Self::constante(c.centro.z),
+            Forma2D::Polilinha(pl) => Self::constante(pl.elevacao),
+            _ => Self::constante(0.0),
+        }
+    }
+
+    /// O Z, se é o mesmo em toda a entidade (tudo menos a linha com Z diferente nos extremos).
+    pub fn z_unico(&self) -> Option<f64> {
+        (self.za == self.zb).then_some(self.za)
+    }
+
+    /// O Z no ponto `q` (interpolado pela projeção na linha de origem, preso aos extremos).
+    pub fn em(&self, q: Ponto2D) -> f64 {
+        if self.za == self.zb {
+            return self.za;
+        }
+        let (dx, dy) = (self.b.x - self.a.x, self.b.y - self.a.y);
+        let l2 = dx * dx + dy * dy;
+        if !(l2 > 0.0 && l2.is_finite()) {
+            return self.za;
+        }
+        let t = (((q.x - self.a.x) * dx + (q.y - self.a.y) * dy) / l2).clamp(0.0, 1.0);
+        let z = self.za + (self.zb - self.za) * t;
+        if z.is_finite() { z } else { self.za }
+    }
 }
 
 /// A caixa de uma forma (linha, arco, círculo, polilinha, texto e as com ponto de inserção).

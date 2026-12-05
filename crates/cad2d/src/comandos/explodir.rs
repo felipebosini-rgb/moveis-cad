@@ -27,7 +27,7 @@ use crate::indice::IndiceEntidades;
 
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
-use super::geo::{Caminho, Origem, finito, p};
+use super::geo::{Caminho, Elevacao, Origem, finito, p};
 use super::transformacao::{Similaridade, transformar_entidade};
 
 fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
@@ -105,6 +105,7 @@ fn explodir_uma(
     match &e.forma {
         Forma2D::Polilinha(_) => {
             let (c, _) = Caminho::de_forma(&e.forma).ok_or(MotivoDeComando::GeometriaDegenerada)?;
+            let z = Elevacao::da_forma(&e.forma);
             let mut novas = Vec::with_capacity(c.trechos.len());
             for t in &c.trechos {
                 let t = if t.bojo < 0.0 { t.inverso() } else { *t };
@@ -113,7 +114,7 @@ fn explodir_uma(
                     fechado: false,
                 };
                 let f = unico
-                    .para_forma(Origem::Arco, None)
+                    .para_forma(Origem::Arco, None, &z)
                     .ok_or(MotivoDeComando::GeometriaDegenerada)?;
                 novas.push(Entidade2D::com_propriedades(f, e.comuns.clone()));
             }

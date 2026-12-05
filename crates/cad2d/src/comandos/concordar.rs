@@ -25,7 +25,7 @@ use crate::indice::IndiceEntidades;
 
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, efetivar, resolver_alvos};
-use super::geo::{Curva, angulo, dist, finito, interseccoes, p, tolerancia};
+use super::geo::{Curva, Elevacao, angulo, dist, finito, interseccoes, p, tolerancia};
 use super::motivo::invalido;
 
 fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
@@ -162,16 +162,19 @@ fn lado_de(r: &Reta, x: Ponto2D, clique: Ponto2D) -> Option<Lado> {
     })
 }
 
+/// A linha `e` com a ponta que fica em `extremo` e a outra em `ponto`; o Z de cada ponto é o da
+/// linha original (a elevação não se perde).
 fn linha_nova(e: &Entidade2D, extremo: Ponto2D, e_inicio: bool, ponto: Ponto2D) -> Entidade2D {
     let (i, f) = if e_inicio {
         (extremo, ponto)
     } else {
         (ponto, extremo)
     };
+    let z = Elevacao::da_forma(&e.forma);
     let mut n = e.clone();
     n.forma = Forma2D::Linha(Linha {
-        inicio: Vetor3D::novo(i.x, i.y, 0.0),
-        fim: Vetor3D::novo(f.x, f.y, 0.0),
+        inicio: Vetor3D::novo(i.x, i.y, z.em(i)),
+        fim: Vetor3D::novo(f.x, f.y, z.em(f)),
     });
     n
 }
@@ -257,6 +260,8 @@ fn canto(
     }
     let pa = p(x.x + la.u.0 * ta, x.y + la.u.1 * ta);
     let pb = p(x.x + lb.u.0 * tb, x.y + lb.u.1 * tb);
+    // A concordância e o chanfro ficam na elevação das linhas de origem (a nova usa as da primeira).
+    let (za, zb) = (Elevacao::da_forma(&ea.forma), Elevacao::da_forma(&eb.forma));
     let nova: Option<Forma2D> = match tipo {
         _ if vivo => None,
         Tipo::Concordancia(r) => {
@@ -267,15 +272,15 @@ fn canto(
             let cruz = (pa.x - c.x) * (pb.y - c.y) - (pa.y - c.y) * (pb.x - c.x);
             let (i, f) = if cruz > 0.0 { (pa, pb) } else { (pb, pa) };
             Some(Forma2D::Arco(Arco {
-                centro: Vetor3D::novo(c.x, c.y, 0.0),
+                centro: Vetor3D::novo(c.x, c.y, za.em(pa)),
                 raio: r,
                 angulo_inicio: angulo(c, i).to_degrees(),
                 angulo_fim: angulo(c, f).to_degrees(),
             }))
         }
         Tipo::Chanfro(..) => Some(Forma2D::Linha(Linha {
-            inicio: Vetor3D::novo(pa.x, pa.y, 0.0),
-            fim: Vetor3D::novo(pb.x, pb.y, 0.0),
+            inicio: Vetor3D::novo(pa.x, pa.y, za.em(pa)),
+            fim: Vetor3D::novo(pb.x, pb.y, zb.em(pb)),
         })),
     };
     let mut plano = Plano::default();

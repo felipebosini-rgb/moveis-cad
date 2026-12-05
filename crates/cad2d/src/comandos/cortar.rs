@@ -47,8 +47,8 @@ use crate::indice::{IndiceEntidades, ListaRef};
 use super::MotivoDeComando;
 use super::base::{Contexto, Plano, Regras, Situacao, efetivar, resolver_alvos};
 use super::geo::{
-    Caminho, Curva, Origem, Trecho, angulo, bojo_de, caixa_da_forma, ccw, cortes_do_caminho, dist,
-    finito, interseccoes, normalizar_cortes, p,
+    Caminho, Curva, Elevacao, Origem, Trecho, angulo, bojo_de, caixa_da_forma, ccw,
+    cortes_do_caminho, dist, finito, interseccoes, normalizar_cortes, p,
 };
 
 /// De onde vêm as arestas de corte (ou os limites do estender).
@@ -496,9 +496,10 @@ fn cortar_ou_estender(
                     Forma2D::Polilinha(pl) => Some(pl),
                     _ => None,
                 };
+                let z = Elevacao::da_forma(&antes.forma);
                 let formas: Vec<Forma2D> = pedacos
                     .iter()
-                    .filter_map(|c| c.para_forma(alvo.origem, modelo_poli))
+                    .filter_map(|c| c.para_forma(alvo.origem, modelo_poli, &z))
                     .collect();
                 if formas.is_empty() {
                     // Não sobrou nada: o objeto sai.

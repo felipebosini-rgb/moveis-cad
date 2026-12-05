@@ -38,6 +38,10 @@ pub const CORREDICA: u128 = 24;
 pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
 pub const COZINHA: u128 = 30;
+pub const NIVEL: u128 = 33;
+pub const COMODO: u128 = 34;
+pub const PISO: u128 = 35;
+pub const FORRO: u128 = 36;
 pub const PAREDE: u128 = 31;
 pub const JANELA: u128 = 32;
 pub const BALCAO: u128 = 40;
@@ -100,12 +104,14 @@ pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         revisao: 2,
         tipo: nome.to_lowercase(),
         unidade: "un".into(),
+        pecas_por_unidade: 1,
         codigos_externos: [
             ("marcenaria_app".to_owned(), format!("MA-{codigo}")),
             ("erp".to_owned(), format!("ERP-{codigo}")),
         ]
         .into(),
         regra,
+        conferido_em: None,
     }
 }
 
@@ -114,7 +120,62 @@ pub fn ambiente() -> Ambiente {
         nome: "Cozinha".into(),
         pe_direito: 2600.0,
         ordem: 1,
+        nivel: Some(id(NIVEL)),
         etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn nivel() -> Nivel {
+    Nivel {
+        nome: "Térreo".into(),
+        elevacao: 0.0,
+        pe_direito: 2700.0,
+        ordem: 0,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+/// Cômodo em L (6 pontos): 3200 × 2000 mais um braço de 1000 × 1500, área 8 900 000 mm².
+pub fn comodo() -> Comodo {
+    Comodo {
+        nome: "Cozinha".into(),
+        nivel: id(NIVEL),
+        ambiente: Some(id(COZINHA)),
+        contorno: vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(3200.5, 0.0),
+            PontoPlanta::novo(3200.5, 2000.0),
+            PontoPlanta::novo(1000.0, 2000.0),
+            PontoPlanta::novo(1000.0, 3500.0),
+            PontoPlanta::novo(0.0, 3500.0),
+        ],
+        pe_direito: None,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn piso() -> Piso {
+    Piso {
+        comodo: id(COMODO),
+        acabamento: "Porcelanato 90x90".into(),
+        material: None,
+        espessura: 12.5,
+        contorno: None,
+        fase: Fase::Construir,
+        etiquetas: vec![id(ETIQUETA)],
+    }
+}
+
+pub fn forro() -> Forro {
+    Forro {
+        comodo: id(COMODO),
+        acabamento: "Gesso liso".into(),
+        material: None,
+        altura: 2600.0,
+        espessura: 12.5,
+        contorno: None,
+        fase: Fase::Existente,
+        etiquetas: vec![],
     }
 }
 
@@ -126,6 +187,7 @@ pub fn parede() -> Parede {
         espessura: 150.0,
         altura: 2600.0,
         lado_referencia: LadoReferencia::Esquerdo,
+        fase: Fase::Existente,
         etiquetas: vec![id(ETIQUETA)],
     }
 }
@@ -142,6 +204,7 @@ pub fn janela() -> Abertura {
             dobradica: LadoPorta::Direita,
             abre_para_referencia: true,
         }),
+        fase: Fase::Existente,
         etiquetas: vec![],
     }
 }
@@ -324,6 +387,7 @@ pub fn movel() -> Movel {
         ajustes: ajustes(),
         encostado_em: Some(id(PAREDE)),
         etiquetas: vec![id(ETIQUETA)],
+        numero: 0,
     }
 }
 
@@ -588,9 +652,13 @@ pub fn exemplo() -> Projeto {
             id(PUXADOR),
             item("Puxador 128", "PX128", RegraFuracao::puxador()),
         )?;
+        tx.inserir_com_id(id(NIVEL), nivel())?;
         tx.inserir_com_id(id(COZINHA), ambiente())?;
         tx.inserir_com_id(id(PAREDE), parede())?;
         tx.inserir_com_id(id(JANELA), janela())?;
+        tx.inserir_com_id(id(COMODO), comodo())?;
+        tx.inserir_com_id(id(PISO), piso())?;
+        tx.inserir_com_id(id(FORRO), forro())?;
         tx.inserir_com_id(id(BALCAO), movel())?;
         tx.inserir_com_id(id(LATERAL), lateral())?;
         tx.inserir_com_id(id(PORTA), porta())?;

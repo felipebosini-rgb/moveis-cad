@@ -24,9 +24,13 @@ fn projeto_completo() {
     ida_e_volta(&exemplo_completo());
     let p = exemplo();
     for (nome, n) in [
+        ("niveis", p.niveis().len()),
         ("ambientes", p.ambientes().len()),
         ("paredes", p.paredes().len()),
         ("aberturas", p.aberturas().len()),
+        ("comodos", p.comodos().len()),
+        ("pisos", p.pisos().len()),
+        ("forros", p.forros().len()),
         ("moveis", p.moveis().len()),
         ("chapas", p.chapas().len()),
         ("ferragens", p.ferragens().len()),
@@ -48,7 +52,11 @@ fn projeto_completo() {
 fn tipos_do_projeto() {
     let p = exemplo();
     ida_e_volta(p.meta());
+    ida_e_volta(&nivel());
     ida_e_volta(&ambiente());
+    ida_e_volta(&comodo());
+    ida_e_volta(&piso());
+    ida_e_volta(&forro());
     ida_e_volta(&parede());
     ida_e_volta(&janela());
     ida_e_volta(&movel());
@@ -75,6 +83,51 @@ fn tipos_do_projeto() {
     for (_, r) in p.recursos().iter() {
         ida_e_volta(r);
     }
+}
+
+#[test]
+fn objetos_de_construcao_no_json() {
+    for fase in [Fase::Existente, Fase::Demolir, Fase::Construir] {
+        ida_e_volta(&fase);
+    }
+    assert_eq!(serde_json::to_value(Fase::Existente).unwrap(), "existente");
+    assert_eq!(serde_json::to_value(Fase::Demolir).unwrap(), "demolir");
+    assert_eq!(serde_json::to_value(Fase::Construir).unwrap(), "construir");
+
+    // Contorno próprio de piso e forro, e pé-direito próprio do cômodo.
+    let mut p = piso();
+    p.contorno = Some(comodo().contorno);
+    ida_e_volta(&p);
+    let mut c = comodo();
+    c.pe_direito = Some(2450.5);
+    c.ambiente = None;
+    ida_e_volta(&c);
+
+    // Nada de área nem perímetro gravados: saem do contorno.
+    let v = serde_json::to_value(comodo()).unwrap();
+    let mut campos: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    campos.sort_unstable();
+    assert_eq!(
+        campos,
+        [
+            "ambiente",
+            "contorno",
+            "etiquetas",
+            "nivel",
+            "nome",
+            "pe_direito"
+        ]
+    );
+    assert_eq!(v["contorno"][1], serde_json::json!({"x": 3200.5, "y": 0.0}));
+    assert_eq!(v["pe_direito"], serde_json::Value::Null);
+
+    let v = serde_json::to_value(parede()).unwrap();
+    assert_eq!(v["fase"], "existente");
+    let v = serde_json::to_value(ambiente()).unwrap();
+    assert_eq!(v["nivel"], "00000000-0000-0000-0000-000000000021");
+    let v = serde_json::to_value(piso()).unwrap();
+    assert_eq!(v["fase"], "construir");
+    assert_eq!(v["contorno"], serde_json::Value::Null);
 }
 
 #[test]
@@ -296,6 +349,7 @@ fn registro_e_alteracoes() {
             tx.alterar_meta(|m| m.cliente = Some("Ana".into()));
             tx.inserir_com_id(id(ETIQUETA), etiqueta())?;
             tx.inserir_com_id(id(500), etiqueta())?;
+            tx.inserir_com_id(id(NIVEL), nivel())?;
             tx.inserir_com_id(id(COZINHA), ambiente())?;
             Ok(())
         })
@@ -361,7 +415,7 @@ fn formato_do_json_legivel() {
 
     let v = serde_json::to_value(exemplo()).unwrap();
     assert!(v["chapas"]["00000000-0000-0000-0000-00000000002a"].is_object());
-    assert_eq!(v["meta"]["versao_formato"], 1);
+    assert_eq!(v["meta"]["versao_formato"], 2);
     assert_eq!(
         v["meta"]["codigos_externos"],
         serde_json::json!({"marcenaria_app": "PRJ-0001"})
@@ -413,6 +467,7 @@ proptest! {
         p in prop::array::uniform4(f64_finito()),
         c in prop::array::uniform3(f64_finito()),
         x in f64_finito(),
+        q in prop::array::uniform4(f64_finito()),
     ) {
         let tr = Transformacao { translacao: t, rotacao: r };
         let lida: Transformacao = serde_json::from_str(&serde_json::to_string(&tr).unwrap()).unwrap();
@@ -463,6 +518,42 @@ proptest! {
         amb.pe_direito = x;
         let lido: Ambiente = serde_json::from_str(&serde_json::to_string(&amb).unwrap()).unwrap();
         prop_assert_eq!(lido.pe_direito.to_bits(), x.to_bits());
+
+        // Os objetos de construção: nível, cômodo (contorno qualquer; ler não valida o
+        // polígono aqui, só a ida e volta do número), piso e forro.
+        let mut niv = nivel();
+        niv.elevacao = p[0];
+        niv.pe_direito = x;
+        let lido: Nivel = serde_json::from_str(&serde_json::to_string(&niv).unwrap()).unwrap();
+        prop_assert_eq!([lido.elevacao, lido.pe_direito].map(f64::to_bits), [p[0], x].map(f64::to_bits));
+
+        let pontos = vec![
+            PontoPlanta::novo(p[0], p[1]),
+            PontoPlanta::novo(p[2], p[3]),
+            PontoPlanta::novo(q[0], q[1]),
+        ];
+        let mut com = comodo();
+        com.contorno = pontos.clone();
+        com.pe_direito = Some(q[2]);
+        let lido: Comodo = serde_json::from_str(&serde_json::to_string(&com).unwrap()).unwrap();
+        prop_assert_eq!(
+            lido.contorno.iter().flat_map(|p| [p.x.to_bits(), p.y.to_bits()]).collect::<Vec<_>>(),
+            [p[0], p[1], p[2], p[3], q[0], q[1]].map(f64::to_bits).to_vec()
+        );
+        prop_assert_eq!(lido.pe_direito.map(f64::to_bits), Some(q[2].to_bits()));
+
+        let mut pis = piso();
+        pis.espessura = q[3];
+        pis.contorno = Some(pontos.clone());
+        let lido: Piso = serde_json::from_str(&serde_json::to_string(&pis).unwrap()).unwrap();
+        prop_assert_eq!(lido.espessura.to_bits(), q[3].to_bits());
+        prop_assert_eq!(lido.contorno, Some(pontos));
+
+        let mut for_ = forro();
+        for_.altura = x;
+        for_.espessura = c[1];
+        let lido: Forro = serde_json::from_str(&serde_json::to_string(&for_).unwrap()).unwrap();
+        prop_assert_eq!([lido.altura, lido.espessura].map(f64::to_bits), [x, c[1]].map(f64::to_bits));
 
         let dicas = DicasChapa {
             comprimento: c[0],

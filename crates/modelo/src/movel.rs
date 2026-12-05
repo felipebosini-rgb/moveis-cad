@@ -28,6 +28,20 @@ pub struct Movel {
     /// Parede em que o móvel encosta; precisa ser do mesmo ambiente.
     pub encostado_em: Option<Id<Parede>>,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Número fixo do móvel no projeto (1, 2, 3...), usado na numeração das peças na fábrica
+    /// (`C-03-12`: ambiente, móvel, peça). Vem do contador
+    /// [`Meta::proximo_numero_movel`](crate::Meta::proximo_numero_movel), que só cresce: o número
+    /// **nunca é reaproveitado**, nem quando o móvel é apagado, e é único no projeto inteiro.
+    /// Use [`Tx::inserir_movel`](crate::Tx::inserir_movel) para o móvel já nascer numerado.
+    /// `0` = ainda sem número (móvel de arquivo antigo ou inserido por
+    /// [`Tx::inserir`](crate::Tx::inserir)); [`Tx::numerar_moveis_sem_numero`](crate::Tx::numerar_moveis_sem_numero)
+    /// dá o número. Ausente no JSON vale `0`, e `0` não é gravado.
+    #[serde(default, skip_serializing_if = "numero_zero")]
+    pub numero: u32,
+}
+
+fn numero_zero(numero: &u32) -> bool {
+    *numero == 0
 }
 
 /// Uma ferragem física (uma dobradiça, um minifix, um puxador) aplicada a uma ou duas chapas.

@@ -278,6 +278,7 @@ impl Sessao {
                         nome: "Ambiente 1".into(),
                         pe_direito: 2700.0,
                         ordem: 0,
+                        nivel: None,
                         etiquetas: vec![],
                     }),
                 };
@@ -307,7 +308,7 @@ impl Sessao {
                 }
                 if !a_converter.is_empty() {
                     let materiais = materiais_provisorios(tx, &pedidos);
-                    let movel = tx.inserir(Movel {
+                    let movel = tx.inserir_movel(Movel {
                         ambiente,
                         nome: nome.clone(),
                         posicao,
@@ -315,6 +316,7 @@ impl Sessao {
                         ajustes: vec![],
                         encostado_em: None,
                         etiquetas: vec![],
+                        numero: 0,
                     });
                     resultado.movel = Some(movel);
                     for ((s, pose), material) in a_converter.iter().zip(materiais) {

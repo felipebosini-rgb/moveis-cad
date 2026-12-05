@@ -790,6 +790,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
+                    nivel: None,
                     etiquetas: vec![],
                 });
                 let malha = tx.inserir(ObjetoMalha {
@@ -845,6 +846,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     nome: "A".into(),
                     pe_direito: 2700.0,
                     ordem: 0,
+                    nivel: None,
                     etiquetas: vec![],
                 });
                 tx.inserir(ObjetoMalha {

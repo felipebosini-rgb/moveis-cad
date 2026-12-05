@@ -1,6 +1,6 @@
 [package]
 name = "leitor_dwg"
-description = "Leitor de DWG somente leitura (etapa 0): embrulha a biblioteca acadrust com limites, tempo máximo e proteção contra panic, e mede o que ela entrega."
+description = "Leitor de DWG somente leitura: embrulha a biblioteca acadrust com limites, tempo máximo e proteção contra panic (etapa 0) e converte o desenho para o documento do CAD 2D (etapa 1)."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 acadrust.workspace = true
+cad2d.workspace = true
+modelo.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true

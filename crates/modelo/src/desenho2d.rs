@@ -1393,8 +1393,9 @@ pub struct Documento2D {
     /// A camada atual (`$CLAYER`): onde o programa põe as entidades novas, e a única que não se
     /// congela nem se apaga. `None` = a camada `0`. Só aparece no JSON quando existe, então
     /// documento sem ela continua igual ao do formato v3 de antes (decisão "manter v3"). O leitor
-    /// e o gravador de DXF ainda não leem nem gravam o `$CLAYER` (o gravador escreve `0`); ver
-    /// o rastreio da etapa 3B.
+    /// e o gravador de DXF leem e gravam o `$CLAYER` (a atual que não é a `0`, existe e não está
+    /// congelada); com isso a `0` congelada pela edição (C5) sobrevive ao arquivo. Ver o
+    /// rastreio ("Correções da revisão do PR 34", M2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camada_atual: Option<String>,
 }

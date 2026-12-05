@@ -556,7 +556,8 @@ impl<'a> Gravador<'a> {
         self.g(9, "$LTSCALE");
         self.gr(40, d.escala_tipos_linha);
         self.g(9, "$CLAYER");
-        self.g(8, "0");
+        let atual = nome_da_camada_atual_gravada(d).to_owned();
+        self.gt(8, &atual);
         self.g(9, "$INSUNITS");
         self.gi(70, d.unidade);
         self.g(9, "$MEASUREMENT");
@@ -727,12 +728,13 @@ impl<'a> Gravador<'a> {
         let h_tab_layer = self.h_tab_layer.clone();
         self.inicio_tabela("LAYER", &h_tab_layer, d.camadas.len());
         let h_marcador = self.h_marcador.clone();
+        let atual_gravada = nome_da_camada_atual_gravada(d).to_owned();
         for c in &d.camadas {
             let h = self.novo_handle();
             self.h_camada.insert(c.nome.to_uppercase(), h.clone());
             self.inicio_registro("LAYER", &h, &h_tab_layer, "AcDbLayerTableRecord");
             self.gt(2, &c.nome);
-            self.gi(70, flags_da_camada(c));
+            self.gi(70, flags_da_camada(c, &atual_gravada));
             self.gi(62, if c.ligada { c.cor } else { -c.cor });
             self.gt(6, &c.tipo_linha);
             if !c.imprime {
@@ -2108,9 +2110,22 @@ impl<'a> Gravador<'a> {
     }
 }
 
-fn flags_da_camada(c: &Camada) -> i32 {
+/// A camada que o `$CLAYER` grava: a atual do documento, se ela está na tabela e não está
+/// congelada (a camada atual não se congela, C5); senão a `0`.
+fn nome_da_camada_atual_gravada(d: &Documento2D) -> &str {
+    let atual = d.nome_da_camada_atual();
+    d.camadas
+        .iter()
+        .find(|c| c.nome.eq_ignore_ascii_case(atual) && !c.congelada)
+        .map_or("0", |c| c.nome.as_str())
+}
+
+/// As bandeiras da camada: congelada (1) e travada (4). A camada **atual** nunca sai congelada (o
+/// AutoCAD não abre assim): é a `0` quando o documento não tem outra camada atual, e então a `0`
+/// só sai congelada se a atual é outra (M2 da revisão do PR 34).
+fn flags_da_camada(c: &Camada, atual: &str) -> i32 {
     let mut flags = 0;
-    if c.congelada && c.nome != "0" {
+    if c.congelada && !c.nome.eq_ignore_ascii_case(atual) {
         flags |= 1;
     }
     if c.travada {

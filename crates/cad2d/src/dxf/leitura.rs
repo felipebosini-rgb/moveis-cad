@@ -203,6 +203,8 @@ struct Leitor<'a> {
     ultimo_contorno: String,
     entidade_por_handle: HashMap<String, Id<Entidade2D>>,
     associacoes: Vec<AssociacaoLida>,
+    /// A camada atual do cabeçalho (`$CLAYER`), resolvida contra a tabela no fim da leitura.
+    clayer: Option<String>,
     /// O arquivo traz a marca de documento associativo sem nenhum `DIMASSOC` (XRECORD que o
     /// gravador escreve; ver `gravacao::MARCA_ASSOCIATIVA`).
     marca_associativa: bool,
@@ -250,6 +252,7 @@ pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, Erro
         ultimo_contorno: String::new(),
         entidade_por_handle: HashMap::new(),
         associacoes: Vec::new(),
+        clayer: None,
         marca_associativa: false,
         ultima_anotacao: String::new(),
         chamadas_pendentes: Vec::new(),
@@ -578,6 +581,7 @@ impl<'a> Leitor<'a> {
         self.resolver_janelas();
         self.resolver_associacoes();
         self.resolver_chamadas();
+        self.resolver_camada_atual();
         if self.utf8_invalido.get() {
             self.avisar(
                 "Texto com bytes que não são UTF-8 válido num arquivo UTF-8 (AC1021 ou mais novo): \
@@ -635,6 +639,8 @@ impl<'a> Leitor<'a> {
                 self.doc.unidade = self.inteiro(*i)?;
             } else if nome == "$LTSCALE" && codigo == 40 {
                 self.doc.escala_tipos_linha = self.numero(*i)?;
+            } else if nome == "$CLAYER" && codigo == 8 {
+                self.clayer = Some(self.texto(*i));
             }
             *i += 1;
         }
@@ -2102,6 +2108,20 @@ impl<'a> Leitor<'a> {
     /// Fim da leitura: liga as pontas das cotas às entidades. Só vale a ligação entre entidades
     /// da mesma lista (modelo ou a mesma folha). Entidade dentro de bloco, de outro espaço, de
     /// tipo não lido ou referência não tratada: a ponta fica solta e o documento avisa uma vez.
+    /// `$CLAYER` -> [`Documento2D::camada_atual`]: o nome da tabela, se a camada existe e não está
+    /// congelada; a `0` (e a que não existe) fica como `None`, o padrão.
+    fn resolver_camada_atual(&mut self) {
+        let Some(nome) = self.clayer.take() else {
+            return;
+        };
+        if let Some(c) = self.doc.camada(&nome)
+            && !c.nome.eq_ignore_ascii_case("0")
+            && !c.congelada
+        {
+            self.doc.camada_atual = Some(c.nome.clone());
+        }
+    }
+
     fn resolver_associacoes(&mut self) {
         if self.marca_associativa {
             self.doc.tem_associacao = true;

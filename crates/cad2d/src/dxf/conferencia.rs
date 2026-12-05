@@ -514,6 +514,21 @@ impl Conferencia<'_> {
                     continue;
                 }
             }
+            if let Forma2D::Chamada(c) = &lista_mut(d, l)[k].forma
+                && c.vertices.len() < 2
+            {
+                // O DXF exige pelo menos 2 vértices numa LEADER: o ezdxf apaga a entidade
+                // ("Deleted entity LEADER with invalid vertex count") e o AUDIT do AutoCAD a
+                // acusa. Gravar o que o arquivo não aceita seria gravar lixo.
+                self.avisos.avisar(format!(
+                    "Chamada {onde} com {} vértice(s) não gravada: o DXF exige pelo menos 2.",
+                    c.vertices.len()
+                ));
+                let lista = lista_mut(d, l);
+                soltar_ligacoes(lista, id);
+                lista.remove(k);
+                continue;
+            }
             if let Forma2D::Chamada(c) = &lista_mut(d, l)[k].forma {
                 let estilo = c.estilo.clone();
                 let anotacao = c.anotacao;

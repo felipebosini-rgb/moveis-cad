@@ -1609,6 +1609,12 @@ impl<'a> Leitor<'a> {
                 _ => {}
             }
         }
+        if c.vertices.len() < 2 {
+            self.avisar(format!(
+                "LEADER com {} vértice(s): o DXF exige pelo menos 2; lida, mas não será gravada.",
+                c.vertices.len()
+            ));
+        }
         Ok(Forma2D::Chamada(c))
     }
 

@@ -571,6 +571,63 @@ fn caso_a5_chamada_sem_anotacao_ou_com_anotacao_que_nao_existe() {
     assert_eq!(primeiro(reg, 340), None);
 }
 
+// Revisão do PR 32, achado I1: o DXF exige pelo menos 2 vértices numa LEADER (o ezdxf apaga a
+// entidade: "Deleted entity LEADER with invalid vertex count", e o AUDIT do AutoCAD a acusa).
+// Decisão: ler com aviso, gravar só as válidas e dizer quais ficaram de fora. O arquivo
+// `a5-leader-com-0-1-e-2-vertices.dxf` também passa pelo `gravar_referencias` e pela auditoria
+// do ezdxf no CI.
+#[test]
+fn caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada() {
+    let l = ler_dxf(&caso("a5-leader-com-0-1-e-2-vertices.dxf")).unwrap();
+    assert_eq!(
+        contar(&l.documento.modelo, "LEADER"),
+        3,
+        "as três são lidas"
+    );
+    let avisos = avisos_juntos(&l.avisos);
+    assert!(avisos.contains("LEADER com 0 vértice(s)"), "{avisos}");
+    assert!(avisos.contains("LEADER com 1 vértice(s)"), "{avisos}");
+    assert!(!avisos.contains("LEADER com 2 vértice"), "{avisos}");
+
+    let g = gravar_dxf(&l.documento).unwrap();
+    let gravados = avisos_juntos(&g.avisos);
+    assert!(
+        gravados.contains("com 0 vértice(s) não gravada"),
+        "{gravados}"
+    );
+    assert!(
+        gravados.contains("com 1 vértice(s) não gravada"),
+        "{gravados}"
+    );
+    // Só a válida sai, e ela volta inteira, sem aviso, com bytes estáveis.
+    let pares = pares_de(&g.bytes);
+    assert_eq!(
+        pares.iter().filter(|p| p.0 == 0 && p.1 == "LEADER").count(),
+        1
+    );
+    let volta = ler_dxf(&g.bytes).unwrap();
+    assert!(volta.avisos.is_empty(), "{:?}", volta.avisos);
+    let c = chamada_do(&volta.documento.modelo);
+    assert_eq!(c.vertices.len(), 2);
+    let g2 = gravar_dxf(&volta.documento).unwrap();
+    assert!(g2.avisos.is_empty(), "{:?}", g2.avisos);
+    assert_eq!(g.bytes, g2.bytes);
+
+    // O mesmo pela API (documento montado à mão, sem passar pela leitura).
+    let mut d = Documento2D::novo();
+    for n in [0usize, 1, 2, 3] {
+        let c = cad2d::documento::Chamada {
+            vertices: (0..n).map(|k| v3(10.0 * k as f64, 0.0)).collect(),
+            ..Default::default()
+        };
+        d.modelo.push(Entidade2D::nova(Forma2D::Chamada(c)));
+    }
+    let g = gravar_dxf(&d).unwrap();
+    assert_eq!(g.avisos.len(), 2, "{:?}", g.avisos);
+    let volta = ler_dxf(&g.bytes).unwrap();
+    assert_eq!(contar(&volta.documento.modelo, "LEADER"), 2);
+}
+
 #[test]
 fn caso_a5_chamada_vai_e_volta_pelo_json() {
     let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();
@@ -819,7 +876,9 @@ fn caso_a8_descricao_do_bloco_volta_igual() {
 ///
 /// Não lidas na etapa 1 (entram nos avisos da leitura): entidades que não existem no R2000 ou
 /// que dependem de outros objetos (MLEADER, IMAGE, sólidos ACIS, superfícies, camadas de fundo,
-/// tabela, proxy ...), a POLYLINE 3D e a malha.
+/// tabela, proxy ...), a POLYLINE 3D e a malha. A LEADER do exemplo tem um vértice só: é lida e
+/// não é gravada (o DXF exige 2, achado I1 da revisão do PR 32); a LEADER válida está nos testes
+/// do caso A5.
 const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "3DSOLID: não lida",
     "ACAD_PROXY_ENTITY: não lida",
@@ -832,6 +891,7 @@ const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "HELIX: não lida",
     "IMAGE: não lida",
     "LARGE_RADIAL_DIMENSION: não lida",
+    "LEADER: contagem mudou na ida e volta",
     "LIGHT: não lida",
     "LOFTEDSURFACE: não lida",
     "MESH: não lida",

@@ -15,14 +15,14 @@
 //!
 //! # Organização
 //!
-//! - [`tabelas`]: cabeçalho, camadas, tipos de linha e estilos de texto;
-//! - [`estilos_cota`]: estilos de cota (variáveis pelo código de grupo do DXF);
-//! - [`entidades`]: propriedades comuns e as entidades simples;
-//! - [`texto`]: TEXT, MTEXT, ATTDEF, INSERT e ATTRIB;
-//! - [`hachura`]: HATCH;
-//! - [`cotas`]: DIMENSION e os ajustes da cota;
-//! - [`guardadas`]: ELLIPSE, SPLINE, 3DFACE, RAY, XLINE e TRACE, guardadas como grupos de DXF;
-//! - [`blocos`]: blocos, espaço do modelo, folhas (layouts) e janelas.
+//! - `tabelas`: cabeçalho, camadas, tipos de linha e estilos de texto;
+//! - `estilos_cota`: estilos de cota (variáveis pelo código de grupo do DXF);
+//! - `entidades`: propriedades comuns e as entidades simples;
+//! - `texto`: TEXT, MTEXT, ATTDEF, INSERT e ATTRIB;
+//! - `hachura`: HATCH;
+//! - `cotas`: DIMENSION e os ajustes da cota;
+//! - `guardadas`: ELLIPSE, SPLINE, 3DFACE, RAY, XLINE e TRACE, guardadas como grupos de DXF;
+//! - `blocos`: blocos, espaço do modelo, folhas (layouts) e janelas.
 
 mod blocos;
 mod cotas;

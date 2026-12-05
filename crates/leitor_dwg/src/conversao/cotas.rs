@@ -1,12 +1,236 @@
-//! DIMENSION. PENDENTE.
+//! DIMENSION: as sete cotas que o documento representa e os ajustes da cota (XDATA
+//! ACAD/DSTYLE).
+//!
+//! A conversão dá o que o leitor de DXF do `cad2d` daria para o que o gravador de DXF da
+//! `acadrust` escreve: cada campo vai para o mesmo grupo (ver `write_dimension_base` e
+//! `write_dimension_*` da biblioteca). Em particular:
+//!
+//! - raio: o grupo 10 é o `angle_vertex` (o centro) e o 15 é o `definition_point`; diâmetro:
+//!   o 10 é o `definition_point` e o 15 é o `angle_vertex`;
+//! - o texto (grupo 1) é o `text_override()`; vazio = a medida;
+//! - ângulos em radianos viram graus (`text_rotation`, grupo 53, e `rotation` da linear, 50);
+//!   `horizontal_direction` (51) e `ext_line_rotation` (52) o documento não guarda;
+//! - o 42 já vem multiplicado pelo DIMLFAC: nas cotas linear e alinhada o documento guarda a
+//!   medida sem o fator;
+//! - ARC_DIMENSION e LARGE_RADIAL_DIMENSION o documento não representa: são contadas.
+//!
+//! A associatividade (DIMASSOC) ainda não é convertida: a cota sai sem ligações.
 
-use acadrust::entities::Dimension;
-use modelo::{Cota, Forma2D};
+use acadrust::entities::{Dimension, DimensionBase};
+use acadrust::types::{DxfVersion, Handle};
+use acadrust::xdata::{ExtendedData, XDataValue};
+use cad2d::documento::{codigo_de_estilo_cota, codigo_de_seta, fator_de_escala_linear};
+use modelo::{Cota, Forma2D, TipoCota};
 
-use super::Ctx;
+use super::{Ctx, graus, v3};
 
 impl Ctx<'_> {
-    pub(super) fn cota(&mut self, _d: &Dimension) -> Forma2D {
-        Forma2D::Cota(Cota::default())
+    /// Converte a cota. `None`: tipo que o documento não representa (contado).
+    pub(super) fn cota(&mut self, d: &Dimension) -> Option<Forma2D> {
+        let mut c = Cota::default();
+        // Bits do grupo 70 do DXF (sem o 0x20 e o 0x80, que `preencher_base` trata).
+        let bits_tipo;
+        match d {
+            Dimension::Linear(x) => {
+                bits_tipo = TipoCota::Linear.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto13 = v3(&x.first_point);
+                c.ponto14 = v3(&x.second_point);
+                c.rotacao = graus(x.rotation);
+            }
+            Dimension::Aligned(x) => {
+                bits_tipo = TipoCota::Alinhada.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto13 = v3(&x.first_point);
+                c.ponto14 = v3(&x.second_point);
+            }
+            Dimension::Radius(x) => {
+                bits_tipo = TipoCota::Raio.bits();
+                // No raio o grupo 10 é o centro e o 15 é o ponto no círculo.
+                c.ponto_definicao = v3(&x.angle_vertex);
+                c.ponto15 = v3(&x.definition_point);
+                c.comprimento_guia = x.leader_length;
+            }
+            Dimension::Diameter(x) => {
+                bits_tipo = TipoCota::Diametro.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto15 = v3(&x.angle_vertex);
+                c.comprimento_guia = x.leader_length;
+            }
+            Dimension::Angular2Ln(x) => {
+                bits_tipo = TipoCota::Angular2Linhas.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto13 = v3(&x.first_point);
+                c.ponto14 = v3(&x.second_point);
+                c.ponto15 = v3(&x.angle_vertex);
+                c.ponto16 = v3(&x.dimension_arc);
+            }
+            Dimension::Angular3Pt(x) => {
+                bits_tipo = TipoCota::Angular3Pontos.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto13 = v3(&x.first_point);
+                c.ponto14 = v3(&x.second_point);
+                c.ponto15 = v3(&x.angle_vertex);
+            }
+            Dimension::Ordinate(x) => {
+                bits_tipo = TipoCota::Ordenada.bits();
+                c.ponto_definicao = v3(&x.definition_point);
+                c.ponto13 = v3(&x.feature_location);
+                c.ponto14 = v3(&x.leader_endpoint);
+                c.ordenada_em_x = x.is_ordinate_type_x;
+            }
+            Dimension::Arc(_) => {
+                self.ignorar("ARC_DIMENSION");
+                return None;
+            }
+            Dimension::LargeRadial(_) => {
+                self.ignorar("LARGE_RADIAL_DIMENSION");
+                return None;
+            }
+        }
+        c.tipo = TipoCota::de_bits(bits_tipo);
+        self.preencher_base(&mut c, d.base());
+        if self.doc.version < DxfVersion::AC1015 {
+            // O DWG de R13 e R14 não guarda a medida (grupo 42): calcula pela geometria, como o
+            // gravador de DXF faria com o mesmo desenho.
+            c.medida = d.stored_measurement();
+        } else if let Dimension::Ordinate(x) = d {
+            // O gravador de DXF grava a medida calculada na ordenada, não a guardada.
+            c.medida = x.measurement();
+        }
+        self.ajustes_da_cota(&mut c, &d.base().common.extended_data);
+        self.medida_sem_fator(&mut c);
+        Some(Forma2D::Cota(c))
     }
+
+    /// Campos que todas as cotas têm (a base da DIMENSION).
+    fn preencher_base(&mut self, c: &mut Cota, base: &DimensionBase) {
+        c.nome_bloco = base.block_name.clone();
+        c.estilo = if base.style_name.is_empty() {
+            "Standard".to_owned()
+        } else {
+            base.style_name.clone()
+        };
+        c.texto = base.text_override().unwrap_or_default().to_owned();
+        c.ponto_texto = v3(&base.text_middle_point);
+        c.medida = base.actual_measurement;
+        c.rotacao_texto = graus(base.text_rotation);
+        c.anexo = base.attachment_point as i32;
+        c.texto_movido = base.text_user_positioned;
+    }
+
+    /// O 42 do arquivo já vem multiplicado pelo DIMLFAC; o programa guarda a medida sem o
+    /// fator, só nas cotas linear e alinhada (as que ele recalcula). O ajuste da cota vale mais
+    /// que o estilo (já convertido antes das entidades).
+    fn medida_sem_fator(&mut self, c: &mut Cota) {
+        if !matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada) {
+            return;
+        }
+        if self.doc.version < DxfVersion::AC1015 {
+            // R13 e R14: a medida foi calculada pela geometria (o arquivo não a guarda), e a
+            // geometria já é a medida sem o fator.
+            return;
+        }
+        let sem_fator = c.medida / fator_de_escala_linear(&self.saida, c);
+        if sem_fator.is_finite() {
+            c.medida = sem_fator;
+        } else {
+            // Fator minúsculo: a divisão estoura. A medida fica como veio.
+            self.avisar(
+                "Fator de escala linear (DIMLFAC) minúsculo demais: a medida da cota ficou como \
+                 veio no arquivo, sem a divisão pelo fator.",
+            );
+        }
+    }
+
+    /// Ajustes da cota no XDATA: registro ACAD, texto DSTYLE, `{`, pares (código do DIMSTYLE
+    /// como inteiro curto, valor), `}`. Os blocos de seta (341 a 344) e o estilo de texto (340)
+    /// vêm por handle e são guardados pelo nome. Fica de fora o que o documento não guarda.
+    fn ajustes_da_cota(&mut self, c: &mut Cota, dados: &ExtendedData) {
+        let Some(valores) = dados.records().iter().find_map(|r| {
+            let abre = r.application_name.trim().eq_ignore_ascii_case("ACAD")
+                && matches!(r.values.first(), Some(XDataValue::String(s))
+                    if s.trim().eq_ignore_ascii_case("DSTYLE"))
+                && matches!(r.values.get(1), Some(XDataValue::ControlString(s))
+                    if s.trim() == "{");
+            if abre { r.values.get(2..) } else { None }
+        }) else {
+            return;
+        };
+        let mut descartou = false;
+        let mut k = 0;
+        while let (Some(XDataValue::Integer16(codigo)), Some(valor)) =
+            (valores.get(k), valores.get(k + 1))
+        {
+            let codigo = i32::from(*codigo);
+            k += 2;
+            match valor {
+                XDataValue::Handle(h) if codigo == 340 => {
+                    match self.estilo_de_texto_do_ajuste(*h) {
+                        Some(nome) => c.ajustar(codigo, nome),
+                        None => descartou = true,
+                    }
+                }
+                XDataValue::Handle(h) if codigo_de_seta(codigo) => match self.bloco_do_ajuste(*h) {
+                    Some(nome) => c.ajustar(codigo, nome),
+                    None => descartou = true,
+                },
+                _ if !codigo_de_estilo_cota(codigo) => descartou = true,
+                XDataValue::String(s) => c.ajustar(codigo, s.clone()),
+                XDataValue::Real(r) => c.ajustar(codigo, real_como_no_dxf(*r)),
+                XDataValue::Integer16(i) => c.ajustar(codigo, i.to_string()),
+                _ => descartou = true,
+            }
+        }
+        if descartou {
+            self.avisar(
+                "Ajuste de cota não lido (estilo de texto ou variável sem suporte). O desenho da \
+                 cota fica igual, mas, se a cota for recalculada, volta ao valor do estilo.",
+            );
+        }
+    }
+
+    /// Nome do bloco pelo handle do BLOCK_RECORD. Handle nulo = nenhum bloco (seta cheia):
+    /// `Some("")`. `None`: nenhum bloco com esse handle.
+    fn bloco_do_ajuste(&self, handle: Handle) -> Option<String> {
+        if handle.is_null() {
+            return Some(String::new());
+        }
+        self.doc
+            .block_records
+            .iter()
+            .find(|b| b.handle == handle && !b.name.is_empty())
+            .map(|b| b.name.clone())
+    }
+
+    /// Nome do estilo de texto pelo handle. Handle nulo = `Standard`. `None`: nenhum estilo com
+    /// esse handle.
+    fn estilo_de_texto_do_ajuste(&self, handle: Handle) -> Option<String> {
+        if handle.is_null() {
+            return Some("Standard".to_owned());
+        }
+        self.doc
+            .text_styles
+            .iter()
+            .find(|s| s.handle == handle && !s.name.is_empty())
+            .map(|s| s.name.clone())
+    }
+}
+
+/// O número como o gravador de DXF da `acadrust` o escreve (o leitor de DXF guarda esse texto):
+/// o menor texto que volta ao mesmo valor, com `.0` se for inteiro; notação científica nos
+/// extremos; não finito vira `0.0`.
+fn real_como_no_dxf(v: f64) -> String {
+    if !v.is_finite() {
+        return "0.0".to_owned();
+    }
+    let a = v.abs();
+    if a != 0.0 && !(1e-15..1e15).contains(&a) {
+        return format!("{v:.16e}");
+    }
+    let mut texto = format!("{v}");
+    if !texto.contains('.') {
+        texto.push_str(".0");
+    }
+    texto
 }

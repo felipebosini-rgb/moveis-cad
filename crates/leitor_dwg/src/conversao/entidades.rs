@@ -144,7 +144,7 @@ impl Ctx<'_> {
             EntityType::MText(m) => (self.texto_multilinha(m), m.normal),
             EntityType::Insert(i) => (self.insercao(i), i.normal),
             EntityType::Hatch(h) => (self.hachura(h)?, h.normal),
-            EntityType::Dimension(d) => (self.cota(d), d.base().normal),
+            EntityType::Dimension(d) => (self.cota(d)?, d.base().normal),
             EntityType::Viewport(v) => (self.janela(v), NORMAL_Z),
             EntityType::Ellipse(el) => (self.elipse(el), el.normal),
             EntityType::Spline(s) => (self.spline(s), s.normal),

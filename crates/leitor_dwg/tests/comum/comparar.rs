@@ -140,10 +140,10 @@ pub fn sem_grupos_de_impressao(doc: &mut Value) {
     fn limpar(lista: &mut Value) {
         if let Value::Array(itens) = lista {
             for e in itens {
-                if e.get("forma").and_then(Value::as_str) == Some("janela") {
-                    if let Value::Object(m) = e {
-                        m.remove("grupos");
-                    }
+                if e.get("forma").and_then(Value::as_str) == Some("janela")
+                    && let Value::Object(m) = e
+                {
+                    m.remove("grupos");
                 }
             }
         }

@@ -77,6 +77,9 @@ pub enum ErroDeCoordenada {
     TresCoordenadas,
     /// Várias vírgulas sem `;`: não dá para saber se são separadores ou decimais (`1,5,2,5`).
     Ambigua,
+    /// Espaço no meio de um número ou entre dois números sem separador (`100 50`): o programa
+    /// não adivinha se é `10050`, `100,50` ou um erro de digitação.
+    EspacoNoNumero,
     /// `#` e `@` juntos, ou no meio do texto, ou repetidos.
     PrefixoInvalido,
     /// Polar mal formada (`@50<`, `@<30`, `@50<30<10`, `@5,0<30` com separador).
@@ -118,6 +121,9 @@ impl fmt::Display for ErroDeCoordenada {
             ErroDeCoordenada::Ambigua => f.write_str(
                 "Coordenada ambígua: com várias vírgulas, separe X de Y por ponto e vírgula \
                  (por exemplo 1,5;2,5).",
+            ),
+            ErroDeCoordenada::EspacoNoNumero => f.write_str(
+                "Espaço no meio do número: separe X de Y com vírgula (100,50) ou apague o espaço.",
             ),
             ErroDeCoordenada::PrefixoInvalido => {
                 f.write_str("Use só um prefixo no começo: # (absoluta) ou @ (relativa).")
@@ -254,7 +260,8 @@ pub fn interpretar(texto: &str) -> Result<EntradaDeCoordenada, ErroDeCoordenada>
         return Err(ErroDeCoordenada::Vazia);
     }
     // Só dígitos, sinais, os separadores e os prefixos; espaços só como enfeite ao redor dos
-    // separadores (tiram-se todos).
+    // separadores e prefixos (`10 , 5`, `@ 20 < 30`). Espaço no meio de um número, ou entre dois
+    // números sem separador (`100 50`), é erro: não vira `10050` (revisão do PR 38, M11).
     if let Some(c) = t.chars().find(|c| {
         !(c.is_ascii_digit()
             || matches!(c, '+' | '-' | '.' | ',' | ';' | '<' | '@' | '#')
@@ -262,7 +269,7 @@ pub fn interpretar(texto: &str) -> Result<EntradaDeCoordenada, ErroDeCoordenada>
     }) {
         return Err(ErroDeCoordenada::CaractereInvalido { caractere: c });
     }
-    let t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+    let t = sem_espacos_de_enfeite(t)?;
 
     let (relativa, corpo) = tirar_prefixo(&t)?;
     if corpo.is_empty() {
@@ -320,6 +327,30 @@ pub fn interpretar(texto: &str) -> Result<EntradaDeCoordenada, ErroDeCoordenada>
         Prefixo::Arroba => EntradaDeCoordenada::Relativa { dx: x, dy: y },
         Prefixo::Nenhum | Prefixo::Absoluto => EntradaDeCoordenada::Absoluta { x, y },
     })
+}
+
+/// Tira os espaços que só enfeitam (nas bordas, e junto de `,` `;` `<` `@` `#`). Um espaço que
+/// fica entre dois pedaços de número (dígito, sinal ou ponto dos dois lados) é
+/// [`ErroDeCoordenada::EspacoNoNumero`]. `t` já vem sem espaços nas bordas.
+fn sem_espacos_de_enfeite(t: &str) -> Result<String, ErroDeCoordenada> {
+    let separador = |c: char| matches!(c, ',' | ';' | '<' | '@' | '#');
+    let cs: Vec<char> = t.chars().collect();
+    let mut saida = String::with_capacity(t.len());
+    for (k, &c) in cs.iter().enumerate() {
+        if !c.is_whitespace() {
+            saida.push(c);
+            continue;
+        }
+        let antes = cs[..k].iter().rev().find(|x| !x.is_whitespace());
+        let depois = cs[k + 1..].iter().find(|x| !x.is_whitespace());
+        match (antes, depois) {
+            (Some(a), Some(d)) if !separador(*a) && !separador(*d) => {
+                return Err(ErroDeCoordenada::EspacoNoNumero);
+            }
+            _ => {}
+        }
+    }
+    Ok(saida)
 }
 
 /// Os dois números de uma coordenada. `decimal_virgula`: a vírgula é decimal (houve `;`).
@@ -492,6 +523,47 @@ mod testes {
             erro("@1.5,5<30"),
             ErroDeCoordenada::NumeroInvalido { .. }
         ));
+    }
+
+    /// Revisão do PR 38, M11: espaço entre dígitos não junta os números (`100 50` não é 10050).
+    #[test]
+    fn espaco_entre_digitos_e_erro_e_nao_outro_numero() {
+        for t in [
+            "100 50", "12 34", "1 000", "@10 0", "5 0<30", "50<3 0", "1.5 2", "10 ;5 0", "- 5",
+        ] {
+            assert_eq!(erro(t), ErroDeCoordenada::EspacoNoNumero, "{t:?}");
+        }
+        // O que continua valendo: espaço de enfeite nas bordas e junto dos separadores e prefixos.
+        assert_eq!(
+            ok("100 , 50"),
+            EntradaDeCoordenada::Absoluta { x: 100.0, y: 50.0 }
+        );
+        assert_eq!(
+            ok("100 ;50"),
+            EntradaDeCoordenada::Absoluta { x: 100.0, y: 50.0 }
+        );
+        assert_eq!(
+            ok("  100,50  "),
+            EntradaDeCoordenada::Absoluta { x: 100.0, y: 50.0 }
+        );
+        assert_eq!(
+            ok("# 100,50"),
+            EntradaDeCoordenada::Absoluta { x: 100.0, y: 50.0 }
+        );
+        assert_eq!(
+            ok("@ 50 < 30"),
+            EntradaDeCoordenada::PolarRelativa {
+                distancia: 50.0,
+                angulo: 30.0
+            }
+        );
+        assert_eq!(ok("\t12\u{a0}"), EntradaDeCoordenada::Distancia(12.0));
+        // A mensagem diz o que fazer.
+        assert!(
+            ErroDeCoordenada::EspacoNoNumero
+                .to_string()
+                .contains("100,50")
+        );
     }
 
     #[test]

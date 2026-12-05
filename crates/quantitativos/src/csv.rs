@@ -14,6 +14,7 @@
 //!   Vale para texto (inclusive o cabeçalho), nunca para número: `-1,50` continua número.
 //! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil.
 
+use crate::calculo::CASAS_MAXIMAS_DE_SAIDA;
 use crate::perfil::{Codificacao, ConfigArquivo, SeparadorDecimal};
 use crate::tabela::{Celula, Tabela};
 
@@ -24,8 +25,10 @@ const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// Escreve um número guardado em unidades de 10^-`casas` com `casas` casas decimais exatas,
 /// a partir do inteiro: `formatar_unidades(-1205, 3, ',')` é `"-1,205"`; com `casas = 0` não
-/// há separador. Zero nunca leva sinal.
+/// há separador. Zero nunca leva sinal. `casas` acima de [`CASAS_MAXIMAS_DE_SAIDA`] (15) é
+/// limitado a ele, sem pânico (o perfil validado nunca passa de 4).
 pub fn formatar_unidades(unidades: i64, casas: u8, separador: char) -> String {
+    let casas = casas.min(CASAS_MAXIMAS_DE_SAIDA);
     let sinal = if unidades < 0 { "-" } else { "" };
     let absoluto = unidades.unsigned_abs();
     if casas == 0 {
@@ -302,5 +305,30 @@ mod testes {
         // E a exportação recusa, sem saída parcial.
         let r = exportar(&Projeto::novo("x"), &perfil);
         assert!(matches!(r, Err(ErroExportacao::PerfilInvalido(_))), "{r:?}");
+    }
+
+    #[test]
+    fn casas_fora_do_limite_nao_entram_em_panico() {
+        // Antes: `10u64.pow(20)` estourava em `formatar_unidades(1, 20, ',')`.
+        for casas in [0u8, 4, 15, 16, 19, 20, 64, 255] {
+            for unidades in [0i64, 1, -1, 1205, i64::MAX, i64::MIN] {
+                let t = formatar_unidades(unidades, casas, ',');
+                assert!(!t.is_empty());
+            }
+            let _ = crate::arredondar_unidades(1.5, casas);
+            let _ = crate::arredondar_unidades(f64::MAX, casas);
+        }
+        assert_eq!(formatar_unidades(1, 20, ','), "0,000000000000001");
+        assert_eq!(formatar_unidades(-1205, 3, ','), "-1,205");
+        // Pelo caminho público completo, com um perfil que não foi validado.
+        let mut perfil = perfil_exato();
+        perfil.numeros.casas_area = 200;
+        perfil.numeros.casas_comprimento = 255;
+        perfil.numeros.casas_volume = 20;
+        let q = calcular(&Projeto::novo("x"), &perfil);
+        let tabelas = crate::tabelas(&q, &perfil);
+        for t in &tabelas {
+            let _ = escrever_csv(t, &perfil.arquivo, perfil.numeros.separador_decimal);
+        }
     }
 }

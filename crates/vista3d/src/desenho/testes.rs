@@ -4,7 +4,13 @@ use crate::cena::{Aparencia, MalhaMundo, ReferenciaObjeto};
 use modelo::{Id, Transformacao};
 
 fn caixa_em(x: f64, y: f64, z: f64) -> MalhaMundo {
-    MalhaMundo::caixa_orientada(&Transformacao::translacao(x, y, z), 100.0, 100.0, 100.0, [9; 4])
+    MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(x, y, z),
+        100.0,
+        100.0,
+        100.0,
+        [9; 4],
+    )
 }
 
 fn camera() -> CameraVista {
@@ -55,8 +61,14 @@ fn o_recorte_deixa_o_que_esta_na_frente_e_tira_o_de_lado_de_tras_e_de_longe() {
     assert!(v.pode_ver(&caixa([-5000.0; 3], [5000.0; 3])));
     // Uma caixa que só roça a borda direita fica.
     let borda = 3000.0 * (50.0f64.to_radians() / 2.0).tan() * 16.0 / 9.0;
-    assert!(v.pode_ver(&caixa([borda - 10.0, 0.0, 400.0], [borda + 500.0, 100.0, 500.0])));
-    assert!(!v.pode_ver(&caixa([borda + 2.0 * borda, 0.0, 400.0], [borda * 4.0, 100.0, 500.0])));
+    assert!(v.pode_ver(&caixa(
+        [borda - 10.0, 0.0, 400.0],
+        [borda + 500.0, 100.0, 500.0]
+    )));
+    assert!(!v.pode_ver(&caixa(
+        [borda + 2.0 * borda, 0.0, 400.0],
+        [borda * 4.0, 100.0, 500.0]
+    )));
     // Caixa vazia ou com NaN: fica (não se sabe).
     assert!(v.pode_ver(&Caixa3::VAZIA));
     assert!(v.pode_ver(&caixa([f64::NAN; 3], [f64::NAN; 3])));
@@ -189,7 +201,10 @@ fn os_niveis_vao_para_o_segundo_buffer_e_a_escolha_troca_o_intervalo() {
     let niveis = NiveisDaCena::gerar(&cena, &CacheDeNiveis::default(), &config);
     let l = LayoutDeMalhas::novo(&cena, Some(&niveis));
     assert!(l.tem_niveis());
-    assert_eq!(l.objetos[0].niveis.len(), niveis.por_objeto[0].as_ref().unwrap().niveis.len());
+    assert_eq!(
+        l.objetos[0].niveis.len(),
+        niveis.por_objeto[0].as_ref().unwrap().niveis.len()
+    );
     assert!(l.objetos[1].niveis.is_empty());
     // Os intervalos dos níveis são contíguos e cobrem o buffer de níveis.
     let mut fim = 0;

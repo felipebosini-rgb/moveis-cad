@@ -290,7 +290,8 @@ impl RenderRealista {
                     Some(l) => {
                         let plano = if c.opcoes.qualidade.recorte_pela_visao {
                             let vp = c.na_janela(
-                                &c.camera.matriz_visao_projecao_relativa(c.origem, c.aspecto()),
+                                &c.camera
+                                    .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
                             );
                             let v = crate::desenho::Volume::novo(
                                 &vp,

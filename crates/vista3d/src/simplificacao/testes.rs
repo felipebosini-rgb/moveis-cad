@@ -31,7 +31,8 @@ pub(crate) fn esfera(raio: f64, aneis: u32, setores: u32, centro: V3) -> MalhaMu
         }
     }
     for j in 0..setores {
-        m.triangulos.push([sul, v(aneis - 1, j + 1), v(aneis - 1, j)]);
+        m.triangulos
+            .push([sul, v(aneis - 1, j + 1), v(aneis - 1, j)]);
     }
     m.cores = vec![[200, 100, 50, 255]; m.triangulos.len()];
     m
@@ -42,7 +43,10 @@ pub(crate) fn grade(n: u32, lado: f64, amplitude: f64) -> MalhaMundo {
     let mut m = MalhaMundo::default();
     for i in 0..=n {
         for j in 0..=n {
-            let (x, y) = (lado * f64::from(i) / f64::from(n), lado * f64::from(j) / f64::from(n));
+            let (x, y) = (
+                lado * f64::from(i) / f64::from(n),
+                lado * f64::from(j) / f64::from(n),
+            );
             let z = amplitude * (x * 0.02).sin() * (y * 0.015).cos();
             m.posicoes.push([x, y, z]);
         }
@@ -75,8 +79,10 @@ pub(crate) fn toro(maior: f64, menor: f64, u: u32, v: u32) -> MalhaMundo {
     let id = |i: u32, j: u32| (i % u) * v + (j % v);
     for i in 0..u {
         for j in 0..v {
-            m.triangulos.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
-            m.triangulos.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            m.triangulos
+                .push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            m.triangulos
+                .push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
         }
     }
     m.cores = vec![[1, 2, 3, 255]; m.triangulos.len()];
@@ -298,7 +304,11 @@ fn a_costura_de_material_fica_no_lugar_e_cada_lado_guarda_o_seu_material() {
     m.aparencias = (0..m.triangulos.len())
         .map(|i| {
             let [a, b, c] = m.vertices_do_triangulo(i);
-            if (a[0] + b[0] + c[0]) / 3.0 < 500.0 { 1 } else { 2 }
+            if (a[0] + b[0] + c[0]) / 3.0 < 500.0 {
+                1
+            } else {
+                2
+            }
         })
         .collect();
     let r = simplificar(&m, 300, f64::INFINITY);
@@ -309,14 +319,17 @@ fn a_costura_de_material_fica_no_lugar_e_cada_lado_guarda_o_seu_material() {
         let [a, b, c] = r.malha.vertices_do_triangulo(i);
         let ap = r.malha.aparencia_do_triangulo(i);
         de_cada[ap as usize] += 1;
-        let (min, max) = (
-            a[0].min(b[0]).min(c[0]),
-            a[0].max(b[0]).max(c[0]),
-        );
+        let (min, max) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
         if ap == 1 {
-            assert!(max <= 500.0 + 1e-6, "triângulo do lado 1 passou da costura: {max}");
+            assert!(
+                max <= 500.0 + 1e-6,
+                "triângulo do lado 1 passou da costura: {max}"
+            );
         } else {
-            assert!(min >= 500.0 - 1e-6, "triângulo do lado 2 passou da costura: {min}");
+            assert!(
+                min >= 500.0 - 1e-6,
+                "triângulo do lado 2 passou da costura: {min}"
+            );
         }
     }
     assert!(de_cada[1] > 0 && de_cada[2] > 0);
@@ -355,14 +368,22 @@ fn a_costura_de_cor_e_de_uv_tambem_e_preservada() {
     u.uvs = (0..u.triangulos.len())
         .map(|i| {
             let [a, b, c] = u.vertices_do_triangulo(i);
-            let desloc = if (a[1] + b[1] + c[1]) / 3.0 >= 300.0 { 1000.0 } else { 0.0 };
+            let desloc = if (a[1] + b[1] + c[1]) / 3.0 >= 300.0 {
+                1000.0
+            } else {
+                0.0
+            };
             [[a[0] as f32, a[1] as f32 + desloc]; 3].map(|x| x)
         })
         .collect();
     // O canto k do triângulo leva o UV do próprio vértice (contínuo dentro de cada metade).
     for i in 0..u.triangulos.len() {
         let v = u.vertices_do_triangulo(i);
-        let desloc = if (v[0][1] + v[1][1] + v[2][1]) / 3.0 >= 300.0 { 1000.0 } else { 0.0 };
+        let desloc = if (v[0][1] + v[1][1] + v[2][1]) / 3.0 >= 300.0 {
+            1000.0
+        } else {
+            0.0
+        };
         u.uvs[i] = [0, 1, 2].map(|k| [v[k][0] as f32, v[k][1] as f32 + desloc]);
     }
     let r = simplificar(&u, 120, f64::INFINITY);
@@ -372,9 +393,15 @@ fn a_costura_de_cor_e_de_uv_tambem_e_preservada() {
         let (min, max) = (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1]));
         let de_cima = r.malha.uvs[i][0][1] >= 1000.0 - 1.0;
         if de_cima {
-            assert!(min >= 300.0 - 1e-6, "triângulo de UV alto abaixo da costura");
+            assert!(
+                min >= 300.0 - 1e-6,
+                "triângulo de UV alto abaixo da costura"
+            );
         } else {
-            assert!(max <= 300.0 + 1e-6, "triângulo de UV baixo acima da costura");
+            assert!(
+                max <= 300.0 + 1e-6,
+                "triângulo de UV baixo acima da costura"
+            );
         }
     }
 }
@@ -529,7 +556,9 @@ fn escolha_do_nivel_pelo_tamanho_na_tela() {
         olho: [0.0, -distancia, 0.0],
         alvo: [0.0; 3],
         cima: [0.0, 0.0, 1.0],
-        projecao: modelo::Projecao::Perspectiva { campo_de_visao: 50.0 },
+        projecao: modelo::Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
         perto: 10.0,
         longe: 1e7,
     };
@@ -541,7 +570,10 @@ fn escolha_do_nivel_pelo_tamanho_na_tela() {
     let mut anterior = 0;
     for d in [500.0, 1500.0, 4000.0, 10_000.0, 40_000.0, 200_000.0, 2.0e6] {
         let k = escolher_nivel(&n, &caixa, &camera(d), 1080, 1.0);
-        assert!(k >= anterior, "o nível voltou a ficar fino com a distância {d}");
+        assert!(
+            k >= anterior,
+            "o nível voltou a ficar fino com a distância {d}"
+        );
         anterior = k;
     }
     // O erro projetado do nível escolhido não passa da tolerância; o do próximo passa.
@@ -645,7 +677,11 @@ fn o_gerador_da_cena_so_pega_decoracao_pesada_sem_vidro_e_usa_o_cache() {
     assert!(!tem(c), "chapa nunca");
     assert!(!tem(d), "decoração leve não");
     assert!(!tem(e), "vidro não");
-    assert_eq!(cache.len(), 1, "o mesmo recurso em dois lugares gera uma vez");
+    assert_eq!(
+        cache.len(),
+        1,
+        "o mesmo recurso em dois lugares gera uma vez"
+    );
     assert!(Arc::ptr_eq(
         n.por_objeto[0].as_ref().unwrap(),
         n.por_objeto[1].as_ref().unwrap()
@@ -683,7 +719,10 @@ fn gerar_em_etapas_da_o_mesmo_que_de_uma_vez() {
         chamadas += 1;
         assert!(chamadas < 100_000);
     }
-    assert!(chamadas > 10, "o orçamento pequeno precisa dividir o trabalho");
+    assert!(
+        chamadas > 10,
+        "o orçamento pequeno precisa dividir o trabalho"
+    );
     let em_etapas = g.concluir();
     assert_eq!(em_etapas.chaves, de_uma_vez.chaves);
     for (x, y) in em_etapas.por_objeto.iter().zip(&de_uma_vez.por_objeto) {

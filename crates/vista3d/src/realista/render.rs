@@ -31,12 +31,12 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 
 use crate::camera::CameraVista;
 use crate::cena::CenaVista;
-use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::desenho::{EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
-use super::compat::{self, Capacidades};
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
+use super::compat::{self, Capacidades};
 use super::espelhos::{self, PlanoEspelho, VistaEspelhada};
 use super::hdr::ImagemHdr;
 use super::ibl::{
@@ -407,6 +407,8 @@ pub struct RenderRealista {
     alvos_passes: Option<passes::AlvosPasses>,
     /// Tamanho e janela do último quadro desenhado (os passes só valem para ele).
     ultimo_quadro: Option<(u32, u32, Option<JanelaImagem>)>,
+    /// O que a passada da câmera do último quadro desenhou (recorte e níveis).
+    estatisticas: Option<EstatisticasDeDesenho>,
 }
 
 /// Bytes por texel dos formatos de alvo que o Realista escolhe.
@@ -997,6 +999,7 @@ impl RenderRealista {
         RenderRealista {
             device,
             queue,
+            estatisticas: None,
             capacidades: capacidades.clone(),
             formato_hdr,
             formato_ao,
@@ -1146,6 +1149,17 @@ impl RenderRealista {
             },
         );
         materiais.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// O que a passada da câmera do último quadro desenhou.
+    pub fn estatisticas(&self) -> Option<EstatisticasDeDesenho> {
+        self.estatisticas
+    }
+
+    /// O formato dos alvos de cor HDR (16 bits de ponto flutuante, ou 8 bits sRGB no modo de
+    /// compatibilidade sem ponto flutuante renderizável) e o do GTAO.
+    pub fn formatos_dos_alvos(&self) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+        (self.formato_hdr, self.formato_ao)
     }
 
     /// Quantos conjuntos de textura foram gerados na GPU até agora (os reaproveitados do guardado
@@ -2264,6 +2278,9 @@ impl RenderRealista {
             })
         };
         let plano_camera = plano_para(Planos::TODOS, &vp_sem_deslocamento);
+        self.estatisticas = plano_camera
+            .as_ref()
+            .map(|p| p.estatisticas(c.layout.is_some_and(|l| l.com_vidro)));
         let plano_cascata: Vec<Option<PlanoDeDesenho>> = cascatas
             .iter()
             .map(|casc| plano_para(Planos::LATERAIS, &casc.matriz))

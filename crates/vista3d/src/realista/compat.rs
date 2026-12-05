@@ -242,10 +242,7 @@ mod testes {
 
     #[test]
     fn o_modo_compativel_simplifica_a_navegacao_e_a_imagem_final() {
-        let r = resolver(
-            ModoCompatibilidade::Compativel,
-            &Capacidades::completas(),
-        );
+        let r = resolver(ModoCompatibilidade::Compativel, &Capacidades::completas());
         let nav = efetivas(&OpcoesRealista::default(), &r);
         assert_eq!(nav.qualidade.cascatas, 1);
         assert_eq!(nav.qualidade.raio_pcf, 0);

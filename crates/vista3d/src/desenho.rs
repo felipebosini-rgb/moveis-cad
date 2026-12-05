@@ -90,7 +90,10 @@ impl LayoutDeMalhas {
             base += 3 * n;
             opacos += 3 * (n - n_vidro);
             vidro += 3 * n_vidro;
-            if let Some(nv) = niveis.and_then(|v| v.por_objeto.get(i)).and_then(|n| n.as_ref()) {
+            if let Some(nv) = niveis
+                .and_then(|v| v.por_objeto.get(i))
+                .and_then(|n| n.as_ref())
+            {
                 for nivel in &nv.niveis {
                     let k = 3 * nivel.malha.triangulos.len() as u32;
                     obj.niveis.push(base_niveis..base_niveis + k);
@@ -198,6 +201,34 @@ impl PlanoDeDesenho {
             self.completo.len()
         };
         principal + if so_vidro { 0 } else { self.niveis.len() }
+    }
+}
+
+/// O que o último quadro desenhou na passada da câmera (para os testes e a bancada).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EstatisticasDeDesenho {
+    /// Objetos desenhados.
+    pub objetos: u32,
+    /// Objetos que o recorte pela visão tirou.
+    pub recortados: u32,
+    /// Objetos desenhados em nível simplificado.
+    pub com_nivel: u32,
+    /// Triângulos desenhados (malha completa e níveis).
+    pub triangulos: u32,
+    /// Chamadas de desenho do passe principal da câmera.
+    pub chamadas: u32,
+}
+
+impl PlanoDeDesenho {
+    /// Resume o plano.
+    pub fn estatisticas(&self, com_vidro_na_cena: bool) -> EstatisticasDeDesenho {
+        EstatisticasDeDesenho {
+            objetos: self.objetos,
+            recortados: self.recortados,
+            com_nivel: self.com_nivel,
+            triangulos: self.triangulos(),
+            chamadas: self.chamadas(com_vidro_na_cena, false) as u32,
+        }
     }
 }
 

@@ -36,6 +36,7 @@ pub mod texturas;
 pub mod tom;
 
 pub use ceu::Ceu;
+pub use compat::Capacidades;
 pub use hdr::{ErroHdr, ImagemHdr, ler_hdr};
 pub use janela::JanelaImagem;
 pub use luzes::{Fluxo, Luz, TipoLuz};
@@ -43,6 +44,5 @@ pub use memoria::{
     ConteudoDaCena, MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas,
     memoria_estimada_completa,
 };
-pub use compat::Capacidades;
 pub use opcoes::{ModoCompatibilidade, OpcoesRealista, QualidadeRealista};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

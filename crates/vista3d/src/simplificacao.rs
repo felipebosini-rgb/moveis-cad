@@ -744,10 +744,7 @@ pub fn ponto_mais_perto_do_triangulo(p: V3, a: V3, b: V3, c: V3) -> V3 {
         return a;
     }
     let denom = 1.0 / soma;
-    somar(
-        a,
-        somar(escalar(ab, vb * denom), escalar(ac, vc * denom)),
-    )
+    somar(a, somar(escalar(ab, vb * denom), escalar(ac, vc * denom)))
 }
 
 /// Grade uniforme de triângulos para achar o mais perto de um ponto.
@@ -958,10 +955,7 @@ fn amostras_para_medir(m: &MalhaMundo, espaco: f64, maximo: usize) -> Vec<V3> {
 fn aresta_media(m: &MalhaMundo) -> f64 {
     let (mut s, mut n) = (0.0, 0usize);
     for t in &m.triangulos {
-        if let (Some(a), Some(b)) = (
-            m.posicoes.get(t[0] as usize),
-            m.posicoes.get(t[1] as usize),
-        ) {
+        if let (Some(a), Some(b)) = (m.posicoes.get(t[0] as usize), m.posicoes.get(t[1] as usize)) {
             let d = distancia(*a, *b);
             if d.is_finite() {
                 s += d;
@@ -1081,7 +1075,8 @@ impl GeradorDeNiveis {
         let caixa = malha.caixa();
         let simplificador = Simplificador::novo(malha);
         let originais = simplificador.triangulos_originais();
-        let nada_a_fazer = originais < config.triangulos_minimos.max(1) || config.fracoes.is_empty();
+        let nada_a_fazer =
+            originais < config.triangulos_minimos.max(1) || config.fracoes.is_empty();
         GeradorDeNiveis {
             config: config.clone(),
             original: if nada_a_fazer {
@@ -1120,9 +1115,10 @@ impl GeradorDeNiveis {
             }
             // Fechou o nível (com o alvo ou com o que deu).
             let atual = self.simplificador.triangulos_vivos();
-            let anterior = self.niveis.last().map_or(self.triangulos_originais, |n| {
-                n.malha.triangulos.len()
-            });
+            let anterior = self
+                .niveis
+                .last()
+                .map_or(self.triangulos_originais, |n| n.malha.triangulos.len());
             let mut travou = matches!(parada, Parada::SemMaisColapsos | Parada::ErroMaximo);
             // Só vale um nível que tire pelo menos 10 % do anterior.
             if (atual as f64) <= 0.9 * anterior as f64 {
@@ -1220,10 +1216,7 @@ impl CacheDeNiveis {
     }
 
     pub fn obter(&self, chave: u64) -> Option<Arc<NiveisDaMalha>> {
-        self.mapa
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&chave).cloned())
+        self.mapa.lock().ok().and_then(|m| m.get(&chave).cloned())
     }
 
     pub fn guardar(&self, chave: u64, niveis: Arc<NiveisDaMalha>) {

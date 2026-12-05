@@ -30,6 +30,7 @@ use wgpu::util::DeviceExt as _;
 
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
+use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
@@ -39,7 +40,6 @@ use crate::montagem::{
     Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
     montar_vertices_dos_niveis, origem_para, origem_precisa_mudar,
 };
-use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::realista::janela::{JanelaImagem, com_janela};
 use crate::realista::render::{ContextoRealista, NiveisParaDesenho, RenderRealista};
 use crate::realista::{Capacidades, MemoriaRealista, OpcoesRealista};
@@ -572,6 +572,30 @@ impl Renderizador {
         self.reenviar(origem);
     }
 
+    /// O que a passada da câmera do último quadro Realista desenhou: objetos, recortados pela
+    /// visão, em nível simplificado e triângulos. `None` antes do primeiro quadro Realista.
+    pub fn estatisticas_realista(&self) -> Option<crate::desenho::EstatisticasDeDesenho> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::estatisticas)
+    }
+
+    /// Os formatos dos alvos de cor HDR e de oclusão que o Realista está usando (`None` se o modo
+    /// nunca foi usado): 16 bits de ponto flutuante, ou 8 bits no modo de compatibilidade sem
+    /// ponto flutuante renderizável.
+    pub fn formatos_dos_alvos_realista(
+        &self,
+    ) -> Option<(wgpu::TextureFormat, wgpu::TextureFormat)> {
+        self.realista
+            .as_ref()
+            .map(RenderRealista::formatos_dos_alvos)
+    }
+
+    /// O que a placa sabe fazer (ver [`Capacidades`]).
+    pub fn capacidades(&self) -> &Capacidades {
+        &self.capacidades
+    }
+
     /// Marca que uma exportação está em curso: o Realista usa só a malha completa.
     pub(crate) fn definir_exportando(&mut self, exportando: bool) {
         self.exportando = exportando;
@@ -895,11 +919,10 @@ impl Renderizador {
         // Níveis simplificados: só na navegação do Realista e nunca durante uma exportação.
         let usa_niveis = em_realista
             && !self.exportando
-            && opcoes
-                .realista
-                .map_or(OpcoesRealista::default().qualidade.simplificar_malhas, |o| {
-                    o.qualidade.simplificar_malhas
-                });
+            && opcoes.realista.map_or(
+                OpcoesRealista::default().qualidade.simplificar_malhas,
+                |o| o.qualidade.simplificar_malhas,
+            );
         if usa_niveis {
             self.garantir_dados_dos_niveis();
         }
@@ -917,19 +940,12 @@ impl Renderizador {
             .create_view(&wgpu::TextureViewDescriptor::default());
 
         let recorte = em_realista
-            && opcoes
-                .realista
-                .map_or(OpcoesRealista::default().qualidade.recorte_pela_visao, |o| {
-                    o.qualidade.recorte_pela_visao
-                });
-        let plano_id: Option<PlanoDeDesenho> = recorte.then(|| {
-            let volume = Volume::novo(
-                &vp,
-                self.origem,
-                Planos::TODOS,
-                1.5,
-                largura.min(altura),
+            && opcoes.realista.map_or(
+                OpcoesRealista::default().qualidade.recorte_pela_visao,
+                |o| o.qualidade.recorte_pela_visao,
             );
+        let plano_id: Option<PlanoDeDesenho> = recorte.then(|| {
+            let volume = Volume::novo(&vp, self.origem, Planos::TODOS, 1.5, largura.min(altura));
             self.layout.listar(&[], &|c| volume.pode_ver(c))
         });
 

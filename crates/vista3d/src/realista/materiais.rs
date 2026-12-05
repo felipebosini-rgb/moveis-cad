@@ -153,10 +153,7 @@ pub fn dados_por_vertice_dos_niveis(
                 0
             };
             for uv in malha.uv_do_triangulo(t, origem_uv) {
-                v.push(DadosVertice {
-                    aparencia: id,
-                    uv,
-                });
+                v.push(DadosVertice { aparencia: id, uv });
             }
         }
     });

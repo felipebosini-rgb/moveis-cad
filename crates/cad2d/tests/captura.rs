@@ -1711,3 +1711,32 @@ proptest! {
         }
     }
 }
+
+/// Revisão do PR 38, I7: a "rosca" (polilinha fechada de 2 vértices com bojo, o círculo feito de
+/// dois arcos, comum no DXF) tem os **dois** trechos: o de volta também captura. Antes a captura
+/// só tratava a polilinha fechada de 3 vértices ou mais como fechada e perdia o segundo arco.
+#[test]
+fn i7_polilinha_fechada_de_dois_vertices_captura_os_dois_arcos() {
+    // v0 (0,0) -> v1 (10,0) com bojo 1: meia-volta anti-horária por baixo (quadrante (5,-5));
+    // v1 -> v0 com bojo 1: meia-volta por cima (quadrante (5,5)).
+    let d = doc_com(vec![polilinha(&[(0.0, 0.0, 1.0), (10.0, 0.0, 1.0)], true)]);
+    let f = FonteDeCaptura::do_modelo(&d);
+    let quadrantes = so(&[TipoCaptura::Quadrante]);
+    let baixo = f
+        .capturar(&consulta(5.0, -5.6).com_tipos(quadrantes))
+        .expect("quadrante de baixo");
+    perto(baixo.ponto, 5.0, -5.0);
+    let cima = f
+        .capturar(&consulta(5.0, 5.6).com_tipos(quadrantes))
+        .expect("quadrante de cima (o segundo trecho)");
+    perto(cima.ponto, 5.0, 5.0);
+    // Com todos os tipos ligados o cursor perto do quadrante de cima também o acha (a ponta
+    // (0,0) fica a 7 px, fora do raio da ponta).
+    let todos = f.capturar(&consulta(5.0, 5.6)).expect("algo capturado");
+    perto(todos.ponto, 5.0, 5.0);
+    // Os dois extremos de cada arco continuam sendo pontas.
+    let ponta = f
+        .capturar(&consulta(10.4, 0.3).com_tipos(so(&[TipoCaptura::Ponta])))
+        .expect("ponta");
+    perto(ponta.ponto, 10.0, 0.0);
+}

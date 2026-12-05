@@ -435,7 +435,9 @@ impl<'d> Construtor<'d> {
             }
             _ => {}
         }
-        let fechada = p.fechada && n >= 3;
+        // Fechada com 2 vértices é a "rosca" (dois arcos): o trecho de volta também conta, como
+        // no montador do desenho.
+        let fechada = p.fechada && n >= 2;
         let trechos = if fechada { n } else { n - 1 };
         for i in 0..trechos {
             let (va, vb) = (v[i], v[(i + 1) % n]);

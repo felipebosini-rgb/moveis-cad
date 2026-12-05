@@ -84,7 +84,10 @@ Enum `DescontoVaos`, aplicado **a cada vão separadamente** (área do vão naque
 | `{"tipo": "excedente", "limite_m2": 2.0}` | desconta só o que passa de `limite_m2` (vão de 3 m² desconta 1 m²) |
 | `{"tipo": "acima_de", "limite_m2": 2.0}` | desconta o vão inteiro só se a área passa de `limite_m2` |
 
-Existem duas regras no perfil: `desconto_vaos_alvenaria` e `desconto_vaos_acabamento`. Critérios usados no Brasil
+Existem três regras no perfil: `desconto_vaos_alvenaria` (m² de "Construção de alvenaria" e do quadro de paredes),
+`desconto_vaos_demolicao` (m² de "Demolição de alvenaria"; padrão `todos` nos dois perfis de fábrica, porque o que
+se demole é a área física; campo com padrão, então perfis antigos sem ele abrem com `todos`) e
+`desconto_vaos_acabamento`. Critérios usados no Brasil
 variam (SINAPI desconta os vãos de alvenaria; TCPO e cadernos como o do DER-ES descontam só o que exceder 2 m² em
 pintura); por isso é perfil, não código. Limite finito e não negativo.
 
@@ -157,7 +160,8 @@ Linhas fixas `serviço | unidade | quantidade`, todas presentes mesmo com zero, 
 | Remoção de piso / Piso novo (pisos `demolir` / `construir`) | m² |
 | Remoção de forro / Forro novo (forros `demolir` / `construir`) | m² |
 
-m² de alvenaria = área líquida da linha da parede (pelo critério do perfil); m³ e m como no quadro de paredes.
+m² de "Construção de alvenaria" = área líquida da linha da parede (`desconto_vaos_alvenaria`); m² de "Demolição de
+alvenaria" = área bruta menos os vãos pelo `desconto_vaos_demolicao`; m³ e m como no quadro de paredes.
 Vãos abertos e fechados, **por parede `existente`**, no plano da parede (`s` ao longo do eixo, `z` na vertical,
 cada vão cortado à parede: `[s0, s1] x [max(peitoril, 0), min(peitoril + altura, altura da parede)]`):
 
@@ -198,7 +202,7 @@ esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.
 - `saidas`: quais arquivos saem (`areas`, `acabamentos`, `resumo_acabamentos`, `paredes`, `esquadrias`, `reforma`,
   `xlsx`);
 - `quadros`: para cada quadro, `colunas: [{campo, titulo}]` (ordem e títulos livres; campo de outro quadro é erro);
-- `regras`: `desconto_vaos_alvenaria`, `desconto_vaos_acabamento`, `altura_parede_acabamento`,
+- `regras`: `desconto_vaos_alvenaria`, `desconto_vaos_demolicao` (padrão `todos`), `desconto_vaos_acabamento`, `altura_parede_acabamento`,
   `tolerancia_associacao_mm` (finita, 0 a 1000);
 - `textos`: fases (`Existente`, `Demolir`, `Construir`), tipos de abertura (`Porta`, `Janela`, `Vão`), prefixos de
   código (`P`, `J`, `V`, não vazios e distintos), `total` ("Total"), `subtotal` ("Subtotal"), tipos de revestimento
@@ -210,9 +214,10 @@ vírgula).
 
 Perfis de fábrica (`perfis_de_fabrica()`):
 
-1. **Medição exata** (padrão): todos os vãos descontados nos dois critérios, até o forro, ponto e vírgula, vírgula
+1. **Medição exata** (padrão): todos os vãos descontados nos três critérios, até o forro, ponto e vírgula, vírgula
    decimal, UTF-8 com BOM (Excel em português abre direto).
-2. **Critério TCPO (excedente de 2 m²)**: igual, com `excedente 2 m²` nos dois critérios.
+2. **Critério TCPO (excedente de 2 m²)**: igual, com `excedente 2 m²` na alvenaria e no acabamento (a demolição
+   continua `todos`).
 
 ## API
 

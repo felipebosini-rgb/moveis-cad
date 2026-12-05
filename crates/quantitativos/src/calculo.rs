@@ -623,6 +623,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
 
     // ---- Quadro 4: paredes -----------------------------------------------------------------
     let mut linhas_paredes = Vec::with_capacity(paredes.len());
+    // m² de cada parede pelo critério de demolição (`desconto_vaos_demolicao`), na ordem de
+    // `linhas_paredes`; só a demolição de alvenaria usa.
+    let mut area_de_demolicao: Vec<f64> = Vec::with_capacity(paredes.len());
     for (pid, p) in &paredes {
         let eixo = EixoDeParede::de(p);
         let comprimento = eixo.comprimento();
@@ -640,12 +643,15 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             .collect();
         let bruta = comprimento * altura / MM2_POR_M2;
         let mut descontados = 0.0;
+        let mut descontados_demolicao = 0.0;
         let mut todos = 0.0;
         for i in &contam {
             let area = area_do_vao_na_parede(comprimento, altura, i.abertura) / MM2_POR_M2;
             descontados += regras.desconto_vaos_alvenaria.descontar(area);
+            descontados_demolicao += regras.desconto_vaos_demolicao.descontar(area);
             todos += area;
         }
+        area_de_demolicao.push((bruta - descontados_demolicao).max(0.0));
         linhas_paredes.push(LinhaParede {
             ambiente: nome_do_ambiente(p.ambiente),
             rotulo: rotulo_da_parede(*pid),
@@ -731,10 +737,16 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         ("Demolição de alvenaria", Fase::Demolir),
         ("Construção de alvenaria", Fase::Construir),
     ] {
-        let da_fase = linhas_paredes.iter().filter(|l| l.fase == fase);
         let (mut m2, mut m3, mut m) = (0.0, 0.0, 0.0);
-        for l in da_fase {
-            m2 += l.area_liquida_m2;
+        for (l, demolicao) in linhas_paredes.iter().zip(&area_de_demolicao) {
+            if l.fase != fase {
+                continue;
+            }
+            m2 += if fase == Fase::Demolir {
+                *demolicao
+            } else {
+                l.area_liquida_m2
+            };
             m3 += l.volume_m3;
             m += l.comprimento_m;
         }
@@ -914,6 +926,7 @@ mod testes {
         let mut p = perfil_exato();
         p.regras.desconto_vaos_alvenaria = d;
         p.regras.desconto_vaos_acabamento = d;
+        p.regras.desconto_vaos_demolicao = d;
         p
     }
 
@@ -1747,7 +1760,7 @@ mod testes {
     }
 
     #[test]
-    fn reforma_usa_o_criterio_do_perfil_para_o_m2_de_alvenaria() {
+    fn reforma_usa_o_criterio_do_perfil_para_o_m2_de_demolicao() {
         let mut s = sala_simples(Contorno::NoEixo);
         let a = s.ambiente;
         // Parede a demolir de 4 x 2,7 com um vão de 2,5 x 2,1 = 5,25 m².
@@ -1790,6 +1803,59 @@ mod testes {
         assert_aprox(
             reforma_de(&tcpo, "Demolição de alvenaria", Unidade::M3),
             (10.8 - 5.25) * 0.2,
+        );
+    }
+
+    #[test]
+    fn demolicao_tem_criterio_proprio_e_a_construcao_continua_no_da_alvenaria() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        let a = s.ambiente;
+        // Parede a demolir de 4 x 2,7 = 10,8 m² com vão de 1,2 x 2,1 = 2,52 m²; e uma igual
+        // a construir, em outro lugar.
+        for (y, fase) in [(5000.0, Fase::Demolir), (7000.0, Fase::Construir)] {
+            let w = s.inserir(parede(
+                a,
+                (0.0, y),
+                (4000.0, y),
+                200.0,
+                2700.0,
+                LadoReferencia::Centro,
+                fase,
+            ));
+            let vao_fase = if fase == Fase::Demolir {
+                Fase::Existente
+            } else {
+                Fase::Construir
+            };
+            s.inserir(abertura(
+                w,
+                TipoAbertura::Vao,
+                500.0,
+                1200.0,
+                2100.0,
+                0.0,
+                vao_fase,
+            ));
+        }
+        // Critério TCPO só na alvenaria: a demolição continua pela área física.
+        let mut perfil = perfil_exato();
+        perfil.regras.desconto_vaos_alvenaria = DescontoVaos::Excedente { limite_m2: 2.0 };
+        let q = calcular(&s.projeto, &perfil);
+        assert_aprox(
+            reforma_de(&q, "Demolição de alvenaria", Unidade::M2),
+            10.8 - 2.52,
+        );
+        assert_aprox(
+            reforma_de(&q, "Construção de alvenaria", Unidade::M2),
+            10.8 - 0.52,
+        );
+        // O critério de demolição próprio é obedecido.
+        perfil.regras.desconto_vaos_demolicao = DescontoVaos::Nenhum;
+        let q = calcular(&s.projeto, &perfil);
+        assert_aprox(reforma_de(&q, "Demolição de alvenaria", Unidade::M2), 10.8);
+        assert_aprox(
+            reforma_de(&q, "Demolição de alvenaria", Unidade::M3),
+            (10.8 - 2.52) * 0.2,
         );
     }
 

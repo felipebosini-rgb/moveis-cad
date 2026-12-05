@@ -445,6 +445,10 @@ impl DescontoVaos {
     }
 }
 
+fn desconto_todos() -> DescontoVaos {
+    DescontoVaos::Todos
+}
+
 /// Altura de parede usada nos acabamentos do cômodo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -462,6 +466,11 @@ pub enum AlturaParedeAcabamento {
 pub struct Regras {
     pub desconto_vaos_alvenaria: DescontoVaos,
     pub desconto_vaos_acabamento: DescontoVaos,
+    /// Critério do m² de "Demolição de alvenaria" (a construção usa
+    /// `desconto_vaos_alvenaria`). Padrão `todos`: o que se demole é a área física. Perfis
+    /// antigos, sem o campo, abrem com o padrão.
+    #[serde(default = "desconto_todos")]
+    pub desconto_vaos_demolicao: DescontoVaos,
     pub altura_parede_acabamento: AlturaParedeAcabamento,
     /// Folga, em mm, da faixa da espessura da parede na associação de abertura a cômodo
     /// (finita, 0 a [`TOLERANCIA_ASSOCIACAO_MAXIMA_MM`]).
@@ -672,6 +681,7 @@ impl PerfilQuantitativos {
                 "regras.desconto_vaos_acabamento",
                 r.desconto_vaos_acabamento,
             ),
+            ("regras.desconto_vaos_demolicao", r.desconto_vaos_demolicao),
         ] {
             if let Some(limite) = desconto.limite()
                 && (!limite.is_finite() || limite < 0.0)
@@ -777,6 +787,7 @@ fn perfil_de_fabrica(nome: &str, descricao: &str, desconto: DescontoVaos) -> Per
         regras: Regras {
             desconto_vaos_alvenaria: desconto,
             desconto_vaos_acabamento: desconto,
+            desconto_vaos_demolicao: DescontoVaos::Todos,
             altura_parede_acabamento: AlturaParedeAcabamento::AteOForro,
             tolerancia_associacao_mm: TOLERANCIA_ASSOCIACAO_PADRAO_MM,
         },
@@ -1036,6 +1047,36 @@ mod testes {
         let mut p = exato();
         p.regras.desconto_vaos_alvenaria = DescontoVaos::Excedente { limite_m2: 0.0 };
         assert_eq!(p.validar(), vec![]);
+    }
+
+    #[test]
+    fn criterio_de_demolicao_e_todos_nos_perfis_de_fabrica_e_valida_o_limite() {
+        for p in perfis_de_fabrica() {
+            assert_eq!(p.regras.desconto_vaos_demolicao, DescontoVaos::Todos);
+        }
+        let mut p = exato();
+        p.regras.desconto_vaos_demolicao = DescontoVaos::Excedente { limite_m2: -1.0 };
+        assert_eq!(
+            campos_do_erro(&p.validar()),
+            vec!["regras.desconto_vaos_demolicao.limite_m2"]
+        );
+    }
+
+    #[test]
+    fn perfil_antigo_sem_criterio_de_demolicao_abre_com_todos() {
+        let mut v: serde_json::Value = serde_json::from_str(&exato().para_json()).unwrap();
+        let regras = v["regras"].as_object_mut().unwrap();
+        assert!(regras.remove("desconto_vaos_demolicao").is_some());
+        regras.insert(
+            "desconto_vaos_alvenaria".to_owned(),
+            serde_json::json!({"tipo": "excedente", "limite_m2": 2.0}),
+        );
+        let lido: PerfilQuantitativos = serde_json::from_value(v).unwrap();
+        assert_eq!(lido.regras.desconto_vaos_demolicao, DescontoVaos::Todos);
+        assert_eq!(
+            lido.regras.desconto_vaos_alvenaria,
+            DescontoVaos::Excedente { limite_m2: 2.0 }
+        );
     }
 
     #[test]

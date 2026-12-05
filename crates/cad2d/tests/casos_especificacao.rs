@@ -415,11 +415,180 @@ fn caso_a4_camada_de_fundo_e_avisada_e_nao_derruba_a_leitura() {
     conferir_nao_lida(&["PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY"]);
 }
 
-// Caso A5 da especificação de comportamento: chamada (LEADER). Fora da etapa 1; fica para a
-// etapa 2, junto com as cotas.
+// Caso A5 da especificação de comportamento: chamada (LEADER) com direção horizontal, os dois
+// deslocamentos (grupos 211, 212 e 213) e a ligação ao texto (grupo 340). Feito na etapa 2,
+// parte B: `Forma2D::Chamada`.
+const CHAMADA_COM_TEXTO: &str = "
+0 LEADER
+5 2B
+8 0
+100 AcDbLeader
+3 Standard
+71 1
+72 0
+73 0
+74 1
+75 1
+40 2.5
+41 12.25
+76 3
+10 0
+20 0
+30 0
+10 20
+20 15
+30 0
+10 35
+20 15
+30 0
+77 3
+340 2A
+210 0
+220 0
+230 1
+211 -1
+221 0
+231 0
+212 4.5
+222 -2
+232 0
+213 5.25
+223 1.5
+233 0
+0 MTEXT
+5 2A
+8 0
+100 AcDbMText
+10 36
+20 15
+30 0
+40 2.5
+71 1
+1 Nota
+";
+
+fn chamada_do(l: &[Entidade2D]) -> &cad2d::documento::Chamada {
+    match &l.iter().find(|e| e.nome_dxf() == "LEADER").unwrap().forma {
+        Forma2D::Chamada(c) => c,
+        _ => unreachable!(),
+    }
+}
+
 #[test]
-fn caso_a5_chamada_e_avisada_e_nao_derruba_a_leitura() {
-    conferir_nao_lida(&["LEADER"]);
+fn caso_a5_chamada_volta_com_os_vetores_e_a_ligacao_ao_texto() {
+    let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();
+    assert!(l.avisos.is_empty(), "{:?}", l.avisos);
+    let m = &l.documento.modelo;
+    assert_eq!(m.len(), 2);
+    let texto = m.iter().find(|e| e.nome_dxf() == "MTEXT").unwrap();
+    let c = chamada_do(m);
+    assert_eq!(c.vertices.len(), 3);
+    assert_eq!((c.vertices[2].x, c.vertices[2].y), (35.0, 15.0));
+    assert_eq!(
+        c.anotacao,
+        Some(texto.id),
+        "a ligação (340) vira o Id do texto"
+    );
+    assert_eq!(
+        (c.direcao_horizontal.x, c.direcao_horizontal.y),
+        (-1.0, 0.0)
+    );
+    assert_eq!(
+        (c.deslocamento_do_bloco.x, c.deslocamento_do_bloco.y),
+        (4.5, -2.0)
+    );
+    assert_eq!(
+        (c.deslocamento_da_anotacao.x, c.deslocamento_da_anotacao.y),
+        (5.25, 1.5)
+    );
+    assert!(c.seta && c.com_gancho);
+    assert_eq!(
+        (c.tipo_anotacao, c.direcao_gancho, c.cor_da_chamada),
+        (0, 1, 3)
+    );
+    assert_eq!((c.altura_anotacao, c.largura_anotacao), (2.5, 12.25));
+
+    // Ida e volta: os três vetores e a ligação voltam iguais (com o Id novo do texto).
+    let g = gravar_dxf(&l.documento).unwrap();
+    assert!(g.avisos.is_empty(), "{:?}", g.avisos);
+    let v = ler_dxf(&g.bytes).unwrap();
+    assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    let vm = &v.documento.modelo;
+    let vtexto = vm.iter().find(|e| e.nome_dxf() == "MTEXT").unwrap();
+    let vc = chamada_do(vm);
+    assert_eq!(vc.anotacao, Some(vtexto.id));
+    let mut esperado = c.clone();
+    esperado.anotacao = vc.anotacao;
+    assert_eq!(*vc, esperado);
+    // A normal vai na extrusão comum, e o texto lista a chamada entre os reatores (330).
+    let pares = pares_de(&g.bytes);
+    let reg = registro_com(&pares, "LEADER", 100, "AcDbLeader").expect("LEADER gravada");
+    assert_eq!(primeiro(reg, 76), Some("3"));
+    let h_anotacao = primeiro(reg, 340).expect("340 gravado");
+    let reg_texto = registro_com(&pares, "MTEXT", 5, h_anotacao).expect("MTEXT com o handle");
+    let h_chamada = primeiro(reg, 5).unwrap();
+    assert!(
+        reg_texto.iter().any(|p| p.0 == 330 && p.1 == h_chamada),
+        "o texto tem a chamada como reator"
+    );
+    // Segunda volta: os mesmos bytes.
+    assert_eq!(gravar_dxf(&v.documento).unwrap().bytes, g.bytes);
+}
+
+#[test]
+fn caso_a5_chamada_sem_anotacao_ou_com_anotacao_que_nao_existe() {
+    // Sem 340: sem ligação. Com 340 para um handle que não existe: sem ligação e com aviso.
+    let sem = ler_dxf(&dxf_entidades(
+        "0 LEADER\n8 0\n100 AcDbLeader\n76 2\n10 0\n20 0\n30 0\n10 5\n20 5\n30 0",
+    ))
+    .unwrap();
+    assert!(sem.avisos.is_empty(), "{:?}", sem.avisos);
+    let c = chamada_do(&sem.documento.modelo);
+    assert_eq!(c.anotacao, None);
+    assert_eq!(c.vertices.len(), 2);
+    assert_eq!(c.direcao_horizontal.x, 1.0, "padrão (1, 0, 0)");
+
+    let solta = ler_dxf(&dxf_entidades(
+        "0 LEADER\n8 0\n100 AcDbLeader\n76 1\n10 0\n20 0\n30 0\n340 FFFF",
+    ))
+    .unwrap();
+    assert_eq!(chamada_do(&solta.documento.modelo).anotacao, None);
+    assert!(
+        avisos_juntos(&solta.avisos).contains("chamada(s) (LEADER) ficaram sem a anotação"),
+        "{:?}",
+        solta.avisos
+    );
+
+    // Gravar uma chamada ligada a uma entidade que não está na lista: sai sem o 340, com aviso.
+    let mut doc = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO))
+        .unwrap()
+        .documento;
+    doc.modelo.retain(|e| e.nome_dxf() == "LEADER");
+    let g = gravar_dxf(&doc).unwrap();
+    assert!(avisos_juntos(&g.avisos).contains("anotação que não está na mesma lista"));
+    let pares = pares_de(&g.bytes);
+    let reg = registro_com(&pares, "LEADER", 100, "AcDbLeader").unwrap();
+    assert_eq!(primeiro(reg, 340), None);
+}
+
+#[test]
+fn caso_a5_chamada_vai_e_volta_pelo_json() {
+    let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();
+    let json = serde_json::to_string(&l.documento).unwrap();
+    let volta: Documento2D = serde_json::from_str(&json).unwrap();
+    assert_eq!(volta, l.documento);
+    // Campos com valor padrão: `{"forma": "chamada"}` basta.
+    let e: Entidade2D = serde_json::from_str(&format!(
+        r#"{{"id": "{}", "comuns": {}, "forma": "chamada"}}"#,
+        modelo::Id::<Entidade2D>::novo(),
+        serde_json::to_string(&cad2d::documento::Propriedades::default()).unwrap()
+    ))
+    .unwrap();
+    assert!(
+        matches!(&e.forma, Forma2D::Chamada(c) if c.vertices.is_empty() && c.anotacao.is_none())
+    );
+    // Ligação vazia não é escrita.
+    assert!(!serde_json::to_string(&e).unwrap().contains("\"anotacao\""));
 }
 
 // Caso A9 da especificação de comportamento: tabela (TABLE). Fora da etapa 1; fica para
@@ -650,7 +819,7 @@ fn caso_a8_descricao_do_bloco_volta_igual() {
 ///
 /// Não lidas na etapa 1 (entram nos avisos da leitura): entidades que não existem no R2000 ou
 /// que dependem de outros objetos (MLEADER, IMAGE, sólidos ACIS, superfícies, camadas de fundo,
-/// tabela, proxy ...), a chamada (LEADER, etapa 2), a POLYLINE 3D e a malha.
+/// tabela, proxy ...), a POLYLINE 3D e a malha.
 const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "3DSOLID: não lida",
     "ACAD_PROXY_ENTITY: não lida",
@@ -663,7 +832,6 @@ const DIFERENCAS_CONHECIDAS: &[&str] = &[
     "HELIX: não lida",
     "IMAGE: não lida",
     "LARGE_RADIAL_DIMENSION: não lida",
-    "LEADER: não lida",
     "LIGHT: não lida",
     "LOFTEDSURFACE: não lida",
     "MESH: não lida",

@@ -514,6 +514,37 @@ impl Conferencia<'_> {
                     continue;
                 }
             }
+            if let Forma2D::Chamada(c) = &lista_mut(d, l)[k].forma {
+                let estilo = c.estilo.clone();
+                let anotacao = c.anotacao;
+                if d.estilo_cota(&estilo).is_none() {
+                    if !estilo.eq_ignore_ascii_case("Standard") {
+                        self.avisos.avisar(format!(
+                            "Estilo de cota {estilo} da chamada {onde} não existe; usado Standard."
+                        ));
+                    }
+                    if let Forma2D::Chamada(c) = &mut lista_mut(d, l)[k].forma {
+                        c.estilo = "Standard".to_owned();
+                    }
+                    if d.estilo_cota("Standard").is_none() {
+                        d.estilos_cota.insert(0, EstiloCota::novo("Standard"));
+                    }
+                }
+                if let Some(alvo) = anotacao {
+                    let na_lista = lista_mut(d, l).iter().any(|x| {
+                        x.id == alvo && x.id != id && !matches!(x.forma, Forma2D::Janela(_))
+                    });
+                    if !na_lista {
+                        self.avisos.avisar(format!(
+                            "Chamada {onde} ligada a uma anotação que não está na mesma lista: \
+                             gravada sem a ligação."
+                        ));
+                        if let Forma2D::Chamada(c) = &mut lista_mut(d, l)[k].forma {
+                            c.anotacao = None;
+                        }
+                    }
+                }
+            }
             let bloco_da_insercao = match &lista_mut(d, l)[k].forma {
                 Forma2D::Insercao(i) => Some(i.nome_bloco.clone()),
                 _ => None,

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 pub use modelo::Id;
 pub use modelo::{
-    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Circulo,
+    Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
     ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, GrupoDxf, Hachura,
     Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
@@ -711,6 +711,11 @@ pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
                     j.centro.z,
                 ),
             );
+        }
+        Forma2D::Chamada(k) => {
+            for v in &k.vertices {
+                somar(c, *v);
+            }
         }
         Forma2D::Guardada { .. } => {}
     }

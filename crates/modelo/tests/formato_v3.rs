@@ -186,6 +186,24 @@ fn conferir<T: Serialize + std::fmt::Debug>(
     }
 }
 
+/// A chamada (LEADER) é uma variante acrescentada à `Forma2D` depois do exemplo v3: o exemplo
+/// (que não é regravado) continua abrindo e igual, um documento com chamada vai e volta pelo
+/// JSON, e o JSON de um documento sem chamada não muda.
+#[test]
+fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3() {
+    let lido: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    assert_eq!(lido, exemplo_completo());
+    assert!(!ler("projeto-v3.json").contains("chamada"));
+
+    let mut c = Chamada::default();
+    c.vertices.push(Vetor3D::novo(1.0, 2.0, 0.0));
+    c.anotacao = Some(id(7));
+    let e = Entidade2D::nova(Forma2D::Chamada(c));
+    let json = serde_json::to_value(&e).unwrap();
+    assert_eq!(json["forma"], "chamada");
+    assert_eq!(serde_json::from_value::<Entidade2D>(json).unwrap(), e);
+}
+
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
     let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
@@ -642,26 +660,35 @@ fn exemplo_v3_tem_todas_as_variantes() {
             DonoDesenho::Ambiente { ambiente: id(1) } => DonoDesenho::Ambiente { .. },
         ],
     );
+    // A chamada (LEADER, `Forma2D::Chamada`) entrou depois do exemplo, como variante nova que não
+    // muda nada do que já estava gravado (o exemplo não é regravado): fica de fora desta conferência
+    // e tem o teste `chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3`. A lista abaixo
+    // continua exaustiva (o `match` da macro não compila se faltar uma variante).
+    let formas = variantes![Forma2D:
+        Forma2D::Linha(Linha::default()) => Forma2D::Linha(_),
+        Forma2D::Polilinha(Polilinha::default()) => Forma2D::Polilinha(_),
+        Forma2D::Circulo(Circulo::default()) => Forma2D::Circulo(_),
+        Forma2D::Arco(Arco::default()) => Forma2D::Arco(_),
+        Forma2D::Texto(Texto::default()) => Forma2D::Texto(_),
+        Forma2D::DefinicaoAtributo(DefinicaoAtributo::default()) => Forma2D::DefinicaoAtributo(_),
+        Forma2D::Insercao(Insercao::default()) => Forma2D::Insercao(_),
+        Forma2D::TextoMultilinha(TextoMultilinha::default()) => Forma2D::TextoMultilinha(_),
+        Forma2D::Hachura(Hachura::default()) => Forma2D::Hachura(_),
+        Forma2D::Ponto(PontoCad::default()) => Forma2D::Ponto(_),
+        Forma2D::Solido(Solido::default()) => Forma2D::Solido(_),
+        Forma2D::Cota(Cota::default()) => Forma2D::Cota(_),
+        Forma2D::Janela(Janela::default()) => Forma2D::Janela(_),
+        Forma2D::Guardada { tipo: String::new(), grupos: vec![] } => Forma2D::Guardada { .. },
+        Forma2D::Chamada(Chamada::default()) => Forma2D::Chamada(_),
+    ];
     conferir(
         &a,
         &mut falta,
         &["documento.modelo", "documento.entidades", "entidades"],
-        variantes![Forma2D:
-            Forma2D::Linha(Linha::default()) => Forma2D::Linha(_),
-            Forma2D::Polilinha(Polilinha::default()) => Forma2D::Polilinha(_),
-            Forma2D::Circulo(Circulo::default()) => Forma2D::Circulo(_),
-            Forma2D::Arco(Arco::default()) => Forma2D::Arco(_),
-            Forma2D::Texto(Texto::default()) => Forma2D::Texto(_),
-            Forma2D::DefinicaoAtributo(DefinicaoAtributo::default()) => Forma2D::DefinicaoAtributo(_),
-            Forma2D::Insercao(Insercao::default()) => Forma2D::Insercao(_),
-            Forma2D::TextoMultilinha(TextoMultilinha::default()) => Forma2D::TextoMultilinha(_),
-            Forma2D::Hachura(Hachura::default()) => Forma2D::Hachura(_),
-            Forma2D::Ponto(PontoCad::default()) => Forma2D::Ponto(_),
-            Forma2D::Solido(Solido::default()) => Forma2D::Solido(_),
-            Forma2D::Cota(Cota::default()) => Forma2D::Cota(_),
-            Forma2D::Janela(Janela::default()) => Forma2D::Janela(_),
-            Forma2D::Guardada { tipo: String::new(), grupos: vec![] } => Forma2D::Guardada { .. },
-        ],
+        formas
+            .into_iter()
+            .filter(|f| !matches!(f, Forma2D::Chamada(_)))
+            .collect(),
     );
     conferir(
         &a,

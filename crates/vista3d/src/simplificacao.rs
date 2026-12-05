@@ -33,6 +33,27 @@
 //! inferior do Hausdorff verdadeiro, em geral a menos de 10 %); o seletor de nível multiplica o
 //! erro por [`FATOR_DE_SEGURANCA_DO_ERRO`] (confirmado nos testes contra uma medida densa).
 //!
+//! # Onde o simplificador não ajuda (limites reais)
+//!
+//! A preservação de bordas e costuras é uma restrição dura, e há malhas em que quase todo vértice
+//! tem restrição. Medido com a configuração padrão (revisão do PR 4):
+//!
+//! | Malha | Níveis gerados |
+//! |---|---|
+//! | Esfera fechada de 89 mil triângulos | 3 (20 %, 8 %, 3 %) |
+//! | **A mesma esfera com as faces de trás soldadas** (178 800 triângulos, dupla face, comum em exportações do SketchUp) | **nenhum**: cada aresta tem 4 triângulos e toda aresta de 3 ou mais é junção |
+//! | **Cor variando por triângulo** (cor "assada" nos vértices) | **nenhum**: cada aresta entre cores diferentes é costura |
+//! | **Folhagem** (8 000 folhas de 8 triângulos, abertas) | só 2 níveis (32 000 e 12 800 triângulos): as bordas abertas não se movem |
+//!
+//! Ou seja, **as plantas, que estão entre as decorações mais pesadas, ganham pouco**, e uma
+//! decoração de dupla face soldada ou de cor por triângulo fica na malha completa. Isso não é
+//! defeito de correção (a saída nunca fica errada), só de ganho. Melhorias possíveis, fora da fase
+//! A: separar as faces de dupla face por orientação (componentes de orientação consistente) antes
+//! de simplificar, e tratar cores quase iguais como iguais (tolerância). A cena que só tem
+//! objetos assim não ganha nada dos níveis, e o limite de 500 mil triângulos
+//! ([`TRIANGULOS_DE_DECORACAO_PARA_GERAR`]) conta os triângulos elegíveis, não os que de fato
+//! reduzem.
+//!
 //! # Tempo
 //!
 //! Linear no número de colapsos vezes o grau dos vértices (heap com revalidação preguiçosa). Medido
@@ -80,6 +101,12 @@ pub const TRIANGULOS_DE_DECORACAO_PARA_GERAR: usize = 500_000;
 /// colapso custa 24 us e uma consulta de distância 0,32 us, ou seja, ~75 consultas por colapso (~96
 /// no apartamento de teste, de superfície ondulada); 64 cobra as consultas um pouco a mais.
 pub const AMOSTRAS_POR_COLAPSO: usize = 64;
+/// Quanto trabalho de avaliação (soma dos graus dos vértices avaliados) vale um colapso no
+/// orçamento de [`Simplificador::avancar`]; ver `trabalho_por_colapso` nos testes para a medida.
+pub const TRABALHO_POR_COLAPSO: u64 = 400;
+/// Triângulos do objeto que valem um colapso no orçamento, para o preparo do simplificador
+/// (quádricas e heap): 160 mil triângulos levam ~0,45 s, ~10 mil colapsos.
+const TRIANGULOS_POR_COLAPSO_DO_PREPARO: usize = 16;
 /// Colapsos por fatia quando o trabalho confere o cancelamento entre fatias (~0,2 s por fatia).
 pub const FATIA_DE_COLAPSOS: usize = 5_000;
 /// Teto de memória do cache de níveis (bytes estimados): ao passar dele, saem primeiro os níveis
@@ -219,6 +246,10 @@ pub struct Simplificador {
     /// Maior erro quadrático (mm²) executado até agora.
     erro_atingido2: f64,
     colapsos: usize,
+    /// Trabalho gasto em avaliar colapsos (soma dos graus dos dois vértices de cada avaliação): o
+    /// custo de um colapso cresce com o quadrado do grau do vértice (perto de um polo de leque,
+    /// centenas de arestas), então contar só colapsos subestimava as fatias.
+    trabalho: std::cell::Cell<u64>,
 }
 
 impl Simplificador {
@@ -272,6 +303,7 @@ impl Simplificador {
             erro_maximo2: f64::INFINITY,
             erro_atingido2: 0.0,
             colapsos: 0,
+            trabalho: std::cell::Cell::new(0),
         };
         for (i, t) in malha.triangulos.iter().enumerate() {
             let [a, b, c] = *t;
@@ -311,6 +343,11 @@ impl Simplificador {
     /// Colapsos feitos até agora.
     pub fn colapsos(&self) -> usize {
         self.colapsos
+    }
+
+    /// O trabalho de avaliação gasto até agora (ver [`TRABALHO_POR_COLAPSO`]).
+    pub fn trabalho(&self) -> u64 {
+        self.trabalho.get()
     }
 
     /// O erro (mm) do maior colapso feito até agora (ver "O erro" no módulo).
@@ -459,6 +496,11 @@ impl Simplificador {
         if a == b || !self.vivo[a as usize] || !self.vivo[b as usize] {
             return None;
         }
+        self.trabalho.set(
+            self.trabalho.get()
+                + (self.estrela[a as usize].len() + self.estrela[b as usize].len()) as u64
+                + 1,
+        );
         let compartilhados = self.triangulos_da_aresta(a, b);
         if compartilhados.is_empty() || compartilhados.len() > 2 {
             return None;
@@ -594,8 +636,13 @@ impl Simplificador {
             f64::INFINITY
         };
         let mut feitos = 0usize;
+        let trabalho_inicial = self.trabalho.get();
+        let limite_de_trabalho = (orcamento as u64).saturating_mul(TRABALHO_POR_COLAPSO);
         while self.vivos > alvo {
-            if feitos >= orcamento {
+            // O orçamento é de colapsos **e** de trabalho: um colapso perto de um vértice de grau
+            // alto custa mais, e uma fatia do navegador não pode travar por causa dele. (A cada
+            // chamada o contador recomeça, então sempre há ao menos uma tentativa de progresso.)
+            if feitos >= orcamento || self.trabalho.get() - trabalho_inicial > limite_de_trabalho {
                 return Parada::Orcamento;
             }
             let Some(Reverse(c)) = self.heap.pop() else {
@@ -1358,10 +1405,16 @@ impl GeradorDeNiveis {
         let alvo = ((self.triangulos_originais as f64 * fracao).round() as usize)
             .max(TRIANGULOS_MINIMOS_DO_NIVEL);
         let antes = self.simplificador.colapsos();
+        let trabalho_antes = self.simplificador.trabalho();
         let parada = self
             .simplificador
             .avancar(alvo, self.erro_maximo_mm, *restante);
-        *restante = restante.saturating_sub(self.simplificador.colapsos() - antes);
+        // O orçamento gasta o que for maior: os colapsos feitos ou o trabalho em colapsos
+        // equivalentes (os primeiros colapsos, perto de vértices de grau alto, custam muito mais).
+        let colapsos = self.simplificador.colapsos() - antes;
+        let por_trabalho = (self.simplificador.trabalho() - trabalho_antes)
+            .div_ceil(TRABALHO_POR_COLAPSO) as usize;
+        *restante = restante.saturating_sub(colapsos.max(por_trabalho));
         if parada == Parada::Orcamento {
             return;
         }
@@ -1834,6 +1887,14 @@ impl GeradorDaCena {
                     continue;
                 }
                 self.atual = Some((i, chave, GeradorDeNiveis::novo(malha, &self.config)));
+                // Montar o simplificador (quádricas e heap) não se divide: cobra o que ele pesa
+                // (~0,45 s para 160 mil triângulos, o mesmo que ~16 mil colapsos), e a fatia
+                // termina logo depois dele em vez de somar os primeiros colapsos.
+                restante = restante
+                    .saturating_sub(malha.triangulos.len() / TRIANGULOS_POR_COLAPSO_DO_PREPARO);
+                if restante == 0 {
+                    return false;
+                }
             }
             let Some((i, chave, g)) = self.atual.as_mut() else {
                 continue;

@@ -1162,3 +1162,96 @@ fn custo_das_partes() {
         por_colapso / por_consulta
     );
 }
+
+/// Acha a maior fatia de 2000 colapsos numa esfera ondulada de 160 mil triângulos (como as
+/// decorações do apartamento de teste): `cargo test --release -p vista3d --lib maior_fatia -- --ignored --nocapture`.
+#[test]
+#[ignore = "só imprime tempos"]
+fn maior_fatia() {
+    use std::time::Instant;
+    let mut m = esfera(400.0, 200, 400, [0.0; 3]);
+    for p in &mut m.posicoes {
+        let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let (t, f) = ((p[2] / r).acos(), p[1].atan2(p[0]));
+        let k = 1.0 + 0.04 * (5.0 * t).sin() * (4.0 * f).cos() + 0.02 * (13.0 * t + 2.0 * f).sin();
+        for c in p.iter_mut() {
+            *c *= k;
+        }
+    }
+    let config = ConfigNiveis {
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let t0 = Instant::now();
+    let mut g = GeradorDeNiveis::novo(&m, &config);
+    println!("novo: {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+    let mut fatias: Vec<(f64, usize, bool, usize)> = Vec::new();
+    let mut i = 0;
+    loop {
+        let medindo_antes = g.medindo.is_some();
+        let t = Instant::now();
+        let fim = g.avancar(2000);
+        fatias.push((
+            t.elapsed().as_secs_f64() * 1e3,
+            i,
+            medindo_antes,
+            g.niveis.len(),
+        ));
+        i += 1;
+        if fim {
+            break;
+        }
+    }
+    println!(
+        "{} fatias, total {:.1} s",
+        fatias.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    fatias.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for f in fatias.iter().take(6) {
+        println!(
+            "fatia {} : {:.0} ms (medindo antes: {}, níveis prontos: {})",
+            f.1, f.0, f.2, f.3
+        );
+    }
+}
+
+/// Um leque (disco plano de `n` triângulos em volta de um vértice central): colapsar o centro
+/// deixa um vértice de grau `n`, e reavaliar as arestas dele custa ~`n²`.
+fn leque(n: u32) -> MalhaMundo {
+    let mut m = MalhaMundo::default();
+    m.posicoes.push([0.0; 3]);
+    for k in 0..n {
+        let a = 2.0 * std::f64::consts::PI * f64::from(k) / f64::from(n);
+        m.posicoes.push([300.0 * a.cos(), 300.0 * a.sin(), 0.0]);
+    }
+    for k in 0..n {
+        m.triangulos.push([0, 1 + k, 1 + (k + 1) % n]);
+    }
+    m.cores = vec![[200, 200, 200, 255]; n as usize];
+    m
+}
+
+#[test]
+fn o_orcamento_tambem_conta_o_trabalho_de_um_colapso_perto_de_vertice_de_grau_alto() {
+    let m = leque(120);
+    let mut s = Simplificador::novo(&m);
+    // Orçamento de 10 colapsos (4 mil de trabalho): o primeiro colapso (o do centro, de grau
+    // 120) já gasta dezenas de milhares, então a chamada para depois dele.
+    let p = s.avancar(20, f64::INFINITY, 10);
+    assert_eq!(p, Parada::Orcamento);
+    assert!(
+        s.colapsos() < 5,
+        "fez {} colapsos: o trabalho não contou",
+        s.colapsos()
+    );
+    assert!(s.trabalho() > 4_000);
+    // Chamadas seguintes seguem de onde pararam e dão o mesmo resultado que uma só.
+    let mut chamadas = 0;
+    while s.avancar(20, f64::INFINITY, 10) == Parada::Orcamento {
+        chamadas += 1;
+        assert!(chamadas < 100_000);
+    }
+    let de_uma_vez = simplificar(&m, 20, f64::INFINITY);
+    assert_eq!(s.extrair(), de_uma_vez.malha);
+}

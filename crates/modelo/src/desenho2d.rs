@@ -181,6 +181,12 @@ impl Entidade2D {
         self.forma.nome_dxf()
     }
 
+    /// Todos os números da entidade são finitos (nem `NaN` nem infinito)? Só assim ela cabe no
+    /// JSON do projeto e no DXF.
+    pub fn numeros_finitos(&self) -> bool {
+        self.finito().is_none()
+    }
+
     fn finito(&self) -> Option<&'static str> {
         if !self.comuns.finito() {
             return Some("comuns");

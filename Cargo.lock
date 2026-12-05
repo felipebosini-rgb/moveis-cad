@@ -2715,7 +2715,10 @@ name = "leitor_dwg"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "cad2d",
+ "modelo",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Os casos A1 a A14 da especificação de comportamento (seção 12), um teste por caso.
+//! Os casos A1 a A14 e C1 a C7 da especificação de comportamento (seção 12), um teste por caso.
 //!
 //! A especificação é um texto de comportamento observável; nada aqui vem de código de terceiros.
 //! Cada DXF é montado no próprio teste (texto mínimo, uma linha por grupo, `código valor`) ou
@@ -840,8 +840,8 @@ fn caso_a10_a_lista_fixa_acusa_diferenca_nova_e_diferenca_que_sumiu() {
 // A11: fonte ausente
 // ---------------------------------------------------------------------------------------
 
-// Caso A11 da especificação de comportamento: a exibição com fonte substituta é da etapa 2;
-// aqui, o estilo com fonte que não existe abre e volta sem erro, com o nome da fonte.
+// Caso A11 da especificação de comportamento (etapa 1): o estilo com fonte que não existe abre e
+// volta sem erro, com o nome da fonte. A fonte substituta e o aviso são o caso seguinte.
 #[test]
 fn caso_a11_estilo_com_fonte_inexistente_abre_e_volta() {
     let texto = "
@@ -1268,4 +1268,182 @@ fn caso_a14_gravar_por_cima_de_arquivo_existente_e_recusado() {
     // A leitura por caminho usa as mesmas opções.
     let l = ler_dxf_de_arquivo_com(&alvo, &OpcoesLeitura::default()).unwrap();
     assert_eq!(l.documento.modelo.len(), d2.modelo.len());
+}
+
+// Caso A11 da especificação de comportamento (etapa 2): estilo de texto com fonte que o programa
+// não tem (.shx ou outra) abre com a fonte substituta (a Liberation Sans, embutida) e avisa; as
+// fontes que ocupam o mesmo espaço da Arial não avisam. Nada falha.
+#[test]
+fn caso_a11_fonte_ausente_usa_a_substituta_e_avisa() {
+    use cad2d::fonte::{Fonte, resolver_fonte, resolver_fonte_do_estilo};
+    let mut e = EstiloTexto::novo("FANTASMA");
+    e.fonte = "fonte_que_nao_existe_em_lugar_nenhum.shx".into();
+    let r = resolver_fonte_do_estilo(&e);
+    assert!(std::ptr::eq(r.fonte, Fonte::padrao()), "fonte substituta");
+    let aviso = r.aviso.expect("avisa");
+    assert!(
+        aviso.contains("fonte_que_nao_existe_em_lugar_nenhum.shx"),
+        "o aviso diz qual fonte: {aviso}"
+    );
+    for nome in ["romans.shx", "txt.shx", "times.ttf", "Calibri.ttf"] {
+        assert!(resolver_fonte(nome).aviso.is_some(), "{nome} avisa");
+    }
+    for nome in ["", "arial.ttf", "Arial", "C:\\Windows\\Fonts\\ARIAL.TTF"] {
+        assert!(resolver_fonte(nome).aviso.is_none(), "{nome:?} não avisa");
+    }
+    // A medida do texto com a fonte substituta existe e o programa não falha com o caractere que
+    // a fonte não tem.
+    assert!(r.fonte.medidas('A').avanco > 0.0);
+    assert!(
+        r.fonte.medidas('\u{4E2D}').avanco > 0.0,
+        "caractere que falta: .notdef"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// C1 a C7: cotas e camadas
+// ---------------------------------------------------------------------------------------
+//
+// Da etapa 2 só entram C1, C2 e C3, no que é redesenho e cálculo da cota (o que a edição
+// interativa faz com o mouse é da etapa 3: mover a ponta da linha arrastando, a regra de
+// associatividade 1 e 2, a escolha da ponta). C4, C5 e C7 são regras de edição de camada e de
+// escala global (recusar apagar a camada 0, congelar a atual, escala de tipo de linha <= 0) e
+// ficam para a etapa 3; C6 (objeto da camada 0 num bloco herda as propriedades da camada da
+// inserção) é de exibição e fica para a etapa 2 parte B.
+
+use cad2d::cotas::{atualizar_cotas, gravar_dxf_com_cotas, nova_cota_alinhada, texto_da_cota};
+use cad2d::documento::CotaExt;
+use comum::cotas::{cota_de, texto_do_bloco_da_cota, volta_com_cotas};
+
+/// Linha de (0,0) a (100,0) e a cota alinhada entre as pontas dela (as duas ligadas à linha).
+fn cota_entre_as_pontas_da_linha() -> (Documento2D, modelo::Id<Entidade2D>, modelo::Id<Entidade2D>)
+{
+    let mut d = Documento2D::novo();
+    let linha = Entidade2D::nova(Forma2D::Linha(Linha {
+        inicio: v3(0.0, 0.0),
+        fim: v3(100.0, 0.0),
+    }));
+    let id_linha = linha.id;
+    d.modelo.push(linha);
+    let n = nova_cota_alinhada(&mut d, (0.0, 0.0), (100.0, 0.0), (50.0, -10.0), "Standard")
+        .expect("cota alinhada");
+    // Ligada às duas pontas da linha (subentidade 2 = ponta, como o AutoCAD grava).
+    let c = cad2d::documento::cota_por_id_mut(&mut d, n.id).expect("cota");
+    for (k, ponto) in [v3(0.0, 0.0), v3(100.0, 0.0)].into_iter().enumerate() {
+        c.ligacoes[k] = LigacaoCota {
+            entidade: Some(id_linha),
+            subentidade: 2,
+            ponto,
+            ..LigacaoCota::default()
+        };
+    }
+    (d, id_linha, n.id)
+}
+
+// Caso C1 da especificação de comportamento (parte da etapa 2: o redesenho). Cota alinhada entre
+// as pontas de uma linha de 100; a ponta vai para 120 e a cota segue (associatividade 2: o
+// editor, na etapa 3, é quem decide mover o ponto 14 junto com a ponta); a cota marcada é
+// redesenhada e passa a mostrar 120.
+#[test]
+fn caso_c1_cota_associada_mostra_120_depois_de_mover_a_ponta() {
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    assert_eq!(cota_de(&d, id_cota).medida, 100.0);
+    assert_eq!(texto_do_bloco_da_cota(&d, &cota_de(&d, id_cota)), "100");
+    assert!(
+        cota_de(&d, id_cota).ligada_a(1, id_linha),
+        "ponta 14 ligada à linha"
+    );
+    // A ponta da linha vai para 120 e a cota, ligada a ela, acompanha.
+    if let Forma2D::Linha(l) = &mut d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id_linha)
+        .expect("linha")
+        .forma
+    {
+        l.fim = v3(120.0, 0.0);
+    }
+    assert!(
+        cad2d::documento::cota_por_id_mut(&mut d, id_cota)
+            .expect("cota")
+            .mudar_ponto(14, v3(120.0, 0.0))
+    );
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1, "{:?}", r.avisos);
+    let c = cota_de(&d, id_cota);
+    perto(120.0, c.medida, 1e-9);
+    assert_eq!(texto_da_cota(&d, &c), "120");
+    assert_eq!(
+        texto_do_bloco_da_cota(&d, &c),
+        "120",
+        "o desenho mostra 120"
+    );
+    // E é isso que vai para o arquivo.
+    let v = volta_com_cotas(&d).documento;
+    let cv = cota(achar(&v.modelo, "DIMENSION", 0));
+    assert_eq!(texto_do_bloco_da_cota(&v, cv), "120");
+}
+
+// Caso C2 da especificação de comportamento (parte da etapa 2: o redesenho). Com associatividade
+// 1 a cota não segue a linha: não é marcada, não é redesenhada e continua mostrando 100, e o
+// arquivo é o mesmo byte a byte.
+#[test]
+fn caso_c2_cota_nao_associada_continua_100() {
+    let (mut d, id_linha, id_cota) = cota_entre_as_pontas_da_linha();
+    let antes = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
+    if let Forma2D::Linha(l) = &mut d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id_linha)
+        .expect("linha")
+        .forma
+    {
+        l.fim = v3(120.0, 0.0);
+    }
+    assert!(
+        !cota_de(&d, id_cota).desatualizada,
+        "a cota não foi marcada"
+    );
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 0, "nada refeito");
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = cota_de(&d, id_cota);
+    perto(100.0, c.medida, 1e-9);
+    assert_eq!(texto_do_bloco_da_cota(&d, &c), "100", "continua 100");
+    // A linha mudou no arquivo e a cota não: só a linha difere (o texto da cota é o mesmo).
+    let depois = gravar_dxf_com_cotas(&d).expect("gravar").bytes;
+    assert_ne!(antes, depois, "a linha mudou");
+    let v = volta_com_cotas(&d).documento;
+    assert_eq!(
+        texto_do_bloco_da_cota(&v, cota(achar(&v.modelo, "DIMENSION", 0))),
+        "100"
+    );
+}
+
+// Caso C3 da especificação de comportamento. Texto da cota `<> TIP.` numa medida de 25: mostra
+// "25 TIP." (o `<>` vira o número), no texto da cota e no MTEXT do bloco; a cota alinhada de
+// (0,0) a (25,0) com o texto digitado.
+#[test]
+fn caso_c3_texto_com_marcador_mostra_25_tip() {
+    let mut d = Documento2D::novo();
+    let n = nova_cota_alinhada(&mut d, (0.0, 0.0), (25.0, 0.0), (12.5, -10.0), "Standard")
+        .expect("cota");
+    let mut c = cota_de(&d, n.id);
+    perto(25.0, c.medida, 1e-9);
+    c.mudar_texto("<> TIP.");
+    assert!(c.desatualizada);
+    assert_eq!(texto_da_cota(&d, &c), "25 TIP.");
+    *cad2d::documento::cota_por_id_mut(&mut d, n.id).expect("cota") = c;
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1);
+    let c = cota_de(&d, n.id);
+    assert_eq!(texto_do_bloco_da_cota(&d, &c), "25 TIP.");
+    let v = volta_com_cotas(&d).documento;
+    let cv = cota(achar(&v.modelo, "DIMENSION", 0));
+    assert_eq!(
+        cv.texto, "<> TIP.",
+        "o texto digitado volta como foi digitado"
+    );
+    assert_eq!(texto_do_bloco_da_cota(&v, cv), "25 TIP.");
+    assert_eq!(texto_da_cota(&v, cv), "25 TIP.");
 }

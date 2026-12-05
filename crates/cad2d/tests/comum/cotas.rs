@@ -2,8 +2,15 @@
 //! `ConferirDesenho` de `teste.dxf.pas` do original).
 #![allow(dead_code)]
 
-use cad2d::cotas::{ModoDeMedida, gerar_bloco_cota_no_modo};
-use cad2d::documento::{Bloco, Cota, Documento2D, Entidade2D, Forma2D, Solido, TextoMultilinha};
+use cad2d::cotas::{
+    ModoDeMedida, gerar_bloco_cota, gerar_bloco_cota_no_modo, gravar_dxf_com_cotas,
+    nova_cota_linear, texto_da_cota,
+};
+use cad2d::documento::{
+    Bloco, Cota, Documento2D, Entidade2D, Forma2D, Id, Solido, TextoMultilinha, Vetor3D,
+    cota_por_id, cota_por_id_mut,
+};
+use cad2d::{Leitura, ler_dxf};
 
 use super::{TOL, doc};
 
@@ -244,5 +251,135 @@ pub fn conferir_texto_do_arquivo(
     r
 }
 
-/// Só para o compilador: o tipo usado nas assinaturas acima.
-pub fn _entidade(_: &Entidade2D) {}
+// ---------------------------------------------------------------------------------------
+// Ajudantes dos testes de cota criada no programa
+// ---------------------------------------------------------------------------------------
+
+/// Grava com os ganchos das cotas e lê de novo.
+pub fn volta_com_cotas(d: &Documento2D) -> Leitura {
+    let g = gravar_dxf_com_cotas(d).expect("gravar com os ganchos das cotas");
+    ler_dxf(&g.bytes).expect("ler o que foi gravado")
+}
+
+/// A cota com o `Id`, clonada.
+pub fn cota_de(d: &Documento2D, id: Id<Entidade2D>) -> Cota {
+    cota_por_id(d, id).expect("cota no documento").clone()
+}
+
+/// Troca a cota do documento pela dada (mesmo `Id`).
+pub fn guardar_cota(d: &mut Documento2D, id: Id<Entidade2D>, c: Cota) {
+    *cota_por_id_mut(d, id).expect("cota no documento") = c;
+}
+
+/// O MTEXT do bloco `*D` da cota.
+pub fn mtexto_da_cota<'a>(d: &'a Documento2D, c: &Cota) -> &'a TextoMultilinha {
+    mtexto_do_bloco(d.bloco(&c.nome_bloco).expect("bloco da cota")).expect("MTEXT no bloco")
+}
+
+/// Texto do MTEXT do bloco `*D` da cota, sem o `\A1;` do início.
+pub fn texto_do_bloco_da_cota(d: &Documento2D, c: &Cota) -> String {
+    let m = mtexto_da_cota(d, c);
+    m.valor.strip_prefix("\\A1;").unwrap_or(&m.valor).to_owned()
+}
+
+/// Há uma linha do bloco de (ax, ay) a (bx, by), em qualquer sentido (0,001 mm).
+pub fn tem_linha_perto(b: &Bloco, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    todas_as_linhas(b)
+        .iter()
+        .any(|s| segmento_igual(s, &[ax, ay, bx, by], 1e-3))
+}
+
+/// Há uma linha do bloco de (ax, ay) a (bx, by), em qualquer sentido, com tolerância 1e-9.
+pub fn tem_linha(b: &Bloco, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    todas_as_linhas(b)
+        .iter()
+        .any(|s| segmento_igual(s, &[ax, ay, bx, by], 1e-9))
+}
+
+/// Quantas linhas tem o bloco.
+pub fn contar_linhas(b: &Bloco) -> usize {
+    todas_as_linhas(b).len()
+}
+
+/// Define os ajustes `codigo=valor` da cota.
+pub fn ajustar_todos(c: &mut Cota, ajustes: &[&str]) {
+    for a in ajustes {
+        let (cod, valor) = a.split_once('=').expect("codigo=valor");
+        c.ajustar(cod.parse().expect("código"), valor);
+    }
+}
+
+/// Cota linear com os valores base do AutoCAD (DIMASZ e DIMTXT 2,5, DIMGAP 0,625, DIMEXE 1,25,
+/// DIMEXO 0,625, setas cheias) e os ajustes `codigo=valor` por cima; o bloco é refeito.
+pub fn cota_com_ajustes(
+    d: &mut Documento2D,
+    p1: (f64, f64),
+    p2: (f64, f64),
+    linha: (f64, f64),
+    rotacao: f64,
+    ajustes: &[&str],
+) -> Id<Entidade2D> {
+    const BASE: [&str; 15] = [
+        "41=2.5",
+        "140=2.5",
+        "147=0.625",
+        "44=1.25",
+        "42=0.625",
+        "40=1",
+        "77=0",
+        "73=1",
+        "74=1",
+        "280=0",
+        "279=0",
+        "289=3",
+        "172=0",
+        "174=0",
+        "175=0",
+    ];
+    let id = nova_cota_linear(d, p1, p2, linha, rotacao, "Standard")
+        .expect("cota nova")
+        .id;
+    let mut c = cota_de(d, id);
+    ajustar_todos(&mut c, &BASE);
+    c.ajustar(173, "0");
+    c.ajustar(342, "");
+    ajustar_todos(&mut c, ajustes);
+    gerar_bloco_cota(d, &mut c).expect("refez o bloco");
+    guardar_cota(d, id, c);
+    id
+}
+
+/// Texto da cota linear de (0,0) a (medida,0), com os ajustes e o texto digitado; confere que o
+/// MTEXT do bloco gerado diz o mesmo.
+pub fn texto_de_cota_nova(
+    d: &mut Documento2D,
+    medida: f64,
+    ajustes: &[&str],
+    texto: &str,
+    estilo: &str,
+) -> String {
+    let mut c = Cota {
+        estilo: estilo.to_owned(),
+        texto: texto.to_owned(),
+        ponto13: Vetor3D::novo(0.0, 0.0, 0.0),
+        ponto14: Vetor3D::novo(medida, 0.0, 0.0),
+        ponto_definicao: Vetor3D::novo(medida / 2.0, -10.0, 0.0),
+        ..Cota::default()
+    };
+    ajustar_todos(&mut c, ajustes);
+    gerar_bloco_cota(d, &mut c).expect("gerou o bloco");
+    let r = texto_da_cota(d, &c);
+    assert_eq!(r, texto_do_bloco_da_cota(d, &c), "mesmo texto no bloco");
+    r
+}
+
+/// Texto de uma cota com a medida dada à mão (sem recalcular pelos pontos).
+pub fn texto_da_cota_com_medida(d: &Documento2D, medida: f64, ajustes: &[&str]) -> String {
+    let mut c = Cota {
+        estilo: "COTA-6".into(),
+        medida,
+        ..Cota::default()
+    };
+    ajustar_todos(&mut c, ajustes);
+    texto_da_cota(d, &c)
+}

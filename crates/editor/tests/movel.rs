@@ -27,6 +27,7 @@ fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
         },
         cor: Some([200, 200, 200]),
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn fita(codigo: &str) -> Material {
         },
         cor: None,
         textura: None,
+        aparencia: None,
     }
 }
 

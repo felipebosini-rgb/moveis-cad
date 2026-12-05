@@ -153,6 +153,7 @@ fn material_chapa(nome: &str, codigo: &str, espessura: f64, cor: Option<[u8; 3]>
         },
         cor,
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -197,6 +198,7 @@ pub fn projeto_completo() -> Projeto {
             },
             cor: Some([120, 124, 128]),
             textura: None,
+            aparencia: None,
         },
     );
 

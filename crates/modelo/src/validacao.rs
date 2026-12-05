@@ -18,7 +18,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
 use crate::apresentacao::Desenho2D;
-use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
+use crate::catalogo::{
+    AparenciaMaterial, Material, PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
+};
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
@@ -173,6 +175,86 @@ fn obra_positiva(objeto: IdQualquer, campo: &str, valor: f64) -> R {
             valor,
         })
     }
+}
+
+/// Número finito e dentro de `minimo..=maximo`.
+fn na_faixa(objeto: IdQualquer, campo: &str, valor: f64, minimo: f64, maximo: f64) -> R {
+    finito(objeto, campo, valor)?;
+    if valor >= minimo && valor <= maximo {
+        Ok(())
+    } else {
+        Err(Erro::ForaDaFaixa {
+            objeto,
+            campo: campo.to_owned(),
+            minimo,
+            maximo,
+        })
+    }
+}
+
+/// Menor e maior tamanho físico (mm) aceitos para uma textura ou para a peça de um padrão: de
+/// 0,01 mm (rejunte fino) a 1000 m. O que passar disso não é uma medida de marcenaria.
+const TAMANHO_MIN_MM: f64 = 0.01;
+const TAMANHO_MAX_MM: f64 = 1.0e6;
+
+/// Medida física (mm) da aparência: finita e dentro de [`TAMANHO_MIN_MM`]..=[`TAMANHO_MAX_MM`].
+fn tamanho_fisico(objeto: IdQualquer, campo: &str, valor: f64) -> R {
+    na_faixa(objeto, campo, valor, TAMANHO_MIN_MM, TAMANHO_MAX_MM)
+}
+
+fn tamanhos_fisicos(objeto: IdQualquer, campo: &str, valores: [f64; 2]) -> R {
+    for (i, v) in valores.into_iter().enumerate() {
+        tamanho_fisico(objeto, &format!("{campo}[{i}]"), v)?;
+    }
+    Ok(())
+}
+
+/// A aparência do material para o render (ver [`AparenciaMaterial`]): números finitos, tamanhos
+/// físicos maiores que zero e fatores (rugosidade, metal, transparência, reflexo) entre 0 e 1.
+/// Sem isso, um `NaN` gravado vira `null` no JSON e o arquivo não abre mais.
+fn aparencia_do_material(o: IdQualquer, a: &AparenciaMaterial) -> R {
+    if let Some(t) = a.tamanho_mm {
+        tamanhos_fisicos(o, "aparencia.tamanho_mm", t)?;
+    }
+    for (campo, valor) in [
+        ("aparencia.rugosidade", a.rugosidade),
+        ("aparencia.metalico", a.metalico),
+        ("aparencia.transparencia", a.transparencia),
+        ("aparencia.reflexo", a.reflexo),
+    ] {
+        if let Some(v) = valor {
+            na_faixa(o, campo, v, 0.0, 1.0)?;
+        }
+    }
+    match &a.padrao {
+        None => {}
+        Some(PadraoMaterial::Madeira { espacamento_mm, .. }) => {
+            tamanho_fisico(o, "aparencia.padrao.espacamento_mm", *espacamento_mm)?;
+        }
+        Some(PadraoMaterial::Pedra { grao_mm, .. }) => {
+            tamanho_fisico(o, "aparencia.padrao.grao_mm", *grao_mm)?;
+        }
+        Some(PadraoMaterial::Azulejo {
+            peca_mm,
+            rejunte_mm,
+            ..
+        }) => {
+            tamanhos_fisicos(o, "aparencia.padrao.peca_mm", *peca_mm)?;
+            tamanho_fisico(o, "aparencia.padrao.rejunte_mm", *rejunte_mm)?;
+        }
+        Some(PadraoMaterial::Piso {
+            peca_mm, junta_mm, ..
+        }) => {
+            tamanhos_fisicos(o, "aparencia.padrao.peca_mm", *peca_mm)?;
+            tamanho_fisico(o, "aparencia.padrao.junta_mm", *junta_mm)?;
+        }
+        Some(
+            PadraoMaterial::Concreto { .. }
+            | PadraoMaterial::MetalEscovado { .. }
+            | PadraoMaterial::Laminado { .. },
+        ) => {}
+    }
+    Ok(())
 }
 
 /// Contorno de polígono fechado simples (ver [`poligono_simples`]).
@@ -1098,6 +1180,9 @@ impl Validador<'_> {
             }
             if let Some(textura) = m.textura {
                 referencia(d, o, "textura", textura)?;
+            }
+            if let Some(aparencia) = &m.aparencia {
+                aparencia_do_material(o, aparencia)?;
             }
         }
         Ok(())

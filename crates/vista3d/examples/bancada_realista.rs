@@ -16,6 +16,9 @@
 //!   --quadros N          quadros medidos por qualidade (padrão 10)
 //!   --qualidade Q        navegacao, final ou ambas (padrão ambas)
 //!   --ev EV              exposição manual em EV (padrão: a das opções)
+//!   --cena C             cozinha (de dia, sem luzes), noite (a cozinha só com as luzes), espelho
+//!                        (a sala do espelho, com vidro, espelho planar e um spot) ou todas
+//!                        (padrão: as três, uma depois da outra)
 //!   --hora H             hora local decimal do sol (padrão 15,5)
 //!   --ceu C              procedural (padrão), hdr (o HDR embutido) ou arquivo.hdr
 //!   --largura L --altura A   tamanho do quadro (padrão 1920 1080)
@@ -29,9 +32,11 @@
 //! ```
 //!
 //! O tempo é de relógio de parede e **inclui a espera real da GPU** (`device.poll` até o fim do
-//! trabalho). Os números impressos são: o primeiro quadro (compila os shaders e calcula o céu na
-//! CPU), um quadro com o céu mudado (a hora muda e o IBL é refeito) e depois a média, o mínimo e o
-//! máximo de N quadros com a cena parada. Roda em qualquer sistema que o wgpu suporte (Vulkan,
+//! trabalho). Cada qualidade começa com um `Renderizador` novo. Os números impressos são: o primeiro
+//! quadro **frio** (compila os shaders, gera as texturas e calcula o céu na CPU), um quadro com o
+//! céu mudado (a hora muda e o IBL é refeito) e depois a média, o mínimo e o máximo de N quadros
+//! com a cena parada. A meta de tempo só vale como atendida se o primeiro quadro frio e a média
+//! ficam abaixo de 2 s. Roda em qualquer sistema que o wgpu suporte (Vulkan,
 //! DX12, Metal).
 //!
 //! # O dispositivo é o do app
@@ -48,11 +53,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
-use vista3d::realista::{Ceu, ler_hdr, memoria_estimada};
+use vista3d::exemplos::{
+    camera_da_cozinha, camera_da_sala_do_espelho, cozinha_de_teste, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, sala_do_espelho,
+};
+use vista3d::realista::materiais::triangulos_de_vidro;
+use vista3d::realista::texturas::camadas_necessarias;
+use vista3d::realista::{Ceu, ConteudoDaCena, ler_hdr, memoria_estimada_completa};
 use vista3d::{
-    ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, QualidadeRealista, Renderizador,
-    VarianteMaquete, wgpu,
+    CameraVista, CenaVista, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol,
+    QualidadeRealista, Renderizador, VarianteMaquete, wgpu,
 };
 
 const NOME_DO_RELATORIO: &str = "relatorio-bancada-realista.txt";
@@ -61,6 +71,7 @@ const META_TEMPO_MS: f64 = 2000.0;
 const META_MEMORIA_MIB: f64 = 1024.0;
 
 struct Args {
+    cena: String,
     quadros: u32,
     qualidade: String,
     hora: f64,
@@ -77,6 +88,7 @@ struct Args {
 
 fn ler_args() -> Args {
     let mut a = Args {
+        cena: "todas".into(),
         quadros: 10,
         qualidade: "ambas".into(),
         hora: 15.5,
@@ -97,6 +109,7 @@ fn ler_args() -> Args {
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_default();
         match k.as_str() {
+            "--cena" => a.cena = v(),
             "--quadros" => a.quadros = v().parse().unwrap_or(10).max(1),
             "--qualidade" => a.qualidade = v(),
             "--hora" => a.hora = v().replace(',', ".").parse().unwrap_or(15.5),
@@ -225,8 +238,44 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
 
+/// Uma cena da bancada: a cena, a câmera e como montar as opções (hora local, qualidade).
+struct Cenario {
+    nome: &'static str,
+    cena: Arc<CenaVista>,
+    camera: CameraVista,
+    opcoes: fn(f64, QualidadeRealista) -> OpcoesRealista,
+}
+
+fn cenarios(qual: &str) -> Vec<Cenario> {
+    let cozinha = || Cenario {
+        nome: "cozinha",
+        cena: Arc::new(cozinha_de_teste()),
+        camera: camera_da_cozinha(),
+        opcoes: opcoes_da_cozinha,
+    };
+    let noite = || Cenario {
+        nome: "noite",
+        cena: Arc::new(cozinha_de_teste()),
+        camera: camera_da_cozinha(),
+        opcoes: |_, q| opcoes_da_cozinha_noite(q),
+    };
+    let espelho = || Cenario {
+        nome: "espelho",
+        cena: Arc::new(sala_do_espelho()),
+        camera: camera_da_sala_do_espelho(),
+        opcoes: |_, q| opcoes_da_sala_do_espelho(q),
+    };
+    match qual {
+        "cozinha" => vec![cozinha()],
+        "noite" => vec![noite()],
+        "espelho" => vec![espelho()],
+        _ => vec![cozinha(), noite(), espelho()],
+    }
+}
+
 /// O que ficou medido de uma qualidade, para o resumo.
 struct Resultado {
+    cenario: &'static str,
     nome: &'static str,
     primeiro_ms: f64,
     ceu_refeito_ms: f64,
@@ -296,29 +345,13 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             ))
         }
     };
-    let cena = Arc::new(cozinha_de_teste());
-    let camera = camera_da_cozinha();
-    let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
-    linha!(
-        saida,
-        "Cena: cozinha de teste, {} objetos, {} triângulos, {} aparências | quadro {}x{} | céu {}",
-        cena.objetos.len(),
-        triangulos,
-        cena.aparencias.len(),
-        args.largura,
-        args.altura,
-        args.ceu
-    );
+    let mut r = Renderizador::novo(&d.device, &d.queue);
     linha!(
         saida,
         "Metas: imagem final < {:.0} s e memória de GPU < {:.0} MiB",
         META_TEMPO_MS / 1000.0,
         META_MEMORIA_MIB
     );
-
-    let mut r = Renderizador::novo(&d.device, &d.queue);
-    r.definir_cena(cena.clone(), camera.alvo);
-
     let qualidades: Vec<(&'static str, QualidadeRealista)> = match args.qualidade.as_str() {
         "navegacao" => vec![("navegação", QualidadeRealista::navegacao())],
         "final" => vec![("imagem final", QualidadeRealista::imagem_final())],
@@ -327,133 +360,176 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             ("imagem final", QualidadeRealista::imagem_final()),
         ],
     };
+    let todos = cenarios(&args.cena);
+    let camera = todos[0].camera;
     let mut resultados = Vec::new();
-    for (nome, qualidade) in qualidades {
-        let mut opcoes: OpcoesRealista = opcoes_da_cozinha(args.hora, qualidade);
-        opcoes.ceu = ceu.clone();
-        if let Some(ev) = args.ev {
-            opcoes.exposicao_ev = ev;
-        }
-        if !matches!(ceu, Ceu::Procedural { .. }) {
-            // O HDR embutido tem o sol a 36° do norte e 10° de altura.
-            opcoes.sol.origem = OrigemDoSol::Manual {
-                azimute_graus: 36.0,
-                altura_graus: 10.0,
-            };
-        }
-        let mut desenhar = |opcoes: &OpcoesRealista| -> f64 {
-            let t = Instant::now();
-            r.desenhar(
-                &camera,
-                &OpcoesDesenho {
-                    modo: ModoVista::Realista,
-                    realista: Some(opcoes),
-                    ..OpcoesDesenho::default()
-                },
-                args.largura,
-                args.altura,
-            );
-            let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
-            t.elapsed().as_secs_f64() * 1000.0
-        };
+    for cenario in &todos {
+        let Cenario { cena, camera, .. } = cenario;
+        let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
         linha!(saida, "");
-        linha!(saida, "== Qualidade: {nome} ==");
-        let primeiro = desenhar(&opcoes);
         linha!(
             saida,
-            "primeiro quadro (shaders + céu na CPU): {primeiro:8.1} ms"
-        );
-        let mut outra = opcoes.clone();
-        if let OrigemDoSol::Geografica(l) = &mut outra.sol.origem {
-            l.hora_local += 0.5;
-        }
-        let ceu_novo = desenhar(&outra);
-        linha!(
-            saida,
-            "quadro com o céu refeito (hora +0,5 h): {ceu_novo:8.1} ms"
-        );
-        // Volta à hora pedida (refaz o céu de novo) e mede com a cena parada.
-        desenhar(&opcoes);
-        let mut tempos = Vec::new();
-        for _ in 0..args.quadros {
-            tempos.push(desenhar(&opcoes));
-        }
-        let media = tempos.iter().sum::<f64>() / tempos.len() as f64;
-        let max = tempos.iter().copied().fold(0.0, f64::max);
-        let min = tempos.iter().copied().fold(f64::MAX, f64::min);
-        linha!(
-            saida,
-            "{} quadros parados: média {media:8.1} ms | mínimo {min:8.1} ms | máximo {max:8.1} ms",
-            tempos.len()
-        );
-        let estimada = memoria_estimada(
+            "##### Cena {}: {} objetos, {} triângulos ({} de vidro), {} aparências, {} texturas, {} luzes | quadro {}x{} | céu {}",
+            cenario.nome,
+            cena.objetos.len(),
+            triangulos,
+            triangulos_de_vidro(cena),
+            cena.aparencias.len(),
+            cena.texturas.len(),
+            (cenario.opcoes)(args.hora, QualidadeRealista::navegacao())
+                .luzes
+                .len(),
             args.largura,
             args.altura,
-            &opcoes,
-            triangulos,
-            cena.aparencias.len(),
+            args.ceu
         );
-        let alocada = r.memoria_realista().unwrap_or_default();
-        linha!(
-            saida,
-            "memória de GPU (recursos do Realista): estimada {:.1} MiB | alocada {:.1} MiB",
-            estimada.total_mib(),
-            alocada.total_mib()
-        );
-        linha!(
-            saida,
-            "  alvos {:.1} | sombras {:.1} | céu {:.1} | materiais+BRDF {:.3} | aparência por vértice {:.2} (MiB)",
-            mib(alocada.alvos),
-            mib(alocada.sombra),
-            mib(alocada.ceu),
-            mib(alocada.materiais + alocada.tabela_brdf),
-            mib(alocada.geometria)
-        );
-        match d.device.generate_allocator_report() {
-            Some(rel) => linha!(
+        for (nome, qualidade) in qualidades.clone() {
+            // Um `Renderizador` novo para cada qualidade: o primeiro quadro é sempre **frio**
+            // (pipelines, céu e texturas feitos agora), como o primeiro clique em "imagem final".
+            r = Renderizador::novo(&d.device, &d.queue);
+            r.definir_cena(cena.clone(), camera.alvo);
+            let mut opcoes: OpcoesRealista = (cenario.opcoes)(args.hora, qualidade);
+            opcoes.ceu = ceu.clone();
+            if let Some(ev) = args.ev {
+                opcoes.exposicao_ev = ev;
+            }
+            if !matches!(ceu, Ceu::Procedural { .. }) {
+                // O HDR embutido tem o sol a 36° do norte e 10° de altura.
+                opcoes.sol.origem = OrigemDoSol::Manual {
+                    azimute_graus: 36.0,
+                    altura_graus: 10.0,
+                };
+            }
+            let mut desenhar = |opcoes: &OpcoesRealista| -> f64 {
+                let t = Instant::now();
+                r.desenhar(
+                    camera,
+                    &OpcoesDesenho {
+                        modo: ModoVista::Realista,
+                        realista: Some(opcoes),
+                        ..OpcoesDesenho::default()
+                    },
+                    args.largura,
+                    args.altura,
+                );
+                let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            linha!(saida, "");
+            linha!(saida, "== Qualidade: {nome} ==");
+            let primeiro = desenhar(&opcoes);
+            linha!(
                 saida,
-                "  alocador do driver (tudo no dispositivo, inclui o buffer de vértices e os alvos de id): {:.1} MiB em uso, {:.1} MiB reservados",
-                mib(rel.total_allocated_bytes),
-                mib(rel.total_reserved_bytes)
-            ),
-            None => linha!(
-                saida,
-                "  alocador do driver: este backend não informa (vale a conta acima)"
-            ),
-        }
-        if let Some(pasta) = &args.salvar {
-            let img = r.ler_imagem_cor().ok_or("sem imagem de cor para salvar")?;
-            std::fs::create_dir_all(pasta)
-                .map_err(|e| format!("Não foi possível criar a pasta {pasta}: {e}"))?;
-            let nome_arquivo = format!(
-                "{pasta}/cozinha-{}-{}-{:02}h{:02}.png",
-                if nome == "navegação" {
-                    "navegacao"
-                } else {
-                    "final"
-                },
-                args.ceu.rsplit(['/', '\\']).next().unwrap_or("ceu"),
-                args.hora.floor() as i32,
-                (args.hora.fract() * 60.0).round() as i32
+                "primeiro quadro, frio (shaders + texturas + céu): {primeiro:8.1} ms"
             );
-            image::save_buffer(
-                &nome_arquivo,
-                &img.dados,
-                img.largura,
-                img.altura,
-                image::ColorType::Rgba8,
-            )
-            .map_err(|e| format!("Não foi possível gravar {nome_arquivo}: {e}"))?;
-            linha!(saida, "PNG: {nome_arquivo}");
+            let mut outra = opcoes.clone();
+            if let OrigemDoSol::Geografica(l) = &mut outra.sol.origem {
+                l.hora_local += 0.5;
+            }
+            let ceu_novo = desenhar(&outra);
+            linha!(
+                saida,
+                "quadro com o céu refeito (hora +0,5 h): {ceu_novo:8.1} ms"
+            );
+            // Volta à hora pedida (refaz o céu de novo) e mede com a cena parada.
+            desenhar(&opcoes);
+            let mut tempos = Vec::new();
+            for _ in 0..args.quadros {
+                tempos.push(desenhar(&opcoes));
+            }
+            let media = tempos.iter().sum::<f64>() / tempos.len() as f64;
+            let max = tempos.iter().copied().fold(0.0, f64::max);
+            let min = tempos.iter().copied().fold(f64::MAX, f64::min);
+            linha!(
+                saida,
+                "{} quadros parados: média {media:8.1} ms | mínimo {min:8.1} ms | máximo {max:8.1} ms",
+                tempos.len()
+            );
+            let estimada = memoria_estimada_completa(
+                args.largura,
+                args.altura,
+                &opcoes,
+                &ConteudoDaCena {
+                    triangulos,
+                    aparencias: cena.aparencias.len(),
+                    texturas: camadas_necessarias(
+                        &cena.texturas,
+                        vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
+                    ),
+                    com_espelho: cenario.nome == "espelho",
+                    triangulos_de_vidro: triangulos_de_vidro(cena),
+                },
+            );
+            let alocada = r.memoria_realista().unwrap_or_default();
+            linha!(
+                saida,
+                "memória de GPU (recursos do Realista): estimada {:.1} MiB | alocada {:.1} MiB",
+                estimada.total_mib(),
+                alocada.total_mib()
+            );
+            linha!(
+                saida,
+                "  alvos {:.1} | sombras {:.1} | céu {:.1} | materiais+BRDF {:.3} | aparência por vértice {:.2} | texturas {:.1} | luzes {:.2} | espelhos {:.1} (MiB)",
+                mib(alocada.alvos),
+                mib(alocada.sombra),
+                mib(alocada.ceu),
+                mib(alocada.materiais + alocada.tabela_brdf),
+                mib(alocada.geometria),
+                mib(alocada.texturas),
+                mib(alocada.luzes),
+                mib(alocada.espelhos)
+            );
+            for aviso in r.avisos_realista() {
+                linha!(saida, "  AVISO: {aviso}");
+            }
+            match d.device.generate_allocator_report() {
+                Some(rel) => linha!(
+                    saida,
+                    "  alocador do driver (tudo no dispositivo, inclui o buffer de vértices e os alvos de id): {:.1} MiB em uso, {:.1} MiB reservados",
+                    mib(rel.total_allocated_bytes),
+                    mib(rel.total_reserved_bytes)
+                ),
+                None => linha!(
+                    saida,
+                    "  alocador do driver: este backend não informa (vale a conta acima)"
+                ),
+            }
+            if let Some(pasta) = &args.salvar {
+                let img = r.ler_imagem_cor().ok_or("sem imagem de cor para salvar")?;
+                std::fs::create_dir_all(pasta)
+                    .map_err(|e| format!("Não foi possível criar a pasta {pasta}: {e}"))?;
+                let nome_arquivo = format!(
+                    "{pasta}/{}-{}-{}-{:02}h{:02}.png",
+                    cenario.nome,
+                    if nome == "navegação" {
+                        "navegacao"
+                    } else {
+                        "final"
+                    },
+                    args.ceu.rsplit(['/', '\\']).next().unwrap_or("ceu"),
+                    args.hora.floor() as i32,
+                    (args.hora.fract() * 60.0).round() as i32
+                );
+                image::save_buffer(
+                    &nome_arquivo,
+                    &img.dados,
+                    img.largura,
+                    img.altura,
+                    image::ColorType::Rgba8,
+                )
+                .map_err(|e| format!("Não foi possível gravar {nome_arquivo}: {e}"))?;
+                linha!(saida, "PNG: {nome_arquivo}");
+            }
+            resultados.push(Resultado {
+                cenario: cenario.nome,
+                nome,
+                primeiro_ms: primeiro,
+                ceu_refeito_ms: ceu_novo,
+                media_ms: media,
+                max_ms: max,
+                memoria_mib: alocada.total_mib(),
+            });
         }
-        resultados.push(Resultado {
-            nome,
-            primeiro_ms: primeiro,
-            ceu_refeito_ms: ceu_novo,
-            media_ms: media,
-            max_ms: max,
-            memoria_mib: alocada.total_mib(),
-        });
     }
 
     // Referência: o modo Maquete (o mais leve dos modos de sólido) no mesmo quadro.
@@ -505,7 +581,8 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
     for res in &resultados {
         linha!(
             saida,
-            "{:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória {:6.1} MiB",
+            "{:8} {:13}: primeiro quadro {:7.0} ms | céu refeito {:7.0} ms | média {:7.0} ms | máximo {:7.0} ms | memória {:6.1} MiB",
+            res.cenario,
             res.nome,
             res.primeiro_ms,
             res.ceu_refeito_ms,
@@ -514,30 +591,29 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             res.memoria_mib
         );
     }
-    if let Some(f) = resultados.iter().find(|x| x.nome == "imagem final") {
-        let tempo = if f.media_ms < META_TEMPO_MS {
-            "ATENDIDA"
-        } else {
-            "NÃO atendida"
-        };
-        let memoria = if f.memoria_mib < META_MEMORIA_MIB {
-            "ATENDIDA"
-        } else {
-            "NÃO atendida"
-        };
+    for f in resultados.iter().filter(|x| x.nome == "imagem final") {
+        let situacao = |ok: bool| if ok { "ATENDIDA" } else { "NÃO atendida" };
+        // O tempo só é atendido se o primeiro quadro frio **e** a média dos parados ficam abaixo.
+        let frio = f.primeiro_ms < META_TEMPO_MS;
+        let parado = f.media_ms < META_TEMPO_MS;
         linha!(
             saida,
-            "Meta de tempo (imagem final < {:.0} s, média dos quadros parados): {tempo}",
-            META_TEMPO_MS / 1000.0
+            "Cena {}: meta de tempo (imagem final < {:.0} s): {} (primeiro quadro frio {:.0} ms: {}; média parada {:.0} ms: {}) | meta de memória (< {:.0} MiB): {}",
+            f.cenario,
+            META_TEMPO_MS / 1000.0,
+            situacao(frio && parado),
+            f.primeiro_ms,
+            situacao(frio),
+            f.media_ms,
+            situacao(parado),
+            META_MEMORIA_MIB,
+            situacao(f.memoria_mib < META_MEMORIA_MIB)
         );
+    }
+    if resultados.iter().any(|x| x.nome == "imagem final") {
         linha!(
             saida,
-            "Meta de memória (< {:.0} MiB): {memoria}",
-            META_MEMORIA_MIB
-        );
-        linha!(
-            saida,
-            "O primeiro quadro inclui compilar os shaders e calcular o céu na CPU; a média é a de uma imagem final com a cena já pronta."
+            "O primeiro quadro é frio (Renderizador novo: compila os shaders, gera as texturas na GPU e calcula o céu na CPU); a média é a de uma imagem final com a cena já pronta."
         );
     }
     linha!(

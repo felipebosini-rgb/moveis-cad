@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use modelo::{Id, Transformacao};
-use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha};
+use vista3d::exemplos::{camera_da_cozinha, cozinha_de_teste};
 use vista3d::realista::{Ceu, ImagemHdr, ler_hdr, memoria_estimada};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
@@ -13,6 +13,14 @@ use vista3d::{
     OpcoesRealista, OpcoesSol, OrigemDoSol, Projecao, QualidadeRealista, ReferenciaObjeto,
     Renderizador, VarianteMaquete,
 };
+
+/// As opções da cozinha com texturas pequenas: a geração em CPU de uma textura de 2048 é lenta em
+/// build de depuração, e estes testes não olham a textura (os de textura têm os próprios).
+fn opcoes_da_cozinha_rapida(hora: f64, qualidade: QualidadeRealista) -> OpcoesRealista {
+    let mut o = vista3d::exemplos::opcoes_da_cozinha(hora, qualidade);
+    o.qualidade.lado_textura = 128;
+    o
+}
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
     let instancia =
@@ -351,7 +359,7 @@ fn a_mesma_cena_e_as_mesmas_opcoes_dao_os_mesmos_bytes() {
         QualidadeRealista::navegacao(),
         QualidadeRealista::imagem_final(),
     ] {
-        let opcoes = opcoes_da_cozinha(16.0, qualidade);
+        let opcoes = opcoes_da_cozinha_rapida(16.0, qualidade);
         let mut a = Renderizador::novo(&device, &queue);
         a.definir_cena(cena.clone(), camera.alvo);
         let primeira = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
@@ -366,7 +374,7 @@ fn a_mesma_cena_e_as_mesmas_opcoes_dao_os_mesmos_bytes() {
         let terceira = desenhar_realista(&mut b, &camera, &opcoes, 320, 180);
         assert!(primeira == terceira, "dois Renderizadores diferem");
         // Entre um quadro com o céu mudado e a volta à hora original, nada fica para trás.
-        let outra = opcoes_da_cozinha(9.0, qualidade);
+        let outra = opcoes_da_cozinha_rapida(9.0, qualidade);
         let diferente = desenhar_realista(&mut a, &camera, &outra, 320, 180);
         assert!(diferente != primeira);
         let de_volta = desenhar_realista(&mut a, &camera, &opcoes, 320, 180);
@@ -403,7 +411,7 @@ fn o_maquete_nao_muda_por_causa_do_realista() {
     let _ = desenhar_realista(
         &mut r,
         &camera,
-        &opcoes_da_cozinha(12.0, QualidadeRealista::navegacao()),
+        &opcoes_da_cozinha_rapida(12.0, QualidadeRealista::navegacao()),
         320,
         180,
     );
@@ -431,7 +439,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             .map(|a| a.size)
             .sum()
     };
-    let grupos: [&[&str]; 7] = [
+    let grupos: [&[&str]; 10] = [
         &[
             "realista hdr",
             "realista profundidade",
@@ -443,8 +451,37 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         &["realista ceu cubo", "realista ceu equirretangular"],
         &["realista tabela brdf"],
         &["realista materiais", "realista materiais vazios"],
-        &["realista aparencias por vertice"],
-        &["realista globais", "realista cascatas"],
+        &[
+            "realista dados por vertice",
+            "realista indices opacos",
+            "realista indices vidro",
+        ],
+        &[
+            "realista globais",
+            "realista globais espelho",
+            "realista cascatas",
+        ],
+        &[
+            "realista texturas cor",
+            "realista texturas normal",
+            "realista textura cor vazia",
+            "realista textura normal vazia",
+        ],
+        &[
+            "realista luzes tabela",
+            "realista luzes grade",
+            "realista luzes lista",
+            "realista sombras spot",
+            "realista luzes vazia tabela",
+            "realista luzes vazia grade",
+            "realista luzes vazia lista",
+            "realista luzes vazia sombra",
+        ],
+        &[
+            "realista espelhos cor",
+            "realista espelhos profundidade",
+            "realista espelho vazio",
+        ],
     ];
     for a in &relatorio.allocations {
         if a.name.starts_with("realista ") {
@@ -463,6 +500,10 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         materiais: soma(grupos[4]),
         geometria: soma(grupos[5]),
         uniformes: soma(grupos[6]),
+        texturas: soma(grupos[7]),
+        texturas_guardadas: 0,
+        luzes: soma(grupos[8]),
+        espelhos: soma(grupos[9]),
     })
 }
 
@@ -493,12 +534,47 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
     ] {
         let mut r = Renderizador::novo(&device, &queue);
         r.definir_cena(cena.clone(), camera.alvo);
-        let mut opcoes = opcoes_da_cozinha(15.0, qualidade);
+        let mut opcoes = opcoes_da_cozinha_rapida(15.0, qualidade);
         opcoes.ceu = ceu;
+        // Com luzes (uma pontual e dois spots com sombra): a tabela, a grade, a lista e os mapas
+        // de sombra dos spots entram na conta.
+        opcoes.luzes = vec![
+            Luz::pontual([1000.0, 1000.0, 2000.0], 800.0, 3000.0),
+            Luz::spot(
+                [500.0, 500.0, 2300.0],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.3,
+                800.0,
+                3000.0,
+            ),
+            Luz::spot(
+                [900.0, 500.0, 2300.0],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.3,
+                800.0,
+                3000.0,
+            ),
+        ];
         desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
         let _ = device.poll(wgpu_::PollType::wait_indefinitely());
         let rastreada = r.memoria_realista().expect("o Realista foi usado");
-        let estimada = memoria_estimada(400, 225, &opcoes, triangulos, cena.aparencias.len());
+        let estimada = vista3d::realista::memoria_estimada_completa(
+            400,
+            225,
+            &opcoes,
+            &vista3d::realista::ConteudoDaCena {
+                triangulos,
+                aparencias: cena.aparencias.len(),
+                texturas: vista3d::realista::texturas::camadas_necessarias(
+                    &cena.texturas,
+                    vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
+                ),
+                com_espelho: false,
+                triangulos_de_vidro: vista3d::realista::materiais::triangulos_de_vidro(&cena),
+            },
+        );
         // Por baixo, o que o próprio renderizador soma dos descritores que criou.
         assert_eq!(rastreada, estimada);
         assert!(rastreada.total() > 1_000_000);
@@ -511,7 +587,10 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
                 confere_grupo("tabela BRDF", estimada.tabela_brdf, d.tabela_brdf);
                 confere_grupo("materiais", estimada.materiais, d.materiais);
                 confere_grupo("geometria", estimada.geometria, d.geometria);
+                confere_grupo("texturas", estimada.texturas, d.texturas);
                 confere_grupo("uniformes", estimada.uniformes, d.uniformes);
+                confere_grupo("luzes", estimada.luzes, d.luzes);
+                confere_grupo("espelhos", estimada.espelhos, d.espelhos);
             }
             None => eprintln!(
                 "AVISO: o backend não informa as alocações; só a soma interna foi conferida"
@@ -583,7 +662,7 @@ fn sair_do_realista_solta_os_alvos_e_as_sombras() {
     let camera = camera_da_cozinha();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
-    let opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::imagem_final());
+    let opcoes = opcoes_da_cozinha_rapida(15.0, QualidadeRealista::imagem_final());
     let antes = desenhar_realista(&mut r, &camera, &opcoes, 320, 180);
     let usada = r.memoria_realista().expect("o Realista foi usado");
     assert!(usada.alvos > 0 && usada.sombra > 0);
@@ -670,7 +749,7 @@ fn o_hdr_embutido_ilumina_e_aparece_no_fundo() {
     let camera = camera_da_cozinha();
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena, camera.alvo);
-    let mut opcoes = opcoes_da_cozinha(15.0, QualidadeRealista::navegacao());
+    let mut opcoes = opcoes_da_cozinha_rapida(15.0, QualidadeRealista::navegacao());
     opcoes.ceu = Ceu::HdrEmbutido;
     opcoes.sol.origem = OrigemDoSol::Manual {
         azimute_graus: 36.0,
@@ -1057,5 +1136,1417 @@ fn o_antisserrilhado_da_imagem_final_soma_em_luz_linear() {
     assert!(
         vies_lin > -0.03 && vies_lin.abs() < 0.5 * vies_srgb.abs(),
         "bordas ({bordas} pixels): viés contra a média em luz {vies_lin}, contra a média em sRGB {vies_srgb}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Texturas e veio
+// ---------------------------------------------------------------------------------------------
+
+/// Uma placa de 1 m x 1 m x 18 mm no chão, vista de cima, com a aparência dada.
+fn cena_da_placa(
+    textura: Option<vista3d::realista::texturas::TexturaCena>,
+    eixo: vista3d::EixoLocal,
+) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca("placa", [128, 128, 128], 0.9, 0.0);
+    if let Some(t) = textura {
+        a.textura_cor = Some(c.adicionar_textura(t));
+    }
+    let id = c.adicionar_aparencia(a);
+    let placa = MalhaMundo::caixa_orientada_veio(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+        eixo,
+    )
+    .com_aparencia(id);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "placa".into(),
+        placa,
+    );
+    Arc::new(c)
+}
+
+fn camera_de_cima() -> CameraVista {
+    CameraVista {
+        olho: [0.0, 0.0, 1500.0],
+        alvo: [0.0, 0.0, 0.0],
+        // Para cima na imagem = +Y do mundo.
+        cima: [0.0, 1.0, 0.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 10_000.0,
+    }
+}
+
+/// Qualidade barata, com texturas pequenas (a geração em CPU de uma 2048 é lenta em debug).
+fn opcoes_de_textura() -> OpcoesRealista {
+    let mut o = opcoes_manual(0.0, 90.0);
+    o.exposicao_ev = 13.5;
+    o.qualidade.lado_textura = 256;
+    o.oclusao_ambiente = false;
+    o
+}
+
+/// Madeira de contraste máximo (listras brancas e pretas): o veio corre ao longo de U.
+fn madeira_preto_e_branco() -> vista3d::realista::texturas::TexturaCena {
+    vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Madeira {
+        cor_clara: [255, 255, 255],
+        cor_escura: [0, 0, 0],
+        espacamento_mm: 12.0,
+        semente: 5,
+    })
+}
+
+/// Energia dos gradientes horizontal e vertical (soma de |diferença| entre vizinhos) de um bloco
+/// da imagem.
+fn gradientes(img: &ImagemCor, x0: u32, y0: u32, lado: u32) -> (f32, f32) {
+    let (mut gx, mut gy) = (0.0, 0.0);
+    for y in y0..y0 + lado {
+        for x in x0..x0 + lado {
+            let l = luminancia(img, x, y);
+            gx += (luminancia(img, x + 1, y) - l).abs();
+            gy += (luminancia(img, x, y + 1) - l).abs();
+        }
+    }
+    (gx, gy)
+}
+
+#[test]
+fn a_textura_aparece_na_placa_e_so_nela_e_desligada_fica_lisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    let desenhar = |cena: Arc<CenaVista>| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena, camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, l, a)
+    };
+    let com = desenhar(cena_da_placa(
+        Some(madeira_preto_e_branco()),
+        vista3d::EixoLocal::X,
+    ));
+    let sem = desenhar(cena_da_placa(None, vista3d::EixoLocal::X));
+    // No miolo da placa: com textura há muito contraste; sem ela a placa é lisa.
+    let (cx, cy, lado) = (96, 96, 64);
+    let (gx, gy) = gradientes(&com, cx, cy, lado);
+    let (sx, sy) = gradientes(&sem, cx, cy, lado);
+    assert!(gx + gy > 8.0 * (sx + sy), "com {gx}+{gy}, sem {sx}+{sy}");
+    // Fora da placa (o canto da imagem, onde só há céu) não há listras: o céu é liso.
+    let (ex, ey) = gradientes(&com, 2, 2, 24);
+    assert!(ex + ey < 0.25 * (gx + gy), "fora {ex}+{ey}");
+}
+
+#[test]
+fn o_veio_gira_com_o_eixo_da_chapa_listras_horizontais_ou_verticais() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    let medir = |eixo| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(
+            cena_da_placa(Some(madeira_preto_e_branco()), eixo),
+            camera.alvo,
+        );
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        gradientes(&img, 96, 96, 64)
+    };
+    // Veio ao longo de X (a tela, com +Y para cima, mostra X na horizontal): listras horizontais,
+    // então o brilho muda ao descer (gradiente vertical forte, horizontal fraco).
+    let (hx, hy) = medir(vista3d::EixoLocal::X);
+    assert!(hy > 3.0 * hx, "veio em X: gx {hx} gy {hy}");
+    // Veio ao longo de Y: listras verticais.
+    let (vx, vy) = medir(vista3d::EixoLocal::Y);
+    assert!(vx > 3.0 * vy, "veio em Y: gx {vx} gy {vy}");
+}
+
+fn png_metade_vermelha_metade_azul() -> Vec<u8> {
+    let mut img = image::RgbaImage::new(64, 32);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        *p = if x < 32 {
+            image::Rgba([230, 20, 20, 255])
+        } else {
+            image::Rgba([20, 20, 230, 255])
+        };
+    }
+    let mut s = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut s, image::ImageFormat::Png).unwrap();
+    s.into_inner()
+}
+
+/// Alternar entre duas qualidades (navegação ↔ imagem final) gera cada conjunto de textura uma
+/// vez só: o que sai de uso fica guardado na GPU e volta sem gerar nada, com a mesma imagem.
+#[test]
+fn alternar_a_qualidade_nao_regenera_as_texturas() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut pequena = opcoes_de_textura();
+    pequena.qualidade.lado_textura = 128;
+    let mut grande = opcoes_de_textura();
+    grande.qualidade.lado_textura = 256;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let a1 = desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 1);
+    assert_eq!(r.memoria_realista().unwrap().texturas_guardadas, 0);
+    let b1 = desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 2);
+    assert!(r.memoria_realista().unwrap().texturas_guardadas > 0);
+    // Voltar e ir de novo: nada é gerado, e as imagens são as mesmas.
+    let a2 = desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    let b2 = desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    assert_eq!(
+        r.conjuntos_de_textura_gerados(),
+        2,
+        "regenerou o que estava guardado"
+    );
+    assert_eq!(a1.dados, a2.dados);
+    assert_eq!(b1.dados, b2.dados);
+}
+
+/// A madeira de contraste máximo com outra semente (outro conteúdo, mesmo tamanho).
+fn madeira_com_semente(semente: u32) -> vista3d::realista::texturas::TexturaCena {
+    vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Madeira {
+        cor_clara: [255, 255, 255],
+        cor_escura: [0, 0, 0],
+        espacamento_mm: 12.0,
+        semente,
+    })
+}
+
+/// Editar o material (a textura muda) empurra o conjunto antigo para o guardado, mas só o mais
+/// recente fica (o "desfazer"): cada edição não empilha um conjunto inteiro de texturas na GPU. E
+/// desfazer a última edição volta ao conjunto guardado sem gerar nada.
+#[test]
+fn editar_o_material_so_guarda_o_conjunto_anterior_para_desfazer() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let mut r = Renderizador::novo(&device, &queue);
+    let cena = |semente| cena_da_placa(Some(madeira_com_semente(semente)), vista3d::EixoLocal::X);
+    r.definir_cena(cena(5), camera.alvo);
+    let antes = desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    for semente in 6..12 {
+        r.definir_cena(cena(semente), camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+        let m = r.memoria_realista().unwrap();
+        assert!(
+            m.texturas_guardadas <= m.texturas,
+            "semente {semente}: {} B guardados contra {} B em uso (só um conjunto)",
+            m.texturas_guardadas,
+            m.texturas
+        );
+    }
+    assert_eq!(r.conjuntos_de_textura_gerados(), 7);
+    assert!(r.memoria_realista().unwrap().texturas_guardadas > 0);
+    // Desfazer a última edição: volta do guardado, sem gerar.
+    r.definir_cena(cena(10), camera.alvo);
+    desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 7, "regenerou o desfazer");
+    // Já o conteúdo original, de 6 edições atrás, foi solto: gera de novo, com a mesma imagem.
+    r.definir_cena(cena(5), camera.alvo);
+    let depois = desenhar_realista(&mut r, &camera, &opcoes, 96, 96);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 8);
+    assert_eq!(antes.dados, depois.dados);
+}
+
+/// Sair do Realista (desenhar em outro modo) solta os conjuntos guardados; o em uso fica.
+#[test]
+fn sair_do_realista_solta_os_conjuntos_guardados() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut pequena = opcoes_de_textura();
+    pequena.qualidade.lado_textura = 128;
+    let mut grande = opcoes_de_textura();
+    grande.qualidade.lado_textura = 256;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    desenhar_realista(&mut r, &camera, &pequena, 96, 96);
+    desenhar_realista(&mut r, &camera, &grande, 96, 96);
+    let m = r.memoria_realista().unwrap();
+    assert!(m.texturas_guardadas > 0 && m.texturas > 0);
+    r.desenhar(&camera, &OpcoesDesenho::default(), 96, 96);
+    let fora = r.memoria_realista().unwrap();
+    assert_eq!(fora.texturas_guardadas, 0, "o guardado ficou na GPU");
+    assert_eq!(fora.texturas, m.texturas, "o conjunto em uso deve ficar");
+}
+
+/// Só fotos (nenhuma textura com relevo): o array de normais é de 1 x 1 e a memória confere com a
+/// estimada.
+#[test]
+fn so_com_fotos_o_array_de_normais_e_de_1_por_1() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let foto = vista3d::realista::texturas::TexturaCena::foto(
+        png_metade_vermelha_metade_azul(),
+        [2000.0, 1000.0],
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(foto), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    desenhar_realista(&mut r, &camera, &opcoes, 64, 64);
+    // A foto decodificada não fica na RAM depois de subir para a GPU.
+    assert_eq!(r.imagens_realista_em_ram(), 0);
+    let m = r.memoria_realista().unwrap();
+    let esperado = vista3d::realista::texturas::bytes_dos_arrays(256, 1, 0);
+    assert_eq!(m.texturas, esperado);
+    assert!(m.texturas < 2 * 1024 * 1024, "{} B", m.texturas);
+}
+
+#[test]
+fn a_foto_do_catalogo_cobre_o_tamanho_pedido_e_a_ruim_cai_na_cor_e_avisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    // A foto de 2000 x 1000 mm: a placa de 1000 x 1000 mostra só a metade esquerda (vermelha).
+    let foto = vista3d::realista::texturas::TexturaCena::foto(
+        png_metade_vermelha_metade_azul(),
+        [2000.0, 1000.0],
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(foto), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let px = |x: u32, y: u32| {
+        let i = ((y * img.largura + x) * 4) as usize;
+        [img.dados[i], img.dados[i + 1], img.dados[i + 2]]
+    };
+    let c = px(128, 128);
+    assert!(c[0] > c[2] + 40, "esperava vermelho no meio: {c:?}");
+    assert!(r.avisos_realista().is_empty());
+    // Foto estragada: a placa fica na cor cinza do material e o aviso diz o material.
+    let ruim =
+        vista3d::realista::texturas::TexturaCena::foto(b"nao e png".to_vec(), [1000.0, 1000.0]);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_da_placa(Some(ruim), vista3d::EixoLocal::X),
+        camera.alvo,
+    );
+    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+    let i = ((128 * img.largura + 128) * 4) as usize;
+    let c = [img.dados[i], img.dados[i + 1], img.dados[i + 2]];
+    assert!(
+        (i32::from(c[0]) - i32::from(c[2])).abs() < 12,
+        "cinza esperado: {c:?}"
+    );
+    let avisos = r.avisos_realista();
+    assert!(avisos.iter().any(|a| a.contains("placa")), "{avisos:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Luzes artificiais (pontual, spot, fita de LED)
+// ---------------------------------------------------------------------------------------------
+
+use vista3d::realista::Luz;
+
+/// Só as luzes: sem sol, sem céu, sem oclusão de ambiente.
+fn opcoes_so_luzes(luzes: Vec<Luz>) -> OpcoesRealista {
+    let mut o = opcoes_manual(0.0, 90.0);
+    o.sol.intensidade = 0.0;
+    o.intensidade_ceu = 0.0;
+    o.oclusao_ambiente = false;
+    o.exposicao_ev = 6.0;
+    o.luzes = luzes;
+    o
+}
+
+fn cor_em(img: &ImagemCor, x: u32, y: u32) -> [f32; 3] {
+    let i = ((y * img.largura + x) * 4) as usize;
+    [
+        f32::from(img.dados[i]) / 255.0,
+        f32::from(img.dados[i + 1]) / 255.0,
+        f32::from(img.dados[i + 2]) / 255.0,
+    ]
+}
+
+/// Desenha a placa (lisa) vista de cima com as opções dadas, em `256 x 256`.
+fn placa_com(
+    device: &wgpu_::Device,
+    queue: &wgpu_::Queue,
+    opcoes: &OpcoesRealista,
+) -> (ImagemCor, CameraVista) {
+    let camera = camera_de_cima();
+    let mut r = Renderizador::novo(device, queue);
+    r.definir_cena(cena_da_placa(None, vista3d::EixoLocal::X), camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, opcoes, 256, 256);
+    (img, camera)
+}
+
+/// Luminância da placa a `(x, y)` mm do centro (a placa tem a face de cima em z = 18).
+fn lum_da_placa(img: &ImagemCor, camera: &CameraVista, x: f64, y: f64) -> f32 {
+    let (px, py) = pixel_de(camera, [x, y, 18.0], img.largura, img.altura);
+    media(img, px, py, 2)
+}
+
+#[test]
+fn sem_luzes_e_sem_sol_a_placa_e_preta_e_uma_luz_pontual_a_acende_e_cai_com_a_distancia() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (escuro, camera) = placa_com(&device, &queue, &opcoes_so_luzes(Vec::new()));
+    assert!(lum_da_placa(&escuro, &camera, 0.0, 0.0) < 0.02);
+
+    let luz = Luz::pontual([0.0, 0.0, 700.0], 800.0, 4000.0);
+    let (img, camera) = placa_com(&device, &queue, &opcoes_so_luzes(vec![luz.clone()]));
+    let (centro, meio, borda) = (
+        lum_da_placa(&img, &camera, 0.0, 0.0),
+        lum_da_placa(&img, &camera, 300.0, 0.0),
+        lum_da_placa(&img, &camera, 480.0, 480.0),
+    );
+    assert!(centro > 0.1, "o centro devia acender: {centro}");
+    assert!(
+        centro > 1.06 * meio && meio > 1.15 * borda,
+        "devia cair com a distância: {centro} > {meio} > {borda}"
+    );
+    // Simétrica em torno da luz.
+    let oposto = lum_da_placa(&img, &camera, -300.0, 0.0);
+    assert!((meio - oposto).abs() < 0.03, "{meio} contra {oposto}");
+
+    // Mais lúmens, mais luz.
+    let mais = Luz::pontual([0.0, 0.0, 700.0], 1600.0, 4000.0);
+    let (img2, _) = placa_com(&device, &queue, &opcoes_so_luzes(vec![mais]));
+    assert!(lum_da_placa(&img2, &camera, 0.0, 0.0) > 1.15 * centro);
+
+    // Uma luz fora do alcance (60 m ao lado) não acende nada.
+    let longe = Luz::pontual([60_000.0, 0.0, 700.0], 800.0, 4000.0);
+    let (img3, _) = placa_com(&device, &queue, &opcoes_so_luzes(vec![longe]));
+    assert!(lum_da_placa(&img3, &camera, 0.0, 0.0) < 0.02);
+}
+
+#[test]
+fn o_spot_faz_um_cone_e_a_direcao_importa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Spot a 800 mm de altura, 40 graus de abertura: o disco no chão tem uns 290 mm de raio.
+    let apontado = |direcao: [f64; 3]| {
+        let mut l = Luz::spot([0.0, 0.0, 818.0], direcao, 40.0, 0.2, 800.0, 3000.0);
+        l.sombra = false;
+        l
+    };
+    let (img, camera) = placa_com(
+        &device,
+        &queue,
+        &opcoes_so_luzes(vec![apontado([0.0, 0.0, -1.0])]),
+    );
+    let dentro = lum_da_placa(&img, &camera, 100.0, 0.0);
+    let fora = lum_da_placa(&img, &camera, 450.0, 0.0);
+    assert!(dentro > 0.1, "dentro do cone: {dentro}");
+    assert!(fora < 0.04, "fora do cone: {fora}");
+    assert!(dentro > 6.0 * fora);
+    // Apontado para cima não acende a placa.
+    let (cima, _) = placa_com(
+        &device,
+        &queue,
+        &opcoes_so_luzes(vec![apontado([0.0, 0.0, 1.0])]),
+    );
+    assert!(lum_da_placa(&cima, &camera, 100.0, 0.0) < 0.02);
+}
+
+#[test]
+fn a_fita_de_led_ilumina_uma_faixa_ao_longo_do_segmento() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Fita de 600 mm ao longo de X, y = 0, a 250 mm da placa, emitindo para baixo.
+    let fita = Luz::fita(
+        [-300.0, 0.0, 268.0],
+        [300.0, 0.0, 268.0],
+        [0.0, 0.0, -1.0],
+        900.0,
+        3000.0,
+    );
+    let (img, camera) = placa_com(&device, &queue, &opcoes_so_luzes(vec![fita]));
+    let (na_faixa, ao_lado, alem) = (
+        lum_da_placa(&img, &camera, 0.0, 0.0),
+        lum_da_placa(&img, &camera, 0.0, 400.0),
+        lum_da_placa(&img, &camera, 480.0, 0.0),
+    );
+    assert!(na_faixa > 0.1, "sob a fita: {na_faixa}");
+    assert!(
+        na_faixa > 1.6 * ao_lado,
+        "{na_faixa} contra o lado {ao_lado}"
+    );
+    assert!(na_faixa > 1.3 * alem, "{na_faixa} contra o além {alem}");
+    // Quase uniforme ao longo do segmento (longe das pontas).
+    let (a, b) = (
+        lum_da_placa(&img, &camera, -120.0, 0.0),
+        lum_da_placa(&img, &camera, 120.0, 0.0),
+    );
+    assert!(
+        (a - b).abs() < 0.04 && (a - na_faixa).abs() < 0.08,
+        "{a} {b} {na_faixa}"
+    );
+}
+
+#[test]
+fn a_temperatura_de_cor_tinge_a_luz() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cor_com = |k: f64| {
+        let (img, camera) = placa_com(
+            &device,
+            &queue,
+            &opcoes_so_luzes(vec![Luz::pontual([0.0, 0.0, 700.0], 800.0, k)]),
+        );
+        let (px, py) = pixel_de(&camera, [0.0, 0.0, 18.0], 256, 256);
+        cor_em(&img, px, py)
+    };
+    let (quente, neutra, fria) = (cor_com(2700.0), cor_com(6500.0), cor_com(10000.0));
+    assert!(quente[0] > 1.2 * quente[2], "quente: {quente:?}");
+    assert!(fria[2] > 1.05 * fria[0], "fria: {fria:?}");
+    let razao = neutra[0] / neutra[2].max(1e-3);
+    assert!(
+        razao > 0.8 && razao < 1.25,
+        "6500 K quase neutra: {neutra:?}"
+    );
+}
+
+#[test]
+fn a_sombra_do_spot_cai_atras_da_chapa_e_desligada_some() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let (l, a) = (640, 360);
+    let spot = |sombra: bool| {
+        // Em +X, a 1 m de altura, apontado para o chão atrás da chapa (em −X): a sombra da chapa
+        // (500 mm de altura) vai de x = −600 a x = 0.
+        let mut s = Luz::spot(
+            [600.0, 0.0, 1000.0],
+            [-900.0, 0.0, -1000.0],
+            100.0,
+            0.1,
+            3000.0,
+            4000.0,
+        );
+        s.sombra = sombra;
+        s
+    };
+    let razao = |sombra: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_chapa(), camera.alvo);
+        let img = desenhar_realista(&mut r, &camera, &opcoes_so_luzes(vec![spot(sombra)]), l, a);
+        let (xs, ys) = pixel_de(&camera, [-300.0, 0.0, 0.0], l, a);
+        let (xl, yl) = pixel_de(&camera, [300.0, 0.0, 0.0], l, a);
+        let (na_sombra, na_luz) = (media(&img, xs, ys, 3), media(&img, xl, yl, 3));
+        assert!(na_luz > 0.1, "o chão iluminado ficou escuro: {na_luz}");
+        na_luz / na_sombra.max(1e-3)
+    };
+    let com = razao(true);
+    let sem = razao(false);
+    assert!(com > 4.0, "com sombra: {com}");
+    assert!(sem < 2.5, "sem sombra o lado de lá é só mais fraco: {sem}");
+}
+
+#[test]
+fn as_luzes_sao_deterministicas_e_mil_luzes_nao_quebram() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut luzes = Vec::new();
+    for i in 0..1100 {
+        let (x, y) = (
+            f64::from(i % 33) * 40.0 - 640.0,
+            f64::from(i / 33) * 40.0 - 640.0,
+        );
+        luzes.push(Luz::pontual([x, y, 300.0], 40.0, 3000.0 + f64::from(i)));
+    }
+    let o = opcoes_so_luzes(luzes);
+    let (a, camera) = placa_com(&device, &queue, &o);
+    let (b, _) = placa_com(&device, &queue, &o);
+    assert!(a.dados == b.dados, "mesmas luzes, mesmos bytes");
+    assert!(lum_da_placa(&a, &camera, 0.0, 0.0) > 0.05);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vidro
+// ---------------------------------------------------------------------------------------------
+
+/// A placa com madeira em preto e branco e, sobre a metade de +X dela, uma vidraça de 4 mm a 80 mm
+/// de altura (branca, com a transparência dada).
+fn cena_da_placa_com_vidraca(transparencia: f32) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca("placa", [128, 128, 128], 0.9, 0.0);
+    a.textura_cor = Some(c.adicionar_textura(madeira_preto_e_branco()));
+    let placa_id = c.adicionar_aparencia(a);
+    let mut v = Aparencia::opaca("vidraca", [255, 255, 255], 0.05, 0.0);
+    v.transparencia = transparencia;
+    let vidro_id = c.adicionar_aparencia(v);
+    let placa = MalhaMundo::caixa_orientada_veio(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+        vista3d::EixoLocal::X,
+    )
+    .com_aparencia(placa_id);
+    let vidraca = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(0.0, -500.0, 80.0),
+        500.0,
+        1000.0,
+        4.0,
+        [255, 255, 255, 255],
+    )
+    .com_aparencia(vidro_id);
+    for (nome, m) in [("placa", placa), ("vidraca", vidraca)] {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            m,
+        );
+    }
+    Arc::new(c)
+}
+
+#[test]
+fn o_vidro_deixa_ver_o_que_esta_atras_e_sem_transparencia_vira_parede() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_de_textura();
+    // Menos exposição: a curva de tom comprime os claros e esconderia o filtro do vidro.
+    opcoes.exposicao_ev = 15.0;
+    let desenhar = |transparencia: f32| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_placa_com_vidraca(transparencia), camera.alvo);
+        let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 256);
+        let m = r.memoria_realista().expect("o Realista foi usado");
+        (img, m)
+    };
+    // A mesma placa sem a vidraça: a referência do que há "atrás" do vidro.
+    let sem_vidraca = {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(
+            cena_da_placa(Some(madeira_preto_e_branco()), vista3d::EixoLocal::X),
+            camera.alvo,
+        );
+        desenhar_realista(&mut r, &camera, &opcoes, 256, 256)
+    };
+    // Um bloco de 64 x 64 px dentro da placa, sob o vidro (metade de +X), com a madeira de listras
+    // pretas e brancas.
+    let (dir, lado, y0) = (150, 64, 96);
+    let medida = |img: &ImagemCor, x0: u32| {
+        let (gx, gy) = gradientes(img, x0, y0, lado);
+        let brilho = media(img, x0 + lado / 2, y0 + lado / 2, lado / 2 - 2);
+        (gx + gy, brilho)
+    };
+
+    let (vidro, memoria) = desenhar(0.9);
+    let (g_esq, b_esq) = medida(&sem_vidraca, dir);
+    let (g_dir, b_dir) = medida(&vidro, dir);
+    // Sob o vidro ainda se vê a madeira (o contraste continua alto), um pouco mais escura.
+    assert!(
+        g_dir > 0.45 * g_esq,
+        "contraste sob o vidro {g_dir} contra {g_esq}"
+    );
+    assert!(
+        b_dir < 0.98 * b_esq && b_dir > 0.4 * b_esq,
+        "o vidro filtra: {b_dir} contra {b_esq}"
+    );
+    // Com vidro, os índices opacos e de vidro entram na geometria da memória.
+    let triangulos = 24;
+    assert_eq!(
+        memoria,
+        vista3d::realista::memoria_estimada_completa(
+            256,
+            256,
+            &opcoes,
+            &vista3d::realista::ConteudoDaCena {
+                triangulos,
+                aparencias: 2,
+                texturas: (1, 1),
+                com_espelho: false,
+                triangulos_de_vidro: 12,
+            },
+        )
+    );
+
+    // Sem transparência a vidraça é uma chapa branca opaca: esconde a madeira.
+    let (opaco, _) = desenhar(0.0);
+    let (g_op, b_op) = medida(&opaco, dir);
+    assert!(
+        g_op < 0.2 * g_dir,
+        "opaca esconde a madeira: {g_op} contra {g_dir}"
+    );
+    assert!(
+        b_op > b_dir * 1.2,
+        "a chapa branca é mais clara: {b_op} contra {b_dir}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Espelho plano
+// ---------------------------------------------------------------------------------------------
+
+/// Espelho de 1 m x 1 m na parede do fundo (face para -Y, em y = 1000) e, ATRÁS da câmera, uma
+/// caixa vermelha em +X e uma verde em -X: elas só aparecem no espelho.
+fn cena_do_espelho(com_espelho: bool) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut e = Aparencia::opaca("espelho", [235, 235, 235], 0.02, 0.0);
+    e.reflexo = if com_espelho { 1.0 } else { 0.0 };
+    let espelho_id = c.adicionar_aparencia(e);
+    let parede_id = c.adicionar_aparencia(Aparencia::opaca("parede", [120, 120, 120], 0.9, 0.0));
+    let vermelho = c.adicionar_aparencia(Aparencia::opaca("vermelho", [220, 20, 20], 0.8, 0.0));
+    let verde = c.adicionar_aparencia(Aparencia::opaca("verde", [20, 200, 20], 0.8, 0.0));
+    let caixas = [
+        (
+            "espelho",
+            Transformacao::translacao(-500.0, 1000.0, 200.0),
+            [1000.0, 6.0, 1000.0],
+            espelho_id,
+        ),
+        (
+            "parede",
+            Transformacao::translacao(-3000.0, 1006.0, 0.0),
+            [6000.0, 60.0, 2500.0],
+            parede_id,
+        ),
+        (
+            "chao",
+            Transformacao::translacao(-3000.0, -4000.0, -20.0),
+            [6000.0, 5100.0, 20.0],
+            parede_id,
+        ),
+        (
+            "vermelha",
+            Transformacao::translacao(250.0, -3100.0, 0.0),
+            [300.0, 300.0, 1500.0],
+            vermelho,
+        ),
+        (
+            "verde",
+            Transformacao::translacao(-550.0, -3100.0, 0.0),
+            [300.0, 300.0, 1500.0],
+            verde,
+        ),
+    ];
+    for (nome, t, d, id) in caixas {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            MalhaMundo::caixa_orientada(&t, d[0], d[1], d[2], [128, 128, 128, 255])
+                .com_aparencia(id),
+        );
+    }
+    Arc::new(c)
+}
+
+fn camera_do_espelho() -> CameraVista {
+    CameraVista {
+        olho: [0.0, -2500.0, 700.0],
+        alvo: [0.0, 1000.0, 700.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 30_000.0,
+    }
+}
+
+#[test]
+fn o_espelho_mostra_o_que_esta_atras_da_camera_do_lado_certo() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_do_espelho();
+    let (l, a) = (480, 270);
+    let desenhar = |planares: u32, com_espelho: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_do_espelho(com_espelho), camera.alvo);
+        let mut opcoes = opcoes_manual(200.0, 50.0);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.qualidade.espelhos_planares = planares;
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        (
+            img,
+            r.memoria_realista().expect("o Realista foi usado"),
+            opcoes,
+        )
+    };
+    // No espelho, à direita do centro vê-se o vermelho (a caixa em +X) e à esquerda o verde.
+    let ponto = |x: f64| {
+        let (px, py) = pixel_de(&camera, [x, 1000.0, 700.0], l, a);
+        (px, py)
+    };
+    let cor = |img: &ImagemCor, x: f64| {
+        let (px, py) = ponto(x);
+        let mut soma = [0.0f32; 3];
+        for dy in 0..5 {
+            for dx in 0..5 {
+                let c = cor_em(img, px - 2 + dx, py - 2 + dy);
+                for k in 0..3 {
+                    soma[k] += c[k] / 25.0;
+                }
+            }
+        }
+        soma
+    };
+    let (com, memoria, opcoes) = desenhar(1, true);
+    let direita = cor(&com, 190.0);
+    let esquerda = cor(&com, -190.0);
+    assert!(
+        direita[0] > 1.5 * direita[1] && direita[0] > 0.12,
+        "à direita devia estar o vermelho: {direita:?}"
+    );
+    assert!(
+        esquerda[1] > 1.5 * esquerda[0] && esquerda[1] > 0.12,
+        "à esquerda devia estar o verde: {esquerda:?}"
+    );
+    // Os alvos do reflexo entraram na memória, e a estimativa bate com o que o Realista criou.
+    assert!(memoria.espelhos > 2 * u64::from(l) * u64::from(a) * 8);
+    assert_eq!(
+        memoria,
+        vista3d::realista::memoria_estimada_completa(
+            l,
+            a,
+            &opcoes,
+            &vista3d::realista::ConteudoDaCena {
+                triangulos: 60,
+                aparencias: 4,
+                texturas: (0, 0),
+                com_espelho: true,
+                triangulos_de_vidro: 0,
+            },
+        )
+    );
+    // Desligado (0 espelhos planares) ou sem o reflexo no material, o mesmo ponto é só ambiente.
+    let (sem_planar, memoria0, _) = desenhar(0, true);
+    let (sem_material, _, _) = desenhar(1, false);
+    for img in [&sem_planar, &sem_material] {
+        let d = cor(img, 190.0);
+        assert!(
+            !(d[0] > 1.5 * d[1] && d[0] > 0.12),
+            "sem o reflexo planar não há vermelho: {d:?}"
+        );
+    }
+    assert!(memoria0.espelhos < memoria.espelhos);
+    // Fora do espelho a imagem é a mesma (a parede cinza).
+    let (px, py) = pixel_de(&camera, [1500.0, 1000.0, 700.0], l, a);
+    let (c1, c2) = (cor_em(&com, px, py), cor_em(&sem_planar, px, py));
+    for k in 0..3 {
+        assert!((c1[k] - c2[k]).abs() < 0.02, "a parede muda: {c1:?} {c2:?}");
+    }
+}
+
+#[test]
+fn o_espelho_vale_na_imagem_acumulada_e_e_deterministico() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_do_espelho();
+    let (l, a) = (320, 180);
+    let desenhar = || {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_do_espelho(true), camera.alvo);
+        let mut opcoes = opcoes_manual(200.0, 50.0);
+        opcoes.exposicao_ev = 14.0;
+        opcoes.qualidade.amostras_antisserrilhado = 3;
+        opcoes.qualidade.fxaa = false;
+        opcoes.qualidade.espelhos_planares = 2;
+        desenhar_realista(&mut r, &camera, &opcoes, l, a)
+    };
+    let (a1, a2) = (desenhar(), desenhar());
+    assert!(a1.dados == a2.dados, "mesmo quadro, mesmos bytes");
+    let (px, py) = pixel_de(&camera, [190.0, 1000.0, 700.0], l, a);
+    let c = cor_em(&a1, px, py);
+    assert!(
+        c[0] > 1.5 * c[1] && c[0] > 0.12,
+        "vermelho no espelho: {c:?}"
+    );
+}
+
+#[test]
+fn o_mapa_de_normais_da_relevo_a_luz_rasante_mesmo_com_a_cor_lisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Azulejo cuja peça e cujo rejunte têm a MESMA cor: a cor é lisa, só o mapa de normais
+    // (rejunte afundado) muda a luz. Uma luz baixa, de lado, realça o relevo.
+    let relevo =
+        vista3d::realista::texturas::TexturaCena::gerada(modelo::PadraoMaterial::Azulejo {
+            cor_peca: [128; 3],
+            cor_rejunte: [128; 3],
+            peca_mm: [188.0, 188.0],
+            rejunte_mm: 12.0,
+            semente: 4,
+        });
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_so_luzes(vec![Luz::pontual([-900.0, 0.0, 60.0], 3000.0, 4000.0)]);
+    opcoes.qualidade.lado_textura = 512;
+    let desenhar = |textura: Option<vista3d::realista::texturas::TexturaCena>| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_placa(textura, vista3d::EixoLocal::X), camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, 256, 256)
+    };
+    let com = desenhar(Some(relevo));
+    let sem = desenhar(None);
+    let (gx, gy) = gradientes(&com, 100, 100, 64);
+    let (sx, sy) = gradientes(&sem, 100, 100, 64);
+    assert!(
+        gx + gy > 3.0 * (sx + sy),
+        "o relevo do rejunte devia aparecer: com {gx}+{gy}, sem {sx}+{sy}"
+    );
+}
+
+#[test]
+fn o_vidro_reflete_o_ceu_alem_de_filtrar() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Placa preta e fosca (quase não reflete) com uma vidraça sobre a metade de +X: só o reflexo do
+    // céu (Fresnel x IBL) da vidraça pode clarear essa metade.
+    let cena = {
+        let mut c = CenaVista::vazia();
+        let placa = c.adicionar_aparencia(Aparencia::opaca("placa", [0, 0, 0], 1.0, 0.0));
+        let mut v = Aparencia::opaca("vidraca", [255, 255, 255], 0.05, 0.0);
+        v.transparencia = 0.9;
+        let vidro = c.adicionar_aparencia(v);
+        for (nome, t, d, id) in [
+            (
+                "placa",
+                Transformacao::translacao(-500.0, -500.0, 0.0),
+                [1000.0, 1000.0, 18.0],
+                placa,
+            ),
+            (
+                "vidraca",
+                Transformacao::translacao(0.0, -500.0, 80.0),
+                [500.0, 1000.0, 4.0],
+                vidro,
+            ),
+        ] {
+            c.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                nome.into(),
+                MalhaMundo::caixa_orientada(&t, d[0], d[1], d[2], [0, 0, 0, 255]).com_aparencia(id),
+            );
+        }
+        Arc::new(c)
+    };
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_so_luzes(Vec::new());
+    opcoes.intensidade_ceu = 1.0;
+    opcoes.exposicao_ev = 11.0;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 256);
+    let (x_sem, x_com, y) = (60, 180, 128);
+    let sem = media(&img, x_sem, y, 12);
+    let com = media(&img, x_com, y, 12);
+    assert!(
+        com > 1.2 * sem + 0.005,
+        "a vidraça devia refletir o céu: com {com}, sem {sem}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Luzes (revisão do PR 2): cone de meia intensidade, fita sem "bolinhas", sombra rasante,
+// agrupamento por região e luz também no reflexo
+// ---------------------------------------------------------------------------------------------
+
+/// Adiciona uma caixa de cor lisa à cena.
+fn caixa_lisa(cena: &mut CenaVista, min: [f64; 3], max: [f64; 3], aparencia: u32) {
+    let m = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(min[0], min[1], min[2]),
+        max[0] - min[0],
+        max[1] - min[1],
+        max[2] - min[2],
+        [200, 200, 200, 255],
+    )
+    .com_aparencia(aparencia);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "caixa".into(),
+        m,
+    );
+}
+
+#[test]
+fn o_spot_chega_a_meia_intensidade_na_abertura_do_catalogo_com_qualquer_suavidade() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Spot de 40° (meia intensidade a 20° do eixo) a 800 mm da placa. Uma luz PONTUAL com a
+    // intensidade de meio eixo do spot (2π · I₀ lúmens = Φ / (1 − cos 20°)) acende o ponto a 20°
+    // do eixo exatamente como o spot: a mesma intensidade na mesma direção e distância. O fluxo
+    // nominal vale com ou sem suavidade, então a intensidade do eixo é a mesma nos dois casos.
+    let altura = 800.0;
+    let raio_da_abertura = altura * 20f64.to_radians().tan();
+    let lumens = 800.0;
+    let pontual = Luz::pontual(
+        [0.0, 0.0, 18.0 + altura],
+        lumens / (1.0 - 20f64.to_radians().cos()),
+        3000.0,
+    );
+    let mut o_ref = opcoes_so_luzes(vec![pontual]);
+    o_ref.exposicao_ev = 8.0;
+    let (ref_img, camera) = placa_com(&device, &queue, &o_ref);
+    let referencia = lum_da_placa(&ref_img, &camera, raio_da_abertura, 0.0);
+    assert!(referencia > 0.05, "a referência está escura: {referencia}");
+    for suavidade in [0.3, 0.8] {
+        let mut spot = Luz::spot(
+            [0.0, 0.0, 18.0 + altura],
+            [0.0, 0.0, -1.0],
+            40.0,
+            suavidade,
+            lumens,
+            3000.0,
+        );
+        spot.sombra = false;
+        let mut o = opcoes_so_luzes(vec![spot]);
+        o.exposicao_ev = 8.0;
+        let (img, camera) = placa_com(&device, &queue, &o);
+        let na_abertura = lum_da_placa(&img, &camera, raio_da_abertura, 0.0);
+        assert!(
+            (na_abertura - referencia).abs() < 0.12 * referencia,
+            "suavidade {suavidade}: a 20° do eixo {na_abertura}, a meia intensidade esperada {referencia}"
+        );
+        // No eixo o spot é o dobro da pontual de meia intensidade (mais claro).
+        let eixo = lum_da_placa(&img, &camera, 0.0, 0.0);
+        assert!(eixo > 1.2 * na_abertura, "{eixo} contra {na_abertura}");
+    }
+}
+
+/// Uma parede vertical lisa e brilhante (rugosidade 0,3) em y = 0 e uma fita de LED de 2940 mm
+/// paralela a ela, a 330 mm, em z = 1450, emitindo para baixo (a configuração da cozinha: fita sob
+/// os aéreos). A câmera, baixa e longe, vê o reflexo especular da fita na parede: com poucas
+/// amostras fixas ele aparece como uma fileira de manchas (as "bolinhas").
+fn parede_com_fita() -> (Arc<CenaVista>, CameraVista, Luz) {
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("parede", [200, 200, 200], 0.3, 0.0));
+    caixa_lisa(&mut c, [-3000.0, 0.0, 0.0], [3000.0, 60.0, 2400.0], cinza);
+    let camera = CameraVista {
+        olho: [0.0, -2500.0, 300.0],
+        alvo: [0.0, 0.0, 1300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    let fita = Luz::fita(
+        [-1470.0, -330.0, 1450.0],
+        [1470.0, -330.0, 1450.0],
+        [0.0, 0.0, -1.0],
+        600.0,
+        3000.0,
+    );
+    (Arc::new(c), camera, fita)
+}
+
+#[test]
+fn a_fita_de_led_nao_faz_bolinhas_na_parede_brilhante() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, camera, fita) = parede_com_fita();
+    let (l, a) = (960, 540);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    let mut o = opcoes_so_luzes(vec![fita]);
+    o.exposicao_ev = 4.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // Em cada linha da faixa de parede logo abaixo da fita, a ondulação do brilho ao longo de x no
+    // meio da fita (longe das pontas, onde o brilho cai de verdade) depois de tirar a tendência
+    // suave (média móvel de um período das manchas antigas, 245 mm = ~25 px): uma linha contínua dá
+    // ondulação quase nula; 12 amostras fixas dão uma fileira de manchas.
+    let (x0, y_alto) = pixel_de(&camera, [-900.0, 0.0, 1440.0], l, a);
+    let (x1, y_baixo) = pixel_de(&camera, [900.0, 0.0, 700.0], l, a);
+    let (pa, _) = pixel_de(&camera, [-122.5, 0.0, 1000.0], l, a);
+    let (pb, _) = pixel_de(&camera, [122.5, 0.0, 1000.0], l, a);
+    let janela = (pb - pa).max(3) as usize;
+    let mut pior = 0.0f32;
+    let mut media_geral = 0.0f32;
+    for y in y_alto..=y_baixo {
+        let linha: Vec<f32> = (x0..=x1).map(|x| media(&img, x, y, 1)).collect();
+        let m = linha.iter().sum::<f32>() / linha.len() as f32;
+        media_geral = media_geral.max(m);
+        // Tendência: média móvel de uma janela (um período) centrada.
+        let mut maior = 0.0f32;
+        for i in janela..linha.len().saturating_sub(janela) {
+            let tendencia =
+                linha[i - janela / 2..=i + janela / 2].iter().sum::<f32>() / (janela + 1) as f32;
+            maior = maior.max((linha[i] - tendencia).abs());
+        }
+        pior = pior.max(maior / m.max(0.05));
+    }
+    assert!(media_geral > 0.1, "a parede ficou escura: {media_geral}");
+    assert!(
+        pior < 0.02,
+        "ondulação de {:.1} % ao longo da fita (bolinhas)",
+        pior * 100.0
+    );
+}
+
+/// Média da luminância da parede sob a fita (a região visível entre x = -600 e 600, z = 600 a
+/// 1400) para uma parede de aparência dada, iluminada por `luzes`.
+fn media_da_parede_sob_a_fita(
+    device: &wgpu_::Device,
+    queue: &wgpu_::Queue,
+    aparencia: Aparencia,
+    luzes: Vec<Luz>,
+) -> f32 {
+    let mut c = CenaVista::vazia();
+    let ap = c.adicionar_aparencia(aparencia);
+    caixa_lisa(&mut c, [-3000.0, 0.0, 0.0], [3000.0, 60.0, 2400.0], ap);
+    let (_, camera, _) = parede_com_fita();
+    let (l, a) = (480, 270);
+    let mut r = Renderizador::novo(device, queue);
+    r.definir_cena(Arc::new(c), camera.alvo);
+    let mut o = opcoes_so_luzes(luzes);
+    o.exposicao_ev = 4.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    let (xa, ya) = pixel_de(&camera, [-600.0, 0.0, 1400.0], l, a);
+    let (xb, yb) = pixel_de(&camera, [600.0, 0.0, 600.0], l, a);
+    let mut soma = 0.0;
+    let mut n = 0.0;
+    for y in ya..yb {
+        for x in xa..xb {
+            soma += luminancia(&img, x, y);
+            n += 1.0;
+        }
+    }
+    soma / n
+}
+
+/// A fita analítica e N luzes pontuais ao longo dela, com o mesmo pico de intensidade total (o
+/// fluxo por metro vezes o comprimento), têm de dar o mesmo brilho médio numa parede de metal: o
+/// termo especular da fita não pode sumir (erro de unidade de ~1000x já houve). A razão fica um
+/// pouco abaixo de 1 porque os pontos são isotrópicos e a fita é Lambert.
+#[test]
+fn a_fita_de_led_acende_o_reflexo_especular_na_parede_de_metal() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (_cena, _camera, fita) = parede_com_fita();
+    let lumens_por_m = 600.0_f64;
+    let (x0, x1) = (-1470.0_f64, 1470.0_f64);
+    let comprimento_m = (x1 - x0) / 1000.0;
+    let n = 60;
+    // Intensidade (cd) de cada ponto = J0 * L / n, com J0 = (lúmens por metro) / pi.
+    let cd = lumens_por_m / std::f64::consts::PI * comprimento_m / f64::from(n);
+    let pontos: Vec<Luz> = (0..n)
+        .map(|i| {
+            let x = x0 + (x1 - x0) * (f64::from(i) + 0.5) / f64::from(n);
+            Luz::pontual([x, -330.0, 1450.0], cd * 4.0 * std::f64::consts::PI, 3000.0)
+        })
+        .collect();
+    for rugosidade in [0.25_f32, 0.5] {
+        let metal = Aparencia::opaca("parede de metal", [230, 230, 230], rugosidade, 1.0);
+        let da_fita =
+            media_da_parede_sob_a_fita(&device, &queue, metal.clone(), vec![fita.clone()]);
+        let dos_pontos = media_da_parede_sob_a_fita(&device, &queue, metal, pontos.clone());
+        assert!(
+            dos_pontos > 0.2,
+            "rugosidade {rugosidade}: os pontos deviam iluminar a parede: {dos_pontos}"
+        );
+        let razao = da_fita / dos_pontos;
+        assert!(
+            (0.5..1.2).contains(&razao),
+            "rugosidade {rugosidade}: fita {da_fita}, pontos {dos_pontos}, razão {razao} (esperada entre 0,5 e 1,2)"
+        );
+    }
+}
+
+/// O agrupamento de luzes por região é calculado de novo só quando a vista, o tamanho ou as luzes
+/// mudam: quadro parado e troca de qualidade (mesmo tamanho) reaproveitam o anterior, e a imagem
+/// é a mesma.
+#[test]
+fn o_agrupamento_de_luzes_so_e_refeito_quando_a_vista_ou_as_luzes_mudam() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (cena, camera, fita) = parede_com_fita();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena, camera.alvo);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 0);
+    let o = opcoes_so_luzes(vec![fita.clone()]);
+    let a1 = desenhar_realista(&mut r, &camera, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 1);
+    let a2 = desenhar_realista(&mut r, &camera, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 1, "quadro parado");
+    assert_eq!(a1.dados, a2.dados);
+    // Outra qualidade, mesma vista: mesma grade.
+    let mut final_ = o.clone();
+    final_.qualidade = QualidadeRealista::imagem_final();
+    final_.qualidade.lado_textura = 64;
+    desenhar_realista(&mut r, &camera, &final_, 160, 90);
+    assert_eq!(
+        r.agrupamentos_de_luzes_calculados(),
+        1,
+        "troca de qualidade"
+    );
+    // Câmera, tamanho e luzes: refazem.
+    let mut outra = camera;
+    outra.olho[0] += 200.0;
+    desenhar_realista(&mut r, &outra, &o, 160, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 2, "câmera mexida");
+    desenhar_realista(&mut r, &outra, &o, 200, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 3, "outro tamanho");
+    let mut mais = o.clone();
+    mais.luzes
+        .push(Luz::pontual([0.0, -500.0, 1200.0], 300.0, 3000.0));
+    desenhar_realista(&mut r, &outra, &mais, 200, 90);
+    assert_eq!(r.agrupamentos_de_luzes_calculados(), 4, "luz nova");
+}
+
+#[test]
+fn o_viés_da_sombra_do_spot_em_luz_rasante_nao_encurta_a_sombra_do_puxador() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Porta vertical (face em y = 0, voltada para -Y) e um puxador de 15 mm de altura que sai 28 mm
+    // dela. Spot a 302 mm da porta e 1900 mm acima do puxador, apontado para a porta.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("porta", [200, 200, 200], 0.9, 0.0));
+    caixa_lisa(&mut c, [-1500.0, 0.0, 0.0], [1500.0, 18.0, 2200.0], cinza);
+    let (z_base, z_topo) = (795.0, 810.0);
+    caixa_lisa(&mut c, [-300.0, -28.0, z_base], [300.0, 0.0, z_topo], cinza);
+    let spot_pos = [0.0, -302.0, z_base + 1900.0];
+    let alvo_do_spot = [0.0, 0.0, 1100.0];
+    let direcao = [
+        alvo_do_spot[0] - spot_pos[0],
+        alvo_do_spot[1] - spot_pos[1],
+        alvo_do_spot[2] - spot_pos[2],
+    ];
+    let camera = CameraVista {
+        olho: [0.0, -2200.0, 1000.0],
+        alvo: [0.0, 0.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    };
+    // Comprimento geométrico: o raio pela aresta de baixo da frente do puxador (y = -28, z = base)
+    // chega à porta (y = 0) em z_fim.
+    let t = (0.0 - spot_pos[1]) / (-28.0 - spot_pos[1]);
+    let z_fim = spot_pos[2] + (z_base - spot_pos[2]) * t;
+    let geometrico = z_base - z_fim;
+    assert!((geometrico - 195.0).abs() < 10.0, "{geometrico}");
+    let (l, a) = (960, 540);
+    let cena = Arc::new(c);
+    let perfil = |sombra: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena.clone(), camera.alvo);
+        let mut o = opcoes_so_luzes(vec![{
+            let mut s = Luz::spot(spot_pos, direcao, 70.0, 0.3, 1500.0, 3000.0);
+            s.sombra = sombra;
+            s
+        }]);
+        o.qualidade = QualidadeRealista::imagem_final();
+        o.qualidade.lado_textura = 256;
+        o.exposicao_ev = 6.0;
+        let img = desenhar_realista(&mut r, &camera, &o, l, a);
+        // Luminância da porta ao longo de z, no meio do puxador (x = 0), a cada 4 mm.
+        (400..=830)
+            .step_by(4)
+            .map(|z| {
+                let (px, py) = pixel_de(&camera, [0.0, -0.5, f64::from(z)], l, a);
+                (f64::from(z), media(&img, px, py, 1))
+            })
+            .collect::<Vec<_>>()
+    };
+    let com = perfil(true);
+    let sem = perfil(false);
+    // Sem sombra a porta é uniforme: o nível aceso de referência.
+    let aceso = sem
+        .iter()
+        .filter(|(z, _)| *z < z_base - 250.0)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        / sem.iter().filter(|(z, _)| *z < z_base - 250.0).count() as f32;
+    assert!(aceso > 0.04, "a porta ficou escura: {aceso}");
+    // Sem acne: abaixo da sombra, a porta com sombra tem o nível aceso da referência (±15 %).
+    let abaixo = com
+        .iter()
+        .filter(|(z, _)| *z < z_base - 250.0)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        / com.iter().filter(|(z, _)| *z < z_base - 250.0).count() as f32;
+    assert!(
+        (abaixo - aceso).abs() < 0.15 * aceso,
+        "acne ou vazamento: {abaixo} contra {aceso}"
+    );
+    // A sombra do puxador vai de z_base para baixo até onde a luminância volta a passar da
+    // metade entre o escuro e o aceso. Mede o fim (o ponto mais baixo ainda na sombra).
+    let escuro = com
+        .iter()
+        .filter(|(z, _)| *z > z_fim + 30.0 && *z < z_base - 20.0)
+        .map(|(_, v)| *v)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        escuro < 0.5 * aceso,
+        "não há sombra: {escuro} contra {aceso}"
+    );
+    let limiar = 0.5 * (escuro + aceso);
+    let fim_medido = com
+        .iter()
+        .filter(|(z, _)| *z < z_base - 10.0)
+        .rev()
+        .find(|(_, v)| *v >= limiar)
+        .map(|(z, _)| *z)
+        .expect("a sombra termina");
+    // O ponto mais baixo da sombra é o primeiro abaixo de `z_base` com luminância abaixo do
+    // limiar, contando de baixo para cima.
+    let mais_baixo = com
+        .iter()
+        .find(|(z, v)| *z > z_fim - 150.0 && *v < limiar)
+        .map(|(z, _)| *z)
+        .expect("há sombra");
+    let medido = z_base - mais_baixo;
+    assert!(
+        medido > 0.85 * geometrico && medido < 1.15 * geometrico,
+        "sombra de {medido} mm, geométrica {geometrico} mm (fim da transição em z = {fim_medido})"
+    );
+}
+
+#[test]
+fn num_apartamento_com_muitos_spots_as_luzes_perto_da_camera_acendem_o_chao_embaixo_delas() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // 12 x 10 spots de 500 lm (60°, para baixo) a 2600 mm, numa grade de 1,5 m; chão cinza.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("chao", [200, 200, 200], 0.9, 0.0));
+    caixa_lisa(&mut c, [0.0, 0.0, -20.0], [18_000.0, 15_000.0, 0.0], cinza);
+    let mut luzes = Vec::new();
+    for i in 0..12 {
+        for j in 0..10 {
+            let mut s = Luz::spot(
+                [
+                    750.0 + 1500.0 * f64::from(i),
+                    750.0 + 1500.0 * f64::from(j),
+                    2600.0,
+                ],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.5,
+                500.0,
+                3000.0,
+            );
+            s.sombra = false;
+            luzes.push(s);
+        }
+    }
+    let camera = CameraVista {
+        olho: [16_000.0, 10_000.0, 1700.0],
+        alvo: [16_500.0, 13_500.0, 0.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 50_000.0,
+    };
+    let (l, a) = (960, 540);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(c), camera.alvo);
+    let mut o = opcoes_so_luzes(luzes.clone());
+    o.exposicao_ev = 6.0;
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // O chão logo abaixo de cada uma das luzes que a câmera enxerga perto (as 8 mais próximas do
+    // olho e dentro do quadro) está aceso, e o entre-luzes (no meio da grade) é mais escuro.
+    let mut perto: Vec<(f64, usize)> = luzes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let d = ((s.posicao[0] - camera.olho[0]).powi(2)
+                + (s.posicao[1] - camera.olho[1]).powi(2))
+            .sqrt();
+            (d, i)
+        })
+        .collect();
+    perto.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut conferidas = 0;
+    for (_, i) in perto.iter().filter(|(d, _)| *d < 8000.0).take(30) {
+        let p = luzes[*i].posicao;
+        let Some((x, y, _)) = camera.projetar([p[0], p[1], 0.0], f64::from(l), f64::from(a)) else {
+            continue;
+        };
+        if x < 4.0 || y < 4.0 || x > f64::from(l) - 4.0 || y > f64::from(a) - 4.0 {
+            continue;
+        }
+        let sob_a_luz = media(&img, x as u32, y as u32, 2);
+        assert!(
+            sob_a_luz > 0.1,
+            "o chão sob a luz {i} (perto da câmera) está escuro: {sob_a_luz}"
+        );
+        conferidas += 1;
+    }
+    assert!(conferidas >= 5, "só {conferidas} luzes dentro do quadro");
+}
+
+#[test]
+fn a_luz_de_alcance_curto_que_so_o_reflexo_enxerga_acende_a_face_no_espelho() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Sala escura 4 x 4 m: espelho na parede do fundo (y = 4000) e uma caixa branca na frente
+    // do espelho, FORA do quadro direto (à direita); uma luz de 2 lm (alcance ~0,5 m) ao lado
+    // dela. A câmera só vê a face dessa caixa pelo espelho.
+    let mut c = CenaVista::vazia();
+    let cinza = c.adicionar_aparencia(Aparencia::opaca("cinza", [120, 120, 120], 0.9, 0.0));
+    let branco = c.adicionar_aparencia(Aparencia::opaca("branco", [240, 240, 240], 0.9, 0.0));
+    let mut e = Aparencia::opaca("espelho", [240, 240, 240], 0.02, 0.0);
+    e.reflexo = 1.0;
+    let espelho = c.adicionar_aparencia(e);
+    caixa_lisa(
+        &mut c,
+        [-2000.0, -4000.0, -50.0],
+        [2000.0, 4000.0, 0.0],
+        cinza,
+    );
+    caixa_lisa(
+        &mut c,
+        [-2000.0, 4000.0, 0.0],
+        [2000.0, 4050.0, 2600.0],
+        cinza,
+    );
+    caixa_lisa(
+        &mut c,
+        [-1000.0, 3994.0, 500.0],
+        [1000.0, 4000.0, 2200.0],
+        espelho,
+    );
+    caixa_lisa(
+        &mut c,
+        [1000.0, 800.0, 1200.0],
+        [1150.0, 1200.0, 1800.0],
+        branco,
+    );
+    let cena = Arc::new(c);
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 1500.0],
+        alvo: [0.0, 4000.0, 1300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 100.0,
+        longe: 30_000.0,
+    };
+    let luz = Luz::pontual([1075.0, 1400.0, 1500.0], 2.0, 4000.0);
+    let mut o = opcoes_so_luzes(vec![luz]);
+    o.exposicao_ev = 0.0;
+    o.qualidade = QualidadeRealista::navegacao();
+    let (l, a) = (640, 360);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena.clone(), camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, &o, l, a);
+    // Onde a face acesa (y = 1200, virada para +Y... a luz está em y = 1400, do lado de +Y da caixa)
+    // aparece no espelho: o ponto refletido em y = 3994.
+    let refletido = [1075.0, 2.0 * 3994.0 - 1200.0, 1500.0];
+    let (px, py) = pixel_de(&camera, refletido, l, a);
+    let no_espelho = media(&img, px, py, 2);
+    // Referência: a mesma face vista direto por uma câmera diante dela.
+    let direta = CameraVista {
+        olho: [1075.0, 2500.0, 1500.0],
+        alvo: [1075.0, 1200.0, 1500.0],
+        ..camera
+    };
+    let mut r2 = Renderizador::novo(&device, &queue);
+    r2.definir_cena(cena, direta.alvo);
+    let img_d = desenhar_realista(&mut r2, &direta, &o, l, a);
+    let (qx, qy) = pixel_de(&direta, [1075.0, 1200.0, 1500.0], l, a);
+    let vista_direto = media(&img_d, qx, qy, 2);
+    assert!(
+        vista_direto > 0.05,
+        "a face acesa vista direto está escura: {vista_direto}"
+    );
+    assert!(
+        no_espelho > 0.5 * vista_direto,
+        "a face acesa no reflexo: {no_espelho}, vista direto: {vista_direto} (a luz falta na grade do espelho)"
     );
 }

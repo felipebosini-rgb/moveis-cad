@@ -15,6 +15,7 @@ fn campo_do_erro(e: &Erro) -> Option<&str> {
         | Erro::NumeroInvalido { campo, .. }
         | Erro::MedidaNaoPositiva { campo, .. }
         | Erro::NumeroNegativo { campo, .. }
+        | Erro::ForaDaFaixa { campo, .. }
         | Erro::TabelaVazia { campo, .. }
         | Erro::FaixasForaDeOrdem { campo, .. }
         | Erro::UltimaFaixaFechada { campo, .. }
@@ -727,6 +728,149 @@ fn numeros_decimais_precisam_ser_finitos() {
         .map(drop)
     });
     numero_invalido(&e, "dicas.espessura");
+}
+
+/// Altera a aparência do material MDF15 (criando-a quando falta).
+fn com_aparencia(tx: &mut Tx<'_>, f: impl FnOnce(&mut AparenciaMaterial)) -> Result<(), Erro> {
+    tx.alterar(id::<Material>(MDF15), |m| {
+        f(m.aparencia.get_or_insert_with(AparenciaMaterial::default))
+    })
+    .map(drop)
+}
+
+/// O arquivo gravado precisa abrir de novo e dar o mesmo projeto.
+fn grava_e_abre_igual(p: &Projeto) {
+    let texto = json(p);
+    let lido: Projeto = serde_json::from_str(&texto).expect("o arquivo gravado não abre");
+    assert_eq!(&lido, p);
+}
+
+/// O2: a aparência do material precisa ter números finitos, tamanhos maiores que zero e fatores
+/// entre 0 e 1. Um `NaN` aceito viraria `null` no JSON e o arquivo não abriria mais.
+#[test]
+fn aparencia_do_material_recusa_numero_ruim() {
+    // Número não finito em qualquer campo.
+    for ruim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let e = recusa(|tx| com_aparencia(tx, |a| a.tamanho_mm = Some([ruim, 1000.0])));
+        numero_invalido(&e, "aparencia.tamanho_mm[0]");
+        let e = recusa(|tx| com_aparencia(tx, |a| a.tamanho_mm = Some([1000.0, ruim])));
+        numero_invalido(&e, "aparencia.tamanho_mm[1]");
+        for (campo, poe) in [
+            ("aparencia.rugosidade", 0),
+            ("aparencia.metalico", 1),
+            ("aparencia.transparencia", 2),
+            ("aparencia.reflexo", 3),
+        ] {
+            let e = recusa(|tx| {
+                com_aparencia(tx, |a| match poe {
+                    0 => a.rugosidade = Some(ruim),
+                    1 => a.metalico = Some(ruim),
+                    2 => a.transparencia = Some(ruim),
+                    _ => a.reflexo = Some(ruim),
+                })
+            });
+            numero_invalido(&e, campo);
+        }
+        let e = recusa(|tx| {
+            com_aparencia(tx, |a| {
+                a.padrao = Some(PadraoMaterial::Madeira {
+                    cor_clara: [200, 160, 110],
+                    cor_escura: [120, 80, 40],
+                    espacamento_mm: ruim,
+                    semente: 0,
+                })
+            })
+        });
+        numero_invalido(&e, "aparencia.padrao.espacamento_mm");
+    }
+    // Tamanhos zero, negativos ou absurdos; fatores fora de 0..=1.
+    for ruim in [0.0, -5.0, 1.0e-9, 1.0e12] {
+        let e = recusa(|tx| com_aparencia(tx, |a| a.tamanho_mm = Some([ruim, 1000.0])));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "aparencia.tamanho_mm[0]"),
+            "{ruim:e}: {e}"
+        );
+    }
+    for ruim in [-0.1, 1.0001, 7.0] {
+        let e = recusa(|tx| com_aparencia(tx, |a| a.transparencia = Some(ruim)));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "aparencia.transparencia"),
+            "{ruim}: {e}"
+        );
+    }
+    // Cada padrão confere as suas medidas.
+    let padroes = [
+        (
+            "aparencia.padrao.grao_mm",
+            PadraoMaterial::Pedra {
+                cor_base: [90, 90, 90],
+                cor_clara: [200, 200, 200],
+                cor_escura: [20, 20, 20],
+                grao_mm: 0.0,
+                semente: 0,
+            },
+        ),
+        (
+            "aparencia.padrao.peca_mm[1]",
+            PadraoMaterial::Azulejo {
+                cor_peca: [240, 240, 240],
+                cor_rejunte: [150, 150, 150],
+                peca_mm: [300.0, -1.0],
+                rejunte_mm: 3.0,
+                semente: 0,
+            },
+        ),
+        (
+            "aparencia.padrao.rejunte_mm",
+            PadraoMaterial::Azulejo {
+                cor_peca: [240, 240, 240],
+                cor_rejunte: [150, 150, 150],
+                peca_mm: [300.0, 600.0],
+                rejunte_mm: f64::NAN,
+                semente: 0,
+            },
+        ),
+        (
+            "aparencia.padrao.junta_mm",
+            PadraoMaterial::Piso {
+                cor: [180, 170, 160],
+                cor_junta: [120, 120, 120],
+                peca_mm: [600.0, 600.0],
+                junta_mm: -2.0,
+                semente: 0,
+            },
+        ),
+    ];
+    for (campo, padrao) in padroes {
+        let e = recusa(|tx| com_aparencia(tx, |a| a.padrao = Some(padrao)));
+        assert_eq!(campo_do_erro(&e), Some(campo), "{e}");
+    }
+}
+
+#[test]
+fn aparencia_do_material_valida_aceita_e_grava_um_arquivo_que_abre() {
+    let p = aceita(|tx| {
+        com_aparencia(tx, |a| {
+            a.padrao = Some(PadraoMaterial::Azulejo {
+                cor_peca: [240, 240, 240],
+                cor_rejunte: [150, 150, 150],
+                peca_mm: [214.0, 108.0],
+                rejunte_mm: 2.0,
+                semente: 3,
+            });
+            a.tamanho_mm = Some([2750.0, 1850.0]);
+            a.rugosidade = Some(0.0);
+            a.metalico = Some(1.0);
+            a.transparencia = Some(0.5);
+            a.reflexo = Some(0.25);
+        })
+    });
+    let m = p
+        .materiais()
+        .obter(id::<Material>(MDF15))
+        .expect("material");
+    assert!(m.aparencia.is_some());
+    grava_e_abre_igual(&p);
 }
 
 /// Confere o erro de medida de obra negativa, o objeto e o campo.

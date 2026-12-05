@@ -414,6 +414,7 @@ mod testes {
             },
             cor: None,
             textura: None,
+            aparencia: None,
         }
     }
 
@@ -430,6 +431,7 @@ mod testes {
             },
             cor: None,
             textura: None,
+            aparencia: None,
         }
     }
 

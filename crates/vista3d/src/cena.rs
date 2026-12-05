@@ -15,17 +15,22 @@
 //! A aparência é o material metal-rugosidade (o modelo PBR do glTF) que o modo Realista usa. Quem
 //! não preenche aparências continua funcionando: o índice 0 quer dizer "só a cor".
 //!
-//! Limitação consciente: texturas não são aplicadas (os campos de textura e veio da
-//! [`Aparencia`] estão previstos para o modo Realista dos próximos PRs), e o sombreado é por
-//! face.
+//! **Texturas** (modo Realista): cada [`Aparencia`] pode apontar para uma [`TexturaCena`] da tabela
+//! [`CenaVista::texturas`] (gerada por código ou foto do catálogo). Os **UV** vão **em mm** na malha
+//! ([`MalhaMundo::uvs`]) e a GPU divide pelo tamanho físico da textura; com isso a escala é real e o
+//! **veio** segue o [`Veio`] da chapa (ver [`MalhaMundo::caixa_orientada_veio`]). Malha sem UV usa
+//! projeção por caixa (o eixo dominante da normal). O sombreado é por face.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, Id, ImpressaoDaParte, Material, Movel, ObjetoMalha, ParteDaMalha, Projeto, Recurso,
-    Transformacao,
+    Chapa, Id, ImpressaoDaParte, Material, Movel, ObjetoMalha, PadraoMaterial, ParteDaMalha,
+    Projeto, Recurso, TipoMaterial, Transformacao, Veio,
 };
+
+use crate::realista::texturas::TexturaCena;
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
@@ -82,21 +87,19 @@ pub const RUGOSIDADE_PADRAO_CHAPA: f32 = 0.55;
 /// Rugosidade padrão de decorações importadas e de triângulos sem aparência.
 pub const RUGOSIDADE_PADRAO_DECORACAO: f32 = 0.6;
 
-/// Direção e escala do veio de uma madeira (reservado ao PR 2 do modo Realista).
+/// Ajuste do veio de uma textura: rotação extra e distância entre repetições.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VeioAparencia {
-    /// Ângulo do veio no plano da chapa, em graus.
+    /// Rotação do padrão no plano da face, em graus (além da que o [`Veio`] da chapa já dá).
     pub direcao_graus: f32,
-    /// Distância, em milímetros, entre repetições da textura ao longo do veio.
+    /// Distância, em milímetros, entre repetições da textura ao longo do veio (0 = a da textura).
     pub escala_mm: f32,
 }
 
 /// Aparência de superfície: material **metal-rugosidade** (o modelo PBR do glTF).
 ///
-/// No PR 1 do modo Realista só têm efeito `cor_base`, `rugosidade`, `metalico`, `emissao` e
-/// `intensidade_emissao`. Os campos `textura_cor`, `veio`, `transparencia` e `reflexo` já
-/// existem (e já vão para a tabela de materiais da GPU), mas o desenho ainda os ignora: entram
-/// no PR 2.
+/// `textura_cor` indexa [`CenaVista::texturas`]; `veio` gira/escala o padrão; `transparencia` > 0
+/// manda o objeto para o passe transparente (vidro); `reflexo` > 0,5 marca um espelho plano.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aparencia {
     pub nome: String,
@@ -110,13 +113,15 @@ pub struct Aparencia {
     pub emissao: [f32; 3],
     /// Luminância da emissão em cd/m² (nits); 0 = não emite.
     pub intensidade_emissao: f32,
-    /// Índice numa tabela de texturas da cena (PR 2).
+    /// Índice (a partir de 0) em [`CenaVista::texturas`]. Com textura, a cor vem dela (a
+    /// `cor_base` fica como cor de reserva se a textura não puder ser lida).
     pub textura_cor: Option<u32>,
-    /// Veio da madeira (PR 2).
+    /// Ajuste extra do padrão: gira a textura (`direcao_graus`) e troca a distância, em mm, entre
+    /// as repetições ao longo do veio (`escala_mm`). Sem ele, vale o tamanho da textura.
     pub veio: Option<VeioAparencia>,
-    /// 0 = opaco, 1 = totalmente transparente (vidro, PR 2).
+    /// 0 = opaco, 1 = totalmente transparente (vidro, passe transparente com Fresnel).
     pub transparencia: f32,
-    /// 0 = só o reflexo do ambiente, 1 = espelho (PR 2).
+    /// 0 = só o reflexo do ambiente, 1 = espelho (reflexo planar do maior espelho visível).
     pub reflexo: f32,
 }
 
@@ -158,8 +163,82 @@ pub struct MalhaMundo {
     /// Aparência de cada triângulo ([`IdAparencia`]). Pode ficar **vazio** (ou mais curto que
     /// `triangulos`): triângulo sem entrada vale 0, "só a cor".
     pub aparencias: Vec<IdAparencia>,
+    /// Coordenadas de textura **em mm** de cada canto de cada triângulo (`[u, v]`, com `u` ao longo
+    /// do veio), no sistema local da peça. Pode ficar **vazio**: o Realista usa então a projeção
+    /// por caixa ([`projecao_por_caixa`]).
+    pub uvs: Vec<[[f32; 2]; 3]>,
     /// Arestas de contorno e de quina, por índice de vértice.
     pub arestas: Vec<[u32; 2]>,
+}
+
+/// Um eixo do sistema local de uma peça.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EixoLocal {
+    X,
+    Y,
+    Z,
+}
+
+impl EixoLocal {
+    const fn indice(self) -> usize {
+        match self {
+            EixoLocal::X => 0,
+            EixoLocal::Y => 1,
+            EixoLocal::Z => 2,
+        }
+    }
+
+    /// O eixo local ao longo do qual corre o veio de uma chapa: `Comprimento` = X, `Largura` = Y.
+    /// **`Indiferente` vale X** (a convenção do `CH001`: o veio corre ao longo do comprimento).
+    pub const fn do_veio(veio: Veio) -> Self {
+        match veio {
+            Veio::Largura => EixoLocal::Y,
+            Veio::Comprimento | Veio::Indiferente => EixoLocal::X,
+        }
+    }
+}
+
+/// UV (mm) de um ponto local `p` de uma face de uma caixa `dims = [c, l, e]` cuja normal é o eixo
+/// `normal`. Os dois eixos do plano da face dão `(u, v)`; o `u` é o do veio se ele estiver no plano
+/// (o veio continua pelas bordas); se o veio é a normal (o topo do veio, a face de corte), vale o
+/// eixo do plano de maior extensão.
+fn uv_da_face(p: V3, normal: usize, dims: [f64; 3], veio: EixoLocal) -> [f32; 2] {
+    let (a, b) = match normal {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let (u, v) = if veio.indice() == a {
+        (a, b)
+    } else if veio.indice() == b {
+        (b, a)
+    } else if dims[a] >= dims[b] {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    [p[u] as f32, p[v] as f32]
+}
+
+/// UV por projeção em caixa, para malhas sem UV: cada triângulo usa o plano do eixo dominante da
+/// normal (`z` → `(x, y)`, `y` → `(x, z)`, `x` → `(y, z)`), com as posições relativas a `origem`
+/// (o canto da caixa do objeto, para os números ficarem pequenos em `f32`).
+pub fn projecao_por_caixa(tri: [V3; 3], normal: V3, origem: V3) -> [[f32; 2]; 3] {
+    let (ax, ay, az) = (normal[0].abs(), normal[1].abs(), normal[2].abs());
+    let eixos = if az >= ax && az >= ay {
+        (0, 1)
+    } else if ay >= ax {
+        (0, 2)
+    } else {
+        (1, 2)
+    };
+    let uv = |p: V3| {
+        [
+            (p[eixos.0] - origem[eixos.0]) as f32,
+            (p[eixos.1] - origem[eixos.1]) as f32,
+        ]
+    };
+    [uv(tri[0]), uv(tri[1]), uv(tri[2])]
 }
 
 /// Ângulo acima do qual a aresta entre duas faces é desenhada.
@@ -210,10 +289,87 @@ impl MalhaMundo {
         MalhaMundo {
             cores: vec![cor; triangulos.len()],
             aparencias: Vec::new(),
+            uvs: Vec::new(),
             posicoes,
             triangulos,
             arestas,
         }
+    }
+
+    /// Como [`caixa_orientada`](Self::caixa_orientada), com UV em mm no sistema **local** da caixa
+    /// (como a chapa: `x` = comprimento, `y` = largura, `z` = espessura), com o veio ao longo de
+    /// `veio`. As duas faces largas levam `(veio, outro eixo)`; as bordas, o veio contínuo da face
+    /// vizinha; a face de corte do veio leva o eixo mais longo como `u`. Girar o `veio` gira o
+    /// padrão (ver os testes).
+    pub fn caixa_orientada_veio(
+        t: &Transformacao,
+        c: f64,
+        l: f64,
+        e: f64,
+        cor: [u8; 4],
+        veio: EixoLocal,
+    ) -> Self {
+        let mut m = Self::caixa_orientada(t, c, l, e, cor);
+        let locais: [V3; 8] = [
+            [0.0, 0.0, 0.0],
+            [c, 0.0, 0.0],
+            [c, l, 0.0],
+            [0.0, l, 0.0],
+            [0.0, 0.0, e],
+            [c, 0.0, e],
+            [c, l, e],
+            [0.0, l, e],
+        ];
+        // Eixo da normal de cada par de triângulos da caixa: z, z, y, y, x, x.
+        const NORMAL_DO_PAR: [usize; 6] = [2, 2, 1, 1, 0, 0];
+        m.uvs = m
+            .triangulos
+            .iter()
+            .enumerate()
+            .map(|(i, tri)| {
+                let n = NORMAL_DO_PAR[i / 2];
+                let uv = |k: u32| uv_da_face(locais[k as usize], n, [c, l, e], veio);
+                [uv(tri[0]), uv(tri[1]), uv(tri[2])]
+            })
+            .collect();
+        m
+    }
+
+    /// Índice do par de triângulos de uma caixa de [`caixa_orientada`](Self::caixa_orientada)
+    /// que forma a face da borda `borda` (`C1`: y = 0, `C2`: y = l, `L1`: x = 0, `L2`: x = c).
+    pub const fn triangulos_da_borda(borda: modelo::usinagem::Borda) -> [usize; 2] {
+        use modelo::usinagem::Borda;
+        match borda {
+            Borda::C1 => [4, 5],
+            Borda::C2 => [6, 7],
+            Borda::L1 => [8, 9],
+            Borda::L2 => [10, 11],
+        }
+    }
+
+    /// O UV de cada canto do triângulo `i`: o da malha ou, sem UV, a projeção por caixa com as
+    /// posições relativas a `origem`.
+    pub fn uv_do_triangulo(&self, i: usize, origem: V3) -> [[f32; 2]; 3] {
+        match self.uvs.get(i) {
+            Some(uv) => *uv,
+            None => projecao_por_caixa(
+                self.vertices_do_triangulo(i),
+                self.normal_do_triangulo(i),
+                origem,
+            ),
+        }
+    }
+
+    /// A mesma malha com `(du, dv)` mm somados ao UV de todos os triângulos que têm UV próprio:
+    /// peças iguais (as portas de um armário) deixam de mostrar o mesmo trecho da textura.
+    pub fn com_deslocamento_de_uv(mut self, du: f32, dv: f32) -> Self {
+        for tri in &mut self.uvs {
+            for uv in tri.iter_mut() {
+                uv[0] += du;
+                uv[1] += dv;
+            }
+        }
+        self
     }
 
     /// A mesma malha com todos os triângulos na aparência `id`.
@@ -342,6 +498,8 @@ pub struct CenaVista {
     pub objetos: Vec<ObjetoVista>,
     /// Tabela de aparências: o [`IdAparencia`] `n` (a partir de 1) é `aparencias[n - 1]`.
     pub aparencias: Vec<Aparencia>,
+    /// Texturas (geradas ou fotos), indexadas por [`Aparencia::textura_cor`].
+    pub texturas: Vec<TexturaCena>,
 }
 
 impl CenaVista {
@@ -375,6 +533,12 @@ impl CenaVista {
         self.aparencias.len() as IdAparencia
     }
 
+    /// Acrescenta uma textura e devolve o índice dela (a partir de 0) para [`Aparencia::textura_cor`].
+    pub fn adicionar_textura(&mut self, textura: TexturaCena) -> u32 {
+        self.texturas.push(textura);
+        (self.texturas.len() - 1) as u32
+    }
+
     /// A aparência de um índice (0 e índices inexistentes dão `None`).
     pub fn aparencia(&self, id: IdAparencia) -> Option<&Aparencia> {
         id.checked_sub(1)
@@ -402,8 +566,28 @@ impl CenaVista {
     }
 
     /// Monta a cena de um projeto: uma caixa por chapa e uma malha por decoração cuja cena
-    /// importada esteja em `importadas`.
+    /// importada esteja em `importadas`. Sem as fotos do catálogo (ver
+    /// [`montar_com_imagens`](Self::montar_com_imagens)).
     pub fn montar(projeto: &Projeto, importadas: &CenasImportadas) -> Self {
+        Self::montar_com_imagens(projeto, importadas, &ImagensDoCatalogo::new())
+    }
+
+    /// Como [`montar`](Self::montar), com os bytes (PNG ou JPEG) das fotos do catálogo por recurso
+    /// (`Material::textura`). Cada material vira uma [`Aparencia`] com textura:
+    ///
+    /// 1. a **foto** do catálogo, se o recurso está em `imagens` (cobre a chapa inteira:
+    ///    `[comprimento, largura]`; fita: `[1000, largura da fita]`; outro: `[600, 600]` mm);
+    /// 2. senão o **padrão gerado** de [`modelo::AparenciaMaterial::padrao`];
+    /// 3. senão uma regra pelo **nome** do material ([`padrao_pelo_nome`]);
+    /// 4. senão, só a cor do material (liso).
+    ///
+    /// As chapas levam UV em mm com o veio no `Chapa::veio` e as bordas com fita levam a aparência
+    /// da fita.
+    pub fn montar_com_imagens(
+        projeto: &Projeto,
+        importadas: &CenasImportadas,
+        imagens: &ImagensDoCatalogo,
+    ) -> Self {
         let mut cena = CenaVista::vazia();
         // Uma aparência por material do catálogo (e uma para "sem material").
         let mut por_material: HashMap<Option<Id<Material>>, IdAparencia> = HashMap::new();
@@ -413,27 +597,35 @@ impl CenaVista {
             };
             let t = movel.posicao.compor(&chapa.posicao);
             let cor = cor_da_chapa(projeto, chapa);
-            let aparencia = *por_material
-                .entry(projeto.obter(chapa.material).map(|_| chapa.material))
-                .or_insert_with(|| {
-                    let nome = projeto
-                        .obter(chapa.material)
-                        .map_or("Chapa sem material", |m| m.nome.as_str());
-                    cena.adicionar_aparencia(Aparencia::opaca(
-                        nome,
-                        [cor[0], cor[1], cor[2]],
-                        RUGOSIDADE_PADRAO_CHAPA,
-                        0.0,
-                    ))
-                });
-            let malha = MalhaMundo::caixa_orientada(
+            let mut aparencia_de = |cena: &mut CenaVista, id: Id<Material>| -> IdAparencia {
+                *por_material
+                    .entry(projeto.obter(id).map(|_| id))
+                    .or_insert_with(|| {
+                        // A cor vem do PRÓPRIO material (a fita preta num MDF branco é preta),
+                        // nunca da chapa que pediu a aparência primeiro.
+                        let a = aparencia_do_material(cena, projeto.obter(id), imagens);
+                        cena.adicionar_aparencia(a)
+                    })
+            };
+            let aparencia = aparencia_de(&mut cena, chapa.material);
+            let mut malha = MalhaMundo::caixa_orientada_veio(
                 &t,
                 chapa.comprimento.mm(),
                 chapa.largura.mm(),
                 chapa.espessura.mm(),
                 cor,
+                EixoLocal::do_veio(chapa.veio),
             )
             .com_aparencia(aparencia);
+            for (borda, fita) in chapa.fitas.iter() {
+                let Some(fita) = fita.filter(|f| projeto.obter(*f).is_some()) else {
+                    continue;
+                };
+                let da_fita = aparencia_de(&mut cena, fita);
+                for i in MalhaMundo::triangulos_da_borda(borda) {
+                    malha.aparencias[i] = da_fita;
+                }
+            }
             cena.adicionar(
                 ReferenciaObjeto::Chapa {
                     chapa: id_chapa,
@@ -482,15 +674,190 @@ impl CenaVista {
     }
 }
 
-/// Cor de uma chapa: a do material, ou um tom de madeira tirado do nome do material.
-fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
-    match projeto.obter(chapa.material) {
+/// Fotos do catálogo: os bytes (PNG ou JPEG) de cada recurso de textura.
+pub type ImagensDoCatalogo = BTreeMap<Id<Recurso>, Arc<[u8]>>;
+
+/// Tamanho físico padrão, em mm, que a foto de um material cobre: a **chapa inteira**
+/// (`[comprimento, largura]`, com o veio ao longo do comprimento); a fita, `[1000, largura]`;
+/// outros materiais, `[600, 600]`.
+pub fn tamanho_padrao_da_foto(tipo: &TipoMaterial) -> [f32; 2] {
+    match tipo {
+        TipoMaterial::Chapa {
+            comprimento,
+            largura,
+            ..
+        } => [comprimento.mm() as f32, largura.mm() as f32],
+        TipoMaterial::Fita { largura, .. } => [1000.0, largura.mm() as f32],
+        TipoMaterial::Outro => [600.0, 600.0],
+    }
+}
+
+fn sem_acento(nome: &str) -> String {
+    nome.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' => 'a',
+            'é' | 'ê' => 'e',
+            'í' => 'i',
+            'ó' | 'ô' | 'õ' => 'o',
+            'ú' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// Regra pelo **nome** do material, para quem não cadastrou aparência nem foto: madeira (carvalho,
+/// nogueira, freijó, ipê...), pedra (granito, quartzo, mármore), azulejo/porcelanato, concreto e
+/// metal escovado (inox, aço, alumínio). A cor do material vira a cor média do padrão. Nome que
+/// não casa (um "MDF Branco") fica liso. Devolve o padrão e se o material é um metal.
+pub fn padrao_pelo_nome(nome: &str, cor: [u8; 3]) -> Option<(PadraoMaterial, bool)> {
+    let n = sem_acento(nome);
+    let tem = |chaves: &[&str]| chaves.iter().any(|k| n.contains(k));
+    let clarear = |f: f32| cor.map(|c| (f32::from(c) * f).round().clamp(0.0, 255.0) as u8);
+    let semente = crate::realista::texturas::fnv1a64(n.as_bytes()) as u32;
+    if tem(&[
+        "madeira",
+        "carvalho",
+        "nogueira",
+        "freijo",
+        "imbuia",
+        "cedro",
+        "pinus",
+        "ipe",
+        "jatoba",
+        "louro",
+        "tauari",
+        "mogno",
+        "cumaru",
+        "amadeirad",
+        "canela",
+        "peroba",
+    ]) {
+        return Some((
+            PadraoMaterial::Madeira {
+                cor_clara: clarear(1.18),
+                cor_escura: clarear(0.72),
+                espacamento_mm: 6.0,
+                semente,
+            },
+            false,
+        ));
+    }
+    if tem(&["granito", "quartzo", "marmore", "silestone", "ardosia"]) {
+        return Some((
+            PadraoMaterial::Pedra {
+                cor_base: cor,
+                cor_clara: clarear(1.7),
+                cor_escura: clarear(0.4),
+                grao_mm: 3.0,
+                semente,
+            },
+            false,
+        ));
+    }
+    if tem(&["azulejo", "porcelanato", "ceramica", "revestimento"]) {
+        return Some((
+            PadraoMaterial::Azulejo {
+                cor_peca: cor,
+                cor_rejunte: clarear(0.8),
+                peca_mm: [300.0, 600.0],
+                rejunte_mm: 3.0,
+                semente,
+            },
+            false,
+        ));
+    }
+    if tem(&["concreto", "cimento"]) {
+        return Some((PadraoMaterial::Concreto { cor, semente }, false));
+    }
+    // "aço" só como palavra inteira (não casa "braço" nem "espaço"), no meio ou no fim do nome.
+    let palavra_aco = n
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|palavra| palavra == "aco");
+    if palavra_aco || tem(&["inox", "aluminio", "escovado"]) {
+        return Some((PadraoMaterial::MetalEscovado { cor, semente }, true));
+    }
+    None
+}
+
+/// A aparência de um material do catálogo (`None` = sem material, que só tem a cor). Acrescenta a
+/// textura à cena quando há uma. Ver [`CenaVista::montar_com_imagens`] para a precedência.
+fn aparencia_do_material(
+    cena: &mut CenaVista,
+    material: Option<&Material>,
+    imagens: &ImagensDoCatalogo,
+) -> Aparencia {
+    let nome = material.map_or("Chapa sem material", |m| m.nome.as_str());
+    let cor = cor_do_material(material);
+    let mut a = Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], RUGOSIDADE_PADRAO_CHAPA, 0.0);
+    let Some(m) = material else {
+        return a;
+    };
+    let ap = m.aparencia.as_ref();
+    let foto = m.textura.and_then(|r| imagens.get(&r));
+    let tamanho = |padrao: [f32; 2]| {
+        ap.and_then(|x| x.tamanho_mm)
+            .map_or(padrao, |t| [t[0] as f32, t[1] as f32])
+    };
+    let mut metal_pela_regra = false;
+    let textura = if let Some(bytes) = foto {
+        Some(TexturaCena::foto(
+            Arc::clone(bytes),
+            tamanho(tamanho_padrao_da_foto(&m.tipo)),
+        ))
+    } else if let Some(p) = ap.and_then(|x| x.padrao.clone()) {
+        let mut t = TexturaCena::gerada(p);
+        t.tamanho_mm = tamanho(t.tamanho_mm);
+        Some(t)
+    } else if ap.is_none_or(|x| x.padrao.is_none()) {
+        padrao_pelo_nome(&m.nome, [cor[0], cor[1], cor[2]]).map(|(p, metal)| {
+            metal_pela_regra = metal;
+            let mut t = TexturaCena::gerada(p);
+            t.tamanho_mm = tamanho(t.tamanho_mm);
+            t
+        })
+    } else {
+        None
+    };
+    if let Some(t) = textura {
+        a.textura_cor = Some(cena.adicionar_textura(t));
+    }
+    if metal_pela_regra {
+        a.metalico = 1.0;
+        a.rugosidade = 0.35;
+    }
+    if let Some(x) = ap {
+        if let Some(v) = x.rugosidade {
+            a.rugosidade = (v as f32).clamp(0.0, 1.0);
+        }
+        if let Some(v) = x.metalico {
+            a.metalico = (v as f32).clamp(0.0, 1.0);
+        }
+        if let Some(v) = x.transparencia {
+            a.transparencia = (v as f32).clamp(0.0, 1.0);
+        }
+        if let Some(v) = x.reflexo {
+            a.reflexo = (v as f32).clamp(0.0, 1.0);
+        }
+    }
+    a
+}
+
+/// Cor de um material: a dele, ou um tom de madeira tirado do nome; sem material, a cor padrão.
+fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
+    match material {
         Some(m) => match m.cor {
             Some([r, g, b]) => [r, g, b, 255],
             None => cor_de_nome(&m.nome),
         },
         None => COR_PADRAO_CHAPA,
     }
+}
+
+/// Cor de uma chapa: a do material, ou um tom de madeira tirado do nome do material.
+fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
+    cor_do_material(projeto.obter(chapa.material))
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
@@ -795,6 +1162,24 @@ const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::realista::texturas::FonteTextura;
+
+    #[test]
+    fn aco_casa_como_palavra_inteira_no_meio_e_no_fim_do_nome() {
+        let metal = |nome: &str| {
+            matches!(
+                padrao_pelo_nome(nome, [128; 3]),
+                Some((PadraoMaterial::MetalEscovado { .. }, true))
+            )
+        };
+        assert!(metal("Aço"));
+        assert!(metal("Puxador Aço"));
+        assert!(metal("Aço escovado 2 mm"));
+        assert!(metal("Chapa de aço-carbono"));
+        // Sem a palavra inteira, "aço" dentro de outra não vira metal.
+        assert!(!metal("Espaço vazio"));
+        assert!(!metal("Braço"));
+    }
 
     #[test]
     fn caixa_tem_oito_vertices_doze_triangulos_doze_arestas() {
@@ -1236,6 +1621,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     },
                     cor: Some([200, 160, 110]),
                     textura: None,
+                    aparencia: None,
                 });
                 let ambiente = tx.inserir(Ambiente {
                     codigo: 0,
@@ -1294,6 +1680,305 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             // A cor por triângulo continua a mesma de antes (os outros modos não mudam).
             assert!(o.malha.cores.iter().all(|c| *c == [200, 160, 110, 255]));
         }
+    }
+
+    /// Uma chapa de 800 x 500 x 18 mm (veio `veio`, fita `fita` nas quatro bordas) de um material
+    /// com o nome e a aparência dados. Devolve o projeto e o id do recurso de textura do material
+    /// (para a foto do catálogo).
+    fn projeto_de_uma_chapa(
+        veio: Veio,
+        nome: &str,
+        aparencia: Option<modelo::AparenciaMaterial>,
+        com_foto: bool,
+        fita: Option<&str>,
+    ) -> (Projeto, Id<Recurso>) {
+        use modelo::{Ambiente, Fitas, Medida, Movel, Origem, Papel};
+        let mm = |v: i32| Medida::de_decimos(v * 10);
+        let mut recurso_id = None;
+        let mut projeto = Projeto::novo("Teste");
+        projeto
+            .transacao("Montar", |tx| {
+                let recurso = com_foto.then(|| {
+                    tx.inserir(Recurso {
+                        hash: "ab".repeat(32),
+                        extensao: "png".into(),
+                        nome_original: "chapa.png".into(),
+                    })
+                });
+                recurso_id = recurso;
+                let material = tx.inserir(Material {
+                    nome: nome.into(),
+                    codigo: "M".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: mm(18),
+                        comprimento: mm(2750),
+                        largura: mm(1850),
+                        tem_veio: true,
+                        refilo: mm(0),
+                    },
+                    cor: Some([200, 160, 110]),
+                    textura: recurso,
+                    aparencia,
+                });
+                let fita = fita.map(|n| {
+                    tx.inserir(Material {
+                        nome: n.into(),
+                        codigo: "F".into(),
+                        revisao: 1,
+                        codigos_externos: Default::default(),
+                        tipo: TipoMaterial::Fita {
+                            largura: mm(22),
+                            espessura: mm(1),
+                            combina_com: None,
+                        },
+                        cor: Some([20, 30, 40]),
+                        textura: None,
+                        aparencia: None,
+                    })
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                    codigo: 0,
+                });
+                let movel = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Móvel".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 0,
+                });
+                tx.inserir(Chapa {
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel: Papel::Outro("Teste".into()),
+                    comprimento: mm(800),
+                    largura: mm(500),
+                    espessura: mm(18),
+                    material,
+                    veio,
+                    fitas: Fitas::todas(fita),
+                    usinagens: vec![],
+                    posicao: Transformacao::identidade(),
+                    etiquetas: vec![],
+                    numero: 0,
+                });
+                Ok(())
+            })
+            .expect("montar");
+        (projeto, recurso_id.unwrap_or_else(Id::novo))
+    }
+
+    /// Intervalo `(mín, máx)` de `u` e de `v` dos triângulos `[a, b]` da malha.
+    fn faixa_uv(m: &MalhaMundo, tris: [usize; 2]) -> ([f32; 2], [f32; 2]) {
+        let mut u = [f32::MAX, f32::MIN];
+        let mut v = [f32::MAX, f32::MIN];
+        for t in tris {
+            for p in m.uvs[t] {
+                u = [u[0].min(p[0]), u[1].max(p[0])];
+                v = [v[0].min(p[1]), v[1].max(p[1])];
+            }
+        }
+        (u, v)
+    }
+
+    #[test]
+    fn o_veio_da_chapa_gira_os_uv_das_faces_e_das_bordas() {
+        let uv_de = |veio| {
+            let (p, _) = projeto_de_uma_chapa(veio, "MDF", None, false, None);
+            CenaVista::montar(&p, &CenasImportadas::new())
+                .objetos
+                .remove(0)
+                .malha
+        };
+        // Comprimento (e Indiferente, por convenção): U corre ao longo de X (800 mm), V em Y (500).
+        for veio in [Veio::Comprimento, Veio::Indiferente] {
+            let m = uv_de(veio);
+            assert_eq!(m.uvs.len(), 12);
+            let (u, v) = faixa_uv(&m, [2, 3]); // face de cima (z = 18)
+            assert_eq!((u, v), ([0.0, 800.0], [0.0, 500.0]), "{veio:?}");
+            // A borda y = 0 (C1) segue o veio: u ao longo de X, v na espessura.
+            let (u, v) = faixa_uv(&m, [4, 5]);
+            assert_eq!((u, v), ([0.0, 800.0], [0.0, 18.0]));
+        }
+        // Largura: U corre ao longo de Y (500 mm), V em X (800): o padrão gira 90 graus.
+        let m = uv_de(Veio::Largura);
+        let (u, v) = faixa_uv(&m, [2, 3]);
+        assert_eq!((u, v), ([0.0, 500.0], [0.0, 800.0]));
+        // Borda x = 0 (L1): o veio (Y) está no plano da face: u em Y.
+        let (u, v) = faixa_uv(&m, [8, 9]);
+        assert_eq!((u, v), ([0.0, 500.0], [0.0, 18.0]));
+        // Borda y = 0 (C1): é a face de corte do veio (Y é a normal): u no eixo mais longo (X).
+        let (u, v) = faixa_uv(&m, [4, 5]);
+        assert_eq!((u, v), ([0.0, 800.0], [0.0, 18.0]));
+    }
+
+    #[test]
+    fn o_uv_nao_depende_da_posicao_da_chapa() {
+        // O UV é local à peça: girar e mover a chapa não muda o padrão sobre ela.
+        let a = MalhaMundo::caixa_orientada_veio(
+            &Transformacao::identidade(),
+            800.0,
+            500.0,
+            18.0,
+            [1; 4],
+            EixoLocal::X,
+        );
+        let t = Transformacao::rotacao_z(90.0).com_translacao(1.0e6, -3.0e5, 700.0);
+        let b = MalhaMundo::caixa_orientada_veio(&t, 800.0, 500.0, 18.0, [1; 4], EixoLocal::X);
+        assert_eq!(a.uvs, b.uvs);
+    }
+
+    #[test]
+    fn projecao_por_caixa_usa_o_eixo_dominante_da_normal() {
+        let tri = [
+            [100.0, 200.0, 5.0],
+            [110.0, 200.0, 5.0],
+            [100.0, 230.0, 5.0],
+        ];
+        let uv = projecao_por_caixa(tri, [0.0, 0.0, 1.0], [100.0, 200.0, 0.0]);
+        assert_eq!(uv, [[0.0, 0.0], [10.0, 0.0], [0.0, 30.0]]);
+        // Normal em Y: (x, z); em X: (y, z).
+        let uv = projecao_por_caixa(tri, [0.0, 1.0, 0.0], [0.0; 3]);
+        assert_eq!(uv[1], [110.0, 5.0]);
+        let uv = projecao_por_caixa(tri, [1.0, 0.0, 0.0], [0.0; 3]);
+        assert_eq!(uv[2], [230.0, 5.0]);
+        // Malha sem UV usa a projeção na origem da caixa do objeto.
+        let m = MalhaMundo::caixa_orientada(&Transformacao::identidade(), 10.0, 10.0, 10.0, [1; 4]);
+        assert!(m.uvs.is_empty());
+        assert_eq!(m.uv_do_triangulo(2, [0.0; 3]).len(), 3);
+    }
+
+    #[test]
+    fn material_com_padrao_gerado_ganha_textura_e_precedencia_da_foto() {
+        use modelo::AparenciaMaterial;
+        let padrao = PadraoMaterial::Concreto {
+            cor: [100; 3],
+            semente: 4,
+        };
+        let ap = AparenciaMaterial {
+            padrao: Some(padrao.clone()),
+            tamanho_mm: Some([500.0, 400.0]),
+            rugosidade: Some(0.2),
+            metalico: Some(0.5),
+            ..AparenciaMaterial::default()
+        };
+        let (p, recurso) =
+            projeto_de_uma_chapa(Veio::Comprimento, "MDF", Some(ap.clone()), false, None);
+        let cena = CenaVista::montar(&p, &CenasImportadas::new());
+        let a = &cena.aparencias[0];
+        assert_eq!(a.textura_cor, Some(0));
+        assert_eq!((a.rugosidade, a.metalico), (0.2, 0.5));
+        assert_eq!(cena.texturas.len(), 1);
+        assert_eq!(cena.texturas[0].tamanho_mm, [500.0, 400.0]);
+        assert_eq!(cena.texturas[0].fonte, FonteTextura::Gerada(padrao));
+        // Com a foto do catálogo entre as imagens, ela vale mais que o padrão e cobre a chapa
+        // inteira (2750 x 1850 mm) quando o tamanho não foi dado.
+        let (p, recurso2) = projeto_de_uma_chapa(
+            Veio::Comprimento,
+            "MDF",
+            Some(AparenciaMaterial {
+                tamanho_mm: None,
+                ..ap
+            }),
+            true,
+            None,
+        );
+        let _ = recurso;
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(recurso2, Arc::from(vec![1u8, 2, 3]));
+        let cena = CenaVista::montar_com_imagens(&p, &CenasImportadas::new(), &imagens);
+        assert!(matches!(cena.texturas[0].fonte, FonteTextura::Imagem(_)));
+        assert_eq!(cena.texturas[0].tamanho_mm, [2750.0, 1850.0]);
+        // Sem os bytes da foto (recurso fora de `imagens`), cai no padrão gerado.
+        let cena = CenaVista::montar(&p, &CenasImportadas::new());
+        assert!(matches!(cena.texturas[0].fonte, FonteTextura::Gerada(_)));
+    }
+
+    #[test]
+    fn a_regra_pelo_nome_da_madeira_pedra_e_metal_e_o_mdf_branco_fica_liso() {
+        let montar = |nome: &str| {
+            let (p, _) = projeto_de_uma_chapa(Veio::Comprimento, nome, None, false, None);
+            CenaVista::montar(&p, &CenasImportadas::new())
+        };
+        let c = montar("MDF Carvalho Hanover");
+        assert_eq!(c.aparencias[0].textura_cor, Some(0));
+        let FonteTextura::Gerada(PadraoMaterial::Madeira {
+            cor_clara,
+            cor_escura,
+            ..
+        }) = &c.texturas[0].fonte
+        else {
+            panic!("{:?}", c.texturas);
+        };
+        // A cor do material (200, 160, 110) fica entre a clara e a escura.
+        assert!(cor_clara[0] > 200 && cor_escura[0] < 200);
+        assert!(matches!(
+            montar("Granito Preto São Gabriel").texturas[0].fonte,
+            FonteTextura::Gerada(PadraoMaterial::Pedra { .. })
+        ));
+        assert!(matches!(
+            montar("Porcelanato 60x60").texturas[0].fonte,
+            FonteTextura::Gerada(PadraoMaterial::Azulejo { .. })
+        ));
+        let inox = montar("Inox escovado");
+        assert!(matches!(
+            inox.texturas[0].fonte,
+            FonteTextura::Gerada(PadraoMaterial::MetalEscovado { .. })
+        ));
+        assert_eq!(inox.aparencias[0].metalico, 1.0);
+        // Sem palavra-chave: liso, só a cor.
+        let c = montar("MDF Branco TX");
+        assert!(c.texturas.is_empty() && c.aparencias[0].textura_cor.is_none());
+    }
+
+    #[test]
+    fn as_bordas_com_fita_levam_a_aparencia_da_fita() {
+        let (p, _) =
+            projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, Some("Fita preta"));
+        let c = CenaVista::montar(&p, &CenasImportadas::new());
+        assert_eq!(c.aparencias.len(), 2);
+        assert_eq!(c.aparencias[1].nome, "Fita preta");
+        // A COR é a da fita ([20, 30, 40]) e não a da chapa ([200, 160, 110]).
+        assert_eq!(c.aparencias[0].cor_base[..3], [200, 160, 110]);
+        assert_eq!(c.aparencias[1].cor_base[..3], [20, 30, 40]);
+        let m = &c.objetos[0].malha;
+        // As faces largas ficam com o MDF (1); as 4 bordas (triângulos 4 a 11) com a fita (2).
+        assert_eq!(m.aparencias, vec![1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]);
+        // Sem fita, tudo é o MDF.
+        let (p, _) = projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, None);
+        let c = CenaVista::montar(&p, &CenasImportadas::new());
+        assert_eq!(c.objetos[0].malha.aparencias, vec![1; 12]);
+    }
+
+    #[test]
+    fn a_fita_de_madeira_gera_o_padrao_com_a_cor_da_fita_e_nao_da_chapa() {
+        // Fita "Carvalho" escura numa chapa clara: a madeira gerada parte da cor da fita.
+        let (p, _) =
+            projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, Some("Fita Carvalho"));
+        let c = CenaVista::montar(&p, &CenasImportadas::new());
+        let ft = c.aparencias[1].textura_cor.expect("a fita tem textura");
+        let FonteTextura::Gerada(PadraoMaterial::Madeira {
+            cor_clara,
+            cor_escura,
+            ..
+        }) = &c.texturas[ft as usize].fonte
+        else {
+            panic!("esperava madeira gerada");
+        };
+        // [20, 30, 40] x 1,18 e x 0,72 (e não [200, 160, 110] x 1,18 / x 0,72).
+        assert_eq!(*cor_clara, [24, 35, 47]);
+        assert_eq!(*cor_escura, [14, 22, 29]);
     }
 
     #[test]

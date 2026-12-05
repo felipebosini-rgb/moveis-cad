@@ -44,6 +44,14 @@ struct GR {
     p4: vec4<f32>,
     // x: cosseno do raio do disco do sol; y: 1 = desenha o disco (céu procedural).
     p5: vec4<f32>,
+    // Matriz (mundo relativo -> recorte) de cada spot com sombra.
+    luz_sombra: array<mat4x4<f32>, 4>,
+    // x: regioes na horizontal; y: quantidade de luzes; z: lado da regiao (px); w: lado do mapa de sombra dos spots.
+    p6: vec4<f32>,
+    // Plano (normal, d) de cada espelho planar do quadro (mundo relativo).
+    espelho_plano: array<vec4<f32>, 2>,
+    // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo).
+    p7: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GR;
@@ -63,6 +71,18 @@ struct GR {
 @group(1) @binding(9) var profundidade: texture_depth_2d;
 @group(1) @binding(10) var hdr: texture_2d<f32>;
 @group(1) @binding(11) var acumulado: texture_2d<f32>;
+// Texturas dos materiais: cor sRGB + rugosidade (alfa), e normais (só as que têm relevo).
+@group(1) @binding(12) var tex_cor: texture_2d_array<f32>;
+@group(1) @binding(13) var tex_normal: texture_2d_array<f32>;
+@group(1) @binding(14) var amostrador_tex: sampler;
+// Luzes: tabela (4 texels por luz), grade de regioes (deslocamento << 8 | quantidade), lista de
+// indices e mapas de sombra dos spots.
+@group(1) @binding(15) var luz_tabela: texture_2d<f32>;
+@group(1) @binding(16) var luz_grade: texture_2d<u32>;
+@group(1) @binding(17) var luz_lista: texture_2d<u32>;
+@group(1) @binding(18) var luz_sombras: texture_depth_2d_array;
+// O reflexo dos espelhos planares: a cena vista pela camera refletida, uma camada por espelho.
+@group(1) @binding(19) var reflexo_espelho: texture_2d_array<f32>;
 
 // ---- Vértices da malha ----
 
@@ -71,6 +91,7 @@ struct EntradaMalha {
     @location(1) normal: vec3<f32>,
     @location(2) cor: vec4<f32>,
     @location(4) aparencia: u32,
+    @location(5) uv: vec2<f32>,
 };
 
 struct SaidaMalha {
@@ -79,6 +100,7 @@ struct SaidaMalha {
     @location(1) cor: vec4<f32>,
     @location(2) @interpolate(flat) aparencia: u32,
     @location(3) rel: vec3<f32>,
+    @location(4) uv: vec2<f32>,
 };
 
 @vertex
@@ -99,6 +121,7 @@ fn vs_principal(e: EntradaMalha) -> SaidaMalha {
     s.cor = e.cor;
     s.aparencia = e.aparencia;
     s.rel = e.posicao;
+    s.uv = e.uv;
     return s;
 }
 
@@ -184,10 +207,36 @@ struct Material {
     rugosidade: f32,
     metalico: f32,
     emissao: vec3<f32>,
+    // Normal da textura no espaço tangente (0,0,1 = sem relevo).
+    normal_tex: vec3<f32>,
+    tem_normal: bool,
+    // Derivadas do UV no espaço da textura (já girado e dividido pelo tamanho), para o referencial.
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+    // 0 opaco .. 1 transparente (vidro); reflexo > 0,5 = espelho plano.
+    transparencia: f32,
+    reflexo: f32,
 };
 
-fn carrega_material(id: u32, cor_vertice: vec3<f32>) -> Material {
+// Gradientes (em mm) do UV da superfície, calculados em fluxo uniforme (fora de qualquer `if`).
+struct GradUv {
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+};
+
+fn gira(v: vec2<f32>, c: f32, s: f32) -> vec2<f32> {
+    return vec2<f32>(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
     var m: Material;
+    m.normal_tex = vec3<f32>(0.0, 0.0, 1.0);
+    m.tem_normal = false;
+    m.duv1 = gu.dx;
+    m.duv2 = gu.dy;
+    m.transparencia = 0.0;
+    m.reflexo = 0.0;
     if (id == 0u) {
         m.base = srgb_para_linear(cor_vertice);
         m.rugosidade = 0.6;
@@ -201,11 +250,50 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>) -> Material {
     let t0 = textureLoad(materiais, vec2<i32>(x, y), 0);
     let t1 = textureLoad(materiais, vec2<i32>(x + 1, y), 0);
     let t2 = textureLoad(materiais, vec2<i32>(x + 2, y), 0);
+    let t3 = textureLoad(materiais, vec2<i32>(x + 3, y), 0);
     m.base = t0.rgb;
     m.rugosidade = t1.x;
     m.metalico = t1.y;
+    m.reflexo = t1.z;
+    m.transparencia = t1.w;
     m.emissao = t2.rgb;
+    if (t3.x > 0.5) {
+        // Textura: o UV em mm gira (rotação extra do veio) e divide pelo tamanho físico.
+        let c = cos(t2.w);
+        let sn = sin(t2.w);
+        let tam = max(t3.yz, vec2<f32>(1.0));
+        let uv = gira(gu.uv, c, sn) / tam;
+        let dx = gira(gu.dx, c, sn) / tam;
+        let dy = gira(gu.dy, c, sn) / tam;
+        m.duv1 = dx;
+        m.duv2 = dy;
+        let camada = i32(t3.x + 0.5) - 1;
+        let amostra = textureSampleGrad(tex_cor, amostrador_tex, uv, camada, dx, dy);
+        m.base = amostra.rgb;
+        // O alfa guarda o fator de rugosidade (128/255 = a rugosidade do material).
+        m.rugosidade = clamp(m.rugosidade * amostra.a * (255.0 / 128.0), 0.0, 1.0);
+        if (t3.w > 0.5) {
+            let cn = i32(t3.w + 0.5) - 1;
+            let nm = textureSampleGrad(tex_normal, amostrador_tex, uv, cn, dx, dy).xyz * 2.0 - vec3<f32>(1.0);
+            m.normal_tex = normalize(nm);
+            m.tem_normal = true;
+        }
+    }
     return m;
+}
+
+// Normal perturbada pelo mapa de normais, com o referencial tangente tirado das derivadas do UV
+// (sem tangentes por vértice). `dp1`, `dp2`: derivadas da posição; `uv1`, `uv2`: do UV (em mm, o
+// escalonamento comum não importa porque o resultado é normalizado, mas o sinal sim).
+fn perturba_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, uv1: vec2<f32>, uv2: vec2<f32>, nt: vec3<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * uv1.x + dp1perp * uv2.x;
+    let b = dp2perp * uv1.y + dp1perp * uv2.y;
+    // Cada eixo é normalizado sozinho: o UV tem escalas diferentes em U e V (tamanho em mm).
+    let tn = t * inverseSqrt(max(dot(t, t), 1e-20));
+    let bn = b * inverseSqrt(max(dot(b, b), 1e-20));
+    return normalize(tn * nt.x + bn * nt.y + n * nt.z);
 }
 
 // ---- BRDF ----
@@ -255,9 +343,240 @@ fn oclusao_especular(n_v: f32, ao: f32, rugosidade: f32) -> f32 {
     return clamp(pow(n_v + ao, exp2(-16.0 * rugosidade - 1.0)) - 1.0 + ao, 0.0, 1.0);
 }
 
+// ---- Luzes artificiais (pontual, spot e fita de LED) ----
+
+const LARGURA_LISTA: u32 = 2048u;
+const LUZES_POR_LINHA: u32 = 256u;
+// Piso do afastamento ate a reta da fita (mm): evita a singularidade em cima dela.
+const B_MINIMO_FITA: f32 = 8.0;
+
+// Sombra de um spot: PCF 3x3 no mapa da camada `camada`. `l` aponta do ponto para a luz.
+fn sombra_spot(camada: i32, pos: vec3<f32>, ng: vec3<f32>, l: vec3<f32>, n_l: f32, texel_mm: f32) -> f32 {
+    // Viés do spot: o deslocamento pela NORMAL encurta a sombra em luz rasante (a sombra de um
+    // puxador de 28 mm numa porta, a 9 graus, vai a 194 mm e um deslocamento de 6 mm pela normal a
+    // corta ~40 mm). Por isso a normal desloca pouco (1 a 1,5 texel) e o que protege contra a
+    // acne em rasante e o deslocamento ao longo do RAIO ate a luz (que nao muda a sombra, so o
+    // ponto de partida), de 1 texel e mais ate 6 texels conforme a tangente do angulo rasante.
+    let c_geo = max(n_l, 0.05);
+    let rasante = min(sqrt(max(1.0 - c_geo * c_geo, 0.0)) / c_geo, 6.0);
+    let desloca = ng * texel_mm * 0.3 + l * texel_mm * (1.0 + rasante);
+    let c = g.luz_sombra[camada] * vec4<f32>(pos + desloca, 1.0);
+    if (c.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = c.xyz / c.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    let passo = 1.0 / g.p6.w;
+    var soma = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let o = vec2<f32>(f32(dx), f32(dy)) * passo;
+            soma = soma + textureSampleCompareLevel(luz_sombras, cmp, uv + o, camada, ndc.z);
+        }
+    }
+    return soma / 9.0;
+}
+
+// Contribuicao de uma direcao de luz: BRDF (difusa + GGX) * iluminancia (lux) * cos.
+fn brdf_direta(l: vec3<f32>, v: vec3<f32>, n: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>, lux: vec3<f32>) -> vec3<f32> {
+    let n_l = dot(n, l);
+    if (n_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(l + v);
+    let n_h = clamp(dot(n, h), 0.0, 1.0);
+    let v_h = clamp(dot(v, h), 0.0, 1.0);
+    let especular = d_ggx(n_h, alfa) * v_smith_correlacionada(n_v, n_l, alfa) * f_schlick(f0, v_h);
+    return (difusa / PI + especular) * lux * n_l;
+}
+
+// So o termo especular (GGX) de uma direcao de luz, ja com o cosseno: o chamador multiplica pela
+// iluminancia perpendicular (lux).
+fn brdf_especular(l: vec3<f32>, v: vec3<f32>, n: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>) -> vec3<f32> {
+    let n_l = dot(n, l);
+    if (n_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(l + v);
+    let n_h = clamp(dot(n, h), 0.0, 1.0);
+    let v_h = clamp(dot(v, h), 0.0, 1.0);
+    return d_ggx(n_h, alfa) * v_smith_correlacionada(n_v, n_l, alfa) * f_schlick(f0, v_h) * n_l;
+}
+
+// Atenuacao suave nos ultimos 20% do alcance (o alcance e onde a luz cai a 0,5 lux).
+fn janela_de_alcance(d: f32, alcance: f32) -> f32 {
+    return smoothstep(0.0, 1.0, clamp((1.0 - d / max(alcance, 1.0)) / 0.2, 0.0, 1.0));
+}
+
+// Primitivas de s^k / (s^2 + b^2)^2, k = 0, 1, 2 (f0, f1, f2).
+fn primitivas_da_linha(s: f32, b: f32) -> vec3<f32> {
+    let q = s * s + b * b;
+    let at = atan(s / b);
+    let f0 = s / (2.0 * b * b * q) + at / (2.0 * b * b * b);
+    let f1 = -1.0 / (2.0 * q);
+    let f2 = -s / (2.0 * q) + at / (2.0 * b);
+    return vec3<f32>(f0, f1, f2);
+}
+
+// Restringe o intervalo [x, y] de s ao trecho onde c0 + c1 * s > 0 (vazio: y <= x).
+fn corta_semi_reta(lim: vec2<f32>, c0: f32, c1: f32) -> vec2<f32> {
+    var r = lim;
+    if (abs(c1) < 1.0e-6) {
+        if (c0 <= 0.0) {
+            r.y = r.x - 1.0;
+        }
+    } else {
+        let limite = -c0 / c1;
+        if (c1 > 0.0) {
+            r.x = max(r.x, limite);
+        } else {
+            r.y = min(r.y, limite);
+        }
+    }
+    return r;
+}
+
+// Integral EXATA, ao longo de um segmento, de (e . -d)(n . d) / r^4 ds (1/mm), com d = Q - P o
+// vetor do ponto P ate o ponto Q do segmento e r = |d|: o termo de uma linha que emite com cosseno
+// em torno do eixo `e` (Lambert) e ilumina uma superficie de normal `n`. Com `s' = s + aa` (aa =
+// (A - P) . u), d = wp + s' u, com wp perpendicular ao segmento, e o numerador e um polinomio de
+// grau 2 em s'; o intervalo fica so onde os dois cossenos sao positivos (cada um e linear em s').
+// `ee` e `nn` sao (termo constante, coeficiente de s') de -e.d e de n.d.
+fn linha_integral(aa: f32, b: f32, comp: f32, ee: vec2<f32>, nn: vec2<f32>) -> f32 {
+    var lim = vec2<f32>(aa, aa + comp);
+    lim = corta_semi_reta(lim, nn.x, nn.y);
+    lim = corta_semi_reta(lim, ee.x, ee.y);
+    if (lim.y <= lim.x) {
+        return 0.0;
+    }
+    let c0 = ee.x * nn.x;
+    let c1 = ee.x * nn.y + ee.y * nn.x;
+    let c2 = ee.y * nn.y;
+    let p = primitivas_da_linha(lim.y, b) - primitivas_da_linha(lim.x, b);
+    return max(c0 * p.x + c1 * p.y + c2 * p.z, 0.0);
+}
+
+// Fita de LED: luz em linha com emissao de Lambert em torno de `t2.xyz`, `t1.rgb` a intensidade
+// por metro de fita (J0 = fluxo por metro / pi). O termo DIFUSO e a integral exata da linha
+// (sem amostras, entao sem "bolinhas" em qualquer distancia); o ESPECULAR usa o ponto da fita mais
+// perto do raio refletido (ponto representativo), com o lobo alargado pelo comprimento visto.
+fn luz_da_fita(t0: vec4<f32>, t1: vec4<f32>, t2: vec4<f32>, t3: vec4<f32>, pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    let comp = t2.w;
+    let u = t3.xyz;
+    let e = t2.xyz;
+    let w = t0.xyz - pos;
+    let aa = dot(w, u);
+    let wp = w - aa * u;
+    let b = max(length(wp), B_MINIMO_FITA);
+    // Distancia ao ponto mais perto do segmento: para a janela do alcance.
+    let s_perto = clamp(-aa, 0.0, comp);
+    let d_perto = sqrt(b * b + s_perto * s_perto);
+    let janela = janela_de_alcance(d_perto, t1.w + 0.5 * comp);
+    if (janela <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // mm -> m: dE = J0 * cos * cos * dl_m / r_m^2 = J0 * 1000 * (integral em 1/mm).
+    let ee = vec2<f32>(-dot(e, wp), -dot(e, u));
+    let nn = vec2<f32>(dot(n, wp), dot(n, u));
+    let e_dif = linha_integral(aa, b, comp, ee, nn) * 1000.0 * janela;
+    // Para o especular a normal e a que aponta do ponto para a reta (perpendicular a ela): n . d = b,
+    // um COMPRIMENTO em mm (e nao 1, que dividiria o termo por ~r em mm).
+    let e_perp = linha_integral(aa, b, comp, ee, vec2<f32>(b, 0.0)) * 1000.0 * janela;
+    var total = difusa / PI * t1.rgb * e_dif;
+    // Especular: ponto representativo (Karis) no segmento.
+    let r = reflect(-v, n);
+    let l0 = w;
+    let ld = u * comp;
+    let rl0 = dot(r, l0);
+    let rld = dot(r, ld);
+    let l0ld = dot(l0, ld);
+    let ld2 = comp * comp;
+    let den = ld2 - rld * rld;
+    var t = 0.5;
+    if (abs(den) > 1.0e-4 * ld2) {
+        t = (rl0 * rld - l0ld) / den;
+    }
+    let ponto = l0 + ld * clamp(t, 0.0, 1.0);
+    let d_s = max(length(ponto), B_MINIMO_FITA);
+    let l_s = ponto / d_s;
+    // A fonte alarga o lobo (e a energia se conserva): o comprimento visto de d_s, de 0 a 1.
+    let alfa2 = clamp(alfa + 0.5 * min(comp / (2.0 * d_s), 1.0), alfa, 1.0);
+    let normaliza = alfa / alfa2;
+    if (e_perp > 0.0 && dot(e, -l_s) > 0.0) {
+        total = total + brdf_especular(l_s, v, n, n_v, alfa2, f0) * t1.rgb * e_perp * normaliza;
+    }
+    return total;
+}
+
+fn luz_da_tabela(k: u32, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    let x = i32((k % LUZES_POR_LINHA) * 4u);
+    let y = i32(k / LUZES_POR_LINHA);
+    let t0 = textureLoad(luz_tabela, vec2<i32>(x, y), 0);
+    let t1 = textureLoad(luz_tabela, vec2<i32>(x + 1, y), 0);
+    let t2 = textureLoad(luz_tabela, vec2<i32>(x + 2, y), 0);
+    let t3 = textureLoad(luz_tabela, vec2<i32>(x + 3, y), 0);
+    let alcance = t1.w;
+    let tipo = i32(t0.w + 0.5);
+    if (tipo == 2) {
+        return luz_da_fita(t0, t1, t2, t3, pos, n, v, n_v, alfa, f0, difusa);
+    }
+    let para_luz = t0.xyz - pos;
+    let d = max(length(para_luz), 8.0);
+    let l = para_luz / d;
+    let n_l_geo = dot(ng, l);
+    if (n_l_geo <= 0.0 && dot(n, l) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    var cone = 1.0;
+    var sombra = 1.0;
+    if (tipo == 1) {
+        let c = dot(-l, t2.xyz);
+        let meio = t2.w;
+        if (c <= meio) {
+            return vec3<f32>(0.0);
+        }
+        let t = clamp((c - meio) / max(t3.x - meio, 1.0e-4), 0.0, 1.0);
+        cone = t * t * (3.0 - 2.0 * t);
+        let camada = i32(t3.y + 0.5);
+        if (t3.y > -0.5) {
+            sombra = sombra_spot(camada, pos, ng, l, max(n_l_geo, 0.0), t3.z * d);
+        }
+    }
+    let lux = t1.rgb * (cone * sombra * janela_de_alcance(d, alcance) / (d * d * 1.0e-6));
+    return brdf_direta(l, v, n, n_v, alfa, f0, difusa, lux);
+}
+
+// Soma das luzes artificiais que a regiao da tela do pixel enxerga.
+fn luzes_diretas(px: vec2<f32>, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    if (g.p6.y < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let regiao = vec2<i32>(px / g.p6.z);
+    let celula = textureLoad(luz_grade, regiao, 0).r;
+    let quantidade = celula & 255u;
+    let inicio = celula >> 8u;
+    var total = vec3<f32>(0.0);
+    for (var j = 0u; j < quantidade; j = j + 1u) {
+        let i = inicio + j;
+        let k = textureLoad(luz_lista, vec2<i32>(i32(i % LARGURA_LISTA), i32(i / LARGURA_LISTA)), 0).r;
+        total = total + luz_da_tabela(k, pos, ng, n, v, n_v, alfa, f0, difusa);
+    }
+    return total;
+}
+
 @fragment
 fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
-    let mat = carrega_material(s.aparencia, s.cor.rgb);
+    // Derivadas em fluxo uniforme (a amostragem das texturas fica dentro de `if`).
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let dp1 = dpdx(s.rel);
+    let dp2 = dpdy(s.rel);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
     var n = normalize(s.normal);
     var v = g.para_olho.xyz;
     if (g.olho.w > 0.5) {
@@ -267,11 +586,41 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (dot(n, v) < 0.0) {
         n = -n;
     }
+    // Normal geométrica (para o viés da sombra) e normal com relevo (para a luz).
+    let ng = n;
+    if (mat.tem_normal) {
+        n = perturba_normal(n, dp1, dp2, mat.duv1, mat.duv2, mat.normal_tex);
+    }
     let n_v = max(dot(n, v), 1e-4);
-    let rug = clamp(mat.rugosidade, 0.045, 1.0);
+
+    // Espelho plano: o pixel que cai num dos planos do quadro mostra o reflexo desenhado a parte.
+    var camada_espelho = -1;
+    if (mat.reflexo > 0.5) {
+        let ns = normalize(s.normal);
+        let n_espelhos = i32(g.p7.x + 0.5);
+        for (var i = 0; i < 2; i = i + 1) {
+            let plano = g.espelho_plano[i];
+            if (i < n_espelhos && abs(dot(plano.xyz, s.rel) + plano.w) < 1.5 && abs(dot(ns, plano.xyz)) > 0.99) {
+                camada_espelho = i;
+            }
+        }
+    }
+    if (camada_espelho >= 0) {
+        let refletido = textureLoad(reflexo_espelho, vec2<i32>(s.posicao.xy), camada_espelho, 0).rgb;
+        return vec4<f32>(min(refletido * clamp(mat.base, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1000.0)), 1.0);
+    }
+    // Espelho sem reflexo planar (fora do quadro, acima do limite ou na passada do reflexo):
+    // metal liso, que reflete o ambiente (IBL).
+    var metalico = mat.metalico;
+    var rugosidade = mat.rugosidade;
+    if (mat.reflexo > 0.5) {
+        metalico = 1.0;
+        rugosidade = min(rugosidade, 0.08);
+    }
+    let rug = clamp(rugosidade, 0.045, 1.0);
     let alfa = rug * rug;
-    let f0 = mix(vec3<f32>(0.04), mat.base, mat.metalico);
-    let difusa = mat.base * (1.0 - mat.metalico);
+    let f0 = mix(vec3<f32>(0.04), mat.base, metalico);
+    let difusa = mat.base * (1.0 - metalico);
 
     var luz = vec3<f32>(0.0);
 
@@ -280,7 +629,7 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
         let l = g.sol_dir.xyz;
         let n_l = dot(n, l);
         if (n_l > 0.0) {
-            let sombra = sombra_do_sol(s.rel, n, n_l);
+            let sombra = sombra_do_sol(s.rel, ng, max(dot(ng, l), 0.0));
             if (sombra > 0.0) {
                 let h = normalize(l + v);
                 let n_h = clamp(dot(n, h), 0.0, 1.0);
@@ -290,6 +639,9 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
             }
         }
     }
+
+    // Luzes artificiais.
+    luz = luz + luzes_diretas(s.posicao.xy, s.rel, ng, n, v, n_v, alfa, f0, difusa);
 
     // Luz de ambiente do céu: difusa (harmônicos esféricos) e especular (cubemap pré-filtrada).
     var ao = 1.0;
@@ -307,6 +659,62 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Exposição aplicada aqui; o limite evita o infinito do f16.
     let saida = min(luz * g.p0.x, vec3<f32>(1000.0));
     return vec4<f32>(saida, 1.0);
+}
+
+// ---- Vidro (passe transparente, sem refracao) ----
+//
+// Duas subpassadas sobre o HDR ja sombreado: o filtro multiplica o fundo pela transmissao
+// (1 - Fresnel) * transparencia * cor, e a soma acrescenta o reflexo (Fresnel * ambiente + brilho
+// do sol e das luzes). Multiplicar e somar nao dependem da ordem entre as vidracas.
+
+struct DadosVidro {
+    reflexo: vec3<f32>,
+    transmissao: vec3<f32>,
+};
+
+fn avalia_vidro(s: SaidaMalha) -> DadosVidro {
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
+    var n = normalize(s.normal);
+    var v = g.para_olho.xyz;
+    if (g.olho.w > 0.5) {
+        v = normalize(g.olho.xyz - s.rel);
+    }
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let n_v = max(dot(n, v), 1e-4);
+    let rug = clamp(mat.rugosidade, 0.045, 1.0);
+    let alfa = rug * rug;
+    let f0 = vec3<f32>(0.04);
+    let brdf = textureSampleLevel(tabela_brdf, amostrador, vec2<f32>(n_v, rug), 0.0).rg;
+    let fresnel = f0.x * brdf.x + brdf.y;
+    // Reflexo do ambiente.
+    let r = reflect(-v, n);
+    let pref = textureSampleLevel(cubo, amostrador, r, rug * g.p0.w).rgb * ESCALA_AMBIENTE * g.p0.y;
+    var refl = pref * fresnel;
+    // Brilho do sol e das luzes (sem sombra: o vidro reflete para fora do que a sombra cobre).
+    if (g.sol_dir.w > 0.5) {
+        refl = refl + brdf_direta(g.sol_dir.xyz, v, n, n_v, alfa, f0, vec3<f32>(0.0), g.sol_cor.rgb);
+    }
+    refl = refl + luzes_diretas(s.posicao.xy, s.rel, n, n, v, n_v, alfa, f0, vec3<f32>(0.0));
+    var d: DadosVidro;
+    d.reflexo = min(refl * g.p0.x, vec3<f32>(1000.0));
+    d.transmissao = (1.0 - fresnel) * mat.transparencia * clamp(mat.base, vec3<f32>(0.0), vec3<f32>(1.0));
+    return d;
+}
+
+@fragment
+fn fs_vidro_filtro(s: SaidaMalha) -> @location(0) vec4<f32> {
+    return vec4<f32>(avalia_vidro(s).transmissao, 1.0);
+}
+
+@fragment
+fn fs_vidro_soma(s: SaidaMalha) -> @location(0) vec4<f32> {
+    return vec4<f32>(avalia_vidro(s).reflexo, 0.0);
 }
 
 // ---- Tela cheia ----

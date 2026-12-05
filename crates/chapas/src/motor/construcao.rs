@@ -384,6 +384,7 @@ mod testes {
                     },
                     cor: None,
                     textura: None,
+                    aparencia: None,
                 },
             )]
             .into_iter()

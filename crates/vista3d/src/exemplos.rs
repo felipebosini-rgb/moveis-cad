@@ -15,21 +15,32 @@
 //! O que é diferente, e por quê:
 //!
 //! - A **janela** da parede esquerda é uma abertura de verdade com caixilho (na referência era um
-//!   painel colorido por cima da parede): o sol precisa entrar por ela. Sem vidro: o vidro, o
-//!   espelho e a transparência são do PR 2.
-//! - As **texturas** procedurais (veio, piso, granito, azulejo) ficam para o PR 2; por enquanto
-//!   cada material tem a **cor média medida** na imagem `cozinha-albedo.png` da referência:
+//!   painel colorido por cima da parede): o sol precisa entrar por ela. O vão não tem vidro (um
+//!   vidro claro quase não mudaria o quadro e custaria um passe transparente a mais).
+//! - As **texturas** são geradas por código (PR 2) a partir das de `cena.html`: carvalho com o veio
+//!   na vertical nos aéreos e no painel, granito preto, azulejo de 214 x 108 mm com rejunte, piso de
+//!   600 x 600 mm e inox escovado na geladeira, no forno e na cuba. Cada material mantém a **cor
+//!   média medida** na imagem `cozinha-albedo.png` da referência como cor de reserva:
 //!   carvalho (185, 145, 101), piso (206, 201, 191), granito (37, 38, 43) e azulejo (228, 230, 228).
+//! - O **vidro do forno** é vidro de verdade (passe transparente) sobre um fundo preto; a
+//!   vitrocerâmica do cooktop segue opaca, só brilhante.
+//! - [`luzes_da_cozinha`]: uma **fita de LED** sob os armários aéreos e **2 spots** no teto, com
+//!   posições **estimadas** (a referência não tem luz artificial): a fita de 800 lm/m a 3000 K corre
+//!   de x = 980 a 3920 mm, a 20 mm da frente da caixa do armário (z = 330 mm no three.js),
+//!   emitindo para baixo; os spots de 900 lm, 3000 K e 60° (a intensidade cai a 50 % nessa abertura)
+//!   ficam no teto em x = 1700 e 3200 mm, a 650 mm da parede do fundo, apontados para baixo.
 //! - A rugosidade e o metálico de cada material são **estimados** (a referência não os tem).
 //! - Sem as linhas de aresta pretas do modo de referência (elas existem nos modos de modelagem).
 
 use modelo::{Id, Transformacao};
 
 use crate::camera::CameraVista;
-use crate::cena::{Aparencia, CenaVista, IdAparencia, MalhaMundo, ReferenciaObjeto};
+use crate::cena::{Aparencia, CenaVista, EixoLocal, IdAparencia, MalhaMundo, ReferenciaObjeto};
 use crate::matematica::{V3, cruz, normalizar, subtrair};
 use crate::realista::sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};
-use crate::realista::{OpcoesRealista, QualidadeRealista};
+use crate::realista::texturas::TexturaCena;
+use crate::realista::{Luz, OpcoesRealista, QualidadeRealista};
+use modelo::PadraoMaterial;
 
 /// Profundidade do ambiente (eixo Y), em mm: a parede do fundo fica em Y = `PROFUNDIDADE_MM`.
 pub const PROFUNDIDADE_MM: f64 = 3400.0;
@@ -62,6 +73,8 @@ struct Materiais {
     boca: IdAparencia,
     botao: IdAparencia,
     caixilho: IdAparencia,
+    vidro_forno: IdAparencia,
+    interior_forno: IdAparencia,
 }
 
 fn rgb_de_hex(h: u32) -> [u8; 3] {
@@ -72,36 +85,80 @@ struct Montador {
     cena: CenaVista,
     grupo: &'static str,
     m: Materiais,
+    /// Eixo local das caixas ao longo do qual corre o veio da textura.
+    veio: EixoLocal,
 }
 
 impl Montador {
     fn novo() -> Self {
         let mut cena = CenaVista::vazia();
-        let mut a = |nome: &str, cor: [u8; 3], rugosidade: f32, metalico: f32| {
-            cena.adicionar_aparencia(Aparencia::opaca(nome, cor, rugosidade, metalico))
+        // As texturas (geradas por código, com a semente fixa: a mesma cena dá os mesmos bytes).
+        let mut tex = |p: PadraoMaterial| Some(cena.adicionar_textura(TexturaCena::gerada(p)));
+        let t_carvalho = tex(PadraoMaterial::Madeira {
+            cor_clara: [218, 185, 143],
+            cor_escura: [138, 98, 56],
+            espacamento_mm: 14.0,
+            semente: 7,
+        });
+        let t_granito = tex(PadraoMaterial::Pedra {
+            cor_base: [38, 39, 43],
+            cor_clara: [60, 62, 69],
+            cor_escura: [21, 22, 26],
+            grao_mm: 3.0,
+            semente: 5,
+        });
+        let t_piso = tex(PadraoMaterial::Piso {
+            cor: COR_MEDIA_PISO,
+            cor_junta: [169, 163, 152],
+            peca_mm: [596.0, 596.0],
+            junta_mm: 4.0,
+            semente: 11,
+        });
+        let t_azulejo = tex(PadraoMaterial::Azulejo {
+            cor_peca: COR_MEDIA_AZULEJO,
+            cor_rejunte: [185, 189, 187],
+            peca_mm: [210.0, 104.0],
+            rejunte_mm: 4.0,
+            semente: 13,
+        });
+        let t_inox = tex(PadraoMaterial::MetalEscovado {
+            cor: [185, 188, 192],
+            semente: 17,
+        });
+        let mut a = |nome: &str, cor: [u8; 3], rugosidade: f32, metalico: f32, t: Option<u32>| {
+            let mut ap = Aparencia::opaca(nome, cor, rugosidade, metalico);
+            ap.textura_cor = t;
+            cena.adicionar_aparencia(ap)
         };
         let m = Materiais {
-            parede: a("Parede", rgb_de_hex(0xeeeae2), 0.90, 0.0),
-            teto: a("Teto", rgb_de_hex(0xf6f4ef), 0.90, 0.0),
-            piso: a("Piso (porcelanato)", COR_MEDIA_PISO, 0.45, 0.0),
-            azulejo: a("Azulejo", COR_MEDIA_AZULEJO, 0.25, 0.0),
-            branco: a("Frente branca", rgb_de_hex(0xf4f3ef), 0.45, 0.0),
-            caixa: a("Caixa do móvel", rgb_de_hex(0xe9e7e1), 0.60, 0.0),
-            rodape: a("Rodapé", rgb_de_hex(0x2b2b2d), 0.50, 0.0),
-            carvalho: a("Carvalho", COR_MEDIA_CARVALHO, 0.55, 0.0),
-            granito: a("Granito preto", COR_MEDIA_GRANITO, 0.25, 0.0),
-            inox: a("Inox", rgb_de_hex(0xb9bcc0), 0.30, 1.0),
-            inox_escuro: a("Inox escuro", rgb_de_hex(0x8d9196), 0.40, 1.0),
-            preto: a("Plástico preto", rgb_de_hex(0x1c1c1e), 0.40, 0.0),
-            vidro_escuro: a("Vitrocerâmica", rgb_de_hex(0x101114), 0.08, 0.0),
-            boca: a("Boca do cooktop", rgb_de_hex(0x3a3b40), 0.50, 0.0),
-            botao: a("Botão", rgb_de_hex(0x1c1c1e), 0.40, 0.0),
-            caixilho: a("Caixilho", rgb_de_hex(0xfafafa), 0.50, 0.0),
+            parede: a("Parede", rgb_de_hex(0xeeeae2), 0.90, 0.0, None),
+            teto: a("Teto", rgb_de_hex(0xf6f4ef), 0.90, 0.0, None),
+            piso: a("Piso (porcelanato)", COR_MEDIA_PISO, 0.45, 0.0, t_piso),
+            azulejo: a("Azulejo", COR_MEDIA_AZULEJO, 0.25, 0.0, t_azulejo),
+            branco: a("Frente branca", rgb_de_hex(0xf4f3ef), 0.45, 0.0, None),
+            caixa: a("Caixa do móvel", rgb_de_hex(0xe9e7e1), 0.60, 0.0, None),
+            rodape: a("Rodapé", rgb_de_hex(0x2b2b2d), 0.50, 0.0, None),
+            carvalho: a("Carvalho", COR_MEDIA_CARVALHO, 0.55, 0.0, t_carvalho),
+            granito: a("Granito preto", COR_MEDIA_GRANITO, 0.25, 0.0, t_granito),
+            inox: a("Inox", rgb_de_hex(0xb9bcc0), 0.30, 1.0, t_inox),
+            inox_escuro: a("Inox escuro", rgb_de_hex(0x8d9196), 0.40, 1.0, None),
+            preto: a("Plástico preto", rgb_de_hex(0x1c1c1e), 0.40, 0.0, None),
+            vidro_escuro: a("Vitrocerâmica", rgb_de_hex(0x101114), 0.08, 0.0, None),
+            boca: a("Boca do cooktop", rgb_de_hex(0x3a3b40), 0.50, 0.0, None),
+            botao: a("Botão", rgb_de_hex(0x1c1c1e), 0.40, 0.0, None),
+            caixilho: a("Caixilho", rgb_de_hex(0xfafafa), 0.50, 0.0, None),
+            vidro_forno: a("Vidro do forno", [150, 158, 165], 0.04, 0.0, None),
+            interior_forno: a("Interior do forno", rgb_de_hex(0x0c0c0e), 0.60, 0.0, None),
         };
+        // O vidro do forno é transparente: o interior preto aparece através dele.
+        if let Some(v) = cena.aparencias.get_mut(m.vidro_forno as usize - 1) {
+            v.transparencia = 0.85;
+        }
         Montador {
             cena,
             grupo: "Parede",
             m,
+            veio: EixoLocal::X,
         }
     }
 
@@ -129,15 +186,18 @@ impl Montador {
             [x1 * 1000.0, PROFUNDIDADE_MM - z0 * 1000.0, y1 * 1000.0],
         );
         let t = Transformacao::translacao(mn[0], mn[1], mn[2]);
-        let malha = MalhaMundo::caixa_orientada(
+        let malha = MalhaMundo::caixa_orientada_veio(
             &t,
             mx[0] - mn[0],
             mx[1] - mn[1],
             mx[2] - mn[2],
             self.cor_de(material),
+            self.veio,
         )
         .com_aparencia(material);
-        self.adicionar(malha);
+        // Cada peça mostra um trecho diferente da textura (as portas não repetem o mesmo nó).
+        let (du, dv) = deslocamento_de_textura(mn);
+        self.adicionar(malha.com_deslocamento_de_uv(du, dv));
     }
 
     fn adicionar(&mut self, malha: MalhaMundo) {
@@ -229,11 +289,13 @@ pub fn cozinha_de_teste() -> CenaVista {
     // ---------- geladeira ----------
     c.grupo = "Geladeira";
     let (inox, inox_esc) = (c.m.inox, c.m.inox_escuro);
+    c.veio = EixoLocal::Z; // inox escovado na vertical
     c.caixa(0.12, 0.87, 0.02, 1.92, 0.03, 0.72, inox);
     c.caixa(0.125, 0.865, 0.76, 1.915, 0.72, 0.74, inox); // porta de cima
     c.caixa(0.125, 0.865, 0.025, 0.745, 0.72, 0.74, inox); // porta de baixo
     c.caixa(0.80, 0.83, 1.00, 1.55, 0.74, 0.78, inox_esc); // puxador de cima
     c.caixa(0.80, 0.83, 0.30, 0.68, 0.74, 0.78, inox_esc); // puxador de baixo
+    c.veio = EixoLocal::X;
 
     // ---------- balcão ----------
     c.grupo = "Balcão";
@@ -267,9 +329,20 @@ pub fn cozinha_de_teste() -> CenaVista {
                 // Forno embutido.
                 c.caixa(a, b, 0.10 + folga, 0.24, zf, zt, branco);
                 c.grupo = "Forno";
-                let (vidro, botao) = (c.m.vidro_escuro, c.m.botao);
+                let (botao, interior, vidro_forno) =
+                    (c.m.botao, c.m.interior_forno, c.m.vidro_forno);
                 c.caixa(a, b, 0.24 + folga, alt - folga, zf, zt, inox);
-                c.caixa(a + 0.045, b - 0.045, 0.31, 0.70, zt, zt + 0.004, vidro);
+                // Fundo preto do forno e, por cima, o vidro (transparente).
+                c.caixa(a + 0.045, b - 0.045, 0.31, 0.70, zt, zt + 0.002, interior);
+                c.caixa(
+                    a + 0.045,
+                    b - 0.045,
+                    0.31,
+                    0.70,
+                    zt + 0.002,
+                    zt + 0.006,
+                    vidro_forno,
+                );
                 c.caixa(a + 0.05, b - 0.05, 0.745, 0.765, zt, zt + 0.035, inox_esc);
                 for k in 0..3 {
                     let kx = a + 0.10 + k as f64 * 0.12;
@@ -339,6 +412,7 @@ pub fn cozinha_de_teste() -> CenaVista {
 
     // ---------- armários aéreos e painel ----------
     c.grupo = "Aéreos";
+    c.veio = EixoLocal::Z; // o veio do carvalho é vertical
     let (ay0, ay1, ap) = (1.45, 2.15, 0.35);
     let carvalho = c.m.carvalho;
     c.caixa(x0, x1, ay0, ay1, 0.0, ap, caixa);
@@ -359,8 +433,42 @@ pub fn cozinha_de_teste() -> CenaVista {
     }
     c.grupo = "Painel";
     c.caixa(x1 + 0.012, x1 + 0.03, 0.0, ay1, 0.0, prof + 0.04, carvalho);
+    c.veio = EixoLocal::X;
 
     c.cena
+}
+
+/// As luzes artificiais da cozinha de teste: a fita de LED sob os armários aéreos e 2 spots no
+/// teto (ver o [módulo](self); as posições são estimadas). A fita fica a 20 mm da frente dos
+/// armários (que têm 350 mm de fundo, o que dá z = 330 mm no three.js) e a 5 mm do fundo do
+/// armário (y = 1445 mm), de uma ponta à outra do módulo menos 30 mm de cada lado.
+pub fn luzes_da_cozinha() -> Vec<Luz> {
+    // three.js (x, y, z) m -> (x, 3400 - z, y) mm.
+    let fita = Luz::fita(
+        [980.0, PROFUNDIDADE_MM - 330.0, 1445.0],
+        [3920.0, PROFUNDIDADE_MM - 330.0, 1445.0],
+        [0.0, 0.0, -1.0],
+        800.0,
+        3000.0,
+    );
+    // Spots embutidos no teto, a 650 mm da parede do fundo (acima do tampo da bancada, que tem
+    // ~600 mm de fundo), apontados para baixo. Abertura de 60° (a intensidade cai a 50 % nela) e
+    // transição curta: ilumina o tampo e o azulejo sem lavar a cozinha toda.
+    let spot = |x: f64| {
+        let posicao = [x, PROFUNDIDADE_MM - 650.0, ALTURA_MM - 10.0];
+        Luz::spot(posicao, [0.0, 0.0, -1.0], 60.0, 0.35, 900.0, 3000.0)
+    };
+    vec![fita, spot(1700.0), spot(3200.0)]
+}
+
+/// As opções da cozinha de **noite**: sem sol (21 h), o céu quase apagado e só as luzes da cozinha
+/// ([`luzes_da_cozinha`]) acesas; a exposição é de EV 6,5.
+pub fn opcoes_da_cozinha_noite(qualidade: QualidadeRealista) -> OpcoesRealista {
+    let mut o = opcoes_da_cozinha(21.0, qualidade);
+    o.intensidade_ceu = 0.02;
+    o.exposicao_ev = 6.5;
+    o.luzes = luzes_da_cozinha();
+    o
 }
 
 /// A câmera da referência: olho em (2,55; 1,50; 3,32) m e alvo em (2,15; 1,08; 0) m nas
@@ -405,6 +513,273 @@ pub fn opcoes_da_cozinha(hora_local: f64, qualidade: QualidadeRealista) -> Opcoe
         },
         intensidade_ceu: 0.35,
         exposicao_ev: 12.5,
+        ..OpcoesRealista::default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A sala do espelho
+// ---------------------------------------------------------------------------------------------
+
+/// Deslocamento do UV (mm) que depende da posição da peça: determinístico e espalhado.
+fn deslocamento_de_textura(p: V3) -> (f32, f32) {
+    let h = |a: f64, b: f64, c: f64| {
+        let v = (a * 12.9898 + b * 78.233 + c * 37.719).sin() * 43758.5453;
+        (v - v.floor()) as f32
+    };
+    (
+        h(p[0], p[1], p[2]) * 1800.0,
+        h(p[2] + 1.0, p[0], p[1] + 3.0) * 1200.0,
+    )
+}
+
+type CaixaDaSala = (String, V3, V3, IdAparencia, EixoLocal);
+
+fn caixa(nome: &str, min: V3, max: V3, material: IdAparencia, veio: EixoLocal) -> CaixaDaSala {
+    (nome.to_string(), min, max, material, veio)
+}
+
+/// Uma sala pequena (2,4 x 2,6 x 2,6 m) para ver o espelho: o espelho de 1,2 x 1,2 m fica na parede
+/// do fundo (Y = 2600), sobre uma bancada de carvalho com tampo de granito; atrás de quem olha ficam
+/// a parede da frente (Y = 0) com uma janela de vidro e uma porta azul, que só aparecem no reflexo.
+/// A mesa de carvalho e o vaso vermelho são para o reflexo ter o que mostrar. Z para cima, mm.
+pub fn sala_do_espelho() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let mut tex = |p: PadraoMaterial| Some(cena.adicionar_textura(TexturaCena::gerada(p)));
+    let t_carvalho = tex(PadraoMaterial::Madeira {
+        cor_clara: [218, 185, 143],
+        cor_escura: [138, 98, 56],
+        espacamento_mm: 14.0,
+        semente: 21,
+    });
+    let t_granito = tex(PadraoMaterial::Pedra {
+        cor_base: [38, 39, 43],
+        cor_clara: [60, 62, 69],
+        cor_escura: [21, 22, 26],
+        grao_mm: 3.0,
+        semente: 5,
+    });
+    let t_piso = tex(PadraoMaterial::Piso {
+        cor: [200, 196, 188],
+        cor_junta: [150, 146, 138],
+        peca_mm: [596.0, 596.0],
+        junta_mm: 4.0,
+        semente: 31,
+    });
+    let mut a = |nome: &str, cor: [u8; 3], rug: f32, t: Option<u32>| {
+        let mut ap = Aparencia::opaca(nome, cor, rug, 0.0);
+        ap.textura_cor = t;
+        cena.adicionar_aparencia(ap)
+    };
+    let parede = a("Parede", [236, 232, 224], 0.9, None);
+    let piso = a("Piso", [200, 196, 188], 0.45, t_piso);
+    let carvalho = a("Carvalho", COR_MEDIA_CARVALHO, 0.55, t_carvalho);
+    let granito = a("Granito", COR_MEDIA_GRANITO, 0.25, t_granito);
+    let azul = a("Porta azul", [40, 80, 170], 0.6, None);
+    let vermelho = a("Vaso vermelho", [200, 30, 30], 0.35, None);
+    let branco = a("Louça", [245, 245, 242], 0.2, None);
+    let vidro = a("Vidro da janela", [235, 242, 245], 0.03, None);
+    let espelho = a("Espelho", [236, 238, 240], 0.02, None);
+    cena.aparencias[vidro as usize - 1].transparencia = 0.92;
+    cena.aparencias[espelho as usize - 1].reflexo = 1.0;
+    // (nome, mínimo, máximo, material, eixo do veio); o espelho entra por último.
+    let caixas = [
+        caixa(
+            "Piso",
+            [0.0, 0.0, -50.0],
+            [2400.0, 2600.0, 0.0],
+            piso,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Teto",
+            [0.0, 0.0, 2600.0],
+            [2400.0, 2600.0, 2650.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Parede do fundo",
+            [0.0, 2600.0, 0.0],
+            [2400.0, 2650.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Parede esquerda",
+            [-50.0, 0.0, 0.0],
+            [0.0, 2650.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Parede direita",
+            [2400.0, 0.0, 0.0],
+            [2450.0, 2650.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        // Parede da frente, com a janela (x de 1300 a 2100, z de 900 a 2100) e a porta (x de 300
+        // a 1100).
+        caixa(
+            "Frente baixo",
+            [1100.0, -50.0, 0.0],
+            [2400.0, 0.0, 900.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Frente cima",
+            [1100.0, -50.0, 2100.0],
+            [2400.0, 0.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Frente meio",
+            [1100.0, -50.0, 900.0],
+            [1300.0, 0.0, 2100.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Frente direita",
+            [2100.0, -50.0, 900.0],
+            [2400.0, 0.0, 2100.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Frente esquerda",
+            [0.0, -50.0, 0.0],
+            [300.0, 0.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Frente da porta",
+            [300.0, -50.0, 2100.0],
+            [1100.0, 0.0, 2600.0],
+            parede,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Porta",
+            [300.0, 0.0, 0.0],
+            [1100.0, 40.0, 2100.0],
+            azul,
+            EixoLocal::Z,
+        ),
+        caixa(
+            "Vidro da janela",
+            [1300.0, -20.0, 900.0],
+            [2100.0, -14.0, 2100.0],
+            vidro,
+            EixoLocal::X,
+        ),
+        // Bancada de carvalho, tampo de granito, louça e vaso.
+        caixa(
+            "Bancada",
+            [400.0, 2100.0, 0.0],
+            [2000.0, 2600.0, 850.0],
+            carvalho,
+            EixoLocal::Z,
+        ),
+        caixa(
+            "Tampo",
+            [380.0, 2080.0, 850.0],
+            [2020.0, 2600.0, 890.0],
+            granito,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Cuba",
+            [900.0, 2250.0, 890.0],
+            [1500.0, 2500.0, 920.0],
+            branco,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Vaso",
+            [1700.0, 2400.0, 890.0],
+            [1790.0, 2490.0, 1090.0],
+            vermelho,
+            EixoLocal::X,
+        ),
+        // Mesinha de carvalho no meio da sala.
+        caixa(
+            "Mesinha",
+            [1700.0, 1100.0, 0.0],
+            [2100.0, 1500.0, 450.0],
+            carvalho,
+            EixoLocal::X,
+        ),
+        caixa(
+            "Espelho",
+            [600.0, 2594.0, 1000.0],
+            [1800.0, 2600.0, 2200.0],
+            espelho,
+            EixoLocal::X,
+        ),
+    ];
+    for (nome, min, max, material, veio) in caixas {
+        let t = Transformacao::translacao(min[0], min[1], min[2]);
+        let cor = [200, 200, 200, 255];
+        let malha = MalhaMundo::caixa_orientada_veio(
+            &t,
+            max[0] - min[0],
+            max[1] - min[1],
+            max[2] - min[2],
+            cor,
+            veio,
+        )
+        .com_aparencia(material);
+        let (du, dv) = deslocamento_de_textura(min);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome,
+            malha.com_deslocamento_de_uv(du, dv),
+        );
+    }
+    cena
+}
+
+/// A câmera da sala do espelho: no meio da sala, olhando para o espelho.
+pub fn camera_da_sala_do_espelho() -> CameraVista {
+    CameraVista {
+        olho: [1500.0, 350.0, 1500.0],
+        alvo: [1200.0, 2600.0, 1250.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: crate::Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 100.0,
+        longe: 30_000.0,
+    }
+}
+
+/// As opções da sala do espelho: o sol entra pela janela da frente (vem de sul-sudoeste, a 35°
+/// de altura) e um spot no teto ilumina a bancada.
+pub fn opcoes_da_sala_do_espelho(qualidade: QualidadeRealista) -> OpcoesRealista {
+    OpcoesRealista {
+        qualidade,
+        sol: OpcoesSol {
+            origem: OrigemDoSol::Manual {
+                azimute_graus: 195.0,
+                altura_graus: 35.0,
+            },
+            ..OpcoesSol::default()
+        },
+        intensidade_ceu: 0.35,
+        exposicao_ev: 12.5,
+        luzes: vec![Luz::spot(
+            [1200.0, 2000.0, 2590.0],
+            [0.0, 500.0, -1700.0],
+            70.0,
+            0.4,
+            1200.0,
+            3200.0,
+        )],
         ..OpcoesRealista::default()
     }
 }
@@ -518,5 +893,122 @@ mod testes {
         let d = o.sol.direcao_para_o_sol();
         assert!(d[0] < -0.5 && d[2] > 0.3 && d[2] < 0.9, "{d:?}");
         assert!(o.sol.sol_visivel());
+    }
+
+    #[test]
+    fn a_cozinha_tem_texturas_com_o_veio_vertical_nos_aereos_e_vidro_no_forno() {
+        let c = cozinha_de_teste();
+        // Carvalho, granito, piso, azulejo e inox escovado.
+        assert_eq!(c.texturas.len(), 5);
+        let com_textura = |nome: &str| {
+            c.aparencias
+                .iter()
+                .find(|a| a.nome.starts_with(nome))
+                .and_then(|a| a.textura_cor)
+        };
+        for nome in ["Carvalho", "Granito", "Piso", "Azulejo", "Inox"] {
+            assert!(com_textura(nome).is_some(), "{nome} sem textura");
+        }
+        assert!(com_textura("Parede").is_none() && com_textura("Inox escuro").is_none());
+        // A porta de um aéreo: o veio (U) corre ao longo de Z (vertical): dois cantos com o mesmo
+        // z têm o mesmo `v`... e o `u` muda com z.
+        let porta = c
+            .objetos
+            .iter()
+            .find(|o| {
+                o.nome.starts_with("Aéreos")
+                    && o.malha.aparencias.first().copied()
+                        == c.aparencias
+                            .iter()
+                            .position(|a| a.nome == "Carvalho")
+                            .map(|i| i as u32 + 1)
+            })
+            .expect("porta de carvalho");
+        // Na face larga da porta (a maior em z), o `u` do veio varia na mesma medida que o z: o
+        // veio é vertical. Procura um triângulo que varia em z e confere.
+        let mut conferidos = 0;
+        for i in 0..porta.malha.triangulos.len() {
+            let uv = porta.malha.uv_do_triangulo(i, porta.caixa.min);
+            let ps = porta.malha.vertices_do_triangulo(i);
+            let dz = (ps[1][2] - ps[0][2]).abs().max((ps[2][2] - ps[0][2]).abs());
+            if dz > 100.0 {
+                let du = (uv[1][0] - uv[0][0]).abs().max((uv[2][0] - uv[0][0]).abs());
+                assert!(
+                    (du - dz as f32).abs() < 1.0 || du > 0.5 * dz as f32,
+                    "u {du} z {dz}"
+                );
+                conferidos += 1;
+            }
+        }
+        assert!(conferidos >= 2, "nenhum triângulo da porta varia em z");
+        // O vidro do forno é transparente e as portas não repetem o mesmo trecho da textura.
+        let vidro = c
+            .aparencias
+            .iter()
+            .find(|a| a.nome == "Vidro do forno")
+            .unwrap();
+        assert!(vidro.transparencia > 0.5);
+        let n_vidro = crate::realista::materiais::triangulos_de_vidro(&c);
+        assert_eq!(n_vidro, 12, "uma caixa de vidro no forno");
+        let uvs: Vec<[[f32; 2]; 3]> = c
+            .objetos
+            .iter()
+            .filter(|o| {
+                o.nome.starts_with("Aéreos") && o.malha.aparencias[0] == porta.malha.aparencias[0]
+            })
+            .map(|o| o.malha.uv_do_triangulo(0, o.caixa.min))
+            .collect();
+        assert!(uvs.len() >= 6);
+        assert!(
+            uvs.windows(2).any(|w| w[0] != w[1]),
+            "todas as portas com o mesmo UV"
+        );
+    }
+
+    #[test]
+    fn as_luzes_da_cozinha_ficam_dentro_do_ambiente_e_a_noite_so_tem_elas() {
+        let luzes = luzes_da_cozinha();
+        assert_eq!(luzes.len(), 3);
+        for l in &luzes {
+            assert!(l.e_valida());
+            assert!(l.posicao[0] > 0.0 && l.posicao[0] < LARGURA_MM);
+            assert!(l.posicao[1] > 0.0 && l.posicao[1] < PROFUNDIDADE_MM);
+            assert!(l.posicao[2] > 1000.0 && l.posicao[2] < ALTURA_MM);
+        }
+        // A fita corre sob os aéreos (z = 1445 mm), de uma ponta à outra do módulo.
+        let fita = &luzes[0];
+        assert!((fita.comprimento_mm() - 2940.0).abs() < 1e-6);
+        assert_eq!(fita.posicao[2], 1445.0);
+        let noite = opcoes_da_cozinha_noite(QualidadeRealista::navegacao());
+        assert!(!noite.sol.sol_visivel(), "21 h: sem sol");
+        assert_eq!(noite.luzes.len(), 3);
+        // O dia não tem luz artificial (os testes de antes seguem iguais).
+        assert!(
+            opcoes_da_cozinha(12.0, QualidadeRealista::navegacao())
+                .luzes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_sala_do_espelho_tem_espelho_vidro_e_o_sol_entra_pela_janela() {
+        let c = sala_do_espelho();
+        let planos = crate::realista::espelhos::planos_da_cena(&c);
+        // Só o espelho tem reflexo: o plano grande (1,2 x 1,2 m) existe.
+        assert!(
+            planos
+                .iter()
+                .any(|p| (p.area_mm2 - 1_440_000.0).abs() < 1.0),
+            "{planos:?}"
+        );
+        let escolhidos =
+            crate::realista::espelhos::escolher(&planos, &camera_da_sala_do_espelho(), 1);
+        assert_eq!(escolhidos.len(), 1, "a câmera vê o espelho");
+        assert_eq!(crate::realista::materiais::triangulos_de_vidro(&c), 12);
+        // O sol vem do lado da janela (Y negativo) e de cima.
+        let d = opcoes_da_sala_do_espelho(QualidadeRealista::navegacao())
+            .sol
+            .direcao_para_o_sol();
+        assert!(d[1] < -0.5 && d[2] > 0.3, "{d:?}");
     }
 }

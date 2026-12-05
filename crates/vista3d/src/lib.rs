@@ -31,11 +31,11 @@ pub mod realista;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
-    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, IdAparencia, MalhaMundo,
-    ObjetoVista, ParteImportada, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA,
-    RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, VeioAparencia, caixa_da_decoracao,
-    impressao_confere, impressao_da_parte, partes_da_importada, partes_ocultas_validas,
-    rotacao_do_eixo_para_cima,
+    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, EixoLocal, IdAparencia,
+    ImagensDoCatalogo, MalhaMundo, ObjetoVista, ParteImportada, PartesOcultas,
+    RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, VeioAparencia,
+    caixa_da_decoracao, impressao_confere, impressao_da_parte, partes_da_importada,
+    partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
 pub use gpu::{ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador};
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
@@ -44,6 +44,6 @@ pub use modelo::Projecao;
 pub use montagem::Linha3d;
 pub use realista::{
     Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,
-    memoria_estimada,
+    memoria_estimada, memoria_estimada_com_texturas,
 };
 pub use wgpu;

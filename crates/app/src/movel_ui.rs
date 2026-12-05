@@ -1007,6 +1007,7 @@ mod testes {
             },
             cor: Some([200, 200, 200]),
             textura: None,
+            aparencia: None,
         }
     }
 
@@ -1023,6 +1024,7 @@ mod testes {
             },
             cor: None,
             textura: None,
+            aparencia: None,
         }
     }
 

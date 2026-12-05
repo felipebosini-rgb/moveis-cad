@@ -24,7 +24,110 @@ pub struct Material {
     pub tipo: TipoMaterial,
     /// Cor RGB para a vista, quando não há textura.
     pub cor: Option<[u8; 3]>,
+    /// Foto da chapa (PNG ou JPEG) guardada como recurso do projeto.
     pub textura: Option<Id<Recurso>>,
+    /// Aparência para o render realista (padrão gerado pelo programa, rugosidade, metal,
+    /// transparência). **Opcional e compatível**: arquivos antigos não têm o campo (vira `None`) e
+    /// um material sem aparência não grava nada, então o arquivo regravado é o mesmo de antes.
+    /// Um programa **anterior** a este campo ignora a chave ao abrir (campos desconhecidos são
+    /// ignorados) e, portanto, a descarta ao regravar: a versão do formato não muda. Ver
+    /// [`AparenciaMaterial`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aparencia: Option<AparenciaMaterial>,
+}
+
+/// Como o material aparece no render realista (modo Realista da vista 3D). Tudo é opcional: o que
+/// faltar usa o padrão do tipo do material (ver a regra no `vista3d`).
+///
+/// **Precedência da textura**: a foto do catálogo (`Material::textura`) vale sobre o `padrao`
+/// gerado; sem nenhuma das duas, vale uma regra pelo nome do material, e sem ela, só a cor.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AparenciaMaterial {
+    /// Padrão gerado por código (madeira, pedra, azulejo...), sem arquivo de imagem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padrao: Option<PadraoMaterial>,
+    /// Tamanho físico, em mm (ao longo do veio × transversal), que a textura cobre antes de se
+    /// repetir. Sem ele: a chapa inteira para a foto de uma chapa; o padrão tem o seu próprio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tamanho_mm: Option<[f64; 2]>,
+    /// 0 = espelho, 1 = fosco. Sem valor: o padrão do tipo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rugosidade: Option<f64>,
+    /// 0 = dielétrico, 1 = metal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metalico: Option<f64>,
+    /// 0 = opaco, 1 = totalmente transparente (vidro).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparencia: Option<f64>,
+    /// 0 = só o reflexo do ambiente, 1 = espelho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflexo: Option<f64>,
+}
+
+/// Padrão de textura **gerado pelo programa** (sem baixar nada nem pesar no instalador), com os
+/// parâmetros que o usuário pode ajustar. O gerador (determinístico, com semente) fica no
+/// `vista3d`. O veio da madeira corre ao longo do lado `comprimento` da chapa (ver [`Veio`](crate::Veio)).
+///
+/// Formato no JSON, como nos demais enums do modelo: objeto com a etiqueta `tipo` e os campos ao
+/// lado (`{"tipo": "madeira", "cor_clara": [..], "espacamento_mm": 6.0}`); medidas em mm são `f64`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum PadraoMaterial {
+    /// Madeira com veio contínuo, nós e variação de tom.
+    Madeira {
+        cor_clara: [u8; 3],
+        cor_escura: [u8; 3],
+        /// Distância média entre os veios, em mm.
+        espacamento_mm: f64,
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Pedra polida (granito, quartzo): grãos claros e escuros.
+    Pedra {
+        cor_base: [u8; 3],
+        cor_clara: [u8; 3],
+        cor_escura: [u8; 3],
+        /// Tamanho médio do grão, em mm.
+        grao_mm: f64,
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Azulejo ou porcelanato com rejunte: o tamanho da peça e do rejunte em mm.
+    Azulejo {
+        cor_peca: [u8; 3],
+        cor_rejunte: [u8; 3],
+        peca_mm: [f64; 2],
+        rejunte_mm: f64,
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Piso liso com manchas leves e junta fina.
+    Piso {
+        cor: [u8; 3],
+        cor_junta: [u8; 3],
+        peca_mm: [f64; 2],
+        junta_mm: f64,
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Concreto ou cimento queimado.
+    Concreto {
+        cor: [u8; 3],
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Metal escovado (inox, alumínio): riscos finos ao longo do veio.
+    MetalEscovado {
+        cor: [u8; 3],
+        #[serde(default)]
+        semente: u32,
+    },
+    /// Laminado liso com micro-ruído.
+    Laminado {
+        cor: [u8; 3],
+        #[serde(default)]
+        semente: u32,
+    },
 }
 
 /// Tipo do material e as medidas que dependem dele.
@@ -556,6 +659,63 @@ mod testes {
         assert_eq!(
             RegraDobradicaCaneco::default().distancia_caneco_borda,
             Medida::de_um(22_500)
+        );
+    }
+
+    fn material_de_teste() -> Material {
+        Material {
+            nome: "MDF Carvalho".into(),
+            codigo: "MDF-CARV".into(),
+            revisao: 1,
+            codigos_externos: BTreeMap::new(),
+            tipo: TipoMaterial::Outro,
+            cor: Some([185, 145, 101]),
+            textura: None,
+            aparencia: None,
+        }
+    }
+
+    #[test]
+    fn material_sem_aparencia_grava_o_mesmo_json_de_antes_e_arquivo_antigo_abre() {
+        // Um material de arquivo antigo (sem o campo `aparencia`) abre com `None`...
+        let antigo = r#"{"nome":"MDF Carvalho","codigo":"MDF-CARV","revisao":1,"codigos_externos":{},"tipo":{"tipo":"outro"},"cor":[185,145,101],"textura":null}"#;
+        let m: Material = serde_json::from_str(antigo).expect("abre");
+        assert_eq!(m, material_de_teste());
+        // ... e, regravado, não ganha a chave nova: o arquivo é o mesmo.
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("aparencia"), "{json}");
+        assert_eq!(json, antigo);
+    }
+
+    #[test]
+    fn a_aparencia_do_material_faz_ida_e_volta_e_campos_novos_sao_opcionais() {
+        let mut m = material_de_teste();
+        m.aparencia = Some(AparenciaMaterial {
+            padrao: Some(PadraoMaterial::Madeira {
+                cor_clara: [218, 185, 143],
+                cor_escura: [138, 98, 56],
+                espacamento_mm: 3.0,
+                semente: 7,
+            }),
+            tamanho_mm: Some([2750.0, 1850.0]),
+            rugosidade: Some(0.5),
+            ..AparenciaMaterial::default()
+        });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains("\"tipo\":\"madeira\""), "{json}");
+        // Os campos que não foram dados não são gravados.
+        assert!(!json.contains("transparencia") && !json.contains("metalico"));
+        let volta: Material = serde_json::from_str(&json).unwrap();
+        assert_eq!(volta, m);
+        // Um padrão sem `semente` no arquivo abre com 0 (campo opcional).
+        let p: PadraoMaterial =
+            serde_json::from_str(r#"{"tipo":"concreto","cor":[160,160,158]}"#).unwrap();
+        assert_eq!(
+            p,
+            PadraoMaterial::Concreto {
+                cor: [160, 160, 158],
+                semente: 0
+            }
         );
     }
 }

@@ -501,7 +501,7 @@ impl Renderizador {
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
         self.grupos = grupos_da_cena(&cena);
         if let Some(r) = self.realista.as_mut() {
-            r.definir_cena(&cena);
+            r.definir_cena(Arc::clone(&cena));
         }
         self.cena = Some(cena);
         self.reenviar(origem);
@@ -598,7 +598,7 @@ impl Renderizador {
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
             let mut r = RenderRealista::novo(&self.device, &self.queue);
             if let Some(c) = &self.cena {
-                r.definir_cena(c);
+                r.definir_cena(Arc::clone(c));
             }
             self.realista = Some(r);
         }
@@ -978,6 +978,40 @@ impl Renderizador {
     /// foi usado). Soma texturas e buffers criados; ver [`crate::realista::memoria`].
     pub fn memoria_realista(&self) -> Option<MemoriaRealista> {
         self.realista.as_ref().map(RenderRealista::memoria_alocada)
+    }
+
+    /// Quantos conjuntos de textura o modo Realista gerou na GPU (os guardados que voltaram a
+    /// uso não contam). Zero se o modo nunca foi usado.
+    pub fn conjuntos_de_textura_gerados(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::conjuntos_gerados)
+    }
+
+    /// Bytes de fotos do catálogo decodificadas que o modo Realista mantém na RAM da CPU (zero
+    /// depois de montar as texturas: as fotos ficam só na GPU).
+    pub fn imagens_realista_em_ram(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::imagens_em_ram)
+    }
+
+    /// Quantas vezes o modo Realista calculou o agrupamento de luzes por região (um quadro parado
+    /// ou a troca de qualidade reaproveitam o anterior). Zero se o modo nunca foi usado.
+    pub fn agrupamentos_de_luzes_calculados(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::agrupamentos_calculados)
+    }
+
+    /// Avisos do modo Realista para o usuário (textura que não pôde ser lida e caiu na cor do
+    /// material, texturas reduzidas pelo orçamento de memória). Vazio se está tudo bem ou se o modo
+    /// nunca foi usado.
+    pub fn avisos_realista(&self) -> Vec<String> {
+        self.realista
+            .as_ref()
+            .map(|r| r.avisos().to_vec())
+            .unwrap_or_default()
     }
 
     /// Tamanho do último quadro desenhado.

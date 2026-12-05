@@ -35,28 +35,44 @@ use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
+use super::espelhos::{self, PlanoEspelho, VistaEspelhada};
 use super::hdr::ImagemHdr;
 use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
 };
-use super::materiais::{aparencia_por_vertice, dimensoes_da_textura, texels_da_tabela};
+use super::luzes::{self, SombraSpot};
+use super::luzes_gpu::{self, RecursosLuzes};
+use super::materiais::{
+    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura,
+    indices_opacos_e_vidro, texels_da_tabela,
+};
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
     BYTES_UNIFORMES, MemoriaRealista, bytes_de_textura, bytes_dos_alvos, camadas_de_sombra,
     dimensoes_da_equirretangular, niveis_do_cubo,
 };
-use super::opcoes::{OpcoesRealista, QualidadeRealista};
+use super::opcoes::{ESPELHOS_MAXIMOS, OpcoesRealista, QualidadeRealista};
 use super::sol::iluminancia_do_sol;
+use super::texturas::gpu::{
+    FORMATO_COR as FORMATO_TEX_COR, FORMATO_NORMAL as FORMATO_TEX_NORMAL, GeradorGpu, Tarefa,
+};
+use super::texturas::{self, CacheImagens, FonteTextura};
 
 const FORMATO_HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FORMATO_AO: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const FORMATO_PROFUNDIDADE: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Camadas máximas por array de textura (o WebGL2 garante 256; sobra folga).
+pub const CAMADAS_MAXIMAS_TEXTURA: usize = 128;
 /// Cosseno do raio angular do disco do sol (0,2666°).
 const COS_RAIO_DO_SOL: f32 = 0.999_989_2;
 /// Espaçamento das matrizes das cascatas no buffer (alinhamento de deslocamento dinâmico do
 /// uniforme sob os limites "downlevel").
 const PASSO_CASCATA: u64 = 256;
+/// Entradas do buffer de matrizes de sombra: 4 cascatas do sol e 4 spots (nessa ordem).
+const ENTRADAS_DE_SOMBRA: u64 = 8;
+/// Primeira entrada dos spots no buffer de matrizes.
+const PRIMEIRA_ENTRADA_SPOT: u64 = 4;
 
 /// Uniformes de um quadro. Precisa casar com `struct GR` de `shader.wgsl`.
 #[repr(C)]
@@ -80,6 +96,58 @@ struct GlobaisRealista {
     p3: [f32; 4],
     p4: [f32; 4],
     p5: [f32; 4],
+    /// Matriz (mundo relativo → recorte) de cada spot com sombra.
+    luz_sombra: [[f32; 16]; 4],
+    /// x: regiões na horizontal; y: quantidade de luzes; z: lado da região (px); w: lado do mapa
+    /// de sombra dos spots (texels).
+    p6: [f32; 4],
+    /// Plano `(normal, d)` de cada espelho planar deste quadro (mundo relativo).
+    espelho_plano: [[f32; 4]; 2],
+    /// x: quantos espelhos planares o quadro tem (0 na passada que desenha o reflexo).
+    p7: [f32; 4],
+}
+
+/// Quanto a cena se estende a partir do olho (distância ao canto mais longe da caixa), para limitar
+/// o volume que cada região da grade de luzes enxerga. `olho` e a caixa em relação a `origem`;
+/// sem caixa (cena vazia), vale o `longe` da câmera.
+fn fundo_da_cena(olho: V3, caixa: &Caixa3, origem: V3, longe: f64) -> f64 {
+    if caixa.e_vazia() {
+        return longe;
+    }
+    caixa
+        .cantos()
+        .iter()
+        .map(|c| {
+            let d = [
+                c[0] - origem[0] - olho[0],
+                c[1] - origem[1] - olho[1],
+                c[2] - origem[2] - olho[2],
+            ];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .fold(0.0, f64::max)
+        .min(longe)
+        .max(1.0)
+}
+
+/// O que as luzes e os espelhos dizem sobre o quadro (para os uniformes).
+struct LuzesDoQuadro<'a> {
+    n: usize,
+    regioes_x: u32,
+    sombras: &'a [SombraSpot],
+    espelhos: &'a [VistaEspelhada],
+}
+
+/// A cena desenhada vista pelos espelhos planares: uma camada (cor HDR) por espelho e uma
+/// profundidade para a passada do reflexo (reaproveitada de um espelho para o outro).
+struct EspelhosGpu {
+    largura: u32,
+    altura: u32,
+    cor: wgpu::Texture,
+    vista_array: wgpu::TextureView,
+    vistas: Vec<wgpu::TextureView>,
+    profundidade: wgpu::Texture,
+    vista_profundidade: wgpu::TextureView,
 }
 
 /// O que identifica o céu já calculado: se a chave não muda, o céu não é refeito.
@@ -145,8 +213,59 @@ struct AlvosRealista {
 struct CenaGpu {
     aparencias: Option<wgpu::Buffer>,
     n_vertices: u32,
+    /// Há triângulos de vidro: os passes opacos desenham só os índices opacos.
+    com_vidro: bool,
+    /// Os planos de espelho da cena (calculados uma vez, ao receber a cena).
+    planos_espelho: Vec<PlanoEspelho>,
+    /// Só com vidro na cena: os índices dos triângulos opacos (profundidade, sombras, sombreamento)
+    /// e dos de vidro (passe transparente), com a quantidade de índices de cada um.
+    indices_opacos: Option<(wgpu::Buffer, u32)>,
+    indices_vidro: Option<(wgpu::Buffer, u32)>,
     vista_materiais: wgpu::TextureView,
     bytes_materiais: u64,
+}
+
+/// Os arrays de textura dos materiais (cor + rugosidade, normais) e o que se sabe deles.
+struct TexturasGpu {
+    /// Chaves (das fontes) na ordem das camadas de cor, e o lado: iguais = não refaz.
+    chaves: Vec<u64>,
+    lado: u32,
+    cor: wgpu::Texture,
+    vista_cor: wgpu::TextureView,
+    normal: wgpu::Texture,
+    vista_normal: wgpu::TextureView,
+    camadas_cor: u32,
+    camadas_normal: u32,
+    /// Nenhuma textura tem normal: o array de normais é de 1 x 1.
+    sem_normais: bool,
+    /// Onde cada fonte (na ordem de `chaves`) ficou, e por que as que não puderam ser usadas
+    /// ficaram de fora (índice da fonte e o motivo).
+    por_fonte: Vec<Option<CamadasDaTextura>>,
+    erros: Vec<(usize, String)>,
+    /// Onde cada textura da cena (por índice) ficou: refeito cada vez que o conjunto entra em uso.
+    camadas: Vec<Option<CamadasDaTextura>>,
+}
+
+impl TexturasGpu {
+    /// Bytes de GPU dos dois arrays (com os mipmaps).
+    fn bytes(&self) -> u64 {
+        let n = texturas::mips::niveis_da_cadeia(self.lado);
+        let lado_normal = self.lado_do_normal();
+        bytes_de_textura(self.lado, self.lado, self.camadas_cor, n, 4)
+            + bytes_de_textura(
+                lado_normal,
+                lado_normal,
+                self.camadas_normal,
+                texturas::mips::niveis_da_cadeia(lado_normal),
+                4,
+            )
+    }
+
+    /// O lado do array de normais: o da textura, ou 1 quando nenhuma textura tem relevo (só
+    /// fotos), para não gastar dezenas de MiB num array que ninguém lê.
+    fn lado_do_normal(&self) -> u32 {
+        if self.sem_normais { 1 } else { self.lado }
+    }
 }
 
 /// O que o [`Renderizador`](crate::Renderizador) entrega a cada quadro.
@@ -186,6 +305,8 @@ pub struct RenderRealista {
     pipeline_desfoque_v: wgpu::RenderPipeline,
     pipeline_principal: wgpu::RenderPipeline,
     pipeline_ceu: wgpu::RenderPipeline,
+    pipeline_vidro_filtro: wgpu::RenderPipeline,
+    pipeline_vidro_soma: wgpu::RenderPipeline,
     pipeline_tom: wgpu::RenderPipeline,
     pipeline_final: wgpu::RenderPipeline,
     amostrador_comparacao: wgpu::Sampler,
@@ -194,6 +315,34 @@ pub struct RenderRealista {
     vista_tabela_brdf: wgpu::TextureView,
     /// Tabela de materiais de 1024 x 1 texels, para o quadro sem cena (criada uma vez).
     vista_materiais_vazios: wgpu::TextureView,
+    /// Arrays de 2 camadas 1 x 1 para quando a cena não tem textura (o layout pede o recurso).
+    vista_tex_cor_vazia: wgpu::TextureView,
+    vista_tex_normal_vazia: wgpu::TextureView,
+    amostrador_textura: wgpu::Sampler,
+    /// Imagens do catálogo já decodificadas, e os pipelines do gerador (criados na 1ª textura).
+    imagens: CacheImagens,
+    gerador: Option<GeradorGpu>,
+    /// Quantos conjuntos de textura foram gerados na GPU (os que voltaram do guardado não contam).
+    conjuntos_gerados: u64,
+    luzes: RecursosLuzes,
+    /// O último agrupamento de luzes de cada vista (câmera e espelhos).
+    agrupamentos: luzes::CacheDeAgrupamentos,
+    /// Reflexo planar: o par (uniformes, grupo) de cada espelho, a camada vazia e os alvos.
+    globais_espelho: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    vista_espelho_vazio: wgpu::TextureView,
+    espelhos: Option<EspelhosGpu>,
+    cena_atual: Option<Arc<CenaVista>>,
+    texturas: Option<TexturasGpu>,
+    /// Conjuntos que saíram de uso e ficam na GPU para voltar sem gerar (do mais antigo ao mais
+    /// recente).
+    texturas_guardadas: Vec<TexturasGpu>,
+    /// O maior orçamento de texturas (MiB) que este renderizador já usou: o teto do que fica
+    /// guardado (uma máquina que trabalha sempre com 64 MiB não guarda 384).
+    maior_orcamento_mib: u32,
+    /// A tabela de materiais precisa ser refeita (cena nova ou texturas novas).
+    tabela_pendente: bool,
+    /// Avisos para o usuário (textura que não pôde ser lida, orçamento reduzido...).
+    avisos: Vec<String>,
     cena: Option<CenaGpu>,
     ceu: Option<CeuGpu>,
     sombra: Option<SombraGpu>,
@@ -313,6 +462,20 @@ impl RenderRealista {
                 textura(6, nao_flt, d2),
                 textura(7, flt, d2),
                 amostrador(8, wgpu::SamplerBindingType::Filtering),
+                textura(12, flt, wgpu::TextureViewDimension::D2Array),
+                textura(13, flt, wgpu::TextureViewDimension::D2Array),
+                amostrador(14, wgpu::SamplerBindingType::Filtering),
+                // Luzes: tabela, grade de regiões, lista de índices e sombras dos spots.
+                textura(15, nao_flt, d2),
+                textura(16, wgpu::TextureSampleType::Uint, d2),
+                textura(17, wgpu::TextureSampleType::Uint, d2),
+                textura(
+                    18,
+                    wgpu::TextureSampleType::Depth,
+                    wgpu::TextureViewDimension::D2Array,
+                ),
+                // O reflexo dos espelhos planares (uma camada por espelho).
+                textura(19, nao_flt, wgpu::TextureViewDimension::D2Array),
             ],
         });
         let layout_ao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -357,7 +520,7 @@ impl RenderRealista {
 
         let attr_pos = wgpu::vertex_attr_array![0 => Float32x3];
         let attr_cor = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4];
-        let attr_aparencia = wgpu::vertex_attr_array![4 => Uint32];
+        let attr_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
         let passo_vertice = std::mem::size_of::<crate::montagem::Vertice>() as u64;
         let buf_pos = wgpu::VertexBufferLayout {
             array_stride: passo_vertice,
@@ -370,7 +533,7 @@ impl RenderRealista {
             attributes: &attr_cor,
         };
         let buf_aparencia = wgpu::VertexBufferLayout {
-            array_stride: 4,
+            array_stride: std::mem::size_of::<DadosVertice>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attr_aparencia,
         };
@@ -519,6 +682,56 @@ impl RenderRealista {
             cache: None,
         });
 
+        // Vidro: o filtro multiplica o que já está no HDR; a soma acrescenta o reflexo.
+        let pipeline_vidro = |nome: &str, fs: &str, mistura: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&pl_cena),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_principal"),
+                    buffers: &[Some(buf_cor.clone()), Some(buf_aparencia.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[alvo(FORMATO_HDR, Some(mistura))],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let mantem_alfa = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipeline_vidro_filtro = pipeline_vidro(
+            "realista vidro filtro",
+            "fs_vidro_filtro",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::Src,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: mantem_alfa,
+            },
+        );
+        let pipeline_vidro_soma = pipeline_vidro(
+            "realista vidro soma",
+            "fs_vidro_soma",
+            wgpu::BlendState {
+                color: aditivo,
+                alpha: mantem_alfa,
+            },
+        );
+
         let globais = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista globais"),
             size: std::mem::size_of::<GlobaisRealista>() as u64,
@@ -535,7 +748,7 @@ impl RenderRealista {
         });
         let buffer_cascatas = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista cascatas"),
-            size: PASSO_CASCATA * 4,
+            size: PASSO_CASCATA * ENTRADAS_DE_SOMBRA,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -578,6 +791,42 @@ impl RenderRealista {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+
+        // Anisotrópico (8x) e com repetição: as texturas cobrem um tamanho em mm e repetem.
+        let amostrador_textura = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("texturas dos materiais"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let vazio_array = |nome: &str, formato| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(nome),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 2,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: formato,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                })
+        };
+        let vista_tex_cor_vazia = vazio_array("realista textura cor vazia", FORMATO_TEX_COR);
+        let vista_tex_normal_vazia =
+            vazio_array("realista textura normal vazia", FORMATO_TEX_NORMAL);
 
         // Tabela BRDF (gerada uma vez por processo): Rg16Float.
         let lado = LADO_TABELA_BRDF as u32;
@@ -631,6 +880,27 @@ impl RenderRealista {
         });
         let vista_materiais_vazios = vazios.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let luzes = RecursosLuzes::novo(&device, &queue);
+        let vista_espelho_vazio = vazio_array("realista espelho vazio", FORMATO_HDR);
+        let globais_espelho: Vec<_> = (0..ESPELHOS_MAXIMOS)
+            .map(|_| {
+                let b = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("realista globais espelho"),
+                    size: std::mem::size_of::<GlobaisRealista>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("realista globais espelho"),
+                    layout: &layout_globais,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: b.as_entire_binding(),
+                    }],
+                });
+                (b, g)
+            })
+            .collect();
         RenderRealista {
             device,
             queue,
@@ -650,6 +920,8 @@ impl RenderRealista {
             pipeline_desfoque_v,
             pipeline_principal,
             pipeline_ceu,
+            pipeline_vidro_filtro,
+            pipeline_vidro_soma,
             pipeline_tom,
             pipeline_final,
             amostrador_comparacao,
@@ -657,6 +929,23 @@ impl RenderRealista {
             amostrador_equirret,
             vista_tabela_brdf,
             vista_materiais_vazios,
+            vista_tex_cor_vazia,
+            vista_tex_normal_vazia,
+            amostrador_textura,
+            imagens: CacheImagens::default(),
+            gerador: None,
+            conjuntos_gerados: 0,
+            luzes,
+            agrupamentos: luzes::CacheDeAgrupamentos::default(),
+            globais_espelho,
+            vista_espelho_vazio,
+            espelhos: None,
+            cena_atual: None,
+            texturas: None,
+            texturas_guardadas: Vec::new(),
+            maior_orcamento_mib: 0,
+            tabela_pendente: false,
+            avisos: Vec::new(),
             cena: None,
             ceu: None,
             sombra: None,
@@ -664,18 +953,68 @@ impl RenderRealista {
         }
     }
 
-    /// Prepara as aparências da cena (índice por vértice e tabela de materiais).
-    pub fn definir_cena(&mut self, cena: &CenaVista) {
+    /// Prepara a cena (dados por vértice: aparência e UV). A tabela de materiais e as texturas são
+    /// montadas no próximo quadro, quando a qualidade (e com ela a resolução das texturas) é
+    /// conhecida; as texturas já geradas vêm do cache.
+    pub fn definir_cena(&mut self, cena: Arc<CenaVista>) {
         use wgpu::util::DeviceExt as _;
-        let por_vertice = aparencia_por_vertice(cena);
+        let por_vertice = dados_por_vertice(&cena);
         let aparencias = (!por_vertice.is_empty()).then(|| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("realista aparencias por vertice"),
+                    label: Some("realista dados por vertice"),
                     contents: cast_slice(&por_vertice),
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
+        let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
+        // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
+        let vista_materiais = self.escrever_tabela(&cena, &[]);
+        let (opacos, vidro) = indices_opacos_e_vidro(&cena);
+        let buffer_de_indices = |nome: &str, v: &[u32]| {
+            (!v.is_empty()).then(|| {
+                (
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(nome),
+                            contents: cast_slice(v),
+                            usage: wgpu::BufferUsages::INDEX,
+                        }),
+                    v.len() as u32,
+                )
+            })
+        };
+        // Sem vidro, desenha-se tudo de uma vez (sem índices). Com vidro, cada lista que não está
+        // vazia ganha o seu buffer (um buffer vazio não é criado).
+        let com_vidro = !vidro.is_empty();
+        let (indices_opacos, indices_vidro) = if com_vidro {
+            (
+                buffer_de_indices("realista indices opacos", &opacos),
+                buffer_de_indices("realista indices vidro", &vidro),
+            )
+        } else {
+            (None, None)
+        };
+        self.cena = Some(CenaGpu {
+            aparencias,
+            n_vertices: por_vertice.len() as u32,
+            com_vidro,
+            planos_espelho: espelhos::planos_da_cena(&cena),
+            indices_opacos,
+            indices_vidro,
+            vista_materiais,
+            bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
+        });
+        self.cena_atual = Some(cena);
+        self.tabela_pendente = true;
+    }
+
+    /// Cria a textura de materiais com `camadas` e a envia.
+    fn escrever_tabela(
+        &self,
+        cena: &CenaVista,
+        camadas: &[Option<CamadasDaTextura>],
+    ) -> wgpu::TextureView {
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         let materiais = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("realista materiais"),
@@ -693,7 +1032,7 @@ impl RenderRealista {
         });
         self.queue.write_texture(
             materiais.as_image_copy(),
-            cast_slice(&texels_da_tabela(cena)),
+            cast_slice(&texels_da_tabela(cena, camadas)),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(largura * 16),
@@ -705,22 +1044,311 @@ impl RenderRealista {
                 depth_or_array_layers: 1,
             },
         );
-        let vista_materiais = materiais.create_view(&wgpu::TextureViewDescriptor::default());
-        self.cena = Some(CenaGpu {
-            aparencias,
-            n_vertices: por_vertice.len() as u32,
-            vista_materiais,
-            bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
+        materiais.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// Quantos conjuntos de textura foram gerados na GPU até agora (os reaproveitados do guardado
+    /// não contam): para os testes e a bancada.
+    pub fn conjuntos_gerados(&self) -> u64 {
+        self.conjuntos_gerados
+    }
+
+    /// RAM das fotos do catálogo decodificadas (zero depois de montar as texturas: ficam só na
+    /// GPU).
+    pub fn imagens_em_ram(&self) -> u64 {
+        self.imagens.bytes()
+    }
+
+    /// Quantas vezes o agrupamento de luzes por região foi calculado (quadro parado, troca de
+    /// qualidade e acúmulo reaproveitam o último, ver [`luzes::CacheDeAgrupamentos`]).
+    pub fn agrupamentos_calculados(&self) -> u64 {
+        self.agrupamentos.calculos()
+    }
+
+    /// Avisos para o usuário sobre as texturas do último quadro (imagem que não pôde ser lida,
+    /// resolução reduzida pelo orçamento, texturas que passaram do limite de camadas).
+    pub fn avisos(&self) -> &[String] {
+        &self.avisos
+    }
+
+    /// Monta os arrays de textura da cena para a qualidade `q` e refaz a tabela de materiais.
+    /// Não faz nada se a cena e a resolução são as mesmas. Os arrays saem de passes de fragmento
+    /// na GPU ([`texturas::gpu`]); o conjunto que sai de uso fica guardado na GPU (até o teto
+    /// das qualidades, ver [`Self::podar_texturas_guardadas`]), e voltar a ele (navegação ↔ imagem
+    /// final, desfazer) não gera nada.
+    fn garantir_texturas(&mut self, q: &QualidadeRealista) {
+        let Some(cena) = self.cena_atual.clone() else {
+            return;
+        };
+        if cena.texturas.is_empty() {
+            // Sem textura: nenhum array (os de 1 x 1 do `novo` bastam para o layout).
+            if self.texturas.take().is_some() {
+                self.avisos.clear();
+            }
+            if self.tabela_pendente {
+                self.refazer_tabela(&cena);
+            }
+            return;
+        }
+        // Fontes únicas na ordem em que aparecem na cena.
+        let mut chaves: Vec<u64> = Vec::new();
+        let mut fontes: Vec<&FonteTextura> = Vec::new();
+        let mut indice_da_fonte: Vec<usize> = Vec::with_capacity(cena.texturas.len());
+        for t in &cena.texturas {
+            let k = t.fonte.chave();
+            let i = chaves.iter().position(|c| *c == k).unwrap_or_else(|| {
+                chaves.push(k);
+                fontes.push(&t.fonte);
+                chaves.len() - 1
+            });
+            indice_da_fonte.push(i);
+        }
+        let limite_dispositivo = self.device.limits().max_texture_dimension_2d;
+        let (n_cor, n_normal) =
+            texturas::camadas_necessarias(&cena.texturas, CAMADAS_MAXIMAS_TEXTURA);
+        let teto = u64::from(q.orcamento_texturas_mib) * 1024 * 1024;
+        let pedido = q
+            .lado_textura
+            .min(limite_dispositivo.max(64))
+            .min(texturas::LADO_MAXIMO);
+        let lado = texturas::escolher_lado(pedido, n_cor, n_normal, teto);
+        let mesma = self
+            .texturas
+            .as_ref()
+            .is_some_and(|t| t.lado == lado && t.chaves == chaves);
+        if mesma {
+            if self.tabela_pendente {
+                self.refazer_tabela(&cena);
+            }
+            return;
+        }
+        // O conjunto que sai de uso fica guardado; se há um igual ao que se pede, ele volta.
+        if let Some(atual) = self.texturas.take() {
+            self.texturas_guardadas.push(atual);
+        }
+        let guardado = self
+            .texturas_guardadas
+            .iter()
+            .position(|t| t.lado == lado && t.chaves == chaves)
+            .map(|i| self.texturas_guardadas.remove(i));
+        self.podar_texturas_guardadas(q, &chaves);
+        let mut conjunto = match guardado {
+            Some(c) => c,
+            None => self.gerar_texturas(&fontes, chaves, lado),
+        };
+        conjunto.camadas = indice_da_fonte
+            .iter()
+            .map(|i| conjunto.por_fonte.get(*i).copied().flatten())
+            .collect();
+        self.avisos.clear();
+        if lado < pedido {
+            self.avisos.push(format!(
+                "As texturas foram reduzidas de {pedido} para {lado} pixels de lado para caber \
+                 no orçamento de {} MiB.",
+                q.orcamento_texturas_mib
+            ));
+        }
+        if fontes.len() > CAMADAS_MAXIMAS_TEXTURA {
+            self.avisos.push(format!(
+                "A cena tem {} texturas diferentes; só as primeiras {CAMADAS_MAXIMAS_TEXTURA} são usadas.",
+                fontes.len()
+            ));
+        }
+        for (i, erro) in &conjunto.erros {
+            let nome = cena
+                .aparencias
+                .iter()
+                .find(|a| {
+                    a.textura_cor
+                        .is_some_and(|k| indice_da_fonte.get(k as usize) == Some(i))
+                })
+                .map_or("sem nome", |a| a.nome.as_str());
+            self.avisos.push(format!(
+                "A textura do material \"{nome}\" não pôde ser usada ({erro}); vale a cor do material."
+            ));
+        }
+        // As fotos já estão na GPU: soltar as decodificadas (16 MiB de RAM cada a 2048). Um
+        // conjunto novo as decodifica de novo (0,1 a 0,7 s por foto), o que só acontece quando o
+        // conteúdo ou a resolução mudam; o que volta do guardado não decodifica nada.
+        self.imagens = CacheImagens::default();
+        self.texturas = Some(conjunto);
+        self.refazer_tabela(&cena);
+    }
+
+    /// Decide o que fica guardado depois de uma troca de conjunto (`chaves` são as do conjunto que
+    /// entra em uso):
+    ///
+    /// - os de **mesmo conteúdo** (as mesmas `chaves`, outra qualidade) ficam: é o que alternar
+    ///   entre navegação e imagem final volta a pedir;
+    /// - dos de **outro conteúdo** (a cena ou um material mudou) fica só o mais recente, para o
+    ///   "desfazer"; os mais velhos saem, senão cada edição de material empilharia um conjunto
+    ///   inteiro (centenas de MiB) na GPU;
+    /// - o total guardado cabe no maior orçamento de texturas que este renderizador já usou (não
+    ///   o das duas qualidades predefinidas: numa máquina fraca que baixou o orçamento, o
+    ///   guardado também é pequeno); se passar, saem os mais antigos.
+    fn podar_texturas_guardadas(&mut self, q: &QualidadeRealista, chaves: &[u64]) {
+        self.maior_orcamento_mib = self.maior_orcamento_mib.max(q.orcamento_texturas_mib);
+        let mais_recente_de_outro = self
+            .texturas_guardadas
+            .iter()
+            .rposition(|t| t.chaves != chaves);
+        let mut i = 0;
+        self.texturas_guardadas.retain(|t| {
+            let manter = t.chaves == chaves || Some(i) == mais_recente_de_outro;
+            i += 1;
+            manter
         });
+        let teto = u64::from(self.maior_orcamento_mib) * 1024 * 1024;
+        while self
+            .texturas_guardadas
+            .iter()
+            .map(TexturasGpu::bytes)
+            .sum::<u64>()
+            > teto
+        {
+            self.texturas_guardadas.remove(0);
+        }
+    }
+
+    /// Cria os arrays de `lado` para as fontes e os preenche na GPU (sem cópia grande na CPU: as
+    /// fotos passam uma de cada vez, já reamostradas, e saem da memória em seguida).
+    fn gerar_texturas(
+        &mut self,
+        fontes: &[&FonteTextura],
+        chaves: Vec<u64>,
+        lado: u32,
+    ) -> TexturasGpu {
+        self.conjuntos_gerados += 1;
+        // Quem fica com qual camada (as fotos ilegíveis ficam de fora).
+        let mut por_fonte: Vec<Option<CamadasDaTextura>> = vec![None; fontes.len()];
+        let mut erros: Vec<(usize, String)> = Vec::new();
+        let (mut n_cor, mut n_normal) = (0u32, 0u32);
+        for (i, f) in fontes.iter().enumerate().take(CAMADAS_MAXIMAS_TEXTURA) {
+            match f {
+                FonteTextura::Gerada(_) => {
+                    por_fonte[i] = Some(CamadasDaTextura {
+                        cor: n_cor,
+                        normal: Some(n_normal),
+                    });
+                    n_cor += 1;
+                    n_normal += 1;
+                }
+                FonteTextura::Imagem(im) => match self.imagens.obter(im) {
+                    Ok(_) => {
+                        por_fonte[i] = Some(CamadasDaTextura {
+                            cor: n_cor,
+                            normal: None,
+                        });
+                        n_cor += 1;
+                    }
+                    Err(e) => erros.push((i, e.to_string())),
+                },
+            }
+        }
+        let criar = |nome: &str, formato, n: u32, lado: u32| {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(nome),
+                size: wgpu::Extent3d {
+                    width: lado,
+                    height: lado,
+                    depth_or_array_layers: n.max(2),
+                },
+                mip_level_count: texturas::mips::niveis_da_cadeia(lado),
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: formato,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let v = t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            (t, v)
+        };
+        let (cor, vista_cor) = criar("realista texturas cor", FORMATO_TEX_COR, n_cor, lado);
+        let (normal, vista_normal) = criar(
+            "realista texturas normal",
+            FORMATO_TEX_NORMAL,
+            n_normal,
+            if n_normal == 0 { 1 } else { lado },
+        );
+        let gerador = self
+            .gerador
+            .get_or_insert_with(|| GeradorGpu::novo(&self.device, &self.queue));
+        // As geradas, todas num comando.
+        let tarefas: Vec<Tarefa<'_>> = fontes
+            .iter()
+            .zip(&por_fonte)
+            .filter_map(|(f, c)| match (f, c) {
+                (FonteTextura::Gerada(padrao), Some(c)) => Some(Tarefa::Gerada {
+                    padrao,
+                    cor: c.cor,
+                    normal: c.normal.unwrap_or(0),
+                }),
+                _ => None,
+            })
+            .collect();
+        if !tarefas.is_empty() {
+            gerador.preencher(&cor, &normal, lado, &tarefas);
+        }
+        // As fotos, uma por vez (cada uma, 16 MiB a 2048, sai da memória logo depois).
+        for (f, c) in fontes.iter().zip(&por_fonte) {
+            if let (FonteTextura::Imagem(im), Some(c)) = (f, c)
+                && let Ok(img) = texturas::foto_quadrada(im, lado, &mut self.imagens)
+            {
+                gerador.preencher(
+                    &cor,
+                    &normal,
+                    lado,
+                    &[Tarefa::Foto {
+                        imagem: &img,
+                        cor: c.cor,
+                    }],
+                );
+            }
+        }
+        TexturasGpu {
+            chaves,
+            lado,
+            cor,
+            vista_cor,
+            normal,
+            vista_normal,
+            camadas_cor: n_cor.max(2),
+            camadas_normal: n_normal.max(2),
+            sem_normais: n_normal == 0,
+            por_fonte,
+            erros,
+            camadas: Vec::new(),
+        }
+    }
+
+    fn refazer_tabela(&mut self, cena: &CenaVista) {
+        let camadas = self
+            .texturas
+            .as_ref()
+            .map(|t| t.camadas.clone())
+            .unwrap_or_default();
+        let vista = self.escrever_tabela(cena, &camadas);
+        if let Some(c) = self.cena.as_mut() {
+            c.vista_materiais = vista;
+        }
+        self.tabela_pendente = false;
     }
 
     /// Solta os recursos grandes que dependem do tamanho do quadro e da qualidade (alvos de tela e
-    /// mapas de sombra: de 50 a 110 MiB a 1080p). O que é barato de manter e caro de refazer
+    /// mapas de sombra: de 50 a 110 MiB a 1080p) e os conjuntos de textura guardados. O que é barato de manter e caro de refazer
     /// (pipelines, tabela BRDF, céu e a tabela de materiais) fica. Voltar ao Realista recria os
     /// alvos sozinho, no primeiro quadro.
     pub fn liberar_alvos(&mut self) {
         self.alvos = None;
         self.sombra = None;
+        // Os conjuntos de textura guardados (até centenas de MiB) só servem a quem alterna no
+        // Realista; o em uso fica.
+        self.texturas_guardadas.clear();
     }
 
     /// A memória que os recursos do Realista ocupam agora (soma do que foi alocado).
@@ -748,9 +1376,37 @@ impl RenderRealista {
             m.ceu = bytes_de_textura(res, res, 6, c.niveis, BYTES_RGBA16F)
                 + bytes_de_textura(c.equirret.width(), c.equirret.height(), 1, 1, BYTES_RGBA16F);
         }
+        if let Some(t) = &self.texturas {
+            m.texturas = t.bytes();
+            debug_assert_eq!(t.cor.size().depth_or_array_layers, t.camadas_cor);
+            debug_assert_eq!(t.normal.size().depth_or_array_layers, t.camadas_normal);
+        }
+        m.texturas_guardadas = self.texturas_guardadas.iter().map(TexturasGpu::bytes).sum();
+        m.luzes = self.luzes.memoria();
+        m.espelhos = super::memoria::BYTES_ESPELHO_VAZIO;
+        if let Some(e) = &self.espelhos {
+            m.espelhos += bytes_de_textura(
+                e.largura,
+                e.altura,
+                super::memoria::CAMADAS_DE_ESPELHO,
+                1,
+                BYTES_RGBA16F,
+            ) + bytes_de_textura(e.largura, e.altura, 1, 1, BYTES_PROFUNDIDADE);
+            debug_assert_eq!(
+                e.cor.depth_or_array_layers(),
+                super::memoria::CAMADAS_DE_ESPELHO
+            );
+            debug_assert_eq!(e.profundidade.width(), e.largura);
+        }
         if let Some(c) = &self.cena {
             m.materiais += c.bytes_materiais;
-            m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE;
+            m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE
+                + c.indices_opacos
+                    .as_ref()
+                    .map_or(0, |(_, n)| u64::from(*n) * 4)
+                + c.indices_vidro
+                    .as_ref()
+                    .map_or(0, |(_, n)| u64::from(*n) * 4);
         }
         m
     }
@@ -1049,6 +1705,7 @@ impl RenderRealista {
         sol: Option<(V3, [f32; 3])>,
         deslocamento: (f64, f64),
         peso: f32,
+        luzes: &LuzesDoQuadro<'_>,
     ) -> GlobaisRealista {
         let camera = c.camera;
         let aspecto = f64::from(c.largura) / f64::from(c.altura);
@@ -1129,7 +1786,110 @@ impl RenderRealista {
             0.0,
             0.0,
         ];
+        for (i, sp) in luzes.sombras.iter().enumerate().take(4) {
+            g.luz_sombra[i] = para_f32(&sp.matriz);
+        }
+        for (i, e) in luzes.espelhos.iter().enumerate().take(2) {
+            let (n, d) = e.plano;
+            g.espelho_plano[i] = [n[0] as f32, n[1] as f32, n[2] as f32, d as f32];
+        }
+        g.p7[0] = luzes.espelhos.len().min(2) as f32;
+        g.p6 = [
+            luzes.regioes_x as f32,
+            luzes.n as f32,
+            luzes::LADO_REGIAO_PX as f32,
+            q.tamanho_sombra_spot as f32,
+        ];
         g
+    }
+
+    /// Os uniformes da passada do reflexo de um espelho: os do quadro, com a câmera refletida, o
+    /// corte oblíquo, sem GTAO e sem espelhos (um espelho não reflete outro).
+    fn globais_do_espelho(
+        base: &GlobaisRealista,
+        v: &VistaEspelhada,
+        c: &ContextoRealista<'_>,
+        deslocamento: (f64, f64),
+    ) -> GlobaisRealista {
+        let mut g = *base;
+        let vp = com_deslocamento(&v.vp, deslocamento.0, deslocamento.1, c.largura, c.altura);
+        let vp_ceu = com_deslocamento(
+            &v.vp_sem_corte,
+            deslocamento.0,
+            deslocamento.1,
+            c.largura,
+            c.altura,
+        );
+        g.vp = para_f32(&vp);
+        g.vp_inv = para_f32(&inversa(&vp_ceu).unwrap_or(crate::matematica::IDENTIDADE));
+        let f = |p: V3| [p[0] as f32, p[1] as f32, p[2] as f32];
+        g.olho = vec4(f(v.olho), 1.0);
+        g.frente = vec4(f(v.frente), 0.0);
+        g.para_olho = vec4(f([-v.frente[0], -v.frente[1], -v.frente[2]]), 0.0);
+        g.p3[3] = 0.0;
+        g.p7[0] = 0.0;
+        g
+    }
+
+    /// Cria (ou refaz, se o tamanho mudou) os alvos do reflexo; solta-os quando não há espelho
+    /// visível e a cena deixou de ter espelho no quadro.
+    fn garantir_espelhos(&mut self, largura: u32, altura: u32, preciso: bool) {
+        if !preciso {
+            return;
+        }
+        if let Some(e) = &self.espelhos
+            && e.largura == largura
+            && e.altura == altura
+        {
+            return;
+        }
+        let criar = |nome: &str, formato, camadas| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(nome),
+                size: wgpu::Extent3d {
+                    width: largura,
+                    height: altura,
+                    depth_or_array_layers: camadas,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: formato,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let cor = criar(
+            "realista espelhos cor",
+            FORMATO_HDR,
+            super::memoria::CAMADAS_DE_ESPELHO,
+        );
+        let vista_array = cor.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let vistas = (0..super::memoria::CAMADAS_DE_ESPELHO)
+            .map(|i| {
+                cor.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: i,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let profundidade = criar("realista espelhos profundidade", FORMATO_PROFUNDIDADE, 1);
+        let vista_profundidade = profundidade.create_view(&wgpu::TextureViewDescriptor::default());
+        self.espelhos = Some(EspelhosGpu {
+            largura,
+            altura,
+            cor,
+            vista_array,
+            vistas,
+            profundidade,
+            vista_profundidade,
+        });
     }
 
     /// Desenha um quadro Realista na textura de destino.
@@ -1166,6 +1926,7 @@ impl RenderRealista {
         let (largura, altura) = (c.largura.max(1), c.altura.max(1));
         self.garantir_alvos(largura, altura);
         self.garantir_sombra(&q);
+        self.garantir_texturas(&q);
 
         // Sol.
         let (_, altura_sol) = c.opcoes.sol.azimute_e_altura();
@@ -1214,6 +1975,80 @@ impl RenderRealista {
             );
         }
 
+        // Espelhos planares: os maiores visíveis, até o que a qualidade permite.
+        let vistas_espelho: Vec<VistaEspelhada> = match (&self.cena, c.geometria) {
+            (Some(cena), Some(_)) if q.espelhos_planares > 0 => {
+                espelhos::escolher(&cena.planos_espelho, c.camera, q.espelhos_planares as usize)
+                    .iter()
+                    .filter_map(|p| espelhos::vista_espelhada(c.camera, aspecto, c.origem, p))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        self.garantir_espelhos(largura, altura, !vistas_espelho.is_empty());
+        // Luzes: ordenadas, com sombra para os spots mais fortes, agrupadas por região da tela:
+        // uma grade para a câmera e uma para a vista refletida de cada espelho (a luz que só o
+        // reflexo enxerga também precisa acender o que está nele).
+        let luzes_prep = luzes::preparar_com_limiar(
+            &c.opcoes.luzes,
+            luzes::limiar_para_ev(f64::from(c.opcoes.exposicao_ev)),
+        );
+        let sombras_spot = luzes_prep.sombras(&q, c.origem);
+        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let rel_olho = |p: V3| [p[0] - c.origem[0], p[1] - c.origem[1], p[2] - c.origem[2]];
+        let agrupamento = (!luzes_prep.luzes.is_empty()).then(|| {
+            self.agrupamentos.obter(
+                0,
+                &luzes_prep,
+                c.origem,
+                &vp_sem_deslocamento,
+                (largura, altura),
+                fundo_da_cena(rel_olho(c.camera.olho), &c.caixa, c.origem, c.camera.longe),
+            )
+        });
+        let agrupamentos_espelho: Vec<luzes::Agrupamento> = if luzes_prep.luzes.is_empty() {
+            Vec::new()
+        } else {
+            vistas_espelho
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    // O `vp_sem_corte` tem o mesmo x e y do oblíquo (o corte só mexe na
+                    // profundidade) e o z de uma projeção comum, que é o que a grade supõe.
+                    self.agrupamentos.obter(
+                        i + 1,
+                        &luzes_prep,
+                        c.origem,
+                        &v.vp_sem_corte,
+                        (largura, altura),
+                        fundo_da_cena(v.olho, &c.caixa, c.origem, c.camera.longe),
+                    )
+                })
+                .collect()
+        };
+        let mut todos_agrupamentos: Vec<&luzes::Agrupamento> = agrupamento.iter().collect();
+        todos_agrupamentos.extend(agrupamentos_espelho.iter());
+        self.luzes.atualizar(
+            &luzes_prep,
+            c.origem,
+            &sombras_spot,
+            &q,
+            &todos_agrupamentos,
+        );
+        for (i, sp) in sombras_spot.iter().enumerate() {
+            self.queue.write_buffer(
+                &self.buffer_cascatas,
+                (PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA,
+                cast_slice(&para_f32(&sp.matriz)),
+            );
+        }
+        let info_luzes = LuzesDoQuadro {
+            n: luzes_prep.luzes.len(),
+            regioes_x: agrupamento.as_ref().map_or(0, |a| a.regioes_x),
+            sombras: &sombras_spot,
+            espelhos: &vistas_espelho,
+        };
+
         let n_amostras = q.amostras_antisserrilhado;
         let (Some(alvos), Some(sombra), Some(ceu)) =
             (self.alvos.as_ref(), self.sombra.as_ref(), self.ceu.as_ref())
@@ -1227,6 +2062,10 @@ impl RenderRealista {
             None => &self.vista_materiais_vazios,
         };
 
+        let (vista_tex_cor, vista_tex_normal) = match &self.texturas {
+            Some(t) => (&t.vista_cor, &t.vista_normal),
+            None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
+        };
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let v_hdr = vista(&alvos.hdr);
         let v_prof = vista(&alvos.profundidade);
@@ -1235,7 +2074,9 @@ impl RenderRealista {
         let v_acum = vista(&alvos.acumulado);
         let v_destino = vista(c.destino);
 
-        let grupo_cena = |ao: &wgpu::TextureView| {
+        let grupo_cena = |ao: &wgpu::TextureView,
+                          reflexo: &wgpu::TextureView,
+                          vistas_luzes: &luzes_gpu::VistasLuzes<'_>| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("realista cena"),
                 layout: &self.layout_cena,
@@ -1276,11 +2117,58 @@ impl RenderRealista {
                         binding: 8,
                         resource: wgpu::BindingResource::Sampler(&self.amostrador_equirret),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(vista_tex_cor),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(vista_tex_normal),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::Sampler(&self.amostrador_textura),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.tabela),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.grade),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.lista),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 18,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.sombra),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 19,
+                        resource: wgpu::BindingResource::TextureView(reflexo),
+                    },
                 ],
             })
         };
         // O GTAO termina no `ao_a` (h: a → b, v: b → a).
-        let g_cena = grupo_cena(&v_ao_a);
+        let vista_reflexo = match &self.espelhos {
+            Some(e) if !vistas_espelho.is_empty() => &e.vista_array,
+            _ => &self.vista_espelho_vazio,
+        };
+        let g_cena = grupo_cena(&v_ao_a, vista_reflexo, &self.luzes.vistas(0));
+        // A passada do reflexo não lê o que ela mesma escreve: usa a camada vazia, e a grade de
+        // luzes da vista refletida de cada espelho.
+        let g_cena_espelho: Vec<wgpu::BindGroup> = (0..vistas_espelho.len())
+            .map(|i| {
+                grupo_cena(
+                    &v_ao_a,
+                    &self.vista_espelho_vazio,
+                    &self.luzes.vistas(1 + i),
+                )
+            })
+            .collect();
         let g_ao = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("realista ao"),
             layout: &self.layout_ao,
@@ -1332,8 +2220,15 @@ impl RenderRealista {
 
         let geometria = c.geometria;
         let aparencias = materiais.and_then(|m| m.aparencias.as_ref());
-        let desenhar_malha = |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool| {
-            if let Some((buf, n)) = geometria {
+        let com_vidro = materiais.is_some_and(|m| m.com_vidro);
+        let indices_opacos = materiais.and_then(|m| m.indices_opacos.as_ref());
+        let indices_vidro = materiais.and_then(|m| m.indices_vidro.as_ref());
+        // `vidro`: só os triângulos de vidro; senão, os opacos (todos, se a cena não tem vidro).
+        let desenhar_malha_de =
+            |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool, vidro: bool| {
+                let Some((buf, n)) = geometria else {
+                    return;
+                };
                 p.set_vertex_buffer(0, buf.slice(..));
                 if com_aparencias {
                     if let Some(a) = aparencias {
@@ -1344,8 +2239,18 @@ impl RenderRealista {
                         return;
                     }
                 }
-                p.draw(0..n, 0..1);
-            }
+                if vidro || com_vidro {
+                    let lista = if vidro { indices_vidro } else { indices_opacos };
+                    if let Some((ind, k)) = lista {
+                        p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                        p.draw_indexed(0..*k, 0, 0..1);
+                    }
+                } else {
+                    p.draw(0..n, 0..1);
+                }
+            };
+        let desenhar_malha = |p: &mut wgpu::RenderPass<'_>, com_aparencias: bool| {
+            desenhar_malha_de(p, com_aparencias, false);
         };
         let passe_profundidade = |enc: &mut wgpu::CommandEncoder,
                                   nome: &str,
@@ -1403,23 +2308,34 @@ impl RenderRealista {
 
         // Parte do quadro que se repete por amostra do acúmulo: profundidade (com deslocamento),
         // sombreamento, céu e curva de tom somada ao acumulado.
-        let amostra =
-            |enc: &mut wgpu::CommandEncoder, primeira: bool, refazer_profundidade: bool| {
-                if refazer_profundidade {
+        let amostra = |enc: &mut wgpu::CommandEncoder,
+                       primeira: bool,
+                       refazer_profundidade: bool| {
+            if refazer_profundidade {
+                passe_profundidade(
+                    enc,
+                    "profundidade",
+                    &v_prof,
+                    &self.pipeline_pre,
+                    &self.grupo_globais,
+                    &[],
+                );
+            }
+            // O reflexo de cada espelho: a cena vista pela câmera refletida, sem GTAO.
+            if let Some(e) = self.espelhos.as_ref() {
+                for (i, camada) in e.vistas.iter().enumerate().take(vistas_espelho.len()) {
                     passe_profundidade(
                         enc,
-                        "profundidade",
-                        &v_prof,
+                        "profundidade espelho",
+                        &e.vista_profundidade,
                         &self.pipeline_pre,
-                        &self.grupo_globais,
+                        &self.globais_espelho[i].1,
                         &[],
                     );
-                }
-                {
                     let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("sombreamento"),
+                        label: Some("reflexo"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &v_hdr,
+                            view: camada,
                             resolve_target: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -1428,7 +2344,7 @@ impl RenderRealista {
                             depth_slice: None,
                         })],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &v_prof,
+                            view: &e.vista_profundidade,
                             depth_ops: None,
                             stencil_ops: None,
                         }),
@@ -1436,27 +2352,101 @@ impl RenderRealista {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    p.set_bind_group(0, &self.grupo_globais, &[]);
-                    p.set_bind_group(1, &g_cena, &[]);
+                    p.set_bind_group(0, &self.globais_espelho[i].1, &[]);
+                    p.set_bind_group(1, &g_cena_espelho[i], &[]);
                     p.set_pipeline(&self.pipeline_principal);
                     desenhar_malha(&mut p, true);
                     p.set_pipeline(&self.pipeline_ceu);
                     p.draw(0..3, 0..1);
                 }
-                passe_tela(
-                    enc,
-                    "tom",
-                    &v_acum,
-                    if primeira { limpa } else { wgpu::LoadOp::Load },
-                    &self.pipeline_tom,
-                    &g_tom,
-                );
-            };
+            }
+            {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sombreamento"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &v_hdr,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &v_prof,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_bind_group(1, &g_cena, &[]);
+                p.set_pipeline(&self.pipeline_principal);
+                desenhar_malha(&mut p, true);
+                p.set_pipeline(&self.pipeline_ceu);
+                p.draw(0..3, 0..1);
+            }
+            if indices_vidro.is_some() {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("vidro"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &v_hdr,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &v_prof,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_bind_group(1, &g_cena, &[]);
+                p.set_pipeline(&self.pipeline_vidro_filtro);
+                desenhar_malha_de(&mut p, true, true);
+                p.set_pipeline(&self.pipeline_vidro_soma);
+                desenhar_malha_de(&mut p, true, true);
+            }
+            passe_tela(
+                enc,
+                "tom",
+                &v_acum,
+                if primeira { limpa } else { wgpu::LoadOp::Load },
+                &self.pipeline_tom,
+                &g_tom,
+            );
+        };
 
+        // Os uniformes de cada espelho acompanham os do quadro (mesmo deslocamento subpixel).
+        let escrever_espelhos = |g: &GlobaisRealista, d: (f64, f64)| {
+            for (i, v) in vistas_espelho.iter().enumerate() {
+                let ge = Self::globais_do_espelho(g, v, c, d);
+                self.queue
+                    .write_buffer(&self.globais_espelho[i].0, 0, bytemuck::bytes_of(&ge));
+            }
+        };
         // --- Envio 1: sombras, profundidade sem deslocamento, GTAO e (sem acúmulo) o quadro todo.
-        let g0 = self.globais(c, &q, &cascatas, sol, (0.0, 0.0), 1.0 / n_amostras as f32);
+        let g0 = self.globais(
+            c,
+            &q,
+            &cascatas,
+            sol,
+            (0.0, 0.0),
+            1.0 / n_amostras as f32,
+            &info_luzes,
+        );
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
+        escrever_espelhos(&g0, (0.0, 0.0));
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1473,6 +2463,22 @@ impl RenderRealista {
                     &[(i as u64 * PASSO_CASCATA) as u32],
                 );
             }
+        }
+        for (i, vista) in self
+            .luzes
+            .camadas_de_sombra()
+            .iter()
+            .enumerate()
+            .take(sombras_spot.len())
+        {
+            passe_profundidade(
+                &mut enc,
+                "sombra spot",
+                vista,
+                &self.pipeline_sombra,
+                &self.grupo_cascata,
+                &[((PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA) as u32],
+            );
         }
         if c.opcoes.oclusao_ambiente {
             passe_profundidade(
@@ -1521,9 +2527,18 @@ impl RenderRealista {
         // --- Envios 2 a N + 1: uma amostra do acúmulo cada, com deslocamento subpixel.
         for k in 0..n_amostras {
             let d = deslocamento_subpixel(k, n_amostras);
-            let g = self.globais(c, &q, &cascatas, sol, d, 1.0 / n_amostras as f32);
+            let g = self.globais(
+                c,
+                &q,
+                &cascatas,
+                sol,
+                d,
+                1.0 / n_amostras as f32,
+                &info_luzes,
+            );
             self.queue
                 .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
+            escrever_espelhos(&g, d);
             let mut enc = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {

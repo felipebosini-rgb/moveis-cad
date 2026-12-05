@@ -259,6 +259,7 @@ fn material_chapa_aleatorio(nome: &'static str) -> BoxedStrategy<Material> {
                 },
                 cor: None,
                 textura: None,
+                aparencia: None,
             },
         )
         .boxed()
@@ -483,6 +484,7 @@ fn montar(caso: &Caso) -> Projeto {
                 },
                 cor: None,
                 textura: None,
+                aparencia: None,
             },
         )?;
         // Itens: o da dobradiça no número DOBRADICA e os demais ao lado.

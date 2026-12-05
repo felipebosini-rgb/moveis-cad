@@ -78,6 +78,7 @@ pub fn material_chapa(nome: &str, codigo: &str, espessura: f64) -> Material {
         },
         cor: Some([250, 250, 250]),
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -94,6 +95,7 @@ pub fn fita() -> Material {
         },
         cor: Some([250, 250, 250]),
         textura: None,
+        aparencia: None,
     }
 }
 
@@ -609,6 +611,7 @@ pub fn exemplo() -> Projeto {
                 tipo: TipoMaterial::Outro,
                 cor: None,
                 textura: None,
+                aparencia: None,
             },
         )?;
         let mut mdf18 = material_chapa("MDF Carvalho 18", "MDF-CV-18", 18.0);

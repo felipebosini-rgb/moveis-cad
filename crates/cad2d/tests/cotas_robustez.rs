@@ -1,12 +1,15 @@
 //! Cotas com entrada ruim (números que não são finitos, enormes, pontos iguais, ajustes e textos
 //! quaisquer): o programa devolve erro ou um desenho, nunca pânico, e o que ele gera grava e lê
-//! de volta. Etapa 2 do CAD 2D; sem equivalente no Pascal (que levantava exceção).
+//! de volta (o teste exige que a gravação dê certo: a revisão do PR 32, achado I3, mostrou que a
+//! versão anterior deixava passar o erro calada). Etapa 2 do CAD 2D; sem equivalente no Pascal
+//! (que levantava exceção).
 
 mod comum;
 
 use cad2d::cotas::{
-    gerar_bloco_cota, gravar_dxf_com_cotas, largura_do_texto, metade_da_caixa_do_texto,
-    nova_cota_alinhada, nova_cota_linear, texto_da_cota,
+    ErroCota, atualizar_cotas, gerar_bloco_cota, gravar_dxf_com_cotas, largura_do_texto,
+    metade_da_caixa_do_texto, nova_cota_alinhada, nova_cota_linear, redesenhar_bloco_cota,
+    texto_da_cota,
 };
 use cad2d::documento::{Cota, Documento2D, Entidade2D, Forma2D, TipoCota};
 use cad2d::ler_dxf;
@@ -87,18 +90,22 @@ proptest! {
             nova_cota_linear(&mut d, p1, p2, linha, rotacao, "Standard")
         };
         if let Ok(n) = r {
+            // Cota que o programa aceitou: o documento tem de gravar e reler (antes, NaN e
+            // infinito entravam e o documento inteiro deixava de gravar).
+            let g = gravar_dxf_com_cotas(&d);
+            prop_assert!(g.is_ok(), "cota aceita, documento não grava: {:?}", g.err());
             let mut c = cota_de(&d, n.id);
             c.texto = texto;
             for (codigo, valor) in &ajustes {
                 c.ajustar(*codigo, valor);
             }
             let _ = texto_da_cota(&d, &c);
+            // Redesenhar com ajuste ruim devolve erro (e deixa tudo como estava) ou refaz.
             let _ = gerar_bloco_cota(&mut d, &mut c);
             guardar_cota(&mut d, n.id, c);
             let g = gravar_dxf_com_cotas(&d);
-            if let Ok(g) = g {
-                prop_assert!(ler_dxf(&g.bytes).is_ok());
-            }
+            prop_assert!(g.is_ok(), "depois dos ajustes não grava: {:?}", g.err());
+            prop_assert!(ler_dxf(&g.unwrap().bytes).is_ok());
         }
     }
 
@@ -132,4 +139,107 @@ proptest! {
         d.modelo.push(Entidade2D::nova(Forma2D::Cota(c)));
         let _ = gravar_dxf_com_cotas(&d);
     }
+}
+
+// Revisão do PR 32, achado I3 (sonda s07): `nova_cota_*` com NaN ou infinito devolvia `Ok`, a cota
+// entrava no modelo e o documento inteiro deixava de gravar em DXF. Agora é erro e o documento
+// não muda.
+#[test]
+fn cota_nova_com_numero_nao_finito_e_recusada() {
+    let ruins = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for ruim in ruins {
+        let casos = [
+            ((ruim, 0.0), (100.0, 0.0), (50.0, 10.0), 0.0),
+            ((0.0, 0.0), (ruim, 0.0), (50.0, 10.0), 0.0),
+            ((0.0, 0.0), (100.0, 0.0), (50.0, ruim), 0.0),
+            ((0.0, 0.0), (100.0, 0.0), (50.0, 10.0), ruim),
+        ];
+        for (p1, p2, linha, rotacao) in casos {
+            let mut d = Documento2D::novo();
+            let blocos = d.blocos.len();
+            let linear = nova_cota_linear(&mut d, p1, p2, linha, rotacao, "Standard");
+            assert_eq!(
+                linear.err(),
+                Some(ErroCota::NumeroInvalido),
+                "{p1:?} {p2:?}"
+            );
+            if rotacao.is_finite() {
+                // A alinhada não tem rotação.
+                let alinhada = nova_cota_alinhada(&mut d, p1, p2, linha, "Standard");
+                assert_eq!(
+                    alinhada.err(),
+                    Some(ErroCota::NumeroInvalido),
+                    "{p1:?} {p2:?}"
+                );
+            }
+            assert!(d.modelo.is_empty(), "nenhuma cota entrou");
+            assert_eq!(d.blocos.len(), blocos, "nenhum bloco entrou");
+            assert!(
+                gravar_dxf_com_cotas(&d).is_ok(),
+                "o documento continua gravando"
+            );
+        }
+    }
+    assert!(ErroCota::NumeroInvalido.to_string().contains("finito"));
+}
+
+// A cota que já está no documento com ponto não finito (vinda do JSON de outro programa, por
+// exemplo) também não é redesenhada: o erro volta e a cota e o bloco ficam como estavam.
+#[test]
+fn redesenho_de_cota_com_numero_nao_finito_e_recusado() {
+    let mut d = Documento2D::novo();
+    let n = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 10.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota");
+    let mut c = cota_de(&d, n.id);
+    let bloco_antes = d.bloco(&c.nome_bloco).cloned();
+    c.ponto14.x = f64::NAN;
+    assert_eq!(
+        redesenhar_bloco_cota(&mut d, &mut c).err(),
+        Some(ErroCota::NumeroInvalido)
+    );
+    assert_eq!(
+        gerar_bloco_cota(&mut d, &mut c).err(),
+        Some(ErroCota::NumeroInvalido)
+    );
+    assert_eq!(d.bloco(&c.nome_bloco).cloned(), bloco_antes);
+    assert_eq!(d.blocos.len(), 1, "nenhum bloco novo");
+    // Pelo documento: cota com NaN guardada e marcada como desatualizada: `atualizar_cotas` não
+    // refaz (e não pára), e o documento grava (a cota sai sem o desenho novo, com aviso).
+    let mut c = cota_de(&d, n.id);
+    c.ponto14.x = f64::NAN;
+    guardar_cota(&mut d, n.id, c);
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 0);
+}
+
+// Revisão do PR 32, achado M1 (sonda s05): DIMRND 1e-310 (subnormal) fazia `v / passo` estourar e
+// o texto da cota sair "inf". Agora o arredondamento é ignorado.
+#[test]
+fn dimrnd_minusculo_nao_vira_inf() {
+    let mut d = Documento2D::novo();
+    let n = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (50.0, 10.0),
+        0.0,
+        "Standard",
+    )
+    .expect("cota");
+    for passo in ["1e-310", "5e-324", "1e-300", "1e-200"] {
+        let mut c = cota_de(&d, n.id);
+        c.ajustar(45, passo);
+        assert_eq!(texto_da_cota(&d, &c), "100", "DIMRND {passo}");
+    }
+    // Um DIMRND normal continua arredondando.
+    let mut c = cota_de(&d, n.id);
+    c.ajustar(45, "30");
+    assert_eq!(texto_da_cota(&d, &c), "90");
 }

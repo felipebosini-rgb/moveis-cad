@@ -1474,3 +1474,145 @@ fn cota_mudada_sem_rotina_de_redesenho_avisa() {
     let r = cad2d::documento::atualizar_cotas(&mut d, &GanchosCotas::default());
     assert_eq!(r.refeitas, 1, "com os ganchos reais é refeita");
 }
+
+// ---------------------------------------------------------------------------------------
+// Revisão do PR 32, achado I2: o redesenho "no mesmo bloco" só pode trocar o conteúdo de um
+// `*D` que é só daquela cota. Um bloco de usuário ("PORTA") ou um `*D` dividido com outra cota
+// (o DXF lê assim, e a cópia de entidade feita por fora também) perdia o desenho (sondas s08 e
+// s09). Agora a cota ganha um bloco próprio, com aviso, e o bloco antigo fica como estava.
+// ---------------------------------------------------------------------------------------
+
+fn texto_do_bloco(d: &Documento2D, nome: &str) -> Option<String> {
+    d.bloco(nome)?
+        .entidades
+        .iter()
+        .find_map(|e| match &e.forma {
+            Forma2D::TextoMultilinha(m) => Some(m.valor.clone()),
+            _ => None,
+        })
+}
+
+#[test]
+fn redesenho_nao_sobrescreve_bloco_de_usuario() {
+    use cad2d::documento::{Bloco, Insercao, Linha};
+    let mut d = Documento2D::novo();
+    let mut porta = Bloco::novo("PORTA");
+    porta.entidades.push(Entidade2D::nova(Forma2D::Linha(Linha {
+        inicio: v3(0.0, 0.0),
+        fim: v3(0.0, 900.0),
+    })));
+    d.blocos.push(porta);
+    d.modelo.push(Entidade2D::nova(Forma2D::Insercao(Insercao {
+        nome_bloco: "PORTA".into(),
+        ..Insercao::default()
+    })));
+    let id = nova(&mut d, (0.0, 0.0), (100.0, 0.0), (50.0, 10.0), 0.0);
+    let antigo = cota_de(&d, id).nome_bloco.clone();
+    // A cota passa a apontar o bloco PORTA (um DXF de outro programa, ou a API, permite).
+    {
+        let c = cad2d::documento::cota_por_id_mut(&mut d, id).unwrap();
+        c.nome_bloco = "PORTA".into();
+        c.mudar_texto("<> mm");
+    }
+    let blocos_antes = d.blocos.len();
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1);
+    // O bloco do usuário ficou como estava: uma linha, a da porta.
+    let porta = d.bloco("PORTA").unwrap();
+    assert_eq!(porta.entidades.len(), 1);
+    assert!(matches!(&porta.entidades[0].forma, Forma2D::Linha(l) if l.fim.y == 900.0));
+    // A cota ganhou um bloco `*D` próprio, com o texto novo.
+    assert_eq!(d.blocos.len(), blocos_antes + 1);
+    let nome = cota_de(&d, id).nome_bloco.clone();
+    assert!(nome.starts_with("*D"), "{nome}");
+    assert_ne!(nome, "PORTA");
+    assert!(texto_do_bloco(&d, &nome).unwrap().contains("mm"));
+    // O `*D` que a cota tinha no começo ninguém usa mais; segue no documento (não se apaga
+    // bloco por conta própria).
+    assert!(d.bloco(&antigo).is_some());
+    // A função avisa a troca.
+    let mut d2 = Documento2D::novo();
+    let mut porta = Bloco::novo("PORTA");
+    porta
+        .entidades
+        .push(Entidade2D::nova(Forma2D::Linha(Linha::default())));
+    d2.blocos.push(porta);
+    let id2 = nova(&mut d2, (0.0, 0.0), (100.0, 0.0), (50.0, 10.0), 0.0);
+    let mut c = cota_de(&d2, id2).clone();
+    c.nome_bloco = "PORTA".into();
+    let g = cad2d::cotas::redesenhar_bloco_cota(&mut d2, &mut c).unwrap();
+    assert!(g.nome.starts_with("*D") && c.nome_bloco == g.nome);
+    assert!(
+        texto_dos_avisos(&g.avisos).contains("ganhou o bloco próprio"),
+        "{:?}",
+        g.avisos
+    );
+    assert_eq!(d2.bloco("PORTA").unwrap().entidades.len(), 1);
+}
+
+#[test]
+fn redesenho_de_cota_que_divide_o_bloco_nao_muda_a_outra() {
+    let mut d = Documento2D::novo();
+    let a = nova(&mut d, (0.0, 0.0), (100.0, 0.0), (50.0, 10.0), 0.0);
+    // Cópia da entidade por fora: as duas cotas apontam o mesmo `*D1`.
+    let mut copia = d.modelo.last().unwrap().clone();
+    copia.id = Id::novo();
+    let b = copia.id;
+    d.modelo.push(copia);
+    let compartilhado = cota_de(&d, a).nome_bloco.clone();
+    assert_eq!(cota_de(&d, b).nome_bloco, compartilhado);
+    let texto_b_antes = texto_do_bloco(&d, &compartilhado).unwrap();
+    {
+        let c = cad2d::documento::cota_por_id_mut(&mut d, a).unwrap();
+        assert!(c.mudar_ponto(14, v3(300.0, 0.0)));
+    }
+    let r = atualizar_cotas(&mut d);
+    assert_eq!(r.refeitas, 1);
+    // A cota A ganhou um bloco só dela, com a medida nova...
+    let nome_a = cota_de(&d, a).nome_bloco.clone();
+    assert_ne!(nome_a, compartilhado);
+    assert!(
+        texto_do_bloco(&d, &nome_a).unwrap().contains("300"),
+        "{:?}",
+        texto_do_bloco(&d, &nome_a)
+    );
+    // ... e a B continua no bloco antigo, intacto, mostrando a medida dela.
+    assert_eq!(cota_de(&d, b).nome_bloco, compartilhado);
+    assert_eq!(texto_do_bloco(&d, &compartilhado).unwrap(), texto_b_antes);
+    assert!(texto_b_antes.contains("100"), "{texto_b_antes}");
+    // Cada uma tem o seu: a próxima mudança da A refaz no bloco dela, sem trocar de novo.
+    {
+        let c = cad2d::documento::cota_por_id_mut(&mut d, a).unwrap();
+        assert!(c.mudar_ponto(14, v3(400.0, 0.0)));
+    }
+    let blocos = d.blocos.len();
+    atualizar_cotas(&mut d);
+    assert_eq!(d.blocos.len(), blocos, "sem bloco novo");
+    assert_eq!(cota_de(&d, a).nome_bloco, nome_a);
+    assert!(texto_do_bloco(&d, &nome_a).unwrap().contains("400"));
+    assert_eq!(texto_do_bloco(&d, &compartilhado).unwrap(), texto_b_antes);
+}
+
+#[test]
+fn redesenho_nao_mexe_em_bloco_usado_por_insercao() {
+    use cad2d::documento::Insercao;
+    let mut d = Documento2D::novo();
+    let a = nova(&mut d, (0.0, 0.0), (100.0, 0.0), (50.0, 10.0), 0.0);
+    let bloco = cota_de(&d, a).nome_bloco.clone();
+    // Uma inserção do `*D` (num bloco de usuário, por exemplo) também o usa.
+    let mut b = cad2d::documento::Bloco::novo("QUADRO");
+    b.entidades
+        .push(Entidade2D::nova(Forma2D::Insercao(Insercao {
+            nome_bloco: bloco.clone(),
+            ..Insercao::default()
+        })));
+    d.blocos.push(b);
+    let antes = texto_do_bloco(&d, &bloco).unwrap();
+    {
+        let c = cad2d::documento::cota_por_id_mut(&mut d, a).unwrap();
+        assert!(c.mudar_ponto(14, v3(300.0, 0.0)));
+    }
+    atualizar_cotas(&mut d);
+    assert_eq!(texto_do_bloco(&d, &bloco).unwrap(), antes);
+    assert_ne!(cota_de(&d, a).nome_bloco, bloco);
+}

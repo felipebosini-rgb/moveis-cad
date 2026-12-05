@@ -62,6 +62,9 @@ pub enum ErroCota {
     PontosIguais,
     /// A cota pedida não existe no documento.
     CotaNaoEncontrada,
+    /// Ponto, rotação ou medida que não é finito (NaN ou infinito), ou desenho que sairia com
+    /// número assim: uma cota assim impediria o documento de gravar em DXF.
+    NumeroInvalido,
 }
 
 impl fmt::Display for ErroCota {
@@ -73,6 +76,9 @@ impl fmt::Display for ErroCota {
             ),
             ErroCota::PontosIguais => f.write_str("Cota alinhada com os dois pontos iguais."),
             ErroCota::CotaNaoEncontrada => f.write_str("A cota não existe no documento."),
+            ErroCota::NumeroInvalido => {
+                f.write_str("A cota tem número que não é finito (NaN ou infinito).")
+            }
         }
     }
 }
@@ -271,7 +277,12 @@ pub fn texto_da_cota(documento: &Documento2D, cota: &Cota) -> String {
     let passo = variavel(documento, cota, 45, 0.0);
     let mut v = cota.medida * fator;
     if passo > 0.0 {
-        v = passos_arredondados(v, passo) * passo;
+        // DIMRND minúsculo (1e-310): `v / passo` estoura e o texto sairia "inf". Nesse caso o
+        // arredondamento é ignorado.
+        let arredondado = passos_arredondados(v, passo) * passo;
+        if arredondado.is_finite() {
+            v = arredondado;
+        }
     }
     let mut medida = numero_formatado(v, casas, sep, zin);
     let post = variavel_texto(documento, cota, 3);
@@ -543,6 +554,10 @@ fn nova_cota(
     rotacao: f64,
     estilo: &str,
 ) -> Result<CotaNova, ErroCota> {
+    let numeros = [p1.0, p1.1, p2.0, p2.1, linha.0, linha.1, rotacao];
+    if !numeros.iter().all(|n| n.is_finite()) {
+        return Err(ErroCota::NumeroInvalido);
+    }
     // Documento lido sem o Standard: a cota nova do programa usa o Standard do programa (em mm).
     if estilo.eq_ignore_ascii_case("Standard") && documento.estilo_cota("Standard").is_none() {
         documento
@@ -595,6 +610,17 @@ pub fn nova_cota_alinhada(
 // ---------------------------------------------------------------------------------------
 // Desenhar a cota
 // ---------------------------------------------------------------------------------------
+
+/// Todos os números da cota (pontos, medida, rotações, comprimento da guia) são finitos?
+fn cota_finita(cota: &Cota) -> bool {
+    Entidade2D::nova(Forma2D::Cota(cota.clone())).numeros_finitos()
+}
+
+/// A cota e o desenho dela só têm números finitos? Um NaN ou infinito no bloco impede o
+/// documento de gravar em DXF.
+fn desenho_finito(cota: &Cota, saida: &Saida) -> bool {
+    cota_finita(cota) && saida.entidades.iter().all(Entidade2D::numeros_finitos)
+}
 
 /// Quem junta as entidades do bloco da cota.
 struct Saida {
@@ -782,12 +808,23 @@ pub fn gerar_bloco_cota_no_modo(
     if !matches!(cota.tipo, TipoCota::Linear | TipoCota::Alinhada) {
         return Err(ErroCota::TipoNaoDesenhado(cota.tipo));
     }
+    if !cota_finita(cota) {
+        return Err(ErroCota::NumeroInvalido);
+    }
     // O bloco novo entra na lista antes das setas que o desenho possa criar.
     let nome = nome_livre(documento);
     documento.blocos.push(Bloco::novo(nome.clone()));
     let indice = documento.blocos.len() - 1;
-    let saida = desenhar(documento, cota, modo);
+    let mut feita = cota.clone();
+    let saida = desenhar(documento, &mut feita, modo);
+    if !desenho_finito(&feita, &saida) {
+        // O desenho sairia com NaN ou infinito (ajuste enorme, por exemplo): o bloco que acabou
+        // de entrar sai, e a cota fica como estava.
+        documento.blocos.remove(indice);
+        return Err(ErroCota::NumeroInvalido);
+    }
     documento.blocos[indice].entidades = saida.entidades;
+    *cota = feita;
     cota.nome_bloco = nome.clone();
     Ok(BlocoGerado {
         nome,
@@ -796,12 +833,40 @@ pub fn gerar_bloco_cota_no_modo(
 }
 
 /// Refaz o desenho da cota **no mesmo bloco** `*Dn` (mesmo nome e mesmo lugar na lista de
-/// blocos); se a cota não tem o bloco, cria um novo. É o que o gancho de redesenho usa.
+/// blocos); se a cota não tem o bloco, cria um novo. É o que o gancho de redesenho usa. O bloco só
+/// é reaproveitado se é um `*D` que mais nenhuma cota nem inserção usa: um bloco de usuário
+/// ("PORTA") ou um `*D` dividido nunca é tocado, e a cota ganha um bloco próprio (com aviso).
 pub fn redesenhar_bloco_cota(
     documento: &mut Documento2D,
     cota: &mut Cota,
 ) -> Result<BlocoGerado, ErroCota> {
     redesenhar_bloco_cota_no_modo(documento, cota, ModoDeMedida::default())
+}
+
+/// O bloco `nome` é um `*D` (bloco de cota) que no máximo uma cota do documento usa, e que
+/// nenhuma inserção usa, em qualquer lista (modelo, blocos e folhas)? Só nesse caso o redesenho
+/// pode trocar o conteúdo dele. A cota que está sendo refeita conta como a única usuária.
+fn bloco_exclusivo_da_cota(documento: &Documento2D, nome: &str) -> bool {
+    if !nome.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("*D")) {
+        return false;
+    }
+    let mut usos = 0usize;
+    for lista in documento.listas() {
+        for e in lista {
+            let usa = match &e.forma {
+                Forma2D::Cota(c) => c.nome_bloco.eq_ignore_ascii_case(nome),
+                Forma2D::Insercao(i) => i.nome_bloco.eq_ignore_ascii_case(nome),
+                _ => false,
+            };
+            if usa {
+                usos += 1;
+                if usos > 1 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// [`redesenhar_bloco_cota`] no modo de medida dado.
@@ -820,7 +885,27 @@ pub fn redesenhar_bloco_cota_no_modo(
     else {
         return gerar_bloco_cota_no_modo(documento, cota, modo);
     };
-    let saida = desenhar(documento, cota, modo);
+    if !bloco_exclusivo_da_cota(documento, &cota.nome_bloco) {
+        // Bloco de usuário ("PORTA") ou `*D` que outra cota (ou uma inserção) também usa:
+        // refazer nele apagaria o desenho da outra. A cota ganha um bloco próprio.
+        let antigo = documento.blocos[indice].nome.clone();
+        let mut gerado = gerar_bloco_cota_no_modo(documento, cota, modo)?;
+        gerado.avisos.push(format!(
+            "Cota com o bloco {antigo}, que não é só dela (bloco que não é de cota, ou usado por \
+             outra cota ou inserção): ganhou o bloco próprio {} e o {antigo} ficou como estava.",
+            gerado.nome
+        ));
+        return Ok(gerado);
+    }
+    if !cota_finita(cota) {
+        return Err(ErroCota::NumeroInvalido);
+    }
+    let mut feita = cota.clone();
+    let saida = desenhar(documento, &mut feita, modo);
+    if !desenho_finito(&feita, &saida) {
+        return Err(ErroCota::NumeroInvalido);
+    }
+    *cota = feita;
     documento.blocos[indice].entidades = saida.entidades;
     Ok(BlocoGerado {
         nome: documento.blocos[indice].nome.clone(),

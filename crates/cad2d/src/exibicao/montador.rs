@@ -1,0 +1,1152 @@
+//! O percurso do documento: de cada entidade as primitivas, com camada, cor, espessura e tipo de
+//! linha resolvidos, a matriz das inserções e as janelas do papel.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use modelo::{
+    Atributo, Bloco, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, ESPESSURA_POR_BLOCO,
+    ESPESSURA_POR_CAMADA, Entidade2D, Forma2D, Hachura, Janela, Polilinha, Ponto2D, Propriedades,
+    Solido, Texto, TextoMultilinha, TipoLinha, mesmo_nome,
+};
+
+use super::cores::CorExibicao;
+use super::geometria::{Matriz2D, lados_do_arco, mm_por_unidade, normalizar};
+use super::hachura as hach;
+use super::janelas::{contorno_da_janela, matriz_da_janela, poligono_do_contorno};
+use super::mtexto::{
+    TextoDesenhado, TrechoLocal, TrechoSimples, trecho_do_texto_simples, trechos_do_mtext,
+};
+use super::tracejado::{Padrao, Peca, Tracejador, Trecho, recortar, varredura};
+use super::{
+    ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO, OpcoesExibicao, Primitiva,
+    Recorte, aviso_de_teto,
+};
+use crate::documento::{Documento2D, Folha};
+use crate::fonte::resolver_fonte_do_estilo;
+
+/// Visitas de entidade por primitiva do teto: o limite de trabalho contra blocos que inserem
+/// blocos vazios (nada vira primitiva, mas o percurso cresce com a potência do aninhamento).
+const VISITAS_POR_PRIMITIVA: usize = 4;
+
+/// O que muda de uma inserção para o que ela contém.
+#[derive(Clone)]
+struct Ctx<'d> {
+    m: Matriz2D,
+    camada_pai: Option<Arc<str>>,
+    cor_pai: CorExibicao,
+    espessura_pai: i32,
+    tipo_pai: Option<&'d TipoLinha>,
+    nivel: usize,
+}
+
+impl Ctx<'_> {
+    fn raiz() -> Self {
+        Ctx {
+            m: Matriz2D::IDENTIDADE,
+            camada_pai: None,
+            cor_pai: CorExibicao::de_aci(7),
+            espessura_pai: ESPESSURA_DE_LINHA_PADRAO,
+            tipo_pai: None,
+            nivel: 0,
+        }
+    }
+}
+
+/// Camada, cor e espessura de uma primitiva.
+#[derive(Clone)]
+struct Base {
+    camada: Arc<str>,
+    cor: CorExibicao,
+    espessura: i32,
+}
+
+struct Resolvido<'d> {
+    base: Base,
+    camada: Option<&'d Camada>,
+    tipo: Option<&'d TipoLinha>,
+}
+
+/// O recorte em vigor (o modelo desenhado dentro de uma janela do papel).
+#[derive(Clone)]
+struct RecorteAtual {
+    min: Ponto2D,
+    max: Ponto2D,
+    poligono: Option<Arc<Vec<Ponto2D>>>,
+}
+
+struct Montador<'d, 'x> {
+    doc: &'d Documento2D,
+    opcoes: &'d OpcoesExibicao,
+    x: &'x mut Exibicao,
+    /// Tolerância das curvas, na unidade do desenho.
+    tol: f64,
+    blocos: HashMap<String, Option<&'d Bloco>>,
+    camadas: HashMap<String, Option<&'d Camada>>,
+    tipos: HashMap<String, Option<&'d TipoLinha>>,
+    nomes: HashMap<String, Arc<str>>,
+    estilos_vistos: HashSet<String>,
+    abertos: Vec<&'d Bloco>,
+    recorte: Option<RecorteAtual>,
+    /// Camadas congeladas só na janela cujo modelo está sendo desenhado.
+    congeladas_da_janela: Option<Vec<String>>,
+    lista_folha: Option<&'d [Entidade2D]>,
+    origem: Option<modelo::Id<Entidade2D>>,
+    profundidade: usize,
+    visitas: usize,
+    cheio: bool,
+}
+
+pub(super) fn montar_modelo(doc: &Documento2D, opcoes: &OpcoesExibicao) -> Exibicao {
+    let mut x = Exibicao::nova();
+    {
+        let mut m = Montador::novo(doc, opcoes, &mut x);
+        m.lista(&doc.modelo, &Ctx::raiz());
+    }
+    x
+}
+
+pub(super) fn montar_folha(doc: &Documento2D, folha: &Folha, opcoes: &OpcoesExibicao) -> Exibicao {
+    let mut x = Exibicao::nova();
+    {
+        let mut m = Montador::novo(doc, opcoes, &mut x);
+        // A folha vive tanto quanto o documento para quem chama; o percurso não guarda a
+        // referência depois de voltar.
+        let entidades: &[Entidade2D] = &folha.entidades;
+        m.lista_folha = Some(entidades);
+        m.lista(entidades, &Ctx::raiz());
+    }
+    x
+}
+
+pub(super) fn acrescentar(
+    x: &mut Exibicao,
+    doc: &Documento2D,
+    e: &Entidade2D,
+    opcoes: &OpcoesExibicao,
+) {
+    let mut m = Montador::novo(doc, opcoes, x);
+    m.entidade(e, &Ctx::raiz());
+}
+
+fn eh_de_cima(e: &Propriedades) -> bool {
+    e.extrusao.x.abs() <= 1e-9 && e.extrusao.y.abs() <= 1e-9 && e.extrusao.z > 0.0
+}
+
+fn texto_finito(t: &Texto) -> bool {
+    [
+        t.posicao.x,
+        t.posicao.y,
+        t.posicao.z,
+        t.ponto_alinhamento.x,
+        t.ponto_alinhamento.y,
+        t.altura,
+        t.rotacao,
+        t.fator_largura,
+        t.inclinacao,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+}
+
+fn finito2(p: Ponto2D) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+fn forma_finita(f: &FormaPrimitiva) -> bool {
+    match f {
+        FormaPrimitiva::Segmento { a, b } => finito2(*a) && finito2(*b),
+        FormaPrimitiva::Arco {
+            centro,
+            raio,
+            angulo_inicio,
+            angulo_fim,
+            ..
+        } => {
+            finito2(*centro)
+                && raio.is_finite()
+                && angulo_inicio.is_finite()
+                && angulo_fim.is_finite()
+        }
+        FormaPrimitiva::Poligono { pontos, .. } => pontos.iter().all(|p| finito2(*p)),
+        FormaPrimitiva::Texto(t) => {
+            finito2(t.base)
+                && t.altura.is_finite()
+                && t.largura.is_finite()
+                && t.rotacao.is_finite()
+        }
+    }
+}
+
+impl<'d, 'x> Montador<'d, 'x> {
+    fn novo(doc: &'d Documento2D, opcoes: &'d OpcoesExibicao, x: &'x mut Exibicao) -> Self {
+        let mm = mm_por_unidade(doc.unidade);
+        let tol = if mm > 0.0 {
+            opcoes.tolerancia_mm / mm
+        } else {
+            opcoes.tolerancia_mm
+        };
+        Montador {
+            doc,
+            opcoes,
+            x,
+            tol,
+            blocos: HashMap::new(),
+            camadas: HashMap::new(),
+            tipos: HashMap::new(),
+            nomes: HashMap::new(),
+            estilos_vistos: HashSet::new(),
+            abertos: Vec::new(),
+            recorte: None,
+            congeladas_da_janela: None,
+            lista_folha: None,
+            origem: None,
+            profundidade: 0,
+            visitas: 0,
+            cheio: false,
+        }
+    }
+
+    fn avisar(&mut self, t: &str) {
+        self.x.avisar(t.to_owned());
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Buscas com cache
+    // -----------------------------------------------------------------------------------
+
+    fn achar_bloco(&mut self, nome: &str) -> Option<&'d Bloco> {
+        if let Some(b) = self.blocos.get(nome) {
+            return *b;
+        }
+        let b = self.doc.bloco(nome);
+        self.blocos.insert(nome.to_owned(), b);
+        b
+    }
+
+    fn achar_camada(&mut self, nome: &str) -> Option<&'d Camada> {
+        if let Some(c) = self.camadas.get(nome) {
+            return *c;
+        }
+        let c = self.doc.camada(nome);
+        self.camadas.insert(nome.to_owned(), c);
+        c
+    }
+
+    fn achar_tipo(&mut self, nome: &str) -> Option<&'d TipoLinha> {
+        if let Some(t) = self.tipos.get(nome) {
+            return *t;
+        }
+        let t = self.doc.tipo_linha(nome);
+        self.tipos.insert(nome.to_owned(), t);
+        t
+    }
+
+    fn nome_compartilhado(&mut self, nome: &str) -> Arc<str> {
+        if let Some(n) = self.nomes.get(nome) {
+            return n.clone();
+        }
+        let n: Arc<str> = Arc::from(nome);
+        self.nomes.insert(nome.to_owned(), n.clone());
+        n
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Saída
+    // -----------------------------------------------------------------------------------
+
+    fn por(&mut self, base: &Base, forma: FormaPrimitiva) {
+        if self.cheio {
+            return;
+        }
+        if self.x.primitivas.len() >= self.opcoes.teto_de_primitivas {
+            self.cheio = true;
+            self.x.avisar(aviso_de_teto(self.opcoes.teto_de_primitivas));
+            return;
+        }
+        if !forma_finita(&forma) {
+            self.avisar("Primitiva com número não finito não desenhada.");
+            return;
+        }
+        let (origem, recorte) = match &self.recorte {
+            None => (self.origem, None),
+            Some(r) => (
+                None,
+                Some(Recorte {
+                    min: r.min,
+                    max: r.max,
+                    poligono: r.poligono.clone(),
+                }),
+            ),
+        };
+        self.x.primitivas.push(Primitiva {
+            camada: base.camada.clone(),
+            cor: base.cor,
+            espessura: base.espessura,
+            origem,
+            recorte,
+            forma,
+        });
+    }
+
+    fn segmento(&mut self, base: &Base, a: Ponto2D, b: Ponto2D) {
+        self.por(base, FormaPrimitiva::Segmento { a, b });
+    }
+
+    fn poligono(&mut self, base: &Base, pontos: Vec<Ponto2D>, inicio_aneis: Vec<usize>) {
+        self.por(
+            base,
+            FormaPrimitiva::Poligono {
+                pontos,
+                inicio_aneis,
+            },
+        );
+    }
+
+    fn emitir_peca(&mut self, base: &Base, p: &Peca) {
+        match *p {
+            Peca::Reta { a, b } => self.segmento(base, a, b),
+            Peca::Arco {
+                centro,
+                raio,
+                inicio,
+                fim,
+                circulo,
+                ..
+            } => self.por(
+                base,
+                FormaPrimitiva::Arco {
+                    centro,
+                    raio,
+                    angulo_inicio: if circulo { 0.0 } else { inicio },
+                    angulo_fim: if circulo { 360.0 } else { fim },
+                    circulo,
+                },
+            ),
+        }
+    }
+
+    /// Emite o caminho (já em coordenadas finais) com o tipo de linha: contínuo, ou em traços.
+    fn emitir_caminho(
+        &mut self,
+        base: &Base,
+        pecas: &[Peca],
+        tipo: Option<&TipoLinha>,
+        escala_tipo: f64,
+    ) {
+        let escala_entidade = if escala_tipo > 0.0 && escala_tipo.is_finite() {
+            escala_tipo
+        } else {
+            1.0
+        };
+        let ltscale = self.doc.escala_tipos_linha;
+        let ltscale = if ltscale > 0.0 && ltscale.is_finite() {
+            ltscale
+        } else {
+            1.0
+        };
+        let padrao = tipo.and_then(|t| Padrao::novo(&t.elementos, ltscale * escala_entidade));
+        let Some(padrao) = padrao else {
+            for p in pecas {
+                self.emitir_peca(base, p);
+            }
+            return;
+        };
+        let teto = self.opcoes.teto_de_tracos;
+        let mut tracejador = Tracejador::novo(&padrao);
+        let mut saida: Vec<Peca> = Vec::new();
+        let mut trechos: Vec<Trecho> = Vec::new();
+        for p in pecas {
+            trechos.clear();
+            let len = p.comprimento();
+            if !len.is_finite() {
+                continue;
+            }
+            if tracejador.andar(len, teto, &mut trechos).is_err()
+                || saida.len() + trechos.len() > teto
+            {
+                self.avisar("Tipo de linha com traços demais para a entidade: desenhada contínua.");
+                for p in pecas {
+                    self.emitir_peca(base, p);
+                }
+                return;
+            }
+            for t in &trechos {
+                saida.push(recortar(p, *t));
+            }
+        }
+        for p in &saida {
+            self.emitir_peca(base, p);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Resolução de camada, cor, espessura e tipo de linha
+    // -----------------------------------------------------------------------------------
+
+    /// `None` se a entidade não é desenhada (invisível, extrusão, camada congelada ou desligada).
+    /// `atravessa_desligada`: inserção, cota e janela desenham mesmo com a camada desligada (o que
+    /// está dentro e herda a camada some).
+    fn resolver(
+        &mut self,
+        ctx: &Ctx<'d>,
+        c: &Propriedades,
+        atravessa_desligada: bool,
+        ponto: bool,
+    ) -> Option<Resolvido<'d>> {
+        if c.invisivel {
+            return None;
+        }
+        if !eh_de_cima(c) {
+            self.avisar("Entidade com extrusão diferente de (0,0,1) não desenhada.");
+            return None;
+        }
+        // Entidade de bloco na camada 0 fica na camada de quem insere.
+        let nome: &str = match &ctx.camada_pai {
+            Some(pai) if c.camada == "0" => pai,
+            _ => &c.camada,
+        };
+        let cam = self.achar_camada(nome);
+        // Congelada: nada. Desligada: some o que está nela; numa inserção ou cota, o que está na
+        // camada 0 do bloco some (herda a camada), o que está em outra camada continua.
+        if cam.is_some_and(|k| k.congelada) {
+            return None;
+        }
+        if self
+            .congeladas_da_janela
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|n| mesmo_nome(n, nome)))
+        {
+            return None;
+        }
+        if cam.is_some_and(|k| !k.ligada) && !atravessa_desligada {
+            return None;
+        }
+        if ponto && mesmo_nome(nome, "Defpoints") {
+            return None;
+        }
+        let cor = match c.cor {
+            COR_POR_CAMADA => match cam {
+                None => CorExibicao::de_aci(7),
+                Some(k) => match k.cor_rgb {
+                    Some(rgb) => CorExibicao::de_rgb(rgb),
+                    None => CorExibicao::de_aci(k.cor.abs().clamp(1, 255)),
+                },
+            },
+            COR_POR_BLOCO => ctx.cor_pai,
+            outra => match c.cor_rgb {
+                Some(rgb) => CorExibicao::de_rgb(rgb),
+                None => CorExibicao::de_aci(outra.abs().clamp(1, 255)),
+            },
+        };
+        let da_camada = |k: Option<&Camada>| -> i32 {
+            match k.map(|k| k.espessura) {
+                Some(e) if e >= 0 => e,
+                _ => ESPESSURA_DE_LINHA_PADRAO,
+            }
+        };
+        let espessura = match c.espessura {
+            ESPESSURA_POR_CAMADA => da_camada(cam),
+            ESPESSURA_POR_BLOCO => ctx.espessura_pai,
+            e if e >= 0 => e,
+            _ => ESPESSURA_DE_LINHA_PADRAO,
+        };
+        // Tipo de linha: o da entidade; vazio ou "ByLayer", o da camada; "ByBlock", o de quem insere.
+        let pedido = c.tipo_linha.trim();
+        let tipo = if pedido.eq_ignore_ascii_case("ByBlock") {
+            ctx.tipo_pai
+        } else if pedido.is_empty() || pedido.eq_ignore_ascii_case("ByLayer") {
+            match cam.map(|k| k.tipo_linha.as_str()) {
+                Some(t) if t.eq_ignore_ascii_case("ByBlock") => ctx.tipo_pai,
+                Some(t) if !t.is_empty() => self.achar_tipo(t),
+                _ => None,
+            }
+        } else {
+            self.achar_tipo(pedido)
+        };
+        let camada = self.nome_compartilhado(nome);
+        Some(Resolvido {
+            base: Base {
+                camada,
+                cor,
+                espessura,
+            },
+            camada: cam,
+            tipo,
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Percurso
+    // -----------------------------------------------------------------------------------
+
+    fn lista(&mut self, entidades: &'d [Entidade2D], ctx: &Ctx<'d>) {
+        for e in entidades {
+            if self.cheio {
+                return;
+            }
+            self.entidade(e, ctx);
+        }
+    }
+
+    fn bloco(&mut self, b: &'d Bloco, ctx: &Ctx<'d>) {
+        if ctx.nivel >= NIVEL_MAXIMO {
+            self.avisar("Blocos aninhados com mais de 16 níveis não desenhados.");
+            return;
+        }
+        if self.abertos.iter().any(|a| std::ptr::eq(*a, b)) {
+            let aviso = format!("Bloco que insere a si mesmo não desenhado ({}).", b.nome);
+            self.x.avisar(aviso);
+            return;
+        }
+        self.abertos.push(b);
+        let filho = Ctx {
+            nivel: ctx.nivel + 1,
+            ..ctx.clone()
+        };
+        self.lista(&b.entidades, &filho);
+        self.abertos.pop();
+    }
+
+    /// Entrada de toda entidade: a de topo (profundidade 0) vira a origem das primitivas.
+    fn entidade(&mut self, e: &Entidade2D, ctx: &Ctx<'d>) {
+        self.visitas += 1;
+        if self.visitas
+            > self
+                .opcoes
+                .teto_de_primitivas
+                .saturating_mul(VISITAS_POR_PRIMITIVA)
+        {
+            if !self.cheio {
+                self.cheio = true;
+                self.avisar("Exibição cortada: blocos que inserem blocos demais.");
+            }
+            return;
+        }
+        let antes = self.origem;
+        if self.profundidade == 0 {
+            self.origem = Some(e.id);
+        }
+        self.profundidade += 1;
+        self.desenhar(e, ctx);
+        self.profundidade -= 1;
+        self.origem = antes;
+    }
+
+    fn aviso_de_fonte(&mut self, estilo: &str) {
+        if !self.estilos_vistos.insert(estilo.to_owned()) {
+            return;
+        }
+        if let Some(es) = self.doc.estilo_texto(estilo) {
+            let r = resolver_fonte_do_estilo(es);
+            if let Some(a) = r.aviso {
+                self.x.avisar(format!("Estilo de texto {}: {a}", es.nome));
+            }
+        }
+    }
+
+    fn desenhar(&mut self, e: &Entidade2D, ctx: &Ctx<'d>) {
+        if matches!(e.forma, Forma2D::DefinicaoAtributo(_)) {
+            return;
+        }
+        if !e.numeros_finitos() {
+            self.avisar("Entidade com número não finito não desenhada.");
+            return;
+        }
+        let atravessa = matches!(
+            e.forma,
+            Forma2D::Insercao(_) | Forma2D::Cota(_) | Forma2D::Janela(_)
+        );
+        let ponto = matches!(e.forma, Forma2D::Ponto(_));
+        let Some(r) = self.resolver(ctx, &e.comuns, atravessa, ponto) else {
+            return;
+        };
+        let base = r.base.clone();
+        let m = ctx.m;
+        let esc = e.comuns.escala_tipo;
+        match &e.forma {
+            Forma2D::Cota(c) => {
+                if let Some(b) = self.achar_bloco(&c.nome_bloco) {
+                    // O bloco *D já está nas coordenadas do desenho.
+                    let filho = Ctx {
+                        camada_pai: Some(base.camada.clone()),
+                        cor_pai: base.cor,
+                        espessura_pai: base.espessura,
+                        tipo_pai: r.tipo,
+                        ..ctx.clone()
+                    };
+                    self.bloco(b, &filho);
+                }
+            }
+            Forma2D::Insercao(ins) => {
+                if let Some(b) = self.achar_bloco(&ins.nome_bloco) {
+                    let mi =
+                        Matriz2D::da_insercao(b.ponto_base, ins.posicao, ins.escala, ins.rotacao);
+                    let mf = m.compor(&mi);
+                    if mf.finita() {
+                        let filho = Ctx {
+                            m: mf,
+                            camada_pai: Some(base.camada.clone()),
+                            cor_pai: base.cor,
+                            espessura_pai: base.espessura,
+                            tipo_pai: r.tipo,
+                            nivel: ctx.nivel,
+                        };
+                        self.bloco(b, &filho);
+                    } else {
+                        self.avisar("Inserção com matriz não finita não desenhada.");
+                    }
+                }
+                // Atributos já estão nas coordenadas de quem insere; "por bloco" é a cor da
+                // inserção.
+                let atributos_ctx = Ctx {
+                    cor_pai: base.cor,
+                    espessura_pai: base.espessura,
+                    tipo_pai: r.tipo,
+                    ..ctx.clone()
+                };
+                for a in &ins.atributos {
+                    if a.opcoes & 1 == 0 {
+                        self.atributo(a, &atributos_ctx);
+                    }
+                }
+            }
+            Forma2D::Linha(l) => {
+                let a = m.aplicar(Ponto2D::novo(l.inicio.x, l.inicio.y));
+                let b = m.aplicar(Ponto2D::novo(l.fim.x, l.fim.y));
+                self.emitir_caminho(&base, &[Peca::Reta { a, b }], r.tipo, esc);
+            }
+            Forma2D::Arco(a) => {
+                let mut pecas = Vec::new();
+                self.pecas_do_arco(
+                    &m,
+                    Ponto2D::novo(a.centro.x, a.centro.y),
+                    a.raio,
+                    a.angulo_inicio,
+                    a.angulo_fim,
+                    false,
+                    false,
+                    &mut pecas,
+                );
+                self.emitir_caminho(&base, &pecas, r.tipo, esc);
+            }
+            Forma2D::Circulo(c) => {
+                let mut pecas = Vec::new();
+                self.pecas_do_arco(
+                    &m,
+                    Ponto2D::novo(c.centro.x, c.centro.y),
+                    c.raio,
+                    0.0,
+                    360.0,
+                    true,
+                    false,
+                    &mut pecas,
+                );
+                self.emitir_caminho(&base, &pecas, r.tipo, esc);
+            }
+            Forma2D::Polilinha(p) => self.polilinha(&m, &base, p, r.tipo, esc),
+            Forma2D::Solido(s) => self.solido(&m, &base, s),
+            Forma2D::Hachura(h) => self.hachura(&m, &base, h),
+            Forma2D::TextoMultilinha(t) => self.mtexto(&m, &base, t),
+            Forma2D::Texto(t) => {
+                self.aviso_de_fonte(&t.estilo);
+                self.texto_simples(&m, &base, t);
+            }
+            Forma2D::Ponto(p) => {
+                let q = m.aplicar(Ponto2D::novo(p.posicao.x, p.posicao.y));
+                self.segmento(&base, q, q);
+            }
+            Forma2D::Janela(j) => self.janela(&m, ctx, &base, r.camada.is_none_or(|k| k.ligada), j),
+            Forma2D::Chamada(c) => self.chamada(&m, &base, c, r.tipo, esc),
+            Forma2D::Guardada { tipo, .. } => {
+                let aviso = format!("Entidade {tipo} guardada sem interpretar: não desenhada.");
+                self.x.avisar(aviso);
+            }
+            Forma2D::DefinicaoAtributo(_) => {}
+        }
+    }
+
+    fn atributo(&mut self, a: &Atributo, ctx: &Ctx<'d>) {
+        if !texto_finito(&a.texto) {
+            self.avisar("Entidade com número não finito não desenhada.");
+            return;
+        }
+        let Some(r) = self.resolver(ctx, &a.comuns, false, false) else {
+            return;
+        };
+        self.aviso_de_fonte(&a.texto.estilo);
+        self.texto_simples(&ctx.m, &r.base, &a.texto);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Formas
+    // -----------------------------------------------------------------------------------
+
+    /// As peças (em coordenadas finais) de um arco local de `a1` a `a2` graus, anti-horário.
+    /// `inverso`: o caminho anda de `a2` para `a1`. Sem semelhança (escala diferente em X e Y) o
+    /// arco vira retas.
+    #[allow(clippy::too_many_arguments)]
+    fn pecas_do_arco(
+        &self,
+        m: &Matriz2D,
+        c: Ponto2D,
+        r: f64,
+        a1: f64,
+        a2: f64,
+        cheio: bool,
+        inverso: bool,
+        saida: &mut Vec<Peca>,
+    ) {
+        if !(r > 0.0) {
+            return;
+        }
+        let (escala, semelhante) = m.escala_e_semelhanca();
+        if !semelhante {
+            let varre = if cheio {
+                360.0
+            } else {
+                let v = normalizar(a2 - a1);
+                if v == 0.0 { 360.0 } else { v }
+            };
+            let maior = m.a.hypot(m.c).max(m.b.hypot(m.d));
+            let n = lados_do_arco(r * maior, varre.to_radians(), self.tol).max(8);
+            let ponto = |k: usize| {
+                let k = if inverso { n - k } else { k };
+                let ang = (a1 + varre * k as f64 / n as f64).to_radians();
+                m.aplicar(Ponto2D::novo(c.x + r * ang.cos(), c.y + r * ang.sin()))
+            };
+            let mut q0 = ponto(0);
+            for k in 1..=n {
+                let q1 = ponto(k);
+                saida.push(Peca::Reta { a: q0, b: q1 });
+                q0 = q1;
+            }
+            return;
+        }
+        let centro = m.aplicar(c);
+        let raio = r * escala;
+        if cheio {
+            saida.push(Peca::Arco {
+                centro,
+                raio,
+                inicio: 0.0,
+                fim: 360.0,
+                inverso: false,
+                circulo: true,
+            });
+            return;
+        }
+        let v1 = m.vetor(a1.to_radians().cos(), a1.to_radians().sin());
+        let v2 = m.vetor(a2.to_radians().cos(), a2.to_radians().sin());
+        let mut inicio = normalizar(v1.y.atan2(v1.x).to_degrees());
+        let mut fim = normalizar(v2.y.atan2(v2.x).to_degrees());
+        let mut inverso = inverso;
+        if m.determinante() < 0.0 {
+            // Espelho inverte o sentido: o arco vai do fim ao início.
+            std::mem::swap(&mut inicio, &mut fim);
+            inverso = !inverso;
+        }
+        // Um caminho horário (inverso) anda do fim ao início do arco.
+        let _ = varredura;
+        saida.push(Peca::Arco {
+            centro,
+            raio,
+            inicio,
+            fim,
+            inverso,
+            circulo: false,
+        });
+    }
+
+    fn polilinha(
+        &mut self,
+        m: &Matriz2D,
+        base: &Base,
+        pl: &Polilinha,
+        tipo: Option<&TipoLinha>,
+        escala_tipo: f64,
+    ) {
+        let n = pl.vertices.len();
+        if n < 2 {
+            return;
+        }
+        let mut pecas: Vec<Peca> = Vec::new();
+        for j in 0..n {
+            if self.cheio {
+                return;
+            }
+            let prox = if j + 1 == n {
+                if pl.fechada {
+                    0
+                } else {
+                    break;
+                }
+            } else {
+                j + 1
+            };
+            let (va, vb) = (pl.vertices[j], pl.vertices[prox]);
+            let (w0, w1) = if pl.largura_constante > 0.0 {
+                (pl.largura_constante, pl.largura_constante)
+            } else {
+                (va.largura_inicio, va.largura_fim)
+            };
+            let (dx, dy) = (vb.x - va.x, vb.y - va.y);
+            let comp = dx.hypot(dy);
+            if comp == 0.0 {
+                continue;
+            }
+            let fino = w0 <= 0.0 && w1 <= 0.0;
+            if va.bojo == 0.0 {
+                if fino {
+                    pecas.push(Peca::Reta {
+                        a: m.aplicar(Ponto2D::novo(va.x, va.y)),
+                        b: m.aplicar(Ponto2D::novo(vb.x, vb.y)),
+                    });
+                } else {
+                    let (nx, ny) = (-dy / comp, dx / comp);
+                    let pts = [
+                        Ponto2D::novo(va.x + nx * w0 / 2.0, va.y + ny * w0 / 2.0),
+                        Ponto2D::novo(vb.x + nx * w1 / 2.0, vb.y + ny * w1 / 2.0),
+                        Ponto2D::novo(vb.x - nx * w1 / 2.0, vb.y - ny * w1 / 2.0),
+                        Ponto2D::novo(va.x - nx * w0 / 2.0, va.y - ny * w0 / 2.0),
+                    ];
+                    let pts: Vec<Ponto2D> = pts.iter().map(|p| m.aplicar(*p)).collect();
+                    self.poligono(base, pts, Vec::new());
+                }
+                continue;
+            }
+            // Arco pelo bojo: varredura 4 atan(bojo), positivo = anti-horário; centro à
+            // esquerda da corda.
+            let teta = 4.0 * va.bojo.atan();
+            let r = comp * (1.0 + va.bojo * va.bojo) / (4.0 * va.bojo.abs());
+            let cx = (va.x + vb.x) / 2.0 - dy * (1.0 - va.bojo * va.bojo) / (4.0 * va.bojo);
+            let cy = (va.y + vb.y) / 2.0 + dx * (1.0 - va.bojo * va.bojo) / (4.0 * va.bojo);
+            let a1 = (va.y - cy).atan2(va.x - cx);
+            if fino {
+                // O caminho anda de A a B: anti-horário se o bojo é positivo, senão horário.
+                let (i, f, inverso) = if teta > 0.0 {
+                    (a1.to_degrees(), (a1 + teta).to_degrees(), false)
+                } else {
+                    ((a1 + teta).to_degrees(), a1.to_degrees(), true)
+                };
+                self.pecas_do_arco(
+                    m,
+                    Ponto2D::novo(cx, cy),
+                    r,
+                    i,
+                    f,
+                    false,
+                    inverso,
+                    &mut pecas,
+                );
+                continue;
+            }
+            // Arco largo: anel de R - W/2 a R + W/2 (o de dentro não passa do centro).
+            let q = lados_do_arco(r + w0.max(w1) / 2.0, teta, self.tol).max(4);
+            let mut pts = vec![Ponto2D::default(); 2 * (q + 1)];
+            for k in 0..=q {
+                let ang = a1 + teta * k as f64 / q as f64;
+                let w = w0 + (w1 - w0) * k as f64 / q as f64;
+                let rt = r + w / 2.0;
+                let ri = (r - w / 2.0).max(0.0);
+                pts[k] = m.aplicar(Ponto2D::novo(cx + rt * ang.cos(), cy + rt * ang.sin()));
+                pts[2 * (q + 1) - 1 - k] =
+                    m.aplicar(Ponto2D::novo(cx + ri * ang.cos(), cy + ri * ang.sin()));
+            }
+            self.poligono(base, pts, Vec::new());
+        }
+        self.emitir_caminho(base, &pecas, tipo, escala_tipo);
+    }
+
+    fn solido(&mut self, m: &Matriz2D, base: &Base, s: &Solido) {
+        let p = |i: usize| m.aplicar(Ponto2D::novo(s.cantos[i].x, s.cantos[i].y));
+        let (c3, c4) = (s.cantos[2], s.cantos[3]);
+        let pontos = if (c3.x - c4.x).abs() < 1e-12 && (c3.y - c4.y).abs() < 1e-12 {
+            vec![p(0), p(1), p(2)]
+        } else {
+            vec![p(0), p(1), p(3), p(2)]
+        };
+        self.poligono(base, pontos, Vec::new());
+    }
+
+    /// Trecho de texto local: base em `pb`, direção `rot` (graus), altura e largura locais.
+    fn texto(&mut self, m: &Matriz2D, base: &Base, s: &TrechoSimples) {
+        if s.valor.is_empty() || !(s.altura > 0.0) {
+            return;
+        }
+        let (si, co) = s.rotacao.to_radians().sin_cos();
+        let u = m.vetor(co, si);
+        let v = m.vetor(-si, co);
+        let t = TextoDesenhado {
+            texto: s.valor.clone(),
+            base: m.aplicar(s.base),
+            altura: s.altura * v.x.hypot(v.y),
+            largura: s.largura * u.x.hypot(u.y),
+            rotacao: normalizar(u.y.atan2(u.x).to_degrees()),
+            espelhado: m.determinante() < 0.0,
+        };
+        self.por(base, FormaPrimitiva::Texto(t));
+    }
+
+    fn texto_simples(&mut self, m: &Matriz2D, base: &Base, t: &Texto) {
+        let s = trecho_do_texto_simples(t);
+        self.texto(m, base, &s);
+    }
+
+    fn mtexto(&mut self, m: &Matriz2D, base: &Base, t: &TextoMultilinha) {
+        self.aviso_de_fonte(&t.estilo);
+        let (trechos, cortado) = trechos_do_mtext(t);
+        if cortado {
+            self.avisar("MTEXT com linhas demais: o resto foi descartado.");
+        }
+        let (si, co) = t.rotacao.to_radians().sin_cos();
+        let local = |x: f64, y: f64| {
+            Ponto2D::novo(t.posicao.x + x * co - y * si, t.posicao.y + x * si + y * co)
+        };
+        for tr in trechos {
+            if self.cheio {
+                return;
+            }
+            match tr {
+                TrechoLocal::Traco { x1, y1, x2, y2 } => {
+                    let (a, b) = (m.aplicar(local(x1, y1)), m.aplicar(local(x2, y2)));
+                    self.segmento(base, a, b);
+                }
+                TrechoLocal::Texto {
+                    texto,
+                    x,
+                    y,
+                    altura,
+                    largura,
+                } => {
+                    let s = TrechoSimples {
+                        valor: texto,
+                        base: local(x, y),
+                        rotacao: t.rotacao,
+                        altura,
+                        largura,
+                    };
+                    self.texto(m, base, &s);
+                }
+            }
+        }
+    }
+
+    fn hachura(&mut self, m: &Matriz2D, base: &Base, h: &Hachura) {
+        let (escala, _) = m.escala_e_semelhanca();
+        let maior = m.a.hypot(m.c).max(m.b.hypot(m.d));
+        let tol_local = if maior > 0.0 {
+            self.tol / maior
+        } else {
+            self.tol
+        };
+        let _ = escala;
+        let r = hach::calcular(h, tol_local, self.opcoes.teto_de_linhas_de_hachura);
+        for a in &r.avisos {
+            self.avisar(a);
+        }
+        if r.contorno_cortado {
+            self.avisar("Hachura com contorno complexo demais: cortado.");
+        }
+        if r.sem_contorno {
+            self.avisar("Hachura sem contorno não desenhada.");
+            return;
+        }
+        if h.solida {
+            let mut pontos = Vec::new();
+            let mut inicios = Vec::new();
+            let varios = r.aneis.len() > 1;
+            for anel in &r.aneis {
+                if varios {
+                    inicios.push(pontos.len());
+                }
+                pontos.extend(anel.iter().map(|p| m.aplicar(*p)));
+            }
+            self.poligono(base, pontos, inicios);
+            return;
+        }
+        if h.linhas.is_empty() {
+            let aviso = format!(
+                "Hachura sem linhas de padrão não desenhada ({}).",
+                h.nome_padrao
+            );
+            self.x.avisar(aviso);
+            return;
+        }
+        for (a, b) in &r.tracos {
+            if self.cheio {
+                return;
+            }
+            let (a, b) = (m.aplicar(*a), m.aplicar(*b));
+            self.segmento(base, a, b);
+        }
+        if r.limitada {
+            let aviso = format!(
+                "Hachura com padrão denso demais: desenhadas só {} linhas ({}).",
+                r.tracos.len(),
+                h.nome_padrao
+            );
+            self.x.avisar(aviso);
+        }
+    }
+
+    fn chamada(
+        &mut self,
+        m: &Matriz2D,
+        base: &Base,
+        c: &Chamada,
+        tipo: Option<&TipoLinha>,
+        escala_tipo: f64,
+    ) {
+        let pts: Vec<Ponto2D> = c.vertices.iter().map(|v| Ponto2D::novo(v.x, v.y)).collect();
+        if pts.len() < 2 {
+            return;
+        }
+        if c.caminho == 1 {
+            self.avisar("Chamada de caminho curvo desenhada em retas.");
+        }
+        let finais: Vec<Ponto2D> = pts.iter().map(|p| m.aplicar(*p)).collect();
+        let pecas: Vec<Peca> = finais
+            .windows(2)
+            .map(|w| Peca::Reta { a: w[0], b: w[1] })
+            .collect();
+        self.emitir_caminho(base, &pecas, tipo, escala_tipo);
+        if !c.seta {
+            return;
+        }
+        // Seta cheia na primeira ponta: comprimento DIMASZ x DIMSCALE, largura 1/3 do comprimento.
+        let (asz, escala) = self
+            .doc
+            .estilo_cota(&c.estilo)
+            .map_or((2.5, 1.0), |e| (e.numero(41, 2.5), e.numero(40, 1.0)));
+        let tam = asz * if escala > 0.0 { escala } else { 1.0 };
+        let Some(seguinte) = pts
+            .iter()
+            .skip(1)
+            .find(|p| p.x != pts[0].x || p.y != pts[0].y)
+        else {
+            return;
+        };
+        let (dx, dy) = (seguinte.x - pts[0].x, seguinte.y - pts[0].y);
+        let d = dx.hypot(dy);
+        if !(tam > 0.0) || !(d > 0.0) {
+            return;
+        }
+        let (ux, uy) = (dx / d, dy / d);
+        let centro = Ponto2D::novo(pts[0].x + ux * tam, pts[0].y + uy * tam);
+        let (nx, ny) = (-uy * tam / 6.0, ux * tam / 6.0);
+        let tri = vec![
+            m.aplicar(pts[0]),
+            m.aplicar(Ponto2D::novo(centro.x + nx, centro.y + ny)),
+            m.aplicar(Ponto2D::novo(centro.x - nx, centro.y - ny)),
+        ];
+        self.poligono(base, tri, Vec::new());
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Janela do papel
+    // -----------------------------------------------------------------------------------
+
+    /// A borda (se a camada dela está ligada) e o modelo na escala dela, recortado pelo retângulo
+    /// ou pelo contorno. A janela 1 é a própria folha: não aparece.
+    fn janela(
+        &mut self,
+        m: &Matriz2D,
+        ctx: &Ctx<'d>,
+        base: &Base,
+        camada_ligada: bool,
+        j: &Janela,
+    ) {
+        if j.numero == 1 {
+            return;
+        }
+        // Recortada por contorno: o contorno é a borda (entidade da folha); o retângulo não
+        // aparece.
+        let contorno = self.lista_folha.and_then(|l| contorno_da_janela(j, l));
+        let mut poligono: Vec<Ponto2D> = Vec::new();
+        let mut com_contorno = contorno.is_some();
+        match contorno {
+            Some(e) => {
+                poligono = poligono_do_contorno(e, self.tol);
+                if poligono.len() < 3 {
+                    self.avisar(
+                        "Janela do papel com contorno de recorte de extrusão diferente de \
+                         (0,0,1) (ou sem pontos): recortada pelo retângulo.",
+                    );
+                    com_contorno = false;
+                    poligono.clear();
+                }
+            }
+            None if j.contorno.is_some() => self.avisar(
+                "Janela do papel com contorno de recorte que não é polilinha nem círculo da \
+                 folha: recortada pelo retângulo.",
+            ),
+            None => {}
+        }
+        let (hl, ha) = (j.largura / 2.0, j.altura / 2.0);
+        let c0 = Ponto2D::novo(j.centro.x - hl, j.centro.y - ha);
+        let c1 = Ponto2D::novo(j.centro.x + hl, j.centro.y - ha);
+        let c2 = Ponto2D::novo(j.centro.x + hl, j.centro.y + ha);
+        let c3 = Ponto2D::novo(j.centro.x - hl, j.centro.y + ha);
+        if camada_ligada && !com_contorno {
+            for (a, b) in [(c0, c1), (c1, c2), (c2, c3), (c3, c0)] {
+                let (a, b) = (m.aplicar(a), m.aplicar(b));
+                self.segmento(base, a, b);
+            }
+        }
+        if j.estado == 0 || !(j.altura_vista > 0.0) || !(j.largura > 0.0) || !(j.altura > 0.0) {
+            return;
+        }
+        if j.direcao.x.abs() > 1e-9 || j.direcao.y.abs() > 1e-9 || j.direcao.z <= 0.0 {
+            self.avisar(
+                "Janela do papel com vista que não é de cima: o modelo não foi desenhado nela.",
+            );
+            return;
+        }
+        if self.recorte.is_some() || ctx.nivel > 0 {
+            // Janela dentro de janela ou de bloco: não existe no AutoCAD.
+            return;
+        }
+        let v = matriz_da_janela(j);
+        let (a, b) = (m.aplicar(c0), m.aplicar(c2));
+        let mut min = Ponto2D::novo(a.x.min(b.x), a.y.min(b.y));
+        let mut max = Ponto2D::novo(a.x.max(b.x), a.y.max(b.y));
+        let mut arc_poligono = None;
+        if com_contorno {
+            let pol: Vec<Ponto2D> = poligono.iter().map(|p| m.aplicar(*p)).collect();
+            if pol.len() >= 3 {
+                let (mut p0, mut p2) = (pol[0], pol[0]);
+                for q in &pol[1..] {
+                    p0.x = p0.x.min(q.x);
+                    p0.y = p0.y.min(q.y);
+                    p2.x = p2.x.max(q.x);
+                    p2.y = p2.y.max(q.y);
+                }
+                // O retângulo vira a caixa do polígono dentro do retângulo da janela.
+                min = Ponto2D::novo(min.x.max(p0.x), min.y.max(p0.y));
+                max = Ponto2D::novo(max.x.min(p2.x), max.y.min(p2.y));
+                arc_poligono = Some(Arc::new(pol));
+            }
+        }
+        let antes = self.recorte.take();
+        let antes_congeladas = self.congeladas_da_janela.take();
+        self.recorte = Some(RecorteAtual {
+            min,
+            max,
+            poligono: arc_poligono,
+        });
+        self.congeladas_da_janela = Some(j.camadas_congeladas.clone());
+        let filho = Ctx {
+            m: m.compor(&v),
+            camada_pai: None,
+            cor_pai: CorExibicao::de_aci(7),
+            espessura_pai: ESPESSURA_DE_LINHA_PADRAO,
+            tipo_pai: None,
+            nivel: ctx.nivel + 1,
+        };
+        let doc = self.doc;
+        self.lista(&doc.modelo, &filho);
+        self.recorte = antes;
+        self.congeladas_da_janela = antes_congeladas;
+    }
+}

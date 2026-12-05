@@ -18,6 +18,7 @@ pub mod auditoria;
 pub mod cotas;
 pub mod documento;
 pub mod dxf;
+pub mod exibicao;
 pub mod fonte;
 pub mod setas;
 

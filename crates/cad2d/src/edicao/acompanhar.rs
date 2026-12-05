@@ -34,7 +34,8 @@ use super::ligacao::{
 use super::redesenho::{Salvaguarda, redesenhar_cotas_marcadas};
 use super::{Recusa, ResultadoEdicao};
 use crate::documento::{CotaExt, Ganchos};
-use crate::indice::IndiceEntidades;
+use crate::exibicao::{OpcoesExibicao, ajustar_janelas_do_contorno, mm_por_unidade};
+use crate::indice::{IndiceEntidades, ListaRef};
 
 /// Os pontos novos da cota ligada: 10 e 11, a partir das origens novas `n13` e `n14` e da cota como
 /// está (ver o módulo).
@@ -148,6 +149,33 @@ fn cota_presa_sem_refazer(
     let no_circulo =
         |q: Vetor3D| ((q.x - g.centro.x).hypot(q.y - g.centro.y) - g.raio).abs() <= tol;
     no_circulo(c.ponto15) || (c.tipo == TipoCota::Diametro && no_circulo(c.ponto_definicao))
+}
+
+/// A entidade `contorno` (já mudada) é contorno de recorte de janelas da folha `lista`: o retângulo e
+/// a vista de cada janela seguem a caixa nova do contorno ([`ajustar_janelas_do_contorno`]). Devolve
+/// as janelas que mudaram. O desfazer é o do passo (o `modelo` guarda o documento de antes).
+fn ajustar_janelas(
+    documento: &mut Documento2D,
+    lista: ListaRef,
+    contorno: Id<Entidade2D>,
+) -> Vec<Id<Entidade2D>> {
+    if !matches!(lista, ListaRef::Folha(_)) {
+        return Vec::new();
+    }
+    let mm = mm_por_unidade(documento.unidade);
+    let tolerancia = OpcoesExibicao::default().tolerancia_mm;
+    let tolerancia = if mm > 0.0 {
+        tolerancia / mm
+    } else {
+        tolerancia
+    };
+    let Some(entidades) = lista.em_mut(documento) else {
+        return Vec::new();
+    };
+    ajustar_janelas_do_contorno(entidades, contorno, tolerancia)
+        .into_iter()
+        .map(|g| g.janela)
+        .collect()
 }
 
 /// Move a alça `alca` da entidade comum `alca.entidade` para `para` e leva junto as cotas ligadas
@@ -272,9 +300,14 @@ pub(crate) fn mover_entidade_e_cotas(
             .count();
     }
 
+    // Contorno de recorte de janela da folha: o retângulo e a vista das janelas seguem o contorno
+    // novo. Não falha, então vem depois do redesenho (que ainda pode recusar a edição).
+    let janelas = ajustar_janelas(documento, posicao.lista, entidade);
+
     let mut r = ResultadoEdicao::feito();
     r.ids_afetados.push(entidade);
     r.ids_afetados.extend(ids.iter().copied());
+    r.ids_afetados.extend(janelas);
     r.cotas_a_redesenhar = ids.clone();
     r.cotas_refeitas = ids.len();
     match ids.len() {

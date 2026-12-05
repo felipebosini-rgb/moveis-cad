@@ -504,12 +504,14 @@ fn janelas_da_folha_nao_se_apagam() {
 
 /// Teste.selecao.pas: `ApagarContornoDaJanelaComOutras`. Apagar o contorno de uma janela recortada
 /// junto com outra entidade e com a própria janela: a janela fica (e volta ao retângulo), as outras
-/// saem, e o aviso diz da janela.
+/// saem, e o aviso diz da janela. O desfazer devolve o contorno e a ligação da janela a ele, e o DXF
+/// de antes e o de depois do desfazer são iguais byte a byte.
 // Pascal: TTesteSelecao.ApagarContornoDaJanelaComOutras
 #[test]
 fn apagar_contorno_da_janela_com_outras() {
-    let mut d = doc("autocad-2020-cad17-r2018.dxf");
-    let (janela, contorno) = d
+    let original = doc("autocad-2020-cad17-r2018.dxf");
+    let antes = comum::gravar(&original);
+    let (janela, contorno) = original
         .folhas
         .iter()
         .flat_map(|f| f.entidades.iter())
@@ -518,14 +520,17 @@ fn apagar_contorno_da_janela_com_outras() {
             _ => None,
         })
         .expect("há janela recortada");
-    let outra = d.modelo[0].id;
-    let r = apagar_entidades(&mut d, &selecao_de(&[contorno, outra, janela]));
+    let outra = original.modelo[0].id;
+    let mut c = Cena::nova(original.clone());
+    let sel = selecao_de(&[contorno, outra, janela]);
+    let r = c.editar("Apagar", |d| apagar_entidades(d, &sel));
     assert!(r.mudou, "{}", r.mensagem());
     assert!(
         r.mensagem().contains("janela"),
         "avisa da janela: {}",
         r.mensagem()
     );
+    let d = c.doc().clone();
     let j = d
         .folhas
         .iter()
@@ -547,6 +552,17 @@ fn apagar_contorno_da_janela_com_outras() {
         "a janela mudou (voltou ao retângulo)"
     );
     assert!(referencias_fecham(&d));
+    // Desfazer: o contorno e o recorte voltam, e o arquivo é o de antes.
+    assert!(c.desfazer());
+    assert!(
+        matches!(
+            &c.doc().listas().flatten().find(|e| e.id == janela).unwrap().forma,
+            Forma2D::Janela(j) if j.contorno == Some(contorno)
+        ),
+        "contorno de volta"
+    );
+    igual("apagar contorno e outras", c.doc(), &original);
+    assert_eq!(comum::gravar(c.doc()), antes, "igual byte a byte");
 }
 
 /// Apagar o contorno sozinho (sem a janela selecionada) também solta o recorte.

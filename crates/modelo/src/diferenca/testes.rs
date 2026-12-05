@@ -410,6 +410,35 @@ fn lista_conferir_recusa_diferenca_adulterada() {
     assert!(!d.conferir(&a[..5], true));
 }
 
+/// Revisão do PR 36, M1: tamanhos hostis (`depois` ou `antes` no máximo) não estouram a soma da
+/// conferência (pânico em depuração): a diferença é recusada.
+#[test]
+fn lista_conferir_recusa_tamanhos_hostis_sem_panico() {
+    let (a, _) = lista_de(20);
+    let mut b = a.clone();
+    b.remove(3);
+    let d = conferir_lista(&a, &b);
+    for maximo in [usize::MAX, usize::MAX - 1, usize::MAX / 2 + 1] {
+        // Direto: a lista tem o tamanho do `antes`; o `depois` é gigante.
+        let mut ruim = d.clone();
+        ruim.depois = maximo;
+        assert!(!ruim.conferir(&a, true), "depois = {maximo}");
+        // Inverso: a lista tem o tamanho do `depois`; o `antes` é gigante.
+        let mut ruim = d.clone();
+        ruim.antes = maximo;
+        assert!(!ruim.conferir(&b, false), "antes = {maximo}");
+        // As duas somas no limite.
+        let mut ruim = d.clone();
+        ruim.antes = a.len();
+        ruim.depois = maximo;
+        ruim.removidos.push(Removido {
+            de: 19,
+            valor: a[19].clone(),
+        });
+        assert!(!ruim.conferir(&a, true));
+    }
+}
+
 #[test]
 fn lista_muitas_mudancas_refaz_a_lista_numa_passada() {
     let (a, prox) = lista_de(500);

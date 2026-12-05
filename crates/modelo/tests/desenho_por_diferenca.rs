@@ -712,3 +712,30 @@ fn alterado_que_troca_o_nome_da_camada_e_recusado() {
     let r: Registro = serde_json::from_str(&json).unwrap();
     recusado_sem_mudar(&mut p, &r);
 }
+
+/// Revisão do PR 36, M1: tamanhos hostis no JSON do diário (`depois` no máximo) são recusados
+/// pela transação, sem pânico (nem em depuração) e sem mudar o projeto.
+#[test]
+fn diferenca_com_tamanhos_hostis_e_recusada_sem_panico() {
+    let (p, d) = projeto_com_desenho(20);
+    let u = d.uuid();
+    let ponto = r#"{"id":"00000000-0000-0000-0000-000000000001","comuns":{},"forma":"ponto","posicao":{"x":0.0,"y":0.0,"z":0.0}}"#;
+    let maximo = usize::MAX;
+    let casos = [
+        format!(r#"{{"antes":21,"depois":{maximo},"removidos":[{{"de":0,"valor":{ponto}}}]}}"#),
+        format!(r#"{{"antes":{maximo},"depois":0,"removidos":[{{"de":0,"valor":{ponto}}}]}}"#),
+        format!(r#"{{"antes":21,"depois":{maximo},"inseridos":[{{"em":0,"valor":{ponto}}}]}}"#),
+    ];
+    for (k, lista) in casos.iter().enumerate() {
+        let json = format!(
+            r#"{{"nome":"h","alteracoes":[{{"tabela":"diferenca_desenho","id":"{u}","documento":{{"modelo":{lista}}}}}]}}"#
+        );
+        let r: Registro = serde_json::from_str(&json).expect("o JSON é bem formado");
+        let mut q = p.clone();
+        assert!(q.aplicar(&r).is_err(), "caso {k}");
+        assert!(q == p, "caso {k}: a recusa mudou o projeto");
+        // E o inverso do hostil também não entra em pânico.
+        let mut q = p.clone();
+        assert!(q.aplicar(&r.inverso()).is_err(), "caso {k} (inverso)");
+    }
+}

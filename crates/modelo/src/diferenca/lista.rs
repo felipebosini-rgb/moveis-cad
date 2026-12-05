@@ -437,7 +437,11 @@ impl<T: Elemento> DiferencaLista<T> {
         }
         let v = self.vistas(direto);
         if lista.len() != v.origem
-            || v.origem + v.por.len() != v.destino + v.tirar.len()
+            // Aritmética verificada: tamanhos hostis (vindos de um diário) não podem estourar a
+            // soma (pânico em depuração, volta ao zero em release).
+            || v.origem.checked_add(v.por.len()).is_none_or(|a| {
+                v.destino.checked_add(v.tirar.len()) != Some(a)
+            })
             || !estritamente_crescente(v.tirar.iter().map(|x| x.0), v.origem)
             || !estritamente_crescente(v.por.iter().map(|x| x.0), v.destino)
             || !estritamente_crescente(v.mudar.iter().map(|x| x.0), v.origem)

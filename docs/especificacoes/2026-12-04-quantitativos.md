@@ -160,13 +160,16 @@ de obra. Quem quiser a soma de uma obra usa Existente + Construir.
 ### 5. Esquadrias (`esquadrias.csv`, aba "Esquadrias")
 
 Código por tipo + medidas: prefixo do perfil (`P`, `J`, `V` por padrão) + número, dado na ordem
-`(tipo, largura, altura, peitoril)` com medidas comparadas **já arredondadas às casas de comprimento do perfil**
-(duas larguras que se escrevem iguais, como 800,0 e 800,2 mm com 2 casas, são o mesmo código; as medidas e a área
-unitária escritas são as arredondadas, então largura × altura bate com a área unitária). O código, portanto,
-depende das casas de comprimento do perfil. Uma linha por `(código, fase)`:
+`(tipo, largura, altura, peitoril)` com medidas comparadas **arredondadas a `max(casas de comprimento do perfil, 2)`
+casas em metros** (no mínimo o centímetro, em décimos de mm se o perfil pedir 3 ou 4 casas). As casas do perfil são só
+de apresentação: com 0 ou 1 casa, portas de 0,72 e 0,82 m continuam sendo códigos diferentes, mesmo que se escrevam
+iguais. As medidas e a **área unitária vêm da medida real** do código (a menor largura, altura e peitoril entre as
+aberturas do código, para não depender da ordem dos ids), e só a escrita é arredondada com as casas do perfil. Quando
+dois códigos se escrevem iguais com as casas do perfil (só com 0 ou 1 casa), dá-se o aviso QT009. Uma linha por
+`(código, fase)`:
 código, tipo, largura (m), altura (m), peitoril (m), fase, quantidade, área unitária (m²), área total (m²), cômodos
 que recebem essas aberturas (nomes distintos ordenados, `", "`), ambientes das paredes (idem).
-A área unitária é escrita arredondada com as casas do perfil e a **área total é quantidade × a área unitária já
+A área unitária (da medida real) é escrita arredondada com as casas do perfil e a **área total é quantidade × a área unitária já
 escrita** (não a soma das áreas exatas arredondada), para a conferência na planilha bater: 3 × 0,33 = 0,99 mesmo
 que a área exata seja 0,3333.
 O código depende do conjunto de aberturas: acrescentar uma medida nova pode renumerar as seguintes (limitação
@@ -219,6 +222,7 @@ linha própria por código `V`.
 | QT006 | Parede de comprimento ou altura zero: ignorada nas áreas |
 | QT007 | Cômodo com mais de 1 mm de contorno sem parede (divisa aberta): "Cômodo X: N,NN m do contorno sem parede (divisa aberta): não entram em parede nem rodapé." (um aviso por cômodo, N,NN com vírgula) |
 | QT008 | Duas aberturas da mesma parede se sobrepõem no plano da parede (área de sobreposição acima de 1e-6 m²): o vão seria descontado duas vezes. Demolir contra construir (troca de esquadria) não conta |
+| QT009 | Dois códigos de esquadria diferentes se escrevem iguais com as casas de comprimento do perfil (só com 0 ou 1 casa): "Esquadrias X e Y aparecem com as mesmas medidas com N casas decimais: confira se são mesmo a mesma peça." (um aviso por par de códigos vizinhos que se escrevem iguais) |
 
 Cada aviso traz o código, o texto em português e os nomes dos objetos (ambiente/cômodo e "Parede N"/código da
 esquadria), nunca UUID solto. Ordenados por código e depois pelo texto.

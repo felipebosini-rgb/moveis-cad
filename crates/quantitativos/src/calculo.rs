@@ -241,18 +241,28 @@ struct InfoAbertura<'a> {
     codigo: String,
 }
 
-/// Medidas do código de esquadria: tipo e largura, altura e peitoril já arredondados às
-/// casas de comprimento do perfil, em unidades de 10^-casas m. Duas medidas que se escrevem
-/// iguais no quadro caem no mesmo código.
+/// Casas decimais (em metros) da identidade da esquadria: as do perfil, mas nunca menos que 2
+/// (centímetro). As casas do perfil são só de apresentação; com 0 ou 1 casa, medidas
+/// diferentes se escreveriam iguais e virariam um só produto.
+const CASAS_MINIMAS_DO_CODIGO: u8 = 2;
+
+/// Medidas do código de esquadria: tipo e largura, altura e peitoril arredondados a
+/// `max(casas de comprimento do perfil, 2)` casas, em unidades de 10^-casas m. Duas aberturas
+/// com as mesmas medidas assim arredondadas caem no mesmo código.
 type MedidasDeCodigo = (u8, i64, i64, i64);
 
 fn medidas_de_codigo(a: &Abertura, casas: u8) -> MedidasDeCodigo {
+    medidas_em_casas(a.tipo, (a.largura, a.altura, a.peitoril), casas)
+}
+
+/// As medidas `(largura, altura, peitoril)`, em mm, arredondadas a `casas` casas em metros.
+fn medidas_em_casas(tipo: TipoAbertura, mm: (f64, f64, f64), casas: u8) -> MedidasDeCodigo {
     let unidades = |mm: f64| arredondar_unidades(mm / MM_POR_M, casas);
     (
-        ordem_do_tipo(a.tipo),
-        unidades(a.largura),
-        unidades(a.altura),
-        unidades(a.peitoril),
+        ordem_do_tipo(tipo),
+        unidades(mm.0),
+        unidades(mm.1),
+        unidades(mm.2),
     )
 }
 
@@ -339,7 +349,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         |id: Id<Ambiente>| nome_ou_vazio(projeto.obter(id).map(|a| a.nome.as_str()));
 
     // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
-    let casas_codigo = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
+    let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
+    let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
     let mut codigos_por_medidas: BTreeMap<MedidasDeCodigo, String> = BTreeMap::new();
     {
         let medidas: BTreeSet<MedidasDeCodigo> = projeto
@@ -874,13 +885,32 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         grupo.ambientes.insert(nome_do_ambiente(i.parede.ambiente));
     }
     let casas_area = perfil.numeros.casas_area.min(CASAS_MAXIMAS_DE_SAIDA);
+    // Medida real de cada código: a menor (largura, altura, peitoril) entre as aberturas dele,
+    // para a área unitária não depender da ordem dos ids nem do arredondamento da escrita.
+    let mut reais: BTreeMap<MedidasDeCodigo, (f64, f64, f64)> = BTreeMap::new();
+    for i in &aberturas {
+        let a = i.abertura;
+        let atual = (a.largura, a.altura, a.peitoril);
+        reais
+            .entry(medidas_de_codigo(a, casas_codigo))
+            .and_modify(|m| {
+                let menor =
+                    m.0.total_cmp(&atual.0)
+                        .then(m.1.total_cmp(&atual.1))
+                        .then(m.2.total_cmp(&atual.2));
+                if menor.is_gt() {
+                    *m = atual;
+                }
+            })
+            .or_insert(atual);
+    }
     let linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
         .map(|((medidas, _), (fase, grupo))| {
-            // Medidas como escritas (já arredondadas); a área unitária é a das medidas escritas.
-            let escala_casas = 10f64.powi(i32::from(casas_codigo));
-            let largura_m = medidas.1 as f64 / escala_casas;
-            let altura_m = medidas.2 as f64 / escala_casas;
+            // Medidas reais do código; a escrita arredonda com as casas do perfil. A área
+            // unitária é a das medidas reais (não a das arredondadas para escrever).
+            let (largura, altura, peitoril) = reais.get(&medidas).copied().unwrap_or_default();
+            let (largura_m, altura_m) = (largura / MM_POR_M, altura / MM_POR_M);
             let unitaria = largura_m * altura_m;
             // Total = quantidade x unitária já arredondada (em inteiros), para a conta escrita
             // (quantidade x área unitária) bater com a área total escrita.
@@ -895,7 +925,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 tipo: tipo_da_ordem(medidas.0),
                 largura_m,
                 altura_m,
-                peitoril_m: medidas.3 as f64 / escala_casas,
+                peitoril_m: peitoril / MM_POR_M,
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,
@@ -905,6 +935,35 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             }
         })
         .collect();
+    // QT009: códigos diferentes que se escrevem iguais com as casas do perfil (só com 0 ou 1
+    // casa; com 2 ou mais a escrita distingue o que o código distingue).
+    if casas_comprimento < CASAS_MINIMAS_DO_CODIGO {
+        let mut escritos: BTreeMap<MedidasDeCodigo, Vec<&String>> = BTreeMap::new();
+        for (medidas, codigo) in &codigos_por_medidas {
+            let real = reais.get(medidas).copied().unwrap_or_default();
+            let escrito = medidas_em_casas(tipo_da_ordem(medidas.0), real, casas_comprimento);
+            escritos.entry(escrito).or_default().push(codigo);
+        }
+        for codigos in escritos.values().filter(|v| v.len() > 1) {
+            for par in codigos.windows(2) {
+                avisos.push(AvisoQuantitativo {
+                    codigo: "QT009",
+                    texto: format!(
+                        "Esquadrias {} e {} aparecem com as mesmas medidas com {} {}: \
+                         confira se são mesmo a mesma peça.",
+                        par[0],
+                        par[1],
+                        casas_comprimento,
+                        if casas_comprimento == 1 {
+                            "casa decimal"
+                        } else {
+                            "casas decimais"
+                        }
+                    ),
+                });
+            }
+        }
+    }
 
     // ---- Quadro 6: reforma -----------------------------------------------------------------
     let mut linhas_reforma: Vec<LinhaReforma> = Vec::new();

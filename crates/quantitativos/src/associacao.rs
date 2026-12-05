@@ -71,6 +71,7 @@ struct ParedeNoPlano {
     comprimento: f64,
     u: (f64, f64),
     n: (f64, f64),
+    espessura: f64,
     faixa_min: f64,
     faixa_max: f64,
 }
@@ -123,6 +124,7 @@ impl ParedeNoPlano {
             comprimento,
             u,
             n: (-u.1, u.0),
+            espessura: eixo.espessura,
             faixa_min: face_min - tolerancia_mm,
             faixa_max: face_max + tolerancia_mm,
         })
@@ -267,6 +269,10 @@ pub struct CoberturaDoContorno {
     pub coberto: f64,
     /// Soma dos comprimentos das arestas (as de comprimento zero não contam).
     pub total: f64,
+    /// Área de parede sobre o contorno, em mm²: soma de (trecho coberto x min(altura da
+    /// parede que cobre, altura máxima)); onde duas paredes cobrem o mesmo trecho vale a
+    /// maior altura, sem contar duas vezes.
+    pub parede_mm2: f64,
 }
 
 impl CoberturaDoContorno {
@@ -276,18 +282,35 @@ impl CoberturaDoContorno {
     }
 }
 
-/// Trechos do contorno cobertos por parede.
-///
-/// Para cada aresta, o trecho coberto é a união das projeções, sobre a aresta, das paredes de
-/// `paredes` que a recebem pela mesma regra de [`largura_recebida`] (paralela, aresta na faixa
-/// das faces com a tolerância), cada uma limitada ao seu comprimento `[0, L]`. Quem chama
-/// escolhe quais paredes entram (as do estado final e do mesmo nível).
+/// Trechos do contorno cobertos por parede (só o comprimento: `parede_mm2` vale `coberto`).
+/// Ver [`cobertura_do_contorno_com_altura`].
 pub fn cobertura_do_contorno(
     contorno: &[PontoPlanta],
     paredes: &[EixoDeParede],
     tolerancia_mm: f64,
 ) -> CoberturaDoContorno {
-    cobertura_do_contorno_com(contorno, paredes, tolerancia_mm, true)
+    let paredes: Vec<(EixoDeParede, f64)> = paredes.iter().map(|e| (*e, 1.0)).collect();
+    cobertura_do_contorno_com(contorno, &paredes, 1.0, tolerancia_mm, true)
+}
+
+/// Trechos do contorno cobertos por parede, com a altura de cada parede.
+///
+/// Para cada aresta, o trecho coberto é a união das projeções, sobre a aresta, das paredes de
+/// `paredes` (eixo e altura, em mm) que a recebem pela mesma regra de [`largura_recebida`]
+/// (paralela, aresta na faixa das faces com a tolerância), cada uma limitada ao seu
+/// comprimento `[0, L]`, **estendido nas duas pontas** pela metade da maior espessura entre
+/// ela e as paredes que tocam essa ponta (parede desenhada aparada na face da outra, com o
+/// contorno no eixo). Ponta que não toca outra parede não se estende. A área é, por trecho,
+/// `min(altura da parede, altura_maxima_mm)`, com a maior altura onde as paredes se
+/// sobrepõem. Quem chama escolhe quais paredes entram (as do estado final, do mesmo nível, de
+/// comprimento e altura positivos).
+pub fn cobertura_do_contorno_com_altura(
+    contorno: &[PontoPlanta],
+    paredes: &[(EixoDeParede, f64)],
+    altura_maxima_mm: f64,
+    tolerancia_mm: f64,
+) -> CoberturaDoContorno {
+    cobertura_do_contorno_com(contorno, paredes, altura_maxima_mm, tolerancia_mm, true)
 }
 
 /// [`cobertura_do_contorno`] sem o pré-filtro por caixa: a referência dos testes.
@@ -297,24 +320,60 @@ pub(crate) fn cobertura_do_contorno_sem_filtro(
     paredes: &[EixoDeParede],
     tolerancia_mm: f64,
 ) -> CoberturaDoContorno {
-    cobertura_do_contorno_com(contorno, paredes, tolerancia_mm, false)
+    let paredes: Vec<(EixoDeParede, f64)> = paredes.iter().map(|e| (*e, 1.0)).collect();
+    cobertura_do_contorno_com(contorno, &paredes, 1.0, tolerancia_mm, false)
+}
+
+/// O quanto cada ponta da parede `i` se estende: a metade da maior espessura entre ela e as
+/// paredes (de `todas`) que tocam a ponta, ou 0 se nenhuma toca. "Toca" é o ponto da ponta
+/// estar na faixa das faces da outra (com a tolerância) e dentro do comprimento dela
+/// (também com a tolerância).
+#[allow(dead_code)]
+fn extensao_das_pontas(i: usize, todas: &[(ParedeNoPlano, f64)], tolerancia_mm: f64) -> (f64, f64) {
+    let w = &todas[i].0;
+    let estender = |t: f64| {
+        let (x, y) = (w.inicio.x + w.u.0 * t, w.inicio.y + w.u.1 * t);
+        let mut maior: Option<f64> = None;
+        for (j, (o, _)) in todas.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let (dx, dy) = (x - o.inicio.x, y - o.inicio.y);
+            let s = dx * o.u.0 + dy * o.u.1;
+            let d = dx * o.n.0 + dy * o.n.1;
+            if d >= o.faixa_min
+                && d <= o.faixa_max
+                && s >= -tolerancia_mm
+                && s <= o.comprimento + tolerancia_mm
+            {
+                maior = Some(maior.map_or(o.espessura, |m: f64| m.max(o.espessura)));
+            }
+        }
+        maior.map_or(0.0, |m| m.max(w.espessura) / 2.0)
+    };
+    (estender(0.0), estender(w.comprimento))
 }
 
 fn cobertura_do_contorno_com(
     contorno: &[PontoPlanta],
-    paredes: &[EixoDeParede],
+    paredes: &[(EixoDeParede, f64)],
+    altura_maxima_mm: f64,
     tolerancia_mm: f64,
     filtrar: bool,
 ) -> CoberturaDoContorno {
-    let paredes: Vec<(ParedeNoPlano, Caixa)> = paredes
+    let paredes: Vec<(ParedeNoPlano, f64)> = paredes
         .iter()
-        .filter_map(|e| ParedeNoPlano::nova(e, tolerancia_mm))
-        .map(|w| {
-            let caixa = w.caixa(0.0, w.comprimento);
-            (w, caixa)
+        .filter_map(|(e, h)| {
+            ParedeNoPlano::nova(e, tolerancia_mm).map(|w| (w, h.min(altura_maxima_mm)))
         })
         .collect();
-    let (mut coberto, mut total) = (0.0, 0.0);
+    let caixas: Vec<Caixa> = paredes
+        .iter()
+        .map(|(w, _)| w.caixa(0.0, w.comprimento))
+        .collect();
+    // Extensão das pontas, calculada só para a parede que alguma aresta recebe.
+    let mut extensoes: Vec<Option<(f64, f64)>> = vec![None; paredes.len()];
+    let (mut coberto, mut total, mut area) = (0.0, 0.0, 0.0);
     for (i, p) in contorno.iter().enumerate() {
         let q = &contorno[(i + 1) % contorno.len()];
         let le = (q.x - p.x).hypot(q.y - p.y);
@@ -323,35 +382,53 @@ fn cobertura_do_contorno_com(
         }
         total += le;
         // Intervalos `[d0, d1]` na aresta (distância desde `p`) cobertos por cada parede.
-        let mut intervalos: Vec<(f64, f64)> = paredes
+        let mut intervalos: Vec<(f64, f64, f64)> = Vec::new();
+        for (k, (w, altura)) in paredes.iter().enumerate() {
+            if filtrar && !ParedeNoPlano::aresta_perto(&caixas[k], p, q) {
+                continue;
+            }
+            let Some(a) = w.receber_aresta(p, q) else {
+                continue;
+            };
+            let (antes, depois) = *extensoes[k].get_or_insert((0.0, 0.0));
+            // A parede ocupa `t` em `[-antes, L + depois]`; `d = t - tp` se a aresta segue o
+            // eixo e `d = tp - t` se vai contra.
+            let (d0, d1) = if a.tq >= a.tp {
+                (-antes - a.tp, w.comprimento + depois - a.tp)
+            } else {
+                (a.tp - w.comprimento - depois, a.tp + antes)
+            };
+            let (d0, d1) = (d0.max(0.0), d1.min(a.comprimento));
+            if d1 > d0 {
+                intervalos.push((d0, d1, *altura));
+            }
+        }
+        // Varredura pelos pontos de quebra: em cada trecho elementar vale a maior altura.
+        let mut quebras: Vec<f64> = intervalos
             .iter()
-            .filter_map(|(w, caixa)| {
-                if filtrar && !ParedeNoPlano::aresta_perto(caixa, p, q) {
-                    return None;
-                }
-                let a = w.receber_aresta(p, q)?;
-                // A parede ocupa `t` em `[0, L]`; `d = t - tp` se a aresta segue o eixo e
-                // `d = tp - t` se vai contra.
-                let (d0, d1) = if a.tq >= a.tp {
-                    (-a.tp, w.comprimento - a.tp)
-                } else {
-                    (a.tp - w.comprimento, a.tp)
-                };
-                let (d0, d1) = (d0.max(0.0), d1.min(a.comprimento));
-                (d1 > d0).then_some((d0, d1))
-            })
+            .flat_map(|&(d0, d1, _)| [d0, d1])
             .collect();
-        intervalos.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut ate = 0.0_f64;
-        for (d0, d1) in intervalos {
-            let inicio = d0.max(ate);
-            if d1 > inicio {
-                coberto += d1 - inicio;
-                ate = d1;
+        quebras.sort_by(f64::total_cmp);
+        quebras.dedup();
+        for par in quebras.windows(2) {
+            let (a, b) = (par[0], par[1]);
+            let meio = (a + b) / 2.0;
+            let maior = intervalos
+                .iter()
+                .filter(|&&(d0, d1, _)| d0 <= meio && meio <= d1)
+                .map(|&(_, _, h)| h)
+                .max_by(f64::total_cmp);
+            if let Some(h) = maior {
+                coberto += b - a;
+                area += (b - a) * h;
             }
         }
     }
-    CoberturaDoContorno { coberto, total }
+    CoberturaDoContorno {
+        coberto,
+        total,
+        parede_mm2: area,
+    }
 }
 
 #[cfg(test)]

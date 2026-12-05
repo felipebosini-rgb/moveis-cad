@@ -18,7 +18,7 @@ use modelo::{
 };
 
 use crate::associacao::{
-    EixoDeParede, cobertura_do_contorno, largura_recebida, trecho_da_abertura,
+    EixoDeParede, cobertura_do_contorno_com_altura, largura_recebida, trecho_da_abertura,
 };
 use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, TipoRevestimento};
 
@@ -512,15 +512,21 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         forros_do_comodo.entry(f.comodo).or_default().push(id);
     }
 
-    // Paredes do estado final (fase diferente de `demolir`) com o nível do ambiente da parede:
-    // são as que cobrem o contorno dos cômodos (a mesma regra de nível da associação).
-    let paredes_finais: Vec<(Option<Id<Nivel>>, EixoDeParede)> = paredes
+    // Paredes do estado final (fase diferente de `demolir`) com o nível do ambiente da parede e
+    // a altura: são as que cobrem o contorno dos cômodos (a mesma regra de nível da
+    // associação). Parede de comprimento ou altura zero (QT006) não cobre nada.
+    let paredes_finais: Vec<(Option<Id<Nivel>>, EixoDeParede, f64)> = paredes
         .iter()
-        .filter(|(_, w)| w.fase != Fase::Demolir)
+        .filter(|(_, w)| {
+            w.fase != Fase::Demolir
+                && w.altura > 0.0
+                && EixoDeParede::de(w).comprimento() > TOLERANCIA_POLIGONO
+        })
         .map(|(_, w)| {
             (
                 projeto.obter(w.ambiente).and_then(|a| a.nivel),
                 EixoDeParede::de(w),
+                w.altura,
             )
         })
         .collect();
@@ -593,12 +599,17 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         let mut rodape_descontado = Vec::new();
         let mut vaos = Vec::new();
         // Só o contorno com parede entra em parede e rodapé; a divisa aberta não.
-        let eixos: Vec<EixoDeParede> = paredes_finais
+        let eixos: Vec<(EixoDeParede, f64)> = paredes_finais
             .iter()
-            .filter(|(nivel, _)| nivel.is_none_or(|n| c.nivel == n))
-            .map(|(_, eixo)| *eixo)
+            .filter(|(nivel, _, _)| nivel.is_none_or(|n| c.nivel == n))
+            .map(|(_, eixo, altura)| (*eixo, *altura))
             .collect();
-        let cobertura = cobertura_do_contorno(&c.contorno, &eixos, regras.tolerancia_associacao_mm);
+        let cobertura = cobertura_do_contorno_com_altura(
+            &c.contorno,
+            &eixos,
+            altura,
+            regras.tolerancia_associacao_mm,
+        );
         let comprimento_de_parede = cobertura.coberto;
         for (k, w) in &por_comodo[ci] {
             let a = aberturas[*k].abertura;
@@ -613,7 +624,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             vaos.push(regras.desconto_vaos_acabamento.descontar(area));
         }
         let (rodape_descontado, vaos) = (soma_estavel(rodape_descontado), soma_estavel(vaos));
-        let bruta = comprimento_de_parede * altura / MM2_POR_M2;
+        let bruta = cobertura.parede_mm2 / MM2_POR_M2;
 
         linhas_acabamentos.push(LinhaAcabamento {
             nivel_posicao: posicao(c.nivel),

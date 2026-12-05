@@ -46,6 +46,8 @@ pub mod xlsx;
 
 #[cfg(test)]
 mod testes_comuns;
+#[cfg(test)]
+mod testes_segunda_revisao;
 
 pub use associacao::{EixoDeParede, SENO_MAXIMO_PARALELISMO, largura_recebida, trecho_da_abertura};
 pub use calculo::{

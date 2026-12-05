@@ -75,8 +75,12 @@ recebem, cada uma limitada ao seu comprimento `[0, L]`. Uma parede recebe a ares
 abertura (mesma função no código): aresta paralela ao eixo, na faixa das faces ± tolerância (distância medida no
 ponto médio da aresta), e do mesmo nível (regra do ambiente da parede). Só entram paredes do estado final (fase
 diferente de `demolir`); por isso a abertura de uma parede `demolir` também fica fora do rodapé e dos vãos do estado
-final. O comprimento de parede do cômodo é a soma dos trechos cobertos; o que sobra do perímetro é "contorno sem
-parede" (QT007).
+final, de comprimento e altura positivos (parede de comprimento ou altura zero, QT006, não cobre nada). O
+comprimento de parede do cômodo é a soma dos trechos cobertos; o que sobra do perímetro é "contorno sem parede"
+(QT007). A **área** de parede é a soma, por trecho coberto, de `min(altura da parede que cobre, altura de acabamento
+do cômodo)`; onde duas paredes cobrem o mesmo trecho vale a maior altura (sem contar duas vezes). Uma mureta de
+1,10 m numa sala de 2,70 m dá parede de 1,10 m de altura no trecho dela, e o rodapé continua contando o comprimento
+do trecho da mureta.
 
 ## Altura de parede para acabamento
 
@@ -125,7 +129,7 @@ Uma linha por cômodo, estado final (pisos e forros fora da fase `demolir`, aber
   com parede entra em parede e rodapé, a divisa aberta (sala e cozinha integradas, varanda com guarda-corpo) não;
 - rodapé (m): comprimento de parede do cômodo menos a largura recebida das aberturas com
   `peitoril <= regras.peitoril_maximo_rodape_mm` (1 mm por padrão: portas e vãos até o chão), nunca negativo;
-- altura de parede (m) conforme a regra acima; parede bruta (m²) = comprimento de parede do cômodo × altura; vãos
+- altura de parede (m) conforme a regra acima; parede bruta (m²) = soma dos trechos cobertos × `min(altura da parede, altura)` (ver acima); vãos
   descontados (m²) pela `desconto_vaos_acabamento`, com a área de cada vão = largura recebida × parte vertical do vão
   dentro de `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
 - forro: acabamentos distintos, área de forro (soma), menor altura (m).

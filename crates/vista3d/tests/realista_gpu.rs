@@ -237,6 +237,13 @@ fn sem_peter_panning_a_sombra_encosta_na_chapa() {
     // escuro até com um viés exagerado; por isso o teste mede a 8 mm do pé (a chapa tem 18 mm) numa
     // vista longe (câmera a 6 m, na última cascata, com texel de alguns mm): ali um viés 4 vezes
     // maior empurra o ponto para o outro lado da chapa e a luz vaza.
+    //
+    // Com o mapa de 1024 um viés 2 vezes maior vaza só 2 % da luz, a 3 mm do pé: menos que um
+    // degrau de 8 bits, então não dá para testar sem fragilidade. Por isso há uma segunda medida,
+    // com o mapa de 512 (texel 2 vezes maior, e o viés em milímetros cresce junto): o viés atual
+    // ainda vaza até uns 9 mm do pé, e de 12 mm em diante o chão está inteiro na sombra (0 % da
+    // luz, contra o limite de 25 %). Com o viés 1,5 vez maior vazam uns 35 % a 12 mm, e com 2 vezes
+    // 40 a 50 %; um viés 1,25 vez maior ainda passa.
     let (_guarda, device, queue) = precisa_de_gpu!();
     let camera = CameraVista {
         olho: [0.0, -6000.0, 2500.0],
@@ -251,21 +258,26 @@ fn sem_peter_panning_a_sombra_encosta_na_chapa() {
     let mut r = Renderizador::novo(&device, &queue);
     r.definir_cena(cena_da_chapa(), camera.alvo);
     let (l, a) = (1920, 1080);
-    let mut opcoes = opcoes_manual(90.0, 35.0);
-    opcoes.exposicao_ev = 15.5;
-    opcoes.oclusao_ambiente = false;
-    let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
-    let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
-    let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
-    let (sombra, luz) = (media(&img, xs, ys, 2), media(&img, xl, yl, 2));
-    assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
-    for distancia_do_pe in [8.0, 10.0, 14.0] {
-        let (x, y) = pixel_de(&camera, [-9.0 - distancia_do_pe, 0.0, 0.0], l, a);
-        let junto_ao_pe = media(&img, x, y, 0);
-        assert!(
-            junto_ao_pe < sombra + 0.25 * (luz - sombra),
-            "sombra descolada da chapa a {distancia_do_pe} mm do pé: {junto_ao_pe} (sombra {sombra}, luz {luz})"
-        );
+    // (tamanho do mapa de sombra, distâncias do pé da chapa, em mm). A 512 o vazamento legítimo do
+    // viés atual vai até uns 9 mm, por isso só se mede dali em diante.
+    for (tamanho, distancias) in [(1024, [8.0, 10.0, 14.0]), (512, [12.0, 14.0, 16.0])] {
+        let mut opcoes = opcoes_manual(90.0, 35.0);
+        opcoes.exposicao_ev = 15.5;
+        opcoes.oclusao_ambiente = false;
+        opcoes.qualidade.tamanho_sombra = tamanho;
+        let img = desenhar_realista(&mut r, &camera, &opcoes, l, a);
+        let (xs, ys) = pixel_de(&camera, [-350.0, 0.0, 0.0], l, a);
+        let (xl, yl) = pixel_de(&camera, [350.0, 0.0, 0.0], l, a);
+        let (sombra, luz) = (media(&img, xs, ys, 2), media(&img, xl, yl, 2));
+        assert!(luz > 1.35 * sombra, "luz {luz} sombra {sombra}");
+        for distancia_do_pe in distancias {
+            let (x, y) = pixel_de(&camera, [-9.0 - distancia_do_pe, 0.0, 0.0], l, a);
+            let junto_ao_pe = media(&img, x, y, 0);
+            assert!(
+                junto_ao_pe < sombra + 0.25 * (luz - sombra),
+                "sombra descolada da chapa a {distancia_do_pe} mm do pé (mapa de {tamanho}): {junto_ao_pe} (sombra {sombra}, luz {luz})"
+            );
+        }
     }
 }
 

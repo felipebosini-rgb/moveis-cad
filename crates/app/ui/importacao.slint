@@ -1,0 +1,658 @@
+// Tela de importação de modelo 3D: prévia à esquerda, árvore de nós e detalhe à direita, aviso,
+// unidade e o rodapé "Entrar como". Toda a lógica mora no pacote `editor` (e em
+// `importacao_ui.rs`); aqui só se desenha o que o Rust manda e se devolvem os cliques.
+
+import { Paleta, Botao, Selo, Dialogo, Secao, RotuloGrupo } from "estilo.slint";
+
+export struct LinhaImpUi {
+    nome: string,
+    nivel: int,
+    tem-sugestao: bool,
+    marcada: bool,
+    travada: bool,
+    selecionada: bool,
+    detalhe: string,
+    so-grupo: bool,
+}
+
+export global ImportacaoUi {
+    in property <bool> aberta: false;
+    in property <string> titulo;
+    in property <string> formato;
+    in property <string> resumo;
+    in property <image> previa-textura;
+    // Tamanho da prévia em pixels físicos (a textura é desenhada nesse tamanho).
+    in-out property <int> previa-largura: 0;
+    in-out property <int> previa-altura: 0;
+    in property <[LinhaImpUi]> linhas;
+    // Sobe a cada clique no 3D que seleciona uma linha: a árvore rola até ela.
+    in property <int> pedidos-de-rolagem: 0;
+    in property <int> linha-selecionada: -1;
+    in property <[string]> avisos;
+    in property <bool> pode-trocar-unidade: false;
+    in property <[string]> unidades;
+    in property <int> unidade: -1;
+    in property <string> unidade-texto;
+    in property <string> tamanho-total;
+    in property <bool> tem-detalhe: false;
+    in property <string> det-nome;
+    in property <string> det-espessura;
+    in property <string> det-largura;
+    in property <string> det-comprimento;
+    in property <string> det-material;
+    in property <color> det-cor: #cccccc;
+    in property <bool> det-tem-cor: false;
+    in property <string> det-veio;
+    in property <bool> det-pode-girar: false;
+    // Há veio a girar em alguma peça marcada do mesmo material do modelo.
+    in property <bool> det-pode-girar-material: false;
+    in property <bool> det-travada: false;
+    in property <string> det-motivo;
+    // Aviso da peça (maior que a chapa inteira provisória); vazio = nenhum.
+    in property <string> det-aviso;
+    // 0 = decoração, 1 = chapas livres.
+    in property <int> entrar-como: 0;
+    in property <int> marcadas: 0;
+    // Recusa da confirmação (a tela continua aberta).
+    in property <string> erro;
+
+    callback selecionar(int);
+    callback marcar(int, bool);
+    callback girar-veio();
+    callback girar-veio-do-material();
+    callback escolher-unidade(int);
+    callback escolher-como(int);
+    callback cancelar();
+    callback confirmar();
+    // Ponteiro na prévia: botão (0 esquerdo), tipo (0 apertou, 1 soltou, 2 moveu), x e y em px físicos.
+    callback ponteiro(int, int, float, float);
+    callback roda(float);
+    callback reenquadrar();
+}
+
+// Caixa de marcar de uma linha da árvore.
+component Caixinha inherits Rectangle {
+    in property <bool> marcada;
+    in property <bool> travada;
+    // Em "Decoração" nada vira chapa: a caixa fica esmaecida e não responde.
+    in property <bool> esmaecida;
+    callback alternar();
+    width: 18px;
+    height: 18px;
+    opacity: root.esmaecida ? 0.4 : 1.0;
+    border-radius: 3px;
+    border-width: 1.5px;
+    border-color: root.travada ? Paleta.borda : (root.marcada ? Paleta.petroleo : Paleta.borda-forte);
+    background: root.travada ? Paleta.creme : (root.marcada ? Paleta.petroleo : Paleta.papel);
+    accessible-role: checkbox;
+    accessible-checked: root.marcada;
+    Text {
+        visible: root.marcada && !root.travada;
+        text: "✓";
+        color: Paleta.papel;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        visible: root.travada;
+        text: "×";
+        color: Paleta.rotulo;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        // A área de clique é maior que o desenho (44 px de altura da linha).
+        x: -6px;
+        y: -8px;
+        width: parent.width + 12px;
+        height: parent.height + 16px;
+        enabled: !root.travada && !root.esmaecida;
+        mouse-cursor: (root.travada || root.esmaecida) ? MouseCursor.not-allowed : MouseCursor.pointer;
+        clicked => { root.alternar(); }
+    }
+}
+
+component ItemDaArvore inherits Rectangle {
+    in property <LinhaImpUi> linha;
+    in property <int> indice;
+    height: 34px;
+    border-radius: 4px;
+    background: root.linha.selecionada ? Paleta.hover : (area.has-hover ? Paleta.campo : transparent);
+    border-width: root.linha.selecionada ? 1px : 0px;
+    border-color: Paleta.petroleo-borda;
+    accessible-role: list-item;
+    accessible-label: root.linha.nome;
+    accessible-item-selected: root.linha.selecionada;
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { ImportacaoUi.selecionar(root.indice); }
+    }
+    HorizontalLayout {
+        padding-left: 8px + root.linha.nivel * 16px;
+        padding-right: 8px;
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 18px;
+            if root.linha.tem-sugestao: Caixinha {
+                y: (parent.height - self.height) / 2;
+                marcada: root.linha.marcada;
+                travada: root.linha.travada;
+                esmaecida: ImportacaoUi.entrar-como == 0;
+                alternar => { ImportacaoUi.marcar(root.indice, !root.linha.marcada); }
+            }
+        }
+        Text {
+            text: root.linha.nome;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            font-weight: root.linha.so-grupo ? 400 : 500;
+            color: root.linha.so-grupo ? Paleta.rotulo : Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.linha.detalhe;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: Paleta.rotulo;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+// Um campo de medida do detalhe (rótulo pequeno e valor em mono).
+component MedidaDoDetalhe inherits Rectangle {
+    in property <string> rotulo;
+    in property <string> valor;
+    horizontal-stretch: 1;
+    height: 56px;
+    VerticalLayout {
+        spacing: 3px;
+        Text {
+            text: root.rotulo;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+        }
+        Rectangle {
+            height: 34px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Paleta.borda;
+            background: Paleta.campo;
+            Text {
+                x: 8px;
+                width: parent.width - 16px;
+                text: root.valor;
+                font-family: Paleta.mono;
+                font-size: 14px;
+                font-weight: 500;
+                color: Paleta.texto;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// A árvore de peças, que rola até a linha selecionada quando o clique veio do 3D.
+component ArvoreRolavel inherits Flickable {
+    property <int> pedido: ImportacaoUi.pedidos-de-rolagem;
+    vertical-stretch: 1;
+    content-height: conteudo.preferred-height;
+    changed pedido => {
+        // Cada linha tem 34 px mais 2 px de espaço.
+        if (ImportacaoUi.linha-selecionada >= 0) {
+            if (ImportacaoUi.linha-selecionada * 36px < -root.content-y) {
+                root.content-y = -ImportacaoUi.linha-selecionada * 36px;
+            } else if ((ImportacaoUi.linha-selecionada + 1) * 36px > -root.content-y + root.height) {
+                root.content-y = -((ImportacaoUi.linha-selecionada + 1) * 36px - root.height);
+            }
+        }
+    }
+    conteudo := VerticalLayout {
+        spacing: 2px;
+        alignment: start;
+        for linha[i] in ImportacaoUi.linhas: ItemDaArvore {
+            linha: linha;
+            indice: i;
+        }
+    }
+}
+
+export component TelaImportacao inherits Dialogo {
+    largura: 1180px;
+    altura: 780px;
+    property <bool> avisos-abertos: false;
+    // Os avisos começam recolhidos, só com a contagem.
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                ImportacaoUi.cancelar();
+                return accept;
+            }
+            // Enter não confirma: importar só pelo botão "Importar" (um Enter dado por hábito, depois
+            // de clicar numa unidade, não pode importar sem revisar).
+            reject
+        }
+        VerticalLayout {
+            spacing: 12px;
+
+            // ---- título
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Importar modelo 3D";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.rotulo;
+                    }
+                    Text {
+                        text: ImportacaoUi.titulo;
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    padding-bottom: 3px;
+                    Selo { texto: ImportacaoUi.formato; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: ImportacaoUi.resumo;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: bottom;
+                }
+            }
+
+            // ---- avisos (recolhíveis)
+            if ImportacaoUi.avisos.length > 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: faixa.preferred-height;
+                faixa := VerticalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Rectangle {
+                        height: 24px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: (ImportacaoUi.avisos.length == 1 ? "1 aviso do arquivo" : "\{ImportacaoUi.avisos.length} avisos do arquivo");
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Paleta.ambar-texto;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                text: root.avisos-abertos ? "Recolher ▲" : "Mostrar ▼";
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.ambar-texto;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            accessible-role: button;
+                            accessible-label: "Mostrar ou recolher os avisos";
+                            clicked => { root.avisos-abertos = !root.avisos-abertos; }
+                        }
+                    }
+                    if root.avisos-abertos: Flickable {
+                        height: min(lista-de-avisos.preferred-height, 84px);
+                        content-height: lista-de-avisos.preferred-height;
+                        lista-de-avisos := VerticalLayout {
+                            spacing: 2px;
+                            for aviso in ImportacaoUi.avisos: Text {
+                                text: "• " + aviso;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.ambar-texto;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- corpo: prévia e a coluna da direita
+            HorizontalLayout {
+                spacing: 16px;
+                vertical-stretch: 1;
+
+                previa := Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Paleta.borda;
+                    background: #f7f2e9;
+                    clip: true;
+                    changed width => { ImportacaoUi.previa-largura = self.width / 1phx; }
+                    changed height => { ImportacaoUi.previa-altura = self.height / 1phx; }
+                    init => {
+                        ImportacaoUi.previa-largura = self.width / 1phx;
+                        ImportacaoUi.previa-altura = self.height / 1phx;
+                    }
+                    Image {
+                        source: ImportacaoUi.previa-textura;
+                        image-fit: fill;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    toque := TouchArea {
+                        mouse-cursor: MouseCursor.grab;
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.left || ev.kind == PointerEventKind.move) {
+                                ImportacaoUi.ponteiro(
+                                    0,
+                                    ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : 2),
+                                    toque.mouse-x / 1phx,
+                                    toque.mouse-y / 1phx);
+                            }
+                        }
+                        scroll-event(ev) => {
+                            ImportacaoUi.roda(ev.delta-y / 1px);
+                            accept
+                        }
+                    }
+                    Text {
+                        x: 12px;
+                        y: parent.height - self.height - 10px;
+                        text: "Arraste para girar · roda para aproximar · clique numa peça para selecionar";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                    }
+                    Rectangle {
+                        x: parent.width - self.width - 10px;
+                        y: 10px;
+                        width: reenq.preferred-width + 20px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: renq-area.has-hover ? Paleta.hover : Paleta.papel;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        reenq := Text {
+                            text: "Vista isométrica";
+                            font-family: Paleta.sans;
+                            font-size: 12px;
+                            color: Paleta.petroleo;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        renq-area := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { ImportacaoUi.reenquadrar(); }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    width: 440px;
+                    spacing: 12px;
+
+                    // ---- unidade e tamanho total
+                    Rectangle {
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        height: unid.preferred-height;
+                        unid := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                RotuloGrupo { text: "UNIDADE"; font-size: 11px; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text {
+                                    text: ImportacaoUi.tamanho-total;
+                                    font-family: Paleta.mono;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                    accessible-label: "Tamanho total do modelo";
+                                }
+                            }
+                            if ImportacaoUi.pode-trocar-unidade: HorizontalLayout {
+                                spacing: 6px;
+                                for nome[i] in ImportacaoUi.unidades: Botao {
+                                    texto: nome;
+                                    altura: 34px;
+                                    ativo: i == ImportacaoUi.unidade;
+                                    clicado => { ImportacaoUi.escolher-unidade(i); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if !ImportacaoUi.pode-trocar-unidade: Text {
+                                text: ImportacaoUi.unidade-texto;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                            if ImportacaoUi.pode-trocar-unidade: Text {
+                                text: "O arquivo não diz a unidade: escolha a que faz o tamanho total bater.";
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // ---- árvore de nós
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
+                            if ImportacaoUi.entrar-como == 0: Text {
+                                text: "Em \"Decoração\" nada vira chapa. Para marcar peças, escolha \"Chapas livres\".";
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                            ArvoreRolavel { }
+                        }
+                    }
+
+                    // ---- detalhe da peça selecionada
+                    Rectangle {
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        // Mais alto só quando o aviso da peça aparece.
+                        height: (!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 296px : 244px;
+                        if !ImportacaoUi.tem-detalhe: Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: "Selecione uma peça com sugestão de chapa para ver as medidas, o material e o veio.";
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        if ImportacaoUi.tem-detalhe: VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: ImportacaoUi.det-nome;
+                                font-family: Paleta.titulo;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: Paleta.petroleo;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                MedidaDoDetalhe { rotulo: "Espessura"; valor: ImportacaoUi.det-espessura; }
+                                MedidaDoDetalhe { rotulo: "Largura"; valor: ImportacaoUi.det-largura; }
+                                MedidaDoDetalhe { rotulo: "Comprimento"; valor: ImportacaoUi.det-comprimento; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                height: 22px;
+                                if ImportacaoUi.det-tem-cor: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 3px;
+                                    border-width: 1px;
+                                    border-color: Paleta.borda-forte;
+                                    background: ImportacaoUi.det-cor;
+                                }
+                                Text {
+                                    text: "Material: " + ImportacaoUi.det-material;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if !ImportacaoUi.det-travada: HorizontalLayout {
+                                spacing: 8px;
+                                height: 34px;
+                                Text {
+                                    text: "Veio: " + ImportacaoUi.det-veio;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Botao {
+                                    texto: "Girar veio 90°";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.det-pode-girar;
+                                    clicado => { ImportacaoUi.girar-veio(); }
+                                }
+                            }
+                            if !ImportacaoUi.det-travada: HorizontalLayout {
+                                height: 34px;
+                                alignment: end;
+                                Botao {
+                                    texto: "Girar veio de todas as peças deste material";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.det-pode-girar-material;
+                                    clicado => { ImportacaoUi.girar-veio-do-material(); }
+                                }
+                            }
+                            if !ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "": Rectangle {
+                                border-radius: 6px;
+                                background: Paleta.ambar-fundo;
+                                border-width: 1px;
+                                border-color: Paleta.ambar-borda;
+                                height: aviso-da-peca.preferred-height + 16px;
+                                aviso-da-peca := Text {
+                                    x: 10px;
+                                    y: 8px;
+                                    width: parent.width - 20px;
+                                    text: ImportacaoUi.det-aviso;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.ambar-texto;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if ImportacaoUi.det-travada: Rectangle {
+                                border-radius: 6px;
+                                background: Paleta.ambar-fundo;
+                                border-width: 1px;
+                                border-color: Paleta.ambar-borda;
+                                height: motivo.preferred-height + 16px;
+                                motivo := Text {
+                                    x: 10px;
+                                    y: 8px;
+                                    width: parent.width - 20px;
+                                    text: "Não vira chapa: " + ImportacaoUi.det-motivo;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.ambar-texto;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- rodapé
+            HorizontalLayout {
+                spacing: 10px;
+                height: 44px;
+                Text {
+                    text: "Entrar como:";
+                    font-family: Paleta.sans;
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                Botao {
+                    texto: "Decoração";
+                    ativo: ImportacaoUi.entrar-como == 0;
+                    clicado => { ImportacaoUi.escolher-como(0); }
+                }
+                Botao {
+                    texto: (ImportacaoUi.marcadas == 1 ? "Chapas livres (1 marcada)" : "Chapas livres (\{ImportacaoUi.marcadas} marcadas)");
+                    ativo: ImportacaoUi.entrar-como == 1;
+                    clicado => { ImportacaoUi.escolher-como(1); }
+                }
+                Text {
+                    text: ImportacaoUi.erro;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: #8a2d1c;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Botao {
+                    texto: "Cancelar";
+                    clicado => { ImportacaoUi.cancelar(); }
+                }
+                Botao {
+                    texto: "Importar";
+                    ativo: true;
+                    clicado => { ImportacaoUi.confirmar(); }
+                }
+            }
+        }
+    }
+}

@@ -20,6 +20,31 @@ fn caminho(nome: &str) -> PathBuf {
         .join(nome)
 }
 
+/// Campos acrescentados à versão 2 depois dos arquivos de exemplo, sempre com valor padrão ao
+/// ler (por isso o exemplo antigo continua abrindo, igual ao esperado). Hoje: os limites de
+/// espessura de chapa na importação. O que se grava hoje os traz; o arquivo antigo não.
+const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 2] = ["espessura_minima_chapa", "espessura_maxima_chapa"];
+
+/// Tira de um JSON os [`CAMPOS_ACRESCENTADOS_DEPOIS`], em qualquer profundidade, depois de
+/// conferir que estão lá (para a conferência de igualdade com o arquivo antigo).
+fn sem_campos_acrescentados(valor: &mut serde_json::Value) -> usize {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            let mut tirados = 0;
+            for campo in CAMPOS_ACRESCENTADOS_DEPOIS {
+                tirados += usize::from(mapa.remove(campo).is_some());
+            }
+            tirados
+                + mapa
+                    .values_mut()
+                    .map(sem_campos_acrescentados)
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_campos_acrescentados).sum(),
+        _ => 0,
+    }
+}
+
 fn ler(nome: &str) -> String {
     std::fs::read_to_string(caminho(nome)).expect("arquivo de exemplo v2")
 }
@@ -32,8 +57,11 @@ fn exemplo_v2_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido.meta().versao_formato, 2);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
-    let gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
+    let mut gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    // Os campos novos são gravados hoje (um por limite, em cada um dos três móveis); o arquivo
+    // antigo não os tem e abre com os padrões.
+    assert!(sem_campos_acrescentados(&mut gravado_hoje) > 0);
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -42,8 +70,9 @@ fn registro_v2_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v2.json");
     let lido: Registro = serde_json::from_str(&texto).expect("o registro v2 abre");
     assert_eq!(lido, registro_completo());
-    let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
+    let mut gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert!(sem_campos_acrescentados(&mut gravado_hoje) > 0);
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.

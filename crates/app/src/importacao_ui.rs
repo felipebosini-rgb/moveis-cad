@@ -1,0 +1,1335 @@
+//! A tela de importação de modelo 3D: o estado dela e a tradução dele para a tela.
+//!
+//! Toda a decisão (sugestões de chapa, unidade, veio, o que entra no projeto) mora em
+//! `editor::importacao`; aqui só se guarda o que é da **tela**: qual linha está selecionada,
+//! como a pessoa escolheu entrar, a órbita da câmera da prévia e o arrasto do mouse. Nada
+//! disto toca no Slint ou na GPU, para dar para testar sem janela. O que precisa do Slint
+//! (espelhar as listas, ligar os callbacks) e do `Renderizador` fica em `main.rs`.
+
+use std::sync::Arc;
+
+use editor::importacao::{LinhaDaArvore, Sugestao, UNIDADES, texto_mm};
+use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
+use modelo::{ParteDaMalha, Projecao, Veio};
+use vista3d::{CameraVista, CenaVista, Linha3d};
+
+/// O que o detalhe diz de uma peça que não cabe na chapa inteira provisória (2750 × 1850 mm).
+const AVISO_MAIOR_QUE_A_CHAPA: &str = "Maior que a chapa provisória (2750 × 1850 mm): a verificação vai acusar. Pode marcar assim mesmo.";
+
+/// Passo de zoom por "marca" da roda (1,0 = sem mudança).
+const ZOOM_POR_PASSO: f64 = 1.12;
+/// Limites do zoom em relação ao enquadramento inicial.
+const ZOOM_MINIMO: f64 = 0.15;
+const ZOOM_MAXIMO: f64 = 30.0;
+/// Graus de órbita por pixel arrastado.
+const GRAUS_POR_PIXEL: f64 = 0.4;
+/// Distância (px) a partir da qual o botão apertado vira arrasto e deixa de ser clique.
+const LIMIAR_DE_CLIQUE: f64 = 4.0;
+/// A elevação nunca chega aos polos (a câmera usa Z para cima).
+const ELEVACAO_MAXIMA: f64 = 85.0;
+/// Azimute e elevação da vista isométrica do enquadramento inicial (graus).
+const AZIMUTE_ISOMETRICO: f64 = 45.0;
+
+/// A elevação isométrica: `atan(1 / sqrt 2)`, a mesma de `vista3d::camera_isometrica`.
+fn elevacao_isometrica() -> f64 {
+    (1.0f64 / 2.0f64.sqrt()).atan().to_degrees()
+}
+
+/// Uma linha da árvore, já em texto, como a tela a mostra.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinhaTela {
+    pub nome: String,
+    pub nivel: i32,
+    /// Tem sugestão de chapa (a caixa de marcar aparece).
+    pub tem_sugestao: bool,
+    pub marcada: bool,
+    pub travada: bool,
+    pub selecionada: bool,
+    /// "18 × 400 × 600 mm" (espessura × largura × comprimento) ou, sem sugestão, o que o nó é.
+    pub detalhe: String,
+    /// O nó só agrupa outros (sem malha).
+    pub so_grupo: bool,
+}
+
+/// O painel de detalhe da linha selecionada, em texto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetalheTela {
+    pub nome: String,
+    pub espessura: String,
+    pub largura: String,
+    pub comprimento: String,
+    pub material: String,
+    pub cor: Option<[u8; 3]>,
+    pub veio: String,
+    pub pode_girar_veio: bool,
+    /// Há veio a girar em alguma peça marcada do mesmo material do modelo (o botão "Girar veio
+    /// de todas as peças deste material" fica habilitado).
+    pub pode_girar_veio_do_material: bool,
+    pub marcada: bool,
+    pub travada: bool,
+    pub motivo: String,
+    /// Aviso da peça que continua marcável: maior que a chapa inteira provisória. Vazio = nada.
+    pub aviso: String,
+}
+
+/// O que a prévia pede a quem tem a GPU depois de um movimento do mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pedido {
+    /// Nada a fazer.
+    Nada,
+    /// A câmera mudou: redesenhar a prévia.
+    Redesenhar,
+    /// Clique sem arrasto em `(x, y)` (pixels da prévia): ler o id da imagem de id ali.
+    Escolher(u32, u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Arrasto {
+    inicio: (f64, f64),
+    ultimo: (f64, f64),
+    moveu: bool,
+}
+
+/// A importação aberta e o estado da tela dela.
+pub struct TelaDeImportacao {
+    importacao: Importacao,
+    cena: Arc<CenaVista>,
+    partes: Vec<ParteDaMalha>,
+    /// Muda a cada vez que a cena da prévia é refeita (troca de unidade).
+    versao_da_cena: u64,
+    linhas: Vec<LinhaDaArvore>,
+    /// Para cada nó da cena, os ids da prévia das partes dele (com o corpo de cada uma).
+    ids_por_no: Vec<Vec<(Option<usize>, u32)>>,
+    /// Para cada nó da cena, a linha da árvore dele (`corpo: None`).
+    linha_do_no: Vec<Option<usize>>,
+    selecionada: Option<usize>,
+    /// Os ids da prévia a destacar para a linha selecionada: calculados quando a seleção ou a
+    /// cena mudam, e não a cada quadro.
+    destacados: Vec<u32>,
+    como: ComoEntra,
+    azimute: f64,
+    elevacao: f64,
+    zoom: f64,
+    anotacoes: Vec<Linha3d>,
+    arrasto: Option<Arrasto>,
+    /// Sobe quando a linha selecionada veio de um clique no 3D: a árvore rola até ela.
+    pedidos_de_rolagem: i32,
+}
+
+impl TelaDeImportacao {
+    pub fn nova(importacao: Importacao) -> Self {
+        let mut tela = TelaDeImportacao {
+            importacao,
+            cena: Arc::new(CenaVista::vazia()),
+            partes: Vec::new(),
+            versao_da_cena: 0,
+            linhas: Vec::new(),
+            ids_por_no: Vec::new(),
+            linha_do_no: Vec::new(),
+            selecionada: None,
+            destacados: Vec::new(),
+            como: ComoEntra::Decoracao,
+            azimute: AZIMUTE_ISOMETRICO,
+            elevacao: elevacao_isometrica(),
+            zoom: 1.0,
+            anotacoes: Vec::new(),
+            arrasto: None,
+            pedidos_de_rolagem: 0,
+        };
+        tela.refazer_previa();
+        // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
+        tela.selecionada = tela
+            .linhas
+            .iter()
+            .position(|l| l.sugestao.is_some())
+            .or_else(|| tela.linhas.iter().position(|l| l.tem_malha));
+        tela.recalcular_destacados();
+        tela.refazer_anotacoes();
+        tela
+    }
+
+    fn refazer_previa(&mut self) {
+        let previa = self.importacao.previa();
+        self.cena = Arc::new(previa.cena);
+        self.partes = previa.partes;
+        self.versao_da_cena += 1;
+        self.linhas = self.importacao.linhas();
+        // Índices por nó, para o destaque não varrer tudo a cada seleção.
+        let nos = self.importacao.cena().nos.len();
+        self.ids_por_no = vec![Vec::new(); nos];
+        for (i, p) in self.partes.iter().enumerate() {
+            if let Some(ids) = self.ids_por_no.get_mut(p.no) {
+                ids.push((p.corpo, i as u32 + 1));
+            }
+        }
+        self.linha_do_no = vec![None; nos];
+        for (i, l) in self.linhas.iter().enumerate() {
+            if l.parte.corpo.is_none()
+                && let Some(linha) = self.linha_do_no.get_mut(l.parte.no)
+            {
+                *linha = Some(i);
+            }
+        }
+    }
+
+    fn refazer_anotacoes(&mut self) {
+        // As linhas de veio só valem quando as peças marcadas vão virar chapa.
+        self.anotacoes = if self.como == ComoEntra::ChapasLivres {
+            self.importacao.linhas_de_veio()
+        } else {
+            Vec::new()
+        };
+    }
+
+    // ------------------------------------------------------------ leitura
+
+    pub fn importacao(&self) -> &Importacao {
+        &self.importacao
+    }
+
+    pub fn como(&self) -> ComoEntra {
+        self.como
+    }
+
+    pub fn selecionada(&self) -> Option<usize> {
+        self.selecionada
+    }
+
+    pub fn versao_da_cena(&self) -> u64 {
+        self.versao_da_cena
+    }
+
+    pub fn cena(&self) -> Arc<CenaVista> {
+        Arc::clone(&self.cena)
+    }
+
+    pub fn anotacoes(&self) -> &[Linha3d] {
+        &self.anotacoes
+    }
+
+    pub fn pedidos_de_rolagem(&self) -> i32 {
+        self.pedidos_de_rolagem
+    }
+
+    /// "armario.obj".
+    pub fn titulo(&self) -> String {
+        self.importacao.nome_do_arquivo().to_owned()
+    }
+
+    /// "Wavefront OBJ (.obj)".
+    pub fn formato(&self) -> String {
+        self.importacao.nome_do_formato().to_owned()
+    }
+
+    /// "3 peças sugeridas como chapa · 12 nós".
+    pub fn resumo(&self) -> String {
+        let sugeridas = self.importacao.sugestoes().len();
+        let nos = self
+            .linhas
+            .iter()
+            .filter(|l| l.parte.corpo.is_none())
+            .count();
+        let pecas = match sugeridas {
+            0 => "nenhuma peça sugerida como chapa".to_owned(),
+            1 => "1 peça sugerida como chapa".to_owned(),
+            n => format!("{n} peças sugeridas como chapa"),
+        };
+        let nos = if nos == 1 {
+            "1 nó".to_owned()
+        } else {
+            format!("{nos} nós")
+        };
+        format!("{pecas} · {nos}")
+    }
+
+    /// Os avisos do importador e, depois de uma troca de unidade, os das escolhas que não se
+    /// puderam manter.
+    pub fn avisos(&self) -> Vec<String> {
+        self.importacao
+            .avisos()
+            .iter()
+            .chain(self.importacao.avisos_das_escolhas())
+            .cloned()
+            .collect()
+    }
+
+    /// Os nomes das unidades, na ordem de [`UNIDADES`].
+    pub fn nomes_das_unidades() -> Vec<String> {
+        UNIDADES.iter().map(|(n, _)| (*n).to_owned()).collect()
+    }
+
+    /// Índice da unidade em uso dentro de [`UNIDADES`]; `None` se não é uma das oferecidas.
+    pub fn indice_da_unidade(&self) -> Option<usize> {
+        let atual = self.importacao.mm_por_unidade();
+        UNIDADES
+            .iter()
+            .position(|(_, mm)| (mm - atual).abs() < 1e-9)
+    }
+
+    /// O que a tela diz da unidade quando ela não se troca (só para conferir): a que o arquivo
+    /// informa, ou, no Collada sem `<unit>`, o padrão do formato.
+    pub fn texto_da_unidade_informada(&self) -> String {
+        let mm = self.importacao.mm_por_unidade();
+        if self.importacao.unidade_e_padrao_do_formato() {
+            let valor = match self.importacao.nome_da_unidade() {
+                Some(nome) => format!("1 {nome}"),
+                None => format!("{} mm por unidade", texto_mm(mm)),
+            };
+            return format!(
+                "Unidade: {valor}, padrão do Collada (o arquivo não diz a unidade). Confira o tamanho total."
+            );
+        }
+        let nome = match self.importacao.nome_da_unidade() {
+            Some("mm") => "milímetros".to_owned(),
+            Some("cm") => "centímetros".to_owned(),
+            Some("m") => "metros".to_owned(),
+            Some("pol") => "polegadas".to_owned(),
+            _ => format!("{} mm por unidade", texto_mm(mm)),
+        };
+        format!("O arquivo informa a unidade: {nome}. Confira o tamanho total.")
+    }
+
+    pub fn marcadas(&self) -> usize {
+        self.importacao.marcadas()
+    }
+
+    /// Linhas da árvore para a tela.
+    pub fn linhas_tela(&self) -> Vec<LinhaTela> {
+        self.linhas
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let sugestao = l.sugestao.and_then(|k| self.importacao.sugestoes().get(k));
+                LinhaTela {
+                    nome: l.nome.clone(),
+                    nivel: l.profundidade as i32,
+                    tem_sugestao: sugestao.is_some(),
+                    marcada: sugestao.is_some_and(|s| s.marcada),
+                    travada: sugestao.is_some_and(|s| s.travada),
+                    selecionada: self.selecionada == Some(i),
+                    detalhe: match sugestao {
+                        Some(s) => medidas_curtas(s),
+                        None if l.tem_malha => format!("{} triângulos", l.triangulos),
+                        None => String::new(),
+                    },
+                    so_grupo: !l.tem_malha,
+                }
+            })
+            .collect()
+    }
+
+    /// A sugestão da linha selecionada, se tem.
+    fn sugestao_selecionada(&self) -> Option<&Sugestao> {
+        let linha = self.linhas.get(self.selecionada?)?;
+        self.importacao.sugestoes().get(linha.sugestao?)
+    }
+
+    /// O detalhe da linha selecionada (só para quem tem sugestão).
+    pub fn detalhe(&self) -> Option<DetalheTela> {
+        let s = self.sugestao_selecionada()?;
+        let veio = match s.veio {
+            Veio::Comprimento => "Ao longo do comprimento",
+            Veio::Largura => "Ao longo da largura",
+            Veio::Indiferente => "Sem veio (indiferente)",
+        };
+        Some(DetalheTela {
+            nome: s.nome.clone(),
+            espessura: format!("{} mm", texto_mm(s.espessura_mm)),
+            largura: format!("{} mm", texto_mm(s.largura_mm)),
+            comprimento: format!("{} mm", texto_mm(s.comprimento_mm)),
+            material: s
+                .material
+                .clone()
+                .unwrap_or_else(|| "Sem material no modelo".to_owned()),
+            cor: s.cor,
+            veio: if s.veio_girado {
+                format!("{veio} (girado 90°)")
+            } else {
+                veio.to_owned()
+            },
+            pode_girar_veio: s.veio != Veio::Indiferente,
+            pode_girar_veio_do_material: self
+                .importacao
+                .pode_girar_veio_do_material(s.indice_do_material),
+            marcada: s.marcada,
+            travada: s.travada,
+            motivo: s.motivo.clone().unwrap_or_default(),
+            aviso: if !s.travada && s.maior_que_a_chapa_provisoria() {
+                AVISO_MAIOR_QUE_A_CHAPA.to_owned()
+            } else {
+                String::new()
+            },
+        })
+    }
+
+    // ------------------------------------------------------------ escolhas
+
+    pub fn definir_como(&mut self, como: ComoEntra) {
+        self.como = como;
+        self.refazer_anotacoes();
+    }
+
+    /// Seleciona uma linha da árvore (destaca a peça na prévia).
+    pub fn selecionar(&mut self, linha: usize) {
+        if linha < self.linhas.len() {
+            self.selecionada = Some(linha);
+            self.recalcular_destacados();
+        }
+    }
+
+    /// Seleciona a linha de uma parte do modelo (clique na prévia) e pede que a árvore role
+    /// até ela. Devolve se achou a linha.
+    pub fn selecionar_parte(&mut self, parte: ParteDaMalha) -> bool {
+        let Some(i) = self.linhas.iter().position(|l| l.parte == parte) else {
+            return false;
+        };
+        self.selecionada = Some(i);
+        self.pedidos_de_rolagem += 1;
+        self.recalcular_destacados();
+        true
+    }
+
+    /// A pessoa clicou num pixel da prévia onde a imagem de id deu `id` (0 = fundo).
+    pub fn escolher_id(&mut self, id: u32) -> bool {
+        let Some(parte) = id
+            .checked_sub(1)
+            .and_then(|i| self.partes.get(i as usize))
+            .copied()
+        else {
+            return false;
+        };
+        self.selecionar_parte(parte)
+    }
+
+    /// Marca ou desmarca a sugestão de uma linha. Marcar com a opção "decoração" escolhida
+    /// passa para "chapas livres" (a pessoa só marca uma peça para virar chapa).
+    pub fn marcar(&mut self, linha: usize, marcada: bool) -> bool {
+        let Some(alvo) = self
+            .linhas
+            .get(linha)
+            .filter(|l| l.sugestao.is_some())
+            .map(|l| l.parte)
+        else {
+            return false;
+        };
+        let aceito = self.importacao.marcar(alvo, marcada);
+        if aceito && marcada {
+            self.como = ComoEntra::ChapasLivres;
+        }
+        self.refazer_anotacoes();
+        aceito
+    }
+
+    /// Gira o veio da sugestão selecionada.
+    pub fn girar_veio(&mut self) -> bool {
+        let Some(alvo) = self.sugestao_selecionada().map(|s| s.alvo) else {
+            return false;
+        };
+        let girou = self.importacao.girar_veio(alvo);
+        self.refazer_anotacoes();
+        girou
+    }
+
+    /// Gira o veio de todas as peças marcadas do material da peça selecionada (pela identidade
+    /// do material no modelo, não pelo nome). Devolve quantas girou.
+    pub fn girar_veio_do_material(&mut self) -> usize {
+        let Some(material) = self.sugestao_selecionada().map(|s| s.indice_do_material) else {
+            return 0;
+        };
+        let girou = self.importacao.girar_veio_do_material(material);
+        self.refazer_anotacoes();
+        girou
+    }
+
+    /// Troca a unidade (OBJ e 3DS): relê o arquivo e refaz a prévia, mantendo a seleção na
+    /// mesma peça. `indice` é a posição em [`UNIDADES`].
+    pub fn definir_unidade(&mut self, indice: usize) -> Result<(), ErroImportar> {
+        let Some((_, mm)) = UNIDADES.get(indice) else {
+            return Err(ErroImportar::UnidadeInvalida);
+        };
+        // O índice de um corpo muda com a unidade: a seleção acompanha o corpo pela identidade
+        // dele (o menor triângulo), e não pela posição.
+        let parte = self
+            .selecionada
+            .and_then(|i| self.linhas.get(i))
+            .map(|l| l.parte);
+        let identidade = parte
+            .filter(|p| p.corpo.is_some())
+            .and_then(|p| self.importacao.identidade_da_parte(p));
+        self.importacao.definir_unidade(*mm)?;
+        self.refazer_previa();
+        let parte = match identidade {
+            Some(id) => self.importacao.parte_da_identidade(id).or(parte),
+            None => parte,
+        };
+        self.selecionada = parte
+            .and_then(|p| self.linhas.iter().position(|l| l.parte == p))
+            .or_else(|| {
+                // O corpo sumiu: a linha do nó dele.
+                let no = parte?.no;
+                self.linhas
+                    .iter()
+                    .position(|l| l.parte == ParteDaMalha { no, corpo: None })
+            })
+            .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
+        self.recalcular_destacados();
+        self.refazer_anotacoes();
+        // O tamanho mudou: o enquadramento vale de novo.
+        self.zoom = 1.0;
+        Ok(())
+    }
+
+    /// Põe o modelo no projeto como a pessoa escolheu.
+    pub fn confirmar(&self, sessao: &mut Sessao) -> Result<ResultadoDaImportacao, ErroImportar> {
+        sessao.confirmar_importacao(&self.importacao, self.como)
+    }
+
+    // ------------------------------------------------------------ prévia 3D
+
+    /// Os ids da cena da prévia que devem ficar destacados: os da linha selecionada e, se é
+    /// um nó, os dos nós de baixo dele. Já calculados (ver [`Self::recalcular_destacados`]):
+    /// chamar a cada quadro não custa nada.
+    pub fn ids_destacados(&self) -> &[u32] {
+        &self.destacados
+    }
+
+    /// Refaz os ids destacados para a seleção e a cena de agora. Custa o tamanho da subárvore
+    /// selecionada, e só roda quando a seleção ou a cena mudam.
+    fn recalcular_destacados(&mut self) {
+        self.destacados = self.calcular_destacados();
+    }
+
+    fn calcular_destacados(&self) -> Vec<u32> {
+        let Some(linha) = self.selecionada.and_then(|i| self.linhas.get(i)) else {
+            return Vec::new();
+        };
+        let ids_do_no = |no: usize| self.ids_por_no.get(no).map_or(&[][..], Vec::as_slice);
+        let mut ids: Vec<u32> = if let Some(c) = linha.parte.corpo {
+            ids_do_no(linha.parte.no)
+                .iter()
+                .filter(|(corpo, _)| *corpo == Some(c))
+                .map(|(_, id)| *id)
+                .collect()
+        } else {
+            // Desce pelos filhos (`filhos` são índices de nó), uma vez por nó.
+            let mut visitado = vec![false; self.linha_do_no.len()];
+            let mut pilha = vec![linha.parte.no];
+            let mut ids = Vec::new();
+            while let Some(no) = pilha.pop() {
+                let Some(visto) = visitado.get_mut(no) else {
+                    continue;
+                };
+                if std::mem::replace(visto, true) {
+                    continue;
+                }
+                ids.extend(ids_do_no(no).iter().map(|(_, id)| *id));
+                if let Some(l) = self.linha_do_no.get(no).copied().flatten() {
+                    pilha.extend(self.linhas[l].filhos.iter().copied());
+                }
+            }
+            ids
+        };
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// A câmera da prévia (ortogonal) para uma imagem de proporção `aspecto`: o enquadramento
+    /// isométrico do modelo inteiro, girado pela órbita e aproximado pelo zoom.
+    pub fn camera(&self, aspecto: f64) -> CameraVista {
+        let caixa = self.cena.caixa();
+        let base = vista3d::camera_isometrica(&caixa, aspecto);
+        let altura = match base.projecao {
+            Projecao::Ortogonal { altura } => altura,
+            Projecao::Perspectiva { .. } => 2000.0,
+        };
+        let centro = base.alvo;
+        let diagonal = if caixa.e_vazia() {
+            2000.0
+        } else {
+            caixa.diagonal().max(1.0)
+        };
+        let (az, el) = (self.azimute.to_radians(), self.elevacao.to_radians());
+        let para_olho = [az.sin() * el.cos(), -az.cos() * el.cos(), el.sin()];
+        let distancia = diagonal * 1.5 + 1000.0;
+        CameraVista {
+            olho: [
+                centro[0] + para_olho[0] * distancia,
+                centro[1] + para_olho[1] * distancia,
+                centro[2] + para_olho[2] * distancia,
+            ],
+            alvo: centro,
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Ortogonal {
+                altura: altura / self.zoom,
+            },
+            perto: distancia - diagonal,
+            longe: distancia + diagonal,
+        }
+    }
+
+    /// Volta à vista isométrica enquadrada.
+    pub fn reenquadrar(&mut self) {
+        self.azimute = AZIMUTE_ISOMETRICO;
+        self.elevacao = elevacao_isometrica();
+        self.zoom = 1.0;
+    }
+
+    #[cfg(test)]
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    #[cfg(test)]
+    pub fn angulos(&self) -> (f64, f64) {
+        (self.azimute, self.elevacao)
+    }
+
+    /// Roda do mouse: `passos` positivos aproximam.
+    pub fn rolar(&mut self, passos: f64) {
+        self.zoom = (self.zoom * ZOOM_POR_PASSO.powf(passos)).clamp(ZOOM_MINIMO, ZOOM_MAXIMO);
+    }
+
+    /// Botão esquerdo apertado em `(x, y)` (pixels da prévia).
+    pub fn apertar(&mut self, x: f64, y: f64) {
+        self.arrasto = Some(Arrasto {
+            inicio: (x, y),
+            ultimo: (x, y),
+            moveu: false,
+        });
+    }
+
+    /// O mouse andou com o botão apertado: gira a câmera depois do limiar de clique.
+    pub fn mover(&mut self, x: f64, y: f64) -> Pedido {
+        let Some(a) = self.arrasto.as_mut() else {
+            return Pedido::Nada;
+        };
+        if !a.moveu {
+            let (dx, dy) = (x - a.inicio.0, y - a.inicio.1);
+            if dx.hypot(dy) < LIMIAR_DE_CLIQUE {
+                return Pedido::Nada;
+            }
+            a.moveu = true;
+            a.ultimo = a.inicio;
+        }
+        let (dx, dy) = (x - a.ultimo.0, y - a.ultimo.1);
+        a.ultimo = (x, y);
+        // Arrastar para a direita gira o modelo para a direita (a câmera vai para a esquerda).
+        self.azimute = (self.azimute - dx * GRAUS_POR_PIXEL).rem_euclid(360.0);
+        self.elevacao =
+            (self.elevacao + dy * GRAUS_POR_PIXEL).clamp(-ELEVACAO_MAXIMA, ELEVACAO_MAXIMA);
+        Pedido::Redesenhar
+    }
+
+    /// Botão solto: se não houve arrasto, é um clique e quem tem a GPU lê o id do pixel.
+    pub fn soltar(&mut self, x: f64, y: f64) -> Pedido {
+        match self.arrasto.take() {
+            Some(a) if !a.moveu && x >= 0.0 && y >= 0.0 => Pedido::Escolher(x as u32, y as u32),
+            _ => Pedido::Nada,
+        }
+    }
+}
+
+/// "18 × 400 × 600 mm": espessura × largura × comprimento.
+fn medidas_curtas(s: &Sugestao) -> String {
+    format!(
+        "{} × {} × {} mm",
+        texto_mm(s.espessura_mm),
+        texto_mm(s.largura_mm),
+        texto_mm(s.comprimento_mm)
+    )
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use editor::Sessao;
+    use importador::recursos::RecursosEmMemoria;
+
+    const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";
+
+    /// Um OBJ (em mm) com `caixas` caixas `c × l × e`, cada uma no seu objeto e com o material
+    /// `Madeira` (veio pelo U, que cresce ao longo de X), lado a lado em X.
+    fn obj(caixas: &[(&str, f64, f64, f64)]) -> String {
+        let mut texto = "mtllib m.mtl\n".to_owned();
+        let (mut vertices, mut uvs, mut x0) = (0, 0, 0.0);
+        for (nome, c, l, e) in caixas {
+            texto += &format!("o {nome}\nusemtl Madeira\n");
+            for z in [0.0, *e] {
+                for (dx, dy) in [(0.0, 0.0), (*c, 0.0), (*c, *l), (0.0, *l)] {
+                    texto += &format!("v {} {} {}\n", x0 + dx, dy, z);
+                }
+            }
+            texto += "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n";
+            for f in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [3, 7, 6, 2],
+                [0, 4, 7, 3],
+                [1, 2, 6, 5],
+            ] {
+                let vs: Vec<String> = f
+                    .iter()
+                    .map(|&i| format!("{}/{}", vertices + i + 1, uvs + i % 4 + 1))
+                    .collect();
+                texto += &format!("f {}\n", vs.join(" "));
+            }
+            vertices += 8;
+            uvs += 4;
+            x0 += c + 100.0;
+        }
+        texto
+    }
+
+    fn fonte() -> RecursosEmMemoria {
+        RecursosEmMemoria::novo().com("m.mtl", MTL)
+    }
+
+    /// Um `.glb` com uma caixa 600 × 400 × 18 mm (em metros) e os nós dados (JSON dos nós; os
+    /// que usam a malha põem `"mesh": 0`).
+    fn glb(nos: &str, raizes: &str) -> Vec<u8> {
+        let (c, l, e) = (0.6f32, 0.4f32, 0.018f32);
+        let posicoes = [
+            [0.0, 0.0, 0.0],
+            [c, 0.0, 0.0],
+            [c, l, 0.0],
+            [0.0, l, 0.0],
+            [0.0, 0.0, e],
+            [c, 0.0, e],
+            [c, l, e],
+            [0.0, l, e],
+        ];
+        let indices: [u16; 36] = [
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7,
+            3, 1, 2, 6, 1, 6, 5,
+        ];
+        let mut bin = Vec::new();
+        for v in posicoes.iter().flatten() {
+            bin.extend(v.to_le_bytes());
+        }
+        for i in indices {
+            bin.extend(i.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":{raizes}}}],"nodes":{nos},
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[0,0,0],"max":[{c},{l},{e}]}},
+            {{"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":96}},{{"buffer":0,"byteOffset":96,"byteLength":72}}],
+            "buffers":[{{"byteLength":168}}]}}"#
+        );
+        let mut texto = json.into_bytes();
+        while texto.len() % 4 != 0 {
+            texto.push(b' ');
+        }
+        let mut blocos = Vec::new();
+        blocos.extend((texto.len() as u32).to_le_bytes());
+        blocos.extend(0x4E4F_534Au32.to_le_bytes());
+        blocos.extend(&texto);
+        blocos.extend((bin.len() as u32).to_le_bytes());
+        blocos.extend(0x004E_4942u32.to_le_bytes());
+        blocos.extend(&bin);
+        let mut arquivo = Vec::new();
+        arquivo.extend(b"glTF");
+        arquivo.extend(2u32.to_le_bytes());
+        arquivo.extend(((12 + blocos.len()) as u32).to_le_bytes());
+        arquivo.extend(blocos);
+        arquivo
+    }
+
+    /// Um armário (nó sem malha) com duas peças filhas e uma terceira solta, num glTF.
+    fn tela_gltf() -> (Sessao, TelaDeImportacao) {
+        let mut sessao = Sessao::nova();
+        let bytes = glb(
+            r#"[{"name":"Armario","children":[1,2]},
+                {"name":"Porta","mesh":0},
+                {"name":"Lateral","mesh":0,"translation":[1,0,0]},
+                {"name":"Tampo","mesh":0,"translation":[0,0,2]}]"#,
+            "[0,3]",
+        );
+        let importacao = sessao
+            .preparar_importacao(&bytes, "armario.glb", &RecursosEmMemoria::novo())
+            .expect("o glb de teste importa");
+        (sessao, TelaDeImportacao::nova(importacao))
+    }
+
+    fn tela(caixas: &[(&str, f64, f64, f64)]) -> (Sessao, TelaDeImportacao) {
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(obj(caixas).as_bytes(), "modelo.obj", &fonte())
+            .expect("o OBJ de teste importa");
+        (sessao, TelaDeImportacao::nova(importacao))
+    }
+
+    fn painel_e_vidro() -> [(&'static str, f64, f64, f64); 3] {
+        // Lateral (600 × 400 × 18) vira sugestão; o bloco de 300 mm de espessura fica travado
+        // pelo limite; a moldura fina também.
+        [
+            ("Lateral", 600.0, 400.0, 18.0),
+            ("Bloco", 300.0, 300.0, 300.0),
+            ("Fita", 600.0, 400.0, 1.0),
+        ]
+    }
+
+    #[test]
+    fn abrir_a_tela_nao_mexe_no_projeto() {
+        let mut sessao = Sessao::nova();
+        let antes = sessao.projeto().clone();
+        let importacao = sessao
+            .preparar_importacao(obj(&painel_e_vidro()).as_bytes(), "modelo.obj", &fonte())
+            .unwrap();
+        let tela = TelaDeImportacao::nova(importacao);
+        assert_eq!(sessao.projeto(), &antes);
+        assert_eq!(tela.titulo(), "modelo.obj");
+        assert!(tela.formato().contains("OBJ"));
+        assert_eq!(tela.como(), ComoEntra::Decoracao);
+    }
+
+    #[test]
+    fn a_arvore_mostra_medidas_e_trava_o_que_nao_e_chapa() {
+        let (_, tela) = tela(&painel_e_vidro());
+        let linhas = tela.linhas_tela();
+        let lateral = linhas.iter().find(|l| l.nome == "Lateral").unwrap();
+        assert!(lateral.tem_sugestao && lateral.marcada && !lateral.travada);
+        assert_eq!(lateral.detalhe, "18 × 400 × 600 mm");
+        let bloco = linhas.iter().find(|l| l.nome == "Bloco").unwrap();
+        assert!(bloco.tem_sugestao && bloco.travada && !bloco.marcada);
+        let fita = linhas.iter().find(|l| l.nome == "Fita").unwrap();
+        assert!(fita.travada, "1 mm está abaixo do mínimo da empresa");
+        // A tela nasce com a primeira peça sugerida selecionada e o detalhe preenchido.
+        assert!(lateral.selecionada);
+        let d = tela.detalhe().unwrap();
+        assert_eq!(d.nome, "Lateral");
+        assert_eq!(
+            (d.espessura.as_str(), d.largura.as_str()),
+            ("18 mm", "400 mm")
+        );
+        assert!(d.marcada && !d.travada && d.motivo.is_empty());
+    }
+
+    #[test]
+    fn peca_travada_mostra_o_motivo_e_nao_marca() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        let i = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Bloco")
+            .unwrap();
+        tela.selecionar(i);
+        let d = tela.detalhe().unwrap();
+        assert!(d.travada);
+        assert!(!d.motivo.is_empty());
+        assert!(!tela.marcar(i, true), "travada não marca");
+        assert_eq!(tela.como(), ComoEntra::Decoracao);
+    }
+
+    #[test]
+    fn marcar_passa_para_chapas_livres_e_desmarcar_conta() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        let i = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        assert_eq!(tela.marcadas(), 1);
+        assert!(tela.marcar(i, false));
+        assert_eq!(tela.marcadas(), 0);
+        assert_eq!(
+            tela.como(),
+            ComoEntra::Decoracao,
+            "desmarcar não muda o modo"
+        );
+        assert!(tela.marcar(i, true));
+        assert_eq!(tela.marcadas(), 1);
+        assert_eq!(tela.como(), ComoEntra::ChapasLivres);
+    }
+
+    #[test]
+    fn linhas_de_veio_so_aparecem_em_chapas_livres() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        assert!(tela.anotacoes().is_empty(), "em decoração não há chapas");
+        tela.definir_como(ComoEntra::ChapasLivres);
+        assert!(
+            !tela.anotacoes().is_empty(),
+            "a lateral tem veio e está marcada"
+        );
+        let n = tela.anotacoes().len();
+        let i = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        tela.marcar(i, false);
+        assert!(tela.anotacoes().len() < n, "desmarcada, perde as linhas");
+    }
+
+    #[test]
+    fn girar_o_veio_troca_o_texto_e_as_linhas() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        tela.definir_como(ComoEntra::ChapasLivres);
+        let antes = tela.anotacoes().to_vec();
+        let d0 = tela.detalhe().unwrap();
+        assert!(d0.pode_girar_veio, "a lateral tem veio no modelo");
+        assert!(tela.girar_veio());
+        let d1 = tela.detalhe().unwrap();
+        assert_ne!(d0.veio, d1.veio);
+        assert!(d1.veio.contains("girado"));
+        assert_ne!(antes, tela.anotacoes());
+        // Girar de novo volta ao veio do modelo.
+        assert!(tela.girar_veio());
+        assert_eq!(tela.detalhe().unwrap().veio, d0.veio);
+        assert_eq!(tela.anotacoes(), antes);
+    }
+
+    #[test]
+    fn clicar_na_linha_destaca_a_peca_no_3d_e_clicar_no_3d_seleciona_a_linha() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        let linhas = tela.linhas_tela();
+        let bloco = linhas.iter().position(|l| l.nome == "Bloco").unwrap();
+        tela.selecionar(bloco);
+        let ids = tela.ids_destacados();
+        assert_eq!(ids.len(), 1);
+        // O id destacado é o da peça "Bloco" na cena da prévia.
+        let objeto = tela.cena().objeto(ids[0]).unwrap().nome.clone();
+        assert_eq!(objeto, "Bloco");
+
+        // Clique no 3D: o id de outra peça seleciona a linha dela e pede a rolagem.
+        let fita_id = tela
+            .cena()
+            .objetos
+            .iter()
+            .find(|o| o.nome == "Fita")
+            .unwrap()
+            .id;
+        let pedidos = tela.pedidos_de_rolagem();
+        assert!(tela.escolher_id(fita_id));
+        let fita = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Fita")
+            .unwrap();
+        assert_eq!(tela.selecionada(), Some(fita));
+        assert_eq!(tela.pedidos_de_rolagem(), pedidos + 1);
+        // Fundo (id 0) e id inexistente não mudam nada.
+        assert!(!tela.escolher_id(0));
+        assert!(!tela.escolher_id(999));
+        assert_eq!(tela.selecionada(), Some(fita));
+    }
+
+    #[test]
+    fn selecionar_um_no_destaca_os_nos_de_baixo() {
+        let (_, mut tela) = tela_gltf();
+        let nomes: Vec<String> = tela.linhas_tela().into_iter().map(|l| l.nome).collect();
+        assert_eq!(nomes, ["Armario", "Porta", "Lateral", "Tampo"]);
+        let nome_do_id =
+            |tela: &TelaDeImportacao, id: u32| tela.cena().objeto(id).unwrap().nome.clone();
+        let destacados = |tela: &mut TelaDeImportacao, linha: usize| {
+            tela.selecionar(linha);
+            let mut nomes: Vec<String> = tela
+                .ids_destacados()
+                .iter()
+                .map(|&id| nome_do_id(tela, id))
+                .collect();
+            nomes.sort();
+            nomes
+        };
+        // O nó "Armario" não tem malha: destaca as peças dele (e só elas).
+        assert_eq!(destacados(&mut tela, 0), ["Lateral", "Porta"]);
+        assert_eq!(destacados(&mut tela, 1), ["Porta"]);
+        assert_eq!(destacados(&mut tela, 3), ["Tampo"]);
+        // Aninhamento: a profundidade da árvore aparece na tela.
+        let niveis: Vec<i32> = tela.linhas_tela().iter().map(|l| l.nivel).collect();
+        assert_eq!(niveis, [0, 1, 1, 0]);
+        assert!(tela.linhas_tela()[0].so_grupo);
+    }
+
+    #[test]
+    fn em_gltf_a_unidade_e_so_para_conferir() {
+        let (_, mut tela) = tela_gltf();
+        assert!(!tela.importacao().pode_trocar_unidade());
+        assert!(tela.texto_da_unidade_informada().contains("metros"));
+        assert_eq!(tela.indice_da_unidade(), Some(2));
+        assert!(
+            tela.definir_unidade(0).is_err(),
+            "o arquivo é quem diz a unidade"
+        );
+        assert_eq!(tela.indice_da_unidade(), Some(2));
+        // O tamanho total é de 3 peças de 600 mm lado a lado no grupo e no tampo.
+        assert!(tela.importacao().tamanho_total_texto().contains(" m × "));
+    }
+
+    /// D3: num Collada sem `<unit>` a tela mostra a unidade padrão do formato só para conferir
+    /// (sem o seletor, e trocar é recusado).
+    #[test]
+    fn collada_sem_unit_mostra_a_unidade_padrao_sem_seletor() {
+        let xml = "<?xml version=\"1.0\"?>\
+            <COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\
+            <asset><up_axis>Z_UP</up_axis></asset>\
+            <library_geometries><geometry id=\"g\"><mesh>\
+            <source id=\"p\"><float_array id=\"pa\" count=\"24\">\
+            0 0 0 0.6 0 0 0.6 0.4 0 0 0.4 0 0 0 0.018 0.6 0 0.018 0.6 0.4 0.018 0 0.4 0.018\
+            </float_array><technique_common><accessor source=\"#pa\" count=\"8\" stride=\"3\">\
+            <param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/>\
+            </accessor></technique_common></source>\
+            <vertices id=\"v\"><input semantic=\"POSITION\" source=\"#p\"/></vertices>\
+            <triangles count=\"12\"><input semantic=\"VERTEX\" source=\"#v\" offset=\"0\"/>\
+            <p>0 2 1 0 3 2 4 5 6 4 6 7 0 1 5 0 5 4 3 7 6 3 6 2 0 4 7 0 7 3 1 2 6 1 6 5</p>\
+            </triangles></mesh></geometry></library_geometries>\
+            <library_visual_scenes><visual_scene id=\"c\"><node id=\"n\" name=\"Painel\">\
+            <instance_geometry url=\"#g\"/></node></visual_scene></library_visual_scenes>\
+            <scene><instance_visual_scene url=\"#c\"/></scene></COLLADA>";
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(xml.as_bytes(), "painel.dae", &RecursosEmMemoria::novo())
+            .expect("o Collada de teste importa");
+        let mut tela = TelaDeImportacao::nova(importacao);
+        assert!(
+            !tela.importacao().pode_trocar_unidade(),
+            "a tela não pode mostrar o seletor"
+        );
+        let texto = tela.texto_da_unidade_informada();
+        assert!(texto.contains("1 m, padrão do Collada"), "{texto}");
+        assert_eq!(tela.indice_da_unidade(), Some(2));
+        assert!(tela.definir_unidade(0).is_err());
+        assert_eq!(tela.indice_da_unidade(), Some(2));
+    }
+
+    /// D4: "Girar veio de todas as peças deste material" gira as marcadas do material da peça
+    /// selecionada (pela identidade do material), e fica desabilitado quando não há veio.
+    #[test]
+    fn girar_o_veio_do_material_gira_as_marcadas_e_desabilita_sem_veio() {
+        let (_, mut tela) = tela(&[
+            ("A", 600.0, 400.0, 18.0),
+            ("B", 500.0, 300.0, 18.0),
+            ("Bloco", 300.0, 300.0, 300.0),
+        ]);
+        let d = tela.detalhe().unwrap();
+        assert_eq!(d.nome, "A");
+        assert!(d.pode_girar_veio_do_material);
+        let veio_antes = d.veio.clone();
+        assert_eq!(
+            tela.girar_veio_do_material(),
+            2,
+            "A e B; o bloco está travado"
+        );
+        let girados: Vec<bool> = tela
+            .importacao()
+            .sugestoes()
+            .iter()
+            .map(|s| s.veio_girado)
+            .collect();
+        assert_eq!(girados, [true, true, false]);
+        assert_ne!(tela.detalhe().unwrap().veio, veio_antes);
+        // Desmarcada, a peça não gira junto.
+        let b = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "B")
+            .unwrap();
+        assert!(tela.marcar(b, false));
+        assert_eq!(tela.girar_veio_do_material(), 1);
+
+        // Sem veio (glTF sem textura): o botão fica desabilitado e não gira nada.
+        let (_, mut sem_veio) = tela_gltf();
+        sem_veio.selecionar(1);
+        let d = sem_veio.detalhe().unwrap();
+        assert!(!d.pode_girar_veio && !d.pode_girar_veio_do_material);
+        assert_eq!(sem_veio.girar_veio_do_material(), 0);
+    }
+
+    /// M1: a peça maior que a chapa inteira provisória (2750 × 1850, considerando o veio) mostra
+    /// o aviso no detalhe e continua marcável.
+    #[test]
+    fn peca_maior_que_a_chapa_provisoria_avisa_e_continua_marcavel() {
+        let (_, mut tela) = tela(&[
+            ("Tampo", 3000.0, 600.0, 30.0),
+            ("Painel", 600.0, 400.0, 18.0),
+            ("Tira", 2000.0, 300.0, 18.0),
+        ]);
+        let linha = |tela: &TelaDeImportacao, nome: &str| {
+            tela.linhas_tela()
+                .iter()
+                .position(|l| l.nome == nome)
+                .unwrap()
+        };
+        let tampo = linha(&tela, "Tampo");
+        tela.selecionar(tampo);
+        let d = tela.detalhe().unwrap();
+        assert!(
+            d.aviso.contains("Maior que a chapa provisória"),
+            "{}",
+            d.aviso
+        );
+        assert!(d.marcada && !d.travada, "continua marcável");
+        assert!(tela.marcar(tampo, false) && tela.marcar(tampo, true));
+        let painel = linha(&tela, "Painel");
+        tela.selecionar(painel);
+        assert!(tela.detalhe().unwrap().aviso.is_empty());
+        // O veio conta: 2000 × 300 cabe com o veio no comprimento, mas não com o veio na
+        // largura (a peça teria de girar).
+        let tira = linha(&tela, "Tira");
+        tela.selecionar(tira);
+        assert!(tela.detalhe().unwrap().aviso.is_empty());
+        assert!(tela.girar_veio());
+        assert!(!tela.detalhe().unwrap().aviso.is_empty());
+    }
+
+    /// M3 e R2 vivem no Slint, que os testes não abrem: fixa-se aqui, pelo texto, o que não pode
+    /// regredir em silêncio.
+    #[test]
+    fn contratos_da_interface_no_slint() {
+        let tela = include_str!("../ui/importacao.slint");
+        // M3: Enter não confirma a importação; só o botão "Importar". Esc cancela.
+        assert!(!tela.contains("Key.Return"), "Enter não pode confirmar");
+        assert!(tela.contains("Key.Escape"));
+        // M2: em "Decoração" as caixas de marcar ficam esmaecidas.
+        assert!(tela.contains("esmaecida: ImportacaoUi.entrar-como == 0;"));
+        // R2: os diálogos genéricos (salvar alterações, trava perdida...) vêm DEPOIS da tela de
+        // importação no principal.slint, para ficarem por cima dela.
+        let principal = include_str!("../ui/principal.slint");
+        let importacao = principal
+            .find("if ImportacaoUi.aberta: TelaImportacao")
+            .expect("a tela de importação está no principal");
+        let dialogo = principal
+            .find("if root.dlg-visivel: Dialogo")
+            .expect("o diálogo genérico está no principal");
+        assert!(
+            importacao < dialogo,
+            "o diálogo genérico precisa ser declarado depois (por cima) da tela de importação"
+        );
+    }
+
+    /// R1: um modelo com muitos nós. Destacar a raiz e pedir os ids a cada quadro da prévia não
+    /// pode custar nós² (a conta era refeita a cada quadro, inclusive a cada movimento do mouse).
+    #[test]
+    fn destacar_a_raiz_de_um_modelo_grande_e_calculado_uma_vez_e_nao_por_quadro() {
+        use std::time::Instant;
+        let n = 2000;
+        let filhos: Vec<String> = (1..=n).map(|k| k.to_string()).collect();
+        let mut nos = vec![format!(
+            r#"{{"name":"Raiz","children":[{}]}}"#,
+            filhos.join(",")
+        )];
+        for k in 0..n {
+            nos.push(format!(
+                r#"{{"name":"P{k}","mesh":0,"translation":[{},0,0]}}"#,
+                f64::from(k) * 0.7
+            ));
+        }
+        let mut sessao = Sessao::nova();
+        let bytes = glb(&format!("[{}]", nos.join(",")), "[0]");
+        let importacao = sessao
+            .preparar_importacao(&bytes, "grande.glb", &RecursosEmMemoria::novo())
+            .unwrap();
+        let mut tela = TelaDeImportacao::nova(importacao);
+        let raiz = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Raiz")
+            .unwrap();
+        let t0 = Instant::now();
+        tela.selecionar(raiz);
+        let selecionar = t0.elapsed();
+        assert_eq!(tela.ids_destacados().len(), n as usize);
+        // Os ids de uma peça só continuam certos depois de voltar da raiz.
+        tela.selecionar(raiz + 1);
+        assert_eq!(tela.ids_destacados().len(), 1);
+        tela.selecionar(raiz);
+        // 1000 "quadros": é só ler o que já está calculado.
+        let t1 = Instant::now();
+        let mut total = 0;
+        for _ in 0..1000 {
+            total += std::hint::black_box(tela.ids_destacados()).len();
+        }
+        let quadros = t1.elapsed();
+        assert_eq!(total, 1000 * n as usize);
+        println!(
+            "R1 (debug): {n} filhos: selecionar a raiz {selecionar:?}; 1000 quadros {quadros:?}"
+        );
+        assert!(
+            quadros.as_millis() < 100,
+            "1000 quadros levaram {quadros:?}: o destaque está sendo refeito por quadro"
+        );
+    }
+
+    #[test]
+    fn orbita_clique_e_zoom() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        let (az0, el0) = tela.angulos();
+        // Movimento abaixo do limiar: continua sendo clique.
+        tela.apertar(100.0, 100.0);
+        assert_eq!(tela.mover(101.0, 101.0), Pedido::Nada);
+        assert_eq!(tela.soltar(101.0, 101.0), Pedido::Escolher(101, 101));
+        assert_eq!(tela.angulos(), (az0, el0));
+        // Arrasto: gira e o soltar não é clique.
+        tela.apertar(100.0, 100.0);
+        assert_eq!(tela.mover(140.0, 110.0), Pedido::Redesenhar);
+        assert_eq!(tela.soltar(140.0, 110.0), Pedido::Nada);
+        let (az1, el1) = tela.angulos();
+        assert!(az1 != az0 && el1 != el0);
+        // A elevação não passa dos polos.
+        tela.apertar(0.0, 0.0);
+        tela.mover(0.0, 100_000.0);
+        assert!(tela.angulos().1 <= ELEVACAO_MAXIMA);
+        // Zoom e reenquadrar.
+        tela.rolar(2.0);
+        assert!(tela.zoom() > 1.0);
+        tela.rolar(-1000.0);
+        assert!((tela.zoom() - ZOOM_MINIMO).abs() < 1e-9);
+        tela.reenquadrar();
+        assert_eq!(tela.zoom(), 1.0);
+        let (az, el) = tela.angulos();
+        assert!((az - 45.0).abs() < 1e-9 && (el - elevacao_isometrica()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_camera_inicial_e_a_isometrica_do_enquadramento() {
+        let (_, tela) = tela(&painel_e_vidro());
+        let minha = tela.camera(1.5);
+        let caixa = tela.cena().caixa();
+        let iso = vista3d::camera_isometrica(&caixa, 1.5);
+        for k in 0..3 {
+            assert!((minha.olho[k] - iso.olho[k]).abs() < 1e-6);
+            assert!((minha.alvo[k] - iso.alvo[k]).abs() < 1e-6);
+        }
+        assert_eq!(minha.projecao, iso.projecao);
+        // Todos os cantos da caixa cabem na imagem.
+        for c in caixa.cantos() {
+            let (x, y, _) = minha.projetar(c, 600.0, 400.0).unwrap();
+            assert!((0.0..=600.0).contains(&x) && (0.0..=400.0).contains(&y));
+        }
+    }
+
+    #[test]
+    fn trocar_a_unidade_refaz_a_previa_e_mantem_as_escolhas() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        assert!(tela.importacao().pode_trocar_unidade());
+        assert_eq!(tela.indice_da_unidade(), Some(0));
+        let versao = tela.versao_da_cena();
+        let total = tela.importacao().tamanho_total_texto();
+        let i = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        tela.marcar(i, false);
+        tela.selecionar(i);
+        tela.rolar(3.0);
+        // cm: o mesmo OBJ passa a valer dez vezes mais.
+        tela.definir_unidade(1).unwrap();
+        assert_eq!(tela.indice_da_unidade(), Some(1));
+        assert!(tela.versao_da_cena() > versao);
+        assert_ne!(tela.importacao().tamanho_total_texto(), total);
+        assert_eq!(tela.zoom(), 1.0, "tamanho novo, enquadramento novo");
+        // A desmarcação da pessoa e a seleção continuam na mesma peça.
+        let linha = &tela.linhas_tela()[tela.selecionada().unwrap()];
+        assert_eq!(linha.nome, "Lateral");
+        assert!(!linha.marcada);
+        assert!(tela.definir_unidade(9).is_err());
+    }
+
+    /// D2: o corpo selecionado e as escolhas dele continuam os mesmos depois de trocar a unidade
+    /// (o detalhe da árvore não pula para outra peça).
+    #[test]
+    fn trocar_a_unidade_mantem_a_selecao_e_as_escolhas_no_mesmo_corpo() {
+        // Um objeto só: A, um cisco de 0,02 (corpo só em cm), B e C (60 de largura).
+        let mut texto = "o Armario\nusemtl Madeira\nmtllib m.mtl\n".to_owned();
+        let (mut vertices, mut uvs) = (0, 0);
+        for (x0, c, l, e) in [
+            (0.0, 100.0, 50.0, 3.5),
+            (150.0, 0.02, 0.02, 0.02),
+            (200.0, 100.0, 50.0, 3.5),
+            (400.0, 100.0, 60.0, 3.5),
+        ] {
+            for z in [0.0, e] {
+                for (dx, dy) in [(0.0, 0.0), (c, 0.0), (c, l), (0.0, l)] {
+                    texto += &format!("v {} {} {}\n", x0 + dx, dy, z);
+                }
+            }
+            texto += "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n";
+            for f in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [3, 7, 6, 2],
+                [0, 4, 7, 3],
+                [1, 2, 6, 5],
+            ] {
+                let vs: Vec<String> = f
+                    .iter()
+                    .map(|&i| format!("{}/{}", vertices + i + 1, uvs + i % 4 + 1))
+                    .collect();
+                texto += &format!("f {}\n", vs.join(" "));
+            }
+            vertices += 8;
+            uvs += 4;
+        }
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(texto.as_bytes(), "armario.obj", &fonte())
+            .unwrap();
+        let mut tela = TelaDeImportacao::nova(importacao);
+        let linha_de_c = |tela: &TelaDeImportacao, largura: &str| {
+            tela.linhas_tela()
+                .iter()
+                .position(|l| l.detalhe.contains(&format!("× {largura} ×")))
+                .unwrap_or_else(|| panic!("sem linha com largura {largura}"))
+        };
+        let c = linha_de_c(&tela, "60");
+        tela.selecionar(c);
+        assert!(tela.marcar(c, false));
+        assert!(tela.girar_veio());
+
+        tela.definir_unidade(1).unwrap();
+        let c = linha_de_c(&tela, "600");
+        assert_eq!(tela.selecionada(), Some(c), "a seleção seguiu o corpo C");
+        let linha = &tela.linhas_tela()[c];
+        assert!(!linha.marcada);
+        assert!(tela.detalhe().unwrap().veio.contains("girado"));
+        // Nenhuma outra peça foi mexida.
+        let mexidas = tela
+            .linhas_tela()
+            .iter()
+            .filter(|l| l.tem_sugestao && !l.travada && !l.marcada)
+            .count();
+        assert_eq!(mexidas, 1);
+        assert!(tela.avisos().iter().all(|a| !a.contains("juntou")));
+    }
+
+    #[test]
+    fn confirmar_poe_o_que_a_pessoa_escolheu_no_projeto() {
+        let (mut sessao, mut tela) = tela(&painel_e_vidro());
+        let n_antes = sessao.projeto().moveis().len();
+        // Como decoração: nenhum móvel novo.
+        let r = tela.confirmar(&mut sessao).unwrap();
+        assert!(r.decoracao.is_some() && r.chapas.is_empty());
+        assert_eq!(sessao.projeto().moveis().len(), n_antes);
+        sessao.desfazer();
+
+        // Como chapas livres: um móvel com a chapa marcada.
+        tela.definir_como(ComoEntra::ChapasLivres);
+        let r = tela.confirmar(&mut sessao).unwrap();
+        assert_eq!(r.chapas.len(), 1);
+        assert_eq!(sessao.projeto().moveis().len(), n_antes + 1);
+    }
+
+    #[test]
+    fn o_resumo_conta_pecas_e_nos() {
+        let (_, tela) = tela(&painel_e_vidro());
+        assert_eq!(tela.resumo(), "3 peças sugeridas como chapa · 3 nós");
+        let (_, uma) = self::tela(&[("Lateral", 600.0, 400.0, 18.0)]);
+        assert_eq!(uma.resumo(), "1 peça sugerida como chapa · 1 nó");
+    }
+
+    #[test]
+    fn o_texto_da_unidade_informada_nomeia_a_unidade() {
+        let (_, tela) = tela(&painel_e_vidro());
+        // OBJ não informa: o texto só é usado em glTF e Collada, mas nunca deve quebrar.
+        assert!(tela.texto_da_unidade_informada().contains("milímetros"));
+        assert_eq!(
+            TelaDeImportacao::nomes_das_unidades(),
+            ["mm", "cm", "m", "pol"]
+        );
+    }
+}

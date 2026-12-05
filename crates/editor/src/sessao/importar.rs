@@ -1,0 +1,364 @@
+//! A importação de modelos 3D na sessão: preparar (ler e sugerir, sem mudar o projeto) e
+//! confirmar (uma transação desfazível). Os tipos da tela estão em [`crate::importacao`].
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use importador::recursos::{ErroRecurso, Recursos};
+use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
+use modelo::{
+    Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
+    ParteDaMalha, Recurso, Transformacao,
+};
+use vista3d::ChaveCena;
+
+use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
+use crate::importacao::{
+    ComoEntra, Importacao, LimitesDeEspessura, PedidoDeMaterial, ResultadoDaImportacao,
+    materiais_provisorios,
+};
+use crate::recurso_arquivo::hash_sha256;
+use crate::selecao::Item;
+
+/// Folga entre a obra existente e uma decoração importada, em mm.
+const FOLGA_DA_IMPORTACAO: f64 = 500.0;
+
+/// Adaptador de [`Recursos`] que registra o nome e os bytes de cada arquivo externo que o
+/// importador consegue ler.
+struct Registrador<'a> {
+    interno: &'a dyn Recursos,
+    lidos: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl Recursos for Registrador<'_> {
+    fn ler(&self, nome: &str, max_bytes: usize) -> Result<Vec<u8>, ErroRecurso> {
+        let bytes = self.interno.ler(nome, max_bytes)?;
+        self.lidos
+            .borrow_mut()
+            .insert(nome.to_string(), bytes.clone());
+        Ok(bytes)
+    }
+}
+
+impl Sessao {
+    /// O padrão construtivo da empresa. Por enquanto vale [`PadraoConstrutivo::default`]; a
+    /// tela de padrão construtivo ainda não existe. Daqui vêm os limites de espessura de
+    /// chapa da importação (`limites.espessura_minima_chapa` e `espessura_maxima_chapa`).
+    pub fn padrao_da_empresa(&self) -> &PadraoConstrutivo {
+        &self.padrao_da_empresa
+    }
+
+    /// Troca o padrão construtivo da empresa. Vale para as próximas importações preparadas.
+    pub fn definir_padrao_da_empresa(&mut self, padrao: PadraoConstrutivo) {
+        self.padrao_da_empresa = padrao;
+    }
+
+    /// Texto para a barra de status (por exemplo, um erro de leitura de arquivo do programa).
+    pub fn definir_mensagem(&mut self, mensagem: impl Into<String>) {
+        self.mensagem = mensagem.into();
+    }
+
+    /// Lê um modelo 3D e o mede, **sem mudar o projeto**: devolve a [`Importacao`] para a
+    /// tela mostrar e a pessoa confirmar com [`Sessao::confirmar_importacao`]. `recursos` dá
+    /// os arquivos externos que o formato peça (`.bin`, `.mtl`); os lidos ficam guardados na
+    /// importação.
+    pub fn preparar_importacao(
+        &mut self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+    ) -> Result<Importacao, ErroImportar> {
+        let resultado = self.preparar_sem_mensagem(bytes, nome_arquivo, recursos);
+        if let Err(e) = &resultado {
+            self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}");
+        }
+        resultado
+    }
+
+    fn preparar_sem_mensagem(
+        &self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+    ) -> Result<Importacao, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        let caminho = std::path::Path::new(nome_arquivo);
+        let extensao = caminho.extension().and_then(|e| e.to_str());
+        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
+            ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
+                extensao: extensao.map(str::to_string),
+            })
+        })?;
+        let registrador = Registrador {
+            interno: recursos,
+            lidos: RefCell::new(BTreeMap::new()),
+        };
+        let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
+            .map_err(ErroImportar::Arquivo)?;
+        let arquivos = ArquivosDoRecurso {
+            nome_arquivo: caminho.file_name().map_or_else(
+                || nome_arquivo.to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            extensao_do_formato: extensao_do_formato(formato).to_string(),
+            principal: bytes.to_vec(),
+            externos: registrador.lidos.into_inner(),
+        };
+        let nome = caminho
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Decoração")
+            .to_string();
+        let limites = LimitesDeEspessura {
+            minima: self.padrao_da_empresa.limites.espessura_minima_chapa,
+            maxima: self.padrao_da_empresa.limites.espessura_maxima_chapa,
+        };
+        Ok(Importacao::nova(arquivos, nome, formato, cena, limites))
+    }
+
+    /// Importa um modelo 3D como decoração: atalho de [`Sessao::preparar_importacao`] seguido
+    /// de [`Sessao::confirmar_importacao`] com [`ComoEntra::Decoracao`]. A decoração fica ao
+    /// lado da obra e assentada no piso, numa transação desfazível.
+    pub fn importar_decoracao(
+        &mut self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        let importacao = self.preparar_importacao(bytes, nome_arquivo, recursos)?;
+        let resultado = self.confirmar_importacao(&importacao, ComoEntra::Decoracao)?;
+        resultado.decoracao.ok_or_else(|| {
+            ErroImportar::Projeto(modelo::Erro::Recusado(
+                "a importação como decoração não criou a decoração".into(),
+            ))
+        })
+    }
+
+    /// Põe a importação no projeto, **numa transação desfazível só**, chamada
+    /// "Importar <nome>".
+    ///
+    /// - [`ComoEntra::Decoracao`]: o modelo inteiro vira um [`ObjetoMalha`] (com o recurso),
+    ///   ao lado da obra e assentado no piso.
+    /// - [`ComoEntra::ChapasLivres`]: as sugestões marcadas viram chapas de um móvel livre
+    ///   novo (mesmo ambiente e mesma posição que a decoração teria), cada uma na posição em
+    ///   que a geometria importada estava; o resto do modelo continua como decoração, com as
+    ///   partes que viraram chapa em `partes_ocultas`. Se tudo virou chapa, não cria
+    ///   decoração nem recurso. Os materiais são provisórios (ver
+    ///   [`materiais_provisorios`]).
+    ///
+    /// A unidade escolhida para OBJ e 3DS vai no `ObjetoMalha` e sobrevive a salvar e abrir.
+    /// A importação não é consumida: se a confirmação falha (arquivo grande demais para o
+    /// projeto, por exemplo), a tela continua aberta com ela.
+    pub fn confirmar_importacao(
+        &mut self,
+        importacao: &Importacao,
+        como: ComoEntra,
+    ) -> Result<ResultadoDaImportacao, ErroImportar> {
+        let nome_arquivo = importacao.nome_do_arquivo().to_owned();
+        let resultado = self.confirmar_sem_mensagem(importacao, como);
+        match &resultado {
+            Ok(r) if r.chapas.is_empty() => {
+                self.mensagem = format!("Importado: {nome_arquivo}");
+            }
+            Ok(r) => {
+                self.mensagem = format!(
+                    "Importado: {nome_arquivo} ({} {})",
+                    r.chapas.len(),
+                    if r.chapas.len() == 1 {
+                        "chapa livre"
+                    } else {
+                        "chapas livres"
+                    }
+                );
+            }
+            Err(e) => self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}"),
+        }
+        resultado
+    }
+
+    fn confirmar_sem_mensagem(
+        &mut self,
+        importacao: &Importacao,
+        como: ComoEntra,
+    ) -> Result<ResultadoDaImportacao, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        // O que vira chapa: só em `ChapasLivres`, as marcadas que têm posição calculável.
+        let a_converter: Vec<(&crate::importacao::Sugestao, Transformacao)> =
+            if como == ComoEntra::ChapasLivres {
+                importacao
+                    .sugestoes()
+                    .iter()
+                    .filter(|s| s.marcada)
+                    .filter_map(|s| importacao.posicao_da_chapa(s).map(|p| (s, p)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let ocultas: Vec<ParteDaMalha> = a_converter.iter().map(|(s, _)| s.alvo).collect();
+        let sobra_decoracao = importacao
+            .todas_as_partes()
+            .iter()
+            .any(|p| !ocultas.contains(p));
+        let precisa_decoracao = como == ComoEntra::Decoracao || sobra_decoracao;
+
+        let arquivos = importacao.arquivos();
+        let nome = importacao.nome().to_owned();
+        let cena = importacao.cena();
+
+        // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
+        // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
+        let obra = self.cena().caixa();
+        let modelo_caixa = importacao.caixa_do_modelo();
+        let posicao = if modelo_caixa.e_vazia() {
+            Transformacao::identidade()
+        } else if obra.e_vazia() {
+            Transformacao::translacao(0.0, 0.0, -modelo_caixa.min[2])
+        } else {
+            Transformacao::translacao(
+                obra.max[0] + FOLGA_DA_IMPORTACAO - modelo_caixa.min[0],
+                obra.min[1] - modelo_caixa.min[1],
+                -modelo_caixa.min[2],
+            )
+        };
+
+        // O recurso (só se a decoração existe): o hash é o SHA-256 do conteúdo que o pacote
+        // `arquivo` guarda.
+        let conteudo = arquivos.conteudo_no_arquivo();
+        let hash = hash_sha256(&conteudo);
+        let tamanho_no_arquivo = conteudo.len() as u64;
+        drop(conteudo);
+        let extensao_recurso = arquivos.extensao_no_arquivo().to_string();
+        let recurso_existente = self
+            .projeto
+            .recursos()
+            .iter()
+            .find(|(_, r)| r.hash == hash)
+            .map(|(id, _)| id);
+        if precisa_decoracao && recurso_existente.is_none() {
+            self.conferir_limites_de_decoracao(&arquivos.nome_arquivo, &hash, tamanho_no_arquivo)?;
+        }
+        let ambiente_existente = self
+            .projeto
+            .ambientes()
+            .iter()
+            .min_by_key(|(_, a)| a.ordem)
+            .map(|(id, _)| id);
+        let nome_original = arquivos.nome_arquivo.clone();
+        let mm_por_unidade = importacao.unidade_escolhida();
+        // A impressão de cada parte que vai ficar oculta, para o arquivo reconhecer, ao reabrir,
+        // se o importador ainda separa o modelo do mesmo jeito.
+        let impressoes_das_partes: Vec<modelo::ImpressaoDaParte> = ocultas
+            .iter()
+            .filter_map(|p| vista3d::impressao_da_parte(cena, *p))
+            .collect();
+        let partes_ocultas = ocultas;
+
+        let pedidos: Vec<PedidoDeMaterial> = a_converter
+            .iter()
+            .map(|(s, _)| PedidoDeMaterial {
+                indice_no_modelo: s.indice_do_material,
+                nome_no_modelo: s.material.clone(),
+                espessura: Medida::de_decimos((s.espessura_mm * 10.0).round() as i32),
+                tem_veio: s.veio != modelo::Veio::Indiferente,
+                cor: s.cor,
+            })
+            .collect();
+
+        let ((resultado, recurso), registro) = self
+            .projeto
+            .transacao(&format!("Importar {nome}"), |tx| {
+                let ambiente = match ambiente_existente {
+                    Some(id) => id,
+                    None => tx.inserir(Ambiente {
+                        nome: "Ambiente 1".into(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: None,
+                        etiquetas: vec![],
+                    }),
+                };
+                let mut resultado = ResultadoDaImportacao::default();
+                let mut recurso_da_decoracao = None;
+                if precisa_decoracao {
+                    let recurso = match recurso_existente {
+                        Some(id) => id,
+                        None => tx.inserir(Recurso {
+                            hash: hash.clone(),
+                            extensao: extensao_recurso.clone(),
+                            nome_original: nome_original.clone(),
+                        }),
+                    };
+                    recurso_da_decoracao = Some(recurso);
+                    resultado.decoracao = Some(tx.inserir(ObjetoMalha {
+                        ambiente,
+                        recurso,
+                        nome: nome.clone(),
+                        posicao,
+                        dicas: None,
+                        etiquetas: vec![],
+                        partes_ocultas: partes_ocultas.clone(),
+                        mm_por_unidade,
+                        impressoes_das_partes: impressoes_das_partes.clone(),
+                    }));
+                }
+                if !a_converter.is_empty() {
+                    let materiais = materiais_provisorios(tx, &pedidos);
+                    let movel = tx.inserir_movel(Movel {
+                        ambiente,
+                        nome: nome.clone(),
+                        posicao,
+                        receita: None,
+                        ajustes: vec![],
+                        encostado_em: None,
+                        etiquetas: vec![],
+                        numero: 0,
+                    });
+                    resultado.movel = Some(movel);
+                    for ((s, pose), material) in a_converter.iter().zip(materiais) {
+                        let medida = |mm: f64| Medida::de_decimos((mm * 10.0).round() as i32);
+                        resultado.chapas.push(tx.inserir(Chapa {
+                            movel,
+                            nome: None,
+                            origem: Origem::Manual,
+                            papel: Papel::Outro(s.nome.clone()),
+                            comprimento: medida(s.comprimento_mm),
+                            largura: medida(s.largura_mm),
+                            espessura: medida(s.espessura_mm),
+                            material,
+                            veio: s.veio,
+                            fitas: Fitas::default(),
+                            usinagens: vec![],
+                            posicao: *pose,
+                            etiquetas: vec![],
+                        }));
+                    }
+                }
+                Ok((resultado, recurso_da_decoracao))
+            })
+            .map_err(ErroImportar::Projeto)?;
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        if let Some(recurso) = recurso {
+            // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
+            // está na sessão (talvez a que o refazer vai reinserir) fica como está.
+            self.importadas
+                .entry(ChaveCena::nova(recurso, mm_por_unidade))
+                .or_insert_with(|| cena.clone());
+            self.arquivos
+                .entry(hash)
+                .or_insert_with(|| arquivos.clone());
+        }
+        self.invalidar_cena();
+        if let Some(movel) = resultado.movel {
+            self.selecao.selecionar_so(Item::Movel(movel));
+        } else if let Some(malha) = resultado.decoracao {
+            self.selecao.selecionar_so(Item::Decoracao(malha));
+        }
+        Ok(resultado)
+    }
+}

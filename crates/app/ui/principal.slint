@@ -7,6 +7,10 @@ import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
 } from "estilo.slint";
+import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
+
+// A tela de importação conversa com o Rust por esta global.
+export { ImportacaoUi, LinhaImpUi }
 
 export struct CampoUi {
     rotulo: string,
@@ -119,6 +123,10 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
+    public function focar-vista() {
+        foco.focus();
+    }
     callback novo();
     callback abrir();
     callback salvar();
@@ -209,6 +217,7 @@ export component Janela inherits Window {
                     spacing: 2px;
                     MenuCab {
                         titulo: "Arquivo";
+                        largura-menu: 400px;
                         ItemMenu { texto: "Novo projeto"; atalho: "Ctrl+N"; ativado => { root.novo(); } }
                         ItemMenu { texto: "Abrir…"; atalho: "Ctrl+O"; ativado => { root.abrir(); } }
                         ItemMenu {
@@ -230,7 +239,7 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: "Importar decoração… (glb, gltf, obj, dae, 3ds)";
+                            texto: "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
                             habilitado: !root.somente-leitura;
                             ativado => { root.importar(); }
                         }
@@ -1259,7 +1268,14 @@ export component Janela inherits Window {
         }
     }
 
-    // ---- arquivo: travado, recuperação, salvar alterações, erros
+    // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
+    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. Os diálogos genéricos logo abaixo
+    // (salvar alterações ao fechar a janela, trava perdida, recuperação, erros) têm de aparecer
+    // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
+    // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
+    if ImportacaoUi.aberta: TelaImportacao { }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
     if root.dlg-visivel: Dialogo {
         largura: 560px;
         altura: root.dlg-altura;

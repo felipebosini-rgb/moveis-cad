@@ -46,6 +46,12 @@ fn gravar_uma_vez(documento: &Documento2D, ganchos: &dyn Ganchos) -> Result<Grav
     })
 }
 
+/// Texto do XRECORD que marca o documento associativo gravado sem nenhum `DIMASSOC` (revisão do
+/// PR 34, I4): sem a marca, a releitura o veria como "sem associação", e a regra por posição ligaria
+/// as cotas soltas. O programa a escreve e a lê; para o AutoCAD é um XRECORD qualquer da
+/// aplicação, dono do dicionário raiz.
+pub(super) const MARCA_ASSOCIATIVA: &str = "AXIORDOS_DIMASSOC";
+
 /// Quantas gravações no máximo para chegar ao ponto fixo.
 const PASSADAS_MAXIMAS: usize = 6;
 
@@ -155,6 +161,9 @@ struct Gravador<'a> {
     h_marcador: String,
     h_dic_variaveis: String,
     h_var_dimassoc: String,
+    /// Handle do XRECORD da marca de documento associativo ([`MARCA_ASSOCIATIVA`]); vazio quando
+    /// não há marca (o comum).
+    h_marca_associativa: String,
     h_blocos: Vec<String>,
     /// Posição de cada bloco pelo nome em minúsculas.
     indice_blocos: HashMap<String, usize>,
@@ -324,6 +333,7 @@ impl<'a> Gravador<'a> {
             h_marcador: vazio(),
             h_dic_variaveis: vazio(),
             h_var_dimassoc: vazio(),
+            h_marca_associativa: vazio(),
             h_blocos: Vec::new(),
             indice_blocos,
             avisou_padrao: false,
@@ -1078,6 +1088,12 @@ impl<'a> Gravador<'a> {
                 self.assoc_da_cota.insert(e.id, self.assocs.len());
                 self.assocs.push(a);
             }
+        }
+        // Documento associativo (as ligações valem) que não tem nenhuma cota associativa a
+        // gravar: sem `DIMASSOC` no arquivo a releitura o veria sem associação. Uma marca (um
+        // XRECORD) o conserva associativo ao abrir (I4 da revisão do PR 34).
+        if com_ligacao && self.assocs.is_empty() {
+            self.h_marca_associativa = self.novo_handle();
         }
     }
 
@@ -1978,6 +1994,11 @@ impl<'a> Gravador<'a> {
         self.g(350, &estilos);
         self.g(3, "AcDbVariableDictionary");
         self.g(350, &variaveis);
+        let marca = self.h_marca_associativa.clone();
+        if !marca.is_empty() {
+            self.g(3, MARCA_ASSOCIATIVA);
+            self.g(350, &marca);
+        }
 
         for h in [&grupos, &layouts] {
             self.g(0, "DICTIONARY");
@@ -2055,6 +2076,18 @@ impl<'a> Gravador<'a> {
         self.g(100, "DictionaryVariables");
         self.gi(280, 0);
         self.g(1, "2");
+
+        if !marca.is_empty() {
+            self.g(0, "XRECORD");
+            self.g(5, &marca);
+            self.g(102, "{ACAD_REACTORS");
+            self.g(330, &raiz);
+            self.g(102, "}");
+            self.g(330, &raiz);
+            self.g(100, "AcDbXrecord");
+            self.gi(280, 1);
+            self.g(1, MARCA_ASSOCIATIVA);
+        }
 
         for k in 0..self.assocs.len() {
             self.associacao(k);

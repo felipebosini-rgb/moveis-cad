@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use modelo::Id;
 
+use super::gravacao::MARCA_ASSOCIATIVA;
 use super::grupos::{
     MotivoGrupo, TIPOS_GUARDADOS, codigo_inteiro, inteiro_valido, valor_valido,
     variavel_de_cota_valida,
@@ -202,6 +203,9 @@ struct Leitor<'a> {
     ultimo_contorno: String,
     entidade_por_handle: HashMap<String, Id<Entidade2D>>,
     associacoes: Vec<AssociacaoLida>,
+    /// O arquivo traz a marca de documento associativo sem nenhum `DIMASSOC` (XRECORD que o
+    /// gravador escreve; ver `gravacao::MARCA_ASSOCIATIVA`).
+    marca_associativa: bool,
     /// Handle (maiúsculas) da anotação da última chamada lida (grupo 340).
     ultima_anotacao: String,
     /// Chamadas lidas com anotação: o `Id` da chamada e o handle da anotação, resolvidos no fim.
@@ -246,6 +250,7 @@ pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, Erro
         ultimo_contorno: String::new(),
         entidade_por_handle: HashMap::new(),
         associacoes: Vec::new(),
+        marca_associativa: false,
         ultima_anotacao: String::new(),
         chamadas_pendentes: Vec::new(),
     }
@@ -1965,6 +1970,15 @@ impl<'a> Leitor<'a> {
                 *i = b;
                 continue;
             }
+            if self.eh(*i, 0, "XRECORD") {
+                // A marca do documento associativo sem DIMASSOC (o gravador a escreve).
+                let b = self.fim_do_grupo(*i + 1);
+                if (*i + 1..b).any(|k| self.eh(k, 1, MARCA_ASSOCIATIVA)) {
+                    self.marca_associativa = true;
+                }
+                *i = b;
+                continue;
+            }
             if !self.eh(*i, 0, "LAYOUT") {
                 *i += 1;
                 continue;
@@ -2089,6 +2103,9 @@ impl<'a> Leitor<'a> {
     /// da mesma lista (modelo ou a mesma folha). Entidade dentro de bloco, de outro espaço, de
     /// tipo não lido ou referência não tratada: a ponta fica solta e o documento avisa uma vez.
     fn resolver_associacoes(&mut self) {
+        if self.marca_associativa {
+            self.doc.tem_associacao = true;
+        }
         if self.associacoes.is_empty() {
             return;
         }

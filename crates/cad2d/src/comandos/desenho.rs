@@ -48,7 +48,9 @@ fn recusa(m: MotivoDeComando) -> ResultadoEdicao {
 }
 
 /// As propriedades do objeto novo (camada atual) e o aviso, se a camada pede um.
-fn propriedades_novas(documento: &Documento2D) -> Result<(Propriedades, Option<String>), Recusa> {
+pub(super) fn propriedades_novas(
+    documento: &Documento2D,
+) -> Result<(Propriedades, Option<String>), Recusa> {
     let nome = documento.nome_da_camada_atual();
     let aviso = match documento.camada(nome) {
         Some(c) if c.congelada => {

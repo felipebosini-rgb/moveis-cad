@@ -35,6 +35,7 @@ mod base;
 pub mod comando;
 pub mod cortar;
 pub mod desenho;
+pub mod deslocar;
 pub mod geo;
 mod motivo;
 pub mod movimento;

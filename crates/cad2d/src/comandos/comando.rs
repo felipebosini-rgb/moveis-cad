@@ -24,6 +24,7 @@ use super::apagar::apagar;
 use super::base::Contexto;
 use super::cortar::{self, Arestas};
 use super::desenho::{self, PadraoDeHachura, PontoDaCota};
+use super::deslocar::{self, Distancia, OpcoesDeDeslocar};
 use super::movimento;
 
 // ---------------------------------------------------------------------------------------
@@ -125,6 +126,7 @@ pub enum NomeDoComando {
     Apagar,
     Aparar,
     Estender,
+    Deslocar,
 }
 
 /// O tipo de resposta que um pedido espera (para a máquina de estados da 5C).
@@ -251,6 +253,7 @@ impl NomeDoComando {
         NomeDoComando::Apagar,
         NomeDoComando::Aparar,
         NomeDoComando::Estender,
+        NomeDoComando::Deslocar,
     ];
 
     /// O nome em português (o que o histórico mostra).
@@ -278,6 +281,7 @@ impl NomeDoComando {
             Apagar => "Apagar",
             Aparar => "Aparar",
             Estender => "Estender",
+            Deslocar => "Deslocar",
         }
     }
 
@@ -306,6 +310,7 @@ impl NomeDoComando {
             Apagar => "E",
             Aparar => "TR",
             Estender => "EX",
+            Deslocar => "O",
         }
     }
 
@@ -455,6 +460,20 @@ impl NomeDoComando {
                         ModoDeAparar::Rapido => "rápido",
                         ModoDeAparar::Padrao => "padrão",
                     }),
+            ],
+            Self::Deslocar => vec![
+                Pedido::novo(T::Distancia, "Distância de deslocamento")
+                    .com_opcoes(&["Passando", "Apagar", "Camada"])
+                    .com_valor(match m.distancia_deslocamento {
+                        Some(d) => numero_em_texto(d),
+                        None => "Passando".to_owned(),
+                    }),
+                Pedido::novo(T::Selecao, "Selecione o objeto a deslocar")
+                    .com_opcoes(&["Sair", "Desfazer"])
+                    .com_valor("Sair"),
+                Pedido::novo(T::Ponto, "Ponto do lado a deslocar")
+                    .com_opcoes(&["Sair", "Múltiplo", "Desfazer"])
+                    .com_valor("próximo objeto"),
             ],
             Self::Estender => vec![
                 Pedido::novo(T::Selecao, "Selecione as arestas limite")
@@ -608,6 +627,13 @@ pub enum Comando {
         shift: bool,
         arestas_estendidas: bool,
     },
+    Deslocar {
+        origem: Id<Entidade2D>,
+        distancia: Distancia,
+        /// Um ponto por cópia (o modo múltiplo tem vários); ignorado ao passar por um ponto.
+        lados: Vec<Ponto2D>,
+        opcoes: OpcoesDeDeslocar,
+    },
     /// `limites` vazio = todo objeto visível limita.
     Estender {
         limites: Vec<Id<Entidade2D>>,
@@ -645,6 +671,7 @@ impl Comando {
             Apagar { .. } => NomeDoComando::Apagar,
             Aparar { .. } => NomeDoComando::Aparar,
             Estender { .. } => NomeDoComando::Estender,
+            Deslocar { .. } => NomeDoComando::Deslocar,
         }
     }
 }
@@ -811,6 +838,12 @@ pub fn aplicar(
             *arestas_estendidas,
             ctx,
         ),
+        Deslocar {
+            origem,
+            distancia,
+            lados,
+            opcoes,
+        } => deslocar::deslocar(documento, *origem, *distancia, lados, *opcoes, ctx),
         Estender {
             limites,
             alvos,
@@ -860,6 +893,15 @@ fn lembrar(comando: &Comando, m: &mut MemoriaDosComandos) {
             m.colunas_do_arranjo = *colunas;
         }
         ArranjoPolar { itens, .. } => m.itens_do_arranjo_polar = *itens,
+        Deslocar {
+            distancia, opcoes, ..
+        } => {
+            if let Distancia::Fixa(d) = distancia {
+                m.distancia_deslocamento = Some(*d);
+            }
+            m.apagar_origem_deslocamento = opcoes.apagar_origem;
+            m.camada_da_origem_no_deslocamento = opcoes.camada_da_origem;
+        }
         Aparar { arestas, .. }
         | Estender {
             limites: arestas, ..

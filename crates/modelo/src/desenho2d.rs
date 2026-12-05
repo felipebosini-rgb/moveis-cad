@@ -1396,8 +1396,20 @@ pub struct Documento2D {
     /// e o gravador de DXF leem e gravam o `$CLAYER` (a atual que não é a `0`, existe e não está
     /// congelada); com isso a `0` congelada pela edição (C5) sobrevive ao arquivo. Ver o
     /// rastreio ("Correções da revisão do PR 34", M2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "camada_atual_sem_zero"
+    )]
     pub camada_atual: Option<String>,
+}
+
+/// Lê a camada atual: a `0` é o padrão e se guarda como `None` (o mesmo estado com um valor só).
+fn camada_atual_sem_zero<'de, D: serde::Deserializer<'de>>(
+    leitor: D,
+) -> Result<Option<String>, D::Error> {
+    let lido = Option::<String>::deserialize(leitor)?;
+    Ok(lido.filter(|nome| !mesmo_nome(nome, "0")))
 }
 
 impl Default for Documento2D {

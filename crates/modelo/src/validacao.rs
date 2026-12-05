@@ -21,8 +21,8 @@ use crate::apresentacao::Desenho2D;
 use crate::catalogo::{Material, RegraFuracao, TabelaQuantidade, TipoMaterial};
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
-use crate::desenho2d::{Documento2D, Entidade2D, Forma2D};
-use crate::erro::{Erro, TipoEsperado};
+use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
+use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
 use crate::id::Id;
 use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
@@ -1187,6 +1187,22 @@ fn documento_2d(id: Id<Desenho2D>, doc: &Documento2D) -> R {
             objeto: IdQualquer::de(id),
             campo: format!("documento.{caminho}"),
         });
+    }
+    // A camada atual: a `0` é `None`; senão tem de existir e não estar congelada (C5).
+    if let Some(nome) = &doc.camada_atual {
+        let invalida = |motivo| Erro::CamadaAtualInvalida {
+            desenho: id,
+            nome: nome.clone(),
+            motivo,
+        };
+        if mesmo_nome(nome, "0") {
+            return Err(invalida(MotivoCamadaAtual::ZeroExplicita));
+        }
+        match doc.camada(nome) {
+            None => return Err(invalida(MotivoCamadaAtual::Inexistente)),
+            Some(c) if c.congelada => return Err(invalida(MotivoCamadaAtual::Congelada)),
+            Some(_) => {}
+        }
     }
     let mut vistos: HashSet<Id<Entidade2D>> = HashSet::new();
     for lista in doc.listas() {

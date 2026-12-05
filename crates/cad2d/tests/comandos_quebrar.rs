@@ -291,3 +291,24 @@ fn alongar_arco_e_polilinha() {
         r.recusa
     );
 }
+
+/// Achado pelo proptest: os dois pontos caem além da mesma ponta, o que "quebraria" a linha
+/// inteira sem mudar nada; tem de recusar em vez de gravar um passo vazio.
+#[test]
+fn dois_pontos_alem_da_mesma_ponta_nao_mudam_nada() {
+    let mut d = Documento2D::novo();
+    let l = faz_linha(&mut d, 255.0, -633.0, 0.0, -861.0);
+    let original = d.clone();
+    let ctx = ctx();
+    let r = quebrar(&mut d, l, p(0.0, 0.0), p(553.0, 0.0), &ctx);
+    assert!(!r.mudou, "{}", r.mensagem());
+    assert!(
+        matches!(
+            r.recusa,
+            Some(Recusa::Comando(MotivoDeComando::QuebraSemEfeito))
+        ),
+        "{:?}",
+        r.recusa
+    );
+    assert!(d == original);
+}

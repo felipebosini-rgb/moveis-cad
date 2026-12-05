@@ -115,7 +115,8 @@ fn quebrar_geral(
         },
         None => s1,
     };
-    let pedacos: Vec<Caminho> = if cam.fechado {
+    // As faixas do caminho que sobram, em parâmetros.
+    let faixas: Vec<(f64, f64)> = if cam.fechado {
         if (s1 - s2).abs() <= EPS_S || (s1 - s2).abs() >= n - EPS_S {
             return recusa(if origem == Origem::Circulo {
                 MotivoDeComando::CirculoPrecisaDeDoisPontos
@@ -124,28 +125,30 @@ fn quebrar_geral(
             });
         }
         // Tira de s1 até s2 no sentido do desenho; sobra de s2 até s1 (dando a volta).
-        let fim = if s2 < s1 { s1 } else { s1 + n };
-        vec![cam.extrair(s2, fim)]
+        vec![(s2, if s2 < s1 { s1 } else { s1 + n })]
     } else {
         let (lo, hi) = if s1 <= s2 { (s1, s2) } else { (s2, s1) };
         let mut v = Vec::new();
         if lo > EPS_S {
-            v.push(cam.extrair(0.0, lo));
+            v.push((0.0, lo));
         }
         if hi < n - EPS_S {
-            v.push(cam.extrair(hi, n));
+            v.push((hi, n));
         }
         v
     };
-    let pedacos: Vec<Caminho> = pedacos
+    // Sem faixa, ou uma só que é o objeto inteiro (os pontos caíram na mesma ponta): nada muda.
+    let inteiro =
+        !cam.fechado && faixas.len() == 1 && faixas[0].0 <= EPS_S && faixas[0].1 >= n - EPS_S;
+    if faixas.is_empty() || inteiro {
+        return recusa(MotivoDeComando::QuebraSemEfeito);
+    }
+    let pedacos: Vec<Caminho> = faixas
         .into_iter()
+        .map(|(a, b)| cam.extrair(a, b))
         .filter(|c| !c.trechos.is_empty())
         .collect();
-    let sem_mudanca = pedacos.len() == 1
-        && !cam.fechado
-        && pedacos[0].trechos.len() == cam.trechos.len()
-        && p2.is_none();
-    if pedacos.is_empty() || sem_mudanca {
+    if pedacos.is_empty() {
         return recusa(MotivoDeComando::QuebraSemEfeito);
     }
     let modelo_poli = match &e.forma {

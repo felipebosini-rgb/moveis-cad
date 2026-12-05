@@ -815,3 +815,190 @@ pub fn normalizar_cortes(mut v: Vec<f64>, n: usize, fechado: bool) -> Vec<f64> {
     v.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
     v
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn perto(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    fn seg(a: (f64, f64), b: (f64, f64)) -> Curva {
+        Curva::Seg {
+            a: p(a.0, a.1),
+            b: p(b.0, b.1),
+        }
+    }
+
+    #[test]
+    fn segmento_com_segmento_cruza_dentro_e_nao_alem_sem_extensao() {
+        let a = seg((0.0, 0.0), (10.0, 0.0));
+        let b = seg((5.0, -1.0), (5.0, 1.0));
+        let c = seg((20.0, -1.0), (20.0, 1.0));
+        let v = interseccoes(&a, &b, false, false);
+        assert_eq!(v.len(), 1);
+        assert!(perto(v[0].x, 5.0) && perto(v[0].y, 0.0));
+        assert!(interseccoes(&a, &c, false, false).is_empty());
+        // Com extensão da primeira, a reta infinita alcança o x = 20.
+        let v = interseccoes(&a, &c, true, false);
+        assert_eq!(v.len(), 1);
+        assert!(perto(v[0].x, 20.0));
+        // Paralelos e coincidentes não dão interseção.
+        assert!(interseccoes(&a, &seg((0.0, 1.0), (10.0, 1.0)), true, true).is_empty());
+        assert!(interseccoes(&a, &seg((2.0, 0.0), (8.0, 0.0)), true, true).is_empty());
+    }
+
+    #[test]
+    fn segmento_com_circulo_dois_um_tangente_e_nenhum() {
+        let c = Curva::circulo(p(0.0, 0.0), 5.0);
+        assert_eq!(
+            interseccoes(&seg((-10.0, 0.0), (10.0, 0.0)), &c, false, false).len(),
+            2
+        );
+        let t = interseccoes(&seg((-10.0, 5.0), (10.0, 5.0)), &c, false, false);
+        assert!(t.len() <= 1, "{t:?}");
+        assert!(interseccoes(&seg((-10.0, 6.0), (10.0, 6.0)), &c, false, false).is_empty());
+    }
+
+    #[test]
+    fn arcos_concentricos_nao_se_cruzam_e_circulos_secantes_dao_dois_pontos() {
+        let a = Curva::circulo(p(0.0, 0.0), 5.0);
+        let b = Curva::circulo(p(0.0, 0.0), 7.0);
+        assert!(interseccoes(&a, &b, true, true).is_empty());
+        let c = Curva::circulo(p(6.0, 0.0), 5.0);
+        let v = interseccoes(&a, &c, true, true);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().all(|q| perto(q.x, 3.0)));
+    }
+
+    #[test]
+    fn bojo_e_o_arco_do_trecho_se_correspondem() {
+        for graus in [10.0f64, 90.0, 180.0, 270.0, 359.0] {
+            let th = graus.to_radians();
+            let t = Trecho {
+                a: p(10.0, 0.0),
+                b: em_polar(p(0.0, 0.0), 10.0, th),
+                bojo: bojo_de(th),
+            };
+            let arco = t.arco().expect("arco");
+            assert!(perto(arco.r, 10.0), "{graus}: {arco:?}");
+            assert!(perto(arco.varre, th), "{graus}: {arco:?}");
+            assert!(dist(arco.c, p(0.0, 0.0)) < 1e-9, "{graus}: {arco:?}");
+            assert!(perto(t.comprimento(), 10.0 * th), "{graus}");
+        }
+        // Reto, degenerado e bojo extremo não são arco.
+        assert!(Trecho::reto(p(0.0, 0.0), p(1.0, 0.0)).arco().is_none());
+        assert!(
+            Trecho {
+                a: p(0.0, 0.0),
+                b: p(0.0, 0.0),
+                bojo: 1.0
+            }
+            .arco()
+            .is_none()
+        );
+        assert!(
+            Trecho {
+                a: p(0.0, 0.0),
+                b: p(1.0, 0.0),
+                bojo: f64::NAN
+            }
+            .arco()
+            .is_none()
+        );
+        assert!(
+            Trecho {
+                a: p(0.0, 0.0),
+                b: p(1.0, 0.0),
+                bojo: 1e12
+            }
+            .arco()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn extrair_da_a_volta_no_caminho_fechado_e_soma_os_comprimentos() {
+        let pl = Polilinha {
+            vertices: vec![
+                VerticePoli::novo(0.0, 0.0, 0.0),
+                VerticePoli::novo(10.0, 0.0, 0.0),
+                VerticePoli::novo(10.0, 10.0, 0.0),
+                VerticePoli::novo(0.0, 10.0, 0.0),
+            ],
+            fechada: true,
+            ..Polilinha::default()
+        };
+        let (c, origem) = Caminho::de_forma(&Forma2D::Polilinha(pl)).expect("caminho");
+        assert_eq!(origem, Origem::Polilinha);
+        assert!(c.fechado && c.n() == 4);
+        assert!(perto(c.comprimento(), 40.0));
+        // De 3,5 até 5,5 (dando a volta): meio lado, um lado inteiro e meio lado.
+        let e = c.extrair(3.5, 5.5);
+        assert!(perto(e.comprimento(), 20.0), "{}", e.comprimento());
+        assert!(dist(e.inicio().unwrap(), p(0.0, 5.0)) < 1e-9);
+        assert!(dist(e.fim().unwrap(), p(10.0, 5.0)) < 1e-9);
+        // Intervalo vazio, invertido ou NaN não dá trecho.
+        assert!(c.extrair(2.0, 2.0).trechos.is_empty());
+        assert!(c.extrair(3.0, 1.0).trechos.is_empty());
+        assert!(c.extrair(f64::NAN, 1.0).trechos.is_empty());
+    }
+
+    #[test]
+    fn circulo_e_arco_de_360_viram_o_mesmo_caminho_fechado() {
+        let ci = Forma2D::Circulo(Circulo {
+            centro: Vetor3D::novo(1.0, 2.0, 0.0),
+            raio: 3.0,
+        });
+        let (c, o) = Caminho::de_forma(&ci).expect("círculo");
+        assert!(c.fechado && o == Origem::Circulo);
+        assert!(perto(c.comprimento(), TAU * 3.0));
+        let ar = Forma2D::Arco(Arco {
+            centro: Vetor3D::novo(1.0, 2.0, 0.0),
+            raio: 3.0,
+            angulo_inicio: 0.0,
+            angulo_fim: 360.0,
+        });
+        let (c2, o2) = Caminho::de_forma(&ar).expect("arco de 360");
+        assert!(c2.fechado && o2 == Origem::Arco);
+        // Raio zero, negativo, NaN e infinito não dão caminho.
+        for r in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let f = Forma2D::Circulo(Circulo {
+                centro: Vetor3D::novo(0.0, 0.0, 0.0),
+                raio: r,
+            });
+            assert!(Caminho::de_forma(&f).is_none(), "raio {r}");
+        }
+    }
+
+    #[test]
+    fn cortes_ficam_ordenados_sem_repetir_e_o_fechado_leva_n_ao_zero() {
+        assert_eq!(
+            normalizar_cortes(vec![2.0, 0.5, 0.5 + 1e-12, 1.0], 4, false),
+            vec![0.5, 1.0, 2.0]
+        );
+        assert_eq!(
+            normalizar_cortes(vec![4.0, 1.0, f64::NAN], 4, true),
+            vec![0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn ponto_mais_perto_do_caminho() {
+        let c = Caminho {
+            trechos: vec![
+                Trecho::reto(p(0.0, 0.0), p(10.0, 0.0)),
+                Trecho::reto(p(10.0, 0.0), p(10.0, 10.0)),
+            ],
+            fechado: false,
+        };
+        let (s, q, d) = c.mais_proximo(p(12.0, 4.0)).expect("há trechos");
+        assert!(
+            perto(s, 1.4) && perto(q.x, 10.0) && perto(q.y, 4.0) && perto(d, 2.0),
+            "{s} {q:?} {d}"
+        );
+        let (s, _, _) = c.mais_proximo(p(-5.0, 3.0)).expect("há trechos");
+        assert!(perto(s, 0.0));
+    }
+}

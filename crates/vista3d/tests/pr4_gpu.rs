@@ -506,6 +506,13 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
     assert!(e.triangulos_omitidos >= total - limite_de_triangulos);
     // Só decoração pesada ficou de fora, e o buffer da malha cabe no limite.
     assert_eq!(e.decoracoes_omitidas, e.omitidos.len());
+    // O aviso diz **quais** pelo nome.
+    assert_eq!(e.nomes.len(), e.omitidos.len());
+    for id in &e.omitidos {
+        let nome = &cena.objeto(*id).unwrap().nome;
+        assert!(e.nomes.contains(nome), "{nome} não está em {:?}", e.nomes);
+    }
+    assert!(e.to_string().contains(&e.nomes[0]), "{e}");
     assert!(r.memoria_da_malha() > 0 && r.memoria_da_malha() <= 4 << 20);
     for id in &e.omitidos {
         assert!(matches!(

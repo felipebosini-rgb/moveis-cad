@@ -10,8 +10,8 @@
 //! não cabe, os objetos mais pesados são deixados de fora do desenho, **decorações primeiro**
 //! (chapas só em último caso), do maior para o menor número de triângulos, até caber. Os ids dos
 //! objetos não mudam (o objeto de fora continua na cena, com a malha vazia, para a seleção e a
-//! medida da CPU, que usam a `CenaVista` do app) e o [`ExcessoDeMalha`] diz o que ficou de fora,
-//! para o app avisar a pessoa. Repartir a malha em vários buffers (para desenhar tudo) é pendência
+//! medida da CPU, que usam a `CenaVista` do app) e o [`ExcessoDeMalha`] diz o que ficou de fora
+//! (ids e nomes), para o app avisar a pessoa. Repartir a malha em vários buffers (para desenhar tudo) é pendência
 //! documentada na especificação (R2).
 
 use std::collections::HashSet;
@@ -35,46 +35,102 @@ pub struct ExcessoDeMalha {
     pub limite_de_triangulos: u64,
     /// Ids dos objetos que não são desenhados (a cena do app continua com eles).
     pub omitidos: Vec<u32>,
+    /// Os nomes desses objetos, na mesma ordem (os da cena do app, para o aviso dizer quais).
+    pub nomes: Vec<String>,
     /// Triângulos desses objetos.
     pub triangulos_omitidos: u64,
     /// Quantos dos omitidos são decorações importadas (o resto são chapas, em último caso).
     pub decoracoes_omitidas: usize,
 }
 
-/// `2 893 908` vira "2,9 milhões"; `43 690`, "43 mil"; abaixo de mil, o número.
-fn em_texto(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1} milhões", n as f64 / 1e6).replace('.', ",")
+/// Quantidade de triângulos em português, com a unidade: `900` vira "900 triângulos", `1` "1
+/// triângulo", `43 690` "44 mil triângulos", `241 000` "241 mil triângulos"; de um milhão para
+/// cima, com uma casa e o "de" que o português pede depois de "milhão": `1 000 000` vira "1
+/// milhão de triângulos", `1 300 000` "1,3 milhão de triângulos" (singular até 2), `2 893 908`
+/// "2,9 milhões de triângulos".
+pub fn triangulos_em_texto(n: u64) -> String {
+    if n >= 999_500 {
+        // Em décimos de milhão, arredondado (999 500 já é "1 milhão", não "1000 mil").
+        let decimos = (n + 50_000) / 100_000;
+        let (inteiro, casa) = (decimos / 10, decimos % 10);
+        let numero = if casa == 0 {
+            inteiro.to_string()
+        } else {
+            format!("{inteiro},{casa}")
+        };
+        // "1 milhão", "1,3 milhão", "1,9 milhão"; de 2 em diante "milhões".
+        let unidade = if decimos < 20 { "milhão" } else { "milhões" };
+        format!("{numero} {unidade} de triângulos")
     } else if n >= 1_000 {
-        format!("{} mil", n / 1_000)
+        format!("{} mil triângulos", (n + 500) / 1_000)
+    } else if n == 1 {
+        "1 triângulo".to_string()
     } else {
-        n.to_string()
+        format!("{n} triângulos")
     }
 }
+
+/// Os nomes dos que ficaram de fora em português: "A", "A e B", "A, B e C" e, passando de
+/// [`NOMES_NO_AVISO`], "A, B, C e mais N".
+fn lista_de_nomes(nomes: &[String]) -> String {
+    match nomes {
+        [] => String::new(),
+        [um] => um.clone(),
+        _ if nomes.len() <= NOMES_NO_AVISO => {
+            let (ultimo, resto) = nomes.split_last().expect("não vazia");
+            format!("{} e {ultimo}", resto.join(", "))
+        }
+        _ => format!(
+            "{} e mais {}",
+            nomes[..NOMES_NO_AVISO].join(", "),
+            nomes.len() - NOMES_NO_AVISO
+        ),
+    }
+}
+
+/// Quantos nomes o aviso cita antes de dizer "e mais N".
+const NOMES_NO_AVISO: usize = 3;
 
 impl fmt::Display for ExcessoDeMalha {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let n = self.omitidos.len();
-        let o_que = if self.decoracoes_omitidas == n {
-            if n == 1 {
-                "1 decoração pesada não é desenhada".to_string()
-            } else {
-                format!("{n} decorações pesadas não são desenhadas")
-            }
-        } else if n == 1 {
-            "1 objeto não é desenhado".to_string()
+        let tail = if self.decoracoes_omitidas == n {
+            "as decorações mais pesadas"
         } else {
-            format!("{n} objetos não são desenhados")
+            "os objetos mais pesados"
         };
         write!(
             f,
-            "A cena tem {} de triângulos, acima do que a placa de vídeo aceita ({}): {o_que} \
-             ({} de triângulos). Oculte ou troque as decorações mais pesadas para ver a cena \
-             inteira.",
-            em_texto(self.triangulos),
-            em_texto(self.limite_de_triangulos),
-            em_texto(self.triangulos_omitidos),
-        )
+            "A cena tem {}, acima do que a placa de vídeo aceita ({}). ",
+            triangulos_em_texto(self.triangulos),
+            triangulos_em_texto(self.limite_de_triangulos),
+        )?;
+        // Quais ficaram de fora, pelo nome (a pessoa precisa saber o que ocultar ou trocar).
+        if self.nomes.is_empty() {
+            write!(
+                f,
+                "{}",
+                if n == 1 {
+                    "1 objeto não é desenhado".to_string()
+                } else {
+                    format!("{n} objetos não são desenhados")
+                }
+            )?;
+        } else {
+            write!(
+                f,
+                "{} de fora do desenho: {}",
+                if n == 1 { "Ficou" } else { "Ficaram" },
+                lista_de_nomes(&self.nomes),
+            )?;
+        }
+        let triangulos = triangulos_em_texto(self.triangulos_omitidos);
+        if n == 1 {
+            write!(f, " ({triangulos}).")?;
+        } else {
+            write!(f, " ({triangulos} no total).")?;
+        }
+        write!(f, " Oculte ou troque {tail} para ver a cena inteira.")
     }
 }
 
@@ -118,6 +174,7 @@ pub fn ajustar_ao_limite(
     let (mut restam_t, mut restam_a) = (triangulos, arestas);
     let mut fora: HashSet<usize> = HashSet::new();
     let mut omitidos = Vec::new();
+    let mut nomes = Vec::new();
     for i in ordem {
         if maiores_buffers(restam_t, restam_a) <= limite_bytes {
             break;
@@ -127,6 +184,7 @@ pub fn ajustar_ao_limite(
         restam_a -= m.arestas.len() as u64;
         fora.insert(i);
         omitidos.push(cena.objetos[i].id);
+        nomes.push(cena.objetos[i].nome.clone());
     }
     let triangulos_omitidos = triangulos - restam_t;
     let decoracoes_omitidas = fora
@@ -168,6 +226,7 @@ pub fn ajustar_ao_limite(
             triangulos,
             limite_de_triangulos: limite_bytes / BYTES_POR_TRIANGULO,
             omitidos,
+            nomes,
             triangulos_omitidos,
             decoracoes_omitidas,
         }),
@@ -269,19 +328,90 @@ mod testes {
     }
 
     #[test]
-    fn a_mensagem_diz_quanto_a_cena_tem_quanto_cabe_e_o_que_ficou_de_fora() {
+    fn a_mensagem_diz_quanto_a_cena_tem_quanto_cabe_e_o_que_ficou_de_fora_pelo_nome() {
         let e = ExcessoDeMalha {
             triangulos: 3_200_000,
             limite_de_triangulos: 2_796_202,
             omitidos: vec![5, 9],
-            triangulos_omitidos: 1_000_000,
+            nomes: vec!["Escultura da sala".into(), "Sofá importado".into()],
+            triangulos_omitidos: 1_300_000,
             decoracoes_omitidas: 2,
         };
         let t = e.to_string();
-        assert!(t.contains("3,2 milhões"), "{t}");
-        assert!(t.contains("2,8 milhões"), "{t}");
-        assert!(t.contains("2 decorações pesadas não são desenhadas"), "{t}");
-        assert_eq!(em_texto(43_690), "43 mil");
-        assert_eq!(em_texto(900), "900");
+        assert_eq!(
+            t,
+            "A cena tem 3,2 milhões de triângulos, acima do que a placa de vídeo aceita \
+             (2,8 milhões de triângulos). Ficaram de fora do desenho: Escultura da sala e Sofá \
+             importado (1,3 milhão de triângulos no total). Oculte ou troque as decorações \
+             mais pesadas para ver a cena inteira."
+        );
+        // Uma só: singular e a contagem dela.
+        let um = ExcessoDeMalha {
+            triangulos: 2_893_908,
+            limite_de_triangulos: 2_796_202,
+            omitidos: vec![5],
+            nomes: vec!["Escultura da sala".into()],
+            triangulos_omitidos: 241_000,
+            decoracoes_omitidas: 1,
+        };
+        let t = um.to_string();
+        assert!(
+            t.contains("Ficou de fora do desenho: Escultura da sala (241 mil triângulos)."),
+            "{t}"
+        );
+        assert!(t.contains("2,9 milhões de triângulos"), "{t}");
+        // Objetos que não são decorações (último caso): o texto não diz "decorações".
+        let chapa = ExcessoDeMalha {
+            decoracoes_omitidas: 0,
+            ..um.clone()
+        };
+        assert!(chapa.to_string().contains("os objetos mais pesados"));
+        // Sem nomes (aviso montado sem eles): só a contagem.
+        let sem = ExcessoDeMalha {
+            nomes: Vec::new(),
+            omitidos: vec![1, 2],
+            decoracoes_omitidas: 2,
+            ..um
+        };
+        assert!(sem.to_string().contains("2 objetos não são desenhados"));
+    }
+
+    #[test]
+    fn a_lista_de_nomes_cita_ate_tres_e_conta_o_resto() {
+        let nomes = |n: usize| (1..=n).map(|i| format!("N{i}")).collect::<Vec<_>>();
+        assert_eq!(lista_de_nomes(&nomes(1)), "N1");
+        assert_eq!(lista_de_nomes(&nomes(2)), "N1 e N2");
+        assert_eq!(lista_de_nomes(&nomes(3)), "N1, N2 e N3");
+        assert_eq!(lista_de_nomes(&nomes(4)), "N1, N2, N3 e mais 1");
+        assert_eq!(lista_de_nomes(&nomes(7)), "N1, N2, N3 e mais 4");
+    }
+
+    #[test]
+    fn triangulos_em_portugues() {
+        assert_eq!(triangulos_em_texto(0), "0 triângulos");
+        assert_eq!(triangulos_em_texto(1), "1 triângulo");
+        assert_eq!(triangulos_em_texto(900), "900 triângulos");
+        // Sem "de" antes de "mil"; com "de" depois de "milhão".
+        assert_eq!(triangulos_em_texto(43_690), "44 mil triângulos");
+        assert_eq!(triangulos_em_texto(241_000), "241 mil triângulos");
+        assert_eq!(triangulos_em_texto(241_300), "241 mil triângulos");
+        assert_eq!(triangulos_em_texto(999_499), "999 mil triângulos");
+        // 1 milhão e 1,x milhão no singular; de 2 em diante, no plural.
+        assert_eq!(triangulos_em_texto(999_500), "1 milhão de triângulos");
+        assert_eq!(triangulos_em_texto(1_000_000), "1 milhão de triângulos");
+        assert_eq!(triangulos_em_texto(1_300_000), "1,3 milhão de triângulos");
+        assert_eq!(triangulos_em_texto(1_940_000), "1,9 milhão de triângulos");
+        assert_eq!(triangulos_em_texto(1_960_000), "2 milhões de triângulos");
+        assert_eq!(triangulos_em_texto(2_000_000), "2 milhões de triângulos");
+        assert_eq!(triangulos_em_texto(2_796_202), "2,8 milhões de triângulos");
+        assert_eq!(triangulos_em_texto(2_893_908), "2,9 milhões de triângulos");
+        assert_eq!(triangulos_em_texto(4_000_000), "4 milhões de triângulos");
+    }
+
+    #[test]
+    fn os_nomes_dos_omitidos_vem_da_cena() {
+        let c = Arc::new(cena(&[(false, 100), (true, 300), (true, 150)]));
+        let (_, e) = ajustar_ao_limite(c, 420 * BYTES_POR_TRIANGULO);
+        assert_eq!(e.expect("não cabe").nomes, vec!["obj1".to_string()]);
     }
 }

@@ -104,6 +104,9 @@ export component Janela inherits Window {
     in property <bool> pode-salvar;
     in property <bool> somente-leitura;
     in property <string> faixa-aviso;
+    // Aviso fixo da vista 3D: a cena passa do que a placa de vídeo aceita e decorações ficaram de
+    // fora do desenho. Dura enquanto a condição durar (não é dispensável); vazio = sem aviso.
+    in property <string> aviso-cena;
     // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
     in property <bool> dlg-visivel;
     in property <string> dlg-titulo;
@@ -674,6 +677,33 @@ export component Janela inherits Window {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { root.fechar-faixa(); }
                     }
+                }
+            }
+        }
+
+        // ---- aviso fixo da cena acima do limite da placa: fica enquanto a condição durar
+        if root.aviso-cena != "": Rectangle {
+            background: Paleta.ambar-fundo;
+            accessible-role: text;
+            accessible-label: root.aviso-cena;
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Paleta.ambar-borda;
+                opacity: 0.4;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                Text {
+                    text: root.aviso-cena;
+                    font-size: 13px;
+                    color: Paleta.ambar-texto;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
                 }
             }
         }

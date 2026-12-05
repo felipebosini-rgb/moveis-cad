@@ -1402,12 +1402,16 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;
         // Uma cena maior que o buffer que a placa aceita: a decoração mais pesada não é desenhada
-        // (o programa segue funcionando); a pessoa é avisada na barra, sem pânico.
-        if let Some(excesso) = render.malha_acima_do_limite() {
-            let texto = excesso.to_string();
-            sessao.definir_mensagem(texto.clone());
-            app.set_ferramenta_dica(texto.into());
-        }
+        // (o programa segue funcionando). O aviso é uma faixa fixa, com o nome do que ficou de
+        // fora, que dura enquanto a condição durar: não é a mensagem do rodapé, que a troca de
+        // ferramenta, a fita e as mensagens das edições apagam.
+        app.set_aviso_cena(
+            render
+                .malha_acima_do_limite()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+                .into(),
+        );
     }
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o

@@ -57,6 +57,11 @@ do contorno de um cômodo **recebe** a abertura quando:
 - a projeção de `[s0, s1]` sobre a aresta se sobrepõe a ela em mais de `tol_poligono` (0,001 mm).
 
 A largura recebida pelo cômodo é a soma das sobreposições em todas as arestas que recebem, limitada a `s1 - s0`.
+**Só do mesmo nível:** o nível da parede é o do seu ambiente (`ambiente(parede).nivel`). Se for `Some(n)`, só
+cômodos com `nivel == n` podem receber a abertura; se for `None` (nível implícito), qualquer cômodo, pela
+geometria apenas. Assim duas plantas iguais empilhadas, com um ambiente ligado a cada nível, não se descontam
+entre si nem dão QT005. Quem deixa o ambiente sem nível e empilha plantas iguais continua sujeito ao QT005.
+
 Uma porta entre dois cômodos é descontada dos dois (os dois lados são pintados). Arestas e paredes de comprimento
 zero são ignoradas.
 

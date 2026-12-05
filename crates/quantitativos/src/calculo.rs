@@ -329,9 +329,12 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             continue;
         };
         let eixo = EixoDeParede::de(parede);
+        // Só cômodos do mesmo nível da parede (ambiente sem nível: qualquer nível).
+        let nivel_da_parede = projeto.obter(parede.ambiente).and_then(|amb| amb.nivel);
         let recebe = comodos
             .iter()
             .enumerate()
+            .filter(|(_, (_, c))| nivel_da_parede.is_none_or(|n| c.nivel == n))
             .filter_map(|(i, (_, c))| {
                 let w = largura_recebida(
                     &eixo,
@@ -1647,6 +1650,84 @@ mod testes {
         );
         // QT001 nos dois (sem piso), nada de QT003/QT005.
         assert_eq!(codigos(&q), vec!["QT001", "QT001"]);
+    }
+
+    /// Duas plantas iguais empilhadas (mesmos contornos em dois níveis), com um ambiente por
+    /// nível, cada um ligado ao seu nível, e uma porta em cada parede de divisa.
+    fn dois_niveis_empilhados(ligar_ao_nivel: bool) -> modelo::Projeto {
+        let mut p = modelo::Projeto::novo("Dois níveis");
+        for (nome_nivel, ordem) in [("Térreo", 0), ("Superior", 1)] {
+            let n = inserir(&mut p, nivel(nome_nivel, ordem, 2700.0));
+            let mut amb = ambiente(&format!("Paredes {nome_nivel}"), ordem);
+            if ligar_ao_nivel {
+                amb.nivel = Some(n);
+            }
+            let amb = inserir(&mut p, amb);
+            for (nome, x0, x1) in [("A", 0.0, 4000.0), ("B", 4000.0, 7000.0)] {
+                inserir(
+                    &mut p,
+                    comodo(
+                        &format!("{nome} {nome_nivel}"),
+                        n,
+                        Some(amb),
+                        retangulo(x0, 0.0, x1, 3000.0),
+                    ),
+                );
+            }
+            let w = inserir(
+                &mut p,
+                parede(
+                    amb,
+                    (4000.0, 0.0),
+                    (4000.0, 3000.0),
+                    150.0,
+                    2700.0,
+                    LadoReferencia::Centro,
+                    Fase::Existente,
+                ),
+            );
+            inserir(
+                &mut p,
+                abertura(
+                    w,
+                    TipoAbertura::Porta,
+                    1000.0,
+                    800.0,
+                    2100.0,
+                    0.0,
+                    Fase::Existente,
+                ),
+            );
+        }
+        p
+    }
+
+    #[test]
+    fn abertura_so_e_recebida_por_comodos_do_nivel_da_parede() {
+        let p = dois_niveis_empilhados(true);
+        let q = calcular(&p, &perfil_exato());
+        assert!(!codigos(&q).contains(&"QT005"), "{:?}", q.avisos);
+        assert!(!codigos(&q).contains(&"QT003"), "{:?}", q.avisos);
+        // Cada porta é descontada só no seu nível: duas portas, quatro cômodos, cada um com
+        // uma só porta (1,68 m²) e rodapé de perímetro menos 0,80 m.
+        assert_eq!(q.acabamentos.len(), 4);
+        for l in &q.acabamentos {
+            assert_aprox(l.vaos_descontados_m2, 1.68);
+        }
+        // Uma linha de esquadria (mesmas medidas, mesma fase) com quantidade 2 e dois
+        // cômodos por nível: os quatro nomes.
+        assert_eq!(q.esquadrias.len(), 1);
+        assert_eq!(q.esquadrias[0].quantidade, 2);
+        assert_eq!(q.esquadrias[0].comodos.len(), 4);
+    }
+
+    #[test]
+    fn ambiente_sem_nivel_recebe_de_qualquer_nivel_como_antes() {
+        // Nível implícito: a porta de cada ambiente é vista pelos quatro cômodos (QT005).
+        let p = dois_niveis_empilhados(false);
+        let q = calcular(&p, &perfil_exato());
+        let qt005 = q.avisos.iter().filter(|a| a.codigo == "QT005").count();
+        assert_eq!(qt005, 2, "{:?}", q.avisos);
     }
 
     #[test]

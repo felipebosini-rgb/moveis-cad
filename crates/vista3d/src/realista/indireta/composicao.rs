@@ -1,6 +1,7 @@
 //! A **composição** dos canais da luz indireta numa imagem. É uma função pequena e isolada de
-//! propósito: a decisão de como somar o céu e o rebatimento à luz direta da fase A **está pendente
-//! de confirmação do Felipe** (card), e trocá-la é mexer só aqui.
+//! propósito: a decisão de como somar o céu e o rebatimento à luz direta da fase A **foi tomada
+//! pelo Felipe** (o céu da fase A sai com a câmera parada; entram `ceu_visivel` e `indireta`), e
+//! trocá-la é mexer só aqui.
 //!
 //! # O problema (medido na revisão do PR 39)
 //!
@@ -14,7 +15,9 @@
 //! # A fórmula
 //!
 //! Com `direta_sem_ambiente` = a luz direta da fase A **sem o termo de ambiente** (sol com as
-//! sombras, luzes artificiais, emissão; sem SH × `intensidade_ceu` × AO e sem a cubemap difusa):
+//! sombras, luzes artificiais, emissão; **sem nenhum dos dois termos de ambiente** da fase A: o SH
+//! difuso com `ao_multibounce` **e** a cubemap especular pré-filtrada com `oclusao_especular`, ambos
+//! × `intensidade_ceu`):
 //!
 //! ```text
 //! em movimento (câmera andando):  imagem = direta_sem_ambiente + ambiente_da_fase_a    (a fase A, como hoje)
@@ -46,7 +49,8 @@ pub enum ModoDaComposicao {
 pub struct CanaisDoPixel {
     /// A luz direta **sem o termo de ambiente** (sol, luzes, emissão).
     pub direta_sem_ambiente: V,
-    /// O ambiente da fase A (SH × `intensidade_ceu` × AO + cubemap difusa). Só o modo
+    /// O ambiente da fase A, os **dois** termos: SH × `intensidade_ceu` × `ao_multibounce` (difuso)
+    /// e cubemap especular × `intensidade_ceu` × `oclusao_especular`. Só o modo
     /// [`EmMovimento`](ModoDaComposicao::EmMovimento) o usa.
     pub ambiente_da_fase_a: V,
     /// O céu que o ponto visível recebe direto, com oclusão (canal da luz indireta).

@@ -15,7 +15,7 @@
 //!   transformações para direções.
 //! - [`caminho`]: o caminho de luz (raio da câmera, rebatimentos, raios de sombra, roleta russa).
 //! - [`composicao`]: como os canais (direta, `ceu_visivel`, `indireta`) viram uma imagem, e o que
-//!   vira do ambiente da fase A (decisão pendente de confirmação do Felipe).
+//!   vira do ambiente da fase A (decisão tomada pelo Felipe: sai com a câmera parada).
 //! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
 //!   PNG.
 

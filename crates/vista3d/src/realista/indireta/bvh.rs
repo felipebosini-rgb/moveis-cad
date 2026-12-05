@@ -763,8 +763,9 @@ pub fn montar_cancelavel(
             return Err(ErroBvh::Cancelada);
         }
         // Os triângulos na ordem das folhas, **no lugar** (sem uma segunda cópia de 48 B por
-        // triângulo: o pico da montagem cai ~130 MiB nos 2,8 milhões). O `obvhs` não divide
-        // triângulos, então `primitive_indices` é uma permutação; se não for, cai na cópia.
+        // triângulo: o que se poupa é a cópia, não o pico da montagem, que está dentro do `obvhs`
+        // e fica em ~0,85 GiB nos 2,8 milhões). O `obvhs` não divide triângulos, então
+        // `primitive_indices` é uma permutação; se não for, cai na cópia.
         let mut ordenados = planos;
         if !permutar_no_lugar(&mut ordenados, &bvh.primitive_indices) {
             let copia: Vec<TrianguloBvh> = bvh

@@ -8,8 +8,10 @@
 //! - O [`Projeto`] é um conjunto de [`Tabela`]s de objetos com identificador fixo
 //!   ([`Id`]). Um objeto aponta para outro pelo identificador, nunca por posição.
 //! - **O único caminho para alterar é [`Projeto::transacao`].** A transação anota o estado
-//!   de cada objeto antes e depois, valida o projeto inteiro ao final e devolve um
-//!   [`Registro`]. Se algo falhar (erro, validação ou pânico), o projeto volta exatamente
+//!   de cada objeto antes e depois, valida o projeto ao final e devolve um
+//!   [`Registro`]. O desenho 2D que continua existindo vai no registro só como diferença
+//!   ([`AlteracaoDesenho`]), e a validação confere dele só o que mudou ([`Projeto::validar`] é a
+//!   completa). Se algo falhar (erro, validação ou pânico), o projeto volta exatamente
 //!   ao estado anterior. Dentro da transação, a leitura é por uma [`VistaProjeto`], que não
 //!   vira um `Projeto`.
 //! - O [`Historico`] guarda registros para desfazer e refazer (com grupos: um arrasto é um
@@ -59,6 +61,7 @@ mod chapa;
 mod chave;
 mod construcao;
 mod desenho2d;
+mod diferenca;
 mod erro;
 mod geometria;
 mod historico;
@@ -96,6 +99,10 @@ pub use desenho2d::{
     Insercao, Janela, LigacaoCota, Linha, LinhaPadrao, Polilinha, Ponto2D, PontoCad, Propriedades,
     Solido, Texto, TextoMultilinha, TipoCota, TipoLinha, VariavelCota, VerticePoli, Vetor3D,
     mesmo_nome,
+};
+pub use diferenca::{
+    AlteracaoDesenho, Alterado, DeltaBloco, DeltaFolha, DiferencaDocumento, DiferencaLista,
+    Elemento, Inserido, Removido, Troca,
 };
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{

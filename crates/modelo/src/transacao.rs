@@ -1,30 +1,40 @@
 //! Transação: o único caminho para alterar o projeto.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ambiente::{Ambiente, Parede};
-use crate::apresentacao::DonoDesenho;
+use crate::apresentacao::{Desenho2D, DonoDesenho};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
+use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
-use crate::objeto::{Alteracao, IdQualquer, Objeto};
+use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 use crate::projeto::{Meta, Projeto, VistaProjeto};
 use crate::registro::{ChaveObjeto, Entrada, Registro, chave_de};
 use crate::usinagem::OrigemUsinagem;
-use crate::validacao;
+use crate::validacao::{self, DesenhoTocado};
 
 impl Projeto {
     /// Executa `f` como uma transação.
     ///
     /// Dentro do fecho, o [`Tx`] lê o estado atual e insere, altera e remove objetos de
-    /// qualquer tabela. Ao final o projeto inteiro é validado. Se o fecho devolver erro ou a
+    /// qualquer tabela. Ao final o projeto é validado. Se o fecho devolver erro ou a
     /// validação falhar, **o projeto volta exatamente ao estado anterior** e o erro é
     /// devolvido. Em caso de sucesso devolve o resultado do fecho e o [`Registro`] com uma
     /// entrada por objeto alterado (primeiro "antes", último "depois"); objeto tocado que
     /// terminou igual não entra no registro.
+    ///
+    /// **Desenho 2D (etapa 4A).** O registro de um desenho que continua existindo guarda só a
+    /// diferença ([`AlteracaoDesenho`](crate::AlteracaoDesenho)), e a validação confere por
+    /// inteiro só os desenhos **inseridos**; nos alterados confere o que mudou (as entidades
+    /// inseridas e alteradas, as tabelas e os campos tocados, mais as invariantes baratas) e
+    /// nos desenhos que a transação não tocou, só o dono. As demais tabelas continuam sendo
+    /// validadas por inteiro. A validação completa é [`Projeto::validar`] (e a de abrir o
+    /// arquivo); um teste diferencial garante que a incremental nunca aceita o que a completa
+    /// recusa.
     ///
     /// **Pânico.** Se o fecho (ou um fecho passado a [`Tx::alterar`]) entrar em pânico, o
     /// projeto também volta ao estado anterior antes de o pânico seguir adiante: a reversão
@@ -51,6 +61,7 @@ impl Projeto {
             projeto: self,
             diario: Vec::new(),
             tocados: HashSet::new(),
+            diferencas: HashMap::new(),
             concluida: false,
         };
         let r = f(&mut tx)?;
@@ -58,6 +69,7 @@ impl Projeto {
         if numerar {
             tx.numerar_tocados();
         }
+        tx.calcular_diferencas();
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
@@ -81,6 +93,10 @@ pub struct Tx<'p> {
     /// Uma alteração por objeto tocado, com o "antes" da primeira vez.
     diario: Vec<Alteracao>,
     tocados: HashSet<ChaveObjeto>,
+    /// Desenhos tocados por `alterar`/`substituir` (com o desenho inteiro em `diario`): a
+    /// diferença para o estado atual, calculada ao fim, que vira o registro e orienta a
+    /// validação.
+    diferencas: HashMap<Id<Desenho2D>, AlteracaoDesenho>,
     /// A transação foi validada e o registro montado: o `Drop` não reverte.
     concluida: bool,
 }
@@ -529,6 +545,38 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Aplica a alteração de um desenho ([`Alteracao::DiferencaDesenho`]) ao desenho atual,
+    /// conferindo que ele está no estado "antes" dela, **sem copiar o desenho**: o diário
+    /// guarda a própria diferença. Se o desenho já foi tocado nesta transação por outro caminho
+    /// (registro montado à mão), aplica por cima do estado atual.
+    pub(crate) fn aplicar_diferenca_desenho(&mut self, a: &AlteracaoDesenho) -> Result<(), Erro> {
+        let nao_confere = || Erro::RegistroNaoConfere {
+            objeto: IdQualquer::de(a.id),
+        };
+        let atual = self.projeto.obter(a.id).ok_or_else(nao_confere)?;
+        if !a.conferir(atual, true) {
+            return Err(nao_confere());
+        }
+        let chave = (Desenho2D::TABELA, a.id.uuid());
+        if self.tocados.insert(chave) {
+            self.diario
+                .push(Alteracao::DiferencaDesenho(Box::new(a.clone())));
+        } else {
+            let posicao = self.diario.iter().position(|x| chave_de(x) == chave);
+            // Tocado pelo caminho do desenho inteiro: o "depois" sai da comparação ao fim.
+            if let Some((i, Alteracao::DiferencaDesenho(existente))) =
+                posicao.map(|i| (i, &self.diario[i]))
+            {
+                let junta = existente.compor(a).ok_or_else(nao_confere)?;
+                self.diario[i] = Alteracao::DiferencaDesenho(Box::new(junta));
+            }
+        }
+        if let Some(d) = Desenho2D::tabela_mut(&mut self.projeto.dados).obter_mut(a.id) {
+            a.aplicar(d, true);
+        }
+        Ok(())
+    }
+
     /// Põe `valor` em `id` (`Some`) ou tira (`None`), anotando no diário.
     pub(crate) fn definir<T: Objeto>(&mut self, id: Id<T>, valor: Option<T>) {
         self.tocar(id);
@@ -550,7 +598,31 @@ impl Tx<'_> {
                 antes,
                 depois: None,
             }));
+        } else if T::TABELA == NomeTabela::Desenhos {
+            self.materializar_diferenca(Id::de_uuid(id.uuid()));
         }
+    }
+
+    /// Um desenho que entrou no diário como diferença (registro aplicado) e agora é tocado pelo
+    /// caminho do desenho inteiro (só com registro montado à mão): passa a valer o desenho
+    /// inteiro de antes, refeito desfazendo a diferença no estado atual.
+    fn materializar_diferenca(&mut self, id: Id<Desenho2D>) {
+        let chave = (NomeTabela::Desenhos, id.uuid());
+        let Some(i) = self.diario.iter().position(|x| chave_de(x) == chave) else {
+            return;
+        };
+        let (Alteracao::DiferencaDesenho(a), Some(atual)) =
+            (&self.diario[i], self.projeto.obter(id))
+        else {
+            return;
+        };
+        let mut antes = atual.clone();
+        a.aplicar(&mut antes, false);
+        self.diario[i] = Alteracao::Desenhos(Box::new(Entrada {
+            id,
+            antes: Some(antes),
+            depois: None,
+        }));
     }
 
     /// Apaga a conferência de todo item de ferragem cuja regra de furação mudou nesta
@@ -571,10 +643,45 @@ impl Tx<'_> {
         }
     }
 
-    /// Valida o projeto inteiro. Uma referência para um objeto que esta transação removeu
-    /// vira [`Erro::ObjetoReferenciado`].
+    /// Para cada desenho que existia e continua existindo, tocado pelo caminho do desenho
+    /// inteiro, calcula a diferença entre o "antes" do diário e o estado atual.
+    fn calcular_diferencas(&mut self) {
+        for a in &self.diario {
+            if let Alteracao::Desenhos(e) = a
+                && let (Some(antes), Some(atual)) = (&e.antes, self.projeto.obter(e.id))
+            {
+                self.diferencas
+                    .insert(e.id, AlteracaoDesenho::calcular(e.id, antes, atual));
+            }
+        }
+    }
+
+    /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
+    /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
+    /// removeu vira [`Erro::ObjetoReferenciado`].
     fn validar(&self) -> Result<(), Erro> {
-        validacao::validar(&self.projeto.dados).map_err(|e| match e {
+        let mut desenhos: Vec<DesenhoTocado<'_>> = Vec::new();
+        for a in &self.diario {
+            match a {
+                Alteracao::Desenhos(e) => match (&e.antes, self.projeto.obter(e.id)) {
+                    (Some(_), Some(_)) => desenhos.push(DesenhoTocado {
+                        id: e.id,
+                        mudanca: self.diferencas.get(&e.id),
+                    }),
+                    (None, Some(_)) => desenhos.push(DesenhoTocado {
+                        id: e.id,
+                        mudanca: None,
+                    }),
+                    _ => {}
+                },
+                Alteracao::DiferencaDesenho(d) => desenhos.push(DesenhoTocado {
+                    id: d.id,
+                    mudanca: Some(d),
+                }),
+                _ => {}
+            }
+        }
+        validacao::validar_incremental(&self.projeto.dados, &desenhos).map_err(|e| match e {
             Erro::ReferenciaInexistente {
                 objeto,
                 campo,
@@ -593,6 +700,15 @@ impl Tx<'_> {
         self.concluida = true;
         let mut alteracoes = std::mem::take(&mut self.diario);
         for a in &mut alteracoes {
+            // Desenho que continua existindo: a diferença no lugar do desenho inteiro (o
+            // "antes" completo some aqui).
+            if let Alteracao::Desenhos(e) = a
+                && e.antes.is_some()
+                && let Some(diferenca) = self.diferencas.remove(&e.id)
+            {
+                *a = Alteracao::DiferencaDesenho(Box::new(diferenca));
+                continue;
+            }
             a.preencher_depois(&self.projeto.dados);
         }
         alteracoes.retain(|a| !a.e_nula());

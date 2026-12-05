@@ -62,7 +62,7 @@ impl Vetor3D {
         Vetor3D { x, y, z }
     }
 
-    fn finito(&self) -> bool {
+    pub(crate) fn finito(&self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 }
@@ -187,7 +187,7 @@ impl Entidade2D {
         self.finito().is_none()
     }
 
-    fn finito(&self) -> Option<&'static str> {
+    pub(crate) fn finito(&self) -> Option<&'static str> {
         if !self.comuns.finito() {
             return Some("comuns");
         }
@@ -1504,28 +1504,48 @@ impl Documento2D {
             .chain(self.folhas.iter().map(|f| f.entidades.as_slice()))
     }
 
-    /// Caminho (para mensagens) do primeiro número não finito (NaN ou infinito) do documento,
-    /// que não cabe no JSON. `None` se todos são finitos.
-    pub fn primeiro_numero_invalido(&self) -> Option<String> {
+    /// O primeiro número não finito dos campos soltos (`escala_tipos_linha`, `unidade`).
+    pub(crate) fn escalar_invalido(&self) -> Option<String> {
         let numeros = [
             ("escala_tipos_linha", self.escala_tipos_linha),
             ("unidade", f64::from(self.unidade)),
         ];
-        for (nome, v) in numeros {
-            if !v.is_finite() {
-                return Some(nome.to_owned());
-            }
+        numeros
+            .into_iter()
+            .find(|(_, v)| !v.is_finite())
+            .map(|(nome, _)| nome.to_owned())
+    }
+
+    /// O primeiro tipo de linha com número não finito.
+    pub(crate) fn tipo_linha_invalido(&self) -> Option<String> {
+        let i = self
+            .tipos_linha
+            .iter()
+            .position(|t| t.elementos.iter().any(|e| !e.is_finite()))?;
+        Some(format!("tipos_linha[{i}]"))
+    }
+
+    /// O primeiro estilo de texto com número não finito.
+    pub(crate) fn estilo_texto_invalido(&self) -> Option<String> {
+        let i = self.estilos_texto.iter().position(|e| {
+            [e.altura, e.fator_largura, e.inclinacao, e.ultima_altura]
+                .iter()
+                .any(|v| !v.is_finite())
+        })?;
+        Some(format!("estilos_texto[{i}]"))
+    }
+
+    /// Caminho (para mensagens) do primeiro número não finito (NaN ou infinito) do documento,
+    /// que não cabe no JSON. `None` se todos são finitos.
+    pub fn primeiro_numero_invalido(&self) -> Option<String> {
+        if let Some(c) = self.escalar_invalido() {
+            return Some(c);
         }
-        for (i, t) in self.tipos_linha.iter().enumerate() {
-            if t.elementos.iter().any(|e| !e.is_finite()) {
-                return Some(format!("tipos_linha[{i}]"));
-            }
+        if let Some(c) = self.tipo_linha_invalido() {
+            return Some(c);
         }
-        for (i, e) in self.estilos_texto.iter().enumerate() {
-            let todos = [e.altura, e.fator_largura, e.inclinacao, e.ultima_altura];
-            if todos.iter().any(|v| !v.is_finite()) {
-                return Some(format!("estilos_texto[{i}]"));
-            }
+        if let Some(c) = self.estilo_texto_invalido() {
+            return Some(c);
         }
         for (i, b) in self.blocos.iter().enumerate() {
             if !b.ponto_base.finito() {

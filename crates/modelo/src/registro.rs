@@ -58,7 +58,9 @@ impl<T: Objeto> Entrada<T> {
 /// Registro de uma transação: o nome da ação e a lista de alterações, no máximo uma por
 /// objeto, na ordem em que cada objeto foi tocado pela primeira vez.
 ///
-/// Gravável em JSON (arquivo de recuperação, sincronização futura).
+/// Gravável em JSON (arquivo de recuperação, sincronização futura). Um desenho 2D que continua
+/// existindo entra como [`Alteracao::DiferencaDesenho`] (só o que mudou), não como o desenho
+/// inteiro antes e depois.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Registro {
     pub nome: String,
@@ -111,8 +113,10 @@ impl Registro {
     /// registro.
     ///
     /// Confere a continuidade: para cada objeto que os dois registros alteram, o "antes" do
-    /// seguinte precisa ser o "depois" deste. Se não for, devolve
-    /// [`Erro::RegistrosDesconexos`] e este registro fica como estava.
+    /// seguinte precisa ser o "depois" deste (para um desenho 2D, a diferença seguinte tem de
+    /// partir do que a anterior deixou: tamanhos das listas, valores removidos e estados dos
+    /// elementos alterados). Se não for, devolve [`Erro::RegistrosDesconexos`] e este registro
+    /// fica como estava.
     pub fn fundir(&mut self, seguinte: Registro) -> Result<(), Erro> {
         let mut posicoes: HashMap<ChaveObjeto, usize> = HashMap::new();
         for (i, a) in self.alteracoes.iter().enumerate() {
@@ -120,31 +124,41 @@ impl Registro {
             // estado mais novo do objeto.
             posicoes.insert(chave_de(a), i);
         }
-        for alteracao in &seguinte.alteracoes {
-            if let Some(atual) = posicoes
-                .get(&chave_de(alteracao))
-                .and_then(|&i| self.alteracoes.get(i))
-                && !atual.continua_em(alteracao)
-            {
-                return Err(Erro::RegistrosDesconexos {
-                    objeto: alteracao.objeto(),
-                });
-            }
+        // Primeiro calcula tudo sem mexer neste registro; só depois grava.
+        enum Destino {
+            Substitui(usize),
+            Acrescenta,
         }
+        let mut pendentes: Vec<(Destino, Alteracao)> = Vec::new();
+        let mut onde: HashMap<ChaveObjeto, usize> = HashMap::new();
         for alteracao in seguinte.alteracoes {
             let chave = chave_de(&alteracao);
-            match posicoes.get(&chave) {
-                // `i` veio de `posicoes`, montado a partir deste mesmo vetor, que só cresce
-                // até o `retain` final: o índice sempre existe.
-                Some(&i) => {
-                    if let Some(atual) = self.alteracoes.get_mut(i) {
-                        atual.absorver(alteracao);
-                    }
-                }
-                None => {
-                    posicoes.insert(chave, self.alteracoes.len());
-                    self.alteracoes.push(alteracao);
-                }
+            let desconexo = || Erro::RegistrosDesconexos {
+                objeto: alteracao.objeto(),
+            };
+            if let Some(&p) = onde.get(&chave) {
+                // Duas alterações do mesmo objeto no próprio `seguinte` (registro montado à
+                // mão): a segunda continua a primeira.
+                let fundida = pendentes[p]
+                    .1
+                    .fundir_com(&alteracao)
+                    .ok_or_else(desconexo)?;
+                pendentes[p].1 = fundida;
+            } else if let Some(&i) = posicoes.get(&chave) {
+                let fundida = self.alteracoes[i]
+                    .fundir_com(&alteracao)
+                    .ok_or_else(desconexo)?;
+                onde.insert(chave, pendentes.len());
+                pendentes.push((Destino::Substitui(i), fundida));
+            } else {
+                onde.insert(chave, pendentes.len());
+                pendentes.push((Destino::Acrescenta, alteracao));
+            }
+        }
+        for (destino, alteracao) in pendentes {
+            match destino {
+                Destino::Substitui(i) => self.alteracoes[i] = alteracao,
+                Destino::Acrescenta => self.alteracoes.push(alteracao),
             }
         }
         self.alteracoes.retain(|a| !a.e_nula());

@@ -542,7 +542,34 @@ pub fn exemplo_completo() -> Projeto {
 
 /// Um registro de exemplo do formato: altera os dados gerais e um objeto de cada tabela,
 /// insere e remove objetos (o que vai em `tests/dados/registro-v3.json`).
+///
+/// O desenho 2D alterado está na **forma antiga** (o desenho inteiro antes e depois), que é a
+/// do arquivo gravado antes da etapa 4A e continua sendo lida e aplicada; a forma nova (por
+/// diferença) é `registro_completo_com_diferenca`.
 pub fn registro_completo() -> Registro {
+    let (p, mut r) = registro_completo_e_projeto();
+    for a in &mut r.alteracoes {
+        if let Alteracao::DiferencaDesenho(d) = a {
+            let depois = p.obter(d.id).expect("o desenho existe").clone();
+            let mut antes = depois.clone();
+            d.aplicar(&mut antes, false);
+            *a = Alteracao::Desenhos(Box::new(Entrada {
+                id: d.id,
+                antes: Some(antes),
+                depois: Some(depois),
+            }));
+        }
+    }
+    r
+}
+
+/// O mesmo registro como as transações de hoje o produzem: o desenho 2D alterado por diferença
+/// (`tests/dados/registro-v3-desenho-por-diferenca.json`).
+pub fn registro_completo_com_diferenca() -> Registro {
+    registro_completo_e_projeto().1
+}
+
+fn registro_completo_e_projeto() -> (Projeto, Registro) {
     let mut p = exemplo_completo();
     let ((), r) = p
         .transacao("editar um pouco de tudo", |tx| {
@@ -590,5 +617,5 @@ pub fn registro_completo() -> Registro {
             Ok(())
         })
         .expect("o registro de exemplo é válido");
-    r
+    (p, r)
 }

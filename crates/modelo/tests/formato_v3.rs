@@ -266,6 +266,46 @@ fn ouro_da_chamada_faz_ida_e_volta() {
     assert_eq!(gravado, ler("entidades-com-chamada-v3.json").trim_end());
 }
 
+/// Ouro fixo de um documento com a camada atual escolhida (campo acrescentado na etapa 3B do CAD
+/// 2D). O campo só aparece no JSON quando existe: documento sem ele grava igual a antes (os
+/// outros exemplos v3 seguem como estavam, sem `camada_atual`). Se o formato virar v4, este ouro é
+/// regravado junto com os demais.
+fn documento_com_camada_atual_esperado() -> Documento2D {
+    let mut d = Documento2D::novo();
+    d.camadas.push(Camada::nova("PAREDE"));
+    d.camada_atual = Some("PAREDE".into());
+    d
+}
+
+#[test]
+fn ouro_da_camada_atual_abre_e_faz_ida_e_volta() {
+    let texto = ler("documento-camada-atual-v3.json");
+    let lido: Documento2D = serde_json::from_str(&texto).expect("o ouro da camada atual abre");
+    assert_eq!(lido, documento_com_camada_atual_esperado());
+    assert_eq!(lido.nome_da_camada_atual(), "PAREDE");
+    let gravado = serde_json::to_string_pretty(&lido).unwrap();
+    assert_eq!(gravado, texto.trim_end());
+}
+
+#[test]
+fn camada_atual_so_aparece_no_json_quando_existe() {
+    let d = Documento2D::novo();
+    assert_eq!(d.nome_da_camada_atual(), "0");
+    let v = serde_json::to_value(&d).unwrap();
+    assert!(v.get("camada_atual").is_none());
+    // Os exemplos v3 de antes abrem sem o campo e gravam sem ele.
+    let p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    for (_, desenho) in p.desenhos().iter() {
+        assert_eq!(desenho.documento.camada_atual, None);
+    }
+    assert!(!ler("projeto-v3.json").contains("camada_atual"));
+    assert!(
+        !serde_json::to_string(&exemplo_completo())
+            .unwrap()
+            .contains("camada_atual")
+    );
+}
+
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
     let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
@@ -864,4 +904,7 @@ fn gravar_exemplo_v3() {
     let mut texto = serde_json::to_string_pretty(&registro_completo()).unwrap();
     texto.push('\n');
     std::fs::write(caminho("registro-v3.json"), texto).unwrap();
+    let mut texto = serde_json::to_string_pretty(&documento_com_camada_atual_esperado()).unwrap();
+    texto.push('\n');
+    std::fs::write(caminho("documento-camada-atual-v3.json"), texto).unwrap();
 }

@@ -292,3 +292,15 @@ Nomes de aba até 31 caracteres, sem `[]:*?/\`.
   sobrepostos ou desenhados longe das paredes dão QT003/QT005.
 - Região própria de piso/forro não é conferida dentro do cômodo (pendência da etapa 1).
 - Os quadros na prancha esperam a etapa 6 do CAD 2D; a tela de exportação, a etapa 5 do plano dos arquitetos.
+- Validação do perfil também recusa: campo repetido no mesmo quadro; textos de fase ou de tipo de abertura vazios
+  ou iguais entre si; quadro só com colunas numéricas quando `linhas_de_total` está ligado (o rótulo do total não
+  teria onde ir). Campos desconhecidos no JSON do perfil são aceitos e ignorados, de propósito, para um perfil
+  gravado por uma versão mais nova abrir numa mais antiga.
+- Valor que satura o inteiro de arredondamento (coordenada finita enorme na parede) sai saturado, sem aviso próprio.
+- A distância entre a aresta do contorno e o eixo da parede é medida no ponto médio da aresta; aresta muito longa e
+  quase paralela pode ser aceita ou recusada pelo meio.
+- Forro com região própria igual ao contorno do cômodo é tratado como forro parcial (não define a altura da parede).
+- Critérios ainda fora do perfil: requadros de vão na pintura, fator de perda na compra, volume de alvenaria nos
+  cantos entre paredes, nomes de cômodo iguais em níveis diferentes (aparecem iguais nos quadros).
+- O modelo limita coordenadas a `COORDENADA_MAXIMA` = 1e9 mm; a coordenada norte de UTM no Brasil, em mm, passa
+  disso (cerca de 7e9 mm). Projetos em UTM precisam de origem local.

@@ -22,6 +22,13 @@
 //! - [`coordenadas`]: coordenadas digitadas (seção 7): `100,50`, `@20,0`, `@50<30`, `#100,50` e
 //!   distância direta, com erros tipados em português.
 //! - [`setas`]: os 19 blocos de seta do AutoCAD e os nomes das setas.
+//! - [`comandos`]: os comandos de desenho e edição (etapa 5B), cada um uma função pura sobre o
+//!   documento que devolve um `ResultadoEdicao`: linha, polilinha, círculo, arco, retângulo,
+//!   texto, MTEXT, ponto, cota, hachura; mover, copiar, girar, escalar, espelhar, arranjos,
+//!   deslocar, aparar, estender, concordar, chanfrar, esticar, quebrar, alongar, unir, explodir,
+//!   apagar, ordem de desenho e propriedades. O enum `Comando`, os pedidos da linha de comando
+//!   (opções entre `[ ]`, valor atual entre `< >`) e a `MemoriaDosComandos` ficam para a 5C ligar
+//!   à tela; cada comando é um passo de desfazer. Sem tela, sem GPU.
 //! - [`cotas`]: cotas lineares e alinhadas (número, posição do texto, setas, bloco `*D`) e os
 //!   ganchos reais ([`GanchosCotas`]) que `gravar_dxf_com` usa para redesenhar.
 //!

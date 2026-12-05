@@ -26,6 +26,9 @@
 //! - `desenho`: linha, polilinha, círculo, arco, retângulo, texto, MTEXT, ponto, cota linear e
 //!   alinhada ligada, hachura;
 //! - `movimento`: mover, copiar, girar, escalar, espelhar, arranjo retangular e polar;
+//! - `cortar` (aparar e estender), `deslocar`, `concordar` (concordância e chanfro), `esticar`,
+//!   `quebrar` (quebrar e alongar), `unir`, `explodir`, `ordem` (ordem de desenho) e
+//!   `propriedades` (igualar, camada, cor e tipo de linha);
 //! - `comando`: o enum [`Comando`], os [`Pedido`]s da linha de comando, a [`MemoriaDosComandos`] e
 //!   [`executar`];
 //! - `geo`, `transformacao`, `base`: a geometria, as transformações e o plano de mudanças.

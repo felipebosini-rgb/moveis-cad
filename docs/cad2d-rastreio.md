@@ -2023,6 +2023,195 @@ roda no CI. Memória das peças: não medida (não afirmo número).
 - Arco ou círculo dentro de inserção com escala diferente nos dois eixos (viraria elipse) não vira
   peça (com aviso).
 
+## Etapa 5B: comandos do CAD 2D (`cad2d::comandos`)
+
+Branch `claude/project-thread-3qyx7u`, sobre a 5A (`1dce943`). Commits locais (sem push):
+`43a360d` (infraestrutura, desenho e movimento), `25b68d0` (aparar e estender), `75b4ec5`
+(deslocar), `699f717` (concordância, chanfro e esticar), `5326d3c` (quebrar, alongar e unir),
+`2d2b93f` (explodir, ordem de desenho e propriedades), `7d3a963` (propriedades de desfazer, números
+hostis, geometria). Escopo: só a especificação de comportamento (seções 8, 10 e 12) e conhecimento
+geral de AutoCAD; nenhum código de outro CAD foi lido. Sem UI, sem GPU, compila para `wasm32`.
+
+### Módulos
+
+Cada comando é uma **função pura** sobre o `Documento2D` mais parâmetros já resolvidos (pontos,
+distâncias, `Id`). Devolve `ResultadoEdicao` (recusa tipada em `Recusa::Comando(MotivoDeComando)`,
+avisos, documento **idêntico** na recusa). Todo comando monta um `Plano` (o que muda, calculado
+antes de tocar no documento) e o `efetivar` aplica de uma vez, refazendo as cotas ligadas e
+revertendo tudo se o redesenho falhar. `executar` roda o comando dentro de `editar_desenho`: **um
+passo de desfazer por comando** (E13).
+
+| módulo | conteúdo |
+|---|---|
+| `comando` | enum `Comando` (34 nomes de comando), `NomeDoComando` (nome, apelido do AutoCAD, `pedidos`), `Pedido`, `MemoriaDosComandos` (serde), `aplicar`, `executar` |
+| `base` | `Contexto`, regras de camada (`Regras`, `resolver_alvos`), `Plano`, `efetivar`, cotas seguem (`seguir_cotas`) |
+| `geo` | `Trecho`/`Caminho` (linha, arco, círculo e polilinha como trechos com bojo), interseções, `extrair`, `para_forma`, tolerâncias |
+| `transformacao` | `Similaridade` (refletir, escalar, girar, transladar) sobre todas as formas |
+| `desenho` | linha, polilinha com bojo, círculo (centro e raio, 2P, 3P), arco (3 pontos, centro-início-fim), retângulo (canto concordado), texto, MTEXT, ponto, cota linear e alinhada ligadas à captura, hachura (sólido, usuário, ANSI31, ANSI37) |
+| `movimento` | mover, copiar (múltiplo), girar e escalar (cópia e referência), espelhar (E14), arranjo retangular e polar |
+| `apagar`, `cortar`, `deslocar`, `concordar`, `esticar`, `quebrar`, `unir`, `explodir`, `ordem`, `propriedades` | o que o nome diz; `quebrar` também tem o alongar; `propriedades` tem igualar, camada, cor e tipo de linha |
+
+Apelidos (para a 5C): L, PL, C, A, REC, DT, MT, PO, DLI, DAL, H, M, CO, RO, SC, MI, E, TR, EX,
+O, F, CHA, S, BR, LEN, J, X, DR, MA; sem apelido curto no AutoCAD: `ARRAYRECT`, `ARRAYPOLAR`,
+`CAMADA`, `COR`, `TIPOLINHA` (nomes meus). Pedidos no formato da seção 10: "Distância de
+deslocamento ou [Passando/Apagar/Camada] <18>:" (opções entre `[ ]`, o atalho é a única letra
+maiúscula do rótulo, valor atual entre `< >`); teste confere que nenhum comando repete atalho.
+
+### Decisões técnicas
+
+1. **Plano e transação**: nada toca o documento antes de o plano estar completo; uma transação,
+   um passo de desfazer; recusa nunca registra passo (proptest).
+2. **Camadas**: camada **travada** nunca é alterada (E16), mas pode ser **copiada**, ser **origem
+   do deslocamento sem apagar**, **origem do igualar**, **aresta de corte ou limite** (como no
+   AutoCAD, a aresta não muda) e entrar na concordância sem aparar. **Desligada, congelada e
+   entidade invisível**: nada (não se altera, não se copia, não corta). Mistura: o que pode, faz; o
+   resto vira aviso.
+3. **Criar** em camada atual congelada ou inexistente recusa; desligada ou travada cria com aviso.
+4. **Cotas ligadas** seguem em mover, girar, escalar, espelhar, esticar, aparar, estender,
+   alongar, concordar, chanfrar, quebrar e unir (o "antes" vai em `Plano.pares`; mesmo `Id`; se a
+   contagem de pontos muda, como na polilinha que perde vértices, a ligação não segue). A
+   **cópia** de uma cota é cota nova, sem ligação, com o desenho próprio refeito. Quando o aparar
+   divide uma linha em duas, só a primeira parte guarda o `Id`, e a cota segue essa.
+5. **Tolerâncias** (mm): `1e-9` relativa à coordenada (mínimo `1e-9`) para pontos; `1e-9` no
+   parâmetro do caminho; `1e-9` rad nos ângulos; `BOJO_MAXIMO = 1e6`; unir junta extremos a
+   `1e-9` relativo (tabela com célula de `1e-6`); cópias limitadas a 1 000 000 por comando.
+   Degenerado, NaN, infinito, comprimento zero, arco de 360° (vira círculo no `Caminho`), bojo
+   extremo e raio gigante: recusa tipada, sem pânico nem laço (laços têm teto).
+6. **Texto no espelho**: legível (MIRRTEXT 0, o padrão) mantém rotação e bandeiras e só leva o
+   ponto de inserção; com `texto_legivel = false` a rotação vira `2θ − rot − 180` e o bit 2 de
+   `espelho` troca. MTEXT é sempre legível.
+7. **Arranjos** são cópias comuns (**não associativos**), até 1 000 000 de entidades.
+8. **Deslocar**: linha, arco, círculo e polilinha. Polilinha: cada trecho é deslocado e os vizinhos
+   se ligam pela **interseção das curvas prolongadas** (`OFFSETGAPTYPE` 0, canto em ponta, limitado
+   a 10 000 vezes a distância; além disso vira um trecho reto). Trecho que o deslocamento inverte
+   ou apaga sai; a polilinha fechada que inverte a área some (`DeslocamentoSome`). **Não portado**:
+   cortar os laços que o deslocamento deixa nos cantos côncavos de polilinhas complexas. O **modo
+   múltiplo** desloca em cadeia (cada clique desloca o resultado anterior). Camada nova: da
+   origem (padrão) ou a atual.
+9. **Concordância e chanfro só entre linhas** (E1, E2). Raio 0 (e chanfro 0 e 0) aparam ou
+   prolongam até o canto **mesmo com "não aparar"**; sem aparar e com raio, as linhas ficam. A
+   linha que fica é a do lado do clique. **Não portado**: arco, círculo e polilinha como objetos
+   da concordância, a concordância de todos os vértices da polilinha, o chanfro por ângulo, o
+   modo múltiplo. O arco (ou a linha do chanfro) nasce na **camada e com as propriedades da
+   primeira linha**.
+10. **Esticar**: linha, polilinha (bojo e largura dos vértices ficam), círculo (centro dentro),
+    texto, MTEXT, ponto e inserção (ponto de inserção dentro). Arco com só uma parte dentro **não
+    estica** (aviso; o AutoCAD recalcula o centro). Cota não é esticada direto (segue as ligações).
+11. **Unir**: linhas colineares (com folga ou não) viram **uma linha** (E4, E5); o resto encadeia
+    pelos extremos que se tocam (E6, E7); só junta num ponto onde chegam **exatamente dois**
+    extremos (ramificação não junta); o objeto mais antigo na seleção guarda o `Id`. **Não
+    portado**: arcos do mesmo círculo **com folga**, círculos, elipses e splines. Larguras dos
+    vértices se perdem.
+12. **Aparar e estender**: alvos são linha, arco, círculo e polilinha; arestas são as mesmas
+    quatro formas. **Hachura não é alvo** (aparar preenchimento) e **bloco não corta**. O objeto
+    não corta a si mesmo. Várias seleções usam as arestas **de antes** de todas. Aresta estendida
+    (`Aresta`): reta infinita e arco como círculo inteiro. Círculo precisa de duas interseções e vira
+    arco com o mesmo `Id`. Larguras de polilinha não se preservam (aparar, quebrar, unir, deslocar,
+    explodir).
+13. **Explodir**: polilinha → linhas e arcos (os horários viram arcos anti-horários; a soma dos
+    comprimentos se mantém, E15); inserção → entidades do bloco transformadas, **um nível**, só com
+    escala uniforme e sem espelho (camada 0 e cor "por bloco" herdam da inserção; atributos não vão);
+    cota → entidades do `*D` dela (o bloco fica órfão no documento). **Hachura não explode** (sem
+    caminho limpo do padrão para linhas), nem linha, arco, círculo e texto.
+14. **Ordem de desenho** é a posição na lista: **partição estável** em `O(n)`. Texto e cotas para a
+    frente e hachuras para trás valem para o espaço todo. Camada travada nunca reordena.
+15. **API**: `MemoriaDosComandos` (serde) guarda raio de concordância, distância de deslocamento,
+    apagar origem, camada, modo de aparar, distâncias do chanfro, MIRRTEXT, altura do texto,
+    raio do círculo, itens e linhas do arranjo. `crates/cad2d/Cargo.toml` ganhou
+    `serde.workspace = true` (já existia no workspace; só para a memória): **sinalizar ao Felipe**.
+
+### Testes (todos passam; `cargo test -p cad2d -p modelo`: 1038 passaram, 11 ignorados, 0 falharam)
+
+- Casos da especificação, com o nome do caso: `caso_e1_*` a `caso_e16_*` (E14 em
+  `comandos_movimento.rs`; os outros em `comandos_concordar`, `comandos_deslocar`, `comandos_unir`,
+  `comandos_quebrar`, `comandos_cortar` e `comandos_explodir`).
+- 122 testes de integração (`comandos_*.rs`) e 8 unitários em `geo.rs`. Cada comando tem um teste
+  de **desfazer e refazer em um passo** (documento inteiro igual, `==` e DXF byte a byte), de
+  **camada travada** e de **cota ligada** onde se aplica.
+- Propriedades pedidas: espelhar duas vezes = identidade; girar 360° = identidade; mover e voltar;
+  escalar e desescalar; **deslocar ida e volta** (círculo e retângulo); **aparar + desfazer =
+  documento igual** (proptest 300 casos, rodado também com 20 000 por teste em release);
+  `comandos_propriedades.rs` aplica aparar, estender, deslocar, quebrar, alongar, unir, explodir,
+  ordem, cor, concordar, chanfrar e esticar a desenhos aleatórios: ou recusa e o documento fica
+  idêntico, ou muda em **um** passo e desfazer/refazer devolvem o documento. Teste de números hostis
+  (0, -0, 1e-300, 1e300, NaN, infinito, `f64::MAX`) em 11 comandos de edição: 30 000 casos (release)
+  sem pânico nem laço infinito.
+- O proptest achou um defeito real: `quebrar` com os dois pontos além da mesma ponta devolvia
+  "mudou" sem mudar nada (passo vazio). Corrigido e coberto por teste direto.
+
+### Medidas (release, esta máquina, `--test-threads=1`, `comandos_tempo.rs --ignored`)
+
+Grade de linhas de 8 mm (mais uma linha de corte por linha, nas medidas de aparar). "Pura" =
+função sobre o documento; "projeto" = pelo `editar_desenho` (transação, validação, registro).
+
+| operação | 10 000 linhas | 100 000 linhas |
+|---|---|---|
+| clonar o desenho (referência) | 6,6 ms | 44,3 ms |
+| mover 1 linha, pura / projeto | 5,2 / 5,6 ms | 29,1 / 98,6 ms |
+| mover todas, pura / projeto | 35,0 / 53,2 ms | 315,7 / 580,1 ms |
+| desfazer (mover todas) | 26,7 ms | 320,2 ms |
+| girar / escalar / espelhar (apagando) / copiar todas | 28,1 / 28,6 / 25,5 / 30,5 ms | 293,7 / 304,3 / 434,6 / 345,3 ms |
+| aparar 1 / 100 / 1000 alvos (modo rápido) | 6,1 / 6,6 / 7,4 ms | 73,0 / 76,0 / 79,5 ms |
+| estender 1 / 100 / 1000 alvos | 14,5 / 10,9 / 16,3 ms | 128,3 / 131,3 / 117,0 ms |
+| deslocar 1 linha | 4,5 ms | 57,8 ms |
+| esticar todas | 13,7 ms | 212,0 ms |
+
+Aparar não é `O(n²)`: o custo é dominado pela passada pelas caixas (`O(n)`) e pelo índice; 1 ou 1000
+alvos custam quase o mesmo (grade de caixas). Teste no CI `aparar_e_deslocar_nao_sao_quadraticos`
+(razão do tempo menor que 12 para 4 vezes mais linhas; quadrático daria 16). O **estender** custa
+o dobro porque as arestas não se filtram por região (uma semirreta não tem caixa): `O(alvos x
+arestas)`, medido com até 1000 alvos sem problema, mas é o ponto a olhar se a tela estender
+dezenas de milhares de objetos de uma vez.
+
+**M6 com ordem de desenho** (`medida_de_enviar_para_tras_*`, ignorado). "Selecionar tudo + enviar
+para trás" é um **no-op** (a ordem já é essa): 90,0 ms para decidir com 100 mil linhas, nenhum passo
+registrado. Para mexer de verdade, três casos, todos em um passo pelo `editar_desenho`:
+
+| caso (100 mil linhas) | tempo do comando | passo no `Historico` (bytes estimados) | desfazer / refazer |
+|---|---|---|---|
+| todas menos a primeira para trás (a diferença da 4A vê só **um** elemento fora de lugar) | 210,4 ms | 2 194 | 9,3 / 8,9 ms |
+| as de índice par para trás (**intercalada**, metade das entidades muda de lugar relativo) | 320,8 ms | 97 402 440 (cerca de 97 MB) | 205,4 / 167,6 ms |
+
+Com 10 mil linhas: 16,0 ms e 2 194 bytes; intercalada 12,2 ms e 9 742 440 bytes (desfazer 12,2 ms,
+refazer 4,8 ms). Limite padrão 268 435 456 bytes: **dois** passos intercalados de 100 mil cabem
+(cerca de 195 MB); o terceiro descartaria o mais antigo (regra da M6: o passo mais novo nunca é
+descartado). Conclusão: o custo do registro depende de **quantas entidades mudam de lugar
+relativo**, não do tamanho do desenho; o caso comum (trazer poucos objetos para a frente) custa
+alguns KB e o pior caso (cerca de 1 KB por entidade deslocada) cabe no limite e é descartável pela
+regra dos bytes. Pendência: nenhuma para a ordem de desenho; a M6 está resolvida.
+
+### O que NÃO foi portado (e por quê)
+
+- Elipse (pedido: não). Arranjo associativo (as cópias são comuns). Modo dinâmico do alongar,
+  cerca/cruzamento/projeção do aparar (são seleção e interface, da 5C).
+- Concordância e chanfro com arco, círculo ou polilinha; chanfro por ângulo; `Multiple`.
+- Aparar ou estender hachura; hachura e bloco como aresta; explodir hachura; explodir MTEXT.
+- Cortar os laços do deslocamento nos cantos côncavos de polilinhas complexas.
+- Unir arcos com folga; unir círculos, elipses e splines.
+- Esticar arco só com uma ponta dentro; esticar cota direto.
+- Preservar larguras dos vértices da polilinha (aparar, quebrar, unir, deslocar, explodir).
+
+### [CONFERIR] com o Felipe no AutoCAD
+
+1. Texto espelhado com MIRRTEXT 0: posição, rotação e justificação do texto e do MTEXT.
+2. Camada do arco da concordância e da linha do chanfro (adotada: a da primeira linha).
+3. Criar objeto com a camada atual **travada ou desligada** (adotado: cria com aviso).
+4. Deslocar a partir de objeto em camada **travada** sem apagar (adotado: permite).
+5. Deslocamento **múltiplo**: cada clique desloca o objeto novo anterior (adotado) ou sempre a
+   origem.
+6. ANSI31 e ANSI37 com o espaçamento 3,175 e a escala; "ponto base" do arranjo polar.
+7. Unir linha e arco: a polilinha leva as propriedades do primeiro selecionado (adotado).
+8. Ordem de desenho: camada travada não reordena (adotado).
+9. Regra herdada da 3C: criar cota **ligada** faz a lista passar a seguir só por ligação.
+10. `serde` no `cad2d` (dependência já do workspace; só `MemoriaDosComandos`).
+
+### Pendências (5B)
+
+- Ligar tudo à linha de comando (5C): máquina de estados dos pedidos, atalhos, repetição com Enter.
+- Os itens "não portado" acima, na ordem em que a tela pedir.
+- Verificação: `cargo check -p cad2d --target wasm32-unknown-unknown` passa (o alvo está instalado
+  nesta máquina; na 5A não estava).
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

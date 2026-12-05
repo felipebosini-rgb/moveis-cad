@@ -289,5 +289,28 @@ fn medida_de_enviar_para_tras_com_100_mil_linhas_e_o_limite_de_bytes() {
         assert!(cena.doc() == &original);
         let (ok, _) = medir(&format!("{n}: refazer"), || cena.refazer());
         assert!(ok);
+        // O pior caso para a diferença da 4A: a metade intercalada vai para trás (metade das
+        // entidades muda de lugar relativo).
+        let pares: Vec<_> = ids.iter().copied().step_by(2).collect();
+        let (r, _) = medir(
+            &format!("{n}: as de índice par para trás (intercalada), pelo editar_desenho"),
+            || {
+                cena.editar("Ordem", |dd| {
+                    ordem_de_desenho(dd, &pares, Ordem::ParaTras, &ctx)
+                })
+            },
+        );
+        assert!(r.mudou);
+        println!(
+            "{n}: intercalada: registro do passo = {} bytes estimados (limite {}), passos descartados por memória: {}, passos guardados: {}",
+            cena.historico.bytes_desfazer(),
+            cena.historico.limite_bytes(),
+            cena.historico.passos_descartados_por_memoria(),
+            cena.historico.passos_desfazer()
+        );
+        let (ok, _) = medir(&format!("{n}: desfazer a intercalada"), || cena.desfazer());
+        assert!(ok);
+        let (ok, _) = medir(&format!("{n}: refazer a intercalada"), || cena.refazer());
+        assert!(ok);
     }
 }

@@ -14,7 +14,7 @@
 //!   a cota sai. Cota sem desenho (desatualizada, sem bloco) não se explode. O bloco `*D` fica
 //!   no documento (órfão), como o AutoCAD deixa até o `PURGE`.
 //! - **Hachura**: **não portado** (a explosão em linhas depende do contorno e do padrão; sem um
-//!   caminho limpo, ver decisão 12 do rastreio). Recusa com o motivo.
+//!   caminho limpo, ver decisão 13 do rastreio). Recusa com o motivo.
 //! - Linha, arco, círculo, texto, ponto etc. não se explodem (aviso por tipo).
 //! - Camada travada, desligada ou congelada: não se explode. As entidades novas têm `Id` novos
 //!   e entram no lugar do original, na mesma ordem de desenho. Um passo de desfazer.

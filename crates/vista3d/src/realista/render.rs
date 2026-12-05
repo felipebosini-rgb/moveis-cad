@@ -400,6 +400,12 @@ fn sequencia_de_halton(mut i: u32, base: u32) -> f64 {
 }
 
 /// Deslocamento subpixel (em pixels, −0,5..0,5) da amostra `k` de `n`: nenhum se `n == 1`.
+///
+/// A sequência de Halton (2, 3) menos 0,5 **não tem média zero** (com 4 amostras a média é
+/// (−0,094; −0,111) px): a imagem final de várias amostras fica deslocada cerca de 0,1 px para cima
+/// e para a esquerda em relação aos passes da IA, que são desenhados no **centro do pixel**, sem
+/// deslocamento. É desprezível para a IA e não foi corrigido porque centralizar a sequência mudaria
+/// os bytes da imagem final (ver "Deslocamento de 0,1 px" na especificação).
 pub fn deslocamento_subpixel(k: u32, n: u32) -> (f64, f64) {
     if n <= 1 {
         return (0.0, 0.0);

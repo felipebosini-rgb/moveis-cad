@@ -1908,6 +1908,144 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         (projeto, recurso_id.unwrap_or_else(Id::novo))
     }
 
+    /// O caminho do app (`CenaVista::montar`): um móvel "Balcão" e três malhas importadas, duas
+    /// "Cadeira" e uma "Balcão". Os rótulos dos papéis são únicos ("Balcão", "Balcão (2)",
+    /// "Cadeira", "Cadeira (2)") e cada decoração é um grupo próprio, nunca o do móvel de mesmo
+    /// nome. Se o rótulo voltar a ser o nome, as duas cadeiras viram um grupo só (e a decoração
+    /// "Balcão" cai no grupo do móvel).
+    #[test]
+    fn montar_da_rotulos_unicos_as_decoracoes_de_mesmo_nome() {
+        use crate::exportacao::medidas::agrupar;
+        use modelo::{Ambiente, Fitas, Medida, Movel, Origem, Papel, Recurso};
+        let mm = |v: i32| Medida::de_decimos(v * 10);
+        let mut projeto = Projeto::novo("p");
+        let recurso = projeto
+            .transacao("montar", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "par.obj".into(),
+                });
+                let material = tx.inserir(Material {
+                    nome: "MDF".into(),
+                    codigo: "M".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: mm(18),
+                        comprimento: mm(2750),
+                        largura: mm(1850),
+                        tem_veio: false,
+                        refilo: mm(0),
+                    },
+                    cor: Some([200, 160, 110]),
+                    textura: None,
+                    aparencia: None,
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Balcão".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 0,
+                });
+                tx.inserir(Chapa {
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel: Papel::Outro("Teste".into()),
+                    comprimento: mm(800),
+                    largura: mm(500),
+                    espessura: mm(18),
+                    material,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao: Transformacao::identidade(),
+                    etiquetas: vec![],
+                    numero: 0,
+                });
+                for (nome, x) in [("Cadeira", 0.0), ("Cadeira", 1000.0), ("Balcão", 2000.0)] {
+                    tx.inserir(ObjetoMalha {
+                        ambiente,
+                        recurso,
+                        nome: nome.into(),
+                        posicao: Transformacao::translacao(x, -2000.0, 0.0),
+                        dicas: None,
+                        etiquetas: vec![],
+                        partes_ocultas: vec![],
+                        mm_por_unidade: Some(10.0),
+                        impressoes_das_partes: vec![],
+                    });
+                }
+                Ok(recurso)
+            })
+            .unwrap()
+            .0;
+        let mut cenas = CenasImportadas::new();
+        cenas.insert(
+            ChaveCena::nova(recurso, Some(10.0)),
+            cena_de_dois_corpos(10.0),
+        );
+        let cena = CenaVista::montar(&projeto, &cenas);
+        let rotulos: Vec<(&str, String)> = cena
+            .objetos
+            .iter()
+            .map(|o| {
+                let papel = o.papel.as_ref().expect("todo objeto do app tem papel");
+                (o.nome.as_str(), papel.grupo.clone())
+            })
+            .collect();
+        let mut so_rotulos: Vec<&str> = rotulos.iter().map(|(_, r)| r.as_str()).collect();
+        so_rotulos.sort();
+        assert_eq!(
+            so_rotulos,
+            ["Balcão", "Balcão (2)", "Cadeira", "Cadeira (2)"],
+            "{rotulos:?}"
+        );
+        // O móvel fica com "Balcão"; a decoração de mesmo nome com "Balcão (2)".
+        let do_movel = cena
+            .objetos
+            .iter()
+            .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { .. }))
+            .unwrap();
+        assert_eq!(do_movel.papel.as_ref().unwrap().grupo, "Balcão");
+        // Os grupos: o móvel e três decorações, cada uma com a sua caixa (300 mm de largura).
+        let (grupos, grupo_do_id) = agrupar(&cena, &[]);
+        assert_eq!(grupos.len(), 4, "{grupos:?}");
+        let mut nomes: Vec<&str> = grupos.iter().map(|g| g.nome.as_str()).collect();
+        nomes.sort();
+        assert_eq!(nomes, ["Balcão", "Balcão (2)", "Cadeira", "Cadeira (2)"]);
+        for g in grupos.iter().filter(|g| g.nome != "Balcão") {
+            let mut caixa = Caixa3::VAZIA;
+            for o in cena
+                .objetos
+                .iter()
+                .filter(|o| grupo_do_id[o.id as usize] == g.indice)
+            {
+                caixa = caixa.uniao(o.caixa);
+            }
+            assert!(
+                (caixa.max[0] - caixa.min[0] - 300.0).abs() < 1e-6,
+                "{}: {:?}",
+                g.nome,
+                caixa
+            );
+        }
+    }
+
     /// Intervalo `(mín, máx)` de `u` e de `v` dos triângulos `[a, b]` da malha.
     fn faixa_uv(m: &MalhaMundo, tris: [usize; 2]) -> ([f32; 2], [f32; 2]) {
         let mut u = [f32::MAX, f32::MIN];

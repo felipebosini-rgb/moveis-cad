@@ -14,7 +14,7 @@ use modelo::{
 
 use super::geo::{P, TOL, dist, dot, sub};
 use super::movel::{CaixaDoMovel, caixa_do_movel};
-use super::parede::{ParedeGeo, paredes_do_nivel, vaos_por_parede};
+use super::parede::{ParedeGeo, Vao, paredes_do_nivel, vaos_por_parede};
 use super::vertical::Olhar;
 use super::{AvisoDaVista, ParametrosVista};
 
@@ -51,12 +51,21 @@ pub(crate) fn limpar(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
+/// As paredes de um nível, com o índice delas por `Id` e (quando alguma ligação a abertura
+/// pede) os vãos de todas, calculados **uma vez** por nível: sem isto cada ponta ligada a uma
+/// abertura varria todas as aberturas do projeto e todas as paredes do nível (custo quadrático).
+struct NivelAvaliado<'a> {
+    paredes: Vec<ParedeGeo>,
+    indice: HashMap<Id<Parede>, usize>,
+    vaos: Option<HashMap<Id<Parede>, Vec<Vao<'a>>>>,
+}
+
 /// O avaliador: guarda a geometria das paredes de cada nível e a caixa de cada móvel, calculadas
 /// sob demanda uma vez.
 pub(crate) struct Avaliador<'a> {
     pub projeto: &'a Projeto,
     parametros: &'a ParametrosVista,
-    niveis: HashMap<Option<Id<Nivel>>, Vec<ParedeGeo>>,
+    niveis: HashMap<Option<Id<Nivel>>, NivelAvaliado<'a>>,
     caixas: HashMap<Id<Movel>, Option<CaixaDoMovel>>,
 }
 
@@ -70,17 +79,51 @@ impl<'a> Avaliador<'a> {
         }
     }
 
-    /// A geometria da parede (com as junções do nível dela), se ela existe e tem corpo.
-    pub(crate) fn parede(&mut self, id: Id<Parede>) -> Option<&ParedeGeo> {
+    /// Garante a geometria do nível da parede (calculada uma vez) e devolve o nível dela, se a
+    /// parede e o ambiente dela existem.
+    fn nivel_da_parede(&mut self, id: Id<Parede>) -> Option<Option<Id<Nivel>>> {
         let p = self.projeto.obter(id)?;
         let nivel = self.projeto.obter(p.ambiente)?.nivel;
         let (projeto, limites) = (self.projeto, &self.parametros.limites);
-        let lista = self.niveis.entry(nivel).or_insert_with(|| {
+        self.niveis.entry(nivel).or_insert_with(|| {
             // Os avisos da geometria já saem na vista que desenha; aqui só interessa o ponto.
             let mut descartados: Vec<AvisoDaVista> = Vec::new();
-            paredes_do_nivel(projeto, nivel, Some(&[]), limites, &mut descartados)
+            let paredes = paredes_do_nivel(projeto, nivel, Some(&[]), limites, &mut descartados);
+            let indice = paredes.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+            NivelAvaliado {
+                paredes,
+                indice,
+                vaos: None,
+            }
         });
-        lista.iter().find(|g| g.id == id)
+        Some(nivel)
+    }
+
+    /// A geometria da parede (com as junções do nível dela), se ela existe e tem corpo.
+    pub(crate) fn parede(&mut self, id: Id<Parede>) -> Option<&ParedeGeo> {
+        let nivel = self.nivel_da_parede(id)?;
+        let n = self.niveis.get(&nivel)?;
+        n.indice.get(&id).map(|&i| &n.paredes[i])
+    }
+
+    /// A parede e o vão da abertura (os vãos de todas as paredes do nível saem de uma vez só).
+    fn vao_da_abertura(&mut self, id: Id<Abertura>) -> Option<(ParedeGeo, Vao<'a>)> {
+        let projeto = self.projeto;
+        let ab = projeto.obter(id)?;
+        let nivel = self.nivel_da_parede(ab.parede)?;
+        let NivelAvaliado {
+            paredes,
+            indice,
+            vaos,
+        } = self.niveis.get_mut(&nivel)?;
+        let g = &paredes[*indice.get(&ab.parede)?];
+        let vaos = vaos.get_or_insert_with(|| {
+            let todas: Vec<&ParedeGeo> = paredes.iter().collect();
+            let mut descartados: Vec<AvisoDaVista> = Vec::new();
+            vaos_por_parede(projeto, &todas, &mut descartados)
+        });
+        let v = *vaos.get(&g.id)?.iter().find(|v| v.id == id)?;
+        Some((g.clone(), v))
     }
 
     fn caixa(&mut self, id: Id<Movel>) -> Option<CaixaDoMovel> {
@@ -112,11 +155,7 @@ impl<'a> Avaliador<'a> {
             }
             (ReferenciaObjeto::Abertura { fim, face, topo }, NomeTabela::Aberturas) => {
                 let id: Id<Abertura> = Id::de_uuid(uuid);
-                let ab = self.projeto.obter(id)?;
-                let g = self.parede(ab.parede)?.clone();
-                let mut descartados: Vec<AvisoDaVista> = Vec::new();
-                let vaos = vaos_por_parede(self.projeto, &[&g], &mut descartados);
-                let v = vaos.get(&g.id)?.iter().find(|v| v.id == id)?;
+                let (g, v) = self.vao_da_abertura(id)?;
                 let (_, f) = ponta_da_parede(&g, false, face)?;
                 let s = if fim { v.s1 } else { v.s0 };
                 let q = g.ponto(s, f);

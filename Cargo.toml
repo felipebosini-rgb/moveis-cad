@@ -6,6 +6,7 @@ members = [
     "crates/quantitativos",
     "crates/importador",
     "crates/arquivo",
+    "crates/catalogo",
     "crates/cad2d",
     "crates/leitor_dwg",
     "crates/vista3d",
@@ -37,6 +38,7 @@ leitor_dwg = { path = "crates/leitor_dwg" }
 vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }
 arquivo = { path = "crates/arquivo" }
+catalogo = { path = "crates/catalogo" }
 render-cena = { path = "crates/render-cena" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"

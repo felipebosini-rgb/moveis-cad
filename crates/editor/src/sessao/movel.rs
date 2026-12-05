@@ -1,0 +1,417 @@
+//! Editar e inserir móveis paramétricos na sessão. As mudanças em dados estão em
+//! [`crate::movel`].
+
+use std::collections::BTreeMap;
+
+use catalogo::CatalogoDaEmpresa;
+use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, aereo, balcao, torre};
+use chapas::{IdsAleatorios, recalcular_movel};
+use modelo::{Ambiente, Id, ItemFerragem, Material, Movel, Registro, RegraFuracao, Transformacao};
+
+use super::Sessao;
+use crate::movel::{
+    EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
+    ResultadoDaEdicao, aplicar, parametros,
+};
+use crate::selecao::Item;
+
+/// Folga entre a obra existente e o móvel inserido, em mm.
+const FOLGA_DA_INSERCAO: f64 = 100.0;
+/// Altura de instalação do aéreo, em mm (proposta do programador).
+const ALTURA_DO_AEREO: f64 = 1500.0;
+
+impl Sessao {
+    /// O que o painel mostra do móvel (`None` se não existe ou é livre).
+    pub fn parametros_do_movel(&self, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
+        parametros(&self.projeto, movel)
+    }
+
+    /// Aplica uma edição ao móvel: muda a receita, **recalcula as chapas e as ferragens** e
+    /// grava tudo como **um passo só** de desfazer, com o nome da edição. Os ajustes manuais
+    /// do móvel são preservados pelo recálculo. Se qualquer parte falhar, o projeto fica
+    /// como estava.
+    pub fn editar_movel(
+        &mut self,
+        movel: Id<Movel>,
+        edicao: EdicaoDoMovel,
+    ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        let resultado = self.editar_movel_sem_mensagem(movel, &edicao);
+        match &resultado {
+            Ok(r) => {
+                let nome = self
+                    .projeto
+                    .obter(movel)
+                    .map(|m| m.nome.clone())
+                    .unwrap_or_default();
+                let n = r.pendencias().len();
+                self.mensagem = if n == 0 {
+                    edicao.nome_do_passo(&nome)
+                } else {
+                    format!(
+                        "{}: {n} {} do motor, veja no painel",
+                        edicao.nome_do_passo(&nome),
+                        if n == 1 { "pendência" } else { "pendências" }
+                    )
+                };
+            }
+            Err(e) => self.mensagem = format!("Não foi possível mudar o móvel: {e}"),
+        }
+        resultado
+    }
+
+    fn editar_movel_sem_mensagem(
+        &mut self,
+        movel: Id<Movel>,
+        edicao: &EdicaoDoMovel,
+    ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(movel)
+            .ok_or(ErroEdicao::MovelInexistente)?
+            .clone();
+        let mut novo = atual.clone();
+        if let EdicaoDoMovel::Nome(nome) = edicao {
+            if nome.trim().is_empty() {
+                return Err(ErroEdicao::MedidaInvalida(
+                    "o nome do móvel não pode ficar vazio",
+                ));
+            }
+            novo.nome = nome.trim().to_owned();
+        } else {
+            let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
+            aplicar(receita, edicao)?;
+        }
+        let tem_receita = novo.receita.is_some();
+        let nome_do_passo = edicao.nome_do_passo(&atual.nome);
+
+        let (_, mut registro) = self
+            .projeto
+            .transacao(&nome_do_passo, |tx| {
+                tx.substituir(movel, novo)?;
+                Ok(())
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        let mut resumo = chapas::ResumoGeracao::default();
+        if tem_receita {
+            match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
+                Ok((r, registro_chapas)) => {
+                    resumo = r;
+                    if let Err(e) = registro.fundir(registro_chapas) {
+                        self.desfazer_registro(&registro);
+                        return Err(ErroEdicao::Projeto(e));
+                    }
+                }
+                Err(e) => {
+                    // O recálculo não mexeu em nada ao falhar; desfaz a troca da receita.
+                    self.desfazer_registro(&registro);
+                    return Err(ErroEdicao::Recalculo(e));
+                }
+            }
+        }
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        self.invalidar_cena();
+        self.selecao.manter_so(|i| match i {
+            Item::Movel(m) => self.projeto.moveis().contem(m),
+            Item::Chapa(c) => self.projeto.chapas().contem(c),
+            Item::Decoracao(d) => self.projeto.malhas().contem(d),
+        });
+        Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// Traz um material do catálogo da empresa para o projeto (a cópia com a revisão) e
+    /// devolve o id da cópia; se o projeto já tem uma cópia igual, devolve a dele.
+    ///
+    /// **Não entra no desfazer**: a cópia sozinha não muda nada que se veja, e desfazer uma
+    /// edição que a usou deixa a cópia (sem uso) no projeto, sem prejuízo. O arquivo recebe o
+    /// registro como qualquer outro.
+    pub fn trazer_material_do_catalogo(
+        &mut self,
+        catalogo: &CatalogoDaEmpresa,
+        codigo: &str,
+    ) -> Result<Id<Material>, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let m = catalogo.material(codigo).ok_or_else(|| {
+            ErroEdicao::Catalogo(format!("o código {codigo:?} não está no catálogo"))
+        })?;
+        if let Some((id, _)) = self.projeto.materiais().iter().find(|(_, x)| *x == m) {
+            return Ok(id);
+        }
+        let (id, registro) = self
+            .projeto
+            .transacao(&format!("Trazer {} do catálogo", m.nome), |tx| {
+                Ok(tx.inserir(m.clone()))
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_aplicado(&registro);
+        Ok(id)
+    }
+
+    /// O mesmo para um item de ferragem do catálogo.
+    pub fn trazer_item_do_catalogo(
+        &mut self,
+        catalogo: &CatalogoDaEmpresa,
+        codigo: &str,
+    ) -> Result<Id<ItemFerragem>, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let i = catalogo.item(codigo).ok_or_else(|| {
+            ErroEdicao::Catalogo(format!("o código {codigo:?} não está no catálogo"))
+        })?;
+        if let Some((id, _)) = self.projeto.itens_ferragem().iter().find(|(_, x)| *x == i) {
+            return Ok(id);
+        }
+        let (id, registro) = self
+            .projeto
+            .transacao(&format!("Trazer {} do catálogo", i.nome), |tx| {
+                Ok(tx.inserir(i.clone()))
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_aplicado(&registro);
+        Ok(id)
+    }
+
+    /// Desfaz um registro que acabou de ser aplicado e que não vai para o histórico.
+    fn desfazer_registro(&mut self, registro: &Registro) {
+        // O registro acabou de ser aplicado a este projeto: o inverso sempre confere.
+        let _ = self.projeto.aplicar(&registro.inverso());
+    }
+
+    /// Insere um móvel de um ponto de partida da biblioteca, com os materiais e ferragens
+    /// escolhidos do catálogo da empresa (copiados para o projeto), e gera as chapas. Um passo
+    /// só de desfazer, "Inserir <nome>". O móvel novo fica selecionado e **ao lado da obra**.
+    pub fn inserir_movel_de_partida(
+        &mut self,
+        pedido: &PedidoDeInsercao,
+        catalogo: &CatalogoDaEmpresa,
+    ) -> Result<Id<Movel>, ErroEdicao> {
+        let resultado = self.inserir_sem_mensagem(pedido, catalogo);
+        match &resultado {
+            Ok(id) => {
+                let nome = self
+                    .projeto
+                    .obter(*id)
+                    .map(|m| m.nome.clone())
+                    .unwrap_or_default();
+                self.mensagem = format!("Inserido: {nome}");
+            }
+            Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
+        }
+        resultado
+    }
+
+    fn inserir_sem_mensagem(
+        &mut self,
+        pedido: &PedidoDeInsercao,
+        catalogo: &CatalogoDaEmpresa,
+    ) -> Result<Id<Movel>, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        // Confere o pedido contra o catálogo antes de tocar no projeto.
+        let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
+            let m = catalogo.material(codigo).ok_or_else(|| {
+                ErroEdicao::Catalogo(format!("{para}: o código {codigo:?} não está no catálogo"))
+            })?;
+            if !m.e_chapa() {
+                return Err(ErroEdicao::Catalogo(format!(
+                    "{para}: {codigo:?} não é uma chapa"
+                )));
+            }
+            Ok(m.clone())
+        };
+        let fita = |codigo: &Option<String>,
+                    para: &'static str|
+         -> Result<Option<Material>, ErroEdicao> {
+            let Some(codigo) = codigo else {
+                return Ok(None);
+            };
+            let m = catalogo.material(codigo).ok_or_else(|| {
+                ErroEdicao::Catalogo(format!("{para}: o código {codigo:?} não está no catálogo"))
+            })?;
+            if !m.e_fita() {
+                return Err(ErroEdicao::Catalogo(format!(
+                    "{para}: {codigo:?} não é uma fita"
+                )));
+            }
+            Ok(Some(m.clone()))
+        };
+        let ferragem = |codigo: &Option<String>,
+                        para: &'static str,
+                        serve: fn(&RegraFuracao) -> bool|
+         -> Result<Option<ItemFerragem>, ErroEdicao> {
+            let Some(codigo) = codigo else {
+                return Ok(None);
+            };
+            let i = catalogo.item(codigo).ok_or_else(|| {
+                ErroEdicao::Catalogo(format!("{para}: o código {codigo:?} não está no catálogo"))
+            })?;
+            if !serve(&i.regra) {
+                return Err(ErroEdicao::Catalogo(format!(
+                    "{para}: {codigo:?} tem regra de furação de outro modelo"
+                )));
+            }
+            Ok(Some(i.clone()))
+        };
+        let caixa = chapa(&pedido.material_caixa, "material da caixa")?;
+        let fundo = chapa(&pedido.material_fundo, "material do fundo")?;
+        let frente = chapa(&pedido.material_frente, "material da frente")?;
+        let fita_caixa = fita(&pedido.fita_caixa, "fita da caixa")?;
+        let fita_frente = fita(&pedido.fita_frente, "fita da frente")?;
+        let minifix = ferragem(&pedido.minifix, "minifix", |r| {
+            matches!(r, RegraFuracao::Minifix(_))
+        })?;
+        let cavilha = ferragem(&pedido.cavilha, "cavilha", |r| {
+            matches!(r, RegraFuracao::Cavilha(_))
+        })?;
+        let parafuso = ferragem(&pedido.parafuso, "parafuso de montagem", |r| {
+            matches!(r, RegraFuracao::ParafusoMontagem(_))
+        })?;
+        let suporte = ferragem(&pedido.suporte_prateleira, "suporte de prateleira", |r| {
+            matches!(r, RegraFuracao::SuportePrateleira(_))
+        })?;
+        let dobradica = ferragem(&pedido.dobradica, "dobradiça", |r| {
+            matches!(r, RegraFuracao::DobradicaCaneco(_))
+        })?;
+        let puxador = ferragem(&pedido.puxador, "puxador", |r| {
+            matches!(r, RegraFuracao::Puxador(_))
+        })?;
+
+        // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
+        let obra = self.cena().caixa();
+        let z = if pedido.partida == PontoDePartida::Aereo {
+            ALTURA_DO_AEREO
+        } else {
+            0.0
+        };
+        let posicao = if obra.e_vazia() {
+            Transformacao::translacao(0.0, 0.0, z)
+        } else {
+            Transformacao::translacao(obra.max[0] + FOLGA_DA_INSERCAO, 0.0, z)
+        };
+        let nome = pedido
+            .nome
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(pedido.partida.nome())
+            .to_owned();
+        let ambiente_existente = pedido.ambiente.or_else(|| {
+            self.projeto
+                .ambientes()
+                .iter()
+                .min_by_key(|(_, a)| a.ordem)
+                .map(|(id, _)| id)
+        });
+        if let Some(a) = pedido.ambiente
+            && !self.projeto.ambientes().contem(a)
+        {
+            return Err(ErroEdicao::Catalogo(
+                "o ambiente escolhido não existe".into(),
+            ));
+        }
+        let partida = pedido.partida;
+        let nome_do_passo = format!("Inserir {nome}");
+
+        let (movel, mut registro) = self
+            .projeto
+            .transacao(&nome_do_passo, |tx| {
+                let mut materiais: BTreeMap<String, Id<Material>> = BTreeMap::new();
+                let mut copiar_material = |tx: &mut modelo::Tx<'_>, m: &Material| -> Id<Material> {
+                    if let Some(&id) = materiais.get(&m.codigo) {
+                        return id;
+                    }
+                    // Reaproveita a cópia que o projeto já tem do mesmo item na mesma revisão.
+                    let existente = tx
+                        .projeto()
+                        .materiais()
+                        .iter()
+                        .find(|(_, x)| *x == m)
+                        .map(|(id, _)| id);
+                    let id = existente.unwrap_or_else(|| tx.inserir(m.clone()));
+                    materiais.insert(m.codigo.clone(), id);
+                    id
+                };
+                let mut itens: BTreeMap<String, Id<ItemFerragem>> = BTreeMap::new();
+                let mut copiar_item =
+                    |tx: &mut modelo::Tx<'_>, i: &ItemFerragem| -> Id<ItemFerragem> {
+                        if let Some(&id) = itens.get(&i.codigo) {
+                            return id;
+                        }
+                        let existente = tx
+                            .projeto()
+                            .itens_ferragem()
+                            .iter()
+                            .find(|(_, x)| *x == i)
+                            .map(|(id, _)| id);
+                        let id = existente.unwrap_or_else(|| tx.inserir(i.clone()));
+                        itens.insert(i.codigo.clone(), id);
+                        id
+                    };
+                let m = MateriaisPartida {
+                    caixa: copiar_material(tx, &caixa),
+                    fundo: copiar_material(tx, &fundo),
+                    frente: copiar_material(tx, &frente),
+                    fita_caixa: fita_caixa.as_ref().map(|f| copiar_material(tx, f)),
+                    fita_frente: fita_frente.as_ref().map(|f| copiar_material(tx, f)),
+                };
+                let f = FerragensPartida {
+                    minifix: minifix.as_ref().map(|i| copiar_item(tx, i)),
+                    cavilha: cavilha.as_ref().map(|i| copiar_item(tx, i)),
+                    parafuso: parafuso.as_ref().map(|i| copiar_item(tx, i)),
+                    suporte_prateleira: suporte.as_ref().map(|i| copiar_item(tx, i)),
+                    dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
+                    puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
+                };
+                let receita = match partida {
+                    PontoDePartida::Balcao => balcao(&m, &f),
+                    PontoDePartida::Aereo => aereo(&m, &f),
+                    PontoDePartida::Torre => torre(&m, &f),
+                };
+                let ambiente = match ambiente_existente {
+                    Some(id) => id,
+                    None => tx.inserir(Ambiente {
+                        nome: "Ambiente 1".into(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: None,
+                        etiquetas: vec![],
+                    }),
+                };
+                Ok(tx.inserir_movel(Movel {
+                    ambiente,
+                    nome: nome.clone(),
+                    posicao,
+                    receita: Some(receita),
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                }))
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
+            Ok((_, registro_chapas)) => {
+                if let Err(e) = registro.fundir(registro_chapas) {
+                    self.desfazer_registro(&registro);
+                    return Err(ErroEdicao::Projeto(e));
+                }
+            }
+            Err(e) => {
+                self.desfazer_registro(&registro);
+                return Err(ErroEdicao::Recalculo(e));
+            }
+        }
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        self.invalidar_cena();
+        self.selecao.selecionar_so(Item::Movel(movel));
+        Ok(movel)
+    }
+}

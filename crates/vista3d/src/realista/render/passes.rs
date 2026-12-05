@@ -284,7 +284,31 @@ impl RenderRealista {
                 p.set_bind_group(1, &grupo, &[]);
                 p.set_vertex_buffer(0, buf.slice(..));
                 p.set_vertex_buffer(1, a.slice(..));
-                p.draw(0..n, 0..1);
+                // Sempre a malha completa (os passes são os dados exatos para a IA). O recorte
+                // pela visão só deixa de fora o que a câmera não vê, sem mudar um byte.
+                match c.layout {
+                    Some(l) => {
+                        let plano = if c.opcoes.qualidade.recorte_pela_visao {
+                            let vp = c.na_janela(
+                                &c.camera.matriz_visao_projecao_relativa(c.origem, c.aspecto()),
+                            );
+                            let v = crate::desenho::Volume::novo(
+                                &vp,
+                                c.origem,
+                                crate::desenho::Planos::TODOS,
+                                1.5,
+                                largura.min(altura),
+                            );
+                            l.listar(&[], &|b| v.pode_ver(b))
+                        } else {
+                            l.tudo()
+                        };
+                        for r in &plano.completo {
+                            p.draw(r.clone(), 0..1);
+                        }
+                    }
+                    None => p.draw(0..n, 0..1),
+                }
             }
         }
         self.queue.submit(Some(enc.finish()));

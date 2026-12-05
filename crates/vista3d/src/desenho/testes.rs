@@ -215,7 +215,8 @@ fn os_niveis_vao_para_o_segundo_buffer_e_a_escolha_troca_o_intervalo() {
     // Cena que mudou depois dos níveis: o layout não usa mais os níveis do objeto alterado.
     let mut cena2 = cena.clone();
     cena2.objetos[0].malha.cores[0] = [1, 2, 3, 255];
-    assert!(!LayoutDeMalhas::novo(&cena2, Some(&niveis)).tem_niveis());
+    assert!(!LayoutDeMalhas::novo(&cena2, Some(&niveis.validar(&cena2))).tem_niveis());
+    assert!(LayoutDeMalhas::novo(&cena, Some(&niveis.validar(&cena))).tem_niveis());
 }
 
 #[test]

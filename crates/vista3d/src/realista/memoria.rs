@@ -139,8 +139,14 @@ impl MemoriaRealista {
 
 /// Bytes dos alvos de tela de `largura × altura`.
 pub fn bytes_dos_alvos(largura: u32, altura: u32) -> u64 {
+    bytes_dos_alvos_com(largura, altura, BYTES_RGBA16F, BYTES_R16F)
+}
+
+/// Como [`bytes_dos_alvos`], com os bytes por texel dos alvos de cor (dois: HDR e acumulado) e de
+/// oclusão (dois). O modo de compatibilidade sem ponto flutuante usa 4 e 1.
+pub fn bytes_dos_alvos_com(largura: u32, altura: u32, bytes_cor: u64, bytes_ao: u64) -> u64 {
     let px = u64::from(largura.max(1)) * u64::from(altura.max(1));
-    px * (2 * BYTES_RGBA16F + BYTES_PROFUNDIDADE + 2 * BYTES_R16F)
+    px * (2 * bytes_cor + BYTES_PROFUNDIDADE + 2 * bytes_ao)
 }
 
 /// Bytes dos uniformes (o struct de globais e 8 matrizes alinhadas em 256: 4 cascatas do sol e 4

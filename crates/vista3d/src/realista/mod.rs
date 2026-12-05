@@ -7,6 +7,7 @@
 //! - [`sol`]: posição do sol (NOAA), direção manual, luz do sol em lux.
 //! - [`ceu`], [`hdr`], [`ibl`]: céu de Preetham ou HDR, e a luz de ambiente (CPU).
 //! - [`luzes`]: luzes pontuais, spots e fitas de LED (lúmens, kelvin, agrupamento por região).
+//! - [`compat`]: o modo de compatibilidade (GPUs fracas, drivers antigos, navegador).
 //! - [`janela`]: a janela de um bloco dentro de uma imagem maior (exportação em blocos).
 //! - [`cascatas`]: matrizes das sombras em cascata, estáveis.
 //! - [`texturas`]: texturas geradas por código e fotos do catálogo, mipmaps, cache.
@@ -19,6 +20,7 @@
 
 pub mod cascatas;
 pub mod ceu;
+pub mod compat;
 pub mod espelhos;
 pub mod hdr;
 pub mod ibl;
@@ -41,5 +43,6 @@ pub use memoria::{
     ConteudoDaCena, MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas,
     memoria_estimada_completa,
 };
-pub use opcoes::{OpcoesRealista, QualidadeRealista};
+pub use compat::Capacidades;
+pub use opcoes::{ModoCompatibilidade, OpcoesRealista, QualidadeRealista};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

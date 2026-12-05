@@ -639,7 +639,8 @@ fn o_gerador_da_cena_so_pega_decoracao_pesada_sem_vidro_e_usa_o_cache() {
     };
     let cache = CacheDeNiveis::default();
     let n = NiveisDaCena::gerar(&cena, &cache, &config);
-    let tem = |id: u32| n.do_objeto(&cena, (id - 1) as usize).is_some();
+    let validos = n.validar(&cena);
+    let tem = |id: u32| validos.por_objeto[(id - 1) as usize].is_some();
     assert!(tem(a) && tem(b), "as duas decorações pesadas ganham níveis");
     assert!(!tem(c), "chapa nunca");
     assert!(!tem(d), "decoração leve não");
@@ -652,8 +653,9 @@ fn o_gerador_da_cena_so_pega_decoracao_pesada_sem_vidro_e_usa_o_cache() {
     // Cena que mudou: o nível antigo não vale mais.
     let mut cena2 = cena.clone();
     cena2.objetos[0].malha.cores[0] = [7, 7, 7, 255];
-    assert!(n.do_objeto(&cena2, 0).is_none());
-    assert!(n.do_objeto(&cena2, 1).is_some());
+    let v2 = n.validar(&cena2);
+    assert!(v2.por_objeto[0].is_none());
+    assert!(v2.por_objeto[1].is_some());
     let _ = Transformacao::identidade();
 }
 

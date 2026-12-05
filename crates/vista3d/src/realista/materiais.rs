@@ -134,6 +134,35 @@ pub fn dados_por_vertice(cena: &CenaVista) -> Vec<DadosVertice> {
     v
 }
 
+/// Os dados por vértice dos níveis simplificados, na ordem de
+/// [`crate::montagem::montar_vertices_dos_niveis`]. O UV por projeção de caixa usa a origem da
+/// caixa do objeto **completo**, como a malha completa, para a textura não mudar de um nível a
+/// outro.
+pub fn dados_por_vertice_dos_niveis(
+    cena: &CenaVista,
+    niveis: &crate::simplificacao::NiveisDaCena,
+) -> Vec<DadosVertice> {
+    let mut v = Vec::new();
+    niveis.para_cada_nivel(cena, |i, _, malha| {
+        let origem_uv = cena.objetos[i].caixa.min;
+        for t in 0..malha.triangulos.len() {
+            let id = malha.aparencia_do_triangulo(t);
+            let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
+                id
+            } else {
+                0
+            };
+            for uv in malha.uv_do_triangulo(t, origem_uv) {
+                v.push(DadosVertice {
+                    aparencia: id,
+                    uv,
+                });
+            }
+        }
+    });
+    v
+}
+
 /// Transparência a partir da qual um triângulo vai para o passe de vidro.
 pub const LIMIAR_VIDRO: f32 = 0.02;
 /// Reflexo a partir do qual uma superfície plana é espelho.

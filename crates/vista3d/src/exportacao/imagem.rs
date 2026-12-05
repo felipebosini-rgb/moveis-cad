@@ -225,8 +225,12 @@ impl Renderizador {
     ) -> Result<ImagemExportada, ErroExportacao> {
         // Erros do wgpu (falta de memória, validação) viram `Err`, não pânico; e, com sucesso ou
         // não, os alvos dos passes não ficam retidos.
+        // A exportação usa sempre a malha completa (o render é fiel ao modelo): os níveis de
+        // detalhe da navegação ficam de fora.
+        self.definir_exportando(true);
         let (resultado, erro_de_gpu) =
             self.capturar_erros_de_gpu(|r| r.exportar_sem_escopo(camera, pedido, progresso));
+        self.definir_exportando(false);
         self.soltar_alvos_dos_passes();
         match erro_de_gpu {
             Some((true, texto)) => Err(ErroExportacao::MemoriaInsuficiente(texto)),

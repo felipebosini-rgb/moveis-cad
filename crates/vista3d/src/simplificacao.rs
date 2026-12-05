@@ -1279,12 +1279,42 @@ impl NiveisDaCena {
         g.concluir()
     }
 
-    /// Níveis do objeto `indice`, se existem **e** ainda correspondem à malha dele.
-    pub fn do_objeto(&self, cena: &CenaVista, indice: usize) -> Option<&Arc<NiveisDaMalha>> {
-        let n = self.por_objeto.get(indice)?.as_ref()?;
-        let chave = self.chaves.get(indice).copied().flatten()?;
-        let o = cena.objetos.get(indice)?;
-        (chave_da_malha(&o.malha) == chave && n.triangulos_originais > 0).then_some(n)
+    /// A cópia só com os níveis que **ainda correspondem** à cena (a malha do objeto tem a mesma
+    /// chave de quando foram gerados). Uma cena que mudou depois da geração perde só os níveis dos
+    /// objetos que mudaram. Custa uma passada de hash pelos objetos que têm níveis.
+    pub fn validar(&self, cena: &CenaVista) -> NiveisDaCena {
+        let mut r = NiveisDaCena {
+            por_objeto: vec![None; cena.objetos.len()],
+            chaves: vec![None; cena.objetos.len()],
+        };
+        for (i, o) in cena.objetos.iter().enumerate() {
+            let (Some(Some(n)), Some(Some(chave))) = (self.por_objeto.get(i), self.chaves.get(i))
+            else {
+                continue;
+            };
+            if n.triangulos_originais > 0 && chave_da_malha(&o.malha) == *chave {
+                r.por_objeto[i] = Some(Arc::clone(n));
+                r.chaves[i] = Some(*chave);
+            }
+        }
+        r
+    }
+
+    /// Chama `f(objeto, nível, malha)` para cada nível de cada objeto (na ordem do
+    /// [`LayoutDeMalhas`](crate::desenho::LayoutDeMalhas): objeto a objeto, do nível mais fino ao
+    /// mais grosso), com a malha já levada à posição do objeto. Use depois de
+    /// [`validar`](Self::validar).
+    pub fn para_cada_nivel(&self, cena: &CenaVista, mut f: impl FnMut(usize, usize, &MalhaMundo)) {
+        for (i, o) in cena.objetos.iter().enumerate() {
+            let Some(Some(n)) = self.por_objeto.get(i) else {
+                continue;
+            };
+            for k in 1..=n.niveis.len() {
+                if let Some(m) = n.malha_do_nivel(k, o.caixa.min) {
+                    f(i, k, &m);
+                }
+            }
+        }
     }
 
     /// Quantos objetos têm níveis.

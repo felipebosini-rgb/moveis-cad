@@ -50,8 +50,24 @@ pub struct QualidadeRealista {
     /// Espelhos planos com reflexo de verdade (a cena desenhada de novo, vista pelo espelho): os
     /// maiores visíveis; 0 desliga (os espelhos refletem só o céu).
     pub espelhos_planares: u32,
+    /// Desenha os objetos pesados (decorações importadas) em níveis simplificados, escolhidos pelo
+    /// tamanho na tela. **Só a navegação**: a imagem final e a exportação usam sempre a malha
+    /// completa (o render é fiel ao modelo).
+    pub simplificar_malhas: bool,
+    /// Recorta pela pirâmide de visão (caixa de cada objeto) em todos os passes. Não muda a
+    /// imagem (os testes comparam bytes); só poupa vértices. Existe para o teste e a bancada
+    /// poderem desligar.
+    pub recorte_pela_visao: bool,
+    /// Quantas luzes (as mais intensas) entram no quadro, no máximo (1024 = sem limite além do
+    /// geral).
+    pub luzes_maximas: u32,
+    /// Teto do raio do GTAO na tela, em pixels (0 = o normal, 0,3 da altura da imagem). Só o modo
+    /// compatível usa: no normal mudaria os bytes da vista.
+    pub teto_raio_ao_px: u32,
 }
 
+/// Máximo de luzes por quadro (o mesmo de [`super::luzes::MAX_LUZES`]).
+pub const LUZES_NO_QUADRO: u32 = super::luzes::MAX_LUZES as u32;
 /// Máximo de spots com sombra.
 pub const SOMBRAS_SPOT_MAXIMAS: u32 = 4;
 /// Máximo de espelhos planos por quadro.
@@ -76,6 +92,10 @@ impl QualidadeRealista {
             sombras_spot: 2,
             tamanho_sombra_spot: 512,
             espelhos_planares: 1,
+            simplificar_malhas: true,
+            recorte_pela_visao: true,
+            luzes_maximas: LUZES_NO_QUADRO,
+            teto_raio_ao_px: 0,
         }
     }
 
@@ -98,6 +118,10 @@ impl QualidadeRealista {
             sombras_spot: 4,
             tamanho_sombra_spot: 1024,
             espelhos_planares: 2,
+            simplificar_malhas: false,
+            recorte_pela_visao: true,
+            luzes_maximas: LUZES_NO_QUADRO,
+            teto_raio_ao_px: 0,
         }
     }
 
@@ -126,6 +150,10 @@ impl QualidadeRealista {
                 2048.min(limite_textura.max(256)),
             ),
             espelhos_planares: self.espelhos_planares.min(ESPELHOS_MAXIMOS),
+            simplificar_malhas: self.simplificar_malhas,
+            recorte_pela_visao: self.recorte_pela_visao,
+            luzes_maximas: self.luzes_maximas.min(LUZES_NO_QUADRO),
+            teto_raio_ao_px: self.teto_raio_ao_px.min(4096),
         }
     }
 }
@@ -169,6 +197,21 @@ pub struct OpcoesRealista {
     /// não deve refazer a geometria nem as texturas; quando as luzes passarem a ser gravadas no
     /// projeto, quem monta as opções as copia de lá.
     pub luzes: Vec<Luz>,
+    /// Modo de compatibilidade (ver [`super::compat`]): `Automatico` liga só quando a placa não
+    /// deixa desenhar em ponto flutuante.
+    pub compatibilidade: ModoCompatibilidade,
+}
+
+/// Escolha do modo de compatibilidade (ver [`super::compat`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModoCompatibilidade {
+    /// Liga sozinho se a placa não desenha em `Rgba16Float`/`R16Float`.
+    #[default]
+    Automatico,
+    /// Nunca liga por escolha (continua valendo se a placa não deixa desenhar em float).
+    Normal,
+    /// Sempre ligado.
+    Compativel,
 }
 
 impl Default for OpcoesRealista {
@@ -185,6 +228,7 @@ impl Default for OpcoesRealista {
             raio_ao_mm: 600.0,
             alcance_sombra_mm: 40_000.0,
             luzes: Vec::new(),
+            compatibilidade: ModoCompatibilidade::Automatico,
         }
     }
 }
@@ -249,6 +293,10 @@ mod testes {
             sombras_spot: 99,
             tamanho_sombra_spot: 5,
             espelhos_planares: 9,
+            simplificar_malhas: true,
+            recorte_pela_visao: true,
+            luzes_maximas: 99_999,
+            teto_raio_ao_px: 99_999,
         }
         .validada(2048);
         assert_eq!(q.espelhos_planares, ESPELHOS_MAXIMOS);

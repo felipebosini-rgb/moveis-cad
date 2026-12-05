@@ -62,7 +62,8 @@ pub struct LayoutDeMalhas {
 }
 
 impl LayoutDeMalhas {
-    /// Monta o layout da cena e dos níveis (se há).
+    /// Monta o layout da cena e dos níveis (se há). Os níveis já devem ter passado por
+    /// [`NiveisDaCena::validar`] (aqui valem como estão).
     pub fn novo(cena: &CenaVista, niveis: Option<&NiveisDaCena>) -> Self {
         let vidro_de = |id: u32| {
             let id = id as usize;
@@ -89,7 +90,7 @@ impl LayoutDeMalhas {
             base += 3 * n;
             opacos += 3 * (n - n_vidro);
             vidro += 3 * n_vidro;
-            if let Some(nv) = niveis.and_then(|v| v.do_objeto(cena, i)) {
+            if let Some(nv) = niveis.and_then(|v| v.por_objeto.get(i)).and_then(|n| n.as_ref()) {
                 for nivel in &nv.niveis {
                     let k = 3 * nivel.malha.triangulos.len() as u32;
                     obj.niveis.push(base_niveis..base_niveis + k);

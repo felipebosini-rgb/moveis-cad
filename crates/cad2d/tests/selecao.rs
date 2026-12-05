@@ -148,6 +148,7 @@ fn centro_da_caixa(p: &Primitiva) -> Ponto2D {
 /// `linha_w_quase` (a linha sai 0,001 da janela, 0,03 pixel, e o AutoCAD aceita; aqui é exato) e
 /// `texto_w_caixa` (a janela é justa na caixa das letras do AutoCAD; a nossa caixa começa no ponto
 /// de inserção, 0,33 antes).
+// Pascal: TTesteSelecao.JanelaECruzadaComoAutoCadCad20
 #[test]
 fn janela_e_cruzada_como_autocad_cad20() {
     comparar("cad20", &["linha_w_quase", "texto_w_caixa"], 47);
@@ -156,6 +157,7 @@ fn janela_e_cruzada_como_autocad_cad20() {
 /// teste.selecao.pas: `CruzadaNoTextoComoAutoCadCad21`. Texto TTF e SHX, TEXT e MTEXT. Conhecidas:
 /// a janela toca a borda da caixa num canto ou lado sem traço; o AutoCAD não seleciona e o
 /// programa sim (12 dos 28 casos, as mesmas do original).
+// Pascal: TTesteSelecao.CruzadaNoTextoComoAutoCadCad21
 #[test]
 fn cruzada_no_texto_como_autocad_cad21() {
     comparar(
@@ -179,6 +181,7 @@ fn cruzada_no_texto_como_autocad_cad21() {
 }
 
 /// teste.selecao.pas: `SentidoDoArrastoDecideOModo`.
+// Pascal: TTesteSelecao.SentidoDoArrastoDecideOModo
 #[test]
 fn sentido_do_arrasto_decide_o_modo() {
     assert!(
@@ -204,6 +207,7 @@ fn sentido_do_arrasto_decide_o_modo() {
 }
 
 /// teste.selecao.pas: `CantosEmQualquerOrdem`.
+// Pascal: TTesteSelecao.CantosEmQualquerOrdem
 #[test]
 fn cantos_em_qualquer_ordem() {
     let p = segmento(1.0, 1.0, 9.0, 4.0);
@@ -236,6 +240,7 @@ fn cantos_em_qualquer_ordem() {
 
 /// Arco de 350 a 10 graus: passa pelo quadrante 0, e a caixa tem de contar isso.
 /// teste.selecao.pas: `ArcoQuePassaDoZero`.
+// Pascal: TTesteSelecao.ArcoQuePassaDoZero
 #[test]
 fn arco_que_passa_do_zero() {
     let p = primitiva(FormaPrimitiva::Arco {
@@ -269,6 +274,7 @@ fn arco_que_passa_do_zero() {
 }
 
 /// teste.selecao.pas: `PoligonoComFuro`.
+// Pascal: TTesteSelecao.PoligonoComFuro
 #[test]
 fn poligono_com_furo() {
     let p = primitiva(FormaPrimitiva::Poligono {
@@ -303,6 +309,7 @@ fn poligono_com_furo() {
 
 /// Conteúdo da janela do papel (`origem == None`) não se seleciona, nem por janela nem na mira.
 /// teste.selecao.pas: `SemOrigemNaoSeleciona`.
+// Pascal: TTesteSelecao.SemOrigemNaoSeleciona
 #[test]
 fn sem_origem_nao_seleciona() {
     let d = doc("autocad-2020-cad17-r2018.dxf");
@@ -342,6 +349,7 @@ fn sem_origem_nao_seleciona() {
 
 /// teste.selecao.pas: `SomarETirar` (a parte da seleção; "selecionar não modifica" compara o DXF
 /// gravado antes e depois).
+// Pascal: TTesteSelecao.SomarETirar
 #[test]
 fn somar_e_tirar() {
     let d = doc("autocad-2020-cad20-r2018.dxf");
@@ -376,6 +384,7 @@ fn somar_e_tirar() {
 }
 
 /// teste.selecao.pas: `CliqueNaMiraSomaETira`.
+// Pascal: TTesteSelecao.CliqueNaMiraSomaETira
 #[test]
 fn clique_na_mira_soma_e_tira() {
     let d = doc("autocad-2020-cad20-r2018.dxf");
@@ -436,6 +445,7 @@ fn clique_na_mira_soma_e_tira() {
 
 /// Em (240, 20), no cad20, a polilinha e a hachura sólida estão na mesma mira.
 /// teste.selecao.pas: `CliqueRepetidoTrocaPelaDeBaixo`.
+// Pascal: TTesteSelecao.CliqueRepetidoTrocaPelaDeBaixo
 #[test]
 fn clique_repetido_troca_pela_de_baixo() {
     let d = doc("autocad-2020-cad20-r2018.dxf");
@@ -502,6 +512,7 @@ fn clique_repetido_troca_pela_de_baixo() {
 
 /// Parte de seleção de `DesfazerTiraDaSelecaoOQueSaiu` (o desfazer em si é da parte B):
 /// `FiltrarSelecao` tira o que não está mais no documento.
+// Pascal: TTesteSelecao.DesfazerTiraDaSelecaoOQueSaiu (parte da seleção)
 #[test]
 fn filtrar_tira_da_selecao_o_que_saiu_do_documento() {
     let mut d = doc("autocad-2020-cad20-r2018.dxf");
@@ -534,6 +545,7 @@ fn filtrar_tira_da_selecao_o_que_saiu_do_documento() {
 
 /// Parte de seleção de `AlcasDeVariasELimite` e `TextoSoMudaComUmaCota` (as alças e o texto são da
 /// parte B): o limite de alças e a "única selecionada".
+// Pascal: TTesteSelecao.AlcasDeVariasELimite e TTesteSelecao.TextoSoMudaComUmaCota (parte da seleção)
 #[test]
 fn limite_de_alcas_e_unica_selecionada() {
     assert_eq!(LIMITE_ENTIDADES_COM_ALCAS, 100);
@@ -561,6 +573,7 @@ fn limite_de_alcas_e_unica_selecionada() {
 
 /// 20 mil linhas: janela, somar e tirar em lote. O limite é folgado (só pega custo quadrático).
 /// teste.selecao.pas: `MuitasEntidadesEmTempoLinear` (a parte de apagar e desfazer é da parte B).
+// Pascal: TTesteSelecao.MuitasEntidadesEmTempoLinear (parte da seleção)
 #[test]
 fn muitas_entidades_em_tempo_linear() {
     const N: usize = 20_000;
@@ -600,6 +613,7 @@ fn muitas_entidades_em_tempo_linear() {
 // ---------------------------------------------------------------------------------------
 
 /// teste.edicao.pas: `ExibicaoSabeAEntidadeDeOrigem`.
+// Pascal: TTesteEdicao.ExibicaoSabeAEntidadeDeOrigem
 #[test]
 fn exibicao_sabe_a_entidade_de_origem() {
     let d = doc("autocad-2020-cad15-antes-r2018.dxf");
@@ -618,6 +632,7 @@ fn exibicao_sabe_a_entidade_de_origem() {
 }
 
 /// teste.edicao.pas: `AcharEntidadePeloPonto`.
+// Pascal: TTesteEdicao.AcharEntidadePeloPonto
 #[test]
 fn achar_entidade_pelo_ponto() {
     let d = doc("autocad-2020-cad15-antes-r2018.dxf");
@@ -659,6 +674,7 @@ fn achar_entidade_pelo_ponto() {
 }
 
 /// teste.edicao.pas: `DistanciaDasPrimitivas`.
+// Pascal: TTesteEdicao.DistanciaDasPrimitivas
 #[test]
 fn distancia_das_primitivas() {
     const TOL: f64 = 1e-6;
@@ -741,6 +757,7 @@ fn distancia_das_primitivas() {
 /// Arquivo com folha (cad14): numa folha, o que é da folha se seleciona; o conteúdo da janela do
 /// papel (modelo visto pela janela) não. teste.edicao.pas: `SelecionarEntidadeDeFolhaDoCad14`
 /// (as alças que o original conferia ali são da parte B).
+// Pascal: TTesteEdicao.SelecionarEntidadeDeFolhaDoCad14 (parte da seleção)
 #[test]
 fn selecionar_entidade_de_folha_do_cad14() {
     let d = doc("autocad-2020-cad14-r2018.dxf");
@@ -785,6 +802,7 @@ fn selecionar_entidade_de_folha_do_cad14() {
 
 /// Selecionar muitas vezes (cliques em 50 pontos do cad8) não muda o arquivo gravado: os bytes do
 /// DXF são os mesmos. teste.edicao.pas: `SelecionarNaoMudaOArquivo` (as alças são da parte B).
+// Pascal: TTesteEdicao.SelecionarNaoMudaOArquivo (parte da seleção)
 #[test]
 fn selecionar_nao_muda_o_arquivo() {
     let a = gravar(&doc("autocad-2020-cad8-r2018.dxf"));

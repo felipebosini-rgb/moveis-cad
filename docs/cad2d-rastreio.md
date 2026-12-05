@@ -1,8 +1,9 @@
-# CAD 2D, etapas 1, 2A e 2B: rastreio dos testes do Pascal
+# CAD 2D, etapas 1, 2A, 2B e 3A: rastreio dos testes do Pascal
 
 Este documento liga cada teste do original em Pascal a um teste do `cad2d` e diz o que foi
 portado, o que ficou para a etapa 3 e o que difere do original. As seções "Etapa 2A" (cotas,
-parte A) e "Etapa 2B" (exibição, parte B) estão depois dos casos da especificação.
+parte A), "Etapa 2B" (exibição, parte B) e "Etapa 3A" (índice e seleção) estão depois dos casos
+da especificação.
 
 ## Origem
 
@@ -679,7 +680,7 @@ documentação.
 | **M2** seta da chamada sem DIMASZ | usa o padrão 0,18; DIMLDRBLK vazio (cheia) e `_None` (sem seta) são respeitados; outro tipo vira seta cheia com aviso | `exibicao_entidades::seta_da_chamada_usa_o_dimasz_padrao_e_o_dimldrblk` |
 | **M3** chamada ligada a anotação fora de `soltar_ligacoes` e da auditoria; aviso enganoso na chamada ligada a si mesma | `soltar_ligacoes` solta a anotação da chamada; a auditoria acha e conserta (`Acao::SoltarAnotacao`); a chamada ligada a si mesma tem aviso próprio | `casos_especificacao::caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada`, `caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada`, `caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio` |
 | **M4** o `leitor_dwg` não lê LEADER (DXF e DWG dão documentos diferentes) | só registrado, **pendência do `leitor_dwg`** | |
-| **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice | |
+| **M5** `atualizar_cotas` é quadrático (8 000 cotas: 0,47 s em release) | só registrado; correção futura: índice `Id -> (lista, posição)` montado uma vez, antes de a etapa 3 marcar todas as cotas numa troca de estilo. A correção de I2 acrescenta uma busca linear por cota (para saber se o bloco é usado por outra cota ou inserção), que entra na mesma conta e some com o índice. **Resolvido na etapa 3A** (índice e redesenho em lote: 8 000 cotas, de 5,5 s para 0,1 s em release; ver "Etapa 3A") | `indice_tempo::oito_mil_cotas_desatualizadas_nao_sao_quadraticas` |
 | **M6** origem da tabela `CALIBRACAO_AUTOCAD` | uma seção em `docs/fonte-liberation-sans.md` (são medidas, sem código nem fonte copiados) | |
 
 ### Os tetos da exibição, com números reais
@@ -712,7 +713,7 @@ com aviso.
 ### Pendências e observações desta rodada
 
 - **M4**: o `leitor_dwg` não lê LEADER; DXF e DWG do mesmo desenho dão documentos diferentes.
-- **M5**: `atualizar_cotas` quadrático; índice `Id -> (lista, posição)` fica para antes da etapa 3.
+- **M5**: `atualizar_cotas` quadrático; índice `Id -> (lista, posição)` fica para antes da etapa 3. **Resolvido na etapa 3A.**
 - **DIMLDRBLK**: só a seta cheia e a `_None` são tratadas; as outras formas de seta da chamada
   (`_Open`, `_Dot` etc.) saem como seta cheia, com aviso.
 - **Auditoria**: confere a anotação da chamada, mas **não** confere o estilo (`estilo`) dela.
@@ -790,6 +791,185 @@ Compatibilidade: `OpcoesExibicao` ganhou o campo `teto_de_trabalho_da_montagem`,
 - **Janela em bloco**: como o contorno vale como borda sem o polígono ser montado, uma janela dentro
   de bloco com contorno cuja montagem *seria* cortada pelo teto de pontos deixa de desenhar o
   retângulo (antes desenhava, junto com um aviso que ninguém via porque o modelo não é desenhado ali).
+
+## Etapa 3A: índice `Id` -> posição e seleção
+
+A **parte A** da etapa 3 tem duas peças: o índice das entidades (pendência M5 da etapa 2) e a
+seleção (`cad.selecao.pas`, a parte de seleção de `cad.edicao.pas` e os casos S1 a S5 da
+especificação). As alças, o apagar, o mudar texto e o desfazer são da **parte B**. A base do
+Pascal é a mesma (`4bdf0eb`), só como especificação de comportamento; o OpenCADStudio (GPL) não foi
+aberto, só a especificação de sala limpa (seções 5 e 12).
+
+Commits: `825d506` (índice e redesenho em lote) e `a431696` (seleção); esta seção vai no commit de
+documentação.
+
+### Módulos: Pascal e Rust
+
+| Pascal | Rust | Observação |
+|---|---|---|
+| (nada; era a varredura linear de `cota_por_id`) | `cad2d::indice`: `IndiceEntidades`, `ListaRef`, `Posicao`, `Duplicada`, `UsoDeBlocos` | `Id` -> `Posicao { lista: Modelo \| Folha(n) \| Bloco(n), indice }`; busca, iteração (ordem de `listas()`), `reconstruir`, `Id` repetido guarda o primeiro e expõe a repetição |
+| `Cad.Selecao` (`RetanguloDe`, `PrimitivaDentro`, `PrimitivaCruza`, `CaixaDaPrimitiva`, `EhCruzada`, `CantosDoTexto`) | `cad2d::selecao` (`RetanguloSelecao`, `primitiva_dentro`, `primitiva_cruza`, `caixa_da_primitiva`, `e_cruzada`; os cantos do texto são `TextoDesenhado::cantos`) | geometria sobre as primitivas da exibição |
+| `Cad.Selecao.EntidadesNaJanela`, `CandidatasNaMira` | `Cenario::entidades_na_janela`, `entidades_no_arrasto`, `candidatas_na_mira` | |
+| `Cad.Edicao`: `AcharEntidade`, `DistanciaDaPrimitiva` | `Cenario::achar_entidade`, `selecao::distancia_da_primitiva` | |
+| `Cad.Edicao`: `Selecionar`, `Somar`, `Tirar`, `SomarVarias`, `TirarVarias`, `LimparSelecao`, `Selecao`, `Selecionadas`, `EstaSelecionada`, `ClicarNaMira`, `ZerarCiclo`, `FiltrarSelecao`, `LimiteEntidadesComAlcas` | `Selecao` (`selecionar`, `somar`, `tirar`, `somar_varias`, `tirar_varias`, `limpar`, `definir`, `unica`, `ids`, `esta_selecionada`, `clicar_na_mira`, `zerar_ciclo`, `filtrar`, `filtrar_com_indice`) e `LIMITE_ENTIDADES_COM_ALCAS = 100` | só `Id`s, sem referência ao documento |
+| (não existia: o Pascal não olhava camada na seleção) | `Cenario::novo` (camadas do documento), `selecionar_tudo`, `achar_para_captura`, `travada` | casos S3 e S4 |
+
+### Tabela de `TTesteSelecao` (20 testes)
+
+Os testes estão em `crates/cad2d/tests/selecao.rs`. **10 portados por
+inteiro, 4 em parte (a parte de seleção; o resto é da parte B) e 6 são da parte B** (usam apagar,
+mover alça ou mudar o texto, que não existem nesta parte); nenhum com `#[ignore]`.
+
+| Pascal (`TTesteSelecao.`) | Rust (`selecao::`) | Situação |
+|---|---|---|
+| `JanelaECruzadaComoAutoCadCad20` | `janela_e_cruzada_como_autocad_cad20` | portado: 47 casos do AutoCAD; as mesmas 2 diferenças conhecidas do original (`linha_w_quase`, `texto_w_caixa`) |
+| `CruzadaNoTextoComoAutoCadCad21` | `cruzada_no_texto_como_autocad_cad21` | portado: 28 casos; as mesmas 12 diferenças conhecidas do original (lista exata: o teste falha se aparecer diferença nova ou se uma conhecida passar a bater) |
+| `CotasQueDividemOBloco` | | **parte B** (apagar, mudar texto e mover alça) |
+| `CotasLigadasAMesmaPonta` | | **parte B** (mover a ponta da linha refaz as cotas ligadas) |
+| `TextoSemRedesenhoEmBlocoDivididoERecusado` | | **parte B** (mudar texto) |
+| `SentidoDoArrastoDecideOModo` | `sentido_do_arrasto_decide_o_modo` | portado |
+| `CantosEmQualquerOrdem` | `cantos_em_qualquer_ordem` | portado |
+| `ArcoQuePassaDoZero` | `arco_que_passa_do_zero` | portado |
+| `PoligonoComFuro` | `poligono_com_furo` | portado |
+| `SemOrigemNaoSeleciona` | `sem_origem_nao_seleciona` | portado (cad17, folha; mais: sem exibição nada se escolhe) |
+| `SomarETirar` | `somar_e_tirar` | portado; o `Ed.Modificado` da edição virou "o DXF gravado antes e depois é igual" |
+| `CliqueNaMiraSomaETira` | `clique_na_mira_soma_e_tira` | portado |
+| `CliqueRepetidoTrocaPelaDeBaixo` | `clique_repetido_troca_pela_de_baixo` | portado |
+| `ApagarVariasEDesfazer` | | **parte B** |
+| `ApagarContornoDaJanelaComOutras` | | **parte B** |
+| `JanelasDaFolhaNaoSeApagam` | | **parte B** |
+| `DesfazerTiraDaSelecaoOQueSaiu` | `filtrar_tira_da_selecao_o_que_saiu_do_documento` | **em parte**: o `FiltrarSelecao` (e a versão com índice); o desfazer e a alça são da parte B |
+| `AlcasDeVariasELimite` | `limite_de_alcas_e_unica_selecionada` | **em parte**: o limite de 100 (`cabem_alcas`) e a ordem; as alças são da parte B |
+| `TextoSoMudaComUmaCota` | `limite_de_alcas_e_unica_selecionada` | **em parte**: `unica()` (nenhuma ou mais de uma = `None`); o mudar texto é da parte B |
+| `MuitasEntidadesEmTempoLinear` | `muitas_entidades_em_tempo_linear` | **em parte**: 20 mil linhas (janela, cruzamento, somar e tirar em lote, selecionar tudo, mira) abaixo de 3 s (o original: 3 s); apagar e desfazer são da parte B |
+
+### Parte de seleção de `TTesteEdicao`
+
+| Pascal (`TTesteEdicao.`) | Rust (`selecao::`) | Situação |
+|---|---|---|
+| `ExibicaoSabeAEntidadeDeOrigem` | `exibicao_sabe_a_entidade_de_origem` | portado (cad15-antes) |
+| `AcharEntidadePeloPonto` | `achar_entidade_pelo_ponto` | portado (inclui `Selecionar` guarda e `limpar`) |
+| `DistanciaDasPrimitivas` | `distancia_das_primitivas` | portado |
+| `SelecionarEntidadeDeFolhaDoCad14` | `selecionar_entidade_de_folha_do_cad14` | portado na parte da seleção (o da folha seleciona, o conteúdo de janela não); as alças que o original conferia ali são da parte B |
+| `SelecionarNaoMudaOArquivo` | `selecionar_nao_muda_o_arquivo` | portado na parte da seleção: 51 pontos do cad8, com clique, mira, Shift e arrasto nos dois sentidos, e o DXF gravado igual byte a byte; as alças são da parte B |
+
+### Casos da especificação de comportamento (S1 a S5)
+
+| Caso | Teste | Resultado |
+|---|---|---|
+| **S1** linha (0,0)-(100,0), janela esquerda -> direita de (-10,-10) a (50,10) | `selecao::caso_s1_janela_da_esquerda_para_a_direita_nao_pega_a_linha_que_cruza` | nada selecionado; a janela maior, que contém a linha inteira, a pega |
+| **S2** a mesma, direita -> esquerda | `selecao::caso_s2_janela_da_direita_para_a_esquerda_e_cruzamento` | a linha é selecionada (o sentido é o do eixo X) |
+| **S3** Ctrl+A com 1 desligada, 1 congelada e 3 normais | `selecao::caso_s3_selecionar_tudo_ignora_camada_desligada_e_congelada` e `caso_s3_insercao_em_camada_desligada_fica_fora_do_selecionar_tudo` | 3; a inserção em camada desligada (que a exibição desenha) também fica de fora |
+| **S4** camada travada | `selecao::caso_s4_camada_travada_nao_seleciona_mas_continua_visivel_e_capturavel` | não seleciona por clique, mira, janela, cruzamento nem "tudo"; continua na exibição; `achar_para_captura` a enxerga (gancho para a etapa 5, sem captura implementada) |
+| **S5** selecionar A e Shift+clique em A | `selecao::caso_s5_shift_clique_na_selecionada_deixa_a_selecao_vazia` | seleção vazia |
+
+### Testes novos da 3A (sem equivalente no Pascal)
+
+- `tests/indice.rs` (14): posições de modelo, bloco e folha, ordem da iteração, documento vazio,
+  `Id` repetido (guarda o primeiro, expõe as três repetições, sem pânico), índice velho (`None` até
+  `reconstruir`), `entidade_mut` e `cota_mut`, índice de três DXF de referência, `UsoDeBlocos`, e
+  o redesenho em lote **igual** a refazer uma cota de cada vez (mesmo DXF gravado, mesmos avisos,
+  mesmos nomes de bloco) em cinco documentos: cotas independentes, bloco dividido entre três
+  cotas, inserção que usa o `*D`, bloco de usuário e cota sem bloco, cotas em folha e em bloco, e
+  `Id` de cota repetido.
+- `tests/indice_tempo.rs` (2): o teste de tempo do M5 e o das cotas que dividem o bloco.
+- `selecao.rs`: ponto, tolerância e canto não finitos não escolhem nada (achou um defeito:
+  `f64::min` ignora o NaN, e o retângulo de um canto NaN virava um retângulo "bom"; corrigido em
+  `RetanguloSelecao::de`); polígono com `inicio_aneis` fora do limite não dá pânico; todos os DXF de
+  referência selecionam (janela e cruzamento gigantes, mira, clique) sem pânico e sem mudar o
+  arquivo.
+
+### M5: `atualizar_cotas` não é mais quadrático
+
+**O que era.** Para cada cota desatualizada, `atualizar_cotas` achava a cota pelo `Id` varrendo
+todas as listas (três vezes: tirar a marca, ler e gravar de volta no gancho); `redesenhar_bloco_cota`
+procurava o bloco pelo nome na lista de blocos; e (correção de I2) `bloco_exclusivo_da_cota`
+varria **todas as entidades do documento** para saber se mais alguém usava o `*D`; e, para a cota
+que divide o bloco, `nome_livre` varria os blocos e montava um conjunto de números a cada cota.
+
+**O que é.** `IndiceEntidades` é montado uma vez em `atualizar_cotas` (tirar a marca de todas) e
+o gancho novo `Ganchos::redesenhar_cotas_avisando` refaz o lote todo (o padrão do trait é uma cota
+por vez, igual a antes). `GanchosCotas` o implementa com um `LoteDeCotas` privado: o índice, a
+posição de cada bloco pelo nome, a contagem de usos de cada `*D` (`UsoDeBlocos`) e o próximo número
+livre de `*Dn`. Cada passo mantém as contagens em dia nos pontos em que o redesenho muda o
+documento (troca do conteúdo do bloco, bloco novo, troca de `nome_bloco`). Resultado idêntico ao
+de refazer uma cota de cada vez (teste de igualdade acima).
+
+**O que o índice precisa invalidar** (a pergunta da tarefa): o redesenho **muda o conteúdo de
+blocos `*D`** (as entidades de lá ganham `Id` novo) e acrescenta blocos no fim; não mexe nas
+listas do modelo e das folhas. Então as cotas do modelo e das folhas continuam achadas pelo índice
+montado antes. Uma cota que estivesse **dentro** de um bloco `*D` trocado (caso hostil) fica com a
+posição velha: as buscas do índice conferem o `Id` na posição e devolvem `None`; o lote
+reconstrói o índice uma vez e tenta de novo. A tabela de blocos por nome também é conferida a
+cada uso (nome e posição) e refeita se está velha (o redesenho recusado corta os blocos que criou).
+
+**Medido** (release, esta máquina; `tests/indice_tempo.rs`; tempo de `atualizar_cotas` com todas as
+cotas marcadas pela API, cada uma com o `*D` dela; "antes" é o código do commit `3bd0471`, com o
+teste de tempo acima rodado nele):
+
+| Caso | Antes | Depois |
+|---|---|---|
+| 2 000 cotas desatualizadas | 223 ms | 25 ms |
+| **8 000 cotas desatualizadas** | **5 509 ms** | **89 a 105 ms** |
+| 1 000 cotas, em pares que dividem o `*D` | 79 ms | 16 ms |
+| 4 000 cotas, em pares que dividem o `*D` | 1 831 ms | 55 a 70 ms |
+| 8 000 cotas, em debug (`cargo test`) | mais de 60 s (estimado) | 0,5 s |
+
+O M5 original media **0,47 s** (8 000 cotas); a correção de I2, feita depois, acrescentou a varredura
+de todas as entidades por cota e o número real no `3bd0471` já era 5,5 s (o crescimento: 29, 238,
+1 398 e 6 104 ms para 1 000, 2 000, 4 000 e 8 000 cotas; depois: 16, 30, 54 e 110 ms). O teste novo
+tem tetos folgados para não ser instável (8 000 cotas abaixo de 4 s, e o tempo de 8 000 abaixo de
+10 vezes o de 2 000: o linear dá 4, o quadrático 16) e **falhava no código antigo** (no `3bd0471`
+a razão deu 25).
+
+**O que continua linear por cota** (fora do M5): gerar o bloco de uma cota que **não tem** bloco
+(`gerar_bloco_cota` fora do lote) ainda calcula `nome_livre` varrendo os blocos; é o caso de
+`nova_cota_*` e da gravação de cota sem bloco, e é quadrático só se milhares de cotas são criadas
+no mesmo documento sem passar pelo lote.
+
+### Diferenças intencionais da etapa 3A
+
+- **Só `Id`s.** `Selecao` guarda `Id<Entidade2D>`, e não a entidade; uma entidade apagada continua
+  "selecionada" até `filtrar` (como no Pascal, que filtrava depois de desfazer). `filtrar` olha o
+  modelo e as folhas (como o `FiltrarSelecao` do original); um `Id` que só existe dentro de bloco
+  não vale.
+- **Camadas.** O Pascal não olhava camada na seleção; a especificação (S3, S4) pede. A regra é da
+  camada da **própria entidade de topo** (a inserção, a cota, a linha), como no AutoCAD: a inserção
+  em camada livre cujo bloco tem linha numa camada travada continua selecionável, e a inserção em
+  camada travada não seleciona mesmo que o conteúdo dela esteja em camadas livres (o conteúdo da
+  camada `0` do bloco herda a camada da inserção só para a exibição). A camada congelada nunca
+  aparece na exibição; a desligada some (menos inserção, cota e janela, que a exibição desenha);
+  por isso o que não se vê não se escolhe por clique, e "selecionar tudo" ainda tira a que está
+  em camada desligada ou congelada, mesmo a que a exibição desenha (S3).
+- **Travada em todos os modos.** Clique, mira, janela, cruzamento e "tudo" ignoram a camada
+  travada. A captura de pontos (etapa 5) a enxerga por `Cenario::achar_para_captura`
+  e `Cenario::entidades_travadas`; os pontos em si não foram implementados.
+- **`Cenario`.** Os testes do Pascal passavam a exibição (que tinha as entidades vivas); aqui a
+  exibição só tem `Id`s, então as perguntas que dependem do documento (camada) ficam num
+  `Cenario` montado uma vez por exibição (`Cenario::novo(&doc, &exibicao)`, ou `com_indice`), que
+  copia o que precisa e não segura o documento. `Cenario::sem_camadas` é só geometria.
+- **Número não finito.** Ponto, tolerância ou canto de janela com NaN ou infinito não escolhe
+  nada (o Pascal não tratava).
+- **`Selecao::somar_arrasto`, `selecionar_tudo`, `definir`, `cabem_alcas`.** Conveniências para a
+  tela da etapa 5; não existiam com esses nomes no Pascal (a tela do Pascal fazia isso fora da
+  unidade).
+- **Texto.** A caixa do texto vem da Liberation Sans (a exibição da etapa 2B); com ela as 2 + 12
+  diferenças conhecidas coincidem exatamente com as do Pascal, que usava a métrica dele.
+
+### Não portado nesta parte, com o motivo
+
+- O que é laço, cerca (`F`), janela e cruzamento poligonais (`WP`, `CP`), seleção rápida e
+  "selecionar semelhantes" da especificação (seção 5): não existem no Pascal nem estão nos casos
+  S1 a S5; ficam para a etapa 5 se o Felipe quiser.
+- Os 6 testes de `TTesteSelecao` da parte B, listados acima, e as partes de alça dos 4 em parte.
+
+### Pendências
+
+- **Parte B**: alças (`LIMITE_ENTIDADES_COM_ALCAS` já está pública), apagar, mudar texto e o
+  desfazer da edição de cota e entidade; os 6 testes acima.
+- **Etapa 5**: a tela (mouse, mira em unidades do desenho), a captura de pontos (P1 a P6) e os
+  comandos de edição (E1 a E16).
+- `nome_livre` em lote fora do redesenho (acima).
 
 ## Entidades que o leitor não lê
 

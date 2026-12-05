@@ -1,0 +1,21 @@
+[package]
+name = "render-cena"
+description = "Exporta a cena do Axiordos Arq para o motor de render externo (Cycles): cena em JSON + modelo .glb, sem GPU e sem janela."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "render_cena"
+
+[[bin]]
+name = "axiordos-cena"
+path = "src/main.rs"
+
+[dependencies]
+modelo.workspace = true
+vista3d.workspace = true
+editor.workspace = true
+serde.workspace = true
+serde_json.workspace = true

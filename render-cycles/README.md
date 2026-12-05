@@ -1,0 +1,66 @@
+# render-cycles: prova de conceito do Cycles como motor da foto final
+
+Programa separado (`axiordos-render`) que renderiza a cena do Axiordos Arq com o
+[Cycles](https://projects.blender.org/blender/cycles) (Apache-2.0), fase C do render.
+O aplicativo (Rust) não carrega o Cycles: ele grava uma cena (JSON + `.glb`) e chama o programa.
+Especificação, medições e decisões: [`docs/especificacoes/2026-12-05-cycles-prova-de-conceito.md`](../docs/especificacoes/2026-12-05-cycles-prova-de-conceito.md).
+
+```
+crates/render-cena/        Rust: gera cena.json + modelo.glb (cozinha de teste, prova de lateralidade)
+render-cycles/
+  adaptador/               C++: main.cpp (cena -> Cycles -> PNG/EXR) e glb.cpp (leitor de .glb)
+  patches/                 2 patches sobre o Cycles v4.5.0 (ver abaixo)
+  scripts/                 construir_linux.sh, construir_windows.ps1, empacotar_linux.sh,
+                           confere_imagem.py, licencas_linux.py, licencas_vcpkg.py
+  windows/vcpkg.json       dependências no Windows, versões presas
+.github/workflows/cycles.yml   CI: Linux (completo) e Windows (experimental)
+```
+
+## Uso
+
+```bash
+# 1. compilar (Ubuntu 24.04; os pacotes apt estão no cabeçalho do script)
+render-cycles/scripts/construir_linux.sh
+
+# 2. gerar a cena de teste (JSON + glb) e renderizar
+cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64
+render-cycles/build/cycles/build/bin/axiordos-render saida/cozinha.json --saida saida/cozinha.png \
+    --exr saida/cozinha.exr --metricas saida/metricas.json
+
+# 3. conferir (as provas de lateralidade e de céu também; ver .github/workflows/cycles.yml)
+python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
+```
+
+Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear), `--metricas` (JSON com
+tempos e luminância), `--threads`, `--amostras`, `--exposicao` (EV, sobrepõe a da câmera), `--silencioso`.
+
+## Formato da cena (versão 1)
+
+Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
+espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
+para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` (caminho do `.glb`,
+relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
+`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `intensidade`
+em W/m², `tamanho_graus`, `cor`), `ceu` (`tipo` `"nishita"` ou `"cor"`, `intensidade`, `cor`).
+Versão desconhecida é recusada.
+
+O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Fora disso, o leitor
+recusa com erro explícito (extensões obrigatórias, `sparse`, buffers externos, texturas, nós usados duas vezes...).
+Todo número do arquivo (offsets, strides, contagens, índices) passa por limites antes da conta.
+
+## Patches sobre o Cycles v4.5.0
+
+- `0001-ocio-2-1-const.patch`: tira dois `const` de `PackedImageDesc` em `src/scene/colorspace.cpp`
+  (o OpenColorIO 2.1 do Ubuntu 24.04 não aceita o `const`; em OCIO novo o patch é inofensivo).
+- `0002-adicionar-axiordos-render.patch`: 3 linhas em `src/app/CMakeLists.txt` que incluem
+  `adaptador/` no build quando se passa `-DAXIORDOS_ADAPTADOR_DIR=...`. Assim o adaptador usa as mesmas
+  bibliotecas e opções do Cycles, sem copiar a lista de dependências.
+
+## Licenças
+
+`scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)
+e `scripts/licencas_vcpkg.py` (Windows) geram o relatório e falham se houver GPL/AGPL ou licença que não dê para
+reconhecer (é triagem, não parecer jurídico). **Achado importante:** o `libtiff` do Ubuntu carrega o `libjbig0`
+(JBIG-KIT, GPL-2+). Por isso o script de build compila o próprio libtiff (sem JBIG, LZMA, ZSTD, WebP,
+LERC) e uma OpenImageIO mínima (o pacote do Ubuntu puxa 262 bibliotecas, entre elas ffmpeg e GDAL).
+Nunca distribuir o binário feito com o `libopenimageio-dev` do Ubuntu.

@@ -1,0 +1,16 @@
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index e424a0f..a2dace0 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -69,6 +69,11 @@ endif()
+ 
+ cycles_external_libraries_append(LIB)
+ 
++# Axiordos Arq: adaptador de render externo (ver render-cycles/ no repositório moveis-cad).
++if(AXIORDOS_ADAPTADOR_DIR)
++  add_subdirectory(${AXIORDOS_ADAPTADOR_DIR} axiordos-render)
++endif()
++
+ # Common configuration.
+ 
+ include_directories(${INC})

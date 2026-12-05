@@ -10,6 +10,7 @@ members = [
     "crates/vista3d",
     "crates/editor",
     "crates/app",
+    "crates/render-cena",
 ]
 resolver = "3"
 
@@ -34,6 +35,7 @@ leitor_dwg = { path = "crates/leitor_dwg" }
 vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }
 arquivo = { path = "crates/arquivo" }
+render-cena = { path = "crates/render-cena" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.18"

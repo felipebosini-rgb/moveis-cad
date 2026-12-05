@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Confere as imagens da prova do Cycles, só com a biblioteca padrão do Python.
+
+Uso:
+  confere_imagem.py lateralidade imagem.png   # vermelho tem de ficar à direita do azul
+  confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
+  confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
+
+Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
+"""
+import struct
+import sys
+import zlib
+
+
+def ler_png(caminho):
+    with open(caminho, "rb") as f:
+        dados = f.read()
+    if dados[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit(f"{caminho}: não é PNG")
+    pos, idat, largura, altura = 8, b"", 0, 0
+    while pos < len(dados):
+        tam, tipo = struct.unpack(">I4s", dados[pos : pos + 8])
+        corpo = dados[pos + 8 : pos + 8 + tam]
+        if tipo == b"IHDR":
+            largura, altura, prof, cor, _, _, entrelacado = struct.unpack(">IIBBBBB", corpo)
+            if (prof, cor, entrelacado) != (8, 2, 0):
+                raise SystemExit("só PNG RGB de 8 bits sem entrelaçamento é suportado")
+        elif tipo == b"IDAT":
+            idat += corpo
+        pos += 12 + tam
+    bruto = zlib.decompress(idat)
+    passo = largura * 3
+    linhas, anterior = [], bytearray(passo)
+    for y in range(altura):
+        base = y * (passo + 1)
+        filtro, atual = bruto[base], bytearray(bruto[base + 1 : base + 1 + passo])
+        for i in range(passo):
+            a = atual[i - 3] if i >= 3 else 0
+            b = anterior[i]
+            c = anterior[i - 3] if i >= 3 else 0
+            if filtro == 1:
+                atual[i] = (atual[i] + a) & 255
+            elif filtro == 2:
+                atual[i] = (atual[i] + b) & 255
+            elif filtro == 3:
+                atual[i] = (atual[i] + ((a + b) >> 1)) & 255
+            elif filtro == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                atual[i] = (atual[i] + pred) & 255
+            elif filtro != 0:
+                raise SystemExit(f"filtro PNG desconhecido: {filtro}")
+        linhas.append(atual)
+        anterior = atual
+    return largura, altura, linhas
+
+
+def lateralidade(caminho):
+    w, h, linhas = ler_png(caminho)
+    xs_verm, xs_azul = [], []
+    for y in range(h):
+        linha = linhas[y]
+        for x in range(w):
+            r, g, b = linha[x * 3 : x * 3 + 3]
+            if r > 120 and g < 60 and b < 60:
+                xs_verm.append(x)
+            elif b > 120 and r < 60 and g < 60:
+                xs_azul.append(x)
+    minimo = w * h // 200  # pelo menos 0,5% da imagem de cada cor
+    if len(xs_verm) < minimo or len(xs_azul) < minimo:
+        raise SystemExit(f"não achei as duas caixas (vermelho={len(xs_verm)}, azul={len(xs_azul)})")
+    cv, ca = sum(xs_verm) / len(xs_verm), sum(xs_azul) / len(xs_azul)
+    print(f"centro x do vermelho={cv:.0f}, do azul={ca:.0f}, largura={w}")
+    if not cv > ca + w * 0.1:
+        raise SystemExit("FALHOU: o vermelho (+X) não está à direita do azul (-X): imagem espelhada?")
+    print("ok: a imagem não está espelhada")
+    # De cabeça para baixo? O piso (cinza claro) se estende da base das caixas para perto da câmera,
+    # logo o centro dele fica ABAIXO do centro das caixas.
+    ys_caixas, ys_piso = [], []
+    for y in range(h):
+        linha = linhas[y]
+        for x in range(w):
+            r, g, b = linha[x * 3 : x * 3 + 3]
+            if (r > 120 and g < 60 and b < 60) or (b > 120 and r < 60 and g < 60):
+                ys_caixas.append(y)
+            elif r > 150 and abs(r - g) < 12 and abs(g - b) < 12:
+                ys_piso.append(y)
+    if len(ys_piso) < w * h // 50:
+        raise SystemExit("FALHOU: não achei o piso na imagem")
+    cc, cp = sum(ys_caixas) / len(ys_caixas), sum(ys_piso) / len(ys_piso)
+    print(f"centro y das caixas={cc:.0f}, do piso={cp:.0f}, altura={h}")
+    if not cp > cc:
+        raise SystemExit("FALHOU: o piso não está abaixo das caixas: imagem de cabeça para baixo?")
+    print("ok: a imagem não está de cabeça para baixo")
+
+
+def cozinha(caminho):
+    w, h, linhas = ler_png(caminho)
+    soma = soma2 = n = 0
+    for linha in linhas:
+        for i in range(0, w * 3, 3):
+            v = (linha[i] * 299 + linha[i + 1] * 587 + linha[i + 2] * 114) // 1000
+            soma += v
+            soma2 += v * v
+            n += 1
+    media = soma / n
+    desvio = (soma2 / n - media * media) ** 0.5
+    print(f"{w}x{h}, luminância média={media:.1f}, desvio={desvio:.1f}")
+    if not 40 <= media <= 235:
+        raise SystemExit("FALHOU: imagem preta ou estourada")
+    if desvio < 12:
+        raise SystemExit("FALHOU: imagem chapada (sem formas)")
+    print("ok: a cozinha tem formas e exposição plausíveis")
+
+
+def ceu(metricas_sol, metricas_oposto):
+    import json
+
+    a = json.load(open(metricas_sol))["luminancia_media_linear"]
+    b = json.load(open(metricas_oposto))["luminancia_media_linear"]
+    print(f"luminância do céu olhando para o sol={a:.2f}, para o lado oposto={b:.2f}")
+    if not a > b * 1.5:
+        raise SystemExit("FALHOU: o céu não está mais claro na direção do sol: azimute do céu girado/espelhado?")
+    print("ok: o céu acompanha a direção do sol")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "ceu":
+        ceu(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha"):
+        {"lateralidade": lateralidade, "cozinha": cozinha}[sys.argv[1]](sys.argv[2])
+    else:
+        raise SystemExit(__doc__)

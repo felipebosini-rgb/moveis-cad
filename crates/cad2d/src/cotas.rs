@@ -105,7 +105,7 @@ pub struct CotaNova {
 // Variáveis
 // ---------------------------------------------------------------------------------------
 
-const PADRAO_DIMASZ: f64 = 0.18;
+pub(crate) const PADRAO_DIMASZ: f64 = 0.18;
 const PADRAO_DIMEXO: f64 = 0.0625;
 const PADRAO_DIMEXE: f64 = 0.18;
 const PADRAO_DIMTXT: f64 = 0.18;

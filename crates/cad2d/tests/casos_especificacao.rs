@@ -628,6 +628,117 @@ fn caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada() {
     assert_eq!(contar(&volta.documento.modelo, "LEADER"), 2);
 }
 
+// Revisão do PR 32, achado M3: a ligação da chamada à anotação (340) não era tratada como a das
+// cotas. `soltar_ligacoes` (chamada quando a anotação sai da lista) não a soltava, a auditoria
+// não a conhecia (a gravação limpava, mas o `.axarq` guardava o `Id` pendurado) e o aviso da
+// chamada ligada a si mesma dizia "anotação que não está na mesma lista".
+fn chamada_ligada_a(
+    d: &mut Documento2D,
+    alvo: Option<modelo::Id<Entidade2D>>,
+) -> modelo::Id<Entidade2D> {
+    let c = cad2d::documento::Chamada {
+        vertices: vec![v3(0.0, 0.0), v3(10.0, 10.0)],
+        anotacao: alvo,
+        ..Default::default()
+    };
+    let e = Entidade2D::nova(Forma2D::Chamada(c));
+    let id = e.id;
+    d.modelo.push(e);
+    id
+}
+
+fn anotacao_da(d: &Documento2D, id: modelo::Id<Entidade2D>) -> Option<modelo::Id<Entidade2D>> {
+    match &d.modelo.iter().find(|e| e.id == id).unwrap().forma {
+        Forma2D::Chamada(c) => c.anotacao,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn caso_a5_soltar_ligacoes_solta_a_anotacao_da_chamada() {
+    let mut d = Documento2D::novo();
+    let texto = Entidade2D::nova(Forma2D::Texto(Texto::default()));
+    let id_texto = texto.id;
+    d.modelo.push(texto);
+    let chamada = chamada_ligada_a(&mut d, Some(id_texto));
+    let outra = chamada_ligada_a(&mut d, None);
+    assert_eq!(anotacao_da(&d, chamada), Some(id_texto));
+    assert_eq!(
+        cad2d::documento::soltar_ligacoes(&mut d.modelo, id_texto),
+        1
+    );
+    assert_eq!(anotacao_da(&d, chamada), None);
+    assert_eq!(anotacao_da(&d, outra), None);
+}
+
+#[test]
+fn caso_a5_auditoria_acha_e_conserta_a_anotacao_da_chamada() {
+    let mut d = Documento2D::novo();
+    let boa = {
+        let texto = Entidade2D::nova(Forma2D::Texto(Texto::default()));
+        let id = texto.id;
+        d.modelo.push(texto);
+        chamada_ligada_a(&mut d, Some(id))
+    };
+    let sumida = chamada_ligada_a(
+        &mut d,
+        Some(Entidade2D::nova(Forma2D::Linha(Linha::default())).id),
+    );
+    let a_si_mesma = chamada_ligada_a(&mut d, None);
+    if let Some(Forma2D::Chamada(c)) = d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == a_si_mesma)
+        .map(|e| &mut e.forma)
+    {
+        c.anotacao = Some(a_si_mesma);
+    }
+    let r = auditar(&d);
+    assert_eq!(r.erros, 2, "{:?}", r.lista);
+    assert!(
+        r.lista
+            .iter()
+            .all(|p| p.tipo == TipoProblema::LigacaoInvalida)
+    );
+    let com_problema: Vec<_> = r.lista.iter().filter_map(|p| p.entidade).collect();
+    assert!(com_problema.contains(&sumida) && com_problema.contains(&a_si_mesma));
+    assert!(!com_problema.contains(&boa));
+    // `auditar` não muda nada; `consertar` solta as duas e deixa a boa.
+    assert!(anotacao_da(&d, sumida).is_some());
+    let r = consertar(&mut d);
+    assert_eq!((r.erros, r.consertos, r.restantes), (2, 2, 0));
+    assert_eq!(anotacao_da(&d, sumida), None);
+    assert_eq!(anotacao_da(&d, a_si_mesma), None);
+    assert!(anotacao_da(&d, boa).is_some());
+    assert_eq!(auditar(&d).erros, 0);
+}
+
+#[test]
+fn caso_a5_chamada_ligada_a_si_mesma_tem_aviso_proprio() {
+    let mut d = Documento2D::novo();
+    let id = chamada_ligada_a(&mut d, None);
+    if let Some(Forma2D::Chamada(c)) = d
+        .modelo
+        .iter_mut()
+        .find(|e| e.id == id)
+        .map(|e| &mut e.forma)
+    {
+        c.anotacao = Some(id);
+    }
+    let g = gravar_dxf(&d).unwrap();
+    let avisos = avisos_juntos(&g.avisos);
+    assert!(avisos.contains("ligada a si mesma"), "{avisos}");
+    assert!(!avisos.contains("não está na mesma lista"), "{avisos}");
+    // E a ligação a um id que não existe continua com o aviso da outra lista.
+    let mut d = Documento2D::novo();
+    chamada_ligada_a(
+        &mut d,
+        Some(Entidade2D::nova(Forma2D::Linha(Linha::default())).id),
+    );
+    let avisos = avisos_juntos(&gravar_dxf(&d).unwrap().avisos);
+    assert!(avisos.contains("não está na mesma lista"), "{avisos}");
+}
+
 #[test]
 fn caso_a5_chamada_vai_e_volta_pelo_json() {
     let l = ler_dxf(&dxf_entidades(CHAMADA_COM_TEXTO)).unwrap();

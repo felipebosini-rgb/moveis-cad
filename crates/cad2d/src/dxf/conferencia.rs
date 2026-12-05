@@ -12,7 +12,7 @@ use super::grupos::{
 };
 use crate::documento::{
     Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Folha, Forma2D, Ganchos, GrupoDxf,
-    Janela, TipoLinha, Vetor3D, envolver_lista, soltar_ligacoes,
+    Janela, TipoLinha, Vetor3D, anotacao_valida, envolver_lista, soltar_ligacoes,
 };
 
 /// Uma lista de entidades do documento.
@@ -545,18 +545,19 @@ impl Conferencia<'_> {
                         d.estilos_cota.insert(0, EstiloCota::novo("Standard"));
                     }
                 }
-                if let Some(alvo) = anotacao {
-                    let na_lista = lista_mut(d, l).iter().any(|x| {
-                        x.id == alvo && x.id != id && !matches!(x.forma, Forma2D::Janela(_))
+                if let Some(alvo) = anotacao
+                    && !anotacao_valida(lista_mut(d, l), id, alvo)
+                {
+                    self.avisos.avisar(if alvo == id {
+                        format!("Chamada {onde} ligada a si mesma: gravada sem a ligação.")
+                    } else {
+                        format!(
+                            "Chamada {onde} ligada a uma anotação que não está na mesma lista \
+                             (ou que é uma janela): gravada sem a ligação."
+                        )
                     });
-                    if !na_lista {
-                        self.avisos.avisar(format!(
-                            "Chamada {onde} ligada a uma anotação que não está na mesma lista: \
-                             gravada sem a ligação."
-                        ));
-                        if let Forma2D::Chamada(c) = &mut lista_mut(d, l)[k].forma {
-                            c.anotacao = None;
-                        }
+                    if let Forma2D::Chamada(c) = &mut lista_mut(d, l)[k].forma {
+                        c.anotacao = None;
                     }
                 }
             }

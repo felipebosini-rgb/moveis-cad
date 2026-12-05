@@ -342,16 +342,33 @@ impl CotaExt for Cota {
     }
 }
 
-/// Solta as pontas das cotas da lista ligadas a `alvo` (antes de tirar a entidade da lista).
-/// Devolve quantas pontas soltou.
+/// Solta as pontas das cotas e a anotação das chamadas (LEADER) da lista ligadas a `alvo` (antes
+/// de tirar a entidade da lista). Devolve quantas ligações soltou.
 pub fn soltar_ligacoes(lista: &mut [Entidade2D], alvo: Id<Entidade2D>) -> usize {
     lista
         .iter_mut()
         .map(|e| match &mut e.forma {
             Forma2D::Cota(c) => c.soltar_de(Some(alvo)),
+            Forma2D::Chamada(c) if c.anotacao == Some(alvo) => {
+                c.anotacao = None;
+                1
+            }
             _ => 0,
         })
         .sum()
+}
+
+/// A entidade `alvo` serve de anotação da chamada `chamada` (da mesma `lista`)? Ela tem de estar
+/// na lista, não ser a própria chamada e não ser uma janela do papel.
+pub fn anotacao_valida(
+    lista: &[Entidade2D],
+    chamada: Id<Entidade2D>,
+    alvo: Id<Entidade2D>,
+) -> bool {
+    alvo != chamada
+        && lista
+            .iter()
+            .any(|x| x.id == alvo && !matches!(x.forma, Forma2D::Janela(_)))
 }
 
 // ---------------------------------------------------------------------------------------

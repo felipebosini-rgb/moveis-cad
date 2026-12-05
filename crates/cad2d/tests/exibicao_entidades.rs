@@ -5,8 +5,8 @@
 mod comum;
 
 use cad2d::documento::{
-    Arco, Bloco, Chamada, Circulo, Documento2D, Entidade2D, EstiloTexto, Forma2D, Insercao, Linha,
-    Polilinha, Propriedades, Solido, TipoLinha, Vetor3D,
+    Arco, Bloco, Chamada, Circulo, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Forma2D,
+    Insercao, Linha, Polilinha, Propriedades, Solido, TipoLinha, Vetor3D,
 };
 use cad2d::exibicao::{Exibicao, FormaPrimitiva, OpcoesExibicao, TipoPrimitiva, rgb_do_aci};
 use comum::vista::*;
@@ -690,4 +690,65 @@ fn chamada_vira_retas_e_seta_cheia() {
         x.avisos
     );
     assert_eq!(x.quantos(TipoPrimitiva::Segmento), 2);
+}
+
+// Revisão do PR 32, achado M2: a seta da chamada usava DIMASZ 2,5 quando o estilo não o define (o
+// padrão do AutoCAD, como nas cotas, é 0,18: a seta saía 14 vezes maior) e ignorava o DIMLDRBLK.
+#[test]
+fn seta_da_chamada_usa_o_dimasz_padrao_e_o_dimldrblk() {
+    let chamada = |estilo: &str| {
+        Entidade2D::nova(Forma2D::Chamada(Chamada {
+            estilo: estilo.into(),
+            seta: true,
+            vertices: vec![v3(0.0, 0.0), v3(10.0, 0.0)],
+            ..Chamada::default()
+        }))
+    };
+    // Comprimento da seta (a base está a esse tanto da ponta) com o estilo dado.
+    let comprimento = |d: &Documento2D| {
+        let x = montar(d);
+        let pol = poligonos(&x);
+        assert_eq!(pol.len(), 1, "uma seta: {:?}", x.avisos);
+        (pol[0].1[1].x, x.avisos)
+    };
+    // Estilo que não existe: 0,18.
+    let mut d = Documento2D::novo();
+    d.modelo.push(chamada("NaoExiste"));
+    assert!((comprimento(&d).0 - 0.18).abs() < 1e-12);
+    // Estilo que existe mas não define o DIMASZ: 0,18 também.
+    let mut d = Documento2D::novo();
+    d.estilos_cota.push(EstiloCota::novo("Vazio"));
+    d.modelo.push(chamada("Vazio"));
+    assert!((comprimento(&d).0 - 0.18).abs() < 1e-12);
+    // DIMASZ 4 e DIMSCALE 2: 8.
+    let mut d = Documento2D::novo();
+    let mut e = EstiloCota::novo("Grande");
+    e.definir(41, "4");
+    e.definir(40, "2");
+    d.estilos_cota.push(e);
+    d.modelo.push(chamada("Grande"));
+    assert!((comprimento(&d).0 - 8.0).abs() < 1e-12);
+    // O Standard do programa (mm) continua 2,5.
+    let mut d = Documento2D::novo();
+    d.modelo.push(chamada("Standard"));
+    assert!((comprimento(&d).0 - 2.5).abs() < 1e-12);
+
+    // DIMLDRBLK `_None`: sem seta. Seta cheia (vazio): a cheia. Outra: cheia, com aviso.
+    let com_dimldrblk = |bloco: &str| {
+        let mut d = Documento2D::novo();
+        let mut e = EstiloCota::novo("L");
+        e.definir(41, "1");
+        e.definir(341, bloco);
+        d.estilos_cota.push(e);
+        d.modelo.push(chamada("L"));
+        d
+    };
+    let x = montar(&com_dimldrblk("_None"));
+    assert!(poligonos(&x).is_empty(), "sem seta");
+    assert_eq!(x.quantos(TipoPrimitiva::Segmento), 1);
+    let (c, avisos) = comprimento(&com_dimldrblk(""));
+    assert!((c - 1.0).abs() < 1e-12 && avisos.is_empty(), "{avisos:?}");
+    let (c, avisos) = comprimento(&com_dimldrblk("_Open"));
+    assert!((c - 1.0).abs() < 1e-12);
+    assert!(avisos.iter().any(|a| a.contains("DIMLDRBLK")), "{avisos:?}");
 }

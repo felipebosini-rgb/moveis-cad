@@ -1,7 +1,7 @@
 //! Auditoria e conserto do documento: procura referências que não fecham (entidade numa camada
 //! que não existe, inserção de bloco que não existe, tipo de linha, estilo de texto ou de cota
-//! que não existe, ligação de cota ou contorno de janela apontando para uma entidade que não
-//! está na lista) e, se pedido, conserta.
+//! que não existe, ligação de cota, anotação de chamada ou contorno de janela apontando para uma
+//! entidade que não está na lista) e, se pedido, conserta.
 //!
 //! - [`auditar`] só olha: não muda nada no documento.
 //! - [`consertar`] muda o documento **no lugar**. Para ser um passo só do desfazer, quem chama
@@ -17,7 +17,7 @@
 //! | tipo de linha da camada que não existe | `Continuous` (criado se faltar) |
 //! | estilo de texto que não existe (texto, MTEXT, atributo, estilo de cota, ajuste 340 da cota) | `Standard` (criado se faltar) |
 //! | estilo de cota que não existe | `Standard` (criado se faltar) |
-//! | ligação de cota ou contorno de janela para entidade que não está na lista | solta a ligação |
+//! | ligação de cota, anotação de chamada (LEADER) ou contorno de janela para entidade que não está na lista (a chamada ligada a si mesma ou a uma janela também) | solta a ligação |
 //!
 //! Itens examinados: as entidades de todas as listas (modelo, blocos e folhas), as camadas e os
 //! estilos de cota.
@@ -26,7 +26,7 @@ use std::collections::HashSet;
 
 use crate::documento::{
     Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Forma2D, Id, LigacaoCota, TipoLinha,
-    contorno_valido, soltar_ligacoes,
+    anotacao_valida, contorno_valido, soltar_ligacoes,
 };
 
 /// O tipo do problema achado.
@@ -102,6 +102,7 @@ enum Acao {
     EstiloCotaStandard,
     SoltarPonta,
     SoltarContorno,
+    SoltarAnotacao,
 }
 
 /// Nomes (minúsculas) das tabelas do documento.
@@ -437,6 +438,20 @@ fn examinar_entidade(
                 }
             }
         }
+        Forma2D::Chamada(c) => {
+            if let Some(alvo) = c.anotacao
+                && !anotacao_valida(lista, x.id, alvo)
+            {
+                x.achar_ponta(
+                    None,
+                    Acao::SoltarAnotacao,
+                    format!(
+                        "Chamada ligada a uma anotação que não está na lista, a si mesma ou a \
+                         uma janela ({onde})."
+                    ),
+                );
+            }
+        }
         Forma2D::Janela(j) => {
             if let Some(alvo) = j.contorno
                 && !contorno_valido(lista, alvo)
@@ -543,6 +558,14 @@ fn aplicar(d: &mut Documento2D, achados: &[Achado]) {
                     && let Some(p) = a.ponta
                 {
                     c.ligacoes[p] = LigacaoCota::default();
+                }
+            }
+            Acao::SoltarAnotacao => {
+                if let Some(l) = a.lista
+                    && let Some(e) = lista_mut(d, l).get_mut(a.indice)
+                    && let Forma2D::Chamada(c) = &mut e.forma
+                {
+                    c.anotacao = None;
                 }
             }
             Acao::SoltarContorno => {

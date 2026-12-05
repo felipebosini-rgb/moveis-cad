@@ -26,8 +26,10 @@ use super::{
     OpcoesExibicao, Primitiva, Recorte, aviso_de_teto, aviso_de_teto_de_caracteres,
     aviso_de_teto_de_pontos,
 };
+use crate::cotas::PADRAO_DIMASZ;
 use crate::documento::{Documento2D, Folha};
 use crate::fonte::resolver_fonte_do_estilo;
+use crate::setas::nome_da_seta;
 
 /// Visitas de entidade por primitiva do teto: o limite de trabalho contra blocos que inserem
 /// blocos vazios (nada vira primitiva, mas o percurso cresce com a potência do aninhamento).
@@ -1138,10 +1140,24 @@ impl<'d, 'x> Montador<'d, 'x> {
             return;
         }
         // Seta cheia na primeira ponta: comprimento DIMASZ x DIMSCALE, largura 1/3 do comprimento.
-        let (asz, escala) = self
-            .doc
-            .estilo_cota(&c.estilo)
-            .map_or((2.5, 1.0), |e| (e.numero(41, 2.5), e.numero(40, 1.0)));
+        // Estilo que não existe ou não define DIMASZ: o padrão do AutoCAD (0,18), como as cotas.
+        let estilo = self.doc.estilo_cota(&c.estilo);
+        let (asz, escala) = estilo.map_or((PADRAO_DIMASZ, 1.0), |e| {
+            (e.numero(41, PADRAO_DIMASZ), e.numero(40, 1.0))
+        });
+        // DIMLDRBLK (341): vazio é a seta cheia; `_None` é sem seta. Os outros tipos ainda são
+        // desenhados como seta cheia, com aviso.
+        let tipo_da_seta = estilo
+            .and_then(|e| e.valor(341))
+            .map(nome_da_seta)
+            .unwrap_or_default();
+        match tipo_da_seta.as_str() {
+            "" => {}
+            "_None" => return,
+            outro => self.x.avisar(format!(
+                "Seta de chamada {outro} (DIMLDRBLK) desenhada como seta cheia."
+            )),
+        }
         let tam = asz * if escala > 0.0 { escala } else { 1.0 };
         let Some(seguinte) = pts
             .iter()

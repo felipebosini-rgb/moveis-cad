@@ -222,6 +222,45 @@ fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String
     ))
 }
 
+/// Zera `ocupada` ao sair do escopo, por qualquer caminho (inclusive o pânico).
+struct GuardaDeOcupada<'a>(&'a AtomicBool);
+
+impl Drop for GuardaDeOcupada<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// O texto de um pânico capturado (`&str` ou `String`) ou um genérico.
+fn texto_do_panico(causa: &(dyn std::any::Any + Send)) -> String {
+    causa
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| causa.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "erro interno".to_string())
+}
+
+/// Roda `trabalho` e publica a mensagem final (a da exportação ou a do erro). **Sempre** limpa
+/// `ocupada` e publica uma mensagem, mesmo se o trabalho entrar em pânico: o dispositivo do Slint
+/// não tem tratador de erros do wgpu, então uma falha da placa de vídeo (falta de memória a 4K numa
+/// integrada, por exemplo) pode virar pânico nesta thread, e sem isto o app ficaria em
+/// "Exportando…" para sempre, com o botão "Parar" sem efeito e sem aceitar nova exportação.
+fn concluir_com_guarda(
+    ocupada: &AtomicBool,
+    trabalho: impl FnOnce() -> Result<String, String>,
+    publicar: impl FnOnce(String),
+) {
+    let _guarda = GuardaDeOcupada(ocupada);
+    let texto = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(trabalho)) {
+        Ok(Ok(m) | Err(m)) => m,
+        Err(causa) => format!(
+            "A exportação falhou ({}). Tente um tamanho menor ou feche outros programas.",
+            texto_do_panico(causa.as_ref())
+        ),
+    };
+    publicar(texto);
+}
+
 /// Começa a exportação numa thread. A interface já mostra a faixa de andamento.
 fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32, bool, bool)) {
     let (indice, passes, da_vista) = tamanho;
@@ -263,15 +302,16 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
         .spawn({
             let ocupada = Arc::clone(&ocupada);
             move || {
-                let resultado = executar(&trabalho, &janela);
-                ocupada.store(false, Ordering::Relaxed);
-                let texto = match resultado {
-                    Ok(m) | Err(m) => m,
-                };
-                let _ = janela.upgrade_in_event_loop(move |app| {
-                    app.set_imagem_exportando(false);
-                    app.set_imagem_faixa(texto.into());
-                });
+                concluir_com_guarda(
+                    &ocupada,
+                    || executar(&trabalho, &janela),
+                    |texto| {
+                        let _ = janela.upgrade_in_event_loop(move |app| {
+                            app.set_imagem_exportando(false);
+                            app.set_imagem_faixa(texto.into());
+                        });
+                    },
+                );
             }
         });
     if let Err(erro) = lancada {
@@ -422,6 +462,31 @@ mod testes {
         assert_eq!(tamanho_escolhido(1, true, (0, 0)), (1920, 1080));
         // Índice fora da faixa: o mais próximo.
         assert_eq!(tamanho_escolhido(9, false, (1, 1)), (3840, 2160));
+    }
+
+    #[test]
+    fn um_panico_na_exportacao_limpa_o_estado_e_mostra_o_erro() {
+        let ocupada = AtomicBool::new(true);
+        let mut publicado = None;
+        concluir_com_guarda(
+            &ocupada,
+            || -> Result<String, String> { panic!("wgpu error: Validation Error") },
+            |t| publicado = Some(t),
+        );
+        assert!(!ocupada.load(Ordering::Relaxed), "continua 'Exportando…'");
+        let texto = publicado.expect("a faixa recebe uma mensagem");
+        assert!(texto.contains("falhou") && texto.contains("Validation Error"));
+        // Sem pânico: a mensagem do trabalho, e o estado também é limpo (sucesso e erro).
+        for (res, esperado) in [
+            (Ok("ok".to_string()), "ok"),
+            (Err("ruim".to_string()), "ruim"),
+        ] {
+            ocupada.store(true, Ordering::Relaxed);
+            let mut p = None;
+            concluir_com_guarda(&ocupada, || res, |t| p = Some(t));
+            assert_eq!(p.as_deref(), Some(esperado));
+            assert!(!ocupada.load(Ordering::Relaxed));
+        }
     }
 
     #[test]

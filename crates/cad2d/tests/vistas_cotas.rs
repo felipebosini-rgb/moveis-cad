@@ -731,3 +731,87 @@ fn cotas_do_corte_nao_sao_ligadas_e_medem_paredes_plano_e_pe_direito() {
     );
     sem_sobreposicao(&v);
 }
+
+// ---------------------------------------------------------------------------------------
+// Propriedades (aleatórias)
+// ---------------------------------------------------------------------------------------
+
+mod propriedades {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Uma sala com `n` vãos em faixas separadas da parede sul e `m` móveis soltos.
+    fn monta(
+        w: f64,
+        d: f64,
+        e: f64,
+        vaos: &[(f64, f64)],
+        moveis: &[(f64, f64)],
+    ) -> (Projeto, Id<modelo::Ambiente>, Vec<Id<Movel>>) {
+        let mut p = Projeto::novo("t");
+        let amb = ambiente(&mut p, "A", None);
+        let ps = sala(&mut p, amb, w, d, e);
+        let faixa = w / (vaos.len().max(1) as f64);
+        for (k, &(pos, larg)) in vaos.iter().enumerate() {
+            let inicio = k as f64 * faixa + pos * (faixa - 100.0).max(0.0) * 0.4;
+            let largura = (larg * (faixa - 100.0).max(100.0) * 0.5).max(100.0);
+            abertura(&mut p, ps[0], TipoAbertura::Janela, inicio, largura, None);
+        }
+        let ids = moveis
+            .iter()
+            .enumerate()
+            .map(|(k, &(x, y))| {
+                movel_em(
+                    &mut p,
+                    amb,
+                    &format!("M{k}"),
+                    200.0 + x * (w - 1200.0).max(0.0),
+                    200.0 + y * (d - 1000.0).max(0.0),
+                    (500.0, 400.0, 800.0),
+                )
+            })
+            .collect();
+        (p, amb, ids)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 60, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn cotas_deterministicas_sem_sobreposicao_e_o_movel_leva_so_as_dele(
+            w in 3000.0f64..9000.0,
+            d in 2500.0f64..6000.0,
+            e in 60.0f64..300.0,
+            vaos in proptest::collection::vec((0.0f64..1.0, 0.0f64..1.0), 0..4),
+            moveis in proptest::collection::vec((0.0f64..1.0, 0.0f64..1.0), 1..5),
+            dx in -300.0f64..300.0,
+        ) {
+            let (mut p, amb, ids) = monta(w, d, e, &vaos, &moveis);
+            let a = planta(&p, amb);
+            let b = planta(&p, amb);
+            prop_assert_eq!(&a, &b);
+            sem_sobreposicao(&a);
+            // Mover os móveis em +X só mexe nas cotas ligadas a eles, e por exatamente `dx`.
+            for &m in &ids {
+                mover_movel(&mut p, m, dx, 0.0);
+            }
+            let c = planta(&p, amb);
+            prop_assert_eq!(a.documento.modelo.len(), c.documento.modelo.len());
+            for (x, y) in a.documento.modelo.iter().zip(&c.documento.modelo) {
+                prop_assert_eq!(x.id, y.id);
+                if let (Forma2D::Cota(cx), Forma2D::Cota(cy)) = (&x.forma, &y.forma) {
+                    let do_movel = cx.ligacoes[0]
+                        .objeto
+                        .is_some_and(|l| l.objeto.tabela == NomeTabela::Moveis);
+                    if do_movel {
+                        prop_assert!((cy.ponto13.x - cx.ponto13.x - dx).abs() < 1e-6);
+                        prop_assert!((cy.ponto13.y - cx.ponto13.y).abs() < 1e-6);
+                        prop_assert!((cy.medida - cx.medida).abs() < 1e-6);
+                    } else {
+                        prop_assert_eq!(cx, cy, "cota de parede não anda com o móvel");
+                    }
+                }
+            }
+        }
+    }
+}

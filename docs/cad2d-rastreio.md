@@ -1333,7 +1333,11 @@ R2018: iguais). Duas diferenças que são da `acadrust`, não da conversão: no 
 não lida; e o DWG 2010 ou mais novo não grava a altura e a largura da caixa de texto (já em
 `leitor-dwg-achados.md`). MULTILEADER continua não lida (o leitor de DXF também não lê).
 
-### Etapa 4: como estender a ligação a um objeto do modelo (não implementado)
+### Etapa 4: como estender a ligação a um objeto do modelo (implementado na 4B, ver abaixo)
+
+> Esta seção é o plano que a 3C deixou. A 4B o implementou com **uma diferença**: a validação do projeto
+> **não** recusa `entidade` e `objeto` juntos nem confere que o objeto existe (a entidade tem
+> precedência, e o objeto que some é ligação solta com aviso). Ver "Etapa 4B", decisão D13.
 
 O plano aprovado diz que a cota ligada vira ligação geral: a uma entidade 2D **ou a um objeto do
 modelo**. Hoje só existe a entidade 2D (a que o DXF e o `DIMASSOC` conhecem). Preparado, sem
@@ -1619,12 +1623,197 @@ ms do `editar_desenho` pelas alças são esses 50 ms mais os ~50 ms da própria 
   recuperaria só os passos de antes dela. Programa novo lê os diários antigos normalmente
   (`edicao_de_desenho_grande_grava_so_a_diferenca_no_diario` e o `registro-completo.json` do pacote
   `arquivo` conferem os dois).
-- `cargo check -p cad2d --target wasm32-unknown-unknown` não foi rodado (o alvo não está instalado
-  nesta máquina); o código novo é Rust puro, sem `std::time`, arquivos nem threads.
+- `cargo check -p cad2d --target wasm32-unknown-unknown` não foi rodado na 4A (o alvo não estava instalado);
+  rodado na 4B: passa. O código é Rust puro, sem `std::time`, arquivos nem threads.
 - O arrasto da interface (`iniciar_grupo`/`registrar_no_grupo` a cada movimento do mouse) agora custa
   a transação (50 ms com 100 mil linhas, a cópia do "antes") mais 1 ms da fusão: a tela (parte B) deve
   atualizar a prévia por `esboco_da_alca` (que não grava) e só gravar ao soltar, ou usar o rastreio
   acima.
+
+## Etapa 4B: planta e vistas do modelo
+
+Primeira parte da etapa 4 que **usa** o modelo (`Projeto`): gera planta, elevação, corte e detalhe
+de móvel como `Documento2D`, cota tudo ligado aos objetos do projeto e exporta para DXF. `cad2d`
+continua dependendo só de `modelo`, sem interface, e compila para `wasm32` (`cargo check -p cad2d
+--target wasm32-unknown-unknown` rodado nesta etapa, depois de `rustup target add`: passa). Não há
+equivalente no Pascal: o CAD 2D original não gera vistas de um modelo 3D (as plantas dele eram
+desenhadas à mão no editor). O que vale aqui é o plano aprovado e, **em termos gerais**, as normas de
+representação (NBR 6492 para o projeto de arquitetura, NBR 10067 para o desenho técnico e a
+cotagem), sem citar item: tudo o que depende de um valor exato da norma está em [CONFERIR] abaixo.
+
+### O que foi feito (commits B1 a B3 na branch `claude/project-thread-nvnoc5`)
+
+| Item | Onde | Testes |
+|---|---|---|
+| B1 vistas | `crates/cad2d/src/vistas/` (`planta`, `parede`, `movel`, `vertical`, `geo`, `ids`, `construtor`, `svg`) | `tests/vistas_planta.rs` (15), `tests/vistas_verticais.rs` (10), unitários de `geo` e `ids` (10) |
+| B2 cotas ligadas | `vistas/cotagem.rs`, `vistas/avaliador.rs`, `vistas/religar.rs`; `modelo::{LigacaoObjeto, ReferenciaObjeto}`; `edicao::AlvoDaLigacao::Objeto` | `tests/vistas_cotas.rs` (20, uma é `proptest`), `modelo/tests/ligacao_objeto.rs` (4, um deles `#[ignore]` que regrava o ouro), ouro `cota-ligada-a-objeto-v3.json` |
+| B3 DXF | `vistas/dxf.rs` (`para_dxf`) | `tests/vistas_dxf.rs` (4), auditoria do ezdxf |
+| capacidade | `tests/vistas_capacidade.rs` | 500 paredes e 5 000 móveis |
+| exemplo | `examples/gerar_vistas_exemplo.rs` | grava SVG e DXF de planta, elevação, corte e detalhe |
+
+API: `gerar_planta(&Projeto, Escopo, &ParametrosVista)`, `gerar_elevacao(&Projeto, Id<Parede>, Olhar,
+&ParametrosVista)`, `gerar_corte(&Projeto, Escopo, de, ate, Olhar, &ParametrosVista)`,
+`gerar_detalhe_do_movel(&Projeto, Id<Movel>, &ParametrosVista)`, todas devolvendo `Vista { documento,
+avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Documento2D, &Projecao,
+&ParametrosVista)`; `para_dxf(&Vista)`; `para_svg(&mut Documento2D, escala)`.
+
+### Decisões técnicas (cada convenção de desenho é uma decisão)
+
+- **D1. Vista gerada, nunca gravada.** Mudar o modelo e gerar de novo dá a vista nova; nada entra no
+  `.axarq` (continua v3). Parede, abertura e móvel são **o mesmo modelo** que o 3D mostra (mesma
+  tabela do `Projeto`): não há conversão de ida e volta.
+- **D2. Unidades e escala.** Tudo em mm do modelo, documento com `$INSUNITS` 4. Texto, setas, hachura e
+  afastamento das cotas valem em **mm de papel** e são multiplicados pela escala (`ParametrosVista::escala`,
+  50 = 1:50; valor ruim vale 50); `$LTSCALE` e `DIMSCALE` recebem a escala. Texto de 2,5 mm de papel.
+- **D3. Camadas** (nome, cor ACI, tipo de linha, espessura em centésimos de mm de papel):
+  `AX-PAREDE` (7, contínua, 0,50), `AX-PAREDE-DEMOLIR` (2, tracejada), `AX-PAREDE-CONSTRUIR` (1),
+  `AX-HACHURA` (8, 0,13), `AX-ABERTURA` (4, 0,25), `AX-ABERTURA-GIRO` (4, tracejada), `AX-MOVEL` (5),
+  `AX-MOVEL-ACIMA` (5, tracejada: móvel acima do corte), `AX-CHAPA` (8), `AX-COTA` (3), `AX-TEXTO` (7),
+  `AX-EIXO` (1, traço-ponto), `AX-PISO` (7, 0,70), `AX-LAJE` (8, tracejada). Os seis nomes pedidos são
+  `AX-PAREDE`, `AX-ABERTURA`, `AX-MOVEL`, `AX-COTA`, `AX-TEXTO` e `AX-EIXO`; as outras são auxiliares
+  (fase da parede, hachura, chapa, piso e laje).
+- **D4. Altura do corte da planta: 1 500 mm** acima do piso (`altura_de_corte`), em termos gerais a
+  altura de corte do projeto de arquitetura. Móvel que **começa** acima dela sai tracejado
+  (`AX-MOVEL-ACIMA`); o resto, contínuo.
+- **D5. Parede na planta.** Eixo `u`, normal `n = (-u.y, u.x)`, faces `f[0] < f[1]` (`centro` -e/2..e/2,
+  `esquerdo` -e..0, `direito` 0..e): a mesma convenção do `quantitativos` e do IFC. Contorno **da
+  união** das paredes (sem linha entre paredes que se juntam), cada parede com a hachura dela:
+  diagonal a 45 graus (`existente`), 135 graus (`demolir`), sólida (`construir`); espaçamento de 2 mm
+  de papel. Hachura por parede, contorno pela união: assim a fase de cada uma continua visível.
+- **D6. Junções (só no mesmo nível).** Duas pontas a até **1 mm** formam um canto em **esquadria** (cada
+  face encontra a face do mesmo lado da outra parede, aos pares `esquerda de uma` com `direita da
+  outra`); uma ponta no meio do eixo de outra parede forma um **T** (a ponta termina na face da outra
+  que está do seu lado). Esquadria que passa de **20 espessuras** (ângulo agudo demais) ou que consome
+  a parede curta fica sem ajuste, com aviso `JuncaoAguda`. Mais de uma candidata na mesma ponta: vale
+  a primeira por `Id`.
+- **D7. Abertura.** O **vão** (`TipoAbertura::Vao`) é **só o corte** na parede (sem desenho). A
+  **janela** são três linhas (as duas faces e o meio). A **porta** é a folha aberta a 90 graus (um
+  retângulo fino de 40 mm) e o **arco** de giro; a dobradiça fica na ponta do vão que o `sentido` indica:
+  quem olha do lado de referência vê o fim do eixo à esquerda quando esse lado é `+n` (`esquerdo` e
+  `centro` valem `+n`, `direito`, `-n`); `abre_para_referencia` diz para que lado a folha gira. Sem
+  `sentido`: dobradiça à esquerda, abre para o lado de referência.
+- **D8. Móvel na planta.** Retângulo da caixa das chapas levado pela `posicao` do móvel (exato quando
+  gira só em torno de Z; inclinado vira a **caixa envolvente** alinhada aos eixos, com aviso
+  `MovelInclinado`). A **frente** (Y mínimo do móvel, a porta) é marcada por uma linha paralela a ela,
+  um pouco para dentro (8 % da profundidade, entre 10 e 60 mm). Nome do móvel dentro do contorno,
+  girado para ler (nunca de cabeça para baixo); `nomes_dos_moveis` liga e desliga.
+- **D9. Elevação.** `Olhar` diz de que lado o observador está: `ParaEsquerda` olha para o lado `+n` do
+  eixo e vê `h` = distância ao longo do eixo; `ParaDireita` espelha (`h = comprimento - distância`). A
+  parede aparece de frente em contorno fino (não é cortada: sem hachura), com piso e laje, as aberturas
+  (janela com moldura, porta com o triângulo de giro que converge na dobradiça) e os móveis com
+  `encostado_em` nela; as frentes (porta, frente de gaveta, frente fixa) só aparecem se a frente do
+  móvel aponta contra a direção do olhar.
+- **D10. Corte simples** por um plano vertical que passa por dois pontos da planta. Só aparece o que o
+  plano **corta**: paredes (contorno grosso e hachura; onde o plano passa por uma abertura sobram a
+  **soleira** e a **verga**), móveis (contorno), piso e laje. O que está além do plano não é desenhado.
+  O `h` do corte é arredondado a 1e-6 mm (tira o ruído de ponto flutuante; dá números exatos).
+- **D11. Detalhe de móvel**: frontal, superior (abaixo) e lateral esquerda (à direita) no **1º diedro**
+  (NBR 10067), no sistema do próprio móvel, com o contorno de cada chapa; folga entre vistas de 12 mm
+  de papel.
+- **D12. `Id` estáveis e determinismo.** O `Id` de cada entidade deriva de (tipo de vista, `Id` do
+  objeto, papel, índice) por FNV-1a duplo + splitmix64, UUID versão 8; regerar dá os mesmos `Id` e o mesmo
+  JSON (a seleção e as ligações não se perdem). Nenhum sorteio, nenhum relógio (não existe no
+  navegador), nenhuma ordem de tabela hash na saída. Os desenhos **dentro** dos blocos `*D` das cotas
+  também ganham `Id` derivados (o redesenho das cotas sorteia). Exceção esperada: abrir um vão novo na
+  parede divide o contorno e os pedaços ganham `Id` novos.
+- **D13. Cota ligada a objeto do projeto.** `LigacaoCota` ganha `objeto: Option<LigacaoObjeto>` com
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`: o **formato continua v3**, os exemplos
+  v1/v2/v3 e o SHA do `exemplo-v3.axarq` não mudam (teste), e um ouro novo
+  (`cota-ligada-a-objeto-v3.json`) fixa o JSON novo. `LigacaoObjeto { objeto: IdQualquer, referencia,
+  vista }`; `ReferenciaObjeto`: `Parede { fim, face, topo }` (face 0 e 1 = faces já com a junção, 2 = o
+  eixo), `ParedeNoMeio { face }` (para a espessura), `Abertura { fim, face, topo }` (borda do vão),
+  `Movel { x_max, y_max, z_max }` (canto da caixa, em eixos do móvel). `vista` distingue as três vistas
+  do detalhe. **Desvios do plano da 3C**: (a) a entidade tem **precedência** sobre o objeto, em vez de a
+  validação recusar os dois juntos (a validação do projeto não vê o que a vista quer); (b) a validação
+  **não** confere que o objeto existe: ele pode sumir do projeto sem a vista saber, e quem religar solta a
+  ligação com aviso. `Cota::ligada()` continua só para **entidade** (o `DIMASSOC`); uma cota ligada só a
+  objeto é, para o DXF, uma cota sem associação (regra por posição, como sempre).
+- **D14. O mesmo avaliador gera e religa.** `Avaliador` calcula onde o ponto do objeto está **agora** e
+  `Projecao` (planta, elevação de uma parede, corte, detalhe) diz onde ele cai no desenho. A geração
+  das cotas e `religar_cotas` usam as duas, então cota nova e cota religada ficam nos mesmos pontos (teste:
+  religar o desenho antigo dá o mesmo que gerar do modelo novo, cota por cota). Religar leva as pontas
+  e a linha de cota (regra de `completar_cota_ligada`, a mesma da cota ligada a entidade), redesenha o
+  bloco e **solta** (`objeto = None`, aviso `LigacaoSolta`) a ponta cujo objeto não existe, não tem corpo ou
+  tem tabela e referência que não combinam. Nunca há pânico.
+- **D15. Quais cotas e onde** (afastamento: 7 mm de papel da referência, mais 7 mm por camada).
+  Planta, **do lado de fora** da fachada (o lado com menos paredes ao lado; no empate, o que se afasta do
+  centro das paredes): camada **detalhe** = cadeia de vãos (trecho, largura do vão, trecho...);
+  **intermediária** = comprimento interno (de canto a canto das faces de dentro) e, numa fachada de
+  várias paredes alinhadas, o comprimento externo de cada uma; **total** = comprimento externo (da
+  parede, ou da fachada toda). A **espessura** é uma cota atravessando a parede no meio (não sai se o
+  meio cai num vão). Móvel: largura (do lado da frente) e profundidade (do lado direito). Elevação:
+  em cima os vãos e o comprimento, à esquerda soleira/altura/verga e a altura da parede, embaixo a
+  largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
+  superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
+  os pontos são interseções do plano com o objeto, não pontos do objeto).
+- **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro
+  da classe, em subcamadas: dois trechos que se sobrepõem nunca ficam na mesma linha; os que só se
+  encostam (a cadeia) dividem a linha. Teste: nenhuma dupla de cotas colineares se sobrepõe (planta,
+  elevação, detalhe, corte e propriedade aleatória).
+- **D17. Cotas em lote e blocos `*D` criados junto.** As cotas entram como `desatualizada` e um único
+  `atualizar_cotas` desenha todas. Sem bloco a cota fazia o redesenho em lote **refazer a tabela de
+  blocos a cada cota** (custo quadrático: 11 500 cotas em 11 s). Cada cota agora nasce com o bloco
+  `*Dn` vazio já na lista; o redesenho só troca o conteúdo (11 500 cotas em 0,7 s, release).
+- **D18. DXF.** `para_dxf` usa `gravar_dxf_com_cotas` (R2000, ANSI_1252): camadas nomeadas com cor e
+  tipo de linha por camada, mm. A ligação a objeto **não existe no DXF**; a leitura nunca devolve
+  `objeto`. Ida e volta pelo leitor do programa: mesmas camadas, entidades e cotas (teste).
+- **D19. SVG para conferir.** `para_svg` passa pelas primitivas da exibição (o caminho da tela); serve
+  para olhar e para relatório, não é formato de impressão. Exemplos em `/mnt/project-files/cad2d-etapa4/`.
+
+### Medidas (esta máquina; release salvo onde dito)
+
+| O quê | Resultado |
+|---|---|
+| Planta de 500 paredes e 5 000 móveis, sem cotas | 232 ms (16 501 entidades); debug 3,5 s |
+| A mesma com cotas (11 500 cotas: 500 x 3 + 5 000 x 2) | 712 ms (28 001 entidades, 11 500 blocos); debug 7,9 s |
+| Antes de criar o bloco junto da cota (D17) | 11,2 s (quadrático: 920 cotas 44 ms, 1 840 148 ms, 3 680 632 ms, 7 360 3,7 s) |
+| Pico de memória (`VmHWM`) do teste | de 31 MiB (projeto montado) a 197 MiB com três documentos de 16 a 28 mil entidades vivos |
+| ezdxf 1.4.5 (venv fora do repositório, `pip install ezdxf==1.4.5`) | 4 arquivos (planta, elevação, corte, detalhe): versão AC1015, **0 erros, 0 correções** |
+| `cargo check -p cad2d --target wasm32-unknown-unknown` | passa |
+
+### [CONFERIR] com o Felipe no AutoCAD
+
+- **Cor, espessura e tipo de linha de cada camada** (D3) contra o padrão do escritório; as cores são ACI.
+- **Altura de corte de 1 500 mm** (D4) e se móvel acima dela deve ser tracejado ou omitido.
+- **Hachura** das paredes (45 graus, 2 mm de papel; 135 graus na demolição; sólida na construção) e se a
+  hachura deve ficar **numa camada própria** (hoje `AX-HACHURA`).
+- **Dobradiça e giro da porta** (D7): confirmar com portas reais, nos quatro casos (dobradiça esquerda ou
+  direita, abre para a referência ou contra ela), nas três posições do lado de referência.
+- **Convenção do `Olhar`** (D9): qual lado o usuário espera como "de dentro" e como "de fora" na
+  elevação.
+- **Cotas**: afastamento de 7 mm de papel, passo de 7 mm, texto de 2,5 mm, setas cheias (o programa ainda
+  não desenha o tique de arquitetura, `DIMTSZ`), número inteiro em mm; ordem das camadas
+  detalhe/intermediária/total; cota **interna** do lado de fora com as chamadas atravessando a parede.
+- **Cota da espessura** atravessando a parede no meio e o texto dela (150 numa parede de 150 mm não cabe
+  entre as chamadas: o texto sai ao lado).
+- **Junção** em esquadria e em T contra paredes de espessuras e lados de referência diferentes, e o
+  limite de 20 espessuras.
+- **Abrir o DXF** no AutoCAD (só o ezdxf auditou): camadas, `DIMENSION` com o bloco `*D`, hachuras.
+
+### Limites e pendências
+
+- **Só o que o plano da planta corta.** Parede, janela e porta **acima** do corte (janela alta) não
+  aparecem em linha tracejada; `AX-MOVEL-ACIMA` vale só para móvel.
+- **Junção**: só paredes do mesmo nível; mais de duas paredes numa ponta, parede que cruza outra no meio
+  (cruz) e esquadria agudíssima ficam como T/ponta livre, sem ajuste fino. Aberturas encostadas no fim da
+  parede (dentro da esquadria) usam o corte reto.
+- **Móvel inclinado** (rotação fora de Z) é desenhado pela caixa envolvente e **não ganha cota** na
+  planta.
+- **Lado de fora da fachada** é heurística (paredes ao lado + centro das paredes). Uma sala em L tem
+  paredes de reentrância cujo "fora" pode cair para dentro do cômodo; o `Comodo.contorno`, quando existe,
+  decidiria melhor (não usado).
+- **Cotas de partição interna** (uma divisória em T) são cotadas como qualquer parede: sem cota de
+  "distância entre divisórias". **Cotas entre objetos** (parede a móvel, móvel a móvel) não existem
+  ainda, embora `LigacaoObjeto` já permita (cada ponta é independente).
+- **Cotas do corte não são ligadas** (D15); **`religar_cotas` não cria nem apaga cota** (se um vão novo
+  aparece, a cadeia nova só sai ao gerar de novo; a cota órfã fica solta).
+- **Elevação**: móvel só aparece se tem `encostado_em`; sem hachura nem material.
+- **Tetos** (`LimitesDaVista`): 20 000 paredes, 20 000 móveis, 300 000 entidades, 20 000 cotas e 50
+  milhões de passos de trabalho (contagem, não relógio). Passando, a vista sai parcial com aviso.
+- **Memória do teste** é o pico do processo todo (vários documentos vivos); uma vista sozinha usa menos.
+- **Espaço em disco.** Durante a etapa o disco da máquina encheu (`target/debug/incremental` com 23 GB):
+  o cache de compilação incremental foi apagado e os testes rodaram com `CARGO_INCREMENTAL=0`.
+- O `.axarq` não ganha nada com a 4B; a **tela** (mostrar a vista no editor) é a parte seguinte.
 
 ## Entidades que o leitor não lê
 

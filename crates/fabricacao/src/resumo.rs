@@ -26,6 +26,37 @@ pub struct ResumoDxf {
     pub linhas: Vec<String>,
 }
 
+/// O que o resumo diz das etiquetas.
+pub struct ResumoEtiquetas {
+    /// Etiquetas (uma por peça física).
+    pub etiquetas: usize,
+    /// Páginas do PDF.
+    pub paginas: usize,
+    /// O que os furos têm na etiqueta.
+    pub furos: FurosNaEtiqueta,
+    /// Por que as etiquetas não saíram (algo não coube; ver [`crate::etiquetas`]).
+    pub erro: Option<String>,
+}
+
+/// Os furos nas etiquetas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FurosNaEtiqueta {
+    /// Marcados no croqui.
+    Marcados,
+    /// Não saem porque a furação não foi liberada pelas travas (a etiqueta traz o aviso).
+    NaoLiberada,
+    /// Não saem porque o perfil os desliga nas etiquetas (ou desliga o croqui).
+    DesligadosNoPerfil,
+}
+
+/// O que o resumo diz do plano de corte.
+pub struct ResumoPlano {
+    /// Chapas inteiras do plano.
+    pub chapas: usize,
+    /// Uma linha "- ..." por material e espessura, o total, ou o erro.
+    pub linhas: Vec<String>,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -49,6 +80,10 @@ pub struct DadosDoResumo<'a> {
     /// DXF gerado (`None` = DXF não gerado): quantos arquivos e as linhas "- ..." (peças
     /// iguais, bancada, avisos do desenho).
     pub dxf: Option<&'a ResumoDxf>,
+    /// Etiquetas geradas (`None` = etiquetas não geradas).
+    pub etiquetas: Option<&'a ResumoEtiquetas>,
+    /// Plano de corte gerado (`None` = plano não gerado).
+    pub plano: Option<&'a ResumoPlano>,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -190,6 +225,30 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             let _ = writeln!(t, "{linha}");
         }
     }
+    if let Some(e) = d.etiquetas {
+        let _ = writeln!(t);
+        if let Some(erro) = &e.erro {
+            let _ = writeln!(t, "Etiquetas: ERRO: as etiquetas não foram geradas: {erro}");
+        } else {
+            let _ = writeln!(t, "Etiquetas: {} em {} página(s)", e.etiquetas, e.paginas);
+            match e.furos {
+                FurosNaEtiqueta::Marcados => {}
+                FurosNaEtiqueta::NaoLiberada => {
+                    let _ = writeln!(t, "- sem furos: furação não liberada");
+                }
+                FurosNaEtiqueta::DesligadosNoPerfil => {
+                    let _ = writeln!(t, "- sem furos: desligados no perfil");
+                }
+            }
+        }
+    }
+    if let Some(pl) = d.plano {
+        let _ = writeln!(t);
+        let _ = writeln!(t, "Plano de corte: {} chapa(s) inteira(s)", pl.chapas);
+        for linha in &pl.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -237,6 +296,8 @@ mod testes {
                 verificacoes: &[],
                 saidas_bloqueadas: Saidas::NENHUMA,
                 dxf: None,
+                etiquetas: None,
+                plano: None,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

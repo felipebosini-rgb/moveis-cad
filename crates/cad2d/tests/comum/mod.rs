@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod cotas;
+pub mod vista;
 
 use std::path::PathBuf;
 

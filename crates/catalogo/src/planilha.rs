@@ -817,10 +817,14 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
 }
 
 /// Revisão e conferência: o que já existe no catálogo atual com o mesmo código fica com a
-/// revisão dele, e sobe um quando mudou algum campo.
+/// revisão dele, e sobe um quando mudou algum campo. Um código que saiu e voltou continua da
+/// última revisão que teve (a revisão nunca desce nem repete).
 fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
+    let mut removidos = atual.revisoes_de_removidos.clone();
     for m in &mut novo.materiais {
+        let chave = format!("m:{}", m.codigo);
         if let Some(antes) = atual.material(&m.codigo) {
+            removidos.remove(&chave);
             let mut igual = m.clone();
             igual.revisao = antes.revisao;
             m.revisao = if &igual == antes {
@@ -828,10 +832,14 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             } else {
                 antes.revisao.saturating_add(1)
             };
+        } else if let Some(ultima) = removidos.remove(&chave) {
+            m.revisao = ultima.saturating_add(1);
         }
     }
     for i in &mut novo.itens {
+        let chave = format!("f:{}", i.codigo);
         if let Some(antes) = atual.item(&i.codigo) {
+            removidos.remove(&chave);
             i.conferido_em = antes.conferido_em.clone();
             i.sem_conferencia_se_regra_mudou(antes);
             let mut igual = i.clone();
@@ -841,8 +849,24 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             } else {
                 antes.revisao.saturating_add(1)
             };
+        } else if let Some(ultima) = removidos.remove(&chave) {
+            i.revisao = ultima.saturating_add(1);
         }
     }
+    // O que estava no catálogo e saiu: guarda a revisão para o caso de voltar.
+    for antes in &atual.materiais {
+        if novo.material(&antes.codigo).is_none() {
+            let e = removidos.entry(format!("m:{}", antes.codigo)).or_insert(0);
+            *e = (*e).max(antes.revisao);
+        }
+    }
+    for antes in &atual.itens {
+        if novo.item(&antes.codigo).is_none() {
+            let e = removidos.entry(format!("f:{}", antes.codigo)).or_insert(0);
+            *e = (*e).max(antes.revisao);
+        }
+    }
+    novo.revisoes_de_removidos = removidos;
 }
 
 // ------------------------------------------------------------------ regras de furação

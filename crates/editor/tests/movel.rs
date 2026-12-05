@@ -714,3 +714,53 @@ fn recalcular_poe_o_movel_de_motor_antigo_na_versao_de_agora_num_passo_so() {
     assert_eq!(s.projeto(), &antes);
     assert!(s.parametros_do_movel(m).unwrap().motor_defasado);
 }
+
+#[test]
+fn juntar_vao_com_uma_porta_em_cada_parte_nao_deixa_duas_frentes_no_mesmo_vao() {
+    let (mut s, m, c) = com_balcao();
+    // Tira o par de portas de partida e divide o vão em duas partes com uma porta em cada.
+    let no_par = s.parametros_do_movel(m).unwrap().frentes[0].no;
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: no_par })
+        .unwrap();
+    let raiz = s.parametros_do_movel(m).unwrap().vaos[0].no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: raiz,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    let vaos = s.parametros_do_movel(m).unwrap().vaos;
+    let dobradica = s.trazer_item_do_catalogo(&c, "DOB-35").unwrap();
+    for parte in [vaos[1].no, vaos[2].no] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AdicionarFrente {
+                cobre: vec![parte],
+                tipo: TipoFrente::Porta {
+                    lado: modelo::LadoPorta::Esquerda,
+                },
+                dobradica: Some(dobradica),
+                puxador: None,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+
+    let r = s
+        .editar_movel(m, EdicaoDoMovel::JuntarVao { no: raiz })
+        .unwrap();
+    // Ficou uma frente só sobre o vão inteiro, e o motor não reclama de frente repetida.
+    let frentes = s.parametros_do_movel(m).unwrap().frentes;
+    assert_eq!(frentes.len(), 1, "{frentes:?}");
+    assert_eq!(frentes[0].cobre, vec![raiz]);
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    s.projeto().validar().unwrap();
+
+    // Desfazer devolve as duas portas.
+    s.desfazer().unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+}

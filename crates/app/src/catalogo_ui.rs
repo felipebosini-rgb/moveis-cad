@@ -59,6 +59,9 @@ pub struct EstadoDoCatalogo {
     erros: Vec<String>,
     /// O que aconteceu por último (lido, gravado, recusado), para a faixa da tela.
     mensagem: String,
+    /// O arquivo do disco existe mas não pôde ser lido (estragado ou de versão mais nova):
+    /// antes de gravar por cima, ele é guardado ao lado.
+    arquivo_ilegivel: bool,
 }
 
 impl EstadoDoCatalogo {
@@ -74,20 +77,24 @@ impl EstadoDoCatalogo {
             pendente: None,
             erros: Vec::new(),
             mensagem: String::new(),
+            arquivo_ilegivel: false,
         };
         if let Some(c) = &estado.caminho {
             match std::fs::read_to_string(c) {
                 Ok(texto) => match CatalogoDaEmpresa::de_json(&texto) {
                     Ok(catalogo) => estado.atual = catalogo,
                     Err(e) => {
+                        estado.arquivo_ilegivel = true;
                         estado.mensagem = format!(
                             "Não foi possível ler o catálogo salvo ({e}). O arquivo foi mantido; \
-                             importar uma planilha cria um catálogo novo."
+                             importar uma planilha cria um catálogo novo e guarda o arquivo \
+                             antigo ao lado (catalogo.json.anterior)."
                         );
                     }
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
+                    estado.arquivo_ilegivel = true;
                     estado.mensagem = format!("Não foi possível ler o catálogo salvo: {e}");
                 }
             }
@@ -105,6 +112,7 @@ impl EstadoDoCatalogo {
             pendente: None,
             erros: Vec::new(),
             mensagem: String::new(),
+            arquivo_ilegivel: false,
         }
     }
 
@@ -196,19 +204,25 @@ impl EstadoDoCatalogo {
         };
         let novo = pendente.lida.catalogo.clone();
         if let Some(c) = &self.caminho {
-            gravar(c, &novo).map_err(|e| {
+            gravar(c, &novo, self.arquivo_ilegivel).map_err(|e| {
                 let m = format!("Não foi possível gravar o catálogo: {e}");
                 self.mensagem = m.clone();
                 m
             })?;
+            self.arquivo_ilegivel = false;
         }
         let previa = self.pendente.take().map(|p| p.previa).unwrap_or_default();
         self.atual = novo;
         self.mensagem = format!(
-            "Catálogo atualizado: {} novos, {} alterados, {} removidos.",
+            "Catálogo atualizado: {} novos, {} alterados, {} removidos.{}",
             previa.novos.len(),
             previa.alterados.len(),
-            previa.removidos.len()
+            previa.removidos.len(),
+            if self.caminho.is_none() {
+                " Atenção: não há pasta de configuração, então o catálogo vale só nesta sessão."
+            } else {
+                ""
+            }
         );
         Ok(())
     }
@@ -407,14 +421,42 @@ pub fn resumo_do_catalogo(c: &CatalogoDaEmpresa) -> String {
     )
 }
 
-/// Grava o catálogo (cria a pasta; arquivo temporário e renomear).
-fn gravar(caminho: &Path, catalogo: &CatalogoDaEmpresa) -> std::io::Result<()> {
-    if let Some(pasta) = caminho.parent() {
+/// Grava um arquivo por inteiro e de uma vez: escreve num temporário ao lado, força para o disco
+/// e troca o nome. Falhando, o temporário é apagado e o arquivo anterior fica como estava.
+fn gravar_de_uma_vez(caminho: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(pasta) = caminho.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(pasta)?;
     }
-    let temporario = caminho.with_extension("json.tmp");
-    std::fs::write(&temporario, catalogo.para_json())?;
-    std::fs::rename(&temporario, caminho)
+    let mut nome = caminho.as_os_str().to_owned();
+    nome.push(".tmp");
+    let temporario = PathBuf::from(nome);
+    let resultado = (|| {
+        let mut f = std::fs::File::create(&temporario)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&temporario, caminho)
+    })();
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(&temporario);
+    }
+    resultado
+}
+
+/// Grava o catálogo. Se o arquivo que está lá não pôde ser lido, guarda uma cópia dele em
+/// `catalogo.json.anterior` antes de trocar (nada se perde por engano).
+fn gravar(
+    caminho: &Path,
+    catalogo: &CatalogoDaEmpresa,
+    guardar_o_anterior: bool,
+) -> std::io::Result<()> {
+    if guardar_o_anterior && caminho.is_file() {
+        let mut nome = caminho.as_os_str().to_owned();
+        nome.push(".anterior");
+        std::fs::copy(caminho, PathBuf::from(nome))?;
+    }
+    gravar_de_uma_vez(caminho, catalogo.para_json().as_bytes())
 }
 
 // ------------------------------------------------------------------------------------------
@@ -583,7 +625,14 @@ pub fn ligar(ctx: &Ctx) {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let lido = std::fs::read(&caminho);
+                let limite = catalogo::xlsx::Limites::default().arquivo;
+                let lido = match std::fs::metadata(&caminho).map(|m| m.len()) {
+                    Ok(t) if t > limite => Err(std::io::Error::other(format!(
+                        "o arquivo tem mais de {} MB, que é o máximo de uma planilha de catálogo",
+                        limite / (1024 * 1024)
+                    ))),
+                    _ => std::fs::read(&caminho),
+                };
                 mudar(&ctx2, |c| match lido {
                     Ok(bytes) => c.ler_planilha(&nome, &bytes),
                     Err(e) => c.definir_mensagem(format!("Não foi possível ler {nome}: {e}")),
@@ -626,9 +675,13 @@ fn salvar_planilha(
         let Some(destino) = escolhido else { return };
         ctx2.com_estado_e_janela(|app, e| {
             let (bytes, avisos) = gerar(&e.catalogo);
-            let mensagem = match std::fs::write(&destino, &bytes) {
+            let mensagem = match gravar_de_uma_vez(&destino, &bytes) {
                 Ok(()) => {
-                    let mut m = format!("Planilha salva em {}.", destino.display());
+                    let mut m = format!(
+                        "Planilha salva em {}. Ela só tem as colunas do programa; não use para \
+                         substituir uma planilha-mestra com anotações ou outras abas.",
+                        destino.display()
+                    );
                     if !avisos.is_empty() {
                         m.push_str(" Atenção: ");
                         m.push_str(&avisos.join(" "));
@@ -831,6 +884,60 @@ mod testes {
         assert!(e.aplicar().is_err());
         assert!(e.catalogo().materiais.is_empty());
         assert!(e.tem_previa());
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn aplicar_sobre_arquivo_quebrado_guarda_o_anterior_ao_lado() {
+        let pasta = pasta_temporaria("anterior");
+        std::fs::create_dir_all(&pasta).unwrap();
+        std::fs::write(pasta.join(ARQUIVO), "{ não é json").unwrap();
+        let mut e = EstadoDoCatalogo::carregar(Some(&pasta));
+        e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
+        e.aplicar().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(pasta.join("catalogo.json.anterior")).unwrap(),
+            "{ não é json"
+        );
+        assert!(
+            EstadoDoCatalogo::carregar(Some(&pasta))
+                .catalogo()
+                .material("A")
+                .is_some()
+        );
+        // Depois de gravar, o arquivo é bom: gravar de novo não cria outra cópia por cima.
+        std::fs::write(pasta.join("catalogo.json.anterior"), "marca").unwrap();
+        e.ler_planilha("b.xlsx", &planilha_com_uma_chapa("B", n("1850")));
+        e.aplicar().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(pasta.join("catalogo.json.anterior")).unwrap(),
+            "marca"
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn sem_pasta_a_mensagem_avisa_que_vale_so_nesta_sessao() {
+        let mut e = EstadoDoCatalogo::em_memoria(CatalogoDaEmpresa::default());
+        e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
+        e.aplicar().unwrap();
+        assert!(e.mensagem().contains("só nesta sessão"), "{}", e.mensagem());
+    }
+
+    #[test]
+    fn gravar_de_uma_vez_nao_deixa_temporario_nem_mexe_no_anterior_se_falha() {
+        let pasta = pasta_temporaria("atomico");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let destino = pasta.join("x.bin");
+        gravar_de_uma_vez(&destino, b"um").unwrap();
+        gravar_de_uma_vez(&destino, b"dois").unwrap();
+        assert_eq!(std::fs::read(&destino).unwrap(), b"dois");
+        assert!(!pasta.join("x.bin.tmp").exists());
+        // O destino é uma pasta: o renomear falha, o temporário some.
+        let ocupado = pasta.join("pasta");
+        std::fs::create_dir_all(ocupado.join("dentro")).unwrap();
+        assert!(gravar_de_uma_vez(&ocupado, b"x").is_err());
+        assert!(!pasta.join("pasta.tmp").exists());
         let _ = std::fs::remove_dir_all(&pasta);
     }
 

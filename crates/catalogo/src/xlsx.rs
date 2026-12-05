@@ -32,6 +32,10 @@ pub struct Limites {
     pub texto: usize,
     /// Nós de cada parte XML.
     pub nos: u32,
+    /// Caracteres de texto somados em **todas** as células de **todas** as abas. Um texto
+    /// compartilhado citado em milhões de células passa pelos limites de cima, mas multiplica a
+    /// memória; este limite cobre a soma.
+    pub texto_total: u64,
 }
 
 impl Default for Limites {
@@ -44,6 +48,7 @@ impl Default for Limites {
             colunas: 64,
             texto: 4_096,
             nos: 4_000_000,
+            texto_total: 8 * 1024 * 1024,
         }
     }
 }
@@ -190,6 +195,7 @@ pub fn ler(bytes: &[u8], limites: &Limites) -> Result<Pasta, ErroXlsx> {
         .collect();
 
     let mut abas = Vec::new();
+    let mut orcamento = limites.texto_total;
     for aba in doc_wb.descendants().filter(|n| n.has_tag_name("sheet")) {
         let nome = aba.attribute("name").unwrap_or("").to_owned();
         let id = aba
@@ -210,7 +216,11 @@ pub fn ler(bytes: &[u8], limites: &Limites) -> Result<Pasta, ErroXlsx> {
             return Err(ErroXlsx::Grande(format!("mais de {} abas", limites.abas)));
         }
         let xml = ler_parte(&caminho)?.ok_or_else(|| ErroXlsx::ParteAusente(caminho.clone()))?;
-        let linhas = ler_aba(&caminho, &xml, &textos, limites)?;
+        let linhas =
+            ler_aba(&caminho, &xml, &textos, limites, &mut orcamento).map_err(|e| match e {
+                ErroXlsx::Grande(m) => ErroXlsx::Grande(format!("aba {nome:?}: {m}")),
+                outro => outro,
+            })?;
         abas.push(Aba { nome, linhas });
     }
     Ok(Pasta { abas })
@@ -274,6 +284,7 @@ fn ler_aba(
     xml: &str,
     textos: &[String],
     limites: &Limites,
+    orcamento: &mut u64,
 ) -> Result<Vec<Vec<Celula>>, ErroXlsx> {
     let doc = analisar(parte, xml, limites)?;
     let estragado = |motivo: String| ErroXlsx::XmlInvalido {
@@ -293,7 +304,7 @@ fn ler_aba(
             }
             None => proxima_linha,
         };
-        proxima_linha = indice + 1;
+        proxima_linha = indice.saturating_add(1);
         if indice >= limites.linhas {
             // Linhas formatadas mas vazias lá embaixo não contam; só o que tem conteúdo.
             let tem_conteudo = linha.children().any(|c| {
@@ -317,7 +328,7 @@ fn ler_aba(
                     .ok_or_else(|| estragado(format!("referência de célula {r:?} inválida")))?,
                 None => (proxima_coluna, indice),
             };
-            proxima_coluna = coluna + 1;
+            proxima_coluna = coluna.saturating_add(1);
             let tipo = c.attribute("t").unwrap_or("n");
             let valor_v = c
                 .children()
@@ -357,6 +368,14 @@ fn ler_aba(
             if valor.is_empty() {
                 continue;
             }
+            let gasto = valor.chars().count() as u64;
+            if gasto > *orcamento {
+                return Err(ErroXlsx::Grande(format!(
+                    "os textos somados passam de {} milhões de caracteres",
+                    limites.texto_total / (1024 * 1024)
+                )));
+            }
+            *orcamento -= gasto;
             if coluna >= limites.colunas {
                 return Err(ErroXlsx::Grande(format!(
                     "a aba tem dados além da coluna {}",

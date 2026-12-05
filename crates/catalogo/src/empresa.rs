@@ -4,7 +4,7 @@
 //! mudar o catálogo não altera projeto antigo. Este tipo é o catálogo "vivo", gravado em JSON
 //! pelo programa e alimentado pela planilha ([`crate::planilha`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{ItemFerragem, Material, Projeto, TipoMaterial};
@@ -27,6 +27,11 @@ pub struct CatalogoDaEmpresa {
     pub versao: u32,
     pub materiais: Vec<Material>,
     pub itens: Vec<ItemFerragem>,
+    /// A última revisão dos itens que **saíram** do catálogo (chave `m:<código>` para chapa e
+    /// fita, `f:<código>` para ferragem). Se o código voltar, a revisão continua dali e nunca
+    /// se repete o par código e revisão com outro conteúdo. Vazio enquanto nada saiu.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revisoes_de_removidos: BTreeMap<String, u32>,
 }
 
 fn versao_atual() -> u32 {
@@ -39,6 +44,7 @@ impl Default for CatalogoDaEmpresa {
             versao: VERSAO_DO_FORMATO,
             materiais: Vec::new(),
             itens: Vec::new(),
+            revisoes_de_removidos: BTreeMap::new(),
         }
     }
 }

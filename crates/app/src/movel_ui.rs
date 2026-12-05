@@ -11,7 +11,10 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::movel::{ConteudoDoVao, LinhaDeFrente, LinhaDeVao};
-use editor::{AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, Sessao, ler_medida};
+use editor::{
+    AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
+    ler_medida,
+};
 use modelo::{
     Base, Fundo, Id, ItemFerragem, JuncaoCaixa, LadoPorta, Material, Medida, Movel,
     PadraoConstrutivo, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
@@ -399,8 +402,9 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     // ---- vãos
     {
         let mut linhas = Vec::new();
+        let cobertos = vaos_cobertos(&p);
         for v in &p.vaos {
-            linhas.extend(linhas_do_vao(&mut c, v));
+            linhas.extend(linhas_do_vao(&mut c, v, cobertos.contains(&v.no)));
         }
         secoes.push(SecaoDoPainel {
             titulo: "VÃOS".into(),
@@ -442,7 +446,32 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     })
 }
 
-fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao) -> Vec<LinhaDoPainel> {
+/// Os vãos que já têm frente (de verdade, não "aberto") neles ou num vão acima: pôr porta ou
+/// gaveteiro ali faria duas frentes sobre o mesmo lugar, e o motor só gera uma.
+fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashSet<u32> {
+    let diretos: std::collections::HashSet<u32> = p
+        .frentes
+        .iter()
+        .filter(|f| f.tipo != TipoFrente::Aberto)
+        .flat_map(|f| f.cobre.iter().copied())
+        .collect();
+    let mut cobertos = std::collections::HashSet::new();
+    // Os vãos vêm em profundidade: a pilha guarda (nível, coberto) dos ancestrais.
+    let mut pilha: Vec<(usize, bool)> = Vec::new();
+    for v in &p.vaos {
+        while pilha.last().is_some_and(|(n, _)| *n >= v.nivel) {
+            pilha.pop();
+        }
+        let coberto = pilha.last().is_some_and(|(_, c)| *c) || diretos.contains(&v.no);
+        if coberto {
+            cobertos.insert(v.no);
+        }
+        pilha.push((v.nivel, coberto));
+    }
+    cobertos
+}
+
+fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<LinhaDoPainel> {
     let nivel = v.nivel as i32;
     let titulo = if v.nivel == 0 {
         format!("Vão {} (inteiro)", v.no)
@@ -494,7 +523,7 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao) -> Vec<LinhaDoPainel> {
                     ));
                 }
             }
-            if itens.is_empty() {
+            if itens.is_empty() && !coberto {
                 b.push(c.botao(
                     "Gaveteiro 3",
                     false,
@@ -504,7 +533,9 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao) -> Vec<LinhaDoPainel> {
                     },
                 ));
             }
-            b.push(c.botao("Porta", false, Acao::PortaNoVao { no: v.no }));
+            if !coberto {
+                b.push(c.botao("Porta", false, Acao::PortaNoVao { no: v.no }));
+            }
             let mut linhas = Construtor::linhas(&titulo, &tamanho_em_texto(v.tamanho), nivel, b);
             for (no, texto) in itens {
                 let b = vec![c.botao(
@@ -722,7 +753,9 @@ pub fn mudar_dimensao(
         .parametros_do_movel(movel)
         .ok_or("o móvel não tem caixa para editar")?;
     let antiga = [atual.largura, atual.altura, atual.profundidade][indice];
-    if nova == antiga {
+    // Medida gravada fora do décimo (720,55, vinda de arquivo) aparece como 720,5: digitar o que
+    // aparece não deve mudar nada.
+    if nova == antiga || nova == antiga.arredondar_decimo() {
         return Ok(Vec::new());
     }
     let mut edicao = [None, None, None];
@@ -769,8 +802,8 @@ pub struct EstadoDoPainel {
     geracao: u64,
     erro: String,
     pendencias: Vec<String>,
-    /// De que móvel são o erro e as pendências (somem ao trocar de móvel).
-    do_movel: Option<Id<Movel>>,
+    /// O móvel que o painel mostrou por último.
+    ultimo_movel: Option<Id<Movel>>,
 }
 
 impl EstadoDoPainel {
@@ -779,9 +812,20 @@ impl EstadoDoPainel {
         self.geracao += 1;
     }
 
-    fn registrar(&mut self, movel: Id<Movel>, resultado: Result<Vec<String>, String>) {
+    /// Avisa qual móvel está selecionado agora. Ao trocar de móvel, o erro e as pendências do
+    /// anterior somem e a geração sobe: os campos de medida da janela voltam ao valor real
+    /// (o que ficou digitado no móvel anterior nunca vai para o novo, mesmo com medidas iguais).
+    fn selecionar(&mut self, movel: Option<Id<Movel>>) {
+        if self.ultimo_movel != movel {
+            self.ultimo_movel = movel;
+            self.geracao += 1;
+            self.erro.clear();
+            self.pendencias.clear();
+        }
+    }
+
+    fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
         self.geracao += 1;
-        self.do_movel = Some(movel);
         match resultado {
             Ok(p) => {
                 self.erro.clear();
@@ -817,11 +861,7 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
 /// Copia o painel do móvel selecionado para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let movel = movel_selecionado(&e.projeto.sessao);
-    if e.painel_movel.do_movel != movel {
-        e.painel_movel.do_movel = None;
-        e.painel_movel.erro.clear();
-        e.painel_movel.pendencias.clear();
-    }
+    e.painel_movel.selecionar(movel);
     let ui = app.global::<MovelUi>();
     let Some(movel) = movel else {
         e.painel_movel.painel = None;
@@ -906,7 +946,7 @@ pub fn ligar(ctx: &Ctx) {
                 return;
             };
             let resultado = f(e, movel);
-            e.painel_movel.registrar(movel, resultado);
+            e.painel_movel.registrar(resultado);
             crate::redesenhar(app, e);
         });
     }
@@ -1067,7 +1107,9 @@ mod testes {
     }
 
     fn clicar(s: &mut Sessao, c: &CatalogoDaEmpresa, m: Id<Movel>, p: &Painel, b: &BotaoTela) {
-        executar(s, c, m, &p.acoes[b.acao]).unwrap();
+        let pendencias = executar(s, c, m, &p.acoes[b.acao]).unwrap();
+        // Nenhum botão do painel deixa o motor sem gerar o que foi pedido.
+        assert!(pendencias.is_empty(), "{pendencias:?}");
     }
 
     #[test]
@@ -1203,11 +1245,21 @@ mod testes {
     #[test]
     fn dividir_gaveteiro_porta_prateleiras_e_juntar() {
         let (mut s, m, c) = com_balcao();
+        // O balcão de partida tem um vão só (com uma prateleira) e um par de portas, que cobre o
+        // vão inteiro: enquanto ele existe, o painel não oferece porta nem gaveteiro nas partes.
         let p = montar(&s, &c, m).unwrap();
-        // O balcão de partida tem um vão só (com uma prateleira) e um par de portas.
         let inicial = s.parametros_do_movel(m).unwrap();
         assert_eq!(inicial.vaos.len(), 1);
-        let n_frentes = inicial.frentes.len();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Remover frente"),
+        );
+        let n_frentes = s.parametros_do_movel(m).unwrap().frentes.len();
+        assert_eq!(n_frentes, 0);
+        let p = montar(&s, &c, m).unwrap();
         clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Dividir ┃ 2"));
         let vaos = s.parametros_do_movel(m).unwrap().vaos;
         assert_eq!(vaos.len(), 3, "o vão dividido e as duas partes");
@@ -1283,13 +1335,12 @@ mod testes {
         );
         let p = montar(&s, &c, m).unwrap();
         assert!(botao(&p, "FRENTES", &titulo, "Basculante").ativo);
-        clicar(
-            &mut s,
-            &c,
-            m,
-            &p,
-            botao(&p, "FRENTES", "Sobreposição", "Meia"),
-        );
+        // A dobradiça escolhida serve à sobreposição total: com meia, o motor avisa (pendência) e o
+        // painel mostra a frase.
+        let meia = botao(&p, "FRENTES", "Sobreposição", "Meia");
+        let pendencias = executar(&mut s, &c, m, &p.acoes[meia.acao]).unwrap();
+        assert_eq!(pendencias.len(), 1, "{pendencias:?}");
+        assert!(pendencias[0].contains("Meia"), "{pendencias:?}");
         assert_eq!(
             s.parametros_do_movel(m).unwrap().frentes[0].sobreposicao,
             Sobreposicao::Meia
@@ -1415,6 +1466,31 @@ mod testes {
         assert_eq!(s.projeto(), &antes, "recusa não muda o projeto");
         let p = montar(&s, &c, m).unwrap();
         assert_eq!(p.dimensoes, ["1000", "900", "600"]);
+    }
+
+    #[test]
+    fn trocar_de_movel_sobe_a_geracao_e_limpa_erro_e_pendencias() {
+        let (_, m, _) = com_balcao();
+        let outro: Id<Movel> = Id::novo();
+        let mut p = EstadoDoPainel::default();
+        p.selecionar(Some(m));
+        let g = p.geracao;
+        p.registrar(Err("recusa".into()));
+        let g2 = p.geracao;
+        assert!(g2 > g && p.erro == "recusa");
+        // Mesmo móvel: nada muda.
+        p.selecionar(Some(m));
+        assert_eq!(p.geracao, g2);
+        assert_eq!(p.erro, "recusa");
+        // Outro móvel: a geração sobe (o campo da janela volta ao valor real) e o erro some.
+        p.selecionar(Some(outro));
+        assert!(p.geracao > g2);
+        assert!(p.erro.is_empty() && p.pendencias.is_empty());
+        // Sem seleção e de volta ao primeiro também conta como troca.
+        let g3 = p.geracao;
+        p.selecionar(None);
+        p.selecionar(Some(m));
+        assert!(p.geracao > g3);
     }
 
     #[test]

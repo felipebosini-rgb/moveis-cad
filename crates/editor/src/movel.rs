@@ -283,7 +283,7 @@ fn vao_livre(receita: &mut Receita, no: u32) -> Result<&mut Vec<Item>, ErroEdica
 
 fn novo_no(receita: &mut Receita) -> u32 {
     let n = receita.proximo_no;
-    receita.proximo_no += 1;
+    receita.proximo_no = receita.proximo_no.saturating_add(1);
     n
 }
 
@@ -437,12 +437,21 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
             }
             vao.conteudo = Conteudo::Livre(vec![]);
             // A frente que cobria uma parte passa a cobrir o vão inteiro; sem duplicar.
+            // Duas frentes (uma porta em cada parte, por exemplo) acabariam sobre o mesmo vão e o
+            // motor só gera uma: a segunda sai junto, em vez de ficar como pendência que
+            // bloqueia a exportação.
             let mut frentes_vazias = Vec::new();
+            let mut vao_ja_coberto = r.frentes.iter().any(|f| f.cobre.contains(no));
             for f in &mut r.frentes {
                 let cobria = f.cobre.iter().any(|n| saem.contains(n));
                 f.cobre.retain(|n| !saem.contains(n));
                 if cobria && !f.cobre.contains(no) {
+                    if vao_ja_coberto && f.cobre.is_empty() {
+                        frentes_vazias.push(f.no);
+                        continue;
+                    }
                     f.cobre.push(*no);
+                    vao_ja_coberto = true;
                 }
                 if f.cobre.is_empty() {
                     frentes_vazias.push(f.no);
@@ -495,7 +504,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                         quantidade: q,
                         recuo,
                     });
-                    r.proximo_no += 1;
+                    r.proximo_no = r.proximo_no.saturating_add(1);
                 }
             }
         }
@@ -522,7 +531,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 corredica: *corredica,
                 puxador: *puxador,
             });
-            r.proximo_no += 1;
+            r.proximo_no = r.proximo_no.saturating_add(1);
         }
         EdicaoDoMovel::RemoverItem { no } => {
             if !remover_item(&mut r.interior, *no) {

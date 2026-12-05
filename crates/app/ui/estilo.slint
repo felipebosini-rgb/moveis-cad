@@ -558,3 +558,68 @@ export component Dialogo inherits Rectangle {
         }
     }
 }
+
+// Botão de modo da barra de baixo da planta (ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN): aceso quando
+// o modo está ligado.
+export component BotaoModo inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    callback clicado();
+    preferred-width: rotulo.preferred-width + 14px;
+    min-width: self.preferred-width;
+    accessible-role: button;
+    accessible-label: root.texto + (root.ativo ? ", ligado" : ", desligado");
+    Rectangle {
+        height: 22px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+        background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+        rotulo := Text {
+            text: root.texto;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            font-weight: 600;
+            color: root.ativo ? Paleta.papel : Paleta.texto-suave;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        area := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.clicado(); }
+        }
+    }
+}
+
+// Botão de texto da faixa PLANTA 2D: uma linha de 26 px, apagado quando precisa de seleção.
+export component BotaoLista inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    in property <bool> habilitado: true;
+    callback clicado();
+    height: 26px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover && root.habilitado ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+    Text {
+        x: 7px;
+        width: parent.width - 14px;
+        text: root.texto;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        vertical-alignment: center;
+        overflow: elide;
+        opacity: root.habilitado ? 1 : 0.4;
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}

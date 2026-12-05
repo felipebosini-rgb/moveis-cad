@@ -19,13 +19,21 @@
 
 use std::time::{Duration, Instant};
 
+use editor::planta::TeclaDeComando;
 use editor::planta::desenho2d::{ConversorDeQuadro, OpcoesDoDesenho, PIXELS_POR_MM};
-use editor::planta::{BotaoDoMouse, OpcaoDeVista};
+use editor::planta::{BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha};
 use editor::{Item, Modificadores, Sessao};
 use modelo::{Id, Movel, Ponto2D};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
 
+use slint::{ModelRc, SharedString, VecModel};
+
 use crate::formato;
+use crate::planta_botoes::{self, Alvo, EstadoDoBotao};
+use crate::teclado::Destino;
+
+/// Quantas linhas de mensagem a tela recebe (a linha de comando guarda 500; a tela rola estas).
+pub const LINHAS_NA_TELA: usize = 60;
 
 /// Tempo máximo entre dois cliques do botão do meio para valer como duplo clique.
 pub const DUPLO_CLIQUE: Duration = Duration::from_millis(400);
@@ -88,6 +96,133 @@ pub fn rotulo_do_cursor(cursor: Option<Ponto2D>) -> String {
     }
 }
 
+/// Escreve na janela o que mudou desde `anterior`: a barra de baixo, a linha de comando, os modos,
+/// os botões e os campos da entrada dinâmica. As listas só são trocadas quando mudam (trocar o
+/// modelo recria os itens).
+pub fn espelhar(
+    app: &crate::Janela,
+    r: &Rotulos,
+    anterior: Option<&Rotulos>,
+    versao_das_linhas: &mut i32,
+) {
+    use crate::{BotaoPlantaUi, CampoPlantaUi, LinhaPlantaUi, OpcaoPlantaUi};
+    macro_rules! se_mudou {
+        ($campo:ident, $corpo:expr) => {
+            if anterior.is_none_or(|a| a.$campo != r.$campo) {
+                $corpo
+            }
+        };
+    }
+    se_mudou!(opcao, app.set_planta_vista(r.opcao));
+    se_mudou!(escala, app.set_planta_escala(r.escala.as_str().into()));
+    se_mudou!(cursor, app.set_planta_cursor(r.cursor.as_str().into()));
+    se_mudou!(aviso, app.set_planta_aviso(r.aviso.as_str().into()));
+    se_mudou!(prompt, app.set_planta_prompt(r.prompt.as_str().into()));
+    se_mudou!(comando, app.set_planta_comando(r.comando.as_str().into()));
+    se_mudou!(linhas, {
+        *versao_das_linhas = versao_das_linhas.wrapping_add(1);
+        app.set_planta_linhas(ModelRc::new(VecModel::from(
+            r.linhas
+                .iter()
+                .map(|l| LinhaPlantaUi {
+                    tipo: l.tipo,
+                    texto: l.texto.as_str().into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        app.set_planta_linhas_versao(*versao_das_linhas);
+    });
+    se_mudou!(
+        opcoes,
+        app.set_planta_opcoes_pedido(ModelRc::new(VecModel::from(
+            r.opcoes
+                .iter()
+                .map(|o| OpcaoPlantaUi {
+                    rotulo: o.rotulo.as_str().into(),
+                    letra: o.letra.as_str().into(),
+                })
+                .collect::<Vec<_>>(),
+        )))
+    );
+    se_mudou!(
+        modos,
+        app.set_planta_modos(ModelRc::new(VecModel::from(r.modos.to_vec())))
+    );
+    se_mudou!(
+        desenhados,
+        app.set_planta_desenhados(ModelRc::new(VecModel::from(
+            r.desenhados
+                .iter()
+                .map(|b| BotaoPlantaUi {
+                    rotulo: SharedString::default(),
+                    habilitado: b.habilitado,
+                    ativo: b.ativo,
+                })
+                .collect::<Vec<_>>(),
+        )))
+    );
+    se_mudou!(
+        extras,
+        app.set_planta_extras(ModelRc::new(VecModel::from(
+            r.extras
+                .iter()
+                .zip(planta_botoes::extras())
+                .map(|(b, f)| BotaoPlantaUi {
+                    rotulo: f.rotulo().into(),
+                    habilitado: b.habilitado,
+                    ativo: b.ativo,
+                })
+                .collect::<Vec<_>>(),
+        )))
+    );
+    se_mudou!(
+        campos,
+        app.set_planta_campos(ModelRc::new(VecModel::from(
+            r.campos
+                .iter()
+                .map(|c| CampoPlantaUi {
+                    rotulo: c.rotulo.as_str().into(),
+                    valor: c.valor.as_str().into(),
+                    ativo: c.ativo,
+                    travado: c.travado,
+                })
+                .collect::<Vec<_>>(),
+        )))
+    );
+    se_mudou!(cursor_px, {
+        app.set_planta_cursor_valido(r.cursor_px.is_some());
+        let (x, y) = r.cursor_px.unwrap_or((0, 0));
+        // Pixels físicos da área; a janela converte (1 phx).
+        app.set_planta_cursor_x(x);
+        app.set_planta_cursor_y(y);
+    });
+}
+
+/// Uma linha da lista de mensagens da linha de comando, como a tela a mostra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaDaTela {
+    /// 0 eco do que foi digitado, 1 pedido, 2 informação, 3 aviso, 4 erro.
+    pub tipo: i32,
+    pub texto: String,
+}
+
+/// Uma opção do pedido de agora, para a tela mostrar como botão.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpcaoDaTela {
+    pub rotulo: String,
+    /// A letra que se digita para escolher a opção.
+    pub letra: String,
+}
+
+/// Um campo da entrada dinâmica (comprimento, ângulo) junto do cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampoDaTela {
+    pub rotulo: String,
+    pub valor: String,
+    pub ativo: bool,
+    pub travado: bool,
+}
+
 /// O que a janela mostra da planta além da imagem.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rotulos {
@@ -96,6 +231,31 @@ pub struct Rotulos {
     pub escala: String,
     pub cursor: String,
     pub aviso: String,
+    /// O pedido da linha de comando (`Comando:`, `Próximo ponto ou [Desfazer]:`).
+    pub prompt: String,
+    /// As últimas mensagens da linha de comando, da mais antiga à mais nova.
+    pub linhas: Vec<LinhaDaTela>,
+    /// As opções do pedido, como botões.
+    pub opcoes: Vec<OpcaoDaTela>,
+    /// O nome do comando em andamento ("" sem comando).
+    pub comando: String,
+    /// ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN ([`planta_botoes::MODOS`]).
+    pub modos: [bool; 6],
+    /// Os botões desenhados na paleta ([`planta_botoes::IDS_DESENHADOS`]).
+    pub desenhados: Vec<EstadoDoBotao>,
+    /// Os botões da faixa PLANTA 2D ([`planta_botoes::extras`]).
+    pub extras: Vec<EstadoDoBotao>,
+    /// A entrada dinâmica: os campos junto do cursor.
+    pub campos: Vec<CampoDaTela>,
+    /// Onde o cursor está, em pixels físicos da área (para posicionar os campos).
+    pub cursor_px: Option<(i32, i32)>,
+}
+
+/// O que o teclado fez no campo de texto da linha de comando.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EfeitoNoCampo {
+    /// O novo texto do campo (`None`: deixa como está).
+    pub texto: Option<String>,
 }
 
 /// Um quadro pronto para o renderizador.
@@ -126,6 +286,10 @@ pub struct EstadoDaPlanta {
     aviso: String,
     /// Uma vista pedida de fora para depois da vista inicial (o gancho de captura de tela).
     vista_pedida: Option<i32>,
+    /// Os rótulos que a janela mostra agora (só o que mudou é reescrito).
+    pub espelhados: Option<Rotulos>,
+    /// Sobe a cada mudança da lista de mensagens (a janela rola até a última).
+    pub versao_das_linhas: i32,
 }
 
 impl EstadoDaPlanta {
@@ -210,6 +374,114 @@ impl EstadoDaPlanta {
         true
     }
 
+    // ------------------------------------------------------------------ teclado e botões
+
+    /// O texto que a pessoa digitou na linha de comando, com Enter ou Espaço.
+    pub fn linha_enter(&mut self, sessao: &mut Sessao, texto: &str) {
+        sessao.planta_com(|p, m| p.linha_enter(m, texto));
+        self.suja = true;
+    }
+
+    /// Uma tecla de comando (F3, Esc, Ctrl+Z...). Devolve o texto que as setas do histórico põem no
+    /// campo e o que o Esc limpa.
+    pub fn tecla(&mut self, sessao: &mut Sessao, tecla: TeclaDeComando) -> EfeitoNoCampo {
+        let r = sessao.planta_com(|p, m| p.tecla(m, tecla));
+        self.suja = true;
+        let texto = match tecla {
+            TeclaDeComando::Esc => Some(String::new()),
+            TeclaDeComando::SetaCima => r,
+            TeclaDeComando::SetaBaixo => Some(r.unwrap_or_default()),
+            _ => None,
+        };
+        EfeitoNoCampo { texto }
+    }
+
+    /// Faz o que o roteamento do teclado decidiu para a planta. `texto` é o que está no campo.
+    pub fn destino(&mut self, sessao: &mut Sessao, destino: Destino, texto: &str) -> EfeitoNoCampo {
+        match destino {
+            Destino::Planta(t) => self.tecla(sessao, t),
+            Destino::EnviarLinha => {
+                self.linha_enter(sessao, texto);
+                EfeitoNoCampo {
+                    texto: Some(String::new()),
+                }
+            }
+            Destino::Arquivo(_) | Destino::CampoDeTexto | Destino::Vista3d => {
+                EfeitoNoCampo::default()
+            }
+        }
+    }
+
+    /// Um botão (da paleta, da faixa ou da barra): o mesmo caminho da linha de comando.
+    pub fn acionar(&mut self, sessao: &mut Sessao, f: Ferramenta2D) {
+        sessao.planta_com(|p, m| p.acionar(m, f));
+        self.suja = true;
+    }
+
+    /// O botão desenhado de índice `i` ([`planta_botoes::IDS_DESENHADOS`]). Devolve `true` se
+    /// o botão agiu (`false`: ferramenta só do 3D ou índice fora do mapa).
+    pub fn acionar_desenhado(&mut self, sessao: &mut Sessao, i: usize) -> bool {
+        match planta_botoes::alvo_do_indice(i) {
+            Some(Alvo::Selecionar) => {
+                sessao.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+                self.suja = true;
+                true
+            }
+            Some(Alvo::Ferramenta(f)) => {
+                self.acionar(sessao, f);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// O botão extra de índice `i` da faixa PLANTA 2D ([`planta_botoes::extras`]).
+    pub fn acionar_extra(&mut self, sessao: &mut Sessao, i: usize) -> bool {
+        match planta_botoes::extras().get(i).copied() {
+            Some(f) => {
+                self.acionar(sessao, f);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Uma opção do pedido (o botão no lugar da letra digitada).
+    pub fn escolher_opcao(&mut self, sessao: &mut Sessao, letra: &str) {
+        self.linha_enter(sessao, letra);
+    }
+
+    /// Um botão da barra de modos (ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN), pelo índice de
+    /// [`planta_botoes::MODOS`]: a mesma tecla de função que o alterna.
+    pub fn alternar_modo(&mut self, sessao: &mut Sessao, i: usize) -> bool {
+        let Some((modo, _, _)) = planta_botoes::MODOS.get(i).copied() else {
+            return false;
+        };
+        let tecla = match modo {
+            ModoAlternavel::Ortogonal => TeclaDeComando::F8,
+            ModoAlternavel::Polar => TeclaDeComando::F10,
+            ModoAlternavel::Captura => TeclaDeComando::F3,
+            ModoAlternavel::Grade => TeclaDeComando::F7,
+            ModoAlternavel::Salto => TeclaDeComando::F9,
+            ModoAlternavel::Rastreamento => TeclaDeComando::F11,
+            ModoAlternavel::EntradaDinamica => TeclaDeComando::F12,
+        };
+        self.tecla(sessao, tecla);
+        true
+    }
+
+    /// Desfazer pela barra, pelo menu ou pelo botão da planta: um passo, pelo mesmo caminho do
+    /// Ctrl+Z (a planta põe a seleção em dia e anota na linha de comando).
+    pub fn desfazer(&mut self, sessao: &mut Sessao) {
+        sessao.planta_com(|p, m| p.desfazer_do_projeto(m));
+        self.suja = true;
+    }
+
+    pub fn refazer(&mut self, sessao: &mut Sessao) {
+        sessao.planta_com(|p, m| p.refazer_do_projeto(m));
+        self.suja = true;
+    }
+
     /// Prepara o quadro: dá o tamanho à planta, escolhe a vista inicial se o projeto é novo (a
     /// **planta** do nível, enquadrada), monta o `Quadro` e o converte. Sem GPU.
     pub fn preparar(
@@ -227,8 +499,15 @@ impl EstadoDaPlanta {
         } else {
             None
         };
+        let mudou_por_fora = self
+            .versao_do_ultimo
+            .is_some_and(|v| v != sessao.versao_do_projeto());
         let r = sessao.planta_com(|p, m| {
             p.definir_tamanho(f64::from(largura), f64::from(altura));
+            if mudou_por_fora {
+                // Desfazer pela barra ou pelo 3D: tira da seleção o que não existe mais.
+                p.sincronizar(m);
+            }
             let r = if inicial {
                 p.escolher_vista(m, OpcaoDeVista::Planta, movel)
                     .and_then(|()| match pedida {
@@ -255,11 +534,39 @@ impl EstadoDaPlanta {
         } else {
             self.aviso.clone()
         };
+        let planta = sessao.planta();
+        let so_leitura = sessao.somente_leitura();
         let rotulos = Rotulos {
-            opcao: OpcaoDeVista::de(&sessao.planta().que_mostrar()).indice() as i32,
+            opcao: OpcaoDeVista::de(&planta.que_mostrar()).indice() as i32,
             escala: rotulo_da_escala(quadro.visao.escala(), escala_da_tela),
             cursor: rotulo_do_cursor(quadro.cursor),
             aviso,
+            prompt: planta.prompt().to_owned(),
+            linhas: ultimas_linhas(planta, LINHAS_NA_TELA),
+            opcoes: planta
+                .opcoes_do_pedido()
+                .into_iter()
+                .map(|o| OpcaoDaTela {
+                    rotulo: o.rotulo.to_owned(),
+                    letra: o.atalho.to_string(),
+                })
+                .collect(),
+            comando: planta
+                .comando_ativo()
+                .map(|v| v.nome().to_owned())
+                .unwrap_or_default(),
+            modos: planta_botoes::estado_dos_modos(planta),
+            desenhados: planta_botoes::estado_dos_desenhados(planta, so_leitura),
+            extras: planta_botoes::estado_dos_extras(planta, so_leitura),
+            campos: if planta.tem_ponto_base() {
+                quadro.campos.iter().map(campo_da_tela).collect()
+            } else {
+                Vec::new()
+            },
+            cursor_px: quadro
+                .cursor
+                .map(|c| quadro.visao.para_tela(c))
+                .map(|(x, y)| (x.round() as i32, y.round() as i32)),
         };
         self.suja = false;
         self.tamanho = Some((largura, altura));
@@ -286,6 +593,42 @@ impl EstadoDaPlanta {
         let render = self.render.as_mut()?;
         let textura = render.desenhar(&p.cena, &p.janela, p.largura, p.altura);
         Some((textura, p.rotulos))
+    }
+}
+
+/// As últimas `n` linhas de mensagem, como a tela as recebe.
+pub fn ultimas_linhas(planta: &editor::planta::Planta, n: usize) -> Vec<LinhaDaTela> {
+    let todas = planta.linha_de_comando().linhas();
+    todas
+        .iter()
+        .skip(todas.len().saturating_sub(n))
+        .map(|l| LinhaDaTela {
+            tipo: match l.tipo {
+                TipoDeLinha::Eco => 0,
+                TipoDeLinha::Pedido => 1,
+                TipoDeLinha::Info => 2,
+                TipoDeLinha::Aviso => 3,
+                TipoDeLinha::Erro => 4,
+            },
+            texto: l.texto.clone(),
+        })
+        .collect()
+}
+
+/// Um campo da entrada dinâmica como a tela o mostra: o digitado (se há) ou o valor, com a unidade.
+fn campo_da_tela(c: &editor::planta::modos::CampoDinamico) -> CampoDaTela {
+    let valor = if !c.digitado.is_empty() {
+        c.digitado.clone()
+    } else if c.rotulo == "Ângulo" {
+        format!("{}°", formato::mm(c.valor))
+    } else {
+        format!("{} mm", formato::mm(c.valor))
+    };
+    CampoDaTela {
+        rotulo: c.rotulo.to_owned(),
+        valor,
+        ativo: c.ativo,
+        travado: c.travado,
     }
 }
 

@@ -10,6 +10,7 @@
 //! | [`visao`] | centro, zoom (unidades do desenho por pixel), ajustar à janela, zoom no cursor, deslocar, tela ↔ desenho com o eixo Y para cima |
 //! | [`vista`] | o seletor: desenho livre **ou** vista gerada (planta, elevação, corte, detalhe), com cache |
 //! | [`desenho2d`] | do [`Quadro`] às primitivas do renderizador 2D do `vista3d` (cores no papel, espessura em pixels, camadas estáticas por geração e dinâmicas por quadro) |
+//! | [`seletor`] | as opções do seletor de vista (desenho livre, planta, elevações, corte, detalhe) e os valores padrão de cada uma |
 //! | [`quadro`] | o que se desenha, por valor: as primitivas do `cad2d::exibicao` e as camadas de retorno visual |
 //! | [`verbos`] | a tabela de apelidos (AutoCAD, português, inglês) e a análise da linha digitada |
 //! | [`linha`] | a linha de comando como dados: mensagens, histórico, números, opções |
@@ -48,6 +49,7 @@ pub mod maquina;
 pub mod modos;
 pub mod mundo;
 pub mod quadro;
+pub mod seletor;
 pub mod verbos;
 pub mod visao;
 pub mod vista;
@@ -68,6 +70,7 @@ pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
 pub use mundo::{Executado, Mundo, executar_lote};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
+pub use seletor::OpcaoDeVista;
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
 pub use visao::{PontoDaTela, Visao};
 pub use vista::{Cardinal, QueMostrar, olhar_da_elevacao};

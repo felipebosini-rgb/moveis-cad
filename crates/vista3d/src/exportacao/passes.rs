@@ -18,6 +18,8 @@
 //! | `-contornos.png` | cinza 8 bits | 255 onde o objeto ou o material muda para um vizinho; 0 no resto |
 //! | `-medidas.json` | JSON | câmera, objetos, grupos e medidas (ver [`super::medidas`]) |
 
+use modelo::{Id, Movel};
+
 use crate::cena::{CenaVista, ObjetoVista, PapelIa, ReferenciaObjeto, TipoIa};
 
 /// Valor do `-profundidade.png` onde não há geometria.
@@ -134,15 +136,39 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
     }
 }
 
-/// O rótulo do grupo de um objeto: o do papel, ou (sem papel) o nome do próprio objeto para uma
-/// decoração e `Móvel` para uma chapa solta.
-pub fn grupo_do_objeto(objeto: &ObjetoVista) -> String {
-    match &objeto.papel {
-        Some(PapelIa { grupo, .. }) => grupo.clone(),
-        None => match objeto.referencia {
-            ReferenciaObjeto::Chapa { .. } => "Móvel".to_string(),
-            ReferenciaObjeto::Decoracao { .. } => objeto.nome.clone(),
-        },
+/// A **chave** do grupo de um objeto: o que decide quais objetos formam um grupo. Nunca é o nome
+/// de exibição: dois objetos de mesmo nome (duas cadeiras, uma decoração com o nome de um móvel)
+/// só caem no mesmo grupo se a cena disser isso de forma explícita ([`PapelIa::grupo`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ChaveDoGrupo {
+    /// O rótulo do papel ([`PapelIa::grupo`]): quem define o papel responde por ele ser único por
+    /// entidade (o `CenaVista::montar` dá um rótulo próprio a cada móvel e a cada decoração).
+    /// Objetos com o mesmo rótulo explícito formam um grupo (por exemplo, as peças de uma geladeira).
+    Rotulo(String),
+    /// Chapa sem papel: um grupo por móvel.
+    Movel(Id<Movel>),
+    /// Decoração sem papel: um grupo por objeto.
+    Objeto(u32),
+}
+
+/// A chave do grupo de um objeto (ver [`ChaveDoGrupo`]).
+pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
+    match (&objeto.papel, &objeto.referencia) {
+        (Some(PapelIa { grupo, .. }), _) => ChaveDoGrupo::Rotulo(grupo.clone()),
+        (None, ReferenciaObjeto::Chapa { movel, .. }) => ChaveDoGrupo::Movel(*movel),
+        (None, ReferenciaObjeto::Decoracao { .. }) => ChaveDoGrupo::Objeto(objeto.id),
+    }
+}
+
+/// O texto base do rótulo de um grupo sem rótulo explícito: o nome do objeto (`Móvel` para uma
+/// chapa solta, `Objeto` para um nome vazio). Quem monta os rótulos acrescenta " (2)", " (3)"... aos
+/// repetidos.
+pub fn rotulo_base(objeto: &ObjetoVista) -> String {
+    let nome = objeto.nome.trim();
+    match (&objeto.referencia, nome.is_empty()) {
+        (ReferenciaObjeto::Chapa { .. }, _) => "Móvel".to_string(),
+        (_, true) => "Objeto".to_string(),
+        (_, false) => nome.to_string(),
     }
 }
 
@@ -432,8 +458,12 @@ mod testes {
         let d = objeto(2, decoracao_ref(), None);
         assert_eq!(tipo_do_objeto(&c), TipoIa::Chapa);
         assert_eq!(tipo_do_objeto(&d), TipoIa::Decoracao);
-        assert_eq!(grupo_do_objeto(&c), "Móvel");
-        assert_eq!(grupo_do_objeto(&d), "obj2");
+        assert_eq!(rotulo_base(&c), "Móvel");
+        assert_eq!(rotulo_base(&d), "obj2");
+        // A chave de um objeto sem papel é a do móvel (chapa) ou a do próprio objeto (decoração),
+        // nunca o nome.
+        assert!(matches!(chave_do_grupo(&c), ChaveDoGrupo::Movel(_)));
+        assert_eq!(chave_do_grupo(&d), ChaveDoGrupo::Objeto(2));
         assert_eq!(texto_do_tipo(TipoIa::Ambiente), "ambiente");
     }
 

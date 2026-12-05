@@ -701,18 +701,7 @@ impl CenaVista {
             );
             let rotulo = rotulos_dos_moveis
                 .entry(chapa.movel)
-                .or_insert_with(|| {
-                    let base = movel.nome.trim();
-                    let base = if base.is_empty() { "Móvel" } else { base };
-                    let mut r = base.to_string();
-                    let mut n = 1;
-                    while rotulos_usados.contains(&r) {
-                        n += 1;
-                        r = format!("{base} ({n})");
-                    }
-                    rotulos_usados.insert(r.clone());
-                    r
-                })
+                .or_insert_with(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados))
                 .clone();
             cena.definir_papel(
                 id_objeto,
@@ -777,14 +766,41 @@ impl CenaVista {
             if malha.triangulos.is_empty() {
                 continue;
             }
-            cena.adicionar(
+            let id_objeto = cena.adicionar(
                 ReferenciaObjeto::Decoracao { malha: id_malha },
                 objeto.nome.clone(),
                 malha,
             );
+            // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
+            // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel
+            // "Balcão"; duas cadeiras são dois grupos).
+            let rotulo = rotulo_unico(&objeto.nome, "Decoração", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Decoracao,
+                },
+            );
         }
         cena
     }
+}
+
+/// O rótulo de grupo de um móvel ou de uma decoração: o nome (ou `padrao` se vazio) e, se já está
+/// em `usados`, "Nome (2)", "Nome (3)"... O rótulo escolhido entra em `usados`: os de móveis e
+/// decorações vêm do mesmo conjunto, então nunca se repetem.
+fn rotulo_unico(nome: &str, padrao: &str, usados: &mut HashSet<String>) -> String {
+    let base = nome.trim();
+    let base = if base.is_empty() { padrao } else { base };
+    let mut r = base.to_string();
+    let mut n = 1;
+    while usados.contains(&r) {
+        n += 1;
+        r = format!("{base} ({n})");
+    }
+    usados.insert(r.clone());
+    r
 }
 
 /// Fotos do catálogo: os bytes (PNG ou JPEG) de cada recurso de textura.

@@ -16,13 +16,14 @@
 //!   dois pixels de borda). `parcialmente_fora_do_quadro` diz se o objeto passa da imagem ou do
 //!   plano próximo da câmera.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::Projecao;
 
 use super::json::Valor;
 use super::passes::{
-    ClasseIa, RegrasDeClasse, grupo_do_objeto, passo_dos_grupos, texto_do_tipo, tipo_do_objeto,
+    ChaveDoGrupo, ClasseIa, RegrasDeClasse, chave_do_grupo, passo_dos_grupos, rotulo_base,
+    texto_do_tipo, tipo_do_objeto,
 };
 use crate::camera::CameraVista;
 use crate::cena::{CenaVista, MalhaMundo};
@@ -36,7 +37,13 @@ pub const VERSAO_DO_FORMATO: u32 = 1;
 pub struct GrupoDaCena {
     /// A partir de 1 (0 é o vazio).
     pub indice: u32,
+    /// O rótulo de exibição, **único na cena**. Nunca serve de chave: quem agrupa é
+    /// [`ChaveDoGrupo`].
     pub nome: String,
+    /// O rótulo veio de um [`PapelIa`](crate::cena::PapelIa) (só então vale
+    /// `CenaVista::dimensoes_dos_grupos`); um grupo implícito (decoração ou chapa sem papel) usa a
+    /// caixa do mundo.
+    pub com_papel: bool,
 }
 
 /// O que [`gerar_medidas`] devolve.
@@ -52,35 +59,83 @@ pub struct Medidas {
     pub passo_dos_grupos: u32,
 }
 
-/// Os grupos da cena e o índice de cada objeto. Os grupos de `ordem` vêm primeiro, nessa ordem
-/// (os que a cena não tem são ignorados); os demais, na ordem em que aparecem na cena.
+/// Os grupos da cena e o índice de cada objeto. Os grupos de `ordem` (por rótulo) vêm primeiro, nessa
+/// ordem (os que a cena não tem são ignorados); os demais, na ordem em que aparecem na cena.
+///
+/// Quem decide o grupo é a [`ChaveDoGrupo`], **nunca o nome**: duas decorações "Cadeira" são dois
+/// grupos ("Cadeira" e "Cadeira (2)") e uma decoração chamada como um móvel não entra no grupo
+/// dele (ganha "Nome (2)"). Os rótulos explícitos dos papéis têm preferência sobre os implícitos.
 pub fn agrupar(cena: &CenaVista, ordem: &[String]) -> (Vec<GrupoDaCena>, Vec<u32>) {
-    let mut nomes: Vec<String> = Vec::new();
-    let por_objeto: Vec<String> = cena.objetos.iter().map(grupo_do_objeto).collect();
-    for nome in ordem {
-        if por_objeto.contains(nome) && !nomes.contains(nome) {
-            nomes.push(nome.clone());
-        }
-    }
-    for nome in &por_objeto {
-        if !nomes.contains(nome) {
-            nomes.push(nome.clone());
-        }
-    }
-    let grupos: Vec<GrupoDaCena> = nomes
+    // Chaves distintas, na ordem em que aparecem, e a chave de cada objeto.
+    let mut chaves: Vec<(ChaveDoGrupo, usize)> = Vec::new(); // (chave, primeiro objeto)
+    let mut posicao: HashMap<ChaveDoGrupo, usize> = HashMap::new();
+    let por_objeto: Vec<usize> = cena
+        .objetos
         .iter()
         .enumerate()
-        .map(|(i, n)| GrupoDaCena {
-            indice: i as u32 + 1,
-            nome: n.clone(),
+        .map(|(i, o)| {
+            *posicao.entry(chave_do_grupo(o)).or_insert_with_key(|k| {
+                chaves.push((k.clone(), i));
+                chaves.len() - 1
+            })
+        })
+        .collect();
+    // Rótulos: os explícitos como estão; os implícitos recebem " (n)" se o rótulo já existe.
+    let mut usados: HashSet<String> = chaves
+        .iter()
+        .filter_map(|(k, _)| match k {
+            ChaveDoGrupo::Rotulo(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let rotulos: Vec<(String, bool)> = chaves
+        .iter()
+        .map(|(k, primeiro)| match k {
+            ChaveDoGrupo::Rotulo(r) => (r.clone(), true),
+            _ => {
+                let base = rotulo_base(&cena.objetos[*primeiro]);
+                let mut r = base.clone();
+                let mut n = 1;
+                while usados.contains(&r) {
+                    n += 1;
+                    r = format!("{base} ({n})");
+                }
+                usados.insert(r.clone());
+                (r, false)
+            }
+        })
+        .collect();
+    // Ordem final das chaves: a pedida, depois as outras na ordem da cena.
+    let mut ordenadas: Vec<usize> = Vec::new();
+    for nome in ordem {
+        if let Some(i) = rotulos.iter().position(|(r, _)| r == nome)
+            && !ordenadas.contains(&i)
+        {
+            ordenadas.push(i);
+        }
+    }
+    for i in 0..chaves.len() {
+        if !ordenadas.contains(&i) {
+            ordenadas.push(i);
+        }
+    }
+    let mut indice_da_chave = vec![0u32; chaves.len()];
+    let grupos: Vec<GrupoDaCena> = ordenadas
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            indice_da_chave[i] = n as u32 + 1;
+            GrupoDaCena {
+                indice: n as u32 + 1,
+                nome: rotulos[i].0.clone(),
+                com_papel: rotulos[i].1,
+            }
         })
         .collect();
     let mut grupo_do_id = vec![0u32; cena.objetos.len() + 1];
-    for (o, nome) in cena.objetos.iter().zip(&por_objeto) {
-        if let Some(g) = grupos.iter().find(|g| &g.nome == nome)
-            && let Some(v) = grupo_do_id.get_mut(o.id as usize)
-        {
-            *v = g.indice;
+    for (o, &k) in cena.objetos.iter().zip(&por_objeto) {
+        if let Some(v) = grupo_do_id.get_mut(o.id as usize) {
+            *v = indice_da_chave[k];
         }
     }
     (grupos, grupo_do_id)
@@ -304,8 +359,11 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         let (sem_oclusao, fora) = rasterizador.cobertura(&o.malha, &vp);
         let sem_oclusao = sem_oclusao.max(p.pixels);
         let classe = e.regras.classificar(o);
-        let nome_grupo = grupo_do_objeto(o);
         let indice = grupo_do_id.get(o.id as usize).copied().unwrap_or(0);
+        let nome_grupo = indice
+            .checked_sub(1)
+            .and_then(|i| grupos.get(i as usize))
+            .map_or_else(String::new, |g| g.nome.clone());
         let mut campos = vec![
             ("id".to_string(), Valor::inteiro(o.id)),
             ("nome".to_string(), Valor::texto(o.nome.clone())),
@@ -376,7 +434,11 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         let primeiro = membros[0];
         let tipo = tipo_do_objeto(primeiro);
         let classe: ClasseIa = e.regras.classificar(primeiro);
-        let dimensoes = match e.cena.dimensoes_dos_grupos.get(&g.nome) {
+        let do_movel = g
+            .com_papel
+            .then(|| e.cena.dimensoes_dos_grupos.get(&g.nome))
+            .flatten();
+        let dimensoes = match do_movel {
             Some([l, p, a]) => Valor::objeto([
                 ("largura", Valor::Numero(*l)),
                 ("profundidade", Valor::Numero(*p)),
@@ -871,6 +933,155 @@ mod testes {
         assert_eq!(grupos[0].indice, 1);
         assert_eq!(grupos[1].nome, "Móvel X");
         assert_eq!(grupo_do_id, [0, 2, 1]);
+    }
+
+    fn caixa_em(x: f64, l: f64, p: f64, a: f64) -> MalhaMundo {
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(x, 0.0, 0.0),
+            l,
+            p,
+            a,
+            [90, 90, 200, 255],
+        )
+    }
+
+    fn decoracao(c: &mut CenaVista, nome: &str, malha: MalhaMundo) -> u32 {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            malha,
+        )
+    }
+
+    /// Duas decorações com o mesmo nome (duas cadeiras) são dois grupos, cada um com a medida da
+    /// sua caixa, e não um grupo de largura 4050.
+    #[test]
+    fn duas_decoracoes_homonimas_sao_dois_grupos_com_a_medida_de_cada_uma() {
+        let mut c = CenaVista::vazia();
+        let a = decoracao(&mut c, "Cadeira", caixa_em(-700.0, 450.0, 450.0, 900.0));
+        let b = decoracao(&mut c, "Cadeira", caixa_em(2900.0, 450.0, 450.0, 900.0));
+        let (grupos, grupo_do_id) = agrupar(&c, &[]);
+        let nomes: Vec<_> = grupos.iter().map(|g| g.nome.as_str()).collect();
+        assert_eq!(nomes, ["Cadeira", "Cadeira (2)"]);
+        assert_eq!(grupo_do_id, [0, 1, 2]);
+        assert_ne!(grupo_do_id[a as usize], grupo_do_id[b as usize]);
+
+        let cam = CameraVista {
+            olho: [1100.0, -6000.0, 800.0],
+            alvo: [1100.0, 0.0, 450.0],
+            ..camera()
+        };
+        let ids = ids_de_teste(&c, &cam, 160, 90);
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &c,
+            camera: &cam,
+            largura: 160,
+            altura: 90,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let gs = j.chave("grupos").unwrap().como_lista().unwrap();
+        assert_eq!(gs.len(), 2);
+        for g in gs {
+            let d = g.chave("dimensoes_mm").unwrap();
+            let n = |k| d.chave(k).unwrap().como_numero().unwrap();
+            assert_eq!(
+                (n("largura"), n("profundidade"), n("altura")),
+                (450.0, 450.0, 900.0)
+            );
+            assert_eq!(g.chave("objetos").unwrap().como_lista().unwrap().len(), 1);
+        }
+    }
+
+    /// Uma decoração com o nome de um móvel não entra no grupo do móvel: não herda o tipo, a
+    /// classe nem as medidas dele, e fica de fora do retângulo dele.
+    #[test]
+    fn decoracao_com_nome_de_movel_nao_entra_no_grupo_dele() {
+        let mut c = CenaVista::vazia();
+        let peca = decoracao(&mut c, "Lateral", caixa_em(0.0, 600.0, 500.0, 800.0));
+        c.definir_papel(
+            peca,
+            PapelIa {
+                grupo: "Balcão".into(),
+                tipo: TipoIa::Chapa,
+            },
+        );
+        c.definir_dimensoes(peca, [800.0, 500.0, 600.0]);
+        c.dimensoes_dos_grupos
+            .insert("Balcão".into(), [600.0, 500.0, 800.0]);
+        // A decoração (sem papel) chamada "Balcão", e uma com papel de decoração de mesmo rótulo
+        // que o móvel.
+        let sem_papel = decoracao(&mut c, "Balcão", caixa_em(1500.0, 300.0, 300.0, 300.0));
+        let (grupos, grupo_do_id) = agrupar(&c, &[]);
+        let nomes: Vec<_> = grupos.iter().map(|g| g.nome.as_str()).collect();
+        assert_eq!(nomes, ["Balcão", "Balcão (2)"]);
+        assert!(grupos[0].com_papel && !grupos[1].com_papel);
+        assert_ne!(grupo_do_id[peca as usize], grupo_do_id[sem_papel as usize]);
+
+        let cam = CameraVista {
+            olho: [800.0, -5000.0, 600.0],
+            alvo: [800.0, 0.0, 300.0],
+            ..camera()
+        };
+        let ids = ids_de_teste(&c, &cam, 160, 90);
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &c,
+            camera: &cam,
+            largura: 160,
+            altura: 90,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let gs = j.chave("grupos").unwrap().como_lista().unwrap();
+        let (movel, deco) = (&gs[0], &gs[1]);
+        assert_eq!(movel.chave("tipo").unwrap().como_texto(), Some("movel"));
+        assert_eq!(movel.chave("classe").unwrap().como_texto(), Some("travado"));
+        assert_eq!(
+            movel.chave("objetos").unwrap().como_lista().unwrap().len(),
+            1
+        );
+        let d = movel.chave("dimensoes_mm").unwrap();
+        assert_eq!(d.chave("origem").unwrap().como_texto(), Some("movel"));
+        assert_eq!(d.chave("largura").unwrap().como_numero(), Some(600.0));
+        assert_eq!(deco.chave("nome").unwrap().como_texto(), Some("Balcão (2)"));
+        assert_eq!(deco.chave("tipo").unwrap().como_texto(), Some("decoracao"));
+        assert_eq!(deco.chave("classe").unwrap().como_texto(), Some("livre"));
+        let d = deco.chave("dimensoes_mm").unwrap();
+        assert_eq!(
+            d.chave("origem").unwrap().como_texto(),
+            Some("caixa_do_mundo")
+        );
+        assert_eq!(d.chave("largura").unwrap().como_numero(), Some(300.0));
+        // O retângulo do móvel não inclui o da decoração.
+        let rm = movel.chave("retangulo").unwrap();
+        let rd = deco.chave("retangulo").unwrap();
+        let x = |r: &Valor, k| r.chave(k).unwrap().como_numero().unwrap();
+        assert!(x(rm, "x") + x(rm, "largura") <= x(rd, "x"));
+    }
+
+    /// Chapas sem papel: um grupo por móvel (nunca um grupo "Móvel" único para móveis diferentes).
+    #[test]
+    fn chapas_sem_papel_agrupam_por_movel() {
+        let mut c = CenaVista::vazia();
+        let (m1, m2) = (Id::novo(), Id::novo());
+        for (i, movel) in [m1, m1, m2].into_iter().enumerate() {
+            c.adicionar(
+                ReferenciaObjeto::Chapa {
+                    chapa: Id::novo(),
+                    movel,
+                },
+                format!("Peça {i}"),
+                caixa_em(i as f64 * 700.0, 600.0, 500.0, 800.0),
+            );
+        }
+        let (grupos, grupo_do_id) = agrupar(&c, &[]);
+        let nomes: Vec<_> = grupos.iter().map(|g| g.nome.as_str()).collect();
+        assert_eq!(nomes, ["Móvel", "Móvel (2)"]);
+        assert_eq!(grupo_do_id, [0, 1, 1, 2]);
     }
 
     #[test]

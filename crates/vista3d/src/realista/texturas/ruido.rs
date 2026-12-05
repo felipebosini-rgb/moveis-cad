@@ -69,7 +69,7 @@ pub fn fbm_periodico(
                 v * cy as f32,
                 cx,
                 cy,
-                semente.wrapping_add(o.wrapping_mul(0x1000_193)),
+                semente.wrapping_add(o.wrapping_mul(0x0100_0193)),
             );
         total += peso;
         peso *= 0.5;

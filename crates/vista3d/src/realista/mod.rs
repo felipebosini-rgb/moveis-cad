@@ -21,6 +21,7 @@ pub mod ceu;
 pub mod hdr;
 pub mod ibl;
 pub mod luzes;
+pub mod luzes_gpu;
 pub mod materiais;
 pub mod memoria;
 pub mod opcoes;

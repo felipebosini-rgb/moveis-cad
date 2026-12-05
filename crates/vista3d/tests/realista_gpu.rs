@@ -431,7 +431,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             .map(|a| a.size)
             .sum()
     };
-    let grupos: [&[&str]; 8] = [
+    let grupos: [&[&str]; 9] = [
         &[
             "realista hdr",
             "realista profundidade",
@@ -450,6 +450,16 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             "realista texturas normal",
             "realista textura cor vazia",
             "realista textura normal vazia",
+        ],
+        &[
+            "realista luzes tabela",
+            "realista luzes grade",
+            "realista luzes lista",
+            "realista sombras spot",
+            "realista luzes vazia tabela",
+            "realista luzes vazia grade",
+            "realista luzes vazia lista",
+            "realista luzes vazia sombra",
         ],
     ];
     for a in &relatorio.allocations {
@@ -470,6 +480,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         geometria: soma(grupos[5]),
         uniformes: soma(grupos[6]),
         texturas: soma(grupos[7]),
+        luzes: soma(grupos[8]),
     })
 }
 
@@ -502,6 +513,27 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
         r.definir_cena(cena.clone(), camera.alvo);
         let mut opcoes = opcoes_da_cozinha(15.0, qualidade);
         opcoes.ceu = ceu;
+        // Com luzes (uma pontual e dois spots com sombra): a tabela, a grade, a lista e os mapas
+        // de sombra dos spots entram na conta.
+        opcoes.luzes = vec![
+            Luz::pontual([1000.0, 1000.0, 2000.0], 800.0, 3000.0),
+            Luz::spot(
+                [500.0, 500.0, 2300.0],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.3,
+                800.0,
+                3000.0,
+            ),
+            Luz::spot(
+                [900.0, 500.0, 2300.0],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.3,
+                800.0,
+                3000.0,
+            ),
+        ];
         desenhar_realista(&mut r, &camera, &opcoes, 400, 225);
         let _ = device.poll(wgpu_::PollType::wait_indefinitely());
         let rastreada = r.memoria_realista().expect("o Realista foi usado");
@@ -530,6 +562,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
                 confere_grupo("geometria", estimada.geometria, d.geometria);
                 confere_grupo("texturas", estimada.texturas, d.texturas);
                 confere_grupo("uniformes", estimada.uniformes, d.uniformes);
+                confere_grupo("luzes", estimada.luzes, d.luzes);
             }
             None => eprintln!(
                 "AVISO: o backend não informa as alocações; só a soma interna foi conferida"
@@ -1262,4 +1295,219 @@ fn a_foto_do_catalogo_cobre_o_tamanho_pedido_e_a_ruim_cai_na_cor_e_avisa() {
     );
     let avisos = r.avisos_realista();
     assert!(avisos.iter().any(|a| a.contains("placa")), "{avisos:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Luzes artificiais (pontual, spot, fita de LED)
+// ---------------------------------------------------------------------------------------------
+
+use vista3d::realista::Luz;
+
+/// Só as luzes: sem sol, sem céu, sem oclusão de ambiente.
+fn opcoes_so_luzes(luzes: Vec<Luz>) -> OpcoesRealista {
+    let mut o = opcoes_manual(0.0, 90.0);
+    o.sol.intensidade = 0.0;
+    o.intensidade_ceu = 0.0;
+    o.oclusao_ambiente = false;
+    o.exposicao_ev = 6.0;
+    o.luzes = luzes;
+    o
+}
+
+fn cor_em(img: &ImagemCor, x: u32, y: u32) -> [f32; 3] {
+    let i = ((y * img.largura + x) * 4) as usize;
+    [
+        f32::from(img.dados[i]) / 255.0,
+        f32::from(img.dados[i + 1]) / 255.0,
+        f32::from(img.dados[i + 2]) / 255.0,
+    ]
+}
+
+/// Desenha a placa (lisa) vista de cima com as opções dadas, em `256 x 256`.
+fn placa_com(
+    device: &wgpu_::Device,
+    queue: &wgpu_::Queue,
+    opcoes: &OpcoesRealista,
+) -> (ImagemCor, CameraVista) {
+    let camera = camera_de_cima();
+    let mut r = Renderizador::novo(device, queue);
+    r.definir_cena(cena_da_placa(None, vista3d::EixoLocal::X), camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, opcoes, 256, 256);
+    (img, camera)
+}
+
+/// Luminância da placa a `(x, y)` mm do centro (a placa tem a face de cima em z = 18).
+fn lum_da_placa(img: &ImagemCor, camera: &CameraVista, x: f64, y: f64) -> f32 {
+    let (px, py) = pixel_de(camera, [x, y, 18.0], img.largura, img.altura);
+    media(img, px, py, 2)
+}
+
+#[test]
+fn sem_luzes_e_sem_sol_a_placa_e_preta_e_uma_luz_pontual_a_acende_e_cai_com_a_distancia() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let (escuro, camera) = placa_com(&device, &queue, &opcoes_so_luzes(Vec::new()));
+    assert!(lum_da_placa(&escuro, &camera, 0.0, 0.0) < 0.02);
+
+    let luz = Luz::pontual([0.0, 0.0, 700.0], 800.0, 4000.0);
+    let (img, camera) = placa_com(&device, &queue, &opcoes_so_luzes(vec![luz.clone()]));
+    let (centro, meio, borda) = (
+        lum_da_placa(&img, &camera, 0.0, 0.0),
+        lum_da_placa(&img, &camera, 300.0, 0.0),
+        lum_da_placa(&img, &camera, 480.0, 480.0),
+    );
+    assert!(centro > 0.1, "o centro devia acender: {centro}");
+    assert!(
+        centro > 1.06 * meio && meio > 1.15 * borda,
+        "devia cair com a distância: {centro} > {meio} > {borda}"
+    );
+    // Simétrica em torno da luz.
+    let oposto = lum_da_placa(&img, &camera, -300.0, 0.0);
+    assert!((meio - oposto).abs() < 0.03, "{meio} contra {oposto}");
+
+    // Mais lúmens, mais luz.
+    let mais = Luz::pontual([0.0, 0.0, 700.0], 1600.0, 4000.0);
+    let (img2, _) = placa_com(&device, &queue, &opcoes_so_luzes(vec![mais]));
+    assert!(lum_da_placa(&img2, &camera, 0.0, 0.0) > 1.15 * centro);
+
+    // Uma luz fora do alcance (60 m ao lado) não acende nada.
+    let longe = Luz::pontual([60_000.0, 0.0, 700.0], 800.0, 4000.0);
+    let (img3, _) = placa_com(&device, &queue, &opcoes_so_luzes(vec![longe]));
+    assert!(lum_da_placa(&img3, &camera, 0.0, 0.0) < 0.02);
+}
+
+#[test]
+fn o_spot_faz_um_cone_e_a_direcao_importa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Spot a 800 mm de altura, 40 graus de abertura: o disco no chão tem uns 290 mm de raio.
+    let apontado = |direcao: [f64; 3]| {
+        let mut l = Luz::spot([0.0, 0.0, 818.0], direcao, 40.0, 0.2, 800.0, 3000.0);
+        l.sombra = false;
+        l
+    };
+    let (img, camera) = placa_com(
+        &device,
+        &queue,
+        &opcoes_so_luzes(vec![apontado([0.0, 0.0, -1.0])]),
+    );
+    let dentro = lum_da_placa(&img, &camera, 100.0, 0.0);
+    let fora = lum_da_placa(&img, &camera, 450.0, 0.0);
+    assert!(dentro > 0.1, "dentro do cone: {dentro}");
+    assert!(fora < 0.04, "fora do cone: {fora}");
+    assert!(dentro > 6.0 * fora);
+    // Apontado para cima não acende a placa.
+    let (cima, _) = placa_com(
+        &device,
+        &queue,
+        &opcoes_so_luzes(vec![apontado([0.0, 0.0, 1.0])]),
+    );
+    assert!(lum_da_placa(&cima, &camera, 100.0, 0.0) < 0.02);
+}
+
+#[test]
+fn a_fita_de_led_ilumina_uma_faixa_ao_longo_do_segmento() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Fita de 600 mm ao longo de X, y = 0, a 250 mm da placa, emitindo para baixo.
+    let fita = Luz::fita(
+        [-300.0, 0.0, 268.0],
+        [300.0, 0.0, 268.0],
+        [0.0, 0.0, -1.0],
+        900.0,
+        3000.0,
+    );
+    let (img, camera) = placa_com(&device, &queue, &opcoes_so_luzes(vec![fita]));
+    let (na_faixa, ao_lado, alem) = (
+        lum_da_placa(&img, &camera, 0.0, 0.0),
+        lum_da_placa(&img, &camera, 0.0, 400.0),
+        lum_da_placa(&img, &camera, 480.0, 0.0),
+    );
+    assert!(na_faixa > 0.1, "sob a fita: {na_faixa}");
+    assert!(
+        na_faixa > 1.6 * ao_lado,
+        "{na_faixa} contra o lado {ao_lado}"
+    );
+    assert!(na_faixa > 1.3 * alem, "{na_faixa} contra o além {alem}");
+    // Quase uniforme ao longo do segmento (longe das pontas).
+    let (a, b) = (
+        lum_da_placa(&img, &camera, -120.0, 0.0),
+        lum_da_placa(&img, &camera, 120.0, 0.0),
+    );
+    assert!(
+        (a - b).abs() < 0.04 && (a - na_faixa).abs() < 0.08,
+        "{a} {b} {na_faixa}"
+    );
+}
+
+#[test]
+fn a_temperatura_de_cor_tinge_a_luz() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let cor_com = |k: f64| {
+        let (img, camera) = placa_com(
+            &device,
+            &queue,
+            &opcoes_so_luzes(vec![Luz::pontual([0.0, 0.0, 700.0], 800.0, k)]),
+        );
+        let (px, py) = pixel_de(&camera, [0.0, 0.0, 18.0], 256, 256);
+        cor_em(&img, px, py)
+    };
+    let (quente, neutra, fria) = (cor_com(2700.0), cor_com(6500.0), cor_com(10000.0));
+    assert!(quente[0] > 1.2 * quente[2], "quente: {quente:?}");
+    assert!(fria[2] > 1.05 * fria[0], "fria: {fria:?}");
+    let razao = neutra[0] / neutra[2].max(1e-3);
+    assert!(
+        razao > 0.8 && razao < 1.25,
+        "6500 K quase neutra: {neutra:?}"
+    );
+}
+
+#[test]
+fn a_sombra_do_spot_cai_atras_da_chapa_e_desligada_some() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_da_chapa();
+    let (l, a) = (640, 360);
+    let spot = |sombra: bool| {
+        // Em +X, a 1 m de altura, apontado para o chão atrás da chapa (em −X): a sombra da chapa
+        // (500 mm de altura) vai de x = −600 a x = 0.
+        let mut s = Luz::spot(
+            [600.0, 0.0, 1000.0],
+            [-900.0, 0.0, -1000.0],
+            100.0,
+            0.1,
+            3000.0,
+            4000.0,
+        );
+        s.sombra = sombra;
+        s
+    };
+    let razao = |sombra: bool| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena_da_chapa(), camera.alvo);
+        let img = desenhar_realista(&mut r, &camera, &opcoes_so_luzes(vec![spot(sombra)]), l, a);
+        let (xs, ys) = pixel_de(&camera, [-300.0, 0.0, 0.0], l, a);
+        let (xl, yl) = pixel_de(&camera, [300.0, 0.0, 0.0], l, a);
+        let (na_sombra, na_luz) = (media(&img, xs, ys, 3), media(&img, xl, yl, 3));
+        assert!(na_luz > 0.1, "o chão iluminado ficou escuro: {na_luz}");
+        na_luz / na_sombra.max(1e-3)
+    };
+    let com = razao(true);
+    let sem = razao(false);
+    assert!(com > 4.0, "com sombra: {com}");
+    assert!(sem < 2.5, "sem sombra o lado de lá é só mais fraco: {sem}");
+}
+
+#[test]
+fn as_luzes_sao_deterministicas_e_mil_luzes_nao_quebram() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut luzes = Vec::new();
+    for i in 0..1100 {
+        let (x, y) = (
+            f64::from(i % 33) * 40.0 - 640.0,
+            f64::from(i / 33) * 40.0 - 640.0,
+        );
+        luzes.push(Luz::pontual([x, y, 300.0], 40.0, 3000.0 + f64::from(i)));
+    }
+    let o = opcoes_so_luzes(luzes);
+    let (a, camera) = placa_com(&device, &queue, &o);
+    let (b, _) = placa_com(&device, &queue, &o);
+    assert!(a.dados == b.dados, "mesmas luzes, mesmos bytes");
+    assert!(lum_da_placa(&a, &camera, 0.0, 0.0) > 0.05);
 }

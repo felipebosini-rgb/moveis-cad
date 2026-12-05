@@ -370,12 +370,12 @@ mod testes {
         let mut esperado = [0.0f32; 3];
         for (dx, dy) in [(0usize, 0usize), (1, 0), (0, 1), (1, 1)] {
             let i = (dy * 64 + dx) * 4;
-            for k in 0..3 {
-                esperado[k] += mips::srgb8_para_linear(t.cor[i + k]) / 4.0;
+            for (k, e) in esperado.iter_mut().enumerate() {
+                *e += mips::srgb8_para_linear(t.cor[i + k]) / 4.0;
             }
         }
-        for k in 0..3 {
-            assert_eq!(n1[k], mips::linear_para_srgb8(esperado[k]));
+        for (k, e) in esperado.iter().enumerate() {
+            assert_eq!(n1[k], mips::linear_para_srgb8(*e));
         }
     }
 

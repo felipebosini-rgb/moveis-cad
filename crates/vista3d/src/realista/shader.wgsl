@@ -44,6 +44,10 @@ struct GR {
     p4: vec4<f32>,
     // x: cosseno do raio do disco do sol; y: 1 = desenha o disco (céu procedural).
     p5: vec4<f32>,
+    // Matriz (mundo relativo -> recorte) de cada spot com sombra.
+    luz_sombra: array<mat4x4<f32>, 4>,
+    // x: regioes na horizontal; y: quantidade de luzes; z: lado da regiao (px); w: lado do mapa de sombra dos spots.
+    p6: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GR;
@@ -67,6 +71,12 @@ struct GR {
 @group(1) @binding(12) var tex_cor: texture_2d_array<f32>;
 @group(1) @binding(13) var tex_normal: texture_2d_array<f32>;
 @group(1) @binding(14) var amostrador_tex: sampler;
+// Luzes: tabela (4 texels por luz), grade de regioes (deslocamento << 8 | quantidade), lista de
+// indices e mapas de sombra dos spots.
+@group(1) @binding(15) var luz_tabela: texture_2d<f32>;
+@group(1) @binding(16) var luz_grade: texture_2d<u32>;
+@group(1) @binding(17) var luz_lista: texture_2d<u32>;
+@group(1) @binding(18) var luz_sombras: texture_depth_2d_array;
 
 // ---- Vértices da malha ----
 
@@ -320,6 +330,128 @@ fn oclusao_especular(n_v: f32, ao: f32, rugosidade: f32) -> f32 {
     return clamp(pow(n_v + ao, exp2(-16.0 * rugosidade - 1.0)) - 1.0 + ao, 0.0, 1.0);
 }
 
+// ---- Luzes artificiais (pontual, spot e fita de LED) ----
+
+const LARGURA_LISTA: u32 = 2048u;
+const LUZES_POR_LINHA: u32 = 256u;
+const AMOSTRAS_FITA: i32 = 12;
+
+// Sombra de um spot: PCF 3x3 no mapa da camada `camada`. `l` aponta do ponto para a luz.
+fn sombra_spot(camada: i32, pos: vec3<f32>, ng: vec3<f32>, l: vec3<f32>, n_l: f32, texel_mm: f32) -> f32 {
+    let desloca = desloca_receptor(texel_mm, ng, l, n_l);
+    let c = g.luz_sombra[camada] * vec4<f32>(pos + desloca, 1.0);
+    if (c.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = c.xyz / c.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    let passo = 1.0 / g.p6.w;
+    var soma = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let o = vec2<f32>(f32(dx), f32(dy)) * passo;
+            soma = soma + textureSampleCompareLevel(luz_sombras, cmp, uv + o, camada, ndc.z);
+        }
+    }
+    return soma / 9.0;
+}
+
+// Contribuicao de uma direcao de luz: BRDF (difusa + GGX) * iluminancia (lux) * cos.
+fn brdf_direta(l: vec3<f32>, v: vec3<f32>, n: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>, lux: vec3<f32>) -> vec3<f32> {
+    let n_l = dot(n, l);
+    if (n_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(l + v);
+    let n_h = clamp(dot(n, h), 0.0, 1.0);
+    let v_h = clamp(dot(v, h), 0.0, 1.0);
+    let especular = d_ggx(n_h, alfa) * v_smith_correlacionada(n_v, n_l, alfa) * f_schlick(f0, v_h);
+    return (difusa / PI + especular) * lux * n_l;
+}
+
+// Atenuacao suave nos ultimos 20% do alcance (o alcance e onde a luz cai a 0,5 lux).
+fn janela_de_alcance(d: f32, alcance: f32) -> f32 {
+    return smoothstep(0.0, 1.0, clamp((1.0 - d / max(alcance, 1.0)) / 0.2, 0.0, 1.0));
+}
+
+fn luz_da_tabela(k: u32, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    let x = i32((k % LUZES_POR_LINHA) * 4u);
+    let y = i32(k / LUZES_POR_LINHA);
+    let t0 = textureLoad(luz_tabela, vec2<i32>(x, y), 0);
+    let t1 = textureLoad(luz_tabela, vec2<i32>(x + 1, y), 0);
+    let t2 = textureLoad(luz_tabela, vec2<i32>(x + 2, y), 0);
+    let t3 = textureLoad(luz_tabela, vec2<i32>(x + 3, y), 0);
+    let alcance = t1.w;
+    let tipo = i32(t0.w + 0.5);
+    if (tipo == 2) {
+        // Fita de LED: integral sobre o segmento, `t1.rgb` e a intensidade por metro de fita
+        // (J0 = fluxo por metro / pi); cada trecho emite com cos em torno do eixo de emissao.
+        let comprimento = t2.w;
+        let passo = comprimento / f32(AMOSTRAS_FITA);
+        var total = vec3<f32>(0.0);
+        for (var i = 0; i < AMOSTRAS_FITA; i = i + 1) {
+            let ponto = t0.xyz + t3.xyz * ((f32(i) + 0.5) * passo);
+            let para_luz = ponto - pos;
+            let d = max(length(para_luz), 8.0);
+            let l = para_luz / d;
+            let emite = max(dot(t2.xyz, -l), 0.0);
+            if (emite <= 0.0) {
+                continue;
+            }
+            // mm -> m: o trecho tem `passo / 1000` m e a distancia ao quadrado vai a m2.
+            let lux = t1.rgb * (passo * 0.001) * emite / (d * d * 1.0e-6) * janela_de_alcance(d, alcance + 0.5 * comprimento);
+            total = total + brdf_direta(l, v, n, n_v, alfa, f0, difusa, lux);
+        }
+        // Sombra: a fita nao projeta; apenas ignora o que fica atras da superficie.
+        return total;
+    }
+    let para_luz = t0.xyz - pos;
+    let d = max(length(para_luz), 8.0);
+    let l = para_luz / d;
+    let n_l_geo = dot(ng, l);
+    if (n_l_geo <= 0.0 && dot(n, l) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    var cone = 1.0;
+    var sombra = 1.0;
+    if (tipo == 1) {
+        let c = dot(-l, t2.xyz);
+        let meio = t2.w;
+        if (c <= meio) {
+            return vec3<f32>(0.0);
+        }
+        let t = clamp((c - meio) / max(t3.x - meio, 1.0e-4), 0.0, 1.0);
+        cone = t * t * (3.0 - 2.0 * t);
+        let camada = i32(t3.y + 0.5);
+        if (t3.y > -0.5) {
+            sombra = sombra_spot(camada, pos, ng, l, max(n_l_geo, 0.0), t3.z * d);
+        }
+    }
+    let lux = t1.rgb * (cone * sombra * janela_de_alcance(d, alcance) / (d * d * 1.0e-6));
+    return brdf_direta(l, v, n, n_v, alfa, f0, difusa, lux);
+}
+
+// Soma das luzes artificiais que a regiao da tela do pixel enxerga.
+fn luzes_diretas(px: vec2<f32>, pos: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, n_v: f32, alfa: f32, f0: vec3<f32>, difusa: vec3<f32>) -> vec3<f32> {
+    if (g.p6.y < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let regiao = vec2<i32>(px / g.p6.z);
+    let celula = textureLoad(luz_grade, regiao, 0).r;
+    let quantidade = celula & 255u;
+    let inicio = celula >> 8u;
+    var total = vec3<f32>(0.0);
+    for (var j = 0u; j < quantidade; j = j + 1u) {
+        let i = inicio + j;
+        let k = textureLoad(luz_lista, vec2<i32>(i32(i % LARGURA_LISTA), i32(i / LARGURA_LISTA)), 0).r;
+        total = total + luz_da_tabela(k, pos, ng, n, v, n_v, alfa, f0, difusa);
+    }
+    return total;
+}
+
 @fragment
 fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Derivadas em fluxo uniforme (a amostragem das texturas fica dentro de `if`).
@@ -367,6 +499,9 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
             }
         }
     }
+
+    // Luzes artificiais.
+    luz = luz + luzes_diretas(s.posicao.xy, s.rel, ng, n, v, n_v, alfa, f0, difusa);
 
     // Luz de ambiente do céu: difusa (harmônicos esféricos) e especular (cubemap pré-filtrada).
     var ao = 1.0;

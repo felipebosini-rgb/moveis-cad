@@ -133,8 +133,8 @@ pub fn reamostrar(origem: &ImagemRgba8, largura: u32, altura: u32) -> ImagemRgba
             let mut acc = [0.0f32; 4];
             for (k, peso) in w.iter().enumerate() {
                 let i = (y * sw + *i0 as usize + k) * 4;
-                for c in 0..3 {
-                    acc[c] += srgb8_para_linear(origem.dados[i + c]) * peso;
+                for (c, a) in acc.iter_mut().enumerate().take(3) {
+                    *a += srgb8_para_linear(origem.dados[i + c]) * peso;
                 }
                 acc[3] += f32::from(origem.dados[i + 3]) * peso;
             }

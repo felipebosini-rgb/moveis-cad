@@ -103,8 +103,10 @@ pub struct MemoriaRealista {
     pub geometria: u64,
     /// Arrays de textura dos materiais (cor + normais, com mipmaps).
     pub texturas: u64,
-    /// Uniformes (globais e matrizes das cascatas).
+    /// Uniformes (globais e matrizes das cascatas e dos spots).
     pub uniformes: u64,
+    /// Luzes: tabela, grade de regiões, lista e mapas de sombra dos spots.
+    pub luzes: u64,
 }
 
 impl MemoriaRealista {
@@ -117,6 +119,7 @@ impl MemoriaRealista {
             + self.geometria
             + self.texturas
             + self.uniformes
+            + self.luzes
     }
 
     pub fn total_mib(&self) -> f64 {
@@ -130,8 +133,9 @@ pub fn bytes_dos_alvos(largura: u32, altura: u32) -> u64 {
     px * (2 * BYTES_RGBA16F + BYTES_PROFUNDIDADE + 2 * BYTES_R16F)
 }
 
-/// Bytes dos uniformes (o struct de globais e 4 matrizes alinhadas em 256).
-pub const BYTES_UNIFORMES: u64 = 800 + 4 * 256;
+/// Bytes dos uniformes (o struct de globais e 8 matrizes alinhadas em 256: 4 cascatas do sol e 4
+/// spots com sombra).
+pub const BYTES_UNIFORMES: u64 = 1072 + 8 * 256;
 
 /// A memória de GPU que o modo Realista usa para um quadro `largura × altura`, com as `opcoes`,
 /// `triangulos` triângulos na cena e `aparencias` aparências. É função pura: serve para o
@@ -193,6 +197,20 @@ pub fn memoria_estimada_com_texturas(
             super::texturas::bytes_dos_arrays(lado, texturas.0, texturas.1)
         },
         uniformes: BYTES_UNIFORMES,
+        luzes: {
+            let prep = super::luzes::preparar(&opcoes.luzes);
+            let spots = prep.sombras(&q, [0.0; 3]).len() as u32;
+            super::luzes_gpu::bytes_das_luzes(
+                prep.luzes.len(),
+                (
+                    largura.max(1).div_ceil(super::luzes::LADO_REGIAO_PX),
+                    altura.max(1).div_ceil(super::luzes::LADO_REGIAO_PX),
+                ),
+                1,
+                spots,
+                q.tamanho_sombra_spot,
+            )
+        },
     }
 }
 
@@ -244,7 +262,36 @@ mod testes {
                 + m.geometria
                 + m.texturas
                 + m.uniformes
+                + m.luzes
         );
+        // Sem luzes só há as texturas vazias de 1 texel.
+        assert_eq!(m.luzes, super::super::luzes_gpu::BYTES_LUZES_VAZIAS);
+    }
+
+    #[test]
+    fn as_luzes_entram_na_conta_da_memoria() {
+        use super::super::luzes::Luz;
+        let sem = OpcoesRealista::default().para_imagem_final();
+        let mut com = sem.clone();
+        com.luzes = vec![
+            Luz::pontual([0.0, 0.0, 2000.0], 800.0, 3000.0),
+            Luz::spot(
+                [0.0, 0.0, 2400.0],
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.3,
+                800.0,
+                3000.0,
+            ),
+        ];
+        let (a, b) = (
+            memoria_estimada(1920, 1080, &sem, 10, 1),
+            memoria_estimada(1920, 1080, &com, 10, 1),
+        );
+        assert!(b.luzes > a.luzes);
+        // Um spot com sombra de 1024 (imagem final) custa pelo menos o mapa dele (2 camadas).
+        assert!(b.luzes - a.luzes >= 2 * 1024 * 1024 * 4);
+        assert_eq!(b.total() - a.total(), b.luzes - a.luzes);
     }
 
     #[test]

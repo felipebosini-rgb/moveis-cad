@@ -40,6 +40,8 @@ use super::ibl::{
     self, ESCALA_AMBIENTE, LADO_TABELA_BRDF, bytes_rgba16f, f32_para_f16, prefiltrar, projetar_sh,
     tabela_brdf,
 };
+use super::luzes::{self, SombraSpot};
+use super::luzes_gpu::RecursosLuzes;
 use super::materiais::{
     CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura, texels_da_tabela,
 };
@@ -64,6 +66,10 @@ const COS_RAIO_DO_SOL: f32 = 0.999_989_2;
 /// Espaçamento das matrizes das cascatas no buffer (alinhamento de deslocamento dinâmico do
 /// uniforme sob os limites "downlevel").
 const PASSO_CASCATA: u64 = 256;
+/// Entradas do buffer de matrizes de sombra: 4 cascatas do sol e 4 spots (nessa ordem).
+const ENTRADAS_DE_SOMBRA: u64 = 8;
+/// Primeira entrada dos spots no buffer de matrizes.
+const PRIMEIRA_ENTRADA_SPOT: u64 = 4;
 
 /// Uniformes de um quadro. Precisa casar com `struct GR` de `shader.wgsl`.
 #[repr(C)]
@@ -87,6 +93,18 @@ struct GlobaisRealista {
     p3: [f32; 4],
     p4: [f32; 4],
     p5: [f32; 4],
+    /// Matriz (mundo relativo → recorte) de cada spot com sombra.
+    luz_sombra: [[f32; 16]; 4],
+    /// x: regiões na horizontal; y: quantidade de luzes; z: lado da região (px); w: lado do mapa
+    /// de sombra dos spots (texels).
+    p6: [f32; 4],
+}
+
+/// O que as luzes dizem sobre o quadro (para os uniformes).
+struct LuzesDoQuadro<'a> {
+    n: usize,
+    regioes_x: u32,
+    sombras: &'a [SombraSpot],
 }
 
 /// O que identifica o céu já calculado: se a chave não muda, o céu não é refeito.
@@ -221,6 +239,7 @@ pub struct RenderRealista {
     vista_tex_normal_vazia: wgpu::TextureView,
     amostrador_textura: wgpu::Sampler,
     cache_texturas: CacheTexturas,
+    luzes: RecursosLuzes,
     cena_atual: Option<Arc<CenaVista>>,
     texturas: Option<TexturasGpu>,
     /// A tabela de materiais precisa ser refeita (cena nova ou texturas novas).
@@ -349,6 +368,15 @@ impl RenderRealista {
                 textura(12, flt, wgpu::TextureViewDimension::D2Array),
                 textura(13, flt, wgpu::TextureViewDimension::D2Array),
                 amostrador(14, wgpu::SamplerBindingType::Filtering),
+                // Luzes: tabela, grade de regiões, lista de índices e sombras dos spots.
+                textura(15, nao_flt, d2),
+                textura(16, wgpu::TextureSampleType::Uint, d2),
+                textura(17, wgpu::TextureSampleType::Uint, d2),
+                textura(
+                    18,
+                    wgpu::TextureSampleType::Depth,
+                    wgpu::TextureViewDimension::D2Array,
+                ),
             ],
         });
         let layout_ao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -571,7 +599,7 @@ impl RenderRealista {
         });
         let buffer_cascatas = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista cascatas"),
-            size: PASSO_CASCATA * 4,
+            size: PASSO_CASCATA * ENTRADAS_DE_SOMBRA,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -703,6 +731,7 @@ impl RenderRealista {
         });
         let vista_materiais_vazios = vazios.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let luzes = RecursosLuzes::novo(&device, &queue);
         RenderRealista {
             device,
             queue,
@@ -733,6 +762,7 @@ impl RenderRealista {
             vista_tex_normal_vazia,
             amostrador_textura,
             cache_texturas: CacheTexturas::default(),
+            luzes,
             cena_atual: None,
             texturas: None,
             tabela_pendente: false,
@@ -1064,6 +1094,7 @@ impl RenderRealista {
             debug_assert_eq!(t.cor.size().depth_or_array_layers, t.camadas_cor);
             debug_assert_eq!(t.normal.size().depth_or_array_layers, t.camadas_normal);
         }
+        m.luzes = self.luzes.memoria();
         if let Some(c) = &self.cena {
             m.materiais += c.bytes_materiais;
             m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE;
@@ -1365,6 +1396,7 @@ impl RenderRealista {
         sol: Option<(V3, [f32; 3])>,
         deslocamento: (f64, f64),
         peso: f32,
+        luzes: &LuzesDoQuadro<'_>,
     ) -> GlobaisRealista {
         let camera = c.camera;
         let aspecto = f64::from(c.largura) / f64::from(c.altura);
@@ -1444,6 +1476,15 @@ impl RenderRealista {
             },
             0.0,
             0.0,
+        ];
+        for (i, sp) in luzes.sombras.iter().enumerate().take(4) {
+            g.luz_sombra[i] = para_f32(&sp.matriz);
+        }
+        g.p6 = [
+            luzes.regioes_x as f32,
+            luzes.n as f32,
+            luzes::LADO_REGIAO_PX as f32,
+            q.tamanho_sombra_spot as f32,
         ];
         g
     }
@@ -1531,6 +1572,32 @@ impl RenderRealista {
             );
         }
 
+        // Luzes: ordenadas, com sombra para os spots mais fortes, agrupadas por região da tela.
+        let luzes_prep = luzes::preparar(&c.opcoes.luzes);
+        let sombras_spot = luzes_prep.sombras(&q, c.origem);
+        let vp_sem_deslocamento = c.camera.matriz_visao_projecao_relativa(c.origem, aspecto);
+        let agrupamento = (!luzes_prep.luzes.is_empty())
+            .then(|| luzes::agrupar(&luzes_prep, c.origem, &vp_sem_deslocamento, largura, altura));
+        self.luzes.atualizar(
+            &luzes_prep,
+            c.origem,
+            &sombras_spot,
+            &q,
+            &agrupamento.iter().collect::<Vec<_>>(),
+        );
+        for (i, sp) in sombras_spot.iter().enumerate() {
+            self.queue.write_buffer(
+                &self.buffer_cascatas,
+                (PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA,
+                cast_slice(&para_f32(&sp.matriz)),
+            );
+        }
+        let info_luzes = LuzesDoQuadro {
+            n: luzes_prep.luzes.len(),
+            regioes_x: agrupamento.as_ref().map_or(0, |a| a.regioes_x),
+            sombras: &sombras_spot,
+        };
+
         let n_amostras = q.amostras_antisserrilhado;
         let (Some(alvos), Some(sombra), Some(ceu)) =
             (self.alvos.as_ref(), self.sombra.as_ref(), self.ceu.as_ref())
@@ -1548,6 +1615,7 @@ impl RenderRealista {
             Some(t) => (&t.vista_cor, &t.vista_normal),
             None => (&self.vista_tex_cor_vazia, &self.vista_tex_normal_vazia),
         };
+        let vistas_luzes = self.luzes.vistas(0);
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let v_hdr = vista(&alvos.hdr);
         let v_prof = vista(&alvos.profundidade);
@@ -1608,6 +1676,22 @@ impl RenderRealista {
                     wgpu::BindGroupEntry {
                         binding: 14,
                         resource: wgpu::BindingResource::Sampler(&self.amostrador_textura),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.tabela),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.grade),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.lista),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 18,
+                        resource: wgpu::BindingResource::TextureView(vistas_luzes.sombra),
                     },
                 ],
             })
@@ -1787,7 +1871,15 @@ impl RenderRealista {
             };
 
         // --- Envio 1: sombras, profundidade sem deslocamento, GTAO e (sem acúmulo) o quadro todo.
-        let g0 = self.globais(c, &q, &cascatas, sol, (0.0, 0.0), 1.0 / n_amostras as f32);
+        let g0 = self.globais(
+            c,
+            &q,
+            &cascatas,
+            sol,
+            (0.0, 0.0),
+            1.0 / n_amostras as f32,
+            &info_luzes,
+        );
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
         let mut enc = self
@@ -1806,6 +1898,22 @@ impl RenderRealista {
                     &[(i as u64 * PASSO_CASCATA) as u32],
                 );
             }
+        }
+        for (i, vista) in self
+            .luzes
+            .camadas_de_sombra()
+            .iter()
+            .enumerate()
+            .take(sombras_spot.len())
+        {
+            passe_profundidade(
+                &mut enc,
+                "sombra spot",
+                vista,
+                &self.pipeline_sombra,
+                &self.grupo_cascata,
+                &[((PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA) as u32],
+            );
         }
         if c.opcoes.oclusao_ambiente {
             passe_profundidade(
@@ -1854,7 +1962,15 @@ impl RenderRealista {
         // --- Envios 2 a N + 1: uma amostra do acúmulo cada, com deslocamento subpixel.
         for k in 0..n_amostras {
             let d = deslocamento_subpixel(k, n_amostras);
-            let g = self.globais(c, &q, &cascatas, sol, d, 1.0 / n_amostras as f32);
+            let g = self.globais(
+                c,
+                &q,
+                &cascatas,
+                sol,
+                d,
+                1.0 / n_amostras as f32,
+                &info_luzes,
+            );
             self.queue
                 .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
             let mut enc = self

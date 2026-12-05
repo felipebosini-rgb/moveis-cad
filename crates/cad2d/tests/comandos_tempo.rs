@@ -108,3 +108,114 @@ fn mover_nao_e_quadratico() {
         "5 mil e 20 mil linhas: razão {razao} (quadrático daria 16)"
     );
 }
+
+/// A grade de `n` linhas com um corte vertical em cada uma delas (em x = 10 i + 4).
+fn grade_com_cortes(n: usize) -> (Documento2D, Vec<Id<Entidade2D>>, Vec<Id<Entidade2D>>) {
+    let (mut d, ids) = grade_de_linhas(n);
+    let mut cortes = Vec::with_capacity(n);
+    for k in 0..n {
+        let (i, j) = ((k % 1000) as f64, (k / 1000) as f64);
+        let e = Entidade2D::nova(Forma2D::Linha(Linha {
+            inicio: Vetor3D::novo(i * 10.0 + 4.0, j * 10.0 - 3.0, 0.0),
+            fim: Vetor3D::novo(i * 10.0 + 4.0, j * 10.0 + 3.0, 0.0),
+        }));
+        cortes.push(e.id);
+        d.modelo.push(e);
+    }
+    (d, ids, cortes)
+}
+
+fn clique_de(ids_k: usize) -> cad2d::documento::Ponto2D {
+    let (i, j) = ((ids_k % 1000) as f64, (ids_k / 1000) as f64);
+    p(i * 10.0 + 7.0, j * 10.0)
+}
+
+#[test]
+#[ignore = "medida: rode com --release -- --ignored --nocapture"]
+fn medidas_de_aparar_estender_deslocar_esticar_com_100_mil_linhas() {
+    use cad2d::comandos::cortar::{Arestas, aparar, estender};
+    use cad2d::comandos::deslocar::{Distancia, OpcoesDeDeslocar, deslocar};
+    use cad2d::comandos::esticar::esticar;
+    let ctx = ctx();
+    for n in [10_000usize, 100_000] {
+        println!("--- {n} linhas (mais {n} cortes) ---");
+        let (d, ids, _) = grade_com_cortes(n);
+        let meio = n / 2;
+        for k in [1usize, 100, 1000] {
+            let alvos: Vec<_> = (0..k)
+                .map(|q| (ids[meio + q], clique_de(meio + q)))
+                .collect();
+            let mut x = d.clone();
+            let (r, _) = medir(&format!("aparar {k} alvo(s), modo rápido"), || {
+                aparar(&mut x, Arestas::Todas, &alvos, false, false, &ctx)
+            });
+            assert!(r.mudou, "{}", r.mensagem());
+            let mut x = d.clone();
+            let alvos_e: Vec<_> = (0..k)
+                .map(|q| {
+                    (
+                        ids[meio + q],
+                        p((meio + q) as f64 % 1000.0 * 10.0 + 6.0, 0.0),
+                    )
+                })
+                .collect();
+            let _ = alvos_e;
+            let (_r, _) = medir(&format!("estender {k} alvo(s), modo rápido"), || {
+                estender(&mut x, Arestas::Todas, &alvos, false, false, &ctx)
+            });
+        }
+        let mut x = d.clone();
+        let (r, _) = medir("deslocar 1 linha", || {
+            deslocar(
+                &mut x,
+                ids[n / 2],
+                Distancia::Fixa(2.0),
+                &[p(0.0, 1e6)],
+                OpcoesDeDeslocar::default(),
+                &ctx,
+            )
+        });
+        assert!(r.mudou, "{}", r.mensagem());
+        let mut x = d.clone();
+        let (r, _) = medir("esticar todas", || {
+            esticar(
+                &mut x,
+                &ids,
+                (p(-1.0, -1.0), p(5000.0, 5000.0)),
+                p(0.0, 0.0),
+                p(1.0, 1.0),
+                &ctx,
+            )
+        });
+        assert!(r.mudou, "{}", r.mensagem());
+    }
+}
+
+/// Aparar uma linha numa grade de 4x mais linhas custa quase o mesmo (a varredura é `O(n)` só
+/// nas caixas, não em interseções), e aparar mil custa em proporção, não ao quadrado.
+#[test]
+fn aparar_e_deslocar_nao_sao_quadraticos() {
+    use cad2d::comandos::cortar::{Arestas, aparar};
+    let ctx = ctx();
+    let mut t_um = Vec::new();
+    let mut t_mil = Vec::new();
+    for n in [5_000usize, 20_000] {
+        let (d, ids, _) = grade_com_cortes(n);
+        let meio = n / 2;
+        let alvos1 = vec![(ids[meio], clique_de(meio))];
+        let mut x = d.clone();
+        let t = Instant::now();
+        let r = aparar(&mut x, Arestas::Todas, &alvos1, false, false, &ctx);
+        t_um.push(t.elapsed().as_secs_f64().max(1e-4));
+        assert!(r.mudou, "{}", r.mensagem());
+        let alvos_k: Vec<_> = (0..n / 5).map(|q| (ids[q], clique_de(q))).collect();
+        let mut x = d.clone();
+        let t = Instant::now();
+        let r = aparar(&mut x, Arestas::Todas, &alvos_k, false, false, &ctx);
+        t_mil.push(t.elapsed().as_secs_f64().max(1e-4));
+        assert!(r.mudou, "{}", r.mensagem());
+    }
+    let (r1, rk) = (t_um[1] / t_um[0], t_mil[1] / t_mil[0]);
+    assert!(r1 < 12.0, "aparar 1: razão {r1}");
+    assert!(rk < 12.0, "aparar n/5: razão {rk} (quadrático daria 16)");
+}

@@ -22,9 +22,11 @@ use crate::edicao::{ResultadoEdicao, editar_desenho};
 
 use super::apagar::apagar;
 use super::base::Contexto;
+use super::concordar;
 use super::cortar::{self, Arestas};
 use super::desenho::{self, PadraoDeHachura, PontoDaCota};
 use super::deslocar::{self, Distancia, OpcoesDeDeslocar};
+use super::esticar;
 use super::movimento;
 
 // ---------------------------------------------------------------------------------------
@@ -127,6 +129,9 @@ pub enum NomeDoComando {
     Aparar,
     Estender,
     Deslocar,
+    Concordar,
+    Chanfrar,
+    Esticar,
 }
 
 /// O tipo de resposta que um pedido espera (para a máquina de estados da 5C).
@@ -254,6 +259,9 @@ impl NomeDoComando {
         NomeDoComando::Aparar,
         NomeDoComando::Estender,
         NomeDoComando::Deslocar,
+        NomeDoComando::Concordar,
+        NomeDoComando::Chanfrar,
+        NomeDoComando::Esticar,
     ];
 
     /// O nome em português (o que o histórico mostra).
@@ -282,6 +290,9 @@ impl NomeDoComando {
             Aparar => "Aparar",
             Estender => "Estender",
             Deslocar => "Deslocar",
+            Concordar => "Concordar",
+            Chanfrar => "Chanfrar",
+            Esticar => "Esticar",
         }
     }
 
@@ -311,6 +322,9 @@ impl NomeDoComando {
             Aparar => "TR",
             Estender => "EX",
             Deslocar => "O",
+            Concordar => "F",
+            Chanfrar => "CHA",
+            Esticar => "S",
         }
     }
 
@@ -450,10 +464,10 @@ impl NomeDoComando {
                 Pedido::novo(T::Selecao, "Selecione o objeto a aparar (Shift estende)")
                     .com_opcoes(&[
                         "Cerca",
-                        "Cruzamento",
+                        "cRuzamento",
                         "Projeção",
                         "Aresta",
-                        "aPagar",
+                        "apaGar",
                         "Desfazer",
                     ])
                     .com_valor(match m.modo_aparar {
@@ -475,11 +489,52 @@ impl NomeDoComando {
                     .com_opcoes(&["Sair", "Múltiplo", "Desfazer"])
                     .com_valor("próximo objeto"),
             ],
+            Self::Concordar => vec![
+                Pedido::novo(T::Selecao, "Selecione o primeiro objeto")
+                    .com_opcoes(&["Desfazer", "Polilinha", "Raio", "Aparar", "Múltiplo"])
+                    .com_valor(format!(
+                        "raio {}, {}",
+                        numero_em_texto(m.raio_concordancia),
+                        if m.aparar_na_concordancia {
+                            "aparar"
+                        } else {
+                            "não aparar"
+                        }
+                    )),
+                Pedido::novo(T::Selecao, "Selecione o segundo objeto"),
+            ],
+            Self::Chanfrar => vec![
+                Pedido::novo(T::Selecao, "Selecione a primeira linha")
+                    .com_opcoes(&[
+                        "Desfazer",
+                        "Polilinha",
+                        "disTância",
+                        "Ângulo",
+                        "apaRar",
+                        "mEtodo",
+                        "Múltiplo",
+                    ])
+                    .com_valor(format!(
+                        "distâncias {} e {}",
+                        numero_em_texto(m.chanfro_distancia1),
+                        numero_em_texto(m.chanfro_distancia2)
+                    )),
+                Pedido::novo(T::Selecao, "Selecione a segunda linha"),
+            ],
+            Self::Esticar => vec![
+                Pedido::novo(
+                    T::Selecao,
+                    "Selecione os objetos com uma janela de cruzamento",
+                ),
+                Pedido::novo(T::Ponto, "Ponto base").com_opcoes(&["Deslocamento"]),
+                Pedido::novo(T::Ponto, "Segundo ponto")
+                    .com_valor("usar o primeiro ponto como deslocamento"),
+            ],
             Self::Estender => vec![
                 Pedido::novo(T::Selecao, "Selecione as arestas limite")
                     .com_valor("selecionar tudo"),
                 Pedido::novo(T::Selecao, "Selecione o objeto a estender (Shift apara)")
-                    .com_opcoes(&["Cerca", "Cruzamento", "Projeção", "Aresta", "Desfazer"]),
+                    .com_opcoes(&["Cerca", "cRuzamento", "Projeção", "Aresta", "Desfazer"]),
             ],
         }
     }
@@ -634,6 +689,25 @@ pub enum Comando {
         lados: Vec<Ponto2D>,
         opcoes: OpcoesDeDeslocar,
     },
+    Concordar {
+        a: (Id<Entidade2D>, Ponto2D),
+        b: (Id<Entidade2D>, Ponto2D),
+        raio: f64,
+        aparar: bool,
+    },
+    Chanfrar {
+        a: (Id<Entidade2D>, Ponto2D),
+        b: (Id<Entidade2D>, Ponto2D),
+        distancia1: f64,
+        distancia2: f64,
+        aparar: bool,
+    },
+    Esticar {
+        ids: Vec<Id<Entidade2D>>,
+        janela: (Ponto2D, Ponto2D),
+        base: Ponto2D,
+        destino: Ponto2D,
+    },
     /// `limites` vazio = todo objeto visível limita.
     Estender {
         limites: Vec<Id<Entidade2D>>,
@@ -672,6 +746,9 @@ impl Comando {
             Aparar { .. } => NomeDoComando::Aparar,
             Estender { .. } => NomeDoComando::Estender,
             Deslocar { .. } => NomeDoComando::Deslocar,
+            Concordar { .. } => NomeDoComando::Concordar,
+            Chanfrar { .. } => NomeDoComando::Chanfrar,
+            Esticar { .. } => NomeDoComando::Esticar,
         }
     }
 }
@@ -838,6 +915,22 @@ pub fn aplicar(
             *arestas_estendidas,
             ctx,
         ),
+        Esticar {
+            ids,
+            janela,
+            base,
+            destino,
+        } => esticar::esticar(documento, ids, *janela, *base, *destino, ctx),
+        Concordar { a, b, raio, aparar } => {
+            concordar::concordar(documento, *a, *b, *raio, *aparar, ctx)
+        }
+        Chanfrar {
+            a,
+            b,
+            distancia1,
+            distancia2,
+            aparar,
+        } => concordar::chanfrar(documento, *a, *b, *distancia1, *distancia2, *aparar, ctx),
         Deslocar {
             origem,
             distancia,
@@ -893,6 +986,20 @@ fn lembrar(comando: &Comando, m: &mut MemoriaDosComandos) {
             m.colunas_do_arranjo = *colunas;
         }
         ArranjoPolar { itens, .. } => m.itens_do_arranjo_polar = *itens,
+        Concordar { raio, aparar, .. } => {
+            m.raio_concordancia = *raio;
+            m.aparar_na_concordancia = *aparar;
+        }
+        Chanfrar {
+            distancia1,
+            distancia2,
+            aparar,
+            ..
+        } => {
+            m.chanfro_distancia1 = *distancia1;
+            m.chanfro_distancia2 = *distancia2;
+            m.aparar_na_concordancia = *aparar;
+        }
         Deslocar {
             distancia, opcoes, ..
         } => {

@@ -33,9 +33,11 @@
 mod apagar;
 mod base;
 pub mod comando;
+pub mod concordar;
 pub mod cortar;
 pub mod desenho;
 pub mod deslocar;
+pub mod esticar;
 pub mod geo;
 mod motivo;
 pub mod movimento;

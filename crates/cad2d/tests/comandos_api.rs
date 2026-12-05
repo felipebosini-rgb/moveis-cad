@@ -262,7 +262,44 @@ fn o_nome_de_cada_comando_esta_na_lista() {
             angulo_total: 360.0,
             girar_itens: true,
         },
-        Comando::Apagar { ids },
+        Comando::Apagar { ids: ids.clone() },
+        Comando::Aparar {
+            arestas: vec![],
+            alvos: vec![],
+            shift: false,
+            arestas_estendidas: false,
+        },
+        Comando::Estender {
+            limites: vec![],
+            alvos: vec![],
+            shift: false,
+            limites_estendidos: false,
+        },
+        Comando::Deslocar {
+            origem: cad2d::documento::Id::novo(),
+            distancia: cad2d::comandos::deslocar::Distancia::Fixa(1.0),
+            lados: vec![],
+            opcoes: Default::default(),
+        },
+        Comando::Concordar {
+            a: (cad2d::documento::Id::novo(), a),
+            b: (cad2d::documento::Id::novo(), b),
+            raio: 1.0,
+            aparar: true,
+        },
+        Comando::Chanfrar {
+            a: (cad2d::documento::Id::novo(), a),
+            b: (cad2d::documento::Id::novo(), b),
+            distancia1: 1.0,
+            distancia2: 1.0,
+            aparar: true,
+        },
+        Comando::Esticar {
+            ids,
+            janela: (a, b),
+            base: a,
+            destino: b,
+        },
     ];
     let nomes: HashSet<_> = todos.iter().map(Comando::nome).collect();
     let lista: HashSet<_> = NomeDoComando::TODOS.iter().copied().collect();

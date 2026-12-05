@@ -17,6 +17,8 @@
 //!   o projeto até a confirmação.
 //! - [`recurso_arquivo`]: como um modelo importado e os seus externos viram um recurso só
 //!   para o pacote `arquivo` (e o hash SHA-256 dele).
+//! - [`planta`]: a lógica da tela Planta do CAD 2D (vista, modos, seleção, linha de comando,
+//!   comandos de desenho e edição, PAREDE e ABERTURA), sem janela e sem GPU.
 //! - [`sessao`]: junta tudo em torno de um [`modelo::Projeto`].
 //! - [`exemplo`]: projeto de demonstração.
 //!

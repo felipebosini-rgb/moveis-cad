@@ -670,7 +670,7 @@ documentação.
 | Achado | O que mudou | Teste que cobre |
 |---|---|---|
 | **B1** memória e tempo da exibição com entrada hostil (40 mil vértices com bojo abortavam o processo com 2,6 GB; 4 mil geravam 230 MB) | tetos globais de pontos por montagem e por entidade, orçamento de lados repartido entre os arcos com mínimo de qualidade por volta (`OrcamentoDeLados`), tetos de caracteres e de pontos de texto, de segmentos e triângulos do `Desenho`; ao estourar, simplifica (arco com menos lados, nunca menos que o mínimo) ou omite **com aviso**; nunca aborta. Garantia escrita em `exibicao/mod.rs` com os valores reais | `exibicao_memoria::entradas_hostis_ficam_nos_tetos_de_memoria` (pico `VmHWM`, arquivo de um só teste); em `exibicao_robustez`: `tetos_padrao_sao_os_documentados`, `hachura_solida_com_bojos_enormes_tem_teto_de_pontos`, `polilinha_larga_com_bojos_enormes_tem_teto_de_pontos`, `polilinha_fina_com_bojos_sob_escala_nao_uniforme_tem_teto`, `contorno_de_janela_com_bojos_enormes_tem_teto_de_pontos`, `arco_perde_lados_mas_guarda_o_minimo_de_qualidade`, `teto_de_pontos_da_montagem_vale_para_o_desenho_todo`, `texto_enorme_tem_teto_de_segmentos_e_triangulos`, `texto_de_muitas_letras_tem_teto_de_pontos_por_trecho`, `texto_normal_nao_multiplica_triangulos_pelo_numero_de_letras`, `texto_grande_inserido_muitas_vezes_tem_teto_de_caracteres`; unidade `geometria::orcamento_reparte_e_respeita_o_minimo` e `desenho::triangulos_alem_do_maximo_dao_falha_de_teto` |
-| **I1** LEADER com 0 ou 1 vértice gravada como entidade que o ezdxf apaga | a leitura avisa e descarta; a gravação não escreve a entidade e avisa; a conferência remove a LEADER inválida | `casos_especificacao::caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada` (ida e volta com bytes estáveis; a auditoria do ezdxf sobre o DXF gravado foi rodada à parte e não acusa `Deleted entity`) e a fixture `tests/dxf/casos/a5-leader-com-0-1-e-2-vertices.dxf` |
+| **I1** LEADER com 0 ou 1 vértice gravada como entidade que o ezdxf apaga | a leitura avisa ("lida, mas não será gravada") e **guarda** a LEADER no documento e no `.axarq` (nada do usuário se perde); a gravação não escreve a entidade e avisa, também dentro de bloco; a conferência remove a LEADER inválida só da cópia que vai para o DXF | `casos_especificacao::caso_a5_chamada_com_menos_de_2_vertices_e_lida_com_aviso_e_nao_e_gravada` (ida e volta com bytes estáveis; a auditoria do ezdxf sobre o DXF gravado foi rodada à parte e não acusa `Deleted entity`) e a fixture `tests/dxf/casos/a5-leader-com-0-1-e-2-vertices.dxf` |
 | **I2** `redesenhar_bloco_cota_no_modo` sobrescrevia bloco que não era `*D` da cota | só redesenha bloco exclusivo da cota (nome `*D` e sem outra cota ou inserção que o use); caso contrário cria bloco novo | `cotas_programa::redesenho_nao_sobrescreve_bloco_de_usuario`, `redesenho_nao_mexe_em_bloco_usado_por_insercao`, `redesenho_de_cota_que_divide_o_bloco_nao_muda_a_outra` (os casos s08 e s09) |
 | **I3** `nova_cota_*` com NaN ou infinito | devolve `ErroCota::NumeroInvalido`; o proptest de `cotas_robustez` passou a exigir que a cota aceita seja gravada e relida | `cotas_robustez::cota_nova_com_numero_nao_finito_e_recusada`, `redesenho_de_cota_com_numero_nao_finito_e_recusado` e o proptest estrito |
 | **I4** padrão de hachura: trabalho = linhas x pedaços do contorno (50 mil lados com espaçamento 0,01 levavam 14,5 s) | varredura por família de retas (cada reta olha só os pedaços que cruza, lista ativa) e teto de trabalho de 20 000 000 visitas, com aviso | `exibicao_hachura::padrao_denso_em_contorno_de_muitos_lados_nao_e_linhas_vezes_pedacos`, `padrao_com_trabalho_demais_corta_com_aviso`, `padrao_com_espacamento_negativo_da_as_mesmas_retas`; as saídas das hachuras antigas seguem iguais (`exibicao_hachura` inteiro) |
@@ -688,7 +688,7 @@ Valores padrão (a tabela completa, com a memória no teto, está em `exibicao/m
 `tetos_padrao_sao_os_documentados` os fixa): primitivas 500 000 (eram 5 000 000); pontos de
 polígono por montagem 2 000 000; pontos por entidade 500 000; no máximo 4096 lados por arco e no
 mínimo 16 por volta; 200 000 pedaços de contorno por hachura; trabalho do padrão de hachura
-20 000 000 visitas; texto: 10 000 letras e 200 000 pontos de contorno por trecho, 4 000 000
+20 000 000 visitas (mais o teto da montagem inteira, ver a seção seguinte); texto: 10 000 letras e 200 000 pontos de contorno por trecho, 4 000 000
 caracteres por montagem; `Desenho` com no máximo 1 000 000 segmentos e triângulos. No pior caso a
 `Exibicao` passa pouco de 120 MB e o `Desenho` de 144 MB.
 
@@ -717,10 +717,79 @@ com aviso.
   (`_Open`, `_Dot` etc.) saem como seta cheia, com aviso.
 - **Auditoria**: confere a anotação da chamada, mas **não** confere o estilo (`estilo`) dela.
 - **Tetos**: com 120 MB da `Exibicao` mais 144 MB do `Desenho` no pior caso, um desenho que
-  precise de mais que isso é cortado com aviso; se a tela real precisar de mais, os tetos são
-  campos de `OpcoesExibicao` e podem subir (o custo em memória está na tabela de `exibicao/mod.rs`).
+  precise de mais que isso é cortado com aviso. Os tetos da `Exibicao` são campos de
+  `OpcoesExibicao` e podem subir (o custo em memória está na tabela de `exibicao/mod.rs`); o teto
+  do `Desenho` (`TETO_DE_SAIDA`, 1 milhão) **não** é campo de `OpcoesExibicao`: é o parâmetro de
+  `Desenho::montar_com_teto` (a revisão da segunda passada, N9, apontou o texto antigo, que dizia
+  o contrário).
 - **I5**: se o Felipe escolher o formato **v4** em vez de manter v3, o ouro da chamada é
   regravado junto com os demais exemplos.
+
+## Correções da segunda revisão do PR 32
+
+A segunda revisão Opus do PR 32 (`revisao-pr32-segunda.md`, 18 sondas `t01` a `t18` e um teste
+diferencial da varredura) aprovou as correções da primeira com dois importantes (N1, N2), cinco
+menores com correção (N4, N6, N7, N9 e, se fácil, N5) e três só para registro (N3, N5, N8). Tudo
+abaixo foi corrigido em commits locais temáticos, cada achado com teste permanente que **falha antes**
+e passa depois (medido na árvore anterior: 8 dos 9 testes de `exibicao_tempo.rs` falham antes, o
+nono é a garantia de que o cache não muda o resultado; os 3 testes novos de `cotas_robustez.rs`
+falham antes (o quarto, alterado, só ganhou a asserção que o comentário prometia); o de N2 falha com os seis DXF cortados). Nada foi enviado ao GitHub.
+
+Commits: `6bdadda` (N2), `c79f301` (N1, N4 e N5), `062a9a8` (N6 e N7); N9 e esta seção vão no
+commit de documentação.
+
+| Achado | O que mudou | Teste que cobre |
+|---|---|---|
+| **N1** tempo da montagem sem teto: a mesma hachura de padrão (ou janela) em muitas cópias de bloco refazia o contorno, as famílias e as ilhas a cada cópia | (a) a montagem guarda o `HachuraCalculada` por (hachura, tolerância local, limite de pontos), no máximo 1 milhão de pontos (16 MB), e a conferência de números finitos das hachuras e das polilinhas grandes também fica guardada (era O(tamanho) por visita); (b) contador de trabalho da montagem inteira, `TETO_DE_TRABALHO_DA_MONTAGEM` = 10 milhões de unidades (opção `teto_de_trabalho_da_montagem`; 1 unidade custa de 25 a 30 ns em release): preparo dos contornos (2 por pedaço, 1 por 4 pontos), aninhamento das ilhas (1/4 por par de contornos e 1/8 por lado a cada ponto conferido dentro da caixa), preparo de cada família de linhas (1 por pedaço mais `log2(pedaços)/16` por pedaço, mais 1 por 16 pontos) e visitas da varredura; ao estourar, a hachura sem ilhas calculadas não é desenhada (o padrão, só em parte) e as seguintes não são, sempre com aviso "trabalho demais"; (c) janela dentro de bloco ou de janela não monta o polígono do contorno (só confere se ele vale como borda). O teto por hachura (`TETO_DE_TRABALHO_DE_HACHURA`, 20 milhões de visitas do padrão) segue como era | `exibicao_tempo::novecentas_copias_de_uma_hachura_grande_nao_recalculam_o_contorno`, `leque_de_tres_niveis_de_hachura_grande_termina_em_poucos_segundos`, `hachura_em_cache_sai_igual_a_calculada_a_cada_copia`, `mil_familias_de_linhas_cortam_com_aviso_dentro_do_teto`, `vinte_mil_aneis_concentricos_cortam_com_aviso_dentro_do_teto`, `teto_de_trabalho_da_montagem_soma_as_hachuras_e_avisa`, `janela_dentro_de_bloco_inserido_muitas_vezes_nao_monta_o_contorno` (sondas t01, t03, t10, t18) |
+| **N2** o teto de 1 milhão do `Desenho` cortava cad7, cad8 e cad10 com tolerância 0,01 (cerca de 600 triângulos por letra) | cada curva de letra é ligada em tantas retas quantas a flecha pede (limite `M/(4n²)` da curva de segundo grau e `3M/(4n²)` da de terceiro, `Contorno::poligonos_com_flecha`; 1 reta nas curvas quase retas, no máximo 32), em vez de 16 em todas. A flecha é respeitada (testada contra a curva fina). O `TETO_DE_SAIDA` ficou em 1 milhão | `exibicao_desenho_referencias::desenho_de_todos_os_dxf_de_referencia_sai_inteiro` (monta o `Desenho` do modelo e de cada folha dos 53 DXF de `tests/dxf`, com os de `casos`, na tolerância 0,01; exige nenhum aviso de corte ou teto e o maior desenho a 60% do teto); `fonte::letra_ligada_pela_flecha_respeita_a_flecha_e_usa_poucos_pontos` e `flecha_que_nao_e_positiva_usa_retas_fixas` |
+| **N3** a repartição igual do orçamento reduz lados e avisa sem precisar | **pendência conhecida**: `OrcamentoDeLados::pedir` reparte `restante / arcos`; o círculo de 30 m com 200 furos (12 487 pontos, muito abaixo do teto) perde lados e avisa. Correção futura: duas passadas (se a soma dos ideais cabe, todos ficam com o ideal; senão reparte proporcionalmente, respeitando o mínimo). O comentário de `geometria.rs` que promete "só perde lados quando o total não cabe" está inexato até lá | |
+| **N4** com o teto de pontos de polígonos gasto, sumiam também a hachura de padrão e a polilinha fina com bojo sob escala não uniforme, com aviso de "polígono" | o limite que sobra do teto global só vale para o que vira polígono (hachura sólida, polilinha com largura); a hachura de padrão e a polilinha fina usam só o teto por entidade. O aviso só fala do que sumiu | `exibicao_tempo::teto_de_pontos_de_poligonos_gasto_nao_derruba_o_que_nao_e_poligono` (sonda t09) |
+| **N5** bojo de ruído (1e-6): a varredura visitava todos os pedaços e o teto de trabalho cortava a hachura | resolvido (era fácil e seguro): o intervalo de uma cônica na normal é o do arco (as pontas e, só se o ângulo do extremo cai dentro do arco, `c ± r`). Diferencial contra a árvore de `ae57787` (400 hachuras aleatórias, círculos, bojos, estilos 0/1/2, espaçamento negativo, vértices na grade, mais as hachuras dos DXF de teste): saída idêntica byte a byte (23 015 linhas); a exibição inteira (modelo e folhas dos 53 DXF, 59 057 linhas) idêntica também, fora o caso A5, que a árvore antiga não lê | `exibicao_tempo::bojo_de_ruido_nao_faz_a_varredura_visitar_todos_os_pedacos` (sonda t04) |
+| **N6** o aviso do I2 ("ganhou o bloco próprio") se perdia no gancho | `Ganchos` ganhou `redesenhar_cota_avisando` e `gerar_bloco_cota_avisando` (padrão: o método antigo, sem avisos, então compatível); `GanchosCotas` devolve os avisos do `BlocoGerado`; `atualizar_cotas`, a gravação (`gravar_dxf_com_cotas`) e `Exibicao::montar_com_cotas` os repassam | `cotas_robustez::aviso_do_bloco_dividido_chega_por_atualizar_gravar_e_exibir` (sonda t13) |
+| **N7** `mudar_ponto` aceitava NaN; comentário de teste afirmava o que ele não conferia; `Defpoints` sobrando | `mudar_ponto` recusa ponto com NaN ou infinito (`false`, nada muda, não marca); o desenho recusado por número não finito desfaz a camada `Defpoints` e os blocos de seta que criou; o comentário em `cotas_robustez` agora diz a verdade (a cota guardada com NaN pela API de dados faz o documento **não gravar**, política anterior ao PR: qualquer entidade com NaN impede a gravação) e o teste confere | `cotas_robustez::mudar_ponto_recusa_numero_nao_finito`, `desenho_recusado_nao_deixa_camada_nem_bloco_para_tras`, `redesenho_de_cota_com_numero_nao_finito_e_recusado` (sondas t11 e t12) |
+| **N8** hachura sólida cortada no meio do contorno desenha uma forma errada | **pendência conhecida**: quando nem o mínimo de 16 lados por volta cabe, o contorno é truncado e o anel parcial se fecha numa corda (`hachura.rs`, `l.truncate(mantidos)`); tem aviso e só acontece com entrada hostil (40 mil bojos de quase uma volta). Correção futura: descartar a hachura inteira ou cair para 2 pontos por arco | |
+| **N9** frases do rastreio | a LEADER é lida e guardada, só não é gravada com menos de 2 vértices (linha do I1); o teto do `Desenho` não é campo de `OpcoesExibicao` (observação em "Pendências e observações desta rodada") | |
+
+### Números antes e depois (release, esta máquina, 4 núcleos)
+
+| Caso | Antes | Depois |
+|---|---|---|
+| 900 cópias (30 x 30 aninhadas) de uma hachura de padrão com contorno de 100 mil lados (`t01`) | 6,7 s, sem aviso | 0,02 s |
+| leque de 3 níveis, 27 mil cópias da mesma hachura | 195 s (debug; estimativa linear de cerca de 1 hora para as 500 mil cópias do teto) | 0,17 s com 100 x 100 x 100 (teto de 500 mil primitivas, com aviso) |
+| 1000 famílias de linhas num contorno de 100 mil lados (`t03`) | 2,6 s, sem aviso | 0,13 s (47 famílias desenhadas, aviso "trabalho demais") |
+| 20 mil anéis concêntricos com ilhas, estilo 1 (`t18`) | 4,0 s, sem aviso | 0,28 s (aviso "trabalho demais", hachura não desenhada); 5 mil anéis seguem sendo desenhados (0,21 s) |
+| janela com contorno de 4 000 bojos em bloco inserido 100 vezes (`t10`) | 0,68 s | 0,001 s |
+| bojo de ruído 1e-6, 20 mil vértices, espaçamento 1 (`t04`) | 1,2 s, 997 de 1999 traços, aviso | 0,006 s, 1999 traços, sem aviso |
+| 4 hachuras sólidas de 500 mil pontos e depois padrão e polilinha fina (`t09`) | 4 primitivas (o resto some com aviso de polígono) | 1609 primitivas |
+| `Desenho` do cad7 (r2018), tolerância 0,01 | 2 367 300 triângulos (cortado em 1 milhão) | 491 950 |
+| `Desenho` do cad8 (r2018) | 2 707 118 (cortado) | 497 436 |
+| `Desenho` do cad10 (r2018) | 1 437 726 (cortado) | 276 396 |
+
+O benchmark de ilhas de hachura não piorou (100 / 500 / 1000 ilhas circulares e 100 / 300 / 500
+anéis concêntricos, `--test-threads=1`, três rodadas de cada árvore: dentro do ruído da máquina,
+por exemplo 1000 ilhas 2,3 a 4,1 ms antes e 2,9 a 3,5 ms depois).
+
+Compatibilidade: `OpcoesExibicao` ganhou o campo `teto_de_trabalho_da_montagem`,
+`LimitesHachura` o `trabalho_total`, `HachuraCalculada` os campos `trabalho` e `sem_trabalho`, e
+`Ganchos` dois métodos com implementação padrão; ninguém fora do `cad2d` usa isto ainda.
+
+### Decisões técnicas desta rodada
+
+- **Unidade de trabalho** (aproximação deliberada): 1 unidade equivale a cerca de 25 a 30 ns
+  medidos em release; os pesos de cada parte (preparo, ilhas, famílias, visitas) foram calibrados
+  para **sobrestimar** um pouco (a ordenação de 100 mil pedaços de um polígono regular custa menos
+  que a conta, e uma família de 100 mil pedaços custa 2,1 ms contra 10 ms cobrados). O teto serve
+  para segurar entrada hostil, e não para medir tempo; o maior trabalho entre as 56 hachuras dos
+  DXF de teste é de 8 302 unidades (0,08% do teto).
+- **Cache por endereço**: a chave usa o endereço da hachura no documento (`usize`, sem `unsafe`),
+  válido durante a montagem porque o documento é emprestado só para leitura; o cache vive no
+  `Montador`, e cada chamada de `Exibicao::acrescentar` cria um novo.
+- **Letras**: a escolha de retas por curva por flecha (e não "tolerância relativa à altura") mantém
+  o contrato de que a tolerância é a flecha máxima, também com zoom, e ainda reduz a 20% os
+  triângulos de um texto de 2,5 mm. Não houve necessidade de reaproveitar a triangulação por glifo.
+- **Janela em bloco**: como o contorno vale como borda sem o polígono ser montado, uma janela dentro
+  de bloco com contorno cuja montagem *seria* cortada pelo teto de pontos deixa de desenhar o
+  retângulo (antes desenhava, junto com um aviso que ninguém via porque o modelo não é desenhado ali).
 
 ## Entidades que o leitor não lê
 

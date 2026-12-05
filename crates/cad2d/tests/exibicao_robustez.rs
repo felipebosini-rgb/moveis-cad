@@ -395,7 +395,8 @@ use std::time::{Duration, Instant};
 use cad2d::exibicao::janelas::poligono_do_contorno_limitado;
 use cad2d::exibicao::{
     LADOS_MINIMOS_POR_VOLTA, TETO_DE_CARACTERES, TETO_DE_PONTOS, TETO_DE_PONTOS_DE_TEXTO,
-    TETO_DE_PONTOS_POR_ENTIDADE, TETO_DE_PRIMITIVAS, TETO_DE_SAIDA,
+    TETO_DE_PONTOS_POR_ENTIDADE, TETO_DE_PRIMITIVAS, TETO_DE_SAIDA, TETO_DE_TRABALHO_DA_MONTAGEM,
+    TETO_DE_TRABALHO_DE_HACHURA,
 };
 
 /// Folga larga para o tempo: o que importa é não ficar em minutos nem em laço sem fim; os casos
@@ -457,12 +458,16 @@ fn tetos_padrao_sao_os_documentados() {
     assert_eq!(TETO_DE_CARACTERES, 4_000_000);
     assert_eq!(TETO_DE_SAIDA, 1_000_000);
     assert_eq!(TETO_DE_PONTOS_DE_TEXTO, 200_000);
+    assert_eq!(TETO_DE_TRABALHO_DE_HACHURA, 20_000_000);
+    assert_eq!(TETO_DE_TRABALHO_DA_MONTAGEM, 10_000_000);
     assert_eq!(LADOS_MINIMOS_POR_VOLTA, 16);
     let o = OpcoesExibicao::default();
     assert_eq!(o.teto_de_primitivas, TETO_DE_PRIMITIVAS);
     assert_eq!(o.teto_de_pontos, TETO_DE_PONTOS);
     assert_eq!(o.teto_de_pontos_por_entidade, TETO_DE_PONTOS_POR_ENTIDADE);
     assert_eq!(o.teto_de_caracteres, TETO_DE_CARACTERES);
+    assert_eq!(o.teto_de_trabalho_de_hachura, TETO_DE_TRABALHO_DE_HACHURA);
+    assert_eq!(o.teto_de_trabalho_da_montagem, TETO_DE_TRABALHO_DA_MONTAGEM);
 }
 
 // Sondas s10 e s23 da revisão: 4 000 vértices com bojo 1e6 davam 14,4 milhões de pontos (230 MB)

@@ -53,6 +53,11 @@ pub fn ponta_ligada_a(cota: &Cota, ponta: usize, id: Id<Entidade2D>) -> bool {
         .is_some_and(|a| a == AlvoDaLigacao::Entidade(id))
 }
 
+/// Qualquer ponta (0 a 3) está ligada à entidade `id`?
+pub(crate) fn alguma_ponta_ligada_a(cota: &Cota, id: Id<Entidade2D>) -> bool {
+    (0..cota.ligacoes.len()).any(|k| ponta_ligada_a(cota, k, id))
+}
+
 /// Tolerância de coincidência do ponto `p` com outro ponto: 1e-9 relativo ao tamanho da
 /// coordenada (mínimo 1e-9). É a `ToleranciaAssociacao` do original.
 pub fn tolerancia_associacao(p: Ponto2D) -> f64 {

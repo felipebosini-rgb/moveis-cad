@@ -8,8 +8,8 @@
 mod comum;
 
 use cad2d::documento::{
-    Arco, Atributo, Bloco, Circulo, Cota, Documento2D, Entidade2D, Forma2D, Hachura, Id, Insercao,
-    Linha, Polilinha, PontoCad, Texto, TextoMultilinha, Vetor3D,
+    Arco, Atributo, Bloco, Circulo, Documento2D, Entidade2D, Forma2D, Hachura, Id, Insercao, Linha,
+    Polilinha, PontoCad, Texto, TextoMultilinha, Vetor3D,
 };
 use cad2d::edicao::{
     Recusa, TipoAlca, achar_alca, alcas_da_entidade, alcas_da_selecao, aplicar_alca,
@@ -72,123 +72,6 @@ fn alcas_da_cota_linear() {
         1e-9,
         "alinhada: ponta 2 = 10 Y",
     );
-}
-
-fn mtexto_do_bloco<'a>(d: &'a Documento2D, c: &Cota) -> &'a TextoMultilinha {
-    d.bloco(&c.nome_bloco)
-        .expect("bloco da cota")
-        .entidades
-        .iter()
-        .find_map(|e| match &e.forma {
-            Forma2D::TextoMultilinha(t) => Some(t),
-            _ => None,
-        })
-        .expect("MTEXT no bloco da cota")
-}
-
-/// Cota editada (a nossa, no documento `d`) igual à do AutoCAD (a de `r`): os pontos 10, 11, 13 e
-/// 14, a medida, o bit 128, o MTEXT (valor e posição) e as linhas do bloco `*D` (0,001 mm). O
-/// original: `ConferirCota`.
-fn conferir_cota(
-    nome: &str,
-    d: &Documento2D,
-    nossa: &Cota,
-    r: &Documento2D,
-    referencia: &Cota,
-) -> Result<(), String> {
-    let mut falhas: Vec<String> = Vec::new();
-    fn p(falhas: &mut Vec<String>, nome: &str, que: &str, a: f64, b: f64, tol: f64) {
-        if (a - b).abs() > tol {
-            falhas.push(format!("{nome}: {que}: AutoCAD {a}, programa {b}"));
-        }
-    }
-    let pontos = [
-        ("10", referencia.ponto_definicao, nossa.ponto_definicao),
-        ("11", referencia.ponto_texto, nossa.ponto_texto),
-        ("13", referencia.ponto13, nossa.ponto13),
-        ("14", referencia.ponto14, nossa.ponto14),
-    ];
-    for (n, a, b) in pontos {
-        p(&mut falhas, nome, &format!("{n} X"), a.x, b.x, 1e-3);
-        p(&mut falhas, nome, &format!("{n} Y"), a.y, b.y, 1e-3);
-    }
-    p(
-        &mut falhas,
-        nome,
-        "medida",
-        referencia.medida,
-        nossa.medida,
-        1e-6,
-    );
-    if referencia.texto_movido != nossa.texto_movido {
-        falhas.push(format!("{nome}: texto movido (bit 128)"));
-    }
-    let (ta, tb) = (mtexto_do_bloco(r, referencia), mtexto_do_bloco(d, nossa));
-    if ta.valor != tb.valor {
-        falhas.push(format!(
-            "{nome}: texto: AutoCAD {:?}, programa {:?}",
-            ta.valor, tb.valor
-        ));
-    }
-    p(
-        &mut falhas,
-        nome,
-        "X do texto",
-        ta.posicao.x,
-        tb.posicao.x,
-        1e-3,
-    );
-    p(
-        &mut falhas,
-        nome,
-        "Y do texto",
-        ta.posicao.y,
-        tb.posicao.y,
-        1e-3,
-    );
-    if !falhas.is_empty() {
-        return Err(falhas.join("\n"));
-    }
-    conferir_linhas(
-        nome,
-        r.bloco(&referencia.nome_bloco).unwrap(),
-        d.bloco(&nossa.nome_bloco).unwrap(),
-    )
-}
-
-/// Linhas do bloco, sem ordem: cada linha de A tem uma igual (nos dois sentidos) em B.
-fn conferir_linhas(nome: &str, a: &Bloco, b: &Bloco) -> Result<(), String> {
-    let linhas = |bl: &Bloco| -> Vec<Linha> {
-        bl.entidades
-            .iter()
-            .filter_map(|e| match &e.forma {
-                Forma2D::Linha(l) => Some(l.clone()),
-                _ => None,
-            })
-            .collect()
-    };
-    let (la, lb) = (linhas(a), linhas(b));
-    let igual = |p: Vetor3D, q: Vetor3D| (p.x - q.x).abs() <= 1e-3 && (p.y - q.y).abs() <= 1e-3;
-    for x in &la {
-        let achou = lb.iter().any(|y| {
-            (igual(x.inicio, y.inicio) && igual(x.fim, y.fim))
-                || (igual(x.inicio, y.fim) && igual(x.fim, y.inicio))
-        });
-        if !achou {
-            return Err(format!(
-                "{nome}: linha ({:.4},{:.4})-({:.4},{:.4}) do AutoCAD não saiu igual",
-                x.inicio.x, x.inicio.y, x.fim.x, x.fim.y
-            ));
-        }
-    }
-    if la.len() != lb.len() {
-        return Err(format!(
-            "{nome}: quantas linhas: AutoCAD {}, programa {}",
-            la.len(),
-            lb.len()
-        ));
-    }
-    Ok(())
 }
 
 /// Teste.edicao.pas: `AlcasComoAutoCadCad15`. As 15 cotas do cad15 depois de as alças serem
@@ -414,16 +297,29 @@ fn editar_linhas_como_o_cad16(d: &mut Documento2D) {
     }
 }
 
-/// Teste.edicao.pas: `LinhaCotadaComoAutoCadCad16`, a parte das linhas: as cinco linhas ficam onde
-/// o AutoCAD as deixou, e a c4 (não associativa) não é levada junto. As cotas c1, c2, c3 e c5
-/// acompanharem a linha é da parte C (a cota ligada).
-// Pascal: TTesteEdicao.LinhaCotadaComoAutoCadCad16 (em parte)
+/// Teste.edicao.pas: `LinhaCotadaComoAutoCadCad16`. As cinco linhas ficam onde o AutoCAD as deixou
+/// e as cotas ligadas a elas (c1, c2, c3 e c5, associativas no AutoCAD) acompanham como no AutoCAD:
+/// pontos 10, 11, 13 e 14, medida, bit 128, MTEXT e as linhas do bloco `*D`. A c4 o AutoCAD não liga
+/// (cotada por pontos): a alça da linha, como a do AutoCAD, não a leva.
+// Pascal: TTesteEdicao.LinhaCotadaComoAutoCadCad16
 #[test]
 fn linhas_como_autocad_cad16() {
     let mut d = doc("autocad-2020-cad16-antes-r2018.dxf");
     let r = doc("autocad-2020-cad16-depois-r2018.dxf");
     let c4_antes = cota_do(&d, cota_n(&d, 4)).clone();
     editar_linhas_como_o_cad16(&mut d);
+    let mut falhas = Vec::new();
+    for k in [1, 2, 3, 5] {
+        let (nossa, referencia) = (cota_do(&d, cota_n(&d, k)), cota_do(&r, cota_n(&r, k)));
+        if let Err(e) = conferir_cota(&format!("cad16 cota {k}"), &d, nossa, &r, referencia) {
+            falhas.push(e);
+        }
+    }
+    assert!(
+        falhas.is_empty(),
+        "cotas diferentes do AutoCAD:\n{}",
+        falhas.join("\n")
+    );
     for k in 1..=5 {
         let (a, b) = match (
             &entidade(&d, linha_n(&d, k)).forma,
@@ -437,15 +333,21 @@ fn linhas_como_autocad_cad16() {
         perto(b.fim.x, a.fim.x, 1e-9, &format!("linha {k} fim X"));
         perto(b.fim.y, a.fim.y, 1e-9, &format!("linha {k} fim Y"));
     }
-    // A c4 o AutoCAD mudou pelo STRETCH (pegou o ponto 14 junto); a alça da linha, como a do
-    // AutoCAD, não leva cota que não é associativa: a cota fica como estava.
+    // O cad16 tem DIMASSOC e a c4 não é associativa. No AutoCAD ela mudou porque o STRETCH pegou o
+    // ponto 14 junto com a ponta da linha; aqui a edição é pela alça da linha, que (como a alça do
+    // AutoCAD) não leva cota não associativa: a c4 fica como estava.
     perto(
         120.0,
         cota_do(&r, cota_n(&r, 4)).medida,
         1e-6,
         "c4 no AutoCAD (STRETCH)",
     );
-    assert_eq!(cota_do(&d, cota_n(&d, 4)), &c4_antes, "a c4 não foi tocada");
+    let c4 = cota_do(&d, cota_n(&d, 4));
+    perto(100.0, c4.medida, 1e-6, "c4 medida");
+    perto(700.0, c4.ponto14.x, 1e-6, "c4 14 X");
+    perto(0.0, c4.ponto14.y, 1e-6, "c4 14 Y");
+    perto(30.0, c4.ponto_definicao.y, 1e-6, "c4 10 Y");
+    assert_eq!(c4, &c4_antes, "a c4 não foi tocada");
 }
 
 /// Teste.edicao.pas: `CotasComoAutoCadCad16`. As cotas 6 a 11 pelas alças da própria cota (cota

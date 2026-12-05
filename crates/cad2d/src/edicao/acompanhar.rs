@@ -1,0 +1,301 @@
+//! A entidade comum que anda e as cotas ligadas que acompanham (mover alça de linha, polilinha,
+//! círculo, arco, texto, inserção e ponto).
+//!
+//! As cotas lineares e alinhadas ligadas aos pontos que andaram vão junto, **no mesmo passo** da
+//! edição (um desfazer volta a entidade e as cotas). A regra de quais cotas são ligadas está em
+//! [`super::ligacao`]; aqui está a conta dos pontos novos da cota, como a cota associativa do
+//! AutoCAD 2020 (cad16, cad22 e o ensaio da etapa 16 do original):
+//!
+//! - a origem em cima de um ponto que andou vai com ele (com associação: para o ponto novo da
+//!   ligação, pela geometria da entidade depois da mudança; se o osnap não é tratado, vale o ponto
+//!   movido que estava em cima da origem);
+//! - **linear**: ao longo da medida, o ponto 10 anda o mesmo que a origem 2 (14); na perpendicular, a
+//!   linha de cota guarda a distância à origem **mais próxima** dela (do lado em que ela está),
+//!   qualquer que seja a origem que andou;
+//! - **alinhada**: o 10 fica à mesma distância da reta 13-14 nova, do mesmo lado da origem 2;
+//! - texto movido (bit 128): anda o mesmo que o 10 `[CONFERIR]`.
+//!
+//! As cotas de raio, diâmetro, angular e ordenada presas à entidade **não** são refeitas (o programa
+//! não as redesenha): a edição avisa quantas ficaram para trás.
+//!
+//! Se alguma cota ligada não puder ser redesenhada, a edição inteira é recusada e o documento fica
+//! como estava (tudo ou nada).
+
+use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TipoCota, Vetor3D};
+
+use super::alcas::{Alca, cota_com_alcas};
+use super::cota::direcao_da_cota;
+use super::entidades::{PontoMovido, aplicar_alca};
+use super::geometria::{distancia, p2, tolerancia_de_coincidencia};
+use super::ligacao::{
+    alguma_ponta_ligada_a, cotas_ligadas_a_todas, lista_tem_ligacao, ponta_ligada_a,
+    ponto_da_ligacao,
+};
+use super::redesenho::{Salvaguarda, redesenhar_cotas_marcadas};
+use super::{Recusa, ResultadoEdicao};
+use crate::documento::{CotaExt, Ganchos};
+use crate::indice::IndiceEntidades;
+
+/// Os pontos novos da cota ligada: 10 e 11, a partir das origens novas `n13` e `n14` e da cota como
+/// está (ver o módulo).
+pub(crate) fn completar_cota_ligada(c: &Cota, n13: Vetor3D, n14: Vetor3D) -> (Vetor3D, Vetor3D) {
+    let p10 = c.ponto_definicao;
+    let n10 = if c.tipo == TipoCota::Linear {
+        let (ux, uy) = direcao_da_cota(c.tipo, c.rotacao, c.ponto13, c.ponto14);
+        let (vx, vy) = (-uy, ux);
+        let ao = p10.x * ux + p10.y * uy + (n14.x - c.ponto14.x) * ux + (n14.y - c.ponto14.y) * uy;
+        let pe = p10.x * vx + p10.y * vy;
+        // `s`: o lado da linha de cota em relação às origens; `d`: a distância dela à origem mais
+        // próxima.
+        let meio = ((c.ponto13.x + c.ponto14.x) * vx + (c.ponto13.y + c.ponto14.y) * vy) / 2.0;
+        let s = if pe >= meio { 1.0 } else { -1.0 };
+        let d = s * pe
+            - (s * (c.ponto13.x * vx + c.ponto13.y * vy))
+                .max(s * (c.ponto14.x * vx + c.ponto14.y * vy));
+        let pe = s * ((s * (n13.x * vx + n13.y * vy)).max(s * (n14.x * vx + n14.y * vy)) + d);
+        Vetor3D::novo(ao * ux + pe * vx, ao * uy + pe * vy, p10.z)
+    } else {
+        // Distância com sinal do 10 à reta antiga (normal à esquerda de 13 -> 14).
+        let (mut ux, mut uy) = direcao_da_cota(c.tipo, c.rotacao, c.ponto13, c.ponto14);
+        let d = (p10.x - c.ponto14.x) * -uy + (p10.y - c.ponto14.y) * ux;
+        let (vx, vy) = (n14.x - n13.x, n14.y - n13.y);
+        let l = vx.hypot(vy);
+        if l > 0.0 {
+            ux = vx / l;
+            uy = vy / l;
+        }
+        Vetor3D::novo(n14.x - uy * d, n14.y + ux * d, p10.z)
+    };
+    let mut n11 = c.ponto_texto;
+    if c.texto_movido {
+        n11 = Vetor3D::novo(n11.x + n10.x - p10.x, n11.y + n10.y - p10.y, n11.z);
+    }
+    (n10, n11)
+}
+
+/// O índice do ponto movido cujo "antes" está em cima de `q`, ou `None`. O primeiro vale.
+fn ponto_em_cima(pontos: &[PontoMovido], q: Vetor3D) -> Option<usize> {
+    pontos.iter().position(|m| {
+        (q.x - m.antes.x).hypot(q.y - m.antes.y) <= tolerancia_de_coincidencia(m.antes)
+    })
+}
+
+/// A origem `q` depois da mudança: o ponto novo de onde ela estava, ou ela mesma.
+fn origem_movida(pontos: &[PontoMovido], q: Vetor3D) -> Vetor3D {
+    match ponto_em_cima(pontos, q) {
+        Some(k) => Vetor3D::novo(pontos[k].depois.x, pontos[k].depois.y, q.z),
+        None => q,
+    }
+}
+
+/// Os pontos 13 e 14 da cota depois da mudança da entidade `e` (já mudada). Sem associação: a
+/// origem em cima de um ponto que andou vai com ele. Com associação: só as pontas ligadas a `e`
+/// andam, para o ponto novo da ligação; se o osnap não é tratado, vale o ponto movido que estava em
+/// cima da origem.
+fn origens_novas(
+    cota: &Cota,
+    e: &Entidade2D,
+    pontos: &[PontoMovido],
+    associativa: bool,
+) -> (Vetor3D, Vetor3D) {
+    if !associativa {
+        return (
+            origem_movida(pontos, cota.ponto13),
+            origem_movida(pontos, cota.ponto14),
+        );
+    }
+    let nova = |ponta: usize, q: Vetor3D| -> Vetor3D {
+        if !ponta_ligada_a(cota, ponta, e.id) {
+            return q;
+        }
+        match ponto_da_ligacao(e, &cota.ligacoes[ponta]) {
+            Some(p) => Vetor3D::novo(p.x, p.y, q.z),
+            None => origem_movida(pontos, q),
+        }
+    };
+    (nova(0, cota.ponto13), nova(1, cota.ponto14))
+}
+
+/// Uma cota que o programa não refaz (raio, diâmetro, angular, ordenada) está presa a um ponto que
+/// andou (ou ao círculo que mudou)? Sem associação, pela posição; com associação, pela ligação.
+fn cota_presa_sem_refazer(
+    c: &Cota,
+    e: Id<Entidade2D>,
+    antes: &Entidade2D,
+    pontos: &[PontoMovido],
+    associativa: bool,
+) -> bool {
+    if associativa {
+        return alguma_ponta_ligada_a(c, e);
+    }
+    let presa = [
+        c.ponto_definicao,
+        c.ponto13,
+        c.ponto14,
+        c.ponto15,
+        c.ponto16,
+    ]
+    .into_iter()
+    .any(|q| ponto_em_cima(pontos, q).is_some());
+    if presa {
+        return true;
+    }
+    // Raio ou diâmetro: o ponto 15 (ou o 10, no diâmetro) em cima do círculo antigo.
+    let (Forma2D::Circulo(g), TipoCota::Raio | TipoCota::Diametro) = (&antes.forma, c.tipo) else {
+        return false;
+    };
+    let tol = tolerancia_de_coincidencia(p2(g.centro)) + 1e-9 * g.raio;
+    let no_circulo =
+        |q: Vetor3D| ((q.x - g.centro.x).hypot(q.y - g.centro.y) - g.raio).abs() <= tol;
+    no_circulo(c.ponto15) || (c.tipo == TipoCota::Diametro && no_circulo(c.ponto_definicao))
+}
+
+/// Move a alça `alca` da entidade comum `alca.entidade` para `para` e leva junto as cotas ligadas
+/// (ver o módulo). `ganchos` redesenha as cotas.
+pub(crate) fn mover_entidade_e_cotas(
+    documento: &mut Documento2D,
+    alca: &Alca,
+    entidade: Id<Entidade2D>,
+    para: Ponto2D,
+    ganchos: &dyn Ganchos,
+) -> ResultadoEdicao {
+    let indice = IndiceEntidades::novo(documento);
+    let Some(posicao) = indice.posicao(entidade) else {
+        return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
+    };
+    let (Some(antes), Some(lista)) = (
+        indice.entidade(documento, entidade).cloned(),
+        posicao.lista.em(documento),
+    ) else {
+        return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
+    };
+    // Soltar a alça onde ela já está (clique sem arrastar) não muda nada.
+    if distancia(para, alca.ponto) <= 1e-9 {
+        return ResultadoEdicao::recusado(Recusa::NadaMudou);
+    }
+
+    // As cotas que a entidade pode levar, antes de ela mudar: com associação do documento (ou de
+    // alguma cota da lista), as ligadas a ela; sem, as que têm uma origem em cima de um ponto dela.
+    let associativa = documento.tem_associacao || lista_tem_ligacao(lista);
+    let candidatas: Vec<Id<Entidade2D>> = cotas_ligadas_a_todas(lista, &[entidade], associativa)
+        .into_iter()
+        .map(|(_, cota)| cota)
+        .collect();
+    let outras: Vec<Id<Entidade2D>> = lista
+        .iter()
+        .filter(|e| matches!(&e.forma, Forma2D::Cota(c) if !cota_com_alcas(c.tipo)))
+        .map(|e| e.id)
+        .collect();
+
+    // A entidade muda.
+    let Some(e) = indice.entidade_mut(documento, entidade) else {
+        return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
+    };
+    let pontos = match aplicar_alca(e, alca, para) {
+        Ok(p) => p,
+        Err(r) => return ResultadoEdicao::recusado(r),
+    };
+    if !e.numeros_finitos() {
+        *e = antes;
+        return ResultadoEdicao::recusado(Recusa::NumeroNaoFinito);
+    }
+    if *e == antes {
+        return ResultadoEdicao::recusado(Recusa::NadaMudou);
+    }
+    let depois = e.clone();
+    let desfazer_entidade = |documento: &mut Documento2D, indice: &IndiceEntidades| {
+        if let Some(e) = indice.entidade_mut(documento, entidade) {
+            *e = antes.clone();
+        }
+    };
+
+    // As cotas lineares e alinhadas que acompanham: os pontos novos de cada uma.
+    let mut novas: Vec<(Id<Entidade2D>, Cota)> = Vec::new();
+    for &id in &candidatas {
+        let Some(cota) = indice.cota(documento, id) else {
+            continue;
+        };
+        if !associativa
+            && ponto_em_cima(&pontos, cota.ponto13).is_none()
+            && ponto_em_cima(&pontos, cota.ponto14).is_none()
+        {
+            continue;
+        }
+        let (n13, n14) = origens_novas(cota, &depois, &pontos, associativa);
+        let (n10, n11) = completar_cota_ligada(cota, n13, n14);
+        let mut nova = cota.clone();
+        let finito = [n13, n14, n10, n11]
+            .iter()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+        if !finito {
+            desfazer_entidade(documento, &indice);
+            return ResultadoEdicao::recusado(Recusa::NumeroNaoFinito);
+        }
+        nova.mudar_ponto(13, n13);
+        nova.mudar_ponto(14, n14);
+        nova.mudar_ponto(10, n10);
+        nova.mudar_ponto(11, n11);
+        if nova.desatualizada {
+            novas.push((id, nova));
+        }
+    }
+
+    // As cotas que o programa não refaz e que ficaram para trás.
+    let presas = outras
+        .iter()
+        .filter_map(|&id| indice.cota(documento, id))
+        .filter(|c| cota_presa_sem_refazer(c, entidade, &antes, &pontos, associativa))
+        .count();
+
+    // Redesenha as cotas, tudo ou nada.
+    let ids: Vec<Id<Entidade2D>> = novas.iter().map(|(id, _)| *id).collect();
+    let mut avisos_do_desenho: Vec<String> = Vec::new();
+    let mut zeradas = 0usize;
+    if !novas.is_empty() {
+        let salva = Salvaguarda::de(documento, &indice, &ids);
+        for (id, nova) in novas {
+            if let Some(destino) = indice.cota_mut(documento, id) {
+                *destino = nova;
+            }
+        }
+        let desenho = redesenhar_cotas_marcadas(documento, &ids, ganchos);
+        if !desenho.todas_feitas() {
+            salva.restaurar(documento);
+            desfazer_entidade(documento, &indice);
+            return ResultadoEdicao::recusado(Recusa::CotaLigadaNaoRedesenhada);
+        }
+        avisos_do_desenho = desenho.avisos();
+        zeradas = ids
+            .iter()
+            .filter_map(|&id| indice.cota(documento, id))
+            .filter(|c| c.medida.abs() < 1e-9)
+            .count();
+    }
+
+    let mut r = ResultadoEdicao::feito();
+    r.ids_afetados.push(entidade);
+    r.ids_afetados.extend(ids.iter().copied());
+    r.cotas_a_redesenhar = ids.clone();
+    r.cotas_refeitas = ids.len();
+    match ids.len() {
+        0 => {}
+        1 => r.avisar("1 cota ligada foi refeita."),
+        n => r.avisar(format!("{n} cotas ligadas foram refeitas.")),
+    }
+    for a in avisos_do_desenho {
+        r.avisar(a);
+    }
+    if presas > 0 {
+        r.avisar(format!(
+            "Aviso: {presas} cota(s) de raio, diâmetro, angular ou ordenada presa(s) a esta \
+             entidade não foi(ram) refeita(s): o programa ainda não redesenha esse tipo."
+        ));
+    }
+    if zeradas > 0 {
+        r.avisar(format!(
+            "Aviso: a medida de {zeradas} cota(s) ligada(s) ficou 0 (as duas origens estão no \
+             mesmo lugar ou a cota linear não tem extensão na direção dela)."
+        ));
+    }
+    r
+}

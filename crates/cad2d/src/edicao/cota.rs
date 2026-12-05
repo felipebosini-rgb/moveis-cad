@@ -20,14 +20,16 @@
 //! Raio, diâmetro, angular e ordenada **não têm alça** (o programa não os redesenha): só o texto
 //! muda, direto no desenho do AutoCAD (ver [`mudar_texto_cota`]).
 //!
-//! # Parte C
+//! # Cota ligada
 //!
-//! A origem arrastada deveria soltar a ligação dela com a entidade (a ponta solta, como no AutoCAD)
-//! em documento com DIMASSOC. Isso é da cota ligada (parte C da etapa 3) e está marcado em
-//! [`mover_alca_da_cota`].
+//! A origem arrastada solta a ligação dela com a entidade (a ponta fica solta, como no AutoCAD): a
+//! origem 1 solta a ponta 0 e a origem 2 solta a ponta 1 ([`mover_alca_da_cota`]); as outras alças
+//! não mexem na ligação. As cotas que **acompanham** a entidade ligada estão em [`super::ligacao`] e
+//! [`super::mover_alca`].
 
 use modelo::{
-    Cota, Documento2D, Entidade2D, Forma2D, Id, Ponto2D, TextoMultilinha, TipoCota, Vetor3D,
+    Cota, Documento2D, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D, TextoMultilinha, TipoCota,
+    Vetor3D,
 };
 
 use super::alcas::{Alca, TipoAlca, cota_com_alcas, entidade_editavel};
@@ -251,8 +253,14 @@ pub fn mover_alca_da_cota(
         {
             return Err(Recusa::NumeroNaoFinito);
         }
-        // PARTE C: em documento com DIMASSOC, a origem arrastada solta a ligação dela
-        // (`c.ligacoes[0]` para `Origem1`, `c.ligacoes[1]` para `Origem2`). Não feito nesta parte.
+        // A origem arrastada deixa de seguir a entidade (como no AutoCAD, a ponta fica solta); o
+        // desfazer devolve a ligação (o registro é o documento de antes). Só vale se a edição muda
+        // algo: sem mudança a cota fica como estava, com a ligação.
+        match tipo {
+            TipoAlca::Origem1 => c.ligacoes[0] = LigacaoCota::default(),
+            TipoAlca::Origem2 => c.ligacoes[1] = LigacaoCota::default(),
+            _ => {}
+        }
         c.mudar_ponto(13, n.ponto13);
         c.mudar_ponto(14, n.ponto14);
         c.mudar_ponto(10, n.ponto_definicao);

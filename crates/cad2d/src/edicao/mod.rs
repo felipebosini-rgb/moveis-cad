@@ -34,6 +34,7 @@
 //! - `camadas`: apagar, renomear e congelar camada, camada atual e escala dos tipos de linha;
 //! - `projeto`: [`editar_desenho`], o registro no desfazer do `modelo`.
 
+mod acompanhar;
 pub mod alcas;
 pub mod apagar;
 pub mod camadas;
@@ -104,6 +105,8 @@ pub enum Recusa {
     ArcoPorPontosAlinhados,
     /// A cota mudou mas o desenho dela não pôde ser refeito (a cota fica como estava).
     CotaNaoRedesenhada,
+    /// Uma cota ligada à entidade que mudou não pôde ser redesenhada: nada mudou.
+    CotaLigadaNaoRedesenhada,
     /// A cota (raio, diâmetro...) não tem texto no desenho para trocar.
     CotaSemTextoNoDesenho,
     /// Trocar o texto no desenho da cota mudaria também o de outra entidade que usa o mesmo bloco,
@@ -174,6 +177,9 @@ impl fmt::Display for Recusa {
             }
             Recusa::CotaNaoRedesenhada => {
                 f.write_str("A cota não pôde ser redesenhada; nada mudou.")
+            }
+            Recusa::CotaLigadaNaoRedesenhada => {
+                f.write_str("Uma cota ligada não pôde ser redesenhada; nada mudou.")
             }
             Recusa::CotaSemTextoNoDesenho => {
                 f.write_str("A cota não tem texto no desenho para trocar.")

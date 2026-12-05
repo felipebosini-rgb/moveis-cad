@@ -3,8 +3,9 @@
 //! `Desenho2D` do projeto (`editar_desenho`) e o registro (o desenho inteiro, antes e depois) vai
 //! para o histórico. O custo disso está em `docs/cad2d-rastreio.md`, "Capacidade" e "Etapa 3B".
 //!
-//! O que depende da cota ligada (a linha cotada que arrasta a cota, desfazer que devolve a ligação,
-//! apagar que solta a cota) é da parte C.
+//! A cota ligada (a linha cotada que arrasta a cota, desfazer que devolve a ligação, apagar que
+//! solta a cota) é da parte C da etapa 3 e está em `cota_ligada_*.rs`; aqui o desfazer da linha
+//! cotada byte a byte.
 
 mod comum;
 
@@ -18,70 +19,12 @@ use cad2d::edicao::{
 use cad2d::selecao::Selecao;
 use comum::edicao::*;
 use comum::{doc, gravar};
-use modelo::{Desenho2D, Historico, Projeto};
 
-/// O desenho do projeto, o histórico e o documento de antes, para comparar.
-struct Cena {
-    projeto: Projeto,
-    historico: Historico,
-    desenho: Id<Desenho2D>,
-}
-
-impl Cena {
-    fn nova(documento: Documento2D) -> Self {
-        Self::com_limite(documento, 200)
-    }
-
-    fn com_limite(documento: Documento2D, limite: usize) -> Self {
-        let (projeto, desenho) = projeto_com(documento);
-        Cena {
-            projeto,
-            historico: Historico::novo(limite),
-            desenho,
-        }
-    }
-
-    fn doc(&self) -> &Documento2D {
-        documento_de(&self.projeto, self.desenho)
-    }
-
-    /// Uma edição do usuário: um passo do histórico se mudou algo.
-    fn editar<R>(&mut self, nome: &str, f: impl FnOnce(&mut Documento2D) -> R) -> R {
-        editar_desenho(
-            &mut self.projeto,
-            &mut self.historico,
-            self.desenho,
-            nome,
-            f,
-        )
-        .expect("a edição passa na validação do projeto")
-    }
-
-    fn desfazer(&mut self) -> bool {
-        self.historico
-            .desfazer(&mut self.projeto)
-            .expect("desfazer")
-            .is_some()
-    }
-
-    fn refazer(&mut self) -> bool {
-        self.historico
-            .refazer(&mut self.projeto)
-            .expect("refazer")
-            .is_some()
-    }
-}
-
-/// O mesmo documento em todos os sentidos: `==` e o DXF gravado, byte a byte.
-fn igual(nome: &str, a: &Documento2D, b: &Documento2D) {
-    assert!(a == b, "{nome}: documentos diferentes");
-    assert!(gravar(a) == gravar(b), "{nome}: DXF diferente");
-}
-
-/// Teste.edicao.pas: `DesfazerLinhaCotadaVoltaByteAByte`, a parte sem a cota ligada: mudar a
-/// origem da cota, a ponta da linha e mover a linha inteira, e desfazer cada um volta o documento
-/// idêntico. (A cota que acompanha a linha é da parte C.)
-// Pascal: TTesteEdicao.DesfazerLinhaCotadaVoltaByteAByte (em parte)
+/// Teste.edicao.pas: `DesfazerLinhaCotadaVoltaByteAByte`: mudar a origem da cota (que solta a
+/// ligação), a ponta da linha (a cota ligada acompanha: "1 cota ligada foi refeita.", medida 120) e
+/// mover a linha inteira, e desfazer cada um volta o documento idêntico, byte a byte (blocos
+/// intocados, mesmo nome e lugar do bloco da cota refeita).
+// Pascal: TTesteEdicao.DesfazerLinhaCotadaVoltaByteAByte
 #[test]
 fn desfazer_linha_cotada_volta_byte_a_byte() {
     let original = doc("autocad-2020-cad16-antes-r2018.dxf");
@@ -134,16 +77,29 @@ fn desfazer_linha_cotada_volta_byte_a_byte() {
             "cota {k} não marcada"
         );
     }
+    // A origem arrastada soltou a ligação dela (a ponta 0); a outra ponta continua ligada.
+    assert!(cota_do(c.doc(), cota1).ligacoes[0].entidade.is_none());
+    assert_eq!(cota_do(c.doc(), cota1).ligacoes[1].entidade, Some(linha1));
     assert_eq!(c.historico.passos_desfazer(), 1);
     assert!(c.desfazer(), "um passo");
     assert!(!c.historico.pode_desfazer(), "só um passo");
     igual("origem da cota", c.doc(), &original);
 
-    // A ponta da linha (a cota ligada, parte C, não é refeita aqui).
+    // A ponta da linha: a cota ligada acompanha, no mesmo passo.
     let r = c.editar("Mover ponta", |d| {
         mover(d, linha1, TipoAlca::Ponta, 1, pt(120.0, 10.0))
     });
     assert!(r.mudou, "{}", r.mensagem());
+    assert_eq!(r.mensagem(), "1 cota ligada foi refeita.");
+    assert!(
+        (cota_do(c.doc(), cota1).medida - 120.0).abs() < 1e-9,
+        "medida 120"
+    );
+    assert_eq!(
+        c.historico.passos_desfazer(),
+        1,
+        "linha e cota num passo só"
+    );
     assert_ne!(c.doc(), &original);
     let depois_da_ponta = c.doc().clone();
     assert!(c.desfazer());

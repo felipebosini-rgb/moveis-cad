@@ -2,12 +2,12 @@
 
 use modelo::{Documento2D, Forma2D, Ponto2D};
 
+use super::acompanhar::mover_entidade_e_cotas;
 use super::alcas::{
     AlcaDeEntidade, alcas_da_selecao_com_indice, cota_com_alcas, entidade_editavel,
 };
 use super::cota::{esboco_da_cota, mover_alca_da_cota};
-use super::entidades::{PontoMovido, aplicar_alca, esboco_da_entidade};
-use super::geometria::distancia;
+use super::entidades::esboco_da_entidade;
 use super::{Recusa, ResultadoEdicao, Segmento};
 use crate::documento::Ganchos;
 use crate::indice::IndiceEntidades;
@@ -68,66 +68,30 @@ pub fn mover_alca_de(
     para: Ponto2D,
     ganchos: &dyn Ganchos,
 ) -> ResultadoEdicao {
-    mover_com_pontos(documento, alca, para, ganchos).0
+    mover_com_pontos(documento, alca, para, ganchos)
 }
 
-/// [`mover_alca_de`] devolvendo também os pontos da entidade comum que andaram (vazio na cota).
-///
-/// PARTE C: é daqui que as cotas ligadas à entidade serão achadas e refeitas, no mesmo passo.
-pub(crate) fn mover_com_pontos(
+/// A edição de verdade: a cota leva a alça da cota ([`mover_alca_da_cota`]); a entidade comum anda e
+/// as cotas ligadas a ela vão junto, no mesmo passo ([`mover_entidade_e_cotas`]).
+fn mover_com_pontos(
     documento: &mut Documento2D,
     alca: &AlcaDeEntidade,
     para: Ponto2D,
     ganchos: &dyn Ganchos,
-) -> (ResultadoEdicao, Vec<PontoMovido>) {
+) -> ResultadoEdicao {
     if !(para.x.is_finite() && para.y.is_finite()) {
-        return (
-            ResultadoEdicao::recusado(Recusa::NumeroNaoFinito),
-            Vec::new(),
-        );
+        return ResultadoEdicao::recusado(Recusa::NumeroNaoFinito);
     }
     let indice = IndiceEntidades::novo(documento);
     let Some(e) = entidade_editavel(documento, &indice, alca.entidade) else {
-        return (
-            ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento),
-            Vec::new(),
-        );
+        return ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento);
     };
-    if matches!(e.forma, Forma2D::Cota(_)) {
-        drop(indice);
-        return (
-            mover_alca_da_cota(documento, alca.entidade, &alca.alca, para, ganchos),
-            Vec::new(),
-        );
+    let e_cota = matches!(e.forma, Forma2D::Cota(_));
+    drop(indice);
+    if e_cota {
+        return mover_alca_da_cota(documento, alca.entidade, &alca.alca, para, ganchos);
     }
-    // Soltar a alça onde ela já está (clique sem arrastar) não muda nada.
-    if distancia(para, alca.alca.ponto) <= 1e-9 {
-        return (ResultadoEdicao::recusado(Recusa::NadaMudou), Vec::new());
-    }
-    let antes = e.clone();
-    let Some(e) = indice.entidade_mut(documento, alca.entidade) else {
-        return (
-            ResultadoEdicao::recusado(Recusa::EntidadeForaDoDocumento),
-            Vec::new(),
-        );
-    };
-    let pontos = match aplicar_alca(e, &alca.alca, para) {
-        Ok(p) => p,
-        Err(r) => return (ResultadoEdicao::recusado(r), Vec::new()),
-    };
-    if !e.numeros_finitos() {
-        *e = antes;
-        return (
-            ResultadoEdicao::recusado(Recusa::NumeroNaoFinito),
-            Vec::new(),
-        );
-    }
-    if *e == antes {
-        return (ResultadoEdicao::recusado(Recusa::NadaMudou), Vec::new());
-    }
-    let mut r = ResultadoEdicao::feito();
-    r.ids_afetados.push(alca.entidade);
-    (r, pontos)
+    mover_entidade_e_cotas(documento, &alca.alca, alca.entidade, para, ganchos)
 }
 
 /// Os segmentos do esboço da alça em `para`, para a prévia da tela durante o arrasto: a entidade

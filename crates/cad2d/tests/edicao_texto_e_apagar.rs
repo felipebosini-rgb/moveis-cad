@@ -342,10 +342,12 @@ fn apagar_linha_e_apagar_cota_do_cad16() {
     assert!(r.recusado_por(&Recusa::NadaSelecionado));
 }
 
-/// Teste.selecao.pas: `CotasQueDividemOBloco` (apagar, texto e alça; a parte das cotas ligadas é da
-/// parte C). Duas cotas que dividem o mesmo `*D`: o bloco fica com a que sobra e sai com a última;
-/// mudar o texto ou mover a alça de uma dá a ela um bloco próprio.
-// Pascal: TTesteSelecao.CotasQueDividemOBloco (em parte)
+/// Teste.selecao.pas: `CotasQueDividemOBloco`. Duas cotas que dividem o mesmo `*D`: o bloco fica com
+/// a que sobra e sai com a última; mudar o texto ou mover a alça de uma dá a ela um bloco próprio; e
+/// mover cada alça de cada linha do cad16 (que leva as cotas ligadas, entre elas a c1 e a c2 que
+/// dividem o bloco) nunca repete nome de bloco, deixa todas as cotas com desenho e o desfazer volta
+/// igual.
+// Pascal: TTesteSelecao.CotasQueDividemOBloco
 #[test]
 fn cotas_que_dividem_o_bloco() {
     let mut original = doc("autocad-2020-cad16-antes-r2018.dxf");
@@ -433,6 +435,46 @@ fn cotas_que_dividem_o_bloco() {
         "alça: a outra fica com o bloco"
     );
     assert!(!cota_do(&d, c1).nome_bloco.eq_ignore_ascii_case(&nome));
+
+    // Entidades com cotas ligadas: nenhum nome de bloco repetido, e o desfazer volta igual.
+    let mut cena = Cena::nova(original.clone());
+    let linhas: Vec<_> = original
+        .modelo
+        .iter()
+        .filter(|e| matches!(e.forma, Forma2D::Linha(_)))
+        .map(|e| e.id)
+        .collect();
+    let mut movidas = 0;
+    for l in linhas {
+        let s = so(l);
+        for (j, a) in alcas_da_selecao(&original, &s).iter().enumerate() {
+            let para = pt(a.alca.ponto.x + 1.0, a.alca.ponto.y + 1.0);
+            let r = cena.editar("Mover alça", |d| mover_alca(d, &s, j, para, &g));
+            if !r.mudou {
+                continue;
+            }
+            movidas += 1;
+            let depois = cena.doc();
+            for b in &depois.blocos {
+                let primeiro = depois
+                    .blocos
+                    .iter()
+                    .find(|x| x.nome.eq_ignore_ascii_case(&b.nome));
+                assert_eq!(primeiro, Some(b), "nome único {}", b.nome);
+            }
+            assert!(
+                depois.bloco(&cota_do(depois, c1).nome_bloco).is_some(),
+                "C1 tem desenho"
+            );
+            assert!(
+                depois.bloco(&cota_do(depois, c2).nome_bloco).is_some(),
+                "C2 tem desenho"
+            );
+            assert!(cena.desfazer());
+            igual("depois da linha e da alça", cena.doc(), &original);
+        }
+    }
+    assert!(movidas > 0, "alguma linha foi movida");
 }
 
 /// Teste.selecao.pas: `JanelasDaFolhaNaoSeApagam`.

@@ -2,13 +2,16 @@
 //! seleção e mover a alça pelo tipo.
 #![allow(dead_code)]
 
+use super::gravar;
 use cad2d::GanchosCotas;
 use cad2d::documento::{
-    Cota, CotaExt, Documento2D, Entidade2D, Forma2D, Id, Linha, Ponto2D, Vetor3D,
+    Bloco, Cota, CotaExt, Documento2D, Entidade2D, Forma2D, Id, Linha, Ponto2D, TextoMultilinha,
+    Vetor3D,
 };
+use cad2d::edicao::editar_desenho;
 use cad2d::edicao::{ResultadoEdicao, TipoAlca, alcas_da_selecao, mover_alca};
 use cad2d::selecao::Selecao;
-use modelo::{Desenho2D, DonoDesenho, Projeto};
+use modelo::{Desenho2D, DonoDesenho, Historico, Projeto};
 
 pub fn pt(x: f64, y: f64) -> Ponto2D {
     Ponto2D::novo(x, y)
@@ -222,4 +225,179 @@ pub fn gravar_exemplo(d: &Documento2D, nome: &str) -> Vec<u8> {
         .bytes;
     std::fs::write(pasta_dos_exemplos().join(nome), &bytes).expect("escrever o exemplo");
     bytes
+}
+
+/// O desenho do projeto, o histórico e o documento de antes, para comparar.
+pub struct Cena {
+    pub projeto: Projeto,
+    pub historico: Historico,
+    pub desenho: Id<Desenho2D>,
+}
+
+impl Cena {
+    pub fn nova(documento: Documento2D) -> Self {
+        Self::com_limite(documento, 200)
+    }
+
+    pub fn com_limite(documento: Documento2D, limite: usize) -> Self {
+        let (projeto, desenho) = projeto_com(documento);
+        Cena {
+            projeto,
+            historico: Historico::novo(limite),
+            desenho,
+        }
+    }
+
+    pub fn doc(&self) -> &Documento2D {
+        documento_de(&self.projeto, self.desenho)
+    }
+
+    /// Uma edição do usuário: um passo do histórico se mudou algo.
+    pub fn editar<R>(&mut self, nome: &str, f: impl FnOnce(&mut Documento2D) -> R) -> R {
+        editar_desenho(
+            &mut self.projeto,
+            &mut self.historico,
+            self.desenho,
+            nome,
+            f,
+        )
+        .expect("a edição passa na validação do projeto")
+    }
+
+    pub fn desfazer(&mut self) -> bool {
+        self.historico
+            .desfazer(&mut self.projeto)
+            .expect("desfazer")
+            .is_some()
+    }
+
+    pub fn refazer(&mut self) -> bool {
+        self.historico
+            .refazer(&mut self.projeto)
+            .expect("refazer")
+            .is_some()
+    }
+}
+
+/// O mesmo documento em todos os sentidos: `==` e o DXF gravado, byte a byte.
+pub fn igual(nome: &str, a: &Documento2D, b: &Documento2D) {
+    assert!(a == b, "{nome}: documentos diferentes");
+    assert!(gravar(a) == gravar(b), "{nome}: DXF diferente");
+}
+
+pub fn mtexto_do_bloco<'a>(d: &'a Documento2D, c: &Cota) -> &'a TextoMultilinha {
+    d.bloco(&c.nome_bloco)
+        .expect("bloco da cota")
+        .entidades
+        .iter()
+        .find_map(|e| match &e.forma {
+            Forma2D::TextoMultilinha(t) => Some(t),
+            _ => None,
+        })
+        .expect("MTEXT no bloco da cota")
+}
+
+/// Cota editada (a nossa, no documento `d`) igual à do AutoCAD (a de `r`): os pontos 10, 11, 13 e
+/// 14, a medida, o bit 128, o MTEXT (valor e posição) e as linhas do bloco `*D` (0,001 mm). O
+/// original: `ConferirCota`.
+pub fn conferir_cota(
+    nome: &str,
+    d: &Documento2D,
+    nossa: &Cota,
+    r: &Documento2D,
+    referencia: &Cota,
+) -> Result<(), String> {
+    let mut falhas: Vec<String> = Vec::new();
+    fn p(falhas: &mut Vec<String>, nome: &str, que: &str, a: f64, b: f64, tol: f64) {
+        if (a - b).abs() > tol {
+            falhas.push(format!("{nome}: {que}: AutoCAD {a}, programa {b}"));
+        }
+    }
+    let pontos = [
+        ("10", referencia.ponto_definicao, nossa.ponto_definicao),
+        ("11", referencia.ponto_texto, nossa.ponto_texto),
+        ("13", referencia.ponto13, nossa.ponto13),
+        ("14", referencia.ponto14, nossa.ponto14),
+    ];
+    for (n, a, b) in pontos {
+        p(&mut falhas, nome, &format!("{n} X"), a.x, b.x, 1e-3);
+        p(&mut falhas, nome, &format!("{n} Y"), a.y, b.y, 1e-3);
+    }
+    p(
+        &mut falhas,
+        nome,
+        "medida",
+        referencia.medida,
+        nossa.medida,
+        1e-6,
+    );
+    if referencia.texto_movido != nossa.texto_movido {
+        falhas.push(format!("{nome}: texto movido (bit 128)"));
+    }
+    let (ta, tb) = (mtexto_do_bloco(r, referencia), mtexto_do_bloco(d, nossa));
+    if ta.valor != tb.valor {
+        falhas.push(format!(
+            "{nome}: texto: AutoCAD {:?}, programa {:?}",
+            ta.valor, tb.valor
+        ));
+    }
+    p(
+        &mut falhas,
+        nome,
+        "X do texto",
+        ta.posicao.x,
+        tb.posicao.x,
+        1e-3,
+    );
+    p(
+        &mut falhas,
+        nome,
+        "Y do texto",
+        ta.posicao.y,
+        tb.posicao.y,
+        1e-3,
+    );
+    if !falhas.is_empty() {
+        return Err(falhas.join("\n"));
+    }
+    conferir_linhas(
+        nome,
+        r.bloco(&referencia.nome_bloco).unwrap(),
+        d.bloco(&nossa.nome_bloco).unwrap(),
+    )
+}
+
+/// Linhas do bloco, sem ordem: cada linha de A tem uma igual (nos dois sentidos) em B.
+pub fn conferir_linhas(nome: &str, a: &Bloco, b: &Bloco) -> Result<(), String> {
+    let linhas = |bl: &Bloco| -> Vec<Linha> {
+        bl.entidades
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Linha(l) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (la, lb) = (linhas(a), linhas(b));
+    let igual = |p: Vetor3D, q: Vetor3D| (p.x - q.x).abs() <= 1e-3 && (p.y - q.y).abs() <= 1e-3;
+    for x in &la {
+        let achou = lb.iter().any(|y| {
+            (igual(x.inicio, y.inicio) && igual(x.fim, y.fim))
+                || (igual(x.inicio, y.fim) && igual(x.fim, y.inicio))
+        });
+        if !achou {
+            return Err(format!(
+                "{nome}: linha ({:.4},{:.4})-({:.4},{:.4}) do AutoCAD não saiu igual",
+                x.inicio.x, x.inicio.y, x.fim.x, x.fim.y
+            ));
+        }
+    }
+    if la.len() != lb.len() {
+        return Err(format!(
+            "{nome}: quantas linhas: AutoCAD {}, programa {}",
+            la.len(),
+            lb.len()
+        ));
+    }
+    Ok(())
 }

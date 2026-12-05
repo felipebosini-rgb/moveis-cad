@@ -2212,6 +2212,90 @@ regra dos bytes. Pendência: nenhuma para a ordem de desenho; a M6 está resolvi
 - Verificação: `cargo check -p cad2d --target wasm32-unknown-unknown` passa (o alvo está instalado
   nesta máquina; na 5A não estava).
 
+## Correções da revisão do PR 38
+
+Revisão do Opus ao PR 38 (etapa 5: comandos de edição, captura e `Historico` em bytes): mesclar após
+correções, dois bloqueios (B1, B2). Um commit por achado, cada um com teste que falha antes e passa
+depois (provado rodando o teste contra o código anterior). O relatório e as sondas do revisor ficam
+fora do repositório; o que serviu virou teste do repositório, e **todas as sondas dele passam** com
+estas correções, salvo o que está marcado [CONFERIR] (M12, que não foi mexido).
+
+### O que mudou
+
+| Achado | O que foi feito | Teste |
+|---|---|---|
+| **B1** unir colineares dependia da escala | Uma só tolerância para o lote (`1e-9` relativo à maior coordenada do lote, no mínimo `1e-9` mm), células iguais para todas as linhas e vizinhas consultadas; o ângulo vai para `[0, π)` e a grade dá a volta em `π` (a distância com sinal à origem troca de sinal do outro lado do corte, a busca espelha a vizinha); a confirmação é sempre `colinear` com a tolerância real | `comandos_unir`: E4 e E5 em y = 3, -3, 1200, 1e5 e x0 = 1e5, retas inclinadas longe da origem, vertical e horizontal com ruído de ±1e-13, paralelas a 0,01 mm que não unem, 40 retas de uma vez |
+| **B2** estender/aparar com Shift e 5 ou mais alvos | A grade é de **arestas** e era consultada com a caixa do alvo. Agora, no estender, a busca usa o **prolongamento** da ponta (semirreta até a borda da grade, em trechos que crescem de 4 em 4 e param no primeiro limite que cabe no trecho visto) ou o círculo inteiro do arco | `comandos_cortar_varios`: os casos das sondas, **diferencial 1 alvo × N alvos** (40 cenários aleatórios × aparar, aparar com Shift, estender e estender com Shift, com 0 ou 6 000 linhas de fundo para afinar a grade) |
+| **I3** Z e elevação perdidos | `geo::Elevacao` leva o Z da entidade de origem até `para_forma`: centro (arco, círculo), elevação (polilinha), Z de cada extremo e **interpolado** no ponto novo (linha inclinada em Z). Vale para aparar, estender, quebrar, alongar, unir, deslocar, concordar, chanfrar, explodir e **esticar** (que também zerava o Z do extremo que anda; achado fora do relatório) | `comandos_elevacao` (7 testes, um por comando) |
+| **I4** cota ligada pula para o ponto de corte | Regra em `base::religar`: **a ligação segue a ponta que a cota mede, não o `Id`**. Entidade dividida em partes: a ponta passa para a parte que ainda tem o ponto (início, fim, centro; mesmo tipo de ponto); se o ponto foi cortado fora, a ligação é **solta com aviso**. Entidade que continua inteira (uma parte só) acompanha a ponta que andou, como antes (aparar/estender, E-casos). A regra por posição (sem associação) não arrasta mais a cota até o corte | `comandos_ligacoes` (3) |
+| **I5** ligações órfãs | `efetivar` trata as entidades que o plano **tira** (unir, explodir, deslocar apagando a origem): ponta de cota religada à entidade do plano que tem o mesmo ponto, senão solta; contorno de janela e anotação de chamada soltos, como o apagar faz. Aviso ao usuário, mesmo passo de desfazer. A auditoria não aponta nada depois. Antes, com o desfazer, a validação do projeto recusava a transação | `comandos_orfas` (5, com auditoria limpa) |
+| **I6** unir arcos depende da ordem | `como_arco_unico` aceita o caminho todo horário (é o mesmo arco anti-horário de trás para frente); sinais misturados continuam não sendo um arco | `comandos_unir`: dois e três arcos em todas as ordens, semicírculos viram círculo |
+| **I7** rosca na captura | `fechada = p.fechada && n >= 2`, como o montador | `captura`: os dois quadrantes e as pontas da rosca |
+| **I8** texto alinhado/ajustado espelhado | No caminho legível os dois pontos ficam centrados onde o espelho os levou, com o vetor de antes: a direção de leitura é a de antes para qualquer eixo (o "trocar os dois pontos" do relatório erraria no espelho horizontal) | `comandos_movimento`: alinhado e ajustado, rotação 0 e 35 graus, 3 eixos; espelho "de verdade" não muda |
+| **I9** testes que não conferiam | `comandos_tempo` agora afirma o resultado de cada alvo (aparar e estender, 10 mil e 100 mil linhas); E4/E5/E7 em várias alturas, ordens e sentidos, com controles negativos (não colineares, paralelas, círculos diferentes, volta maior que 360) | `comandos_tempo` (ignorado, rodado em release), `comandos_unir` |
+| **M10** | Concordar com raio 0 (ou chanfro 0, 0) em canto já feito só troca a linha que muda; se nenhuma muda, recusa com "nada mudou", sem passo vazio | `comandos_concordar` |
+| **M11** | Espaço entre pedaços de número é `ErroDeCoordenada::EspacoNoNumero` (`100 50` não é mais 10050); só o espaço de enfeite nas bordas e junto de `, ; < @ #` sai | `coordenadas` (unidade) |
+| **M13** | Decisão: o empate de 2 px é **entre os pontos capturados** ("no mesmo lugar"), não entre as distâncias ao cursor. Pontos em lugares diferentes não empatam: ganha o mais perto. Documentado em `captura/mod.rs`; a propriedade contra a força bruta segue a regra nova | `captura` (m13 e a propriedade) |
+| **M14** | O teste hostil confere raio e distância ao pivô a cada giro, que há giros que mudam, e o raio do arco depois de escalar por 1e-300 | `comandos_robustez` |
+| **M15** | `mudar_camada` grava o nome canônico da camada (caixa da que existe, sem espaços nas pontas); explodir a cota: partes com cor PorBloco herdam a da cota; estender sem grade descarta as arestas que o prolongamento não toca (teste das placas, exato) | `comandos_ordem`, `comandos_explodir`, `comandos_cortar_varios` (conta direta do raio contra os segmentos, 400 casos) |
+| **M16** | Canto externo entre arcos cujos deslocados não se cruzam: junta redonda (arco de raio `|d|` centrado no vértice, OFFSETGAPTYPE 1) em vez da reta a `d cos(θ/2)`. Só quando há arco, o canto é externo e as pontas estão a `|d|` do vértice; o resto ficou como era | `comandos_deslocar` (a junta fica a `d` exatos; antes 0,65 para d = 1,66) |
+
+### Decisões e [CONFERIR]
+
+- **M12 ([CONFERIR] no AutoCAD, comportamento NÃO mudado).** Perpendicular e tangente usam, na escolha, a
+  distância do cursor **à peça**, e não ao ponto capturado: com a linha (0,0)-(1000,0) e o cursor em (5,3),
+  a perpendicular (500,0) vence a ponta (0,0), que está a 5,8 px. O AutoCAD calcula os pontos "derivados"
+  (perpendicular, tangente) a partir da peça sob a abertura e, entre vários candidatos, prefere os
+  pontos "diretos"; não sei se a abertura os mede até o ponto ou à peça, e nenhum arquivo do AutoCAD que
+  temos mede isso. Para conferir: linha longa, ponto base fora dela, ponta e perpendicular ligadas, cursor
+  perto da ponta; ver se o AutoCAD mostra a ponta ou a perpendicular. Opções se for a ponta: medir esses
+  tipos pela distância ao ponto capturado, ou dar a eles prioridade menor.
+- **M16 ([CONFERIR] no AutoCAD).** O que `OFFSETGAPTYPE 0` faz quando os arcos deslocados não se encontram
+  (estender até o encontro não existe). A junta redonda é a do `OFFSETGAPTYPE 1`; a reta anterior estava
+  claramente errada (menos que `d` do vértice), por isso foi corrigida. Pode ser que o AutoCAD use um
+  chanfro com bico; conferir com dois arcos de giro grande.
+- **I8 ([CONFERIR] no AutoCAD).** A regra "a direção de leitura do texto alinhado/ajustado não muda
+  com MIRRTEXT 0" é a do texto simples ("fica como era"); item 1 da lista da 5B continua aberto.
+- **I3**: o 2D continua sendo plano por contrato (`no_plano` pela extrusão), mas o **Z não se perde**
+  mais ao editar. Unir fica com a elevação do primeiro da seleção e avisa se os membros diferem.
+- **I4/I5**: a regra é uma só (`base::religar`): a ligação segue o **ponto** que a cota mede; se o ponto
+  deixa de existir num objeto novo, solta com aviso. Nunca fica `Id` que não existe.
+- **B1**: a tolerância de colinearidade de Unir é por lote, não por linha: `1e-9 x a maior coordenada do
+  lote` em mm (no mínimo `1e-9` mm), por exemplo 1e-7 mm com coordenadas perto de 100 mm e 1e-4 mm com
+  coordenadas de 1e5 mm.
+
+### Números (release, esta máquina, `comandos_tempo.rs --ignored`, agora com o resultado conferido)
+
+| Linhas (mais as de corte) | aparar 1 / 100 / 1000 alvos | estender 1 / 100 / 1000 alvos |
+|---|---|---|
+| 10 mil | 5,7 / 5,2 / 10,9 ms | 11,6 / 10,5 / 23,8 ms |
+| 100 mil | 67 / 75 / 82 ms | 151 / 129 / 131 ms |
+
+Antes da correção do B2 o estender de 1 000 alvos "passava" com 957 de 1 000 linhas estendidas (a
+medida não conferia); com o resultado certo e a busca pela grade inteira custava 380 ms com 10 mil
+linhas, e o prolongamento em trechos crescentes baixou para 24 ms.
+
+### Verificação
+
+`cargo fmt --all -- --check`, 0; `cargo clippy -p cad2d -p modelo --all-targets -- -D warnings`, 0;
+`cargo test -p cad2d -p modelo`, 0 (1 078 passaram, 0 falharam, 11 ignorados; eram 1 038 e 11);
+`cargo check -p cad2d --target wasm32-unknown-unknown`, 0. As sondas do revisor (s01 a s14) rodadas
+contra o código novo: todas passam (M12 só imprime, é o [CONFERIR]).
+
+### O que ficou pendente
+
+- **M12** (acima): depende do AutoCAD.
+- **Unir e ligação ao extremo que deixa de ser extremo**: a cota ligada ao fim da linha `a` que, unida a `b`,
+  passa a ter o ponto no meio da linha nova segue o novo fim (regra do "mesmo `Id` que anda": aparar,
+  estender e unir se comportam igual). Se o AutoCAD solta a ligação nesse caso, trocar pela regra de
+  solta com aviso.
+- **Chamada (anotação)**: o tratamento das órfãs cobre a chamada pelo mesmo código da janela, mas só a
+  janela tem teste próprio (a chamada só aponta para texto, que nenhum comando de edição remove).
+- **Estender de arco** com grade usa o círculo inteiro como caixa de busca (correto, mas não afina para
+  arcos longos); não medido.
+- **Tolerância de Unir** em desenhos de coordenadas muito diferentes no mesmo lote (1e-9 da maior): o lote
+  com uma linha em 1e9 mm afrouxa a tolerância das outras; documentado, não observado.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

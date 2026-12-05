@@ -759,3 +759,100 @@ fn tabela_de_razoes() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gerar_em_paralelo_da_exatamente_o_mesmo_que_gerar_em_sequencia() {
+    use crate::cena::ReferenciaObjeto;
+    use modelo::Id;
+    let mut cena = CenaVista::vazia();
+    for (k, (aneis, setores)) in [(40u32, 56u32), (30, 44), (50, 70), (40, 56)]
+        .into_iter()
+        .enumerate()
+    {
+        // A última é cópia da primeira, deslocada: mesma chave, um conjunto só.
+        let mut m = esfera(300.0 + 20.0 * k as f64, aneis, setores, [0.0; 3]);
+        if k == 3 {
+            m = esfera(300.0, 40, 56, [0.0; 3]);
+            for p in &mut m.posicoes {
+                p[0] += 4000.0;
+            }
+        }
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("peça {k}"),
+            m,
+        );
+    }
+    let config = ConfigNiveis {
+        triangulos_minimos: 1000,
+        ..ConfigNiveis::default()
+    };
+    let sequencial = NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config);
+    for fios in [1, 3, 8] {
+        let cache = CacheDeNiveis::novo();
+        let paralelo = NiveisDaCena::gerar_em_paralelo(&cena, &cache, &config, fios);
+        assert_eq!(paralelo.chaves, sequencial.chaves, "{fios} fios");
+        assert_eq!(paralelo.objetos_com_niveis(), 4);
+        // Três recursos diferentes no cache (a quarta peça é cópia da primeira).
+        assert_eq!(cache.len(), 3, "{fios} fios");
+        for (a, b) in paralelo.por_objeto.iter().zip(&sequencial.por_objeto) {
+            let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+            assert_eq!(a.niveis.len(), b.niveis.len());
+            for (x, y) in a.niveis.iter().zip(&b.niveis) {
+                assert_eq!(x.malha.triangulos, y.malha.triangulos);
+                assert_eq!(x.malha.posicoes, y.malha.posicoes);
+                assert_eq!(x.erro_mm.to_bits(), y.erro_mm.to_bits());
+            }
+        }
+    }
+}
+
+/// A busca por cascas da grade tem podas (célula longe demais e fronteira do cubo); as duas são
+/// exatas: o resultado é o de varrer todos os triângulos.
+#[test]
+fn a_distancia_da_grade_com_podas_e_a_mesma_da_busca_exaustiva() {
+    use super::{GradeDeTriangulos, ponto_mais_perto_do_triangulo};
+    let malhas = [
+        toro(1500.0, 400.0, 48, 24),
+        grade(30, 3000.0, 400.0),
+        esfera(900.0, 20, 28, [100.0, -50.0, 30.0]),
+    ];
+    for m in &malhas {
+        let grade = GradeDeTriangulos::nova(m).expect("grade");
+        let caixa = m.caixa();
+        let (lo, hi) = (caixa.min, caixa.max);
+        // Pontos de um passo fixo dentro e fora da caixa (até 1,5 caixa de distância).
+        let mut n = 0;
+        for i in 0..14 {
+            for j in 0..14 {
+                for k in 0..9 {
+                    let f = |t: usize, passos: usize, a: f64, b: f64| {
+                        let e = b - a;
+                        a - 0.5 * e + e * 2.0 * t as f64 / (passos - 1) as f64
+                    };
+                    let p = [
+                        f(i, 14, lo[0], hi[0]) + 3.1 * j as f64,
+                        f(j, 14, lo[1], hi[1]) - 1.7 * k as f64,
+                        f(k, 9, lo[2], hi[2]) + 0.37 * i as f64,
+                    ];
+                    let mut exato = f64::INFINITY;
+                    for t in 0..m.triangulos.len() {
+                        let [a, b, c] = m.vertices_do_triangulo(t);
+                        exato = exato.min(crate::matematica::distancia(
+                            p,
+                            ponto_mais_perto_do_triangulo(p, a, b, c),
+                        ));
+                    }
+                    let com_poda = grade.distancia(p);
+                    assert!(
+                        (com_poda - exato).abs() <= 1e-9 * exato.max(1.0),
+                        "ponto {p:?}: grade {com_poda}, exato {exato}"
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(n, 14 * 14 * 9);
+    }
+}

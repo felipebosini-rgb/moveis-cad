@@ -1342,6 +1342,23 @@ impl Renderizador {
         self.realista.as_ref().map(RenderRealista::memoria_alocada)
     }
 
+    /// Bytes de GPU dos níveis simplificados (vértices e dados por vértice do Realista): 0 sem
+    /// níveis. Não entram em [`memoria_realista`](Self::memoria_realista): são do `Renderizador`,
+    /// como o buffer de vértices completo, e somam ao alocador do driver.
+    pub fn memoria_dos_niveis(&self) -> u64 {
+        self.geometria.niveis.as_ref().map_or(0, |n| {
+            n.vertices.size() + n.dados.as_ref().map_or(0, wgpu::Buffer::size)
+        })
+    }
+
+    /// Bytes do buffer de vértices da malha completa.
+    pub fn memoria_da_malha(&self) -> u64 {
+        self.geometria
+            .triangulos
+            .as_ref()
+            .map_or(0, |(b, _)| b.size())
+    }
+
     /// Quantos conjuntos de textura o modo Realista gerou na GPU (os guardados que voltaram a
     /// uso não contam). Zero se o modo nunca foi usado.
     pub fn conjuntos_de_textura_gerados(&self) -> u64 {

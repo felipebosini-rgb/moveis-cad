@@ -867,42 +867,93 @@ impl<'a> GradeDeTriangulos<'a> {
     }
 
     /// Distância de `p` à superfície da malha.
+    ///
+    /// Varre as células em cascas cúbicas crescentes em torno da célula de `p`. Duas podas, as duas
+    /// exatas (não mudam o resultado): uma célula da casca cuja caixa já está mais longe de `p` que
+    /// o melhor achado até aqui não é aberta, e a busca para quando a distância de `p` à fronteira
+    /// do cubo varrido (que só cresce) alcança o melhor achado.
     fn distancia(&self, p: V3) -> f64 {
         let c0 = self.celula_de(p);
         let mut melhor = f64::INFINITY;
+        let mut melhor2 = f64::INFINITY;
         let maximo = self.dim[0].max(self.dim[1]).max(self.dim[2]);
         for r in 0..=maximo {
             let lo = [0, 1, 2].map(|k| c0[k].saturating_sub(r));
             let hi = [0, 1, 2].map(|k| (c0[k] + r).min(self.dim[k] - 1));
             for z in lo[2]..=hi[2] {
                 for y in lo[1]..=hi[1] {
-                    for x in lo[0]..=hi[0] {
-                        // Só a casca do cubo de raio `r`.
-                        let na_casca = r == 0
-                            || x == c0[0].wrapping_sub(r)
-                            || x == c0[0] + r
-                            || y == c0[1].wrapping_sub(r)
-                            || y == c0[1] + r
-                            || z == c0[2].wrapping_sub(r)
-                            || z == c0[2] + r;
-                        if !na_casca {
-                            continue;
+                    // Só a casca do cubo de raio `r`: numa linha de dentro, só as duas pontas.
+                    let linha_de_borda = r == 0
+                        || y == c0[1].wrapping_sub(r)
+                        || y == c0[1] + r
+                        || z == c0[2].wrapping_sub(r)
+                        || z == c0[2] + r;
+                    let passo = if linha_de_borda {
+                        1
+                    } else {
+                        (hi[0] - lo[0]).max(1)
+                    };
+                    let mut x = lo[0];
+                    while x <= hi[0] {
+                        let na_casca =
+                            linha_de_borda || x == c0[0].wrapping_sub(r) || x == c0[0] + r;
+                        if na_casca && self.caixa_da_celula_a_menos_de(p, [x, y, z], melhor2) {
+                            let c = self.indice(x, y, z);
+                            for &t in
+                                &self.lista[self.inicio[c] as usize..self.inicio[c + 1] as usize]
+                            {
+                                let [a, b, cc] = self.malha.vertices_do_triangulo(t as usize);
+                                let q = ponto_mais_perto_do_triangulo(p, a, b, cc);
+                                let d = distancia(p, q);
+                                if d < melhor {
+                                    melhor = d;
+                                    melhor2 = d * d;
+                                }
+                            }
                         }
-                        let c = self.indice(x, y, z);
-                        for &t in &self.lista[self.inicio[c] as usize..self.inicio[c + 1] as usize]
-                        {
-                            let [a, b, cc] = self.malha.vertices_do_triangulo(t as usize);
-                            let q = ponto_mais_perto_do_triangulo(p, a, b, cc);
-                            melhor = melhor.min(distancia(p, q));
-                        }
+                        x += passo;
                     }
                 }
             }
-            if melhor <= r as f64 * self.celula {
+            if melhor <= self.margem_do_cubo(p, c0, r) {
                 break;
             }
         }
         melhor
+    }
+
+    /// A caixa da célula está a menos de `raiz(limite2)` de `p`? (`limite2` infinito: sempre.)
+    fn caixa_da_celula_a_menos_de(&self, p: V3, c: [usize; 3], limite2: f64) -> bool {
+        if limite2.is_infinite() {
+            return true;
+        }
+        let mut d2 = 0.0;
+        for k in 0..3 {
+            let lo = self.minimo[k] + c[k] as f64 * self.celula;
+            let hi = lo + self.celula;
+            let d = (lo - p[k]).max(p[k] - hi).max(0.0);
+            d2 += d * d;
+        }
+        d2 < limite2
+    }
+
+    /// Distância de `p` à fronteira do cubo de células de raio `r` em torno de `c0`: nenhuma célula
+    /// de fora está mais perto que isso (do lado em que o cubo bate na borda da grade não há mais
+    /// células). Nunca negativa.
+    fn margem_do_cubo(&self, p: V3, c0: [usize; 3], r: usize) -> f64 {
+        let mut m = f64::INFINITY;
+        for k in 0..3 {
+            // Há células abaixo do cubo: a face de baixo está em `minimo + (c0 - r) * celula`.
+            if c0[k] > r {
+                let face = self.minimo[k] + (c0[k] - r) as f64 * self.celula;
+                m = m.min(p[k] - face);
+            }
+            if c0[k] + r + 1 < self.dim[k] {
+                let face = self.minimo[k] + (c0[k] + r + 1) as f64 * self.celula;
+                m = m.min(face - p[k]);
+            }
+        }
+        m.max(0.0)
     }
 }
 
@@ -1156,6 +1207,13 @@ impl GeradorDeNiveis {
     }
 }
 
+/// Quantas threads o programa usa para gerar níveis: todos os núcleos menos um (a interface e o
+/// desenho ficam com o outro), no mínimo uma.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fios_padrao() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
+}
+
 /// Gera todos os níveis de uma malha de uma vez.
 pub fn gerar_niveis(malha: &MalhaMundo, config: &ConfigNiveis) -> NiveisDaMalha {
     let mut g = GeradorDeNiveis::novo(malha, config);
@@ -1270,6 +1328,67 @@ impl NiveisDaCena {
         let mut g = GeradorDaCena::novo(cena, config.clone());
         while !g.avancar(cena, cache, usize::MAX) {}
         g.concluir()
+    }
+
+    /// Como [`gerar`](Self::gerar), com `fios` threads (um objeto por thread; só fora do
+    /// navegador, que não tem threads). O resultado é **o mesmo** de `gerar`, byte a byte: cada
+    /// malha é simplificada sozinha e a ordem em que as threads terminam não entra em nada. Objetos
+    /// com a mesma chave (o mesmo recurso em vários lugares) são gerados uma vez. Os maiores vão
+    /// primeiro, para as threads terminarem juntas. O programa usa `fios_padrao()` (todos os núcleos
+    /// menos um, para a interface não engasgar).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gerar_em_paralelo(
+        cena: &CenaVista,
+        cache: &CacheDeNiveis,
+        config: &ConfigNiveis,
+        fios: usize,
+    ) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = cena.objetos.len();
+        let candidatos: Vec<(usize, u64)> = (0..n)
+            .filter(|&i| pode_ter_niveis(cena, i, config))
+            .map(|i| (i, chave_da_malha(&cena.objetos[i].malha)))
+            .collect();
+        let mut unicos: Vec<(u64, usize)> = Vec::new();
+        for &(i, k) in &candidatos {
+            if !unicos.iter().any(|u| u.0 == k) {
+                unicos.push((k, i));
+            }
+        }
+        unicos.sort_by_key(|&(_, i)| (Reverse(cena.objetos[i].malha.triangulos.len()), i));
+        let proximo = AtomicUsize::new(0);
+        let fios = fios.clamp(1, unicos.len().max(1));
+        std::thread::scope(|escopo| {
+            for _ in 0..fios {
+                escopo.spawn(|| {
+                    loop {
+                        let j = proximo.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(chave, i)) = unicos.get(j) else {
+                            break;
+                        };
+                        if cache.obter(chave).is_some() {
+                            continue;
+                        }
+                        let feitos = gerar_niveis(&cena.objetos[i].malha, config);
+                        // Objeto sem nenhum nível útil: não guarda (desenha-se a malha completa).
+                        if !feitos.niveis.is_empty() {
+                            cache.guardar(chave, Arc::new(feitos));
+                        }
+                    }
+                });
+            }
+        });
+        let mut r = NiveisDaCena {
+            por_objeto: vec![None; n],
+            chaves: vec![None; n],
+        };
+        for (i, chave) in candidatos {
+            if let Some(feitos) = cache.obter(chave) {
+                r.por_objeto[i] = Some(feitos);
+                r.chaves[i] = Some(chave);
+            }
+        }
+        r
     }
 
     /// A cópia só com os níveis que **ainda correspondem** à cena (a malha do objeto tem a mesma
@@ -1408,8 +1527,8 @@ impl GeradorDaCena {
 /// Distância do ponto à caixa (0 se está dentro).
 pub fn distancia_a_caixa(p: V3, c: &Caixa3) -> f64 {
     let mut s = 0.0;
-    for k in 0..3 {
-        let d = (c.min[k] - p[k]).max(0.0).max(p[k] - c.max[k]);
+    for ((&x, &lo), &hi) in p.iter().zip(&c.min).zip(&c.max) {
+        let d = (lo - x).max(0.0).max(x - hi);
         s += d * d;
     }
     s.sqrt()

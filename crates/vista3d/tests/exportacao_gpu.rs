@@ -364,13 +364,22 @@ fn exportar_nao_muda_os_modos_antigos() {
     let mut r = Renderizador::novo(&device, &queue);
     cozinha(&mut r);
     let camera = camera_da_cozinha();
-    let desenha = |r: &mut Renderizador| {
+    let opcoes = opcoes_rapidas(QualidadeRealista::navegacao());
+    // Os modos de sempre e o Realista de navegação, antes e depois de exportar em BLOCOS (o último
+    // bloco deixa uma janela de imagem armada: o desenho comum tem de voltar à imagem inteira).
+    let modos = [
+        ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+        ModoVista::SombreadoComArestas,
+        ModoVista::Realista,
+    ];
+    let desenha = |r: &mut Renderizador, modo: ModoVista| {
         r.desenhar(
             &camera,
             &OpcoesDesenho {
-                modo: ModoVista::Maquete {
-                    variante: VarianteMaquete::Colorida,
-                },
+                modo,
+                realista: Some(&opcoes),
                 ..OpcoesDesenho::default()
             },
             320,
@@ -378,10 +387,15 @@ fn exportar_nao_muda_os_modos_antigos() {
         );
         r.ler_imagem_cor().unwrap()
     };
-    let antes = desenha(&mut r);
-    let opcoes = opcoes_rapidas(QualidadeRealista::navegacao());
-    exportar(&mut r, &camera, &pedido(256, 144, &opcoes));
-    assert_eq!(antes, desenha(&mut r));
+    let antes: Vec<_> = modos.iter().map(|&m| desenha(&mut r, m)).collect();
+    let mut p = pedido(256, 144, &opcoes);
+    p.limite_de_textura = Some(128);
+    p.margem_forcada = Some(0);
+    let e = exportar(&mut r, &camera, &p);
+    assert!(e.blocos > 1, "a exportação tem de ter sido em blocos");
+    for (&m, antes) in modos.iter().zip(&antes) {
+        assert!(*antes == desenha(&mut r, m), "o modo {m:?} mudou");
+    }
 }
 
 #[test]

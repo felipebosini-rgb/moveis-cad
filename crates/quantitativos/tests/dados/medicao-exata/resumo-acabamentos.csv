@@ -1,0 +1,8 @@
+﻿Tipo;Acabamento;Fase;Área (m²);Cômodos;Nomes dos cômodos
+Piso;Cerâmica 40x40;Existente;12,00;1;Cozinha
+Piso;Cerâmica 40x40;Demolir;20,00;1;Sala
+Piso;Laminado;Existente;14,00;1;Quarto
+Piso;Porcelanato 60x60;Existente;7,00;1;Banheiro
+Piso;Porcelanato 80x80;Construir;20,00;1;Sala
+Forro;Gesso liso;Construir;34,00;2;Quarto, Sala
+Forro;PVC;Existente;19,00;2;Banheiro, Cozinha

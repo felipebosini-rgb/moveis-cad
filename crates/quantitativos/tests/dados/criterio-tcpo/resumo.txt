@@ -1,0 +1,24 @@
+Resumo dos quantitativos
+Obra: Casa Silva (reforma)
+Perfil: Critério TCPO (excedente de 2 m²) (formato versão 1)
+SHA-256 do perfil: f4746eed6b8e796e7f7fc28130c2cd06c4bbe9de934009934a6e6ac0fc50dbd2
+Formato do projeto: versão 2
+
+Contagens
+Níveis: 2
+Cômodos: 4
+Paredes: 12
+Aberturas: 9
+Pisos: 5
+Forros: 4
+
+Avisos: 1
+- QT003 Abertura P1 (Porta) na Parede 2 do ambiente Térreo, a 600 mm do início da parede não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé.
+
+SHA-256 dos arquivos
+4fff0160fc7b50ab871bc642a46e349002694e7d7b47e565e889f6708abe1ad0  acabamentos.csv
+96d5206d67fe2acd7690834cab4a68098a27e16d9272d1a4471e84b772cd3b01  areas.csv
+c256c4de27ed38f0cf3c0ebc083187a74ac3b22971b0f9acb57664e6c2286764  esquadrias.csv
+5251c445903c1f55c2bb1d2dce4f8b30e17e9f53c85a3ae6e90cfc721d1a7df5  paredes.csv
+84a09f8f3def2fe228841fc6ef72d1aaa3e0708f21dc3f96de725bacbf0cf70d  reforma.csv
+9712e704cf4d5d227a8a614bb30119eab99b0d0f3ccb87466bf99ba2d02aeb88  resumo-acabamentos.csv

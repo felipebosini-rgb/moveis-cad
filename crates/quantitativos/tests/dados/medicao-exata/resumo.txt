@@ -1,0 +1,24 @@
+Resumo dos quantitativos
+Obra: Casa Silva (reforma)
+Perfil: Medição exata (formato versão 1)
+SHA-256 do perfil: b0307d7246dea5f01190cdf1ac582c80051e1c122edcd1de7fcee26e2289cb04
+Formato do projeto: versão 2
+
+Contagens
+Níveis: 2
+Cômodos: 4
+Paredes: 12
+Aberturas: 9
+Pisos: 5
+Forros: 4
+
+Avisos: 1
+- QT003 Abertura P1 (Porta) na Parede 2 do ambiente Térreo, a 600 mm do início da parede não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé.
+
+SHA-256 dos arquivos
+dea87fd90f42ee18bceabb94b5f9c23f7cde8e17a0692959a0de02923a7cce76  acabamentos.csv
+96d5206d67fe2acd7690834cab4a68098a27e16d9272d1a4471e84b772cd3b01  areas.csv
+c256c4de27ed38f0cf3c0ebc083187a74ac3b22971b0f9acb57664e6c2286764  esquadrias.csv
+3ccc922bb877f685ea9ef059b9354fba3aef8182c0684b08725c528d3f524d0f  paredes.csv
+7ff7c152679744aab5dee45694871a554ae231b5ebf3367e6b309e83b3eaf965  reforma.csv
+9712e704cf4d5d227a8a614bb30119eab99b0d0f3ccb87466bf99ba2d02aeb88  resumo-acabamentos.csv

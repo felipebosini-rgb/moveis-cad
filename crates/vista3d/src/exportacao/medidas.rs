@@ -868,6 +868,61 @@ mod testes {
         assert_eq!(de_novo.texto, m.texto);
     }
 
+    /// O retângulo de cada objeto e de cada grupo é, valor por valor, a caixa dos pixels dele na
+    /// imagem de ids (inclusiva: largura = x1 - x0 + 1).
+    #[test]
+    fn o_retangulo_e_a_caixa_exata_dos_pixels_do_id() {
+        let cena = cena_de_duas_caixas();
+        let cam = camera();
+        let (l, a) = (160u32, 90u32);
+        let ids = ids_de_teste(&cena, &cam, l, a);
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &cena,
+            camera: &cam,
+            largura: l,
+            altura: a,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let esperado = |id: u32| {
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+            for (i, &v) in ids.iter().enumerate() {
+                if v == id {
+                    let (x, y) = (i as u32 % l, i as u32 / l);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+            [
+                f64::from(x0),
+                f64::from(y0),
+                f64::from(x1 - x0 + 1),
+                f64::from(y1 - y0 + 1),
+            ]
+        };
+        let lido = |r: &Valor| {
+            ["x", "y", "largura", "altura"].map(|k| r.chave(k).unwrap().como_numero().unwrap())
+        };
+        let objetos = j.chave("objetos").unwrap().como_lista().unwrap();
+        for (o, id) in objetos.iter().zip([1u32, 2]) {
+            assert_eq!(
+                lido(o.chave("retangulo").unwrap()),
+                esperado(id),
+                "objeto {id}"
+            );
+        }
+        // Cada grupo tem um objeto só: o retângulo do grupo é o do objeto.
+        let grupos = j.chave("grupos").unwrap().como_lista().unwrap();
+        for (g, id) in grupos.iter().zip([1u32, 2]) {
+            assert_eq!(
+                lido(g.chave("retangulo").unwrap()),
+                esperado(id),
+                "grupo {id}"
+            );
+        }
+    }
+
     #[test]
     fn objeto_escondido_ou_fora_do_quadro_tem_fracao_menor() {
         let cena = cena_de_duas_caixas();
@@ -1046,7 +1101,10 @@ mod testes {
         );
         let d = movel.chave("dimensoes_mm").unwrap();
         assert_eq!(d.chave("origem").unwrap().como_texto(), Some("movel"));
+        // Medidas diferentes nos três eixos: pega a troca de largura, profundidade e altura.
         assert_eq!(d.chave("largura").unwrap().como_numero(), Some(600.0));
+        assert_eq!(d.chave("profundidade").unwrap().como_numero(), Some(500.0));
+        assert_eq!(d.chave("altura").unwrap().como_numero(), Some(800.0));
         assert_eq!(deco.chave("nome").unwrap().como_texto(), Some("Balcão (2)"));
         assert_eq!(deco.chave("tipo").unwrap().como_texto(), Some("decoracao"));
         assert_eq!(deco.chave("classe").unwrap().como_texto(), Some("livre"));

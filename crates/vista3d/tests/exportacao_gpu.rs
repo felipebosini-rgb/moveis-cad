@@ -4,7 +4,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use modelo::{Id, Transformacao};
+use modelo::{
+    Ambiente, Chapa, Fitas, Id, Material, Medida, Movel, Origem, Papel, Projeto, TipoMaterial,
+    Transformacao, Veio,
+};
 use vista3d::exemplos::{
     GRUPOS_DO_PROTOTIPO, camera_da_cozinha, cozinha_de_teste, opcoes_da_cozinha,
 };
@@ -15,8 +18,8 @@ use vista3d::exportacao::passes::{
 use vista3d::exportacao::{ClasseIa, ErroExportacao, ImagemExportada, PedidoExportacao};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
-    Aparencia, CameraVista, CenaVista, MalhaMundo, ModoVista, OpcoesDesenho, OpcoesRealista,
-    Projecao, QualidadeRealista, ReferenciaObjeto, Renderizador, VarianteMaquete,
+    Aparencia, CameraVista, CenaVista, CenasImportadas, MalhaMundo, ModoVista, OpcoesDesenho,
+    OpcoesRealista, Projecao, QualidadeRealista, ReferenciaObjeto, Renderizador, VarianteMaquete,
 };
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
@@ -821,5 +824,352 @@ fn depuracao_grava_pngs() {
     std::fs::write(pasta.join("cor.png"), e.png_da_cor(&[]).unwrap()).unwrap();
     for a in e.passes.as_ref().unwrap().arquivos("k", &[]).unwrap() {
         std::fs::write(pasta.join(a.nome), a.bytes).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Medidas do móvel de um Projeto real (CenaVista::montar), ponta a ponta na GPU.
+// ---------------------------------------------------------------------------------------------
+
+fn mm(v: f64) -> Medida {
+    Medida::de_decimos((v * 10.0).round() as i32)
+}
+
+/// Rotação que leva o X local para +Z, Y para +Y e Z para -X (det = +1): uma lateral em pé.
+fn em_pe() -> Transformacao {
+    Transformacao {
+        translacao: [0.0; 3],
+        rotacao: [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    }
+}
+
+/// Um projeto com dois móveis-caixa (laterais em pé, base e tampo): `nome1` de 800 x 550 x 720 em
+/// (0, 0, 0) girado `giro1` graus, e `nome2` de 400 x 300 x 900 em (2200, 0, 0) girado `giro2`.
+/// Largura = X, profundidade = Y e altura = Z do móvel, como em `chapas/src/motor/orientacoes.rs`.
+fn projeto_de_dois_moveis(nome1: &str, giro1: f64, nome2: &str, giro2: f64) -> Projeto {
+    let mut p = Projeto::novo("Teste");
+    p.transacao("Montar", |tx| {
+        let material = tx.inserir(Material {
+            nome: "MDF".into(),
+            codigo: "MDF".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: mm(18.0),
+                comprimento: mm(2750.0),
+                largura: mm(1850.0),
+                tem_veio: false,
+                refilo: mm(0.0),
+            },
+            cor: Some([200, 160, 110]),
+            textura: None,
+            aparencia: None,
+        });
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 0,
+            nome: "Sala".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+        });
+        for (nome, giro, x, (l, pr, a)) in [
+            (nome1, giro1, 0.0, (800.0, 550.0, 720.0)),
+            (nome2, giro2, 2200.0, (400.0, 300.0, 900.0)),
+        ] {
+            let movel = tx.inserir(Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: nome.into(),
+                posicao: Transformacao::rotacao_z(giro).com_translacao(x, 0.0, 0.0),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+            });
+            let e = 18.0;
+            let pecas = [
+                // (comprimento, largura, posição no móvel)
+                (a, pr, em_pe().com_translacao(e, 0.0, 0.0)),
+                (a, pr, em_pe().com_translacao(l, 0.0, 0.0)),
+                (l - 2.0 * e, pr, Transformacao::translacao(e, 0.0, 0.0)),
+                (l - 2.0 * e, pr, Transformacao::translacao(e, 0.0, a - e)),
+            ];
+            for (c, lg, posicao) in pecas {
+                tx.inserir(Chapa {
+                    numero: 0,
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel: Papel::Outro("Peça".into()),
+                    comprimento: mm(c),
+                    largura: mm(lg),
+                    espessura: mm(e),
+                    material,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao,
+                    etiquetas: vec![],
+                });
+            }
+        }
+        Ok(())
+    })
+    .expect("montar");
+    p
+}
+
+fn camera_dos_dois_moveis() -> CameraVista {
+    CameraVista {
+        olho: [1100.0, -3800.0, 1600.0],
+        alvo: [1100.0, 300.0, 400.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 55.0,
+        },
+        perto: 100.0,
+        longe: 20_000.0,
+    }
+}
+
+/// Exporta `cena` com passes (480 x 270, sem suavização) e devolve o JSON lido e a imagem.
+fn exportar_cena_e_json(
+    r: &mut Renderizador,
+    cena: CenaVista,
+    camera: &CameraVista,
+) -> (Valor, ImagemExportada) {
+    r.definir_cena(Arc::new(cena), camera.alvo);
+    let opcoes = opcoes_rapidas(qualidade_sem_suavizar());
+    let p = PedidoExportacao::nova(480, 270, &opcoes).com_passes();
+    let e = exportar(r, camera, &p);
+    let j = analisar(&e.passes.as_ref().unwrap().medidas).expect("JSON válido");
+    (j, e)
+}
+
+fn grupo_por_nome<'a>(j: &'a Valor, nome: &str) -> &'a Valor {
+    j.chave("grupos")
+        .unwrap()
+        .como_lista()
+        .unwrap()
+        .iter()
+        .find(|g| g.chave("nome").and_then(Valor::como_texto) == Some(nome))
+        .unwrap_or_else(|| panic!("grupo {nome} fora da imagem"))
+}
+
+fn numero(v: &Valor, k: &str) -> f64 {
+    v.chave(k).unwrap().como_numero().unwrap()
+}
+
+fn dimensoes_do_grupo(g: &Valor) -> (f64, f64, f64, String) {
+    let d = g.chave("dimensoes_mm").unwrap();
+    (
+        numero(d, "largura"),
+        numero(d, "profundidade"),
+        numero(d, "altura"),
+        d.chave("origem").unwrap().como_texto().unwrap().to_string(),
+    )
+}
+
+/// O retângulo (x, y, largura, altura) que o JSON dá, e o que sai dos pixels dos `ids` na imagem.
+fn retangulo_do_json(v: &Valor) -> [f64; 4] {
+    let r = v.chave("retangulo").unwrap();
+    ["x", "y", "largura", "altura"].map(|k| numero(r, k))
+}
+
+fn retangulo_dos_pixels(ids: &[u32], largura: u32, quais: &[u32]) -> [f64; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for (i, id) in ids.iter().enumerate() {
+        if quais.contains(id) {
+            let (x, y) = (i as u32 % largura, i as u32 / largura);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    assert!(x0 <= x1, "objeto fora da imagem");
+    [
+        f64::from(x0),
+        f64::from(y0),
+        f64::from(x1 - x0 + 1),
+        f64::from(y1 - y0 + 1),
+    ]
+}
+
+fn ids_do_grupo(g: &Valor) -> Vec<u32> {
+    g.chave("objetos")
+        .unwrap()
+        .como_lista()
+        .unwrap()
+        .iter()
+        .map(|v| v.como_numero().unwrap() as u32)
+        .collect()
+}
+
+/// As medidas do móvel inteiro (não as da caixa do mundo) com o móvel girado, de ponta a ponta:
+/// Projeto -> `CenaVista::montar` -> GPU -> JSON. Valores diferentes nos três eixos pegam a troca
+/// de largura, profundidade e altura; os giros de 30, 90 e -45 graus pegam o uso da caixa do mundo.
+#[test]
+fn movel_girado_tem_no_json_as_medidas_do_movel() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    for (g1, g2) in [(0.0, 0.0), (30.0, 90.0), (-45.0, 180.0)] {
+        let projeto = projeto_de_dois_moveis("Balcão", g1, "Torre", g2);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let (j, e) = exportar_cena_e_json(&mut r, cena, &camera_dos_dois_moveis());
+        let balcao = grupo_por_nome(&j, "Balcão");
+        let torre = grupo_por_nome(&j, "Torre");
+        assert_eq!(
+            dimensoes_do_grupo(balcao),
+            (800.0, 550.0, 720.0, "movel".into()),
+            "Balcão girado {g1}"
+        );
+        assert_eq!(
+            dimensoes_do_grupo(torre),
+            (400.0, 300.0, 900.0, "movel".into()),
+            "Torre girada {g2}"
+        );
+        for g in [balcao, torre] {
+            assert_eq!(g.chave("tipo").unwrap().como_texto(), Some("movel"));
+            assert_eq!(g.chave("classe").unwrap().como_texto(), Some("travado"));
+            assert_eq!(ids_do_grupo(g).len(), 4, "as quatro peças do móvel");
+        }
+        // As peças trazem as medidas reais delas (comprimento x largura x espessura), não as da
+        // caixa do mundo.
+        let reais = [
+            (720.0, 550.0, 18.0),
+            (764.0, 550.0, 18.0),
+            (900.0, 300.0, 18.0),
+            (364.0, 300.0, 18.0),
+        ];
+        for o in j.chave("objetos").unwrap().como_lista().unwrap() {
+            let peca = o.chave("peca_mm").unwrap();
+            let medida = (
+                numero(peca, "comprimento"),
+                numero(peca, "largura"),
+                numero(peca, "espessura"),
+            );
+            assert!(reais.contains(&medida), "peça {medida:?}");
+        }
+        // O retângulo de cada grupo é a caixa exata dos pixels dos objetos dele.
+        let p = e.passes.as_ref().unwrap();
+        for g in [balcao, torre] {
+            assert_eq!(
+                retangulo_do_json(g),
+                retangulo_dos_pixels(&p.ids, e.largura, &ids_do_grupo(g)),
+                "retângulo do grupo {:?}",
+                g.chave("nome")
+            );
+        }
+        // E o de cada objeto.
+        for o in j.chave("objetos").unwrap().como_lista().unwrap() {
+            let id = numero(o, "id") as u32;
+            assert_eq!(
+                retangulo_do_json(o),
+                retangulo_dos_pixels(&p.ids, e.largura, &[id]),
+                "retângulo do objeto {id}"
+            );
+        }
+    }
+}
+
+/// Dois móveis de mesmo nome são "Balcão" e "Balcão (2)", cada um com a medida dele; duas
+/// decorações homônimas são dois grupos; uma decoração com o nome de um móvel não entra no grupo
+/// dele (nem herda tipo, classe e medidas).
+#[test]
+fn nomes_repetidos_nao_misturam_grupos_nem_medidas() {
+    let (_g, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let projeto = projeto_de_dois_moveis("Balcão", 30.0, "Balcão", 90.0);
+    let mut cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    let caixa = |x: f64, y: f64, l: f64, p: f64, a: f64| {
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(x, y, 0.0),
+            l,
+            p,
+            a,
+            [90, 90, 200, 255],
+        )
+    };
+    let deco = |c: &mut CenaVista, nome: &str, m: MalhaMundo| {
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            m,
+        )
+    };
+    let deco_balcao = deco(
+        &mut cena,
+        "Balcão",
+        caixa(-1300.0, -200.0, 300.0, 300.0, 300.0),
+    );
+    deco(
+        &mut cena,
+        "Cadeira",
+        caixa(-700.0, -900.0, 450.0, 450.0, 900.0),
+    );
+    deco(
+        &mut cena,
+        "Cadeira",
+        caixa(2900.0, -900.0, 450.0, 450.0, 900.0),
+    );
+    let (j, e) = exportar_cena_e_json(&mut r, cena, &camera_dos_dois_moveis());
+
+    let b1 = grupo_por_nome(&j, "Balcão");
+    let b2 = grupo_por_nome(&j, "Balcão (2)");
+    // Qual móvel ficou com "Balcão" e qual com "Balcão (2)" depende da ordem das chapas no
+    // projeto; cada um tem a medida do seu.
+    let mut medidas = [dimensoes_do_grupo(b1), dimensoes_do_grupo(b2)];
+    medidas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        medidas,
+        [
+            (400.0, 300.0, 900.0, "movel".into()),
+            (800.0, 550.0, 720.0, "movel".into())
+        ]
+    );
+    assert!(!ids_do_grupo(b1).contains(&deco_balcao));
+    assert!(!ids_do_grupo(b2).contains(&deco_balcao));
+    assert_eq!(ids_do_grupo(b1).len(), 4);
+    assert_eq!(ids_do_grupo(b2).len(), 4);
+
+    // A decoração "Balcão": o próprio grupo, livre, com a caixa dela.
+    let da_decoracao = j
+        .chave("grupos")
+        .unwrap()
+        .como_lista()
+        .unwrap()
+        .iter()
+        .find(|g| ids_do_grupo(g) == [deco_balcao])
+        .expect("grupo próprio da decoração");
+    assert_eq!(
+        da_decoracao.chave("tipo").unwrap().como_texto(),
+        Some("decoracao")
+    );
+    assert_eq!(
+        da_decoracao.chave("classe").unwrap().como_texto(),
+        Some("livre")
+    );
+    assert_eq!(
+        dimensoes_do_grupo(da_decoracao),
+        (300.0, 300.0, 300.0, "caixa_do_mundo".into())
+    );
+    // O retângulo do móvel não ficou maior por causa dela.
+    let p = e.passes.as_ref().unwrap();
+    for b in [b1, b2] {
+        assert_eq!(
+            retangulo_do_json(b),
+            retangulo_dos_pixels(&p.ids, e.largura, &ids_do_grupo(b))
+        );
+    }
+
+    // As duas cadeiras: dois grupos de 450 x 450 x 900, e não um de 4050 de largura.
+    let c1 = grupo_por_nome(&j, "Cadeira");
+    let c2 = grupo_por_nome(&j, "Cadeira (2)");
+    for c in [c1, c2] {
+        assert_eq!(
+            dimensoes_do_grupo(c),
+            (450.0, 450.0, 900.0, "caixa_do_mundo".into())
+        );
+        assert_eq!(ids_do_grupo(c).len(), 1);
     }
 }

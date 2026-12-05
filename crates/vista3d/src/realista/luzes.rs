@@ -1444,4 +1444,136 @@ mod testes {
             agrupar(&p, [10.0, 0.0, 0.0], &m, l, a, LONGE)
         );
     }
+
+    /// Grade de `nx x ny` spots de 500 lm (60°, para baixo, a 2600 mm) com `passo` mm entre eles.
+    fn grade_de_spots(passo: f64, nx: u32, ny: u32) -> Vec<Luz> {
+        let mut lista = Vec::new();
+        for i in 0..nx {
+            for j in 0..ny {
+                lista.push(Luz::spot(
+                    [
+                        passo * (f64::from(i) + 0.5),
+                        passo * (f64::from(j) + 0.5),
+                        2600.0,
+                    ],
+                    [0.0, 0.0, -1.0],
+                    60.0,
+                    0.5,
+                    500.0,
+                    3000.0,
+                ));
+            }
+        }
+        lista
+    }
+
+    /// Câmera na borda da grade de [`grade_de_spots`] de 16 x 16 m, olhando para fora dela (a do
+    /// apartamento de 120 spots).
+    fn camera_do_canto() -> CameraVista {
+        CameraVista {
+            olho: [16_000.0, 11_500.0, 1600.0],
+            alvo: [16_500.0, 14_500.0, 1000.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: crate::Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            perto: 100.0,
+            longe: 50_000.0,
+        }
+    }
+
+    /// Para cada região da metade de baixo da tela (que vê o chão perto), confere que as luzes
+    /// que acendem o ponto do chão visto pelo centro dela estão na lista da região; devolve
+    /// `(faltas, conferidas)`. Só entram as 4 luzes mais perto do ponto cujo cone o alcança acima
+    /// do limiar.
+    fn faltas_no_chao_visto(
+        lista: &[Luz],
+        prep: &LuzesPreparadas,
+        g: &Agrupamento,
+        m: &Mat4,
+        origem: V3,
+        (l, a): (u32, u32),
+    ) -> (usize, usize) {
+        let inv = inversa(m).expect("matriz inversa");
+        let (mut faltas, mut conferidas) = (0, 0);
+        for ry in g.regioes_y / 2..g.regioes_y {
+            for rx in 0..g.regioes_x {
+                let lado = f64::from(LADO_REGIAO_PX);
+                let (px, py) = (
+                    f64::from(rx) * lado + lado / 2.0,
+                    f64::from(ry) * lado + lado / 2.0,
+                );
+                let ndc = |z: f64| {
+                    transformar_ponto(
+                        &inv,
+                        [
+                            px / f64::from(l) * 2.0 - 1.0,
+                            1.0 - py / f64::from(a) * 2.0,
+                            z,
+                        ],
+                    )
+                };
+                let (p0, p1) = (ndc(0.0), ndc(1.0));
+                let t = (-origem[2] - p0[2]) / (p1[2] - p0[2]);
+                if !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let chao = [
+                    p0[0] + (p1[0] - p0[0]) * t + origem[0],
+                    p0[1] + (p1[1] - p0[1]) * t + origem[1],
+                    0.0,
+                ];
+                let mut por_distancia: Vec<(f64, usize)> = lista
+                    .iter()
+                    .enumerate()
+                    .map(|(i, luz)| (distancia_ate(luz.posicao, chao), i))
+                    .collect();
+                por_distancia.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let na_regiao: Vec<usize> = g
+                    .luzes_da_regiao(rx, ry)
+                    .iter()
+                    .map(|k| prep.luzes[usize::from(*k)].0)
+                    .collect();
+                for (d, i) in por_distancia.iter().take(4) {
+                    let luz = &lista[*i];
+                    let cosseno = (luz.posicao[2] - chao[2]) / d;
+                    let perfil = luz.perfil_do_spot(cosseno);
+                    let lux = luz.intensidade_cd() * perfil / (d * d * 1.0e-6);
+                    if perfil > 0.01 && lux > prep.limiar_lux {
+                        conferidas += 1;
+                        if !na_regiao.contains(i) {
+                            faltas += 1;
+                        }
+                    }
+                }
+            }
+        }
+        (faltas, conferidas)
+    }
+
+    /// 1024 spots a cada 0,5 m: muitas regiões enchem (mais de 64 luzes as alcançam) e o corte
+    /// tem de ficar com as que iluminam o que a região VÊ (contribuição local), não com as de
+    /// maior intensidade global (todas iguais aqui: a ordem global cairia na ordem da lista e
+    /// deixaria de fora as luzes encostadas no chão visto).
+    #[test]
+    fn a_regiao_cheia_corta_pela_contribuicao_local_e_nao_pela_intensidade_global() {
+        let lista = grade_de_spots(500.0, 32, 32);
+        let cam = camera_do_canto();
+        let (l, a) = (1920, 1080);
+        let origem = cam.alvo;
+        let m = vp(&cam, origem, l, a);
+        let prep = preparar_com_limiar(&lista, limiar_para_ev(0.0));
+        let g = agrupar(&prep, origem, &m, l, a, 20_000.0);
+        assert!(
+            g.regioes_cheias > 100,
+            "o cenário devia encher muitas regiões: {}",
+            g.regioes_cheias
+        );
+        let (faltas, conferidas) = faltas_no_chao_visto(&lista, &prep, &g, &m, origem, (l, a));
+        assert!(conferidas > 500, "só {conferidas} conferências");
+        assert!(
+            faltas * 100 <= conferidas,
+            "{faltas} luzes de {conferidas} que acendem o chão visto ficaram fora da região"
+        );
+    }
 }

@@ -2154,16 +2154,13 @@ fn a_fita_de_led_acende_o_reflexo_especular_na_parede_de_metal() {
     let pontos: Vec<Luz> = (0..n)
         .map(|i| {
             let x = x0 + (x1 - x0) * (f64::from(i) + 0.5) / f64::from(n);
-            Luz::pontual(
-                [x, -330.0, 1450.0],
-                cd * 4.0 * std::f64::consts::PI,
-                3000.0,
-            )
+            Luz::pontual([x, -330.0, 1450.0], cd * 4.0 * std::f64::consts::PI, 3000.0)
         })
         .collect();
     for rugosidade in [0.25_f32, 0.5] {
         let metal = Aparencia::opaca("parede de metal", [230, 230, 230], rugosidade, 1.0);
-        let da_fita = media_da_parede_sob_a_fita(&device, &queue, metal.clone(), vec![fita.clone()]);
+        let da_fita =
+            media_da_parede_sob_a_fita(&device, &queue, metal.clone(), vec![fita.clone()]);
         let dos_pontos = media_da_parede_sob_a_fita(&device, &queue, metal, pontos.clone());
         assert!(
             dos_pontos > 0.2,

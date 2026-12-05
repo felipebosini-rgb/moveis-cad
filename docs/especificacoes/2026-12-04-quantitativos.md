@@ -127,7 +127,7 @@ Uma linha por cômodo, estado final (pisos e forros fora da fase `demolir`, aber
   dentro de `[0, altura]` (`max(0, min(peitoril + altura_vao, H) - max(peitoril, 0))`); parede líquida (m²);
 - forro: acabamentos distintos, área de forro (soma), menor altura (m).
 
-`linhas_de_total`: linha "Total" somando as áreas, o rodapé e as paredes.
+`linhas_de_total`: linha "Total" somando as áreas, o rodapé e as paredes por cômodo.
 
 ### 3. Resumo de acabamentos (`resumo-acabamentos.csv`, aba "Resumo de acabamentos")
 
@@ -146,7 +146,9 @@ Aberturas que contam como vão na própria parede: parede `existente` ou `demoli
 `construir` (os buracos que existem hoje); parede `construir` → aberturas fora da fase `demolir`. A área de cada vão
 é cortada à parede: trecho `[s0, s1]` e altura dentro de `[0, altura da parede]`.
 
-`linhas_de_total`: "Subtotal <fase>" por fase e "Total".
+`linhas_de_total`: só "Subtotal <fase>" por fase, **sem "Total" geral**: somar paredes existentes, a demolir e a
+construir numa linha só misturaria o que existe hoje com o que será feito e não corresponde a nenhuma medida
+de obra. Quem quiser a soma de uma obra usa Existente + Construir.
 
 ### 5. Esquadrias (`esquadrias.csv`, aba "Esquadrias")
 
@@ -154,6 +156,9 @@ Código por tipo + medidas: prefixo do perfil (`P`, `J`, `V` por padrão) + núm
 `(tipo, largura, altura, peitoril)` com medidas comparadas em décimos de mm. Uma linha por `(código, fase)`:
 código, tipo, largura (m), altura (m), peitoril (m), fase, quantidade, área unitária (m²), área total (m²), cômodos
 que recebem essas aberturas (nomes distintos ordenados, `", "`), ambientes das paredes (idem).
+A área unitária é escrita arredondada com as casas do perfil e a **área total é quantidade × a área unitária já
+escrita** (não a soma das áreas exatas arredondada), para a conferência na planilha bater: 3 × 0,33 = 0,99 mesmo
+que a área exata seja 0,3333.
 O código depende do conjunto de aberturas: acrescentar uma medida nova pode renumerar as seguintes (limitação
 conhecida, como o número de peça da fabricação).
 
@@ -167,8 +172,8 @@ Linhas fixas `serviço | unidade | quantidade`, todas presentes mesmo com zero, 
 | Construção de alvenaria (paredes `construir`) | m², m³, m |
 | Abertura de vão em parede existente (vão final que não existe hoje) | m², un |
 | Fechamento de vão em parede existente (vão de hoje que deixa de existir) | m², un |
-| Retirada de esquadrias (aberturas `demolir`), por tipo | un |
-| Instalação de esquadrias (aberturas `construir`), por tipo | un |
+| Retirada de esquadrias (aberturas `demolir`), por tipo: Porta e Janela | un |
+| Instalação de esquadrias (aberturas `construir`), por tipo: Porta e Janela | un |
 | Remoção de piso / Piso novo (pisos `demolir` / `construir`) | m² |
 | Remoção de forro / Forro novo (forros `demolir` / `construir`) | m² |
 
@@ -188,13 +193,17 @@ Assim, trocar a esquadria no mesmo vão (abertura `demolir` mais abertura `const
 alargar uma porta de 0,80 para 0,90 m (altura 2,10) abre 0,21 m² e não fecha nada; fechar uma porta dá 1,68 m²
 de fechamento; porta nova dá 1,68 m² de abertura. A troca de esquadria aparece só em "Retirada" e "Instalação".
 
+O tipo Vão (abertura sem folha) **não é esquadria**: não gera linha de retirada nem de instalação. O buraco que ele
+abre ou fecha aparece em "Abertura de vão" e "Fechamento de vão"; ele continua no quadro de esquadrias, com
+linha própria por código `V`.
+
 ### Avisos
 
 | Código | Quando |
 | --- | --- |
 | QT001 | Cômodo sem piso no estado final |
 | QT002 | Cômodo com mais de um piso (ou forro) cobrindo o cômodo inteiro na mesma fase: área contada duas vezes. Também no estado final: mais de um piso (ou forro) inteiro entre os de fase `existente` e `construir` (piso novo sobre existente sem demolir): a área do estado final está em dobro. Não repete o aviso quando todos os inteiros do estado final são da mesma fase (o da fase já diz o mesmo) |
-| QT003 | Abertura que não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé |
+| QT003 | Abertura **de fase diferente de `demolir`** que não encosta em nenhum cômodo: não foi descontada de acabamento nem de rodapé. Abertura `demolir` nunca desconta do estado final, então não recebe o aviso |
 | QT004 | Abertura que passa do fim da parede ou da altura da parede: cortada no cálculo |
 | QT005 | Abertura recebida por mais de dois cômodos: provável contorno sobreposto |
 | QT006 | Parede de comprimento ou altura zero: ignorada nas áreas |

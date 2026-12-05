@@ -13,6 +13,7 @@
 pub mod auditoria;
 pub mod documento;
 pub mod dxf;
+pub mod fonte;
 
 pub use dxf::{
     ErroDxf, Gravacao, Leitura, OpcoesLeitura, Sobrescrever, gravar_dxf, gravar_dxf_arquivo,

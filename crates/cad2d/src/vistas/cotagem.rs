@@ -32,7 +32,7 @@ use modelo::{
     ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
 };
 
-use super::avaliador::{Avaliador, Projecao};
+use super::avaliador::{Avaliador, ProjecaoDaVista};
 use super::construtor::Construtor;
 use super::geo::{
     Grade, P, TOL, caixa_dos_pontos, caixas_se_tocam, cruz, dist, dot, mul, soma, sub,
@@ -226,7 +226,7 @@ fn lig_movel(id: Id<Movel>, canto: [bool; 3], vista: u8) -> LigacaoObjeto {
 }
 
 /// O extremo ligado: o ponto sai do avaliador, pela projeção da vista.
-fn extremo(av: &mut Avaliador<'_>, proj: &Projecao, lig: LigacaoObjeto) -> Option<Extremo> {
+fn extremo(av: &mut Avaliador<'_>, proj: &ProjecaoDaVista, lig: LigacaoObjeto) -> Option<Extremo> {
     let p = av.no_desenho(proj, &lig)?;
     Some(Extremo { p, lig: Some(lig) })
 }
@@ -384,7 +384,7 @@ pub(crate) fn cotas_da_planta(
     let parametros = c.p;
     let esc = parametros.escala_valida();
     let mut av = Avaliador::novo(projeto, parametros);
-    let planta = Projecao::Planta;
+    let planta = ProjecaoDaVista::Planta;
 
     // Para escolher o lado de fora: as caixas das paredes e o centro delas.
     let caixas: Vec<[f64; 4]> = paredes.iter().map(|g| caixa_da_parede(g)).collect();
@@ -590,8 +590,8 @@ fn espessura_da_parede(
         vista: 0,
     };
     let (Some(a), Some(b)) = (
-        extremo(av, &Projecao::Planta, lig(0)),
-        extremo(av, &Projecao::Planta, lig(1)),
+        extremo(av, &ProjecaoDaVista::Planta, lig(0)),
+        extremo(av, &ProjecaoDaVista::Planta, lig(1)),
     ) else {
         return;
     };
@@ -616,7 +616,7 @@ fn cotas_dos_moveis_na_planta(
     ambientes: &HashSet<Id<Ambiente>>,
     esc: f64,
 ) {
-    let planta = Projecao::Planta;
+    let planta = ProjecaoDaVista::Planta;
     let limite = modelo::COORDENADA_MAXIMA;
     let mut feitos = 0usize;
     for (id, m) in projeto.moveis().iter() {
@@ -690,7 +690,7 @@ fn cotas_dos_moveis_na_planta(
 /// Os oito cantos da caixa do móvel no desenho: o canto (bits x, y, z) e onde ele cai.
 fn cantos_no_desenho(
     av: &mut Avaliador<'_>,
-    proj: &Projecao,
+    proj: &ProjecaoDaVista,
     id: Id<Movel>,
     vista: u8,
 ) -> Vec<(Extremo, [bool; 3])> {
@@ -748,7 +748,7 @@ pub(crate) fn cotas_da_elevacao(
     }
     let parametros = c.p;
     let mut av = Avaliador::novo(projeto, parametros);
-    let proj = Projecao::Elevacao {
+    let proj = ProjecaoDaVista::Elevacao {
         parede: g.id,
         olhar,
     };
@@ -973,7 +973,7 @@ pub(crate) fn cotas_do_detalhe(
     }
     let parametros = c.p;
     let mut av = Avaliador::novo(projeto, parametros);
-    let proj = Projecao::Detalhe;
+    let proj = ProjecaoDaVista::Detalhe;
     let (w, d, h) = (
         caixa.max[0] - caixa.min[0],
         caixa.max[1] - caixa.min[1],

@@ -41,7 +41,7 @@ mod religar;
 mod svg;
 mod vertical;
 
-pub use avaliador::Projecao;
+pub use avaliador::ProjecaoDaVista;
 pub use construtor::{ESTILO_DE_COTA, camadas};
 
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};

@@ -1654,7 +1654,7 @@ cotagem), sem citar item: tudo o que depende de um valor exato da norma está em
 API: `gerar_planta(&Projeto, Escopo, &ParametrosVista)`, `gerar_elevacao(&Projeto, Id<Parede>, Olhar,
 &ParametrosVista)`, `gerar_corte(&Projeto, Escopo, de, ate, Olhar, &ParametrosVista)`,
 `gerar_detalhe_do_movel(&Projeto, Id<Movel>, &ParametrosVista)`, todas devolvendo `Vista { documento,
-avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Documento2D, &Projecao,
+avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Documento2D, &ProjecaoDaVista,
 &ParametrosVista)`; `para_dxf(&Vista)`; `para_svg(&mut Documento2D, escala)`.
 
 ### Decisões técnicas (cada convenção de desenho é uma decisão)
@@ -1729,7 +1729,7 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   ligação com aviso. `Cota::ligada()` continua só para **entidade** (o `DIMASSOC`); uma cota ligada só a
   objeto é, para o DXF, uma cota sem associação (regra por posição, como sempre).
 - **D14. O mesmo avaliador gera e religa.** `Avaliador` calcula onde o ponto do objeto está **agora** e
-  `Projecao` (planta, elevação de uma parede, corte, detalhe) diz onde ele cai no desenho. A geração
+  `ProjecaoDaVista` (planta, elevação de uma parede, corte, detalhe) diz onde ele cai no desenho. A geração
   das cotas e `religar_cotas` usam as duas, então cota nova e cota religada ficam nos mesmos pontos (teste:
   religar o desenho antigo dá o mesmo que gerar do modelo novo, cota por cota). Religar leva as pontas
   e a linha de cota (regra de `completar_cota_ligada`, a mesma da cota ligada a entidade), redesenha o

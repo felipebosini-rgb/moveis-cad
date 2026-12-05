@@ -20,7 +20,7 @@ use super::{AvisoDaVista, ParametrosVista};
 
 /// Como o espaço do projeto (em mm) vira o desenho de uma vista.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Projecao {
+pub enum ProjecaoDaVista {
     /// Planta: o desenho é o próprio plano `x, y` do ambiente.
     Planta,
     /// Elevação de uma parede: `h` ao longo do eixo (espelhado se `olhar` é `ParaDireita`) e a
@@ -197,7 +197,11 @@ impl<'a> Avaliador<'a> {
     }
 
     /// Onde a ligação cai no desenho da `projecao` (na `vista` dela, que só importa no detalhe).
-    pub(crate) fn no_desenho(&mut self, projecao: &Projecao, l: &LigacaoObjeto) -> Option<P> {
+    pub(crate) fn no_desenho(
+        &mut self,
+        projecao: &ProjecaoDaVista,
+        l: &LigacaoObjeto,
+    ) -> Option<P> {
         match self.avaliar(projecao, l) {
             NoDesenho::Ponto(p) => Some(p),
             NoDesenho::ObjetoSumiu | NoDesenho::ProjecaoInvalida => None,
@@ -206,7 +210,7 @@ impl<'a> Avaliador<'a> {
 
     /// Como [`no_desenho`](Self::no_desenho), mas distingue o objeto que sumiu (ou perdeu o
     /// corpo, ou não combina com a ligação) da projeção que não vale agora.
-    pub(crate) fn avaliar(&mut self, projecao: &Projecao, l: &LigacaoObjeto) -> NoDesenho {
+    pub(crate) fn avaliar(&mut self, projecao: &ProjecaoDaVista, l: &LigacaoObjeto) -> NoDesenho {
         let Some(p) = self.ponto(l) else {
             return NoDesenho::ObjetoSumiu;
         };
@@ -218,18 +222,18 @@ impl<'a> Avaliador<'a> {
 
     pub(crate) fn projetar(
         &mut self,
-        projecao: &Projecao,
+        projecao: &ProjecaoDaVista,
         l: &LigacaoObjeto,
         p: &Ponto3,
     ) -> Option<P> {
         let r = match *projecao {
-            Projecao::Planta => (p.mundo[0], p.mundo[1]),
-            Projecao::Elevacao { parede, olhar } => {
+            ProjecaoDaVista::Planta => (p.mundo[0], p.mundo[1]),
+            ProjecaoDaVista::Elevacao { parede, olhar } => {
                 let g = self.parede(parede)?;
                 let s = dot(sub((p.mundo[0], p.mundo[1]), g.inicio), g.u);
                 (olhar.h(s, g.comprimento), p.mundo[2])
             }
-            Projecao::Corte { de, ate, olhar } => {
+            ProjecaoDaVista::Corte { de, ate, olhar } => {
                 let (a, b) = ((de.x, de.y), (ate.x, ate.y));
                 let comp = dist(a, b);
                 if comp.is_nan() || comp <= TOL {
@@ -239,7 +243,7 @@ impl<'a> Avaliador<'a> {
                 let s = dot(sub((p.mundo[0], p.mundo[1]), a), u);
                 (olhar.h(s, comp), p.mundo[2])
             }
-            Projecao::Detalhe => {
+            ProjecaoDaVista::Detalhe => {
                 let id: Id<Movel> = Id::de_uuid(l.objeto.id);
                 let c = self.caixa(id)?;
                 let (w, d) = (c.max[0] - c.min[0], c.max[1] - c.min[1]);

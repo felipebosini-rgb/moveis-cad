@@ -6,7 +6,7 @@ mod comum_vistas;
 use std::collections::BTreeMap;
 
 use cad2d::vistas::{
-    CodigoDeAviso, Escopo, Olhar, ParametrosVista, Projecao, Vista, camadas,
+    CodigoDeAviso, Escopo, Olhar, ParametrosVista, ProjecaoDaVista, Vista, camadas,
     gerar_detalhe_do_movel, gerar_elevacao, gerar_planta, religar_cotas,
 };
 use comum_vistas::*;
@@ -272,7 +272,7 @@ fn religar_o_desenho_antigo_equivale_a_gerar_do_modelo_novo() {
     alterar_parede(&mut p, ps[2], |x| x.inicio.x = 4600.0);
     mover_movel(&mut p, m, 250.0, -100.0);
     let novo = planta(&p, amb);
-    let avisos = religar_cotas(&p, &mut antigo.documento, &Projecao::Planta, &par);
+    let avisos = religar_cotas(&p, &mut antigo.documento, &ProjecaoDaVista::Planta, &par);
     assert!(avisos.is_empty(), "{avisos:?}");
     let por_id = |v: &Vista| -> BTreeMap<modelo::Uuid, Cota> {
         cotas(v)
@@ -309,7 +309,7 @@ fn objeto_que_sumiu_solta_a_ligacao_com_aviso_e_a_cota_fica() {
         .map(|(_, c)| (c.ponto13, c.ponto14, c.medida))
         .unwrap();
     remover_movel(&mut p, m);
-    let avisos = religar_cotas(&p, &mut v.documento, &Projecao::Planta, &par);
+    let avisos = religar_cotas(&p, &mut v.documento, &ProjecaoDaVista::Planta, &par);
     // Duas cotas do móvel, duas pontas cada: quatro ligações soltas.
     assert_eq!(avisos.len(), 4, "{avisos:?}");
     assert!(
@@ -332,7 +332,7 @@ fn objeto_que_sumiu_solta_a_ligacao_com_aviso_e_a_cota_fica() {
             .iter()
             .all(|l| l.objeto.is_none_or(|o| o.objeto.id != m.uuid()))
     }));
-    assert!(religar_cotas(&p, &mut v.documento, &Projecao::Planta, &par).is_empty());
+    assert!(religar_cotas(&p, &mut v.documento, &ProjecaoDaVista::Planta, &par).is_empty());
     // Gerar de novo do modelo sem o móvel não tem as cotas dele.
     assert_eq!(cotas(&planta(&p, amb)).len(), antes - 2);
 }
@@ -362,14 +362,14 @@ fn religar_com_projecao_que_nao_vale_mantem_as_ligacoes_e_avisa() {
 
     let fantasma: Id<Parede> = Id::de_uuid(modelo::Uuid::from_u128(5));
     let projecoes = [
-        Projecao::Elevacao {
+        ProjecaoDaVista::Elevacao {
             parede: fantasma,
             olhar: Olhar::ParaEsquerda,
         },
         // A planta religada como detalhe de móvel: o objeto é parede, não há caixa de móvel.
-        Projecao::Detalhe,
+        ProjecaoDaVista::Detalhe,
         // Corte de comprimento zero.
-        Projecao::Corte {
+        ProjecaoDaVista::Corte {
             de: modelo::PontoPlanta::novo(100.0, 100.0),
             ate: modelo::PontoPlanta::novo(100.0, 100.0),
             olhar: Olhar::ParaEsquerda,
@@ -399,14 +399,14 @@ fn religar_com_projecao_que_nao_vale_mantem_as_ligacoes_e_avisa() {
     });
     alterar_parede(&mut p, ps[0], |x| x.fim.x = 4600.0);
     alterar_parede(&mut p, ps[2], |x| x.inicio.x = 4600.0);
-    let avisos = religar_cotas(&p, &mut doc, &Projecao::Planta, &par);
+    let avisos = religar_cotas(&p, &mut doc, &ProjecaoDaVista::Planta, &par);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(ligadas(&doc), total);
 
     // Objeto que sumiu continua soltando (é outra situação): a janela some.
     let janela = p.aberturas().iter().next().map(|(id, _)| id).unwrap();
     remover_abertura(&mut p, janela);
-    let avisos = religar_cotas(&p, &mut doc, &Projecao::Planta, &par);
+    let avisos = religar_cotas(&p, &mut doc, &ProjecaoDaVista::Planta, &par);
     assert!(!avisos.is_empty());
     assert!(
         avisos
@@ -435,7 +435,7 @@ fn ligacao_inconsistente_com_a_tabela_e_solta_sem_panico() {
     }
     assert!(mexeu);
     alterar_parede(&mut p, ps[3], |x| x.fim.y = 0.0 + 10.0);
-    let avisos = religar_cotas(&p, &mut v.documento, &Projecao::Planta, &par);
+    let avisos = religar_cotas(&p, &mut v.documento, &ProjecaoDaVista::Planta, &par);
     assert!(
         avisos
             .iter()
@@ -728,7 +728,7 @@ fn religar_a_elevacao_equivale_a_gerar_do_modelo_novo() {
         let avisos = religar_cotas(
             &q,
             &mut antiga.documento,
-            &Projecao::Elevacao { parede: sul, olhar },
+            &ProjecaoDaVista::Elevacao { parede: sul, olhar },
             &par,
         );
         assert!(avisos.is_empty(), "{avisos:?}");
@@ -776,12 +776,12 @@ fn detalhe_do_movel_tem_cinco_cotas_ligadas_aos_cantos_do_movel() {
     // Mover o móvel não muda o detalhe (é no sistema do próprio móvel): religar não mexe.
     let mut antigo = v.clone();
     mover_movel(&mut p, m, 300.0, 300.0);
-    let avisos = religar_cotas(&p, &mut antigo.documento, &Projecao::Detalhe, &par);
+    let avisos = religar_cotas(&p, &mut antigo.documento, &ProjecaoDaVista::Detalhe, &par);
     assert!(avisos.is_empty());
     assert_eq!(antigo, v);
     // Sem o móvel as cinco ligações se soltam (duas pontas cada).
     remover_movel(&mut p, m);
-    let avisos = religar_cotas(&p, &mut antigo.documento, &Projecao::Detalhe, &par);
+    let avisos = religar_cotas(&p, &mut antigo.documento, &ProjecaoDaVista::Detalhe, &par);
     assert_eq!(avisos.len(), 10);
     assert!(
         avisos

@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use cad2d::vistas::{Escopo, ParametrosVista, Projecao, gerar_planta, religar_cotas};
+use cad2d::vistas::{Escopo, ParametrosVista, ProjecaoDaVista, gerar_planta, religar_cotas};
 use modelo::{
     Abertura, Ambiente, Fase, Id, LadoReferencia, Parede, PontoPlanta, Projeto, TipoAbertura,
 };
@@ -87,7 +87,7 @@ fn medir(salas: usize) -> Medida {
         );
         let mut doc = v.documento.clone();
         let t = Instant::now();
-        let avisos = religar_cotas(&p, &mut doc, &Projecao::Planta, &parametros);
+        let avisos = religar_cotas(&p, &mut doc, &ProjecaoDaVista::Planta, &parametros);
         religar = religar.min(t.elapsed());
         assert!(avisos.is_empty(), "{:?}", &avisos[..avisos.len().min(3)]);
         // O projeto não mudou: religar não muda o desenho.

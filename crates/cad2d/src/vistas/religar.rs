@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use modelo::{Documento2D, Entidade2D, Forma2D, Id, Projeto, Vetor3D};
 
-use super::avaliador::{Avaliador, NoDesenho, Projecao};
+use super::avaliador::{Avaliador, NoDesenho, ProjecaoDaVista};
 use super::construtor::rederivar_ids_dos_blocos;
 use super::ids::{Ids, TipoDeVista};
 use super::{AvisoDaVista, CodigoDeAviso, ParametrosVista};
@@ -35,7 +35,7 @@ use crate::edicao::completar_cota_ligada;
 pub fn religar_cotas(
     projeto: &Projeto,
     documento: &mut Documento2D,
-    projecao: &Projecao,
+    projecao: &ProjecaoDaVista,
     parametros: &ParametrosVista,
 ) -> Vec<AvisoDaVista> {
     let mut avisos: Vec<AvisoDaVista> = Vec::new();
@@ -114,10 +114,10 @@ pub fn religar_cotas(
             });
         }
         let tipo = match projecao {
-            Projecao::Planta => TipoDeVista::Planta,
-            Projecao::Elevacao { .. } => TipoDeVista::Elevacao,
-            Projecao::Corte { .. } => TipoDeVista::Corte,
-            Projecao::Detalhe => TipoDeVista::Detalhe,
+            ProjecaoDaVista::Planta => TipoDeVista::Planta,
+            ProjecaoDaVista::Elevacao { .. } => TipoDeVista::Elevacao,
+            ProjecaoDaVista::Corte { .. } => TipoDeVista::Corte,
+            ProjecaoDaVista::Detalhe => TipoDeVista::Detalhe,
         };
         rederivar_ids_dos_blocos(documento, &mut Ids::novo(tipo), Some(&mudadas));
     }

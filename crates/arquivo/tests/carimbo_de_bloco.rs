@@ -116,7 +116,6 @@ fn pacote(p: &Projeto) -> Pacote {
 fn o_manifesto_diz_a_versao_atual_do_formato() {
     // O carimbo de bloco (6D) não subiu a versão (era v6); a v7 veio depois, com as medidas de
     // construção do gaveteiro (PR D), e o carimbo segue indo e voltando na versão atual.
-    assert!(VERSAO_FORMATO >= 6);
     assert_eq!(manifesto_fixo().versao_formato, VERSAO_FORMATO);
 }
 

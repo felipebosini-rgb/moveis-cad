@@ -113,6 +113,31 @@ pub fn cornell_com_cubo_de_vidro() -> CenaVista {
     com_aparencia_no_cubo(cornell_de_teste(), vidro)
 }
 
+/// A caixa de Cornell de teste **sem aparências**: todo triângulo vale só a cor dele (sRGB, em
+/// `cores`), o caminho da cor que o BVH converte para linear no WGSL e na CPU. As paredes ficam
+/// cinza-escuras (60, 60, 60), onde a curva sRGB e a "gama 2,2" mais se afastam.
+pub fn cornell_so_com_cores() -> CenaVista {
+    let mut cena = cornell_de_teste();
+    for objeto in &mut cena.objetos {
+        objeto.malha.aparencias.clear();
+        objeto.malha.cores = vec![[60, 60, 60, 255]; objeto.malha.triangulos.len()];
+    }
+    cena
+}
+
+/// A caixa de Cornell de teste com o cubo **do avesso** (a ordem dos vértices dos triângulos
+/// invertida): visto de dentro da sala, todo acerto no cubo é numa face de costas, e a normal da
+/// superfície precisa ser virada para quem chega.
+pub fn cornell_com_cubo_do_avesso() -> CenaVista {
+    let mut cena = cornell_de_teste();
+    for objeto in cena.objetos.iter_mut().filter(|o| o.nome == "Cubo") {
+        for t in &mut objeto.malha.triangulos {
+            t.swap(1, 2);
+        }
+    }
+    cena
+}
+
 /// A luz da caixa: uma lâmpada pontual de 3000 lm (4000 K) perto do teto, ao centro.
 pub fn luzes_do_cornell() -> Vec<Luz> {
     vec![Luz::pontual([1000.0, 1000.0, 1850.0], 3000.0, 4000.0)]

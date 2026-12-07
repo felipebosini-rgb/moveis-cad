@@ -17,8 +17,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
-    camera_da_cozinha, camera_do_cornell, cornell_com_cubo_emissivo, cornell_de_teste,
-    cozinha_de_teste, opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_do_cornell,
+    camera_da_cozinha, camera_do_cornell, cornell_com_cubo_do_avesso, cornell_com_cubo_emissivo,
+    cornell_de_teste, cornell_so_com_cores, cozinha_de_teste, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_do_cornell,
 };
 use vista3d::realista::QualidadeRealista;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
@@ -997,6 +998,32 @@ fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_uma_superficie_emis
     // W6: a emissão da superfície atingida entra no caminho (`y.emissao`). Nenhuma outra cena de
     // teste emite: sem ela a GPU daria zero onde a CPU dá centenas de cd/m².
     estatistica(&cornell_emissivo());
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_o_cubo_do_avesso() {
+    // W10: a normal da superfície atingida vira para quem chega (`dot(n, d) > 0`). No Cornell todo
+    // acerto é de frente; com o cubo do avesso os acertos nele são de costas.
+    let mut cen = cornell();
+    cen.nome = "cornell com cubo do avesso";
+    cen.cena = cornell_com_cubo_do_avesso();
+    estatistica(&cen);
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_triangulos_so_de_cor() {
+    // W11: sem aparência o albedo vem da cor do triângulo (sRGB para linear no WGSL). Com paredes
+    // cinza-escuras (60) a curva sRGB e a "gama 2,2" diferem em 10 % do albedo.
+    let mut cen = cornell();
+    cen.nome = "cornell só com cores";
+    cen.cena = cornell_so_com_cores();
+    // A lâmpada dez vezes mais forte: o albedo baixo deixa pouca luz indireta para medir.
+    cen.opcoes.luzes = vec![vista3d::realista::Luz::pontual(
+        [1000.0, 1000.0, 1850.0],
+        30_000.0,
+        4000.0,
+    )];
+    estatistica(&cen);
 }
 
 #[test]

@@ -742,19 +742,31 @@ fn trocar_as_luzes_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_novo() {
     esperar_a_bvh(&mut r, &camera, &o);
     acumular_ate_o_teto(&mut r, &camera, &o);
     assert_eq!(r.amostras_indiretas(), 16);
-    o.luzes.pop();
-    quadro(&mut r, &camera, &o);
-    assert!(
-        r.amostras_indiretas() < 16 && r.pede_novo_quadro(),
-        "trocar as luzes não reiniciou: {} amostras, {:?}",
-        r.amostras_indiretas(),
-        r.estado_da_indireta()
-    );
-    acumular_ate_o_teto(&mut r, &camera, &o);
-    let mut nova = renderizador(a, cozinha_de_teste(), &camera);
-    esperar_a_bvh(&mut nova, &camera, &o);
-    acumular_ate_o_teto(&mut nova, &camera, &o);
-    acumuladores_iguais("luzes trocadas contra renderizador novo", &r, &nova);
+    // Primeiro uma troca que NÃO muda a quantidade de luzes (a temperatura de cor de uma delas):
+    // nada nos globais da fase A a denuncia, só a chave do quadro (R5); depois, uma luz a menos.
+    let edicoes: [(&str, fn(&mut OpcoesRealista)); 2] = [
+        ("temperatura de uma luz", |o| {
+            o.luzes[0].temperatura_k = 2200.0
+        }),
+        ("uma luz a menos", |o| {
+            o.luzes.pop();
+        }),
+    ];
+    for (nome, editar) in edicoes {
+        editar(&mut o);
+        quadro(&mut r, &camera, &o);
+        assert!(
+            r.amostras_indiretas() < 16 && r.pede_novo_quadro(),
+            "{nome}: não reiniciou: {} amostras, {:?}",
+            r.amostras_indiretas(),
+            r.estado_da_indireta()
+        );
+        acumular_ate_o_teto(&mut r, &camera, &o);
+        let mut nova = renderizador(a, cozinha_de_teste(), &camera);
+        esperar_a_bvh(&mut nova, &camera, &o);
+        acumular_ate_o_teto(&mut nova, &camera, &o);
+        acumuladores_iguais(&format!("{nome}: contra renderizador novo"), &r, &nova);
+    }
 }
 
 #[test]

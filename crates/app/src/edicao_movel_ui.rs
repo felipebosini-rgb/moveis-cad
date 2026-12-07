@@ -330,7 +330,9 @@ mod testes {
         let f = s.frontal_de_edicao().unwrap();
         let p = f.pecas.last().unwrap();
         let mm = ((p.min.0 + p.max.0) / 2.0, (p.min.1 + p.max.1) / 2.0);
-        (e.visao.mm_para_px(mm), p.chapa)
+        // A que o clique escolhe é a mais à frente sob o ponto (pode não ser a própria `p`).
+        let da_frente = EdicaoDaElevacao::pecas_sob(&f, mm, e.visao.tolerancia_do_clique_mm())[0];
+        (e.visao.mm_para_px(mm), da_frente)
     }
 
     #[test]

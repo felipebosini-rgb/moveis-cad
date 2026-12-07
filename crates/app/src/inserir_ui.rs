@@ -139,14 +139,23 @@ impl EstadoDeInsercao {
         self.aberta = true;
     }
 
-    /// Marca no campo da corrediça a de código `codigo`, se o catálogo a tem (a que o projeto
-    /// já usa vem marcada, decisão F1); senão deixa a que estava (a primeira telescópica).
-    pub fn preferir_corredica(&mut self, codigo: &str) {
-        if let Some(c) = self.campos.get_mut(CORREDICA)
-            && let Some(i) = c.opcoes.iter().position(|(cod, _)| cod == codigo)
-        {
-            c.atual = Some(i);
-        }
+    /// Marca no campo da corrediça a que o projeto já usa (decisão F1). Se o catálogo a tem
+    /// (mesmo código), é a opção dele que fica marcada; se não tem (foi tirada do catálogo ou
+    /// a planilha mudou), ela entra como mais uma opção, "(do projeto)", e vem marcada: a
+    /// sessão reaproveita a cópia do projeto em vez de criar outra com código diferente.
+    pub fn preferir_corredica(&mut self, codigo: &str, nome: &str) {
+        let Some(c) = self.campos.get_mut(CORREDICA) else {
+            return;
+        };
+        let i = match c.opcoes.iter().position(|(cod, _)| cod == codigo) {
+            Some(i) => i,
+            None => {
+                c.opcoes
+                    .push((codigo.to_owned(), format!("{} (do projeto)", texto_do(codigo, nome))));
+                c.opcoes.len() - 1
+            }
+        };
+        c.atual = Some(i);
     }
 
     pub fn fechar(&mut self) {
@@ -382,7 +391,8 @@ pub fn ligar(ctx: &Ctx) {
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
             if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
-                e.insercao.preferir_corredica(&corredica.codigo);
+                e.insercao
+                    .preferir_corredica(&corredica.codigo, &corredica.nome);
             }
             if confirmar
                 && let Ok(p) = e.insercao.pedido()
@@ -404,7 +414,8 @@ pub fn ligar(ctx: &Ctx) {
                 e.insercao.abrir(e.catalogo.catalogo());
                 // A corrediça que o projeto já usa vem marcada no campo.
                 if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
-                    e.insercao.preferir_corredica(&corredica.codigo);
+                    e.insercao
+                        .preferir_corredica(&corredica.codigo, &corredica.nome);
                 }
                 let (referencia, folga) = referencia_da_fita(&e.projeto.sessao);
                 let ui = app.global::<InserirUi>();
@@ -706,11 +717,10 @@ mod testes {
         // Sem a preferência, a primeira do catálogo.
         assert_eq!(e.campos()[CORREDICA].valor, "COR-BARATA");
         // Com a do projeto, a dela.
-        e.preferir_corredica(&s.corredica_do_projeto().unwrap().codigo);
+        let do_projeto = s.corredica_do_projeto().unwrap();
+        e.preferir_corredica(&do_projeto.codigo, &do_projeto.nome);
         assert_eq!(e.campos()[CORREDICA].valor, "COR");
-        // Código que o catálogo não tem: fica como estava.
-        e.preferir_corredica("NAO-EXISTE");
-        assert_eq!(e.campos()[CORREDICA].valor, "COR");
+        assert!(e.campos()[CORREDICA].pode_trocar);
         e.escolher_partida(3);
         let m = s
             .inserir_movel_de_partida(&e.pedido().unwrap(), &c)
@@ -723,6 +733,41 @@ mod testes {
             .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
             .count();
         assert_eq!(corredicas, 1, "reaproveitou a cópia do projeto");
+    }
+
+    #[test]
+    fn a_corredica_do_projeto_que_o_catalogo_nao_tem_e_oferecida_marcada() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        s.trazer_item_do_catalogo(&c, "COR").unwrap();
+        // O catálogo de hoje tem outra corrediça, e não a do projeto.
+        let mut hoje = catalogo();
+        hoje.itens.retain(|i| i.codigo != "COR");
+        hoje.itens
+            .push(item("COR-NOVA", RegraFuracao::corredica_telescopica()));
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&hoje);
+        assert_eq!(e.campos()[CORREDICA].valor, "COR-NOVA");
+        let do_projeto = s.corredica_do_projeto().unwrap();
+        e.preferir_corredica(&do_projeto.codigo, &do_projeto.nome);
+        // Vem marcada e dita de onde é; a do catálogo continua ao alcance do ciclar.
+        assert_eq!(e.campos()[CORREDICA].valor, "COR (do projeto)");
+        assert_eq!(e.pedido().unwrap().corredica.as_deref(), Some("COR"));
+        e.ciclar(CORREDICA, -1);
+        assert_eq!(e.campos()[CORREDICA].valor, "COR-NOVA");
+        e.ciclar(CORREDICA, 1);
+        assert_eq!(e.campos()[CORREDICA].valor, "COR (do projeto)");
+        // O pedido insere com a cópia do projeto, sem criar outra.
+        e.escolher_partida(3);
+        let m = s.inserir_movel_de_partida(&e.pedido().unwrap(), &hoje).unwrap();
+        assert!(s.parametros_do_movel(m).is_some());
+        let corredicas = s
+            .projeto()
+            .itens_ferragem()
+            .iter()
+            .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+            .count();
+        assert_eq!(corredicas, 1);
     }
 
     #[test]

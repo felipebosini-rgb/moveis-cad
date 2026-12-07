@@ -583,10 +583,25 @@ impl Sessao {
         .filter(|_| pedido.partida == PontoDePartida::AereoBasculante);
 
         // A corrediça das gavetas é escolhida no diálogo (decisão F1) e é obrigatória nos
-        // módulos com gaveteiro; nos outros o campo é ignorado (não copia item sem uso).
-        let corredica = if pedido.partida.usa_corredica() {
-            Some(
-                ferragem(&pedido.corredica, "corrediça", |r| {
+        // módulos com gaveteiro; nos outros o campo é ignorado (não copia item sem uso). Se o
+        // projeto já tem uma corrediça telescópica com o mesmo código, é essa que o móvel usa,
+        // mesmo que o catálogo tenha outra revisão dela (ou nem a tenha mais): não se faz uma
+        // segunda cópia do mesmo código. Só sem ela no projeto o item vem do catálogo.
+        let (corredica_do_projeto, corredica) = if pedido.partida.usa_corredica() {
+            let existente = pedido.corredica.as_deref().and_then(|codigo| {
+                self.projeto
+                    .itens_ferragem()
+                    .iter()
+                    .find(|(_, i)| {
+                        i.codigo == codigo
+                            && matches!(i.regra, RegraFuracao::CorredicaTelescopica(_))
+                    })
+                    .map(|(id, _)| id)
+            });
+            if existente.is_some() {
+                (existente, None)
+            } else {
+                let do_catalogo = ferragem(&pedido.corredica, "corrediça", |r| {
                     matches!(r, RegraFuracao::CorredicaTelescopica(_))
                 })?
                 .ok_or_else(|| {
@@ -595,10 +610,11 @@ impl Sessao {
                          uma no catálogo se não há"
                             .into(),
                     )
-                })?,
-            )
+                })?;
+                (None, Some(do_catalogo))
+            }
         } else {
-            None
+            (None, None)
         };
 
         // A posição: ao lado da obra; a altura (o piso ou a parede) vem da altura final da
@@ -685,7 +701,8 @@ impl Sessao {
                     pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                 };
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
-                let corredica = corredica.as_ref().map(|i| copiar_item(tx, i));
+                let corredica = corredica_do_projeto
+                    .or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica);
                 if let Some(largura) = largura {
                     receita.caixa.largura = largura;

@@ -2162,6 +2162,54 @@ fn a_corredica_do_projeto_e_a_que_o_dialogo_oferece_e_nao_se_duplica() {
 }
 
 #[test]
+fn corredica_do_projeto_com_outra_revisao_no_catalogo_e_reaproveitada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antiga = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    // O catálogo revisou a corrediça (medidas novas): a cópia do projeto já não é igual a ela.
+    let mut revisado = c.clone();
+    let cor = revisado
+        .itens
+        .iter_mut()
+        .find(|i| i.codigo == "COR-45")
+        .unwrap();
+    cor.revisao = 2;
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &revisado)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 1, "não faz segunda cópia");
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(s.corredica_do_projeto().unwrap().revisao, 1);
+    assert!(s.projeto().obter(antiga).is_some());
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn corredica_do_projeto_que_saiu_do_catalogo_ainda_serve_na_insercao() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    // O catálogo de hoje não tem mais nenhuma corrediça.
+    let mut sem = c.clone();
+    sem.itens
+        .retain(|i| !matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)));
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &sem)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(corredicas_no_projeto(&s), 1);
+    // Mas uma corrediça que não está nem no projeto nem no catálogo continua recusada.
+    let mut p = pedido(PontoDePartida::Gaveteiro);
+    p.corredica = Some("COR-X".into());
+    let antes = s.projeto().clone();
+    assert!(matches!(
+        s.inserir_movel_de_partida(&p, &sem),
+        Err(ErroEdicao::Catalogo(_))
+    ));
+    assert_eq!(s.projeto(), &antes);
+}
+
+#[test]
 fn a_insercao_com_corredica_e_um_passo_so_e_desfaz_a_copia_junto() {
     let c = catalogo();
     let mut s = Sessao::nova();

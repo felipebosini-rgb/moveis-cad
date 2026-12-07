@@ -240,6 +240,22 @@ fn problemas_de_espessura(
                 ));
             }
         }
+        RegraFuracao::Pistao(r) => {
+            if let Some(lateral) = primeira {
+                p.extend(profundidade_entra_demais(
+                    "furo do pistão na lateral",
+                    r.profundidade_furo_lateral,
+                    lateral,
+                ));
+            }
+            if let Some(frente) = segunda {
+                p.extend(profundidade_entra_demais(
+                    "furo do pistão na frente",
+                    r.profundidade_furo_frente,
+                    frente,
+                ));
+            }
+        }
         RegraFuracao::Puxador(_) => {}
     }
     p

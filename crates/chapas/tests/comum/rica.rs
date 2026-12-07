@@ -229,7 +229,7 @@ fn montar_vao(v: &VaoRico, no: &mut u32, vaos: &mut Vec<u32>, folhas: &mut Vec<u
 
 pub fn montar_rica(g: &ReceitaRica) -> Receita {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    let c = &mut r.caixa;
+    let c = &mut r.trechos[0].caixa;
     c.largura = mm(f64::from(g.largura) / 10.0);
     c.altura = mm(f64::from(g.altura) / 10.0);
     c.profundidade = mm(f64::from(g.profundidade) / 10.0);
@@ -269,8 +269,8 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
     let mut no = 0;
     let mut vaos = Vec::new();
     let mut folhas = Vec::new();
-    r.interior = montar_vao(&g.interior, &mut no, &mut vaos, &mut folhas);
-    r.frentes = g
+    r.trechos[0].interior = montar_vao(&g.interior, &mut no, &mut vaos, &mut folhas);
+    r.trechos[0].frentes = g
         .frentes
         .iter()
         .filter_map(|f| {
@@ -312,6 +312,7 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
                     Sobreposicao::Embutida => DOBRADICA_EMBUTIDA,
                 })),
                 puxador: f.puxador.then(|| id(PUXADOR)),
+                pistao: None,
             })
         })
         .collect();

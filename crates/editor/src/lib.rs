@@ -15,6 +15,7 @@
 //! - [`bandejas`]: o que as bandejas da direita mostram (móvel selecionado, chapas, estrutura).
 //! - [`movel`]: editar um móvel paramétrico pelos painéis (medidas, materiais, vãos, frentes) e
 //!   o que o painel mostra dele; inserir um móvel de um ponto de partida do catálogo.
+//! - [`limites`]: o mínimo e o máximo das medidas da caixa (50 mm e o tamanho da chapa).
 //! - [`importacao`]: ler um modelo 3D e sugerir as chapas (a tela de importação), sem mudar
 //!   o projeto até a confirmação.
 //! - [`recurso_arquivo`]: como um modelo importado e os seus externos viram um recurso só
@@ -40,6 +41,7 @@ pub mod edicao_movel;
 pub mod exemplo;
 pub mod fita;
 pub mod importacao;
+pub mod limites;
 pub mod medida;
 pub mod mouse;
 pub mod movel;

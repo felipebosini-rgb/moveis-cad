@@ -4,7 +4,7 @@
 mod comum;
 
 use comum::completo::exemplo_completo;
-use comum::v4::*;
+use comum::v5::*;
 use comum::*;
 use modelo::*;
 use proptest::prelude::*;
@@ -261,7 +261,7 @@ fn folha_gigante_ou_minuscula_e_recusada_com_o_limite_documentado() {
 
 #[test]
 fn folha_gigante_no_json_e_recusada_ao_abrir() {
-    let mut v = serde_json::to_value(exemplo_v4()).unwrap();
+    let mut v = serde_json::to_value(exemplo_v5()).unwrap();
     let chave = format!("{}", id::<Prancha>(PRANCHA_PERSONALIZADA));
     v["pranchas"][&chave]["formato"]["largura"] = serde_json::json!(1e12);
     let erro = serde_json::from_value::<Projeto>(v)
@@ -538,7 +538,7 @@ fn dois_desenhos_para_a_mesma_vista_ou_prancha_sao_recusados() {
 
 #[test]
 fn apagar_so_a_vista_deixaria_o_desenho_sem_dono_e_e_recusado() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     let e = recusa(&mut p, |tx| {
         tx.remover(id::<DefinicaoDeVista>(VISTA_ELEVACAO))
             .map(|_| ())
@@ -558,7 +558,7 @@ fn apagar_so_a_vista_deixaria_o_desenho_sem_dono_e_e_recusado() {
 
 #[test]
 fn apagar_vista_em_cascata_leva_o_desenho_e_deixa_a_janela_solta() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     p.transacao("apagar vista", |tx| {
         tx.remover_vista_em_cascata(id(VISTA_ELEVACAO))
     })
@@ -585,7 +585,7 @@ fn apagar_vista_em_cascata_leva_o_desenho_e_deixa_a_janela_solta() {
 
 #[test]
 fn apagar_prancha_em_cascata_leva_o_desenho_e_nao_mexe_nas_vistas() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     let vistas_antes: Vec<_> = p.vistas().iter().map(|(i, v)| (i, v.clone())).collect();
     p.transacao("apagar prancha", |tx| {
         tx.remover_prancha_em_cascata(id(PRANCHA_A3))
@@ -600,7 +600,7 @@ fn apagar_prancha_em_cascata_leva_o_desenho_e_nao_mexe_nas_vistas() {
 
 #[test]
 fn apagar_ambiente_ou_parede_nao_apaga_a_vista_que_os_cita() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     p.transacao("apagar ambiente", |tx| {
         tx.remover_ambiente_em_cascata(id(COZINHA))
     })
@@ -783,7 +783,7 @@ fn cada_operacao_de_vista_prancha_janela_e_desenho_desfaz_e_refaz() {
 /// Os passos de um arrasto de janela, em grupo, viram um passo só de desfazer.
 #[test]
 fn arrastar_janela_em_grupo_e_um_passo_so() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     let original = p.clone();
     let mut h = Historico::default();
     h.iniciar_grupo("Mover janela");
@@ -815,7 +815,7 @@ fn arrastar_janela_em_grupo_e_um_passo_so() {
 /// nunca saiu do projeto.
 #[test]
 fn desfazer_remocao_de_parede_nao_mexe_na_vista() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     let mut h = Historico::default();
     let vistas = p.vistas().clone();
     let ((), r) = p
@@ -996,7 +996,7 @@ proptest! {
 // ---- JSON hostil ----------------------------------------------------------------------------
 
 fn base_json() -> serde_json::Value {
-    serde_json::to_value(exemplo_v4()).unwrap()
+    serde_json::to_value(exemplo_v5()).unwrap()
 }
 
 fn abrir(v: serde_json::Value) -> Result<Projeto, String> {
@@ -1345,7 +1345,7 @@ fn valor(valores: &[(CampoAutomatico, String)], campo: CampoAutomatico) -> &str 
 
 #[test]
 fn valores_automaticos_saem_do_projeto() {
-    let p = exemplo_v4();
+    let p = exemplo_v5();
     let v = valores_automaticos(p.vista(), id(PRANCHA_A3), "2030-01-01").unwrap();
     assert_eq!(v.len(), CampoAutomatico::TODOS.len());
     assert_eq!(valor(&v, CampoAutomatico::Projeto), "Apartamento 101");
@@ -1378,7 +1378,7 @@ fn valores_automaticos_saem_do_projeto() {
 
 #[test]
 fn escala_do_carimbo_com_uma_escala_so_e_a_dela() {
-    let mut p = exemplo_v4();
+    let mut p = exemplo_v5();
     p.transacao("tira a elevação da prancha", |tx| {
         tx.alterar(id::<Desenho2D>(DESENHO_DA_PRANCHA), |d| {
             d.documento.folhas[0]

@@ -543,6 +543,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                     ),
                     com_espelho: cenario.nome == "espelho",
                     triangulos_de_vidro: triangulos_de_vidro(cena),
+                    indireta_da_vista: 0,
                 },
             );
             let alocada = r.memoria_realista().unwrap_or_default();
@@ -965,6 +966,7 @@ fn exportar_bancada(
         ),
         com_espelho: cenario.nome == "espelho",
         triangulos_de_vidro: triangulos_de_vidro(cena),
+        indireta_da_vista: 0,
     };
     let limite = d.device.limits().max_texture_dimension_2d;
     let est = memoria_da_exportacao(

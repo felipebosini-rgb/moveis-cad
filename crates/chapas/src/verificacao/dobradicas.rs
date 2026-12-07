@@ -38,9 +38,14 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
 }
 
 /// A frente da receita a que a chapa de porta pertence.
-fn frente_da_chapa<'a>(vista: &Vista<'a>, chapa: &Chapa) -> Option<&'a Frente> {
-    let no = chapa.chave()?.no;
-    vista.receita?.frentes.iter().find(|f| f.no == no)
+pub(super) fn frente_da_chapa<'a>(vista: &Vista<'a>, chapa: &Chapa) -> Option<&'a Frente> {
+    let chave = chapa.chave()?;
+    vista
+        .receita?
+        .trecho(chave.trecho.into())?
+        .frentes
+        .iter()
+        .find(|f| f.no == chave.no)
 }
 
 fn sobreposicao(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
@@ -56,11 +61,15 @@ fn sobreposicao(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>
         let porta = porta_com_id.map(|(_, c)| c);
         let frente = porta.and_then(|p| frente_da_chapa(vista, p)).or_else(|| {
             let chapas = &ferragem.chave()?.chapas;
-            let no = std::iter::once(&chapas.primeira)
+            let chave = std::iter::once(&chapas.primeira)
                 .chain(chapas.segunda.as_ref())
-                .find(|k| k.papel == Papel::Porta)?
-                .no;
-            vista.receita?.frentes.iter().find(|f| f.no == no)
+                .find(|k| k.papel == Papel::Porta)?;
+            vista
+                .receita?
+                .trecho(chave.trecho.into())?
+                .frentes
+                .iter()
+                .find(|f| f.no == chave.no)
         });
         let Some(frente) = frente else { continue };
         if frente.sobreposicao == regra.sobreposicao {

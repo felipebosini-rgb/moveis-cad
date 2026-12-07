@@ -321,32 +321,35 @@ impl Cenario {
 
         let receita = Receita {
             motor: chapas::VERSAO_MOTOR,
-            caixa: Caixa {
-                largura: mm(600.0),
-                altura: mm(720.0),
-                profundidade: mm(560.0),
-                material_caixa: id(MDF15),
-                material_fundo: id(MDF6),
-                material_frente: id(MDF18),
-                material_fita_caixa: Some(id(FITA)),
-                material_fita_frente: Some(id(FITA)),
-                tampo: Tampo::Inteiro,
-                base: Base::Chao,
-                lateral_a_vista: [false, false],
-            },
-            interior: Vao {
-                no: 0,
-                conteudo: Conteudo::Livre(vec![]),
-            },
-            frentes: vec![Frente {
-                no: 1,
-                cobre: vec![0],
-                tipo: TipoFrente::Porta {
-                    lado: LadoPorta::Esquerda,
+            trechos: vec![Trecho {
+                caixa: Caixa {
+                    largura: mm(600.0),
+                    altura: mm(720.0),
+                    profundidade: mm(560.0),
+                    material_caixa: id(MDF15),
+                    material_fundo: id(MDF6),
+                    material_frente: id(MDF18),
+                    material_fita_caixa: Some(id(FITA)),
+                    material_fita_frente: Some(id(FITA)),
+                    tampo: Tampo::Inteiro,
+                    base: Base::Chao,
+                    lateral_a_vista: [false, false],
                 },
-                sobreposicao: Sobreposicao::Total,
-                dobradica: Some(id(DOBRADICA)),
-                puxador: None,
+                interior: Vao {
+                    no: 0,
+                    conteudo: Conteudo::Livre(vec![]),
+                },
+                frentes: vec![Frente {
+                    no: 1,
+                    cobre: vec![0],
+                    tipo: TipoFrente::Porta {
+                        lado: LadoPorta::Esquerda,
+                    },
+                    sobreposicao: Sobreposicao::Total,
+                    dobradica: Some(id(DOBRADICA)),
+                    puxador: None,
+                    pistao: None,
+                }],
             }],
             padrao: PadraoConstrutivo::default(),
             proximo_no: 2,

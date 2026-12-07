@@ -65,9 +65,9 @@ fn fita_mat(nome: &str, esp: f64, larg: f64) -> Material {
 }
 
 pub fn receita_minima(material: Id<Material>, motor: u32) -> Receita {
-    Receita {
+    Receita::um_trecho(
         motor,
-        caixa: Caixa {
+        Caixa {
             largura: mm(600.0),
             altura: mm(700.0),
             profundidade: mm(500.0),
@@ -80,14 +80,14 @@ pub fn receita_minima(material: Id<Material>, motor: u32) -> Receita {
             base: Base::Chao,
             lateral_a_vista: [false, false],
         },
-        interior: Vao {
+        Vao {
             no: 1,
             conteudo: Conteudo::Livre(vec![]),
         },
-        frentes: vec![],
-        padrao: PadraoConstrutivo::default(),
-        proximo_no: 2,
-    }
+        vec![],
+        PadraoConstrutivo::default(),
+        2,
+    )
 }
 
 pub fn cena() -> Cena {

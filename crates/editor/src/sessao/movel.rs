@@ -13,33 +13,84 @@ use chapas::{
     CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Registro, RegraFuracao,
-    Tamanho, Transformacao,
+    Alvo, Ambiente, Fundo, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, Registro,
+    RegraFuracao, Tamanho, Transformacao,
 };
 
 use super::Sessao;
+use crate::limites::LimitesDaCaixa;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros,
+    ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, parametros,
+    parametros_do_trecho, trecho_do_vao,
 };
 use crate::selecao::Item;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
-/// Altura de instalação do aéreo, em mm (proposta do programador).
-const ALTURA_DO_AEREO: f64 = 1500.0;
 
-/// A corrediça do módulo com gavetas: a que o projeto já tem ou a do catálogo (a copiar).
-#[derive(Clone, Copy)]
-enum CorredicaEscolhida<'a> {
-    DoProjeto(Id<ItemFerragem>),
-    DoCatalogo(&'a ItemFerragem),
+/// A receita de fábrica do ponto de partida. `corredica` é obrigatória nos pontos de partida com
+/// gavetas (`PontoDePartida::usa_corredica`).
+fn receita_do_ponto(
+    partida: PontoDePartida,
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Option<Id<ItemFerragem>>,
+) -> Receita {
+    match (partida, corredica) {
+        (PontoDePartida::Balcao, _) => balcao(m, f),
+        (PontoDePartida::Aereo, _) => aereo(m, f),
+        (PontoDePartida::Torre, _) => torre(m, f),
+        (PontoDePartida::AereoBasculante, _) => aereo_basculante(m, f),
+        (PontoDePartida::Nicho, _) => nicho(m, f),
+        (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(m, f),
+        (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(m, f, i),
+        (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(m, f, i),
+        (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
+            unreachable!("a corrediça foi conferida antes da transação")
+        }
+    }
+}
+
+impl PontoDePartida {
+    /// O ponto de partida tem pés ou rodapé na base de fábrica: a altura que se digita (a
+    /// total) é maior que a da caixa. Aéreo, aéreo basculante, nicho e os que se apoiam no
+    /// chão não têm.
+    pub fn tem_pes(self) -> bool {
+        altura_dos_pes(&receita_de_prova(self).trechos[0].caixa.base) > Medida::ZERO
+    }
+}
+
+/// A receita de fábrica do ponto de partida com identificadores de mentira, só para ler o que
+/// ela define antes de tocar no projeto (a base, o fundo). Nada dela entra no projeto.
+fn receita_de_prova(partida: PontoDePartida) -> Receita {
+    let material = Id::<Material>::novo();
+    let m = MateriaisPartida {
+        caixa: material,
+        fundo: material,
+        frente: material,
+        fita_caixa: None,
+        fita_frente: None,
+    };
+    receita_do_ponto(
+        partida,
+        &m,
+        &FerragensPartida::default(),
+        partida.usa_corredica().then(Id::novo),
+    )
 }
 
 impl Sessao {
-    /// O que o painel mostra do móvel (`None` se não existe ou é livre).
+    /// O que o painel mostra do móvel (`None` se não existe ou é livre). A caixa mostrada é a
+    /// do trecho escolhido na elevação, se ela está aberta neste móvel; senão, a do trecho A.
     pub fn parametros_do_movel(&self, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
-        parametros(&self.projeto, movel)
+        let trecho = self
+            .edicao_movel
+            .as_ref()
+            .filter(|e| e.movel() == movel)
+            .map_or(0, |e| e.trecho());
+        parametros_do_trecho(&self.projeto, movel, trecho)
+            .or_else(|| parametros(&self.projeto, movel))
     }
 
     /// Aplica uma edição ao móvel: muda a receita, **recalcula as chapas e as ferragens** e
@@ -98,8 +149,45 @@ impl Sessao {
             novo.nome = nome.trim().to_owned();
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
-            aplicar(receita, edicao)?;
+            // A espessura que só a prateleira fixa usa: a da chapa da caixa do trecho do vão.
+            let trecho_da_prateleira = match edicao {
+                EdicaoDoMovel::PrateleiraFixa { no, .. } => trecho_do_vao(receita, *no),
+                _ => None,
+            };
+            let espessura = receita
+                .trecho(trecho_da_prateleira.unwrap_or(0))
+                .and_then(|t| self.projeto.obter(t.caixa.material_caixa))
+                .and_then(Material::espessura)
+                .unwrap_or(Medida::ZERO);
+            aplicar(receita, edicao, espessura)?;
+            // As medidas digitadas respeitam o mínimo e a chapa (F8); só o que a edição muda.
+            let digitadas = match edicao {
+                EdicaoDoMovel::Dimensoes {
+                    trecho,
+                    largura,
+                    altura,
+                    profundidade,
+                } => Some((*trecho, *largura, *altura, *profundidade, Medida::ZERO)),
+                EdicaoDoMovel::AlturaTotal { trecho, altura } => receita.trecho(*trecho).map(|t| {
+                    (
+                        *trecho,
+                        None,
+                        Some(*altura),
+                        None,
+                        altura_dos_pes(&t.caixa.base),
+                    )
+                }),
+                _ => None,
+            };
+            if let Some((trecho, largura, altura, profundidade, pes)) = digitadas
+                && let Some(limites) = self.limites_da_caixa(receita, trecho)
+            {
+                limites
+                    .conferir_medidas(largura, altura, profundidade, pes)
+                    .map_err(ErroEdicao::ForaDosLimites)?;
+            }
         }
+        manter_o_topo_do_aereo_basculante(&atual, &mut novo);
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
@@ -137,6 +225,27 @@ impl Sessao {
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// A corrediça telescópica que o projeto já tem (a que o botão "Gaveteiro" do painel usa):
+    /// o diálogo de inserir a deixa marcada. `None` se o projeto ainda não copiou nenhuma.
+    pub fn corredica_do_projeto(&self) -> Option<&ItemFerragem> {
+        self.projeto
+            .itens_ferragem()
+            .iter()
+            .map(|(_, i)| i)
+            .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+    }
+
+    /// Os limites das medidas da caixa do trecho da receita (as chapas dele, no projeto): `None`
+    /// se o trecho não existe ou o material da caixa não está no projeto ou não é chapa.
+    fn limites_da_caixa(&self, receita: &Receita, trecho: usize) -> Option<LimitesDaCaixa> {
+        let t = receita.trecho(trecho)?;
+        let caixa = self.projeto.obter(t.caixa.material_caixa)?;
+        let fundo = (receita.padrao.fundo != Fundo::SemFundo)
+            .then(|| self.projeto.obter(t.caixa.material_fundo))
+            .flatten();
+        LimitesDaCaixa::novo(caixa, fundo)
     }
 
     /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
@@ -358,8 +467,12 @@ impl Sessao {
             .map(|(id, _)| id)
     }
 
-    /// Usa as dimensões informadas (largura, altura, profundidade da caixa; `None` fica a de
-    /// fábrica) já na inserção e na primeira geração de peças. Devolve também o resultado da
+    /// Usa as medidas informadas (largura, **altura total** e profundidade; `None` fica a de
+    /// fábrica) já na inserção e na primeira geração de peças. A altura é a do piso ao topo, com
+    /// os pés ou o rodapé da base do ponto de partida (decisão F7): o balcão de 870 com pés de
+    /// 100 tem a caixa de 770 e o topo a 870. O que não tem pés (aéreo, nicho, aéreo
+    /// basculante) fica com a altura inteira na caixa, e a altura de instalação segue a da
+    /// caixa (`PontoDePartida::altura_de_instalacao`). Devolve também o resultado da
     /// geração: as pendências do motor, que a barra de status também menciona, como na edição.
     pub fn inserir_movel_com_medidas(
         &mut self,
@@ -405,7 +518,18 @@ impl Sessao {
         if medidas.iter().flatten().any(|m| *m <= Medida::ZERO) {
             return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
         }
-        let [largura, altura, profundidade] = medidas;
+        let [largura, altura_total, profundidade] = medidas;
+        // O que o ponto de partida define antes de existir no projeto: a base (os pés) e o fundo.
+        let prova = receita_de_prova(pedido.partida);
+        // A altura digitada é a **total**, com os pés ou o rodapé da base do ponto de partida
+        // (decisão F7); a caixa fica com o que sobra. O suspenso e o do chão não têm pés.
+        let pes = altura_dos_pes(&prova.trechos[0].caixa.base);
+        let altura_da_caixa = altura_total.map(|total| total - pes);
+        if altura_da_caixa.is_some_and(|caixa| caixa <= Medida::ZERO) {
+            return Err(ErroEdicao::MedidaInvalida(
+                "a altura total precisa passar da altura dos pés",
+            ));
+        }
         // Confere o pedido contra o catálogo antes de tocar no projeto.
         let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
             let m = catalogo.material(codigo).ok_or_else(|| {
@@ -454,6 +578,13 @@ impl Sessao {
         let caixa = chapa(&pedido.material_caixa, "material da caixa")?;
         let fundo = chapa(&pedido.material_fundo, "material do fundo")?;
         let frente = chapa(&pedido.material_frente, "material da frente")?;
+        // O mínimo e o tamanho da chapa (F8), só para o que a pessoa digitou.
+        let com_fundo = prova.padrao.fundo != Fundo::SemFundo;
+        if let Some(limites) = LimitesDaCaixa::novo(&caixa, com_fundo.then_some(&fundo)) {
+            limites
+                .conferir_medidas(largura, altura_total, profundidade, pes)
+                .map_err(ErroEdicao::ForaDosLimites)?;
+        }
         let fita_caixa = fita(&pedido.fita_caixa, "fita da caixa")?;
         let fita_frente = fita(&pedido.fita_frente, "fita da frente")?;
         let minifix = ferragem(&pedido.minifix, "minifix", |r| {
@@ -474,46 +605,56 @@ impl Sessao {
         let puxador = ferragem(&pedido.puxador, "puxador", |r| {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
+        // O pistão só entra no projeto com o móvel que o usa (a frente basculante); nos outros
+        // pontos de partida a cópia ficaria sem uso. Quem põe a frente basculante depois usa o
+        // botão "Pôr pistão", que copia do catálogo.
+        let pistao = ferragem(&pedido.pistao, "pistão", |r| {
+            matches!(r, RegraFuracao::Pistao(_))
+        })?
+        .filter(|_| pedido.partida == PontoDePartida::AereoBasculante);
 
-        // A mesma regra do botão "Gaveteiro" do painel: a corrediça telescópica que o projeto já
-        // tem; na falta dela, a primeira do catálogo.
-        let corredica = if pedido.partida.usa_corredica() {
-            let do_projeto = self
-                .projeto
-                .itens_ferragem()
-                .iter()
-                .find(|(_, i)| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
-                .map(|(id, _)| id);
-            Some(match do_projeto {
-                Some(id) => CorredicaEscolhida::DoProjeto(id),
-                None => CorredicaEscolhida::DoCatalogo(
-                    catalogo
-                        .itens
-                        .iter()
-                        .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
-                        .ok_or_else(|| {
-                            ErroEdicao::Catalogo(
-                                "cadastre uma corrediça telescópica para inserir este módulo"
-                                    .into(),
-                            )
-                        })?,
-                ),
-            })
+        // A corrediça das gavetas é escolhida no diálogo (decisão F1) e é obrigatória nos
+        // módulos com gaveteiro; nos outros o campo é ignorado (não copia item sem uso). Se o
+        // projeto já tem uma corrediça telescópica com o mesmo código, é essa que o móvel usa,
+        // mesmo que o catálogo tenha outra revisão dela (ou nem a tenha mais): não se faz uma
+        // segunda cópia do mesmo código. Só sem ela no projeto o item vem do catálogo.
+        let (corredica_do_projeto, corredica) = if pedido.partida.usa_corredica() {
+            let existente = pedido.corredica.as_deref().and_then(|codigo| {
+                self.projeto
+                    .itens_ferragem()
+                    .iter()
+                    .find(|(_, i)| {
+                        i.codigo == codigo
+                            && matches!(i.regra, RegraFuracao::CorredicaTelescopica(_))
+                    })
+                    .map(|(id, _)| id)
+            });
+            if existente.is_some() {
+                (existente, None)
+            } else {
+                let do_catalogo = ferragem(&pedido.corredica, "corrediça", |r| {
+                    matches!(r, RegraFuracao::CorredicaTelescopica(_))
+                })?
+                .ok_or_else(|| {
+                    ErroEdicao::Catalogo(
+                        "escolha uma corrediça telescópica para inserir este módulo; cadastre \
+                         uma no catálogo se não há"
+                            .into(),
+                    )
+                })?;
+                (None, Some(do_catalogo))
+            }
         } else {
-            None
+            (None, None)
         };
 
-        // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
+        // A posição: ao lado da obra; a altura (o piso ou a parede) vem da altura final da
+        // caixa, que a pessoa pode ter mudado (ver `PontoDePartida::altura_de_instalacao`).
         let obra = self.cena_da_obra().caixa();
-        let z = if pedido.partida.suspenso() {
-            ALTURA_DO_AEREO
-        } else {
+        let x = if obra.e_vazia() {
             0.0
-        };
-        let posicao = if obra.e_vazia() {
-            Transformacao::translacao(0.0, 0.0, z)
         } else {
-            Transformacao::translacao(obra.max[0] + FOLGA_DA_INSERCAO, 0.0, z)
+            obra.max[0] + FOLGA_DA_INSERCAO
         };
         let nome = pedido
             .nome
@@ -588,33 +729,20 @@ impl Sessao {
                     suporte_prateleira: suporte.as_ref().map(|i| copiar_item(tx, i)),
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
+                    pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                 };
-                let mut corredica = |tx: &mut modelo::Tx<'_>| match corredica {
-                    Some(CorredicaEscolhida::DoProjeto(id)) => Some(id),
-                    Some(CorredicaEscolhida::DoCatalogo(i)) => Some(copiar_item(tx, i)),
-                    None => None,
-                };
-                let mut receita = match (partida, corredica(tx)) {
-                    (PontoDePartida::Balcao, _) => balcao(&m, &f),
-                    (PontoDePartida::Aereo, _) => aereo(&m, &f),
-                    (PontoDePartida::Torre, _) => torre(&m, &f),
-                    (PontoDePartida::AereoBasculante, _) => aereo_basculante(&m, &f),
-                    (PontoDePartida::Nicho, _) => nicho(&m, &f),
-                    (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(&m, &f),
-                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, i),
-                    (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(&m, &f, i),
-                    (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
-                        unreachable!("a corrediça foi conferida antes da transação")
-                    }
-                };
+                // O item que o projeto já copiou é reaproveitado, não duplicado.
+                let corredica =
+                    corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
+                let mut receita = receita_do_ponto(partida, &m, &f, corredica);
                 if let Some(largura) = largura {
-                    receita.caixa.largura = largura;
+                    receita.trechos[0].caixa.largura = largura;
                 }
-                if let Some(altura) = altura {
-                    receita.caixa.altura = altura;
+                if let Some(altura) = altura_da_caixa {
+                    receita.trechos[0].caixa.altura = altura;
                 }
                 if let Some(profundidade) = profundidade {
-                    receita.caixa.profundidade = profundidade;
+                    receita.trechos[0].caixa.profundidade = profundidade;
                 }
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
@@ -627,11 +755,12 @@ impl Sessao {
                         etiquetas: vec![],
                     }),
                 };
+                let z = partida.altura_de_instalacao(receita.trechos[0].caixa.altura.mm());
                 Ok(tx.inserir_movel(Movel {
                     proximo_numero_peca: 1,
                     ambiente,
                     nome: nome.clone(),
-                    posicao,
+                    posicao: Transformacao::translacao(x, 0.0, z),
                     receita: Some(receita),
                     ajustes: vec![],
                     encostado_em: None,
@@ -659,4 +788,38 @@ impl Sessao {
         self.selecao.selecionar_so(Item::Movel(movel));
         Ok((movel, ResultadoDaEdicao { resumo }))
     }
+}
+
+/// O aéreo basculante (suspenso, com frente basculante) fica preso na parede pelo topo: ao
+/// mudar a altura da caixa, o topo fica onde estava e a base desce ou sobe (350 → 400 a
+/// topo de 2200: a base vai de 1850 para 1800). A base nunca passa do piso: uma caixa mais alta
+/// que o topo fica apoiada nele (como na inserção, `PontoDePartida::altura_de_instalacao`).
+/// Vale na mesma troca da receita, então o desfazer é um passo só. Móvel que não é assim, ou
+/// que está inclinado, não muda de lugar.
+fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
+    let (Some(antes), Some(depois)) = (&atual.receita, &novo.receita) else {
+        return;
+    };
+    // Só o móvel de um trecho (o aéreo basculante de fábrica); com vários trechos não há "o"
+    // topo a manter, e o móvel fica onde está.
+    let ([antes], [depois]) = (&antes.trechos[..], &depois.trechos[..]) else {
+        return;
+    };
+    let basculante = antes
+        .frentes
+        .iter()
+        .any(|f| f.tipo == modelo::TipoFrente::Basculante);
+    if !basculante
+        || antes.caixa.base != modelo::Base::Suspenso
+        || antes.caixa.altura == depois.caixa.altura
+    {
+        return;
+    }
+    let p = &novo.posicao;
+    let de_pe = (p.aplicar([0.0, 0.0, 1.0])[2] - p.aplicar([0.0, 0.0, 0.0])[2] - 1.0).abs() < 1e-9;
+    if !de_pe {
+        return;
+    }
+    let (a, d) = (antes.caixa.altura.mm(), depois.caixa.altura.mm());
+    novo.posicao.translacao[2] = (novo.posicao.translacao[2] + a - d).max(0.0);
 }

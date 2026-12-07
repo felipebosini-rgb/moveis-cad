@@ -43,11 +43,14 @@ impl Construcao<'_> {
         g: &VaoGeo,
     ) {
         let r = self.receita;
-        let emprestada = self.emprestimos.get(&g.no).and_then(|i| r.frentes.get(*i));
+        let emprestada = self
+            .emprestimos
+            .get(&g.no)
+            .and_then(|i| self.trecho.frentes.get(*i));
         let sob = emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao);
         // O puxador do gaveteiro; sem ele, o da frente que cobre exatamente este vão.
         let puxador = puxador.or_else(|| emprestada.and_then(|f| f.puxador));
-        let chave0 = Chave::nova(no, Papel::FrenteGaveta, 0);
+        let chave0 = Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, 0);
         let n = frentes.len();
         if n == 0 {
             self.pendencia(
@@ -139,13 +142,16 @@ impl Construcao<'_> {
         for (i, h) in alturas.into_iter().enumerate() {
             let fz = (topo - h, topo);
             topo = topo - h - folga;
-            let chave = Chave::nova(no, Papel::FrenteGaveta, indice(i));
+            let chave = Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, indice(i));
             let ok = self.nova_peca(
                 chave.clone(),
-                r.caixa.material_frente,
+                self.trecho.caixa.material_frente,
                 (cf.x, cf.y, fz),
                 ori::FRENTE,
-                Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
+                Fita::Regra(
+                    r.padrao.fita.frentes,
+                    self.trecho.caixa.material_fita_frente,
+                ),
                 Eixo::Z,
             );
             if ok && let Some(item) = puxador {
@@ -194,7 +200,12 @@ impl Construcao<'_> {
         if z1 - z0 < altura_minima || z1 - z0 <= ef {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::nova(no, Papel::FrenteGaveta, indice(i))),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::FrenteGaveta,
+                    indice(i),
+                )),
                 format!(
                     "a frente é baixa demais para a caixa da gaveta (sobram {}; precisa de mais \
                      que {}, a espessura do fundo, e de no mínimo {})",
@@ -208,7 +219,12 @@ impl Construcao<'_> {
         if x.1 - x.0 <= e * 2 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::nova(no, Papel::FrenteGaveta, indice(i))),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::FrenteGaveta,
+                    indice(i),
+                )),
                 format!(
                     "o vão é estreito demais para a caixa da gaveta ({} de largura externa)",
                     x.1 - x.0
@@ -216,19 +232,22 @@ impl Construcao<'_> {
             );
             return;
         }
-        let mat = r.caixa.material_caixa;
-        let fita = Fita::Painel(r.padrao.fita.pecas_gaveta, r.caixa.material_fita_caixa);
+        let mat = self.trecho.caixa.material_caixa;
+        let fita = Fita::Painel(
+            r.padrao.fita.pecas_gaveta,
+            self.trecho.caixa.material_fita_caixa,
+        );
         self.nova_peca(
-            Chave::nova(no, Papel::FundoGaveta, indice(i)),
-            r.caixa.material_fundo,
+            Chave::no_trecho(self.indice, no, Papel::FundoGaveta, indice(i)),
+            self.trecho.caixa.material_fundo,
             (x, y, (z0, z0 + ef)),
             ori::DEITADA,
             Fita::Nenhuma,
             Eixo::X,
         );
         let zl = (z0 + ef, z1);
-        let le = Chave::nova(no, Papel::LateralGaveta, indice(2 * i));
-        let ld = Chave::nova(no, Papel::LateralGaveta, indice(2 * i + 1));
+        let le = Chave::no_trecho(self.indice, no, Papel::LateralGaveta, indice(2 * i));
+        let ld = Chave::no_trecho(self.indice, no, Papel::LateralGaveta, indice(2 * i + 1));
         let ok_e = self.nova_peca(
             le.clone(),
             mat,
@@ -247,7 +266,7 @@ impl Construcao<'_> {
         );
         let entre = (x.0 + e, x.1 - e);
         self.nova_peca(
-            Chave::nova(no, Papel::ContrafrenteGaveta, indice(i)),
+            Chave::no_trecho(self.indice, no, Papel::ContrafrenteGaveta, indice(i)),
             mat,
             (entre, (y.0, y.0 + e), zl),
             ori::PAINEL_FRONTAL,
@@ -255,7 +274,7 @@ impl Construcao<'_> {
             Eixo::X,
         );
         self.nova_peca(
-            Chave::nova(no, Papel::TraseiraGaveta, indice(i)),
+            Chave::no_trecho(self.indice, no, Papel::TraseiraGaveta, indice(i)),
             mat,
             (entre, (y.1 - e, y.1), zl),
             ori::PAINEL_FRONTAL,

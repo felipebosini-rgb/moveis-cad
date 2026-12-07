@@ -187,6 +187,12 @@ pub struct ConteudoDaCena {
     pub com_espelho: bool,
     /// Triângulos de vidro: com vidro, o Realista guarda índices (4 bytes) de todos os triângulos.
     pub triangulos_de_vidro: usize,
+    /// Bytes de GPU que a luz indireta **da vista** segura enquanto este quadro (ou esta
+    /// exportação) é desenhado: a exportação é outro `Renderizador` na mesma placa, e a BVH, o
+    /// acumulador, os caches e o G-buffer da vista continuam alocados (116 MiB a 1080p, mais a
+    /// BVH). É `MemoriaRealista::indireta` da vista (`Renderizador::memoria_realista`); a própria
+    /// exportação não usa a luz indireta, então este é o único jeito de ela entrar na conta (M5).
+    pub indireta_da_vista: u64,
 }
 
 /// Como [`memoria_estimada`], com `texturas = (camadas de cor, camadas de normal)` (texturas
@@ -210,6 +216,7 @@ pub fn memoria_estimada_com_texturas(
             texturas,
             com_espelho: false,
             triangulos_de_vidro: 0,
+            indireta_da_vista: 0,
         },
     )
 }
@@ -227,6 +234,7 @@ pub fn memoria_estimada_completa(
         texturas,
         com_espelho,
         triangulos_de_vidro,
+        indireta_da_vista,
     } = *cena;
     let q = opcoes.qualidade.validada(2048);
     let (eq_l, eq_a) = dimensoes_da_equirretangular(&opcoes.ceu);
@@ -296,8 +304,9 @@ pub fn memoria_estimada_completa(
                 q.tamanho_sombra_spot,
             )
         },
-        // A estimativa é da vista sem luz indireta (a exportação não a usa).
-        indireta: 0,
+        // O Realista deste quadro não usa a luz indireta (a exportação não a usa), mas a da vista,
+        // outro `Renderizador` na mesma placa, continua alocada: entra na conta (M5).
+        indireta: indireta_da_vista,
     }
 }
 

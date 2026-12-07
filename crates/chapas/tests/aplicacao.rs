@@ -72,7 +72,7 @@ fn mudar_largura_altera_e_mantem_ids() {
     let mut ids = IdsSequenciais::novo(INICIO_IDS);
     recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("1º");
     let ids_antes = ids_por_chave(&p);
-    mudar_receita(&mut p, |r| r.caixa.largura = mm(900.0));
+    mudar_receita(&mut p, |r| r.trechos[0].caixa.largura = mm(900.0));
     let copia = p.clone();
     let dif = comparar_movel(&p, id(MOVEL)).expect("comparar");
     assert_eq!(p, copia, "comparar não grava nada");
@@ -165,7 +165,7 @@ fn ferragem_manual_e_refeita_e_removida() {
     let antes = furos(&p);
     assert_eq!(antes.len(), 2);
     // A porta fica mais estreita: os furos da manual (no meio da largura) são refeitos.
-    mudar_receita(&mut p, |r| r.caixa.largura = mm(700.0));
+    mudar_receita(&mut p, |r| r.trechos[0].caixa.largura = mm(700.0));
     let (r, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("3º");
     // A porta é gerada: a mudança aparece em chapas_alteradas (manuais_alterados é para
     // chapas sem chave).
@@ -179,7 +179,7 @@ fn ferragem_manual_e_refeita_e_removida() {
     assert_ne!(depois, antes);
     assert!(p.obter(ap.id).is_some());
     // Sem frente, a porta some e a ferragem manual vai junto.
-    mudar_receita(&mut p, |r| r.frentes.clear());
+    mudar_receita(&mut p, |r| r.trechos[0].frentes.clear());
     let (r, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("4º");
     assert!(
         r.manuais_removidos.contains(&IdQualquer::de(ap.id)),
@@ -247,7 +247,9 @@ fn aviso_aceito_sobre_peca_que_sai_nao_trava_o_recalculo() {
             ))
         })
         .expect("ciente");
-    mudar_receita(&mut p, |r| r.interior.conteudo = Conteudo::Livre(vec![]));
+    mudar_receita(&mut p, |r| {
+        r.trechos[0].interior.conteudo = Conteudo::Livre(vec![])
+    });
     let antes = p.clone();
 
     let (resumo, reg) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");

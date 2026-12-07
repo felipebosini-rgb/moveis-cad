@@ -1,0 +1,1028 @@
+{
+  "nome": "segundo trecho",
+  "alteracoes": [
+    {
+      "tabela": "moveis",
+      "id": "00000000-0000-0000-0000-000000000028",
+      "antes": {
+        "ambiente": "00000000-0000-0000-0000-00000000001e",
+        "nome": "Balcão pia",
+        "posicao": {
+          "translacao": [
+            500.0,
+            75.0,
+            0.0
+          ],
+          "rotacao": [
+            [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "receita": {
+          "motor": 1,
+          "trechos": [
+            {
+              "caixa": {
+                "largura": 1200.0,
+                "altura": 720.0,
+                "profundidade": 560.0,
+                "material_caixa": "00000000-0000-0000-0000-00000000000a",
+                "material_fundo": "00000000-0000-0000-0000-00000000000b",
+                "material_frente": "00000000-0000-0000-0000-00000000000e",
+                "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+                "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+                "tampo": {
+                  "tipo": "travessas",
+                  "largura": 80.0
+                },
+                "base": {
+                  "tipo": "pes",
+                  "altura": 100.0,
+                  "recuo_rodape": 50.0
+                },
+                "lateral_a_vista": [
+                  false,
+                  true
+                ]
+              },
+              "interior": {
+                "no": 0,
+                "conteudo": {
+                  "tipo": "dividido",
+                  "valor": {
+                    "sentido": "vertical",
+                    "partes": [
+                      {
+                        "tamanho": {
+                          "tipo": "fixo",
+                          "valor": 400.0
+                        },
+                        "vao": {
+                          "no": 1,
+                          "conteudo": {
+                            "tipo": "livre",
+                            "valor": [
+                              {
+                                "tipo": "gaveteiro",
+                                "no": 3,
+                                "frentes": [
+                                  {
+                                    "tipo": "fixo",
+                                    "valor": 140.0
+                                  },
+                                  {
+                                    "tipo": "fixo",
+                                    "valor": 140.0
+                                  },
+                                  {
+                                    "tipo": "proporcao",
+                                    "valor": 1
+                                  }
+                                ],
+                                "corredica": "00000000-0000-0000-0000-000000000018",
+                                "puxador": "00000000-0000-0000-0000-00000000001a"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "tamanho": {
+                          "tipo": "proporcao",
+                          "valor": 1
+                        },
+                        "vao": {
+                          "no": 2,
+                          "conteudo": {
+                            "tipo": "livre",
+                            "valor": [
+                              {
+                                "tipo": "prateleiras_regulaveis",
+                                "no": 4,
+                                "quantidade": 1,
+                                "recuo": 20.0
+                              },
+                              {
+                                "tipo": "prateleira_fixa",
+                                "no": 6,
+                                "altura": {
+                                  "tipo": "fixo",
+                                  "valor": 300.5
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "frentes": [
+                {
+                  "no": 5,
+                  "cobre": [
+                    2
+                  ],
+                  "tipo": {
+                    "tipo": "par_de_portas"
+                  },
+                  "sobreposicao": "total",
+                  "dobradica": "00000000-0000-0000-0000-000000000017",
+                  "puxador": "00000000-0000-0000-0000-00000000001a"
+                }
+              ]
+            }
+          ],
+          "padrao": {
+            "juncao": "minifix_cavilha",
+            "itens": {
+              "minifix": "00000000-0000-0000-0000-000000000014",
+              "cavilha": "00000000-0000-0000-0000-000000000015",
+              "parafuso": "00000000-0000-0000-0000-000000000016",
+              "suporte_prateleira": "00000000-0000-0000-0000-000000000019"
+            },
+            "fundo": {
+              "tipo": "rasgo",
+              "recuo": 18.0,
+              "profundidade": 8.0,
+              "folga_largura": 0.5,
+              "folga_profundidade": 1.0
+            },
+            "montagem": "laterais_inteiras",
+            "folgas": {
+              "entre_portas": 3.0,
+              "borda_externa": 1.5,
+              "entre_gavetas": 3.0
+            },
+            "recuo_prateleira": 20.0,
+            "base": {
+              "tipo": "pes",
+              "altura": 100.0,
+              "recuo_rodape": 50.0
+            },
+            "largura_travessa": 80.0,
+            "fita": {
+              "frentes": "todas",
+              "caixa": "so_frente",
+              "lateral_a_vista": "todas_menos_traseira",
+              "rodape": "cima_e_pontas",
+              "pecas_gaveta": "so_cima",
+              "desconta_a_partir_de": 1.0
+            },
+            "limites": {
+              "distancia_minima_furo_borda": 8.0,
+              "sobra_minima_furo_borda": 3.0,
+              "vao_maximo_prateleira": [
+                {
+                  "espessura": 15.0,
+                  "vao_maximo": 900.0
+                },
+                {
+                  "espessura": 18.0,
+                  "vao_maximo": 1000.0
+                }
+              ],
+              "largura_maxima_porta": 600.0,
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
+            },
+            "puxador": {
+              "porta": "canto_oposto_a_dobradica",
+              "gaveta": "centralizado",
+              "distancia_da_borda": 50.0,
+              "altura_maxima_porta": 1000.0
+            },
+            "prateleira": {
+              "lateral": 1.0,
+              "fundo": 0.0
+            },
+            "gaveta": {
+              "recuo_baixo": 20.0,
+              "recuo_cima": 25.0,
+              "folga_vao": 5.0,
+              "altura_minima": 60.0,
+              "fundo": "pregado_por_baixo"
+            },
+            "folga_de_encaixe": 5.0
+          },
+          "proximo_no": 7
+        },
+        "ajustes": [
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "material",
+              "valor": "00000000-0000-0000-0000-00000000000e"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "veio",
+              "valor": "comprimento"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "fita",
+              "valor": {
+                "borda": "c1",
+                "fita": "00000000-0000-0000-0000-00000000000c"
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "medida",
+              "valor": {
+                "campo": "comprimento",
+                "valor": {
+                  "tipo": "somar",
+                  "valor": 20.0
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "medida",
+              "valor": {
+                "campo": "largura",
+                "valor": {
+                  "tipo": "fixar",
+                  "valor": 396.5
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "deslocar",
+              "valor": {
+                "dx": -1.5,
+                "dy": 0.0,
+                "dz": 2.0
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 4,
+                "papel": {
+                  "tipo": "prateleira_regulavel"
+                },
+                "indice": 2
+              }
+            },
+            "mudanca": {
+              "tipo": "suprimir"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "usinagem_extra",
+              "valor": {
+                "tipo": "furo",
+                "face": "principal",
+                "x": 50.0,
+                "y": 50.0,
+                "diametro": 5.0,
+                "profundidade": 18.0,
+                "passante": true,
+                "escareado": false,
+                "origem": {
+                  "tipo": "manual"
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "ferragem",
+              "valor": {
+                "tipo": "dobradica",
+                "chapas": {
+                  "primeira": {
+                    "no": 0,
+                    "papel": {
+                      "tipo": "lateral_esquerda"
+                    },
+                    "indice": 0
+                  },
+                  "segunda": {
+                    "no": 5,
+                    "papel": {
+                      "tipo": "porta"
+                    },
+                    "indice": 0
+                  }
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "trocar_item",
+              "valor": "00000000-0000-0000-0000-000000000017"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "ferragem",
+              "valor": {
+                "tipo": "dobradica",
+                "chapas": {
+                  "primeira": {
+                    "no": 0,
+                    "papel": {
+                      "tipo": "lateral_esquerda"
+                    },
+                    "indice": 0
+                  },
+                  "segunda": {
+                    "no": 5,
+                    "papel": {
+                      "tipo": "porta"
+                    },
+                    "indice": 0
+                  }
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "reposicionar",
+              "valor": 150.0
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "nota",
+              "valor": "cliente pediu porta mais alta"
+            }
+          }
+        ],
+        "encostado_em": "00000000-0000-0000-0000-00000000001f",
+        "etiquetas": [
+          "00000000-0000-0000-0000-000000000001"
+        ],
+        "proximo_numero_peca": 4
+      },
+      "depois": {
+        "ambiente": "00000000-0000-0000-0000-00000000001e",
+        "nome": "Balcão pia",
+        "posicao": {
+          "translacao": [
+            500.0,
+            75.0,
+            0.0
+          ],
+          "rotacao": [
+            [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "receita": {
+          "motor": 1,
+          "trechos": [
+            {
+              "caixa": {
+                "largura": 1200.0,
+                "altura": 720.0,
+                "profundidade": 560.0,
+                "material_caixa": "00000000-0000-0000-0000-00000000000a",
+                "material_fundo": "00000000-0000-0000-0000-00000000000b",
+                "material_frente": "00000000-0000-0000-0000-00000000000e",
+                "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+                "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+                "tampo": {
+                  "tipo": "travessas",
+                  "largura": 80.0
+                },
+                "base": {
+                  "tipo": "pes",
+                  "altura": 100.0,
+                  "recuo_rodape": 50.0
+                },
+                "lateral_a_vista": [
+                  false,
+                  true
+                ]
+              },
+              "interior": {
+                "no": 0,
+                "conteudo": {
+                  "tipo": "dividido",
+                  "valor": {
+                    "sentido": "vertical",
+                    "partes": [
+                      {
+                        "tamanho": {
+                          "tipo": "fixo",
+                          "valor": 400.0
+                        },
+                        "vao": {
+                          "no": 1,
+                          "conteudo": {
+                            "tipo": "livre",
+                            "valor": [
+                              {
+                                "tipo": "gaveteiro",
+                                "no": 3,
+                                "frentes": [
+                                  {
+                                    "tipo": "fixo",
+                                    "valor": 140.0
+                                  },
+                                  {
+                                    "tipo": "fixo",
+                                    "valor": 140.0
+                                  },
+                                  {
+                                    "tipo": "proporcao",
+                                    "valor": 1
+                                  }
+                                ],
+                                "corredica": "00000000-0000-0000-0000-000000000018",
+                                "puxador": "00000000-0000-0000-0000-00000000001a"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "tamanho": {
+                          "tipo": "proporcao",
+                          "valor": 1
+                        },
+                        "vao": {
+                          "no": 2,
+                          "conteudo": {
+                            "tipo": "livre",
+                            "valor": [
+                              {
+                                "tipo": "prateleiras_regulaveis",
+                                "no": 4,
+                                "quantidade": 1,
+                                "recuo": 20.0
+                              },
+                              {
+                                "tipo": "prateleira_fixa",
+                                "no": 6,
+                                "altura": {
+                                  "tipo": "fixo",
+                                  "valor": 300.5
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "frentes": [
+                {
+                  "no": 5,
+                  "cobre": [
+                    2
+                  ],
+                  "tipo": {
+                    "tipo": "par_de_portas"
+                  },
+                  "sobreposicao": "total",
+                  "dobradica": "00000000-0000-0000-0000-000000000017",
+                  "puxador": "00000000-0000-0000-0000-00000000001a"
+                }
+              ]
+            },
+            {
+              "caixa": {
+                "largura": 900.0,
+                "altura": 720.0,
+                "profundidade": 560.0,
+                "material_caixa": "00000000-0000-0000-0000-00000000000a",
+                "material_fundo": "00000000-0000-0000-0000-00000000000b",
+                "material_frente": "00000000-0000-0000-0000-00000000000e",
+                "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+                "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+                "tampo": {
+                  "tipo": "travessas",
+                  "largura": 80.0
+                },
+                "base": {
+                  "tipo": "pes",
+                  "altura": 100.0,
+                  "recuo_rodape": 50.0
+                },
+                "lateral_a_vista": [
+                  false,
+                  true
+                ]
+              },
+              "interior": {
+                "no": 7,
+                "conteudo": {
+                  "tipo": "livre",
+                  "valor": [
+                    {
+                      "tipo": "prateleira_fixa",
+                      "no": 8,
+                      "altura": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      }
+                    }
+                  ]
+                }
+              },
+              "frentes": []
+            }
+          ],
+          "padrao": {
+            "juncao": "minifix_cavilha",
+            "itens": {
+              "minifix": "00000000-0000-0000-0000-000000000014",
+              "cavilha": "00000000-0000-0000-0000-000000000015",
+              "parafuso": "00000000-0000-0000-0000-000000000016",
+              "suporte_prateleira": "00000000-0000-0000-0000-000000000019"
+            },
+            "fundo": {
+              "tipo": "rasgo",
+              "recuo": 18.0,
+              "profundidade": 8.0,
+              "folga_largura": 0.5,
+              "folga_profundidade": 1.0
+            },
+            "montagem": "laterais_inteiras",
+            "folgas": {
+              "entre_portas": 3.0,
+              "borda_externa": 1.5,
+              "entre_gavetas": 3.0
+            },
+            "recuo_prateleira": 20.0,
+            "base": {
+              "tipo": "pes",
+              "altura": 100.0,
+              "recuo_rodape": 50.0
+            },
+            "largura_travessa": 80.0,
+            "fita": {
+              "frentes": "todas",
+              "caixa": "so_frente",
+              "lateral_a_vista": "todas_menos_traseira",
+              "rodape": "cima_e_pontas",
+              "pecas_gaveta": "so_cima",
+              "desconta_a_partir_de": 1.0
+            },
+            "limites": {
+              "distancia_minima_furo_borda": 8.0,
+              "sobra_minima_furo_borda": 3.0,
+              "vao_maximo_prateleira": [
+                {
+                  "espessura": 15.0,
+                  "vao_maximo": 900.0
+                },
+                {
+                  "espessura": 18.0,
+                  "vao_maximo": 1000.0
+                }
+              ],
+              "largura_maxima_porta": 600.0,
+              "medida_minima_peca": null,
+              "espessura_minima_chapa": 3.0,
+              "espessura_maxima_chapa": 40.0
+            },
+            "puxador": {
+              "porta": "canto_oposto_a_dobradica",
+              "gaveta": "centralizado",
+              "distancia_da_borda": 50.0,
+              "altura_maxima_porta": 1000.0
+            },
+            "prateleira": {
+              "lateral": 1.0,
+              "fundo": 0.0
+            },
+            "gaveta": {
+              "recuo_baixo": 20.0,
+              "recuo_cima": 25.0,
+              "folga_vao": 5.0,
+              "altura_minima": 60.0,
+              "fundo": "pregado_por_baixo"
+            },
+            "folga_de_encaixe": 5.0
+          },
+          "proximo_no": 9
+        },
+        "ajustes": [
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "material",
+              "valor": "00000000-0000-0000-0000-00000000000e"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "veio",
+              "valor": "comprimento"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "fita",
+              "valor": {
+                "borda": "c1",
+                "fita": "00000000-0000-0000-0000-00000000000c"
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "medida",
+              "valor": {
+                "campo": "comprimento",
+                "valor": {
+                  "tipo": "somar",
+                  "valor": 20.0
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "medida",
+              "valor": {
+                "campo": "largura",
+                "valor": {
+                  "tipo": "fixar",
+                  "valor": 396.5
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "deslocar",
+              "valor": {
+                "dx": -1.5,
+                "dy": 0.0,
+                "dz": 2.0
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 4,
+                "papel": {
+                  "tipo": "prateleira_regulavel"
+                },
+                "indice": 2
+              }
+            },
+            "mudanca": {
+              "tipo": "suprimir"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "usinagem_extra",
+              "valor": {
+                "tipo": "furo",
+                "face": "principal",
+                "x": 50.0,
+                "y": 50.0,
+                "diametro": 5.0,
+                "profundidade": 18.0,
+                "passante": true,
+                "escareado": false,
+                "origem": {
+                  "tipo": "manual"
+                }
+              }
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "ferragem",
+              "valor": {
+                "tipo": "dobradica",
+                "chapas": {
+                  "primeira": {
+                    "no": 0,
+                    "papel": {
+                      "tipo": "lateral_esquerda"
+                    },
+                    "indice": 0
+                  },
+                  "segunda": {
+                    "no": 5,
+                    "papel": {
+                      "tipo": "porta"
+                    },
+                    "indice": 0
+                  }
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "trocar_item",
+              "valor": "00000000-0000-0000-0000-000000000017"
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "ferragem",
+              "valor": {
+                "tipo": "dobradica",
+                "chapas": {
+                  "primeira": {
+                    "no": 0,
+                    "papel": {
+                      "tipo": "lateral_esquerda"
+                    },
+                    "indice": 0
+                  },
+                  "segunda": {
+                    "no": 5,
+                    "papel": {
+                      "tipo": "porta"
+                    },
+                    "indice": 0
+                  }
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "reposicionar",
+              "valor": 150.0
+            }
+          },
+          {
+            "alvo": {
+              "tipo": "chapa",
+              "valor": {
+                "no": 5,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "mudanca": {
+              "tipo": "nota",
+              "valor": "cliente pediu porta mais alta"
+            }
+          }
+        ],
+        "encostado_em": "00000000-0000-0000-0000-00000000001f",
+        "etiquetas": [
+          "00000000-0000-0000-0000-000000000001"
+        ],
+        "proximo_numero_peca": 5
+      }
+    },
+    {
+      "tabela": "chapas",
+      "id": "00000000-0000-0000-0000-0000000006b0",
+      "antes": null,
+      "depois": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "trecho": 1,
+            "no": 8,
+            "papel": {
+              "tipo": "prateleira_fixa"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "prateleira_fixa"
+        },
+        "comprimento": 720.0,
+        "largura": 560.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": null,
+          "c2": "00000000-0000-0000-0000-00000000000c",
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [],
+        "posicao": {
+          "translacao": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "etiquetas": [],
+        "numero": 4
+      }
+    }
+  ]
+}

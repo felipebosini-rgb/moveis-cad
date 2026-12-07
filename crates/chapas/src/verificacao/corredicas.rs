@@ -27,15 +27,15 @@
 //!   foi suprimida).
 
 use modelo::{
-    Chapa, Conteudo, Fundo, Id, Material, Medida, Papel, Receita, RefObjeto, RegraFuracao,
-    Sobreposicao, TipoFrente, Vao,
+    Chapa, Chave, Conteudo, Fundo, Id, Material, Medida, Papel, RefObjeto, RegraFuracao,
+    Sobreposicao, TipoFrente, Trecho, Vao,
 };
 
 use super::achado::Codigo;
 use super::saida::{Ocorrencias, Saida};
 use super::texto::{mm, mm_um, rotulo};
 use super::vista::{Conferencia, Vista};
-use crate::motor::conflitos::{Ignorado, conflitos};
+use crate::motor::conflitos::{Ignorado, conflitos_do_trecho};
 
 pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) {
     sem_corredica(conf, vista, saida);
@@ -66,15 +66,18 @@ fn caminho_do_item(v: &Vao, item: u32, caminho: &mut Vec<u32>) -> bool {
 }
 
 /// Se o gaveteiro de número `item` fica atrás de frente embutida.
-fn atras_de_embutida(receita: &Receita, item: u32) -> bool {
+fn atras_de_embutida(trecho: &Trecho, item: u32) -> bool {
     let mut caminho = Vec::new();
-    if !caminho_do_item(&receita.interior, item, &mut caminho) {
+    if !caminho_do_item(&trecho.interior, item, &mut caminho) {
         return false;
     }
     // As mesmas frentes que o motor usa: vão aberto não tem frente, e a frente recusada por
     // conflito (CH024) não é gerada.
-    let ignoradas: Vec<Ignorado> = conflitos(receita).into_iter().map(|c| c.ignorado).collect();
-    receita.frentes.iter().any(|f| {
+    let ignoradas: Vec<Ignorado> = conflitos_do_trecho(trecho)
+        .into_iter()
+        .map(|c| c.ignorado)
+        .collect();
+    trecho.frentes.iter().any(|f| {
         f.sobreposicao == Sobreposicao::Embutida
             && f.tipo != TipoFrente::Aberto
             && !ignoradas.contains(&Ignorado::Frente(f.no))
@@ -86,17 +89,6 @@ fn comprimento(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>)
     let Some(receita) = vista.receita else {
         return;
     };
-    let (Some(espessura_fundo), Some(espessura_frente)) = (
-        espessura(conf, receita.caixa.material_fundo),
-        espessura(conf, receita.caixa.material_frente),
-    ) else {
-        return;
-    };
-    let ocupado = match receita.padrao.fundo {
-        Fundo::Rasgo { recuo, .. } => i64::from(recuo.um()) + i64::from(espessura_fundo.um()),
-        Fundo::Sobreposto => i64::from(espessura_fundo.um()),
-    };
-
     let mut ocorrencias = Ocorrencias::default();
     for &(id, ferragem) in &vista.ferragens {
         let Some(item) = conf.item(ferragem) else {
@@ -105,20 +97,40 @@ fn comprimento(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>)
         let RegraFuracao::CorredicaTelescopica(regra) = &item.regra else {
             continue;
         };
-        // A frente embutida na frente do gaveteiro (pela chave da lateral da gaveta).
-        let embutida = ferragem
+        // A frente embutida na frente do gaveteiro (pela chave da lateral da gaveta); o trecho
+        // da gaveta é o das chaves das chapas dela.
+        let chaves_laterais: Vec<&Chave> = ferragem
             .chapas
             .iter()
             .filter_map(|c| conf.projeto.chapas().obter(*c))
             .filter(|c| c.papel == Papel::LateralGaveta)
             .filter_map(Chapa::chave)
-            .any(|k| atras_de_embutida(receita, k.no));
+            .collect();
+        let trecho_da_gaveta = chaves_laterais.first().map_or(0, |k| k.trecho);
+        let Some(trecho) = receita.trecho(trecho_da_gaveta.into()) else {
+            continue;
+        };
+        let (Some(espessura_fundo), Some(espessura_frente)) = (
+            espessura(conf, trecho.caixa.material_fundo),
+            espessura(conf, trecho.caixa.material_frente),
+        ) else {
+            continue;
+        };
+        let ocupado = match receita.padrao.fundo {
+            Fundo::Rasgo { recuo, .. } => i64::from(recuo.um()) + i64::from(espessura_fundo.um()),
+            Fundo::Sobreposto => i64::from(espessura_fundo.um()),
+            // Sem fundo, nada ocupa o comprimento atrás da caixa.
+            Fundo::SemFundo => 0,
+        };
+        let embutida = chaves_laterais
+            .iter()
+            .any(|k| atras_de_embutida(trecho, k.no));
         let frente = if embutida {
             i64::from(espessura_frente.um())
         } else {
             0
         };
-        let interna = i64::from(receita.caixa.profundidade.um()) - ocupado - frente;
+        let interna = i64::from(trecho.caixa.profundidade.um()) - ocupado - frente;
         let mut objetos = vec![RefObjeto::Ferragem(id)];
         objetos.extend(ferragem.chapas.iter().map(|c| RefObjeto::Chapa(*c)));
         let (comprimento, qual) = match ferragem.comprimento_nominal {
@@ -151,7 +163,7 @@ fn comprimento(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>)
                 item.nome,
                 mm(comprimento),
                 mm_um(interna),
-                mm(receita.caixa.profundidade),
+                mm(trecho.caixa.profundidade),
                 mm_um(ocupado),
                 if embutida {
                     format!(" e {} da frente embutida", mm(espessura_frente))

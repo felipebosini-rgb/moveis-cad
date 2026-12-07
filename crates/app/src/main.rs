@@ -89,6 +89,8 @@ struct Estado {
     /// `indireta_ui`).
     indireta_disponivel: bool,
     relogio: indireta_ui::RelogioDaParada,
+    /// O diagnóstico da luz indireta no terminal (`AXIORDOS_DIAGNOSTICO_INDIRETA=1`).
+    diagnostico_no_terminal: indireta_ui::DiagnosticoNoTerminal,
     /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
     avisos_impressos: Vec<String>,
     botoes: Botoes,
@@ -1043,6 +1045,7 @@ fn main() {
         sujo: true,
         indireta_disponivel: abertura.indireta_disponivel,
         relogio: indireta_ui::RelogioDaParada::novo(Instant::now()),
+        diagnostico_no_terminal: indireta_ui::DiagnosticoNoTerminal::do_ambiente(),
         avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),

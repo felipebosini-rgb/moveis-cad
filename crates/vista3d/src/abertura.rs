@@ -280,6 +280,75 @@ pub fn indice_do_melhor_adaptador(
         .map(|(i, _)| i)
 }
 
+/// A preferência de energia de um nome de opção (`--adaptador` da bancada): `programa` (ou
+/// `nenhuma`) é [`PowerPreference::None`](wgpu::PowerPreference::None), a que o programa usa sem
+/// `WGPU_POWER_PREF`; `baixo` é a integrada primeiro; `alto` é a dedicada primeiro. Outro nome é erro
+/// (a bancada antes tratava qualquer coisa que não fosse `baixo` como `alto`, e uma opção
+/// digitada errada media a placa errada sem avisar).
+pub fn preferencia_de_energia(nome: &str) -> Result<wgpu::PowerPreference, String> {
+    match nome.trim().to_lowercase().as_str() {
+        "programa" | "nenhuma" | "none" => Ok(wgpu::PowerPreference::None),
+        "baixo" | "baixo-consumo" | "low" => Ok(wgpu::PowerPreference::LowPower),
+        "alto" | "alto-desempenho" | "high" => Ok(wgpu::PowerPreference::HighPerformance),
+        outro => Err(format!(
+            "adaptador desconhecido: {outro} (use programa, baixo ou alto)"
+        )),
+    }
+}
+
+/// A preferência de energia com que o **programa** abre a placa: `WGPU_POWER_PREF` do ambiente ou
+/// nenhuma (o padrão de `WGPUSettings` do Slint).
+pub fn preferencia_do_programa() -> wgpu::PowerPreference {
+    wgpu::PowerPreference::from_env().unwrap_or_default()
+}
+
+/// O que identifica um adaptador no relatório da bancada.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identidade {
+    pub nome: String,
+    pub vendor: u32,
+    pub device: u32,
+    pub backend: wgpu::Backend,
+}
+
+impl From<&wgpu::AdapterInfo> for Identidade {
+    fn from(i: &wgpu::AdapterInfo) -> Self {
+        Identidade {
+            nome: i.name.clone(),
+            vendor: i.vendor,
+            device: i.device,
+            backend: i.backend,
+        }
+    }
+}
+
+/// Como a placa medida se compara com a que o programa escolheria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelacaoComOPrograma {
+    /// A mesma placa e o mesmo backend: o relatório vale como o programa roda.
+    Igual,
+    /// A mesma placa em outro backend (a bancada roda DX12 e Vulkan; o programa usa um deles).
+    OutroBackend,
+    /// Outra placa: o relatório **não** diz como o programa roda nesta máquina.
+    OutraPlaca,
+}
+
+/// Compara a placa medida com a do programa: a mesma placa tem o mesmo fornecedor e o mesmo
+/// dispositivo (os dois conhecidos) ou, na falta deles, o mesmo nome.
+pub fn relacao_com_o_programa(medido: &Identidade, programa: &Identidade) -> RelacaoComOPrograma {
+    let ids_conhecidos = medido.vendor != 0 || medido.device != 0;
+    let mesma = if ids_conhecidos {
+        (medido.vendor, medido.device) == (programa.vendor, programa.device)
+    } else {
+        medido.nome == programa.nome
+    };
+    match (mesma, medido.backend == programa.backend) {
+        (true, true) => RelacaoComOPrograma::Igual,
+        (true, false) => RelacaoComOPrograma::OutroBackend,
+        (false, _) => RelacaoComOPrograma::OutraPlaca,
+    }
+}
+
 /// Escolhe o adaptador: `WGPU_ADAPTER_NAME` do ambiente primeiro; senão o melhor entre os da
 /// instância por [`indice_do_melhor_adaptador`] (CPU só se não houver outro). Sem o filtro de
 /// compatibilidade com a janela, que ainda não existe (ver o [módulo](self)).
@@ -408,6 +477,71 @@ mod testes {
         assert_eq!(
             mascarar_backends(Backends::empty(), linux),
             Backends::empty()
+        );
+    }
+
+    #[test]
+    fn o_nome_do_adaptador_da_bancada_vira_a_preferencia_e_o_padrao_e_a_do_programa() {
+        use PowerPreference::{HighPerformance, LowPower, None as Nenhuma};
+        // `programa` é o que o app usa (sem WGPU_POWER_PREF): nenhuma preferência.
+        assert_eq!(preferencia_de_energia("programa"), Ok(Nenhuma));
+        assert_eq!(preferencia_de_energia("Baixo"), Ok(LowPower));
+        assert_eq!(preferencia_de_energia(" alto "), Ok(HighPerformance));
+        // Um nome errado é erro, não "alto" em silêncio (era o defeito: media a placa errada).
+        let e = preferencia_de_energia("baxio").unwrap_err();
+        assert!(e.contains("baxio") && e.contains("programa"), "{e}");
+        assert!(preferencia_de_energia("").is_err());
+        // Sem WGPU_POWER_PREF o programa abre com `None`.
+        if std::env::var_os("WGPU_POWER_PREF").is_none() {
+            assert_eq!(preferencia_do_programa(), Nenhuma);
+        }
+    }
+
+    #[test]
+    fn a_placa_medida_se_compara_com_a_do_programa() {
+        let id = |nome: &str, vendor, device, backend| Identidade {
+            nome: nome.into(),
+            vendor,
+            device,
+            backend,
+        };
+        let rtx_vk = id("RTX 3050", 0x10de, 0x2584, wgpu::Backend::Vulkan);
+        let rtx_dx = id(
+            "NVIDIA GeForce RTX 3050 Laptop GPU",
+            0x10de,
+            0x2584,
+            wgpu::Backend::Dx12,
+        );
+        let uhd_vk = id("Intel UHD", 0x8086, 0x9b41, wgpu::Backend::Vulkan);
+        assert_eq!(
+            relacao_com_o_programa(&rtx_vk, &rtx_vk),
+            RelacaoComOPrograma::Igual
+        );
+        // O mesmo hardware com outro nome (cada backend dá o seu) é a mesma placa.
+        assert_eq!(
+            relacao_com_o_programa(&rtx_dx, &rtx_vk),
+            RelacaoComOPrograma::OutroBackend
+        );
+        // A integrada medida quando o programa usa a dedicada: o relatório não vale pelo programa.
+        assert_eq!(
+            relacao_com_o_programa(&uhd_vk, &rtx_vk),
+            RelacaoComOPrograma::OutraPlaca
+        );
+        assert_eq!(
+            relacao_com_o_programa(&rtx_vk, &uhd_vk),
+            RelacaoComOPrograma::OutraPlaca
+        );
+        // Sem ids (GL, lavapipe): vale o nome.
+        let a = id("llvmpipe", 0, 0, wgpu::Backend::Vulkan);
+        let b = id("llvmpipe", 0, 0, wgpu::Backend::Gl);
+        let c = id("outra", 0, 0, wgpu::Backend::Vulkan);
+        assert_eq!(
+            relacao_com_o_programa(&a, &b),
+            RelacaoComOPrograma::OutroBackend
+        );
+        assert_eq!(
+            relacao_com_o_programa(&a, &c),
+            RelacaoComOPrograma::OutraPlaca
         );
     }
 

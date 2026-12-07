@@ -179,7 +179,7 @@ fn material_de_chapa_precisa_ser_chapa_e_fita_precisa_ser_fita() {
             .map(drop)
     });
     assert!(
-        matches!(&e, Erro::TipoDeMaterialErrado { campo, material, .. } if campo == "receita.caixa.material_fita_caixa" && *material == id(FITA)),
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, material, .. } if campo == "receita.trechos[0].caixa.material_fita_caixa" && *material == id(FITA)),
         "{e}"
     );
 }
@@ -312,33 +312,38 @@ fn alterar_receita(tx: &mut Tx<'_>, f: impl FnOnce(&mut Receita)) -> Result<(), 
 
 #[test]
 fn receita_referencias_e_tipos_de_material() {
-    let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_caixa = id(FALTA)));
-    referencia_inexistente(&e, "receita.caixa.material_caixa");
-    let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_fundo = id(FITA)));
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].caixa.material_caixa = id(FALTA)));
+    referencia_inexistente(&e, "receita.trechos[0].caixa.material_caixa");
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].caixa.material_fundo = id(FITA)));
     assert!(
-        matches!(&e, Erro::TipoDeMaterialErrado { campo, .. } if campo == "receita.caixa.material_fundo"),
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, .. } if campo == "receita.trechos[0].caixa.material_fundo"),
         "{e}"
     );
-    let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_frente = id(COLA)));
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].caixa.material_frente = id(COLA)));
     assert!(
-        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Chapa, .. } if campo == "receita.caixa.material_frente"),
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Chapa, .. } if campo == "receita.trechos[0].caixa.material_frente"),
         "{e}"
     );
-    let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.material_fita_frente = Some(id(MDF18))));
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            r.trechos[0].caixa.material_fita_frente = Some(id(MDF18))
+        })
+    });
     assert!(
-        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Fita, .. } if campo == "receita.caixa.material_fita_frente"),
+        matches!(&e, Erro::TipoDeMaterialErrado { campo, esperado: TipoEsperado::Fita, .. } if campo == "receita.trechos[0].caixa.material_fita_frente"),
         "{e}"
     );
-    let e = recusa(|tx| alterar_receita(tx, |r| r.frentes[0].dobradica = Some(id(FALTA))));
-    referencia_inexistente(&e, "receita.frentes[0].dobradica");
-    let e = recusa(|tx| alterar_receita(tx, |r| r.frentes[0].puxador = Some(id(FALTA))));
-    referencia_inexistente(&e, "receita.frentes[0].puxador");
+    let e =
+        recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].dobradica = Some(id(FALTA))));
+    referencia_inexistente(&e, "receita.trechos[0].frentes[0].dobradica");
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].puxador = Some(id(FALTA))));
+    referencia_inexistente(&e, "receita.trechos[0].frentes[0].puxador");
     let e =
         recusa(|tx| alterar_receita(tx, |r| r.padrao.itens.suporte_prateleira = Some(id(FALTA))));
     referencia_inexistente(&e, "receita.padrao.itens.suporte_prateleira");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+            if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
                 && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
                 && let Item::Gaveteiro { corredica, .. } = &mut itens[0]
             {
@@ -346,10 +351,13 @@ fn receita_referencias_e_tipos_de_material() {
             }
         })
     });
-    referencia_inexistente(&e, "receita.interior.partes[0].vao.itens[0].corredica");
+    referencia_inexistente(
+        &e,
+        "receita.trechos[0].interior.partes[0].vao.itens[0].corredica",
+    );
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+            if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
                 && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
                 && let Item::Gaveteiro { puxador, .. } = &mut itens[0]
             {
@@ -357,56 +365,59 @@ fn receita_referencias_e_tipos_de_material() {
             }
         })
     });
-    referencia_inexistente(&e, "receita.interior.partes[0].vao.itens[0].puxador");
+    referencia_inexistente(
+        &e,
+        "receita.trechos[0].interior.partes[0].vao.itens[0].puxador",
+    );
     // Remover um item de catálogo usado pela receita é recusado.
     let e = recusa(|tx| tx.remover(id::<ItemFerragem>(PUXADOR)).map(drop));
     assert!(
-        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.interior.partes[0].vao.itens[0].puxador"),
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.trechos[0].interior.partes[0].vao.itens[0].puxador"),
         "{e}"
     );
 }
 
 #[test]
 fn receita_medidas_nao_negativas() {
-    let e = recusa(|tx| alterar_receita(tx, |r| r.caixa.largura = mm(-1.0)));
-    medida_negativa(&e, "receita.caixa.largura");
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].caixa.largura = mm(-1.0)));
+    medida_negativa(&e, "receita.trechos[0].caixa.largura");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            r.caixa.tampo = Tampo::Travessas { largura: mm(-80.0) }
+            r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(-80.0) }
         })
     });
-    medida_negativa(&e, "receita.caixa.tampo.largura");
+    medida_negativa(&e, "receita.trechos[0].caixa.tampo.largura");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            r.caixa.base = Base::Rodape {
+            r.trechos[0].caixa.base = Base::Rodape {
                 altura: mm(100.0),
                 recuo: mm(-5.0),
             }
         })
     });
-    medida_negativa(&e, "receita.caixa.base.recuo");
+    medida_negativa(&e, "receita.trechos[0].caixa.base.recuo");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            r.caixa.base = Base::Pes {
+            r.trechos[0].caixa.base = Base::Pes {
                 altura: mm(100.0),
                 recuo_rodape: mm(-1.0),
             }
         })
     });
-    medida_negativa(&e, "receita.caixa.base.recuo_rodape");
+    medida_negativa(&e, "receita.trechos[0].caixa.base.recuo_rodape");
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo {
+            if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo {
                 partes[0].tamanho = Tamanho::Fixo(mm(-400.0));
             }
         })
     });
-    medida_negativa(&e, "receita.interior.partes[0].tamanho");
+    medida_negativa(&e, "receita.trechos[0].interior.partes[0].tamanho");
 }
 
 #[test]
 fn nos_da_receita_unicos_e_menores_que_o_contador() {
-    let e = recusa(|tx| alterar_receita(tx, |r| r.frentes[0].no = 3));
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].no = 3));
     assert_eq!(
         e,
         Erro::NoRepetido {
@@ -424,7 +435,7 @@ fn nos_da_receita_unicos_e_menores_que_o_contador() {
         }
     );
     // Frente cobrindo nó que não é vão (3 é o gaveteiro).
-    let e = recusa(|tx| alterar_receita(tx, |r| r.frentes[0].cobre = vec![2, 3]));
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].cobre = vec![2, 3]));
     assert_eq!(
         e,
         Erro::NoDeVaoInexistente {
@@ -436,6 +447,102 @@ fn nos_da_receita_unicos_e_menores_que_o_contador() {
     let p = aceita(|tx| alterar_receita(tx, |r| r.proximo_no = 100));
     let m = p.obter(id::<Movel>(BALCAO)).unwrap();
     assert_eq!(m.receita.as_ref().unwrap().proximo_no, 100);
+}
+
+/// Segundo trecho mínimo: vão livre vazio com o nó `no`, sem frentes.
+fn trecho_vazio(r: &Receita, no: u32) -> Trecho {
+    Trecho {
+        caixa: r.trechos[0].caixa.clone(),
+        interior: Vao {
+            no,
+            conteudo: Conteudo::Livre(Vec::new()),
+        },
+        frentes: Vec::new(),
+    }
+}
+
+#[test]
+fn receita_de_1_a_3_trechos() {
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos.clear()));
+    assert_eq!(e, Erro::SemTrechos { movel: id(BALCAO) });
+    assert!(e.to_string().contains("nenhum trecho"));
+
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            for no in 10..13 {
+                let t = trecho_vazio(r, no);
+                r.trechos.push(t);
+            }
+            r.proximo_no = 13;
+        })
+    });
+    assert_eq!(
+        e,
+        Erro::TrechosDemais {
+            movel: id(BALCAO),
+            quantidade: 4,
+            maximo: TRECHOS_MAXIMOS
+        }
+    );
+
+    let p = aceita(|tx| {
+        alterar_receita(tx, |r| {
+            for no in 10..12 {
+                let t = trecho_vazio(r, no);
+                r.trechos.push(t);
+            }
+            r.proximo_no = 12;
+        })
+    });
+    let r = p
+        .obter(id::<Movel>(BALCAO))
+        .unwrap()
+        .receita
+        .clone()
+        .unwrap();
+    assert_eq!(r.trechos.len(), 3);
+    assert_eq!(r.nos().len(), r.trechos[0].nos().len() + 2);
+    assert_eq!(r.trecho_do_no(11), Some(2));
+    assert_eq!(r.trecho_do_no(3), Some(0));
+    assert_eq!(r.trecho_do_no(99), None);
+    assert!(r.nos_de_vao().contains(&10));
+}
+
+#[test]
+fn nos_unicos_no_movel_inteiro_e_frente_so_cobre_vao_do_proprio_trecho() {
+    // Nó repetido entre trechos.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            let t = trecho_vazio(r, 2);
+            r.trechos.push(t);
+        })
+    });
+    assert_eq!(
+        e,
+        Erro::NoRepetido {
+            movel: id(BALCAO),
+            no: 2
+        }
+    );
+    // Frente do trecho A cobrindo o vão do trecho B.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            let t = trecho_vazio(r, 10);
+            r.trechos.push(t);
+            r.proximo_no = 11;
+            r.trechos[0].frentes[0].cobre = vec![2, 10];
+        })
+    });
+    assert_eq!(
+        e,
+        Erro::FrenteCobreVaoDeOutroTrecho {
+            movel: id(BALCAO),
+            frente: 5,
+            no: 10,
+            trecho: 0
+        }
+    );
+    assert!(e.to_string().contains("trecho A"));
 }
 
 #[test]
@@ -1322,7 +1429,7 @@ fn comprimentos_da_corredica_coerentes() {
 #[test]
 fn padrao_construtivo_sem_medida_negativa() {
     type Mudar = fn(&mut PadraoConstrutivo);
-    let casos: [(&str, Mudar); 18] = [
+    let casos: [(&str, Mudar); 19] = [
         ("folgas.entre_portas", |p| p.folgas.entre_portas = mm(-3.0)),
         ("folgas.borda_externa", |p| {
             p.folgas.borda_externa = mm(-1.5)
@@ -1332,6 +1439,7 @@ fn padrao_construtivo_sem_medida_negativa() {
         }),
         ("recuo_prateleira", |p| p.recuo_prateleira = mm(-20.0)),
         ("largura_travessa", |p| p.largura_travessa = mm(-80.0)),
+        ("folga_de_encaixe", |p| p.folga_de_encaixe = mm(-5.0)),
         ("fundo.recuo", |p| {
             p.fundo = Fundo::Rasgo {
                 recuo: mm(-18.0),
@@ -1431,8 +1539,8 @@ fn profundidade_da_arvore_de_vaos() {
     let com_vaos = |niveis| {
         move |tx: &mut Tx<'_>| {
             alterar_receita(tx, |r| {
-                r.interior = vaos_em_cadeia(niveis);
-                r.frentes.clear();
+                r.trechos[0].interior = vaos_em_cadeia(niveis);
+                r.trechos[0].frentes.clear();
                 r.proximo_no = 1000;
             })
         }
@@ -1440,7 +1548,12 @@ fn profundidade_da_arvore_de_vaos() {
     // 16 níveis: grava e abre.
     let p = aceita(com_vaos(16));
     let m = p.obter(id::<Movel>(BALCAO)).unwrap();
-    assert_eq!(m.receita.as_ref().unwrap().interior.profundidade(), 16);
+    assert_eq!(
+        m.receita.as_ref().unwrap().trechos[0]
+            .interior
+            .profundidade(),
+        16
+    );
     let texto = serde_json::to_string(&p).unwrap();
     let lido: Projeto = serde_json::from_str(&texto).expect("16 níveis abrem do arquivo");
     assert_eq!(lido, p);
@@ -1647,7 +1760,7 @@ fn remover_ambiente_e_parede_referenciados_e_recusado() {
     );
     let e = recusa(|tx| tx.remover(id::<Material>(MDF18)).map(drop));
     assert!(
-        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.caixa.material_frente"),
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "receita.trechos[0].caixa.material_frente"),
         "{e}"
     );
     // A mensagem diz quem ainda usa.
@@ -1838,4 +1951,54 @@ fn partes_ocultas_tem_teto_e_nao_repetem() {
             if campo == "partes_ocultas" && *maximo == MAX_PARTES_OCULTAS),
         "{e}"
     );
+}
+
+#[test]
+fn regra_do_pistao_diametro_positivo_e_distancias_nao_negativas() {
+    // Os valores iniciais do pistão passam (e o exemplo já traz um item de pistão).
+    exemplo().validar().unwrap();
+    let e = recusa(alterar_regra(PISTAO, |r| {
+        if let RegraFuracao::Pistao(m) = r {
+            m.diametro_furo = mm(0.0);
+        }
+    }));
+    erro_de_regra(&e, PISTAO, "nao_positiva", "regra.diametro_furo");
+    type Muda = fn(&mut RegraPistao);
+    let campos: [(&str, Muda); 7] = [
+        ("regra.profundidade_furo_lateral", |m| {
+            m.profundidade_furo_lateral = mm(-1.0)
+        }),
+        ("regra.profundidade_furo_frente", |m| {
+            m.profundidade_furo_frente = mm(-1.0)
+        }),
+        ("regra.distancia_entre_furos", |m| {
+            m.distancia_entre_furos = mm(-1.0)
+        }),
+        ("regra.distancia_lateral_frente", |m| {
+            m.distancia_lateral_frente = mm(-1.0)
+        }),
+        ("regra.distancia_frente_borda", |m| {
+            m.distancia_frente_borda = mm(-1.0)
+        }),
+        ("regra.distancia_topo_lateral", |m| {
+            m.distancia_topo_lateral = mm(-1.0)
+        }),
+        ("regra.distancia_topo_frente", |m| {
+            m.distancia_topo_frente = mm(-1.0)
+        }),
+    ];
+    for (campo, muda) in campos {
+        let e = recusa(alterar_regra(PISTAO, move |r| {
+            if let RegraFuracao::Pistao(m) = r {
+                muda(m);
+            }
+        }));
+        erro_de_regra(&e, PISTAO, "negativa", campo);
+    }
+}
+
+#[test]
+fn frente_com_pistao_que_nao_existe_e_recusada() {
+    let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].pistao = Some(id(FALTA))));
+    referencia_inexistente(&e, "receita.trechos[0].frentes[0].pistao");
 }

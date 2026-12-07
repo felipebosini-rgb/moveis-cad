@@ -18,6 +18,7 @@ use editor::{
 use modelo::{
     Base, Fundo, Id, ItemFerragem, JuncaoCaixa, LadoPorta, Material, Medida, Movel,
     PadraoConstrutivo, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
+    nome_do_trecho,
 };
 
 use crate::formato;
@@ -69,6 +70,10 @@ pub enum Acao {
     PuxadorNaFrente {
         no: u32,
     },
+    /// Põe o pistão (articulador) numa frente basculante que não tem.
+    PistaoNaFrente {
+        no: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +106,9 @@ pub struct Painel {
     pub movel: Id<Movel>,
     /// Largura, altura e profundidade em mm, como texto.
     pub dimensoes: [String; 3],
+    /// Título do grupo das medidas; com mais de um trecho diz de qual deles são as medidas e
+    /// onde as edições são gravadas.
+    pub cabecalho: String,
     pub secoes: Vec<SecaoDoPainel>,
     pub acoes: Vec<Acao>,
     /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
@@ -288,6 +296,11 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 matches!(p.fundo, Fundo::Sobreposto),
                 Acao::Editar(EdicaoDoMovel::Fundo(Fundo::Sobreposto)),
             ),
+            c.botao(
+                "Sem fundo",
+                matches!(p.fundo, Fundo::SemFundo),
+                Acao::Editar(EdicaoDoMovel::Fundo(Fundo::SemFundo)),
+            ),
         ];
         secoes.push(SecaoDoPainel {
             titulo: "FUNDO".into(),
@@ -322,7 +335,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, base)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Base(base))))
+            .map(|(n, ativo, base)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Base {
+                        trecho: p.trecho,
+                        base,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "BASE".into(),
@@ -346,7 +368,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, t)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Tampo(t))))
+            .map(|(n, ativo, t)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Tampo {
+                        trecho: p.trecho,
+                        tampo: t,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "TAMPO".into(),
@@ -359,6 +390,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Esquerda",
                 esq,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: p.trecho,
                     esquerda: !esq,
                     direita: dir,
                 }),
@@ -367,6 +399,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Direita",
                 dir,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: p.trecho,
                     esquerda: esq,
                     direita: !dir,
                 }),
@@ -485,9 +518,14 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         movel,
         dimensoes: [
             medida_em_mm(p.largura),
-            medida_em_mm(p.altura),
+            medida_em_mm(p.altura_total),
             medida_em_mm(p.profundidade),
         ],
+        cabecalho: if p.trechos > 1 {
+            format!("PROPRIEDADES DO MÓVEL, TRECHO {}", nome_do_trecho(p.trecho))
+        } else {
+            "PROPRIEDADES DO MÓVEL".into()
+        },
         secoes,
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
@@ -596,7 +634,7 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
             if !tem_gaveteiro {
                 linhas.push(c.campo(
                     "Prateleira fixa",
-                    "altura interna em mm",
+                    "Vão livre embaixo (mm)",
                     nivel + 1,
                     String::new(),
                     Acao::PrateleiraFixa { no: v.no },
@@ -693,6 +731,9 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel>
     if eh_porta(f.tipo) && f.dobradica.is_none() {
         b.push(c.botao("Pôr dobradiça", false, Acao::DobradicaNaFrente { no: f.no }));
     }
+    if matches!(f.tipo, TipoFrente::Basculante) && f.pistao.is_none() {
+        b.push(c.botao("Pôr pistão", false, Acao::PistaoNaFrente { no: f.no }));
+    }
     if !matches!(f.tipo, TipoFrente::Aberto) && f.puxador.is_none() {
         b.push(c.botao("Pôr puxador", false, Acao::PuxadorNaFrente { no: f.no }));
     }
@@ -746,6 +787,9 @@ fn e_dobradica(r: &RegraFuracao) -> bool {
 fn e_puxador(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Puxador(_))
 }
+fn e_pistao(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Pistao(_))
+}
 
 /// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
 /// sessão deixa a mensagem da barra de status.
@@ -767,6 +811,8 @@ fn executar_e_deixar_copias(
     movel: Id<Movel>,
     acao: &Acao,
 ) -> Result<Vec<String>, String> {
+    // O trecho que o painel mostra é o que recebe a edição.
+    let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
     let edicao = match acao {
         Acao::Editar(e) => e.clone(),
         Acao::MaterialDoCatalogo { papel, codigo } => {
@@ -774,6 +820,7 @@ fn executar_e_deixar_copias(
                 .trazer_material_do_catalogo(catalogo, codigo)
                 .map_err(|e| e.to_string())?;
             EdicaoDoMovel::Material {
+                trecho,
                 papel: *papel,
                 material,
             }
@@ -788,6 +835,7 @@ fn executar_e_deixar_copias(
                 None => None,
             };
             EdicaoDoMovel::Fita {
+                trecho,
                 papel: *papel,
                 material,
             }
@@ -831,6 +879,13 @@ fn executar_e_deixar_copias(
                 alteracao: AlteracaoDeFrente::Puxador(Some(id)),
             }
         }
+        Acao::PistaoNaFrente { no } => {
+            let id = ferragem(sessao, catalogo, "pistão", e_pistao)?;
+            EdicaoDoMovel::Frente {
+                no: *no,
+                alteracao: AlteracaoDeFrente::Pistao(Some(id)),
+            }
+        }
     };
     sessao
         .editar_movel(movel, edicao)
@@ -840,6 +895,9 @@ fn executar_e_deixar_copias(
 
 /// Muda uma das três medidas (0 = largura, 1 = altura, 2 = profundidade) a partir do texto
 /// digitado ("720", "72cm", "0,72m"). Texto igual ao que já vale não faz nada.
+///
+/// A altura é a **total, com os pés ou o rodapé** (decisão F7): o painel mostra e edita
+/// `ParametrosDoMovel::altura_total`, e a caixa fica com ela menos a altura da base.
 pub fn mudar_dimensao(
     sessao: &mut Sessao,
     movel: Id<Movel>,
@@ -853,24 +911,31 @@ pub fn mudar_dimensao(
     let atual = sessao
         .parametros_do_movel(movel)
         .ok_or("o móvel não tem caixa para editar")?;
-    let antiga = [atual.largura, atual.altura, atual.profundidade][indice];
+    let antiga = [atual.largura, atual.altura_total, atual.profundidade][indice];
     // Medida gravada fora do décimo (720,55, vinda de arquivo) aparece como 720,5: digitar o que
     // aparece não deve mudar nada.
     if nova == antiga || nova == antiga.arredondar_decimo() {
         return Ok(Vec::new());
     }
-    let mut edicao = [None, None, None];
-    edicao[indice] = Some(nova);
-    let [largura, altura, profundidade] = edicao;
-    sessao
-        .editar_movel(
-            movel,
+    let edicao = match indice {
+        1 => EdicaoDoMovel::AlturaTotal {
+            trecho: atual.trecho,
+            altura: nova,
+        },
+        _ => {
+            let mut medidas = [None, None, None];
+            medidas[indice] = Some(nova);
+            let [largura, altura, profundidade] = medidas;
             EdicaoDoMovel::Dimensoes {
+                trecho: atual.trecho,
                 largura,
                 altura,
                 profundidade,
-            },
-        )
+            }
+        }
+    };
+    sessao
+        .editar_movel(movel, edicao)
         .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
         .map_err(|e| e.to_string())
 }
@@ -1104,6 +1169,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         })
         .collect();
     ui.set_secoes(ModelRc::new(VecModel::from(secoes)));
+    ui.set_cabecalho(painel.cabecalho.as_str().into());
     ui.set_motor_defasado(painel.motor_defasado);
     ui.set_erro(e.painel_movel.erro.as_str().into());
     ui.set_pendencias(ModelRc::new(VecModel::from(
@@ -1260,6 +1326,7 @@ mod testes {
                 item("DOB-35", RegraFuracao::dobradica_caneco()),
                 item("PUX-128", RegraFuracao::puxador()),
                 item("COR-45", RegraFuracao::corredica_telescopica()),
+                item("PIS-80", RegraFuracao::pistao()),
             ],
             ..CatalogoDaEmpresa::default()
         }
@@ -1281,6 +1348,8 @@ mod testes {
             suporte_prateleira: Some("SUPORTE".into()),
             dobradica: Some("DOB-35".into()),
             puxador: Some("PUX-128".into()),
+            pistao: Some("PIS-80".into()),
+            corredica: Some("COR-45".into()),
         }
     }
 
@@ -1321,7 +1390,8 @@ mod testes {
     fn o_painel_mostra_as_medidas_a_juncao_ativa_e_as_secoes() {
         let (s, m, c) = com_balcao();
         let p = montar(&s, &c, m).unwrap();
-        assert_eq!(p.dimensoes, ["800", "720", "560"]);
+        // A altura é a total, com os pés de 100 mm do balcão (F7): a caixa tem 720.
+        assert_eq!(p.dimensoes, ["800", "820", "560"]);
         // Medida com decimal vai com vírgula (o campo lê assim).
         assert_eq!(medida_em_mm(Medida::de_decimos(7205)), "720,5");
         assert!(!p.motor_defasado);
@@ -1384,6 +1454,13 @@ mod testes {
             Fundo::Sobreposto
         ));
         let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "FUNDO", "", "Sem fundo"));
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().fundo,
+            Fundo::SemFundo
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "FUNDO", "", "Sem fundo").ativo);
         clicar(
             &mut s,
             &c,
@@ -1415,7 +1492,7 @@ mod testes {
         );
 
         s.projeto().validar().unwrap();
-        for _ in 0..6 {
+        for _ in 0..7 {
             s.desfazer().unwrap();
         }
         assert_eq!(s.projeto(), &antes);
@@ -1659,6 +1736,15 @@ mod testes {
         let (mut s, m, c) = com_balcao();
         // O balcão de fábrica tem 1 prateleira regulável: a fixa é recusada, com a frase.
         let acao = acao_do_campo(&s, &c, m, "Prateleira fixa").unwrap();
+        // O rótulo diz o que o número mede (F6): o vão livre embaixo da prateleira.
+        let painel = montar(&s, &c, m).unwrap();
+        let campo = painel
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Prateleira fixa" && l.campo.is_some())
+            .unwrap();
+        assert_eq!(campo.detalhe, "Vão livre embaixo (mm)");
         let antes = s.projeto().clone();
         let erro = executar_campo(&mut s, &c, m, &acao, "300").unwrap_err();
         assert!(erro.contains("reguláveis"), "{erro}");
@@ -1680,12 +1766,12 @@ mod testes {
                 .iter()
                 .any(|(_, ch)| ch.movel == m && ch.papel == modelo::Papel::PrateleiraFixa)
         );
-        // A altura aparece na lista de itens do vão.
+        // O vão livre embaixo (o que se digitou) aparece na lista de itens do vão.
         let vaos = s.parametros_do_movel(m).unwrap().vaos;
         let editor::movel::ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
             panic!()
         };
-        assert_eq!(itens[0].1, "Prateleira fixa a 300 mm");
+        assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 300 mm embaixo");
         // Um clique no "campo" sem valor não faz nada de errado.
         assert!(executar(&mut s, &c, m, &acao).is_err());
     }
@@ -1880,6 +1966,140 @@ mod testes {
         );
     }
 
+    fn botoes_da_frente(p: &Painel) -> Vec<String> {
+        let f = p.secoes.iter().find(|s| s.titulo == "FRENTES").unwrap();
+        f.linhas
+            .iter()
+            .flat_map(|l| &l.botoes)
+            .map(|b| b.texto.clone())
+            .collect()
+    }
+
+    fn pistoes_do_movel(s: &Sessao, m: Id<Movel>) -> usize {
+        s.projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| {
+                f.chave()
+                    .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+            })
+            .count()
+    }
+
+    #[test]
+    fn frente_basculante_sem_pistao_oferece_poe_lo_do_catalogo() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        pedido.pistao = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .pistao
+                .is_none()
+        );
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+
+        let antes = s.projeto().clone();
+        let passos = s.historico().passos_desfazer();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Pôr pistão"),
+        );
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .pistao
+                .is_some()
+        );
+        // Um pistão por lateral, e um passo só de desfazer (a cópia do item vem junto).
+        assert_eq!(pistoes_do_movel(&s, m), 2);
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+        s.projeto().validar().unwrap();
+
+        // Com o pistão posto, o botão some.
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+
+        // Desfazer volta ao móvel de antes, de uma vez (sem pistão e sem os furos). A cópia do
+        // item do catálogo no projeto não é um passo de desfazer (fica, como o material
+        // trazido do catálogo), e por isso o projeto inteiro não é igual: só ela sobra.
+        s.desfazer().unwrap();
+        assert_eq!(s.historico().passos_desfazer(), passos);
+        assert_eq!(s.projeto().moveis(), antes.moveis());
+        assert_eq!(s.projeto().chapas(), antes.chapas());
+        assert_eq!(s.projeto().ferragens(), antes.ferragens());
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+        assert_eq!(
+            s.projeto().itens_ferragem().len(),
+            antes.itens_ferragem().len() + 1,
+            "só a cópia do item do catálogo sobra"
+        );
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn altura_do_aereo_basculante_pelo_painel_mantem_o_topo_a_2200() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let base = |s: &Sessao| s.projeto().obter(m).unwrap().posicao.translacao[2];
+        let altura = |s: &Sessao| s.parametros_do_movel(m).unwrap().altura_total.mm();
+        assert_eq!((altura(&s), base(&s)), (350.0, 1850.0));
+        let antes = s.projeto().clone();
+        let passos = s.historico().passos_desfazer();
+
+        mudar_dimensao(&mut s, m, 1, "400").unwrap();
+        assert_eq!(altura(&s), 400.0);
+        assert_eq!(base(&s), 1800.0, "a base desce, o topo fica");
+        assert_eq!(base(&s) + altura(&s), 2200.0);
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+
+        // Mudar a largura não mexe na altura da base.
+        mudar_dimensao(&mut s, m, 0, "900").unwrap();
+        assert_eq!(base(&s), 1800.0);
+
+        s.desfazer().unwrap();
+        s.desfazer().unwrap();
+        assert_eq!(s.projeto(), &antes);
+    }
+
+    #[test]
+    fn so_a_frente_basculante_oferece_o_botao_do_pistao() {
+        // O balcão (par de portas) não oferece.
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+        // O aéreo basculante de fábrica já vem com pistão: também não.
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+        assert_eq!(pistoes_do_movel(&s, m), 2);
+    }
+
+    #[test]
+    fn pistao_sem_item_no_catalogo_recusa_explicando() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        pedido.pistao = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let vazio = CatalogoDaEmpresa::default();
+        let e = executar(&mut s, &vazio, m, &Acao::PistaoNaFrente { no: 2 }).unwrap_err();
+        assert!(e.contains("pistão") && e.contains("catálogo"), "{e}");
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+    }
+
     #[test]
     fn sem_catalogo_o_painel_avisa_e_as_acoes_que_precisam_dele_recusam() {
         let (mut s, m, _) = com_balcao();
@@ -1907,11 +2127,11 @@ mod testes {
             s.parametros_do_movel(m).unwrap().largura,
             Medida::de_decimos(10000)
         );
+        // A altura digitada é a total, com os pés de 100 mm: a caixa fica com 800.
         mudar_dimensao(&mut s, m, 1, "0,9m").unwrap();
-        assert_eq!(
-            s.parametros_do_movel(m).unwrap().altura,
-            Medida::de_decimos(9000)
-        );
+        let parametros = s.parametros_do_movel(m).unwrap();
+        assert_eq!(parametros.altura_total, Medida::de_decimos(9000));
+        assert_eq!(parametros.altura, Medida::de_decimos(8000));
         mudar_dimensao(&mut s, m, 2, "60cm").unwrap();
         assert_eq!(
             s.parametros_do_movel(m).unwrap().profundidade,
@@ -1930,6 +2150,25 @@ mod testes {
         assert_eq!(s.projeto(), &antes, "recusa não muda o projeto");
         let p = montar(&s, &c, m).unwrap();
         assert_eq!(p.dimensoes, ["1000", "900", "600"]);
+    }
+
+    #[test]
+    fn dimensao_fora_dos_limites_diz_o_limite_e_nao_muda_o_movel() {
+        let (mut s, m, _) = com_balcao();
+        let antes = s.projeto().clone();
+        let e = mudar_dimensao(&mut s, m, 0, "3000").unwrap_err();
+        assert_eq!(
+            e,
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
+        );
+        let e = mudar_dimensao(&mut s, m, 2, "4cm").unwrap_err();
+        assert!(e.contains("a medida mínima é 50 mm"), "{e}");
+        // A altura total conta os pés: 2900 − 100 = 2800 de caixa.
+        let e = mudar_dimensao(&mut s, m, 1, "2900").unwrap_err();
+        assert!(e.contains("caixa com 2800 mm"), "{e}");
+        assert_eq!(s.projeto(), &antes);
+        mudar_dimensao(&mut s, m, 1, "2850").unwrap();
+        assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 2750.0);
     }
 
     #[test]

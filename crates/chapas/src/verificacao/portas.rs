@@ -6,7 +6,10 @@
 //! - **CH013**: largura da porta = a maior extensão horizontal (X ou Y) da caixa envolvente da
 //!   chapa no espaço do móvel; para uma chapa em pé é a largura visível, qualquer que seja o
 //!   lado em que o motor a deitou. Vale para chapas de papel `Porta`. Largura igual ao limite
-//!   não é aviso.
+//!   não é aviso. **A frente basculante não entra:** o limite é para porta de abrir
+//!   (dobradiças no lado vertical), e a basculante, presa por dobradiças em cima e pistões,
+//!   é larga por natureza (decisão do dono do produto; o aéreo basculante de fábrica nasce
+//!   sem aviso). Porta sem frente conhecida (móvel livre) segue o limite.
 //! - **CH014**: são frentes as chapas de papel `Porta`, `FrenteGaveta` e `FrenteFixa`. Duas
 //!   frentes são **vizinhas** quando estão no mesmo plano (mesmo eixo de espessura, e a
 //!   distância entre as caixas nesse eixo não passa da folga) e, num dos eixos do plano, a
@@ -17,9 +20,10 @@
 //!   chapa depois da rotação dela; só compara frentes cujo material **tem veio** e cujo veio
 //!   está definido (`Comprimento` ou `Largura`).
 
-use modelo::{Chapa, Id, Papel, RefObjeto, TipoMaterial, Veio};
+use modelo::{Chapa, Id, Papel, RefObjeto, TipoFrente, TipoMaterial, Veio};
 
 use super::achado::Codigo;
+use super::dobradicas::frente_da_chapa;
 use super::espaco::{
     CaixaNoMovel, TOLERANCIA_MM, caixa_da_chapa, direcao_no_movel, eixo_dominante, um_de_mm,
 };
@@ -37,6 +41,9 @@ fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
     let mut ocorrencias = Ocorrencias::default();
     for &(id, chapa) in &vista.chapas {
         if chapa.papel != Papel::Porta || !chapa_com_medidas_validas(chapa) {
+            continue;
+        }
+        if frente_da_chapa(vista, chapa).is_some_and(|f| f.tipo == TipoFrente::Basculante) {
             continue;
         }
         let Some(caixa) = caixa_da_chapa(chapa) else {

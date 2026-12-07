@@ -238,7 +238,7 @@ fn ch021_porta_sem_nenhuma_dobradica_e_erro_e_nao_ch012() {
     let achados = c.verificar();
     dispara(&achados, Codigo::PortaSemDobradica, &[chapa(PORTA)]);
     nao_dispara(&achados, Codigo::PortaComPoucasDobradicas);
-    c.receita().frentes[0].dobradica = None;
+    c.receita().trechos[0].frentes[0].dobradica = None;
     let achados = c.verificar();
     dispara(&achados, Codigo::PortaSemDobradica, &[chapa(PORTA)]);
     nao_dispara(&achados, Codigo::PortaComPoucasDobradicas);
@@ -250,7 +250,7 @@ fn ch012_basculante_conta_pela_largura() {
     let monta = |tipo: TipoFrente| {
         let mut c = Cenario::armario();
         c.chapa(PORTA).largura = mm(950.0);
-        c.receita().frentes[0].tipo = tipo;
+        c.receita().trechos[0].frentes[0].tipo = tipo;
         c.verificar()
     };
     nao_dispara(
@@ -300,7 +300,7 @@ fn par_de_portas(folga: f64, veio_da_segunda: Veio) -> Cenario {
     let mut c = Cenario::armario();
     c.remover_ferragem(DOB1);
     c.remover_ferragem(DOB2);
-    c.receita().frentes[0].dobradica = None;
+    c.receita().trechos[0].frentes[0].dobradica = None;
     let mut primeira = chapa_alinhada(
         Papel::Porta,
         1,
@@ -437,7 +437,7 @@ fn ch015_frente_pede_as_quatro_bordas() {
 #[test]
 fn ch015_lateral_a_vista_pede_tres_bordas() {
     let mut c = Cenario::armario();
-    c.receita().caixa.lateral_a_vista = [true, false];
+    c.receita().trechos[0].caixa.lateral_a_vista = [true, false];
     // Só a frente tem fita: faltam as duas bordas curtas (topo e base da lateral); a traseira
     // não precisa.
     let achados = c.verificar();

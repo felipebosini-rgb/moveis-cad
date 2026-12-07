@@ -126,7 +126,7 @@ pub fn conteudo(i: &ItemGen, no: &mut u32) -> Conteudo {
 
 pub fn montar(g: &ReceitaGen) -> Receita {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    let c = &mut r.caixa;
+    let c = &mut r.trechos[0].caixa;
     c.largura = mm(f64::from(g.largura) / 10.0);
     c.altura = mm(f64::from(g.altura) / 10.0);
     c.profundidade = mm(f64::from(g.profundidade) / 10.0);
@@ -152,7 +152,7 @@ pub fn montar(g: &ReceitaGen) -> Receita {
     };
     let mut no = 1;
     let mut cobertos = vec![0];
-    r.interior = match &g.divisao {
+    r.trechos[0].interior = match &g.divisao {
         None => Vao {
             no: 0,
             conteudo: conteudo(&g.itens[0], &mut no),
@@ -216,9 +216,10 @@ pub fn montar(g: &ReceitaGen) -> Receita {
             sobreposicao,
             dobradica: Some(dobradica),
             puxador: Some(id(PUXADOR)),
+            pistao: None,
         })
     };
-    r.frentes = match (&g.divisao, &g.por_parte) {
+    r.trechos[0].frentes = match (&g.divisao, &g.por_parte) {
         (Some(_), Some(tipos)) => cobertos
             .iter()
             .zip(tipos)

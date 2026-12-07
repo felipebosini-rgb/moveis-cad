@@ -230,6 +230,13 @@ pub struct Renderizador {
     realista: Option<RenderRealista>,
     /// A câmera está parada (a luz indireta do Realista só acumula assim).
     camera_parada: bool,
+    /// Usa a consulta de tempo da GPU na luz indireta, se o dispositivo a tem (a bancada e os
+    /// testes desligam para simular uma placa sem `TIMESTAMP_QUERY`).
+    #[cfg(feature = "exemplos")]
+    timestamp_da_indireta: bool,
+    /// Tempo da mistura da luz indireta com a fase A fixado (só os testes).
+    #[cfg(feature = "exemplos")]
+    tempo_da_mistura_fixo: Option<f64>,
     /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
     ultima_janela: Option<JanelaImagem>,
 }
@@ -531,6 +538,10 @@ impl Renderizador {
             alvos: None,
             realista: None,
             camera_parada: false,
+            #[cfg(feature = "exemplos")]
+            timestamp_da_indireta: true,
+            #[cfg(feature = "exemplos")]
+            tempo_da_mistura_fixo: None,
             ultima_janela: None,
         }
     }
@@ -1087,6 +1098,11 @@ impl Renderizador {
                 });
             if let Some(r) = self.realista.as_mut() {
                 r.definir_camera_parada(self.camera_parada);
+                #[cfg(feature = "exemplos")]
+                {
+                    r.definir_timestamp_da_indireta(self.timestamp_da_indireta);
+                    r.fixar_o_tempo_da_mistura_da_indireta(self.tempo_da_mistura_fixo);
+                }
                 if let Some(n) = &self.niveis {
                     r.definir_niveis_da_bvh(Arc::clone(n));
                 }
@@ -1421,7 +1437,52 @@ impl Renderizador {
             .map_or(0, RenderRealista::amostras_indiretas)
     }
 
-    /// Tempo de GPU, em ms, da última leva de amostras da luz indireta.
+    /// O que a acumulação da luz indireta mostra: de onde veio a medida do custo (timestamp, parede
+    /// ou callback), os ms por passada, as passadas do último quadro e as amostras por segundo.
+    pub fn diagnostico_da_indireta(&self) -> crate::realista::DiagnosticoDaIndireta {
+        self.realista
+            .as_ref()
+            .map_or_else(Default::default, |r| r.diagnostico_da_indireta())
+    }
+
+    /// Fixa os milissegundos desde que a câmera parou que a mistura da luz indireta com a fase A
+    /// usa (`None` volta ao relógio). Só para os testes (atrás da feature `exemplos`: o app não
+    /// leva este gancho no binário).
+    #[cfg(feature = "exemplos")]
+    pub fn fixar_o_tempo_da_mistura_da_indireta(&mut self, ms: Option<f64>) {
+        self.tempo_da_mistura_fixo = ms;
+        if let Some(r) = self.realista.as_mut() {
+            r.fixar_o_tempo_da_mistura_da_indireta(ms);
+        }
+    }
+
+    /// Só para os testes: a placa recusa o próximo comando por causa da consulta de tempo.
+    #[cfg(feature = "exemplos")]
+    pub fn provocar_recusa_do_timestamp_da_indireta(&self) {
+        if let Some(r) = self.realista.as_ref() {
+            r.provocar_recusa_do_timestamp_da_indireta();
+        }
+    }
+
+    /// A vista mede a luz indireta pela consulta de tempo da GPU (`TIMESTAMP_QUERY`).
+    pub fn mede_a_indireta_por_timestamp(&self) -> bool {
+        self.realista
+            .as_ref()
+            .is_some_and(RenderRealista::mede_a_indireta_por_timestamp)
+    }
+
+    /// Liga ou desliga a consulta de tempo da GPU na luz indireta (a bancada compara as duas
+    /// políticas; os testes simulam uma placa sem a feature). Atrás da feature `exemplos`.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_timestamp_da_indireta(&mut self, usar: bool) {
+        self.timestamp_da_indireta = usar;
+        if let Some(r) = self.realista.as_mut() {
+            r.definir_timestamp_da_indireta(usar);
+        }
+    }
+
+    /// Custo, em ms, de uma passada da luz indireta: o da consulta de tempo da GPU se há, senão a
+    /// latência do callback (limite superior).
     pub fn ultima_duracao_da_indireta_ms(&self) -> Option<f64> {
         self.realista
             .as_ref()

@@ -89,8 +89,8 @@ pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
     AparenciaMaterial, Conferencia, FaixaQuantidade, ItemFerragem, Material, PadraoMaterial,
     ProfundidadeTambor, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
-    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira,
-    TabelaQuantidade, TipoMaterial,
+    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
+    RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
@@ -136,7 +136,8 @@ pub use prancha::{
 pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
 pub use receita::{
     Base, Caixa, Conteudo, Frente, Item, LadoPorta, PROFUNDIDADE_MAXIMA_VAOS, Parte, Receita,
-    Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
+    Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Trecho, Vao,
+    nome_do_trecho,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

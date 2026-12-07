@@ -32,6 +32,7 @@ pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
 pub const DOBRADICA_EMBUTIDA: u128 = 27;
 pub const DOBRADICA_MEIA: u128 = 28;
+pub const PISTAO: u128 = 29;
 pub const AMBIENTE: u128 = 30;
 pub const MOVEL: u128 = 40;
 /// Primeiro UUID da fonte determinística de teste.
@@ -135,6 +136,7 @@ pub fn itens() -> Vec<(Id<ItemFerragem>, ItemFerragem)> {
             item("suporte", RegraFuracao::suporte_prateleira()),
         ),
         (id(PUXADOR), item("puxador", RegraFuracao::puxador())),
+        (id(PISTAO), item("pistao", RegraFuracao::pistao())),
     ]
 }
 
@@ -163,6 +165,7 @@ pub fn ferragens_partida() -> FerragensPartida {
         suporte_prateleira: Some(id(SUPORTE)),
         dobradica: Some(id(DOBRADICA)),
         puxador: Some(id(PUXADOR)),
+        pistao: Some(id(PISTAO)),
     }
 }
 
@@ -170,8 +173,8 @@ pub fn ferragens_partida() -> FerragensPartida {
 /// frentes 140, 140 e sobra), 1 prateleira regulável e par de portas à direita.
 pub fn exemplo_especificacao() -> Receita {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    r.caixa.largura = mm(1200.0);
-    r.interior = Vao {
+    r.trechos[0].caixa.largura = mm(1200.0);
+    r.trechos[0].interior = Vao {
         no: 0,
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
@@ -206,13 +209,14 @@ pub fn exemplo_especificacao() -> Receita {
             ],
         },
     };
-    r.frentes = vec![Frente {
+    r.trechos[0].frentes = vec![Frente {
         no: 5,
         cobre: vec![2],
         tipo: TipoFrente::ParDePortas,
         sobreposicao: Sobreposicao::Total,
         dobradica: Some(id(DOBRADICA)),
         puxador: Some(id(PUXADOR)),
+        pistao: None,
     }];
     r.proximo_no = 6;
     r

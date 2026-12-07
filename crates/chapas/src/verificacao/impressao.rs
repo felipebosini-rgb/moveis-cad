@@ -4,7 +4,8 @@
 //! nos avisos aceitos do projeto, então o algoritmo e a ordem dos bytes **não podem mudar**
 //! sem invalidar os "cientes" já dados.
 
-use modelo::{Projeto, RefObjeto};
+use modelo::{Ajuste, Caixa, Frente, PadraoConstrutivo, Projeto, Receita, RefObjeto, Vao};
+use serde::Serialize;
 
 use super::achado::Codigo;
 
@@ -44,10 +45,46 @@ impl Fnv {
     }
 }
 
+/// A receita como a versão 5 do arquivo a gravava (`caixa`, `interior` e `frentes` direto, sem
+/// lista de trechos). Com 1 trecho a impressão usa esta forma, para que os avisos aceitos antes
+/// da conversão 5 → 6 continuem aceitos. A ordem dos campos **não pode mudar**.
+#[derive(Serialize)]
+struct ReceitaDaVersao5<'a> {
+    motor: u32,
+    caixa: &'a Caixa,
+    interior: &'a Vao,
+    frentes: &'a [Frente],
+    padrao: &'a PadraoConstrutivo,
+    proximo_no: u32,
+}
+
+/// O JSON do móvel (receita e ajustes) que entra na impressão: a forma da versão 5 com 1 trecho,
+/// a da receita (com `trechos`) com 2 ou mais.
+fn json_do_movel(
+    receita: &Option<Receita>,
+    ajustes: &[Ajuste],
+) -> Result<String, serde_json::Error> {
+    match receita {
+        Some(r) if r.trechos.len() == 1 => {
+            let t = &r.trechos[0];
+            let antiga = ReceitaDaVersao5 {
+                motor: r.motor,
+                caixa: &t.caixa,
+                interior: &t.interior,
+                frentes: &t.frentes,
+                padrao: &r.padrao,
+                proximo_no: r.proximo_no,
+            };
+            serde_json::to_string(&(Some(antiga), ajustes))
+        }
+        outra => serde_json::to_string(&(outra, ajustes)),
+    }
+}
+
 /// O conteúdo de uma peça, serializado em JSON, na forma que entra na impressão.
 ///
 /// - Chapa e ferragem: o objeto inteiro.
-/// - Móvel: só a receita e os ajustes. A posição do móvel no ambiente, o nome e as etiquetas
+/// - Móvel: só a receita (com 1 trecho, na forma da versão 5) e os ajustes. A posição do móvel no ambiente, o nome e as etiquetas
 ///   ficam de fora, para que arrastar o armário pela planta não traga de volta os avisos já
 ///   aceitos.
 ///
@@ -65,7 +102,7 @@ pub(super) fn conteudo(projeto: &Projeto, objeto: RefObjeto) -> String {
         RefObjeto::Movel(id) => projeto
             .moveis()
             .obter(id)
-            .map(|m| ("movel", serde_json::to_string(&(&m.receita, &m.ajustes)))),
+            .map(|m| ("movel", json_do_movel(&m.receita, &m.ajustes))),
     };
     match texto {
         Some((tipo, Ok(json))) => format!("{tipo}:{json}"),

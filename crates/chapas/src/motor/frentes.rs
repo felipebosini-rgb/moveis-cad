@@ -104,7 +104,7 @@ impl Construcao<'_> {
 
     pub(crate) fn frentes(&mut self) {
         let r = self.receita;
-        for (i, f) in r.frentes.iter().enumerate() {
+        for (i, f) in self.trecho.frentes.iter().enumerate() {
             if self.emprestimos.values().any(|j| *j == i)
                 || self
                     .ignorados
@@ -112,7 +112,7 @@ impl Construcao<'_> {
             {
                 continue;
             }
-            let chave_frente = Chave::nova(f.no, Papel::Porta, 0);
+            let chave_frente = Chave::no_trecho(self.indice, f.no, Papel::Porta, 0);
             if f.cobre.is_empty() {
                 self.pendencia(
                     CodigoPendencia::FrenteInvalida,
@@ -153,11 +153,14 @@ impl Construcao<'_> {
                 TipoFrente::Aberto => {}
                 TipoFrente::Fixa => {
                     self.nova_peca(
-                        Chave::nova(f.no, Papel::FrenteFixa, 0),
-                        r.caixa.material_frente,
+                        Chave::no_trecho(self.indice, f.no, Papel::FrenteFixa, 0),
+                        self.trecho.caixa.material_frente,
                         cf.faixas(),
                         ori::FRENTE,
-                        Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
+                        Fita::Regra(
+                            r.padrao.fita.frentes,
+                            self.trecho.caixa.material_fita_frente,
+                        ),
                         Eixo::Z,
                     );
                 }
@@ -213,13 +216,16 @@ impl Construcao<'_> {
         lim: &LimitesFrente,
     ) {
         let r = self.receita;
-        let chave = Chave::nova(f.no, Papel::Porta, indice);
+        let chave = Chave::no_trecho(self.indice, f.no, Papel::Porta, indice);
         let ok = self.nova_peca(
             chave.clone(),
-            r.caixa.material_frente,
+            self.trecho.caixa.material_frente,
             cf.faixas(),
             ori::FRENTE,
-            Fita::Regra(r.padrao.fita.frentes, r.caixa.material_fita_frente),
+            Fita::Regra(
+                r.padrao.fita.frentes,
+                self.trecho.caixa.material_fita_frente,
+            ),
             Eixo::Z,
         );
         if !ok {
@@ -245,13 +251,23 @@ impl Construcao<'_> {
                 ),
             }
         }
+        if let (LadoDobradica::Cima, Some(item)) = (lado, f.pistao) {
+            // Um pistão em cada lateral. Sem lateral no lado, a falta já aparece na dobradiça.
+            for lateral in [lim.esq.first(), lim.dir.first()].into_iter().flatten() {
+                self.intencoes.push(Intencao::Pistao {
+                    lateral: lateral.clone(),
+                    frente: chave.clone(),
+                    item,
+                });
+            }
+        }
         if let Some(item) = f.puxador {
             self.intencoes.push(Intencao::Puxador {
                 frente: chave,
                 item,
                 alvo: AlvoPuxador::Porta {
                     dobradica: lado,
-                    em_baixo: matches!(r.caixa.base, modelo::Base::Suspenso),
+                    em_baixo: matches!(self.trecho.caixa.base, modelo::Base::Suspenso),
                 },
             });
         }

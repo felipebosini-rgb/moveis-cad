@@ -34,6 +34,7 @@ export global MovelUi {
     in property <[SecaoMovelUi]> secoes;
     in property <[string]> pendencias;
     in property <string> erro;
+    in property <string> cabecalho: "PROPRIEDADES DO MÓVEL";
     in property <bool> motor-defasado: false;
 
     callback acao(int);
@@ -162,7 +163,7 @@ export component PainelDoMovel inherits Rectangle {
     height: conteudo.preferred-height;
     conteudo := VerticalLayout {
         Secao {
-            RotuloGrupo { text: "PROPRIEDADES DO MÓVEL"; letter-spacing: 0.96px; }
+            RotuloGrupo { text: MovelUi.cabecalho; letter-spacing: 0.96px; }
             HorizontalLayout {
                 spacing: 8px;
                 CampoDeMedida {
@@ -171,7 +172,7 @@ export component PainelDoMovel inherits Rectangle {
                     valor-aceito(texto) => { MovelUi.dimensao(0, texto); }
                 }
                 CampoDeMedida {
-                    rotulo: "Altura";
+                    rotulo: "Altura total";
                     origem: MovelUi.dimensoes[1];
                     valor-aceito(texto) => { MovelUi.dimensao(1, texto); }
                 }
@@ -182,7 +183,7 @@ export component PainelDoMovel inherits Rectangle {
                 }
             }
             Text {
-                text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica.";
+                text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica. A altura é a total, do piso ao topo, com os pés.";
                 font-family: Paleta.sans;
                 font-size: 11px;
                 color: Paleta.rotulo;

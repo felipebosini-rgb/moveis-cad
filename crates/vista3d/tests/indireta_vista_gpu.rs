@@ -1653,10 +1653,11 @@ fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 16);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
-    // A compilação leva 1,5 s (a thread dorme): se o quadro a esperasse, passaria disso.
-    r.definir_atraso_da_compilacao_da_indireta(1500);
-    // Parada desde o começo: a BVH sai e a compilação começa (aquecimento).
-    let (_, _) = ate_o_estado_medindo_o_quadro(
+    // A compilação leva 2,5 s (a thread dorme): se o quadro a esperasse, passaria disso.
+    r.definir_atraso_da_compilacao_da_indireta(2500);
+    // Parada desde o começo: a BVH sai e a compilação começa (aquecimento). O quadro que a
+    // começa também não pode esperar por ela.
+    let (maior_ate_aqui, _) = ate_o_estado_medindo_o_quadro(
         &mut r,
         &camera,
         &o,
@@ -1689,13 +1690,14 @@ fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(quadros_compilando >= 3, "{quadros_compilando} quadros");
+    let maior = maior.max(maior_ate_aqui);
     assert!(
-        maior < 700.0,
-        "um quadro esperou a compilação: {maior:.0} ms (a compilação leva 1500 ms)"
+        maior < 1200.0,
+        "um quadro esperou a compilação: {maior:.0} ms (a compilação leva 2500 ms)"
     );
     // Depois: acumula, e o tempo da thread ficou registrado (inclui o atraso).
     let t = r.tempo_da_compilacao_da_indireta_ms().expect("tempo");
-    assert!(t >= 1500.0, "{t}");
+    assert!(t >= 2500.0, "{t}");
     assert!(r.pipelines_da_indireta_prontos());
     let img = acumular_ate_o_teto(&mut r, &camera, &o);
     assert_eq!(r.amostras_indiretas(), 16);

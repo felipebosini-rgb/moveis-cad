@@ -39,7 +39,7 @@ use vista3d::abertura::{
     escolher_adaptador, preferencia_de_energia, preferencia_do_programa, relacao_com_o_programa,
 };
 use vista3d::realista::OrigemDaMedida;
-use vista3d::realista::indireta::gpu::CaminhoGpu;
+use vista3d::realista::indireta::gpu::{CaminhoGpu, PROFUNDIDADE_MAXIMA_NA_GPU, VERSAO_DO_SHADER};
 use vista3d::realista::indireta::orcamento::{ORCAMENTO_MS, mediana, percentil};
 use vista3d::wgpu;
 use vista3d::{CameraVista, ModoVista, OpcoesDesenho, OpcoesRealista, Renderizador};
@@ -166,6 +166,43 @@ fn esperar_ate(alvo: Instant) {
         } else {
             std::hint::spin_loop();
         }
+    }
+}
+
+/// As faixas pedidas por `AXIORDOS_FAIXAS_INDIRETA` (1 a 64; o resto vale o automático).
+fn faixas_forcadas(pedido: Option<&str>) -> Option<u32> {
+    pedido
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|n| (1..=64).contains(n))
+}
+
+/// O que a thread da janela sentiu até a luz indireta estar pronta para acumular (BVH e pipelines
+/// saindo em threads à parte): quantos quadros, o maior tempo de um `desenhar` e quantos passaram
+/// de 100 ms (a janela parece travada) e de 33 ms (perde-se um quadro de 30 Hz).
+#[derive(Default)]
+struct PrimeiraParada {
+    quadros: u32,
+    maior_ms: f64,
+    acima_de_100: u32,
+    acima_de_33: u32,
+}
+
+impl PrimeiraParada {
+    fn quadro(&mut self, desenho_ms: f64) {
+        self.quadros += 1;
+        self.maior_ms = self.maior_ms.max(desenho_ms);
+        self.acima_de_100 += u32::from(desenho_ms > 100.0);
+        self.acima_de_33 += u32::from(desenho_ms > 33.0);
+    }
+
+    fn texto(&self) -> String {
+        format!(
+            "janela na primeira parada: {} quadros até acumular, o `desenhar` mais longo levou {} ms; {} quadros acima de 100 ms (janela travada) e {} acima de 33 ms",
+            self.quadros,
+            v(self.maior_ms, 0),
+            self.acima_de_100,
+            self.acima_de_33
+        )
     }
 }
 
@@ -386,6 +423,17 @@ fn bancada_da_cena(
     opcoes.amostras_indireta_maximas = 1024;
     let mut r = Renderizador::novo(&aberto.dispositivo, &aberto.fila);
     r.definir_cena(Arc::new(c.cena), c.camera.alvo);
+    // `AXIORDOS_FAIXAS_INDIRETA=N` força N faixas por passada (1 = passadas inteiras, como antes do
+    // B3): serve para separar o custo do shader do custo de dividir a passada.
+    let faixas_forcadas =
+        faixas_forcadas(std::env::var("AXIORDOS_FAIXAS_INDIRETA").ok().as_deref());
+    r.forcar_as_faixas_da_indireta(faixas_forcadas);
+    if let Some(n) = faixas_forcadas {
+        linha!(
+            s,
+            "faixas por passada FORÇADAS por AXIORDOS_FAIXAS_INDIRETA: {n}"
+        );
+    }
     // Primeiro quadro com a câmera em movimento: a fase A (compila os shaders dela, sobe a malha).
     let t = Instant::now();
     r.definir_camera_parada(false);
@@ -405,7 +453,9 @@ fn bancada_da_cena(
         "primeiro quadro da fase A, frio (shaders, malha, céu): {} ms",
         v(t.elapsed().as_secs_f64() * 1000.0, 0)
     );
-    // A BVH sai numa thread: espera, desenhando quadros parados.
+    // A BVH sai numa thread, e os pipelines (caminho, G-buffer, composição) em outra: espera as
+    // duas, desenhando quadros parados como o app. Cada quadro mede quanto o `desenhar` segurou a
+    // thread da janela (o que o usuário sente como janela travada).
     let t = Instant::now();
     let limite_bvh = Instant::now() + Duration::from_secs(300);
     let opts = OpcoesDesenho {
@@ -414,12 +464,16 @@ fn bancada_da_cena(
         ..OpcoesDesenho::default()
     };
     r.definir_camera_parada(true);
+    let mut primeira_parada = PrimeiraParada::default();
     let primeiro_parado = loop {
         let t_quadro = Instant::now();
         r.desenhar(&c.camera, &opts, largura, altura);
+        let desenho_ms = t_quadro.elapsed().as_secs_f64() * 1000.0;
         let _ = aberto.dispositivo.poll(wgpu::PollType::wait_indefinitely());
+        primeira_parada.quadro(desenho_ms);
         match r.estado_da_indireta() {
-            vista3d::realista::EstadoDaIndireta::MontandoBvh => {}
+            vista3d::realista::EstadoDaIndireta::MontandoBvh
+            | vista3d::realista::EstadoDaIndireta::CompilandoPipelines => {}
             vista3d::realista::EstadoDaIndireta::Indisponivel(m) => {
                 linha!(s, "A luz indireta está INDISPONÍVEL nesta cena: {m}");
                 return vec![format!("{}: luz indireta indisponível ({m})", c.nome)];
@@ -439,7 +493,14 @@ fn bancada_da_cena(
     );
     linha!(
         s,
-        "primeiro quadro parado (reinício: G-buffer, composição, envio da BVH e a 1ª passada): {} ms",
+        "compilação dos pipelines da luz indireta NA THREAD (caminho + G-buffer + composição, fora da janela): {} ms",
+        r.tempo_da_compilacao_da_indireta_ms()
+            .map_or("sem medida".to_string(), |ms| v(ms, 0))
+    );
+    linha!(s, "{}", primeira_parada.texto());
+    linha!(
+        s,
+        "primeiro quadro parado depois disso (reinício: G-buffer, composição, envio da BVH e a 1ª faixa ou passada): {} ms",
         v(primeiro_parado, 0)
     );
     if let Some(m) = r.memoria_realista() {
@@ -627,6 +688,12 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
 
     // O pipeline do caminho de luz: a primeira compilação (fria) e a segunda (cache do driver).
     linha!(s, "");
+    linha!(
+        s,
+        "versão do shader do caminho de luz: {VERSAO_DO_SHADER} | grupo de trabalho {} | pilha de {} níveis",
+        vista3d::realista::indireta::gpu::grupo_de_trabalho_em_uso(),
+        PROFUNDIDADE_MAXIMA_NA_GPU
+    );
     let t = Instant::now();
     let primeiro = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila);
     let frio = t.elapsed().as_secs_f64() * 1000.0;
@@ -727,6 +794,32 @@ pub fn ler_tamanho(texto: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_primeira_parada_conta_os_quadros_que_travam_a_janela() {
+        let mut p = PrimeiraParada::default();
+        for ms in [4.0, 120.0, 33.0, 34.0, 900.0, 2.0] {
+            p.quadro(ms);
+        }
+        assert_eq!((p.quadros, p.acima_de_100, p.acima_de_33), (6, 2, 3));
+        assert_eq!(p.maior_ms, 900.0);
+        let t = p.texto();
+        assert!(t.contains("6 quadros"), "{t}");
+        assert!(t.contains("900 ms"), "{t}");
+        assert!(t.contains("2 quadros acima de 100 ms"), "{t}");
+        assert!(t.contains("3 acima de 33 ms"), "{t}");
+    }
+
+    #[test]
+    fn as_faixas_forcadas_so_valem_de_1_a_64() {
+        assert_eq!(faixas_forcadas(None), None);
+        assert_eq!(faixas_forcadas(Some("1")), Some(1));
+        assert_eq!(faixas_forcadas(Some(" 6 ")), Some(6));
+        assert_eq!(faixas_forcadas(Some("64")), Some(64));
+        assert_eq!(faixas_forcadas(Some("0")), None);
+        assert_eq!(faixas_forcadas(Some("65")), None);
+        assert_eq!(faixas_forcadas(Some("x")), None);
+    }
 
     #[test]
     fn le_o_tamanho_do_apartamento() {

@@ -73,6 +73,20 @@ pub const VIES_RELATIVO_DO_GBUFFER: f32 = 1.0e-4;
 /// placa de verdade quem decide é a medida: `AXIORDOS_GRUPO_INDIRETA=8x4` (ou `4x8`) a pede.
 pub const GRUPO_PADRAO: (u32, u32) = (8, 8);
 
+/// A versão do shader do caminho de luz, para os relatórios da bancada dizerem de que shader vêm os
+/// números (a GPU de verdade é quem decide se ele ficou mais rápido).
+/// `B3` (2026-12-07): ponto único de travessia, any-hit nas sombras, escolha da luz uma vez por
+/// ponto (reservatório), pilha de 64 níveis em memória de grupo sem zerar, passada em faixas.
+/// `B3a` (antes): 4 cópias da travessia, pilha de 96 níveis zerada por invocação.
+pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, any-hit na sombra, reservatório de luz, pilha de 64 em memória de grupo sem zerar, faixas)";
+
+/// O grupo de trabalho que o pipeline do caminho usa nesta execução (o padrão, ou o de
+/// `AXIORDOS_GRUPO_INDIRETA`).
+pub fn grupo_de_trabalho_em_uso() -> String {
+    let (x, y) = grupo_de_trabalho(std::env::var("AXIORDOS_GRUPO_INDIRETA").ok().as_deref());
+    format!("{x}x{y}")
+}
+
 /// O grupo de trabalho pedido por `AXIORDOS_GRUPO_INDIRETA` (`LxA`: 8x8, 8x4 ou 4x8); qualquer outra
 /// coisa (ou nada) vale [`GRUPO_PADRAO`]. Só a bancada o usa: o dispositivo da vista abre com grupos
 /// de no máximo 8 x 8, então nenhum desses passa do que ele aceita.
@@ -1720,6 +1734,16 @@ mod testes {
         // O dispositivo abre com grupos de no máximo 8 x 8: o resto volta ao padrão.
         assert_eq!(grupo_de_trabalho(Some("16x8")), GRUPO_PADRAO);
         assert_eq!(grupo_de_trabalho(Some("lixo")), GRUPO_PADRAO);
+    }
+
+    #[test]
+    fn a_versao_do_shader_e_o_grupo_em_uso_saem_nos_relatorios() {
+        assert!(VERSAO_DO_SHADER.starts_with("B3"));
+        assert!(VERSAO_DO_SHADER.contains("travessia única"));
+        // Sem a variável o grupo é o padrão (o ambiente dos testes não a define).
+        if std::env::var_os("AXIORDOS_GRUPO_INDIRETA").is_none() {
+            assert_eq!(grupo_de_trabalho_em_uso(), "8x8");
+        }
     }
 
     #[test]

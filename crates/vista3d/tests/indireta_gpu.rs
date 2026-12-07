@@ -1937,7 +1937,10 @@ fn zerar_no_meio_de_uma_amostra_descarta_as_linhas_ja_feitas() {
     assert_eq!(c.acc.linhas_feitas, A / 2);
     c.acc.zerar(&aberto.dispositivo, &aberto.fila);
     assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (0, 0));
-    somar(caminho, &mut c, 1);
+    // A amostra nova também em faixas: se `parcial` guardasse as linhas descartadas, elas somariam.
+    somar_linhas(caminho, &mut c, A / 3);
+    somar_linhas(caminho, &mut c, A - A / 3);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (1, 0));
     let depois = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
 
     let mut nova = cena_de_medida(aberto);

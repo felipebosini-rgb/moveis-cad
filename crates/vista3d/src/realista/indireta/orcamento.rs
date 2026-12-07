@@ -45,8 +45,10 @@
 //!    a acumulação reiniciar. Uma vblank perdida isolada não conta.
 //! 3. **Callback** de `on_submitted_work_done`: mede **latência** (o wgpu só o chama num `submit`
 //!    depois de a GPU terminar), nunca o custo. Vale como **limite superior** do custo por passada:
-//!    `⌊30 ms / medida⌋` é um lote que com certeza cabe, e serve de piso enquanto o quadro não
-//!    estoura. Sozinha ela prende o lote em 1 a 60 Hz (a medida é ~16,7 ms ÷ n), que era o defeito.
+//!    `⌊30 ms / medida⌋` é um lote que com certeza cabe. Só decide quando não há parede (os dois
+//!    primeiros quadros depois do reinício): com parede ela não entra, porque desfazia a espera da
+//!    regra acima. Sozinha ela prende o lote em 1 a 60 Hz (a medida é ~16,7 ms ÷ n), que era o
+//!    defeito do N1.
 
 /// Tempo de GPU por quadro para a luz indireta (ms), quando o custo é conhecido (timestamp).
 pub const ORCAMENTO_MS: f64 = 30.0;

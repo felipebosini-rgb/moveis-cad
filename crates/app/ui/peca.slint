@@ -6,6 +6,7 @@
 
 import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
+import { GaveteiroUi } from "gaveteiro.slint";
 
 export struct OpcaoPecaUi {
     texto: string,
@@ -196,6 +197,10 @@ export component PainelDaPeca inherits Rectangle {
                 font-size: 12px;
                 color: Paleta.rotulo;
                 wrap: word-wrap;
+            }
+            if GaveteiroUi.pode-abrir: BotaoPequeno {
+                texto: "Medidas da gaveta…";
+                clicado => { GaveteiroUi.abrir-da-selecao(); }
             }
             if PecaUi.fora-da-receita != "": Text {
                 text: PecaUi.fora-da-receita;

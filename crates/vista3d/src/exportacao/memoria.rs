@@ -185,6 +185,7 @@ mod testes {
             texturas: (8, 4),
             com_espelho: false,
             triangulos_de_vidro: 0,
+            indireta_da_vista: 0,
         }
     }
 
@@ -280,6 +281,31 @@ mod testes {
             inteira.cpu_cor + inteira.cpu_passes + inteira.cpu_png
         );
         assert!(blocos.cpu_leitura < inteira.cpu_leitura);
+    }
+
+    #[test]
+    fn a_exportacao_desconta_a_memoria_que_a_indireta_da_vista_segura() {
+        // M5: a exportação é outro `Renderizador` na mesma placa; a BVH, o acumulador, os caches e
+        // o G-buffer da vista continuam alocados e contam no pico (nas duas fases, com passes).
+        let o = OpcoesRealista::default();
+        let da_vista = 300 * MIB;
+        let com_vista = ConteudoDaCena {
+            indireta_da_vista: da_vista,
+            ..cena()
+        };
+        for (passes, limite) in [(false, 8192), (true, 8192), (true, 2048), (false, 2048)] {
+            let sem = memoria_da_exportacao(3840, 2160, limite, &o, passes, &cena()).unwrap();
+            let com = memoria_da_exportacao(3840, 2160, limite, &o, passes, &com_vista).unwrap();
+            assert_eq!(sem.gpu_realista.indireta, 0);
+            assert_eq!(com.gpu_realista.indireta, da_vista);
+            assert_eq!(
+                com.gpu_total(),
+                sem.gpu_total() + da_vista,
+                "passes {passes}, limite {limite}"
+            );
+            // A CPU não muda.
+            assert_eq!(com.cpu_total(), sem.cpu_total());
+        }
     }
 
     #[test]

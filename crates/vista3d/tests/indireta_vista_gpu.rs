@@ -941,7 +941,9 @@ fn confere_a_composicao(r: &Renderizador, o: &OpcoesRealista) -> SensibilidadeDa
     let acc = r.ler_acumulador_indireta().expect("acumulador");
     assert_eq!((c.largura, c.altura), (acc.largura, acc.altura));
     assert_eq!(c.amostras, acc.amostras);
-    let peso = (acc.amostras as f32 / 8.0).min(1.0);
+    // O peso vem das amostras do acumulador e do tempo que a vista diz ter usado (M2).
+    let peso =
+        vista3d::realista::indireta::orcamento::peso_da_mistura(acc.amostras, c.ms_da_mistura);
     let exposicao = vista3d::realista::tom::fator_de_exposicao(o.exposicao_ev);
     assert!(
         (c.peso - peso).abs() < 1e-6,
@@ -1044,6 +1046,8 @@ fn a_composicao_confere_pixel_a_pixel_com_a_referencia_da_cpu() {
     let mut r = renderizador(a, sem_vidro, &camera);
     esperar_a_bvh(&mut r, &camera, &o);
     r.definir_camera_parada(true);
+    // O tempo da mistura fica fora da conta (muito tempo já passou): o peso é o das amostras.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
     // O quadro que reinicia soma 1 amostra: peso 1/8 (mistura com a fase A).
     quadro(&mut r, &camera, &o);
     assert_eq!(r.amostras_indiretas(), 1);
@@ -1234,4 +1238,381 @@ fn o_gbuffer_com_a_origem_da_vista_longe_da_origem_da_bvh_confere_com_a_cpu() {
         bons * 100 >= blocos * 90,
         "só {bons} de {blocos} blocos a menos de 10 % (pior {pior:.3})"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3a: o orçamento medido de verdade (N1) e a mistura no tempo (M2)
+// ---------------------------------------------------------------------------------------------
+
+use vista3d::realista::OrigemDaMedida;
+
+/// Desenha `quadros` quadros parados e devolve as amostras somadas em cada um e o diagnóstico
+/// depois de cada um.
+fn quadros_parados(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    quadros: usize,
+) -> (Vec<u32>, Vec<vista3d::realista::DiagnosticoDaIndireta>) {
+    r.definir_camera_parada(true);
+    let (mut lotes, mut diagnosticos) = (Vec::new(), Vec::new());
+    let mut antes = 0;
+    for _ in 0..quadros {
+        quadro(r, camera, o);
+        let agora = r.amostras_indiretas();
+        lotes.push(agora.saturating_sub(antes));
+        antes = agora;
+        diagnosticos.push(r.diagnostico_da_indireta());
+        if !r.pede_novo_quadro() {
+            break;
+        }
+    }
+    (lotes, diagnosticos)
+}
+
+#[test]
+fn a_vista_mede_pelo_timestamp_quando_o_dispositivo_o_tem_e_diz_de_onde_veio_a_medida() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (lotes, diag) = quadros_parados(&mut r, &camera, &o, 40);
+    if !r.mede_a_indireta_por_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    eprintln!("lotes {lotes:?}");
+    // O quadro que reinicia não tem medida (e soma 1); depois de a primeira medida chegar (1 a 2
+    // quadros), a origem é o timestamp e o custo é o da GPU.
+    assert_eq!(diag[0].origem, OrigemDaMedida::Nenhuma);
+    let medido = diag
+        .iter()
+        .find(|d| d.origem == OrigemDaMedida::Timestamp)
+        .expect("a medida de timestamp chegou");
+    let ms = medido.ms_por_passada.expect("ms por passada");
+    assert!(ms > 0.0 && ms < 5_000.0, "{ms}");
+    assert!(medido.passadas_no_quadro >= 1);
+    // Em cada quadro medido por timestamp o lote é exatamente o que cabe nos 30 ms pelo custo que
+    // o diagnóstico mostra, limitado ao máximo por quadro e ao dobro do lote anterior.
+    let mut conferidos = 0;
+    for i in 1..diag.len() {
+        let d = &diag[i];
+        if d.origem != OrigemDaMedida::Timestamp {
+            continue;
+        }
+        let ms = d.ms_por_passada.expect("custo do quadro");
+        let cabem = ((30.0 / ms).floor() as u32).clamp(1, 64);
+        assert_eq!(
+            lotes[i],
+            cabem.min(2 * lotes[i - 1]),
+            "quadro {i}: custo {ms} ms, lotes {lotes:?}"
+        );
+        assert_eq!(d.passadas_no_quadro, lotes[i]);
+        conferidos += 1;
+    }
+    assert!(
+        conferidos >= 10,
+        "só {conferidos} quadros medidos por timestamp"
+    );
+    // O custo de uma passada é o mesmo que o da vista lê pelo acessor de sempre.
+    assert!(r.ultima_duracao_da_indireta_ms().is_some_and(|x| x > 0.0));
+}
+
+#[test]
+fn sem_timestamp_a_vista_se_guia_pelo_tempo_de_parede_e_cresce_no_maximo_o_dobro() {
+    // Simula uma placa sem `TIMESTAMP_QUERY` (a feature é desligada na vista): a medida do
+    // callback é só um limite superior e quem manda é o tempo de parede entre os quadros.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    r.definir_timestamp_da_indireta(false);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (lotes, diag) = quadros_parados(&mut r, &camera, &o, 40);
+    eprintln!("lotes {lotes:?}");
+    assert!(!r.mede_a_indireta_por_timestamp());
+    assert!(
+        diag.iter().all(|d| d.origem != OrigemDaMedida::Timestamp),
+        "usou o timestamp com ele desligado"
+    );
+    // O quadro que reinicia soma 1 e não tem parede (inclui o desenho da fase A); o seguinte também
+    // não (o intervalo dele inclui o reinício); a parede só vale do terceiro em diante.
+    assert_eq!(lotes[0], 1);
+    assert!(diag[0].parede_ms.is_none() && diag[1].parede_ms.is_none());
+    let com_parede = diag
+        .iter()
+        .find(|d| d.parede_ms.is_some())
+        .expect("a parede foi medida");
+    assert!(com_parede.parede_ms.unwrap() > 0.0);
+    // Com a parede o lote é decidido por ela (o callback só vale sem parede), nunca "sem medida".
+    assert!(
+        diag.iter()
+            .skip(3)
+            .all(|d| d.origem == OrigemDaMedida::Parede),
+        "{diag:?}"
+    );
+    // As amostras por segundo aparecem e o custo mostrado é um limite superior positivo.
+    let ultimo = diag.last().unwrap();
+    assert!(
+        ultimo.amostras_por_segundo.is_some_and(|x| x > 0.0),
+        "{ultimo:?}"
+    );
+    assert!(ultimo.ms_por_passada.is_some_and(|x| x > 0.0));
+    for par in lotes.windows(2) {
+        assert!(par[1] <= (2 * par[0]).max(1), "mais que o dobro: {lotes:?}");
+    }
+    // As amostras seguem somando (o defeito do N1 era o lote preso em 1: sem a parede nunca sairia).
+    assert!(r.amostras_indiretas() > 1);
+}
+
+#[test]
+fn sem_timestamp_um_quadro_lento_de_verdade_chega_a_politica_como_parede_e_o_lote_nao_cresce() {
+    // M6/V1 do PR 45: se a vista não passasse a parede à política, o callback (que mede latência,
+    // nunca o custo) prenderia o lote em 1 numa placa sem timestamp, o N1 de volta. Aqui os quadros
+    // vêm espaçados de 90 ms (o `sleep` é um limite inferior: não depende da velocidade da máquina)
+    // e a parede tem de aparecer no diagnóstico, ser a origem da decisão e impedir o crescimento.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    r.definir_timestamp_da_indireta(false);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (lotes_antes, _) = quadros_parados(&mut r, &camera, &o, 10);
+    let lote_antes = *lotes_antes.last().unwrap();
+    let (mut lotes, mut diag) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(90));
+        let antes = r.amostras_indiretas();
+        quadro(&mut r, &camera, &o);
+        lotes.push(r.amostras_indiretas() - antes);
+        diag.push(r.diagnostico_da_indireta());
+    }
+    for d in &diag {
+        assert!(
+            d.parede_ms.is_some_and(|w| w >= 90.0),
+            "a parede não chegou à política: {d:?}"
+        );
+        assert_eq!(d.origem, OrigemDaMedida::Parede, "{d:?}");
+    }
+    assert!(
+        lotes.iter().all(|&n| n <= lote_antes.max(1)),
+        "o lote cresceu com quadros de 90 ms: antes {lote_antes}, depois {lotes:?}"
+    );
+    if lote_antes >= 4 {
+        assert!(
+            *lotes.last().unwrap() < lote_antes,
+            "a parede de 90 ms devia cortar o lote: antes {lote_antes}, depois {lotes:?}"
+        );
+    }
+}
+
+#[test]
+fn o_tempo_da_mistura_recomeca_no_reinicio_da_acumulacao() {
+    // M6/V3 do PR 45: o quadro que reinicia (a câmera mexeu) tem de zerar o relógio da mistura.
+    // Sem isso a mistura continua da acumulação velha e a imagem de fase A some de uma vez.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 64);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    for _ in 0..6 {
+        quadro(&mut r, &camera, &o);
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    quadro(&mut r, &camera, &o);
+    let velho = r.ler_composicao_da_indireta().expect("composição");
+    assert!(velho.ms_da_mistura >= 400.0, "{}", velho.ms_da_mistura);
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    // O quadro que reinicia: tempo da mistura ~0, então o peso tem de ser ~0 (a imagem é a fase A).
+    quadro(&mut r, &outra, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    assert!(
+        c.ms_da_mistura < 100.0,
+        "o relógio da mistura não recomeçou: {} ms",
+        c.ms_da_mistura
+    );
+    assert!(c.peso < 0.05, "peso {} no quadro do reinício", c.peso);
+}
+
+#[test]
+fn a_mistura_com_a_fase_a_so_termina_com_as_amostras_e_o_tempo_o_que_demorar_mais() {
+    // M2: numa placa rápida o teto de amostras chega em poucos quadros e a imagem trocava de
+    // brilho de uma vez (+10 % na cozinha). Com o tempo da mistura fixo o teste não depende da
+    // velocidade da máquina.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(100.0));
+    quadro(&mut r, &camera, &o);
+    for _ in 0..200 {
+        if r.amostras_indiretas() >= 8 {
+            break;
+        }
+        quadro(&mut r, &camera, &o);
+    }
+    assert_eq!(r.amostras_indiretas(), 8, "chegou ao teto");
+    // Teto, mas só 100 ms: a mistura vale 1/3 e a vista continua pedindo quadros.
+    let img = quadro(&mut r, &camera, &o);
+    assert_eq!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Acumulando {
+            amostras: 8,
+            maximo: 8
+        }
+    );
+    assert!(r.pede_novo_quadro(), "a mistura ainda não terminou");
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    assert!((c.peso - 1.0 / 3.0).abs() < 1e-5, "peso {}", c.peso);
+    assert_eq!(c.amostras, 8);
+    // 150 ms: metade.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(150.0));
+    quadro(&mut r, &camera, &o);
+    assert!((r.ler_composicao_da_indireta().unwrap().peso - 0.5).abs() < 1e-5);
+    assert!(r.pede_novo_quadro());
+    // 300 ms: terminou. A imagem final é diferente da de 1/3 e o estado é `Completa`.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(300.0));
+    let final_ = quadro(&mut r, &camera, &o);
+    assert_eq!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Completa { amostras: 8 }
+    );
+    assert!(!r.pede_novo_quadro());
+    assert_eq!(r.ler_composicao_da_indireta().unwrap().peso, 1.0);
+    assert!(
+        diferenca_media(&img, &final_) > 0.0,
+        "a imagem a 1/3 da mistura é a mesma da mistura completa"
+    );
+    // Mexer a câmera recomeça a contagem de tempo.
+    r.fixar_o_tempo_da_mistura_da_indireta(None);
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    quadro(&mut r, &outra, &o);
+    assert!(r.pede_novo_quadro());
+    assert!(r.ler_composicao_da_indireta().unwrap().ms_da_mistura < 5_000.0);
+}
+
+#[test]
+fn se_a_placa_recusa_o_timestamp_a_vista_segue_acumulando_pela_parede_sem_panico() {
+    // "Se o QuerySet falhar, cai para a política sem timestamp": a recusa vira um quadro sem
+    // amostras novas e a vista continua, sem a consulta de tempo, até o fim.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 64);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (_, diag) = quadros_parados(&mut r, &camera, &o, 8);
+    if !r.mede_a_indireta_por_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    assert!(diag.iter().any(|d| d.origem == OrigemDaMedida::Timestamp));
+    let antes = r.amostras_indiretas();
+    r.provocar_recusa_do_timestamp_da_indireta();
+    quadro(&mut r, &camera, &o);
+    assert_eq!(
+        r.amostras_indiretas(),
+        antes,
+        "o quadro recusado não soma amostras"
+    );
+    assert!(!r.mede_a_indireta_por_timestamp(), "o medidor saiu de uso");
+    // Daí em diante a vista acumula até o teto sem timestamp, pela parede ou pelo callback.
+    let (_, depois) = quadros_parados(&mut r, &camera, &o, 400);
+    assert!(r.amostras_indiretas() > antes);
+    assert!(
+        depois.iter().all(|d| d.origem != OrigemDaMedida::Timestamp),
+        "usou o timestamp depois da recusa: {depois:?}"
+    );
+    assert!(!r.pede_novo_quadro() || r.amostras_indiretas() > antes);
+}
+
+// ---------------------------------------------------------------------------------------------
+// N1 da segunda revisão do PR 45: a política do lote (`EstadoDoLote`) tem de valer **na vista**,
+// entre quadros, e o reinício da acumulação tem de zerá-la. Os testes puros de `orcamento.rs` não
+// pegam a ligação (a vista guardar o estado e zerá-lo): as mutações "a vista não guarda
+// `estado_do_lote`" e "o reinício não o zera" sobreviviam a todos. Este teste mata as duas.
+// ---------------------------------------------------------------------------------------------
+
+/// Quadros de 48 x 36 (passadas baratas no lavapipe: o lote ideal passa de 4) e `sleep` de 120 ms
+/// como limite inferior para a parede, sem depender da máquina; roda em poucos segundos.
+#[test]
+fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    quadro_em(&mut r, &camera, &o, 48, 36);
+    let (lotes, _) = parados_pequeno(&mut r, &camera, &o, 16);
+    if !r.mede_a_indireta_por_timestamp() {
+        eprintln!("AVISO: sem timestamp; sonda ignorada");
+        return;
+    }
+    let ideal = *lotes.last().unwrap();
+    eprintln!("lotes ao parar: {lotes:?}");
+    if ideal < 4 {
+        eprintln!("AVISO: lote ideal {ideal}; pouco para distinguir");
+        return;
+    }
+    // Quadros espaçados de 120 ms (o `sleep` é um limite inferior): parede > 46,7 ms seguidas, a
+    // proteção corta e fixa o teto.
+    let mut lentos = Vec::new();
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(120));
+        let antes = r.amostras_indiretas();
+        quadro_em(&mut r, &camera, &o, 48, 36);
+        lentos.push(r.amostras_indiretas() - antes);
+    }
+    eprintln!("quadros lentos: {lentos:?}");
+    let teto = *lentos.last().unwrap();
+    assert!(teto < ideal, "a proteção não cortou na vista: {lentos:?}");
+    // Quadros normais de novo, poucos (menos que `QUADROS_PARA_SOLTAR_O_TETO`): o teto ainda vale
+    // (sem o estado guardado entre quadros, o lote voltaria ao ideal).
+    let (depois, _) = parados_pequeno(&mut r, &camera, &o, 10);
+    eprintln!("depois, sem soluço: {depois:?}");
+    assert!(
+        depois.iter().all(|&n| n <= teto),
+        "o teto da parede não ficou entre quadros: teto {teto}, lotes {depois:?}"
+    );
+    // N2: o teto não é para sempre. Depois de 30 quadros sem excesso ele dobra e o lote sobe.
+    let (mais, _) = parados_pequeno(&mut r, &camera, &o, 45);
+    eprintln!("mais quadros normais: {mais:?}");
+    assert!(
+        mais.iter().copied().max().unwrap_or(0) > teto,
+        "o teto da parede não se recuperou: teto {teto}, lotes {mais:?}"
+    );
+    // A câmera mexe: o reinício solta o teto e o lote volta a subir.
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    let (reinicio, _) = parados_pequeno(&mut r, &outra, &o, 16);
+    eprintln!("depois do reinício: {reinicio:?}");
+    assert!(
+        reinicio.iter().copied().max().unwrap_or(0) > teto,
+        "o teto sobreviveu ao reinício: teto {teto}, lotes {reinicio:?}"
+    );
+}
+
+/// `quadros_parados` num quadro de 48 x 36 (passadas baratas no lavapipe: lote ideal maior).
+fn parados_pequeno(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    quadros: usize,
+) -> (Vec<u32>, ()) {
+    r.definir_camera_parada(true);
+    let mut lotes = Vec::new();
+    for _ in 0..quadros {
+        let antes = r.amostras_indiretas();
+        quadro_em(r, camera, o, 48, 36);
+        lotes.push(r.amostras_indiretas().saturating_sub(antes));
+        if !r.pede_novo_quadro() {
+            break;
+        }
+    }
+    (lotes, ())
 }

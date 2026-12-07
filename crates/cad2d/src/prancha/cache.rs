@@ -13,13 +13,17 @@ use crate::vistas::LimitesDaVista;
 /// Quantas vistas o cache guarda por padrão.
 pub const MAX_VISTAS_NO_CACHE: usize = 16;
 
-/// O teto de memória do cache por padrão, em bytes **estimados** (256 MiB). A estimativa conta as
-/// primitivas guardadas ([`VistaDaPrancha::bytes_estimados`]) e fica um pouco abaixo do que o
-/// processo realmente ocupa (o alocador e o que as primitivas compartilham ficam de fora; ver o
-/// rastreio para o que se mediu). Nenhuma outra cópia da vista é guardada: o documento gerado e o
-/// desenho livre, que pesavam mais de dez vezes as primitivas, saem do cache. Uma única vista
-/// maior que o teto fica guardada sozinha (a prancha precisa dela montada).
-pub const MAX_BYTES_DO_CACHE: usize = 256 * 1024 * 1024;
+/// O teto de memória do cache por padrão, em bytes **estimados** (128 MiB). A estimativa conta as
+/// primitivas guardadas ([`VistaDaPrancha::bytes_estimados`]) e fica abaixo do que o processo
+/// ocupa de fato: o alocador e o que as primitivas compartilham ficam de fora, e a geração
+/// deixa o heap fragmentado (o `Documento2D` gerado, que não é guardado, existe durante a geração).
+/// Medido com a planta da meta da etapa (500 paredes e 5 000 móveis, 1:200): 113 724 primitivas,
+/// estimadas em 23 MB, ocupam de 50 a 65 MB de memória residente a mais por vista guardada
+/// (antes de guardar só as primitivas eram cerca de 187 MB). Então 128 MiB estimados são, no
+/// pior caso, uns 300 a 350 MB residentes (cinco plantas dessas), contra 3 GB do teto antigo
+/// (16 vistas de 187 MB). Uma única vista maior que o teto fica guardada sozinha (a prancha
+/// precisa dela montada).
+pub const MAX_BYTES_DO_CACHE: usize = 128 * 1024 * 1024;
 
 static PROXIMA_IDENTIDADE: AtomicU64 = AtomicU64::new(1);
 

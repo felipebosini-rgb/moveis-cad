@@ -23,6 +23,7 @@ use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaO
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
 use crate::configuracao::Configuracao;
+use crate::edicao_movel::EdicaoDoMovel;
 use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
@@ -32,6 +33,7 @@ use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
     selecionar_por_caixa,
 };
+use cad2d::vistas::{FrontalDeEdicao, ParametrosVista};
 
 /// A ferramenta ativa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +319,8 @@ pub struct Sessao {
     padrao_da_empresa: PadraoConstrutivo,
     /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
     planta: crate::planta::Planta,
+    /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
+    edicao_movel: Option<EdicaoDoMovel>,
 }
 
 impl Sessao {
@@ -350,6 +354,7 @@ impl Sessao {
             retidos_no_arquivo: BTreeMap::new(),
             padrao_da_empresa: PadraoConstrutivo::default(),
             planta: crate::planta::Planta::nova(),
+            edicao_movel: None,
         };
         s.enquadrar_tudo();
         s
@@ -764,8 +769,127 @@ impl Sessao {
         } else if self.ferramenta.e_de_camera() {
             self.ferramenta = Ferramenta::Selecionar;
             self.mensagem.clear();
+        } else if self.edicao_movel.is_some() {
+            self.esc_na_edicao_do_movel();
         } else {
             self.selecao.esc();
+        }
+    }
+
+    // ------------------------------------------------- edição do móvel (elevação)
+
+    /// Abre a edição do móvel selecionado: o móvel que é o **único** item da seleção, ou o do
+    /// contexto (depois de um duplo clique numa chapa dele, por exemplo). Entra no contexto do
+    /// móvel (as chapas já selecionadas nele ficam). `false` se não há exatamente um móvel
+    /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
+    /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
+    pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
+        let movel = match self.selecao.contexto() {
+            Contexto::Movel(m) => Some(m),
+            Contexto::Raiz => {
+                let mut itens = self.selecao.itens();
+                match (itens.next(), itens.next()) {
+                    (Some(Item::Movel(m)), None) => Some(m),
+                    _ => None,
+                }
+            }
+        };
+        let Some(movel) = movel.filter(|m| self.projeto.moveis().contem(*m)) else {
+            return false;
+        };
+        self.selecao.entrar_no_movel(movel);
+        if self.edicao_movel.as_ref().map(EdicaoDoMovel::movel) != Some(movel) {
+            self.edicao_movel = Some(EdicaoDoMovel::nova(movel));
+        }
+        true
+    }
+
+    /// Fecha a edição do móvel e volta ao contexto raiz com o móvel selecionado (como o Esc
+    /// do 3D). Sem edição aberta não faz nada.
+    pub fn sair_da_edicao_do_movel(&mut self) {
+        let Some(edicao) = self.edicao_movel.take() else {
+            return;
+        };
+        if self.selecao.contexto() == Contexto::Movel(edicao.movel()) {
+            self.selecao.esc();
+        }
+    }
+
+    /// A edição do móvel aberta, se houver (e o móvel existir).
+    pub fn edicao_do_movel(&self) -> Option<&EdicaoDoMovel> {
+        self.edicao_movel
+            .as_ref()
+            .filter(|e| e.valida(&self.projeto))
+    }
+
+    /// Fecha a edição se o móvel sumiu do projeto (desfazer, refazer, edição de fora), sem
+    /// pânico. Já é chamada depois de desfazer, refazer e das mudanças da planta; a tela pode
+    /// chamar por quadro para o caso de uma mudança que a sessão não vê.
+    pub fn sincronizar_edicao_do_movel(&mut self) {
+        if self
+            .edicao_movel
+            .as_ref()
+            .is_some_and(|e| !e.valida(&self.projeto))
+        {
+            self.edicao_movel = None;
+        }
+    }
+
+    /// A frontal do móvel em edição (o desenho e a tabela de peças). `None` sem edição aberta.
+    /// Os parâmetros são os da elevação (sem cotas nem nome: a tabela não depende deles).
+    pub fn frontal_de_edicao(&self) -> Option<FrontalDeEdicao> {
+        let edicao = self.edicao_do_movel()?;
+        let parametros = ParametrosVista {
+            cotas: false,
+            nomes_dos_moveis: false,
+            ..ParametrosVista::default()
+        };
+        Some(edicao.frontal(&self.projeto, &parametros))
+    }
+
+    /// Clique na elevação em `ponto` `(h, v)` do desenho, com `tolerancia` em mm e os
+    /// modificadores do clique (Ctrl soma, Shift alterna, Ctrl+Shift tira; sem eles, escolhe a
+    /// chapa da frente e o clique repetido cicla). Só com a ferramenta de seleção, como o
+    /// clique no 3D. A seleção é a mesma do 3D.
+    pub fn clicar_na_elevacao(&mut self, ponto: (f64, f64), tolerancia: f64, mods: Modificadores) {
+        self.sincronizar_edicao_do_movel();
+        if self.ferramenta != Ferramenta::Selecionar {
+            return;
+        }
+        let Some(frontal) = self.frontal_de_edicao() else {
+            return;
+        };
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.clicar(
+                &frontal,
+                ponto,
+                tolerancia,
+                ModoSelecao::dos_modificadores(mods),
+                &mut self.selecao,
+            );
+        }
+    }
+
+    /// Mostra ou oculta as frentes na elevação (zera o ciclo do clique).
+    pub fn alternar_frentes_na_elevacao(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.alternar_frentes();
+        }
+    }
+
+    /// Esc com a edição aberta, em dois tempos: havendo chapas selecionadas no móvel, limpa a
+    /// seleção (e continua na edição); sem elas, sai da edição.
+    fn esc_na_edicao_do_movel(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        let Some(edicao) = self.edicao_movel.as_ref() else {
+            self.selecao.esc();
+            return;
+        };
+        if edicao.chapas_realcadas(&self.selecao).is_empty() {
+            self.sair_da_edicao_do_movel();
+        } else {
+            self.selecao.limpar();
         }
     }
 
@@ -1258,6 +1382,7 @@ impl Sessao {
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
             });
+            self.sincronizar_edicao_do_movel();
         }
         // O que a planta mesma mudou ela já viu (e já refez os caches); só a mudança de fora, que
         // veio antes ou no meio, fica pendente.
@@ -1315,6 +1440,7 @@ impl Sessao {
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
             });
+            self.sincronizar_edicao_do_movel();
         }
         nome
     }

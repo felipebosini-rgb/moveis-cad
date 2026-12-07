@@ -32,6 +32,7 @@ mod avaliador;
 mod construtor;
 mod cotagem;
 mod dxf;
+mod edicao;
 mod geo;
 mod ids;
 mod movel;
@@ -47,6 +48,7 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use dxf::para_dxf;
+pub use edicao::{FrontalDeEdicao, PecaNaFrontal, gerar_frontal_de_edicao};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::gerar_planta;
 pub use religar::religar_cotas;

@@ -1,0 +1,100 @@
+//! A frontal de edição do móvel: a tabela de peças que o clique usa.
+
+mod comum_vistas;
+
+use cad2d::vistas::{CodigoDeAviso, ParametrosVista, gerar_frontal_de_edicao};
+use comum_vistas::*;
+use modelo::{Papel, Projeto};
+
+fn projeto_com_movel() -> (Projeto, modelo::Id<modelo::Movel>) {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let m = movel_em(
+        &mut p,
+        amb,
+        "Armário",
+        5000.0,
+        700.0,
+        (1000.0, 500.0, 800.0),
+    );
+    (p, m)
+}
+
+#[test]
+fn a_frontal_de_edicao_e_deterministica() {
+    let (p, m) = projeto_com_movel();
+    let par = ParametrosVista::default();
+    let a = gerar_frontal_de_edicao(&p, m, &par, false);
+    let b = gerar_frontal_de_edicao(&p, m, &par, false);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_tabela_tem_uma_peca_por_chapa_com_a_da_frente_primeiro() {
+    let (p, m) = projeto_com_movel();
+    let f = gerar_frontal_de_edicao(&p, m, &ParametrosVista::default(), false);
+    assert!(f.vista.avisos.is_empty(), "{:?}", f.vista.avisos);
+    assert_eq!(f.pecas.len(), p.chapas_do_movel(m).count());
+    assert_eq!(f.pecas.len(), 5);
+    // A porta está em y de -18 a 0: a mais à frente.
+    let primeira = &f.pecas[0];
+    assert_eq!(p.obter(primeira.chapa).unwrap().papel, Papel::Porta);
+    assert!(primeira.frente);
+    assert_eq!(primeira.profundidade, -18.0);
+    assert_eq!(primeira.min, (0.0, 0.0));
+    assert_eq!(primeira.max, (1000.0, 800.0));
+    assert_eq!(f.pecas.iter().filter(|x| x.frente).count(), 1);
+    // As profundidades saem em ordem não decrescente.
+    assert!(
+        f.pecas
+            .windows(2)
+            .all(|w| w[0].profundidade <= w[1].profundidade)
+    );
+    // Cada peça aponta para um contorno que existe no documento.
+    for x in &f.pecas {
+        assert!(f.vista.documento.modelo.iter().any(|e| e.id == x.entidade));
+    }
+    // Ids únicos.
+    let mut ids: Vec<_> = f.pecas.iter().map(|x| x.entidade).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 5);
+}
+
+#[test]
+fn ocultar_frentes_tira_a_porta_do_desenho_e_da_tabela() {
+    let (p, m) = projeto_com_movel();
+    let par = ParametrosVista::default();
+    let com = gerar_frontal_de_edicao(&p, m, &par, false);
+    let sem = gerar_frontal_de_edicao(&p, m, &par, true);
+    assert_eq!(sem.pecas.len(), 4);
+    assert!(sem.pecas.iter().all(|x| !x.frente));
+    assert_eq!(
+        com.vista.documento.modelo.len() - sem.vista.documento.modelo.len(),
+        1
+    );
+    // A origem do desenho não pula: as peças que ficam têm o mesmo retângulo.
+    for x in &sem.pecas {
+        let igual = com.pecas.iter().find(|y| y.chapa == x.chapa).unwrap();
+        assert_eq!(x, igual);
+    }
+}
+
+#[test]
+fn movel_inexistente_ou_sem_chapas_da_vista_vazia_com_aviso() {
+    let (mut p, _) = projeto_com_movel();
+    let par = ParametrosVista::default();
+    let f = gerar_frontal_de_edicao(&p, modelo::Id::novo(), &par, false);
+    assert!(f.pecas.is_empty());
+    assert!(f.vista.documento.modelo.is_empty());
+    assert_eq!(f.vista.avisos[0].codigo, CodigoDeAviso::ObjetoInexistente);
+    let amb = ambiente(&mut p, "B", None);
+    let vazio = movel_em(&mut p, amb, "Vazio", 0.0, 0.0, (1.0, 1.0, 1.0));
+    for c in p.chapas_do_movel(vazio).map(|(i, _)| i).collect::<Vec<_>>() {
+        p.transacao("tirar", |tx| tx.remover(c).map(|_| ()))
+            .unwrap();
+    }
+    let f = gerar_frontal_de_edicao(&p, vazio, &par, false);
+    assert!(f.pecas.is_empty());
+    assert_eq!(f.vista.avisos[0].codigo, CodigoDeAviso::MovelSemChapas);
+}

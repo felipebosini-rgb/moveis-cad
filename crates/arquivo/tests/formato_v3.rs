@@ -81,19 +81,19 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v3_abre_como_v4_e_e_igual_ao_esperado() {
+fn exemplo_v3_abre_como_v5_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v3"));
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v3 abre");
     assert_eq!(lido, esperado());
-    // Aberto, é um arquivo da versão 4 (a conversão 3 → 4 do pacote).
-    assert_eq!(lido.manifesto.versao_formato, 4);
-    assert_eq!(lido.projeto.meta().versao_formato, 4);
+    // Aberto, é um arquivo da versão atual (as conversões 3 → 4 e 4 → 5 do pacote).
+    assert_eq!(lido.manifesto.versao_formato, 5);
+    assert_eq!(lido.projeto.meta().versao_formato, 5);
     assert!(lido.projeto.vistas().is_empty());
     assert!(lido.projeto.pranchas().is_empty());
 
-    // Gravar hoje dá o `projeto.json` do exemplo v3 mudado só no que a conversão muda: a versão
-    // do `meta` e as duas tabelas novas, vazias. Os desenhos e os recursos saem iguais, byte a
+    // Gravar hoje dá o `projeto.json` do exemplo v3 mudado só no que as conversões mudam: a
+    // versão do `meta`, as duas tabelas novas (vazias) e as receitas com `trechos`. Os desenhos e os recursos saem iguais, byte a
     // byte (no JSON, fora a troca de fim de linha que o git pode fazer ao baixar no Windows).
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
         v.into_iter()
@@ -114,7 +114,7 @@ fn exemplo_v3_abre_como_v4_e_e_igual_ao_esperado() {
         match novo.nome.as_str() {
             "manifesto.json" => {
                 let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
-                m["versao_formato"] = serde_json::json!(4);
+                m["versao_formato"] = serde_json::json!(5);
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
                     m
@@ -127,7 +127,7 @@ fn exemplo_v3_abre_como_v4_e_e_igual_ao_esperado() {
                 p["pranchas"] = serde_json::json!({});
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
-                    p
+                    json_v4_para_v5(p)
                 );
             }
             _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
@@ -185,7 +185,7 @@ fn exemplo_v3_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v3 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 4);
+    assert_eq!(lido.manifesto.versao_formato, 5);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 

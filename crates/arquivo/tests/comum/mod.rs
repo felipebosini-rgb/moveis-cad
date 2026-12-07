@@ -198,9 +198,37 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// O projeto de exemplo da versão 4 do formato: o [`projeto_completo`] mais vistas nomeadas,
-/// pranchas (com carimbo e janelas de vista, uma delas solta e travada) e o desenho livre de uma
-/// vista. Montado por transação, com identificadores fixos.
+/// O projeto de exemplo da versão 5 do formato: o [`projeto_completo_v4`] com um segundo trecho
+/// ("B", mais largo) no móvel que só tinha um, para o exemplo mostrar a lista de trechos.
+pub fn projeto_completo_v5() -> Projeto {
+    use modelo::{Conteudo, Id, Movel, Vao};
+    let mut p = projeto_completo_v4();
+    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    p.transacao("segundo trecho", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            let mut caixa = r.trechos[0].caixa.clone();
+            caixa.largura = modelo::Medida::de_decimos(9000);
+            let no = r.proximo_no;
+            r.proximo_no += 1;
+            r.trechos.push(modelo::Trecho {
+                caixa,
+                interior: Vao {
+                    no,
+                    conteudo: Conteudo::Livre(Vec::new()),
+                },
+                frentes: Vec::new(),
+            });
+        })
+    })
+    .expect("o exemplo v5 monta");
+    p
+}
+
+/// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
+/// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
+/// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
+/// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
 pub fn projeto_completo_v4() -> Projeto {
     use modelo::{
         DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,
@@ -336,24 +364,62 @@ pub fn projeto_completo_v3_json() -> serde_json::Value {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// A conversão 3 → 4 feita à mão sobre o JSON de um projeto (de propósito sem usar o código do
-/// pacote): a versão do `meta` sobe para 4 e as tabelas `vistas` e `pranchas` entram vazias.
-pub fn projeto_v3_json_para_v4(mut v: serde_json::Value) -> Projeto {
+/// O projeto de exemplo da versão 4 do formato (vistas e pranchas, receitas ainda sem `trechos`),
+/// como o JSON gravado na época (`projeto-completo-v4.json`, cópia do que era
+/// `projeto-completo.json` antes da versão 5): não abre direto no modelo.
+pub fn projeto_completo_v4_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v4.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// A conversão 4 → 5 feita à mão sobre o JSON de um projeto (de propósito sem usar o código do
+/// pacote): a versão do `meta` sobe para 5 e, em cada receita não nula, `caixa`, `interior` e
+/// `frentes` vão para `trechos: [{..}]`.
+pub fn json_v4_para_v5(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 4);
+    v["meta"]["versao_formato"] = serde_json::json!(5);
+    for (_, movel) in v["moveis"].as_object_mut().unwrap() {
+        if movel["receita"].is_null() {
+            continue;
+        }
+        let receita = movel["receita"].as_object_mut().unwrap();
+        let trecho = serde_json::json!({
+            "caixa": receita.remove("caixa").unwrap(),
+            "interior": receita.remove("interior").unwrap(),
+            "frentes": receita.remove("frentes").unwrap(),
+        });
+        receita.insert("trechos".into(), serde_json::json!([trecho]));
+    }
+    v
+}
+
+/// [`json_v4_para_v5`] e a leitura pelo modelo.
+pub fn projeto_v4_json_para_v5(v: serde_json::Value) -> Projeto {
+    serde_json::from_value(json_v4_para_v5(v)).expect("o projeto convertido à mão abre")
+}
+
+/// A conversão 3 → 4 feita à mão sobre o JSON de um projeto: a versão do `meta` sobe para 4 e
+/// as tabelas `vistas` e `pranchas` entram vazias.
+fn json_v3_para_v4(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 3);
     v["meta"]["versao_formato"] = serde_json::json!(4);
     v["vistas"] = serde_json::json!({});
     v["pranchas"] = serde_json::json!({});
-    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+    v
 }
 
-/// As conversões 2 → 3 e 3 → 4 feitas à mão sobre o JSON de um projeto (de propósito sem usar o
-/// código do pacote, para os testes de conversão não conferirem o código com ele mesmo): em cada
-/// desenho, `conteudo` vira `documento` (`{}` se vazio; senão `{"legado_texto": <o texto>}`), a
-/// versão do `meta` sobe para 4 e as tabelas `vistas` e `pranchas` entram vazias.
-pub fn projeto_v2_json_para_v4(mut v: serde_json::Value) -> Projeto {
-    v["meta"]["versao_formato"] = serde_json::json!(4);
-    v["vistas"] = serde_json::json!({});
-    v["pranchas"] = serde_json::json!({});
+/// As conversões 3 → 4 e 4 → 5 feitas à mão sobre o JSON de um projeto.
+pub fn projeto_v3_json_para_v5(v: serde_json::Value) -> Projeto {
+    projeto_v4_json_para_v5(json_v3_para_v4(v))
+}
+
+/// As conversões 2 → 3, 3 → 4 e 4 → 5 feitas à mão sobre o JSON de um projeto (de propósito sem
+/// usar o código do pacote, para os testes de conversão não conferirem o código com ele mesmo):
+/// em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
+/// `{"legado_texto": <o texto>}`), as tabelas `vistas` e `pranchas` entram vazias e as receitas
+/// ganham `trechos`.
+pub fn projeto_v2_json_para_v5(mut v: serde_json::Value) -> Projeto {
+    v["meta"]["versao_formato"] = serde_json::json!(3);
     for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
         let objeto = desenho.as_object_mut().unwrap();
         let conteudo = objeto.remove("conteudo").unwrap();
@@ -366,7 +432,7 @@ pub fn projeto_v2_json_para_v4(mut v: serde_json::Value) -> Projeto {
             },
         );
     }
-    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+    projeto_v3_json_para_v5(v)
 }
 
 /// O registro de exemplo do `modelo`, que se aplica ao projeto completo.

@@ -100,12 +100,13 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_1_para_2_2_para_3_e_3_para_4() {
-    assert_eq!(VERSAO_FORMATO, 4);
-    assert_eq!(CONVERSOES.len(), 3);
+fn lista_real_tem_as_conversoes_1_para_2_2_para_3_3_para_4_e_4_para_5() {
+    assert_eq!(VERSAO_FORMATO, 5);
+    assert_eq!(CONVERSOES.len(), 4);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
+    assert_eq!(CONVERSOES[3].de, 4);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -645,4 +646,163 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
         Err(ErroPacote::ConversaoFalhou { de: 3, motivo }) => assert!(motivo.contains("discordam")),
         outro => panic!("{outro:?}"),
     }
+}
+
+// ---- A conversão real 4 → 5 ---------------------------------------------------------------
+
+use arquivo::conversao::de_4_para_5 as real_4_para_5;
+
+fn receita_v4() -> Value {
+    json!({
+        "motor": 1,
+        "caixa": {"largura": 6000},
+        "interior": {"no": 1, "conteudo": {"Livre": []}},
+        "frentes": [{"no": 2}],
+        "padrao": {},
+        "proximo_no": 3
+    })
+}
+
+fn dados_v4() -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 4}),
+        projeto: json!({
+            "meta": {"nome": "x", "versao_formato": 4},
+            "moveis": {
+                "m1": {"nome": "com receita", "receita": receita_v4()},
+                "m2": {"nome": "sem receita", "receita": null}
+            },
+            "paredes": {}
+        }),
+        desenhos: json!({"a": {"dono": {"tipo": "projeto"}, "nome": "d", "documento": {}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    }
+}
+
+#[test]
+fn conversao_real_4_para_5_poe_caixa_interior_e_frentes_em_um_trecho() {
+    let original = dados_v4();
+    let mut d = original.clone();
+    converter_em_cadeia(&mut d, 4, 5, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(5));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(5));
+    let receita = &d.projeto["moveis"]["m1"]["receita"];
+    assert_eq!(
+        receita["trechos"],
+        json!([{
+            "caixa": {"largura": 6000},
+            "interior": {"no": 1, "conteudo": {"Livre": []}},
+            "frentes": [{"no": 2}]
+        }])
+    );
+    for solto in ["caixa", "interior", "frentes"] {
+        assert!(receita.get(solto).is_none(), "{solto} ficou solto");
+    }
+    // O resto da receita, o móvel sem receita, os desenhos e as outras tabelas ficam como estavam.
+    assert_eq!(receita["motor"], json!(1));
+    assert_eq!(receita["proximo_no"], json!(3));
+    assert_eq!(d.projeto["moveis"]["m2"], original.projeto["moveis"]["m2"]);
+    assert_eq!(d.projeto["moveis"]["m1"]["nome"], json!("com receita"));
+    assert_eq!(d.desenhos, original.desenhos);
+    assert_eq!(d.projeto["paredes"], original.projeto["paredes"]);
+    // Depois da conversão, não há mais o que converter.
+    let antes = d.clone();
+    converter_em_cadeia(&mut d, 5, 5, CONVERSOES).unwrap();
+    assert_eq!(d, antes);
+}
+
+#[test]
+fn conversao_real_4_para_5_falha_sem_mexer_em_nada() {
+    type Estraga = Box<dyn Fn(&mut DadosJson)>;
+    let casos: Vec<(&str, Estraga, &str)> = vec![
+        (
+            "sem meta",
+            Box::new(|d| {
+                d.projeto.as_object_mut().unwrap().remove("meta");
+            }),
+            "meta",
+        ),
+        (
+            "projeto que não é objeto",
+            Box::new(|d| d.projeto = json!([1, 2])),
+            "não é um objeto",
+        ),
+        (
+            "versão do projeto diferente",
+            Box::new(|d| d.projeto["meta"]["versao_formato"] = json!(3)),
+            "discordam",
+        ),
+        (
+            "sem a tabela de móveis",
+            Box::new(|d| {
+                d.projeto.as_object_mut().unwrap().remove("moveis");
+            }),
+            "moveis",
+        ),
+        (
+            "móvel que não é objeto",
+            Box::new(|d| d.projeto["moveis"]["m2"] = json!(7)),
+            "m2",
+        ),
+        (
+            "receita que não é objeto (e um móvel bom antes dela)",
+            Box::new(|d| d.projeto["moveis"]["m2"]["receita"] = json!([1])),
+            "receita não é um objeto",
+        ),
+        (
+            "receita sem caixa",
+            Box::new(|d| {
+                d.projeto["moveis"]["m1"]["receita"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("caixa");
+            }),
+            "caixa",
+        ),
+        (
+            "receita com interior que não é objeto",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["interior"] = json!("x")),
+            "interior",
+        ),
+        (
+            "receita com frentes que não é lista",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["frentes"] = json!({})),
+            "frentes",
+        ),
+        (
+            "receita que já tem trechos",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["trechos"] = json!([])),
+            "trechos",
+        ),
+    ];
+    for (nome, estraga, trecho) in casos {
+        let mut d = dados_v4();
+        estraga(&mut d);
+        let antes = d.clone();
+        let erro = real_4_para_5(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "{nome}: {erro}");
+        assert_eq!(d, antes, "{nome}: não pode deixar o JSON pela metade");
+    }
+}
+
+#[test]
+fn conversao_real_4_para_5_que_falha_vira_erro_do_pacote() {
+    let mut d = dados_v4();
+    d.projeto["moveis"]["m1"]["receita"]
+        .as_object_mut()
+        .unwrap()
+        .remove("interior");
+    let antes = d.clone();
+    match converter_em_cadeia(&mut d, 4, 5, CONVERSOES) {
+        Err(ErroPacote::ConversaoFalhou { de: 4, motivo }) => {
+            assert!(
+                motivo.contains("m1") && motivo.contains("interior"),
+                "{motivo}"
+            );
+        }
+        outro => panic!("{outro:?}"),
+    }
+    assert_eq!(d.projeto, antes.projeto);
 }

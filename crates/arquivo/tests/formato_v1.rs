@@ -40,7 +40,7 @@ const MINIATURA: &[u8] = &[
 ///
 /// - 1 → 2: sem nenhum objeto de construção (tabelas vazias), com as paredes e aberturas na
 ///   fase existente e os ambientes sem nível;
-/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v4`).
+/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v5`).
 fn projeto_convertido() -> Projeto {
     let mut v = projeto_completo_v1_json();
     for tabela in ["niveis", "comodos", "pisos", "forros"] {
@@ -54,7 +54,7 @@ fn projeto_convertido() -> Projeto {
     for o in v["ambientes"].as_object_mut().unwrap().values_mut() {
         o["nivel"] = Value::Null;
     }
-    projeto_v2_json_para_v4(v)
+    projeto_v2_json_para_v5(v)
 }
 
 /// O pacote que o exemplo da versão 1 vira ao abrir (já na versão atual).
@@ -324,9 +324,9 @@ fn dados_do_exemplo_v1() -> DadosJson {
 
 /// A cadeia passo a passo sobre o JSON do exemplo: depois da 1 → 2 o desenho ainda tem
 /// `conteudo` (e já há objetos de construção); depois da 2 → 3 ele tem `documento`; depois da
-/// 3 → 4 há as tabelas de vistas e de pranchas.
+/// 3 → 4 há as tabelas de vistas e de pranchas; depois da 4 → 5 as receitas têm `trechos`.
 #[test]
-fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_e_3_e_chega_na_4() {
+fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_5() {
     let mut dados = dados_do_exemplo_v1();
     assert_eq!(dados.manifesto["versao_formato"], 1);
 
@@ -361,9 +361,27 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_e_3_e_chega_na_4() {
     assert_eq!(dados.projeto["vistas"], json!({}));
     assert_eq!(dados.projeto["pranchas"], json!({}));
 
+    assert!(
+        dados.projeto["moveis"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|m| m["receita"].is_null() || m["receita"].get("caixa").is_some())
+    );
+    converter_em_cadeia(&mut dados, 4, 5, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 5);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 5);
+    assert!(
+        dados.projeto["moveis"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|m| m["receita"].is_null() || m["receita"].get("trechos").is_some())
+    );
+
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 4, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 5, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

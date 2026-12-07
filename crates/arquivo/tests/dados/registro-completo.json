@@ -10,7 +10,7 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 4,
+        "versao_formato": 5,
         "proximo_numero_movel": 4
       },
       "depois": {
@@ -20,7 +20,7 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 4,
+        "versao_formato": 5,
         "proximo_numero_movel": 4
       }
     },
@@ -280,43 +280,47 @@
         },
         "receita": {
           "motor": 1,
-          "caixa": {
-            "largura": 600.0,
-            "altura": 2100.0,
-            "profundidade": 580.0,
-            "material_caixa": "00000000-0000-0000-0000-00000000000a",
-            "material_fundo": "00000000-0000-0000-0000-00000000000b",
-            "material_frente": "00000000-0000-0000-0000-00000000000e",
-            "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-            "material_fita_frente": null,
-            "tampo": {
-              "tipo": "nenhum"
-            },
-            "base": {
-              "tipo": "chao"
-            },
-            "lateral_a_vista": [
-              false,
-              false
-            ]
-          },
-          "interior": {
-            "no": 0,
-            "conteudo": {
-              "tipo": "livre",
-              "valor": [
-                {
-                  "tipo": "prateleira_fixa",
-                  "no": 1,
-                  "altura": {
-                    "tipo": "proporcao",
-                    "valor": 2
-                  }
+          "trechos": [
+            {
+              "caixa": {
+                "largura": 600.0,
+                "altura": 2100.0,
+                "profundidade": 580.0,
+                "material_caixa": "00000000-0000-0000-0000-00000000000a",
+                "material_fundo": "00000000-0000-0000-0000-00000000000b",
+                "material_frente": "00000000-0000-0000-0000-00000000000e",
+                "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+                "material_fita_frente": null,
+                "tampo": {
+                  "tipo": "nenhum"
+                },
+                "base": {
+                  "tipo": "chao"
+                },
+                "lateral_a_vista": [
+                  false,
+                  false
+                ]
+              },
+              "interior": {
+                "no": 0,
+                "conteudo": {
+                  "tipo": "livre",
+                  "valor": [
+                    {
+                      "tipo": "prateleira_fixa",
+                      "no": 1,
+                      "altura": {
+                        "tipo": "proporcao",
+                        "valor": 2
+                      }
+                    }
+                  ]
                 }
-              ]
+              },
+              "frentes": []
             }
-          },
-          "frentes": [],
+          ],
           "padrao": {
             "juncao": "parafuso",
             "itens": {
@@ -427,43 +431,47 @@
         },
         "receita": {
           "motor": 1,
-          "caixa": {
-            "largura": 600.0,
-            "altura": 2100.0,
-            "profundidade": 580.0,
-            "material_caixa": "00000000-0000-0000-0000-00000000000a",
-            "material_fundo": "00000000-0000-0000-0000-00000000000b",
-            "material_frente": "00000000-0000-0000-0000-00000000000e",
-            "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-            "material_fita_frente": null,
-            "tampo": {
-              "tipo": "nenhum"
-            },
-            "base": {
-              "tipo": "chao"
-            },
-            "lateral_a_vista": [
-              false,
-              false
-            ]
-          },
-          "interior": {
-            "no": 0,
-            "conteudo": {
-              "tipo": "livre",
-              "valor": [
-                {
-                  "tipo": "prateleira_fixa",
-                  "no": 1,
-                  "altura": {
-                    "tipo": "proporcao",
-                    "valor": 2
-                  }
+          "trechos": [
+            {
+              "caixa": {
+                "largura": 600.0,
+                "altura": 2100.0,
+                "profundidade": 580.0,
+                "material_caixa": "00000000-0000-0000-0000-00000000000a",
+                "material_fundo": "00000000-0000-0000-0000-00000000000b",
+                "material_frente": "00000000-0000-0000-0000-00000000000e",
+                "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+                "material_fita_frente": null,
+                "tampo": {
+                  "tipo": "nenhum"
+                },
+                "base": {
+                  "tipo": "chao"
+                },
+                "lateral_a_vista": [
+                  false,
+                  false
+                ]
+              },
+              "interior": {
+                "no": 0,
+                "conteudo": {
+                  "tipo": "livre",
+                  "valor": [
+                    {
+                      "tipo": "prateleira_fixa",
+                      "no": 1,
+                      "altura": {
+                        "tipo": "proporcao",
+                        "valor": 2
+                      }
+                    }
+                  ]
                 }
-              ]
+              },
+              "frentes": []
             }
-          },
-          "frentes": [],
+          ],
           "padrao": {
             "juncao": "parafuso",
             "itens": {

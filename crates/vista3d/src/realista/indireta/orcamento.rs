@@ -33,9 +33,10 @@ pub const ORCAMENTO_DA_PAREDE_MS: f64 = 1000.0 / 30.0;
 /// Abaixo desta parede (ms) o quadro está na cadência da tela e a medida não informa o custo: o lote
 /// cresce de um em um se a regra proporcional não o fizer crescer.
 pub const PAREDE_SEM_INFORMACAO_MS: f64 = 18.0;
-/// Intervalos mais longos que isto (ms) não são "o quadro seguinte": a vista ficou parada sem
-/// pedir quadros (ou a janela foi arrastada) e o tempo não diz nada do custo.
-pub const PAREDE_VELHA_MS: f64 = 500.0;
+/// Intervalos mais longos que isto (ms) não são "o quadro seguinte": a janela foi minimizada ou a
+/// vista ficou parada sem pedir quadros, e o tempo não diz nada do custo. Um quadro lento de
+/// verdade (placa fraca a 1080p chega a mais de 500 ms) ainda vale: é ele que corta o lote.
+pub const PAREDE_VELHA_MS: f64 = 2000.0;
 /// Máximo de amostras somadas num quadro.
 pub const PASSADAS_MAXIMAS_POR_QUADRO: u32 = 64;
 /// Amostras para a luz indireta tomar o lugar da fase A por inteiro (mistura no tempo).
@@ -203,6 +204,23 @@ pub fn peso_da_mistura(amostras: u32, ms_desde_o_reinicio: f64) -> f32 {
 pub fn mistura_terminou(amostras: u32, maximo: u32, ms_desde_o_reinicio: f64) -> bool {
     let tempo = ms_desde_o_reinicio.is_nan() || ms_desde_o_reinicio >= TEMPO_DA_MISTURA_MS;
     tempo && (amostras >= AMOSTRAS_DA_MISTURA || (amostras >= maximo && maximo > 0))
+}
+
+/// A mediana (o elemento do meio da lista ordenada; nos tamanhos pares, o de cima), ou `None` se a
+/// lista é vazia. Valores `NaN` não entram. Para a bancada da placa real.
+pub fn mediana(xs: &[f64]) -> Option<f64> {
+    percentil(xs, 0.5)
+}
+
+/// O percentil `p` (0 a 1) pelo posto mais próximo, ou `None` sem valores. `NaN` não entra.
+pub fn percentil(xs: &[f64], p: f64) -> Option<f64> {
+    let mut o: Vec<f64> = xs.iter().copied().filter(|x| !x.is_nan()).collect();
+    if o.is_empty() {
+        return None;
+    }
+    o.sort_by(f64::total_cmp);
+    let i = ((o.len() - 1) as f64 * p.clamp(0.0, 1.0)).round() as usize;
+    Some(o[i.min(o.len() - 1)])
 }
 
 /// O que o app e a bancada mostram da acumulação.
@@ -607,6 +625,26 @@ mod testes {
         assert!(!mistura_terminou(3, 4, 300.0));
         assert!(!mistura_terminou(0, 0, 1e6), "sem amostras nunca");
         assert!(mistura_terminou(8, 8, f64::NAN));
+    }
+
+    #[test]
+    fn mediana_e_percentil_da_bancada() {
+        assert_eq!(mediana(&[]), None);
+        assert_eq!(mediana(&[3.0]), Some(3.0));
+        assert_eq!(mediana(&[9.0, 1.0, 5.0]), Some(5.0));
+        // Tamanho par: o de cima.
+        assert_eq!(mediana(&[4.0, 1.0, 3.0, 2.0]), Some(3.0));
+        assert_eq!(mediana(&[f64::NAN, 2.0, 8.0, f64::NAN, 4.0]), Some(4.0));
+        let xs: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(percentil(&xs, 0.0), Some(1.0));
+        assert_eq!(percentil(&xs, 1.0), Some(100.0));
+        assert_eq!(percentil(&xs, 0.95), Some(95.0));
+        assert_eq!(
+            percentil(&xs, 7.0),
+            Some(100.0),
+            "p fora de [0, 1] é limitado"
+        );
+        assert_eq!(percentil(&[f64::NAN], 0.5), None);
     }
 
     #[test]

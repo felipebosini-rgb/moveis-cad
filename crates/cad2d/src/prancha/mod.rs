@@ -64,8 +64,10 @@
 //! grava a religação num passo de desfazer).
 
 mod cache;
-mod carimbo;
-mod titulos;
+pub(crate) mod carimbo;
+mod importar;
+mod incorporar;
+pub(crate) mod titulos;
 mod vista;
 
 use std::collections::HashMap;
@@ -78,10 +80,21 @@ use modelo::{
 pub use cache::{
     CacheDeVistas, IdentidadeDoProjeto, MAX_BYTES_DO_CACHE, MAX_VISTAS_NO_CACHE, VersaoDoModelo,
 };
-pub use carimbo::{AREA_MINIMA_DO_CARIMBO, LARGURA_DO_CARIMBO, altura_do_carimbo};
+pub use carimbo::{
+    AREA_MINIMA_DO_CARIMBO, LARGURA_DO_CARIMBO, NOME_DO_BLOCO_PADRAO, altura_do_carimbo,
+    bloco_do_carimbo_padrao,
+};
+pub use importar::{
+    APELIDOS_DAS_ETIQUETAS, CampoImportado, CandidatoDeCarimbo, CarimboImportado, DestinoDoCampo,
+    ErroDoCarimbo, MAX_ATRIBUTOS_DO_CARIMBO, MAX_BYTES_DO_DXF_DO_CARIMBO, MAX_CANDIDATOS,
+    MAX_ENTIDADES_DO_CARIMBO, MAX_ENTIDADES_DO_DXF_DO_CARIMBO, MAX_ENTIDADES_EXPANDIDAS,
+    MAX_MEDIDA_DO_CARIMBO_MM, MAX_PROFUNDIDADE_DE_BLOCOS, OpcoesDaImportacao, OrigemDoCandidato,
+    PacoteDoCarimbo, casar_etiqueta, chave_da_etiqueta, importar_carimbo_dxf, limpar_nome_de_bloco,
+};
+pub use incorporar::{Incorporacao, incorporar_carimbo};
 pub use vista::{
     DocumentosDaVista, EstadoDaVista, VistaDaPrancha, estado_e_documentos_da_vista,
-    gerar_documentos_da_vista, gerar_vista, olhar_da_elevacao,
+    gerar_documentos_da_vista, gerar_vista, gerar_vista_para_saida, olhar_da_elevacao,
 };
 
 use crate::exibicao::{ConteudoDaVista, Exibicao, OpcoesExibicao, VistasDasJanelas};

@@ -35,6 +35,14 @@ struct Conferencia<'a> {
     ganchos: &'a dyn Ganchos,
     avisos: &'a mut Avisos,
     avisou_rgb: bool,
+    /// Os nomes (em minúsculas) dos blocos do documento, para `conferir_lista` não varrer
+    /// `d.blocos` a cada cota e a cada inserção. Montado em `conferir`, depois das etapas que
+    /// renomeiam blocos; a geração do bloco de uma cota (que acrescenta blocos) o atualiza.
+    nomes_de_blocos: HashSet<String>,
+}
+
+fn nomes_dos_blocos(d: &Documento2D) -> HashSet<String> {
+    d.blocos.iter().map(|b| b.nome.to_lowercase()).collect()
 }
 
 /// Confere e ajusta o documento (uma cópia). Devolve o índice da folha ativa: se não há folha,
@@ -44,6 +52,7 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
         ganchos,
         avisos,
         avisou_rgb: false,
+        nomes_de_blocos: HashSet::new(),
     };
     c.conferir_nomes(d);
     c.tirar_insercoes_circulares(d);
@@ -51,6 +60,7 @@ pub(super) fn conferir(d: &mut Documento2D, ganchos: &dyn Ganchos, avisos: &mut 
     c.atualizar_cotas(d);
     c.conferir_setas(d);
     c.conferir_estilos_de_texto_das_cotas(d);
+    c.nomes_de_blocos = nomes_dos_blocos(d);
     c.conferir_lista(d, Lista::Modelo, "no modelo");
     c.conferir_folhas(d);
     // Por índice: a cota sem bloco pode ganhar um bloco novo no fim da lista.
@@ -505,10 +515,18 @@ impl Conferencia<'_> {
                         d.estilos_cota.insert(0, EstiloCota::novo("Standard"));
                     }
                 }
-                let gerado = if d.bloco(&bloco).is_none() {
-                    Some(self.ganchos.gerar_bloco_cota_avisando(d, id))
-                } else {
+                let gerado = if self.nomes_de_blocos.contains(&bloco.to_lowercase()) {
                     None
+                } else {
+                    let antes = d.blocos.len();
+                    let g = self.ganchos.gerar_bloco_cota_avisando(d, id);
+                    // O gancho acrescenta blocos no fim da lista.
+                    self.nomes_de_blocos.extend(
+                        d.blocos[antes.min(d.blocos.len())..]
+                            .iter()
+                            .map(|b| b.nome.to_lowercase()),
+                    );
+                    Some(g)
                 };
                 if let Some(g) = &gerado {
                     for a in &g.avisos {
@@ -576,7 +594,7 @@ impl Conferencia<'_> {
                 _ => None,
             };
             if let Some(nome) = bloco_da_insercao
-                && d.bloco(&nome).is_none()
+                && !self.nomes_de_blocos.contains(&nome.to_lowercase())
             {
                 self.avisos.avisar(format!(
                     "Inserção do bloco {nome} {onde} não gravada: o bloco não existe."

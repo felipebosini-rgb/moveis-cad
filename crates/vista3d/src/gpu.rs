@@ -245,6 +245,12 @@ pub struct Renderizador {
     /// Só os testes: faixas por passada forçadas na luz indireta.
     #[cfg(feature = "exemplos")]
     faixas_forcadas_da_indireta: Option<u32>,
+    /// Só os testes: tempo de parede e callback fixos (ms) na política do lote da luz indireta.
+    #[cfg(feature = "exemplos")]
+    medidas_fixas_da_indireta_ms: Option<(f64, f64)>,
+    /// Só os testes: a thread do envio da BVH dá pânico.
+    #[cfg(feature = "exemplos")]
+    panico_no_envio_da_bvh: bool,
     /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
     ultima_janela: Option<JanelaImagem>,
 }
@@ -556,6 +562,10 @@ impl Renderizador {
             atraso_do_envio_da_bvh_ms: 0,
             #[cfg(feature = "exemplos")]
             faixas_forcadas_da_indireta: None,
+            #[cfg(feature = "exemplos")]
+            medidas_fixas_da_indireta_ms: None,
+            #[cfg(feature = "exemplos")]
+            panico_no_envio_da_bvh: false,
             ultima_janela: None,
         }
     }
@@ -1121,6 +1131,8 @@ impl Renderizador {
                     );
                     r.definir_atraso_do_envio_da_bvh_da_indireta(self.atraso_do_envio_da_bvh_ms);
                     r.forcar_as_faixas_da_indireta(self.faixas_forcadas_da_indireta);
+                    r.fixar_as_medidas_de_parede_da_indireta(self.medidas_fixas_da_indireta_ms);
+                    r.provocar_panico_no_envio_da_bvh_da_indireta(self.panico_no_envio_da_bvh);
                 }
                 if let Some(n) = &self.niveis {
                     r.definir_niveis_da_bvh(Arc::clone(n));
@@ -1511,6 +1523,26 @@ impl Renderizador {
         self.faixas_forcadas_da_indireta = faixas;
         if let Some(r) = self.realista.as_mut() {
             r.forcar_as_faixas_da_indireta(faixas);
+        }
+    }
+
+    /// Só para os testes: a thread que envia a BVH à placa dá pânico (o quadro não pode ficar em
+    /// "montando" para sempre). Vale para o envio que ainda não começou.
+    #[cfg(feature = "exemplos")]
+    pub fn provocar_panico_no_envio_da_bvh_da_indireta(&mut self, provocar: bool) {
+        self.panico_no_envio_da_bvh = provocar;
+        if let Some(r) = self.realista.as_mut() {
+            r.provocar_panico_no_envio_da_bvh_da_indireta(provocar);
+        }
+    }
+
+    /// Só para os testes: fixa o tempo de parede entre quadros e a duração do callback (ms) que a
+    /// política do lote e das faixas da luz indireta lê (`None` volta ao relógio).
+    #[cfg(feature = "exemplos")]
+    pub fn fixar_as_medidas_de_parede_da_indireta(&mut self, medidas_ms: Option<(f64, f64)>) {
+        self.medidas_fixas_da_indireta_ms = medidas_ms;
+        if let Some(r) = self.realista.as_mut() {
+            r.fixar_as_medidas_de_parede_da_indireta(medidas_ms);
         }
     }
 

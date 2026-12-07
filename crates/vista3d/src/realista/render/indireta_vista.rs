@@ -452,6 +452,16 @@ pub(in crate::realista) struct RecursosIndireta {
     /// somam com o que as passadas inteiras somam.
     #[cfg(feature = "exemplos")]
     faixas_forcadas: Option<u32>,
+    /// Fixa o tempo de parede entre quadros e a duração do callback (ms), só nos testes: sem a
+    /// consulta de tempo a política mede o custo pela parede, e a parede do lavapipe depende da
+    /// velocidade e da carga da máquina (I3 da revisão do PR 55). Os quadros que não valem como
+    /// medida (o primeiro, o que reiniciou) continuam sem parede.
+    #[cfg(feature = "exemplos")]
+    medidas_fixas_ms: Option<(f64, f64)>,
+    /// A thread do envio da BVH dá pânico, só nos testes: a vista não pode ficar em "montando" para
+    /// sempre (R10 da revisão do PR 55).
+    #[cfg(feature = "exemplos")]
+    panico_no_envio_da_bvh: bool,
 }
 
 /// O resultado da thread de compilação dos pipelines.
@@ -521,6 +531,10 @@ impl Default for RecursosIndireta {
             atraso_do_envio_da_bvh_ms: 0,
             #[cfg(feature = "exemplos")]
             faixas_forcadas: None,
+            #[cfg(feature = "exemplos")]
+            medidas_fixas_ms: None,
+            #[cfg(feature = "exemplos")]
+            panico_no_envio_da_bvh: false,
         }
     }
 }
@@ -801,6 +815,20 @@ impl RenderRealista {
         self.indireta.faixas_forcadas = faixas;
     }
 
+    /// Só os testes: a thread do envio da BVH à placa dá pânico (vale para o envio que ainda não
+    /// começou).
+    #[cfg(feature = "exemplos")]
+    pub fn provocar_panico_no_envio_da_bvh_da_indireta(&mut self, provocar: bool) {
+        self.indireta.panico_no_envio_da_bvh = provocar;
+    }
+
+    /// Só os testes: fixa o tempo de parede entre quadros e a duração do callback (ms) que a política
+    /// do lote e das faixas lê (`None` volta ao relógio).
+    #[cfg(feature = "exemplos")]
+    pub fn fixar_as_medidas_de_parede_da_indireta(&mut self, medidas_ms: Option<(f64, f64)>) {
+        self.indireta.medidas_fixas_ms = medidas_ms;
+    }
+
     /// Quanto a thread dos pipelines levou (ms), quando já terminou.
     pub fn tempo_da_compilacao_da_indireta_ms(&self) -> Option<f64> {
         self.indireta.tempo_da_compilacao_ms
@@ -989,10 +1017,16 @@ impl RenderRealista {
             let limites = LimitesDeEnvio::do_dispositivo(&device);
             #[cfg(feature = "exemplos")]
             let atraso = r.atraso_do_envio_da_bvh_ms;
+            #[cfg(feature = "exemplos")]
+            let panico = r.panico_no_envio_da_bvh;
             let tarefa = move || {
                 #[cfg(feature = "exemplos")]
                 if atraso > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(atraso));
+                }
+                #[cfg(feature = "exemplos")]
+                if panico {
+                    panic!("pânico provocado no envio da BVH (só nos testes)");
                 }
                 // Os escopos de erro do wgpu são por thread: `enviar` abre os seus aqui dentro.
                 let _ = envio.send(BvhNaGpu::enviar(&device, &bvh, limites));
@@ -1278,6 +1312,11 @@ impl RenderRealista {
             .inicio_do_quadro_anterior
             .map(|i| agora.saturating_duration_since(i).as_secs_f64() * 1000.0);
         r.inicio_do_quadro_anterior = (!em_reinicio).then_some(agora);
+        #[cfg(feature = "exemplos")]
+        let ms_desde_o_anterior = match (r.medidas_fixas_ms, ms_desde_o_anterior) {
+            (Some((parede, _)), Some(_)) => Some(parede),
+            _ => ms_desde_o_anterior,
+        };
         // Só agora o acumulador tem as amostras que valem para este quadro.
         entrada.amostras = r.amostras();
         entrada.mistura_completa = r.mistura_completa();
@@ -1293,13 +1332,11 @@ impl RenderRealista {
             Some(Ok(cam)) => {
                 cam.definir_uso_do_timestamp(usar_timestamp);
                 let gpu = cam.ms_por_passada_da_gpu();
+                let callback = cam.ultima_duracao_ms();
+                #[cfg(feature = "exemplos")]
+                let callback = r.medidas_fixas_ms.map_or(callback, |m| m.1);
                 (
-                    montar_medidas(
-                        em_reinicio,
-                        gpu,
-                        cam.ultima_duracao_ms(),
-                        ms_desde_o_anterior,
-                    ),
+                    montar_medidas(em_reinicio, gpu, callback, ms_desde_o_anterior),
                     gpu,
                 )
             }

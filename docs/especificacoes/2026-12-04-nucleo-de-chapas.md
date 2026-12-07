@@ -19,6 +19,7 @@ Decisões técnicas da direção do projeto (o Felipe pode reverter):
 
 - **Regra de furação é dado, não código.** Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas dela. Trocar de marca é trocar números na planilha.
 - **Padrão construtivo da empresa.** Folgas, recuos, junção e tipo de fundo ficam num cadastro único. O projeto guarda uma cópia, como já faz com materiais.
+- **Opção "Sem fundo" (decisão F4, do dono do produto).** O tipo de fundo ganha a variante `SemFundo` (`Fundo::SemFundo`; no arquivo, `{"tipo": "sem_fundo"}`), ao lado de "Encaixado em rasgo" e "Sobreposto". O motor não gera a chapa de fundo nem os rasgos de fundo nas outras peças, e o vão interno vai até a traseira da caixa. O balcão de pia nasce sem fundo (fica aberto atrás para a tubulação); os outros pontos de partida seguem com o fundo em rasgo, e o botão "Sem fundo" da seção FUNDO do painel do móvel vale para qualquer móvel. Como muda o que o arquivo pode conter, a **versão do formato `.axarq` sobe de 3 para 4**: a conversão 3 → 4 do pacote `arquivo` ("conversão do sem fundo", `de_3_para_4`) só sobe o número (a variante nova só acrescenta), para que um programa antigo recuse o arquivo novo com o aviso de versão mais nova. A `VERSAO_MOTOR` não sobe: o motor trata as receitas já gravadas (rasgo e sobreposto) como antes.
 - **Medida de chapa em número inteiro.** As medidas de chapa e de usinagem são inteiros em micrômetros. Posição e rotação no espaço continuam decimais.
 - **Arredondamento na geração.** A receita já gera cada medida em múltiplo de 0,1 mm e joga a sobra da divisão num vão definido. Isto muda um ponto da especificação aprovada, que arredondava só na saída. O motivo está na seção Medidas.
 - **Verificação em três níveis.** Erro impede a exportação para o corte, aviso pede confirmação, informação só aparece na lista.
@@ -56,7 +57,7 @@ Os pontos de partida são receitas prontas, quase todas a mesma receita-base com
 | Balcão misto | Travessas | Pés com rodapé de encaixe | 1000 × 720 × 560 |
 | Aéreo basculante | Inteiro | Sem base, preso na parede | 800 × 350 × 350 |
 | Nicho aberto | Inteiro | Direto no chão | 600 × 350 × 350 |
-| Balcão de pia | Travessas | Pés com rodapé de encaixe | 800 × 720 × 560 |
+| Balcão de pia | Travessas | Pés com rodapé de encaixe | 800 × 720 × 560, sem fundo (decisão F4) |
 
 Exemplo de um balcão de 1200 mm com gaveteiro de 400 mm à esquerda e duas portas à direita:
 
@@ -201,7 +202,7 @@ O padrão construtivo é o jeito de montar da empresa, cadastrado uma vez e copi
 | Item do padrão | Valor inicial | Origem |
 | --- | --- | --- |
 | Junção da caixa | Minifix + cavilha | Felipe, por card |
-| Fundo | Encaixado em rasgo, recuo de 18 mm, 8 mm de profundidade | Felipe, por card (medidas: proposta) |
+| Fundo | Encaixado em rasgo, recuo de 18 mm, 8 mm de profundidade (outras opções: sobreposto e sem fundo, a escolha por móvel) | Felipe, por card (medidas: proposta) |
 | Montagem da caixa | Laterais inteiras, base e tampo entre elas | Proposta |
 | Folga entre portas e nas bordas | 3 mm entre portas, 1,5 mm em cada borda externa | Proposta |
 | Folga das gavetas | 3 mm entre frentes | Proposta |

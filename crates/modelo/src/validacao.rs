@@ -49,8 +49,8 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    Base, Caixa, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS, Tamanho,
-    Tampo, Vao,
+    Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, Item, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO,
+    PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS, Tamanho, Tampo, Vao,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1202,6 +1202,7 @@ impl Validador<'_> {
                 frentes,
                 corredica,
                 puxador,
+                construcao,
                 ..
             } => {
                 for (i, t) in frentes.iter().enumerate() {
@@ -1211,9 +1212,47 @@ impl Validador<'_> {
                 if let Some(item) = puxador {
                     referencia(self.d, o, "puxador", *item)?;
                 }
-                Ok(())
+                self.construcao_do_gaveteiro(o, construcao)
             }
         }
+    }
+
+    /// Sobrescritas de um gaveteiro: medidas entre zero e
+    /// [`MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO`], altura mínima maior que zero, materiais
+    /// existentes e de chapa.
+    fn construcao_do_gaveteiro(&self, o: IdQualquer, c: &ConstrucaoDoGaveteiro) -> R {
+        let campo = |nome: &str| format!("construcao.{nome}");
+        for (nome, id) in [
+            ("material_caixa", c.material_caixa),
+            ("material_fundo", c.material_fundo),
+        ] {
+            if let Some(id) = id {
+                material(self.d, o, &campo(nome), id, TipoEsperado::Chapa)?;
+            }
+        }
+        for (nome, valor) in [
+            ("recuo_baixo", c.recuo_baixo),
+            ("recuo_cima", c.recuo_cima),
+            ("folga_vao", c.folga_vao),
+            ("altura_minima", c.altura_minima),
+            ("folga_entre_frentes", c.folga_entre_frentes),
+            ("recuo_frontal", c.recuo_frontal),
+        ] {
+            let Some(valor) = valor else { continue };
+            nao_negativa(o, &campo(nome), valor)?;
+            if valor > MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: campo(nome),
+                    minimo: 0.0,
+                    maximo: MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO.mm(),
+                });
+            }
+        }
+        if let Some(h) = c.altura_minima {
+            positiva(o, &campo("altura_minima"), h)?;
+        }
+        Ok(())
     }
 
     fn ajuste(&self, movel: Id<Movel>, indice: usize, alvo: &Alvo, mudanca: &Mudanca) -> R {

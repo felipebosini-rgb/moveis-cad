@@ -393,6 +393,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
     converter_em_cadeia(&mut dados, 5, 6, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 6);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 6);
+    // A 6 → 7 (as medidas do gaveteiro) só sobe a versão.
+    converter_em_cadeia(&mut dados, 6, 7, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 7);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 7);
     assert!(
         dados.projeto["moveis"]
             .as_object()
@@ -403,7 +407,7 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 6, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 7, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

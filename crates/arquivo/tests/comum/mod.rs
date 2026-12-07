@@ -306,6 +306,50 @@ pub fn projeto_completo_v6() -> Projeto {
     p
 }
 
+/// O projeto de exemplo da versão 7 do formato: o [`projeto_completo_v6`] com **medidas de
+/// construção próprias** no gaveteiro do balcão da pia (móvel `0x28`): materiais da caixa (MDF 18) e do
+/// fundo (MDF 6) da gaveta, recuos, folga do vão, altura mínima, folga entre frentes e recuo
+/// frontal. O gaveteiro do exemplo v6 não tinha nada disso (grava igual, sem `construcao`).
+pub fn projeto_completo_v7() -> Projeto {
+    use modelo::{ConstrucaoDoGaveteiro, Conteudo, Id, Item, Material, Medida, Movel, Vao};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    fn primeiro_gaveteiro(v: &mut Vao) -> Option<&mut ConstrucaoDoGaveteiro> {
+        match &mut v.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro { construcao, .. } => Some(construcao),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => partes
+                .iter_mut()
+                .find_map(|p| primeiro_gaveteiro(&mut p.vao)),
+        }
+    }
+    let mut p = projeto_completo_v6();
+    let movel: Id<Movel> = fixo(0x28);
+    p.transacao("medidas do gaveteiro", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x28 tem receita");
+            let c =
+                primeiro_gaveteiro(&mut r.trechos[0].interior).expect("o móvel 0x28 tem gaveteiro");
+            *c = ConstrucaoDoGaveteiro {
+                material_caixa: Some(fixo::<Material>(0x0e)),
+                material_fundo: Some(fixo::<Material>(0x0b)),
+                recuo_baixo: Some(Medida::de_decimos(250)),
+                recuo_cima: Some(Medida::de_decimos(300)),
+                folga_vao: Some(Medida::de_decimos(60)),
+                altura_minima: Some(Medida::de_decimos(700)),
+                folga_entre_frentes: Some(Medida::de_decimos(40)),
+                recuo_frontal: Some(Medida::de_decimos(100)),
+            };
+        })?;
+        Ok(())
+    })
+    .expect("o exemplo v7 monta");
+    p
+}
+
 /// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com

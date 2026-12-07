@@ -36,11 +36,15 @@ export global MovelUi {
     in property <string> erro;
     in property <string> cabecalho: "PROPRIEDADES DO MÓVEL";
     in property <bool> motor-defasado: false;
+    // Ajustes manuais cujo alvo o motor não gera mais: a linha "N ajustes órfãos" e as frases.
+    in property <string> orfaos-texto;
+    in property <[string]> orfaos;
 
     callback acao(int);
     callback dimensao(int, string);
     callback valor-campo(int, string);
     callback recalcular();
+    callback apagar-orfaos();
 }
 
 export component BotaoPequeno inherits Rectangle {
@@ -229,6 +233,36 @@ export component PainelDoMovel inherits Rectangle {
                     BotaoPequeno {
                         texto: "Recalcular chapas";
                         clicado => { MovelUi.recalcular(); }
+                    }
+                }
+            }
+            if MovelUi.orfaos-texto != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: orf.preferred-height;
+                orf := VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: MovelUi.orfaos-texto;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    for t in MovelUi.orfaos: Text {
+                        text: "• " + t;
+                        font-family: Paleta.sans;
+                        font-size: 11px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    BotaoPequeno {
+                        texto: "Apagar órfãos";
+                        clicado => { MovelUi.apagar-orfaos(); }
                     }
                 }
             }

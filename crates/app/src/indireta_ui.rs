@@ -27,6 +27,9 @@ pub fn texto_do_botao(ligada: bool, disponivel: bool, estado: &EstadoDaIndireta)
             "Luz indireta: ligada".into()
         }
         EstadoDaIndireta::MontandoBvh => "Luz indireta: preparando a cena…".into(),
+        // B3: os pipelines compilam numa thread à parte (o FXC do DX12 leva cerca de 8 s); a vista
+        // segue na fase A e a janela, sem travar.
+        EstadoDaIndireta::CompilandoPipelines => "Luz indireta: preparando a placa…".into(),
         EstadoDaIndireta::Acumulando { amostras, maximo } => {
             format!("Luz indireta: {amostras}/{maximo}")
         }
@@ -406,6 +409,10 @@ mod testes {
             "Luz indireta: preparando a cena…"
         );
         assert_eq!(
+            texto_do_botao(true, true, &EstadoDaIndireta::CompilandoPipelines),
+            "Luz indireta: preparando a placa…"
+        );
+        assert_eq!(
             texto_do_botao(true, true, &EstadoDaIndireta::Completa { amostras: 1024 }),
             "Luz indireta: 1024 (completa)"
         );
@@ -438,6 +445,7 @@ mod testes {
             passadas_no_quadro: 8,
             amostras_por_segundo: Some(480.0),
             parede_ms: Some(16.7),
+            faixas_por_passada: 1,
         };
         let acumulando = EstadoDaIndireta::Acumulando {
             amostras: 128,
@@ -459,6 +467,7 @@ mod testes {
             EstadoDaIndireta::Completa { amostras: 1024 },
             EstadoDaIndireta::EmMovimento,
             EstadoDaIndireta::MontandoBvh,
+            EstadoDaIndireta::CompilandoPipelines,
             EstadoDaIndireta::Desligada,
         ] {
             assert_eq!(texto_do_diagnostico(true, true, &estado, &medido), "");
@@ -470,6 +479,7 @@ mod testes {
             passadas_no_quadro: 6,
             amostras_por_segundo: Some(180.0),
             parede_ms: Some(33.0),
+            faixas_por_passada: 1,
         };
         assert_eq!(
             texto_do_diagnostico(true, true, &acumulando, &parede),

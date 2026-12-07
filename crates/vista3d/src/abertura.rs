@@ -69,6 +69,9 @@ pub const BUFFERS_DE_ARMAZENAMENTO_NECESSARIOS: u32 = 7;
 pub const BINDING_MINIMO_UTIL: u64 = 32 << 20;
 /// Lado do grupo de trabalho do compute (8 x 8 = 64 invocações).
 pub const LADO_DO_GRUPO: u32 = 8;
+/// Memória de grupo que o compute pede (B3): a pilha da travessia da BVH, 64 níveis de `u32` por
+/// invocação, 64 invocações por grupo = 16 KiB, o mínimo que WebGPU, Vulkan e DX12 garantem.
+pub const MEMORIA_DE_GRUPO_NECESSARIA: u32 = 16 << 10;
 /// Maior número de grupos por dimensão que o programa precisa (4096 px / 8).
 pub const GRUPOS_POR_DIMENSAO: u32 = 512;
 
@@ -164,6 +167,7 @@ pub fn decidir_limites(adaptador: &Limits, downlevel: &DownlevelCapabilities) ->
         || adaptador.max_compute_workgroup_size_y < LADO_DO_GRUPO
         || adaptador.max_compute_workgroup_size_z < 1
         || adaptador.max_compute_workgroups_per_dimension < GRUPOS_POR_DIMENSAO
+        || adaptador.max_compute_workgroup_storage_size < MEMORIA_DE_GRUPO_NECESSARIA
     {
         return sem(MotivoSemIndireta::ComputeLimitado);
     }
@@ -178,8 +182,8 @@ pub fn decidir_limites(adaptador: &Limits, downlevel: &DownlevelCapabilities) ->
     limites.max_compute_workgroup_size_z = 1;
     limites.max_compute_workgroups_per_dimension =
         adaptador.max_compute_workgroups_per_dimension.min(65_535);
-    // O compute não usa memória compartilhada de grupo.
-    limites.max_compute_workgroup_storage_size = 0;
+    // A pilha da travessia mora na memória de grupo (B3).
+    limites.max_compute_workgroup_storage_size = MEMORIA_DE_GRUPO_NECESSARIA;
     DecisaoDeLimites {
         limites,
         sem_indireta: None,
@@ -704,6 +708,21 @@ mod testes {
     }
 
     #[test]
+    fn sem_memoria_de_grupo_para_a_pilha_a_indireta_fica_indisponivel() {
+        // B3: a pilha da travessia mora na memória de grupo (16 KiB); sem ela o pipeline seria
+        // recusado na compilação, no meio do uso.
+        let a = Limits {
+            max_compute_workgroup_storage_size: MEMORIA_DE_GRUPO_NECESSARIA - 1,
+            ..adaptador_bom()
+        };
+        assert_eq!(
+            decidir_limites(&a, &com_compute()).sem_indireta,
+            Some(MotivoSemIndireta::ComputeLimitado)
+        );
+        assert!(decidir_limites(&adaptador_bom(), &com_compute()).indireta_disponivel());
+    }
+
+    #[test]
     fn adaptador_exatamente_no_minimo_recebe_o_pedido_dentro_dos_limites_dele() {
         let a = Limits {
             max_storage_buffers_per_shader_stage: 7,
@@ -714,11 +733,15 @@ mod testes {
             max_compute_workgroup_size_y: 8,
             max_compute_workgroup_size_z: 1,
             max_compute_workgroups_per_dimension: 512,
-            max_compute_workgroup_storage_size: 0,
+            max_compute_workgroup_storage_size: MEMORIA_DE_GRUPO_NECESSARIA,
             ..Limits::default()
         };
         let d = decidir_limites(&a, &com_compute());
         assert!(d.indireta_disponivel());
+        assert_eq!(
+            d.limites.max_compute_workgroup_storage_size,
+            MEMORIA_DE_GRUPO_NECESSARIA
+        );
         assert!(d.limites.check_limits(&a));
         assert_eq!(d.limites.max_storage_buffers_per_shader_stage, 7);
         assert_eq!(d.limites.max_compute_workgroups_per_dimension, 512);

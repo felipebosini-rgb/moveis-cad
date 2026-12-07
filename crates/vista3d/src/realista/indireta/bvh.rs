@@ -177,6 +177,11 @@ pub struct OpcoesBvh {
     /// Com níveis de detalhe: o nível mais grosso cujo erro (mm) não passa disto. `None` = sempre
     /// a malha completa.
     pub tolerancia_de_nivel_mm: Option<f64>,
+    /// Limita a árvore a este número de níveis (a raiz é o 1): o que passaria disso vira uma folha
+    /// com todos os triângulos da subárvore (maior que `triangulos_por_folha`). Serve à pilha de 32
+    /// níveis da GPU (`PilhaDaIndireta::Grupo32`); `None` (o padrão das outras pilhas) não limita, e
+    /// uma árvore funda demais para a pilha é recusada no envio.
+    pub profundidade_maxima: Option<u32>,
 }
 
 impl Default for OpcoesBvh {
@@ -185,6 +190,7 @@ impl Default for OpcoesBvh {
             qualidade: QualidadeBvh::Media,
             triangulos_por_folha: 4,
             tolerancia_de_nivel_mm: Some(10.0),
+            profundidade_maxima: super::gpu::pilha_em_uso().limite_da_bvh(),
         }
     }
 }
@@ -798,7 +804,19 @@ pub fn montar_cancelavel(
         vies_mm,
         estatisticas: est,
     };
-    let (profundidade, folhas, nos_alcancados, nas_folhas) = medir_a_arvore(&bvh);
+    let (mut profundidade, mut folhas, mut nos_alcancados, mut nas_folhas) = medir_a_arvore(&bvh);
+    if let Some(maxima) = opcoes
+        .profundidade_maxima
+        .filter(|&m| m >= 1 && profundidade > m)
+    {
+        let (nos, triangulos) = limitar_a_profundidade(&bvh.nos, &bvh.triangulos, maxima);
+        bvh.nos = nos;
+        bvh.triangulos = triangulos;
+        (profundidade, folhas, nos_alcancados, nas_folhas) = medir_a_arvore(&bvh);
+        if parar() {
+            return Err(ErroBvh::Cancelada);
+        }
+    }
     if profundidade as usize > PILHA_MAXIMA {
         return Err(ErroBvh::ProfundidadeExcessiva { profundidade });
     }
@@ -857,6 +875,74 @@ fn permutar_no_lugar<T: Copy>(v: &mut [T], indices: &[u32]) -> bool {
         }
     }
     true
+}
+
+/// A mesma árvore com no máximo `maxima` níveis (a raiz é o nível 1): a subárvore que começaria no
+/// nível `maxima` e tem filhos vira uma folha com **todos** os triângulos dela (a caixa do nó já a
+/// envolve). Os triângulos são reordenados para cada folha ficar contígua; nenhum é repetido ou
+/// perdido. Só a pilha de 32 níveis da GPU a usa (a montagem do `obvhs` chega a 46 níveis nas cenas
+/// de milhões de triângulos); recursiva, mas a profundidade da entrada é no máximo [`PILHA_MAXIMA`].
+fn limitar_a_profundidade(
+    nos: &[NoBvh],
+    triangulos: &[TrianguloBvh],
+    maxima: u32,
+) -> (Vec<NoBvh>, Vec<TrianguloBvh>) {
+    struct Limite<'a> {
+        nos: &'a [NoBvh],
+        triangulos: &'a [TrianguloBvh],
+        maxima: u32,
+        saida_nos: Vec<NoBvh>,
+        saida_tris: Vec<TrianguloBvh>,
+    }
+    impl Limite<'_> {
+        /// Copia os triângulos de todas as folhas da subárvore de `i`, em ordem.
+        fn copiar(&mut self, i: u32) {
+            let n = self.nos[i as usize];
+            if n.contagem > 0 {
+                let (ini, fim) = (n.primeiro as usize, (n.primeiro + n.contagem) as usize);
+                self.saida_tris
+                    .extend_from_slice(&self.triangulos[ini..fim]);
+            } else {
+                self.copiar(n.primeiro);
+                self.copiar(n.primeiro + 1);
+            }
+        }
+
+        /// Escreve o nó `i`, no nível `nivel`, na posição `posicao` da saída.
+        fn emitir(&mut self, i: u32, nivel: u32, posicao: usize) {
+            let n = self.nos[i as usize];
+            let inicio = self.saida_tris.len();
+            if n.contagem > 0 || nivel >= self.maxima {
+                self.copiar(i);
+                self.saida_nos[posicao] = NoBvh {
+                    contagem: (self.saida_tris.len() - inicio) as u32,
+                    primeiro: inicio as u32,
+                    ..n
+                };
+            } else {
+                // Os dois filhos ficam lado a lado (o direito é `primeiro + 1`).
+                let filhos = self.saida_nos.len();
+                self.saida_nos.extend([NoBvh::default(); 2]);
+                self.saida_nos[posicao] = NoBvh {
+                    primeiro: filhos as u32,
+                    ..n
+                };
+                self.emitir(n.primeiro, nivel + 1, filhos);
+                self.emitir(n.primeiro + 1, nivel + 1, filhos + 1);
+            }
+        }
+    }
+    let mut l = Limite {
+        nos,
+        triangulos,
+        maxima,
+        saida_nos: vec![NoBvh::default()],
+        saida_tris: Vec::with_capacity(triangulos.len()),
+    };
+    if !nos.is_empty() {
+        l.emitir(0, 1, 0);
+    }
+    (l.saida_nos, l.saida_tris)
 }
 
 /// Profundidade, folhas, nós alcançáveis e triângulos nas folhas.

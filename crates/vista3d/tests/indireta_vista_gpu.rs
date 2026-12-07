@@ -96,15 +96,17 @@ fn quadro_em(
     r.ler_imagem_cor().expect("imagem de cor")
 }
 
-/// Desenha até a BVH sair (a montagem é numa thread).
+/// Desenha até a BVH sair e os pipelines compilarem (as duas coisas são em threads à parte).
 fn esperar_a_bvh(r: &mut Renderizador, camera: &CameraVista, o: &OpcoesRealista) {
     let limite = Instant::now() + Duration::from_secs(120);
     loop {
         quadro(r, camera, o);
         match r.estado_da_indireta() {
-            EstadoDaIndireta::MontandoBvh => {}
+            EstadoDaIndireta::MontandoBvh | EstadoDaIndireta::CompilandoPipelines => {}
             EstadoDaIndireta::Indisponivel(m) => panic!("luz indireta indisponível: {m}"),
-            _ => return,
+            // Em movimento a vista é a fase A: só vale depois de os pipelines saírem.
+            _ if r.pipelines_da_indireta_prontos() => return,
+            _ => {}
         }
         assert!(Instant::now() < limite, "a BVH não saiu em 120 s");
         std::thread::sleep(Duration::from_millis(20));
@@ -1615,4 +1617,476 @@ fn parados_pequeno(
         }
     }
     (lotes, ())
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3 desempenho: a compilação fora da thread da janela e a passada em faixas
+// ---------------------------------------------------------------------------------------------
+
+/// Desenha quadros até o estado ser o pedido (ou o tempo acabar) e devolve o maior tempo de parede
+/// de um quadro, em ms.
+fn ate_o_estado_medindo_o_quadro(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    parado: bool,
+    chegou: impl Fn(&EstadoDaIndireta) -> bool,
+    limite_s: u64,
+) -> (f64, usize) {
+    let limite = Instant::now() + Duration::from_secs(limite_s);
+    let (mut maior, mut quadros) = (0.0f64, 0usize);
+    r.definir_camera_parada(parado);
+    while !chegou(&r.estado_da_indireta()) {
+        let t = Instant::now();
+        quadro(r, camera, o);
+        maior = maior.max(t.elapsed().as_secs_f64() * 1000.0);
+        quadros += 1;
+        assert!(Instant::now() < limite, "o estado não chegou");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (maior, quadros)
+}
+
+#[test]
+fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // A compilação leva 2,5 s (a thread dorme): se o quadro a esperasse, passaria disso.
+    r.definir_atraso_da_compilacao_da_indireta(2500);
+    // Parada desde o começo: a BVH sai e a compilação começa (aquecimento). O quadro que a
+    // começa também não pode esperar por ela.
+    let (maior_ate_aqui, _) = ate_o_estado_medindo_o_quadro(
+        &mut r,
+        &camera,
+        &o,
+        true,
+        |e| *e == EstadoDaIndireta::CompilandoPipelines,
+        120,
+    );
+    assert!(!r.pipelines_da_indireta_prontos());
+    assert_eq!(r.tempo_da_compilacao_da_indireta_ms(), None);
+    // Durante a compilação: cada quadro é rápido, pede outro quadro e é a imagem da fase A.
+    let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+    let fase_a = quadro(&mut ref_r, &camera, &opcoes_cornell(false, 16));
+    let inicio = Instant::now();
+    let mut maior = 0.0f64;
+    let mut quadros_compilando = 0;
+    while r.estado_da_indireta() == EstadoDaIndireta::CompilandoPipelines {
+        let t = Instant::now();
+        let img = quadro(&mut r, &camera, &o);
+        maior = maior.max(t.elapsed().as_secs_f64() * 1000.0);
+        if r.estado_da_indireta() == EstadoDaIndireta::CompilandoPipelines {
+            quadros_compilando += 1;
+            assert!(r.pede_novo_quadro(), "compilando tem de pedir outro quadro");
+            assert_eq!(r.amostras_indiretas(), 0);
+            confere_iguais("compilando", &img, &fase_a);
+        }
+        assert!(
+            inicio.elapsed() < Duration::from_secs(60),
+            "a compilação não acabou"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(quadros_compilando >= 3, "{quadros_compilando} quadros");
+    let maior = maior.max(maior_ate_aqui);
+    assert!(
+        maior < 1200.0,
+        "um quadro esperou a compilação: {maior:.0} ms (a compilação leva 2500 ms)"
+    );
+    // Depois: acumula, e o tempo da thread ficou registrado (inclui o atraso).
+    let t = r.tempo_da_compilacao_da_indireta_ms().expect("tempo");
+    assert!(t >= 2500.0, "{t}");
+    assert!(r.pipelines_da_indireta_prontos());
+    let img = acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    assert!(diferenca_media(&img, &fase_a) > 0.5);
+}
+
+#[test]
+fn a_compilacao_comeca_com_a_camera_em_movimento_e_ja_esta_pronta_quando_ela_para() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // Sempre em movimento: o aquecimento não espera a câmera parar.
+    r.definir_camera_parada(false);
+    let limite = Instant::now() + Duration::from_secs(120);
+    while !r.pipelines_da_indireta_prontos() {
+        quadro(&mut r, &camera, &o);
+        assert_eq!(
+            r.estado_da_indireta(),
+            match r.estado_da_indireta() {
+                EstadoDaIndireta::MontandoBvh => EstadoDaIndireta::MontandoBvh,
+                _ => EstadoDaIndireta::EmMovimento,
+            }
+        );
+        assert!(Instant::now() < limite, "os pipelines não ficaram prontos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(r.tempo_da_compilacao_da_indireta_ms().is_some());
+    // Ao parar, o primeiro quadro já acumula (não passa por `CompilandoPipelines`).
+    r.definir_camera_parada(true);
+    quadro(&mut r, &camera, &o);
+    assert!(
+        matches!(
+            r.estado_da_indireta(),
+            EstadoDaIndireta::Acumulando { .. } | EstadoDaIndireta::Completa { .. }
+        ),
+        "{:?}",
+        r.estado_da_indireta()
+    );
+    assert!(r.amostras_indiretas() >= 1 || r.faixas_da_indireta_por_passada() > 1);
+}
+
+#[test]
+fn desligar_a_luz_indireta_nao_compila_nada() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(false, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    for _ in 0..10 {
+        quadro(&mut r, &camera, &o);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!r.pipelines_da_indireta_prontos());
+    assert_eq!(r.tempo_da_compilacao_da_indireta_ms(), None);
+}
+
+#[test]
+fn em_faixas_a_imagem_so_ganha_amostras_inteiras_e_chega_ao_mesmo_acumulador() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 3);
+
+    // Referência: passadas inteiras.
+    let mut inteiro = renderizador(a, cornell_de_teste(), &camera);
+    inteiro.forcar_as_faixas_da_indireta(Some(1));
+    esperar_a_bvh(&mut inteiro, &camera, &o);
+    acumular_ate_o_teto(&mut inteiro, &camera, &o);
+    assert_eq!(inteiro.amostras_indiretas(), 3);
+    assert_eq!(inteiro.faixas_da_indireta_por_passada(), 1);
+
+    // Em 5 faixas por passada: o contador só sobe quando a amostra fecha, e o acumulador nunca
+    // tem uma amostra pela metade.
+    let mut faixas = renderizador(a, cornell_de_teste(), &camera);
+    faixas.forcar_as_faixas_da_indireta(Some(5));
+    esperar_a_bvh(&mut faixas, &camera, &o);
+    faixas.definir_camera_parada(true);
+    let mut vistos = Vec::new();
+    let mut quadros = 0;
+    while faixas.amostras_indiretas() < 3 {
+        quadro(&mut faixas, &camera, &o);
+        quadros += 1;
+        confere_estado_e_amostras(&faixas);
+        vistos.push(faixas.amostras_indiretas());
+        assert!(quadros < 2000, "não terminou: {vistos:?}");
+    }
+    assert_eq!(faixas.faixas_da_indireta_por_passada(), 5);
+    assert!(
+        vistos.windows(2).all(|p| p[1] >= p[0]) && vistos.iter().all(|&n| n <= 3),
+        "{vistos:?}"
+    );
+    // 3 amostras de 5 faixas são 15 faixas: não cabem num quadro só (o lote cresce no máximo o
+    // dobro por quadro: 1, 2, 4, ...), então houve quadros sem amostra nova.
+    assert!(quadros >= 3, "{quadros} quadros: {vistos:?}");
+    assert_eq!(vistos.last(), Some(&3));
+    assert!(
+        vistos[0] < 3,
+        "o primeiro quadro não pode ter feito tudo: {vistos:?}"
+    );
+    acumuladores_iguais("faixas contra passadas inteiras", &faixas, &inteiro);
+}
+
+#[test]
+fn num_quadro_grande_sem_medida_a_primeira_passada_ja_sai_em_faixas() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 2);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    // 1024 x 768 = 0,79 Mpx: sem medida nenhuma, 4 faixas por passada (1 por 0,25 Mpx).
+    let mut img = quadro_em(&mut r, &camera, &o, 1024, 768);
+    assert!(
+        r.faixas_da_indireta_por_passada() >= 2,
+        "faixas: {}",
+        r.faixas_da_indireta_por_passada()
+    );
+    assert!(
+        r.amostras_indiretas() == 0 || r.faixas_da_indireta_por_passada() > 1,
+        "uma passada inteira num quadro grande sem medida"
+    );
+    // A imagem do quadro sem amostra completa é a da fase A.
+    if r.amostras_indiretas() == 0 {
+        let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+        let fase_a = quadro_em(&mut ref_r, &camera, &opcoes_cornell(false, 2), 1024, 768);
+        confere_iguais("sem amostra completa", &img, &fase_a);
+    }
+    for _ in 0..400 {
+        if !r.pede_novo_quadro() {
+            break;
+        }
+        img = quadro_em(&mut r, &camera, &o, 1024, 768);
+    }
+    assert_eq!(r.amostras_indiretas(), 2);
+    let _ = img;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Correções da revisão do PR 51: as faixas desligam (I1), a vazão com faixas (I5), a unidade do lote
+// (V3) e o diagnóstico em faixas (V7, V8)
+// ---------------------------------------------------------------------------------------------
+
+/// A câmera olhando para fora da caixa: quase todo pixel é fundo e a passada custa poucos ms mesmo a
+/// 1024 x 768.
+fn camera_para_fora_do_cornell() -> CameraVista {
+    let mut camera = camera_do_cornell();
+    camera.olho = [1000.0, -50000.0, 1000.0];
+    camera.alvo = [1000.0, -100000.0, 1000.0];
+    camera
+}
+
+/// As faixas por passada de cada quadro parado de `largura x altura`, até `quadros` quadros.
+fn faixas_dos_quadros_parados(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+    quadros: usize,
+) -> Vec<u32> {
+    r.definir_camera_parada(true);
+    let mut faixas = Vec::new();
+    for _ in 0..quadros {
+        quadro_em(r, camera, o, largura, altura);
+        faixas.push(r.faixas_da_indireta_por_passada());
+        if !r.pede_novo_quadro() {
+            break;
+        }
+    }
+    faixas
+}
+
+/// I1 da revisão do PR 51: sem consulta de tempo, a 1024 x 768 o primeiro quadro (sem medida) já
+/// pede 4 faixas e, antes da correção, a divisão **nunca** desligava (`custo_conhecido` só era
+/// atualizado com 1 faixa). Com o custo medido em faixas reescalado para a passada inteira, a cena
+/// barata volta a 1 faixa. Também é a volta com timestamp (V2: o custo exato diminui as faixas).
+#[test]
+fn sem_a_consulta_de_tempo_as_faixas_voltam_a_passada_inteira_quando_ela_cabe() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_para_fora_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    for usar_timestamp in [false, true] {
+        let mut r = renderizador(a, cornell_de_teste(), &camera);
+        r.definir_timestamp_da_indireta(usar_timestamp);
+        esperar_a_bvh(&mut r, &camera, &o);
+        let faixas = faixas_dos_quadros_parados(&mut r, &camera, &o, 1024, 768, 120);
+        // Sem a consulta de tempo a vista nunca a usa, mesmo com o dispositivo a oferecendo.
+        assert!(usar_timestamp || !r.mede_a_indireta_por_timestamp());
+        // O primeiro quadro, sem medida, divide (quadro de 0,79 Mpx) ...
+        assert!(faixas[0] >= 2, "o 1º quadro devia dividir: {faixas:?}");
+        // ... e a cena barata volta à passada inteira e fica nela.
+        assert_eq!(
+            faixas.last(),
+            Some(&1),
+            "timestamp={usar_timestamp}: as faixas não voltaram a 1: {faixas:?}"
+        );
+        let volta = faixas.iter().position(|&f| f == 1).expect("volta");
+        assert!(
+            faixas[volta..].iter().all(|&f| f == 1),
+            "a divisão ligou de novo depois de voltar: {faixas:?}"
+        );
+        assert!(r.amostras_indiretas() > 4, "quase não acumulou");
+    }
+}
+
+/// O contrário: sem timestamp, uma cena pesada **continua** em faixas (o limite superior da parede
+/// não prova que a passada cabe), e o diagnóstico diz o custo da passada inteira.
+#[test]
+fn sem_a_consulta_de_tempo_a_cena_pesada_continua_em_faixas() {
+    let (_g, a) = precisa_de_compute!();
+    // A câmera dentro da caixa: a passada de 1024 x 768 custa centenas de ms no lavapipe.
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    r.definir_timestamp_da_indireta(false);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let faixas = faixas_dos_quadros_parados(&mut r, &camera, &o, 1024, 768, 30);
+    assert!(
+        faixas.iter().all(|&f| f >= 2),
+        "a cena pesada voltou à passada inteira: {faixas:?}"
+    );
+    let d = r.diagnostico_da_indireta();
+    assert_eq!(d.faixas_por_passada, *faixas.last().expect("quadros"));
+    // O custo mostrado é o da passada **inteira** (até 1 s no lavapipe a 1024 x 768), não o de uma faixa.
+    let ms = d.ms_por_passada.expect("custo medido pela parede");
+    assert!(ms > ORCAMENTO_MS_DA_VISTA, "{ms} ms por passada: {d:?}");
+}
+
+const ORCAMENTO_MS_DA_VISTA: f64 = vista3d::realista::indireta::orcamento::ORCAMENTO_MS;
+
+/// I5 da revisão do PR 51: com timestamp numa placa lenta, as faixas de 7,5 ms deixavam o custo fixo
+/// do quadro dominar (no lavapipe, a 1024 x 768, 0,8 amostra/s contra 2,5 com passadas inteiras). A
+/// faixa passa a custar pelo menos o dobro do custo fixo medido: a vazão com faixas automáticas não
+/// cai abaixo de 70 % da de passadas inteiras.
+#[test]
+fn com_timestamp_numa_placa_lenta_as_faixas_nao_perdem_a_vazao_das_passadas_inteiras() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 100_000);
+    let (largura, altura) = (640, 480);
+    let janela = Duration::from_secs(14);
+    let taxa = |faixas_forcadas: Option<u32>| {
+        let mut r = renderizador(a, cornell_de_teste(), &camera);
+        r.forcar_as_faixas_da_indireta(faixas_forcadas);
+        esperar_a_bvh(&mut r, &camera, &o);
+        r.definir_camera_parada(true);
+        // Aquece (reinício e medidas) e conta o que sai numa janela de tempo fixa.
+        for _ in 0..6 {
+            quadro_em(&mut r, &camera, &o, largura, altura);
+        }
+        let (antes, t) = (r.amostras_indiretas(), Instant::now());
+        let mut faixas = Vec::new();
+        while t.elapsed() < janela {
+            quadro_em(&mut r, &camera, &o, largura, altura);
+            faixas.push(r.faixas_da_indireta_por_passada());
+        }
+        let n = r.amostras_indiretas() - antes;
+        (f64::from(n) / t.elapsed().as_secs_f64(), faixas)
+    };
+    let (inteiras, _) = taxa(Some(1));
+    let (automatico, faixas) = taxa(None);
+    let maior = faixas.iter().copied().max().unwrap_or(1);
+    eprintln!(
+        "amostras/s: passadas inteiras {inteiras:.2}, faixas automáticas {automatico:.2} (até {maior} faixas)"
+    );
+    assert!(maior >= 2, "o teste não exercitou as faixas: {faixas:?}");
+    assert!(
+        automatico >= 0.7 * inteiras,
+        "as faixas automáticas perdem vazão: {automatico:.2} contra {inteiras:.2} amostras/s ({faixas:?})"
+    );
+}
+
+/// I5b da revisão do PR 51 (mutação "custo fixo do quadro sempre zero"): com timestamp numa placa
+/// lenta (lavapipe, 1024 x 768, com a leitura da imagem a cada quadro) a parede passa de 33 ms
+/// com o compute de uma ou duas faixas, e a política tem de **aprender** esse custo fixo (parede
+/// menos compute) e fazer a faixa custar pelo menos o triplo dele: o número de faixas fica abaixo do
+/// que o custo-alvo fixo de 7,5 ms daria (`custo / 7,5`, dezenas de faixas). Sem aprender o custo fixo, a vazão
+/// medida em `...nao_perdem_a_vazao...` é só ruído; este teste é determinístico no que importa
+/// (o custo fixo ser medido e usado), não na taxa.
+#[test]
+fn com_timestamp_numa_placa_lenta_a_politica_aprende_o_custo_fixo_do_quadro_e_o_usa() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 100_000);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    let mut fixo = None;
+    let mut faixas = Vec::new();
+    let limite = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < limite {
+        quadro_em(&mut r, &camera, &o, 1024, 768);
+        fixo = r.custo_fixo_da_indireta_ms();
+        faixas.push(r.faixas_da_indireta_por_passada());
+        if fixo.is_some_and(|f| f > 10.0) && faixas.len() > 12 {
+            break;
+        }
+    }
+    let fixo = fixo.unwrap_or(0.0);
+    assert!(
+        fixo > 10.0,
+        "o custo fixo do quadro não foi aprendido: {fixo:.1} ms ({faixas:?})"
+    );
+    let ultimas = &faixas[faixas.len().saturating_sub(4)..];
+    assert!(
+        ultimas.iter().all(|&f| (2..=16).contains(&f)),
+        "com o custo fixo de {fixo:.1} ms a faixa devia custar o triplo dele (poucas faixas, não as ~40 \
+         de 7,5 ms): {faixas:?}"
+    );
+}
+
+/// V3: ao mudar as faixas por passada (a unidade do lote) o lote do quadro anterior vale na unidade
+/// nova. Passadas inteiras crescem o lote até o teto do quadro; ao passar a 5 faixas por passada, o
+/// lote do quadro seguinte é o do anterior vezes 5 (até o dobro disso), e não "o anterior" lido em
+/// faixas (que o faria recomeçar de 1 a 2 faixas por quadro).
+#[test]
+fn ao_mudar_as_faixas_por_passada_o_lote_do_quadro_anterior_vale_na_unidade_nova() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_para_fora_do_cornell();
+    let o = opcoes_cornell(true, 100_000);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    r.forcar_as_faixas_da_indireta(Some(1));
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    // Passadas inteiras e baratas: o lote dobra até chegar a 8 ou mais.
+    let mut lote_antes = 0;
+    for _ in 0..40 {
+        quadro(&mut r, &camera, &o);
+        lote_antes = r.diagnostico_da_indireta().passadas_no_quadro;
+        if lote_antes >= 8 {
+            break;
+        }
+    }
+    assert!(lote_antes >= 8, "o lote não cresceu: {lote_antes}");
+    r.forcar_as_faixas_da_indireta(Some(5));
+    quadro(&mut r, &camera, &o);
+    let d = r.diagnostico_da_indireta();
+    assert_eq!(d.faixas_por_passada, 5, "{d:?}");
+    // Sem reescalar o lote seria no máximo 2 × `lote_antes` (em faixas); reescalado, até 10 ×.
+    assert!(
+        d.passadas_no_quadro > 3 * lote_antes,
+        "lote em faixas {} depois de {lote_antes} passadas inteiras: a unidade não foi reescalada",
+        d.passadas_no_quadro
+    );
+}
+
+/// V7 e V8: com faixas, o diagnóstico continua em passadas inteiras (custo da passada, não da faixa)
+/// e a taxa de amostras por segundo conta as faixas por passada.
+#[test]
+fn o_diagnostico_em_faixas_mostra_o_custo_da_passada_inteira_e_a_taxa_certa() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 100_000);
+    let (largura, altura) = (320, 240);
+    let faixas = 5;
+    let rodar = |forcadas: u32| {
+        let mut r = renderizador(a, cornell_de_teste(), &camera);
+        r.forcar_as_faixas_da_indireta(Some(forcadas));
+        esperar_a_bvh(&mut r, &camera, &o);
+        r.definir_camera_parada(true);
+        for _ in 0..8 {
+            quadro_em(&mut r, &camera, &o, largura, altura);
+        }
+        let (antes, t) = (r.amostras_indiretas(), Instant::now());
+        let mut custos = Vec::new();
+        while t.elapsed() < Duration::from_secs(6) {
+            quadro_em(&mut r, &camera, &o, largura, altura);
+            if let Some(ms) = r.diagnostico_da_indireta().ms_por_passada {
+                custos.push(ms);
+            }
+        }
+        let medida = f64::from(r.amostras_indiretas() - antes) / t.elapsed().as_secs_f64();
+        let d = r.diagnostico_da_indireta();
+        custos.sort_by(f64::total_cmp);
+        (custos[custos.len() / 2], medida, d)
+    };
+    let (custo_inteiro, _, _) = rodar(1);
+    let (custo_faixas, medida, d) = rodar(faixas);
+    assert_eq!(d.faixas_por_passada, faixas, "{d:?}");
+    // O custo mostrado é o da passada inteira: perto do das passadas inteiras (uma faixa custaria
+    // 1/5 disso).
+    let razao = custo_faixas / custo_inteiro;
+    assert!(
+        (0.5..=2.5).contains(&razao),
+        "custo por passada {custo_faixas:.2} ms em faixas contra {custo_inteiro:.2} ms inteiras"
+    );
+    // A taxa que a vista mostra é a das amostras inteiras por segundo (não a das faixas).
+    let taxa = d.amostras_por_segundo.expect("taxa");
+    assert!(
+        (0.4..=2.5).contains(&(taxa / medida)),
+        "a vista diz {taxa:.2} amostras/s e o relógio mediu {medida:.2}"
+    );
 }

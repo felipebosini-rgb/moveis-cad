@@ -17,7 +17,7 @@
 //!   --triangulos-total N apartamento: triângulos da cena toda (padrão 2 790 000)
 //!   --imagem-apartamento também renderiza o apartamento (sem níveis de detalhe: a BVH de 2,8 M)
 //!   --medir-taxa         mede as amostras por segundo a 1080p e a 540p em cada cena
-//!   --placa-real         a bancada da PLACA REAL (B3a): em 1080p (ou no `--largura`/`--altura`
+//!   --placa-real         a bancada da PLACA REAL (B3): em 1080p (ou no `--largura`/`--altura`
 //!                        dado), na cozinha e no apartamento (`--cena`), com o G-buffer da vista,
 //!                        mede o custo de GPU por passada (timestamp), a compilação do pipeline, e
 //!                        simula o laço de 60 Hz pelo `Renderizador`: parede por quadro, lote,
@@ -34,6 +34,13 @@
 //!                        integrada: uma passada de 1080p no apartamento leva de 1,5 a 2 s nela e
 //!                        encosta no TDR do Windows (2 s). O `--largura`/`--altura` valem para as
 //!                        outras cenas
+//!   --ab-pilha           (com --placa-real) a rodada A/B das variantes do shader em vez dos laços:
+//!                        passadas inteiras com a pilha da travessia em memória de grupo de 64 níveis
+//!                        (o padrão), 8 x 4, `var<private>` e a de 32 níveis com a BVH limitada,
+//!                        com o custo por passada (timestamp) e as amostras por segundo de cada uma.
+//!                        As mesmas variantes valem fora da rodada pelas variáveis
+//!                        `AXIORDOS_PILHA_INDIRETA` (grupo, privada, grupo32) e
+//!                        `AXIORDOS_GRUPO_INDIRETA` (8x8, 8x4, 4x8)
 //!   --hz N               a tela simulada (padrão 60)
 //!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
 //!   --relatorio ARQ      onde gravar o relatório (padrão:
@@ -96,6 +103,8 @@ struct Args {
     altura_pedida: Option<u32>,
     /// `--apartamento-em LxA`: o tamanho do quadro só no apartamento (N4 do PR 45).
     apartamento_em: Option<(u32, u32)>,
+    /// `--ab-pilha`: a rodada A/B das variantes do shader (I4 do PR 51).
+    ab_pilha: bool,
 }
 
 fn ler_args() -> Args {
@@ -123,6 +132,7 @@ fn ler_args() -> Args {
         largura_pedida: None,
         altura_pedida: None,
         apartamento_em: None,
+        ab_pilha: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -154,6 +164,7 @@ fn ler_args() -> Args {
             "--medir-taxa" => a.medir_taxa = true,
             "--gpu" => a.gpu = true,
             "--placa-real" => a.placa_real = true,
+            "--ab-pilha" => a.ab_pilha = true,
             "--backend" => a.backend = Some(v()),
             "--adaptador" => a.adaptador = v(),
             "--apartamento-em" => {
@@ -301,6 +312,7 @@ fn medir_bvh(args: &Args, c: &Cenario) -> Result<BvhPlana, String> {
         qualidade: args.qualidade_bvh,
         triangulos_por_folha: args.folha,
         tolerancia_de_nivel_mm: None,
+        profundidade_maxima: None,
     };
     let t = Instant::now();
     let bvh = montar(&c.cena, None, &opcoes).map_err(|e| e.to_string())?;

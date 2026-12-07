@@ -47,6 +47,24 @@ pub fn ns_por_passada(inicio: u64, fim: u64, periodo_ns: f32, passadas: u32) -> 
     (1.0..3.6e12).contains(&ns).then_some(ns as u64)
 }
 
+/// Como [`ns_por_passada`] para um comando que fez só `linhas` das `altura` linhas de uma passada
+/// (faixas, B3): o custo de **uma passada inteira** é `ticks × período × altura / linhas`. Com
+/// `linhas = n × altura` dá o mesmo que `ns_por_passada(.., n)`.
+pub fn ns_por_passada_de_linhas(
+    inicio: u64,
+    fim: u64,
+    periodo_ns: f32,
+    linhas: u32,
+    altura: u32,
+) -> Option<u64> {
+    if linhas == 0 || altura == 0 || !periodo_ns.is_finite() || periodo_ns <= 0.0 {
+        return None;
+    }
+    let ticks = fim.checked_sub(inicio).filter(|t| *t > 0)?;
+    let ns = ticks as f64 * f64::from(periodo_ns) * f64::from(altura) / f64::from(linhas);
+    (1.0..3.6e12).contains(&ns).then_some(ns as u64)
+}
+
 /// Resume as leituras de um `coletar` (função pura): cada uma é `(ordem de envio, ns por passada
 /// ou `None` se a medida não vale)`. Devolve a medida do comando **mais novo** que tem medida
 /// válida, quantas válidas e quantas descartadas houve.
@@ -61,8 +79,10 @@ fn resumir_leituras(lidos: &mut [(u64, Option<u64>)]) -> (Option<u64>, u64, u64)
 #[derive(Default)]
 struct Partilhado {
     estado: [AtomicU8; SLOTS],
-    /// Passadas do comando de cada slot.
+    /// Linhas feitas pelo comando de cada slot (`n × altura` para `n` passadas inteiras).
     passadas: [AtomicU32; SLOTS],
+    /// A altura da passada (o divisor de `passadas`; 1 quando o comando conta passadas inteiras).
+    altura: [AtomicU32; SLOTS],
     /// A ordem de envio do comando de cada slot (para a medida mais nova valer sobre a velha).
     envio: [AtomicU64; SLOTS],
     /// O próximo número de envio.
@@ -79,12 +99,13 @@ impl Partilhado {
     /// Reserva um slot livre (o primeiro) e grava nele as passadas e a **ordem de envio** do comando
     /// (N5 do PR 45: `coletar` lê em ordem de envio, e sem a ordem gravada a medida velha vale
     /// sobre a nova). Sem GPU, para testar.
-    fn reservar(&self, passadas: u32) -> Option<usize> {
+    fn reservar(&self, passadas: u32, altura: u32) -> Option<usize> {
         for (slot, e) in self.estado.iter().enumerate() {
             if e.compare_exchange(LIVRE, GRAVADO, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 self.passadas[slot].store(passadas.max(1), Ordering::Relaxed);
+                self.altura[slot].store(altura.max(1), Ordering::Relaxed);
                 let ordem = self.proximo_envio.fetch_add(1, Ordering::Relaxed);
                 self.envio[slot].store(ordem, Ordering::Relaxed);
                 return Some(slot);
@@ -164,8 +185,14 @@ impl MedidorDeGpu {
     /// Reserva um slot livre para um comando de `passadas` passadas, ou `None` se todos estão em
     /// voo (o comando segue sem medida).
     pub fn reservar(&self, passadas: u32) -> Option<Reserva> {
+        self.reservar_linhas(passadas, 1)
+    }
+
+    /// Como [`reservar`](Self::reservar) para um comando que faz `linhas` das `altura` linhas de uma
+    /// passada (faixas): a medida sai em ns por passada **inteira**.
+    pub fn reservar_linhas(&self, linhas: u32, altura: u32) -> Option<Reserva> {
         self.partilhado
-            .reservar(passadas)
+            .reservar(linhas, altura)
             .map(|slot| Reserva { slot })
     }
 
@@ -253,7 +280,9 @@ impl MedidorDeGpu {
             });
             buffer.unmap();
             let n = self.partilhado.passadas[slot].load(Ordering::Relaxed);
-            let ns = carimbos.and_then(|(i, f)| ns_por_passada(i, f, self.periodo_ns, n));
+            let altura = self.partilhado.altura[slot].load(Ordering::Relaxed);
+            let ns = carimbos
+                .and_then(|(i, f)| ns_por_passada_de_linhas(i, f, self.periodo_ns, n, altura));
             lidos.push((self.partilhado.envio[slot].load(Ordering::Relaxed), ns));
             self.partilhado.estado[slot].store(LIVRE, Ordering::Release);
         }
@@ -332,14 +361,14 @@ mod testes {
     #[test]
     fn reservar_grava_as_passadas_e_a_ordem_de_envio_crescente_mesmo_reusando_slot() {
         let p = Partilhado::default();
-        let a = p.reservar(4).expect("slot");
-        let b = p.reservar(7).expect("slot");
+        let a = p.reservar(4, 1).expect("slot");
+        let b = p.reservar(7, 1).expect("slot");
         assert_eq!((a, b), (0, 1));
         assert_eq!(p.passadas[a].load(Ordering::Relaxed), 4);
         assert_eq!(p.passadas[b].load(Ordering::Relaxed), 7);
         // O slot 0 é liberado (lido) e o 3º comando o ocupa: o índice é menor, a ordem é maior.
         p.estado[a].store(LIVRE, Ordering::Release);
-        let c = p.reservar(0).expect("slot");
+        let c = p.reservar(0, 1).expect("slot");
         assert_eq!(c, 0);
         assert_eq!(
             p.passadas[c].load(Ordering::Relaxed),
@@ -358,7 +387,7 @@ mod testes {
         // Todos em voo: sem slot.
         let mut ultimo = None;
         for _ in 0..SLOTS {
-            ultimo = p.reservar(1);
+            ultimo = p.reservar(1, 1);
         }
         assert_eq!(ultimo, None);
     }
@@ -410,5 +439,32 @@ mod testes {
         assert_eq!(ns_por_passada(0, 10, 1.0, 3), Some(3));
         // Menos de 1 ns por passada não é uma medida.
         assert_eq!(ns_por_passada(0, 1, 1.0, 4), None);
+    }
+
+    #[test]
+    fn uma_faixa_vira_o_custo_da_passada_inteira() {
+        // 1000 ticks de 2 ns em 1/4 da passada (12 de 48 linhas): a passada inteira são 8000 ns.
+        assert_eq!(ns_por_passada_de_linhas(0, 1000, 2.0, 12, 48), Some(8000));
+        // Linhas = n × altura dá o mesmo que `ns_por_passada(.., n)`.
+        assert_eq!(
+            ns_por_passada_de_linhas(100, 1100, 2.5, 5 * 48, 48),
+            ns_por_passada(100, 1100, 2.5, 5)
+        );
+        // Sem sentido: zero linhas, altura zero, carimbos ruins, período ruim.
+        assert_eq!(ns_por_passada_de_linhas(0, 1000, 2.0, 0, 48), None);
+        assert_eq!(ns_por_passada_de_linhas(0, 1000, 2.0, 12, 0), None);
+        assert_eq!(ns_por_passada_de_linhas(1000, 10, 2.0, 12, 48), None);
+        assert_eq!(ns_por_passada_de_linhas(0, 1000, 0.0, 12, 48), None);
+    }
+
+    #[test]
+    fn o_slot_guarda_as_linhas_e_a_altura_do_comando() {
+        let p = Partilhado::default();
+        let a = p.reservar(12, 48).expect("slot");
+        assert_eq!(p.passadas[a].load(Ordering::Relaxed), 12);
+        assert_eq!(p.altura[a].load(Ordering::Relaxed), 48);
+        // Altura zero conta como 1 (passadas inteiras).
+        let b = p.reservar(3, 0).expect("slot");
+        assert_eq!(p.altura[b].load(Ordering::Relaxed), 1);
     }
 }

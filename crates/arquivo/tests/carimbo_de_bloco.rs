@@ -1,4 +1,4 @@
-//! O carimbo de bloco (etapa 6D) vai e volta no formato **v6 atual**, sem subir a versão: o bloco
+//! O carimbo de bloco (etapa 6D) vai e volta no formato atual (nasceu na v6, sem subir a versão; a v7 do gaveteiro veio depois): o bloco
 //! da empresa (com ATTDEFs de etiquetas reescritas, bloco aninhado, camada e tipo de linha) mora na
 //! tabela de blocos do desenho da prancha e `carimbo.modelo = Bloco { nome }` aponta para ele.
 //! O bloco é montado à mão aqui (o `arquivo` não depende do `cad2d`); a importação de um DXF e a
@@ -113,9 +113,11 @@ fn pacote(p: &Projeto) -> Pacote {
 }
 
 #[test]
-fn a_versao_do_formato_continua_6_e_o_manifesto_diz_6() {
-    assert_eq!(VERSAO_FORMATO, 6, "o carimbo de bloco não sobe a versão");
-    assert_eq!(manifesto_fixo().versao_formato, 6);
+fn o_manifesto_diz_a_versao_atual_do_formato() {
+    // O carimbo de bloco (6D) não subiu a versão (era v6); a v7 veio depois, com as medidas de
+    // construção do gaveteiro (PR D), e o carimbo segue indo e voltando na versão atual.
+    assert!(VERSAO_FORMATO >= 6);
+    assert_eq!(manifesto_fixo().versao_formato, VERSAO_FORMATO);
 }
 
 #[test]
@@ -124,7 +126,7 @@ fn carimbo_de_bloco_faz_ida_e_volta_pelas_entradas_do_pacote() {
     let entradas = pacote(&p).para_entradas().expect("gravar");
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("abrir");
     assert_eq!(lido.projeto, p, "o projeto volta igual");
-    assert_eq!(lido.manifesto.versao_formato, 6);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     // O bloco e o modelo do carimbo chegaram.
     let prancha: Id<Prancha> = Id::de_uuid(Uuid::from_u128(0x410));
     assert_eq!(

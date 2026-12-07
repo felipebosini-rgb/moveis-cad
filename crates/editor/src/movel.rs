@@ -20,9 +20,9 @@ use std::fmt;
 
 use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
 use modelo::{
-    Base, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel,
-    PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoFrente, Vao,
+    Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
+    Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
+    Tampo, TipoFrente, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -48,10 +48,13 @@ pub enum PapelDaFita {
 /// A mudança numa frente que já existe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlteracaoDeFrente {
+    /// Trocar para um tipo que não é o basculante tira o pistão da frente (no mesmo passo).
     Tipo(TipoFrente),
     Sobreposicao(Sobreposicao),
     Dobradica(Option<Id<ItemFerragem>>),
     Puxador(Option<Id<ItemFerragem>>),
+    /// O pistão (articulador) da frente basculante: um em cada lateral.
+    Pistao(Option<Id<ItemFerragem>>),
 }
 
 /// Uma mudança que a pessoa pede ao móvel.
@@ -59,11 +62,21 @@ pub enum AlteracaoDeFrente {
 pub enum EdicaoDoMovel {
     /// O nome do móvel (vale também para móvel livre).
     Nome(String),
-    /// Largura, altura e profundidade da caixa; o que vem `None` não muda.
+    /// Largura, altura e profundidade **da caixa**; o que vem `None` não muda. A `altura` aqui
+    /// é `Caixa::altura`, **sem os pés ou o rodapé**; para a altura total, que é o que a pessoa
+    /// digita (decisão F7), use [`EdicaoDoMovel::AlturaTotal`].
     Dimensoes {
         largura: Option<Medida>,
         altura: Option<Medida>,
         profundidade: Option<Medida>,
+    },
+    /// A altura **total** do móvel, do piso ao topo, com os pés ou o rodapé da base (decisão F7
+    /// do dono do produto): a caixa fica com ela menos a altura da base de agora
+    /// ([`altura_dos_pes`]). Suspenso e no chão não têm pés, e a caixa fica com a altura
+    /// inteira. É a convenção da inserção e do painel do móvel: 870 com pés de 100 dão uma
+    /// caixa de 770 e o topo a 870 do piso.
+    AlturaTotal {
+        altura: Medida,
     },
     Material {
         papel: PapelDoMaterial,
@@ -112,9 +125,13 @@ pub enum EdicaoDoMovel {
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
     },
-    /// Uma prateleira fixa no vão livre `no`. `altura` é a medida da **face de cima** da
-    /// prateleira, contada do piso do vão (o motor a posiciona assim; ver `Item::PrateleiraFixa`).
-    /// Vão com prateleiras reguláveis ou gaveteiro recusa: o motor não gera a mistura.
+    /// Uma prateleira fixa no vão livre `no`. `altura` é o **vão livre embaixo** dela (decisão
+    /// F6 do dono do produto): do piso do vão até a **face de baixo** da prateleira, de modo
+    /// que 300 deixa exatamente 300 mm livres, qualquer que seja a espessura da chapa. A
+    /// receita guarda a face de cima (`Item::PrateleiraFixa`, que é como o motor posiciona a
+    /// peça), então a edição soma a espessura da chapa da caixa; ver [`aplicar`] e
+    /// [`vao_livre_embaixo`]. Vão com prateleiras reguláveis ou gaveteiro recusa: o motor não
+    /// gera a mistura.
     PrateleiraFixa {
         no: u32,
         altura: Medida,
@@ -157,7 +174,9 @@ impl EdicaoDoMovel {
     pub fn nome_do_passo(&self, movel: &str) -> String {
         let o_que = match self {
             EdicaoDoMovel::Nome(_) => "Renomear",
-            EdicaoDoMovel::Dimensoes { .. } => "Mudar medidas de",
+            EdicaoDoMovel::Dimensoes { .. } | EdicaoDoMovel::AlturaTotal { .. } => {
+                "Mudar medidas de"
+            }
             EdicaoDoMovel::Material { .. } | EdicaoDoMovel::Fita { .. } => "Mudar material de",
             EdicaoDoMovel::Tampo(_) => "Mudar tampo de",
             EdicaoDoMovel::Base(_) => "Mudar base de",
@@ -211,6 +230,9 @@ pub enum ErroEdicao {
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
     FrenteSemVao,
+    /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
+    /// máximo o tamanho da chapa; ver [`crate::limites`]). A frase diz qual medida e o limite.
+    ForaDosLimites(String),
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
     /// O recálculo das chapas falhou (nada mudou).
@@ -253,6 +275,7 @@ impl fmt::Display for ErroEdicao {
             }
             ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
+            ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
             ErroEdicao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
@@ -331,6 +354,21 @@ fn novo_no(receita: &mut Receita) -> u32 {
     n
 }
 
+/// A altura dos pés ou do rodapé da base, que fica **abaixo** da caixa (`Caixa::altura` não a
+/// inclui). Zero para o móvel no chão e para o suspenso.
+pub fn altura_dos_pes(base: &Base) -> Medida {
+    match base {
+        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => *altura,
+        Base::Chao | Base::Suspenso => Medida::ZERO,
+    }
+}
+
+/// A altura **total** do móvel, do piso ao topo: a da caixa mais a dos pés (decisão F7). É a que
+/// a inserção e o painel do móvel pedem e mostram.
+pub fn altura_total(caixa: &Caixa) -> Medida {
+    caixa.altura + altura_dos_pes(&caixa.base)
+}
+
 /// Quantos níveis há do vão da raiz até o vão `no` (a raiz é 1).
 fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
     if vao.no == no {
@@ -359,17 +397,34 @@ fn coletar_nos_do_vao(vao: &Vao, saida: &mut Vec<u32>) {
 }
 
 /// Aplica a edição à receita. Se devolve erro, a receita **não** foi tocada (a edição é
-/// conferida antes de mudar).
-pub fn aplicar(receita: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroEdicao> {
+/// conferida antes de mudar). `espessura_da_caixa` é a espessura da chapa do material da caixa
+/// (`caixa.material_caixa`), de que só a prateleira fixa precisa: a altura digitada é o vão
+/// livre embaixo dela, e a receita guarda a face de cima (vão livre mais a espessura).
+pub fn aplicar(
+    receita: &mut Receita,
+    edicao: &EdicaoDoMovel,
+    espessura_da_caixa: Medida,
+) -> Result<(), ErroEdicao> {
     // Trabalha numa cópia e só entrega no fim: o erro no meio de uma edição de vários passos
     // não deixa a receita pela metade.
     let mut copia = receita.clone();
-    aplicar_na_copia(&mut copia, edicao)?;
+    aplicar_na_copia(&mut copia, edicao, espessura_da_caixa)?;
     *receita = copia;
     Ok(())
 }
 
-fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroEdicao> {
+/// O vão livre embaixo de uma prateleira fixa guardada com a face de cima a `face_de_cima` do
+/// piso do vão, numa caixa de chapa de espessura `espessura`: a conta que desfaz a da edição
+/// (`PrateleiraFixa`) para o painel mostrar de volta o que a pessoa digitou.
+pub fn vao_livre_embaixo(face_de_cima: Medida, espessura: Medida) -> Medida {
+    face_de_cima - espessura
+}
+
+fn aplicar_na_copia(
+    r: &mut Receita,
+    edicao: &EdicaoDoMovel,
+    espessura_da_caixa: Medida,
+) -> Result<(), ErroEdicao> {
     match edicao {
         EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
         EdicaoDoMovel::Dimensoes {
@@ -387,6 +442,15 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 r.caixa.profundidade =
                     posicao_positiva(*p, "a profundidade precisa ser maior que zero")?;
             }
+        }
+        EdicaoDoMovel::AlturaTotal { altura } => {
+            let caixa = *altura - altura_dos_pes(&r.caixa.base);
+            if caixa <= Medida::ZERO {
+                return Err(ErroEdicao::MedidaInvalida(
+                    "a altura total precisa passar da altura dos pés",
+                ));
+            }
+            r.caixa.altura = caixa;
         }
         EdicaoDoMovel::Material { papel, material } => match papel {
             PapelDoMaterial::Caixa => r.caixa.material_caixa = *material,
@@ -589,7 +653,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
         EdicaoDoMovel::PrateleiraFixa { no, altura } => {
-            let altura = posicao_positiva(*altura, "altura da prateleira")?;
+            let altura = posicao_positiva(*altura, "o vão livre embaixo da prateleira")?;
             let proximo = r.proximo_no;
             let itens = vao_livre(r, *no)?;
             if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
@@ -610,9 +674,10 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                              prateleira fixa",
                 });
             }
+            // O vão livre embaixo vira a face de cima: mais a espessura da própria prateleira.
             itens.push(Item::PrateleiraFixa {
                 no: proximo,
-                altura: Tamanho::Fixo(altura),
+                altura: Tamanho::Fixo(altura + espessura_da_caixa),
             });
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
@@ -669,6 +734,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 sobreposicao: Sobreposicao::Total,
                 dobradica: *dobradica,
                 puxador: *puxador,
+                pistao: None,
             });
         }
         EdicaoDoMovel::RemoverFrente { no } => {
@@ -685,10 +751,19 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 .find(|f| f.no == *no)
                 .ok_or(ErroEdicao::FrenteInexistente(*no))?;
             match alteracao {
-                AlteracaoDeFrente::Tipo(t) => f.tipo = *t,
+                AlteracaoDeFrente::Tipo(t) => {
+                    f.tipo = *t;
+                    // O pistão é só da frente basculante: trocar para outro tipo o tira, no
+                    // mesmo passo, para o item não ficar preso à frente (e contado como
+                    // usado) sem furar nada.
+                    if *t != TipoFrente::Basculante {
+                        f.pistao = None;
+                    }
+                }
                 AlteracaoDeFrente::Sobreposicao(s) => f.sobreposicao = *s,
                 AlteracaoDeFrente::Dobradica(d) => f.dobradica = *d,
                 AlteracaoDeFrente::Puxador(p) => f.puxador = *p,
+                AlteracaoDeFrente::Pistao(p) => f.pistao = *p,
             }
         }
     }
@@ -776,6 +851,7 @@ pub struct LinhaDeFrente {
     pub cobre: Vec<u32>,
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
+    pub pistao: Option<Id<ItemFerragem>>,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -784,7 +860,11 @@ pub struct ParametrosDoMovel {
     pub movel: Id<Movel>,
     pub nome: String,
     pub largura: Medida,
+    /// A altura da caixa, **sem os pés ou o rodapé** (`Caixa::altura`).
     pub altura: Medida,
+    /// A altura total do móvel, com os pés ou o rodapé da base: a que o painel mostra e edita
+    /// (ver [`EdicaoDoMovel::AlturaTotal`]).
+    pub altura_total: Medida,
     pub profundidade: Medida,
     pub material_caixa: Option<MaterialDoMovel>,
     pub material_fundo: Option<MaterialDoMovel>,
@@ -814,7 +894,13 @@ fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMo
     })
 }
 
-fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut Vec<LinhaDeVao>) {
+fn linhas_de_vao(
+    vao: &Vao,
+    nivel: usize,
+    tamanho: Option<Tamanho>,
+    espessura: Medida,
+    saida: &mut Vec<LinhaDeVao>,
+) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
             no: vao.no,
@@ -831,7 +917,11 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                     .map(|i| {
                         let texto = match i {
                             Item::PrateleiraFixa { altura, .. } => match altura {
-                                Tamanho::Fixo(m) => format!("Prateleira fixa a {m}"),
+                                // O mesmo número que a pessoa digitou: o vão livre embaixo.
+                                Tamanho::Fixo(m) => format!(
+                                    "Prateleira fixa, vão livre de {} embaixo",
+                                    vao_livre_embaixo(*m, espessura)
+                                ),
                                 Tamanho::Proporcao(_) => "Prateleira fixa".to_owned(),
                             },
                             Item::PrateleirasRegulaveis { quantidade, .. } => format!(
@@ -870,7 +960,7 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                 },
             });
             for p in partes {
-                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), saida);
+                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), espessura, saida);
             }
         }
     }
@@ -899,7 +989,11 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
     let m = projeto.obter(movel)?;
     let r = m.receita.as_ref()?;
     let mut vaos = Vec::new();
-    linhas_de_vao(&r.interior, 0, None, &mut vaos);
+    let espessura = projeto
+        .obter(r.caixa.material_caixa)
+        .and_then(Material::espessura)
+        .unwrap_or(Medida::ZERO);
+    linhas_de_vao(&r.interior, 0, None, espessura, &mut vaos);
     for v in &mut vaos {
         if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
             v.alturas_geradas = (0..frentes.len())
@@ -912,6 +1006,7 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
         nome: m.nome.clone(),
         largura: r.caixa.largura,
         altura: r.caixa.altura,
+        altura_total: altura_total(&r.caixa),
         profundidade: r.caixa.profundidade,
         material_caixa: material_do_movel(projeto, r.caixa.material_caixa),
         material_fundo: material_do_movel(projeto, r.caixa.material_fundo),
@@ -940,6 +1035,7 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
                 cobre: f.cobre.clone(),
                 dobradica: f.dobradica,
                 puxador: f.puxador,
+                pistao: f.pistao,
             })
             .collect(),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
@@ -948,6 +1044,12 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
 }
 
 // ------------------------------------------------------------------ inserir da biblioteca
+
+/// Altura da base do aéreo e do nicho, em mm (proposta do programador).
+const ALTURA_DA_BASE_DO_AEREO: f64 = 1500.0;
+/// Altura do topo dos aéreos, em mm: a base do aéreo comum mais os 700 dele. O aéreo
+/// basculante é posto de modo que o topo dele fique aí (decisão do dono do produto).
+const TOPO_DOS_AEREOS: f64 = 2200.0;
 
 /// Os pontos de partida da biblioteca: o mesmo motor de caixa com valores diferentes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -962,9 +1064,11 @@ pub enum PontoDePartida {
     Gaveteiro,
     /// 1000 × 720 × 560, a metade esquerda com prateleira e porta, a direita com 3 gavetas.
     BalcaoMisto,
-    /// 800 × 350 × 350, suspenso, com uma porta basculante (dobradiças em cima, sem pistão).
+    /// 800 × 350 × 350, suspenso, com uma porta basculante (dobradiças em cima e um pistão em
+    /// cada lateral); o topo fica a 2200 mm, como o do aéreo.
     AereoBasculante,
-    /// 600 × 350 × 350, aberto (sem frente nem prateleira), apoiado no piso.
+    /// 600 × 350 × 350, aberto (sem frente nem prateleira), suspenso na parede com a base a
+    /// 1500 mm, como o aéreo.
     Nicho,
     /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
@@ -982,9 +1086,22 @@ impl PontoDePartida {
         PontoDePartida::BalcaoDePia,
     ];
 
-    /// Fica pendurado na altura de instalação, em vez de apoiado no piso.
+    /// Fica pendurado na parede, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
-        matches!(self, Self::Aereo | Self::AereoBasculante)
+        matches!(self, Self::Aereo | Self::AereoBasculante | Self::Nicho)
+    }
+
+    /// Altura da base do móvel em relação ao piso, em mm, para uma caixa de `altura_da_caixa`
+    /// mm: 0 para o que se apoia no piso; 1500 para o aéreo e o nicho; para o aéreo
+    /// basculante, a que deixa o **topo a 2200 mm**, como o do aéreo comum (1500 + 700), ou
+    /// seja, 2200 − altura (1850 com os 350 de fábrica).
+    pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
+        match self {
+            Self::Aereo | Self::Nicho => ALTURA_DA_BASE_DO_AEREO,
+            // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
+            Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
+            _ => 0.0,
+        }
     }
 
     /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
@@ -1027,4 +1144,12 @@ pub struct PedidoDeInsercao {
     pub suporte_prateleira: Option<String>,
     pub dobradica: Option<String>,
     pub puxador: Option<String>,
+    /// O pistão da frente basculante (`None` = o motor não coloca o pistão).
+    pub pistao: Option<String>,
+    /// A corrediça telescópica das gavetas (decisão F1): **obrigatória** nos pontos de
+    /// partida com gaveteiro ([`PontoDePartida::usa_corredica`]) e ignorada nos outros. Quem
+    /// monta o pedido a marca com a corrediça que o projeto já usa
+    /// ([`Sessao::corredica_do_projeto`](crate::Sessao::corredica_do_projeto)) ou, na falta,
+    /// a primeira telescópica do catálogo.
+    pub corredica: Option<String>,
 }

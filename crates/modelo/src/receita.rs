@@ -243,6 +243,10 @@ pub struct Frente {
     pub sobreposicao: Sobreposicao,
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
+    /// Pistão a gás (articulador) da frente basculante: um em cada lateral. Só a frente
+    /// basculante usa; ausente no JSON vale `None`, e `None` não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pistao: Option<Id<ItemFerragem>>,
 }
 
 /// Lado de uma porta, definido pelo lado das dobradiças (visto de frente).

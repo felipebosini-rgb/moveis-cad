@@ -359,7 +359,20 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
         .expect("numera");
     assert!(quantos > 0);
     // O exemplo de hoje deixa o balcão sem número de propósito; a migração dá o 4.
+    // O arquivo antigo (v3) não tem o que a v5 acrescentou ao exemplo (balcão de pia sem fundo,
+    // pistão do aéreo basculante, folga de encaixe: tudo aditivo).
     let mut esperado = serde_json::to_value(exemplo_completo()).unwrap();
+    comum::sem_o_que_a_v5_acrescenta(&mut esperado);
+    // O arquivo antigo abre com os 5 mm iniciais da folga de encaixe (o exemplo de hoje tem 8 mm
+    // no aéreo): o projeto aberto a grava, o JSON esperado precisa tê-la também.
+    for movel in esperado["moveis"].as_object_mut().unwrap().values_mut() {
+        if let Some(padrao) = movel
+            .pointer_mut("/receita/padrao")
+            .and_then(|p| p.as_object_mut())
+        {
+            padrao.insert("folga_de_encaixe".into(), 5.0.into());
+        }
+    }
     esperado["meta"]["proximo_numero_movel"] = 5.into();
     esperado["moveis"][id::<Movel>(40).to_string()]["numero"] = 4.into();
     let migrado = serde_json::to_value(&antigo).unwrap();

@@ -143,7 +143,8 @@ fn pontos_de_partida_novos_tem_as_pecas_esperadas() {
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
     assert_eq!(contar(&g, Papel::Porta), 2);
     assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 0);
-    assert_eq!(contar(&g, Papel::Fundo), 1);
+    // Decisão F4: o balcão de pia nasce sem fundo.
+    assert_eq!(contar(&g, Papel::Fundo), 0);
 }
 
 #[test]

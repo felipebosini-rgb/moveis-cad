@@ -733,6 +733,28 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
             positiva(o, &c("diametro"), m.diametro)?;
             nao_negativa(o, &c("entre_furos"), m.entre_furos)
         }
+        RegraFuracao::Pistao(m) => {
+            positiva(o, &c("diametro_furo"), m.diametro_furo)?;
+            nao_negativa(
+                o,
+                &c("profundidade_furo_lateral"),
+                m.profundidade_furo_lateral,
+            )?;
+            nao_negativa(
+                o,
+                &c("profundidade_furo_frente"),
+                m.profundidade_furo_frente,
+            )?;
+            nao_negativa(o, &c("distancia_entre_furos"), m.distancia_entre_furos)?;
+            nao_negativa(
+                o,
+                &c("distancia_lateral_frente"),
+                m.distancia_lateral_frente,
+            )?;
+            nao_negativa(o, &c("distancia_frente_borda"), m.distancia_frente_borda)?;
+            nao_negativa(o, &c("distancia_topo_lateral"), m.distancia_topo_lateral)?;
+            nao_negativa(o, &c("distancia_topo_frente"), m.distancia_topo_frente)
+        }
     }
 }
 
@@ -757,6 +779,7 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
     nao_negativa(o, &c("recuo_prateleira"), p.recuo_prateleira)?;
     base(o, &c("base"), &p.base)?;
     nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
+    nao_negativa(o, &c("folga_de_encaixe"), p.folga_de_encaixe)?;
     opcional_nao_negativa(
         o,
         &c("fita.desconta_a_partir_de"),
@@ -1095,6 +1118,9 @@ impl Validador<'_> {
             }
             if let Some(item) = f.puxador {
                 referencia(d, o, &campo("puxador"), item)?;
+            }
+            if let Some(item) = f.pistao {
+                referencia(d, o, &campo("pistao"), item)?;
             }
         }
 

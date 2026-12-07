@@ -837,9 +837,10 @@ fn edicao_de_desenho_grande_grava_so_a_diferenca_no_diario() {
     assert_eq!(b.projeto, p);
 }
 
-/// O diário de uma gravação da versão 3 (antes das vistas e pranchas) não é convertido: os
-/// registros de alteração dos dados gerais levam a versão do formato dentro e não conferem com o
-/// projeto já na versão 4. Continua sendo guardado ao lado, intacto, e nunca aplicado.
+/// O diário que só o cabeçalho diz ser da versão 3 não é convertido: os registros de alteração
+/// dos dados gerais levam a versão do formato dentro e não conferem com a versão 3 que o
+/// cabeçalho diz (dizem a versão atual). Continua sendo guardado ao lado, intacto, e nunca
+/// aplicado. (O diário v3 inteiro, que confere, é convertido: `recuperacao_versao_anterior.rs`.)
 #[test]
 fn recuperacao_da_versao_3_e_guardada_e_nao_convertida() {
     let (pasta, relogio, mut a) = preparar("versao-3", Projeto::novo("Original"));

@@ -263,9 +263,22 @@ fn variantes_de_enums() {
             0,
         )));
     }
-    for f in [Fundo::Sobreposto, PadraoConstrutivo::default().fundo] {
+    for f in [
+        Fundo::Sobreposto,
+        Fundo::SemFundo,
+        PadraoConstrutivo::default().fundo,
+    ] {
         ida_e_volta(&f);
     }
+    // A variante "sem fundo" (decisão F4) grava só a etiqueta, no estilo das outras.
+    assert_eq!(
+        serde_json::to_value(Fundo::SemFundo).unwrap(),
+        serde_json::json!({"tipo": "sem_fundo"})
+    );
+    assert_eq!(
+        serde_json::from_str::<Fundo>(r#"{"tipo":"sem_fundo"}"#).unwrap(),
+        Fundo::SemFundo
+    );
     for j in [
         JuncaoCaixa::MinifixCavilha,
         JuncaoCaixa::Cavilha,
@@ -415,7 +428,7 @@ fn formato_do_json_legivel() {
 
     let v = serde_json::to_value(exemplo()).unwrap();
     assert!(v["chapas"]["00000000-0000-0000-0000-00000000002a"].is_object());
-    assert_eq!(v["meta"]["versao_formato"], 4);
+    assert_eq!(v["meta"]["versao_formato"], 5);
     assert_eq!(
         v["meta"]["codigos_externos"],
         serde_json::json!({"marcenaria_app": "PRJ-0001"})
@@ -695,4 +708,51 @@ fn partes_ocultas_e_unidade_do_objeto_de_malha() {
     assert!(lido.partes_ocultas.is_empty());
     assert_eq!(lido.mm_por_unidade, None);
     assert!(lido.impressoes_das_partes.is_empty());
+}
+
+#[test]
+fn frente_com_e_sem_pistao_ida_e_volta() {
+    let mut r = receita();
+    let frente = r.frentes[0].clone();
+    // Sem pistão: o campo nem aparece no JSON (o arquivo é o mesmo de antes do pistão).
+    assert_eq!(frente.pistao, None);
+    let sem = serde_json::to_value(&frente).unwrap();
+    assert!(sem.get("pistao").is_none(), "{sem}");
+    ida_e_volta(&frente);
+    // Com pistão: grava o código do item e volta igual.
+    r.frentes[0].pistao = Some(id(PISTAO));
+    let com = serde_json::to_value(&r.frentes[0]).unwrap();
+    assert_eq!(
+        com["pistao"],
+        serde_json::to_value(id::<ItemFerragem>(PISTAO)).unwrap()
+    );
+    ida_e_volta(&r.frentes[0]);
+    ida_e_volta(&r);
+    // Um arquivo de antes do pistão (sem o campo) abre com `None`.
+    let lido: Frente = serde_json::from_value(sem).unwrap();
+    assert_eq!(lido.pistao, None);
+}
+
+#[test]
+fn regra_e_ferragem_do_pistao_ida_e_volta() {
+    ida_e_volta(&RegraFuracao::pistao());
+    ida_e_volta(&TipoFerragem::Pistao);
+    let json = serde_json::to_value(RegraFuracao::pistao()).unwrap();
+    assert_eq!(json["modelo"], "pistao");
+    assert_eq!(
+        serde_json::to_value(TipoFerragem::Pistao).unwrap(),
+        serde_json::json!("pistao")
+    );
+    let RegraFuracao::Pistao(p) = RegraFuracao::pistao() else {
+        unreachable!()
+    };
+    // As medidas propostas (a conferir com a ficha técnica).
+    assert_eq!(p.diametro_furo, Medida::de_decimos(30));
+    assert_eq!(p.profundidade_furo_lateral, Medida::de_decimos(100));
+    assert_eq!(p.profundidade_furo_frente, Medida::de_decimos(80));
+    assert_eq!(p.distancia_entre_furos, Medida::de_decimos(320));
+    assert_eq!(p.distancia_lateral_frente, Medida::de_decimos(1000));
+    assert_eq!(p.distancia_frente_borda, Medida::de_decimos(500));
+    assert_eq!(p.distancia_topo_lateral, Medida::de_decimos(1000));
+    assert_eq!(p.distancia_topo_frente, Medida::de_decimos(1000));
 }

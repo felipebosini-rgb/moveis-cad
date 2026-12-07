@@ -78,6 +78,7 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("DOB-35", RegraFuracao::dobradica_caneco()),
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
+            item("PIS-80", RegraFuracao::pistao()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -99,6 +100,8 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         suporte_prateleira: Some("SUPORTE".into()),
         dobradica: Some("DOB-35".into()),
         puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
     }
 }
 
@@ -312,9 +315,10 @@ fn medida_impossivel_vira_pendencia_e_o_projeto_continua_valido() {
         .editar_movel(
             m,
             EdicaoDoMovel::Dimensoes {
-                largura: Some(Medida::de_decimos(100)),
-                altura: Some(Medida::de_decimos(100)),
-                profundidade: Some(Medida::de_decimos(100)),
+                // O mínimo de 50 mm (F8) passa, mas a caixa não comporta as peças.
+                largura: Some(Medida::de_decimos(500)),
+                altura: Some(Medida::de_decimos(500)),
+                profundidade: Some(Medida::de_decimos(500)),
             },
         )
         .unwrap();
@@ -1066,8 +1070,78 @@ fn prateleira_fixa_acima_do_vao_vira_pendencia_e_o_painel_mostra_a_altura() {
     let ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
         panic!()
     };
-    assert_eq!(itens[0].1, "Prateleira fixa a 5000 mm");
-    assert_eq!(itens[1].1, "Prateleira fixa a 300 mm");
+    // O painel mostra de volta o número digitado (o vão livre embaixo), e não a face de cima.
+    assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 5000 mm embaixo");
+    assert_eq!(itens[1].1, "Prateleira fixa, vão livre de 300 mm embaixo");
+}
+
+/// O vão livre embaixo da prateleira fixa `no` no móvel, medido nas chapas geradas: da face de
+/// cima da base (o piso do vão) até a face de baixo da prateleira.
+fn vao_livre_medido(s: &Sessao, m: Id<Movel>) -> f64 {
+    let z = |papel: Papel| {
+        let (_, chapa) = s
+            .projeto()
+            .chapas_do_movel(m)
+            .find(|(_, c)| c.papel == papel)
+            .unwrap_or_else(|| panic!("o móvel não tem chapa {papel:?}"));
+        caixa_envolvente(chapa).unwrap()
+    };
+    let base = z(Papel::Base);
+    let prateleira = z(Papel::PrateleiraFixa);
+    (prateleira.min[2] - base.max[2]).mm()
+}
+
+#[test]
+fn prateleira_fixa_a_300_deixa_300_livres_com_qualquer_espessura() {
+    for espessura in [15, 18, 25] {
+        let mut c = catalogo();
+        c.materiais.push(chapa(
+            "MDF-X",
+            &format!("MDF {espessura}"),
+            espessura,
+            false,
+        ));
+        let mut p = pedido(PontoDePartida::Balcao);
+        p.material_caixa = "MDF-X".into();
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+            .unwrap();
+        let r = s
+            .editar_movel(
+                m,
+                EdicaoDoMovel::PrateleiraFixa {
+                    no: 0,
+                    altura: Medida::de_decimos(3000),
+                },
+            )
+            .unwrap();
+        assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+        assert_eq!(
+            vao_livre_medido(&s, m),
+            300.0,
+            "com chapa de {espessura} mm"
+        );
+        // A receita guarda a face de cima (o que o motor entende), o painel devolve os 300.
+        let ConteudoDoVao::Livre(itens) = &s.parametros_do_movel(m).unwrap().vaos[0].conteudo
+        else {
+            panic!()
+        };
+        assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 300 mm embaixo");
+        let guardada = movel_receita(&s, m);
+        let modelo::Conteudo::Livre(itens) = &guardada.interior.conteudo else {
+            panic!()
+        };
+        assert_eq!(
+            itens[0],
+            modelo::Item::PrateleiraFixa {
+                no: itens[0].no(),
+                altura: Tamanho::Fixo(Medida::de_decimos(3000 + espessura * 10)),
+            }
+        );
+        s.projeto().validar().unwrap();
+        assert!(achados_do_movel(&s, m).is_empty());
+    }
 }
 
 // ------------------------------------------------------------------ gavetas
@@ -1599,6 +1673,359 @@ fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
     assert!(s.projeto().moveis().is_empty());
 }
 
+/// O topo do móvel, em mm do piso: a posição do móvel mais a altura máxima das chapas dele.
+fn topo_do_movel(s: &Sessao, m: Id<Movel>) -> f64 {
+    let base = altura_da_base(s, m);
+    let max = s
+        .projeto()
+        .chapas_do_movel(m)
+        .map(|(_, c)| caixa_envolvente(c).unwrap().max[2].mm())
+        .fold(f64::MIN, f64::max);
+    base + max
+}
+
+#[test]
+fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
+    let c = catalogo();
+    // Balcão (pés de 100 mm): 870 total → caixa de 770 e o topo a 870 do piso.
+    let mut s = Sessao::nova();
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [None, Some(Medida::de_decimos(8700)), None],
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty());
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.altura, Medida::de_decimos(7700), "a caixa");
+    assert_eq!(
+        p.altura_total,
+        Medida::de_decimos(8700),
+        "o painel devolve a digitada"
+    );
+    assert_eq!(topo_do_movel(&s, m), 870.0);
+    assert_eq!(altura_da_base(&s, m), 0.0, "apoiado no piso");
+
+    // O móvel de fábrica tem a caixa de 720 e a altura total de 820.
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (720.0, 820.0));
+    assert_eq!(topo_do_movel(&s, m), 820.0);
+
+    // Sem pés (aéreo, nicho, basculante) a caixa fica com a altura inteira, e a base segue
+    // a altura de instalação.
+    for (partida, base) in [
+        (PontoDePartida::Aereo, 1500.0),
+        (PontoDePartida::Nicho, 1500.0),
+        (PontoDePartida::AereoBasculante, 1800.0),
+    ] {
+        let mut s = Sessao::nova();
+        let (m, _) = s
+            .inserir_movel_com_medidas(
+                &pedido(partida),
+                &c,
+                [None, Some(Medida::de_decimos(4000)), None],
+            )
+            .unwrap();
+        let p = s.parametros_do_movel(m).unwrap();
+        assert_eq!(
+            (p.altura.mm(), p.altura_total.mm()),
+            (400.0, 400.0),
+            "{partida:?}"
+        );
+        assert_eq!(altura_da_base(&s, m), base, "{partida:?}");
+    }
+    // O topo do basculante continua a 2200 com qualquer altura digitada.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::AereoBasculante),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
+    assert_eq!(topo_do_movel(&s, m), 2200.0);
+
+    // A torre (pés): 2000 total → caixa de 1900.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Torre),
+            &c,
+            [None, Some(Medida::de_decimos(20000)), None],
+        )
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 1900.0);
+
+    // Altura total que não passa dos pés não deixa caixa: recusada sem mudar nada.
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for total in [1000, 500] {
+        let erro = s
+            .inserir_movel_com_medidas(
+                &pedido(PontoDePartida::Balcao),
+                &c,
+                [None, Some(Medida::de_decimos(total)), None],
+            )
+            .unwrap_err();
+        assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+    }
+    assert_eq!(*s.projeto(), antes);
+}
+
+// ------------------------------------------------------------------ limites das medidas (F8)
+
+/// O catálogo de teste com uma chapa de fundo menor que a da caixa (2440 × 1220).
+fn catalogo_com_fundo_pequeno() -> CatalogoDaEmpresa {
+    let mut c = catalogo();
+    let mut fundo = chapa("MDF-F", "Fundo 2440", 6, false);
+    if let TipoMaterial::Chapa {
+        comprimento,
+        largura,
+        ..
+    } = &mut fundo.tipo
+    {
+        *comprimento = Medida::de_decimos(24400);
+        *largura = Medida::de_decimos(12200);
+    }
+    c.materiais.push(fundo);
+    c
+}
+
+#[test]
+fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    let tentar = |s: &mut Sessao, medidas: [Option<Medida>; 3]| {
+        s.inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
+            .unwrap_err()
+    };
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+
+    let e = tentar(&mut s, [mm(3000), None, None]);
+    assert_eq!(
+        e,
+        ErroEdicao::ForaDosLimites(
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm).".into()
+        )
+    );
+    assert!(e.to_string().contains("A largura de 3000 mm"));
+    assert!(
+        s.mensagem().contains("passa do tamanho da chapa"),
+        "{}",
+        s.mensagem()
+    );
+    // A profundidade tem o mesmo teto, e a altura vale pela caixa (a total menos os pés).
+    let e = tentar(&mut s, [None, None, mm(2800)]).to_string();
+    assert!(e.starts_with("A profundidade de 2800 mm"), "{e}");
+    let e = tentar(&mut s, [None, mm(2900), None]).to_string();
+    assert!(
+        e.starts_with("A altura total de 2900 mm, que deixa a caixa com 2800 mm"),
+        "{e}"
+    );
+    // O mínimo.
+    for (medidas, nome) in [
+        ([mm(20), None, None], "A largura de 20 mm"),
+        ([None, None, mm(49)], "A profundidade de 49 mm"),
+    ] {
+        let e = tentar(&mut s, medidas).to_string();
+        assert!(
+            e.starts_with(nome) && e.contains("a medida mínima é 50 mm"),
+            "{e}"
+        );
+    }
+    // 0,1 mm: positivo, mas abaixo do mínimo.
+    let e = tentar(&mut s, [Some(Medida::de_decimos(1)), None, None]).to_string();
+    assert!(e.contains("a medida mínima é 50 mm"), "{e}");
+    // A altura total 120 com pés de 100 deixa 20 mm de caixa.
+    let e = tentar(&mut s, [None, mm(120), None]).to_string();
+    assert!(e.contains("caixa com 20 mm"), "{e}");
+    assert_eq!(*s.projeto(), antes, "nenhuma recusa muda o projeto");
+
+    // Os limites em si passam: 50 mm e o maior lado da chapa.
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [mm(2750), mm(150), mm(50)],
+        )
+        .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(
+        (p.largura.mm(), p.altura.mm(), p.profundidade.mm()),
+        (2750.0, 50.0, 50.0)
+    );
+}
+
+#[test]
+fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
+    let c = catalogo_com_fundo_pequeno();
+    let mut com_fundo = pedido(PontoDePartida::Balcao);
+    com_fundo.material_fundo = "MDF-F".into();
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+    let mut s = Sessao::nova();
+    let e = s
+        .inserir_movel_com_medidas(&com_fundo, &c, [mm(2500), None, None])
+        .unwrap_err();
+    assert_eq!(
+        e,
+        ErroEdicao::ForaDosLimites(
+            "A largura de 2500 mm passa do tamanho da chapa do fundo (2440 × 1220 mm).".into()
+        )
+    );
+    // A profundidade não é lado do fundo.
+    s.inserir_movel_com_medidas(&com_fundo, &c, [None, None, mm(2500)])
+        .unwrap();
+    // O balcão de pia não tem fundo: só a chapa da caixa limita.
+    let mut pia = pedido(PontoDePartida::BalcaoDePia);
+    pia.material_fundo = "MDF-F".into();
+    let (m, _) = s
+        .inserir_movel_com_medidas(&pia, &c, [mm(2500), None, None])
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 2500.0);
+}
+
+#[test]
+fn painel_recusa_medida_fora_dos_limites_e_nao_muda_o_movel() {
+    let (mut s, m, _) = com_balcao();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    let dimensoes = |l, a, p| EdicaoDoMovel::Dimensoes {
+        largura: l,
+        altura: a,
+        profundidade: p,
+    };
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+    for (edicao, parte) in [
+        (
+            dimensoes(mm(3000), None, None),
+            "A largura de 3000 mm passa",
+        ),
+        (dimensoes(None, mm(2751), None), "A altura de 2751 mm passa"),
+        (
+            dimensoes(None, None, mm(30)),
+            "A profundidade de 30 mm é pequena demais",
+        ),
+        (
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(29000),
+            },
+            "A altura total de 2900 mm, que deixa a caixa com 2800 mm (fora os 100 mm dos pés)",
+        ),
+        (
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(1200),
+            },
+            "caixa com 20 mm",
+        ),
+    ] {
+        let e = s.editar_movel(m, edicao).unwrap_err();
+        assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+        assert!(e.to_string().contains(parte), "{e}");
+    }
+    assert_eq!(*s.projeto(), antes);
+    assert_eq!(s.historico().passos_desfazer(), passos);
+
+    // No limite passa: 2750 de caixa (2850 total) e 50 de largura.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(28500),
+        },
+    )
+    .unwrap();
+    s.editar_movel(m, dimensoes(mm(50), None, None)).unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.largura.mm(), p.altura.mm()), (50.0, 2750.0));
+
+    // Só o que a edição muda é conferido: um móvel que já passa do limite (chapa trocada por
+    // uma menor depois) ainda pode mudar a largura para um valor que cabe.
+    let (mut s, m, c) = com_balcao();
+    let mut pequena = chapa("MDF-P", "MDF pequeno", 18, false);
+    if let TipoMaterial::Chapa { comprimento, .. } = &mut pequena.tipo {
+        *comprimento = Medida::de_decimos(6000);
+    }
+    let mut c = c;
+    c.materiais.push(pequena);
+    let id = s.trazer_material_do_catalogo(&c, "MDF-P").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Material {
+            papel: PapelDoMaterial::Caixa,
+            material: id,
+        },
+    )
+    .unwrap();
+    // A chapa de 600 × 1850: a altura de 720 já passa de 600... mas o maior lado é 1850.
+    let e = s
+        .editar_movel(m, dimensoes(mm(1900), None, None))
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("(600 × 1850 mm)"),
+        "o limite é o da chapa de agora: {e}"
+    );
+    s.editar_movel(m, dimensoes(mm(1800), None, None)).unwrap();
+}
+
+#[test]
+fn altura_total_no_painel_desconta_os_pes_e_muda_com_a_base() {
+    let (mut s, m, _) = com_balcao();
+    let passos = s.historico().passos_desfazer();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(9000),
+        },
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (800.0, 900.0));
+    assert_eq!(topo_do_movel(&s, m), 900.0);
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura_total.mm(), 820.0);
+
+    // Trocar a base muda a total (a caixa é a mesma): rodapé de 150 → 720 + 150.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base(Base::Rodape {
+            altura: Medida::de_decimos(1500),
+            recuo: Medida::de_decimos(500),
+        }),
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (720.0, 870.0));
+    // Sem pés (no chão) a total é a da caixa.
+    s.editar_movel(m, EdicaoDoMovel::Base(Base::Chao)).unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura_total.mm(), 720.0);
+    // Altura total que não passa da altura dos pés é recusada.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base(Base::Pes {
+            altura: Medida::de_decimos(1000),
+            recuo_rodape: Medida::de_decimos(500),
+        }),
+    )
+    .unwrap();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(1000),
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+    assert_eq!(*s.projeto(), antes);
+}
+
 #[test]
 fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
     let c = catalogo();
@@ -1669,34 +2096,178 @@ fn corredica_do_movel(s: &Sessao, m: Id<Movel>) -> String {
     s.projeto().obter(id).unwrap().codigo.clone()
 }
 
+/// Quantos itens de corrediça telescópica o projeto tem copiados.
+fn corredicas_no_projeto(s: &Sessao) -> usize {
+    s.projeto()
+        .itens_ferragem()
+        .iter()
+        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+        .count()
+}
+
 #[test]
-fn a_insercao_usa_a_corredica_que_o_projeto_ja_tem_senao_a_primeira_do_catalogo() {
+fn a_insercao_usa_a_corredica_escolhida_no_pedido() {
     let mut c = catalogo();
     c.itens
         .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
 
-    // Projeto sem corrediça: a primeira do catálogo.
-    let mut s = Sessao::nova();
-    let m = s
-        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
-        .unwrap();
-    assert_eq!(corredica_do_movel(&s, m), "COR-BARATA");
+    // A escolhida vale, seja a primeira do catálogo ou não, nos dois módulos com gavetas.
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        for codigo in ["COR-BARATA", "COR-45"] {
+            let mut s = Sessao::nova();
+            let mut p = pedido(partida);
+            p.corredica = Some(codigo.into());
+            let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+            assert_eq!(corredica_do_movel(&s, m), codigo, "{partida:?}");
+            assert_eq!(corredicas_no_projeto(&s), 1);
+            s.projeto().validar().unwrap();
+        }
+    }
+}
 
-    // Projeto que já usa a COR-45 (por exemplo, posta pelo botão "Gaveteiro"): a mesma regra
-    // do botão, a do projeto, sem copiar outra corrediça.
+#[test]
+fn a_corredica_do_projeto_e_a_que_o_dialogo_oferece_e_nao_se_duplica() {
+    let mut c = catalogo();
+    c.itens
+        .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
+
+    // Projeto sem corrediça: nada a oferecer.
     let mut s = Sessao::nova();
+    assert!(s.corredica_do_projeto().is_none());
+
+    // Projeto que já usa a COR-45 (copiada antes, por exemplo, por outro gaveteiro).
     s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    assert_eq!(s.corredica_do_projeto().unwrap().codigo, "COR-45");
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
         .unwrap();
     assert_eq!(corredica_do_movel(&s, m), "COR-45");
-    let corredicas = s
-        .projeto()
-        .itens_ferragem()
-        .iter()
-        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
-        .count();
-    assert_eq!(corredicas, 1);
+    assert_eq!(
+        corredicas_no_projeto(&s),
+        1,
+        "reaproveita a cópia, não duplica"
+    );
+    // E um segundo móvel com a mesma corrediça também não copia de novo.
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 1);
+
+    // Outra corrediça escolhida (COR-BARATA) entra como cópia nova e vale só para o móvel dele.
+    let mut p = pedido(PontoDePartida::Gaveteiro);
+    p.corredica = Some("COR-BARATA".into());
+    let outro = s.inserir_movel_de_partida(&p, &c).unwrap();
+    assert_eq!(corredica_do_movel(&s, outro), "COR-BARATA");
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(corredicas_no_projeto(&s), 2);
+}
+
+#[test]
+fn corredica_do_projeto_com_outra_revisao_no_catalogo_e_reaproveitada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antiga = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    // O catálogo revisou a corrediça (medidas novas): a cópia do projeto já não é igual a ela.
+    let mut revisado = c.clone();
+    let cor = revisado
+        .itens
+        .iter_mut()
+        .find(|i| i.codigo == "COR-45")
+        .unwrap();
+    cor.revisao = 2;
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &revisado)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 1, "não faz segunda cópia");
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(s.corredica_do_projeto().unwrap().revisao, 1);
+    assert!(s.projeto().obter(antiga).is_some());
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn corredica_do_projeto_que_saiu_do_catalogo_ainda_serve_na_insercao() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    // O catálogo de hoje não tem mais nenhuma corrediça.
+    let mut sem = c.clone();
+    sem.itens
+        .retain(|i| !matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)));
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &sem)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(corredicas_no_projeto(&s), 1);
+    // Mas uma corrediça que não está nem no projeto nem no catálogo continua recusada.
+    let mut p = pedido(PontoDePartida::Gaveteiro);
+    p.corredica = Some("COR-X".into());
+    let antes = s.projeto().clone();
+    assert!(matches!(
+        s.inserir_movel_de_partida(&p, &sem),
+        Err(ErroEdicao::Catalogo(_))
+    ));
+    assert_eq!(s.projeto(), &antes);
+}
+
+#[test]
+fn a_insercao_com_corredica_e_um_passo_so_e_desfaz_a_copia_junto() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(corredicas_no_projeto(&s), 1);
+    s.desfazer().unwrap();
+    assert!(s.projeto().obter(m).is_none());
+    assert_eq!(
+        corredicas_no_projeto(&s),
+        0,
+        "a cópia da corrediça sai junto"
+    );
+    s.refazer().unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+}
+
+#[test]
+fn modulo_com_gavetas_exige_a_corredica_no_pedido_e_nao_muda_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        assert!(partida.usa_corredica());
+        // Sem corrediça no pedido: recusa, mesmo com corrediça no catálogo e no projeto.
+        let mut p = pedido(partida);
+        p.corredica = None;
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(matches!(erro, ErroEdicao::Catalogo(_)), "{erro:?}");
+        assert!(erro.to_string().contains("escolha uma corrediça"), "{erro}");
+        // Código que não está no catálogo.
+        p.corredica = Some("NAO-EXISTE".into());
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(erro.to_string().contains("não está no catálogo"), "{erro}");
+        // Item de outro modelo de regra (uma dobradiça não é corrediça).
+        p.corredica = Some("DOB-35".into());
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(
+            erro.to_string()
+                .contains("regra de furação de outro modelo"),
+            "{erro}"
+        );
+    }
+    assert_eq!(*s.projeto(), antes);
+
+    // Os módulos sem gavetas seguem entrando sem corrediça, e se o pedido traz uma ela é
+    // ignorada: não copia item sem uso para o projeto.
+    for partida in [PontoDePartida::Balcao, PontoDePartida::Nicho] {
+        let mut p = pedido(partida);
+        p.corredica = None;
+        s.inserir_movel_de_partida(&p, &c).unwrap();
+    }
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 0);
 }
 
 #[test]
@@ -1717,4 +2288,363 @@ fn catalogo_sem_corredica_recusa_o_modulo_com_gavetas_e_nao_muda_nada() {
     // Os que não têm gavetas seguem entrando.
     s.inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
         .unwrap();
+}
+
+// ------------------------------------------------------------------ pistão e altura de instalação
+
+/// A altura (z) da base do móvel no espaço da obra.
+fn altura_da_base(s: &Sessao, m: Id<Movel>) -> f64 {
+    s.projeto()
+        .obter(m)
+        .unwrap()
+        .posicao
+        .aplicar([0.0, 0.0, 0.0])[2]
+}
+
+#[test]
+fn altura_de_instalacao_do_aereo_e_do_nicho_e_1500() {
+    let c = catalogo();
+    for partida in [PontoDePartida::Aereo, PontoDePartida::Nicho] {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert_eq!(altura_da_base(&s, m), 1500.0, "{partida:?}");
+        s.projeto().validar().unwrap();
+    }
+    // O balcão e os outros ficam no piso.
+    for partida in [
+        PontoDePartida::Balcao,
+        PontoDePartida::Torre,
+        PontoDePartida::BalcaoDePia,
+    ] {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert_eq!(altura_da_base(&s, m), 0.0, "{partida:?}");
+    }
+}
+
+#[test]
+fn nicho_nasce_suspenso() {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &catalogo())
+        .unwrap();
+    let r = s.projeto().obter(m).unwrap().receita.clone().unwrap();
+    assert_eq!(r.caixa.base, modelo::Base::Suspenso);
+    assert!(PontoDePartida::Nicho.suspenso());
+}
+
+#[test]
+fn basculante_entra_com_o_topo_a_2200_com_a_altura_de_fabrica_e_com_a_digitada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let altura = s.parametros_do_movel(m).unwrap().altura.mm();
+    assert_eq!(altura, 350.0);
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+    assert_eq!(altura_da_base(&s, m) + altura, 2200.0);
+
+    // Com a altura digitada na inserção, o topo continua a 2200.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::AereoBasculante),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
+    assert_eq!(altura_da_base(&s, m), 1800.0);
+
+    // O aéreo comum com a altura digitada mantém a base a 1500 (muda o topo).
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Aereo),
+            &c,
+            [None, Some(Medida::de_decimos(9000)), None],
+        )
+        .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1500.0);
+}
+
+#[test]
+fn mudar_a_altura_do_aereo_basculante_mantem_o_topo_e_desce_a_base() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+
+    // 350 -> 400: o topo continua a 2200, a base desce para 1800.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(4000),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
+    assert_eq!(altura_da_base(&s, m), 1800.0);
+    assert_eq!(altura_da_base(&s, m) + 400.0, 2200.0);
+    // Um passo só: a altura e a posição voltam juntas.
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.projeto().validar().unwrap();
+
+    // Mais baixo: a base sobe, o topo segue a 2200. Pelo `Dimensoes` também.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(3000)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1900.0);
+    // Mudar só a largura não mexe na altura da base.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: Some(Medida::de_decimos(9000)),
+            altura: None,
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1900.0);
+    // Mais alto que o topo: apoiado no piso, sem afundar.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(25000),
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 0.0);
+
+    for _ in 0..3 {
+        s.desfazer().unwrap();
+    }
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+}
+
+#[test]
+fn mudar_a_altura_do_aereo_comum_e_do_balcao_nao_muda_a_base() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let aereo = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    let nicho = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
+        .unwrap();
+    let balcao = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    for (m, base) in [(aereo, 1500.0), (nicho, 1500.0), (balcao, 0.0)] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(9000),
+            },
+        )
+        .unwrap();
+        assert_eq!(altura_da_base(&s, m), base);
+    }
+}
+
+#[test]
+fn altura_de_instalacao_do_basculante_nunca_fica_abaixo_do_piso() {
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(350.0),
+        1850.0
+    );
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(2200.0),
+        0.0
+    );
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(2500.0),
+        0.0
+    );
+    assert_eq!(PontoDePartida::Aereo.altura_de_instalacao(2500.0), 1500.0);
+    assert_eq!(PontoDePartida::Nicho.altura_de_instalacao(100.0), 1500.0);
+    assert_eq!(PontoDePartida::Balcao.altura_de_instalacao(720.0), 0.0);
+}
+
+#[test]
+fn aereo_basculante_inserido_tem_pistao_sem_pendencia_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let p = s.projeto();
+    p.validar().unwrap();
+    // Dois pistões (um por lateral) e a cópia do item no projeto.
+    let pistoes = p
+        .ferragens_do_movel(m)
+        .filter(|(_, f)| {
+            f.chave()
+                .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+        })
+        .count();
+    assert_eq!(pistoes, 2);
+    assert_eq!(p.itens_ferragem().len(), 6);
+    let achados = chapas::verificar(p);
+    assert!(achados.is_empty(), "{achados:#?}");
+    let parametros = s.parametros_do_movel(m).unwrap();
+    assert!(parametros.frentes[0].pistao.is_some());
+}
+
+#[test]
+fn pistao_do_pedido_so_e_copiado_para_o_movel_que_o_usa() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    assert_eq!(s.projeto().itens_ferragem().len(), 5);
+    assert!(
+        s.parametros_do_movel(m)
+            .unwrap()
+            .frentes
+            .iter()
+            .all(|f| f.pistao.is_none())
+    );
+    // Sem item de pistão no pedido, o basculante entra sem pistão e sem pendência.
+    let mut sem = pedido(PontoDePartida::AereoBasculante);
+    sem.pistao = None;
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&sem, &c).unwrap();
+    assert_eq!(s.projeto().itens_ferragem().len(), 5);
+    assert!(
+        s.parametros_do_movel(m).unwrap().frentes[0]
+            .pistao
+            .is_none()
+    );
+    assert!(chapas::verificar(s.projeto()).is_empty());
+}
+
+#[test]
+fn pistao_com_regra_de_outro_modelo_no_pedido_e_recusado() {
+    let mut p = pedido(PontoDePartida::AereoBasculante);
+    p.pistao = Some("PUX-128".into());
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    let e = s.inserir_movel_de_partida(&p, &catalogo()).unwrap_err();
+    assert!(matches!(e, ErroEdicao::Catalogo(_)), "{e:?}");
+    assert_eq!(s.projeto(), &antes);
+}
+
+#[test]
+fn pistao_na_frente_basculante_pela_edicao_do_movel() {
+    let c = catalogo();
+    let mut sem = pedido(PontoDePartida::AereoBasculante);
+    sem.pistao = None;
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&sem, &c).unwrap();
+    let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+    let id_item = s.trazer_item_do_catalogo(&c, "PIS-80").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Pistao(Some(id_item)),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(id_item)
+    );
+    let pistoes = s
+        .projeto()
+        .ferragens_do_movel(m)
+        .filter(|(_, f)| {
+            f.chave()
+                .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+        })
+        .count();
+    assert_eq!(pistoes, 2);
+}
+
+#[test]
+fn trocar_a_frente_basculante_por_outro_tipo_tira_o_pistao_no_mesmo_passo() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let (no, item) = {
+        let f = &s.parametros_do_movel(m).unwrap().frentes[0];
+        (f.no, f.pistao.expect("o aéreo basculante vem com pistão"))
+    };
+    let pistoes = |s: &Sessao| {
+        s.projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| f.item == item)
+            .count()
+    };
+    assert_eq!(pistoes(&s), 2);
+    let passos = s.historico().passos_desfazer();
+    let antes = s.projeto().clone();
+
+    // Basculante para basculante não mexe no pistão.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Basculante),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(item)
+    );
+
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Porta {
+                lado: modelo::LadoPorta::Esquerda,
+            }),
+        },
+    )
+    .unwrap();
+    // O item deixa de ser usado pela frente e pelas ferragens aplicadas do móvel.
+    assert!(
+        s.parametros_do_movel(m).unwrap().frentes[0]
+            .pistao
+            .is_none()
+    );
+    assert_eq!(pistoes(&s), 0);
+    let receita = s.projeto().obter(m).unwrap().receita.as_ref().unwrap();
+    assert!(receita.frentes.iter().all(|f| f.pistao != Some(item)));
+    // (A porta de 800 mm de largura gera o aviso de porta larga, e nenhum achado de pistão.)
+    assert!(
+        chapas::verificar(s.projeto())
+            .iter()
+            .all(|a| !a.mensagem.contains("pistão"))
+    );
+    s.projeto().validar().unwrap();
+
+    // Um passo só de desfazer (a troca de tipo e o pistão saem juntos; a volta ao mesmo tipo
+    // não mudou nada e não abriu passo), e o pistão volta com ele.
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(item)
+    );
+    assert_eq!(pistoes(&s), 2);
 }

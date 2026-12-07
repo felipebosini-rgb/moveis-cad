@@ -113,13 +113,15 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq`, `exemplo-v2.axarq`, `exemplo-v3.axarq`, `exemplo-v4.axarq`) e nunca é
-//! regravado (o da versão 4 é `exemplo-v4.axarq`). A conversão 1 → 2 acrescenta os objetos de
-//! construção do Modo Arquitetura; a 2 → 3 troca o `conteudo` (texto opaco) do desenho 2D pelo
-//! `documento` do CAD 2D, guardando o texto antigo, se havia, em `legado_texto`; a 3 → 4
-//! acrescenta as tabelas de vistas nomeadas e de pranchas (vazias). Um arquivo da versão 1 passa
-//! pelas três. Um arquivo da versão 4 aberto por programa que só conhece até a 3 é recusado com
-//! esse aviso, sem tocar no arquivo.
+//! `tests/dados/` (`exemplo-v1.axarq` a `exemplo-v5.axarq`) e nunca é regravado. A conversão
+//! 1 → 2 acrescenta os objetos de construção do Modo Arquitetura; a 2 → 3 troca o `conteudo`
+//! (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto antigo, se havia,
+//! em `legado_texto`; a 3 → 4 acrescenta as tabelas de vistas nomeadas e de pranchas (vazias);
+//! a 4 → 5 (a "conversão do sem fundo, do pistão e da folga de encaixe", `Fundo::SemFundo`, o
+//! `pistao` da frente e a `folga_de_encaixe` do padrão) só sobe a versão, porque tudo o que a
+//! versão 5 acrescenta é aditivo. Um arquivo da versão 1 passa pelas quatro. Um arquivo de
+//! versão mais nova que a do programa é recusado com o aviso de versão mais nova, sem tocar no
+//! arquivo.
 //!
 //! # Recursos
 //!

@@ -2369,6 +2369,97 @@ fn basculante_entra_com_o_topo_a_2200_com_a_altura_de_fabrica_e_com_a_digitada()
 }
 
 #[test]
+fn mudar_a_altura_do_aereo_basculante_mantem_o_topo_e_desce_a_base() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+
+    // 350 -> 400: o topo continua a 2200, a base desce para 1800.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(4000),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
+    assert_eq!(altura_da_base(&s, m), 1800.0);
+    assert_eq!(altura_da_base(&s, m) + 400.0, 2200.0);
+    // Um passo só: a altura e a posição voltam juntas.
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.projeto().validar().unwrap();
+
+    // Mais baixo: a base sobe, o topo segue a 2200. Pelo `Dimensoes` também.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(3000)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1900.0);
+    // Mudar só a largura não mexe na altura da base.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: Some(Medida::de_decimos(9000)),
+            altura: None,
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1900.0);
+    // Mais alto que o topo: apoiado no piso, sem afundar.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(25000),
+        },
+    )
+    .unwrap();
+    assert_eq!(altura_da_base(&s, m), 0.0);
+
+    for _ in 0..3 {
+        s.desfazer().unwrap();
+    }
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+}
+
+#[test]
+fn mudar_a_altura_do_aereo_comum_e_do_balcao_nao_muda_a_base() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let aereo = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    let nicho = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
+        .unwrap();
+    let balcao = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    for (m, base) in [(aereo, 1500.0), (nicho, 1500.0), (balcao, 0.0)] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(9000),
+            },
+        )
+        .unwrap();
+        assert_eq!(altura_da_base(&s, m), base);
+    }
+}
+
+#[test]
 fn altura_de_instalacao_do_basculante_nunca_fica_abaixo_do_piso() {
     assert_eq!(
         PontoDePartida::AereoBasculante.altura_de_instalacao(350.0),

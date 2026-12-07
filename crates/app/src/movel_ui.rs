@@ -2005,6 +2005,34 @@ mod testes {
     }
 
     #[test]
+    fn altura_do_aereo_basculante_pelo_painel_mantem_o_topo_a_2200() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let base = |s: &Sessao| s.projeto().obter(m).unwrap().posicao.translacao[2];
+        let altura = |s: &Sessao| s.parametros_do_movel(m).unwrap().altura_total.mm();
+        assert_eq!((altura(&s), base(&s)), (350.0, 1850.0));
+        let antes = s.projeto().clone();
+        let passos = s.historico().passos_desfazer();
+
+        mudar_dimensao(&mut s, m, 1, "400").unwrap();
+        assert_eq!(altura(&s), 400.0);
+        assert_eq!(base(&s), 1800.0, "a base desce, o topo fica");
+        assert_eq!(base(&s) + altura(&s), 2200.0);
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+
+        // Mudar a largura não mexe na altura da base.
+        mudar_dimensao(&mut s, m, 0, "900").unwrap();
+        assert_eq!(base(&s), 1800.0);
+
+        s.desfazer().unwrap();
+        s.desfazer().unwrap();
+        assert_eq!(s.projeto(), &antes);
+    }
+
+    #[test]
     fn so_a_frente_basculante_oferece_o_botao_do_pistao() {
         // O balcão (par de portas) não oferece.
         let (s, m, c) = com_balcao();

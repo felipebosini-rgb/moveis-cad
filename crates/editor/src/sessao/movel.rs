@@ -161,6 +161,7 @@ impl Sessao {
                     .map_err(ErroEdicao::ForaDosLimites)?;
             }
         }
+        manter_o_topo_do_aereo_basculante(&atual, &mut novo);
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
@@ -757,4 +758,31 @@ impl Sessao {
         self.selecao.selecionar_so(Item::Movel(movel));
         Ok((movel, ResultadoDaEdicao { resumo }))
     }
+}
+
+/// O aéreo basculante (suspenso, com frente basculante) fica preso na parede pelo topo: ao
+/// mudar a altura da caixa, o topo fica onde estava e a base desce ou sobe (350 → 400 a
+/// topo de 2200: a base vai de 1850 para 1800). A base nunca passa do piso: uma caixa mais alta
+/// que o topo fica apoiada nele (como na inserção, `PontoDePartida::altura_de_instalacao`).
+/// Vale na mesma troca da receita, então o desfazer é um passo só. Móvel que não é assim, ou
+/// que está inclinado, não muda de lugar.
+fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
+    let (Some(antes), Some(depois)) = (&atual.receita, &novo.receita) else {
+        return;
+    };
+    let basculante = antes
+        .frentes
+        .iter()
+        .any(|f| f.tipo == modelo::TipoFrente::Basculante);
+    if !basculante || antes.caixa.base != modelo::Base::Suspenso || antes.caixa.altura == depois.caixa.altura
+    {
+        return;
+    }
+    let p = &novo.posicao;
+    let de_pe = (p.aplicar([0.0, 0.0, 1.0])[2] - p.aplicar([0.0, 0.0, 0.0])[2] - 1.0).abs() < 1e-9;
+    if !de_pe {
+        return;
+    }
+    let (a, d) = (antes.caixa.altura.mm(), depois.caixa.altura.mm());
+    novo.posicao.translacao[2] = (novo.posicao.translacao[2] + a - d).max(0.0);
 }

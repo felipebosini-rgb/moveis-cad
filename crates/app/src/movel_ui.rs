@@ -219,8 +219,6 @@ fn tamanho_em_texto(t: Option<Tamanho>) -> String {
     }
 }
 
-/// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
-/// ambíguo) e com vírgula nos decimais.
 /// O texto ao lado do campo da gaveta. Quando a medida fixa pedida não é a da peça gerada
 /// (a altura do móvel mudou depois, ou há ajuste manual na peça), diz a que saiu: o campo
 /// mostra o que foi pedido, e a pessoa vê que a peça tem outra medida.
@@ -234,6 +232,8 @@ fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
     }
 }
 
+/// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
+/// ambíguo) e com vírgula nos decimais.
 fn medida_em_mm(m: Medida) -> String {
     let mm = m.mm();
     if (mm - mm.round()).abs() < 1e-9 {

@@ -2829,7 +2829,8 @@ conversão em `crates/arquivo/src/conversao.rs` (`de_3_para_4`). Testes: `modelo
 18. **Diário de recuperação**: depende da versão (`versao_formato` no cabeçalho). Diário da versão 3 é
     **guardado ao lado, intacto, e nunca aplicado** (como os da 1 e 2). Não converti: os registros de
     alteração dos dados gerais (`Alteracao::Meta`) levam a versão do formato dentro, então um registro
-    v3 não confere com o projeto convertido. Teste novo em `recuperacao.rs`.
+    v3 não confere com o projeto convertido. Teste novo em `recuperacao.rs`. **Substituída pela correção
+    I1 da revisão** (ver "Correções da revisão do PR 6A"): o diário v3 agora é convertido.
 19. **Arquivos de ouro**: nenhum `.axarq` de ouro nem pasta `vN/` existente foi regravado
     (`exemplo-v3.axarq` continua com o mesmo SHA-256, conferido por teste). Os testes que gravavam
     "o exemplo atual por cima" (`gravar_exemplo` do v3 no `arquivo`, `gravar_exemplo_v3` no `modelo`)
@@ -3002,7 +3003,104 @@ por vista, não por objeto). Em debug o teste pequeno (10 salas) roda em 0,2 s.
    seguir).
 3. Vista cujo alvo sumiu **esconde as anotações** dela (em vez de mostrá-las soltas): confirmar.
 4. O cache guarda 16 vistas; o 6C pode querer mais com projeto grande (cada vista da prancha A0 de teste
-   tem cerca de 114 mil primitivas).
+   tem cerca de 114 mil primitivas). Depois da revisão também há teto de 128 MiB estimados (ver
+   "Correções da revisão do PR 6A").
+
+## Correções da revisão do PR 6A
+
+Revisão independente do PR 6A (`revisao-pr6a.md`): veredito "mesclar após correções", nenhum bloqueante.
+Corrigidos aqui I1, I2, I3, M1, M2, M3, M4, M6, O2 e O3, cada um com teste no repositório (as sondas S01,
+S03, S04 e S02 foram portadas). M5 e os demais O* só estão registrados abaixo. Nenhum arquivo de ouro ou
+exemplo existente foi regravado e nenhuma dependência foi acrescentada.
+
+### O que mudou
+
+- **I1, diário de recuperação v3 convertido para v4** (`arquivo::conversao::CONVERSOES_DE_DIARIO`,
+  `recuperacao::ler_com_conversao`). Quem atualiza o programa depois de uma queda reabre a obra na
+  versão 4 e o trabalho não salvo volta. A conversão de 3 para 4 é em memória: troca `versao_formato`
+  3 por 4 nas alterações de `meta` de cada registro (`de_3_para_4_registro`) e leva o projeto de partida
+  do cabeçalho (projeto ainda sem arquivo) pela mesma `de_3_para_4` do `projeto.json`
+  (`de_3_para_4_base`). É uma lista em cadeia como a do pacote (`cadeia_de_diario`), mas só há a 3 para 4.
+  - **O original fica intacto ao lado** (`<diário>.outra-versao-<data>`, cópia sincronizada com o disco)
+    antes de a recuperação ser oferecida; aplicar regrava o diário na versão 4 e descartar o move de
+    lado como sempre. Se a cópia não sai, nada é oferecido e vale o comportamento antigo (guardado de
+    lado, nunca aplicado, com o aviso), então o diário nunca se perde. Uma recuperação que o usuário não
+    resolve gera uma cópia nova a cada abertura.
+  - **Mensagens**: conversão que falha (por exemplo um `meta` que diz outra versão dentro) ou diário
+    de versão sem conversão: com arquivo, `SituacaoRecuperacao::DeOutraVersaoDoFormato` como antes
+    (guardado intacto); projeto sem arquivo, o erro diz "escrita na versão N do formato ... e a
+    conversão para a 4 falhou (motivo); o arquivo não foi alterado" ou "este programa lê a 4 (sem
+    conversão do diário dessa versão)", em vez de "cabeçalho ilegível".
+  - **Diários das versões 1 e 2 continuam sem conversão** (guardados, nunca aplicados): os registros
+    deles carregam desenhos com `conteudo` (em vez de `documento`) e objetos sem `fase` e `nivel`, o que
+    não é barato nem pequeno; o precedente das migrações 1 para 2 e 2 para 3 era o mesmo. Fica para quem
+    precisar (a lista aceita a entrada `de: 2`).
+  - Testes: `crates/arquivo/tests/recuperacao_versao_anterior.rs` (com arquivo, sem arquivo, linha
+    estragada, descartar, conversão que falha, mensagem da versão sem conversão) e o diário v3 de ouro
+    `tests/dados/diario-v3.recuperacao` (gravado uma vez, sobre o `exemplo-v3.axarq`).
+- **I3, a chave do cache identifica o projeto**: `VersaoDoModelo { projeto: IdentidadeDoProjeto, numero }`
+  no lugar do `u64`; `IdentidadeDoProjeto::nova()` dá um número por instância do projeto (uma por sessão
+  do editor, por abertura do arquivo) e `de_numero(n)` serve a quem numera por conta própria. Contrato
+  documentado: **um cache por sessão** e `limpar()` ao trocar de projeto; compartilhar é seguro mas os
+  projetos se despejam. Prova: `cache_compartilhado_nao_serve_a_vista_de_outro_projeto` (sonda S03a: B
+  mostra 160 mm, não os 100 mm de A).
+- **I2, memória do cache**: o cache tem teto de bytes estimados além da contagem
+  (`MAX_BYTES_DO_CACHE` = 128 MiB, `CacheDeVistas::com_limites`), e `VistaDaPrancha` **deixou de
+  guardar** o `Documento2D` gerado e o desenho livre (só as primitivas). Quem precisa deles (a captura
+  de pontos do 6C) chama `gerar_documentos_da_vista`, que os gera sob demanda, fora do cache.
+  `Exibicao::bytes_estimados` e `VistaDaPrancha::bytes_estimados` fazem a conta (primitivas, pontos dos
+  polígonos, textos, avisos).
+  - **O teto**: a planta da meta da etapa (500 paredes e 5 000 móveis, 1:200, 113 724 primitivas) é
+    estimada em 23,2 MB por vista; o que se mediu de memória residente a mais por vista guardada caiu de
+    cerca de 187 MB para 50 a 65 MB (a estimativa fica abaixo do real porque o alocador não devolve o
+    heap do documento gerado, descartado após a geração). Com 128 MiB estimados cabem cinco dessas
+    plantas, uns 300 a 350 MB residentes no pior caso, contra os cerca de 3 GB do teto antigo (16 vistas
+    de 187 MB). Uma vista só, maior que o teto, fica guardada sozinha. O teto de **bytes** é duro depois
+    da montagem; durante uma montagem o cache pode passar dele até as vistas da prancha (M4).
+- **M4, prancha com mais vistas que a capacidade**: `montar_prancha` chama `comecar_montagem(n)` e
+  `encerrar_montagem()`; durante a montagem nada é despejado e a capacidade em número de vistas passa
+  a ser, no mínimo, `n` (as vistas da prancha). Com 17 vistas as montagens dão `(17, 0)`, `(0, 17)`,
+  `(0, 17)` (antes `(17, 0)` sempre). O orçamento de bytes manda no resto: se as vistas da prancha
+  somam mais que o teto, acertam as que couberem (teste com meio orçamento), em vez de nenhuma.
+- **M6, `vale()` coerente com `obter()`**: recebe `versao`, `limites` e `opcoes` e usa a mesma conferência
+  (`Entrada::confere`).
+- **M1, corte com início = fim**: o **dado continua aceito na validação** (recusar faria um arquivo com
+  esse corte deixar de abrir, e nenhuma tela o cria); em vez disso a vista fica `Indisponivel` (o aviso
+  sem objeto do corte, `NumeroNaoFinito`, conta como definição que não gera), então a janela mostra a
+  borda com `VistaIndisponivel` e as anotações ficam escondidas, como na decisão 25.
+- **M2, campo ESCALA**: `modelo::vistas_da_prancha` conta só a folha aberta (`folha_ativa`, senão a
+  primeira) e nela só as janelas ligadas que não são a janela 1, a regra da montagem.
+- **M3, carimbo de bloco que não cabe**: o bloco maior que a área útil é desenhado mesmo assim
+  (encostado no canto inferior direito; é o carimbo da empresa e esconder o que o usuário pôs seria
+  pior) e a montagem avisa `CarimboNaoCabe`, com o nome do bloco e as medidas. O 6D, que traz o carimbo
+  da empresa por DXF, herda isso.
+- **O2**: `Regras::situacao` testa camada desligada ou congelada antes de janela travada (o contorno
+  numa camada desligada volta a ficar fora da seleção).
+- **O3**: o pedido "STANDARD" (qualquer caixa) vira o estilo da vista, como "Standard".
+
+### Registrado, sem mudança
+
+- **M5, `projeto-completo.json` e `registro-completo.json` agora são v4** (versão 4 e as tabelas novas),
+  e as cópias do conteúdo v3 ficaram em `projeto-completo-v3.json` e `registro-completo-v3.json`, com o
+  mesmo SHA-256 da `main`. Não foi revertido. As subidas de versão anteriores fizeram o mesmo; a
+  aprovação do Felipe foi só para os dois `resumo.txt` dos quantitativos.
+- **O1, primeira gravação de um arquivo convertido**: não há aviso na abertura de que o arquivo será
+  gravado em v4 e não abrirá mais na versão anterior, e o `.bak` guarda o v3 só até a segunda gravação.
+  Vale para as conversões 1 para 2, 2 para 3 e 3 para 4. Sugestão da revisão para o 6C: copiar
+  `obra.v3.axarq` na primeira gravação depois de uma conversão (sem sobrescrever), ou avisar na tela.
+- **O4, `area_visivel` em mm com desenho da prancha em polegadas**: `cruza()` compara coordenadas da
+  janela, na unidade do desenho, com a área em mm. Só importa no 6D (prancha de DXF em polegadas).
+- **O5, hachura e texto comum no desenho livre da vista**: só a cota é ajustada à escala (decisão 27);
+  a escala do padrão de hachura e a altura do texto ficam com quem chama (`papel_para_modelo`, 6C).
+- **O6, centro da vista com giro**: `centro_vista` é o ponto **já girado** (convenção do AutoCAD); a
+  tela do 6C que centraliza a vista tem de girar o ponto antes de gravar.
+
+### Para o 6C
+
+- Criar uma `IdentidadeDoProjeto::nova()` junto com a `Sessao` e passar `VersaoDoModelo::nova(id, versao)`
+  a `montar_prancha`; `limpar()` o cache ao trocar de projeto. Chamar `gerar_documentos_da_vista` só
+  quando a captura de pontos precisar.
+- Os testes `prancha_*` do `cad2d` usam `versao(n)` (identidade 1 fixa) de `comum_prancha`.
 
 ## Entidades que o leitor não lê
 

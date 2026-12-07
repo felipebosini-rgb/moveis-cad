@@ -425,3 +425,63 @@ fn chave_do_trecho_a_grava_o_mesmo_json_de_antes() {
     let b = serde_json::to_string(&Chave::no_trecho(1, 1, Papel::Base, 0)).expect("json");
     assert!(b.contains("trecho"), "{b}");
 }
+
+#[test]
+fn atalhos_da_receita_concordam_com_o_motor_mesmo_com_largura_fora_do_decimo() {
+    // 800,05 mm: o motor arredonda ao décimo (800,1) e põe o B ali; os atalhos dizem o mesmo.
+    let r = receita_de(&[(800.05, 560.0), (600.0, 450.0)]);
+    let g = gerar_simples(&r, &[]);
+    assert_eq!(faixa_do_trecho(&g, 1).0, mm(800.1));
+    assert_eq!(r.inicio_do_trecho(0), mm(0.0));
+    assert_eq!(r.inicio_do_trecho(1), faixa_do_trecho(&g, 1).0);
+    assert_eq!(r.largura_total(), mm(1400.1));
+    assert_eq!(r.inicio_do_trecho(2), r.largura_total());
+}
+
+#[test]
+fn mudar_a_largura_do_a_desloca_o_b_e_mantem_ids_e_ajustes_do_b() {
+    let k_b = Chave::no_trecho(1, 4, Papel::PrateleiraRegulavel, 0);
+    let mut p = projeto_com(Some(dois()));
+    p.transacao("ajuste", |tx| {
+        tx.alterar(id::<Movel>(MOVEL), |m| {
+            m.ajustes.push(menos_dois(k_b.clone()))
+        })
+    })
+    .expect("ajuste");
+    let mut ids = IdsSequenciais::novo(INICIO_IDS);
+    recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("1º");
+    let do_b = |p: &Projeto| {
+        p.chapas_do_movel(id(MOVEL))
+            .filter(|(_, c)| c.chave().is_some_and(|k| k.trecho == 1))
+            .map(|(i, c)| (c.chave().unwrap().clone(), (i, c.clone())))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let antes = do_b(&p);
+    assert!(antes.len() > 1);
+
+    p.transacao("alargar A", |tx| {
+        tx.alterar(id::<Movel>(MOVEL), |m| {
+            m.receita.as_mut().unwrap().trechos[0].caixa.largura = mm(900.0);
+        })
+    })
+    .expect("alargar");
+    let (resumo, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("2º");
+    assert!(resumo.pendencias.is_empty());
+    let depois = do_b(&p);
+    assert_eq!(
+        antes.keys().collect::<Vec<_>>(),
+        depois.keys().collect::<Vec<_>>(),
+        "as chaves do B não mudam"
+    );
+    for (k, (id_antes, c_antes)) in &antes {
+        let (id_depois, c_depois) = &depois[k];
+        assert_eq!(id_antes, id_depois, "{k}: o identificador se mantém");
+        assert_eq!(c_antes.comprimento, c_depois.comprimento, "{k}");
+        assert_eq!(
+            faixa_x(c_depois).0 - faixa_x(c_antes).0,
+            mm(100.0),
+            "{k}: o B anda a diferença da largura do A"
+        );
+    }
+    assert_eq!(p.obter(id::<Movel>(MOVEL)).unwrap().ajustes.len(), 1);
+}

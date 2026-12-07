@@ -2018,3 +2018,32 @@ fn com_a_elevacao_no_b_o_painel_mostra_e_edita_o_b_e_o_a_fica_igual() {
     let pa = s.parametros_do_movel(m).unwrap();
     assert_eq!((pa.trecho, pa.largura), (0, Medida::de_decimos(8000)));
 }
+
+#[test]
+fn frente_que_pede_vaos_de_dois_trechos_e_recusada() {
+    let (s, m, _) = com_balcao();
+    let mut r = movel_receita(&s, m);
+    let vao_a = r.trechos[0].interior.no;
+    let mut b = r.trechos[0].clone();
+    b.interior = modelo::Vao {
+        no: r.proximo_no,
+        conteudo: modelo::Conteudo::Livre(Vec::new()),
+    };
+    b.frentes.clear();
+    let vao_b = b.interior.no;
+    r.proximo_no += 1;
+    r.trechos.push(b);
+    let antes = r.clone();
+    let erro = editor::movel::aplicar(
+        &mut r,
+        &EdicaoDoMovel::AdicionarFrente {
+            cobre: vec![vao_a, vao_b],
+            tipo: TipoFrente::Fixa,
+            dobradica: None,
+            puxador: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(erro, ErroEdicao::FrenteDeVariosTrechos);
+    assert_eq!(r, antes, "a receita não mudou");
+}

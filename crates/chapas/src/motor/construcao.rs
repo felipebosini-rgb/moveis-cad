@@ -305,10 +305,9 @@ pub(crate) fn construir(
     catalogo: &dyn Catalogo,
 ) -> Result<Montagem, ErroGeracao> {
     let mut base = Montagem::default();
-    let mut deslocamento_x = Medida::ZERO;
     for (i, trecho) in receita.trechos.iter().enumerate() {
+        let deslocamento_x = receita.inicio_do_trecho(i);
         let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
-        deslocamento_x += c.m.l;
         base.pecas.extend(c.pecas);
         base.intencoes.extend(c.intencoes);
         for p in c.pendencias {

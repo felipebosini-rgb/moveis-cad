@@ -87,18 +87,19 @@ impl Receita {
     }
 
     /// Largura somada de todos os trechos (a do móvel inteiro, enquanto os trechos ficam lado
-    /// a lado).
+    /// a lado). Cada largura entra arredondada ao décimo de milímetro, como no motor.
     pub fn largura_total(&self) -> Medida {
-        self.trechos.iter().map(|t| t.caixa.largura).sum()
+        self.inicio_do_trecho(self.trechos.len())
     }
 
-    /// Onde o trecho `indice` começa em X: a soma das larguras dos anteriores (provisório,
-    /// ver [`Trecho`]).
+    /// Onde o trecho `indice` começa em X: a soma das larguras dos anteriores, cada uma
+    /// arredondada ao décimo de milímetro, como o motor de chapas desloca os trechos
+    /// (provisório, ver [`Trecho`]).
     pub fn inicio_do_trecho(&self, indice: usize) -> Medida {
         self.trechos
             .iter()
             .take(indice)
-            .map(|t| t.caixa.largura)
+            .map(|t| t.caixa.largura.arredondar_decimo())
             .sum()
     }
 

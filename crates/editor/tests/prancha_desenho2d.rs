@@ -140,7 +140,10 @@ fn espessuras_desligadas_sao_fio_de_cabelo_e_ligadas_sao_a_pena_da_tabela() {
     });
     let antes = conv.estaticas_refeitas();
     let (ligadas, _) = converter(&mut s, &mut conv);
-    assert!(conv.estaticas_refeitas() > antes, "ligar refaz as estáticas");
+    assert!(
+        conv.estaticas_refeitas() > antes,
+        "ligar refaz as estáticas"
+    );
     let maior = largura_maxima(&ligadas);
     assert!(maior > 1.5, "a moldura é de 0,7 mm: {maior} px");
     assert_ne!(ligadas.geracao, desligadas.geracao);
@@ -190,7 +193,12 @@ fn pena_invisivel_nao_desenha_o_traco_com_as_espessuras_ligadas() {
     });
     let mut conv = ConversorDePrancha::novo();
     let (cena, _) = converter(&mut s, &mut conv);
-    let segs: usize = cena.estatica.iter().skip(1).map(|c| c.segmentos.len()).sum();
+    let segs: usize = cena
+        .estatica
+        .iter()
+        .skip(1)
+        .map(|c| c.segmentos.len())
+        .sum();
     assert_eq!(segs, 0, "tudo invisível: só o papel fica");
 }
 
@@ -201,10 +209,18 @@ fn janela_selecionada_tem_alcas_e_travada_nao_tem() {
     // A última janela posta fica selecionada: limpa para começar sem seleção.
     s.prancha_com(|e, m| e.selecionar_janela(m, None));
     let (sem, _) = converter(&mut s, &mut conv);
-    let sem_dinamica = sem.dinamica.iter().map(|c| c.triangulos.len()).sum::<usize>();
+    let sem_dinamica = sem
+        .dinamica
+        .iter()
+        .map(|c| c.triangulos.len())
+        .sum::<usize>();
     s.prancha_com(|e, m| e.selecionar_janela(m, Some(planta)));
     let (com, _) = converter(&mut s, &mut conv);
-    let n = com.dinamica.iter().map(|c| c.triangulos.len()).sum::<usize>();
+    let n = com
+        .dinamica
+        .iter()
+        .map(|c| c.triangulos.len())
+        .sum::<usize>();
     // A película (2) e as quatro alças (2 triângulos cada).
     assert!(n >= sem_dinamica + 2 + 8, "{n} contra {sem_dinamica}");
     // As estáticas não foram refeitas só por selecionar.
@@ -289,4 +305,66 @@ fn dentro_da_vista_a_folha_esmaece_e_a_moldura_engrossa() {
     });
     let (saiu, _) = converter(&mut s, &mut conv);
     assert_eq!(veu(&saiu), 0);
+}
+
+#[test]
+fn a_janela_nova_deixa_folga_em_volta_do_desenho_para_o_titulo_da_vista() {
+    let (s, _, _) = cenario();
+    let projeto = s.projeto();
+    // A vista de elevação 1:25 da parede: a extensão que a janela usa é a do desenho mais a folga.
+    let vista = operacoes::linhas_das_vistas(projeto)
+        .into_iter()
+        .find(|l| l.nome == "Elevação sul")
+        .expect("a vista")
+        .id;
+    let v = cad2d::prancha::gerar_vista(
+        projeto,
+        vista,
+        cad2d::vistas::LimitesDaVista::default(),
+        &cad2d::exibicao::OpcoesExibicao::default(),
+    );
+    let (mn, mx) = v.exibicao.limites().expect("a vista tem desenho");
+    let (pmn, pmx) = operacoes::extensao_da_vista(projeto, vista).expect("extensão");
+    let folga = operacoes::FOLGA_DA_JANELA_MM * 25.0;
+    assert!((mn.x - pmn.x - folga).abs() < 1e-6 && (pmx.x - mx.x - folga).abs() < 1e-6);
+    assert!((mn.y - pmn.y - folga).abs() < 1e-6 && (pmx.y - mx.y - folga).abs() < 1e-6);
+}
+
+#[test]
+fn entrar_na_vista_cancela_o_arrasto_do_segundo_clique_do_duplo_clique() {
+    let (mut s, prancha, janelas) = cenario();
+    // O duplo clique sobre a elevação, e a mão tremendo antes de soltar o segundo clique.
+    let (px, retangulos) = s.prancha_com(|e, m| {
+        e.definir_tamanho(1200.0, 800.0);
+        e.enquadrar_folha(m);
+        let info = operacoes::janelas_da_prancha(m.projeto, prancha)
+            .into_iter()
+            .find(|i| i.id == janelas[1])
+            .unwrap();
+        let c = info.retangulo.centro();
+        let px = e.papel_para_tela(c);
+        let rets: Vec<_> = operacoes::janelas_da_prancha(m.projeto, prancha)
+            .iter()
+            .map(|i| i.retangulo)
+            .collect();
+        (px, rets)
+    });
+    let m0 = Modificadores::NENHUM;
+    s.prancha_com(|e, m| {
+        e.botao_baixo(m, px, BotaoDoMouse::Esquerdo, m0);
+        e.botao_cima(m, px, BotaoDoMouse::Esquerdo, m0);
+        e.botao_baixo(m, px, BotaoDoMouse::Esquerdo, m0);
+        e.duplo_clique(m, px);
+        assert!(e.dentro().is_some());
+        let longe = (px.0 + 40.0, px.1 + 25.0);
+        e.mover_mouse(m, longe, m0);
+        e.botao_cima(m, longe, BotaoDoMouse::Esquerdo, m0);
+    });
+    let depois: Vec<_> = s.prancha_com(|_, m| {
+        operacoes::janelas_da_prancha(m.projeto, prancha)
+            .iter()
+            .map(|i| i.retangulo)
+            .collect()
+    });
+    assert_eq!(depois, retangulos, "a janela não anda dentro da vista");
 }

@@ -441,6 +441,12 @@ impl GerenciadorDeTabelas {
 // Texto das penas (a tela edita texto)
 // ---------------------------------------------------------------------------------------
 
+/// A cor (`0xRRGGBB`) do índice ACI de 1 a 255 na paleta padrão do AutoCAD, para a tela mostrar
+/// a amostra de cada linha da tabela.
+pub fn rgb_do_aci(aci: usize) -> u32 {
+    cad2d::exibicao::rgb_do_aci(i32::try_from(aci).unwrap_or(0))
+}
+
 /// A cor da pena em texto: `do objeto` ou `#RRGGBB`.
 pub fn texto_da_cor(c: CorDaPena) -> String {
     match c {

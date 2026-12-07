@@ -340,7 +340,12 @@ fn mesma(a: &Option<Ligada>, b: &Option<Ligada>) -> bool {
 }
 
 /// O que o desenho tem de realce: as primitivas das entidades de `ids`, mais grossas e na cor.
-pub(crate) fn realce(d: &Desenho, k: f64, ids: &HashSet<Id<Entidade2D>>, cor: [u8; 4]) -> Vec<Camada2D> {
+pub(crate) fn realce(
+    d: &Desenho,
+    k: f64,
+    ids: &HashSet<Id<Entidade2D>>,
+    cor: [u8; 4],
+) -> Vec<Camada2D> {
     let mut c = Camada2D::nova();
     for t in &d.triangulos {
         if t.origem.is_some_and(|o| ids.contains(&o)) {
@@ -494,7 +499,15 @@ impl Pincel<'_> {
     }
 
     /// Uma linha tracejada com traço e vão em pixels lógicos.
-    pub(crate) fn tracejada(&mut self, a: P, b: P, cor: [u8; 4], largura: f64, traco_px: f64, vao_px: f64) {
+    pub(crate) fn tracejada(
+        &mut self,
+        a: P,
+        b: P,
+        cor: [u8; 4],
+        largura: f64,
+        traco_px: f64,
+        vao_px: f64,
+    ) {
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let comp = dx.hypot(dy);
         let (traco, vao) = (self.px(traco_px), self.px(vao_px));
@@ -530,7 +543,13 @@ impl Pincel<'_> {
         }
     }
 
-    pub(crate) fn quadrado_cheio(&mut self, centro: P, lado_px: f64, cor: [u8; 4], contorno: [u8; 4]) {
+    pub(crate) fn quadrado_cheio(
+        &mut self,
+        centro: P,
+        lado_px: f64,
+        cor: [u8; 4],
+        contorno: [u8; 4],
+    ) {
         let m = self.px(lado_px) / 2.0;
         let (a, b, c, d) = (
             [centro.x - m, centro.y - m],

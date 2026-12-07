@@ -816,6 +816,10 @@ impl EstadoDaPrancha {
         });
         self.janela = Some(janela);
         self.ferramenta = FerramentaDaPrancha::Selecionar;
+        // O segundo clique do duplo clique já começou um arrasto da janela: dentro da vista o
+        // mouse não a move (o arrasto, com a mão tremendo, soltaria a janela em outro lugar).
+        self.gesto = Gesto::Nenhum;
+        self.gesto_proprio = false;
         self.planta.definir_alvo(AlvoDaEdicao::Vista {
             vista,
             denominador: den,

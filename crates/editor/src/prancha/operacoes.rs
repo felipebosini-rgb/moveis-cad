@@ -947,14 +947,26 @@ pub fn extensao_da_vista(
     projeto: &Projeto,
     vista: Id<DefinicaoDeVista>,
 ) -> Option<(Ponto2D, Ponto2D)> {
+    let den_da_vista = projeto.obter(vista).map(|d| d.escala.denominador());
     let v = cad2d::prancha::gerar_vista(
         projeto,
         vista,
         LimitesDaVista::default(),
         &OpcoesExibicao::default(),
     );
+    // Uma folga de [`FOLGA_DA_JANELA_MM`] de papel em volta: os limites contam só o ponto de inserção
+    // dos textos, e o título da vista ("ELEVAÇÃO" e "ESC. 1:25") sairia cortado na borda da janela.
+    let folga = FOLGA_DA_JANELA_MM * f64::from(den_da_vista.unwrap_or(1).max(1));
     match v.estado {
-        EstadoDaVista::Pronta => v.exibicao.limites(),
+        EstadoDaVista::Pronta => v.exibicao.limites().map(|(mn, mx)| {
+            (
+                Ponto2D::novo(mn.x - folga, mn.y - folga),
+                Ponto2D::novo(mx.x + folga, mx.y + folga),
+            )
+        }),
         EstadoDaVista::Indisponivel(_) => None,
     }
 }
+
+/// A folga, em mm de papel, que a janela nova deixa em volta do desenho da vista.
+pub const FOLGA_DA_JANELA_MM: f64 = 5.0;

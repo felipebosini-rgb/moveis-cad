@@ -58,7 +58,9 @@ pub struct OpcoesDaFolha {
 
 impl Default for OpcoesDaFolha {
     fn default() -> Self {
-        OpcoesDaFolha { escala_da_tela: 1.0 }
+        OpcoesDaFolha {
+            escala_da_tela: 1.0,
+        }
     }
 }
 
@@ -201,10 +203,7 @@ pub fn segmento_recortado(
 }
 
 /// O triângulo depois do recorte: zero ou mais triângulos.
-pub fn triangulo_recortado(
-    pontos: [Ponto2D; 3],
-    recorte: Option<&Recorte>,
-) -> Vec<[Ponto2D; 3]> {
+pub fn triangulo_recortado(pontos: [Ponto2D; 3], recorte: Option<&Recorte>) -> Vec<[Ponto2D; 3]> {
     let Some(r) = recorte else {
         return vec![pontos];
     };
@@ -241,7 +240,11 @@ struct Tracado<'a> {
 impl Tracado<'_> {
     /// A cor e a largura em pixels do traço de `cor` e `espessura` (centésimos de mm); `None` se a
     /// pena o torna invisível.
-    fn do_traco(&self, cor: cad2d::exibicao::CorExibicao, espessura: i32) -> Option<([u8; 4], f32)> {
+    fn do_traco(
+        &self,
+        cor: cad2d::exibicao::CorExibicao,
+        espessura: i32,
+    ) -> Option<([u8; 4], f32)> {
         match self.penas {
             None => Some((cor_no_papel(cor.rgb), self.k as f32)),
             Some(t) => {
@@ -419,7 +422,16 @@ impl ConversorDePrancha {
             };
             let (l, a) = montada.exibicao.papel;
             let mut papel = Camada2D::nova();
-            retangulo_cheio(&mut papel, &Retangulo { x0: 0.0, y0: 0.0, x1: l, y1: a }, FUNDO_PAPEL);
+            retangulo_cheio(
+                &mut papel,
+                &Retangulo {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: l,
+                    y1: a,
+                },
+                FUNDO_PAPEL,
+            );
             let borda = (1.0 * k) as f32;
             for (a, b) in [
                 (p(0.0, 0.0), p(l, 0.0)),
@@ -621,7 +633,11 @@ fn janelas(q: &QuadroDaPrancha, k: f64) -> Camada2D {
             let mut pincel = Pincel { c: &mut c, u, k };
             contorno(&mut pincel, &r, AZUL_DA_SELECAO, 2.0);
             for a in &q.alcas {
-                let cor = if a.quente { ALCA_QUENTE } else { AZUL_DA_SELECAO };
+                let cor = if a.quente {
+                    ALCA_QUENTE
+                } else {
+                    AZUL_DA_SELECAO
+                };
                 pincel.quadrado_cheio(a.ponto, 9.0, cor, TINTA);
             }
         }
@@ -643,10 +659,30 @@ fn janelas(q: &QuadroDaPrancha, k: f64) -> Camada2D {
         let mut veu = COR_DA_MESA;
         veu[3] = 0x9c;
         for fatia in [
-            Retangulo { x0: 0.0, y0: r.y1, x1: l, y1: a },
-            Retangulo { x0: 0.0, y0: 0.0, x1: l, y1: r.y0 },
-            Retangulo { x0: 0.0, y0: r.y0, x1: r.x0, y1: r.y1 },
-            Retangulo { x0: r.x1, y0: r.y0, x1: l, y1: r.y1 },
+            Retangulo {
+                x0: 0.0,
+                y0: r.y1,
+                x1: l,
+                y1: a,
+            },
+            Retangulo {
+                x0: 0.0,
+                y0: 0.0,
+                x1: l,
+                y1: r.y0,
+            },
+            Retangulo {
+                x0: 0.0,
+                y0: r.y0,
+                x1: r.x0,
+                y1: r.y1,
+            },
+            Retangulo {
+                x0: r.x1,
+                y0: r.y0,
+                x1: l,
+                y1: r.y1,
+            },
         ] {
             if fatia.largura() > 0.0 && fatia.altura() > 0.0 {
                 retangulo_cheio(&mut c, &fatia, veu);
@@ -669,7 +705,11 @@ fn janelas(q: &QuadroDaPrancha, k: f64) -> Camada2D {
 
 /// A largura em pixels de um traço de `espessura` centésimos de mm quando as espessuras estão
 /// ligadas (para os testes e a documentação): o mínimo é um pixel lógico.
-pub fn largura_do_traco_em_pixels(espessura_mm: f64, mm_por_pixel: f64, escala_da_tela: f64) -> f32 {
+pub fn largura_do_traco_em_pixels(
+    espessura_mm: f64,
+    mm_por_pixel: f64,
+    escala_da_tela: f64,
+) -> f32 {
     (espessura_mm / mm_por_pixel).max(escala_da_tela) as f32
 }
 
@@ -693,12 +733,24 @@ mod testes {
         let (a, b) = recortar_segmento(pt(-5.0, 5.0), pt(15.0, 5.0), mn, mx).unwrap();
         assert_eq!((a.x, a.y, b.x, b.y), (0.0, 5.0, 10.0, 5.0));
         // Fora: some. Paralelo e fora: some.
-        assert_eq!(recortar_segmento(pt(-5.0, -5.0), pt(-1.0, -1.0), mn, mx), None);
-        assert_eq!(recortar_segmento(pt(-5.0, 12.0), pt(15.0, 12.0), mn, mx), None);
+        assert_eq!(
+            recortar_segmento(pt(-5.0, -5.0), pt(-1.0, -1.0), mn, mx),
+            None
+        );
+        assert_eq!(
+            recortar_segmento(pt(-5.0, 12.0), pt(15.0, 12.0), mn, mx),
+            None
+        );
         // Na diagonal, só um canto.
         let (a, b) = recortar_segmento(pt(-2.0, 8.0), pt(8.0, -2.0), mn, mx).unwrap();
-        assert!((a.x - 0.0).abs() < 1e-9 && (a.y - 6.0).abs() < 1e-9, "{a:?}");
-        assert!((b.x - 6.0).abs() < 1e-9 && (b.y - 0.0).abs() < 1e-9, "{b:?}");
+        assert!(
+            (a.x - 0.0).abs() < 1e-9 && (a.y - 6.0).abs() < 1e-9,
+            "{a:?}"
+        );
+        assert!(
+            (b.x - 6.0).abs() < 1e-9 && (b.y - 0.0).abs() < 1e-9,
+            "{b:?}"
+        );
     }
 
     #[test]
@@ -735,7 +787,10 @@ mod testes {
             poligono: Some(tri),
         };
         // O canto de cima à esquerda está fora do triângulo do recorte.
-        assert_eq!(segmento_recortado(pt(0.5, 9.0), pt(1.5, 9.5), Some(&r)), None);
+        assert_eq!(
+            segmento_recortado(pt(0.5, 9.0), pt(1.5, 9.5), Some(&r)),
+            None
+        );
         assert!(segmento_recortado(pt(4.0, 4.0), pt(6.0, 4.0), Some(&r)).is_some());
     }
 

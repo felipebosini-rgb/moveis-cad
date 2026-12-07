@@ -3725,7 +3725,7 @@ dependência nova no Cargo (o `ezdxf` é só ferramenta de teste fora do Cargo) 
 | Tamanho | 39 MiB (28 001 entidades no modelo; **11 500 cotas**, cada uma com o `*D` próprio: ~20 MiB só de `BLOCKS`) |
 | Para comparar: PDF da mesma prancha, montagem fria | 1,4 s |
 
-O custo é da gravação das 11 500 cotas (um bloco por cota, como o AutoCAD faz). Não é gargalo para uma exportação, mas a tela deve
+(Depois da revisão do PR 6D o tempo caiu para 2,2 a 2,8 s: ver "Correções da revisão do PR 6D".) O custo é da gravação das 11 500 cotas (um bloco por cota, como o AutoCAD faz). Não é gargalo para uma exportação, mas a tela deve
 mostrar "gerando" e não travar (parte 2). O teste pequeno (10 salas) roda sempre; o grande é `--ignored` (teto folgado de 120 s).
 
 ### Testes
@@ -3881,6 +3881,84 @@ marcada (conferido na captura).
   conferir o `ATTEDIT` (etiquetas `PROJETO`, `CLIENTE`, `RESPONSAVEL`..., e o campo à mão com a etiqueta de origem).
 - **[CONFERIR com o carimbo real do escritório]** a janela de importar foi exercitada só com os carimbos de exemplo (`bloco-mm` e
   `wblock-polegadas`) e com os gerados pelos testes.
+
+## Correções da revisão do PR 6D
+
+Revisão independente: `cad2d-etapa6/6d/revisao-pr6d.md` (veredito "mesclar após correções"; sondas em `cad2d-etapa6/6d/sondas/`).
+Sem push, sem PR, **sem dependência nova**, `.axarq` continua **v6** (nada em `crates/modelo`). Cada correção tem um teste que falhava
+antes (conferido com o código antigo).
+
+| Achado | O que mudou | Teste |
+|---|---|---|
+| **I1** cota dentro de bloco sai com o `*D` de outra cota | Na fusão, o bloco que tem cota passa a **depender** do `*D` dela e das setas (341 a 344) (`mapear_bloco`); `preparar_entidades(.., em_bloco)` troca o `nome_bloco` da cota que está **dentro de bloco** pelo nome novo (na lista do espaço o `*D` já é o novo e não se troca, senão colidiria com um nome de origem) e as setas das cotas. As setas dos estilos de cota fundidos também trocam, num passo depois da fusão dos blocos | `cad2d/tests/saida_dxf_revisao_6d.rs::cota_dentro_de_bloco_aponta_para_o_proprio_desenho` (a sonda do revisor) |
+| **M1** janela de vista vazia mostra a vizinha | `estender` não sai mais quando a vaga não tem caixa: usa o ponto `(0, 0)` (onde a colocação já põe a vaga), então a extensão da janela entra na folga | `janela_de_vista_vazia_nao_enxerga_a_vizinha` (monta o composto e confere que nenhuma parede da outra vista cai na janela; não depende do ezdxf) |
+| **M2** `AX-CARIMBO-PADRAO` reservado | **Importador**: bloco (e peça aninhada) com esse nome, sem diferença de caixa, entra como `AX-CARIMBO-PADRAO-EMPRESA` (peça: `..._2`), com aviso. **Saída**: `carimbo_padrao_em_bloco` usa sempre o bloco padrão do programa; se o desenho já tem outro bloco com esse nome (projeto gravado antes da correção), o padrão entra com nome único (`AX-CARIMBO-PADRAO_2`) e o do desenho fica como está | `importar_bloco_com_o_nome_reservado_renomeia_e_avisa`, `voltar_ao_padrao_com_bloco_de_nome_reservado_no_desenho_sai_com_o_padrao` |
+| **M3** teto de 50 candidatos na ordem do arquivo | (a) Acima do teto, ficam primeiro os blocos que **nenhum outro candidato insere** (raízes de verdade), depois os de **mais ATTDEF** (carimbo tem muitos campos, etiqueta de sala tem um ou dois), depois a ordem do arquivo; até 50 candidatos a ordem continua a do arquivo (nada mudou para o caso comum). (b) Nova opção `OpcoesDaImportacao::so_o_bloco`: o carimbo da empresa é relido **pelo nome do JSON**, sem passar pela lista cortada (`CarimboDaEmpresa::ler`) | `cad2d/tests/carimbo_importar_revisao_6d.rs` (`o_carimbo_nao_some_atras_de_mais_de_50_celulas_que_ele_mesmo_usa`, `o_carimbo_com_mais_campos_vem_antes_de_50_etiquetas_soltas`, `bloco_pedido_pelo_nome_entra_mesmo_depois_do_teto_de_candidatos`) e `editor/tests/prancha_revisao_6d.rs::carimbo_com_muitos_blocos_aninhados_com_atributo_volta` (a sonda do revisor) |
+| **O1** desempenho | Ver abaixo | ver abaixo |
+| **O2** `$INSUNITS` como real | `ler_cabecalho` aceita o inteiro escrito como real (`1.0`, `1e0`), arredondado ao mais próximo, como o leitor faz em todo outro grupo | `insunits_escrito_como_real_vale_a_unidade` |
+| **O3** "um por prancha" aborta tudo | `gerar_dxfs`: a prancha que não sai (fora de mm, número que o DXF recusa) vira **aviso** (`A prancha «X» não foi exportada: ...`) e as outras saem; só se nenhuma sai há recusa, com o motivo | `editor/tests/prancha_revisao_6d.rs::um_por_prancha_pula_com_aviso_a_prancha_fora_de_mm_e_exporta_as_outras` |
+| **O4** carimbo da empresa no disco | (a) **Só o DXF**, sem o JSON, é ignorado **sem aviso** (como o comentário do código já dizia); o JSON sem DXF segue avisando. (b) Na troca de projeto (`substituir`) tenta-se gravar o que ficou por gravar (tabelas e carimbo) antes de ler o disco; se o carimbo **ainda** não gravou, ele **vai para a sessão nova** (`carregar_na_troca`), com a marca de alterado e um aviso, em vez de ser descartado. As tabelas só ganham a nova tentativa (se ela falha de novo, a troca ainda as descarta: pendência) | `app/src/carimbo_disco.rs`: `dxf_de_outro_dia_so_um_arquivo_e_binario_viram_aviso_sem_panico` (agora sem aviso para o DXF sozinho), `trocar_de_projeto_com_o_carimbo_por_gravar_leva_o_carimbo_junto` |
+| **O5** grupo 90 fora do i32 | O leitor lê o grupo 90 da VIEWPORT em 64 bits e olha só o bit 16384; o que nem número é fica nos grupos guardados e a janela fica livre. A regravação do valor fora do i32 não dá erro (o gravador já o tratava como 0 e ajustava os bits) | `cad2d/tests/dxf_janela_travada.rs::grupo_90_fora_do_i32_nao_derruba_a_leitura` |
+
+### O1: desempenho (A0, 500 paredes e 5 000 móveis, release, esta máquina)
+
+O perfil do revisor (63 salas) mostrou `Documento2D::bloco` (busca linear por nome) com 49,6% das instruções, chamado a cada cota. A
+correção são **índices locais por nome** (o `Documento2D::bloco` não mudou: o modelo continua com um `Vec` e quem o altera não precisa
+invalidar nada):
+
+- **Fusão** (`fusao.rs`): `Mapa::posicao_na_fonte` (nome em minúsculas -> posição, por fonte) para `alcance`, as dependências do bloco e o
+  `*D` de cada cota; `Fusao::indice_dos_blocos` para `nome_usado` e para a comparação por nome do composto (`acrescentar_bloco` é o único
+  jeito de pôr um bloco no composto).
+- **Conferência do gravador** (`dxf/conferencia.rs`): `nomes_de_blocos` montado depois das etapas que renomeiam e atualizado quando o
+  gancho gera o bloco de uma cota.
+- **Leitor** (`dxf/leitura.rs`): `blocos_lidos` para a checagem de nome repetido a cada BLOCK.
+- **Ponto fixo do gravador**: o centro e a altura do VPORT `*Active` vêm de uma conta sobre os limites e, relidos com 15 algarismos,
+  mudavam o último algarismo: a gravação precisava de uma releitura e uma regravação a mais em **todo** DXF. Agora são arredondados a
+  1e-6 mm (`ao_nanometro`) e o ponto fixo fecha em **uma** releitura (200 desenhos aleatórios de coordenadas quebradas: 185 pediam duas
+  releituras antes, 0 agora).
+
+| | Antes | Depois (3 rodadas) |
+|---|---|---|
+| Gerar o DXF inteiro | 8,9 e 10,4 s (o revisor mediu 12,0 s) | **2,2 a 2,8 s** |
+| montar o composto | 2,9 e 4,2 s | 0,9 a 1,1 s |
+| Ler de volta | 1,0 s | 0,4 a 0,5 s |
+| Tamanho | 39 178 KiB | 39 178 KiB |
+
+`cargo test -p cad2d --release --test saida_dxf_tempo -- --ignored --nocapture`. Teste da contagem de passadas:
+`dxf::gravacao::testes::o_ponto_fixo_fecha_numa_releitura_em_desenho_de_coordenadas_quebradas`.
+
+**Bytes dos DXF existentes.** O arredondamento do VPORT muda o texto de `12`, `22` e `40` do `*Active` **só quando o valor tem mais de
+6 casas decimais** (os números "redondos" não mudam). Entre os testes do repositório só o **ouro do 6D** (`prancha_ouro.dxf`, do próprio
+PR) tem esse caso: a **única** linha que mudou é o centro y do VPORT (`628.80712824011` -> `628.807128`), e o ouro foi regravado por isso
+(`CAD2D_REGRAVAR_OURO=1`). Nenhum outro ouro nem DXF de exemplo do repositório mudou; o resto da suíte de DXF (`dxf_basico`,
+`folhas_e_janelas`, `revisao_pr18_segunda_gravacao`, `cotas_autocad`, `cota_ligada_dimassoc`, `revisao_pr34_gravacao`...) passa sem
+alteração. Os DXF de duas execuções **de processos diferentes** não são comparáveis byte a byte (a ordem das entidades da vista muda
+entre processos, como o 6D já dizia); a comparação A0 antes/depois foi por tamanho e por tempo.
+
+### Pendências (O6 a O10, só registradas)
+
+- **O6** `$PSLTSCALE` sai sempre 1 (`gravacao.rs`): arquivo lido com `PSLTSCALE 0` volta com 1. Não é regressão (antes faltava; o padrão
+  do AutoCAD é 1). Guardar o valor lido exige um campo novo no documento.
+- **O7** Estilos de cota que não são `AX-COTA`, de mesmo nome e `DIMSCALE` diferente em vistas diferentes: vale o primeiro, com aviso. No
+  AutoCAD, a cota da segunda vista é regenerada na escala errada se for editada. Sugestão: renomear o estilo em conflito, como os blocos.
+- **O8** Camadas congeladas por janela: o gravador escreve o 341 (decisão anterior ao 6D) e o ezdxf só lê o 331, então o "congeladas" do
+  script de conferência sai **sempre vazio**; a camada congelada que não existe no composto é descartada sem aviso. Conferir 331 x 341 no
+  AutoCAD 2000.
+- **O9** "Importar carimbo (DXF)" lê e monta os candidatos na thread da tela (arquivo de 32 MiB trava a janela por alguns segundos): seguir o
+  molde do Exportar DXF (thread + número de pedido).
+- **O10** Nome de layout fora do Windows-1252 vira `\U+XXXX` no arquivo (7 caracteres cada): 204 caracteres chineses gravam um nome de
+  1 400 caracteres para quem não decodifica (o ezdxf não decodifica). Conferir no AutoCAD.
+- **Tabelas de penas na troca de projeto** (de O4): se a nova tentativa de gravar falha de novo, a troca ainda descarta a alteração em
+  memória (só o carimbo da empresa é levado para a sessão nova).
+- **Acima do teto de candidatos** (de M3) a escolha é uma heurística (raízes, depois mais ATTDEF): um carimbo com poucos campos entre mais de
+  50 etiquetas com mais campos ainda fica de fora do teto e o aviso diz "só os 50 primeiros".
+
+### [CONFERIR no AutoCAD], além da lista da 6D
+
+- Camadas congeladas por janela gravadas no 341 (O8).
+- Papel 44/45 com rotação 0 para A3 **retrato** (`ISO_A3_(297.00_x_420.00_MM)`) e para formato personalizado, com impressora "None".
+- Nome de layout com emoji ou caracteres CJK (O10).
+- Depois do I1: um bloco de detalhe com cota no desenho livre da vista mede o valor certo e não se regenera fora do lugar.
 
 ## Entidades que o leitor não lê
 

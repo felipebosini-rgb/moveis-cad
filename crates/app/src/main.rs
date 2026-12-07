@@ -1699,6 +1699,10 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
     let Some(tamanho) =
         planta_ui::tamanho_da_area(app.get_planta_largura(), app.get_planta_altura())
     else {
+        // Aba escondida: solta a textura 2D da GPU (e a imagem que o Slint segura).
+        if e.planta.area_escondida() {
+            app.set_planta_textura(slint::Image::default());
+        }
         return;
     };
     if e.planta.render.is_none() {

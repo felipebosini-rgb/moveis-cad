@@ -598,6 +598,24 @@ impl EstadoDaPlanta {
     }
 }
 
+impl EstadoDaPlanta {
+    /// A área da planta sumiu (a aba está escondida, largura ou altura zero): solta da GPU a
+    /// textura 2D, a multiamostrada e as camadas estáticas ([`Renderizador2D::liberar`]) e pede um
+    /// quadro novo para quando a aba voltar. Devolve se havia algo a soltar; então a tela também
+    /// deve largar a imagem que mostrava (senão o Slint segue segurando a textura).
+    pub fn area_escondida(&mut self) -> bool {
+        let Some(render) = self.render.as_mut() else {
+            return false;
+        };
+        if render.tamanho().is_none() {
+            return false;
+        }
+        render.liberar();
+        self.suja = true;
+        true
+    }
+}
+
 /// As últimas `n` linhas de mensagem, como a tela as recebe.
 pub fn ultimas_linhas(planta: &editor::planta::Planta, n: usize) -> Vec<LinhaDaTela> {
     let todas = planta.linha_de_comando().linhas();
@@ -1095,6 +1113,47 @@ mod testes {
             1
         );
         assert_eq!(e.render.as_ref().unwrap().estatisticas().quadros, 2);
+    }
+
+    /// Aba escondida: a GPU solta o alvo e a estática; ao voltar, o quadro é refeito do zero.
+    #[test]
+    fn com_gpu_a_aba_escondida_solta_a_memoria_e_ao_voltar_redesenha() {
+        let Some((device, queue)) = dispositivo_de_teste() else {
+            if std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0") {
+                panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+            }
+            eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+            return;
+        };
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta {
+            render: Some(Renderizador2D::novo(&device, &queue)),
+            ..EstadoDaPlanta::default()
+        };
+        assert!(
+            !e.area_escondida(),
+            "ainda não desenhou nada: nada a soltar"
+        );
+        let _ = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("textura");
+        assert_eq!(e.render.as_ref().unwrap().tamanho(), Some((800, 500)));
+        assert!(e.area_escondida(), "havia textura para soltar");
+        assert_eq!(
+            e.render.as_ref().unwrap().tamanho(),
+            None,
+            "o alvo foi solto"
+        );
+        assert!(!e.area_escondida(), "escondida de novo: nada a soltar");
+        // Voltou: o mesmo tamanho e a mesma versão, mas o quadro é pedido.
+        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        let _ = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("redesenho");
+        assert_eq!(e.render.as_ref().unwrap().tamanho(), Some((800, 500)));
+        let img = e.render.as_ref().unwrap().ler_imagem_cor().expect("imagem");
+        let tinta = img
+            .dados
+            .chunks(4)
+            .filter(|p| p[..3] != vista3d::desenho2d::FUNDO_PAPEL[..3])
+            .count();
+        assert!(tinta > 2000, "a planta voltou com tinta ({tinta} px)");
     }
 
     #[test]

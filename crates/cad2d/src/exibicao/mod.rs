@@ -119,11 +119,12 @@ pub use hachura::{
     LimitesHachura, TETO_DE_TRABALHO_DA_MONTAGEM, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA,
 };
 pub use janelas::{
-    ajustar_janelas_do_contorno, caixa_do_contorno, dentro_do_recorte, poligono_do_contorno,
+    ajustar_janelas_do_contorno, caixa_do_contorno, contornos_de_janelas_travadas,
+    dentro_do_recorte, matriz_da_janela_com_escala, poligono_do_contorno,
 };
 pub use mtexto::{TextoDesenhado, trocar_porcentos};
 
-use modelo::{Entidade2D, Id, Ponto2D};
+use modelo::{DefinicaoDeVista, Entidade2D, Id, Ponto2D};
 
 use crate::cotas::GanchosCotas;
 use crate::documento::{Documento2D, Folha, Ganchos, atualizar_cotas};
@@ -278,6 +279,29 @@ impl Primitiva {
     }
 }
 
+/// O que uma janela de vista da prancha mostra (etapa 6A), por vista. Quem monta o mapa
+/// ([`crate::prancha`]) gera as vistas, põe aqui o que cada uma é e a montagem só desenha.
+#[derive(Clone, Debug)]
+pub enum ConteudoDaVista<'a> {
+    /// A vista está pronta: os documentos em coordenadas dela, em mm do modelo, na ordem de
+    /// desenho (o gerado do modelo, depois o desenho livre do usuário), e o denominador da escala
+    /// (50 = 1:50). O papel/modelo da janela é `1/denominador` mm de papel por mm do modelo,
+    /// qualquer que seja a escala gravada na janela.
+    Pronto {
+        documentos: Vec<&'a Documento2D>,
+        denominador: u32,
+    },
+    /// A janela está fora da área visível: não foi gerada, só a borda aparece (sem aviso).
+    Adiada,
+    /// A vista não pôde ser gerada (apagada, ou o alvo sumiu): só a borda aparece. O motivo vai
+    /// nos avisos de quem montou o mapa.
+    Indisponivel(String),
+}
+
+/// O que cada vista mostra, para a montagem de uma folha de prancha.
+pub type VistasDasJanelas<'a> =
+    std::collections::HashMap<Id<DefinicaoDeVista>, ConteudoDaVista<'a>>;
+
 /// A lista do que a tela desenha.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exibicao {
@@ -305,6 +329,19 @@ impl Exibicao {
     /// janela, recortado pelo retângulo (ou pelo contorno) dela.
     pub fn montar_folha(doc: &Documento2D, folha: &Folha, opcoes: &OpcoesExibicao) -> Self {
         montador::montar_folha(doc, folha, opcoes)
+    }
+
+    /// Como [`Exibicao::montar_folha`], mas as janelas que apontam para uma vista
+    /// ([`modelo::Janela::vista`]) mostram o que o mapa `vistas` diz, **na escala da vista** (ver
+    /// [`ConteudoDaVista`]); as janelas sem vista mostram o modelo do `doc`, como sempre. Janela de
+    /// vista que não está no mapa mostra só a borda, com aviso.
+    pub fn montar_folha_com_vistas<'d>(
+        doc: &'d Documento2D,
+        folha: &'d Folha,
+        vistas: &'d VistasDasJanelas<'d>,
+        opcoes: &'d OpcoesExibicao,
+    ) -> Self {
+        montador::montar_folha_com_vistas(doc, folha, vistas, opcoes)
     }
 
     /// Como [`Exibicao::montar`], mas antes refaz as cotas marcadas como desatualizadas com os

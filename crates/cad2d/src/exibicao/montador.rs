@@ -17,16 +17,17 @@ use super::geometria::{
 };
 use super::hachura as hach;
 use super::janelas::{
-    contorno_com_poligono, contorno_da_janela, matriz_da_janela, poligono_do_contorno_limitado,
+    contorno_com_poligono, contorno_da_janela, matriz_da_janela, matriz_da_janela_com_escala,
+    poligono_do_contorno_limitado,
 };
 use super::mtexto::{
     TextoDesenhado, TrechoLocal, TrechoSimples, trecho_do_texto_simples, trechos_do_mtext,
 };
 use super::tracejado::{Padrao, Peca, Tracejador, Trecho, recortar, varredura};
 use super::{
-    CARACTERES_POR_TRECHO, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO,
-    OpcoesExibicao, Primitiva, Recorte, aviso_de_teto, aviso_de_teto_de_caracteres,
-    aviso_de_teto_de_pontos, aviso_de_trabalho_da_montagem,
+    CARACTERES_POR_TRECHO, ConteudoDaVista, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva,
+    NIVEL_MAXIMO, OpcoesExibicao, Primitiva, Recorte, VistasDasJanelas, aviso_de_teto,
+    aviso_de_teto_de_caracteres, aviso_de_teto_de_pontos, aviso_de_trabalho_da_montagem,
 };
 use crate::cotas::PADRAO_DIMASZ;
 use crate::documento::{Documento2D, Folha};
@@ -99,6 +100,9 @@ struct Montador<'d, 'x> {
     /// Camadas congeladas só na janela cujo modelo está sendo desenhado.
     congeladas_da_janela: Option<Vec<String>>,
     lista_folha: Option<&'d [Entidade2D]>,
+    /// O que cada janela de vista mostra (só na montagem de uma prancha; ver
+    /// [`Exibicao::montar_folha_com_vistas`]). `None`: a janela com vista mostra só a borda.
+    vistas: Option<&'d VistasDasJanelas<'d>>,
     origem: Option<modelo::Id<Entidade2D>>,
     profundidade: usize,
     visitas: usize,
@@ -141,6 +145,23 @@ pub(super) fn montar_folha(doc: &Documento2D, folha: &Folha, opcoes: &OpcoesExib
         // referência depois de voltar.
         let entidades: &[Entidade2D] = &folha.entidades;
         m.lista_folha = Some(entidades);
+        m.lista(entidades, &Ctx::raiz());
+    }
+    x
+}
+
+pub(super) fn montar_folha_com_vistas<'d>(
+    doc: &'d Documento2D,
+    folha: &'d Folha,
+    vistas: &'d VistasDasJanelas<'d>,
+    opcoes: &'d OpcoesExibicao,
+) -> Exibicao {
+    let mut x = Exibicao::nova();
+    {
+        let mut m = Montador::novo(doc, opcoes, &mut x);
+        let entidades: &'d [Entidade2D] = &folha.entidades;
+        m.lista_folha = Some(entidades);
+        m.vistas = Some(vistas);
         m.lista(entidades, &Ctx::raiz());
     }
     x
@@ -227,6 +248,7 @@ impl<'d, 'x> Montador<'d, 'x> {
             recorte: None,
             congeladas_da_janela: None,
             lista_folha: None,
+            vistas: None,
             origem: None,
             profundidade: 0,
             visitas: 0,
@@ -1333,7 +1355,13 @@ impl<'d, 'x> Montador<'d, 'x> {
                 self.segmento(base, a, b);
             }
         }
-        if j.estado == 0 || !(j.altura_vista > 0.0) || !(j.largura > 0.0) || !(j.altura > 0.0) {
+        // A janela de vista (etapa 6A) não depende de `altura_vista`: a escala vem da vista.
+        let de_vista = j.vista;
+        if j.estado == 0
+            || !(j.largura > 0.0)
+            || !(j.altura > 0.0)
+            || (de_vista.is_none() && !(j.altura_vista > 0.0))
+        {
             return;
         }
         if j.direcao.x.abs() > 1e-9 || j.direcao.y.abs() > 1e-9 || j.direcao.z <= 0.0 {
@@ -1346,7 +1374,41 @@ impl<'d, 'x> Montador<'d, 'x> {
             // Janela dentro de janela ou de bloco: não existe no AutoCAD.
             return;
         }
-        let v = matriz_da_janela(j);
+        // De onde vem o conteúdo: o modelo do próprio desenho (janela comum) ou os documentos da
+        // vista (gerado + desenho livre), na escala da vista.
+        let mut docs_da_vista: Option<(Vec<&'d Documento2D>, u32)> = None;
+        let v = match de_vista {
+            None => matriz_da_janela(j),
+            Some(id) => {
+                let conteudo = self.vistas.and_then(|mapa| mapa.get(&id));
+                match conteudo {
+                    Some(ConteudoDaVista::Pronto {
+                        documentos,
+                        denominador,
+                    }) => {
+                        let mm = mm_por_unidade(self.doc.unidade);
+                        let s = 1.0 / (f64::from(*denominador) * mm);
+                        if !(s.is_finite() && s > 0.0) {
+                            return;
+                        }
+                        docs_da_vista = Some((documentos.clone(), *denominador));
+                        matriz_da_janela_com_escala(j, s)
+                    }
+                    // Só a borda: não gerada (fora da área visível), indisponível (o motivo está
+                    // nos avisos de quem montou o mapa) ou sem mapa (montagem sem vistas).
+                    Some(ConteudoDaVista::Adiada) | Some(ConteudoDaVista::Indisponivel(_)) => {
+                        return;
+                    }
+                    None => {
+                        self.avisar(
+                            "Janela do papel com vista, numa montagem sem vistas: só a borda foi \
+                             desenhada.",
+                        );
+                        return;
+                    }
+                }
+            }
+        };
         let (a, b) = (m.aplicar(c0), m.aplicar(c2));
         let mut min = Ponto2D::novo(a.x.min(b.x), a.y.min(b.y));
         let mut max = Ponto2D::novo(a.x.max(b.x), a.y.max(b.y));
@@ -1383,9 +1445,57 @@ impl<'d, 'x> Montador<'d, 'x> {
             tipo_pai: None,
             nivel: ctx.nivel + 1,
         };
-        let doc = self.doc;
-        self.lista(&doc.modelo, &filho);
+        match docs_da_vista {
+            None => {
+                let doc = self.doc;
+                self.lista(&doc.modelo, &filho);
+            }
+            Some((docs, denominador)) => {
+                for doc in docs {
+                    self.lista_da_vista(doc, denominador, &filho);
+                }
+            }
+        }
         self.recorte = antes;
         self.congeladas_da_janela = antes_congeladas;
+    }
+
+    /// O modelo de um documento de vista (o gerado, o desenho livre) dentro da janela atual: um
+    /// montador à parte, com as tabelas (camadas, blocos, estilos) do próprio documento, que
+    /// escreve na mesma [`Exibicao`], com o mesmo recorte e as mesmas camadas congeladas. A
+    /// tolerância das curvas é a das opções em mm **de papel**, levada ao modelo pela escala.
+    fn lista_da_vista(&mut self, doc: &'d Documento2D, denominador: u32, filho: &Ctx<'d>) {
+        if self.cheio {
+            return;
+        }
+        let mm = mm_por_unidade(doc.unidade);
+        let tol = self.opcoes.tolerancia_mm * f64::from(denominador) / mm;
+        let recorte = self.recorte.clone();
+        let congeladas = self.congeladas_da_janela.clone();
+        let opcoes = self.opcoes;
+        let (visitas, texto, trabalho) = (self.visitas, self.texto_lido, self.trabalho_de_hachura);
+        let ctx = Ctx {
+            m: filho.m,
+            nivel: filho.nivel,
+            ..Ctx::raiz()
+        };
+        let mut sub = Montador::novo(doc, opcoes, &mut *self.x);
+        sub.tol = tol;
+        sub.recorte = recorte;
+        sub.congeladas_da_janela = congeladas;
+        sub.visitas = visitas;
+        sub.texto_lido = texto;
+        sub.trabalho_de_hachura = trabalho;
+        sub.lista(&doc.modelo, &ctx);
+        let (cheio, visitas, texto, trabalho) = (
+            sub.cheio,
+            sub.visitas,
+            sub.texto_lido,
+            sub.trabalho_de_hachura,
+        );
+        self.cheio |= cheio;
+        self.visitas = visitas;
+        self.texto_lido = texto;
+        self.trabalho_de_hachura = trabalho;
     }
 }

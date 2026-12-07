@@ -146,6 +146,10 @@ pub enum Recusa {
     /// A entidade está numa camada travada: a camada travada não se seleciona **nem se altera**
     /// (mover, apagar, mudar o texto). `nome` é a camada da entidade.
     CamadaTravada { nome: String },
+    /// A entidade é o contorno de recorte de uma janela travada ([`modelo::Janela::travada`]): a
+    /// janela travada não muda de lugar, de tamanho, de vista nem de enquadramento, e o contorno
+    /// faz parte dele.
+    JanelaTravada,
     /// Um comando de desenho ou edição (`cad2d::comandos`) recusou o pedido: o motivo.
     Comando(crate::comandos::MotivoDeComando),
 }
@@ -244,6 +248,10 @@ impl fmt::Display for Recusa {
                 f,
                 "A entidade está na camada {nome}, que está travada: a camada travada não se \
                  altera. Destrave a camada antes."
+            ),
+            Recusa::JanelaTravada => f.write_str(
+                "A entidade é o contorno de uma janela travada: a janela travada não se altera. \
+                 Destrave a janela antes.",
             ),
             Recusa::Comando(m) => write!(f, "{m}"),
         }

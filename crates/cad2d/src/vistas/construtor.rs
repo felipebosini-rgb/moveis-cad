@@ -385,7 +385,7 @@ pub(crate) enum Padrao {
 /// O estilo de cota das vistas: o padrão do programa em mm de papel (setas e texto de 2,5 mm),
 /// `DIMSCALE` igual à escala, setas cheias (o desenho de tique, DIMTSZ, o programa ainda não faz) e
 /// números inteiros em mm.
-fn estilo_de_cota(escala: f64) -> EstiloCota {
+pub(crate) fn estilo_de_cota(escala: f64) -> EstiloCota {
     let mut e = EstiloCota::padrao(ESTILO_DE_COTA);
     e.definir(40, format!("{escala}")); // DIMSCALE
     e.definir(271, "0"); // DIMDEC: milímetros inteiros

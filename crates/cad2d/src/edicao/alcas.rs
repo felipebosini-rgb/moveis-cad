@@ -212,6 +212,9 @@ pub(crate) fn entidade_editavel<'a>(
 /// A recusa `CamadaTravada` se a camada da entidade está travada (a camada travada não se altera;
 /// compara sem diferença de maiúsculas, como a seleção).
 pub(crate) fn recusa_se_travada(documento: &Documento2D, e: &Entidade2D) -> Option<Recusa> {
+    if crate::exibicao::contornos_de_janelas_travadas(documento).contains(&e.id) {
+        return Some(Recusa::JanelaTravada);
+    }
     let camada = e.comuns.camada.to_lowercase();
     documento
         .camadas

@@ -43,6 +43,10 @@ use super::MotivoDeComando;
 pub struct Contexto<'a> {
     pub ganchos: &'a dyn Ganchos,
     pub espaco: ListaRef,
+    /// O desenho é o **desenho livre de uma vista** de escala `1:n` (etapa 6A): a cota à mão sai
+    /// no estilo da vista (`AX-COTA`, `DIMSCALE` = n) em vez do `Standard` de 2,5 mm do modelo.
+    /// Ver [`Contexto::na_escala_da_vista`].
+    pub escala_da_vista: Option<u32>,
 }
 
 impl<'a> Contexto<'a> {
@@ -51,7 +55,20 @@ impl<'a> Contexto<'a> {
         Contexto {
             ganchos,
             espaco: ListaRef::Modelo,
+            escala_da_vista: None,
         }
+    }
+
+    /// O documento é o desenho livre de uma vista de escala `1:denominador`. A **cota** nova
+    /// usa o estilo da vista na escala dela (`AX-COTA`, criado ou ajustado no documento, com
+    /// altura de texto, setas e afastamento em mm de papel multiplicados pelo denominador, como
+    /// nas cotas automáticas da vista), quando o pedido não nomeia outro estilo que não o
+    /// `Standard`; um estilo nomeado de propósito é respeitado. Fora da cota, os comandos não
+    /// mudam (a altura do texto vem de quem chama: ver
+    /// [`papel_para_modelo`](crate::vistas::papel_para_modelo)).
+    pub fn na_escala_da_vista(mut self, denominador: u32) -> Self {
+        self.escala_da_vista = Some(denominador.max(1));
+        self
     }
 
     /// As entidades novas entram na folha `n`.
@@ -73,12 +90,16 @@ pub(crate) enum Situacao {
     Travada(String),
     /// Camada desligada ou congelada, ou entidade invisível (o nome da camada).
     Oculta(String),
+    /// Contorno de recorte de uma janela travada: não se altera.
+    JanelaTravada,
 }
 
 /// As camadas travadas e ocultas do documento, para consulta rápida.
 pub(crate) struct Regras {
     /// minúsculas -> (travada, oculta)
     mapa: HashMap<String, (bool, bool)>,
+    /// Os contornos de recorte de janelas travadas.
+    contornos_travados: HashSet<Id<Entidade2D>>,
 }
 
 impl Regras {
@@ -89,12 +110,18 @@ impl Regras {
             .filter(|c| c.travada || !c.ligada || c.congelada)
             .map(|c| (c.nome.to_lowercase(), (c.travada, !c.ligada || c.congelada)))
             .collect();
-        Regras { mapa }
+        Regras {
+            mapa,
+            contornos_travados: crate::exibicao::contornos_de_janelas_travadas(documento),
+        }
     }
 
     pub(crate) fn situacao(&self, e: &Entidade2D) -> Situacao {
         if e.comuns.invisivel {
             return Situacao::Oculta(e.comuns.camada.clone());
+        }
+        if self.contornos_travados.contains(&e.id) {
+            return Situacao::JanelaTravada;
         }
         if self.mapa.is_empty() {
             return Situacao::Livre;
@@ -116,6 +143,8 @@ pub(crate) struct Alvos {
     pub ausentes: usize,
     pub primeira_travada: Option<String>,
     pub primeira_oculta: Option<String>,
+    /// Contornos de janela travada que ficaram de fora.
+    pub janelas_travadas: usize,
 }
 
 impl Alvos {
@@ -129,6 +158,12 @@ impl Alvos {
             r.avisar(format!(
                 "{} entidade(s) de camada travada não se alteram.",
                 self.travadas
+            ));
+        }
+        if self.janelas_travadas > 0 {
+            r.avisar(format!(
+                "{} contorno(s) de janela travada não se alteram.",
+                self.janelas_travadas
             ));
         }
         if self.ocultas > 0 {
@@ -145,6 +180,8 @@ impl Alvos {
             Recusa::CamadaTravada { nome: nome.clone() }
         } else if let Some(nome) = &self.primeira_oculta {
             Recusa::Comando(MotivoDeComando::CamadaOculta { nome: nome.clone() })
+        } else if self.janelas_travadas > 0 {
+            Recusa::JanelaTravada
         } else if self.ausentes > 0 {
             Recusa::EntidadeForaDoDocumento
         } else {
@@ -198,6 +235,13 @@ pub(crate) fn resolver_alvos(
             Situacao::Oculta(nome) => {
                 a.ocultas += 1;
                 a.primeira_oculta.get_or_insert(nome);
+            }
+            Situacao::JanelaTravada => {
+                if altera {
+                    a.janelas_travadas += 1;
+                } else {
+                    a.ids.push((id, pos.lista));
+                }
             }
         }
     }

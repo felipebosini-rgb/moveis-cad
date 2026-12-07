@@ -199,6 +199,8 @@ pub struct ItensDoVao {
     /// O nó de uma prateleira fixa de altura proporcional, se há.
     pub fixa_proporcional: Option<u32>,
     pub gaveteiro: bool,
+    /// Quantas prateleiras reguláveis o vão tem (a soma das quantidades dos itens).
+    pub regulaveis: u32,
 }
 
 impl ItensDoVao {
@@ -226,11 +228,104 @@ impl ItensDoVao {
                     r.fixa_proporcional.get_or_insert(*no);
                 }
                 Item::Gaveteiro { .. } => r.gaveteiro = true,
-                Item::PrateleirasRegulaveis { .. } => {}
+                Item::PrateleirasRegulaveis { quantidade, .. } => {
+                    r.regulaveis += u32::from(*quantidade);
+                }
             }
         }
         r
     }
+
+    /// O vão tem algum item dentro (prateleira de qualquer tipo ou gaveteiro)?
+    pub fn tem_itens(&self) -> bool {
+        !self.prateleiras_fixas.is_empty()
+            || self.fixa_proporcional.is_some()
+            || self.gaveteiro
+            || self.regulaveis > 0
+    }
+
+    /// Os itens para uma frase: "2 prateleiras fixas, 4 prateleiras reguláveis".
+    fn descricao(&self) -> String {
+        let mut partes = Vec::new();
+        let fixas = self.prateleiras_fixas.len() + usize::from(self.fixa_proporcional.is_some());
+        let plural =
+            |n: usize, um: &str, varios: &str| format!("{n} {}", if n == 1 { um } else { varios });
+        if fixas > 0 {
+            partes.push(plural(fixas, "prateleira fixa", "prateleiras fixas"));
+        }
+        if self.regulaveis > 0 {
+            partes.push(plural(
+                self.regulaveis as usize,
+                "prateleira regulável",
+                "prateleiras reguláveis",
+            ));
+        }
+        if self.gaveteiro {
+            partes.push("gaveteiro".to_owned());
+        }
+        partes.join(", ")
+    }
+}
+
+/// Para onde vão os itens quando o vão é dividido **em posição dada** (a divisória da elevação)
+/// e a parte que os recebe é pequena demais para eles? `primeira` é a medida livre da parte
+/// fixa (a de baixo na horizontal, a da esquerda na vertical); a regra de destino é a de
+/// [`crate::movel::aplicar`] (`DividirVaoEm`):
+///
+/// - **vertical**: todos os itens ficam na parte da esquerda; ela precisa ter pelo menos
+///   [`MEDIDA_MINIMA`] de largura (o mesmo mínimo da peça no outro eixo), senão vira uma
+///   prateleira de poucos milímetros;
+/// - **horizontal**: as prateleiras **reguláveis** vão para a parte de baixo e precisam caber
+///   nela. A conta é a do motor (`chapas::motor`, `prateleiras_regulaveis`): as `n` chapas de
+///   `espessura` e `n + 1` espaços iguais, de [`chapas::medidas::dividir_igual`]. O motor só
+///   recusa o espaço que some (zero ou negativo) e deixaria passar prateleiras a poucos mm uma
+///   da outra; aqui cada espaço precisa de [`FOLGA_MINIMA`], a mesma que a prateleira nova pede
+///   à elevação. (As **fixas** já são conferidas por [`conferir_contra_as_prateleiras`], que
+///   garante a folga delas nas duas partes.)
+///
+/// A mesma conferência vale na peça-fantasma, no clique, no Enter, no lote e na API.
+pub(crate) fn conferir_o_destino_dos_itens(
+    sentido: Sentido,
+    primeira: Medida,
+    espessura: Medida,
+    itens: &ItensDoVao,
+) -> Result<(), ErroEdicao> {
+    match sentido {
+        Sentido::Vertical => {
+            if itens.tem_itens() && primeira < MEDIDA_MINIMA {
+                return Err(ErroEdicao::ForaDosLimites(format!(
+                    "a parte da esquerda ficaria com só {primeira} de largura e recebe os \
+                     itens do vão ({}): o mínimo é {MEDIDA_MINIMA}; tire-os ou deixe mais \
+                     espaço à esquerda",
+                    itens.descricao()
+                )));
+            }
+        }
+        Sentido::Horizontal => {
+            let n = itens.regulaveis;
+            if n == 0 {
+                return Ok(());
+            }
+            // O motor gera as reguláveis sem pendência com `n` chapas e `n + 1` espaços > 0.
+            let chapas = espessura * i32::try_from(n).unwrap_or(i32::MAX);
+            let espacos = chapas::medidas::dividir_igual(primeira - chapas, n as usize + 1);
+            if espacos.iter().any(|s| *s < FOLGA_MINIMA) {
+                let (cabem, tire) = if n == 1 {
+                    ("a prateleira regulável não cabe".to_owned(), "tire-a")
+                } else {
+                    (
+                        format!("as {n} prateleiras reguláveis não cabem"),
+                        "tire-as",
+                    )
+                };
+                return Err(ErroEdicao::ForaDosLimites(format!(
+                    "{cabem} nos {primeira} de baixo (cada espaço entre elas precisa de \
+                     {FOLGA_MINIMA} pelo menos); {tire} ou deixe mais espaço embaixo"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Quanto a chapa passaria do vão, para uma frase: número absurdo (digitado sem querer) vira
@@ -378,6 +473,9 @@ pub fn conferir_posicao(
     }
     if ferramenta != FerramentaDaElevacao::Vertical {
         conferir_contra_as_prateleiras(vao.no, peca, primeira, espessura, &vao.itens)?;
+    }
+    if let Some(sentido) = ferramenta.sentido() {
+        conferir_o_destino_dos_itens(sentido, primeira, espessura, &vao.itens)?;
     }
     Ok(())
 }

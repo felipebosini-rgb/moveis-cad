@@ -20,7 +20,9 @@ use std::fmt;
 
 use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
 
-use crate::edicao_movel::insercao::{ItensDoVao, conferir_contra_as_prateleiras};
+use crate::edicao_movel::insercao::{
+    ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
+};
 use modelo::{
     Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
     Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
@@ -130,7 +132,11 @@ pub enum EdicaoDoMovel {
     /// recusado; na vertical os itens ficam na parte da esquerda, na mesma altura; na
     /// horizontal cada prateleira fixa vai para a parte onde está, com a altura refeita para
     /// continuar na mesma posição absoluta (e a divisória que a cortaria ou chegaria a menos de
-    /// 10 mm dela é recusada), e as reguláveis vão para a parte de baixo.
+    /// 10 mm dela é recusada), e as reguláveis vão para a parte de baixo. A parte que recebe
+    /// os itens precisa comportá-los: na vertical, 50 mm de largura (a medida mínima) se o vão
+    /// tem algum item; na horizontal, as reguláveis precisam de 10 mm em cada espaço entre elas
+    /// e as chapas (ver [`crate::edicao_movel::insercao::conferir_o_destino_dos_itens`]); se
+    /// não, a edição é recusada e nada muda.
     DividirVaoEm {
         no: u32,
         sentido: Sentido,
@@ -231,13 +237,19 @@ impl EdicaoDoMovel {
         )
     }
 
-    /// A posição (a partir de 1) da primeira edição do lote que não é de vão, se há. Vale
-    /// para as edições que não são lote: `None`.
-    pub fn primeira_fora_do_lote(&self) -> Option<usize> {
+    /// Por que o lote não é aceito (a primeira edição dele que não é de vão; outro lote tem
+    /// frase própria). `None` se não é lote ou se todas são de vão.
+    pub fn recusa_do_lote(&self) -> Option<ErroEdicao> {
         let EdicaoDoMovel::Lote(edicoes) = self else {
             return None;
         };
-        edicoes.iter().position(|e| !e.e_de_vao()).map(|i| i + 1)
+        let (i, e) = edicoes.iter().enumerate().find(|(_, e)| !e.e_de_vao())?;
+        let posicao = i + 1;
+        Some(if matches!(e, EdicaoDoMovel::Lote(_)) {
+            ErroEdicao::LoteDentroDeLote { posicao }
+        } else {
+            ErroEdicao::LoteSoDeVaos { posicao }
+        })
     }
 
     /// Nome do passo no desfazer ("Mudar largura de Balcão").
@@ -328,6 +340,10 @@ pub enum ErroEdicao {
     LoteSoDeVaos {
         posicao: usize,
     },
+    /// A edição de posição `posicao` (a partir de 1) do lote é outro lote.
+    LoteDentroDeLote {
+        posicao: usize,
+    },
     /// O texto digitado num campo da elevação não é uma medida (ver [`crate::ler_medida`]).
     MedidaDigitada(crate::ErroMedida),
     /// A ação da elevação não tem a que se aplicar (nenhum vão escolhido, nenhuma medida). A
@@ -392,6 +408,11 @@ impl fmt::Display for ErroEdicao {
                 f,
                 "um lote só aceita edições de vão (dividir, juntar, distribuir igual, \
                  prateleiras); a edição {posicao} do lote é de outra coisa"
+            ),
+            ErroEdicao::LoteDentroDeLote { posicao } => write!(
+                f,
+                "a edição {posicao} do lote é um lote dentro de outro; um lote só aceita \
+                 edições de vão, uma por vez"
             ),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
@@ -712,8 +733,8 @@ fn aplicar_na_copia(
             sentido,
             parte_fixa,
         } => {
-            let fixa =
-                posicao_positiva(*parte_fixa, "a parte fixa da divisão")?.arredondar_decimo();
+            // Arredonda antes de conferir: 0,04 mm vira 0 (o motor gera a 0,1 mm).
+            let fixa = posicao_positiva(parte_fixa.arredondar_decimo(), "a parte fixa da divisão")?;
             dividir_vao_em(r, *no, *sentido, fixa, espessura_da_caixa)?;
         }
         EdicaoDoMovel::DistribuirIgual { no } => {
@@ -733,8 +754,8 @@ fn aplicar_na_copia(
             if edicoes.is_empty() {
                 return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
             }
-            if let Some(posicao) = edicao.primeira_fora_do_lote() {
-                return Err(ErroEdicao::LoteSoDeVaos { posicao });
+            if let Some(erro) = edicao.recusa_do_lote() {
+                return Err(erro);
             }
             // Cada uma enxerga o que as anteriores fizeram; o erro de qualquer uma joga fora
             // a cópia inteira (ver `aplicar`). A espessura é a de um trecho só: o lote entre
@@ -1036,7 +1057,10 @@ fn dividir_vao(
 ///   **exatamente na mesma posição absoluta**. A chapa nova que cortaria uma prateleira, ou
 ///   ficaria a menos de [`FOLGA_MINIMA`] dela, é recusada, e a prateleira de altura
 ///   proporcional também (a posição dela depende das outras). As **prateleiras reguláveis**
-///   (que se distribuem por igual no vão) vão para a parte de baixo, na mesma quantidade.
+///   (que se distribuem por igual no vão) vão para a parte de baixo, na mesma quantidade;
+/// - a parte que recebe os itens precisa comportá-los ([`conferir_o_destino_dos_itens`]): a da
+///   esquerda com 50 mm, na vertical; a de baixo com espaço para as reguláveis, na horizontal.
+///   Senão, recusa.
 ///
 /// `espessura` é a da chapa da caixa do trecho (a da divisória). O `DividirVao` do painel
 /// (`dividir_vao`) não passa por aqui e segue como era: itens na primeira parte.
@@ -1047,13 +1071,17 @@ fn dividir_vao_em(
     fixa: Medida,
     espessura: Medida,
 ) -> Result<(), ErroEdicao> {
-    if let Ok(itens) = vao_livre(r, no)
-        && itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. }))
-    {
-        return Err(ErroEdicao::VaoOcupado {
-            no,
-            motivo: "tem gaveteiro; tire-o antes de dividir",
-        });
+    if let Ok(itens) = vao_livre(r, no) {
+        if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+            return Err(ErroEdicao::VaoOcupado {
+                no,
+                motivo: "tem gaveteiro; tire-o antes de dividir",
+            });
+        }
+        // A parte que recebe os itens (a da esquerda na vertical; as reguláveis, a de baixo na
+        // horizontal) tem de comportá-los: sem isso eles viram peças de poucos milímetros.
+        let lidos = ItensDoVao::dos_itens(itens, espessura);
+        conferir_o_destino_dos_itens(sentido, fixa, espessura, &lidos)?;
     }
     match sentido {
         Sentido::Vertical => dividir_vao(

@@ -240,8 +240,8 @@ impl Sessao {
             }
             // Antes de tocar em qualquer coisa: as conferências de cada tipo de edição olham
             // só a edição de cima, então o lote não pode ser um caminho para pulá-las.
-            if let Some(posicao) = edicao.primeira_fora_do_lote() {
-                return Err(ErroEdicao::LoteSoDeVaos { posicao });
+            if let Some(erro) = edicao.recusa_do_lote() {
+                return Err(erro);
             }
             let mut copia = receita.clone();
             for e in edicoes {
@@ -874,12 +874,6 @@ impl Sessao {
     }
 }
 
-/// O aéreo basculante (suspenso, com frente basculante) fica preso na parede pelo topo: ao
-/// mudar a altura da caixa, o topo fica onde estava e a base desce ou sobe (350 → 400 a
-/// topo de 2200: a base vai de 1850 para 1800). A base nunca passa do piso: uma caixa mais alta
-/// que o topo fica apoiada nele (como na inserção, `PontoDePartida::altura_de_instalacao`).
-/// Vale na mesma troca da receita, então o desfazer é um passo só. Móvel que não é assim, ou
-/// que está inclinado, não muda de lugar.
 /// A posição que a edição pede e os limites conferem: `(vão, ferramenta, medida livre abaixo ou
 /// à esquerda)`, **arredondada a 0,1 mm** (o que o motor gera, e a que se confere). Só a divisória
 /// em posição dada e a prateleira fixa **dentro de um lote** entram.

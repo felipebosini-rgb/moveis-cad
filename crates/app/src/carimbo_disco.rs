@@ -12,8 +12,10 @@
 //! arquivos moram aqui.
 //!
 //! - **Ler** ([`carregar`]): nenhum dos dois arquivos = sem carimbo da empresa, sem aviso. Par que
-//!   não se lê, que não confere (DXF de outro dia, só um dos dois, JSON estragado) ou cujo DXF o
-//!   leitor recusa: **aviso em português** e o carimbo padrão continua valendo; uma **cópia** do que
+//!   não se lê, que não confere (DXF de outro dia, só o JSON, JSON estragado) ou cujo DXF o
+//!   leitor recusa: **aviso em português** e o carimbo padrão continua valendo; **só o DXF**, sem o
+//!   JSON, é ignorado sem aviso (sem o JSON não há carimbo: é o que sobra de uma primeira gravação
+//!   interrompida); uma **cópia** do que
 //!   estava lá fica ao lado (`carimbo_da_empresa.estragado.json` e `.estragado.dxf`) antes de a
 //!   próxima gravação substituir o par.
 //! - **Gravar** ([`gravar_se_mudou`]): só se mudou. O DXF é gravado **primeiro** e o JSON por
@@ -98,6 +100,13 @@ pub fn carregar(sessao: &mut Sessao, caminho: Option<&Path>) -> Vec<String> {
         .map_err(|m| format!("a configuração do carimbo: {m}"));
     let bytes = ler_limitado(&dxf, MAX_BYTES_DO_DXF).map_err(|m| format!("o DXF do carimbo: {m}"));
     let avisos = match (texto, bytes) {
+        // Só o DXF (a primeira gravação parou antes do JSON, ou o carimbo foi tirado e a remoção
+        // parou no meio): sem o JSON não há carimbo da empresa, e não é defeito a avisar a cada
+        // início. A próxima gravação substitui o DXF.
+        (Ok(None), _) => {
+            sessao.prancha_com(|e, _| e.carregar_carimbo_da_empresa(None, None));
+            return Vec::new();
+        }
         (Ok(t), Ok(b)) => {
             sessao.prancha_com(|e, _| e.carregar_carimbo_da_empresa(t.as_deref(), b.as_deref()))
         }
@@ -113,6 +122,26 @@ pub fn carregar(sessao: &mut Sessao, caminho: Option<&Path>) -> Vec<String> {
         guardar_copia_do_estragado(json);
     }
     avisos
+}
+
+/// Passa o carimbo da empresa para a sessão `nova` na troca de projeto. Se o da sessão `antiga`
+/// ainda está **por gravar** (uma gravação anterior falhou e a nova tentativa, feita pelo chamador
+/// antes de trocar, também), ele vai junto, com a marca de "alterado", e não se perde: ler o disco
+/// o descartaria. Senão vale o do disco ([`carregar`]).
+pub fn carregar_na_troca(
+    antiga: &Sessao,
+    nova: &mut Sessao,
+    caminho: Option<&Path>,
+) -> Vec<String> {
+    if antiga.prancha().carimbo_da_empresa_alterado() {
+        let carimbo = antiga.prancha().carimbo_da_empresa().cloned();
+        nova.prancha_com(|e, _| e.definir_carimbo_da_empresa(carimbo));
+        return vec![
+            "O carimbo da empresa ainda não foi gravado no disco; o programa tenta de novo."
+                .to_owned(),
+        ];
+    }
+    carregar(nova, caminho)
 }
 
 fn guardar_copia_do_estragado(json: &Path) {
@@ -291,11 +320,13 @@ mod testes {
         let mut o = Sessao::nova();
         assert_eq!(carregar(&mut o, Some(&json)).len(), 1);
         assert!(nome_do_carimbo(&o).is_none());
-        // Só o DXF (o JSON sumiu): também avisa.
+        // Só o DXF (o JSON sumiu): sem JSON não há carimbo da empresa, e isso não é defeito
+        // (revisão do PR 6D, O4): nenhum aviso, a cada início.
         std::fs::write(&dxf, &bom).unwrap();
         std::fs::remove_file(&json).unwrap();
         let mut o = Sessao::nova();
-        assert_eq!(carregar(&mut o, Some(&json)).len(), 1);
+        assert!(carregar(&mut o, Some(&json)).is_empty());
+        assert!(nome_do_carimbo(&o).is_none());
         // JSON binário (não é UTF-8).
         std::fs::write(&json, [0xFFu8, 0xFE, 0x00, 0x80]).unwrap();
         let mut o = Sessao::nova();
@@ -340,6 +371,32 @@ mod testes {
         s.prancha_com(|e, _| e.definir_carimbo_da_empresa(None));
         assert!(gravar_se_mudou(&mut s, None).is_err());
         assert!(s.prancha().carimbo_da_empresa_alterado());
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// O4: trocar de projeto com o carimbo da empresa por gravar (uma gravação anterior falhou)
+    /// não o descarta: ele vai para a sessão nova, ainda por gravar, e a próxima tentativa grava.
+    #[test]
+    fn trocar_de_projeto_com_o_carimbo_por_gravar_leva_o_carimbo_junto() {
+        let pasta = pasta_temporaria("troca");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let json = pasta.join(ARQUIVO_JSON);
+        std::fs::create_dir_all(&json).unwrap(); // a gravação falha: o JSON é uma pasta
+        let mut antiga = sessao_com_carimbo();
+        assert!(gravar_se_mudou(&mut antiga, Some(&json)).is_err());
+        let mut nova = Sessao::nova();
+        let avisos = carregar_na_troca(&antiga, &mut nova, Some(&json));
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert_eq!(nome_do_carimbo(&nova).as_deref(), Some("CARIMBO-EMPRESA"));
+        assert!(nova.prancha().carimbo_da_empresa_alterado());
+        // Consertado o disco, a sessão nova grava o que a antiga não conseguiu.
+        std::fs::remove_dir_all(&json).unwrap();
+        assert_eq!(gravar_se_mudou(&mut nova, Some(&json)), Ok(true));
+        // Sem nada por gravar, vale o disco.
+        let mut outra = Sessao::nova();
+        assert!(carregar_na_troca(&nova, &mut outra, Some(&json)).is_empty());
+        assert_eq!(nome_do_carimbo(&outra).as_deref(), Some("CARIMBO-EMPRESA"));
+        assert!(!outra.prancha().carimbo_da_empresa_alterado());
         let _ = std::fs::remove_dir_all(&pasta);
     }
 

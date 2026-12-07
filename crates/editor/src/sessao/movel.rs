@@ -711,8 +711,8 @@ impl Sessao {
                     pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                 };
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
-                let corredica = corredica_do_projeto
-                    .or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
+                let corredica =
+                    corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica);
                 if let Some(largura) = largura {
                     receita.caixa.largura = largura;
@@ -783,7 +783,9 @@ fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
         .frentes
         .iter()
         .any(|f| f.tipo == modelo::TipoFrente::Basculante);
-    if !basculante || antes.caixa.base != modelo::Base::Suspenso || antes.caixa.altura == depois.caixa.altura
+    if !basculante
+        || antes.caixa.base != modelo::Base::Suspenso
+        || antes.caixa.altura == depois.caixa.altura
     {
         return;
     }

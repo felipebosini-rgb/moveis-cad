@@ -760,7 +760,9 @@ fn planilha_de_pistoes() -> Vec<u8> {
                 t("pistão"),
                 t("un"),
                 t("pistao"),
-                t("distancia_topo_frente=120; distancia_topo_lateral=90; distancia_entre_furos=40; profundidade_furo_frente=7,5"),
+                t(
+                    "distancia_topo_frente=120; distancia_topo_lateral=90; distancia_entre_furos=40; profundidade_furo_frente=7,5",
+                ),
                 n("2"),
                 vazio(),
             ],

@@ -1443,7 +1443,8 @@ mod testes_da_largura_da_fita {
         assert_eq!(s.largura_de_encaixe(), None);
         // A medida na diagonal da planta não vira largura de encaixe.
         s.guias.clear();
-        s.guias.push(medicao([0.0, 0.0, 0.0], [1500.0, 1500.0, 0.0]));
+        s.guias
+            .push(medicao([0.0, 0.0, 0.0], [1500.0, 1500.0, 0.0]));
         assert_eq!(s.largura_de_encaixe(), None);
     }
 

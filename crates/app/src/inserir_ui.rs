@@ -150,8 +150,10 @@ impl EstadoDeInsercao {
         let i = match c.opcoes.iter().position(|(cod, _)| cod == codigo) {
             Some(i) => i,
             None => {
-                c.opcoes
-                    .push((codigo.to_owned(), format!("{} (do projeto)", texto_do(codigo, nome))));
+                c.opcoes.push((
+                    codigo.to_owned(),
+                    format!("{} (do projeto)", texto_do(codigo, nome)),
+                ));
                 c.opcoes.len() - 1
             }
         };
@@ -771,7 +773,9 @@ mod testes {
         assert_eq!(e.campos()[CORREDICA].valor, "COR (do projeto)");
         // O pedido insere com a cópia do projeto, sem criar outra.
         e.escolher_partida(3);
-        let m = s.inserir_movel_de_partida(&e.pedido().unwrap(), &hoje).unwrap();
+        let m = s
+            .inserir_movel_de_partida(&e.pedido().unwrap(), &hoje)
+            .unwrap();
         assert!(s.parametros_do_movel(m).is_some());
         let corredicas = s
             .projeto()

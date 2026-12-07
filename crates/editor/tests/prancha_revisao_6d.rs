@@ -90,3 +90,65 @@ fn carimbo_com_muitos_blocos_aninhados_com_atributo_volta() {
     let r = ida_e_volta(&doc, "c.dxf", |n| n == "CARIMBO-GRANDE");
     assert!(r.is_ok(), "o carimbo da empresa não volta: {r:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// O3: "um arquivo por prancha" com uma prancha fora de mm
+// ---------------------------------------------------------------------------------------
+
+use editor::planta::Mundo;
+use editor::prancha::operacoes;
+use editor::prancha::saida::{ComoSai, OrigemDoAviso, PedidoDeExportacao, Quais, gerar_dxfs};
+use modelo::{Desenho2D, FormatoDaPrancha, Historico, Id, Prancha, Projeto};
+
+fn projeto_com_duas_pranchas_e_a_segunda_em_polegadas() -> (Projeto, Vec<Id<Prancha>>) {
+    let mut projeto = Projeto::novo("Casa");
+    let mut historico = Historico::default();
+    let mut ids = Vec::new();
+    {
+        let mut m = Mundo::novo(&mut projeto, &mut historico);
+        for k in 1..=2 {
+            ids.push(
+                operacoes::criar_prancha(
+                    &mut m,
+                    &format!("Prancha {k}"),
+                    FormatoDaPrancha::A3_PAISAGEM,
+                )
+                .unwrap(),
+            );
+        }
+    }
+    let desenho = projeto.vista().desenho_da_prancha(ids[1]).unwrap().0;
+    projeto
+        .transacao("polegadas", |tx| {
+            tx.alterar(desenho, |d: &mut Desenho2D| d.documento.unidade = 1)
+        })
+        .unwrap();
+    (projeto, ids)
+}
+
+#[test]
+fn um_por_prancha_pula_com_aviso_a_prancha_fora_de_mm_e_exporta_as_outras() {
+    let (projeto, ids) = projeto_com_duas_pranchas_e_a_segunda_em_polegadas();
+    let pedido = PedidoDeExportacao {
+        quais: Quais::Todas,
+        como: ComoSai::UmPorPrancha,
+        hoje: "2026-12-07".into(),
+    };
+    let s = gerar_dxfs(&projeto, &pedido).expect("uma prancha ruim não derruba as outras");
+    assert_eq!(s.arquivos.len(), 1);
+    assert_eq!(s.arquivos[0].pranchas, [ids[0]]);
+    assert!(
+        s.avisos.iter().any(|a| a.prancha == Some(ids[1])
+            && a.origem == OrigemDoAviso::Dxf
+            && a.mensagem.contains("Prancha 2")),
+        "{:?}",
+        s.avisos
+    );
+    // Todas fora de mm: aí sim não há o que exportar, e a recusa diz por quê.
+    let so_a_ruim = PedidoDeExportacao {
+        quais: Quais::Marcadas(vec![ids[1]]),
+        ..pedido
+    };
+    let e = gerar_dxfs(&projeto, &so_a_ruim).unwrap_err();
+    assert!(e.contains("milímetros"), "{e}");
+}

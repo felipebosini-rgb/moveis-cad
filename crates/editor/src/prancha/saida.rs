@@ -38,7 +38,7 @@ use std::path::Path;
 
 use cad2d::penas::{OrigemDaTabela, TabelaDePenas, resolver_tabela};
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, VersaoDoModelo, montar_prancha};
-use cad2d::saida::dxf::{OpcoesDoDxf, gerar_dxf_das_pranchas};
+use cad2d::saida::dxf::{ErroDoDxf, OpcoesDoDxf, gerar_dxf_das_pranchas};
 use cad2d::saida::pdf::{
     MetadadosDoPdf, OpcoesDoPdf, PaginaDoPdf, gerar_pdf, gerar_pdfs_separados,
 };
@@ -384,8 +384,12 @@ pub fn gerar_dxfs(projeto: &Projeto, pedido: &PedidoDeExportacao) -> Result<Said
     };
     let mut avisos: Vec<AvisoDaSaida> = Vec::new();
     let mut arquivos: Vec<ArquivoGerado> = Vec::new();
-    let mut gerar = |grupo: &[Id<Prancha>], nome: String| -> Result<(), String> {
-        let saida = gerar_dxf_das_pranchas(projeto, grupo, &opcoes).map_err(|e| e.to_string())?;
+    let gerar = |grupo: &[Id<Prancha>],
+                 nome: String,
+                 avisos: &mut Vec<AvisoDaSaida>,
+                 arquivos: &mut Vec<ArquivoGerado>|
+     -> Result<(), ErroDoDxf> {
+        let saida = gerar_dxf_das_pranchas(projeto, grupo, &opcoes)?;
         for a in saida.avisos {
             avisos.push(AvisoDaSaida {
                 prancha: a.prancha,
@@ -407,14 +411,38 @@ pub fn gerar_dxfs(projeto: &Projeto, pedido: &PedidoDeExportacao) -> Result<Said
                 "{} - pranchas.dxf",
                 nome_de_arquivo_seguro(&projeto.meta().nome)
             ),
-        )?,
+            &mut avisos,
+            &mut arquivos,
+        )
+        .map_err(|e| e.to_string())?,
         ComoSai::UmPorPrancha => {
+            // Uma prancha que não sai (desenho fora de milímetros, número que o DXF recusa) vira
+            // aviso e as outras saem, como no modo de um arquivo só. Só se nenhuma saiu há recusa.
+            let mut recusas: Vec<String> = Vec::new();
             for &id in &ids {
                 let Some(p) = projeto.obter(id) else { continue };
-                gerar(
-                    &[id],
-                    format!("{:02} - {}.dxf", p.numero, nome_de_arquivo_seguro(&p.nome)),
-                )?;
+                let nome = format!("{:02} - {}.dxf", p.numero, nome_de_arquivo_seguro(&p.nome));
+                if let Err(e) = gerar(&[id], nome, &mut avisos, &mut arquivos) {
+                    let motivo = match e {
+                        ErroDoDxf::SemPranchas => {
+                            "o desenho dela não está em milímetros.".to_owned()
+                        }
+                        outro => outro.to_string(),
+                    };
+                    let mensagem = format!("A prancha «{}» não foi exportada: {motivo}", p.nome);
+                    recusas.push(mensagem.clone());
+                    avisos.push(AvisoDaSaida {
+                        prancha: Some(id),
+                        origem: OrigemDoAviso::Dxf,
+                        mensagem,
+                    });
+                }
+            }
+            if arquivos.is_empty() {
+                return Err(recusas
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "Não há prancha para exportar em DXF.".to_owned()));
             }
         }
     }

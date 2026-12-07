@@ -2660,6 +2660,81 @@ de software: a aparência é a do programa, não a medida de velocidade.
 6. Esquema de mouse: o escolhido na primeira abertura vale para a Planta e para o 3D. Confere com o
    jeito de trabalhar dele?
 
+## Correções da revisão do PR 41
+
+Revisão independente (Opus, 2026-12-07, `/mnt/project-files/cad2d-etapa5/revisao-pr41.md`, sondas em
+`sondas-pr41/`): veredito "mesclar após correções". Os testes novos estão em
+`crates/editor/tests/planta_correcoes_pr41.rs` (cada um nasceu de uma sonda que falhava antes),
+`crates/modelo/tests/historico.rs`, `crates/cad2d/tests/comandos_movimento.rs` e
+`crates/app/src/planta_ui.rs` (GPU). Um commit por achado (4 e 6 juntos).
+
+### O que mudou
+
+1. **[I] Desfazer de fora no meio do comando.** O contador `gravadas` virou a lista das
+   **identidades** dos passos que o comando gravou (`Historico::id_do_topo`, nova, em `modelo`: id
+   único por passo, estável em desfazer/refazer). `U` e Ctrl+Z do comando só agem se o topo do
+   histórico ainda é um deles; senão avisam e não tocam em nada. Passos que um desfazer de fora tirou
+   do topo são esquecidos; um refazer de fora que os traz de volta os reabilita.
+2. **[I] PAR/ABR com elevação, corte ou detalhe na tela.** Recusa em pt-BR («... é somente leitura
+   ...»), também para o comando que já estava em andamento quando a vista mudou; botões
+   desabilitados (`Planta::habilitada`).
+3. **[I] Um só "Desenho livre" para todas as vistas.** **Decisão: regra mais simples e segura, sem
+   mudar o `.axarq` (sem v4):** desenhar, editar e construir só valem com o **desenho livre** ou a
+   **planta** na tela (`QueMostrar::permite_edicao`). Elevação, corte e detalhe são **somente
+   leitura**: todo comando que modifica é recusado com mensagem, e o desenho livre (que está em
+   coordenadas da planta) **não aparece, não captura, não entra no ZOOM E nem na seleção** nelas.
+   `U`, `REDO`, zoom e pan seguem valendo. Consequência assumida: **não se cota nem se anota mais
+   sobre a elevação** (a decisão 1 da 5C valia para a planta; para as outras vistas fica no
+   [CONFERIR]).
+4. **[I] ABERTURA entre todos os níveis.** A disputa da parede mais perto só considera as paredes do
+   escopo da planta na tela (`paredes_do_escopo`: o nível ou o ambiente); com o desenho livre valem
+   todas.
+5. **[M] Medidas sem sentido físico.** Limites em mm, inclusivos, em `maquina::limites` (código e
+   mensagens em pt-BR): espessura 10 a 2000; altura da parede 100 a 20 000; comprimento de cada
+   segmento 10 a 100 000; abertura: largura 50 a 10 000, altura 50 a 10 000, peitoril 0 a 10 000;
+   **peitoril + altura não pode passar da altura da parede**. A digitação das opções recusa na hora e
+   a criação confere de novo. Ponto repetido (clique duplo) segue só ignorado. (Os números são
+   escolhas minhas, ver [CONFERIR]; `Projeto::validar` continua só pedindo finito e não negativo: pôr
+   isso lá é fora deste PR.)
+6. **[M] Parede no ambiente de outro nível.** Com a planta de um nível na tela, a parede vai para o
+   primeiro ambiente (ordem, código) **desse nível**; nível sem ambiente recusa («Não há ambiente
+   neste nível...»).
+7. **[M] Cache refeito duas vezes.** `Sessao` guarda a versão que a planta já viu
+   (`planta_em_dia`, `sincronizar_planta`): a mudança da própria planta não conta como «de fora». A
+   tela só sincroniza depois de desfazer/refazer pela barra ou pelo 3D. **Medida** (release, 100 mil
+   linhas, sonda s06b, esta máquina): quadro depois de um L com sincronizar **75 ms -> 0 ms**; mover
+   o mouse (único rebuild) 71 -> 56 ms. `Planta::reconstrucoes_do_cache` conta as refeitas.
+8. **Notas menores.**
+   - `Renderizador2D::liberar` agora é chamado: aba escondida (área de largura ou altura zero) solta
+     a textura 2D, a multiamostrada e a estática, larga a imagem do Slint e pede quadro novo na
+     volta (`EstadoDaPlanta::area_escondida`, teste com GPU). Sem temporizador: solta na hora.
+   - `SC` repetido: `cad2d::comandos::movimento::escalar` recusa a escala que levaria a caixa de um
+     alvo além de 1e9 mm (`LIMITE_DE_VALOR_MM`, o teto dos números digitados), com mensagem e sem
+     mexer no documento; encolher segue livre.
+   - Espaço/Enter vazio repetindo `APAGAR` com seleção prévia apaga na hora: **não mudei** (é o que o
+     AutoCAD faz, e o desfazer volta); fica como [CONFERIR] 1.
+
+### [CONFERIR] com o Felipe
+
+1. **Repetir APAGAR** com Enter/Espaço vazio e seleção prévia apaga sem perguntar (como o AutoCAD).
+   Fica assim?
+2. **Cotar/anotar sobre a elevação, o corte e o detalhe** não é mais possível (somente leitura).
+   Quer isso de volta? Exigiria um desenho livre **por vista** (chave no `Desenho2D`, gravada no
+   `.axarq`: formato v4).
+3. Os **limites de medida** de PAR/ABR (espessura 10 a 2000 mm, parede 10 mm a 100 m e 100 mm a 20 m
+   de altura, abertura 50 mm a 10 m) servem para a marcenaria/obra dele? Muro de arrimo grosso ou
+   vão de galpão passam de algum?
+4. Aba escondida solta a GPU na hora (e a volta custa um quadro). Prefere um atraso de alguns
+   segundos?
+
+### Pendências
+
+- Os menus do `principal.slint` (Parede, Porta ou janela) só se habilitam por `modo-planta`; fora da
+  planta eles chamam o comando e recebem a recusa em pt-BR (os botões da faixa já ficam apagados).
+- `Projeto::validar` não tem regra física (porta mais alta que a parede etc.); só o editor confere.
+- Não foi possível dirigir a janela de verdade (Xvfb) nesta sessão: aba escondida e troca de vista
+  foram verificadas por teste sem janela e com GPU de software.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

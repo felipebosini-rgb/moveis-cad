@@ -22,7 +22,7 @@ colchetes `[Desfazer/Fechar]` e o valor de agora entre `< >`.
 | **F10** | POLAR |
 | **F11** | rastreamento (OTRACK) |
 | **F12** | entrada dinâmica (os campos perto do cursor; só mostram, não aceitam digitação ainda) |
-| **Ctrl+Z / Ctrl+Y** | desfazer / refazer (um comando = um passo) |
+| **Ctrl+Z / Ctrl+Y** | desfazer / refazer (um comando = um passo). Dentro de um comando de vários passos (deslocar, aparar...), Ctrl+Z ou a opção `Desfazer` só desfazem o que **aquele comando** gravou, mesmo que a barra ou a vista 3D tenham desfeito algo no meio |
 | **Ctrl+A** | seleciona tudo |
 | **Delete** | apaga a seleção (linha vazia) |
 | **Ctrl+W** | na planta, passa pelos objetos sobrepostos (ciclo de seleção); na vista 3D continua fechando o projeto |
@@ -55,7 +55,7 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 | `M` | Mover | Objetos (Enter), ponto base `[Deslocamento]`, segundo ponto |
 | `CO` (`CP`) | Copiar | Objetos, ponto base `[Deslocamento/mOdo]`, segundo ponto (repete até Enter) |
 | `RO` | Girar | Objetos, ponto base, ângulo |
-| `SC` | Escalar | Objetos, ponto base, fator |
+| `SC` | Escalar | Objetos, ponto base, fator (recusa se algum objeto passaria de 1e9 mm) |
 | `MI` | Espelhar | Objetos, os dois pontos da linha, "apagar os originais?" |
 | `AR` | Arranjo | Objetos, tipo (retangular ou polar), contagens e espaçamentos |
 | `E` | Apagar | Objetos (Enter) |
@@ -79,6 +79,16 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 |---|---|---|
 | `PAR` | Parede | Ponto inicial da parede `[Espessura/Altura]` (vale `<espessura x altura>`), depois Próximo ponto `[Fechar/Desfazer]`. Dá para digitar `@3000,0`. |
 | `ABR` | Abertura (porta, janela, vão) | "Clique na parede" `[Tipo/Largura/Altura/Peitoril/Giro]`, vale `<porta 800 x 2100>`; o lado do clique decide para onde a porta abre |
+
+Limites (mm): espessura 10 a 2000; altura da parede 100 a 20 000; cada parede de 10 a 100 000 de
+comprimento; abertura com largura e altura de 50 a 10 000 e peitoril de 0 a 10 000, e **peitoril +
+altura não passam da altura da parede**. Fora disso o comando recusa e diz o limite. **Só valem com a
+Planta ou o Desenho livre na tela**; a abertura só procura parede entre as da planta mostrada, e a
+parede nova entra no primeiro ambiente do nível mostrado.
+
+**Elevação, corte e detalhe são somente leitura:** nelas não se desenha, edita nem constrói (o
+comando é recusado com uma mensagem); dá para olhar, dar zoom, deslocar e desfazer/refazer. Para
+desenhar ou cotar, escolha **Planta** ou **Desenho livre** no seletor.
 
 ## Vista, desfazer e modos
 

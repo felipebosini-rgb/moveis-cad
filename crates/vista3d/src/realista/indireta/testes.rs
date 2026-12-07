@@ -123,6 +123,7 @@ fn a_bvh_confere_com_a_forca_bruta_em_raios_aleatorios() {
                     qualidade,
                     triangulos_por_folha: folha,
                     tolerancia_de_nivel_mm: None,
+                    profundidade_maxima: None,
                 },
             )
             .expect("monta");
@@ -165,6 +166,64 @@ fn a_bvh_confere_com_a_forca_bruta_em_raios_aleatorios() {
     }
 }
 
+/// A profundidade máxima da montagem (a pilha de 32 níveis da GPU): a árvore é limitada, nenhum
+/// triângulo se perde nem se repete e os acertos são os mesmos da árvore sem limite.
+#[test]
+fn a_bvh_limitada_em_profundidade_acha_os_mesmos_acertos_com_folhas_maiores() {
+    let cena = cena_aleatoria(3000, 11);
+    let opcoes = |profundidade_maxima| OpcoesBvh {
+        triangulos_por_folha: 2,
+        tolerancia_de_nivel_mm: None,
+        profundidade_maxima,
+        ..OpcoesBvh::default()
+    };
+    let livre = montar(&cena, None, &opcoes(None)).expect("monta");
+    let fundura = livre.estatisticas.profundidade;
+    assert!(
+        fundura > 8,
+        "a árvore livre tem {fundura} níveis: rasa demais para o teste"
+    );
+    for limite in [1, 4, 8] {
+        let curta = montar(&cena, None, &opcoes(Some(limite))).expect("monta");
+        curta.validar().expect("estrutura");
+        assert_eq!(curta.estatisticas.profundidade, limite, "limite {limite}");
+        assert_eq!(curta.triangulos.len(), livre.triangulos.len());
+        assert_eq!(
+            curta.estatisticas.triangulos_nas_folhas,
+            curta.estatisticas.triangulos
+        );
+        // Os mesmos triângulos (a ordem muda: cada folha continua contígua).
+        let ordenado = |b: &BvhPlana| {
+            let mut v: Vec<[u32; 12]> = b.triangulos.iter().map(|t| bytemuck::cast(*t)).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(ordenado(&curta), ordenado(&livre), "limite {limite}");
+        // Folhas maiores onde a árvore foi cortada.
+        let maior = curta.nos.iter().map(|n| n.contagem).max().unwrap_or(0);
+        assert!(maior > 2, "limite {limite}: maior folha {maior}");
+        let mut r = Lcg(31);
+        let mut acertos = 0;
+        for _ in 0..3000 {
+            let (o, d) = raio_aleatorio(&mut r, &livre);
+            let (a, b) = (livre.interseccao(o, d, 1e30), curta.interseccao(o, d, 1e30));
+            match (a, b) {
+                (None, None) => {}
+                (Some(a), Some(b)) => {
+                    acertos += 1;
+                    assert!((a.t - b.t).abs() <= 1e-4 * a.t.max(1.0), "{a:?} {b:?}");
+                }
+                (a, b) => panic!("limite {limite}: livre {a:?}, limitada {b:?}"),
+            }
+        }
+        assert!(acertos > 300, "{acertos} acertos");
+    }
+    // Um limite acima da profundidade da árvore não muda nada.
+    let folgado = montar(&cena, None, &opcoes(Some(fundura + 5))).expect("monta");
+    assert_eq!(folgado.nos, livre.nos);
+    assert_eq!(folgado.triangulos, livre.triangulos);
+}
+
 #[test]
 fn a_qualidade_lenta_tambem_confere_e_nao_divide_triangulos() {
     let cena = cena_aleatoria(1500, 3);
@@ -175,6 +234,7 @@ fn a_qualidade_lenta_tambem_confere_e_nao_divide_triangulos() {
             qualidade: QualidadeBvh::Lenta,
             triangulos_por_folha: 4,
             tolerancia_de_nivel_mm: None,
+            profundidade_maxima: None,
         },
     )
     .expect("monta");

@@ -53,6 +53,7 @@ use crate::pendencia::{CodigoPendencia, Pendencia};
 use crate::regras;
 
 pub use chaves::{TipoFerragem, chave_ferragem};
+pub use interior::GeometriaDoVao;
 
 /// O que o motor recebe.
 pub struct Entrada<'a> {
@@ -286,6 +287,20 @@ fn etapas(
         juncoes,
         pendencias,
     })
+}
+
+/// A geometria de todos os vãos da receita (de todos os trechos), como o motor os calcula, em
+/// ordem de trecho e de número de nó. Só o passo 1 do cálculo (nenhuma ferragem é planejada).
+/// Os vãos de dentro de uma divisão que o motor não consegue posicionar (ela não cabe, por
+/// exemplo) **não** aparecem, e o próprio vão dividido sim: o motor relata a pendência em
+/// [`gerar`].
+pub fn geometria_dos_vaos(
+    receita: &Receita,
+    catalogo: &dyn Catalogo,
+) -> Result<Vec<GeometriaDoVao>, ErroGeracao> {
+    let mut vaos = construcao::construir(Id::de_uuid(Uuid::nil()), receita, catalogo)?.vaos;
+    vaos.sort_by_key(|v| (v.trecho, v.no));
+    Ok(vaos)
 }
 
 /// O que a receita gera, com os ajustes dados (ver [`ChavesPrevistas`]). Um ajuste cujo alvo

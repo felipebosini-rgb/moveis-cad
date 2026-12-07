@@ -53,7 +53,8 @@ pub const DIM_ROLETA: u32 = 3;
 pub const DIM_SOL_U: u32 = 4;
 /// Segundo número da direção dentro do disco do sol.
 pub const DIM_SOL_V: u32 = 5;
-/// Escolha de uma luz artificial.
+/// Escolha de uma luz artificial (B2: um número só, para a escolha em duas passadas; no B3 a escolha
+/// é por reservatório e usa [`DIM_LUZ_ESCOLHA`] + índice da luz).
 pub const DIM_LUZ: u32 = 6;
 /// Primeiro número do ponto sorteado na luz (a fita usa só este).
 pub const DIM_LUZ_U: u32 = 7;
@@ -63,6 +64,12 @@ pub const DIM_LUZ_V: u32 = 8;
 pub const DIM_PIXEL_X: u32 = 9;
 /// Deslocamento do raio da câmera dentro do pixel, em y (só com `rebatimento` 0).
 pub const DIM_PIXEL_Y: u32 = 10;
+
+/// Base das dimensões da escolha de uma luz **por reservatório** (B3): a luz `k` usa a dimensão
+/// `DIM_LUZ_ESCOLHA + k` (até 1024 luzes: as dimensões 16 a 1039, longe das `DIM_*` acima). Com um
+/// número por luz a escolha cabe numa passada só (um `peso_da_luz` por luz), com a mesma
+/// distribuição da escolha em duas passadas.
+pub const DIM_LUZ_ESCOLHA: u32 = 16;
 
 /// O `pcg4d` (ver o [módulo](self)): quatro `u32` entram, quatro saem.
 #[inline(always)]

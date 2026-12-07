@@ -19,10 +19,14 @@
 use std::fmt;
 
 use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
+
+use crate::edicao_movel::insercao::{
+    ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
+};
 use modelo::{
-    Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
-    Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
-    Tampo, TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Chave, Conteudo, Frente, Fundo, Id, Item, ItemFerragem,
+    JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto,
+    Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -114,9 +118,39 @@ pub enum EdicaoDoMovel {
         sentido: Sentido,
         partes: u8,
     },
+    /// Divide um vão livre em **duas** partes numa posição dada (a divisória feita pela
+    /// elevação): `parte_fixa` é a medida **livre** (sem contar a chapa da divisória) da parte
+    /// de baixo na divisão horizontal ou da esquerda na vertical, que vira `Tamanho::Fixo`; a
+    /// outra parte é `Tamanho::Proporcao(1)` e fica com o resto. Na vertical a fixa é a
+    /// primeira parte (esquerda); na horizontal, a última (as partes da horizontal vão de cima
+    /// para baixo). A medida é arredondada a 0,1 mm (a do motor). A sessão recusa a posição que
+    /// não deixa o mínimo ([`crate::edicao_movel::insercao::FOLGA_MINIMA`]) dos dois lados da
+    /// chapa.
+    ///
+    /// **Os itens do vão não mudam de lugar sem aviso** (diferente de
+    /// [`EdicaoDoMovel::DividirVao`], que põe tudo na primeira parte): vão com gaveteiro é
+    /// recusado; na vertical os itens ficam na parte da esquerda, na mesma altura; na
+    /// horizontal cada prateleira fixa vai para a parte onde está, com a altura refeita para
+    /// continuar na mesma posição absoluta (e a divisória que a cortaria ou chegaria a menos de
+    /// 10 mm dela é recusada), e as reguláveis vão para a parte de baixo. A parte que recebe
+    /// os itens precisa comportá-los: na vertical, 50 mm de largura (a medida mínima) se o vão
+    /// tem algum item; na horizontal, as reguláveis precisam de 10 mm em cada espaço entre elas
+    /// e as chapas (ver [`crate::edicao_movel::insercao::conferir_o_destino_dos_itens`]); se
+    /// não, a edição é recusada e nada muda.
+    DividirVaoEm {
+        no: u32,
+        sentido: Sentido,
+        parte_fixa: Medida,
+    },
     /// Desfaz a divisão: o vão volta a ser um só e os vãos de dentro (com os itens deles)
     /// saem. As frentes que cobriam partes passam a cobrir o vão inteiro.
     JuntarVao {
+        no: u32,
+    },
+    /// Todas as partes da divisão que tem o vão `no` como parte passam a `Tamanho::Proporcao(1)`
+    /// (largura ou altura iguais). O vão que não é parte de uma divisão (o vão inteiro da
+    /// caixa) é recusado: [`ErroEdicao::SemDivisao`].
+    DistribuirIgual {
         no: u32,
     },
     /// O tamanho de uma parte (o `no` é o do vão da parte).
@@ -175,12 +209,134 @@ pub enum EdicaoDoMovel {
         no: u32,
         alteracao: AlteracaoDeFrente,
     },
+    /// Várias edições **num passo só** de desfazer, na ordem dada (a ação da elevação sobre
+    /// vários vãos escolhidos): se qualquer uma for recusada, nenhuma vale e o projeto fica
+    /// como estava. Lote vazio é recusado.
+    Lote(Vec<EdicaoDoMovel>),
     /// Não muda a receita: só recalcula as chapas e as ferragens com o motor de agora (para o
     /// móvel gerado por uma versão anterior do motor). Os ajustes manuais são preservados.
     Recalcular,
+    /// **Painel da peça.** Troca, nos ajustes do móvel, os da chapa `alvo` cuja
+    /// [`NaturezaDeAjuste`] está em `naturezas` pelos `novos` (nunca empilha: um material, um
+    /// por campo de medida, um deslocamento). `novos` vazio só tira. Os ajustes de outra
+    /// natureza (fita, nota, usinagem, veio, medida no outro campo) ficam como estão. Cada
+    /// mudança nova precisa ser de uma natureza listada, e no máximo uma por natureza; o
+    /// material precisa ser uma chapa do projeto. Não muda a receita.
+    AjustesDaPeca {
+        alvo: Chave,
+        naturezas: Vec<NaturezaDeAjuste>,
+        novos: Vec<Mudanca>,
+    },
+    /// Tira ajustes da chapa `alvo` pela posição deles em `Movel::ajustes`, cada uma com o
+    /// ajuste que a pessoa viu nela (`esperados`). Se a posição já não tem **exatamente** esse
+    /// ajuste (a lista mudou), recusa sem mudar nada. `deixar`, se há, é um deslocamento
+    /// gravado no lugar do primeiro ajuste tirado (o que a linha desfeita não descrevia); só
+    /// aceita `Mudanca::Deslocar`, qualquer outra mudança é recusada.
+    RemoverAjustes {
+        alvo: Chave,
+        esperados: Vec<(usize, Ajuste)>,
+        deixar: Option<Mudanca>,
+    },
+    /// "Voltar ao calculado": tira **todos** os ajustes da chapa `alvo`.
+    RemoverAjustesDaPeca {
+        alvo: Chave,
+    },
+    /// Apaga os ajustes cujo alvo o motor não gera mais (órfãos). Sem órfãos, recusa.
+    RemoverAjustesOrfaos,
+    /// Várias edições de ajuste **num passo só** de desfazer (aplicar às selecionadas): só
+    /// [`EdicaoDoMovel::AjustesDaPeca`] e [`EdicaoDoMovel::RemoverAjustesDaPeca`] (as que não
+    /// dependem de posição na lista), tudo ou nada. É o análogo do [`EdicaoDoMovel::Lote`] para
+    /// ajustes: os dois não se misturam.
+    LoteDeAjustes(Vec<EdicaoDoMovel>),
+}
+
+/// A natureza de um ajuste que o painel da peça gerencia: o que o painel troca em vez de
+/// empilhar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NaturezaDeAjuste {
+    Material,
+    /// A medida de um dos campos (um `Mudanca::Medida`, `Somar` ou `Fixar`).
+    Medida(Campo),
+    Deslocar,
+}
+
+impl NaturezaDeAjuste {
+    /// A natureza da mudança, se for uma das que o painel gerencia.
+    pub fn da_mudanca(m: &Mudanca) -> Option<Self> {
+        match m {
+            Mudanca::Material(_) => Some(NaturezaDeAjuste::Material),
+            Mudanca::Medida { campo, .. } => Some(NaturezaDeAjuste::Medida(*campo)),
+            Mudanca::Deslocar { .. } => Some(NaturezaDeAjuste::Deslocar),
+            _ => None,
+        }
+    }
 }
 
 impl EdicaoDoMovel {
+    /// É uma edição de vão, das que o [`EdicaoDoMovel::Lote`] aceita? As outras (a caixa, o
+    /// nome, os materiais, as frentes, o gaveteiro, outro lote) têm conferências que olham só
+    /// a edição de cima (os limites da caixa, o gaveteiro que não cabe); dentro de um lote elas
+    /// seriam puladas, então o lote as recusa ([`ErroEdicao::LoteSoDeVaos`]).
+    pub fn e_de_vao(&self) -> bool {
+        matches!(
+            self,
+            EdicaoDoMovel::DividirVao { .. }
+                | EdicaoDoMovel::DividirVaoEm { .. }
+                | EdicaoDoMovel::JuntarVao { .. }
+                | EdicaoDoMovel::DistribuirIgual { .. }
+                | EdicaoDoMovel::TamanhoDaParte { .. }
+                | EdicaoDoMovel::Prateleiras { .. }
+                | EdicaoDoMovel::PrateleiraFixa { .. }
+                | EdicaoDoMovel::RemoverItem { .. }
+        )
+    }
+
+    /// Por que o lote não é aceito (a primeira edição dele que não é de vão; outro lote tem
+    /// frase própria). `None` se não é lote ou se todas são de vão.
+    pub fn recusa_do_lote(&self) -> Option<ErroEdicao> {
+        let EdicaoDoMovel::Lote(edicoes) = self else {
+            return None;
+        };
+        let (i, e) = edicoes.iter().enumerate().find(|(_, e)| !e.e_de_vao())?;
+        let posicao = i + 1;
+        Some(if matches!(e, EdicaoDoMovel::Lote(_)) {
+            ErroEdicao::LoteDentroDeLote { posicao }
+        } else {
+            ErroEdicao::LoteSoDeVaos { posicao }
+        })
+    }
+
+    /// É uma edição dos ajustes manuais do móvel (painel da peça)? Não toca na receita.
+    pub fn e_de_ajuste(&self) -> bool {
+        matches!(
+            self,
+            EdicaoDoMovel::AjustesDaPeca { .. }
+                | EdicaoDoMovel::RemoverAjustes { .. }
+                | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+                | EdicaoDoMovel::RemoverAjustesOrfaos
+                | EdicaoDoMovel::LoteDeAjustes(_)
+        )
+    }
+
+    /// Por que o [`EdicaoDoMovel::LoteDeAjustes`] não é aceito (a primeira edição dele que não
+    /// é `AjustesDaPeca` nem `RemoverAjustesDaPeca`). `None` se não é lote de ajustes ou se
+    /// todas servem.
+    pub fn recusa_do_lote_de_ajustes(&self) -> Option<ErroEdicao> {
+        let EdicaoDoMovel::LoteDeAjustes(edicoes) = self else {
+            return None;
+        };
+        edicoes
+            .iter()
+            .position(|e| {
+                !matches!(
+                    e,
+                    EdicaoDoMovel::AjustesDaPeca { .. }
+                        | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+                )
+            })
+            .map(|i| ErroEdicao::LoteDeAjustesSo { posicao: i + 1 })
+    }
+
     /// Nome do passo no desfazer ("Mudar largura de Balcão").
     pub fn nome_do_passo(&self, movel: &str) -> String {
         let o_que = match self {
@@ -194,8 +350,18 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
-            EdicaoDoMovel::DividirVao { .. } => "Dividir vão de",
+            EdicaoDoMovel::DividirVao { .. } | EdicaoDoMovel::DividirVaoEm { .. } => {
+                "Dividir vão de"
+            }
             EdicaoDoMovel::JuntarVao { .. } => "Juntar vão de",
+            EdicaoDoMovel::DistribuirIgual { .. } => "Distribuir partes iguais em",
+            EdicaoDoMovel::Lote(edicoes) => {
+                let n = edicoes.len();
+                return format!(
+                    "Mudar {n} {} de {movel}",
+                    if n == 1 { "vão" } else { "vãos" }
+                );
+            }
             EdicaoDoMovel::TamanhoDaParte { .. } => "Mudar divisão de",
             EdicaoDoMovel::Prateleiras { .. } => "Mudar prateleiras de",
             EdicaoDoMovel::AdicionarGaveteiro { .. } => "Pôr gaveteiro em",
@@ -206,6 +372,34 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
             EdicaoDoMovel::Frente { .. } => "Mudar frente de",
             EdicaoDoMovel::Recalcular => "Recalcular",
+            EdicaoDoMovel::AjustesDaPeca { .. } => "Ajustar peça de",
+            EdicaoDoMovel::RemoverAjustes { .. } => "Desfazer ajuste de",
+            EdicaoDoMovel::RemoverAjustesDaPeca { .. } => "Voltar peça ao calculado em",
+            EdicaoDoMovel::RemoverAjustesOrfaos => "Apagar ajustes órfãos de",
+            EdicaoDoMovel::LoteDeAjustes(edicoes) => {
+                let n = edicoes.len();
+                let pecas = if n == 1 { "peça" } else { "peças" };
+                // O nome diz o que o lote fez: voltar ao calculado, trocar material, mudar
+                // medidas; o resto, "Ajustar".
+                let so_remove = edicoes
+                    .iter()
+                    .all(|e| matches!(e, EdicaoDoMovel::RemoverAjustesDaPeca { .. }));
+                let de_ajustes = |pred: fn(&NaturezaDeAjuste) -> bool| {
+                    edicoes.iter().all(|e| {
+                        matches!(e, EdicaoDoMovel::AjustesDaPeca { naturezas, .. }
+                            if naturezas.iter().all(pred))
+                    })
+                };
+                return if so_remove {
+                    format!("Voltar {n} {pecas} ao calculado em {movel}")
+                } else if de_ajustes(|n| matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar material de {n} {pecas} de {movel}")
+                } else if de_ajustes(|n| !matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar medidas de {n} {pecas} de {movel}")
+                } else {
+                    format!("Ajustar {n} {pecas} de {movel}")
+                };
+            }
         };
         format!("{o_que} {movel}")
     }
@@ -229,6 +423,9 @@ pub enum ErroEdicao {
     VaoDividido(u32),
     /// O vão não está dividido.
     VaoNaoDividido(u32),
+    /// O vão não é parte de uma divisão (é o vão inteiro da caixa): não há partes para
+    /// distribuir.
+    SemDivisao(u32),
     /// O vão tem itens e a edição pede um vão sem eles (ou o contrário).
     VaoOcupado {
         no: u32,
@@ -246,8 +443,33 @@ pub enum ErroEdicao {
     GaveteiroNaoCabe(String),
     FrenteSemVao,
     /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
-    /// máximo o tamanho da chapa; ver [`crate::limites`]). A frase diz qual medida e o limite.
+    /// máximo o tamanho da chapa; ver [`crate::limites`]) ou, na elevação, a posição de uma
+    /// divisória ou prateleira não deixa folga para a chapa. A frase diz qual medida e o limite.
     ForaDosLimites(String),
+    /// O lote só aceita edições de vão (dividir, distribuir, prateleira fixa...); a de posição
+    /// `posicao` (a partir de 1) é de outra coisa (a caixa, o nome, um lote dentro de outro).
+    /// As conferências de cada tipo de edição (limites da caixa, gaveteiro) só olham a edição
+    /// de cima, então o lote não é um caminho para pulá-las.
+    LoteSoDeVaos {
+        posicao: usize,
+    },
+    /// A edição de posição `posicao` (a partir de 1) do lote é outro lote.
+    LoteDentroDeLote {
+        posicao: usize,
+    },
+    /// O lote de ajustes só aceita edições de ajuste de peça (`AjustesDaPeca` e
+    /// `RemoverAjustesDaPeca`); a de posição `posicao` (a partir de 1) é de outra coisa.
+    LoteDeAjustesSo {
+        posicao: usize,
+    },
+    /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
+    /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
+    DaPeca(String),
+    /// O texto digitado num campo da elevação não é uma medida (ver [`crate::ler_medida`]).
+    MedidaDigitada(crate::ErroMedida),
+    /// A ação da elevação não tem a que se aplicar (nenhum vão escolhido, nenhuma medida). A
+    /// frase diz o que falta.
+    SemAlvo(&'static str),
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
     /// O recálculo das chapas falhou (nada mudou).
@@ -280,6 +502,10 @@ impl fmt::Display for ErroEdicao {
                 "o vão {n} já está dividido; escolha uma das partes ou junte o vão antes"
             ),
             ErroEdicao::VaoNaoDividido(n) => write!(f, "o vão {n} não está dividido"),
+            ErroEdicao::SemDivisao(_) => f.write_str(
+                "este vão não faz parte de uma divisão: divida o vão antes para poder \
+                 distribuir as partes por igual",
+            ),
             ErroEdicao::VaoOcupado { no, motivo } => write!(f, "o vão {no} {motivo}"),
             ErroEdicao::PartesInvalidas(n) => write!(
                 f,
@@ -299,6 +525,24 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
+            ErroEdicao::LoteSoDeVaos { posicao } => write!(
+                f,
+                "um lote só aceita edições de vão (dividir, juntar, distribuir igual, \
+                 prateleiras); a edição {posicao} do lote é de outra coisa"
+            ),
+            ErroEdicao::LoteDentroDeLote { posicao } => write!(
+                f,
+                "a edição {posicao} do lote é um lote dentro de outro; um lote só aceita \
+                 edições de vão, uma por vez"
+            ),
+            ErroEdicao::LoteDeAjustesSo { posicao } => write!(
+                f,
+                "um lote de ajustes só aceita ajustar ou voltar ao calculado peças; a edição \
+                 {posicao} do lote é de outra coisa"
+            ),
+            ErroEdicao::DaPeca(m) => f.write_str(m),
+            ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
+            ErroEdicao::SemAlvo(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
             ErroEdicao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
@@ -404,6 +648,30 @@ pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
         .position(|t| nivel_do_vao(&t.interior, no, 1).is_some())
 }
 
+/// Os itens do vão livre `no` (vazio se o vão não existe ou está dividido), só para ler.
+pub fn itens_do_vao(receita: &Receita, no: u32) -> &[Item] {
+    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
+        if vao.no == no {
+            return Some(vao);
+        }
+        match &vao.conteudo {
+            Conteudo::Livre(_) => None,
+            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
+        }
+    }
+    match receita
+        .trechos
+        .iter()
+        .find_map(|t| procurar(&t.interior, no))
+    {
+        Some(Vao {
+            conteudo: Conteudo::Livre(itens),
+            ..
+        }) => itens,
+        _ => &[],
+    }
+}
+
 /// Quantos níveis há do vão da raiz do trecho que tem o vão `no` até ele (a raiz é 1).
 fn nivel_do_vao_na_receita(receita: &Receita, no: u32) -> Option<usize> {
     receita
@@ -471,6 +739,152 @@ pub fn aplicar(
     Ok(())
 }
 
+/// Aplica uma edição de ajuste (ver [`EdicaoDoMovel::e_de_ajuste`]) à lista de ajustes do
+/// móvel. Se devolve erro, a lista **não** foi tocada. `orfaos` são as posições dos ajustes que
+/// o motor não gera mais (só a remoção de órfãos usa) e `e_chapa` diz se o material é uma chapa
+/// do projeto (só o ajuste de material usa).
+pub fn aplicar_nos_ajustes(
+    ajustes: &mut Vec<Ajuste>,
+    edicao: &EdicaoDoMovel,
+    orfaos: &[usize],
+    e_chapa: &dyn Fn(Id<Material>) -> bool,
+) -> Result<(), ErroEdicao> {
+    let mut copia = ajustes.clone();
+    aplicar_nos_ajustes_na_copia(&mut copia, edicao, orfaos, e_chapa)?;
+    *ajustes = copia;
+    Ok(())
+}
+
+fn aplicar_nos_ajustes_na_copia(
+    ajustes: &mut Vec<Ajuste>,
+    edicao: &EdicaoDoMovel,
+    orfaos: &[usize],
+    e_chapa: &dyn Fn(Id<Material>) -> bool,
+) -> Result<(), ErroEdicao> {
+    match edicao {
+        EdicaoDoMovel::AjustesDaPeca {
+            alvo,
+            naturezas,
+            novos,
+        } => {
+            let mut vistas: Vec<NaturezaDeAjuste> = Vec::new();
+            for m in novos {
+                let natureza = NaturezaDeAjuste::da_mudanca(m).filter(|n| naturezas.contains(n));
+                let Some(natureza) = natureza else {
+                    return Err(ErroEdicao::DaPeca(
+                        "o painel da peça só troca material, medida e deslocamento, e cada \
+                         mudança nova precisa ser de uma natureza que ele está trocando"
+                            .into(),
+                    ));
+                };
+                if vistas.contains(&natureza) {
+                    return Err(ErroEdicao::DaPeca(
+                        "o painel da peça guarda um ajuste só de cada natureza por peça".into(),
+                    ));
+                }
+                vistas.push(natureza);
+                if let Mudanca::Material(id) = m
+                    && !e_chapa(*id)
+                {
+                    return Err(ErroEdicao::DaPeca(
+                        "o material escolhido não é uma chapa do projeto".into(),
+                    ));
+                }
+            }
+            let a = Alvo::Chapa(alvo.clone());
+            ajustes.retain(|x| {
+                !(x.alvo == a
+                    && NaturezaDeAjuste::da_mudanca(&x.mudanca)
+                        .is_some_and(|n| naturezas.contains(&n)))
+            });
+            ajustes.extend(novos.iter().map(|m| Ajuste {
+                alvo: a.clone(),
+                mudanca: m.clone(),
+            }));
+        }
+        EdicaoDoMovel::RemoverAjustes {
+            alvo,
+            esperados,
+            deixar,
+        } => {
+            if esperados.is_empty() {
+                return Err(ErroEdicao::DaPeca("nenhum ajuste para desfazer".into()));
+            }
+            // O que fica no lugar é só o que sobra de um deslocamento (a linha desfeita não o
+            // descrevia): qualquer outra mudança (suprimir, material...) não é do desfazer.
+            if deixar
+                .as_ref()
+                .is_some_and(|m| !matches!(m, Mudanca::Deslocar { .. }))
+            {
+                return Err(ErroEdicao::DaPeca(
+                    "só um deslocamento pode ficar no lugar do ajuste desfeito".into(),
+                ));
+            }
+            let a = Alvo::Chapa(alvo.clone());
+            let mut ordem: Vec<&(usize, Ajuste)> = esperados.iter().collect();
+            ordem.sort_by_key(|(i, _)| *i);
+            ordem.dedup_by_key(|(i, _)| *i);
+            if ordem
+                .iter()
+                .any(|(i, esperado)| esperado.alvo != a || ajustes.get(*i) != Some(esperado))
+            {
+                return Err(ErroEdicao::DaPeca(
+                    "a lista de ajustes mudou: esse ajuste já não é o que estava na lista; \
+                     veja a lista de novo"
+                        .into(),
+                ));
+            }
+            let primeiro = ordem[0].0;
+            for (i, _) in ordem.into_iter().rev() {
+                ajustes.remove(*i);
+            }
+            if let Some(m) = deixar {
+                ajustes.insert(
+                    primeiro.min(ajustes.len()),
+                    Ajuste {
+                        alvo: a,
+                        mudanca: m.clone(),
+                    },
+                );
+            }
+        }
+        EdicaoDoMovel::RemoverAjustesDaPeca { alvo } => {
+            let a = Alvo::Chapa(alvo.clone());
+            ajustes.retain(|x| x.alvo != a);
+        }
+        EdicaoDoMovel::RemoverAjustesOrfaos => {
+            if orfaos.is_empty() {
+                return Err(ErroEdicao::DaPeca("o móvel não tem ajustes órfãos".into()));
+            }
+            let mut ordem: Vec<usize> = orfaos.to_vec();
+            ordem.sort_unstable();
+            ordem.dedup();
+            for i in ordem.into_iter().rev() {
+                if i < ajustes.len() {
+                    ajustes.remove(i);
+                }
+            }
+        }
+        EdicaoDoMovel::LoteDeAjustes(edicoes) => {
+            if edicoes.is_empty() {
+                return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
+            }
+            if let Some(erro) = edicao.recusa_do_lote_de_ajustes() {
+                return Err(erro);
+            }
+            for e in edicoes {
+                aplicar_nos_ajustes_na_copia(ajustes, e, orfaos, e_chapa)?;
+            }
+        }
+        _ => {
+            return Err(ErroEdicao::DaPeca(
+                "esta edição não é de ajuste de peça".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// O vão livre embaixo de uma prateleira fixa guardada com a face de cima a `face_de_cima` do
 /// piso do vão, numa caixa de chapa de espessura `espessura`: a conta que desfaz a da edição
 /// (`PrateleiraFixa`) para o painel mostrar de volta o que a pessoa digitou.
@@ -484,7 +898,14 @@ fn aplicar_na_copia(
     espessura_da_caixa: Medida,
 ) -> Result<(), ErroEdicao> {
     match edicao {
-        EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
+        // Os ajustes moram no móvel, não na receita: quem os muda é a sessão.
+        EdicaoDoMovel::Nome(_)
+        | EdicaoDoMovel::Recalcular
+        | EdicaoDoMovel::AjustesDaPeca { .. }
+        | EdicaoDoMovel::RemoverAjustes { .. }
+        | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+        | EdicaoDoMovel::RemoverAjustesOrfaos
+        | EdicaoDoMovel::LoteDeAjustes(_) => {}
         EdicaoDoMovel::Dimensoes {
             trecho,
             largura,
@@ -580,36 +1001,48 @@ fn aplicar_na_copia(
             if !(2..=MAXIMO_DE_PARTES).contains(partes) {
                 return Err(ErroEdicao::PartesInvalidas(*partes));
             }
-            let nivel = nivel_do_vao_na_receita(r, *no).ok_or(ErroEdicao::VaoInexistente(*no))?;
-            if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
-                return Err(ErroEdicao::ProfundidadeMaxima);
+            dividir_vao(
+                r,
+                *no,
+                *sentido,
+                vec![Tamanho::Proporcao(1); usize::from(*partes)],
+            )?;
+        }
+        EdicaoDoMovel::DividirVaoEm {
+            no,
+            sentido,
+            parte_fixa,
+        } => {
+            // Arredonda antes de conferir: 0,04 mm vira 0 (o motor gera a 0,1 mm).
+            let fixa = posicao_positiva(parte_fixa.arredondar_decimo(), "a parte fixa da divisão")?;
+            dividir_vao_em(r, *no, *sentido, fixa, espessura_da_caixa)?;
+        }
+        EdicaoDoMovel::DistribuirIgual { no } => {
+            if achar_vao_na_receita(r, *no).is_none() {
+                return Err(ErroEdicao::VaoInexistente(*no));
             }
-            // Confere antes de gastar números de nó.
-            vao_livre(r, *no)?;
-            let numeros: Vec<u32> = (0..*partes).map(|_| novo_no(r)).collect();
-            let vao = achar_vao_na_receita(r, *no).expect("conferido acima");
-            let Conteudo::Livre(itens) =
-                std::mem::replace(&mut vao.conteudo, Conteudo::Livre(vec![]))
-            else {
-                unreachable!("conferido acima");
-            };
-            let mut itens = Some(itens);
-            let partes_novas: Vec<Parte> = numeros
-                .into_iter()
-                .map(|n| {
-                    Parte::nova(
-                        Tamanho::Proporcao(1),
-                        Vao {
-                            no: n,
-                            conteudo: Conteudo::Livre(itens.take().unwrap_or_default()),
-                        },
-                    )
-                })
-                .collect();
-            vao.conteudo = Conteudo::Dividido {
-                sentido: *sentido,
-                partes: partes_novas,
-            };
+            let partes = r
+                .trechos
+                .iter_mut()
+                .find_map(|t| partes_irmas(&mut t.interior, *no))
+                .ok_or(ErroEdicao::SemDivisao(*no))?;
+            for p in partes {
+                p.tamanho = Tamanho::Proporcao(1);
+            }
+        }
+        EdicaoDoMovel::Lote(edicoes) => {
+            if edicoes.is_empty() {
+                return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
+            }
+            if let Some(erro) = edicao.recusa_do_lote() {
+                return Err(erro);
+            }
+            // Cada uma enxerga o que as anteriores fizeram; o erro de qualquer uma joga fora
+            // a cópia inteira (ver `aplicar`). A espessura é a de um trecho só: o lote entre
+            // trechos de caixas diferentes passa pela sessão, que a escolhe por edição.
+            for e in edicoes {
+                aplicar_na_copia(r, e, espessura_da_caixa)?;
+            }
         }
         EdicaoDoMovel::JuntarVao { no } => {
             let trecho = r.trecho_do_no(*no).ok_or(ErroEdicao::VaoInexistente(*no))?;
@@ -873,6 +1306,162 @@ fn aplicar_na_copia(
     Ok(())
 }
 
+/// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
+/// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte
+/// (na horizontal, a de cima): é o comportamento do painel, que não pede a posição da divisória.
+fn dividir_vao(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    tamanhos: Vec<Tamanho>,
+) -> Result<(), ErroEdicao> {
+    let partes = tamanhos.len();
+    dividir_vao_distribuindo(r, no, sentido, tamanhos, |itens| {
+        let mut por_parte = vec![Vec::new(); partes];
+        por_parte[0] = itens;
+        Ok(por_parte)
+    })
+}
+
+/// A divisão **em posição dada** (a da elevação, [`EdicaoDoMovel::DividirVaoEm`]). A pessoa vê
+/// o vão e escolhe a posição exata da chapa, então **nenhuma peça que já está nele muda de
+/// lugar sem aviso**:
+///
+/// - vão com **gaveteiro** (ocupa o vão inteiro, com as frentes): recusado nos dois sentidos
+///   ("tire-o antes de dividir");
+/// - **vertical**: os itens ficam na parte da esquerda, na mesma altura;
+/// - **horizontal** (as partes vão de cima para baixo: a de cima proporcional, a de baixo
+///   fixa): cada **prateleira fixa** vai para a parte onde ela está fisicamente. A altura dela é
+///   medida do piso da parte, então a que fica embaixo mantém a altura (o piso é o mesmo) e a
+///   que fica em cima perde `fixa + espessura` (o piso subiu), e as duas continuam
+///   **exatamente na mesma posição absoluta**. A chapa nova que cortaria uma prateleira, ou
+///   ficaria a menos de [`FOLGA_MINIMA`] dela, é recusada, e a prateleira de altura
+///   proporcional também (a posição dela depende das outras). As **prateleiras reguláveis**
+///   (que se distribuem por igual no vão) vão para a parte de baixo, na mesma quantidade;
+/// - a parte que recebe os itens precisa comportá-los ([`conferir_o_destino_dos_itens`]): a da
+///   esquerda com 50 mm, na vertical; a de baixo com espaço para as reguláveis, na horizontal.
+///   Senão, recusa.
+///
+/// `espessura` é a da chapa da caixa do trecho (a da divisória). O `DividirVao` do painel
+/// (`dividir_vao`) não passa por aqui e segue como era: itens na primeira parte.
+fn dividir_vao_em(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    fixa: Medida,
+    espessura: Medida,
+) -> Result<(), ErroEdicao> {
+    if let Ok(itens) = vao_livre(r, no) {
+        if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+            return Err(ErroEdicao::VaoOcupado {
+                no,
+                motivo: "tem gaveteiro; tire-o antes de dividir",
+            });
+        }
+        // A parte que recebe os itens (a da esquerda na vertical; as reguláveis, a de baixo na
+        // horizontal) tem de comportá-los: sem isso eles viram peças de poucos milímetros.
+        let lidos = ItensDoVao::dos_itens(itens, espessura);
+        conferir_o_destino_dos_itens(sentido, fixa, espessura, &lidos)?;
+    }
+    match sentido {
+        Sentido::Vertical => dividir_vao(
+            r,
+            no,
+            sentido,
+            vec![Tamanho::Fixo(fixa), Tamanho::Proporcao(1)],
+        ),
+        Sentido::Horizontal => dividir_vao_distribuindo(
+            r,
+            no,
+            sentido,
+            vec![Tamanho::Proporcao(1), Tamanho::Fixo(fixa)],
+            |itens| {
+                let lidos = ItensDoVao::dos_itens(&itens, espessura);
+                conferir_contra_as_prateleiras(no, "a divisória", fixa, espessura, &lidos)?;
+                let (mut em_cima, mut embaixo) = (Vec::new(), Vec::new());
+                for item in itens {
+                    match item {
+                        Item::PrateleiraFixa {
+                            no: n,
+                            altura: Tamanho::Fixo(h),
+                        } => {
+                            let topo = h.arredondar_decimo();
+                            if topo - espessura >= fixa + espessura {
+                                // Acima da divisória: o piso da parte de cima é a face de cima
+                                // dela.
+                                em_cima.push(Item::PrateleiraFixa {
+                                    no: n,
+                                    altura: Tamanho::Fixo(topo - (fixa + espessura)),
+                                });
+                            } else {
+                                embaixo.push(Item::PrateleiraFixa {
+                                    no: n,
+                                    altura: Tamanho::Fixo(topo),
+                                });
+                            }
+                        }
+                        outro => embaixo.push(outro),
+                    }
+                }
+                Ok(vec![em_cima, embaixo])
+            },
+        ),
+    }
+}
+
+/// Divide o vão livre `no` em partes de `tamanhos`, entregando os itens do vão a
+/// `distribuir`, que devolve os itens de cada parte (na ordem das partes) ou recusa. Nada muda
+/// (nem os números de nó) se qualquer conferência falhar.
+fn dividir_vao_distribuindo(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    tamanhos: Vec<Tamanho>,
+    distribuir: impl FnOnce(Vec<Item>) -> Result<Vec<Vec<Item>>, ErroEdicao>,
+) -> Result<(), ErroEdicao> {
+    let nivel = nivel_do_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
+        return Err(ErroEdicao::ProfundidadeMaxima);
+    }
+    // Confere antes de gastar números de nó.
+    let itens = vao_livre(r, no)?.clone();
+    let por_parte = distribuir(itens)?;
+    debug_assert_eq!(por_parte.len(), tamanhos.len());
+    let numeros: Vec<u32> = tamanhos.iter().map(|_| novo_no(r)).collect();
+    let vao = achar_vao_na_receita(r, no).expect("conferido acima");
+    let partes_novas: Vec<Parte> = numeros
+        .into_iter()
+        .zip(tamanhos)
+        .zip(por_parte)
+        .map(|((n, tamanho), itens)| {
+            Parte::nova(
+                tamanho,
+                Vao {
+                    no: n,
+                    conteudo: Conteudo::Livre(itens),
+                },
+            )
+        })
+        .collect();
+    vao.conteudo = Conteudo::Dividido {
+        sentido,
+        partes: partes_novas,
+    };
+    Ok(())
+}
+
+/// As partes da divisão que tem o vão `no` como uma das partes (as irmãs dele, ele incluído).
+/// `None` se `no` não é parte de nenhuma divisão (a raiz, ou um número que não existe).
+fn partes_irmas(vao: &mut Vao, no: u32) -> Option<&mut Vec<Parte>> {
+    let Conteudo::Dividido { partes, .. } = &mut vao.conteudo else {
+        return None;
+    };
+    if partes.iter().any(|p| p.vao.no == no) {
+        return Some(partes);
+    }
+    partes.iter_mut().find_map(|p| partes_irmas(&mut p.vao, no))
+}
+
 /// Troca o tamanho da parte cujo vão é `no`. Devolve se achou.
 fn troca_tamanho(vao: &mut Vao, no: u32, tamanho: Tamanho) -> bool {
     if let Conteudo::Dividido { partes, .. } = &mut vao.conteudo {
@@ -992,7 +1581,7 @@ pub struct ParametrosDoMovel {
     pub ajustes_manuais: usize,
 }
 
-fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
+pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
     let m = projeto.obter(id)?;
     Some(MaterialDoMovel {
         id,

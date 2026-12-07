@@ -85,7 +85,7 @@ use crate::realista::materiais::srgb_para_linear;
 
 use super::ambiente::{FontesDeLuz, LuzDaTabela};
 use super::amostragem::{
-    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ, DIM_LUZ_U, DIM_LUZ_V, DIM_PIXEL_X,
+    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ_ESCOLHA, DIM_LUZ_U, DIM_LUZ_V, DIM_PIXEL_X,
     DIM_PIXEL_Y, DIM_ROLETA, DIM_SOL_U, DIM_SOL_V, Sorteio, cosseno_no_hemisferio,
     densidade_da_ggx, densidade_do_cosseno, dentro_do_cone, meio_vetor_ggx,
 };
@@ -555,28 +555,8 @@ impl<'a> ContextoDoCaminho<'a> {
         j: u32,
     ) -> V {
         let luzes = &self.fontes.luzes;
-        // Duas passadas pelas luzes, sem vetor de pesos (qualquer número de luzes, sem pânico): a
-        // primeira soma os pesos; a segunda anda até a soma acumulada passar de `alvo`. As duas
-        // somam na mesma ordem, então dão os mesmos números. No WGSL do B2 vale a mesma ideia (ou a
-        // escolha por reservatório em uma passada só), sem um array por invocação.
-        let soma: f32 = luzes.iter().map(|l| peso_da_luz(l, s.p)).sum();
-        if soma <= 0.0 {
-            return [0.0; 3];
-        }
-        let alvo = sorteio.u(j, DIM_LUZ) * soma;
-        let (mut acumulado, mut escolhida) = (0.0f32, None);
-        for (k, l) in luzes.iter().enumerate() {
-            let p = peso_da_luz(l, s.p);
-            acumulado += p;
-            if p > 0.0 {
-                // Se o arredondamento deixar `alvo` passar do total, vale a última com peso.
-                escolhida = Some((k, p));
-                if acumulado > alvo {
-                    break;
-                }
-            }
-        }
-        let Some((escolhida, peso)) = escolhida else {
+        // Escolha por reservatório (ver `escolher_luz`): um `peso_da_luz` por luz.
+        let Some((escolhida, peso, soma)) = escolher_luz_do_ponto(luzes, s.p, sorteio, j) else {
             return [0.0; 3];
         };
         let p_escolha = peso / soma;
@@ -638,10 +618,51 @@ fn rampa_do_cone(c: f32, corte: f32, interno: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Escolhe uma entre `n` luzes por **reservatório**, numa passada só e sem vetor de pesos (B3):
+/// `peso(k)` é chamado **uma vez** por luz, e `u(k)` é o número em `[0, 1)` da luz `k` (a dimensão
+/// `DIM_LUZ_ESCOLHA + k`). A luz `k` com peso `p > 0` toma o lugar da escolhida quando
+/// `u(k) · (soma até k) < p`, isto é, com probabilidade `p / (soma até k)`; a chance final de cada
+/// luz é `peso / soma total`, a da escolha em duas passadas do B2. Devolve `(índice, peso, soma
+/// total)`, ou `None` se nenhuma luz tem peso positivo. O WGSL repete as mesmas contas.
+pub fn escolher_luz(
+    n: usize,
+    mut peso: impl FnMut(usize) -> f32,
+    u: impl Fn(usize) -> f32,
+) -> Option<(usize, f32, f32)> {
+    let (mut soma, mut escolhida) = (0.0f32, None);
+    for k in 0..n {
+        let p = peso(k);
+        if p > 0.0 {
+            soma += p;
+            if u(k) * soma < p {
+                escolhida = Some((k, p));
+            }
+        }
+    }
+    escolhida.map(|(k, p)| (k, p, soma))
+}
+
+/// A escolha de luz de `luz_artificial`: [`escolher_luz`] com o peso de cada luz no ponto `p` e o
+/// número `DIM_LUZ_ESCOLHA + k` do sorteio do passo `j` (o que o WGSL repete em `escolher_a_luz`).
+/// À parte para os testes compararem a escolha **real** da CPU (as dimensões do sorteio incluídas)
+/// com a da GPU.
+pub fn escolher_luz_do_ponto(
+    luzes: &[LuzDaTabela],
+    p: V,
+    sorteio: &Sorteio,
+    j: u32,
+) -> Option<(usize, f32, f32)> {
+    escolher_luz(
+        luzes.len(),
+        |k| peso_da_luz(&luzes[k], p),
+        |k| sorteio.u(j, DIM_LUZ_ESCOLHA + k as u32),
+    )
+}
+
 /// O peso de escolha de uma luz para o ponto `p`: a iluminância estimada sem sombra e sem o
 /// cosseno do receptor. Positivo exatamente onde a luz pode contribuir (a fita usa o ponto mais
 /// perto do segmento, que tem a janela maior e o cone mais aberto).
-fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
+pub fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
     let [t0, t1, t2, t3] = l;
     let pos = [t0[0], t0[1], t0[2]];
     let intensidade = luminancia([t1[0], t1[1], t1[2]]);
@@ -726,4 +747,68 @@ fn amostrar_luz(l: &LuzDaTabela, p: V, u1: f32, _u2: f32) -> Option<(V, f32, V)>
     }
     let k = cone * janela_de_alcance(d, t1[3]) / (d * d * 1e-6);
     (k > 0.0).then(|| (l_dir, dist, escalar(cor, k)))
+}
+
+#[cfg(test)]
+mod testes_da_escolha_de_luz {
+    use super::super::amostragem::aleatorio;
+    use super::*;
+
+    #[test]
+    fn o_reservatorio_chama_o_peso_uma_vez_por_luz_e_nunca_duas() {
+        // B3: a escolha em duas passadas avaliava `peso_da_luz` 2 vezes por luz por ponto (100
+        // avaliações com as 50 luzes do apartamento).
+        let pesos = [0.0, 3.0, 1.0, 0.0, 2.0];
+        let mut chamadas = vec![0u32; pesos.len()];
+        let r = escolher_luz(
+            pesos.len(),
+            |k| {
+                chamadas[k] += 1;
+                pesos[k]
+            },
+            |_| 0.5,
+        );
+        assert!(r.is_some());
+        assert_eq!(chamadas, vec![1; pesos.len()]);
+    }
+
+    #[test]
+    fn a_chance_de_cada_luz_e_o_peso_dividido_pela_soma() {
+        // A mesma distribuição da escolha em duas passadas: 1/12, 1/4 e 2/3 para os pesos 1, 3, 8
+        // (a luz de peso 0 nunca sai). 120 mil sorteios com o hash do próprio caminho.
+        let pesos = [1.0f32, 0.0, 3.0, 8.0];
+        let mut contagem = [0u32; 4];
+        let n = 120_000u32;
+        for pixel in 0..n {
+            let (k, p, soma) = escolher_luz(
+                pesos.len(),
+                |k| pesos[k],
+                |k| aleatorio(pixel, 0, 1, DIM_LUZ_ESCOLHA + k as u32),
+            )
+            .expect("há luz");
+            assert_eq!(p, pesos[k]);
+            assert_eq!(soma, 12.0);
+            contagem[k] += 1;
+        }
+        assert_eq!(contagem[1], 0, "luz sem peso nunca é escolhida");
+        for (k, esperado) in [(0, 1.0 / 12.0), (2, 3.0 / 12.0), (3, 8.0 / 12.0)] {
+            let f = f64::from(contagem[k]) / f64::from(n);
+            assert!(
+                (f - esperado).abs() < 0.006,
+                "luz {k}: {f:.4} em vez de {esperado:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn sem_luz_com_peso_nao_ha_escolha_e_a_ultima_com_peso_vale_com_u_perto_de_1() {
+        assert_eq!(escolher_luz(3, |_| 0.0, |_| 0.0), None);
+        assert_eq!(escolher_luz(0, |_| 1.0, |_| 0.0), None);
+        // A única luz com peso é sempre a escolhida (u < 1).
+        let u_maximo = f32::from_bits(0x3f7f_ffff);
+        assert_eq!(
+            escolher_luz(3, |k| if k == 1 { 5.0 } else { 0.0 }, |_| u_maximo),
+            Some((1, 5.0, 5.0))
+        );
+    }
 }

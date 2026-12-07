@@ -874,6 +874,7 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
                     qualidade,
                     triangulos_por_folha: folha,
                     tolerancia_de_nivel_mm: None,
+                    profundidade_maxima: None,
                 },
             )
             .expect("monta");

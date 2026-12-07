@@ -40,6 +40,11 @@ pub struct PecaNaFrontal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrontalDeEdicao {
     pub vista: Vista,
+    /// Onde `(h, v) = (0, 0)` cai no sistema do móvel, em mm: `(x, z)` do canto frontal inferior
+    /// esquerdo da caixa das chapas mostradas. Quem tem retângulos no sistema do móvel (os vãos
+    /// do motor) os leva para o desenho com `h = x - origem.0` e `v = z - origem.1`. `(0, 0)`
+    /// quando a vista é vazia.
+    pub origem: (f64, f64),
     /// Da mais à frente para a de trás (por profundidade, depois por `Id`).
     pub pecas: Vec<PecaNaFrontal>,
 }
@@ -48,6 +53,7 @@ impl FrontalDeEdicao {
     fn vazia(vista: Vista) -> Self {
         FrontalDeEdicao {
             vista,
+            origem: (0.0, 0.0),
             pecas: Vec::new(),
         }
     }
@@ -163,5 +169,9 @@ fn gerar(
         moveis: 1,
         cotas: 0,
     };
-    FrontalDeEdicao { vista, pecas }
+    FrontalDeEdicao {
+        vista,
+        origem: (caixa.min[0], caixa.min[2]),
+        pecas,
+    }
 }

@@ -1835,3 +1835,610 @@ fn num_dispositivo_sem_timestamp_query_o_caminho_so_tem_o_callback() {
         "o callback mede a latência"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// B3: faixas, pilha na memória de grupo, travessia única
+// ---------------------------------------------------------------------------------------------
+
+/// Soma `linhas` linhas (faixas) ao acumulador da cena de medida, no modo da câmera.
+fn somar_linhas(caminho: &CaminhoGpu, c: &mut CenaDeMedida, linhas: u32) {
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho
+        .acumular_linhas(
+            &c.na_gpu,
+            &c.fontes,
+            &mut c.acc,
+            &cfg,
+            &Primario::Camera(&c.camera),
+            linhas,
+        )
+        .expect("acumula linhas");
+}
+
+#[test]
+fn as_faixas_somam_exatamente_o_mesmo_que_as_passadas_inteiras() {
+    // O resultado de cada (pixel, amostra) não pode depender de como a passada foi cortada: as
+    // faixas (de tamanhos que não dividem a altura, atravessando o fim de uma amostra) dão, bit a
+    // bit, a soma e o contador de amostras inválidas das passadas inteiras.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut inteira = cena_de_medida(aberto);
+    somar(caminho, &mut inteira, 3);
+    let esperado = inteira
+        .acc
+        .ler(&aberto.dispositivo, &aberto.fila)
+        .expect("lê");
+    assert_eq!(esperado.amostras, 3);
+    assert!(esperado.indireta.iter().any(|v| *v > 0.0));
+
+    let mut cortada = cena_de_medida(aberto);
+    // 7, 13, 5 e 11 linhas, e assim por diante até 3 × A linhas: a 1ª amostra fecha no meio de uma
+    // faixa de 13 (a faixa vira duas), a 2ª também.
+    let mut falta = 3 * A;
+    for n in [7, 13, 5, 11].iter().cycle() {
+        let n = (*n).min(falta);
+        somar_linhas(caminho, &mut cortada, n);
+        falta -= n;
+        if falta == 0 {
+            break;
+        }
+    }
+    assert_eq!(cortada.acc.amostras, 3);
+    assert_eq!(cortada.acc.linhas_feitas, 0);
+    let lido = cortada
+        .acc
+        .ler(&aberto.dispositivo, &aberto.fila)
+        .expect("lê");
+    assert_eq!(
+        lido, esperado,
+        "faixas e passadas inteiras somam a mesma coisa, bit a bit"
+    );
+}
+
+#[test]
+fn a_amostra_em_curso_nao_entra_no_acumulador_ate_a_ultima_linha() {
+    // A composição só pode ver amostras completas: com metade das linhas feitas, o acumulador não
+    // tem nada dessa amostra (nem as linhas já feitas), e só a fusão final a põe lá.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    somar(caminho, &mut c, 1);
+    let uma = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+
+    somar_linhas(caminho, &mut c, A / 2);
+    assert_eq!(c.acc.amostras, 1, "a amostra em curso ainda não conta");
+    assert_eq!(c.acc.linhas_feitas, A / 2);
+    let meio = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(
+        meio, uma,
+        "o acumulador não mudou com a amostra pela metade"
+    );
+
+    somar_linhas(caminho, &mut c, A - A / 2);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (2, 0));
+    let duas = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert!(
+        duas.indireta
+            .iter()
+            .zip(&uma.indireta)
+            .any(|(d, u)| (d - u).abs() > 0.0),
+        "a segunda amostra entrou"
+    );
+}
+
+#[test]
+fn zerar_no_meio_de_uma_amostra_descarta_as_linhas_ja_feitas() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    somar_linhas(caminho, &mut c, A / 2);
+    assert_eq!(c.acc.linhas_feitas, A / 2);
+    c.acc.zerar(&aberto.dispositivo, &aberto.fila);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (0, 0));
+    // A amostra nova também em faixas: se `parcial` guardasse as linhas descartadas, elas somariam.
+    somar_linhas(caminho, &mut c, A / 3);
+    somar_linhas(caminho, &mut c, A - A / 3);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (1, 0));
+    let depois = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+
+    let mut nova = cena_de_medida(aberto);
+    somar(caminho, &mut nova, 1);
+    let esperado = nova.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(
+        depois, esperado,
+        "as linhas da amostra descartada não vazam para a nova"
+    );
+}
+
+#[test]
+fn a_memoria_da_amostra_em_curso_so_existe_depois_da_primeira_faixa() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    let base = c.acc.bytes();
+    assert_eq!(base, AcumuladorGpu::bytes_de(L, A) + 4);
+    somar(caminho, &mut c, 2);
+    assert_eq!(c.acc.bytes(), base, "passadas inteiras não alocam nada");
+    somar_linhas(caminho, &mut c, 3);
+    assert_eq!(
+        c.acc.bytes(),
+        base + AcumuladorGpu::bytes_de(L, A),
+        "a faixa aloca a amostra em curso (24 B por pixel)"
+    );
+}
+
+#[test]
+fn uma_bvh_mais_funda_que_a_pilha_da_gpu_e_recusada_e_pede_uma_bvh_menor() {
+    use vista3d::realista::indireta::gpu::PROFUNDIDADE_MAXIMA_NA_GPU;
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let mut bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    // A da cozinha cabe na pilha (22 níveis).
+    assert!(bvh.estatisticas.profundidade <= PROFUNDIDADE_MAXIMA_NA_GPU);
+    assert!(BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).is_ok());
+    bvh.estatisticas.profundidade = PROFUNDIDADE_MAXIMA_NA_GPU + 1;
+    match BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites) {
+        Err(e @ ErroDeEnvio::ProfundaDemais { .. }) => assert!(e.pede_uma_bvh_menor()),
+        Err(e) => panic!("erro de outro tipo: {e}"),
+        Ok(_) => panic!("a BVH funda demais foi aceita: a pilha estouraria"),
+    }
+}
+
+#[test]
+fn a_vista_nao_compila_a_entrada_da_camera_e_o_modo_da_camera_a_compila_sob_demanda() {
+    // B3: a entrada da vista (G-buffer) não carrega o código do raio da câmera, que só existe como
+    // outra entrada, compilada quando os testes e a bancada a pedem.
+    let (_g, aberto, _usado) = precisa_de_compute!();
+    let caminho = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("pipeline");
+    assert_eq!(
+        caminho.variantes_extras_compiladas(),
+        0,
+        "produção: só a da vista"
+    );
+    let mut c = cena_de_medida(aberto);
+    somar(&caminho, &mut c, 1);
+    assert_eq!(caminho.variantes_extras_compiladas(), 1, "a da câmera");
+    somar(&caminho, &mut c, 1);
+    assert_eq!(caminho.variantes_extras_compiladas(), 1, "guardada");
+}
+
+#[test]
+fn o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_de_grupo() {
+    // B3: quatro cópias inlinadas de `percorrer` (rebatimento, sol, luz, câmera) viram uma só no
+    // `caminho`; a pilha deixa de ser um array local (zerado a cada travessia) e vira `var<workgroup>`.
+    let wgsl = include_str!("../src/realista/indireta/caminho.wgsl");
+    let corpo = |nome: &str| -> String {
+        let ini = wgsl.find(&format!("fn {nome}(")).expect(nome);
+        let resto = &wgsl[ini..];
+        let fim = resto[1..]
+            .find("\nfn ")
+            .or_else(|| resto[1..].find("\n@compute"))
+            .map_or(resto.len(), |f| f + 1);
+        resto[..fim].to_string()
+    };
+    let chamadas = |texto: &str| texto.matches("percorrer(").count();
+    assert_eq!(chamadas(&corpo("caminho")), 1, "o caminho tem 1 travessia");
+    assert_eq!(
+        chamadas(&corpo("caminho_gbuffer")),
+        0,
+        "a entrada da vista não tem a da câmera"
+    );
+    assert!(
+        !wgsl.contains("ocluido("),
+        "sem a função das cópias de sombra"
+    );
+    assert!(
+        wgsl.contains("var<workgroup> pilha"),
+        "a pilha mora na memória de grupo"
+    );
+    assert!(
+        !wgsl.contains("var pilha: array"),
+        "sem a pilha local, zerada a cada travessia"
+    );
+    // Uma luz, um peso: a escolha é por reservatório, sem a segunda passada.
+    assert_eq!(
+        corpo("escolher_a_luz").matches("peso_da_luz(").count(),
+        1,
+        "um `peso_da_luz` por luz"
+    );
+    assert_eq!(
+        corpo("luz_artificial").matches("peso_da_luz(").count(),
+        0,
+        "a luz artificial usa a escolha, não recalcula os pesos"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Correções da revisão do PR 51: a pilha cheia (S3b), a escolha da luz (S15, C2) e o sol com luzes
+// (S8b)
+// ---------------------------------------------------------------------------------------------
+
+/// Uma BVH em **pente** de `niveis` níveis (64: a profundidade que a pilha da GPU aceita) em que a
+/// pilha chega a `niveis - 1` entradas. O nó interno `k` tem a folha `L_k` à esquerda e o interno `k + 1` à direita (o
+/// último, a folha `F`). Cada folha tem um triângulo **fino** na diagonal `y = z` (a caixa dele cobre
+/// o quadro todo, o triângulo nenhum raio) e as folhas `L_k` têm, além dele, um triângulo de verdade
+/// em `(y_k, z_k)`, fora da diagonal. Os planos `x` diminuem com a profundidade: o filho de baixo
+/// (a corrente) é sempre o mais perto, então o raio desce até o fim empilhando uma folha por nível,
+/// e só o triângulo de verdade da folha `L_k` acerta o raio que passa por `(y_k, z_k)`. A folha
+/// `L_k` sai da pilha por último quanto menor o `k`: uma pilha rasa perde as folhas empilhadas
+/// depois do nível dela.
+fn bvh_em_pente(niveis: u32) -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
+    use vista3d::Caixa3;
+    use vista3d::realista::indireta::{EstatisticasBvh, NoBvh, TrianguloBvh, materiais_da_cena};
+    const R: f32 = 1000.0;
+    let internos: u32 = niveis - 1;
+    let x_de = |k: u32| 1000.0 - 10.0 * k as f32;
+    let x_fim = x_de(internos);
+    let caixa = |x0: f32, x1: f32| ([x0 - 1.0, -R - 1.0, -R - 1.0], [x1 + 1.0, R + 1.0, R + 1.5]);
+    let mut nos = vec![NoBvh::default(); 2 * internos as usize + 1];
+    let mut triangulos = Vec::new();
+    let fino = |x: f32| TrianguloBvh {
+        v0: [x, -R, -R],
+        e1: [0.0, 2.0 * R, 2.0 * R],
+        e2: [0.0, 2.0 * R, 2.0 * R + 0.5],
+        ..TrianguloBvh::default()
+    };
+    let mut raios = Vec::new();
+    for k in 0..internos {
+        let (y, z) = (20.0 + 5.0 * k as f32, -(20.0 + 5.0 * k as f32));
+        let (min, max) = caixa(x_fim, x_de(k));
+        nos[2 * k as usize] = NoBvh {
+            minimo: min,
+            contagem: 0,
+            maximo: max,
+            primeiro: 2 * k + 1,
+        };
+        let (min, max) = caixa(x_de(k), x_de(k));
+        nos[2 * k as usize + 1] = NoBvh {
+            minimo: min,
+            contagem: 2,
+            maximo: max,
+            primeiro: triangulos.len() as u32,
+        };
+        triangulos.push(fino(x_de(k)));
+        raios.push(([0.0, y + 0.25, z + 0.25], triangulos.len() as u32, x_de(k)));
+        triangulos.push(TrianguloBvh {
+            v0: [x_de(k), y, z],
+            e1: [0.0, 1.0, 0.0],
+            e2: [0.0, 0.0, 1.0],
+            ..TrianguloBvh::default()
+        });
+    }
+    let (min, max) = caixa(x_fim, x_fim);
+    nos[2 * internos as usize] = NoBvh {
+        minimo: min,
+        contagem: 1,
+        maximo: max,
+        primeiro: triangulos.len() as u32,
+    };
+    triangulos.push(fino(x_fim));
+    let bvh = BvhPlana {
+        estatisticas: EstatisticasBvh {
+            triangulos: triangulos.len(),
+            nos: nos.len(),
+            folhas: internos as usize + 1,
+            triangulos_nas_folhas: triangulos.len(),
+            profundidade: internos + 1,
+            ..EstatisticasBvh::default()
+        },
+        nos,
+        triangulos,
+        materiais: materiais_da_cena(&[]),
+        origem: [0.0; 3],
+        caixa: Caixa3 {
+            min: [x_fim as f64, -R as f64, -R as f64],
+            max: [1000.0, R as f64, R as f64],
+        },
+        vies_mm: 0.05,
+    };
+    (bvh, raios)
+}
+
+#[test]
+fn a_bvh_em_pente_de_64_niveis_enche_a_pilha_e_a_gpu_acerta_a_folha_que_a_cpu_acerta() {
+    use vista3d::realista::indireta::gpu::PROFUNDIDADE_MAXIMA_NA_GPU;
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let (bvh, alvos) = bvh_em_pente(64);
+    bvh.validar().expect("o pente é uma BVH válida");
+    assert_eq!(bvh.estatisticas.profundidade, PROFUNDIDADE_MAXIMA_NA_GPU);
+    let na_gpu = BvhNaGpu::enviar(
+        &aberto.dispositivo,
+        &bvh,
+        LimitesDeEnvio::do_dispositivo(&aberto.dispositivo),
+    )
+    .expect("64 níveis cabem na pilha");
+    // Cada raio passa por todas as caixas e só acerta o triângulo de verdade da folha `L_k`: `k`
+    // de 0 a 62 (o último, `L_62`, é o empilhado no nível 63 da pilha).
+    let mut entrada = Vec::new();
+    for (o, _, _) in &alvos {
+        entrada.push((*o, [1.0, 0.0, 0.0], 1e30, false));
+        entrada.push((*o, [1.0, 0.0, 0.0], 1e30, true));
+    }
+    let gpu = caminho.executar_raios(&na_gpu, &entrada).expect("GPU");
+    for (i, (o, tri, x)) in alvos.iter().enumerate() {
+        let cpu = bvh
+            .interseccao(*o, [1.0, 0.0, 0.0], 1e30)
+            .expect("a CPU acerta");
+        assert_eq!(cpu.triangulo, *tri, "a CPU, raio {i}");
+        for (g, que) in [(&gpu[2 * i], "o mais perto"), (&gpu[2 * i + 1], "qualquer")] {
+            assert_eq!(
+                g.triangulo,
+                Some(*tri),
+                "a GPU ({que}) no raio {i} (folha empilhada no nível {}): pilha rasa?",
+                i + 1
+            );
+            assert!((g.t - *x).abs() < 1e-2, "t {} contra {x}", g.t);
+        }
+    }
+}
+
+/// Seis luzes pontuais iguais em fila no teto do Cornell: em qualquer ponto da caixa os pesos são
+/// parecidos e todas as luzes são escolhidas com frequência.
+fn seis_luzes() -> FontesDeLuz {
+    let mut o = opcoes_do_cornell(QualidadeRealista::navegacao());
+    o.luzes = (0..6)
+        .map(|i| {
+            vista3d::realista::Luz::pontual(
+                [300.0 + 280.0 * i as f64, 1000.0, 1800.0],
+                20_000.0,
+                6000.0,
+            )
+        })
+        .collect();
+    let bvh = montar(&cornell_de_teste(), None, &opcoes_bvh()).expect("monta");
+    FontesDeLuz::de_opcoes(&o, bvh.origem, 64)
+}
+
+/// S15 e C2 da revisão do PR 51: a escolha da luz da GPU (um inteiro) é a da CPU para as mesmas
+/// dimensões do sorteio. Com o mesmo número para todas as luzes (um erro de uma das duas pontas, ou
+/// de qualquer das duas) a escolha deixa de ser a mesma e vicia a distribuição a partir de 3 luzes;
+/// os testes estatísticos de imagem não a distinguem, esta comparação exata sim.
+#[test]
+fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio() {
+    use vista3d::realista::indireta::amostragem::Sorteio;
+    use vista3d::realista::indireta::caminho::escolher_luz_do_ponto;
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let fontes = seis_luzes();
+    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    assert_eq!(na_gpu.n_luzes, 6);
+    // Pontos espalhados em volta das luzes (todas têm peso em alguns, só algumas em outros).
+    let mut lcg = Lcg(7);
+    let centro = fontes.luzes[2][0];
+    let mut consultas = Vec::new();
+    for i in 0..3000u32 {
+        let p = [
+            centro[0] + lcg.entre(-700.0, 700.0) as f32,
+            centro[1] + lcg.entre(-700.0, 700.0) as f32,
+            centro[2] - lcg.entre(300.0, 1500.0) as f32,
+        ];
+        consultas.push(([i, i % 5, 1 + i % 3], p));
+    }
+    let gpu = caminho
+        .executar_escolhas_de_luz(&na_gpu, &consultas)
+        .expect("GPU");
+    let (mut iguais, mut com_luz, mut escolhas) = (0usize, 0usize, [0usize; 6]);
+    let mut ruins = Vec::new();
+    for (([pixel, amostra, j], p), g) in consultas.iter().zip(&gpu) {
+        // A escolha **real** da CPU (a que `luz_artificial` usa), não uma reescrita no teste.
+        let sorteio = Sorteio {
+            pixel: *pixel,
+            amostra: *amostra,
+        };
+        let cpu = escolher_luz_do_ponto(&fontes.luzes, *p, &sorteio, *j);
+        match (cpu, g) {
+            (None, None) => iguais += 1,
+            (Some((k, peso, soma)), Some((gk, gpeso, gsoma))) => {
+                com_luz += 1;
+                if k as u32 == *gk
+                    && (peso - gpeso).abs() <= 1e-4 * peso
+                    && (soma - gsoma).abs() <= 1e-4 * soma
+                {
+                    iguais += 1;
+                    escolhas[k] += 1;
+                } else if ruins.len() < 4 {
+                    ruins.push(format!(
+                        "({pixel}, {amostra}, {j}) em {p:?}: cpu luz {k} (peso {peso}, soma {soma}), gpu luz {gk} (peso {gpeso}, soma {gsoma})"
+                    ));
+                }
+            }
+            (a, b) => {
+                if ruins.len() < 4 {
+                    ruins.push(format!("({pixel}, {amostra}, {j}): cpu {a:?}, gpu {b:?}"));
+                }
+            }
+        }
+    }
+    assert!(com_luz > 2000, "quase nenhum ponto com luz: {com_luz}");
+    // A escolha é inteira: só um peso a 1 ulp do limiar pode cair do outro lado (CPU e GPU somam em
+    // f32 na mesma ordem, mas a GPU contrai em FMA). Menos de 0,5 % dos pontos.
+    assert!(
+        iguais * 1000 >= consultas.len() * 995,
+        "a GPU escolhe outra luz em {} de {} pontos: {ruins:#?}",
+        consultas.len() - iguais,
+        consultas.len()
+    );
+    // Todas as luzes são escolhidas (a distribuição não ficou presa nas primeiras).
+    assert!(
+        escolhas.iter().all(|&n| n > 50),
+        "escolhas por luz: {escolhas:?}"
+    );
+}
+
+/// A média por pixel da luz indireta da CPU, sem a GPU (calibra o teste do sol com luzes).
+fn media_cpu(
+    cena: &CenaVista,
+    camera: &CameraVista,
+    opcoes: &vista3d::OpcoesRealista,
+    n: u32,
+) -> f64 {
+    let bvh = montar(cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(opcoes, bvh.origem, 512);
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, camera, L, A, OpcoesCaminho::default())
+        .expect("câmera");
+    let img = cpu_amostras(&ctx, n);
+    img.indireta
+        .iter()
+        .map(|p| f64::from(p[0] + p[1] + p[2]))
+        .sum::<f64>()
+        / img.indireta.len() as f64
+}
+
+/// S8b da revisão do PR 51: depois da sombra do sol, o caminho segue para a luz artificial. Com o sol
+/// e as luzes dividindo a imagem (nenhum dos dois abaixo de 10 %), perder a luz artificial onde o
+/// raio do sol foi lançado derruba a média da GPU muito além da tolerância de 2 %. A cozinha de dia
+/// tem as duas fontes; o sol é calibrado para contribuir tanto quanto as luzes.
+#[test]
+fn a_cozinha_com_sol_e_luzes_iguala_a_cpu_com_as_duas_contribuicoes_grandes() {
+    let camera = camera_da_cozinha();
+    let cena = cozinha_de_teste();
+    let mut de_dia = opcoes_da_cozinha(10.0, QualidadeRealista::navegacao());
+    de_dia.luzes = vista3d::exemplos::luzes_da_cozinha();
+    // Só as luzes, só o sol (sem o céu, que também ilumina) e os dois juntos.
+    let mut so_luzes = de_dia.clone();
+    so_luzes.sol.ligado = false;
+    so_luzes.intensidade_ceu = 0.0;
+    let mut so_sol = de_dia.clone();
+    so_sol.luzes.clear();
+    so_sol.intensidade_ceu = 0.0;
+    let (m_luzes, m_sol) = (
+        media_cpu(&cena, &camera, &so_luzes, 12),
+        media_cpu(&cena, &camera, &so_sol, 12),
+    );
+    assert!(m_luzes > 0.0 && m_sol > 0.0, "luzes {m_luzes}, sol {m_sol}");
+    // O sol com a mesma contribuição das luzes (cada uma, metade da imagem).
+    de_dia.sol.intensidade = (m_luzes / m_sol) as f32;
+    de_dia.intensidade_ceu = 0.0;
+    let (m_luzes, m_sol, m_todas) = (
+        media_cpu(
+            &cena,
+            &camera,
+            &{
+                let mut o = de_dia.clone();
+                o.sol.ligado = false;
+                o
+            },
+            12,
+        ),
+        media_cpu(
+            &cena,
+            &camera,
+            &{
+                let mut o = de_dia.clone();
+                o.luzes.clear();
+                o
+            },
+            12,
+        ),
+        media_cpu(&cena, &camera, &de_dia, 12),
+    );
+    assert!(
+        m_luzes > 0.1 * m_todas && m_sol > 0.1 * m_todas,
+        "as duas fontes têm de passar de 10 % da imagem: luzes {m_luzes}, sol {m_sol}, juntas {m_todas}"
+    );
+    estatistica(&Cenario {
+        nome: "cozinha com sol e luzes",
+        cena,
+        camera,
+        opcoes: de_dia,
+    });
+}
+
+/// I4 da revisão do PR 51: a pilha da travessia é configurável (memória de grupo de 64 ou de 32
+/// níveis, ou `var<private>`; grupos de 8 x 8 e 8 x 4) e **todas** as variantes dão a mesma travessia
+/// (nos raios hostis da cozinha e no pente cheio) e a mesma imagem, bit a bit: onde a pilha mora não
+/// muda nenhuma conta.
+#[test]
+fn todas_as_variantes_da_pilha_e_do_grupo_dao_a_mesma_travessia_e_a_mesma_imagem() {
+    use vista3d::realista::indireta::gpu::{PilhaDaIndireta, VarianteDoCaminho};
+    let (_g, aberto, _padrao) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let raios = raios_hostis(&bvh, 3000, 5);
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let variantes = [
+        (PilhaDaIndireta::Grupo, (8, 8)),
+        (PilhaDaIndireta::Grupo, (8, 4)),
+        (PilhaDaIndireta::Privada, (8, 8)),
+        (PilhaDaIndireta::Privada, (8, 4)),
+        (PilhaDaIndireta::Grupo32, (8, 8)),
+        (PilhaDaIndireta::Grupo32, (8, 4)),
+    ];
+    let mut de_referencia = None;
+    for (pilha, grupo) in variantes {
+        let v = VarianteDoCaminho { grupo, pilha };
+        let rotulo = v.texto();
+        let caminho = CaminhoGpu::novo_com(&aberto.dispositivo, &aberto.fila, v).expect("pipeline");
+        // A travessia confere com a CPU.
+        let (ruins, acertos) = conferir_travessia(&caminho, &na_gpu, &bvh, &raios);
+        assert!(
+            ruins.is_empty(),
+            "{rotulo}: {} divergências, por exemplo {:?}",
+            ruins.len(),
+            ruins.first()
+        );
+        assert!(acertos > 800, "{rotulo}: {acertos} acertos");
+        // O pente que enche a pilha (64 níveis; 32 na pilha curta, que recusa o de 64).
+        let (pente, alvos) = bvh_em_pente(pilha.niveis());
+        let pente_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &pente, limites).expect("cabe");
+        let entrada: Vec<_> = alvos
+            .iter()
+            .map(|(o, _, _)| (*o, [1.0, 0.0, 0.0], 1e30, false))
+            .collect();
+        let gpu = caminho.executar_raios(&pente_gpu, &entrada).expect("GPU");
+        for ((_, tri, _), g) in alvos.iter().zip(&gpu) {
+            assert_eq!(
+                g.triangulo,
+                Some(*tri),
+                "{rotulo}: pente de {} níveis",
+                pilha.niveis()
+            );
+        }
+        // A imagem (4 amostras): a mesma de todas as variantes, bit a bit.
+        let acc = {
+            let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+            let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+            let cfg = ConfigGpu {
+                largura: L,
+                altura: A,
+                opcoes: OpcoesCaminho::default(),
+                demodular: false,
+            };
+            caminho
+                .acumular(
+                    &na_gpu,
+                    &f,
+                    &mut acc,
+                    &cfg,
+                    &Primario::Camera(&cen.camera),
+                    4,
+                )
+                .expect("acumula");
+            acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê")
+        };
+        let bits: Vec<u32> = acc.media_indireta().iter().map(|x| x.to_bits()).collect();
+        match &de_referencia {
+            None => de_referencia = Some((rotulo, bits)),
+            Some((r, ref_bits)) => assert_eq!(&bits, ref_bits, "{rotulo} difere de {r}"),
+        }
+    }
+    // A pilha curta recusa a BVH que passa dos 32 níveis dela, em vez de estourar em silêncio.
+    let curta = CaminhoGpu::novo_com(
+        &aberto.dispositivo,
+        &aberto.fila,
+        VarianteDoCaminho {
+            grupo: (8, 8),
+            pilha: PilhaDaIndireta::Grupo32,
+        },
+    )
+    .expect("pipeline");
+    let (pente64, _) = bvh_em_pente(64);
+    let pente64_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &pente64, limites).expect("cabe");
+    let e = curta
+        .executar_raios(&pente64_gpu, &[([0.0; 3], [1.0, 0.0, 0.0], 1e30, false)])
+        .expect_err("a pilha de 32 níveis não guarda 64");
+    assert!(e.contains("64 níveis") && e.contains("grupo32"), "{e}");
+}

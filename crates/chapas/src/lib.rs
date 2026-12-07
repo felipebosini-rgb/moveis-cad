@@ -49,8 +49,8 @@ pub use catalogo::{Catalogo, CatalogoMapa};
 pub use ids::{FonteIds, IdsAleatorios, IdsSequenciais};
 pub use livre::{AplicacaoFerragem, aplicar_ferragem, aplicar_ferragem_no_projeto};
 pub use motor::{
-    ChapaGerada, ChavesPrevistas, Entrada, ErroGeracao, FerragemGerada, Geracao, PrevisaoDoMotor,
-    chave_ferragem, chaves_previstas, gerar,
+    ChapaGerada, ChavesPrevistas, Entrada, ErroGeracao, FerragemGerada, GeometriaDoVao, Geracao,
+    PrevisaoDoMotor, chave_ferragem, chaves_previstas, geometria_dos_vaos, gerar,
 };
 pub use pendencia::{CodigoPendencia, Pendencia};
 pub use verificacao::{Achado, verificar, verificar_moveis};

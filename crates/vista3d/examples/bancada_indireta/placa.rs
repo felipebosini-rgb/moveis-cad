@@ -1,4 +1,4 @@
-//! A bancada da luz indireta para a **placa real** (B3a, N1): `bancada_indireta --placa-real`.
+//! A bancada da luz indireta para a **placa real** (B3, N1): `bancada_indireta --placa-real`.
 //!
 //! **Qual placa.** `--adaptador programa` (o padrão) escolhe a placa como o **app** escolhe: os
 //! mesmos backends do modo automático do Slint (`backends_do_slint`, sem o GL), a preferência de
@@ -11,9 +11,11 @@
 //!
 //! 1. o adaptador, o backend, o driver, os limites e as features que importam (`TIMESTAMP_QUERY`);
 //! 2. o **tempo de compilação** do pipeline do caminho de luz (no DX12 é o FXC, que se repete a
-//!    cada execução do programa: o wgpu-hal só guarda o resultado em memória, por dispositivo; a
-//!    segunda compilação da bancada mostra esse cache em memória, no Vulkan o do driver) e o do primeiro quadro parado (G-buffer, composição,
-//!    envio da BVH);
+//!    cada execução do programa: o wgpu-hal só guarda o resultado em memória, **por dispositivo**) e
+//!    o do primeiro quadro parado (G-buffer, composição, envio da BVH). Cada cena abre um
+//!    **dispositivo novo**, então a compilação na thread e a janela na primeira parada saem **frias**
+//!    (com o FXC inteiro no DX12): a compilação explícita do começo, em outro dispositivo, não aquece
+//!    o cache delas (I2 da revisão do PR 51);
 //! 3. o **custo de GPU por passada** pela consulta de tempo, se a placa tem;
 //! 4. uma **simulação do laço de 60 Hz** pelo `Renderizador`: quadros com a câmera parada, um por
 //!    intervalo da tela, no máximo dois comandos em voo (parecido com a fila do Slint, que pede
@@ -23,7 +25,14 @@
 //!    quadro: o tempo de parede, o lote escolhido, as amostras acumuladas e a origem da medida; no
 //!    fim, as amostras por segundo e quantos ms leva para chegar a 64 e a 1024 amostras. Roda duas
 //!    vezes: com a consulta de tempo e **sem ela** (a política de parede, que é a que vale numa
-//!    placa sem `TIMESTAMP_QUERY`).
+//!    placa sem `TIMESTAMP_QUERY`), cada uma com um **`Renderizador` novo**: o custo e as faixas
+//!    aprendidos com o timestamp não passam para o laço sem a consulta (I2). A coluna "parede" do
+//!    laço é quantizada em 16,7 ms (o laço espera o próximo tique de 60 Hz): não dá para tirar dela
+//!    o custo fixo do quadro fora do compute.
+//! 5. com `--ab-pilha`, uma rodada A/B das **variantes do shader** (a pilha da travessia em memória
+//!    de grupo de 64 níveis, a `var<private>`, a de 32 níveis com a BVH limitada, e o grupo 8 x 8
+//!    contra 8 x 4): passadas inteiras, o mesmo dispositivo de cada cena aberto de novo para cada
+//!    variante (compilação fria), o custo por passada pelo timestamp e as amostras por segundo.
 //!
 //! A saída é um texto legível para colar (o relatório `.txt`), no estilo de
 //! `relatorio-bancada-intel-uhd-2026-12-05.txt`. A bancada usa `poll(Wait)` à vontade (é só medição
@@ -39,10 +48,12 @@ use vista3d::abertura::{
     escolher_adaptador, preferencia_de_energia, preferencia_do_programa, relacao_com_o_programa,
 };
 use vista3d::realista::OrigemDaMedida;
-use vista3d::realista::indireta::gpu::CaminhoGpu;
+use vista3d::realista::indireta::gpu::{
+    CaminhoGpu, PilhaDaIndireta, VERSAO_DO_SHADER, VarianteDoCaminho,
+};
 use vista3d::realista::indireta::orcamento::{ORCAMENTO_MS, mediana, percentil};
 use vista3d::wgpu;
-use vista3d::{CameraVista, ModoVista, OpcoesDesenho, OpcoesRealista, Renderizador};
+use vista3d::{CameraVista, CenaVista, ModoVista, OpcoesDesenho, OpcoesRealista, Renderizador};
 
 use super::{Args, Cenario, cenarios};
 
@@ -166,6 +177,43 @@ fn esperar_ate(alvo: Instant) {
         } else {
             std::hint::spin_loop();
         }
+    }
+}
+
+/// As faixas pedidas por `AXIORDOS_FAIXAS_INDIRETA` (1 a 64; o resto vale o automático).
+fn faixas_forcadas(pedido: Option<&str>) -> Option<u32> {
+    pedido
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|n| (1..=64).contains(n))
+}
+
+/// O que a thread da janela sentiu até a luz indireta estar pronta para acumular (BVH e pipelines
+/// saindo em threads à parte): quantos quadros, o maior tempo de um `desenhar` e quantos passaram
+/// de 100 ms (a janela parece travada) e de 33 ms (perde-se um quadro de 30 Hz).
+#[derive(Default)]
+struct PrimeiraParada {
+    quadros: u32,
+    maior_ms: f64,
+    acima_de_100: u32,
+    acima_de_33: u32,
+}
+
+impl PrimeiraParada {
+    fn quadro(&mut self, desenho_ms: f64) {
+        self.quadros += 1;
+        self.maior_ms = self.maior_ms.max(desenho_ms);
+        self.acima_de_100 += u32::from(desenho_ms > 100.0);
+        self.acima_de_33 += u32::from(desenho_ms > 33.0);
+    }
+
+    fn texto(&self) -> String {
+        format!(
+            "janela na primeira parada: {} quadros até acumular, o `desenhar` mais longo levou {} ms; {} quadros acima de 100 ms (janela travada) e {} acima de 33 ms",
+            self.quadros,
+            v(self.maior_ms, 0),
+            self.acima_de_100,
+            self.acima_de_33
+        )
     }
 }
 
@@ -358,10 +406,93 @@ fn relatar_laco(s: &mut Saida, rotulo: &str, l: &Laco, hz: f64) -> String {
     )
 }
 
+/// Um `Renderizador` com a cena posta, a BVH montada e os pipelines compilados (a luz indireta pronta
+/// para acumular), e o que a janela sentiu até lá.
+struct Preparada {
+    r: Renderizador,
+    primeira_parada: PrimeiraParada,
+    /// Segundos até a BVH sair e os pipelines compilarem.
+    segundos: f64,
+    /// O quadro parado em que a luz indireta passou a poder acumular (ms).
+    primeiro_parado_ms: f64,
+    /// A fase A fria: o primeiro quadro, com a câmera em movimento (ms).
+    fase_a_ms: f64,
+}
+
+/// Põe a cena no `Renderizador` e desenha como o app até a luz indireta poder acumular: primeiro
+/// quadro da fase A com a câmera em movimento, depois quadros parados enquanto a BVH e os pipelines
+/// saem nas threads à parte. Cada quadro mede quanto o `desenhar` segurou a thread da janela.
+#[allow(clippy::too_many_arguments)]
+fn preparar(
+    aberto: &DispositivoAberto,
+    cena: &Arc<CenaVista>,
+    camera: &CameraVista,
+    opcoes: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+    faixas_forcadas: Option<u32>,
+) -> Result<Preparada, String> {
+    let mut r = Renderizador::novo(&aberto.dispositivo, &aberto.fila);
+    r.definir_cena(Arc::clone(cena), camera.alvo);
+    r.forcar_as_faixas_da_indireta(faixas_forcadas);
+    // Primeiro quadro com a câmera em movimento: a fase A (compila os shaders dela, sobe a malha).
+    let t = Instant::now();
+    r.definir_camera_parada(false);
+    r.desenhar(
+        camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Realista,
+            realista: Some(opcoes),
+            ..OpcoesDesenho::default()
+        },
+        largura,
+        altura,
+    );
+    let _ = aberto.dispositivo.poll(wgpu::PollType::wait_indefinitely());
+    let fase_a_ms = t.elapsed().as_secs_f64() * 1000.0;
+    // A BVH sai numa thread, e os pipelines (caminho, G-buffer, composição) em outra: espera as
+    // duas, desenhando quadros parados como o app.
+    let t = Instant::now();
+    let limite_bvh = Instant::now() + Duration::from_secs(300);
+    let opts = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(opcoes),
+        ..OpcoesDesenho::default()
+    };
+    r.definir_camera_parada(true);
+    let mut primeira_parada = PrimeiraParada::default();
+    let primeiro_parado_ms = loop {
+        let t_quadro = Instant::now();
+        r.desenhar(camera, &opts, largura, altura);
+        let desenho_ms = t_quadro.elapsed().as_secs_f64() * 1000.0;
+        let _ = aberto.dispositivo.poll(wgpu::PollType::wait_indefinitely());
+        primeira_parada.quadro(desenho_ms);
+        match r.estado_da_indireta() {
+            vista3d::realista::EstadoDaIndireta::MontandoBvh
+            | vista3d::realista::EstadoDaIndireta::CompilandoPipelines => {}
+            vista3d::realista::EstadoDaIndireta::Indisponivel(m) => {
+                return Err(format!("A luz indireta está INDISPONÍVEL nesta cena: {m}"));
+            }
+            _ => break t_quadro.elapsed().as_secs_f64() * 1000.0,
+        }
+        if Instant::now() > limite_bvh {
+            return Err("A BVH não saiu em 300 s.".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    Ok(Preparada {
+        r,
+        primeira_parada,
+        segundos: t.elapsed().as_secs_f64(),
+        primeiro_parado_ms,
+        fase_a_ms,
+    })
+}
+
 fn bancada_da_cena(
     s: &mut Saida,
     args: &Args,
-    aberto: &DispositivoAberto,
+    abrir: &dyn Fn() -> Result<DispositivoAberto, String>,
     c: Cenario,
     largura: u32,
     altura: u32,
@@ -384,65 +515,78 @@ fn bancada_da_cena(
     let mut opcoes = c.opcoes.clone();
     opcoes.luz_indireta = true;
     opcoes.amostras_indireta_maximas = 1024;
-    let mut r = Renderizador::novo(&aberto.dispositivo, &aberto.fila);
-    r.definir_cena(Arc::new(c.cena), c.camera.alvo);
-    // Primeiro quadro com a câmera em movimento: a fase A (compila os shaders dela, sobe a malha).
-    let t = Instant::now();
-    r.definir_camera_parada(false);
-    r.desenhar(
+    let cena = Arc::new(c.cena);
+    // `AXIORDOS_FAIXAS_INDIRETA=N` força N faixas por passada (1 = passadas inteiras, como antes do
+    // B3): serve para separar o custo do shader do custo de dividir a passada.
+    let faixas_forcadas =
+        faixas_forcadas(std::env::var("AXIORDOS_FAIXAS_INDIRETA").ok().as_deref());
+    if let Some(n) = faixas_forcadas {
+        linha!(
+            s,
+            "faixas por passada FORÇADAS por AXIORDOS_FAIXAS_INDIRETA: {n}"
+        );
+    }
+    if args.ab_pilha {
+        return ab_das_variantes(
+            s, args, abrir, c.nome, &cena, &c.camera, &opcoes, largura, altura,
+        );
+    }
+    // Um dispositivo **novo** para a cena: o cache de shaders compilados em memória do wgpu-hal
+    // (DX12) é por dispositivo, e a compilação explícita do começo, no outro, o deixaria quente. Aqui
+    // a compilação na thread e a janela na primeira parada passam pelo FXC inteiro (I2).
+    let aberto = match abrir() {
+        Ok(a) => a,
+        Err(e) => {
+            linha!(
+                s,
+                "Não foi possível abrir um dispositivo novo para a cena: {e}"
+            );
+            return vec![format!("{}: sem dispositivo novo ({e})", c.nome)];
+        }
+    };
+    linha!(
+        s,
+        "dispositivo novo para esta cena: o cache de shaders em memória do wgpu (DX12) está FRIO, então a compilação na thread e a janela na primeira parada abaixo incluem o FXC inteiro (o cache em disco do driver, no Vulkan e no passo final do DX12, pode estar quente)"
+    );
+    let mut prep = match preparar(
+        &aberto,
+        &cena,
         &c.camera,
-        &OpcoesDesenho {
-            modo: ModoVista::Realista,
-            realista: Some(&opcoes),
-            ..OpcoesDesenho::default()
-        },
+        &opcoes,
         largura,
         altura,
-    );
-    let _ = aberto.dispositivo.poll(wgpu::PollType::wait_indefinitely());
+        faixas_forcadas,
+    ) {
+        Ok(p) => p,
+        Err(m) => {
+            linha!(s, "{m}");
+            return vec![format!("{}: {m}", c.nome)];
+        }
+    };
     linha!(
         s,
         "primeiro quadro da fase A, frio (shaders, malha, céu): {} ms",
-        v(t.elapsed().as_secs_f64() * 1000.0, 0)
+        v(prep.fase_a_ms, 0)
     );
-    // A BVH sai numa thread: espera, desenhando quadros parados.
-    let t = Instant::now();
-    let limite_bvh = Instant::now() + Duration::from_secs(300);
-    let opts = OpcoesDesenho {
-        modo: ModoVista::Realista,
-        realista: Some(&opcoes),
-        ..OpcoesDesenho::default()
-    };
-    r.definir_camera_parada(true);
-    let primeiro_parado = loop {
-        let t_quadro = Instant::now();
-        r.desenhar(&c.camera, &opts, largura, altura);
-        let _ = aberto.dispositivo.poll(wgpu::PollType::wait_indefinitely());
-        match r.estado_da_indireta() {
-            vista3d::realista::EstadoDaIndireta::MontandoBvh => {}
-            vista3d::realista::EstadoDaIndireta::Indisponivel(m) => {
-                linha!(s, "A luz indireta está INDISPONÍVEL nesta cena: {m}");
-                return vec![format!("{}: luz indireta indisponível ({m})", c.nome)];
-            }
-            _ => break t_quadro.elapsed().as_secs_f64() * 1000.0,
-        }
-        if Instant::now() > limite_bvh {
-            linha!(s, "A BVH não saiu em 300 s.");
-            return vec![format!("{}: a BVH não saiu em 300 s", c.nome)];
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
     linha!(
         s,
         "BVH montada na CPU e enviada à GPU: {} s no total (a thread de montagem corre junto com os quadros)",
-        v(t.elapsed().as_secs_f64(), 2)
+        v(prep.segundos, 2)
     );
     linha!(
         s,
-        "primeiro quadro parado (reinício: G-buffer, composição, envio da BVH e a 1ª passada): {} ms",
-        v(primeiro_parado, 0)
+        "compilação dos pipelines da luz indireta NA THREAD (caminho + G-buffer + composição, fora da janela, cache em memória frio): {} ms",
+        prep.r
+            .tempo_da_compilacao_da_indireta_ms()
+            .map_or("sem medida".to_string(), |ms| v(ms, 0))
     );
-    if let Some(m) = r.memoria_realista() {
+    linha!(s, "{}", prep.primeira_parada.texto());
+    linha!(
+        s,
+        "primeiro quadro parado depois disso (reinício: G-buffer, composição, envio da BVH e a 1ª faixa ou passada): {} ms",
+        v(prep.primeiro_parado_ms, 0)
+    );
+    if let Some(m) = prep.r.memoria_realista() {
         linha!(
             s,
             "memória de GPU: Realista {} MiB no total, dos quais a luz indireta {} MiB (BVH, fontes, acumulador, caches e G-buffer)",
@@ -451,7 +595,7 @@ fn bancada_da_cena(
         );
     }
 
-    let tem_timestamp = r.mede_a_indireta_por_timestamp();
+    let tem_timestamp = prep.r.mede_a_indireta_por_timestamp();
     linha!(
         s,
         "consulta de tempo da GPU (TIMESTAMP_QUERY): {}",
@@ -470,7 +614,7 @@ fn bancada_da_cena(
         passada += 1;
         camera.olho[0] += if passada % 2 == 0 { -1.0 } else { 1.0 };
         let l = laco(
-            r, aberto, &camera, &opcoes, largura, altura, args.hz, limite,
+            r, &aberto, &camera, &opcoes, largura, altura, args.hz, limite,
         );
         relatar_laco(s, rotulo, &l, args.hz)
     };
@@ -485,12 +629,36 @@ fn bancada_da_cena(
         v(args.limite_s, 0)
     );
     if tem_timestamp {
-        let r1 = rodar(s, &mut r, "com a consulta de tempo da GPU", true);
+        let r1 = rodar(s, &mut prep.r, "com a consulta de tempo da GPU", true);
         resumo.push(format!("{} {r1}", c.nome));
     }
+    // O laço sem a consulta de tempo, num `Renderizador` NOVO (I2): o que o primeiro aprendeu (o
+    // custo exato e as faixas) não passa para ele, como numa placa sem `TIMESTAMP_QUERY`. O
+    // dispositivo é o mesmo (os pipelines já compilados ficam em cache: aqui só importa a política).
+    drop(prep);
+    linha!(
+        s,
+        "um Renderizador novo para o laço sem a consulta de tempo (monta a BVH de novo; nada do que se aprendeu com o timestamp vale nele):"
+    );
+    let mut sem = match preparar(
+        &aberto,
+        &cena,
+        &c.camera,
+        &opcoes,
+        largura,
+        altura,
+        faixas_forcadas,
+    ) {
+        Ok(p) => p,
+        Err(m) => {
+            linha!(s, "{m}");
+            resumo.push(format!("{}: laço sem timestamp: {m}", c.nome));
+            return resumo;
+        }
+    };
     let r2 = rodar(
         s,
-        &mut r,
+        &mut sem.r,
         "sem a consulta de tempo (política de tempo de parede)",
         false,
     );
@@ -498,9 +666,114 @@ fn bancada_da_cena(
     resumo
 }
 
+/// (compilação na thread em ms, custo por passada em ms, amostras por segundo) de uma variante.
+type MedidasDaVariante = (Option<f64>, Option<f64>, Option<f64>);
+
+/// A rodada A/B das variantes do shader (`--ab-pilha`): passadas inteiras com cada variante, um
+/// dispositivo novo e uma compilação fria por variante, o custo por passada pelo timestamp e as
+/// amostras por segundo. O padrão é a primeira linha; as outras vêm em % dela.
+#[allow(clippy::too_many_arguments)]
+fn ab_das_variantes(
+    s: &mut Saida,
+    args: &Args,
+    abrir: &dyn Fn() -> Result<DispositivoAberto, String>,
+    nome: &str,
+    cena: &Arc<CenaVista>,
+    camera: &CameraVista,
+    opcoes: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> Vec<String> {
+    linha!(
+        s,
+        "A/B das variantes do shader em {nome}: passadas inteiras (faixas forçadas a 1), um dispositivo novo por variante, até {} s de laço cada. O padrão do programa é a primeira linha; a pilha em memória de grupo limita quantos grupos ficam residentes (a de 64 níveis ocupa 16 KiB por grupo de 64 invocações), a privada não limita, e a de 32 níveis (com a BVH limitada a 32 níveis, folhas maiores no fundo) ocupa 8 KiB.",
+        v(args.limite_s.min(30.0), 0)
+    );
+    let variantes = [
+        (PilhaDaIndireta::Grupo, (8, 8)),
+        (PilhaDaIndireta::Grupo, (8, 4)),
+        (PilhaDaIndireta::Privada, (8, 8)),
+        (PilhaDaIndireta::Grupo32, (8, 8)),
+    ];
+    let limite = Duration::from_secs_f64(args.limite_s.min(30.0));
+    // (rótulo, compilação na thread, custo por passada, amostras por segundo)
+    let mut tabela: Vec<(String, MedidasDaVariante)> = Vec::new();
+    let mut camera = *camera;
+    for (i, (pilha, grupo)) in variantes.into_iter().enumerate() {
+        let variante = VarianteDoCaminho { grupo, pilha };
+        let rotulo = format!(
+            "{}x{} pilha {}{}",
+            grupo.0,
+            grupo.1,
+            pilha.nome(),
+            if i == 0 { " (padrão)" } else { "" }
+        );
+        VarianteDoCaminho::forcar(Some(variante));
+        let medida = (|| -> Result<MedidasDaVariante, String> {
+            let aberto = abrir()?;
+            let mut p = preparar(&aberto, cena, &camera, opcoes, largura, altura, Some(1))?;
+            p.r.definir_timestamp_da_indireta(true);
+            camera.olho[0] += if i % 2 == 0 { 1.0 } else { -1.0 };
+            let l = laco(
+                &mut p.r, &aberto, &camera, opcoes, largura, altura, args.hz, limite,
+            );
+            let custos: Vec<f64> = l
+                .quadros
+                .iter()
+                .filter(|q| q.origem == OrigemDaMedida::Timestamp)
+                .filter_map(|q| q.ms_por_passada)
+                .collect();
+            let por_segundo =
+                (l.total_ms > 0.0).then(|| f64::from(l.amostras) / (l.total_ms / 1000.0));
+            Ok((
+                p.r.tempo_da_compilacao_da_indireta_ms(),
+                mediana(&custos),
+                por_segundo,
+            ))
+        })();
+        VarianteDoCaminho::forcar(None);
+        match medida {
+            Ok(m) => tabela.push((rotulo, m)),
+            Err(e) => {
+                linha!(s, "  {rotulo}: não mediu ({e})");
+                tabela.push((rotulo, (None, None, None)));
+            }
+        }
+    }
+    let base = tabela.first().map(|(_, m)| *m);
+    let relativo = |x: Option<f64>, b: Option<f64>| match (x, b) {
+        (Some(x), Some(b)) if b > 0.0 => format!("{} % do padrão", v(100.0 * x / b, 0)),
+        _ => "-".to_string(),
+    };
+    linha!(
+        s,
+        "  variante                          | compilação na thread | custo por passada (timestamp, mediana) | amostras/s (laço todo)"
+    );
+    let mut resumo = Vec::new();
+    for (rotulo, (compilacao, custo, taxa)) in &tabela {
+        let b = base.unwrap_or_default();
+        linha!(
+            s,
+            "  {:<33} | {:>17} ms | {:>20} ms ({:>14}) | {:>9} ({})",
+            rotulo,
+            compilacao.map_or("-".to_string(), |ms| v(ms, 0)),
+            custo.map_or("-".to_string(), |m| v(m, 2)),
+            relativo(*custo, b.1),
+            taxa.map_or("-".to_string(), |t| v(t, 2)),
+            relativo(*taxa, b.2)
+        );
+        resumo.push(format!(
+            "{nome} A/B {rotulo}: custo {} ms, {} amostras/s",
+            custo.map_or("-".to_string(), |m| v(m, 2)),
+            taxa.map_or("-".to_string(), |t| v(t, 2))
+        ));
+    }
+    resumo
+}
+
 /// A bancada inteira. Devolve o texto do relatório.
 pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
-    linha!(s, "Bancada da luz indireta, placa real (Axiordos Arq, B3a)");
+    linha!(s, "Bancada da luz indireta, placa real (Axiordos Arq, B3)");
     linha!(
         s,
         "Sistema: {} {} | {} núcleos de CPU | versão do vista3d {}",
@@ -627,6 +900,11 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
 
     // O pipeline do caminho de luz: a primeira compilação (fria) e a segunda (cache do driver).
     linha!(s, "");
+    linha!(
+        s,
+        "versão do shader do caminho de luz: {VERSAO_DO_SHADER} | {}",
+        VarianteDoCaminho::em_uso().texto()
+    );
     let t = Instant::now();
     let primeiro = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila);
     let frio = t.elapsed().as_secs_f64() * 1000.0;
@@ -634,7 +912,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         Ok(c) => {
             linha!(
                 s,
-                "compilação do pipeline do caminho de luz: {} ms (a 1ª desta execução. No DX12 é o FXC (HLSL → DXBC) mais o DXBC → código da placa, e o FXC se repete a CADA execução do programa: o wgpu só guarda o resultado em memória, por dispositivo, e nada vai para o disco; o driver guarda em disco só o passo final, de modo que a 1ª vez na máquina é um pouco mais lenta que as seguintes. No Vulkan o cache de shaders do driver, em disco, sobrevive entre execuções) | consulta de tempo no caminho: {}",
+                "compilação do pipeline do caminho de luz: {} ms (a 1ª desta execução, neste dispositivo de abertura; cada cena abre um dispositivo novo e mede a compilação na thread de novo, fria. No DX12 é o FXC (HLSL → DXBC) mais o DXBC → código da placa, e o FXC se repete a CADA execução do programa: o wgpu só guarda o resultado em memória, por dispositivo, e nada vai para o disco; o driver guarda em disco só o passo final, de modo que a 1ª vez na máquina é um pouco mais lenta que as seguintes. No Vulkan o cache de shaders do driver, em disco, sobrevive entre execuções) | consulta de tempo no caminho: {}",
                 v(frio, 0),
                 sim(c.tem_timestamp())
             );
@@ -667,6 +945,12 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
     } else {
         args.cena.split(',').map(str::trim).collect()
     };
+    // Um dispositivo novo (mesma placa e mesmos backends) para cada cena e cada variante da rodada
+    // A/B: o cache de shaders em memória do wgpu-hal é por dispositivo.
+    let abrir = || -> Result<DispositivoAberto, String> {
+        abrir_dispositivo(instancia(args.backend.as_deref())?, preferencia)
+            .map_err(|e| e.to_string())
+    };
     let mut resumo = Vec::new();
     for nome in quais {
         for c in cenarios(args, nome) {
@@ -679,7 +963,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
                     100.0 * f64::from(l) * f64::from(a) / (f64::from(largura) * f64::from(altura))
                 );
             }
-            resumo.extend(bancada_da_cena(s, args, &aberto, c, l, a));
+            resumo.extend(bancada_da_cena(s, args, &abrir, c, l, a));
         }
     }
     linha!(s, "");
@@ -727,6 +1011,32 @@ pub fn ler_tamanho(texto: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_primeira_parada_conta_os_quadros_que_travam_a_janela() {
+        let mut p = PrimeiraParada::default();
+        for ms in [4.0, 120.0, 33.0, 34.0, 900.0, 2.0] {
+            p.quadro(ms);
+        }
+        assert_eq!((p.quadros, p.acima_de_100, p.acima_de_33), (6, 2, 3));
+        assert_eq!(p.maior_ms, 900.0);
+        let t = p.texto();
+        assert!(t.contains("6 quadros"), "{t}");
+        assert!(t.contains("900 ms"), "{t}");
+        assert!(t.contains("2 quadros acima de 100 ms"), "{t}");
+        assert!(t.contains("3 acima de 33 ms"), "{t}");
+    }
+
+    #[test]
+    fn as_faixas_forcadas_so_valem_de_1_a_64() {
+        assert_eq!(faixas_forcadas(None), None);
+        assert_eq!(faixas_forcadas(Some("1")), Some(1));
+        assert_eq!(faixas_forcadas(Some(" 6 ")), Some(6));
+        assert_eq!(faixas_forcadas(Some("64")), Some(64));
+        assert_eq!(faixas_forcadas(Some("0")), None);
+        assert_eq!(faixas_forcadas(Some("65")), None);
+        assert_eq!(faixas_forcadas(Some("x")), None);
+    }
 
     #[test]
     fn le_o_tamanho_do_apartamento() {

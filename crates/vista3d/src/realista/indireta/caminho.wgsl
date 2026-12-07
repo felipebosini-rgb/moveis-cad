@@ -12,7 +12,6 @@ const TAU: f32 = 6.28318530717959;
 const FRAC_1_PI: f32 = 0.31830988618379;
 const LONGE: f32 = 1.0e30;
 const SEM_ACERTO: u32 = 0xffffffffu;
-const PILHA_MAXIMA: u32 = 96u;
 const RUGOSIDADE_MINIMA: f32 = 0.045;
 const DISTANCIA_MINIMA_DA_LUZ_MM: f32 = 8.0;
 const B_MINIMO_FITA: f32 = 8.0;
@@ -31,6 +30,53 @@ const DIM_LUZ_U: u32 = 7u;
 const DIM_LUZ_V: u32 = 8u;
 const DIM_PIXEL_X: u32 = 9u;
 const DIM_PIXEL_Y: u32 = 10u;
+// A luz `k` usa a dimensão `DIM_LUZ_ESCOLHA + k` na escolha por reservatório (B3).
+const DIM_LUZ_ESCOLHA: u32 = 16u;
+
+// Constantes de pipeline (o Rust as passa ao criar o pipeline; ver `gpu.rs`). O grupo de trabalho é
+// `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` falso tira o desvio de
+// `tri_em` (a BVH cabe num binding só); o padrão (verdadeiro) serve as entradas de teste.
+override LADO_X: u32 = 8;
+override LADO_Y: u32 = 8;
+override DOIS_BINDINGS: bool = true;
+override INVOCACOES: u32 = LADO_X * LADO_Y;
+// A pilha (I4 da revisão do PR 51; a GPU de verdade escolhe, ver `PilhaDaIndireta` em `gpu.rs`):
+// `PILHA_NIVEIS` níveis (64 ou 32) em memória de grupo (`PILHA_PRIVADA` falso, o padrão) ou em
+// `var<private>` (`PILHA_PRIVADA` verdadeiro; `PILHA_GRUPO` vale 1 e a memória de grupo some).
+// A profundidade da BVH que a GPU aceita é a de `PILHA_NIVEIS` (conferida na montagem e no envio; a do
+// apartamento de 2,8 M de triângulos tem 46).
+override PILHA_NIVEIS: u32 = 64;
+override PILHA_PRIVADA: bool = false;
+override PILHA_GRUPO: u32 = PILHA_NIVEIS * INVOCACOES;
+
+// A pilha da travessia, **por invocação**, na memória de grupo: o WGSL manda zerar todo `var` local e
+// o naga emite `uint pilha[96] = (uint[96])0` a cada travessia (10 por pixel), 384 B de escrita cada.
+// Na memória de grupo a pilha é zerada no máximo uma vez por grupo (e nem isso: o pipeline de
+// produção desliga `zero_initialize_workgroup_memory`; a travessia só lê o que escreveu). A entrada
+// da invocação `i` no nível `n` fica em `pilha[n * INVOCACOES + i]` (as invocações vizinhas em bancos
+// vizinhos). Com 64 invocações e 64 níveis são 16 KiB, o mínimo que as APIs garantem.
+var<workgroup> pilha: array<u32, PILHA_GRUPO>;
+// A variante privada: 64 entradas por invocação, zeradas **uma vez por invocação** (não a cada
+// travessia) e fora da memória de grupo (não limita a ocupação). O tamanho de um `var<private>` é
+// constante: com `PILHA_NIVEIS` 32 só os 32 primeiros níveis são usados.
+var<private> pilha_privada: array<u32, 64>;
+// O índice da invocação no grupo (a coluna da pilha), posto no começo de cada entrada.
+var<private> coluna: u32;
+
+fn pilha_escrever(nivel: u32, no: u32) {
+    if (PILHA_PRIVADA) {
+        pilha_privada[nivel] = no;
+    } else {
+        pilha[nivel * INVOCACOES + coluna] = no;
+    }
+}
+
+fn pilha_ler(nivel: u32) -> u32 {
+    if (PILHA_PRIVADA) {
+        return pilha_privada[nivel];
+    }
+    return pilha[nivel * INVOCACOES + coluna];
+}
 
 struct NoBvh {
     minimo: vec3<f32>,
@@ -82,6 +128,9 @@ struct Params {
     ceu: vec4<u32>,
     // x: teto de brilho; y: viés extra do ponto do G-buffer, relativo à distância ao olho.
     limites: vec4<f32>,
+    // Uma faixa de linhas da passada: x: primeira linha; y: fim (exclusivo); z: invocações por linha
+    // de grupos da fusão.
+    faixa: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -102,6 +151,8 @@ struct Params {
 @group(0) @binding(11) var<storage, read_write> t_saida: array<vec4<u32>>;
 @group(0) @binding(12) var<storage, read> t_in_u: array<vec4<u32>>;
 @group(0) @binding(13) var<storage, read> t_in_f: array<vec4<f32>>;
+// A soma da amostra em curso (faixas): só a fusão a lê.
+@group(0) @binding(14) var<storage, read_write> parcial: array<f32>;
 
 // ---- Vetores ----
 
@@ -205,8 +256,9 @@ fn densidade_do_cosseno(n_l: f32) -> f32 {
 
 // ---- Travessia da BVH (bvh.rs) ----
 
+// Com a BVH num binding só (`DOIS_BINDINGS` falso) não há comparação nem desvio.
 fn tri_em(i: u32) -> Tri {
-    if (i < P.cfg.w) {
+    if (!DOIS_BINDINGS || i < P.cfg.w) {
         return tris_a[i];
     }
     return tris_b[i - P.cfg.w];
@@ -269,7 +321,9 @@ fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -
 
 // `BvhPlana::percorrer`. A pilha guarda só o índice do nó (`u32`): a distância de entrada do nó
 // que sai da pilha se recalcula (é uma função pura do nó e do raio, então o resultado é o mesmo
-// que o da pilha com `f32` da CPU).
+// que o da pilha com `f32` da CPU). O nó corrente fica **numa variável**: ao descer, o filho que
+// ganhou já foi lido para o teste da caixa e não é lido de novo; ao desempilhar, o nó é lido uma
+// vez só (o teste da caixa e o processamento usam a mesma leitura).
 fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
     var r: Acerto;
     r.t = t_max;
@@ -280,17 +334,15 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
         return r;
     }
     let inv = vec3<f32>(1.0 / seguro(d.x), 1.0 / seguro(d.y), 1.0 / seguro(d.z));
-    var pilha: array<u32, 96>;
-    var sp = 0u;
-    let t_raiz = entrada_na_caixa(nos[0], o, inv, r.t);
+    var n = nos[0];
+    let t_raiz = entrada_na_caixa(n, o, inv, r.t);
     if (t_raiz < 0.0) {
         return r;
     }
-    var no = 0u;
+    var sp = 0u;
     var t_no = t_raiz;
     loop {
         if (t_no <= r.t) {
-            let n = nos[no];
             if (n.contagem > 0u) {
                 for (var k = n.primeiro; k < n.primeiro + n.contagem; k = k + 1u) {
                     let h = interseccao_com_triangulo(tri_em(k), o, d, r.t);
@@ -307,30 +359,33 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
             } else {
                 let a = n.primeiro;
                 let b = n.primeiro + 1u;
-                let ta = entrada_na_caixa(nos[a], o, inv, r.t);
-                let tb = entrada_na_caixa(nos[b], o, inv, r.t);
+                let na = nos[a];
+                let nb = nos[b];
+                let ta = entrada_na_caixa(na, o, inv, r.t);
+                let tb = entrada_na_caixa(nb, o, inv, r.t);
                 let acerta_a = ta >= 0.0;
                 let acerta_b = tb >= 0.0;
                 if (acerta_a && acerta_b) {
+                    // Desce pelo filho mais perto e empilha o outro.
                     if (ta <= tb) {
-                        pilha[sp] = b;
-                        no = a;
+                        pilha_escrever(sp, b);
+                        n = na;
                         t_no = ta;
                     } else {
-                        pilha[sp] = a;
-                        no = b;
+                        pilha_escrever(sp, a);
+                        n = nb;
                         t_no = tb;
                     }
-                    sp = min(sp + 1u, PILHA_MAXIMA - 1u);
+                    sp = min(sp + 1u, PILHA_NIVEIS - 1u);
                     continue;
                 }
                 if (acerta_a) {
-                    no = a;
+                    n = na;
                     t_no = ta;
                     continue;
                 }
                 if (acerta_b) {
-                    no = b;
+                    n = nb;
                     t_no = tb;
                     continue;
                 }
@@ -340,18 +395,14 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
             break;
         }
         sp = sp - 1u;
-        no = pilha[sp];
-        let te = entrada_na_caixa(nos[no], o, inv, r.t);
+        n = nos[pilha_ler(sp)];
+        let te = entrada_na_caixa(n, o, inv, r.t);
         t_no = select(3.0e38, te, te >= 0.0);
     }
     if (r.triangulo == SEM_ACERTO) {
         r.t = t_max;
     }
     return r;
-}
-
-fn ocluido(o: vec3<f32>, d: vec3<f32>, t_max: f32) -> bool {
-    return percorrer(o, d, t_max, true).triangulo != SEM_ACERTO;
 }
 
 // ---- Céu e luzes (ambiente.rs) ----
@@ -656,71 +707,80 @@ fn sortear_direcao(s: Sup, lb: Lobos, wo: vec3<f32>, pixel: u32, amostra: u32, j
     return r;
 }
 
-// `luz_artificial`: as duas passadas pelas luzes (sem vetor de pesos).
-fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, origem: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> vec3<f32> {
+// O raio de sombra de um ponto de luz: o que ele vale se não houver oclusão (`contribuicao`) e por
+// onde lançá-lo.
+struct Sombra {
+    ok: bool,
+    l: vec3<f32>,
+    t_max: f32,
+    contribuicao: vec3<f32>,
+};
+
+// A luz escolhida (`SEM_ACERTO` se nenhuma tem peso), o peso dela e a soma dos pesos.
+struct Escolha {
+    indice: u32,
+    peso: f32,
+    soma: f32,
+};
+
+// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3). A luz
+// `k` com peso `pk > 0` toma o lugar da escolhida quando `u_k · (soma até k) < pk`, isto é, com
+// probabilidade `pk / soma até k`: a chance final de cada luz é `peso / soma`, a da escolha em duas
+// passadas (a CPU, `caminho::escolher_luz`, faz o mesmo, com o mesmo `u_k`, a dimensão
+// `DIM_LUZ_ESCOLHA + k`). À parte de `luz_artificial` para os testes compararem a escolha (um
+// inteiro) com a da CPU, com as mesmas dimensões do sorteio.
+fn escolher_a_luz(p: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> Escolha {
+    var e: Escolha;
+    e.indice = SEM_ACERTO;
+    e.peso = 0.0;
+    e.soma = 0.0;
     let n_luzes = P.dims.w;
-    var soma = 0.0;
     for (var k = 0u; k < n_luzes; k = k + 1u) {
-        soma = soma + peso_da_luz(k, s.p);
-    }
-    if (soma <= 0.0) {
-        return vec3<f32>(0.0);
-    }
-    let alvo = aleatorio(pixel, amostra, j, DIM_LUZ) * soma;
-    var acumulado = 0.0;
-    var escolhida = SEM_ACERTO;
-    var peso = 0.0;
-    for (var k = 0u; k < n_luzes; k = k + 1u) {
-        let pk = peso_da_luz(k, s.p);
-        acumulado = acumulado + pk;
+        let pk = peso_da_luz(k, p);
         if (pk > 0.0) {
-            escolhida = k;
-            peso = pk;
-            if (acumulado > alvo) {
-                break;
+            e.soma = e.soma + pk;
+            if (aleatorio(pixel, amostra, j, DIM_LUZ_ESCOLHA + k) * e.soma < pk) {
+                e.indice = k;
+                e.peso = pk;
             }
         }
     }
+    return e;
+}
+
+// `luz_artificial`, até antes do raio de sombra: escolhe a luz (`escolher_a_luz`), sorteia o ponto
+// nela e calcula a contribuição sem sombra.
+fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, pixel: u32, amostra: u32, j: u32) -> Sombra {
+    var r: Sombra;
+    r.ok = false;
+    r.l = vec3<f32>(0.0);
+    r.t_max = 0.0;
+    r.contribuicao = vec3<f32>(0.0);
+    let escolha = escolher_a_luz(s.p, pixel, amostra, j);
+    let escolhida = escolha.indice;
+    let peso = escolha.peso;
+    let soma = escolha.soma;
     if (escolhida == SEM_ACERTO) {
-        return vec3<f32>(0.0);
+        return r;
     }
     let p_escolha = peso / soma;
     let am = amostrar_luz(escolhida, s.p, aleatorio(pixel, amostra, j, DIM_LUZ_U));
     if (!am.ok) {
-        return vec3<f32>(0.0);
+        return r;
     }
     let n_l = dot(s.n, am.l);
     if (n_l <= 0.0) {
-        return vec3<f32>(0.0);
+        return r;
     }
     let t_max = max(am.distancia * (1.0 - 1e-4) - P.desloc.w, 0.0);
-    if (t_max <= 0.0 || ocluido(origem, am.l, t_max)) {
-        return vec3<f32>(0.0);
+    if (t_max <= 0.0) {
+        return r;
     }
-    return brdf(am.l, wo, s.n, lb) * am.lux * (n_l / p_escolha);
-}
-
-// `luz_direta`: o sol e uma luz artificial, com raio de sombra.
-fn luz_direta(s: Sup, wo: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> vec3<f32> {
-    let lb = lobos_de(s, wo);
-    var total = vec3<f32>(0.0);
-    let origem = s.p + s.n * P.desloc.w;
-    if (P.sol_dir.w > 0.5) {
-        let l = dentro_do_cone(
-            P.sol_dir.xyz,
-            P.sol_lux.w,
-            aleatorio(pixel, amostra, j, DIM_SOL_U),
-            aleatorio(pixel, amostra, j, DIM_SOL_V),
-        );
-        let n_l = dot(s.n, l);
-        if (n_l > 0.0 && !ocluido(origem, l, LONGE)) {
-            total = total + brdf(l, wo, s.n, lb) * (P.sol_lux.xyz * n_l);
-        }
-    }
-    if (P.dims.w > 0u) {
-        total = total + luz_artificial(s, wo, lb, origem, pixel, amostra, j);
-    }
-    return total;
+    r.ok = true;
+    r.l = am.l;
+    r.t_max = t_max;
+    r.contribuicao = brdf(am.l, wo, s.n, lb) * am.lux * (n_l / p_escolha);
+    return r;
 }
 
 struct Canais {
@@ -738,52 +798,154 @@ fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
     return clamp(c, vec3<f32>(0.0), vec3<f32>(P.limites.x));
 }
 
+// As etapas do caminho (ver `caminho`).
+const E_ESCOLHER: u32 = 0u;
+const E_ACHOU: u32 = 1u;
+const E_SOL: u32 = 2u;
+const E_SOL_VOLTOU: u32 = 3u;
+const E_LUZ: u32 = 4u;
+const E_LUZ_VOLTOU: u32 = 5u;
+const E_FIM: u32 = 6u;
+
 // `caminho` (sem a luz direta do ponto visível: a fase A a calcula). `vies0` é o viés do primeiro
 // raio (o do ponto do G-buffer é maior).
+//
+// **Um único ponto de travessia** (B3). O caminho tem três tipos de raio: o do rebatimento (o mais
+// perto), o de sombra do sol e o de sombra da luz artificial. Escritos em sequência, cada um tinha a
+// sua cópia inlinada de `percorrer` (quatro, com a do raio da câmera). Aqui o laço é uma máquina de
+// etapas: cada volta **prepara** um raio (`o`, `d`, `t_max`, `qualquer`), **lança** com uma única
+// chamada de `percorrer` e **consome** o resultado, que decide a etapa seguinte:
+//
+//   E_ESCOLHER  sorteia a direção do rebatimento `k`, a roleta e lança o raio mais perto
+//   E_ACHOU     voltou: céu (acaba) ou uma superfície nova, que vira a atual (`s`); prepara a luz
+//   E_SOL       raio de sombra do sol (qualquer acerto); a contribuição fica em `pendente`
+//   E_LUZ       raio de sombra da luz escolhida
+//   E_*_VOLTOU  sem acerto, a contribuição pendente entra na luz direta da superfície
+//   E_FIM       soma `peso · (emissão + luz direta)` e passa ao rebatimento seguinte
+//
+// A conta de cada passo é a do código em sequência (mesmas operações, na mesma ordem), então o
+// resultado é igual bit a bit ao da versão com as quatro cópias.
 fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Canais {
     var indireta = vec3<f32>(0.0);
     var ceu_visivel = vec3<f32>(0.0);
     var s = s0;
     var wo = wo0;
+    var lb = lobos_de(s, wo);
     var peso = vec3<f32>(1.0);
     let rebatimentos = P.cfg.x;
     let roleta_a_partir_de = P.cfg.y;
-    for (var k = 1u; k <= rebatimentos + 1u; k = k + 1u) {
-        let j = k - 1u;
-        let lb = lobos_de(s, wo);
-        let dir = sortear_direcao(s, lb, wo, pixel, amostra, j);
-        if (!dir.ok) {
-            break;
+    var k = 1u;
+    var etapa = E_ESCOLHER;
+    var o = vec3<f32>(0.0);
+    var d = vec3<f32>(0.0);
+    var t_max = 0.0;
+    var qualquer = false;
+    // A luz direta da superfície atual e a contribuição do raio de sombra em voo.
+    var direta = vec3<f32>(0.0);
+    var pendente = vec3<f32>(0.0);
+    loop {
+        var lancar = false;
+        if (etapa == E_FIM) {
+            indireta = indireta + peso * (s.emissao + direta);
+            k = k + 1u;
+            etapa = E_ESCOLHER;
         }
-        peso = peso * dir.w;
-        if (k >= roleta_a_partir_de) {
-            let q = clamp(maximo3(peso), 0.0, 1.0);
-            if (q <= 0.0 || aleatorio(pixel, amostra, j, DIM_ROLETA) >= q) {
+        if (etapa == E_ESCOLHER) {
+            if (k > rebatimentos + 1u) {
                 break;
             }
-            peso = peso * (1.0 / q);
-        }
-        let vies = select(P.desloc.w, vies0, j == 0u);
-        let origem = s.p + s.n * vies;
-        let a = percorrer(origem, dir.wi, LONGE, false);
-        if (a.triangulo == SEM_ACERTO) {
-            let c = peso * ceu_na_direcao(dir.wi);
-            if (k >= 2u) {
-                indireta = indireta + c;
-            } else {
-                ceu_visivel = ceu_visivel + c;
+            let j = k - 1u;
+            let dir = sortear_direcao(s, lb, wo, pixel, amostra, j);
+            if (!dir.ok) {
+                break;
             }
-            break;
+            peso = peso * dir.w;
+            if (k >= roleta_a_partir_de) {
+                let q = clamp(maximo3(peso), 0.0, 1.0);
+                if (q <= 0.0 || aleatorio(pixel, amostra, j, DIM_ROLETA) >= q) {
+                    break;
+                }
+                peso = peso * (1.0 / q);
+            }
+            let vies = select(P.desloc.w, vies0, j == 0u);
+            o = s.p + s.n * vies;
+            d = dir.wi;
+            t_max = LONGE;
+            qualquer = false;
+            lancar = true;
+            etapa = E_ACHOU;
         }
-        if (k > rebatimentos) {
-            break;
+        if (etapa == E_SOL) {
+            etapa = E_LUZ;
+            if (P.sol_dir.w > 0.5) {
+                let l = dentro_do_cone(
+                    P.sol_dir.xyz,
+                    P.sol_lux.w,
+                    aleatorio(pixel, amostra, k, DIM_SOL_U),
+                    aleatorio(pixel, amostra, k, DIM_SOL_V),
+                );
+                let n_l = dot(s.n, l);
+                if (n_l > 0.0) {
+                    pendente = brdf(l, wo, s.n, lb) * (P.sol_lux.xyz * n_l);
+                    o = s.p + s.n * P.desloc.w;
+                    d = l;
+                    t_max = LONGE;
+                    qualquer = true;
+                    lancar = true;
+                    etapa = E_SOL_VOLTOU;
+                }
+            }
         }
-        let y = superficie_de(a, dir.wi);
-        let wo_y = -dir.wi;
-        let luz = y.emissao + luz_direta(y, wo_y, pixel, amostra, k);
-        indireta = indireta + peso * luz;
-        s = y;
-        wo = wo_y;
+        if (etapa == E_LUZ) {
+            etapa = E_FIM;
+            if (P.dims.w > 0u) {
+                let sombra = luz_artificial(s, wo, lb, pixel, amostra, k);
+                if (sombra.ok) {
+                    pendente = sombra.contribuicao;
+                    o = s.p + s.n * P.desloc.w;
+                    d = sombra.l;
+                    t_max = sombra.t_max;
+                    qualquer = true;
+                    lancar = true;
+                    etapa = E_LUZ_VOLTOU;
+                }
+            }
+        }
+        if (!lancar) {
+            continue;
+        }
+        // O único ponto de travessia do caminho.
+        let a = percorrer(o, d, t_max, qualquer);
+        let acertou = a.triangulo != SEM_ACERTO;
+        if (etapa == E_ACHOU) {
+            if (!acertou) {
+                let c = peso * ceu_na_direcao(d);
+                if (k >= 2u) {
+                    indireta = indireta + c;
+                } else {
+                    ceu_visivel = ceu_visivel + c;
+                }
+                break;
+            }
+            if (k > rebatimentos) {
+                break;
+            }
+            s = superficie_de(a, d);
+            wo = -d;
+            lb = lobos_de(s, wo);
+            direta = vec3<f32>(0.0);
+            etapa = E_SOL;
+        } else if (etapa == E_SOL_VOLTOU) {
+            if (!acertou) {
+                direta = direta + pendente;
+            }
+            etapa = E_LUZ;
+        } else {
+            if (!acertou) {
+                direta = direta + pendente;
+            }
+            etapa = E_FIM;
+        }
     }
     var invalida = false;
     var r: Canais;
@@ -808,40 +970,63 @@ fn gravar(pixel: u32, c: Canais, divisor: vec3<f32>) {
     }
 }
 
-// A passada de 1 amostra por pixel.
-@compute @workgroup_size(8, 8, 1)
-fn caminho_principal(@builtin(global_invocation_id) gid: vec3<u32>) {
+// As entradas da passada de 1 amostra por pixel (ou de uma **faixa** de linhas dela: as linhas de
+// `P.faixa.x` a `P.faixa.y`; `gid.y` conta a partir da primeira). Duas entradas, uma por modo de ponto
+// primário, para que a da vista não carregue o código do outro:
+//   `caminho_gbuffer`  o ponto vem do G-buffer da fase A (a vista);
+//   `caminho_camera`   o raio da câmera na BVH, como a CPU (testes e bancada).
+
+// Modo (a): o raio da câmera na BVH, como a CPU (`ContextoDoCaminho::amostra`).
+@compute @workgroup_size(LADO_X, LADO_Y, 1)
+fn caminho_camera(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) indice: u32,
+) {
+    coluna = indice;
     let largura = P.dims.x;
     let altura = P.dims.y;
-    if (gid.x >= largura || gid.y >= altura) {
+    let y = gid.y + P.faixa.x;
+    if (gid.x >= largura || y >= P.faixa.y) {
         return;
     }
-    let pixel = gid.y * largura + gid.x;
+    let pixel = y * largura + gid.x;
     let amostra = P.dims.z;
-    if ((P.cfg.z & 2u) == 0u) {
-        // Modo (a): o raio da câmera na BVH, como a CPU (`ContextoDoCaminho::amostra`).
-        let jx = aleatorio(pixel, amostra, 0u, DIM_PIXEL_X);
-        let jy = aleatorio(pixel, amostra, 0u, DIM_PIXEL_Y);
-        let ndc_x = 2.0 * (f32(gid.x) + jx) / f32(largura) - 1.0;
-        let ndc_y = 1.0 - 2.0 * (f32(gid.y) + jy) / f32(altura);
-        let perto4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
-        let longe4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 1.0, 1.0);
-        let perto = perto4.xyz / perto4.w;
-        let longe = longe4.xyz / longe4.w;
-        let d = normalizar(longe - perto);
-        if (!finito3(d)) {
-            return;
-        }
-        let a = percorrer(perto, d, LONGE, false);
-        if (a.triangulo == SEM_ACERTO) {
-            return;
-        }
-        let s = superficie_de(a, d);
-        gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
+    let jx = aleatorio(pixel, amostra, 0u, DIM_PIXEL_X);
+    let jy = aleatorio(pixel, amostra, 0u, DIM_PIXEL_Y);
+    let ndc_x = 2.0 * (f32(gid.x) + jx) / f32(largura) - 1.0;
+    let ndc_y = 1.0 - 2.0 * (f32(y) + jy) / f32(altura);
+    let perto4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+    let longe4 = P.inv_vp * vec4<f32>(ndc_x, ndc_y, 1.0, 1.0);
+    let perto = perto4.xyz / perto4.w;
+    let longe = longe4.xyz / longe4.w;
+    let d = normalizar(longe - perto);
+    if (!finito3(d)) {
         return;
     }
-    // Modo (b): o ponto primário vem do G-buffer da fase A (profundidade, normal, albedo).
-    let px = vec2<i32>(i32(gid.x), i32(gid.y));
+    let a = percorrer(perto, d, LONGE, false);
+    if (a.triangulo == SEM_ACERTO) {
+        return;
+    }
+    let s = superficie_de(a, d);
+    gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
+}
+
+// Modo (b): o ponto primário vem do G-buffer da fase A (profundidade, normal, albedo).
+@compute @workgroup_size(LADO_X, LADO_Y, 1)
+fn caminho_gbuffer(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) indice: u32,
+) {
+    coluna = indice;
+    let largura = P.dims.x;
+    let altura = P.dims.y;
+    let y = gid.y + P.faixa.x;
+    if (gid.x >= largura || y >= P.faixa.y) {
+        return;
+    }
+    let pixel = y * largura + gid.x;
+    let amostra = P.dims.z;
+    let px = vec2<i32>(i32(gid.x), i32(y));
     let prof = textureLoad(gb_prof, px, 0).x;
     if (prof >= 1.0) {
         return;
@@ -854,7 +1039,7 @@ fn caminho_principal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let ndc = vec2<f32>(
         (f32(gid.x) + 0.5) / f32(largura) * 2.0 - 1.0,
-        1.0 - (f32(gid.y) + 0.5) / f32(altura) * 2.0,
+        1.0 - (f32(y) + 0.5) / f32(altura) * 2.0,
     );
     let h = P.inv_vp_vista * vec4<f32>(ndc, prof, 1.0);
     let p = h.xyz / h.w + P.desloc.xyz;
@@ -882,6 +1067,26 @@ fn caminho_principal(@builtin(global_invocation_id) gid: vec3<u32>) {
     gravar(pixel, caminho(s, wo, pixel, amostra, vies0), divisor);
 }
 
+// A fusão de uma amostra feita em faixas: soma a amostra em curso (`parcial`, binding 14) ao
+// acumulador (binding 6) e a zera para a amostra seguinte. A passada em faixas escreve em `parcial`
+// (o mesmo código, outro buffer no binding 6), e só a fusão mexe no acumulador: a imagem composta
+// mostra **só amostras completas**, nunca metade das linhas com uma amostra a mais.
+@compute @workgroup_size(8, 8, 1)
+fn fundir(
+    @builtin(workgroup_id) grupo: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    // O despacho é 2D (o limite é de 65535 grupos por dimensão): `faixa.z` é quantos grupos cabem
+    // numa linha do despacho. O índice é linear, `grupo linear * 64 + invocação local`: as 64
+    // leituras de um grupo ficam contíguas na memória (M6 do PR 51), em vez de 8 retalhos de 32 B.
+    let i = (grupo.x + grupo.y * P.faixa.z) * 64u + local;
+    if (i >= P.dims.x * P.dims.y * 6u) {
+        return;
+    }
+    acc[i] = acc[i] + parcial[i];
+    parcial[i] = 0.0;
+}
+
 // ---- Pontos de entrada de teste ----
 
 // Os hashes e o número em [0, 1) de cada quádrupla de entrada.
@@ -896,9 +1101,26 @@ fn hash_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
     t_saida[2u * i + 1u] = vec4<u32>(bitcast<u32>(aleatorio(v.x, v.y, v.z, v.w)), 0u, 0u, 0u);
 }
 
+// A escolha de luz por reservatório: (pixel, amostra, rebatimento, 0) e (p, 0) -> (índice ou
+// 0xffffffff, peso, soma dos pesos) em bits.
+@compute @workgroup_size(8, 1, 1)
+fn escolha_de_luz_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= arrayLength(&t_in_u)) {
+        return;
+    }
+    let q = t_in_u[i];
+    let e = escolher_a_luz(t_in_f[i].xyz, q.x, q.y, q.z);
+    t_saida[i] = vec4<u32>(e.indice, bitcast<u32>(e.peso), bitcast<u32>(e.soma), 0u);
+}
+
 // A travessia de cada raio de entrada: (o, t_max), (d, qualquer) -> (t, triângulo, u, v) em bits.
 @compute @workgroup_size(8, 1, 1)
-fn raios_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn raios_teste(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) indice: u32,
+) {
+    coluna = indice;
     let i = gid.x;
     if (2u * i + 1u >= arrayLength(&t_in_f)) {
         return;

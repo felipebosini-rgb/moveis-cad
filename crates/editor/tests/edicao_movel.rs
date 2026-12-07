@@ -476,6 +476,82 @@ fn desenho_sem_selecao_nao_tem_realce_e_com_selecao_tem() {
 }
 
 #[test]
+fn chapa_ajustada_ganha_a_marca_laranja_e_sem_ajuste_nao_ha_camada_a_mais() {
+    use editor::CampoDaPeca;
+    use editor::edicao_movel::desenho::COR_DA_MARCA;
+    use modelo::Papel;
+
+    let (mut s, m, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let v = visao_para(&f);
+    let mut conv = ConversorDaElevacao::novo();
+    let insercao = s.realce_de_insercao();
+
+    // Sem chapa ajustada: nada de marca, e o resultado é o de `converter_com_insercao`.
+    assert!(s.chapas_ajustadas(m).is_empty());
+    let (sem, _) = conv.converter_com_marcas(&f, &[], &[], &insercao, &v, 1.0);
+    assert!(sem.dinamica.is_empty(), "sem ajuste, sem marca");
+    let (igual, _) = conv.converter_com_insercao(&f, &[], &insercao, &v, 1.0);
+    assert_eq!(igual.dinamica.len(), sem.dinamica.len());
+
+    // Ajusta uma lateral pelo painel da peça: ela entra na lista das ajustadas.
+    let lateral = s
+        .projeto()
+        .chapas_do_movel(m)
+        .find(|(_, c)| c.chave().is_some_and(|k| k.papel == Papel::LateralEsquerda))
+        .map(|(id, _)| id)
+        .unwrap();
+    s.selecionar_chapas(m, &[lateral], editor::ModoSelecao::Substituir);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "50cm")
+        .unwrap();
+    let ajustadas = s.chapas_ajustadas(m);
+    assert_eq!(ajustadas, vec![lateral]);
+
+    // A frontal foi refeita com a peça ajustada; a lateral aparece nela.
+    let f = s.frontal_de_edicao().unwrap();
+    let v = visao_para(&f);
+    let alvo = f.pecas.iter().find(|p| p.chapa == lateral).unwrap();
+    let (cena, _) = conv.converter_com_marcas(&f, &[], &ajustadas, &insercao, &v, 1.0);
+    assert_eq!(cena.dinamica.len(), 1);
+    let c = &cena.dinamica[0];
+    // Contorno fino (4 segmentos) e o losango (2 triângulos), todos na cor da marca.
+    assert_eq!(c.segmentos.len(), 4);
+    assert_eq!(c.triangulos.len(), 2);
+    assert!(c.segmentos.iter().all(|x| x.cor == COR_DA_MARCA));
+    assert!(c.triangulos.iter().all(|t| t.cor == COR_DA_MARCA));
+    assert_ne!(COR_DA_MARCA, COR_DO_REALCE);
+    // O losango fica no centro da peça.
+    let (cx, cy) = centro(alvo);
+    let pontos: Vec<[f64; 2]> = c.triangulos.iter().flat_map(|t| t.pontos).collect();
+    let meio = |eixo: usize| {
+        let (min, max) = pontos.iter().fold((f64::MAX, f64::MIN), |(a, b), p| {
+            (a.min(p[eixo]), b.max(p[eixo]))
+        });
+        (min + max) / 2.0
+    };
+    assert!((meio(0) - cx).abs() < 1e-6 && (meio(1) - cy).abs() < 1e-6);
+
+    // Chapa ajustada que não está na frontal não marca; a marca vai por baixo do realce.
+    let (fora, _) = conv.converter_com_marcas(&f, &[], &[Id::novo()], &insercao, &v, 1.0);
+    assert!(fora.dinamica.is_empty());
+    let (ambas, _) = conv.converter_com_marcas(&f, &[lateral], &ajustadas, &insercao, &v, 1.0);
+    assert_eq!(ambas.dinamica.len(), 2);
+    assert!(
+        ambas.dinamica[0]
+            .segmentos
+            .iter()
+            .all(|x| x.cor == COR_DA_MARCA)
+    );
+    assert!(
+        ambas.dinamica[1]
+            .segmentos
+            .iter()
+            .all(|x| x.cor == COR_DO_REALCE)
+    );
+}
+
+#[test]
 fn seleção_pan_e_zoom_nao_refazem_as_estaticas_mas_ocultar_frentes_sim() {
     let (mut s, _, _) = com_balcao();
     assert!(s.entrar_na_edicao_do_movel());

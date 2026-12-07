@@ -120,10 +120,27 @@ pub struct OpcoesCaminho {
     /// pixels que não acertam nada), para a imagem de inspeção da CPU ([`super::composicao`]): não é
     /// a luz direta da fase A (essa é a da GPU, com sombras em cascata e GTAO).
     pub com_direta: bool,
-    /// Teto de cada componente de uma amostra, em cd/m² (para domar "vagalumes" de caminhos raros,
-    /// com viés para baixo). Padrão: sem teto.
-    pub teto_de_brilho: f32,
+    /// Teto de brilho (B3b), em cd/m² de **luminância**, da contribuição de cada caminho a partir do
+    /// **2º rebatimento** (`k ≥ 2`: a luz que chega por dois ou mais rebatimentos de BRDF
+    /// sorteados, ver [`limitar`](ContextoDoCaminho)). Doma os "vagalumes" (um metal liso com sol: a
+    /// luz do sol refletida por um GGX quase espelho, de densidade enorme e probabilidade
+    /// minúscula). Acima do teto a contribuição é **escalada** até a luminância dele (a cor não
+    /// muda); abaixo, nada muda. É um **viés para baixo**, assumido: a energia que os caminhos
+    /// raríssimos e fortes carregariam se perde. `None` = sem teto (a referência sem viés).
+    /// Padrão: [`TETO_DE_BRILHO_PADRAO`], justificado por medida (ver a especificação).
+    pub teto_de_brilho: Option<f32>,
+    /// A partir de que raio de rebatimento `k` o teto vale (1 = também a luz de um rebatimento só,
+    /// o sol refletido por um metal liso visto de uma superfície difusa; 2 = só a de dois ou mais,
+    /// o padrão do B3b). O raio `k` é o `k`-ésimo sorteado pela BRDF a partir do ponto visível.
+    pub teto_a_partir_do_rebatimento: u32,
 }
+
+/// O teto de brilho padrão (cd/m² de luminância) de [`OpcoesCaminho::teto_de_brilho`]. Medido na
+/// cozinha de teste e em duas cenas de metal com sol (ver "B3b" na especificação): ~30 vezes o brilho
+/// de uma superfície branca iluminada de frente pelo sol (~3 × 10⁴ cd/m²) e abaixo dos vagalumes
+/// (10⁷ a 10⁹); não toca em nada da cozinha, perde menos de ~2 % da luz média das cenas de metal e
+/// tira um terço do ruído onde o metal é liso.
+pub const TETO_DE_BRILHO_PADRAO: f32 = 1.0e6;
 
 impl Default for OpcoesCaminho {
     fn default() -> Self {
@@ -132,7 +149,8 @@ impl Default for OpcoesCaminho {
             roleta_a_partir_de: 2,
             so_difuso: false,
             com_direta: false,
-            teto_de_brilho: f32::INFINITY,
+            teto_de_brilho: Some(TETO_DE_BRILHO_PADRAO),
+            teto_a_partir_do_rebatimento: 2,
         }
     }
 }
@@ -441,7 +459,7 @@ impl<'a> ContextoDoCaminho<'a> {
                     // que ele vê direto (canal próprio). Os seguintes são rebatimento.
                     let c = multiplicar(peso, self.fontes.ceu_na_direcao(wi));
                     if k >= 2 {
-                        indireta = somar(indireta, c);
+                        indireta = somar(indireta, self.limitar(c, k));
                     } else {
                         ceu_visivel = somar(ceu_visivel, c);
                     }
@@ -454,7 +472,8 @@ impl<'a> ContextoDoCaminho<'a> {
                     let y = self.superficie(&a, wi);
                     let wo_y = negar(wi);
                     let luz = somar(y.emissao, self.luz_direta(&y, wo_y, sorteio, k));
-                    indireta = somar(indireta, multiplicar(peso, luz));
+                    let c = multiplicar(peso, luz);
+                    indireta = somar(indireta, self.limitar(c, k));
                     s = y;
                     wo = wo_y;
                 }
@@ -469,15 +488,28 @@ impl<'a> ContextoDoCaminho<'a> {
         }
     }
 
-    /// Zera o que não é número (e marca `invalida`: é contado, não escondido) e aplica o teto de
-    /// brilho.
+    /// O teto de brilho ([`OpcoesCaminho::teto_de_brilho`]) de uma contribuição do raio `k` (vale
+    /// a partir de `teto_a_partir_do_rebatimento`, 2 por padrão): acima
+    /// do teto, escala a cor até a luminância dele (mesma cor, menos brilho). Um valor que não é
+    /// número passa intacto (o `sanear` o conta e o zera). O WGSL repete a conta (`limitar`).
+    fn limitar(&self, c: V, k: u32) -> V {
+        let Some(teto) = self.opcoes.teto_de_brilho else {
+            return c;
+        };
+        if k < self.opcoes.teto_a_partir_do_rebatimento {
+            return c;
+        }
+        let l = luminancia(c);
+        if l > teto { escalar(c, teto / l) } else { c }
+    }
+
+    /// Zera o que não é número (e marca `invalida`: é contado, não escondido) e o que é negativo.
     fn sanear(&self, c: V, invalida: &mut bool) -> V {
         if !finito(c) {
             *invalida = true;
             return [0.0; 3];
         }
-        let t = self.opcoes.teto_de_brilho;
-        [c[0].clamp(0.0, t), c[1].clamp(0.0, t), c[2].clamp(0.0, t)]
+        [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]
     }
 
     /// Sorteia a direção de saída (a mistura difuso + GGX) e devolve `(wi, f · cos / pdf)`.

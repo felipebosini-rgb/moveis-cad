@@ -878,6 +878,24 @@ fn imagem_da_gpu(
     amostras: u32,
     limites: Option<LimitesDeEnvio>,
 ) -> vista3d::realista::indireta::gpu::LeituraDoAcumulador {
+    imagem_da_gpu_com(
+        caminho,
+        aberto,
+        (bvh, fontes, camera),
+        amostras,
+        limites,
+        OpcoesCaminho::default(),
+    )
+}
+
+fn imagem_da_gpu_com(
+    caminho: &CaminhoGpu,
+    aberto: &DispositivoAberto,
+    (bvh, fontes, camera): (&BvhPlana, &FontesDeLuz, &CameraVista),
+    amostras: u32,
+    limites: Option<LimitesDeEnvio>,
+    opcoes: OpcoesCaminho,
+) -> vista3d::realista::indireta::gpu::LeituraDoAcumulador {
     let limites = limites.unwrap_or_else(|| LimitesDeEnvio::do_dispositivo(&aberto.dispositivo));
     let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, bvh, limites).expect("cabe");
     let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
@@ -885,7 +903,7 @@ fn imagem_da_gpu(
     let cfg = ConfigGpu {
         largura: L,
         altura: A,
-        opcoes: OpcoesCaminho::default(),
+        opcoes,
         demodular: false,
     };
     caminho
@@ -1024,6 +1042,98 @@ fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_triangulos_so_de_co
         4000.0,
     )];
     estatistica(&cen);
+}
+
+/// Um cômodo fechado todo branco (`rho` = 1) que emite `emissao` cd/m²: o "forno" de
+/// `tests/indireta.rs`, para a GPU conferir o teto de brilho sem ruído (o peso vale sempre 1).
+fn forno_branco(emissao: [f32; 3]) -> CenaVista {
+    use modelo::{Id, Transformacao};
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let mut cena = CenaVista::vazia();
+    let mut ap = Aparencia::opaca("forno", [255; 3], 1.0, 0.0);
+    ap.emissao = emissao;
+    ap.intensidade_emissao = 1.0;
+    let id = cena.adicionar_aparencia(ap);
+    let (l, e) = (2000.0, 20.0);
+    let paredes: [([f64; 3], [f64; 3]); 6] = [
+        ([-e, -e, -e], [l + e, l + e, 0.0]),
+        ([-e, -e, l], [l + e, l + e, l + e]),
+        ([-e, -e, -e], [l + e, 0.0, l + e]),
+        ([-e, l, -e], [l + e, l + e, l + e]),
+        ([-e, 0.0, 0.0], [0.0, l, l]),
+        ([l, 0.0, 0.0], [l + e, l, l]),
+    ];
+    for (i, (mn, mx)) in paredes.iter().enumerate() {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("parede {i}"),
+            malha,
+        );
+    }
+    cena
+}
+
+#[test]
+fn o_teto_de_brilho_da_gpu_confere_com_a_cpu_no_forno_sem_ruido() {
+    // B3b: o teto passa pelo uniforme (`limites.x` e `.z`) e o WGSL repete `limitar`. No forno
+    // branco (`rho = 1`, 3 rebatimentos, só difuso) cada raio traz 100 cd/m² sem ruído: sem teto
+    // 300; com teto 50 a partir do raio 2, 200; desde o raio 1, 150. A GPU tem de dar exatamente o
+    // que a CPU dá (e a CPU, o que a conta a mão dá).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = forno_branco([100.0; 3]);
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::apagada();
+    let camera = CameraVista {
+        olho: [1000.0, 100.0, 1000.0],
+        alvo: [1000.0, 2000.0, 1000.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 70.0,
+        },
+        perto: 50.0,
+        longe: 10_000.0,
+    };
+    for (teto, a_partir_de, esperado) in [
+        (None, 2u32, 300.0f32),
+        (Some(50.0), 2, 200.0),
+        (Some(50.0), 1, 150.0),
+        (Some(50.0), 3, 250.0),
+        (Some(1.0e9), 2, 300.0),
+    ] {
+        let opcoes = OpcoesCaminho {
+            rebatimentos: 3,
+            so_difuso: true,
+            teto_de_brilho: teto,
+            teto_a_partir_do_rebatimento: a_partir_de,
+            ..OpcoesCaminho::default()
+        };
+        let gpu = imagem_da_gpu_com(caminho, aberto, (&bvh, &fontes, &camera), 4, None, opcoes);
+        let media = gpu.media_indireta();
+        assert_eq!(gpu.invalidas, 0);
+        // Todo pixel da imagem enxerga uma parede do cômodo: o valor é o mesmo em todos.
+        for (i, c) in media.chunks(3).enumerate() {
+            for v in c {
+                assert!(
+                    (v / esperado - 1.0).abs() < 2e-4,
+                    "teto {teto:?} desde o raio {a_partir_de}: pixel {i} = {c:?}, esperado {esperado}"
+                );
+            }
+        }
+        // E é o que a CPU dá.
+        let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, opcoes).expect("câmera");
+        let cpu = cpu_amostras(&ctx, 4);
+        for p in &cpu.indireta {
+            assert!((p[1] / esperado - 1.0).abs() < 2e-4, "{p:?} {esperado}");
+        }
+    }
 }
 
 #[test]

@@ -126,7 +126,8 @@ struct Params {
     // x: largura do céu; y: altura do céu; z: deslocamento das luzes em `fontes` (em vec4);
     // w: número de nós.
     ceu: vec4<u32>,
-    // x: teto de brilho; y: viés extra do ponto do G-buffer, relativo à distância ao olho.
+    // x: teto de brilho (luminância; f32::MAX = sem teto); y: viés extra do ponto do G-buffer, relativo
+    // à distância ao olho; z: o teto vale a partir deste raio de rebatimento k.
     limites: vec4<f32>,
     // Uma faixa de linhas da passada: x: primeira linha; y: fim (exclusivo); z: invocações por linha
     // de grupos da fusão.
@@ -802,7 +803,18 @@ fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
         *invalida = true;
         return vec3<f32>(0.0);
     }
-    return clamp(c, vec3<f32>(0.0), vec3<f32>(P.limites.x));
+    return max(c, vec3<f32>(0.0));
+}
+
+// O teto de brilho (`ContextoDoCaminho::limitar`): `P.limites.x` é a luminância máxima de uma
+// contribuição do raio `k` quando `k >= P.limites.z` (f32::MAX = sem teto). Acima dele a cor é
+// escalada, sem mudar de matiz.
+fn limitar(c: vec3<f32>, k: u32) -> vec3<f32> {
+    let l = luminancia(c);
+    if (l > P.limites.x && f32(k) >= P.limites.z) {
+        return c * (P.limites.x / l);
+    }
+    return c;
 }
 
 // As etapas do caminho (ver `caminho`).
@@ -853,7 +865,8 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
     loop {
         var lancar = false;
         if (etapa == E_FIM) {
-            indireta = indireta + peso * (s.emissao + direta);
+            let c = peso * (s.emissao + direta);
+            indireta = indireta + limitar(c, k);
             k = k + 1u;
             etapa = E_ESCOLHER;
         }
@@ -928,7 +941,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             if (!acertou) {
                 let c = peso * ceu_na_direcao(d);
                 if (k >= 2u) {
-                    indireta = indireta + c;
+                    indireta = indireta + limitar(c, k);
                 } else {
                     ceu_visivel = ceu_visivel + c;
                 }

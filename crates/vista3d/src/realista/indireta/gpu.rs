@@ -1261,9 +1261,10 @@ impl CaminhoGpu {
             bvh.n_nos,
         ];
         p.limites = [
-            o.teto_de_brilho.min(f32::MAX),
+            // Sem teto: `f32::MAX` (a luminância nunca passa, e o infinito não vai ao uniforme).
+            o.teto_de_brilho.unwrap_or(f32::MAX).clamp(0.0, f32::MAX),
             VIES_RELATIVO_DO_GBUFFER,
-            0.0,
+            o.teto_a_partir_do_rebatimento.max(1) as f32,
             0.0,
         ];
         p

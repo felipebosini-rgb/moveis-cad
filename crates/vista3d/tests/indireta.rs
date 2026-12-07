@@ -1849,3 +1849,285 @@ fn gravar_os_png() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// B3b: o teto de brilho (k >= 2)
+// ---------------------------------------------------------------------------------------------
+
+/// O forno (cômodo fechado todo branco, `rho` = 1, que emite `emissao` por canal) visto de um ponto
+/// da parede do fundo: `K` rebatimentos somam, **sem roleta** (o peso vale 1), `Σ_k L_e`.
+fn forno_de_cor(emissao: [f32; 3]) -> CenaVista {
+    let mut a = Aparencia::opaca("forno", [255; 3], 1.0, 0.0);
+    a.emissao = emissao;
+    a.intensidade_emissao = 1.0;
+    comodo_fechado(a)
+}
+
+fn indireta_no_forno(cena: &CenaVista, opcoes: OpcoesCaminho) -> [f32; 3] {
+    let bvh = montar(cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::apagada();
+    let ctx = contexto(&bvh, &fontes, &camera_do_comodo(), 8, 8, opcoes);
+    indireta_em_forno(&ctx, [1000.0, 1999.0, 1000.0], [0.0, -1.0, 0.0], 1.0, 64)
+}
+
+#[test]
+fn o_teto_de_brilho_limita_so_a_luz_de_dois_ou_mais_rebatimentos() {
+    // B3b. Três rebatimentos no forno branco: o raio 1 traz 100 cd/m², o 2 traz 100 e o 3 traz 100
+    // (`rho = 1`: o peso é 1 e a roleta não sorteia nada). Sem teto, 300. Com teto 50 a partir do
+    // raio 2: 100 + 50 + 50. Com o teto desde o raio 1: 50 + 50 + 50. Um teto acima de tudo não muda
+    // nada. Sem a mudança (sem teto) o resultado é sempre 300.
+    let cena = forno_de_cor([100.0; 3]);
+    let com = |teto: Option<f32>, a_partir_de: u32| {
+        indireta_no_forno(
+            &cena,
+            OpcoesCaminho {
+                rebatimentos: 3,
+                so_difuso: true,
+                teto_de_brilho: teto,
+                teto_a_partir_do_rebatimento: a_partir_de,
+                ..OpcoesCaminho::default()
+            },
+        )
+    };
+    let confere = |obtido: [f32; 3], esperado: f32, quando: &str| {
+        for c in obtido {
+            assert!(
+                (c / esperado - 1.0).abs() < 1e-4,
+                "{quando}: obtido {obtido:?}, esperado {esperado}"
+            );
+        }
+    };
+    confere(com(None, 2), 300.0, "sem teto");
+    confere(com(Some(1.0e9), 2), 300.0, "teto acima de tudo");
+    confere(com(Some(50.0), 2), 200.0, "teto 50 a partir do raio 2");
+    confere(com(Some(50.0), 1), 150.0, "teto 50 desde o raio 1");
+    confere(com(Some(50.0), 3), 250.0, "teto 50 só no raio 3");
+}
+
+#[test]
+fn o_teto_de_brilho_escala_a_cor_sem_mudar_o_matiz() {
+    // A emissão (100, 50, 25) tem luminância 58,8. Com o teto 50 a partir do raio 2, os raios 2 e 3
+    // viram luminância 50 com a mesma proporção 4 : 2 : 1; o raio 1 passa intacto.
+    let cena = forno_de_cor([100.0, 50.0, 25.0]);
+    let m = indireta_no_forno(
+        &cena,
+        OpcoesCaminho {
+            rebatimentos: 3,
+            so_difuso: true,
+            teto_de_brilho: Some(50.0),
+            ..OpcoesCaminho::default()
+        },
+    );
+    let lum = 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2];
+    let l1 = 0.2126 * 100.0 + 0.7152 * 50.0 + 0.0722 * 25.0;
+    assert!(
+        (lum / (l1 + 2.0 * 50.0) - 1.0).abs() < 1e-4,
+        "luminância {lum}, esperada {}",
+        l1 + 100.0
+    );
+    assert!(
+        (m[0] / m[1] - 2.0).abs() < 1e-4 && (m[1] / m[2] - 2.0).abs() < 1e-4,
+        "{m:?}"
+    );
+}
+
+#[test]
+fn o_padrao_do_teto_de_brilho_e_o_medido() {
+    let o = OpcoesCaminho::default();
+    assert_eq!(
+        o.teto_de_brilho,
+        Some(vista3d::realista::indireta::caminho::TETO_DE_BRILHO_PADRAO)
+    );
+    assert_eq!(o.teto_a_partir_do_rebatimento, 2);
+    assert_eq!(
+        vista3d::realista::indireta::caminho::TETO_DE_BRILHO_PADRAO,
+        1.0e6
+    );
+}
+
+#[test]
+fn o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha() {
+    // B3b, a medida da especificação em pequeno: no metal liso com sol, o sol refletido por um GGX
+    // quase espelho faz amostras de 10⁸ a 10⁹ cd/m² (`maior amostra`, sem o teto, a partir do raio
+    // 2); com o teto padrão nenhuma amostra de k >= 2 passa de 10⁶. Na cozinha (sol e três luzes,
+    // 10 h) o teto padrão não muda **um único** pixel.
+    let (cena, fontes, camera) = metal_liso_com_sol(0.05);
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let sem = OpcoesCaminho {
+        teto_de_brilho: None,
+        ..OpcoesCaminho::default()
+    };
+    let com = OpcoesCaminho::default();
+    // O maior raio 2+ de uma amostra: com `rebatimentos = 3` e a indireta total, a diferença entre
+    // `sem` e `com` só existe se algum k >= 2 passou do teto.
+    let maior = |o: OpcoesCaminho| {
+        let ctx = contexto(&bvh, &fontes, &camera, 32, 18, o);
+        let mut m = 0.0f64;
+        for y in 0..18 {
+            for x in 0..32 {
+                for i in 0..128 {
+                    let a = ctx.amostra(x, y, i).indireta;
+                    m = m.max(f64::from(0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]));
+                }
+            }
+        }
+        m
+    };
+    let (m_sem, m_com) = (maior(sem), maior(com));
+    assert!(m_sem > 1.0e7, "sem teto o vagalume passa de 10⁷: {m_sem}");
+    // O que sobra acima do teto é o raio 1 (que o teto padrão não toca) somado a até dois raios
+    // capados em 10⁶ cada.
+    assert!(m_com < m_sem, "o teto tirou algo: {m_sem} -> {m_com}");
+
+    let (bvh_k, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let dif = |o: OpcoesCaminho| {
+        let ctx = contexto(&bvh_k, &fontes_k, &camera_da_cozinha(), 32, 18, o);
+        let mut acc = Acumulador::novo(32, 18, false);
+        acumular(&ctx, &mut acc, 8, 0, &|| false);
+        acc.imagem_indireta()
+    };
+    assert_eq!(dif(sem), dif(com), "o teto padrão não toca na cozinha");
+}
+
+/// Metal liso com sol: um piso claro ao ar livre, um painel espelhado de pé (rugosidade 0,05, metal 1)
+/// e uma parede clara ao fundo, sob o sol. O sol refletido pelo GGX quase espelho vira "vagalumes".
+fn metal_liso_com_sol(rugosidade_do_metal: f32) -> (CenaVista, FontesDeLuz, CameraVista) {
+    let mut cena = CenaVista::vazia();
+    let piso = cena.adicionar_aparencia(Aparencia::opaca("piso", [200; 3], 0.9, 0.0));
+    let parede = cena.adicionar_aparencia(Aparencia::opaca("parede", [210; 3], 0.9, 0.0));
+    let espelho = cena.adicionar_aparencia(Aparencia::opaca(
+        "espelho",
+        [235; 3],
+        rugosidade_do_metal,
+        1.0,
+    ));
+    let blocos = [
+        ([0.0, 0.0, -50.0], [6000.0, 6000.0, 50.0], piso),
+        ([0.0, 5950.0, 0.0], [6000.0, 50.0, 2500.0], parede),
+        ([0.0, 0.0, 0.0], [30.0, 6000.0, 2500.0], espelho),
+    ];
+    for (i, (o, d, id)) in blocos.iter().enumerate() {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(o[0], o[1], o[2]),
+            d[0],
+            d[1],
+            d[2],
+            [255; 4],
+        )
+        .com_aparencia(*id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("bloco {i}"),
+            malha,
+        );
+    }
+    let n = (0.36f32 + 0.09 + 0.5476).sqrt();
+    let fontes = FontesDeLuz {
+        sol: Some(SolPlano {
+            direcao: [0.6 / n, -0.3 / n, 0.74 / n],
+            lux: [80_000.0; 3],
+            cos_raio: 0.999_989_2,
+        }),
+        ceu: TabelaDoCeu::uniforme([3000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let camera = CameraVista {
+        olho: [4500.0, 500.0, 1800.0],
+        alvo: [1500.0, 3000.0, 300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 50.0,
+        longe: 30_000.0,
+    };
+    (cena, fontes, camera)
+}
+
+/// Média da luminância da indireta, o ruído relativo (`desvio / √n` por pixel, em média, dividido
+/// pela média) e a maior amostra, de `amostras` amostras por pixel de uma imagem `l x a`.
+fn estatisticas_da_indireta(
+    ctx: &ContextoDoCaminho<'_>,
+    l: u32,
+    a: u32,
+    primeira: u32,
+    amostras: u32,
+) -> (f64, f64, f64) {
+    let lum = |c: [f32; 3]| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+    let (mut media, mut ruido, mut maior) = (0.0f64, 0.0f64, 0.0f64);
+    for y in 0..a {
+        for x in 0..l {
+            let (mut s, mut s2) = (0.0f64, 0.0f64);
+            for i in primeira..primeira + amostras {
+                let v = lum(ctx.amostra(x, y, i).indireta);
+                s += v;
+                s2 += v * v;
+                maior = maior.max(v);
+            }
+            let n = f64::from(amostras);
+            let m = s / n;
+            media += m;
+            ruido += ((s2 / n - m * m).max(0.0) / n).sqrt();
+        }
+    }
+    let px = f64::from(l * a);
+    (media / px, ruido / px, maior)
+}
+
+#[test]
+#[ignore = "mede o teto de brilho (B3b) e imprime a tabela da especificação"]
+fn medir_o_teto_de_brilho() {
+    let (cozinha, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let (cena_a, fontes_a, camera_a) = metal_liso_com_sol(0.05);
+    let (cena_b, fontes_b, camera_b) = metal_liso_com_sol(0.25);
+    let bvh_a = montar(&cena_a, None, &opcoes_bvh()).expect("monta");
+    let bvh_b = montar(&cena_b, None, &opcoes_bvh()).expect("monta");
+    let amostras: u32 = std::env::var("AMOSTRAS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
+    for (nome, bvh, fontes, camera) in [
+        ("cozinha às 10 h", &cozinha, &fontes_k, camera_da_cozinha()),
+        ("metal liso (rug. 0,05) + sol", &bvh_a, &fontes_a, camera_a),
+        (
+            "metal semi-liso (rug. 0,25) + sol",
+            &bvh_b,
+            &fontes_b,
+            camera_b,
+        ),
+    ] {
+        println!("--- {nome}: 4 conjuntos independentes de {amostras} amostras por pixel, 64 x 36");
+        for (teto, a_partir_de) in [
+            (None, 2),
+            (Some(1.0e7), 2),
+            (Some(1.0e6), 2),
+            (Some(3.0e5), 2),
+            (Some(1.0e5), 2),
+            (Some(3.0e4), 2),
+            (Some(1.0e6), 1),
+            (Some(1.0e5), 1),
+        ] {
+            let opcoes = OpcoesCaminho {
+                teto_de_brilho: teto,
+                teto_a_partir_do_rebatimento: a_partir_de,
+                ..OpcoesCaminho::default()
+            };
+            let ctx = contexto(bvh, fontes, &camera, 64, 36, opcoes);
+            let (mut medias, mut ruidos, mut maior) = (Vec::new(), Vec::new(), 0.0f64);
+            for conjunto in 0..4 {
+                let (m, r, mx) =
+                    estatisticas_da_indireta(&ctx, 64, 36, conjunto * 100_000, amostras);
+                medias.push(m);
+                ruidos.push(r / m);
+                maior = maior.max(mx);
+            }
+            let media = medias.iter().sum::<f64>() / 4.0;
+            let ruido = ruidos.iter().sum::<f64>() / 4.0;
+            let minimo = medias.iter().copied().fold(f64::MAX, f64::min);
+            let maximo = medias.iter().copied().fold(0.0, f64::max);
+            println!(
+                "teto {teto:>14?} (k >= {a_partir_de}): média {media:>9.1} (conjuntos de {minimo:>9.1} a {maximo:>9.1})  ruído relativo {ruido:>7.4}  maior amostra {maior:>12.0}"
+            );
+        }
+    }
+}

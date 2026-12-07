@@ -3495,6 +3495,67 @@ dependência nova; `cad2d` continua compilando para `wasm32`.
   compressão).
 - Entrar numa janela **girada** é recusado; se o Felipe quiser desenhar em vista girada, é decisão nova.
 
+## Etapa 6C, parte 2 (tela da aba Prancha)
+
+### O que entrega
+
+- **Aba Prancha** (`app/ui/prancha.slint`, global `PranchaUi`, fiação em `app/src/prancha_ui.rs` e `main.rs`): painel
+  esquerdo (264 px) com a lista de pranchas, "+ Nova prancha" (nome e formato; o formato inicial é A3 paisagem), as vistas
+  nomeadas (criar pelo seletor da aba Planta, renomear, escala, apagar, pôr na folha) e a vista selecionada; painel
+  direito (320 px) com as abas Prancha (nome, número, formato, tabela de penas, Exportar PDF, Imprimir, Tabelas de penas,
+  apagar), Janela (vista, tamanho, escala, travar, apagar, entrar na vista) e Carimbo (campos manuais editáveis; campos
+  automáticos somente leitura).
+- **Desenho da folha** pelo renderizador 2D (`vista3d::desenho2d`): folha, moldura, carimbo, janelas com a vista recortada,
+  alças, prévia do arrasto, espessuras reais da tabela de penas com o botão "Espessuras" (desligado por padrão), 100% e
+  "Ajustar à tela".
+- **Teclado** pelo `teclado.rs` (`Foco::Prancha`, mesmas regras da Planta; `foco_da_aba`): a linha de comando vale no papel
+  e dentro da vista (nesta, em mm do modelo, pela `TransformacaoDaVista`). Esc fecha primeiro o diálogo aberto; sem diálogo, vale
+  a regra do núcleo (sai da vista, larga a ferramenta). Tudo se faz só com mouse ou só com teclado.
+- **Tabelas de penas da empresa** (`tabelas_de_penas.json` em `XDG_CONFIG_HOME/AxiordosArq`): carregadas ao abrir,
+  gravadas depois de cada edição (escrita atômica; arquivo inválido: tabelas prontas, aviso e cópia do arquivo). Janela
+  de edição: criar, duplicar, renomear, apagar, editar pena por faixa de ACI, importar `.ctb` (rfd) com os avisos do leitor.
+- **Exportar PDF**: escolher quais pranchas, um PDF só ou um por prancha, avisos conferidos antes de gravar (por exemplo, tabela
+  de penas que não existe; a prancha sai com a padrão), rfd para o destino. **Imprimir**: gera o PDF temporário, abre no leitor do sistema e avisa
+  "imprima em tamanho real (100%)".
+- `#[allow(dead_code)]` de `saida_disco` e `tabelas_disco` removidos.
+- Núcleo (`editor`): `extensao_da_vista`/`alargar_extensao` (a janela nova leva folga de 5 mm de papel em volta e 12 mm
+  embaixo, onde ficam o título da vista e a linha "ESC. 1:n"), `entrar_na_vista` cancela o arrasto pendente, `rgb_do_aci`.
+
+### Decisões
+
+- Rodapé e paleta compartilhados com a Planta (`planta-*`), para a aba parecer do mesmo programa.
+- Selecionar uma janela seleciona a vista dela na lista (e o contrário não move nada).
+- Nome em branco é recusado; **nomes de vista repetidos são aceitos** (a vista é identificada pelo id, não pelo nome).
+- Duplo clique = dois cliques em até 400 ms e 6 px (a Slint não entrega o contador de cliques). O primeiro clique de um
+  duplo clique começa um arrasto; `entrar_na_vista` o cancela (bug achado nas capturas: a janela andava ao entrar).
+- Os painéis e as mensagens espelham o estado no `BeforeRendering`; propriedade mudada ali só aparece no quadro seguinte,
+  por isso `espelhar` devolve `bool` e o `main` pede outro redesenho.
+- `.ctb` importado leva o nome do arquivo, a menos que se digite outro nome. Limite de 16 MiB por `.ctb`.
+- Ganchos só de depuração (compilados fora do release), para os testes e as capturas: `AXIORDOS_TESTE_PDF`,
+  `AXIORDOS_TESTE_PASTA_PDF`, `AXIORDOS_TESTE_CTB`, `AXIORDOS_TESTE_SEM_LEITOR`, `AXIORDOS_TESTE_ABA=prancha`,
+  `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir`, `AXIORDOS_TESTE_PRANCHA_PAINEL=n`,
+  `AXIORDOS_TESTE_JANELA=LxA`.
+- Capturas reais: Xvfb + lavapipe (`SLINT_WGPU_CPU=1`, `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json`), com eventos
+  de mouse e teclado (xdotool, depois de `windowfocus`) e `HOME`/`XDG_CONFIG_HOME` limpos a cada rodada (sobra de
+  recuperação e de tabelas muda o resultado).
+
+### Testes
+
+- `app::prancha_teste` (25): mesa simulada de mouse e teclado, com a A3 montada (planta 1:50 e elevação sul 1:25),
+  seleção e arrasto, entrar e sair da vista, cota à mão com um desfazer, exportação (um PDF e um por prancha, sem
+  sobrescrever), impressão, importação de `.ctb`, persistência das tabelas, duplo clique com a mão tremendo.
+- `editor/tests/prancha_desenho2d.rs` ganhou a folga da janela nova e o arrasto cancelado ao entrar na vista.
+
+### Pendências
+
+- **[CONFERIR no Windows]** abrir o PDF no leitor padrão e imprimir em tamanho real numa impressora de verdade
+  (a abertura do leitor não pôde ser exercitada no sandbox; os testes usam `AXIORDOS_TESTE_SEM_LEITOR`).
+- **[CONFERIR com .ctb real do Felipe]** a importação (a captura e os testes usam um `.ctb` mínimo).
+- Não há diálogo de impressão nativo: a impressão passa pelo leitor de PDF (decisão do briefing).
+- O texto do carimbo não é cortado na célula: um título comprido ("Cozinha: planta e elevação") encosta na borda direita
+  do campo Título no PDF. Vem do carimbo da etapa 6A; resolver com ajuste de altura/largura do texto.
+- Entrar numa janela **girada** continua recusado (decisão da parte 1).
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

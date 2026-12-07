@@ -1043,6 +1043,31 @@ impl Sessao {
         self.versao_do_projeto += 1;
     }
 
+    /// Roda `f` e, se ela falhar, desfaz o que ela deixou no projeto **fora do histórico**: as
+    /// cópias trazidas do catálogo ([`Sessao::trazer_item_do_catalogo`] e
+    /// [`Sessao::trazer_material_do_catalogo`]) antes de uma edição que acabou recusada. O
+    /// programa usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para
+    /// só então editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada
+    /// muda. As edições recusadas não registram nada, então o que sobra na fila de registros
+    /// desde o início de `f` são só as cópias, que saem na ordem inversa e da fila de registros
+    /// a entregar ao arquivo (o contador de alterações volta ao que era).
+    pub fn desfazendo_copias_se_falhar<T, E>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let fila = self.registros_aplicados.len();
+        let versao = self.versao_do_projeto;
+        let resultado = f(self);
+        if resultado.is_err() && self.registros_aplicados.len() >= fila {
+            for registro in self.registros_aplicados.split_off(fila).iter().rev() {
+                // Cada registro acabou de ser aplicado a este projeto: o inverso sempre confere.
+                let _ = self.projeto.aplicar(&registro.inverso());
+            }
+            self.versao_do_projeto = versao;
+        }
+        resultado
+    }
+
     /// Esvazia e devolve a fila dos registros aplicados desde a última chamada, na ordem em
     /// que foram aplicados: cada transação, cada desfazer e cada refazer. O programa os
     /// entrega, um a um, ao arquivo (`Documento::registrar`), depois dos conteúdos dos

@@ -1356,6 +1356,45 @@ fn com_todas_as_alturas_fixas_o_ajuste_manual_nao_vira_a_frase_da_sobra() {
 }
 
 #[test]
+fn copias_do_catalogo_de_uma_acao_recusada_saem_e_as_de_uma_aceita_ficam() {
+    let (mut s, _m, c) = com_balcao();
+    s.tomar_registros();
+    let antes = s.projeto().clone();
+    let (alterado, passos) = (s.alterado(), s.historico().passos_desfazer());
+
+    // Falhou depois de trazer a corrediça: ela sai, sem rastro na fila nem no histórico.
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        s.trazer_item_do_catalogo(&c, "COR-45")?;
+        s.trazer_material_do_catalogo(&c, "MDF-M18")?;
+        Err(ErroEdicao::GavetasInvalidas(13))
+    });
+    assert_eq!(r, Err(ErroEdicao::GavetasInvalidas(13)));
+    assert_eq!(*s.projeto(), antes);
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.alterado(), alterado);
+    assert_eq!(s.historico().passos_desfazer(), passos);
+
+    // Deu certo: as cópias ficam e vão para o arquivo.
+    let cor = s
+        .desfazendo_copias_se_falhar(|s| s.trazer_item_do_catalogo(&c, "COR-45"))
+        .unwrap();
+    assert!(s.projeto().itens_ferragem().contem(cor));
+    assert!(s.tem_registros_pendentes());
+    assert!(s.alterado());
+
+    // O que o projeto já tinha não é tirado por uma falha: só a cópia nova.
+    s.tomar_registros();
+    let com_corredica = s.projeto().clone();
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        assert_eq!(s.trazer_item_do_catalogo(&c, "COR-45")?, cor);
+        Err(ErroEdicao::MovelInexistente)
+    });
+    assert!(r.is_err());
+    assert_eq!(*s.projeto(), com_corredica);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
 fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
     let (mut s, m, c) = com_balcao();
     s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })

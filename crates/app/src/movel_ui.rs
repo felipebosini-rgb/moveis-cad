@@ -735,7 +735,19 @@ fn e_puxador(r: &RegraFuracao) -> bool {
 
 /// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
 /// sessão deixa a mensagem da barra de status.
+///
+/// As ferragens e materiais trazidos do catálogo para a ação só ficam no projeto se a edição
+/// passar: numa recusa, as cópias saem de novo (elas não entram no histórico).
 pub fn executar(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    movel: Id<Movel>,
+    acao: &Acao,
+) -> Result<Vec<String>, String> {
+    sessao.desfazendo_copias_se_falhar(|s| executar_e_deixar_copias(s, catalogo, movel, acao))
+}
+
+fn executar_e_deixar_copias(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
     movel: Id<Movel>,
@@ -1538,16 +1550,33 @@ mod testes {
             assert!(erro.contains("1 a 12"), "{ruim:?}: {erro}");
             assert_eq!(*s.projeto(), antes);
         }
-        // 12 gavetas num balcão de 720 não cabem: a frase diz até quantas cabem. (A corrediça
-        // trazida do catálogo não é desfeita pela recusa; ela entra antes, para a comparação.)
-        s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+        // 12 gavetas num balcão de 720 não cabem: a frase diz até quantas cabem. O projeto
+        // não tem corrediça: a que a ação traz do catálogo não pode ficar depois da recusa.
+        let tem_corredica = |s: &Sessao| {
+            s.projeto()
+                .itens_ferragem()
+                .iter()
+                .any(|(_, i)| i.codigo == "COR-45")
+        };
+        assert!(!tem_corredica(&s));
+        s.tomar_registros();
+        let (alterado, passos) = (s.alterado(), s.historico().passos_desfazer());
         let antes = s.projeto().clone();
         let erro = executar_campo(&mut s, &c, m, &acao, "12").unwrap_err();
         assert!(erro.contains("no máximo"), "{erro}");
-        assert_eq!(*s.projeto(), antes);
+        assert_eq!(
+            *s.projeto(),
+            antes,
+            "a recusa não deixa a corrediça copiada"
+        );
+        assert!(!tem_corredica(&s));
+        assert!(!s.tem_registros_pendentes(), "nada a gravar no arquivo");
+        assert_eq!(s.alterado(), alterado);
+        assert_eq!(s.historico().passos_desfazer(), passos);
         // 4 cabem, sem pendência.
         let pendencias = executar_campo(&mut s, &c, m, &acao, " 4 ").unwrap();
         assert!(pendencias.is_empty(), "{pendencias:?}");
+        assert!(tem_corredica(&s), "com a edição aceita, a corrediça fica");
         let vaos = s.parametros_do_movel(m).unwrap().vaos;
         assert_eq!(vaos[0].frentes_do_gaveteiro.as_ref().unwrap().1.len(), 4);
         // O painel nomeia as gavetas como gavetas.

@@ -96,15 +96,17 @@ fn quadro_em(
     r.ler_imagem_cor().expect("imagem de cor")
 }
 
-/// Desenha até a BVH sair (a montagem é numa thread).
+/// Desenha até a BVH sair e os pipelines compilarem (as duas coisas são em threads à parte).
 fn esperar_a_bvh(r: &mut Renderizador, camera: &CameraVista, o: &OpcoesRealista) {
     let limite = Instant::now() + Duration::from_secs(120);
     loop {
         quadro(r, camera, o);
         match r.estado_da_indireta() {
-            EstadoDaIndireta::MontandoBvh => {}
+            EstadoDaIndireta::MontandoBvh | EstadoDaIndireta::CompilandoPipelines => {}
             EstadoDaIndireta::Indisponivel(m) => panic!("luz indireta indisponível: {m}"),
-            _ => return,
+            // Em movimento a vista é a fase A: só vale depois de os pipelines saírem.
+            _ if r.pipelines_da_indireta_prontos() => return,
+            _ => {}
         }
         assert!(Instant::now() < limite, "a BVH não saiu em 120 s");
         std::thread::sleep(Duration::from_millis(20));
@@ -1615,4 +1617,217 @@ fn parados_pequeno(
         }
     }
     (lotes, ())
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3 desempenho: a compilação fora da thread da janela e a passada em faixas
+// ---------------------------------------------------------------------------------------------
+
+/// Desenha quadros até o estado ser o pedido (ou o tempo acabar) e devolve o maior tempo de parede
+/// de um quadro, em ms.
+fn ate_o_estado_medindo_o_quadro(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    parado: bool,
+    chegou: impl Fn(&EstadoDaIndireta) -> bool,
+    limite_s: u64,
+) -> (f64, usize) {
+    let limite = Instant::now() + Duration::from_secs(limite_s);
+    let (mut maior, mut quadros) = (0.0f64, 0usize);
+    r.definir_camera_parada(parado);
+    while !chegou(&r.estado_da_indireta()) {
+        let t = Instant::now();
+        quadro(r, camera, o);
+        maior = maior.max(t.elapsed().as_secs_f64() * 1000.0);
+        quadros += 1;
+        assert!(Instant::now() < limite, "o estado não chegou");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (maior, quadros)
+}
+
+#[test]
+fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // A compilação leva 1,5 s (a thread dorme): se o quadro a esperasse, passaria disso.
+    r.definir_atraso_da_compilacao_da_indireta(1500);
+    // Parada desde o começo: a BVH sai e a compilação começa (aquecimento).
+    let (_, _) = ate_o_estado_medindo_o_quadro(
+        &mut r,
+        &camera,
+        &o,
+        true,
+        |e| *e == EstadoDaIndireta::CompilandoPipelines,
+        120,
+    );
+    assert!(!r.pipelines_da_indireta_prontos());
+    assert_eq!(r.tempo_da_compilacao_da_indireta_ms(), None);
+    // Durante a compilação: cada quadro é rápido, pede outro quadro e é a imagem da fase A.
+    let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+    let fase_a = quadro(&mut ref_r, &camera, &opcoes_cornell(false, 16));
+    let inicio = Instant::now();
+    let mut maior = 0.0f64;
+    let mut quadros_compilando = 0;
+    while r.estado_da_indireta() == EstadoDaIndireta::CompilandoPipelines {
+        let t = Instant::now();
+        let img = quadro(&mut r, &camera, &o);
+        maior = maior.max(t.elapsed().as_secs_f64() * 1000.0);
+        if r.estado_da_indireta() == EstadoDaIndireta::CompilandoPipelines {
+            quadros_compilando += 1;
+            assert!(r.pede_novo_quadro(), "compilando tem de pedir outro quadro");
+            assert_eq!(r.amostras_indiretas(), 0);
+            confere_iguais("compilando", &img, &fase_a);
+        }
+        assert!(
+            inicio.elapsed() < Duration::from_secs(60),
+            "a compilação não acabou"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(quadros_compilando >= 3, "{quadros_compilando} quadros");
+    assert!(
+        maior < 700.0,
+        "um quadro esperou a compilação: {maior:.0} ms (a compilação leva 1500 ms)"
+    );
+    // Depois: acumula, e o tempo da thread ficou registrado (inclui o atraso).
+    let t = r.tempo_da_compilacao_da_indireta_ms().expect("tempo");
+    assert!(t >= 1500.0, "{t}");
+    assert!(r.pipelines_da_indireta_prontos());
+    let img = acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    assert!(diferenca_media(&img, &fase_a) > 0.5);
+}
+
+#[test]
+fn a_compilacao_comeca_com_a_camera_em_movimento_e_ja_esta_pronta_quando_ela_para() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // Sempre em movimento: o aquecimento não espera a câmera parar.
+    r.definir_camera_parada(false);
+    let limite = Instant::now() + Duration::from_secs(120);
+    while !r.pipelines_da_indireta_prontos() {
+        quadro(&mut r, &camera, &o);
+        assert_eq!(
+            r.estado_da_indireta(),
+            match r.estado_da_indireta() {
+                EstadoDaIndireta::MontandoBvh => EstadoDaIndireta::MontandoBvh,
+                _ => EstadoDaIndireta::EmMovimento,
+            }
+        );
+        assert!(Instant::now() < limite, "os pipelines não ficaram prontos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(r.tempo_da_compilacao_da_indireta_ms().is_some());
+    // Ao parar, o primeiro quadro já acumula (não passa por `CompilandoPipelines`).
+    r.definir_camera_parada(true);
+    quadro(&mut r, &camera, &o);
+    assert!(
+        matches!(
+            r.estado_da_indireta(),
+            EstadoDaIndireta::Acumulando { .. } | EstadoDaIndireta::Completa { .. }
+        ),
+        "{:?}",
+        r.estado_da_indireta()
+    );
+    assert!(r.amostras_indiretas() >= 1 || r.faixas_da_indireta_por_passada() > 1);
+}
+
+#[test]
+fn desligar_a_luz_indireta_nao_compila_nada() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(false, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    for _ in 0..10 {
+        quadro(&mut r, &camera, &o);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!r.pipelines_da_indireta_prontos());
+    assert_eq!(r.tempo_da_compilacao_da_indireta_ms(), None);
+}
+
+#[test]
+fn em_faixas_a_imagem_so_ganha_amostras_inteiras_e_chega_ao_mesmo_acumulador() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 3);
+
+    // Referência: passadas inteiras.
+    let mut inteiro = renderizador(a, cornell_de_teste(), &camera);
+    inteiro.forcar_as_faixas_da_indireta(Some(1));
+    esperar_a_bvh(&mut inteiro, &camera, &o);
+    acumular_ate_o_teto(&mut inteiro, &camera, &o);
+    assert_eq!(inteiro.amostras_indiretas(), 3);
+    assert_eq!(inteiro.faixas_da_indireta_por_passada(), 1);
+
+    // Em 5 faixas por passada: o contador só sobe quando a amostra fecha, e o acumulador nunca
+    // tem uma amostra pela metade.
+    let mut faixas = renderizador(a, cornell_de_teste(), &camera);
+    faixas.forcar_as_faixas_da_indireta(Some(5));
+    esperar_a_bvh(&mut faixas, &camera, &o);
+    faixas.definir_camera_parada(true);
+    let mut vistos = Vec::new();
+    let mut quadros = 0;
+    while faixas.amostras_indiretas() < 3 {
+        quadro(&mut faixas, &camera, &o);
+        quadros += 1;
+        confere_estado_e_amostras(&faixas);
+        vistos.push(faixas.amostras_indiretas());
+        assert!(quadros < 2000, "não terminou: {vistos:?}");
+    }
+    assert_eq!(faixas.faixas_da_indireta_por_passada(), 5);
+    assert!(
+        vistos.windows(2).all(|p| p[1] >= p[0]) && vistos.iter().all(|&n| n <= 3),
+        "{vistos:?}"
+    );
+    // 3 amostras de 5 faixas são 15 faixas: não cabem num quadro só (o lote cresce no máximo o
+    // dobro por quadro: 1, 2, 4, ...), então houve quadros sem amostra nova.
+    assert!(quadros >= 3, "{quadros} quadros: {vistos:?}");
+    assert_eq!(vistos.last(), Some(&3));
+    assert!(
+        vistos[0] < 3,
+        "o primeiro quadro não pode ter feito tudo: {vistos:?}"
+    );
+    acumuladores_iguais("faixas contra passadas inteiras", &faixas, &inteiro);
+}
+
+#[test]
+fn num_quadro_grande_sem_medida_a_primeira_passada_ja_sai_em_faixas() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 2);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    // 1024 x 768 = 0,79 Mpx: sem medida nenhuma, 4 faixas por passada (1 por 0,25 Mpx).
+    let mut img = quadro_em(&mut r, &camera, &o, 1024, 768);
+    assert!(
+        r.faixas_da_indireta_por_passada() >= 2,
+        "faixas: {}",
+        r.faixas_da_indireta_por_passada()
+    );
+    assert!(
+        r.amostras_indiretas() == 0 || r.faixas_da_indireta_por_passada() > 1,
+        "uma passada inteira num quadro grande sem medida"
+    );
+    // A imagem do quadro sem amostra completa é a da fase A.
+    if r.amostras_indiretas() == 0 {
+        let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+        let fase_a = quadro_em(&mut ref_r, &camera, &opcoes_cornell(false, 2), 1024, 768);
+        confere_iguais("sem amostra completa", &img, &fase_a);
+    }
+    for _ in 0..400 {
+        if !r.pede_novo_quadro() {
+            break;
+        }
+        img = quadro_em(&mut r, &camera, &o, 1024, 768);
+    }
+    assert_eq!(r.amostras_indiretas(), 2);
+    let _ = img;
 }

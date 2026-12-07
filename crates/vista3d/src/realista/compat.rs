@@ -84,6 +84,7 @@ pub fn limites_servem_a_indireta(l: &wgpu::Limits) -> bool {
         && l.max_compute_workgroup_size_y >= crate::abertura::LADO_DO_GRUPO
         && l.max_compute_workgroup_size_z >= 1
         && l.max_compute_workgroups_per_dimension >= crate::abertura::GRUPOS_POR_DIMENSAO
+        && l.max_compute_workgroup_storage_size >= crate::abertura::MEMORIA_DE_GRUPO_NECESSARIA
 }
 
 impl Capacidades {

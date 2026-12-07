@@ -2890,7 +2890,7 @@ impl RenderRealista {
                 self.queue.submit(Some(enc.finish()));
             }
             // Soma as amostras deste quadro.
-            self.somar_amostras_indiretas(ind, c, &g0, &v_prof, plano.passadas);
+            self.somar_amostras_indiretas(ind, c, &g0, &v_prof, plano);
             // Compõe, desenha o vidro, a curva de tom e o passe final.
             let mut enc_c = self
                 .device

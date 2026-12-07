@@ -51,9 +51,11 @@ pub use crate::realista::indireta::orcamento::{
     OrigemDaMedida, PASSADAS_MAXIMAS_POR_QUADRO, TEMPO_DA_MISTURA_MS, peso_da_mistura,
 };
 use crate::realista::indireta::orcamento::{
-    EstadoDoLote, HistoricoDeLotes, MedidasDoQuadro, amostras_por_segundo, escolher_lote,
-    mistura_terminou, montar_medidas, suavizar,
+    EstadoDoLote, HistoricoDeLotes, MedidasDoQuadro, amostras_por_segundo_em_faixas, escolher_lote,
+    faixas_por_passada, faixas_restantes, linhas_do_quadro, mistura_terminou, montar_medidas,
+    plano_de_faixas, suavizar,
 };
+use std::sync::mpsc;
 use std::time::Instant;
 
 /// Formato do G-buffer.
@@ -119,6 +121,10 @@ pub enum EstadoDaIndireta {
     Desligada,
     /// A BVH ainda está sendo montada.
     MontandoBvh,
+    /// A BVH está pronta e os pipelines (o compute, o G-buffer e a composição) ainda estão sendo
+    /// compilados **numa thread à parte** (B3): a vista segue na fase A. No DX12 o FXC leva cerca de
+    /// 8 s, e antes isso congelava a janela.
+    CompilandoPipelines,
     /// Câmera em movimento: a fase A.
     EmMovimento,
     Acumulando {
@@ -137,7 +143,9 @@ impl EstadoDaIndireta {
     pub fn pede_novo_quadro(&self) -> bool {
         matches!(
             self,
-            EstadoDaIndireta::MontandoBvh | EstadoDaIndireta::Acumulando { .. }
+            EstadoDaIndireta::MontandoBvh
+                | EstadoDaIndireta::CompilandoPipelines
+                | EstadoDaIndireta::Acumulando { .. }
         )
     }
 }
@@ -153,6 +161,8 @@ pub struct EntradaDaDecisao {
     pub so_vista: bool,
     pub camera_parada: bool,
     pub bvh: FaseDaBvh,
+    /// Os pipelines da luz indireta já foram compilados (e aceitos pela placa).
+    pub pipelines_prontos: bool,
     pub amostras: u32,
     pub maximo: u32,
     /// A mistura com a fase A já terminou (ver [`mistura_terminou`]).
@@ -179,6 +189,9 @@ pub fn decidir(e: &EntradaDaDecisao) -> EstadoDaIndireta {
     }
     if !e.camera_parada {
         return EstadoDaIndireta::EmMovimento;
+    }
+    if !e.pipelines_prontos {
+        return EstadoDaIndireta::CompilandoPipelines;
     }
     estado_da_acumulacao(e.amostras, e.maximo, e.mistura_completa)
 }
@@ -317,6 +330,40 @@ pub(in crate::realista) struct RecursosIndireta {
     aviso_dado: Option<String>,
     /// Luzes cortadas (acima do que a GPU enxerga) já avisadas.
     aviso_de_luzes: Option<u32>,
+    /// A compilação dos pipelines numa thread à parte, em curso (B3). Sobrevive a `liberar` e a
+    /// `soltar_a_cena`: o pipeline não depende da cena, e perder 8 s de FXC por ligar e desligar a
+    /// opção seria pior que deixá-la terminar.
+    compilando: Option<Compilacao>,
+    /// Quanto a thread levou para compilar os pipelines (ms), quando já terminou.
+    tempo_da_compilacao_ms: Option<f64>,
+    /// Faixas por passada da acumulação em curso (1 = passadas inteiras). Só muda no limite entre
+    /// duas amostras.
+    faixas: u32,
+    /// O custo de uma passada **inteira** que a vista conhece (ms) e se ele é exato (timestamp).
+    /// Sobrevive ao reinício: o quadro que reinicia não tem medida nova, mas sabe quanto custava.
+    custo_conhecido: Option<(f64, bool)>,
+    /// Atraso artificial da thread de compilação (ms), só nos testes: prova que o quadro não
+    /// espera por ela.
+    #[cfg(feature = "exemplos")]
+    atraso_da_compilacao_ms: u64,
+    /// Força as faixas por passada (1 = passadas inteiras), só nos testes: compara o que as faixas
+    /// somam com o que as passadas inteiras somam.
+    #[cfg(feature = "exemplos")]
+    faixas_forcadas: Option<u32>,
+}
+
+/// O resultado da thread de compilação dos pipelines.
+struct PipelinesProntos {
+    caminho: Result<CaminhoGpu, String>,
+    gbuffer: Result<wgpu::RenderPipeline, String>,
+    compor: Result<PipelineCompor, String>,
+    /// Quanto a thread levou (ms).
+    ms: f64,
+}
+
+/// Uma compilação em curso.
+struct Compilacao {
+    receptor: mpsc::Receiver<PipelinesProntos>,
 }
 
 impl Default for RecursosIndireta {
@@ -354,6 +401,14 @@ impl Default for RecursosIndireta {
             estado: EstadoDaIndireta::Desligada,
             aviso_dado: None,
             aviso_de_luzes: None,
+            compilando: None,
+            tempo_da_compilacao_ms: None,
+            faixas: 1,
+            custo_conhecido: None,
+            #[cfg(feature = "exemplos")]
+            atraso_da_compilacao_ms: 0,
+            #[cfg(feature = "exemplos")]
+            faixas_forcadas: None,
         }
     }
 }
@@ -368,6 +423,7 @@ impl RecursosIndireta {
         self.com_niveis = false;
         self.bvh = None;
         self.fase = FaseDaBvh::Ausente;
+        self.faixas = 1;
         self.falha_permanente = None;
         self.sem_espaco = None;
         self.fontes = None;
@@ -443,6 +499,13 @@ impl RecursosIndireta {
         self.zerar_a_medida();
     }
 
+    /// Os três pipelines (o compute, o G-buffer e a composição) estão prontos e foram aceitos.
+    fn pipelines_prontos(&self) -> bool {
+        matches!(self.caminho, Some(Ok(_)))
+            && self.pipeline_gbuffer.is_some()
+            && self.compor.is_some()
+    }
+
     fn reconstrutor(&mut self) -> &ReconstrutorDaBvh {
         self.reconstrutor.get_or_insert_with(Default::default)
     }
@@ -468,7 +531,12 @@ impl RecursosIndireta {
 pub(in crate::realista) struct PlanoIndireta {
     /// Refaz os caches, o G-buffer e zera o acumulador.
     pub reiniciar: bool,
+    /// O lote do quadro: passadas inteiras, ou **faixas** quando uma passada não cabe no orçamento
+    /// (ver `faixas_por_passada`).
     pub passadas: u32,
+    /// As linhas de amostra que o quadro soma (`passadas` × linhas de cada unidade, sem passar do
+    /// que falta até o teto).
+    pub linhas: u32,
 }
 
 /// A chave do quadro: tudo o que, ao mudar, reinicia a acumulação.
@@ -536,6 +604,34 @@ impl RenderRealista {
     /// O dispositivo foi aberto com a consulta de tempo da GPU e a vista a está usando.
     pub fn mede_a_indireta_por_timestamp(&self) -> bool {
         matches!(self.indireta.caminho.as_ref(), Some(Ok(c)) if c.mede_por_timestamp())
+    }
+
+    /// Só os testes: atraso artificial da thread de compilação dos pipelines.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_atraso_da_compilacao_da_indireta(&mut self, ms: u64) {
+        self.indireta.atraso_da_compilacao_ms = ms;
+    }
+
+    /// Só os testes: força as faixas por passada (`Some(1)` = passadas inteiras; `None` volta ao
+    /// automático). Vale para a próxima amostra.
+    #[cfg(feature = "exemplos")]
+    pub fn forcar_as_faixas_da_indireta(&mut self, faixas: Option<u32>) {
+        self.indireta.faixas_forcadas = faixas;
+    }
+
+    /// Quanto a thread dos pipelines levou (ms), quando já terminou.
+    pub fn tempo_da_compilacao_da_indireta_ms(&self) -> Option<f64> {
+        self.indireta.tempo_da_compilacao_ms
+    }
+
+    /// Os pipelines da luz indireta (compute, G-buffer e composição) estão prontos.
+    pub fn pipelines_da_indireta_prontos(&self) -> bool {
+        self.indireta.pipelines_prontos()
+    }
+
+    /// Faixas por passada da acumulação (1 = passadas inteiras).
+    pub fn faixas_da_indireta_por_passada(&self) -> u32 {
+        self.indireta.faixas.max(1)
     }
 
     /// Fixa os milissegundos desde que a câmera parou que a mistura com a fase A usa (`None` volta
@@ -676,7 +772,7 @@ impl RenderRealista {
                     r.fase = FaseDaBvh::Pronta;
                     r.chave = None;
                 }
-                Err(e) if matches!(e, ErroDeEnvio::NaoCabe { .. }) || e.e_falta_de_memoria() => {
+                Err(e) if e.pede_uma_bvh_menor() => {
                     match se_nao_couber(r.niveis.is_some(), r.com_niveis) {
                         SeNaoCouber::RefazerComNiveis => {
                             r.com_niveis = true;
@@ -762,6 +858,16 @@ impl RenderRealista {
         let nao_roda = !self.capacidades.compute || compativel || recusa.is_some();
         if !nao_roda {
             self.tratar_bvh(r);
+            // Aquece os pipelines assim que a luz indireta vale, ainda com a câmera em movimento: a
+            // compilação (thread à parte) acaba enquanto a pessoa olha a cena, não na primeira
+            // parada. O quadro só olha, sem esperar.
+            if let Some(m) = self.avancar_pipelines(r) {
+                return self.falha_do_dispositivo(r, m);
+            }
+            if let Some(Err(m)) = &r.caminho {
+                let m = m.clone();
+                return self.falha_do_dispositivo(r, m);
+            }
         }
         let mut entrada = EntradaDaDecisao {
             luz_indireta: true,
@@ -773,6 +879,7 @@ impl RenderRealista {
                 Some(m) => FaseDaBvh::Indisponivel(m.clone()),
                 None => r.fase.clone(),
             },
+            pipelines_prontos: r.pipelines_prontos(),
             // Nada acumulado ainda: só interessa se a opção vale agora. As amostras de verdade
             // entram na segunda decisão, depois do reinício.
             amostras: 0,
@@ -789,28 +896,6 @@ impl RenderRealista {
         }
         if !matches!(r.estado, EstadoDaIndireta::Acumulando { .. }) {
             return None;
-        }
-
-        // Pipelines (uma vez).
-        if r.caminho.is_none() {
-            r.caminho =
-                Some(CaminhoGpu::novo(&self.device, &self.queue).map_err(|e| e.to_string()));
-        }
-        if let Some(Err(m)) = &r.caminho {
-            let m = m.clone();
-            return self.falha_do_dispositivo(r, m);
-        }
-        if r.pipeline_gbuffer.is_none() {
-            match self.criar_pipeline_do_gbuffer() {
-                Ok(p) => r.pipeline_gbuffer = Some(p),
-                Err(m) => return self.falha_do_dispositivo(r, m),
-            }
-        }
-        if r.compor.is_none() {
-            match self.criar_pipeline_de_compor() {
-                Ok(p) => r.compor = Some(p),
-                Err(m) => return self.falha_do_dispositivo(r, m),
-            }
         }
 
         // Alvos e acumulador no tamanho do quadro.
@@ -926,20 +1011,77 @@ impl RenderRealista {
         r.estado = decidir(&entrada);
         let amostras = r.amostras();
         let usar_timestamp = r.usar_timestamp;
-        let medidas = match r.caminho.as_ref() {
+        let altura = c.altura;
+        let pixels = u64::from(c.largura) * u64::from(c.altura);
+        let linhas_feitas = r.acc.as_ref().map_or(0, |a| a.linhas_feitas);
+        // As medidas, em **passadas inteiras** (o custo de uma passada).
+        let (medidas, gpu_exato) = match r.caminho.as_ref() {
             Some(Ok(cam)) => {
                 cam.definir_uso_do_timestamp(usar_timestamp);
-                montar_medidas(
-                    reiniciar,
-                    cam.ms_por_passada_da_gpu(),
-                    cam.ultima_duracao_ms(),
-                    ms_desde_o_anterior,
+                let gpu = cam.ms_por_passada_da_gpu();
+                (
+                    montar_medidas(reiniciar, gpu, cam.ultima_duracao_ms(), ms_desde_o_anterior),
+                    gpu,
                 )
             }
-            _ => MedidasDoQuadro::default(),
+            _ => (MedidasDoQuadro::default(), None),
         };
         let parede = medidas.parede_ms;
-        let restantes = maximo.saturating_sub(amostras);
+
+        // Em quantas faixas dividir a passada (B3). Só no limite entre duas amostras (com uma em
+        // curso as linhas já feitas valem para as faixas de hoje). Com timestamp o custo é exato e
+        // decide sempre; sem ele, a parede só **liga** a divisão (passada inteira que estoura o
+        // quadro) e depois a política do lote cuida do resto: voltar a diminuir por ela oscilaria.
+        let faixas_antes = r.faixas.max(1);
+        let na_parede_antes = r.lotes_recentes.na_parede();
+        if let Some(ms) = gpu_exato {
+            r.custo_conhecido = Some((ms, true));
+        } else if faixas_antes == 1 && !reiniciar {
+            let limite_superior = DiagnosticoDaIndireta::custo_mostrado(
+                &medidas,
+                OrigemDaMedida::Parede,
+                na_parede_antes,
+            );
+            if let Some(ub) = limite_superior {
+                r.custo_conhecido = Some((ub, false));
+            }
+        }
+        let faixas_pedidas = if linhas_feitas > 0 {
+            faixas_antes
+        } else {
+            match r.custo_conhecido {
+                Some((ms, true)) => {
+                    faixas_por_passada(Some(ms), true, altura, pixels, faixas_antes)
+                }
+                Some((ms, false)) if faixas_antes <= 1 => {
+                    faixas_por_passada(Some(ms), false, altura, pixels, faixas_antes)
+                }
+                Some((_, false)) => faixas_antes,
+                None if faixas_antes > 1 => faixas_antes,
+                None => faixas_por_passada(None, false, altura, pixels, 1),
+            }
+        };
+        #[cfg(feature = "exemplos")]
+        let faixas_pedidas = if linhas_feitas > 0 {
+            faixas_pedidas
+        } else {
+            r.faixas_forcadas.unwrap_or(faixas_pedidas)
+        };
+        let plano_f = plano_de_faixas(altura, faixas_pedidas);
+        // A unidade do lote mudou: os dois lotes e o teto da parede valem na unidade nova.
+        if plano_f.faixas != faixas_antes && !reiniciar {
+            r.lotes_recentes.reescalar(faixas_antes, plano_f.faixas);
+            r.estado_do_lote = r.estado_do_lote.reescalar(faixas_antes, plano_f.faixas);
+        }
+        r.faixas = plano_f.faixas;
+        let f = f64::from(plano_f.faixas);
+        // As medidas em faixas (uma passada = `faixas` faixas): a política roda igual, na unidade nova.
+        let por_faixa = MedidasDoQuadro {
+            gpu_ms_por_passada: medidas.gpu_ms_por_passada.map(|v| v / f),
+            callback_ms_por_passada: medidas.callback_ms_por_passada.map(|v| v / f),
+            parede_ms: medidas.parede_ms,
+        };
+        let restantes = faixas_restantes(amostras, maximo, linhas_feitas, altura, plano_f.linhas);
         let anterior = r.lotes_recentes.ultimo();
         // A parede de agora mostra o lote de dois quadros atrás (fila do Slint): é por ele que se
         // divide o diagnóstico (N6).
@@ -947,12 +1089,22 @@ impl RenderRealista {
         let (passadas, origem) = if restantes == 0 {
             (0, r.diagnostico.origem)
         } else {
-            let l = escolher_lote(&medidas, restantes, anterior, r.estado_do_lote);
+            let l = escolher_lote(&por_faixa, restantes, anterior, r.estado_do_lote);
             r.estado_do_lote = l.estado;
             (l.passadas, l.origem)
         };
+        let linhas = linhas_do_quadro(
+            passadas,
+            plano_f.linhas,
+            amostras,
+            maximo,
+            linhas_feitas,
+            altura,
+        );
         // As amostras por segundo do lote anterior, no intervalo que ele ocupou.
-        if let Some(taxa) = parede.and_then(|w| amostras_por_segundo(na_parede, w)) {
+        if let Some(taxa) =
+            parede.and_then(|w| amostras_por_segundo_em_faixas(na_parede, plano_f.faixas, w))
+        {
             r.taxa = Some(suavizar(r.taxa, taxa));
         }
         if restantes == 0 {
@@ -960,14 +1112,18 @@ impl RenderRealista {
         }
         r.diagnostico = DiagnosticoDaIndireta {
             origem,
-            ms_por_passada: DiagnosticoDaIndireta::custo_mostrado(&medidas, origem, na_parede),
+            // O custo de uma passada **inteira** (o das faixas vezes quantas são).
+            ms_por_passada: DiagnosticoDaIndireta::custo_mostrado(&por_faixa, origem, na_parede)
+                .map(|ms| ms * f),
             passadas_no_quadro: passadas,
             amostras_por_segundo: r.taxa,
             parede_ms: parede,
+            faixas_por_passada: plano_f.faixas,
         };
         Some(PlanoIndireta {
             reiniciar,
             passadas,
+            linhas,
         })
     }
 
@@ -1015,18 +1171,105 @@ impl RenderRealista {
         })
     }
 
-    /// O pipeline do G-buffer, com os escopos de erro do wgpu (o compilador do backend pode
-    /// recusar o WGSL): `Err` vira "indisponível", nunca pânico.
-    fn criar_pipeline_do_gbuffer(&self) -> Result<wgpu::RenderPipeline, String> {
-        crate::gpu::com_escopos_de_erro(&self.device, || self.pipeline_do_gbuffer_sem_escopo())
+    /// Compila os pipelines da luz indireta (o compute, o G-buffer e a composição) **numa thread à
+    /// parte** (B3). O FXC do DX12 leva cerca de 8 s e antes isso rodava dentro do quadro: a janela
+    /// congelava (e o Windows a marcava "Não está respondendo" depois de 5 s) a cada execução. A
+    /// thread só recebe cópias baratas do dispositivo, da fila, do módulo e do layout da fase A
+    /// (objetos do wgpu são `Send + Sync`); cada pipeline vai dentro dos escopos de erro **da
+    /// própria thread** (os escopos do wgpu são por thread). O quadro só olha o resultado
+    /// ([`receber_pipelines`](Self::receber_pipelines)): sem bloquear.
+    fn iniciar_compilacao(&self, r: &mut RecursosIndireta) {
+        let (envio, receptor) = mpsc::channel();
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let shader = self.shader.clone();
+        let layout = self.layout_pipeline_cena.clone();
+        let formato_hdr = self.formato_hdr;
+        #[cfg(feature = "exemplos")]
+        let atraso = r.atraso_da_compilacao_ms;
+        let tarefa = move || {
+            let inicio = Instant::now();
+            #[cfg(feature = "exemplos")]
+            if atraso > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(atraso));
+            }
+            let caminho = CaminhoGpu::novo(&device, &queue).map_err(|e| e.to_string());
+            let gbuffer = crate::gpu::com_escopos_de_erro(&device, || {
+                Self::pipeline_do_gbuffer(&device, &shader, &layout)
+            });
+            let compor = crate::gpu::com_escopos_de_erro(&device, || {
+                Self::pipeline_de_compor(&device, formato_hdr)
+            });
+            let _ = envio.send(PipelinesProntos {
+                caminho,
+                gbuffer,
+                compor,
+                ms: inicio.elapsed().as_secs_f64() * 1000.0,
+            });
+        };
+        match std::thread::Builder::new()
+            .name("pipelines da luz indireta".into())
+            .spawn(tarefa)
+        {
+            Ok(_) => r.compilando = Some(Compilacao { receptor }),
+            Err(e) => {
+                r.caminho = Some(Err(format!(
+                    "não foi possível criar a thread dos pipelines da luz indireta: {e}"
+                )));
+            }
+        }
     }
 
-    /// O pipeline da composição, com os escopos de erro (ver `criar_pipeline_do_gbuffer`).
-    fn criar_pipeline_de_compor(&self) -> Result<PipelineCompor, String> {
-        crate::gpu::com_escopos_de_erro(&self.device, || self.pipeline_de_compor_sem_escopo())
+    /// Olha, sem bloquear, se a thread dos pipelines terminou; se sim, guarda o que ela devolveu.
+    /// Um pipeline do compute recusado vale para o renderizador todo (`caminho` com `Err`); o do
+    /// G-buffer e o da composição recusados valem até a opção ser desligada e ligada.
+    fn receber_pipelines(&mut self, r: &mut RecursosIndireta) -> Option<String> {
+        let c = r.compilando.as_ref()?;
+        let p = match c.receptor.try_recv() {
+            Ok(p) => p,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // A thread morreu sem responder (pânico no driver): conta como recusa.
+                r.compilando = None;
+                r.caminho = Some(Err(
+                    "a thread dos pipelines da luz indireta terminou sem resposta".into(),
+                ));
+                return None;
+            }
+        };
+        r.compilando = None;
+        r.tempo_da_compilacao_ms = Some(p.ms);
+        r.caminho = Some(p.caminho);
+        let mut falha = None;
+        match p.gbuffer {
+            Ok(g) => r.pipeline_gbuffer = Some(g),
+            Err(m) => falha = Some(m),
+        }
+        match p.compor {
+            Ok(c) => r.compor = Some(c),
+            Err(m) => falha = falha.or(Some(m)),
+        }
+        falha
     }
 
-    fn pipeline_do_gbuffer_sem_escopo(&self) -> wgpu::RenderPipeline {
+    /// Cuida dos pipelines: começa a compilá-los (uma vez) e recebe o que a thread já fez. Devolve o
+    /// motivo se a placa recusou o G-buffer ou a composição.
+    fn avancar_pipelines(&mut self, r: &mut RecursosIndireta) -> Option<String> {
+        if r.pipelines_prontos() || r.caminho.as_ref().is_some_and(Result::is_err) {
+            return None;
+        }
+        if r.compilando.is_none() {
+            self.iniciar_compilacao(r);
+        }
+        self.receber_pipelines(r)
+    }
+
+    /// O pipeline do G-buffer (sem escopos de erro: quem chama os põe).
+    fn pipeline_do_gbuffer(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
         let atributos_vertice =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
         let atributos_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
@@ -1037,58 +1280,58 @@ impl RenderRealista {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         };
-        self.device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("realista gbuffer"),
-                layout: Some(&self.layout_pipeline_cena),
-                vertex: wgpu::VertexState {
-                    module: &self.shader,
-                    entry_point: Some("vs_principal"),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<crate::montagem::Vertice>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &atributos_vertice,
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<
-                                crate::realista::materiais::DadosVertice,
-                            >() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &atributos_aparencia,
-                        }),
-                    ],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some("fs_gbuffer"),
-                    compilation_options: Default::default(),
-                    targets: &[alvo(), alvo()],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: FORMATO_PROFUNDIDADE,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("realista gbuffer"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_principal"),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::montagem::Vertice>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_vertice,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::realista::materiais::DadosVertice>(
+                        ) as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_aparencia,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_gbuffer"),
+                compilation_options: Default::default(),
+                targets: &[alvo(), alvo()],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: FORMATO_PROFUNDIDADE,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
-    fn pipeline_de_compor_sem_escopo(&self) -> PipelineCompor {
-        let modulo = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("realista compor"),
-                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                    "../compor.wgsl"
-                ))),
-            });
+    /// O pipeline da composição (sem escopos de erro: quem chama os põe).
+    fn pipeline_de_compor(
+        device: &wgpu::Device,
+        formato_hdr: wgpu::TextureFormat,
+    ) -> PipelineCompor {
+        let modulo = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("realista compor"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "../compor.wgsl"
+            ))),
+        });
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1099,72 +1342,66 @@ impl RenderRealista {
             },
             count: None,
         };
-        let layout = self
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("realista compor"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("realista compor"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    tex(1),
-                    tex(2),
-                    tex(3),
-                    tex(4),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 5,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let pl = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("realista compor"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("realista compor"),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState {
-                    module: &modulo,
-                    entry_point: Some("vs_tela"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
+                    count: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &modulo,
-                    entry_point: Some("fs_compor"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.formato_hdr,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-        let uniformes = self.device.create_buffer(&wgpu::BufferDescriptor {
+                tex(1),
+                tex(2),
+                tex(3),
+                tex(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("realista compor"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("realista compor"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &modulo,
+                entry_point: Some("vs_tela"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &modulo,
+                entry_point: Some("fs_compor"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: formato_hdr,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniformes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista compor uniformes"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -1177,16 +1414,17 @@ impl RenderRealista {
         }
     }
 
-    /// Soma `plano.passadas` amostras ao acumulador, com o G-buffer deste quadro.
+    /// Soma as linhas de amostra do plano (passadas inteiras ou faixas) ao acumulador, com o
+    /// G-buffer deste quadro.
     pub(super) fn somar_amostras_indiretas(
         &self,
         r: &mut RecursosIndireta,
         c: &ContextoRealista<'_>,
         g0: &GlobaisRealista,
         v_prof: &wgpu::TextureView,
-        passadas: u32,
+        plano: &PlanoIndireta,
     ) {
-        if passadas == 0 {
+        if plano.linhas == 0 {
             return;
         }
         let (Some(Ok(caminho)), Some(bvh), Some(fontes), Some(alvos)) = (
@@ -1235,11 +1473,13 @@ impl RenderRealista {
             opcoes: OpcoesCaminho::default(),
             demodular: true,
         };
-        if let Err(e) = caminho.acumular(bvh, fontes, acc, &cfg, &Primario::GBuffer(&g), passadas) {
+        if let Err(e) =
+            caminho.acumular_linhas(bvh, fontes, acc, &cfg, &Primario::GBuffer(&g), plano.linhas)
+        {
             eprintln!("luz indireta: {e}");
             return;
         }
-        r.lotes_recentes.registrar(passadas);
+        r.lotes_recentes.registrar(plano.passadas);
         // O estado vale para a imagem que acaba de sair (não um quadro atrasado).
         r.estado = estado_da_acumulacao(r.amostras(), r.maximo, r.mistura_completa());
     }
@@ -1351,6 +1591,7 @@ mod testes {
             so_vista: true,
             camera_parada: true,
             bvh: FaseDaBvh::Pronta,
+            pipelines_prontos: true,
             amostras: 0,
             maximo: 1024,
             mistura_completa: true,
@@ -1561,5 +1802,27 @@ mod testes {
         assert_eq!(decidir(&e), EstadoDaIndireta::Completa { amostras: 8 });
         e.amostras = 0; // reiniciou: o acumulador foi zerado antes de decidir
         assert!(decidir(&e).pede_novo_quadro());
+    }
+
+    #[test]
+    fn com_a_bvh_pronta_e_os_pipelines_compilando_o_estado_e_compilando_e_pede_quadros() {
+        let mut e = entrada();
+        e.pipelines_prontos = false;
+        assert_eq!(decidir(&e), EstadoDaIndireta::CompilandoPipelines);
+        assert!(decidir(&e).pede_novo_quadro());
+        // Em movimento a vista é a fase A, e quem manda é o movimento.
+        e.camera_parada = false;
+        assert_eq!(decidir(&e), EstadoDaIndireta::EmMovimento);
+        // A BVH montando vem antes (a ordem do que falta).
+        e.camera_parada = true;
+        e.bvh = FaseDaBvh::Montando;
+        assert_eq!(decidir(&e), EstadoDaIndireta::MontandoBvh);
+        // Com tudo pronto, acumula.
+        let mut e = entrada();
+        e.pipelines_prontos = true;
+        assert!(matches!(
+            decidir(&e),
+            EstadoDaIndireta::Acumulando { .. } | EstadoDaIndireta::Completa { .. }
+        ));
     }
 }

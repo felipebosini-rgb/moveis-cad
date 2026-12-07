@@ -26,8 +26,19 @@
 //!
 //! # Memória
 //!
-//! A pilha da travessia é só de `u32` (96 entradas = 384 B por invocação, metade do B1); o resto é
-//! o que a BVH ocupa ([`BvhPlana::bytes`]) mais 24 bytes por pixel do acumulador.
+//! A pilha da travessia é só de `u32`, **na memória de grupo** (64 níveis por invocação, 16 KiB por
+//! grupo de 64: B3; antes eram 96 entradas zeradas a cada travessia); o resto é o que a BVH ocupa
+//! ([`BvhPlana::bytes`]) mais 24 bytes por pixel do acumulador (e outros 24 B por pixel só quando
+//! uma passada é dividida em faixas: a amostra em curso, ver [`AcumuladorGpu`]).
+//!
+//! # Faixas (B3)
+//!
+//! [`CaminhoGpu::acumular_linhas`] soma uma quantidade de **linhas** de amostras, não de passadas
+//! inteiras: quando uma passada custa mais que o orçamento do quadro a vista a divide em faixas e
+//! faz só as que cabem. As linhas de uma amostra incompleta vão para um buffer à parte (`parcial`),
+//! que só entra no acumulador (a "fusão") quando a última linha da amostra fica pronta: o
+//! acumulador **só tem amostras completas**, a composição nunca mostra metade da imagem com uma
+//! amostra a mais, e o resultado de cada `(pixel, amostra)` continua o mesmo.
 
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,6 +66,38 @@ pub const BYTES_POR_PIXEL_DO_ACUMULADOR: u64 = 24;
 /// Fração da distância ao olho somada ao viés do primeiro raio no modo do G-buffer (a posição vem
 /// da profundidade de 32 bits com perspectiva: 1e-4 da distância dá ~1 mm a 10 m).
 pub const VIES_RELATIVO_DO_GBUFFER: f32 = 1.0e-4;
+
+/// O grupo de trabalho do compute (constantes de pipeline `LADO_X` e `LADO_Y`) quando nada manda
+/// outra coisa: 8 x 8 = 64 invocações; com os 64 níveis da pilha são os 16 KiB de memória de grupo
+/// que as APIs garantem. No lavapipe 8 x 8 e 8 x 4 não se distinguem (ver a especificação); numa
+/// placa de verdade quem decide é a medida: `AXIORDOS_GRUPO_INDIRETA=8x4` (ou `4x8`) a pede.
+pub const GRUPO_PADRAO: (u32, u32) = (8, 8);
+
+/// O grupo de trabalho pedido por `AXIORDOS_GRUPO_INDIRETA` (`LxA`: 8x8, 8x4 ou 4x8); qualquer outra
+/// coisa (ou nada) vale [`GRUPO_PADRAO`]. Só a bancada o usa: o dispositivo da vista abre com grupos
+/// de no máximo 8 x 8, então nenhum desses passa do que ele aceita.
+pub fn grupo_de_trabalho(pedido: Option<&str>) -> (u32, u32) {
+    match pedido.map(str::trim) {
+        Some("8x8") | None => (8, 8),
+        Some("8x4") => (8, 4),
+        Some("4x8") => (4, 8),
+        Some(_) => GRUPO_PADRAO,
+    }
+}
+/// A maior profundidade de BVH que a pilha da GPU guarda (`PILHA_MAXIMA` do WGSL). A BVH do
+/// apartamento de 2,8 milhões de triângulos tem 46 níveis; mais que isto, o envio é recusado e a vista
+/// tenta os níveis de detalhe ([`ErroDeEnvio::ProfundaDemais`]).
+pub const PROFUNDIDADE_MAXIMA_NA_GPU: u32 = 64;
+/// Invocações da fusão por grupo (`@workgroup_size(8, 8)` de `fundir`: o dispositivo da vista abre
+/// com grupos de no máximo 8 x 8).
+const INVOCACOES_DA_FUSAO: u32 = 64;
+/// Invocações da fusão numa linha de grupos (o despacho é 2D para não passar de 65535 por dimensão).
+const LARGURA_DA_FUSAO: u32 = 8;
+/// Grupos da fusão por linha de despacho.
+const GRUPOS_DA_FUSAO_POR_LINHA: u32 = 256;
+/// Operações (passadas, faixas e fusões) por comando. O uniforme tem 2 slots a mais: a fusão que
+/// fecha uma amostra entra mesmo com o comando cheio, e uma faixa que fecha a amostra a traz junto.
+const OPERACOES_POR_COMANDO: usize = PASSADAS_POR_COMANDO as usize;
 
 const SHADER: &str = include_str!("caminho.wgsl");
 
@@ -138,6 +181,9 @@ pub enum ErroDeEnvio {
     /// A placa recusou a criação (falta de memória, erro do compilador do backend, validação):
     /// o motivo, em português. Nunca pânico: o chamador trata como "indisponível".
     Recusado(String),
+    /// A BVH tem mais níveis que a pilha da GPU guarda ([`PROFUNDIDADE_MAXIMA_NA_GPU`]): vale tentar
+    /// os níveis de detalhe, que têm menos triângulos.
+    ProfundaDemais { profundidade: u32, maximo: u32 },
 }
 
 impl std::fmt::Display for ErroDeEnvio {
@@ -150,6 +196,13 @@ impl std::fmt::Display for ErroDeEnvio {
                 limite >> 20
             ),
             ErroDeEnvio::SemCompute(m) | ErroDeEnvio::Recusado(m) => f.write_str(m),
+            ErroDeEnvio::ProfundaDemais {
+                profundidade,
+                maximo,
+            } => write!(
+                f,
+                "a BVH tem {profundidade} níveis e a pilha da placa guarda {maximo}"
+            ),
         }
     }
 }
@@ -159,6 +212,15 @@ impl ErroDeEnvio {
     /// menos (os níveis de detalhe), como no [`NaoCabe`](Self::NaoCabe).
     pub fn e_falta_de_memoria(&self) -> bool {
         matches!(self, ErroDeEnvio::Recusado(m) if m.starts_with(crate::gpu::PREFIXO_FALTA_DE_MEMORIA))
+    }
+
+    /// Vale tentar de novo com uma BVH menor (os níveis de detalhe): não coube, faltou memória ou a
+    /// árvore é funda demais para a pilha.
+    pub fn pede_uma_bvh_menor(&self) -> bool {
+        matches!(
+            self,
+            ErroDeEnvio::NaoCabe { .. } | ErroDeEnvio::ProfundaDemais { .. }
+        ) || self.e_falta_de_memoria()
     }
 }
 
@@ -232,6 +294,12 @@ impl BvhNaGpu {
         bvh: &BvhPlana,
         limites: LimitesDeEnvio,
     ) -> Result<Self, ErroDeEnvio> {
+        if bvh.estatisticas.profundidade > PROFUNDIDADE_MAXIMA_NA_GPU {
+            return Err(ErroDeEnvio::ProfundaDemais {
+                profundidade: bvh.estatisticas.profundidade,
+                maximo: PROFUNDIDADE_MAXIMA_NA_GPU,
+            });
+        }
         let plano = planejar_bindings(bvh.triangulos.len() as u64, bvh.nos.len() as u64, limites);
         let n_a = match plano {
             PlanoDeBindings::Inteiro => bvh.triangulos.len(),
@@ -325,13 +393,22 @@ impl FontesNaGpu {
 
 /// O acumulador: a **soma** de `indireta` e `ceu_visivel` de cada pixel (3 `f32` cada), mais o
 /// contador de amostras inválidas.
+///
+/// **Só amostras completas.** Uma passada dividida em faixas escreve a amostra em curso num buffer à
+/// parte (`parcial`, criado quando a primeira faixa chega: 24 B por pixel) e só o soma ao acumulador
+/// quando as linhas todas estão prontas. [`amostras`](Self::amostras) conta as amostras completas;
+/// [`linhas_feitas`](Self::linhas_feitas), as linhas da amostra em curso (0 = nenhuma).
 pub struct AcumuladorGpu {
     pub largura: u32,
     pub altura: u32,
     pub(crate) acc: wgpu::Buffer,
     pub(crate) invalidas: wgpu::Buffer,
-    /// Amostras já somadas em cada pixel.
+    /// A amostra em curso, linha a linha (só existe depois da primeira faixa).
+    pub(crate) parcial: Option<wgpu::Buffer>,
+    /// Amostras **completas** já somadas em cada pixel.
     pub amostras: u32,
+    /// Linhas da amostra em curso que já foram feitas (em `parcial`); 0 = nenhuma.
+    pub linhas_feitas: u32,
 }
 
 /// O que o acumulador tinha (a soma, não a média).
@@ -405,13 +482,36 @@ impl AcumuladorGpu {
             altura,
             acc,
             invalidas,
+            parcial: None,
             amostras: 0,
+            linhas_feitas: 0,
         })
     }
 
-    /// Bytes de GPU (a soma e o contador).
+    /// Bytes de GPU (a soma, o contador e, se já houve faixas, a amostra em curso).
     pub fn bytes(&self) -> u64 {
-        self.acc.size() + self.invalidas.size()
+        self.acc.size() + self.invalidas.size() + self.parcial.as_ref().map_or(0, |p| p.size())
+    }
+
+    /// Cria o buffer da amostra em curso, se ainda não existe (a primeira faixa o pede). Sem
+    /// memória na placa, volta o motivo (nunca pânico).
+    fn garantir_parcial(&mut self, device: &wgpu::Device) -> Result<(), String> {
+        if self.parcial.is_some() {
+            return Ok(());
+        }
+        let tamanho = self.acc.size();
+        let buffer = crate::gpu::com_escopos_de_erro(device, || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("indireta amostra em curso"),
+                size: tamanho,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        })?;
+        self.parcial = Some(buffer);
+        Ok(())
     }
 
     /// Zera a soma e o contador: o reinício da acumulação (a câmera, a cena, o sol... mudaram).
@@ -421,8 +521,12 @@ impl AcumuladorGpu {
         });
         enc.clear_buffer(&self.acc, 0, None);
         enc.clear_buffer(&self.invalidas, 0, None);
+        if let Some(p) = &self.parcial {
+            enc.clear_buffer(p, 0, None);
+        }
         queue.submit(Some(enc.finish()));
         self.amostras = 0;
+        self.linhas_feitas = 0;
     }
 
     /// Traz a soma para a CPU (bloqueia até a GPU terminar).
@@ -471,9 +575,11 @@ struct ParamsGpu {
     cfg: [u32; 4],
     ceu: [u32; 4],
     limites: [f32; 4],
+    /// Primeira linha, fim (exclusivo) e invocações por linha de grupos da fusão.
+    faixa: [u32; 4],
 }
 
-const _: () = assert!(size_of::<ParamsGpu>() == 272);
+const _: () = assert!(size_of::<ParamsGpu>() == 288);
 
 /// O G-buffer da fase A que o compute lê (modo [`Primario::GBuffer`]).
 pub struct GBufferGpu<'a> {
@@ -518,14 +624,57 @@ pub struct ConfigGpu {
 // Os pipelines
 // ---------------------------------------------------------------------------------------------
 
+/// Cria o pipeline de uma entrada da passada (`caminho_gbuffer` ou `caminho_camera`) com as
+/// constantes do pipeline: o grupo de trabalho e, com `dois_bindings` falso, `tri_em` sem desvio.
+///
+/// `zero_initialize_workgroup_memory: false`: a pilha da travessia mora na memória de grupo e só é
+/// lida depois de escrita (cada nível abaixo de `sp` foi empilhado antes), então zerá-la a cada grupo
+/// seria trabalho inútil (WebGPU exige o zero; DX12 e Vulkan, com a opção, não o fazem).
+fn criar_pipeline_da_passada(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    modulo: &wgpu::ShaderModule,
+    entrada: &str,
+    dois_bindings: bool,
+    grupo: (u32, u32),
+) -> wgpu::ComputePipeline {
+    let constantes = [
+        ("LADO_X", f64::from(grupo.0)),
+        ("LADO_Y", f64::from(grupo.1)),
+        ("DOIS_BINDINGS", f64::from(u8::from(dois_bindings))),
+    ];
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entrada),
+        layout: Some(layout),
+        module: modulo,
+        entry_point: Some(entrada),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants: &constantes,
+            zero_initialize_workgroup_memory: false,
+        },
+        cache: None,
+    })
+}
+
 /// Os pipelines do caminho de luz de um dispositivo.
 pub struct CaminhoGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
+    layout_do_pipeline: wgpu::PipelineLayout,
+    /// O grupo de trabalho (largura, altura) dos pipelines da passada.
+    grupo: (u32, u32),
+    /// A entrada da vista (`caminho_gbuffer`), com a BVH num binding só: a única que a compilação
+    /// de produção cria (ver [`novo`](Self::novo)).
     pipeline: wgpu::ComputePipeline,
+    /// A fusão da amostra em curso no acumulador (pequena: sempre criada).
+    fusao: wgpu::ComputePipeline,
+    layout_da_fusao: wgpu::BindGroupLayout,
     /// O módulo WGSL (as entradas de teste dele só viram pipeline sob demanda).
     modulo: wgpu::ShaderModule,
+    /// As outras variantes da passada (a entrada do raio da câmera, a BVH em dois bindings),
+    /// compiladas quando alguém as pede: `(entrada, dois bindings, pipeline)`.
+    outras_variantes: Mutex<Vec<(&'static str, bool, wgpu::ComputePipeline)>>,
     pipelines_de_teste: Mutex<Vec<(&'static str, wgpu::ComputePipeline)>>,
     uniformes: wgpu::Buffer,
     /// Texturas de 1 x 1 para o modo da câmera (o layout pede as três).
@@ -568,6 +717,7 @@ impl CaminhoGpu {
     }
 
     fn criar(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let grupo = grupo_de_trabalho(std::env::var("AXIORDOS_GRUPO_INDIRETA").ok().as_deref());
         let modulo = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("caminho de luz"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
@@ -624,17 +774,41 @@ impl CaminhoGpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("caminho principal"),
-            layout: Some(&pl),
+        let pipeline =
+            criar_pipeline_da_passada(device, &pl, &modulo, "caminho_gbuffer", false, grupo);
+        let layout_da_fusao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("caminho de luz fusao"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(size_of::<ParamsGpu>() as u64),
+                    },
+                    count: None,
+                },
+                armazenamento(6, false),
+                armazenamento(14, false),
+            ],
+        });
+        let pl_fusao = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("caminho de luz fusao"),
+            bind_group_layouts: &[Some(&layout_da_fusao)],
+            immediate_size: 0,
+        });
+        let fusao = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("fundir"),
+            layout: Some(&pl_fusao),
             module: &modulo,
-            entry_point: Some("caminho_principal"),
+            entry_point: Some("fundir"),
             compilation_options: Default::default(),
             cache: None,
         });
         let uniformes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("indireta uniformes"),
-            size: PASSO_DO_UNIFORME * u64::from(PASSADAS_POR_COMANDO),
+            size: PASSO_DO_UNIFORME * (u64::from(PASSADAS_POR_COMANDO) + 2),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -660,8 +834,13 @@ impl CaminhoGpu {
             device: device.clone(),
             queue: queue.clone(),
             layout,
+            layout_do_pipeline: pl,
+            grupo,
             pipeline,
+            fusao,
+            layout_da_fusao,
             modulo,
+            outras_variantes: Mutex::new(Vec::new()),
             pipelines_de_teste: Mutex::new(Vec::new()),
             uniformes,
             vazia_prof: vazia(wgpu::TextureFormat::Depth32Float),
@@ -697,6 +876,15 @@ impl CaminhoGpu {
         })?;
         guardados.push((ponto, p.clone()));
         Ok(p)
+    }
+
+    /// Quantas variantes além da de produção (o raio da câmera, a BVH em dois bindings) já foram
+    /// compiladas: a vista não usa nenhuma, então em produção é 0.
+    pub fn variantes_extras_compiladas(&self) -> usize {
+        self.outras_variantes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Quantos pipelines de teste já foram compilados (produção: 0).
@@ -855,6 +1043,47 @@ impl CaminhoGpu {
         p
     }
 
+    /// O pipeline do modo `primario` com a BVH `bvh`: o de produção (`caminho_gbuffer`, num binding
+    /// só) já existe; as outras variantes (o raio da câmera, a BVH dividida) são compiladas na
+    /// primeira vez que se pedem, **na thread de quem pede** (testes, bancada e o raro caso da BVH
+    /// em dois bindings).
+    fn pipeline_da_passada(
+        &self,
+        primario: &Primario<'_>,
+        bvh: &BvhNaGpu,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        let dividido = matches!(bvh.plano, PlanoDeBindings::Dividido { .. });
+        let entrada = match primario {
+            Primario::GBuffer(_) => "caminho_gbuffer",
+            Primario::Camera(_) => "caminho_camera",
+        };
+        if entrada == "caminho_gbuffer" && !dividido {
+            return Ok(self.pipeline.clone());
+        }
+        let mut guardados = self
+            .outras_variantes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, p)) = guardados
+            .iter()
+            .find(|(e, d, _)| *e == entrada && *d == dividido)
+        {
+            return Ok(p.clone());
+        }
+        let p = crate::gpu::com_escopos_de_erro(&self.device, || {
+            criar_pipeline_da_passada(
+                &self.device,
+                &self.layout_do_pipeline,
+                &self.modulo,
+                entrada,
+                dividido,
+                self.grupo,
+            )
+        })?;
+        guardados.push((entrada, dividido, p.clone()));
+        Ok(p)
+    }
+
     /// Soma `passadas` amostras (1 por pixel cada) ao acumulador. O resultado de cada pixel só
     /// depende de `(pixel, número da amostra)`: duas levas de 2 dão o mesmo que uma de 4.
     pub fn acumular(
@@ -866,120 +1095,252 @@ impl CaminhoGpu {
         primario: &Primario<'_>,
         passadas: u32,
     ) -> Result<(), String> {
+        let linhas = passadas.saturating_mul(acc.altura.max(1));
+        self.acumular_linhas(bvh, fontes, acc, cfg, primario, linhas)
+    }
+
+    /// Soma `linhas` linhas de amostras ao acumulador, a partir de onde a amostra em curso parou
+    /// (B3). Uma amostra inteira são `acc.altura` linhas: com `linhas = n × altura` e nenhuma
+    /// amostra em curso são `n` passadas inteiras, como em [`acumular`](Self::acumular). Com menos,
+    /// a passada vira **faixas**: as linhas vão para a amostra em curso (`parcial`) e, quando a
+    /// última linha da amostra fica pronta, a fusão a soma ao acumulador. Cada `(pixel, amostra)`
+    /// dá o mesmo número que numa passada inteira, e [`AcumuladorGpu::amostras`] só conta amostras
+    /// completas.
+    ///
+    /// Os comandos têm até [`OPERACOES_POR_COMANDO`] operações; o estado (`amostras`,
+    /// `linhas_feitas`) só avança depois de cada comando passar pelos escopos de erro.
+    pub fn acumular_linhas(
+        &self,
+        bvh: &BvhNaGpu,
+        fontes: &FontesNaGpu,
+        acc: &mut AcumuladorGpu,
+        cfg: &ConfigGpu,
+        primario: &Primario<'_>,
+        linhas: u32,
+    ) -> Result<(), String> {
         if (cfg.largura, cfg.altura) != (acc.largura, acc.altura) {
             return Err("o acumulador tem outro tamanho".into());
         }
+        if linhas == 0 {
+            return Ok(());
+        }
+        let altura = acc.altura.max(1);
+        let pipeline = self.pipeline_da_passada(primario, bvh)?;
         let base = self.parametros(bvh, fontes, cfg, primario);
         let (prof, normal, cor) = match primario {
             Primario::GBuffer(g) => (g.profundidade, g.normal_rugosidade, g.base_metalico),
             Primario::Camera(_) => (&self.vazia_prof, &self.vazia_cor, &self.vazia_cor),
         };
-        let grupo = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("caminho de luz"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.uniformes,
-                        offset: 0,
-                        size: NonZeroU64::new(size_of::<ParamsGpu>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: bvh.nos.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: bvh.tris_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: bvh.tris_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: bvh.materiais.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: fontes.buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: acc.acc.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: acc.invalidas.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(prof),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(normal),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(cor),
-                },
-            ],
+        let uniforme = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.uniformes,
+            offset: 0,
+            size: NonZeroU64::new(size_of::<ParamsGpu>() as u64),
         });
-        let (gx, gy) = (cfg.largura.div_ceil(8), cfg.altura.div_ceil(8));
+        let invalidas = acc.invalidas.clone();
+        // O grupo de uma passada inteira escreve no acumulador; o das faixas, na amostra em curso.
+        let grupo_de = |destino: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("caminho de luz"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforme.clone(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: bvh.nos.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: bvh.tris_a.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: bvh.tris_b.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: bvh.materiais.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: fontes.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: destino.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: invalidas.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(prof),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(normal),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(cor),
+                    },
+                ],
+            })
+        };
+        let buffer_do_acumulador = acc.acc.clone();
+        let grupo_inteiro = grupo_de(&buffer_do_acumulador);
+        let mut grupo_das_faixas: Option<wgpu::BindGroup> = None;
+        let mut grupo_da_fusao: Option<wgpu::BindGroup> = None;
+        let (grupo_x, grupo_y) = self.grupo;
+        let gx = cfg.largura.div_ceil(grupo_x);
         let medidor = self.medidor_em_uso();
-        // Um comando de `n` passadas, a primeira com o número de amostra `primeira`.
-        let um_comando = |primeira: u32, n: u32| {
-            for i in 0..n {
-                let mut p = base;
-                p.dims[2] = primeira + i;
-                self.queue.write_buffer(
-                    &self.uniformes,
-                    u64::from(i) * PASSO_DO_UNIFORME,
-                    bytemuck::bytes_of(&p),
-                );
-            }
-            // Um slot do medidor, se houver livre: o comando segue sem medida se não houver.
-            let reserva = medidor.and_then(|m| m.reservar(n));
-            let mut enc = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("caminho de luz"),
-                });
-            {
-                let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("caminho de luz"),
-                    timestamp_writes: reserva.zip(medidor).map(|(r, m)| m.escritas(r)),
-                });
-                c.set_pipeline(&self.pipeline);
-                for i in 0..n {
-                    c.set_bind_group(0, &grupo, &[(u64::from(i) * PASSO_DO_UNIFORME) as u32]);
-                    c.dispatch_workgroups(gx, gy, 1);
+
+        let (mut amostra, mut feitas, mut restante) = (acc.amostras, acc.linhas_feitas, linhas);
+        while restante > 0 {
+            // As operações do próximo comando, simuladas sobre uma cópia do estado.
+            let mut ops: Vec<Operacao> = Vec::new();
+            let (mut a2, mut f2, mut r2, mut linhas_do_comando) = (amostra, feitas, restante, 0u32);
+            while r2 > 0 && ops.len() < OPERACOES_POR_COMANDO {
+                if f2 == 0 && r2 >= altura {
+                    ops.push(Operacao::Passada { amostra: a2 });
+                    a2 += 1;
+                    r2 -= altura;
+                    linhas_do_comando += altura;
+                } else {
+                    let n = r2.min(altura - f2);
+                    ops.push(Operacao::Faixa {
+                        amostra: a2,
+                        y0: f2,
+                        y1: f2 + n,
+                    });
+                    f2 += n;
+                    r2 -= n;
+                    linhas_do_comando += n;
+                    if f2 == altura {
+                        ops.push(Operacao::Fundir);
+                        a2 += 1;
+                        f2 = 0;
+                    }
                 }
             }
-            if let Some((r, m)) = reserva.zip(medidor) {
-                m.resolver(&mut enc, r);
+            // A amostra em curso só existe (e só ocupa memória) quando há faixas.
+            if ops
+                .iter()
+                .any(|o| matches!(o, Operacao::Faixa { .. } | Operacao::Fundir))
+            {
+                acc.garantir_parcial(&self.device)?;
+                if grupo_das_faixas.is_none()
+                    && let Some(parcial) = acc.parcial.as_ref()
+                {
+                    grupo_das_faixas = Some(grupo_de(parcial));
+                    grupo_da_fusao =
+                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("caminho de luz fusao"),
+                            layout: &self.layout_da_fusao,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: uniforme.clone(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 6,
+                                    resource: buffer_do_acumulador.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 14,
+                                    resource: parcial.as_entire_binding(),
+                                },
+                            ],
+                        }));
+                }
             }
-            let inicio = Instant::now();
-            self.queue.submit(Some(enc.finish()));
-            if let Some((r, m)) = reserva.zip(medidor) {
-                m.pedir_leitura(r);
-            }
-            let medida = Arc::clone(&self.ultima_duracao_ns);
-            let por_passada = u64::from(n);
-            self.queue.on_submitted_work_done(move || {
-                medida.store(
-                    inicio.elapsed().as_nanos() as u64 / por_passada.max(1),
-                    Ordering::Relaxed,
-                );
-            });
-        };
-        let mut feitas = 0;
-        while feitas < passadas {
-            let n = (passadas - feitas).min(PASSADAS_POR_COMANDO);
-            let primeira = acc.amostras;
+            let grupos_da_fusao = (acc.largura * acc.altura * 6)
+                .div_ceil(INVOCACOES_DA_FUSAO)
+                .max(1);
+            let fusao_gx = grupos_da_fusao.min(GRUPOS_DA_FUSAO_POR_LINHA);
+            let fusao_gy = grupos_da_fusao.div_ceil(GRUPOS_DA_FUSAO_POR_LINHA);
+
+            let um_comando = || {
+                for (i, op) in ops.iter().enumerate() {
+                    let mut p = base;
+                    match *op {
+                        Operacao::Passada { amostra } => {
+                            p.dims[2] = amostra;
+                            p.faixa = [0, altura, 0, 0];
+                        }
+                        Operacao::Faixa { amostra, y0, y1 } => {
+                            p.dims[2] = amostra;
+                            p.faixa = [y0, y1, 0, 0];
+                        }
+                        Operacao::Fundir => {
+                            p.faixa = [0, altura, fusao_gx * LARGURA_DA_FUSAO, 0];
+                        }
+                    }
+                    self.queue.write_buffer(
+                        &self.uniformes,
+                        i as u64 * PASSO_DO_UNIFORME,
+                        bytemuck::bytes_of(&p),
+                    );
+                }
+                // Um slot do medidor, se houver livre: o comando segue sem medida se não houver. A
+                // medida é em passadas equivalentes (`linhas / altura`), não em operações.
+                let reserva = medidor.and_then(|m| m.reservar_linhas(linhas_do_comando, altura));
+                let mut enc = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("caminho de luz"),
+                    });
+                {
+                    let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("caminho de luz"),
+                        timestamp_writes: reserva.zip(medidor).map(|(r, m)| m.escritas(r)),
+                    });
+                    for (i, op) in ops.iter().enumerate() {
+                        let desloc = (i as u64 * PASSO_DO_UNIFORME) as u32;
+                        match op {
+                            Operacao::Passada { .. } => {
+                                c.set_pipeline(&pipeline);
+                                c.set_bind_group(0, &grupo_inteiro, &[desloc]);
+                                c.dispatch_workgroups(gx, altura.div_ceil(grupo_y), 1);
+                            }
+                            Operacao::Faixa { y0, y1, .. } => {
+                                if let Some(g) = grupo_das_faixas.as_ref() {
+                                    c.set_pipeline(&pipeline);
+                                    c.set_bind_group(0, g, &[desloc]);
+                                    c.dispatch_workgroups(gx, (y1 - y0).div_ceil(grupo_y), 1);
+                                }
+                            }
+                            Operacao::Fundir => {
+                                if let Some(g) = grupo_da_fusao.as_ref() {
+                                    c.set_pipeline(&self.fusao);
+                                    c.set_bind_group(0, g, &[desloc]);
+                                    c.dispatch_workgroups(fusao_gx, fusao_gy, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((r, m)) = reserva.zip(medidor) {
+                    m.resolver(&mut enc, r);
+                }
+                let inicio = Instant::now();
+                self.queue.submit(Some(enc.finish()));
+                if let Some((r, m)) = reserva.zip(medidor) {
+                    m.pedir_leitura(r);
+                }
+                let medida = Arc::clone(&self.ultima_duracao_ns);
+                // Passadas equivalentes do comando (uma faixa é uma fração de passada).
+                let equivalentes = f64::from(linhas_do_comando) / f64::from(altura);
+                self.queue.on_submitted_work_done(move || {
+                    medida.store(
+                        (inicio.elapsed().as_nanos() as f64 / equivalentes.max(1e-9)) as u64,
+                        Ordering::Relaxed,
+                    );
+                });
+            };
             match medidor {
                 // Com a consulta de tempo cada comando vai dentro dos escopos de erro: se a placa
                 // recusar o `timestamp_writes` (validação ou erro interno do driver), o medidor sai
@@ -987,9 +1348,7 @@ impl CaminhoGpu {
                 // escopo é **por comando** (M2 do PR 45): as amostras dos comandos que já passaram
                 // entram na conta, e as do comando recusado não.
                 Some(m) => {
-                    if let Err(e) =
-                        crate::gpu::com_escopos_de_erro(&self.device, || um_comando(primeira, n))
-                    {
+                    if let Err(e) = crate::gpu::com_escopos_de_erro(&self.device, um_comando) {
                         self.timestamp_recusado.store(true, Ordering::Relaxed);
                         m.esquecer();
                         return Err(format!(
@@ -997,11 +1356,14 @@ impl CaminhoGpu {
                         ));
                     }
                 }
-                None => um_comando(primeira, n),
+                None => um_comando(),
             }
-            // Só depois de o comando passar: o número da amostra do próximo parte daqui.
-            acc.amostras += n;
-            feitas += n;
+            // Só depois de o comando passar: a amostra e as linhas feitas avançam.
+            acc.amostras = a2;
+            acc.linhas_feitas = f2;
+            amostra = a2;
+            feitas = f2;
+            restante = r2;
         }
         Ok(())
     }
@@ -1250,6 +1612,17 @@ impl CaminhoGpu {
     }
 }
 
+/// Uma operação de um comando de passadas (um slot do uniforme cada).
+#[derive(Clone, Copy, Debug)]
+enum Operacao {
+    /// Uma passada inteira (todas as linhas) da amostra, direto no acumulador.
+    Passada { amostra: u32 },
+    /// As linhas `y0..y1` da amostra em curso, no buffer `parcial`.
+    Faixa { amostra: u32, y0: u32, y1: u32 },
+    /// Soma a amostra em curso (completa) ao acumulador e a zera.
+    Fundir,
+}
+
 /// A resposta da travessia na GPU para um raio.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RespostaDeRaio {
@@ -1339,7 +1712,18 @@ mod testes {
     }
 
     #[test]
+    fn o_grupo_de_trabalho_vem_da_variavel_so_se_for_um_dos_tres_formatos() {
+        assert_eq!(grupo_de_trabalho(None), GRUPO_PADRAO);
+        assert_eq!(grupo_de_trabalho(Some("8x8")), (8, 8));
+        assert_eq!(grupo_de_trabalho(Some(" 8x4 ")), (8, 4));
+        assert_eq!(grupo_de_trabalho(Some("4x8")), (4, 8));
+        // O dispositivo abre com grupos de no máximo 8 x 8: o resto volta ao padrão.
+        assert_eq!(grupo_de_trabalho(Some("16x8")), GRUPO_PADRAO);
+        assert_eq!(grupo_de_trabalho(Some("lixo")), GRUPO_PADRAO);
+    }
+
+    #[test]
     fn o_uniforme_tem_o_tamanho_do_wgsl() {
-        assert_eq!(size_of::<ParamsGpu>(), 272);
+        assert_eq!(size_of::<ParamsGpu>(), 288);
     }
 }

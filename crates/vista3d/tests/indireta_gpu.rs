@@ -1835,3 +1835,209 @@ fn num_dispositivo_sem_timestamp_query_o_caminho_so_tem_o_callback() {
         "o callback mede a latência"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// B3: faixas, pilha na memória de grupo, travessia única
+// ---------------------------------------------------------------------------------------------
+
+/// Soma `linhas` linhas (faixas) ao acumulador da cena de medida, no modo da câmera.
+fn somar_linhas(caminho: &CaminhoGpu, c: &mut CenaDeMedida, linhas: u32) {
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho
+        .acumular_linhas(
+            &c.na_gpu,
+            &c.fontes,
+            &mut c.acc,
+            &cfg,
+            &Primario::Camera(&c.camera),
+            linhas,
+        )
+        .expect("acumula linhas");
+}
+
+#[test]
+fn as_faixas_somam_exatamente_o_mesmo_que_as_passadas_inteiras() {
+    // O resultado de cada (pixel, amostra) não pode depender de como a passada foi cortada: as
+    // faixas (de tamanhos que não dividem a altura, atravessando o fim de uma amostra) dão, bit a
+    // bit, a soma e o contador de amostras inválidas das passadas inteiras.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut inteira = cena_de_medida(aberto);
+    somar(caminho, &mut inteira, 3);
+    let esperado = inteira
+        .acc
+        .ler(&aberto.dispositivo, &aberto.fila)
+        .expect("lê");
+    assert_eq!(esperado.amostras, 3);
+    assert!(esperado.indireta.iter().any(|v| *v > 0.0));
+
+    let mut cortada = cena_de_medida(aberto);
+    // 7, 13, 5 e 11 linhas, e assim por diante até 3 × A linhas: a 1ª amostra fecha no meio de uma
+    // faixa de 13 (a faixa vira duas), a 2ª também.
+    let mut falta = 3 * A;
+    for n in [7, 13, 5, 11].iter().cycle() {
+        let n = (*n).min(falta);
+        somar_linhas(caminho, &mut cortada, n);
+        falta -= n;
+        if falta == 0 {
+            break;
+        }
+    }
+    assert_eq!(cortada.acc.amostras, 3);
+    assert_eq!(cortada.acc.linhas_feitas, 0);
+    let lido = cortada
+        .acc
+        .ler(&aberto.dispositivo, &aberto.fila)
+        .expect("lê");
+    assert_eq!(
+        lido, esperado,
+        "faixas e passadas inteiras somam a mesma coisa, bit a bit"
+    );
+}
+
+#[test]
+fn a_amostra_em_curso_nao_entra_no_acumulador_ate_a_ultima_linha() {
+    // A composição só pode ver amostras completas: com metade das linhas feitas, o acumulador não
+    // tem nada dessa amostra (nem as linhas já feitas), e só a fusão final a põe lá.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    somar(caminho, &mut c, 1);
+    let uma = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+
+    somar_linhas(caminho, &mut c, A / 2);
+    assert_eq!(c.acc.amostras, 1, "a amostra em curso ainda não conta");
+    assert_eq!(c.acc.linhas_feitas, A / 2);
+    let meio = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(
+        meio, uma,
+        "o acumulador não mudou com a amostra pela metade"
+    );
+
+    somar_linhas(caminho, &mut c, A - A / 2);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (2, 0));
+    let duas = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert!(
+        duas.indireta
+            .iter()
+            .zip(&uma.indireta)
+            .any(|(d, u)| (d - u).abs() > 0.0),
+        "a segunda amostra entrou"
+    );
+}
+
+#[test]
+fn zerar_no_meio_de_uma_amostra_descarta_as_linhas_ja_feitas() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    somar_linhas(caminho, &mut c, A / 2);
+    assert_eq!(c.acc.linhas_feitas, A / 2);
+    c.acc.zerar(&aberto.dispositivo, &aberto.fila);
+    assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (0, 0));
+    somar(caminho, &mut c, 1);
+    let depois = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+
+    let mut nova = cena_de_medida(aberto);
+    somar(caminho, &mut nova, 1);
+    let esperado = nova.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(
+        depois, esperado,
+        "as linhas da amostra descartada não vazam para a nova"
+    );
+}
+
+#[test]
+fn a_memoria_da_amostra_em_curso_so_existe_depois_da_primeira_faixa() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    let base = c.acc.bytes();
+    assert_eq!(base, AcumuladorGpu::bytes_de(L, A) + 4);
+    somar(caminho, &mut c, 2);
+    assert_eq!(c.acc.bytes(), base, "passadas inteiras não alocam nada");
+    somar_linhas(caminho, &mut c, 3);
+    assert_eq!(
+        c.acc.bytes(),
+        base + AcumuladorGpu::bytes_de(L, A),
+        "a faixa aloca a amostra em curso (24 B por pixel)"
+    );
+}
+
+#[test]
+fn uma_bvh_mais_funda_que_a_pilha_da_gpu_e_recusada_e_pede_uma_bvh_menor() {
+    use vista3d::realista::indireta::gpu::PROFUNDIDADE_MAXIMA_NA_GPU;
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let mut bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    // A da cozinha cabe na pilha (22 níveis).
+    assert!(bvh.estatisticas.profundidade <= PROFUNDIDADE_MAXIMA_NA_GPU);
+    assert!(BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).is_ok());
+    bvh.estatisticas.profundidade = PROFUNDIDADE_MAXIMA_NA_GPU + 1;
+    match BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites) {
+        Err(e @ ErroDeEnvio::ProfundaDemais { .. }) => assert!(e.pede_uma_bvh_menor()),
+        Err(e) => panic!("erro de outro tipo: {e}"),
+        Ok(_) => panic!("a BVH funda demais foi aceita: a pilha estouraria"),
+    }
+}
+
+#[test]
+fn a_vista_nao_compila_a_entrada_da_camera_e_o_modo_da_camera_a_compila_sob_demanda() {
+    // B3: a entrada da vista (G-buffer) não carrega o código do raio da câmera, que só existe como
+    // outra entrada, compilada quando os testes e a bancada a pedem.
+    let (_g, aberto, _usado) = precisa_de_compute!();
+    let caminho = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("pipeline");
+    assert_eq!(
+        caminho.variantes_extras_compiladas(),
+        0,
+        "produção: só a da vista"
+    );
+    let mut c = cena_de_medida(aberto);
+    somar(&caminho, &mut c, 1);
+    assert_eq!(caminho.variantes_extras_compiladas(), 1, "a da câmera");
+    somar(&caminho, &mut c, 1);
+    assert_eq!(caminho.variantes_extras_compiladas(), 1, "guardada");
+}
+
+#[test]
+fn o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_de_grupo() {
+    // B3: quatro cópias inlinadas de `percorrer` (rebatimento, sol, luz, câmera) viram uma só no
+    // `caminho`; a pilha deixa de ser um array local (zerado a cada travessia) e vira `var<workgroup>`.
+    let wgsl = include_str!("../src/realista/indireta/caminho.wgsl");
+    let corpo = |nome: &str| -> String {
+        let ini = wgsl.find(&format!("fn {nome}(")).expect(nome);
+        let resto = &wgsl[ini..];
+        let fim = resto[1..]
+            .find("\nfn ")
+            .or_else(|| resto[1..].find("\n@compute"))
+            .map_or(resto.len(), |f| f + 1);
+        resto[..fim].to_string()
+    };
+    let chamadas = |texto: &str| texto.matches("percorrer(").count();
+    assert_eq!(chamadas(&corpo("caminho")), 1, "o caminho tem 1 travessia");
+    assert_eq!(
+        chamadas(&corpo("caminho_gbuffer")),
+        0,
+        "a entrada da vista não tem a da câmera"
+    );
+    assert!(
+        !wgsl.contains("ocluido("),
+        "sem a função das cópias de sombra"
+    );
+    assert!(
+        wgsl.contains("var<workgroup> pilha"),
+        "a pilha mora na memória de grupo"
+    );
+    assert!(
+        !wgsl.contains("var pilha: array"),
+        "sem a pilha local, zerada a cada travessia"
+    );
+    // Uma luz, um peso: a escolha é por reservatório, sem a segunda passada.
+    assert_eq!(
+        corpo("luz_artificial").matches("peso_da_luz(").count(),
+        1,
+        "um `peso_da_luz` por luz"
+    );
+}

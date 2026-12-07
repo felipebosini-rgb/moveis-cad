@@ -237,6 +237,12 @@ pub struct Renderizador {
     /// Tempo da mistura da luz indireta com a fase A fixado (só os testes).
     #[cfg(feature = "exemplos")]
     tempo_da_mistura_fixo: Option<f64>,
+    /// Só os testes: atraso artificial da thread de compilação dos pipelines da luz indireta.
+    #[cfg(feature = "exemplos")]
+    atraso_da_compilacao_da_indireta_ms: u64,
+    /// Só os testes: faixas por passada forçadas na luz indireta.
+    #[cfg(feature = "exemplos")]
+    faixas_forcadas_da_indireta: Option<u32>,
     /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
     ultima_janela: Option<JanelaImagem>,
 }
@@ -542,6 +548,10 @@ impl Renderizador {
             timestamp_da_indireta: true,
             #[cfg(feature = "exemplos")]
             tempo_da_mistura_fixo: None,
+            #[cfg(feature = "exemplos")]
+            atraso_da_compilacao_da_indireta_ms: 0,
+            #[cfg(feature = "exemplos")]
+            faixas_forcadas_da_indireta: None,
             ultima_janela: None,
         }
     }
@@ -1102,6 +1112,10 @@ impl Renderizador {
                 {
                     r.definir_timestamp_da_indireta(self.timestamp_da_indireta);
                     r.fixar_o_tempo_da_mistura_da_indireta(self.tempo_da_mistura_fixo);
+                    r.definir_atraso_da_compilacao_da_indireta(
+                        self.atraso_da_compilacao_da_indireta_ms,
+                    );
+                    r.forcar_as_faixas_da_indireta(self.faixas_forcadas_da_indireta);
                 }
                 if let Some(n) = &self.niveis {
                     r.definir_niveis_da_bvh(Arc::clone(n));
@@ -1454,6 +1468,48 @@ impl Renderizador {
         if let Some(r) = self.realista.as_mut() {
             r.fixar_o_tempo_da_mistura_da_indireta(ms);
         }
+    }
+
+    /// Só para os testes: atraso artificial (ms) da thread que compila os pipelines da luz indireta,
+    /// para provar que o quadro não espera por ela. Vale para a compilação que ainda não começou.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_atraso_da_compilacao_da_indireta(&mut self, ms: u64) {
+        self.atraso_da_compilacao_da_indireta_ms = ms;
+        if let Some(r) = self.realista.as_mut() {
+            r.definir_atraso_da_compilacao_da_indireta(ms);
+        }
+    }
+
+    /// Só para os testes: força as faixas por passada da luz indireta (`Some(1)` = passadas
+    /// inteiras; `None` volta ao automático).
+    #[cfg(feature = "exemplos")]
+    pub fn forcar_as_faixas_da_indireta(&mut self, faixas: Option<u32>) {
+        self.faixas_forcadas_da_indireta = faixas;
+        if let Some(r) = self.realista.as_mut() {
+            r.forcar_as_faixas_da_indireta(faixas);
+        }
+    }
+
+    /// Quanto a thread dos pipelines da luz indireta levou para compilá-los (ms), quando já
+    /// terminou: no DX12 é o FXC (cerca de 8 s numa RTX 3050), que não trava mais a janela.
+    pub fn tempo_da_compilacao_da_indireta_ms(&self) -> Option<f64> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::tempo_da_compilacao_da_indireta_ms)
+    }
+
+    /// Os pipelines da luz indireta já foram compilados pela thread (e aceitos pela placa).
+    pub fn pipelines_da_indireta_prontos(&self) -> bool {
+        self.realista
+            .as_ref()
+            .is_some_and(RenderRealista::pipelines_da_indireta_prontos)
+    }
+
+    /// Em quantas faixas a passada da luz indireta está dividida agora (1 = passadas inteiras).
+    pub fn faixas_da_indireta_por_passada(&self) -> u32 {
+        self.realista
+            .as_ref()
+            .map_or(1, RenderRealista::faixas_da_indireta_por_passada)
     }
 
     /// Só para os testes: a placa recusa o próximo comando por causa da consulta de tempo.

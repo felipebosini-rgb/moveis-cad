@@ -262,6 +262,36 @@ pub fn opcoes_efetivas(opcoes: &OpcoesRealista, capacidades: &Capacidades) -> Op
 mod testes {
     use super::*;
 
+    /// A3 da revisão do PR 51: a checagem que protege um dispositivo aberto **fora** de `abertura`
+    /// (o do Slint, por exemplo) também exige a memória de grupo da pilha da travessia, e cada limite
+    /// que a luz indireta pede é conferido.
+    #[test]
+    fn os_limites_do_dispositivo_servem_a_indireta_so_com_a_memoria_de_grupo_da_pilha() {
+        use crate::abertura::MEMORIA_DE_GRUPO_NECESSARIA;
+        let bons = wgpu::Limits {
+            max_compute_workgroup_storage_size: MEMORIA_DE_GRUPO_NECESSARIA,
+            ..wgpu::Limits::default()
+        };
+        assert!(limites_servem_a_indireta(&bons));
+        // Um byte a menos de memória de grupo: a pilha de 16 KiB não cabe.
+        let sem_pilha = wgpu::Limits {
+            max_compute_workgroup_storage_size: MEMORIA_DE_GRUPO_NECESSARIA - 1,
+            ..bons.clone()
+        };
+        assert!(!limites_servem_a_indireta(&sem_pilha));
+        // Os outros limites também recusam.
+        let sem_buffers = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 0,
+            ..bons.clone()
+        };
+        assert!(!limites_servem_a_indireta(&sem_buffers));
+        let sem_invocacoes = wgpu::Limits {
+            max_compute_invocations_per_workgroup: 1,
+            ..bons
+        };
+        assert!(!limites_servem_a_indireta(&sem_invocacoes));
+    }
+
     #[test]
     fn automatico_so_liga_quando_falta_formato() {
         let boa = Capacidades::completas();

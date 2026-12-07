@@ -692,31 +692,50 @@ struct Sombra {
     contribuicao: vec3<f32>,
 };
 
-// `luz_artificial`, até antes do raio de sombra: escolhe uma luz por **reservatório** (uma passada, um
-// `peso_da_luz` por luz; B3). A luz `k` com peso `pk > 0` toma o lugar da escolhida quando
-// `u_k · (soma até k) < pk`, isto é, com probabilidade `pk / soma até k`: a chance final de cada luz
-// é `peso / soma`, a da escolha em duas passadas (a CPU faz o mesmo, com o mesmo `u_k`, a dimensão
-// `DIM_LUZ_ESCOLHA + k`). Depois sorteia o ponto na luz e calcula a contribuição sem sombra.
+// A luz escolhida (`SEM_ACERTO` se nenhuma tem peso), o peso dela e a soma dos pesos.
+struct Escolha {
+    indice: u32,
+    peso: f32,
+    soma: f32,
+};
+
+// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3). A luz
+// `k` com peso `pk > 0` toma o lugar da escolhida quando `u_k · (soma até k) < pk`, isto é, com
+// probabilidade `pk / soma até k`: a chance final de cada luz é `peso / soma`, a da escolha em duas
+// passadas (a CPU, `caminho::escolher_luz`, faz o mesmo, com o mesmo `u_k`, a dimensão
+// `DIM_LUZ_ESCOLHA + k`). À parte de `luz_artificial` para os testes compararem a escolha (um
+// inteiro) com a da CPU, com as mesmas dimensões do sorteio.
+fn escolher_a_luz(p: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> Escolha {
+    var e: Escolha;
+    e.indice = SEM_ACERTO;
+    e.peso = 0.0;
+    e.soma = 0.0;
+    let n_luzes = P.dims.w;
+    for (var k = 0u; k < n_luzes; k = k + 1u) {
+        let pk = peso_da_luz(k, p);
+        if (pk > 0.0) {
+            e.soma = e.soma + pk;
+            if (aleatorio(pixel, amostra, j, DIM_LUZ_ESCOLHA + k) * e.soma < pk) {
+                e.indice = k;
+                e.peso = pk;
+            }
+        }
+    }
+    return e;
+}
+
+// `luz_artificial`, até antes do raio de sombra: escolhe a luz (`escolher_a_luz`), sorteia o ponto
+// nela e calcula a contribuição sem sombra.
 fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, pixel: u32, amostra: u32, j: u32) -> Sombra {
     var r: Sombra;
     r.ok = false;
     r.l = vec3<f32>(0.0);
     r.t_max = 0.0;
     r.contribuicao = vec3<f32>(0.0);
-    let n_luzes = P.dims.w;
-    var soma = 0.0;
-    var escolhida = SEM_ACERTO;
-    var peso = 0.0;
-    for (var k = 0u; k < n_luzes; k = k + 1u) {
-        let pk = peso_da_luz(k, s.p);
-        if (pk > 0.0) {
-            soma = soma + pk;
-            if (aleatorio(pixel, amostra, j, DIM_LUZ_ESCOLHA + k) * soma < pk) {
-                escolhida = k;
-                peso = pk;
-            }
-        }
-    }
+    let escolha = escolher_a_luz(s.p, pixel, amostra, j);
+    let escolhida = escolha.indice;
+    let peso = escolha.peso;
+    let soma = escolha.soma;
     if (escolhida == SEM_ACERTO) {
         return r;
     }
@@ -1052,6 +1071,19 @@ fn hash_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v = t_in_u[i];
     t_saida[2u * i] = pcg4d(v);
     t_saida[2u * i + 1u] = vec4<u32>(bitcast<u32>(aleatorio(v.x, v.y, v.z, v.w)), 0u, 0u, 0u);
+}
+
+// A escolha de luz por reservatório: (pixel, amostra, rebatimento, 0) e (p, 0) -> (índice ou
+// 0xffffffff, peso, soma dos pesos) em bits.
+@compute @workgroup_size(8, 1, 1)
+fn escolha_de_luz_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= arrayLength(&t_in_u)) {
+        return;
+    }
+    let q = t_in_u[i];
+    let e = escolher_a_luz(t_in_f[i].xyz, q.x, q.y, q.z);
+    t_saida[i] = vec4<u32>(e.indice, bitcast<u32>(e.peso), bitcast<u32>(e.soma), 0u);
 }
 
 // A travessia de cada raio de entrada: (o, t_max), (d, qualquer) -> (t, triângulo, u, v) em bits.

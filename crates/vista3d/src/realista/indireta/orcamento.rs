@@ -64,6 +64,15 @@
 //! que falta contados em faixas (uma passada inteira é uma faixa quando [`faixas_por_passada`]
 //! devolve 1: o caso de antes). A amostra só entra no acumulador quando a imagem inteira a recebeu
 //! (ver `gpu.rs`).
+//!
+//! O custo que decide as faixas é sempre o de uma **passada inteira**: o timestamp já vem
+//! normalizado pelas linhas (e inclui a fusão da amostra), e o limite superior da parede ou do
+//! callback medido em faixas é reescalado (`parede × faixas ÷ lote`). A divisão tem **histerese**:
+//! liga acima de [`ORCAMENTO_MS`] e só desliga abaixo de [`ORCAMENTO_PARA_VOLTAR_MS`]; sem timestamp,
+//! um limite superior que cabe no orçamento **prova** que a passada cabe, e vale para desligar (I1 da
+//! revisão do PR 51). Com timestamp numa placa lenta, a faixa custa pelo menos
+//! [`FAIXA_SOBRE_O_FIXO`] vezes o custo fixo do quadro ([`custo_alvo_da_faixa`]): faixas menores só
+//! pagariam a composição várias vezes por amostra (I5).
 
 /// Tempo de GPU por quadro para a luz indireta (ms), quando o custo é conhecido (timestamp).
 pub const ORCAMENTO_MS: f64 = 30.0;
@@ -129,36 +138,85 @@ pub const LINHAS_MINIMAS_DA_FAIXA: u32 = 8;
 /// que sobra do orçamento (menos de uma faixa) é pouco.
 pub const FAIXAS_POR_ORCAMENTO: f64 = 4.0;
 
+/// A passada que já está em faixas só volta a ser inteira quando o custo dela cai abaixo disto (ms):
+/// 0,8 do orçamento. Entra-se em faixas acima de [`ORCAMENTO_MS`] e sai-se abaixo desta marca, de
+/// modo que um custo perto dos 30 ms (a cauda de cada despacho e a fusão entram na medida em
+/// faixas) não faz a divisão ligar e desligar.
+pub const ORCAMENTO_PARA_VOLTAR_MS: f64 = 0.8 * ORCAMENTO_MS;
+/// Uma faixa custa pelo menos isto vezes o custo fixo do quadro (composição, vidro, tom, final): com
+/// faixas menores o quadro gasta mais tempo no que não é compute do que no compute (I5 da revisão do
+/// PR 51), e a proteção pela parede ainda encolhe o lote. Com 3, o compute é pelo menos 3/4 do
+/// quadro de uma faixa só.
+pub const FAIXA_SOBRE_O_FIXO: f64 = 3.0;
+/// Uma faixa nunca é planejada para custar mais que isto (ms), por maior que seja o custo fixo.
+pub const FAIXA_MAXIMA_MS: f64 = 3.0 * ORCAMENTO_MS;
+/// Abaixo deste intervalo entre quadros (ms) a tela, e não o trabalho, é o que limita o quadro: a
+/// diferença entre a parede e o compute não é custo fixo (é espera pela tela).
+pub const PAREDE_LIMITADA_PELA_TELA_MS: f64 = 0.75 * ORCAMENTO_DA_PAREDE_MS;
+
+/// O custo fixo do quadro (ms): o que a parede tem além do compute do lote que ela mostra. Só vale
+/// quando o quadro é mais longo que a tela ([`PAREDE_LIMITADA_PELA_TELA_MS`]); abaixo disso o resto
+/// é espera pela tela e conta como zero. Função pura.
+pub fn custo_fixo_do_quadro(parede_ms: f64, compute_ms: f64) -> Option<f64> {
+    if !parede_ms.is_finite() || !compute_ms.is_finite() || parede_ms <= 0.0 {
+        return None;
+    }
+    Some(if parede_ms <= PAREDE_LIMITADA_PELA_TELA_MS {
+        0.0
+    } else {
+        (parede_ms - compute_ms).max(0.0)
+    })
+}
+
+/// O custo de uma faixa que a divisão mira (ms): [`ORCAMENTO_MS`] ÷ [`FAIXAS_POR_ORCAMENTO`], ou
+/// [`FAIXA_SOBRE_O_FIXO`] vezes o custo fixo do quadro se for maior (até [`FAIXA_MAXIMA_MS`]).
+pub fn custo_alvo_da_faixa(fixo_ms: f64) -> f64 {
+    let fixo = if fixo_ms.is_finite() {
+        fixo_ms.max(0.0)
+    } else {
+        0.0
+    };
+    (ORCAMENTO_MS / FAIXAS_POR_ORCAMENTO)
+        .max(FAIXA_SOBRE_O_FIXO * fixo)
+        .min(FAIXA_MAXIMA_MS)
+}
+
 /// Em quantas faixas dividir a passada (função pura). `custo_ms` é o custo de uma passada **inteira**
-/// (o do timestamp; senão o limite superior da parede ou do callback, e então `exato` é falso),
-/// `altura` as linhas do quadro, `pixels` a área dele e `atual` as faixas de agora.
+/// (o do timestamp; senão o limite superior da parede ou do callback, **reescalado para a passada
+/// inteira** mesmo medido em faixas, e então `exato` é falso), `altura` as linhas do quadro, `pixels` a
+/// área dele, `atual` as faixas de agora e `fixo_ms` o custo fixo do quadro (0 se não se sabe).
 ///
 /// - sem medida: [`faixas_sem_medida`] (pelo tamanho do quadro, `pixels`);
-/// - passada que cabe no orçamento (`custo <= ORCAMENTO_MS`): 1 (a passada inteira, como antes);
-/// - senão `⌈custo / (ORCAMENTO_MS / 4)⌉`, no máximo [`FAIXAS_MAXIMAS`] e as que as linhas permitem
-///   (`altura / `[`LINHAS_MINIMAS_DA_FAIXA`]).
+/// - passada que cabe: 1 (a passada inteira, como antes). **Histerese**: entra-se em faixas acima de
+///   [`ORCAMENTO_MS`] e só se volta à passada inteira abaixo de [`ORCAMENTO_PARA_VOLTAR_MS`];
+/// - senão `⌈custo / `[`custo_alvo_da_faixa`]`⌉`, no máximo [`FAIXAS_MAXIMAS`] e as que as linhas
+///   permitem (`altura / `[`LINHAS_MINIMAS_DA_FAIXA`]).
 ///
-/// Um limite superior (não exato) só **aumenta** as faixas (`max(atual, ...)`): a parede mistura o
-/// custo da passada com o do resto do quadro, e diminuir por ela faria a divisão oscilar.
+/// Um limite superior (não exato) **diminui** só até a passada inteira (e só quando prova que ela
+/// cabe, `custo <= `[`ORCAMENTO_PARA_VOLTAR_MS`]: um limite superior que cabe no orçamento prova que
+/// a passada cabe); entre as duas marcas, ou acima, nunca diminui o número de faixas (a parede
+/// mistura o custo da passada com o do resto do quadro, e dividir de novo por ela faria a divisão
+/// oscilar).
 pub fn faixas_por_passada(
     custo_ms: Option<f64>,
     exato: bool,
     altura: u32,
     pixels: u64,
     atual: u32,
+    fixo_ms: f64,
 ) -> u32 {
     let teto = (altura / LINHAS_MINIMAS_DA_FAIXA).clamp(1, FAIXAS_MAXIMAS);
+    let atual = atual.clamp(1, teto);
     let novo = match valida(custo_ms) {
         None => faixas_sem_medida(pixels).min(teto),
-        Some(c) if c <= ORCAMENTO_MS => 1,
-        Some(c) => {
-            ((c / (ORCAMENTO_MS / FAIXAS_POR_ORCAMENTO)).ceil() as u32).clamp(2.min(teto), teto)
-        }
+        Some(c) if c <= ORCAMENTO_PARA_VOLTAR_MS => 1,
+        Some(c) if c <= ORCAMENTO_MS && atual == 1 => 1,
+        Some(c) => ((c / custo_alvo_da_faixa(fixo_ms)).ceil() as u32).clamp(2.min(teto), teto),
     };
-    if exato || custo_ms.is_none() {
+    if exato || custo_ms.is_none() || novo == 1 {
         novo
     } else {
-        novo.max(atual.clamp(1, teto))
+        novo.max(atual)
     }
 }
 
@@ -1812,40 +1870,121 @@ mod testes {
     #[test]
     fn a_passada_que_cabe_no_orcamento_nao_se_divide() {
         // Até 30 ms por passada: 1 faixa (a passada inteira, como antes do B3).
-        assert_eq!(faixas_por_passada(Some(30.0), true, 1080, 2_000_000, 1), 1);
-        assert_eq!(faixas_por_passada(Some(3.0), true, 1080, 2_000_000, 8), 1);
+        assert_eq!(
+            faixas_por_passada(Some(30.0), true, 1080, 2_000_000, 1, 0.0),
+            1
+        );
+        assert_eq!(
+            faixas_por_passada(Some(3.0), true, 1080, 2_000_000, 8, 0.0),
+            1
+        );
         // Acima, `⌈custo / 7,5⌉`: 41 ms (cozinha na RTX 3050) são 6 faixas de ~6,9 ms, e o quadro
         // faz 4 (27 ms); 128 ms (apartamento) são 18.
-        assert_eq!(faixas_por_passada(Some(41.2), true, 1080, 2_000_000, 1), 6);
         assert_eq!(
-            faixas_por_passada(Some(128.6), true, 1080, 2_000_000, 1),
+            faixas_por_passada(Some(41.2), true, 1080, 2_000_000, 1, 0.0),
+            6
+        );
+        assert_eq!(
+            faixas_por_passada(Some(128.6), true, 1080, 2_000_000, 1, 0.0),
             18
         );
-        assert_eq!(faixas_por_passada(Some(30.1), true, 1080, 2_000_000, 1), 5);
+        assert_eq!(
+            faixas_por_passada(Some(30.1), true, 1080, 2_000_000, 1, 0.0),
+            5
+        );
+    }
+
+    #[test]
+    fn a_histerese_entra_acima_de_30_ms_e_so_volta_abaixo_de_24_ms() {
+        let f = |c: f64, exato: bool, atual: u32| {
+            faixas_por_passada(Some(c), exato, 1080, 2_000_000, atual, 0.0)
+        };
+        // Em passada inteira, 24 a 30 ms ficam inteiros; só acima de 30 divide.
+        assert_eq!(f(27.0, true, 1), 1);
+        assert_eq!(f(30.1, true, 1), 5);
+        // Já em faixas, 24 a 30 ms continuam em faixas (a medida em faixas inclui a fusão e a cauda
+        // de cada despacho); só abaixo de 24 ms volta à passada inteira.
+        assert_eq!(f(27.0, true, 5), 4);
+        assert_eq!(f(24.0, true, 5), 1);
+        assert_eq!(f(23.9, true, 5), 1);
+        // O limite superior (parede/callback) também volta, quando prova que a passada cabe...
+        assert_eq!(f(10.0, false, 6), 1);
+        assert_eq!(f(24.0, false, 6), 1);
+        // ... e nunca diminui as faixas acima disso (só cresce).
+        assert_eq!(f(27.0, false, 6), 6);
+        assert_eq!(f(60.0, false, 2), 8);
+        assert_eq!(f(30.1, false, 8), 8);
+        // Sem medida o primeiro quadro grande já sai em faixas, e passada inteira que cabe fica.
+        assert_eq!(f(10.0, false, 1), 1);
+    }
+
+    #[test]
+    fn o_custo_fixo_do_quadro_so_conta_quando_a_parede_passa_da_tela() {
+        // Quadro limitado pela tela (<= 25 ms): o resto é espera, não custo fixo.
+        assert_eq!(custo_fixo_do_quadro(16.7, 3.0), Some(0.0));
+        assert_eq!(custo_fixo_do_quadro(25.0, 3.0), Some(0.0));
+        // Quadro longo: a parede menos o compute do lote que ela mostra.
+        assert_eq!(custo_fixo_do_quadro(46.0, 12.0), Some(34.0));
+        // Nunca negativo, e sem sentido não é medida.
+        assert_eq!(custo_fixo_do_quadro(40.0, 50.0), Some(0.0));
+        assert_eq!(custo_fixo_do_quadro(f64::NAN, 1.0), None);
+        assert_eq!(custo_fixo_do_quadro(0.0, 1.0), None);
+    }
+
+    #[test]
+    fn com_o_custo_fixo_alto_a_faixa_custa_o_triplo_dele_e_nao_um_quarto_do_orcamento() {
+        // Sem custo fixo, ou pequeno: 7,5 ms por faixa (um quarto do orçamento).
+        assert_eq!(custo_alvo_da_faixa(0.0), 7.5);
+        assert_eq!(custo_alvo_da_faixa(2.0), 7.5);
+        // A partir de 2,5 ms de custo fixo o triplo passa de 7,5 ms.
+        assert_eq!(custo_alvo_da_faixa(3.0), 9.0);
+        assert_eq!(custo_alvo_da_faixa(f64::NAN), 7.5);
+        // Custo fixo de 10 ms: faixas de 30 ms. De 34 ms (o lavapipe a 1024 x 768): 102 ms, e o teto
+        // de 90 ms (três vezes o orçamento) vale.
+        assert_eq!(custo_alvo_da_faixa(10.0), 30.0);
+        assert_eq!(custo_alvo_da_faixa(34.0), FAIXA_MAXIMA_MS);
+        assert_eq!(FAIXA_MAXIMA_MS, 90.0);
+        // A passada de 300 ms: 40 faixas sem o custo fixo (o defeito do I5), 4 com ele.
+        let f = |fixo: f64| faixas_por_passada(Some(300.0), true, 768, 786_432, 1, fixo);
+        assert_eq!(f(0.0), 40);
+        assert_eq!(f(34.0), 4);
+        // O custo fixo não divide passada que cabe.
+        assert_eq!(
+            faixas_por_passada(Some(20.0), true, 768, 786_432, 1, 34.0),
+            1
+        );
     }
 
     #[test]
     fn as_faixas_tem_teto_e_so_crescem_com_um_limite_superior() {
         // No máximo 64, e as que as linhas permitem (8 linhas cada).
         assert_eq!(
-            faixas_por_passada(Some(5000.0), true, 1080, 2_000_000, 1),
+            faixas_por_passada(Some(5000.0), true, 1080, 2_000_000, 1, 0.0),
             64
         );
-        assert_eq!(faixas_por_passada(Some(5000.0), true, 48, 3000, 1), 6);
-        assert_eq!(faixas_por_passada(Some(5000.0), true, 4, 100, 1), 1);
+        assert_eq!(faixas_por_passada(Some(5000.0), true, 48, 3000, 1, 0.0), 6);
+        assert_eq!(faixas_por_passada(Some(5000.0), true, 4, 100, 1, 0.0), 1);
         // Sem medida: pelo tamanho do quadro (1 faixa por 0,25 Mpx, no máximo 8).
-        assert_eq!(faixas_por_passada(None, false, 120, 160 * 120, 1), 1);
-        assert_eq!(faixas_por_passada(None, false, 540, 960 * 540, 1), 2);
-        assert_eq!(faixas_por_passada(None, false, 1080, 1920 * 1080, 1), 8);
+        assert_eq!(faixas_por_passada(None, false, 120, 160 * 120, 1, 0.0), 1);
+        assert_eq!(faixas_por_passada(None, false, 540, 960 * 540, 1, 0.0), 2);
+        assert_eq!(
+            faixas_por_passada(None, false, 1080, 1920 * 1080, 1, 0.0),
+            8
+        );
         assert_eq!(faixas_sem_medida(100), 1);
         assert_eq!(faixas_sem_medida(10_000_000), FAIXAS_SEM_MEDIDA_MAXIMAS);
-        // Um limite superior (parede/callback) só aumenta; o exato (timestamp) também diminui.
-        assert_eq!(faixas_por_passada(Some(10.0), false, 1080, 2_000_000, 6), 6);
-        assert_eq!(faixas_por_passada(Some(10.0), true, 1080, 2_000_000, 6), 1);
-        assert_eq!(faixas_por_passada(Some(60.0), false, 1080, 2_000_000, 2), 8);
+        // Entre as marcas (24 a 30 ms) o limite superior mantém as faixas; o exato recalcula.
+        assert_eq!(
+            faixas_por_passada(Some(28.0), false, 1080, 2_000_000, 12, 0.0),
+            12
+        );
+        assert_eq!(
+            faixas_por_passada(Some(28.0), true, 1080, 2_000_000, 12, 0.0),
+            4
+        );
         // Valores sem sentido contam como sem medida.
         assert_eq!(
-            faixas_por_passada(Some(f64::NAN), true, 1080, 2_000_000, 1),
+            faixas_por_passada(Some(f64::NAN), true, 1080, 2_000_000, 1, 0.0),
             8
         );
     }

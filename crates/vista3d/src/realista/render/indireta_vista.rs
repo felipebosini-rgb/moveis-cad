@@ -51,9 +51,9 @@ pub use crate::realista::indireta::orcamento::{
     OrigemDaMedida, PASSADAS_MAXIMAS_POR_QUADRO, TEMPO_DA_MISTURA_MS, peso_da_mistura,
 };
 use crate::realista::indireta::orcamento::{
-    EstadoDoLote, HistoricoDeLotes, MedidasDoQuadro, amostras_por_segundo_em_faixas, escolher_lote,
-    faixas_por_passada, faixas_restantes, linhas_do_quadro, mistura_terminou, montar_medidas,
-    plano_de_faixas, suavizar,
+    EstadoDoLote, HistoricoDeLotes, MedidasDoQuadro, amostras_por_segundo_em_faixas,
+    custo_fixo_do_quadro, escolher_lote, faixas_por_passada, faixas_restantes, linhas_do_quadro,
+    mistura_terminou, montar_medidas, plano_de_faixas, suavizar,
 };
 use std::sync::mpsc;
 use std::time::Instant;
@@ -342,6 +342,10 @@ pub(in crate::realista) struct RecursosIndireta {
     /// O custo de uma passada **inteira** que a vista conhece (ms) e se ele é exato (timestamp).
     /// Sobrevive ao reinício: o quadro que reinicia não tem medida nova, mas sabe quanto custava.
     custo_conhecido: Option<(f64, bool)>,
+    /// O custo fixo do quadro (ms): o que a parede tem além do compute (composição, vidro, tom,
+    /// final), em média móvel. Só se conhece com timestamp (o compute exato) e com o quadro mais
+    /// longo que a tela. Faz a faixa custar pelo menos o triplo dele (I5 do PR 51).
+    custo_fixo_ms: Option<f64>,
     /// Atraso artificial da thread de compilação (ms), só nos testes: prova que o quadro não
     /// espera por ela.
     #[cfg(feature = "exemplos")]
@@ -405,6 +409,7 @@ impl Default for RecursosIndireta {
             tempo_da_compilacao_ms: None,
             faixas: 1,
             custo_conhecido: None,
+            custo_fixo_ms: None,
             #[cfg(feature = "exemplos")]
             atraso_da_compilacao_ms: 0,
             #[cfg(feature = "exemplos")]
@@ -655,6 +660,11 @@ impl RenderRealista {
     /// feature `exemplos`.
     #[cfg(feature = "exemplos")]
     pub fn definir_timestamp_da_indireta(&mut self, usar: bool) {
+        if self.indireta.usar_timestamp != usar {
+            // O custo e o custo fixo aprendidos com a outra política não valem para esta.
+            self.indireta.custo_conhecido = None;
+            self.indireta.custo_fixo_ms = None;
+        }
         self.indireta.usar_timestamp = usar;
         if let Some(Ok(c)) = self.indireta.caminho.as_ref() {
             c.definir_uso_do_timestamp(usar);
@@ -1029,36 +1039,57 @@ impl RenderRealista {
         let parede = medidas.parede_ms;
 
         // Em quantas faixas dividir a passada (B3). Só no limite entre duas amostras (com uma em
-        // curso as linhas já feitas valem para as faixas de hoje). Com timestamp o custo é exato e
-        // decide sempre; sem ele, a parede só **liga** a divisão (passada inteira que estoura o
-        // quadro) e depois a política do lote cuida do resto: voltar a diminuir por ela oscilaria.
+        // curso as linhas já feitas valem para as faixas de hoje). O custo vai sempre em **passada
+        // inteira**, mesmo medido em faixas:
+        // - com timestamp ele é exato (o medidor já normaliza pelas linhas) e decide sempre;
+        // - sem ele, o limite superior da parede (`parede × faixas ÷ lote que a parede mostra`) e o do
+        //   callback valem para ligar a divisão **e para desligá-la** quando provam que a passada
+        //   cabe (I1 do PR 51: sem isto, a 1080p as faixas ligavam no primeiro quadro e nunca mais
+        //   voltavam). A histerese (entra acima de 30 ms, volta abaixo de 24 ms) está em
+        //   `faixas_por_passada`.
         let faixas_antes = r.faixas.max(1);
+        let f_antes = f64::from(faixas_antes);
         let na_parede_antes = r.lotes_recentes.na_parede();
         if let Some(ms) = gpu_exato {
             r.custo_conhecido = Some((ms, true));
-        } else if faixas_antes == 1 && !reiniciar {
-            let limite_superior = DiagnosticoDaIndireta::custo_mostrado(
-                &medidas,
+            // O custo fixo: a parede menos o compute do lote que ela mostra (`na_parede_antes`
+            // faixas de `ms / faixas` cada).
+            if let Some(w) = parede
+                && let Some(fixo) =
+                    custo_fixo_do_quadro(w, f64::from(na_parede_antes) * ms / f_antes)
+            {
+                r.custo_fixo_ms = Some(suavizar(r.custo_fixo_ms, fixo));
+            }
+        } else if reiniciar {
+            // A medida sem timestamp é da cena de antes (outro ponto de vista pode custar muito
+            // mais): esquece, e o primeiro quadro sai pelo tamanho (`faixas_sem_medida`).
+            if matches!(r.custo_conhecido, Some((_, false))) {
+                r.custo_conhecido = None;
+            }
+        } else {
+            let por_faixa_antes = MedidasDoQuadro {
+                gpu_ms_por_passada: None,
+                callback_ms_por_passada: medidas.callback_ms_por_passada.map(|v| v / f_antes),
+                parede_ms: medidas.parede_ms,
+            };
+            if let Some(ub) = DiagnosticoDaIndireta::custo_mostrado(
+                &por_faixa_antes,
                 OrigemDaMedida::Parede,
                 na_parede_antes,
-            );
-            if let Some(ub) = limite_superior {
-                r.custo_conhecido = Some((ub, false));
+            ) {
+                r.custo_conhecido = Some((ub * f_antes, false));
             }
         }
+        let fixo = r.custo_fixo_ms.unwrap_or(0.0);
         let faixas_pedidas = if linhas_feitas > 0 {
             faixas_antes
         } else {
             match r.custo_conhecido {
-                Some((ms, true)) => {
-                    faixas_por_passada(Some(ms), true, altura, pixels, faixas_antes)
+                Some((ms, exato)) => {
+                    faixas_por_passada(Some(ms), exato, altura, pixels, faixas_antes, fixo)
                 }
-                Some((ms, false)) if faixas_antes <= 1 => {
-                    faixas_por_passada(Some(ms), false, altura, pixels, faixas_antes)
-                }
-                Some((_, false)) => faixas_antes,
                 None if faixas_antes > 1 => faixas_antes,
-                None => faixas_por_passada(None, false, altura, pixels, 1),
+                None => faixas_por_passada(None, false, altura, pixels, 1, 0.0),
             }
         };
         #[cfg(feature = "exemplos")]

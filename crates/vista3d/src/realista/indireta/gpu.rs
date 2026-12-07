@@ -114,6 +114,8 @@ const GRUPOS_DA_FUSAO_POR_LINHA: u32 = 256;
 const OPERACOES_POR_COMANDO: usize = PASSADAS_POR_COMANDO as usize;
 
 const SHADER: &str = include_str!("caminho.wgsl");
+/// O "nenhuma luz" da escolha de luz do WGSL (`SEM_ACERTO`).
+const SEM_ESCOLHA: u32 = 0xffff_ffff;
 
 // ---------------------------------------------------------------------------------------------
 // O que cabe num binding
@@ -1569,6 +1571,83 @@ impl CaminhoGpu {
                     ]
                 };
                 [t(0), t(1), t(2), t(3)]
+            })
+            .collect())
+    }
+
+    /// A luz que a GPU escolhe por reservatório (ver `escolher_a_luz` no WGSL) para cada consulta
+    /// `((pixel, amostra, rebatimento), ponto)`: `(índice da luz, peso, soma dos pesos)`, ou `None` se
+    /// nenhuma luz tem peso. Só para os testes: compara a **escolha** (um inteiro) com a de
+    /// `caminho::escolher_luz`, com as mesmas dimensões do sorteio.
+    #[allow(clippy::type_complexity)]
+    pub fn executar_escolhas_de_luz(
+        &self,
+        fontes: &FontesNaGpu,
+        consultas: &[([u32; 3], [f32; 3])],
+    ) -> Result<Vec<Option<(u32, f32, f32)>>, String> {
+        let inteiros: Vec<[u32; 4]> = consultas
+            .iter()
+            .map(|(q, _)| [q[0], q[1], q[2], 0])
+            .collect();
+        let pontos: Vec<[f32; 4]> = consultas
+            .iter()
+            .map(|(_, p)| [p[0], p[1], p[2], 0.0])
+            .collect();
+        let pipeline = self.pipeline_de_teste("escolha_de_luz_teste")?;
+        let ent_u = self.buffer_de_entrada(&inteiros);
+        let ent_f = self.buffer_de_entrada(&pontos);
+        let saida = self.buffer_de_saida(consultas.len() as u64 * 16);
+        let mut p = ParamsGpu::zeroed();
+        p.dims[3] = fontes.n_luzes;
+        p.ceu = [
+            fontes.largura_do_ceu,
+            fontes.altura_do_ceu,
+            fontes.largura_do_ceu * fontes.altura_do_ceu,
+            0,
+        ];
+        self.queue
+            .write_buffer(&self.uniformes, 0, bytemuck::bytes_of(&p));
+        let bytes = self.rodar_de_teste(
+            &pipeline,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.uniformes,
+                        offset: 0,
+                        size: NonZeroU64::new(size_of::<ParamsGpu>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: fontes.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: saida.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: ent_u.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: ent_f.as_entire_binding(),
+                },
+            ],
+            consultas.len() as u32,
+            &saida,
+        )?;
+        let v: &[u32] = cast_slice(&bytes);
+        Ok((0..consultas.len())
+            .map(|i| {
+                (v[4 * i] != SEM_ESCOLHA).then(|| {
+                    (
+                        v[4 * i],
+                        f32::from_bits(v[4 * i + 1]),
+                        f32::from_bits(v[4 * i + 2]),
+                    )
+                })
             })
             .collect())
     }

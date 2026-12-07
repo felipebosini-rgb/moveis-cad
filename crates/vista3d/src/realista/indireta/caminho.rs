@@ -556,11 +556,7 @@ impl<'a> ContextoDoCaminho<'a> {
     ) -> V {
         let luzes = &self.fontes.luzes;
         // Escolha por reservatório (ver `escolher_luz`): um `peso_da_luz` por luz.
-        let Some((escolhida, peso, soma)) = escolher_luz(
-            luzes.len(),
-            |k| peso_da_luz(&luzes[k], s.p),
-            |k| sorteio.u(j, DIM_LUZ_ESCOLHA + k as u32),
-        ) else {
+        let Some((escolhida, peso, soma)) = escolher_luz_do_ponto(luzes, s.p, sorteio, j) else {
             return [0.0; 3];
         };
         let p_escolha = peso / soma;
@@ -646,10 +642,27 @@ pub fn escolher_luz(
     escolhida.map(|(k, p)| (k, p, soma))
 }
 
+/// A escolha de luz de `luz_artificial`: [`escolher_luz`] com o peso de cada luz no ponto `p` e o
+/// número `DIM_LUZ_ESCOLHA + k` do sorteio do passo `j` (o que o WGSL repete em `escolher_a_luz`).
+/// À parte para os testes compararem a escolha **real** da CPU (as dimensões do sorteio incluídas)
+/// com a da GPU.
+pub fn escolher_luz_do_ponto(
+    luzes: &[LuzDaTabela],
+    p: V,
+    sorteio: &Sorteio,
+    j: u32,
+) -> Option<(usize, f32, f32)> {
+    escolher_luz(
+        luzes.len(),
+        |k| peso_da_luz(&luzes[k], p),
+        |k| sorteio.u(j, DIM_LUZ_ESCOLHA + k as u32),
+    )
+}
+
 /// O peso de escolha de uma luz para o ponto `p`: a iluminância estimada sem sombra e sem o
 /// cosseno do receptor. Positivo exatamente onde a luz pode contribuir (a fita usa o ponto mais
 /// perto do segmento, que tem a janela maior e o cone mais aberto).
-fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
+pub fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
     let [t0, t1, t2, t3] = l;
     let pos = [t0[0], t0[1], t0[2]];
     let intensidade = luminancia([t1[0], t1[1], t1[2]]);

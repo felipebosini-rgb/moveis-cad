@@ -1394,6 +1394,36 @@ fn copias_do_catalogo_de_uma_acao_recusada_saem_e_as_de_uma_aceita_ficam() {
     s.projeto().validar().unwrap();
 }
 
+#[test]
+fn recusa_depois_de_edicao_aceita_nao_reverte_nada_e_o_desfazer_continua_valendo() {
+    let (mut s, m, c) = com_gaveteiro();
+    s.tomar_registros();
+    // Uma edição aceita seguida de um erro dentro de `f`, e uma cópia do catálogo no meio.
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        s.trazer_item_do_catalogo(&c, "COR-45")?;
+        s.editar_movel(m, altura_da_gaveta(0, fixa(150)))?;
+        Err(ErroEdicao::MovelInexistente)
+    });
+    assert_eq!(r, Err(ErroEdicao::MovelInexistente));
+    // A edição aceita segue no projeto e no histórico, e a cópia que ela pode usar também.
+    assert_eq!(s.historico().passos_desfazer(), 2);
+    assert_eq!(
+        pedidas_e_geradas(&s, m).0[0],
+        fixa(150),
+        "a edição aceita fica"
+    );
+    assert!(s.tem_registros_pendentes());
+    s.projeto().validar().unwrap();
+
+    // Desfazer funciona (antes ficava travado em "o registro não confere") e refazer volta.
+    assert!(s.desfazer().is_some(), "{}", s.mensagem());
+    assert_ne!(pedidas_e_geradas(&s, m).0[0], fixa(150));
+    assert!(s.refazer().is_some(), "{}", s.mensagem());
+    assert_eq!(pedidas_e_geradas(&s, m).0[0], fixa(150));
+    assert!(s.desfazer().is_some(), "{}", s.mensagem());
+    s.projeto().validar().unwrap();
+}
+
 /// As alturas das frentes de gaveta que o painel recebe (a pedida e a da peça gerada).
 fn pedidas_e_geradas(s: &Sessao, m: Id<Movel>) -> (Vec<Tamanho>, Vec<Option<Medida>>) {
     let v = &s.parametros_do_movel(m).unwrap().vaos[0];

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use importador::recursos::RecursosEmMemoria;
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
-use modelo::{Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
+use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
 
@@ -164,6 +164,16 @@ impl std::fmt::Display for ErroImportar {
 impl std::error::Error for ErroImportar {}
 
 /// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
+/// Se o registro só insere materiais ou itens de ferragem: as cópias do catálogo para o projeto.
+fn e_copia_do_catalogo(registro: &Registro) -> bool {
+    !registro.e_vazio()
+        && registro.alteracoes.iter().all(|a| match a {
+            Alteracao::Materiais(e) => e.antes.is_none() && e.depois.is_some(),
+            Alteracao::ItensFerragem(e) => e.antes.is_none() && e.depois.is_some(),
+            _ => false,
+        })
+}
+
 fn extensao_do_formato(formato: Formato) -> &'static str {
     match formato {
         Formato::Glb => "glb",
@@ -1048,24 +1058,61 @@ impl Sessao {
     /// [`Sessao::trazer_material_do_catalogo`]) antes de uma edição que acabou recusada. O
     /// programa usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para
     /// só então editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada
-    /// muda. As edições recusadas não registram nada, então o que sobra na fila de registros
-    /// desde o início de `f` são só as cópias, que saem na ordem inversa e da fila de registros
-    /// a entregar ao arquivo (o contador de alterações volta ao que era).
+    /// muda.
+    ///
+    /// Só saem os registros que são **inserção de material ou de item de ferragem** (as
+    /// cópias), na ordem inversa, e da fila de registros a entregar ao arquivo; o contador de
+    /// alterações volta ao que era quando nada fica. Se o histórico de desfazer mudou durante
+    /// `f` (uma edição aceita antes do erro), **nada é revertido**: a cópia pode estar em uso
+    /// por essa edição, e tirá-la travaria o desfazer ("o registro não confere"). Os registros
+    /// que não são cópias seguem na fila.
     pub fn desfazendo_copias_se_falhar<T, E>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let fila = self.registros_aplicados.len();
         let versao = self.versao_do_projeto;
+        let historico = self.marca_do_historico();
         let resultado = f(self);
-        if resultado.is_err() && self.registros_aplicados.len() >= fila {
-            for registro in self.registros_aplicados.split_off(fila).iter().rev() {
-                // Cada registro acabou de ser aplicado a este projeto: o inverso sempre confere.
-                let _ = self.projeto.aplicar(&registro.inverso());
+        if resultado.is_err()
+            && self.registros_aplicados.len() >= fila
+            && self.marca_do_historico() == historico
+        {
+            let novos = self.registros_aplicados.split_off(fila);
+            let mut ficam = Vec::new();
+            for registro in novos.into_iter().rev() {
+                if !e_copia_do_catalogo(&registro) {
+                    ficam.push(registro);
+                    continue;
+                }
+                // Cada cópia acabou de ser aplicada a este projeto e nada a usa (o histórico
+                // não mudou): o inverso confere. Se não conferir, a cópia fica, registrada.
+                let aplicado = self.projeto.aplicar(&registro.inverso());
+                debug_assert!(aplicado.is_ok(), "o inverso de uma cópia não confere");
+                if aplicado.is_err() {
+                    ficam.push(registro);
+                }
             }
-            self.versao_do_projeto = versao;
+            ficam.reverse();
+            self.versao_do_projeto = versao + ficam.len() as u64;
+            self.registros_aplicados.extend(ficam);
         }
         resultado
+    }
+
+    /// O que muda quando o histórico de desfazer e refazer muda (passos, tamanho em bytes,
+    /// descartes e o nome do próximo passo), para saber se ele mudou durante uma chamada.
+    fn marca_do_historico(&self) -> (usize, usize, usize, usize, usize, usize, Option<String>) {
+        let h = &self.historico;
+        (
+            h.passos_desfazer(),
+            h.passos_refazer(),
+            h.bytes_desfazer(),
+            h.bytes_refazer(),
+            h.bytes_do_grupo(),
+            h.passos_descartados_por_memoria(),
+            h.proximo_desfazer().map(str::to_owned),
+        )
     }
 
     /// Esvazia e devolve a fila dos registros aplicados desde a última chamada, na ordem em

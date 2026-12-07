@@ -373,3 +373,52 @@ fn gravar_exemplo() {
         fs::write(caminho, &e.bytes).unwrap();
     }
 }
+
+/// O1 da revisão do 6A: abrir um arquivo de versão anterior avisa que a primeira gravação o passa
+/// para a versão nova (e que ele deixa de abrir nos programas antigos); um arquivo já na versão
+/// atual não avisa nada disso. O arquivo não é tocado na abertura.
+#[test]
+fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
+    for (exemplo, de) in [
+        ("exemplo-v3.axarq", 3),
+        ("exemplo-v2.axarq", 2),
+        ("exemplo-v1.axarq", 1),
+    ] {
+        let pasta = PastaTemp::nova("aviso-versao-anterior");
+        let relogio = RelogioFalso::novo();
+        let caminho = pasta.caminho("obra.axarq");
+        fs::copy(dados(exemplo), &caminho).unwrap();
+        let antes = fs::read(&caminho).unwrap();
+        let mut cfg = configuracao(&relogio);
+        cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+        let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
+        assert!(
+            a.avisos.iter().any(|x| matches!(x,
+                Aviso::ArquivoDeVersaoAnterior { arquivo, programa }
+                    if *arquivo == de && *programa == VERSAO_FORMATO)),
+            "{exemplo}: {:?}",
+            a.avisos
+        );
+        a.documento.fechar().unwrap();
+        assert_eq!(fs::read(&caminho).unwrap(), antes, "abrir não grava");
+        // Somente leitura: o mesmo aviso.
+        let ro = Documento::abrir_somente_leitura(&caminho, cfg).unwrap();
+        assert!(
+            ro.avisos
+                .iter()
+                .any(|x| matches!(x, Aviso::ArquivoDeVersaoAnterior { .. }))
+        );
+    }
+    let pasta = PastaTemp::nova("sem-aviso-v4");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    fs::copy(dados("exemplo-v4.axarq"), &caminho).unwrap();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    assert!(
+        !a.avisos
+            .iter()
+            .any(|x| matches!(x, Aviso::ArquivoDeVersaoAnterior { .. }))
+    );
+}

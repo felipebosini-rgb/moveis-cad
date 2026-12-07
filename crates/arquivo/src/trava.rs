@@ -201,6 +201,12 @@ pub enum Aviso {
     /// O arquivo do projeto não existia mais ao gravar (apagado ou movido por fora desde que
     /// foi aberto): a gravação o recriou.
     ArquivoRecriado { caminho: PathBuf },
+    /// O arquivo foi gravado numa versão **anterior** do formato (`arquivo`) e foi convertido
+    /// na memória para a versão deste programa (`programa`). A **primeira gravação** o regrava na
+    /// versão nova, e ele deixa de abrir nos programas antigos; o `.bak` guarda o arquivo antigo
+    /// só até a **segunda** gravação (revisão do 6A, O1). Quem abre mostra o aviso e sugere uma
+    /// cópia do arquivo antes de salvar.
+    ArquivoDeVersaoAnterior { arquivo: u32, programa: u32 },
 }
 
 /// Caminho do arquivo de trava de um projeto: `<arquivo>.trava`.

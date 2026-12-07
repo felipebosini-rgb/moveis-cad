@@ -798,7 +798,8 @@ fn diario_v5_com_edicao_de_movel_e_convertido_e_aplicado() {
         .collect::<Vec<_>>();
     assert_eq!(pistao_depois, pistao_antes, "o pistão da v5 continua");
     assert_eq!(
-        r.padrao.folga_de_encaixe.mm(), 8.0,
+        r.padrao.folga_de_encaixe.mm(),
+        8.0,
         "a folga do aéreo do exemplo v5 continua"
     );
     b.projeto.validar().unwrap();

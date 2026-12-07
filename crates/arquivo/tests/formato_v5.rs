@@ -341,10 +341,7 @@ fn gravar_exemplo_zip() {
         return;
     }
     let destino = dados("exemplo-v5.axarq");
-    assert!(
-        !destino.exists(),
-        "exemplo-v5.axarq nunca é regravado"
-    );
+    assert!(!destino.exists(), "exemplo-v5.axarq nunca é regravado");
     let mut arquivo = fs::File::create(destino).unwrap();
     ConteinerZip
         .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)

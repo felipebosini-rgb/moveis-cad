@@ -620,6 +620,45 @@ impl CenaVista {
             .fold(Caixa3::VAZIA, |c, o| c.uniao(o.caixa))
     }
 
+    /// A cena **só do móvel** `movel`: as chapas dele, com os ids renumerados (o id é a posição
+    /// na lista mais 1, como em toda cena). Serve à vista de edição do móvel (3D isolado); o que
+    /// é de fabricação ou de arquivo **não** usa esta cena.
+    ///
+    /// - As decorações e as chapas dos outros móveis saem; a caixa de cada objeto fica como
+    ///   estava, e [`caixa`](Self::caixa) é a da união dos que ficam.
+    /// - As tabelas de aparências e de texturas seguem inteiras (as malhas citam índices delas).
+    /// - As medidas dos grupos ([`dimensoes_dos_grupos`](Self::dimensoes_dos_grupos)) ficam só com
+    ///   as dos grupos que sobraram.
+    pub fn so_do_movel(&self, movel: Id<Movel>) -> Self {
+        let mut objetos: Vec<ObjetoVista> = self
+            .objetos
+            .iter()
+            .filter(
+                |o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: m, .. } if m == movel),
+            )
+            .cloned()
+            .collect();
+        for (i, o) in objetos.iter_mut().enumerate() {
+            o.id = i as u32 + 1;
+        }
+        let grupos: HashSet<&str> = objetos
+            .iter()
+            .filter_map(|o| o.papel.as_ref().map(|p| p.grupo.as_str()))
+            .collect();
+        let dimensoes_dos_grupos = self
+            .dimensoes_dos_grupos
+            .iter()
+            .filter(|(g, _)| grupos.contains(g.as_str()))
+            .map(|(g, d)| (g.clone(), *d))
+            .collect();
+        CenaVista {
+            objetos,
+            aparencias: self.aparencias.clone(),
+            texturas: self.texturas.clone(),
+            dimensoes_dos_grupos,
+        }
+    }
+
     /// Monta a cena de um projeto: uma caixa por chapa e uma malha por decoração cuja cena
     /// importada esteja em `importadas`. Sem as fotos do catálogo (ver
     /// [`montar_com_imagens`](Self::montar_com_imagens)).

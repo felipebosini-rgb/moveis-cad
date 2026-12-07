@@ -1,0 +1,102 @@
+// A elevação frontal da edição do móvel (metade esquerda da área de vistas): o desenho 2D vem do
+// Rust como textura; aqui ficam as abas por trecho, "Ocultar frentes" e "Concluir". O ponteiro e a
+// roda voltam ao Rust em pixels físicos (o clique escolhe a chapa; o botão do meio desloca).
+
+import { Paleta, Botao } from "estilo.slint";
+
+export component TelaElevacao inherits Rectangle {
+    in property <image> textura;
+    // Os nomes dos trechos (as abas) e o mostrado.
+    in property <[string]> trechos;
+    in property <int> trecho;
+    in property <string> texto-frentes: "Ocultar frentes";
+    // Tamanho da área do desenho em pixels físicos (a textura é desenhada exatamente nele).
+    out property <int> largura: quadro.width / 1phx;
+    out property <int> altura: quadro.height / 1phx;
+
+    callback ponteiro(int, int, float, float, bool, bool, bool);
+    callback roda(float, float, float);
+    callback escolher-trecho(int);
+    callback alternar-frentes();
+    callback concluir();
+
+    clip: true;
+    background: Paleta.papel;
+
+    // A barra de cima: abas por trecho, à esquerda; frentes e concluir, à direita.
+    barra := Rectangle {
+        height: 52px;
+        y: 0px;
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Paleta.borda;
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 8px;
+            Text {
+                text: "Elevação";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                font-weight: 600;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            for t[i] in root.trechos: Botao {
+                altura: 36px;
+                texto: t;
+                ativo: i == root.trecho;
+                clicado => { root.escolher-trecho(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Botao {
+                altura: 36px;
+                texto: root.texto-frentes;
+                clicado => { root.alternar-frentes(); }
+            }
+            Botao {
+                altura: 36px;
+                texto: "Concluir";
+                ativo: true;
+                clicado => { root.concluir(); }
+            }
+        }
+    }
+
+    quadro := Rectangle {
+        x: 0px;
+        y: barra.height;
+        width: parent.width;
+        height: parent.height - barra.height;
+        clip: true;
+
+        Image {
+            source: root.textura;
+            image-fit: fill;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        toque := TouchArea {
+            mouse-cursor: MouseCursor.crosshair;
+            pointer-event(ev) => {
+                root.ponteiro(
+                    ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),
+                    ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : (ev.kind == PointerEventKind.move ? 2 : 3)),
+                    toque.mouse-x / 1phx,
+                    toque.mouse-y / 1phx,
+                    ev.modifiers.shift,
+                    ev.modifiers.control,
+                    ev.modifiers.alt);
+            }
+            scroll-event(ev) => {
+                root.roda(ev.delta-y / 1px, toque.mouse-x / 1phx, toque.mouse-y / 1phx);
+                accept
+            }
+        }
+    }
+}

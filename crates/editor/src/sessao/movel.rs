@@ -384,6 +384,9 @@ impl Sessao {
                         if n == 1 { "pendência" } else { "pendências" }
                     )
                 };
+                // O móvel novo fica ao lado da obra, fora do móvel isolado da edição: sai da
+                // edição para a pessoa ver o que inseriu.
+                self.sair_da_edicao_do_movel();
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }
@@ -501,7 +504,7 @@ impl Sessao {
         };
 
         // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
-        let obra = self.cena().caixa();
+        let obra = self.cena_da_obra().caixa();
         let z = if pedido.partida.suspenso() {
             ALTURA_DO_AEREO
         } else {

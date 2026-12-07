@@ -7,6 +7,8 @@
 //!   câmera), com as fontes documentadas.
 //! - [`configuracao`]: configuração do usuário (serde), com a "primeira abertura".
 //! - [`selecao`]: regra de hierarquia (móvel → chapa), contexto, Esc e caixa de seleção.
+//! - [`edicao_movel`]: a elevação frontal 2D do móvel selecionado, em que o clique escolhe a
+//!   chapa (só seleção e realce, ligada à seleção do 3D).
 //! - [`fita`]: atração (snap) e comando da fita métrica, com medida digitada.
 //! - [`medida`]: leitura de "1200", "1200mm", "1,2m" em milímetros.
 //! - [`abas`]: abas Planta e 3D, e o estado dividido.
@@ -34,6 +36,7 @@ pub mod abas;
 pub mod bandejas;
 pub mod camera;
 pub mod configuracao;
+pub mod edicao_movel;
 pub mod exemplo;
 pub mod fita;
 pub mod importacao;

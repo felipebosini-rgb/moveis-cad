@@ -267,7 +267,7 @@ fn medida_com_unidade(m: Medida) -> String {
 /// O texto do material para "padrão do trecho: ...".
 fn material_em_texto(m: &MaterialDoMovel) -> String {
     match m.espessura_mm {
-        Some(e) => format!("{} {} mm", m.nome, formato::mm(e)),
+        Some(e) => format!("{} · {} mm", m.nome, formato::mm(e)),
         None => m.nome.clone(),
     }
 }
@@ -1322,8 +1322,8 @@ mod testes {
         }
         assert_eq!(t.campos[0].rotulo, "Recuo de baixo");
         // Materiais: a caixa em 18 mm e o fundo em 6 mm, do trecho.
-        assert_eq!(t.materiais[0].atual, "MDF Branco 18 18 mm");
-        assert_eq!(t.materiais[1].atual, "MDF Branco 6 6 mm");
+        assert_eq!(t.materiais[0].atual, "MDF Branco 18 · 18 mm");
+        assert_eq!(t.materiais[1].atual, "MDF Branco 6 · 6 mm");
         assert!(t.materiais.iter().all(|m| !m.sobrescrito));
         assert!(t.materiais[0].opcoes.iter().filter(|o| o.ativo).count() == 1);
     }

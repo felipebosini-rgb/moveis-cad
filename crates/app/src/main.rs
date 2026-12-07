@@ -1733,8 +1733,8 @@ fn main() {
     // Só em compilações de teste (`debug_assertions`; fora do binário de release):
     // `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes` entra na edição do móvel (o
     // primeiro da obra com porta, ou insere o de partida), além disso escolhe uma chapa, além
-    // disso oculta as frentes (capturas sob Xvfb). `gaveteiro`, `gaveteiro_ajustado` e
-    // `gaveteiro_sem_frentes` entram na edição do móvel com gaveteiro (ou inserem um balcão
+    // disso oculta as frentes (capturas sob Xvfb). `gaveteiro`, `gaveteiro_ajustado`,
+    // `gaveteiro_sem_frentes` e `gaveteiro_peca` entram na edição do móvel com gaveteiro (ou inserem um balcão
     // gaveteiro) e abrem o painel do gaveteiro.
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
@@ -1902,8 +1902,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
 
 /// Os modos do gancho que abrem o painel do gaveteiro (só `debug_assertions`):
 /// `gaveteiro` abre o painel do gaveteiro da frente de gaveta selecionada; `gaveteiro_ajustado`
-/// põe antes duas medidas sobrescritas (a marca laranja) e `gaveteiro_sem_frentes` abre com a
-/// prévia sem as frentes.
+/// põe antes duas medidas sobrescritas (a marca laranja), `gaveteiro_sem_frentes` abre com a
+/// prévia sem as frentes, `gaveteiro_peca` deixa só a frente selecionada (painel da peça com o
+/// botão que abre o do gaveteiro; o painel do móvel, mais abaixo, tem o botão "Medidas…").
 #[cfg(debug_assertions)]
 fn gancho_do_gaveteiro(e: &mut Estado, modo: &str) {
     // O móvel recém-inserido chega selecionado inteiro: escolhe a frente de uma gaveta.
@@ -1934,6 +1935,10 @@ fn gancho_do_gaveteiro(e: &mut Estado, modo: &str) {
             editor::MedidaDoGaveteiro::FolgaEntreFrentes,
             "5",
         );
+    }
+    // Só a frente de gaveta selecionada: o painel da peça com o botão "Medidas da gaveta…".
+    if modo == "gaveteiro_peca" {
+        return;
     }
     e.gaveteiro.abrir(g);
     if modo == "gaveteiro_sem_frentes" {

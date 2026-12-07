@@ -738,7 +738,7 @@ mod testes {
         let px = centro_da_frente_da_gaveta(&mut s, &e);
         let t0 = Instant::now();
         let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
-        let mut clicar = |e: &mut EstadoDaElevacao, s: &mut Sessao, p: (f64, f64), t, m| {
+        let clicar = |e: &mut EstadoDaElevacao, s: &mut Sessao, p: (f64, f64), t, m| {
             e.ponteiro_em(s, 0, 0, p.0, p.1, m, t);
             e.gaveteiro_pedido()
         };

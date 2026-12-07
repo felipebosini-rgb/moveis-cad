@@ -299,6 +299,9 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
         if e.dialogo.is_some() {
             return false;
         }
+        // Última chance das tabelas de penas que ainda não gravaram.
+        e.prancha
+            .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
         if e.projeto.alterado() {
             let d = dialogo_salvar_alteracoes(&e.projeto, Depois::Sair);
             abrir_dialogo(app, e, d);
@@ -332,6 +335,8 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
         }
         Depois::Abrir(caminho) => abrir_caminho(app, e, &caminho, descartar),
         Depois::Sair => {
+            e.prancha
+                .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
             let _ = e.projeto.encerrar(descartar);
             let _ = slint::quit_event_loop();
         }
@@ -791,6 +796,9 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             let _ = pendente.renovar_trava();
         }
     }
+    // As tabelas de penas que não gravaram (disco, arquivo aberto) são tentadas de novo.
+    e.prancha
+        .gravar_tabelas_pendentes(&mut e.projeto.sessao, false);
     espelhar(app, e);
 }
 

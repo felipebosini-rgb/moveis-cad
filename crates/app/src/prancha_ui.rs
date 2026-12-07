@@ -624,6 +624,9 @@ pub struct EstadoDaAbaPrancha {
     dialogos_espelhados: Option<Dialogos>,
     pub versao_das_linhas: i32,
     sequencia_de_impressao: u32,
+    /// Quando se tentou gravar as tabelas pela última vez sem conseguir (para tentar de novo no
+    /// quadro ocioso, mas não a cada tique).
+    pub(crate) ultima_falha_das_tabelas: Option<Instant>,
     /// O cenário de captura de tela a montar no primeiro quadro (`AXIORDOS_TESTE_PRANCHA`).
     #[cfg(debug_assertions)]
     pub cenario: Option<String>,
@@ -841,11 +844,12 @@ impl EstadoDaAbaPrancha {
         if sessao.projeto().obter(id).is_none_or(|p| p.formato == f) {
             return;
         }
-        if self
-            .agir(sessao, |_, m| operacoes::mudar_formato(m, id, f))
-            .is_some()
-        {
+        if let Some(aviso) = self.agir(sessao, |_, m| operacoes::mudar_formato(m, id, f)) {
             self.enquadrar_no_proximo = true;
+            // Janelas trazidas para dentro da folha nova, ou travadas que ficaram fora.
+            if let Some(aviso) = aviso {
+                self.mensagem = aviso;
+            }
         }
     }
 
@@ -1396,14 +1400,14 @@ impl EstadoDaAbaPrancha {
         };
         let sem_leitor = cfg!(debug_assertions)
             && std::env::var_os("AXIORDOS_TESTE_SEM_LEITOR").is_some_and(|v| !v.is_empty());
+        // O mesmo caminho da impressão de verdade (limpeza e nome sem colisão); no modo de teste o
+        // "leitor" é um executor que não faz nada. A pasta é a temporária do sistema, que os
+        // roteiros de captura mudam com `TMPDIR` para uma pasta própria.
+        let pasta = saida_disco::pasta_temporaria();
         let r = if sem_leitor {
-            saida_disco::gravar_temporario(&saida_disco::pasta_temporaria(), &impressao)
+            saida_disco::imprimir_com(&impressao, &pasta, SistemaDeAbrir::atual(), &|_| Ok(()))
         } else {
-            saida_disco::imprimir(
-                &impressao,
-                &saida_disco::pasta_temporaria(),
-                SistemaDeAbrir::atual(),
-            )
+            saida_disco::imprimir(&impressao, &pasta, SistemaDeAbrir::atual())
         };
         match r {
             Ok(caminho) => {
@@ -1498,7 +1502,32 @@ impl EstadoDaAbaPrancha {
 
     /// Grava as tabelas da empresa se mudaram; a falha vira mensagem.
     fn gravar_tabelas(&mut self, sessao: &mut Sessao) -> Result<(), String> {
-        tabelas_disco::gravar_se_mudou(sessao, self.caminho_das_tabelas.as_deref()).map(|_| ())
+        let r =
+            tabelas_disco::gravar_se_mudou(sessao, self.caminho_das_tabelas.as_deref()).map(|_| ());
+        self.ultima_falha_das_tabelas = r.is_err().then(Instant::now);
+        r
+    }
+
+    /// Tenta gravar as tabelas da empresa que ficaram **por gravar** (uma gravação anterior falhou:
+    /// disco cheio, arquivo aberto por outro programa). Chamado a cada tique da janela, no máximo
+    /// uma vez a cada [`INTERVALO_DA_NOVA_TENTATIVA`] depois de uma falha, e ao fechar o programa
+    /// (`ao_fechar`: tenta já, sem esperar). Só mostra mensagem quando consegue; a falha já foi
+    /// mostrada quando aconteceu.
+    pub fn gravar_tabelas_pendentes(&mut self, sessao: &mut Sessao, ao_fechar: bool) {
+        if self.caminho_das_tabelas.is_none() || !sessao.prancha().tabelas().alterado() {
+            return;
+        }
+        if !ao_fechar
+            && self
+                .ultima_falha_das_tabelas
+                .is_some_and(|t| t.elapsed() < INTERVALO_DA_NOVA_TENTATIVA)
+        {
+            return;
+        }
+        if self.gravar_tabelas(sessao).is_ok() {
+            self.mensagem = "As tabelas de penas foram gravadas.".to_owned();
+            self.suja = true;
+        }
     }
 
     /// Roda uma edição das tabelas, grava no disco e guarda o resultado na mensagem.
@@ -1578,10 +1607,17 @@ impl EstadoDaAbaPrancha {
             Ok(n) => {
                 let r = self.gravar_tabelas(sessao);
                 self.penas.tabela = Some(nova.clone());
+                // As pranchas de outros projetos que usam o nome antigo não são alcançadas daqui.
+                let aviso = format!(
+                    " Pranchas de outros projetos que usam «{antiga}» vão usar a tabela padrão \
+                     até escolherem «{nova}»."
+                );
                 let texto = if n == 0 {
-                    format!("Tabela renomeada para «{nova}».")
+                    format!("Tabela renomeada para «{nova}».{aviso}")
                 } else {
-                    format!("Tabela renomeada para «{nova}» (e {n} prancha(s) que a usavam).")
+                    format!(
+                        "Tabela renomeada para «{nova}» (e {n} prancha(s) que a usavam).{aviso}"
+                    )
                 };
                 self.resultado_das_penas(r.map(|()| texto));
             }
@@ -1890,6 +1926,7 @@ impl EstadoDaAbaPrancha {
         let enquadrar = std::mem::take(&mut self.enquadrar_no_proximo);
         let (montada, quadro) = sessao.prancha_com(|e, m| {
             e.definir_hoje(hoje);
+            e.definir_fator_da_tela(escala_da_tela);
             e.definir_tamanho(f64::from(largura), f64::from(altura));
             if enquadrar || self.tamanho.is_none() {
                 e.enquadrar_folha(m);
@@ -2104,6 +2141,44 @@ async fn escolher_ctb() -> Option<PathBuf> {
 /// O tamanho máximo de um `.ctb` que o programa lê do disco (um `.ctb` do AutoCAD tem uns 5 KB;
 /// o leitor já é à prova de arquivo hostil, mas não vale ler gigabytes para recusá-lo).
 pub const MAX_BYTES_DO_CTB: u64 = 16 * 1024 * 1024;
+
+/// De quanto em quanto tempo se tenta de novo gravar as tabelas que não gravaram.
+pub const INTERVALO_DA_NOVA_TENTATIVA: Duration = Duration::from_secs(5);
+
+/// Lê os bytes de um `.ctb` escolhido na tela: só **arquivo regular** (pasta, FIFO e dispositivo
+/// como `/dev/zero` são recusados antes de abrir), e a leitura **para** em
+/// [`MAX_BYTES_DO_CTB`] + 1 bytes (`take`), então um arquivo que cresce entre a conferência e a
+/// leitura, ou um tamanho que o sistema não informa, não trava a tela nem enche a memória.
+pub fn ler_arquivo_do_ctb(caminho: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let nao_regular = || {
+        format!(
+            "«{}» não é um arquivo comum: um .ctb é um arquivo, não uma pasta nem um dispositivo.",
+            caminho.display()
+        )
+    };
+    let ler = |e: std::io::Error| format!("Não deu para ler «{}»: {e}.", caminho.display());
+    if !std::fs::metadata(caminho).map_err(ler)?.is_file() {
+        return Err(nao_regular());
+    }
+    let arquivo = std::fs::File::open(caminho).map_err(ler)?;
+    // De novo, já com o arquivo aberto: o que se abriu é o que se confere.
+    if !arquivo.metadata().map_err(ler)?.is_file() {
+        return Err(nao_regular());
+    }
+    let mut bytes = Vec::new();
+    arquivo
+        .take(MAX_BYTES_DO_CTB + 1)
+        .read_to_end(&mut bytes)
+        .map_err(ler)?;
+    if bytes.len() as u64 > MAX_BYTES_DO_CTB {
+        return Err(format!(
+            "O arquivo tem mais de {} MB: um .ctb não é tão grande, e foi recusado.",
+            MAX_BYTES_DO_CTB / (1024 * 1024)
+        ));
+    }
+    Ok(bytes)
+}
 
 /// Muda o estado da prancha e atualiza a tela.
 fn mudar(ctx: &Ctx, f: impl FnOnce(&mut crate::Estado)) {
@@ -2412,14 +2487,7 @@ fn importar_ctb(ctx: &Ctx, nome_digitado: String) {
         } else {
             nome_digitado
         };
-        let lido = match std::fs::metadata(&caminho).map(|m| m.len()) {
-            Ok(t) if t > MAX_BYTES_DO_CTB => Err(format!(
-                "O arquivo tem mais de {} MB: um .ctb não é tão grande, e foi recusado.",
-                MAX_BYTES_DO_CTB / (1024 * 1024)
-            )),
-            _ => std::fs::read(&caminho)
-                .map_err(|e| format!("Não deu para ler «{}»: {e}.", caminho.display())),
-        };
+        let lido = ler_arquivo_do_ctb(&caminho);
         mudar(&ctx2, |e| match lido {
             Ok(bytes) => e.prancha.importar_ctb(&mut e.projeto.sessao, &bytes, &nome),
             Err(t) => e.prancha.falha_de_importacao(t),

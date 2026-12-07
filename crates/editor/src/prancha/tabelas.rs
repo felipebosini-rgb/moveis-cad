@@ -105,6 +105,12 @@ pub struct GerenciadorDeTabelas {
     empresa: TabelasDaEmpresa,
     /// Mudou desde a última [`tomar_para_gravar`](Self::tomar_para_gravar).
     alterado: bool,
+    /// As tabelas como estavam na última vez que se leu ou gravou o arquivo: o ponto de partida
+    /// para saber o que **esta** instância mudou (ver
+    /// [`tomar_para_gravar_mesclando`](Self::tomar_para_gravar_mesclando)).
+    base: Vec<TabelaDePenas>,
+    /// O que foi entregue para gravar e ainda não foi confirmado.
+    pendente: Option<Vec<TabelaDePenas>>,
 }
 
 fn mesmo(a: &str, b: &str) -> bool {
@@ -185,6 +191,7 @@ impl GerenciadorDeTabelas {
             }
             g.empresa.tabelas.push(tabela);
         }
+        g.base = g.empresa.tabelas.clone();
         (g, avisos)
     }
 
@@ -195,18 +202,92 @@ impl GerenciadorDeTabelas {
     }
 
     /// Se mudou desde a última chamada, o texto para gravar (e zera a marca). `None`: nada a gravar.
+    /// Grava as tabelas desta instância **como estão**; para não apagar o que outra instância do
+    /// programa gravou, use [`tomar_para_gravar_mesclando`](Self::tomar_para_gravar_mesclando).
     pub fn tomar_para_gravar(&mut self) -> Option<String> {
-        if self.alterado {
-            self.alterado = false;
-            Some(self.para_texto())
-        } else {
-            None
+        self.tomar_para_gravar_mesclando(None)
+    }
+
+    /// Como [`tomar_para_gravar`](Self::tomar_para_gravar), mas **junta** o que esta instância
+    /// mudou com o que está no arquivo agora (`do_disco`, lido por quem chama logo antes de
+    /// gravar): duas instâncias abertas não apagam as tabelas uma da outra.
+    ///
+    /// A mesclagem grava só **o que esta instância mudou** desde que leu ou gravou o arquivo pela
+    /// última vez (a `base`): as tabelas novas ou editadas entram (no lugar da de mesmo nome, se
+    /// o arquivo tem), as que ela apagou ou renomeou saem, e as outras ficam como o arquivo as tem.
+    /// Sem arquivo, ou com um arquivo que não se aproveita, valem as tabelas desta instância.
+    /// Duas instâncias que mexem na **mesma** tabela: a última a gravar vence.
+    ///
+    /// O texto só passa a valer depois de [`gravacao_confirmada`](Self::gravacao_confirmada); se a
+    /// gravação falhou, [`remarcar_para_gravar`](Self::remarcar_para_gravar).
+    pub fn tomar_para_gravar_mesclando(&mut self, do_disco: Option<&str>) -> Option<String> {
+        if !self.alterado {
+            return None;
         }
+        self.alterado = false;
+        let mesclado = self.mesclar(do_disco);
+        let texto = serde_json::to_string_pretty(&TabelasDaEmpresa {
+            tabelas: mesclado.clone(),
+        })
+        .unwrap_or_else(|_| "{\"tabelas\":[]}".to_owned());
+        self.pendente = Some(mesclado);
+        Some(texto)
+    }
+
+    fn mesclar(&self, do_disco: Option<&str>) -> Vec<TabelaDePenas> {
+        let nossas = &self.empresa.tabelas;
+        let Some(texto) = do_disco else {
+            return nossas.clone();
+        };
+        let (no_disco, avisos) = Self::de_texto(texto);
+        let mut resultado = no_disco.empresa.tabelas;
+        if resultado.is_empty() && !avisos.is_empty() {
+            // O arquivo não se aproveita (estragado): a cópia dele já foi guardada na leitura.
+            return nossas.clone();
+        }
+        // O que esta instância apagou ou renomeou.
+        for antiga in &self.base {
+            if !nossas.iter().any(|t| mesmo(&t.nome, &antiga.nome)) {
+                resultado.retain(|t| !mesmo(&t.nome, &antiga.nome));
+            }
+        }
+        // O que esta instância criou ou editou.
+        for t in nossas {
+            let igual_a_base = self
+                .base
+                .iter()
+                .find(|b| mesmo(&b.nome, &t.nome))
+                .is_some_and(|b| b == t);
+            if igual_a_base {
+                continue;
+            }
+            match resultado.iter().position(|r| mesmo(&r.nome, &t.nome)) {
+                Some(i) => resultado[i] = t.clone(),
+                None if resultado.len() < MAX_TABELAS_DA_EMPRESA => resultado.push(t.clone()),
+                None => {}
+            }
+        }
+        resultado
+    }
+
+    /// A gravação do que [`tomar_para_gravar_mesclando`](Self::tomar_para_gravar_mesclando)
+    /// entregou deu certo: o resultado da mesclagem (com as tabelas da outra instância) passa a
+    /// valer aqui e é o novo ponto de partida. Devolve `true` se as tabelas desta instância mudaram
+    /// por causa disso.
+    pub fn gravacao_confirmada(&mut self) -> bool {
+        let Some(mesclado) = self.pendente.take() else {
+            return false;
+        };
+        let mudou = mesclado != self.empresa.tabelas;
+        self.empresa.tabelas = mesclado.clone();
+        self.base = mesclado;
+        mudou
     }
 
     /// Marca como alterado de novo: quem tomou o texto e não conseguiu gravar chama isto, para a
     /// próxima tentativa não perder a mudança.
     pub fn remarcar_para_gravar(&mut self) {
+        self.pendente = None;
         self.alterado = true;
     }
 

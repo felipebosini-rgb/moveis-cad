@@ -210,9 +210,23 @@ impl Planta {
             alvo: AlvoDaEdicao::Livre,
             area_de_enquadramento: None,
         };
-        p.linha
-            .info("Planta: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra.");
+        p.dizer_onde_esta("Planta");
         p
+    }
+
+    /// A linha de comando diz onde os comandos caem: `onde: digite um comando (...)`. A aba
+    /// Prancha usa "Prancha" (o papel) e "Vista «nome»" (dentro de uma janela).
+    pub fn dizer_onde_esta(&mut self, onde: &str) {
+        self.linha.info(format!(
+            "{onde}: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra."
+        ));
+    }
+
+    /// Como [`dizer_onde_esta`](Self::dizer_onde_esta), apagando antes as mensagens que já havia
+    /// (para quem acaba de criar a planta e não quer a frase da aba Planta).
+    pub fn recomecar_dizendo_onde_esta(&mut self, onde: &str) {
+        self.linha.limpar_mensagens();
+        self.dizer_onde_esta(onde);
     }
 
     // ------------------------------------------------------------------ leitura

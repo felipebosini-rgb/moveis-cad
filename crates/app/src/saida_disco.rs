@@ -8,7 +8,7 @@
 //!   sem sobrescrever (o nome ganha ` (2)`, ` (3)`...). O diálogo `rfd` que escolhe o destino é da
 //!   tela (parte 2), e a tela mostra os avisos da exportação **antes** de gravar.
 //! - **Imprimir** ([`imprimir`]): grava o PDF numa pasta temporária (`axiordos-impressao-<pid>-
-//!   <sequência>-<nome>.pdf`, único por impressão, criado só se ainda não existe), apaga os
+//!   <sequência>-<nome>.pdf`; se o nome já existe, `-2`, `-3`...; nunca sobrescreve), apaga os
 //!   temporários **antigos** do programa (só os de nome do programa e mais velhos que
 //!   [`IDADE_MAXIMA_DO_TEMPORARIO`]; o recém-impresso fica aberto no leitor) e abre o arquivo no
 //!   leitor de PDF padrão com `std::process::Command`, sem passar por interpretador de linha de
@@ -24,7 +24,7 @@ use editor::prancha::saida::{
     e_temporario_do_programa,
 };
 
-use crate::tabelas_disco::gravar_atomico;
+use crate::tabelas_disco::{criar_sem_sobrescrever, gravar_atomico};
 
 /// Os temporários de impressão mais velhos que isto são apagados na impressão seguinte.
 pub const IDADE_MAXIMA_DO_TEMPORARIO: Duration = Duration::from_secs(24 * 60 * 60);
@@ -101,8 +101,22 @@ pub fn limpar_temporarios_antigos(
     apagados
 }
 
-/// Grava o PDF da impressão na `pasta` com o nome do temporário. Falha se o arquivo já existe (o
-/// nome é único por impressão: se existe, é de outro programa).
+/// O caminho da tentativa `k` do temporário: o nome pedido na primeira e, nas seguintes, o número
+/// antes do `.pdf` (`...-Planta-2.pdf`). Continua com o prefixo e o `.pdf` do programa, então a
+/// limpeza dos antigos também apaga os que ganharam número.
+fn caminho_da_tentativa(pasta: &Path, nome: &str, k: u32) -> PathBuf {
+    if k <= 1 {
+        return pasta.join(nome);
+    }
+    let base = nome.strip_suffix(".pdf").unwrap_or(nome);
+    pasta.join(format!("{base}-{k}.pdf"))
+}
+
+/// Grava o PDF da impressão na `pasta` com o nome do temporário, **sem nunca sobrescrever** um
+/// arquivo que já existe. O nome só é único dentro de uma sessão do programa: depois de abrir
+/// outro projeto, ou de reiniciar o programa (no Windows o número do processo se reaproveita),
+/// o mesmo nome pode estar na pasta, ainda aberto num leitor. Então tenta `-2`, `-3`... Devolve o
+/// caminho que ficou.
 pub fn gravar_temporario(pasta: &Path, impressao: &Impressao) -> Result<PathBuf, String> {
     std::fs::create_dir_all(pasta).map_err(|e| {
         format!(
@@ -110,15 +124,12 @@ pub fn gravar_temporario(pasta: &Path, impressao: &Impressao) -> Result<PathBuf,
             pasta.display()
         )
     })?;
-    let caminho = pasta.join(&impressao.nome_do_temporario);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&caminho)
-        .map_err(|e| {
+    let (mut f, caminho) =
+        criar_sem_sobrescrever(|k| caminho_da_tentativa(pasta, &impressao.nome_do_temporario, k))
+            .map_err(|e| {
             format!(
                 "Não deu para criar o PDF temporário «{}»: {e}.",
-                caminho.display()
+                pasta.join(&impressao.nome_do_temporario).display()
             )
         })?;
     f.write_all(&impressao.bytes)
@@ -130,22 +141,38 @@ pub fn gravar_temporario(pasta: &Path, impressao: &Impressao) -> Result<PathBuf,
     Ok(caminho)
 }
 
-/// Executa o comando que abre o PDF **sem esperar** o leitor fechar e sem herdar a entrada e as
-/// saídas do programa.
-pub fn executar(comando: &ComandoDeAbrir) -> Result<(), String> {
-    Command::new(&comando.programa)
+/// Inicia o comando que abre o PDF **sem esperar** o leitor fechar e sem herdar a entrada e as
+/// saídas do programa. Devolve o número do processo.
+///
+/// Uma thread pequena espera o processo terminar (`wait`) só para o sistema recolhê-lo: sem isso o
+/// `xdg-open`/`open`, que termina logo, ficaria como processo zumbi até o programa fechar, um por
+/// impressão.
+pub fn iniciar(comando: &ComandoDeAbrir) -> Result<u32, String> {
+    let mut filho = Command::new(&comando.programa)
         .args(&comando.argumentos)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
         .map_err(|e| {
             format!(
                 "Não deu para abrir o leitor de PDF ({}): {e}. O PDF foi gerado: abra-o à mão.",
                 comando.programa
             )
-        })
+        })?;
+    let pid = filho.id();
+    // Se a thread não nasce, o processo só espera o fim do programa para ser recolhido.
+    let _ = std::thread::Builder::new()
+        .name("recolhe-leitor-de-pdf".to_owned())
+        .spawn(move || {
+            let _ = filho.wait();
+        });
+    Ok(pid)
+}
+
+/// Executa o comando que abre o PDF (ver [`iniciar`]).
+pub fn executar(comando: &ComandoDeAbrir) -> Result<(), String> {
+    iniciar(comando).map(|_| ())
 }
 
 /// Imprime pelo PDF: limpa os temporários antigos, grava o PDF na pasta temporária, abre no leitor
@@ -154,6 +181,17 @@ pub fn imprimir(
     impressao: &Impressao,
     pasta_temporaria: &Path,
     sistema: SistemaDeAbrir,
+) -> Result<PathBuf, String> {
+    imprimir_com(impressao, pasta_temporaria, sistema, &executar)
+}
+
+/// Como [`imprimir`], com quem **executa** o comando de abrir injetado: os testes passam um
+/// executor falso que só guarda o comando, para a máquina de quem testa não abrir o leitor de PDF.
+pub fn imprimir_com(
+    impressao: &Impressao,
+    pasta_temporaria: &Path,
+    sistema: SistemaDeAbrir,
+    executar: &dyn Fn(&ComandoDeAbrir) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     limpar_temporarios_antigos(
         pasta_temporaria,
@@ -281,15 +319,69 @@ mod testes {
     }
 
     #[test]
-    fn temporario_nao_sobrescreve_o_que_ja_existe() {
+    fn temporario_que_ja_existe_ganha_o_proximo_numero_e_nunca_e_sobrescrito() {
         let p = pasta("temporario");
         let i = impressao(&nome_do_temporario("Planta", 5, 1));
-        let c = gravar_temporario(&p, &i).unwrap();
-        assert_eq!(std::fs::read(&c).unwrap(), i.bytes);
+        let primeiro = gravar_temporario(&p, &i).unwrap();
+        assert_eq!(std::fs::read(&primeiro).unwrap(), i.bytes);
+        // A mesma impressão de novo (outro projeto, outro dia, o mesmo pid): outro arquivo.
+        let mut outra = impressao(&nome_do_temporario("Planta", 5, 1));
+        outra.bytes = b"%PDF-1.7 outro".to_vec();
+        let segundo = gravar_temporario(&p, &outra).unwrap();
+        let terceiro = gravar_temporario(&p, &outra).unwrap();
+        assert_ne!(primeiro, segundo);
+        assert_ne!(segundo, terceiro);
         assert!(
-            gravar_temporario(&p, &i).is_err(),
-            "o nome é único por impressão"
+            segundo
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-Planta-2.pdf"),
+            "{segundo:?}"
         );
+        assert!(terceiro.to_string_lossy().ends_with("-Planta-3.pdf"));
+        // O primeiro continua como era (pode estar aberto num leitor).
+        assert_eq!(std::fs::read(&primeiro).unwrap(), i.bytes);
+        assert_eq!(std::fs::read(&segundo).unwrap(), outra.bytes);
+        // Os que ganharam número também são temporários do programa (a limpeza os apaga).
+        assert!(e_temporario_do_programa(
+            &segundo.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporario_nao_segue_ligacao_simbolica_posta_no_nome() {
+        let p = pasta("temporario-link");
+        let alheio = p.join("da-vitima.txt");
+        std::fs::write(&alheio, b"nao mexa").unwrap();
+        let i = impressao(&nome_do_temporario("Planta", 6, 1));
+        std::os::unix::fs::symlink(&alheio, p.join(&i.nome_do_temporario)).unwrap();
+        let c = gravar_temporario(&p, &i).unwrap();
+        assert_eq!(std::fs::read(&alheio).unwrap(), b"nao mexa");
+        assert_ne!(c, p.join(&i.nome_do_temporario));
+        assert_eq!(std::fs::read(&c).unwrap(), i.bytes);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn duas_sessoes_com_a_mesma_prancha_imprimem_as_duas_vezes() {
+        // O que a revisão viu (S15): depois de abrir outro projeto a sequência volta a 1, o nome
+        // do temporário se repete e a impressão falhava com "File exists".
+        let p = pasta("duas-sessoes");
+        let comandos = std::cell::RefCell::new(Vec::new());
+        let falso = |c: &ComandoDeAbrir| {
+            comandos.borrow_mut().push(c.clone());
+            Ok(())
+        };
+        let nome = nome_do_temporario("Planta", std::process::id(), 1);
+        let (a, b) = (impressao(&nome), impressao(&nome));
+        let primeiro = imprimir_com(&a, &p, SistemaDeAbrir::Linux, &falso).unwrap();
+        let segundo = imprimir_com(&b, &p, SistemaDeAbrir::Linux, &falso).unwrap();
+        assert_ne!(primeiro, segundo);
+        assert!(primeiro.exists() && segundo.exists());
+        assert_eq!(comandos.borrow().len(), 2);
         let _ = std::fs::remove_dir_all(&p);
     }
 
@@ -324,18 +416,53 @@ mod testes {
     }
 
     #[test]
-    fn imprimir_grava_o_temporario_e_chama_o_leitor_do_sistema() {
+    fn imprimir_grava_o_temporario_e_manda_abrir_com_o_comando_certo_sem_abrir_nada() {
+        // Executor falso: a máquina de quem roda `cargo test` não abre o leitor de PDF.
         let p = pasta("imprimir");
-        // Um temporário velho de outra impressão (data antiga) é limpo; o novo fica.
+        let comandos = std::cell::RefCell::new(Vec::new());
+        let falso = |c: &ComandoDeAbrir| {
+            comandos.borrow_mut().push(c.clone());
+            Ok(())
+        };
         let i = impressao(&nome_do_temporario("Planta", std::process::id(), 1));
-        let r = imprimir(&i, &p, SistemaDeAbrir::atual());
-        // No ambiente de teste pode não haver leitor (xdg-open): o PDF precisa existir de qualquer
-        // forma, e o erro, se houver, manda abrir à mão.
-        assert!(p.join(&i.nome_do_temporario).exists());
-        match r {
-            Ok(c) => assert!(c.is_absolute()),
-            Err(e) => assert!(e.contains("abra-o à mão"), "{e}"),
-        }
+        let c = imprimir_com(&i, &p, SistemaDeAbrir::Linux, &falso).unwrap();
+        assert!(c.is_absolute() && c.exists());
+        assert_eq!(std::fs::read(&c).unwrap(), i.bytes);
+        let comandos = comandos.borrow();
+        assert_eq!(comandos.len(), 1);
+        assert_eq!(comandos[0].programa, "xdg-open");
+        assert_eq!(comandos[0].argumentos, vec![c.clone().into_os_string()]);
+        // O executor que falha vira o erro da impressão, e o PDF fica para abrir à mão.
+        let ruim = |_: &ComandoDeAbrir| Err("sem leitor: abra-o à mão".to_owned());
+        let erro = imprimir_com(
+            &impressao(&nome_do_temporario("Outra", 1, 1)),
+            &p,
+            SistemaDeAbrir::Linux,
+            &ruim,
+        )
+        .unwrap_err();
+        assert!(erro.contains("abra-o à mão"), "{erro}");
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn o_processo_filho_e_recolhido_e_nao_vira_zumbi() {
+        let pid = iniciar(&ComandoDeAbrir {
+            programa: "true".to_owned(),
+            argumentos: vec![],
+        })
+        .unwrap();
+        // Zumbi: o /proc/<pid> existe com estado `Z` até alguém chamar `wait`. Recolhido: some.
+        let estado = format!("/proc/{pid}/stat");
+        let mut recolhido = false;
+        for _ in 0..200 {
+            if std::fs::metadata(&estado).is_err() {
+                recolhido = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(recolhido, "o processo {pid} ficou como zumbi");
     }
 }

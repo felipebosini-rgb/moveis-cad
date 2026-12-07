@@ -156,7 +156,24 @@ pub struct EstadoDaPrancha {
     ultima_versao: u64,
     ultimo_px: Option<(f64, f64)>,
     sequencia_de_impressao: u64,
+    /// O fator de escala da janela do sistema (1,5 = 150%). A visão da prancha é em pixels
+    /// **físicos**; "100%" são 96 dpi **lógicos**, ou seja, 96 x este fator pixels por polegada.
+    fator_da_tela: f64,
+    /// As renomeações de tabela desta sessão que levaram pranchas junto: `(antiga, nova, pranchas)`.
+    /// Desfazer e refazer o passo das pranchas faz a tabela acompanhar ([`Self::acompanhar_renomeacoes`]).
+    renomeacoes: Vec<RenomeacaoDeTabela>,
 }
+
+/// Uma renomeação de tabela da empresa que mudou o nome em pranchas (um passo do desfazer).
+#[derive(Clone, Debug)]
+struct RenomeacaoDeTabela {
+    antiga: String,
+    nova: String,
+    pranchas: Vec<Id<Prancha>>,
+}
+
+/// Quantas renomeações a sessão lembra (as mais velhas saem).
+const MAX_RENOMEACOES_LEMBRADAS: usize = 50;
 
 impl Default for EstadoDaPrancha {
     fn default() -> Self {
@@ -168,8 +185,10 @@ impl EstadoDaPrancha {
     /// O estado de uma sessão nova: sem prancha aberta, com uma identidade de projeto própria para
     /// o cache de vistas (um cache por sessão).
     pub fn novo() -> Self {
+        let mut planta = Planta::nova();
+        planta.recomecar_dizendo_onde_esta("Prancha");
         EstadoDaPrancha {
-            planta: Planta::nova(),
+            planta,
             prancha: None,
             ferramenta: FerramentaDaPrancha::Selecionar,
             janela: None,
@@ -188,6 +207,8 @@ impl EstadoDaPrancha {
             ultima_versao: u64::MAX,
             ultimo_px: None,
             sequencia_de_impressao: 0,
+            fator_da_tela: 1.0,
+            renomeacoes: Vec::new(),
         }
     }
 
@@ -293,6 +314,7 @@ impl EstadoDaPrancha {
         if v != self.ultima_versao {
             self.ultima_versao = v;
             self.planta.modelo_mudou();
+            self.acompanhar_renomeacoes(mundo);
         }
         let Some(prancha) = self.prancha else { return };
         if mundo.projeto.obter(prancha).is_none() {
@@ -334,6 +356,58 @@ impl EstadoDaPrancha {
                     self.sair_da_vista(mundo);
                     self.mensagem = "A janela ou a vista mudou: saí da vista.".to_owned();
                 }
+            }
+        }
+        // O alvo do papel acompanha o desenho da prancha: se o desenho sumiu (um desfazer pela
+        // barra) a tela não pode ficar apontando para ele, e os comandos cairiam no vazio sem
+        // mensagem. Refaz o alvo; sem desenho, larga a prancha com a mensagem.
+        if self.dentro.is_none() && self.prancha == Some(prancha) {
+            match Self::alvo_do_papel(mundo.projeto, prancha) {
+                Some(alvo) => self.planta.definir_alvo(alvo),
+                None => {
+                    self.largar_prancha();
+                    self.mensagem =
+                        "A prancha ficou sem desenho (um passo foi desfeito): voltei ao modelo."
+                            .to_owned();
+                }
+            }
+        }
+    }
+
+    /// Desfazer o passo "Renomear tabela de penas" devolve às pranchas o nome antigo; sem isto a
+    /// tabela (que fica fora do desfazer) continuaria com o nome novo e as pranchas ficariam
+    /// apontando para uma tabela que não existe. Aqui a tabela **acompanha** o passo, olhando só o
+    /// estado: as pranchas da renomeação com o nome antigo (desfeito) e a tabela ainda com o nome
+    /// novo voltam ao nome antigo; com o nome novo (refeito) e a tabela com o antigo, vão ao novo.
+    /// O desfazer é em pilha, então nenhum passo posterior usa o nome novo quando este é desfeito.
+    fn acompanhar_renomeacoes(&mut self, mundo: &Mundo<'_>) {
+        if self.renomeacoes.is_empty() {
+            return;
+        }
+        let nome_de = |id: Id<Prancha>| {
+            mundo
+                .projeto
+                .obter(id)
+                .and_then(|p| p.tabela_de_penas.clone())
+        };
+        let usa = |r: &RenomeacaoDeTabela, nome: &str| {
+            r.pranchas
+                .iter()
+                .any(|&id| nome_de(id).is_some_and(|t| modelo::mesmo_nome(t.trim(), nome.trim())))
+        };
+        let mut a_fazer: Vec<(String, String)> = Vec::new();
+        for r in &self.renomeacoes {
+            let (antiga_existe, nova_existe) =
+                (self.tabelas.existe(&r.antiga), self.tabelas.existe(&r.nova));
+            if usa(r, &r.antiga) && !usa(r, &r.nova) && nova_existe && !antiga_existe {
+                a_fazer.push((r.nova.clone(), r.antiga.clone()));
+            } else if usa(r, &r.nova) && !usa(r, &r.antiga) && antiga_existe && !nova_existe {
+                a_fazer.push((r.antiga.clone(), r.nova.clone()));
+            }
+        }
+        for (de, para) in a_fazer {
+            if self.tabelas.renomear(&de, &para).is_ok() {
+                self.versao_das_tabelas += 1;
             }
         }
     }
@@ -488,16 +562,36 @@ impl EstadoDaPrancha {
         self.aplicar_visao_do_papel(v.centro, v.escala());
     }
 
-    /// "100%": 1 mm de papel = 96/25,4 pixels (a folha aparece no tamanho real a 96 dpi), com o
-    /// centro parado.
-    pub fn zoom_100(&mut self) {
-        let c = self.visao_do_papel().centro;
-        self.aplicar_visao_do_papel(c, 1.0 / PIXELS_POR_MM_A_100);
+    /// Informa o fator de escala da janela do sistema (1,0 = 100%, 1,5 = 150%). Valor que não é
+    /// finito ou está fora de 0,25 a 8 vale 1.
+    pub fn definir_fator_da_tela(&mut self, fator: f64) {
+        self.fator_da_tela = if fator.is_finite() && (0.25..=8.0).contains(&fator) {
+            fator
+        } else {
+            1.0
+        };
     }
 
-    /// O zoom em % (100 = tamanho real a 96 dpi).
+    /// O fator de escala da tela que a prancha usa.
+    pub fn fator_da_tela(&self) -> f64 {
+        self.fator_da_tela
+    }
+
+    /// Pixels físicos por mm de papel a "100%": 96 dpi **lógicos** vezes o fator da tela.
+    fn pixels_por_mm_a_100(&self) -> f64 {
+        PIXELS_POR_MM_A_100 * self.fator_da_tela
+    }
+
+    /// "100%": a folha no tamanho real a 96 dpi lógicos (1 mm de papel = 96/25,4 pixels lógicos,
+    /// vezes o fator de escala da tela em pixels físicos), com o centro parado.
+    pub fn zoom_100(&mut self) {
+        let c = self.visao_do_papel().centro;
+        self.aplicar_visao_do_papel(c, 1.0 / self.pixels_por_mm_a_100());
+    }
+
+    /// O zoom em % (100 = tamanho real a 96 dpi lógicos).
     pub fn zoom_em_porcento(&self) -> f64 {
-        self.visao_do_papel().zoom() / PIXELS_POR_MM_A_100 * 100.0
+        self.visao_do_papel().zoom() / self.pixels_por_mm_a_100() * 100.0
     }
 
     /// Aproxima (`fator` > 1) ou afasta (`fator` < 1) no centro da área.
@@ -829,6 +923,7 @@ impl EstadoDaPrancha {
             denominador: den,
         });
         self.planta.definir_area_de_enquadramento(None);
+        self.planta.dizer_onde_esta(&format!("Vista {nome}"));
         self.aplicar_visao_do_papel(antes.centro, antes.escala());
         self.mensagem =
             format!("Dentro da vista «{nome}» (1:{den}). Esc ou duplo clique fora sai.");
@@ -846,6 +941,7 @@ impl EstadoDaPrancha {
         {
             self.planta.definir_alvo(alvo);
         }
+        self.planta.dizer_onde_esta("Prancha");
         if let Some(r) = self.retangulo_da_folha(mundo.projeto) {
             self.planta.definir_area_de_enquadramento(Some((
                 Ponto2D::novo(r.x0, r.y0),
@@ -1156,6 +1252,7 @@ impl EstadoDaPrancha {
     pub fn carregar_tabelas(&mut self, texto: &str) -> Vec<String> {
         let (g, avisos) = GerenciadorDeTabelas::de_texto(texto);
         self.tabelas = g;
+        self.renomeacoes.clear();
         self.versao_das_tabelas += 1;
         avisos
     }
@@ -1165,13 +1262,36 @@ impl EstadoDaPrancha {
         self.tabelas.tomar_para_gravar()
     }
 
+    /// Como [`tomar_tabelas_para_gravar`](Self::tomar_tabelas_para_gravar), juntando com o que está
+    /// no arquivo agora (`do_disco`): outra instância do programa pode ter gravado tabelas. Depois
+    /// de gravar, [`confirmar_gravacao_das_tabelas`](Self::confirmar_gravacao_das_tabelas).
+    pub fn tomar_tabelas_para_gravar_mesclando(
+        &mut self,
+        do_disco: Option<&str>,
+    ) -> Option<String> {
+        self.tabelas.tomar_para_gravar_mesclando(do_disco)
+    }
+
+    /// A gravação do texto que `tomar_tabelas_para_gravar_mesclando` entregou deu certo: as
+    /// tabelas da outra instância passam a valer aqui. Devolve `true` se a lista mudou.
+    pub fn confirmar_gravacao_das_tabelas(&mut self) -> bool {
+        let mudou = self.tabelas.gravacao_confirmada();
+        if mudou {
+            self.versao_das_tabelas += 1;
+        }
+        mudou
+    }
+
     /// A gravação falhou: marca as tabelas como alteradas de novo, para a próxima tentativa.
     pub fn remarcar_tabelas_para_gravar(&mut self) {
         self.tabelas.remarcar_para_gravar();
     }
 
     /// Renomeia uma tabela da empresa **e** as pranchas que a usavam (um passo de desfazer para as
-    /// pranchas; as tabelas são configuração da empresa, fora do desfazer).
+    /// pranchas; desfazer e refazer esse passo leva a tabela junto, ver
+    /// [`acompanhar_renomeacoes`](Self::acompanhar_renomeacoes)). Em projeto somente leitura a
+    /// renomeação **não acontece** (nem a tabela nem as pranchas mudam). Devolve quantas pranchas
+    /// foram acompanhadas.
     pub fn renomear_tabela(
         &mut self,
         mundo: &mut Mundo<'_>,
@@ -1179,6 +1299,9 @@ impl EstadoDaPrancha {
         nova: &str,
     ) -> Result<usize, String> {
         self.sincronizar(mundo);
+        if mundo.somente_leitura {
+            return Err("O projeto está aberto somente para leitura.".to_owned());
+        }
         let usam: Vec<Id<Prancha>> = mundo
             .projeto
             .pranchas()
@@ -1193,14 +1316,27 @@ impl EstadoDaPrancha {
         self.editar_tabelas(|g| g.renomear(antiga, nova))?;
         let nova = nova.trim().to_owned();
         if !usam.is_empty() {
-            mundo.transacao("Renomear tabela de penas", |tx| {
+            let r = mundo.transacao("Renomear tabela de penas", |tx| {
                 for id in &usam {
                     tx.alterar(*id, |p: &mut Prancha| {
                         p.tabela_de_penas = Some(nova.clone())
                     })?;
                 }
                 Ok(())
-            })?;
+            });
+            if let Err(e) = r {
+                // As pranchas não mudaram: a tabela volta ao nome que tinha.
+                let _ = self.editar_tabelas(|g| g.renomear(&nova, antiga.trim()));
+                return Err(e);
+            }
+            self.renomeacoes.push(RenomeacaoDeTabela {
+                antiga: antiga.trim().to_owned(),
+                nova,
+                pranchas: usam.clone(),
+            });
+            if self.renomeacoes.len() > MAX_RENOMEACOES_LEMBRADAS {
+                self.renomeacoes.remove(0);
+            }
         }
         self.sincronizar(mundo);
         Ok(usam.len())

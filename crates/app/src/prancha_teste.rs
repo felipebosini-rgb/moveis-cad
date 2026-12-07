@@ -1175,6 +1175,126 @@ mod testes {
         let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
     }
 
+    #[test]
+    fn gravacao_de_tabelas_que_falhou_e_tentada_de_novo_sem_nova_edicao_e_ao_fechar() {
+        let caminho = arquivo_de_tabelas("nova-tentativa");
+        std::fs::create_dir_all(&caminho).unwrap(); // o "arquivo" é uma pasta: gravar falha
+        let mut b = banco();
+        b.ui.caminho_das_tabelas = Some(caminho.clone());
+        let mut m = b.mesa();
+        m.ui.abrir_penas(m.sessao);
+        m.ui.tabela_nova(m.sessao, "Da obra");
+        assert!(
+            m.quadro().dialogos.penas_mensagem_e_erro,
+            "a primeira falha aparece"
+        );
+        assert!(m.sessao.prancha().tabelas().alterado(), "ficou por gravar");
+        // O disco volta, mas a falha foi agora há pouco: o tique espera o intervalo.
+        std::fs::remove_dir_all(&caminho).unwrap();
+        m.ui.gravar_tabelas_pendentes(m.sessao, false);
+        assert!(
+            m.sessao.prancha().tabelas().alterado(),
+            "dentro do intervalo, espera"
+        );
+        assert!(!caminho.exists());
+        // Passado o intervalo, o quadro ocioso grava sozinho, sem o usuário editar nada.
+        m.ui.ultima_falha_das_tabelas = Some(
+            Instant::now()
+                - crate::prancha_ui::INTERVALO_DA_NOVA_TENTATIVA
+                - Duration::from_secs(1),
+        );
+        m.ui.gravar_tabelas_pendentes(m.sessao, false);
+        assert!(!m.sessao.prancha().tabelas().alterado());
+        let mut outra = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        assert!(crate::tabelas_disco::carregar(&mut outra, Some(&caminho)).is_empty());
+        assert!(outra.prancha().tabelas().existe("Da obra"));
+        // Ao fechar tenta já, sem esperar o intervalo.
+        std::fs::remove_file(&caminho).unwrap();
+        std::fs::create_dir_all(&caminho).unwrap();
+        m.ui.tabela_nova(m.sessao, "Segunda");
+        std::fs::remove_dir_all(&caminho).unwrap();
+        assert!(m.sessao.prancha().tabelas().alterado());
+        m.ui.gravar_tabelas_pendentes(m.sessao, true);
+        assert!(!m.sessao.prancha().tabelas().alterado());
+        let mut depois = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        crate::tabelas_disco::carregar(&mut depois, Some(&caminho));
+        assert!(depois.prancha().tabelas().existe("Segunda"));
+        let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+    }
+
+    #[test]
+    fn duas_instancias_do_programa_gravam_o_mesmo_arquivo_sem_apagar_as_tabelas_uma_da_outra() {
+        let caminho = arquivo_de_tabelas("duas-instancias");
+        let mut a = banco();
+        a.ui.caminho_das_tabelas = Some(caminho.clone());
+        let mut b = banco();
+        b.ui.caminho_das_tabelas = Some(caminho.clone());
+        // As duas abriram com o arquivo vazio; cada uma cria a sua.
+        {
+            let m = a.mesa();
+            m.ui.abrir_penas(m.sessao);
+            m.ui.tabela_nova(m.sessao, "Obra 1");
+        }
+        {
+            let m = b.mesa();
+            m.ui.abrir_penas(m.sessao);
+            m.ui.tabela_nova(m.sessao, "Obra 2");
+        }
+        let mut lida = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        assert!(crate::tabelas_disco::carregar(&mut lida, Some(&caminho)).is_empty());
+        assert!(
+            lida.prancha().tabelas().existe("Obra 1"),
+            "a da A não foi apagada"
+        );
+        assert!(lida.prancha().tabelas().existe("Obra 2"));
+        let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+    }
+
+    #[test]
+    fn ctb_so_de_arquivo_regular_e_com_limite_de_leitura() {
+        use crate::prancha_ui::{MAX_BYTES_DO_CTB, ler_arquivo_do_ctb};
+        let pasta = std::env::temp_dir().join(format!("axiordos-ctb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        // Arquivo comum: lê tudo.
+        let bom = pasta.join("bom.ctb");
+        std::fs::write(&bom, b"PIAFILE").unwrap();
+        assert_eq!(ler_arquivo_do_ctb(&bom).unwrap(), b"PIAFILE");
+        // Pasta: recusada com mensagem, sem ler.
+        let erro = ler_arquivo_do_ctb(&pasta).unwrap_err();
+        assert!(erro.contains("não é um arquivo comum"), "{erro}");
+        // Não existe: mensagem de leitura.
+        assert!(
+            ler_arquivo_do_ctb(&pasta.join("nao.ctb"))
+                .unwrap_err()
+                .contains("Não deu para ler")
+        );
+        // Maior que o teto: recusado, e a leitura parou no teto (o arquivo esparso não enche a
+        // memória com o que passa dele).
+        let grande = pasta.join("grande.ctb");
+        let f = std::fs::File::create(&grande).unwrap();
+        f.set_len(MAX_BYTES_DO_CTB + 4096).unwrap();
+        drop(f);
+        let erro = ler_arquivo_do_ctb(&grande).unwrap_err();
+        assert!(erro.contains("mais de 16 MB"), "{erro}");
+        // Exatamente o teto ainda vale.
+        let no_teto = pasta.join("teto.ctb");
+        let f = std::fs::File::create(&no_teto).unwrap();
+        f.set_len(MAX_BYTES_DO_CTB).unwrap();
+        drop(f);
+        assert_eq!(
+            ler_arquivo_do_ctb(&no_teto).unwrap().len() as u64,
+            MAX_BYTES_DO_CTB
+        );
+        // Dispositivo que nunca acaba: recusado antes de abrir (ler `/dev/zero` não terminaria).
+        #[cfg(unix)]
+        {
+            let erro = ler_arquivo_do_ctb(std::path::Path::new("/dev/zero")).unwrap_err();
+            assert!(erro.contains("não é um arquivo comum"), "{erro}");
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     // ------------------------------------------------------------------ barra e zoom
 
     #[test]

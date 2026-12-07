@@ -340,9 +340,29 @@ pub struct Sessao {
 /// O que a frontal de edição depende: a versão do projeto, o móvel e as frentes ocultas.
 type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool);
 
+/// Dá desenho a toda prancha que veio sem (um arquivo montado por fora): **na hora de abrir**, antes
+/// de existir histórico, para que abrir a aba Prancha não grave passo no desfazer nem marque o
+/// projeto como alterado. Não entra no histórico; vai para o arquivo na próxima gravação.
+fn completar_desenhos_das_pranchas(projeto: &mut Projeto) {
+    let sem_desenho: Vec<Id<modelo::Prancha>> = projeto
+        .vista()
+        .pranchas_em_ordem()
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|&id| projeto.vista().desenho_da_prancha(id).is_none())
+        .collect();
+    for id in sem_desenho {
+        // Falhar aqui deixa a prancha sem desenho: `EstadoDaPrancha::ativar` ainda cria na hora.
+        let _ = projeto.transacao("Desenho da prancha", |tx| {
+            tx.garantir_desenho_da_prancha(id)
+        });
+    }
+}
+
 impl Sessao {
     /// Sessão sobre um projeto pronto (por exemplo, o que o pacote `arquivo` abrir).
-    pub fn com_projeto(projeto: Projeto) -> Self {
+    pub fn com_projeto(mut projeto: Projeto) -> Self {
+        completar_desenhos_das_pranchas(&mut projeto);
         let mut s = Sessao {
             projeto,
             historico: Historico::default(),

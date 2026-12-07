@@ -52,6 +52,8 @@ pub enum AlteracaoDeFrente {
     Sobreposicao(Sobreposicao),
     Dobradica(Option<Id<ItemFerragem>>),
     Puxador(Option<Id<ItemFerragem>>),
+    /// O pistão (articulador) da frente basculante: um em cada lateral.
+    Pistao(Option<Id<ItemFerragem>>),
 }
 
 /// Uma mudança que a pessoa pede ao móvel.
@@ -669,6 +671,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 sobreposicao: Sobreposicao::Total,
                 dobradica: *dobradica,
                 puxador: *puxador,
+                pistao: None,
             });
         }
         EdicaoDoMovel::RemoverFrente { no } => {
@@ -689,6 +692,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                 AlteracaoDeFrente::Sobreposicao(s) => f.sobreposicao = *s,
                 AlteracaoDeFrente::Dobradica(d) => f.dobradica = *d,
                 AlteracaoDeFrente::Puxador(p) => f.puxador = *p,
+                AlteracaoDeFrente::Pistao(p) => f.pistao = *p,
             }
         }
     }
@@ -776,6 +780,7 @@ pub struct LinhaDeFrente {
     pub cobre: Vec<u32>,
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
+    pub pistao: Option<Id<ItemFerragem>>,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -940,6 +945,7 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
                 cobre: f.cobre.clone(),
                 dobradica: f.dobradica,
                 puxador: f.puxador,
+                pistao: f.pistao,
             })
             .collect(),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
@@ -948,6 +954,12 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
 }
 
 // ------------------------------------------------------------------ inserir da biblioteca
+
+/// Altura da base do aéreo e do nicho, em mm (proposta do programador).
+const ALTURA_DA_BASE_DO_AEREO: f64 = 1500.0;
+/// Altura do topo dos aéreos, em mm: a base do aéreo comum mais os 700 dele. O aéreo
+/// basculante é posto de modo que o topo dele fique aí (decisão do dono do produto).
+const TOPO_DOS_AEREOS: f64 = 2200.0;
 
 /// Os pontos de partida da biblioteca: o mesmo motor de caixa com valores diferentes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -962,9 +974,11 @@ pub enum PontoDePartida {
     Gaveteiro,
     /// 1000 × 720 × 560, a metade esquerda com prateleira e porta, a direita com 3 gavetas.
     BalcaoMisto,
-    /// 800 × 350 × 350, suspenso, com uma porta basculante (dobradiças em cima, sem pistão).
+    /// 800 × 350 × 350, suspenso, com uma porta basculante (dobradiças em cima e um pistão em
+    /// cada lateral); o topo fica a 2200 mm, como o do aéreo.
     AereoBasculante,
-    /// 600 × 350 × 350, aberto (sem frente nem prateleira), apoiado no piso.
+    /// 600 × 350 × 350, aberto (sem frente nem prateleira), suspenso na parede com a base a
+    /// 1500 mm, como o aéreo.
     Nicho,
     /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
@@ -982,9 +996,21 @@ impl PontoDePartida {
         PontoDePartida::BalcaoDePia,
     ];
 
-    /// Fica pendurado na altura de instalação, em vez de apoiado no piso.
+    /// Fica pendurado na parede, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
-        matches!(self, Self::Aereo | Self::AereoBasculante)
+        matches!(self, Self::Aereo | Self::AereoBasculante | Self::Nicho)
+    }
+
+    /// Altura da base do móvel em relação ao piso, em mm, para uma caixa de `altura_da_caixa`
+    /// mm: 0 para o que se apoia no piso; 1500 para o aéreo e o nicho; para o aéreo
+    /// basculante, a que deixa o **topo a 2200 mm**, como o do aéreo comum (1500 + 700), ou
+    /// seja, 2200 − altura (1850 com os 350 de fábrica).
+    pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
+        match self {
+            Self::Aereo | Self::Nicho => ALTURA_DA_BASE_DO_AEREO,
+            Self::AereoBasculante => TOPO_DOS_AEREOS - altura_da_caixa,
+            _ => 0.0,
+        }
     }
 
     /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
@@ -1027,4 +1053,6 @@ pub struct PedidoDeInsercao {
     pub suporte_prateleira: Option<String>,
     pub dobradica: Option<String>,
     pub puxador: Option<String>,
+    /// O pistão da frente basculante (`None` = o motor não coloca o pistão).
+    pub pistao: Option<String>,
 }

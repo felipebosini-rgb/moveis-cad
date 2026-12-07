@@ -684,6 +684,7 @@ fn exemplo_v4_tem_todas_as_variantes() {
             TipoFerragem::Corredica => TipoFerragem::Corredica,
             TipoFerragem::Suporte => TipoFerragem::Suporte,
             TipoFerragem::Puxador => TipoFerragem::Puxador,
+            TipoFerragem::Pistao => TipoFerragem::Pistao,
         ],
     );
     conferir(
@@ -708,6 +709,7 @@ fn exemplo_v4_tem_todas_as_variantes() {
             RegraFuracao::corredica_telescopica() => RegraFuracao::CorredicaTelescopica(_),
             RegraFuracao::suporte_prateleira() => RegraFuracao::SuportePrateleira(_),
             RegraFuracao::puxador() => RegraFuracao::Puxador(_),
+            RegraFuracao::pistao() => RegraFuracao::Pistao(_),
         ],
     );
     // A regra da dobradiça também grava sobreposição (as outras variantes já foram

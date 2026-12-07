@@ -50,6 +50,7 @@ pub(super) fn itens_usados(
         for frente in &receita.frentes {
             usados.extend(frente.dobradica);
             usados.extend(frente.puxador);
+            usados.extend(frente.pistao);
         }
         itens_do_vao(&receita.interior, &mut usados);
         let p = &receita.padrao.itens;

@@ -36,6 +36,12 @@ pub(crate) enum Intencao {
         item: Id<ItemFerragem>,
         sobreposicao: Sobreposicao,
     },
+    /// Pistão da frente basculante: um por lateral.
+    Pistao {
+        lateral: Chave,
+        frente: Chave,
+        item: Id<ItemFerragem>,
+    },
     Corredica {
         lateral: Chave,
         gaveta: Chave,
@@ -65,14 +71,15 @@ pub(crate) enum Intencao {
 
 impl Intencao {
     /// Prioridade no desvio de colisão (menor = mais forte): junção da caixa, dobradiça,
-    /// corrediça, suporte de prateleira, puxador.
+    /// pistão, corrediça, suporte de prateleira, puxador.
     pub(crate) const fn prioridade(&self) -> u8 {
         match self {
             Intencao::Juncao { .. } => 0,
             Intencao::Dobradica { .. } => 1,
-            Intencao::Corredica { .. } => 2,
-            Intencao::Suporte { .. } => 3,
-            Intencao::Puxador { .. } => 4,
+            Intencao::Pistao { .. } => 2,
+            Intencao::Corredica { .. } => 3,
+            Intencao::Suporte { .. } => 4,
+            Intencao::Puxador { .. } => 5,
         }
     }
 }

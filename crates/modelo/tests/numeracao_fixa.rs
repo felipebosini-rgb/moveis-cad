@@ -366,6 +366,21 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
         .as_object_mut()
         .unwrap()
         .remove(&id::<Movel>(comum::completo::PIA).to_string());
+    // Nem o pistão do aéreo basculante (item, frente e nota de ferragem): acrescentado ao
+    // exemplo antes da v4 sair, sem mudar o número da versão (campo aditivo).
+    esperado["itens_ferragem"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&id::<ItemFerragem>(comum::PISTAO).to_string());
+    for movel in esperado["moveis"].as_object_mut().unwrap().values_mut() {
+        let frentes = movel.pointer_mut("/receita/frentes");
+        for frente in frentes.and_then(|f| f.as_array_mut()).into_iter().flatten() {
+            frente.as_object_mut().unwrap().remove("pistao");
+        }
+        if let Some(ajustes) = movel.get_mut("ajustes").and_then(|a| a.as_array_mut()) {
+            ajustes.retain(|a| a["alvo"]["valor"]["tipo"] != "pistao");
+        }
+    }
     let migrado = serde_json::to_value(&antigo).unwrap();
     let mut diferencas = Vec::new();
     diferenca_de_json("", &migrado, &esperado, &mut diferencas);

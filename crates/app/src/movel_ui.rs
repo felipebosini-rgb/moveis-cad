@@ -69,6 +69,10 @@ pub enum Acao {
     PuxadorNaFrente {
         no: u32,
     },
+    /// Põe o pistão (articulador) numa frente basculante que não tem.
+    PistaoNaFrente {
+        no: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -698,6 +702,9 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel>
     if eh_porta(f.tipo) && f.dobradica.is_none() {
         b.push(c.botao("Pôr dobradiça", false, Acao::DobradicaNaFrente { no: f.no }));
     }
+    if matches!(f.tipo, TipoFrente::Basculante) && f.pistao.is_none() {
+        b.push(c.botao("Pôr pistão", false, Acao::PistaoNaFrente { no: f.no }));
+    }
     if !matches!(f.tipo, TipoFrente::Aberto) && f.puxador.is_none() {
         b.push(c.botao("Pôr puxador", false, Acao::PuxadorNaFrente { no: f.no }));
     }
@@ -750,6 +757,9 @@ fn e_dobradica(r: &RegraFuracao) -> bool {
 }
 fn e_puxador(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Puxador(_))
+}
+fn e_pistao(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Pistao(_))
 }
 
 /// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
@@ -834,6 +844,13 @@ fn executar_e_deixar_copias(
             EdicaoDoMovel::Frente {
                 no: *no,
                 alteracao: AlteracaoDeFrente::Puxador(Some(id)),
+            }
+        }
+        Acao::PistaoNaFrente { no } => {
+            let id = ferragem(sessao, catalogo, "pistão", e_pistao)?;
+            EdicaoDoMovel::Frente {
+                no: *no,
+                alteracao: AlteracaoDeFrente::Pistao(Some(id)),
             }
         }
     };
@@ -1265,6 +1282,7 @@ mod testes {
                 item("DOB-35", RegraFuracao::dobradica_caneco()),
                 item("PUX-128", RegraFuracao::puxador()),
                 item("COR-45", RegraFuracao::corredica_telescopica()),
+                item("PIS-80", RegraFuracao::pistao()),
             ],
             ..CatalogoDaEmpresa::default()
         }
@@ -1286,6 +1304,7 @@ mod testes {
             suporte_prateleira: Some("SUPORTE".into()),
             dobradica: Some("DOB-35".into()),
             puxador: Some("PUX-128".into()),
+            pistao: Some("PIS-80".into()),
         }
     }
 

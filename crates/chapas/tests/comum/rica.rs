@@ -312,6 +312,7 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
                     Sobreposicao::Embutida => DOBRADICA_EMBUTIDA,
                 })),
                 puxador: f.puxador.then(|| id(PUXADOR)),
+                pistao: None,
             })
         })
         .collect();

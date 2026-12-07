@@ -78,6 +78,7 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("DOB-35", RegraFuracao::dobradica_caneco()),
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
+            item("PIS-80", RegraFuracao::pistao()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -99,6 +100,7 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         suporte_prateleira: Some("SUPORTE".into()),
         dobradica: Some("DOB-35".into()),
         puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
     }
 }
 

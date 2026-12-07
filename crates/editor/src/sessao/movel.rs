@@ -26,8 +26,6 @@ use crate::selecao::Item;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
-/// Altura de instalação do aéreo, em mm (proposta do programador).
-const ALTURA_DO_AEREO: f64 = 1500.0;
 
 /// A corrediça do módulo com gavetas: a que o projeto já tem ou a do catálogo (a copiar).
 #[derive(Clone, Copy)]
@@ -471,6 +469,13 @@ impl Sessao {
         let puxador = ferragem(&pedido.puxador, "puxador", |r| {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
+        // O pistão só entra no projeto com o móvel que o usa (a frente basculante); nos outros
+        // pontos de partida a cópia ficaria sem uso. Quem põe a frente basculante depois usa o
+        // botão "Pôr pistão", que copia do catálogo.
+        let pistao = ferragem(&pedido.pistao, "pistão", |r| {
+            matches!(r, RegraFuracao::Pistao(_))
+        })?
+        .filter(|_| pedido.partida == PontoDePartida::AereoBasculante);
 
         // A mesma regra do botão "Gaveteiro" do painel: a corrediça telescópica que o projeto já
         // tem; na falta dela, a primeira do catálogo.
@@ -500,17 +505,13 @@ impl Sessao {
             None
         };
 
-        // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
+        // A posição: ao lado da obra; a altura (o piso ou a parede) vem da altura final da
+        // caixa, que a pessoa pode ter mudado (ver `PontoDePartida::altura_de_instalacao`).
         let obra = self.cena().caixa();
-        let z = if pedido.partida.suspenso() {
-            ALTURA_DO_AEREO
-        } else {
+        let x = if obra.e_vazia() {
             0.0
-        };
-        let posicao = if obra.e_vazia() {
-            Transformacao::translacao(0.0, 0.0, z)
         } else {
-            Transformacao::translacao(obra.max[0] + FOLGA_DA_INSERCAO, 0.0, z)
+            obra.max[0] + FOLGA_DA_INSERCAO
         };
         let nome = pedido
             .nome
@@ -585,6 +586,7 @@ impl Sessao {
                     suporte_prateleira: suporte.as_ref().map(|i| copiar_item(tx, i)),
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
+                    pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                 };
                 let mut corredica = |tx: &mut modelo::Tx<'_>| match corredica {
                     Some(CorredicaEscolhida::DoProjeto(id)) => Some(id),
@@ -624,11 +626,12 @@ impl Sessao {
                         etiquetas: vec![],
                     }),
                 };
+                let z = partida.altura_de_instalacao(receita.caixa.altura.mm());
                 Ok(tx.inserir_movel(Movel {
                     proximo_numero_peca: 1,
                     ambiente,
                     nome: nome.clone(),
-                    posicao,
+                    posicao: Transformacao::translacao(x, 0.0, z),
                     receita: Some(receita),
                     ajustes: vec![],
                     encostado_em: None,

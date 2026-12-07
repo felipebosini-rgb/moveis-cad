@@ -912,7 +912,8 @@
             },
             "sobreposicao": "total",
             "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
+            "puxador": null,
+            "pistao": "00000000-0000-0000-0000-00000000001b"
           },
           {
             "no": 9,
@@ -1432,6 +1433,35 @@
             "tipo": "ferragem",
             "valor": {
               "tipo": "puxador",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "pistao",
               "chapas": {
                 "primeira": {
                   "no": 0,
@@ -2658,6 +2688,27 @@
         "modelo": "puxador",
         "diametro": 5.0,
         "entre_furos": 128.0
+      }
+    },
+    "00000000-0000-0000-0000-00000000001b": {
+      "nome": "Pistão a gás 80 N",
+      "codigo": "PIS80",
+      "revisao": 2,
+      "tipo": "pistão a gás 80 n",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-PIS80",
+        "marcenaria_app": "MA-PIS80"
+      },
+      "regra": {
+        "modelo": "pistao",
+        "diametro_furo": 3.0,
+        "profundidade_furo_lateral": 10.0,
+        "profundidade_furo_frente": 8.0,
+        "distancia_entre_furos": 32.0,
+        "distancia_lateral_frente": 100.0,
+        "distancia_frente_borda": 50.0,
+        "distancia_topo": 100.0
       }
     }
   },

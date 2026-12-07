@@ -299,6 +299,7 @@ pub enum RegraFuracao {
     CorredicaTelescopica(RegraCorredicaTelescopica),
     SuportePrateleira(RegraSuportePrateleira),
     Puxador(RegraPuxador),
+    Pistao(RegraPistao),
 }
 
 /// Aviso repetido em todos os construtores de valores iniciais.
@@ -339,6 +340,11 @@ impl RegraFuracao {
     #[doc = doc_valores_iniciais!()]
     pub fn puxador() -> Self {
         RegraFuracao::Puxador(RegraPuxador::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas do pistão são **proposta, a conferir com a ficha técnica do fabricante**.
+    pub fn pistao() -> Self {
+        RegraFuracao::Pistao(RegraPistao::default())
     }
 }
 
@@ -604,6 +610,50 @@ impl Default for RegraPuxador {
         RegraPuxador {
             diametro: d(50),
             entre_furos: d(1280),
+        }
+    }
+}
+
+/// Pistão a gás (articulador) da frente basculante: **um por lateral**. Cada pistão fixa-se
+/// na face interna da lateral e na face interna da frente, por dois furos de parafuso em
+/// cada uma (alinhados na vertical, no passo do Sistema 32).
+///
+/// Todas as medidas são **proposta, a conferir com a ficha técnica do fabricante**: cada
+/// marca e cada força (N) de pistão pedem outras distâncias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraPistao {
+    /// Diâmetro dos furos de parafuso (piloto), na lateral e na frente.
+    pub diametro_furo: Medida,
+    /// Profundidade dos furos na lateral.
+    pub profundidade_furo_lateral: Medida,
+    /// Profundidade dos furos na frente (menor que a espessura dela: o furo não atravessa).
+    pub profundidade_furo_frente: Medida,
+    /// Distância entre os dois furos de cada fixação.
+    pub distancia_entre_furos: Medida,
+    /// Lateral: do centro da fixação até a frente da caixa (a face interna da frente),
+    /// medida para dentro da caixa.
+    pub distancia_lateral_frente: Medida,
+    /// Frente: do centro da fixação até a borda lateral da frente.
+    pub distancia_frente_borda: Medida,
+    /// Do centro das duas fixações até a borda de cima da frente (a das dobradiças).
+    pub distancia_topo: Medida,
+}
+
+impl Default for RegraPistao {
+    #[doc = doc_valores_iniciais!()]
+    /// Proposta do programador, a conferir com a ficha técnica do fabricante: furos de
+    /// Ø 3 mm, 10 mm na lateral e 8 mm na frente, a 32 mm um do outro; fixação da lateral a
+    /// 100 mm da frente, fixação da frente a 50 mm da borda lateral (dentro da lateral de
+    /// 18 mm), as duas a 100 mm da borda de cima.
+    fn default() -> Self {
+        RegraPistao {
+            diametro_furo: d(30),
+            profundidade_furo_lateral: d(100),
+            profundidade_furo_frente: d(80),
+            distancia_entre_furos: d(320),
+            distancia_lateral_frente: d(1000),
+            distancia_frente_borda: d(500),
+            distancia_topo: d(1000),
         }
     }
 }

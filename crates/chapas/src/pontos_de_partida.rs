@@ -7,8 +7,8 @@
 //! | Torre | inteiro | pés (do padrão) | 600 × 2100 × 560 | 4 prateleiras reguláveis, 1 porta com dobradiças à esquerda |
 //! | Balcão gaveteiro | travessas | pés com rodapé | 600 × 720 × 560 | gaveteiro de 3 gavetas (1 : 1 : 2, gavetão embaixo), sem outra frente |
 //! | Balcão misto | travessas | pés com rodapé | 1000 × 720 × 560 | vão dividido em duas partes iguais: à esquerda 1 prateleira regulável e 1 porta; à direita gaveteiro de 3 gavetas |
-//! | Aéreo basculante | inteiro | suspenso | 800 × 350 × 350 | sem prateleira, 1 frente basculante (dobradiças de caneco em cima; o motor não tem pistão) |
-//! | Nicho aberto | inteiro | direto no chão | 600 × 350 × 350 | sem prateleira e sem frente |
+//! | Aéreo basculante | inteiro | suspenso | 800 × 350 × 350 | sem prateleira, 1 frente basculante (dobradiças de caneco em cima e um pistão em cada lateral) |
+//! | Nicho aberto | inteiro | suspenso | 600 × 350 × 350 | sem prateleira e sem frente |
 //! | Balcão de pia | travessas | pés com rodapé | 800 × 720 × 560 | sem prateleira, par de portas; **sem fundo** (decisão F4) |
 //!
 //! Todas com o padrão construtivo de fábrica ([`PadraoConstrutivo::default`]; a única diferença
@@ -18,6 +18,11 @@
 //! para o gaveteiro e não tem frente; o balcão misto acrescenta 3 e 4 (as duas partes do vão) e
 //! 5 (o gaveteiro) e termina com `proximo_no` 6. As receitas com gavetas pedem o item de
 //! corrediça, que o chamador escolhe.
+//!
+//! **Altura de instalação** (decisão do dono do produto, não faz parte da receita: quem insere
+//! o móvel põe a base na posição): o aéreo e o nicho ficam com a base a 1500 mm do piso; o
+//! aéreo basculante fica com o **topo a 2200 mm**, como o topo do aéreo comum (1500 + 700), ou
+//! seja, base a 2200 − altura (1850 mm com os 350 de fábrica).
 
 use modelo::{
     Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material,
@@ -47,6 +52,8 @@ pub struct FerragensPartida {
     pub suporte_prateleira: Option<Id<ItemFerragem>>,
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
+    /// Pistão (articulador) da frente basculante.
+    pub pistao: Option<Id<ItemFerragem>>,
 }
 
 struct Partida {
@@ -100,6 +107,7 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             sobreposicao: Sobreposicao::Total,
             dobradica: f.dobradica,
             puxador: f.puxador,
+            pistao: None,
         }],
         padrao,
         proximo_no: 3,
@@ -223,21 +231,23 @@ pub fn balcao_misto(
     r
 }
 
-/// Aéreo com frente basculante; a ferragem segue o catálogo selecionado.
+/// Aéreo com frente basculante: dobradiças de caneco em cima e um pistão (articulador) em cada
+/// lateral; a ferragem segue o catálogo selecionado (sem item de pistão, o motor não o coloca).
 pub fn aereo_basculante(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = aereo(m, f);
     r.caixa.altura = mm(350);
     r.interior.conteudo = Conteudo::Livre(Vec::new());
     r.frentes[0].tipo = TipoFrente::Basculante;
+    r.frentes[0].pistao = f.pistao;
     r
 }
 
-/// Nicho aberto com caixa completa para uso apoiado.
+/// Nicho aberto com caixa completa, suspenso na parede como o aéreo (base a 1500 mm), sem
+/// frente e sem prateleira.
 pub fn nicho(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = aereo(m, f);
     r.caixa.largura = mm(600);
     r.caixa.altura = mm(350);
-    r.caixa.base = Base::Chao;
     r.interior.conteudo = Conteudo::Livre(Vec::new());
     r.frentes.clear();
     r

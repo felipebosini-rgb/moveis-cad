@@ -88,6 +88,12 @@ pub fn aereo() -> Movel {
         sobreposicao,
         dobradica: Some(id(DOBRADICA)),
         puxador: None,
+        pistao: None,
+    };
+    // A frente basculante leva o pistão (articulador); as outras não.
+    let com_pistao = |mut f: Frente| {
+        f.pistao = Some(id(PISTAO));
+        f
     };
     let receita = Receita {
         motor: 1,
@@ -128,7 +134,7 @@ pub fn aereo() -> Movel {
                 },
                 Sobreposicao::Embutida,
             ),
-            frente(8, 3, TipoFrente::Basculante, Sobreposicao::Total),
+            com_pistao(frente(8, 3, TipoFrente::Basculante, Sobreposicao::Total)),
             frente(9, 4, TipoFrente::Fixa, Sobreposicao::Total),
             frente(10, 5, TipoFrente::Aberto, Sobreposicao::Total),
         ],
@@ -165,6 +171,7 @@ pub fn aereo() -> Movel {
             TipoFerragem::Corredica,
             TipoFerragem::Suporte,
             TipoFerragem::Puxador,
+            TipoFerragem::Pistao,
         ]
         .into_iter()
         .map(ferragem_nota),

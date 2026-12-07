@@ -71,6 +71,7 @@ pub const DOBRADICA: u128 = 23;
 pub const CORREDICA: u128 = 24;
 pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
+pub const PISTAO: u128 = 27;
 pub const COZINHA: u128 = 30;
 pub const NIVEL: u128 = 33;
 pub const COMODO: u128 = 34;
@@ -322,6 +323,7 @@ pub fn receita() -> Receita {
             sobreposicao: Sobreposicao::Total,
             dobradica: Some(id(DOBRADICA)),
             puxador: Some(id(PUXADOR)),
+            pistao: None,
         }],
         padrao,
         proximo_no: 7,
@@ -693,6 +695,10 @@ pub fn exemplo() -> Projeto {
         tx.inserir_com_id(
             id(PUXADOR),
             item("Puxador 128", "PX128", RegraFuracao::puxador()),
+        )?;
+        tx.inserir_com_id(
+            id(PISTAO),
+            item("Pistão a gás 80 N", "PIS80", RegraFuracao::pistao()),
         )?;
         tx.inserir_com_id(id(NIVEL), nivel())?;
         tx.inserir_com_id(id(COZINHA), ambiente())?;

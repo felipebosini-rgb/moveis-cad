@@ -23,6 +23,7 @@ const PARAFUSO: usize = 7;
 const SUPORTE: usize = 8;
 const DOBRADICA: usize = 9;
 const PUXADOR: usize = 10;
+const PISTAO: usize = 11;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Campo {
@@ -123,6 +124,7 @@ impl EstadoDeInsercao {
             ("Suporte de prateleira", e_suporte, true),
             ("Dobradiça", e_dobradica, true),
             ("Puxador", e_puxador, true),
+            ("Pistão (basculante)", e_pistao, true),
         ] {
             let o = ferragens(serve);
             let atual = if padrao { primeira(&o) } else { None };
@@ -252,6 +254,7 @@ impl EstadoDeInsercao {
             suporte_prateleira: codigo(SUPORTE),
             dobradica: codigo(DOBRADICA),
             puxador: codigo(PUXADOR),
+            pistao: codigo(PISTAO),
         })
     }
 }
@@ -273,6 +276,9 @@ fn e_dobradica(r: &RegraFuracao) -> bool {
 }
 fn e_puxador(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Puxador(_))
+}
+fn e_pistao(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Pistao(_))
 }
 
 // ------------------------------------------------------------------------------------------

@@ -536,6 +536,14 @@ impl RenderRealista {
         self.indireta.ms_da_mistura_fixos = ms;
     }
 
+    /// Só para os testes: o próximo comando de passadas é recusado pela placa por causa da consulta
+    /// de tempo (a vista tem de seguir sem ela, sem pânico).
+    pub fn provocar_recusa_do_timestamp_da_indireta(&self) {
+        if let Some(Ok(c)) = self.indireta.caminho.as_ref() {
+            c.provocar_recusa_do_timestamp();
+        }
+    }
+
     /// Liga e desliga o uso da consulta de tempo (para a bancada comparar as duas políticas e para
     /// os testes: desligada, a vista se comporta como numa placa sem `TIMESTAMP_QUERY`).
     pub fn definir_timestamp_da_indireta(&mut self, usar: bool) {

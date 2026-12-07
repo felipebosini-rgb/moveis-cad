@@ -1425,3 +1425,37 @@ fn a_mistura_com_a_fase_a_so_termina_com_as_amostras_e_o_tempo_o_que_demorar_mai
     assert!(r.pede_novo_quadro());
     assert!(r.ler_composicao_da_indireta().unwrap().ms_da_mistura < 5_000.0);
 }
+
+#[test]
+fn se_a_placa_recusa_o_timestamp_a_vista_segue_acumulando_pela_parede_sem_panico() {
+    // "Se o QuerySet falhar, cai para a política sem timestamp": a recusa vira um quadro sem
+    // amostras novas e a vista continua, sem a consulta de tempo, até o fim.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 64);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (_, diag) = quadros_parados(&mut r, &camera, &o, 8);
+    if !r.mede_a_indireta_por_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    assert!(diag.iter().any(|d| d.origem == OrigemDaMedida::Timestamp));
+    let antes = r.amostras_indiretas();
+    r.provocar_recusa_do_timestamp_da_indireta();
+    quadro(&mut r, &camera, &o);
+    assert_eq!(
+        r.amostras_indiretas(),
+        antes,
+        "o quadro recusado não soma amostras"
+    );
+    assert!(!r.mede_a_indireta_por_timestamp(), "o medidor saiu de uso");
+    // Daí em diante a vista acumula até o teto sem timestamp, pela parede ou pelo callback.
+    let (_, depois) = quadros_parados(&mut r, &camera, &o, 400);
+    assert!(r.amostras_indiretas() > antes);
+    assert!(
+        depois.iter().all(|d| d.origem != OrigemDaMedida::Timestamp),
+        "usou o timestamp depois da recusa: {depois:?}"
+    );
+    assert!(!r.pede_novo_quadro() || r.amostras_indiretas() > antes);
+}

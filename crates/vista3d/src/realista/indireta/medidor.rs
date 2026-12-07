@@ -16,7 +16,7 @@
 //! quando o contador reinicia) são **descartados e contados**, não viram custo.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 /// Quantos comandos com medida podem estar em voo ao mesmo tempo.
 pub const SLOTS: usize = 4;
@@ -66,6 +66,8 @@ pub struct MedidorDeGpu {
     leituras: Vec<wgpu::Buffer>,
     periodo_ns: f32,
     partilhado: Arc<Partilhado>,
+    /// Só os testes: o próximo comando escreve fora do `QuerySet`.
+    erro_provocado: AtomicBool,
 }
 
 /// Um slot reservado para um comando.
@@ -113,6 +115,7 @@ impl MedidorDeGpu {
                 leituras,
                 periodo_ns,
                 partilhado: Arc::new(Partilhado::default()),
+                erro_provocado: AtomicBool::new(false),
             }
         })
         .ok()
@@ -139,11 +142,22 @@ impl MedidorDeGpu {
 
     /// As bordas do passe de compute, para `ComputePassDescriptor::timestamp_writes`.
     pub fn escritas(&self, r: Reserva) -> wgpu::ComputePassTimestampWrites<'_> {
+        // Nos testes do caminho de recusa: um índice fora do conjunto, que a validação rejeita.
+        let base = if self.erro_provocado.swap(false, Ordering::Relaxed) {
+            (2 * SLOTS) as u32
+        } else {
+            2 * r.slot as u32
+        };
         wgpu::ComputePassTimestampWrites {
             query_set: &self.conjunto,
-            beginning_of_pass_write_index: Some(2 * r.slot as u32),
-            end_of_pass_write_index: Some(2 * r.slot as u32 + 1),
+            beginning_of_pass_write_index: Some(base),
+            end_of_pass_write_index: Some(base + 1),
         }
+    }
+
+    /// Só para os testes: o próximo comando com medida escreve fora do `QuerySet`.
+    pub fn provocar_erro_no_proximo_comando(&self) {
+        self.erro_provocado.store(true, Ordering::Relaxed);
     }
 
     /// Depois do passe e antes do `finish`: resolve o par e o copia para o buffer de leitura.

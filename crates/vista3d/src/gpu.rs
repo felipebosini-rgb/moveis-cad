@@ -1443,6 +1443,13 @@ impl Renderizador {
         }
     }
 
+    /// Só para os testes: a placa recusa o próximo comando por causa da consulta de tempo.
+    pub fn provocar_recusa_do_timestamp_da_indireta(&self) {
+        if let Some(r) = self.realista.as_ref() {
+            r.provocar_recusa_do_timestamp_da_indireta();
+        }
+    }
+
     /// A vista mede a luz indireta pela consulta de tempo da GPU (`TIMESTAMP_QUERY`).
     pub fn mede_a_indireta_por_timestamp(&self) -> bool {
         self.realista

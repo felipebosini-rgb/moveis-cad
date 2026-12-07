@@ -541,6 +541,9 @@ pub struct CaminhoGpu {
     /// Liga e desliga o uso do `medidor` (a bancada compara as duas políticas; os testes simulam a
     /// placa sem a feature).
     usar_timestamp: AtomicBool,
+    /// A placa recusou o `timestamp_writes` (validação ou erro interno do driver): o medidor não
+    /// volta a ser usado, mesmo que alguém peça (a vista pede a cada quadro).
+    timestamp_recusado: AtomicBool,
 }
 
 impl CaminhoGpu {
@@ -666,6 +669,7 @@ impl CaminhoGpu {
             ultima_duracao_ns: Arc::new(AtomicU64::new(0)),
             medidor: MedidorDeGpu::novo(device, queue),
             usar_timestamp: AtomicBool::new(true),
+            timestamp_recusado: AtomicBool::new(false),
         }
     }
 
@@ -709,9 +713,30 @@ impl CaminhoGpu {
         self.ultima_duracao_ns.load(Ordering::Relaxed) as f64 / 1.0e6
     }
 
+    /// O medidor, se existe, está ligado e a placa não o recusou.
+    fn medidor_em_uso(&self) -> Option<&MedidorDeGpu> {
+        self.medidor
+            .as_ref()
+            .filter(|_| self.usar_timestamp.load(Ordering::Relaxed))
+            .filter(|_| !self.timestamp_recusado.load(Ordering::Relaxed))
+    }
+
     /// O dispositivo tem consulta de tempo e ela está em uso.
     pub fn mede_por_timestamp(&self) -> bool {
-        self.medidor.is_some() && self.usar_timestamp.load(Ordering::Relaxed)
+        self.medidor_em_uso().is_some()
+    }
+
+    /// A placa recusou a consulta de tempo e ela saiu de uso para sempre.
+    pub fn timestamp_foi_recusado(&self) -> bool {
+        self.timestamp_recusado.load(Ordering::Relaxed)
+    }
+
+    /// Faz o próximo comando com medida escrever fora do `QuerySet`, o que a validação recusa. Só
+    /// para os testes do caminho de recusa (a placa que não aceita o `timestamp_writes`).
+    pub fn provocar_recusa_do_timestamp(&self) {
+        if let Some(m) = &self.medidor {
+            m.provocar_erro_no_proximo_comando();
+        }
     }
 
     /// O dispositivo foi aberto com `TIMESTAMP_QUERY` (e o medidor saiu).
@@ -732,10 +757,7 @@ impl CaminhoGpu {
     /// pôde ser lida (não espera a GPU). `None` sem a feature, com ela desligada ou antes da
     /// primeira medida chegar.
     pub fn ms_por_passada_da_gpu(&self) -> Option<f64> {
-        if !self.usar_timestamp.load(Ordering::Relaxed) {
-            return None;
-        }
-        self.medidor.as_ref()?.ms_por_passada()
+        self.medidor_em_uso()?.ms_por_passada()
     }
 
     /// Medidas de timestamp válidas e descartadas até agora `(válidas, descartadas)`.
@@ -897,10 +919,7 @@ impl CaminhoGpu {
             ],
         });
         let (gx, gy) = (cfg.largura.div_ceil(8), cfg.altura.div_ceil(8));
-        let medidor = self
-            .medidor
-            .as_ref()
-            .filter(|_| self.usar_timestamp.load(Ordering::Relaxed));
+        let medidor = self.medidor_em_uso();
         let enviar = || {
             let mut feitas = 0;
             while feitas < passadas {
@@ -957,7 +976,7 @@ impl CaminhoGpu {
             // uso para sempre e a vista segue com a política sem timestamp, sem pânico.
             Some(m) => {
                 if let Err(e) = crate::gpu::com_escopos_de_erro(&self.device, enviar) {
-                    self.usar_timestamp.store(false, Ordering::Relaxed);
+                    self.timestamp_recusado.store(true, Ordering::Relaxed);
                     m.esquecer();
                     return Err(format!(
                         "a consulta de tempo da GPU foi recusada e saiu de uso: {e}"

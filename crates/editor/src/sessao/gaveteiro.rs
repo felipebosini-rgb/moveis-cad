@@ -19,6 +19,8 @@
 //! Se a medida nova faria uma gaveta que hoje sai deixar de sair (ou a corrediça deixar de
 //! caber), a edição é recusada com a frase do motor e **nada muda**.
 
+use std::collections::BTreeSet;
+
 use chapas::geometria::caixa_envolvente;
 use chapas::{CodigoPendencia, Pendencia};
 use modelo::{
@@ -379,23 +381,42 @@ impl Sessao {
 
     /// Muda a quantidade de gavetas do gaveteiro (1 a 12): as frentes viram proporções iguais.
     /// Recusado (nada muda): fora de 1 a 12 e a quantidade que não cabe no vão (a frase diz
-    /// até quantas cabem). A mesma quantidade com as frentes já iguais não grava nada.
+    /// até quantas cabem). A **mesma quantidade** não grava nada, mesmo com alturas
+    /// personalizadas (elas ficam como estão).
+    ///
+    /// Se o painel estava aberto pela seleção e a redução apagou a peça selecionada (a frente
+    /// de baixo), a seleção passa para a frente da última gaveta que sobrou, para o painel
+    /// continuar no mesmo gaveteiro.
     pub fn mudar_quantidade_do_gaveteiro(
         &mut self,
         g: GaveteiroRef,
         gavetas: u8,
     ) -> Result<ResultadoDoGaveteiro, ErroEdicao> {
-        self.edicao_de_gaveteiro(
+        let seguia_a_selecao = self.gaveteiro_da_selecao() == Some(g);
+        let resultado = self.edicao_de_gaveteiro(
             g,
-            |a| {
-                a.frentes.len() == usize::from(gavetas)
-                    && a.frentes.iter().all(|f| *f == Tamanho::Proporcao(1))
-            },
+            |a| a.frentes.len() == usize::from(gavetas),
             EdicaoDoMovel::QuantidadeDeGavetas {
                 item: g.item,
                 gavetas,
             },
-        )
+        )?;
+        if resultado.mudou && seguia_a_selecao && self.gaveteiro_da_selecao() != Some(g) {
+            let ultima = u16::from(gavetas).saturating_sub(1);
+            let frente = self
+                .projeto
+                .chapas_do_movel(g.movel)
+                .find(|(_, c)| {
+                    c.chave().is_some_and(|k| {
+                        k.no == g.item && k.papel == Papel::FrenteGaveta && k.indice == ultima
+                    })
+                })
+                .map(|(id, _)| id);
+            if let Some(frente) = frente {
+                self.selecionar_chapa(g.movel, frente);
+            }
+        }
+        Ok(resultado)
     }
 
     /// Troca a corrediça do gaveteiro por outra do projeto. Recusado (nada muda): item que
@@ -492,19 +513,48 @@ impl Sessao {
                 Some(_) => {}
             }
         }
-        self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, item)
+        self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, item, None)
     }
 
-    /// Recusa a edição que faria uma gaveta (ou a corrediça) que hoje sai deixar de sair: as
-    /// pendências do gaveteiro `item` que existem depois e não existiam antes. A gaveta que
-    /// não saía antes continua só como aviso no painel. A chave de comparação é o código e a
-    /// peça. O projeto não muda.
+    /// As chaves das peças de gaveta (frentes e caixas) que o motor gera para o gaveteiro
+    /// `item` (`None` se nem gerar o móvel dá).
+    fn pecas_geradas_do_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        m: &Movel,
+        item: u32,
+    ) -> Option<BTreeSet<Chave>> {
+        let geracao = self.simular(movel, m)?;
+        Some(
+            geracao
+                .chapas
+                .iter()
+                .filter_map(|c| c.chapa.chave())
+                .filter(|k| k.no == item && e_peca_de_gaveta(&k.papel))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Recusa a edição que faria uma gaveta (ou a corrediça) que hoje sai deixar de sair. Dois
+    /// conferires, os dois sobre o que o motor gera para o gaveteiro `item`:
+    ///
+    /// 1. as **peças** que saíam antes (frentes e caixas) têm de continuar saindo depois. É a
+    ///    conta que vale: uma pendência nova pode ter a mesma chave de uma que já existia (por
+    ///    exemplo "as frentes não cabem no vão" cai em cima de "a frente é baixa demais") e
+    ///    passar despercebida. Com `gavetas` (a quantidade pedida), só contam as peças das
+    ///    gavetas que continuam (índice abaixo da quantidade; as laterais são duas por gaveta);
+    /// 2. as pendências do gaveteiro que existem depois e não existiam antes (código, peça e
+    ///    índice), para o que não tira peça mas é erro novo (item que não serve, regra errada).
+    ///
+    /// A gaveta que não saía antes continua só como aviso no painel. O projeto não muda.
     pub(super) fn conferir_pendencia_nova_do_gaveteiro(
         &self,
         movel: Id<Movel>,
         antes: &Movel,
         depois: &Movel,
         item: u32,
+        gavetas: Option<u8>,
     ) -> Result<(), ErroEdicao> {
         let impedimentos = |m: &Movel| -> Vec<((CodigoPendencia, Papel, u16), String)> {
             self.simular(movel, m)
@@ -521,8 +571,47 @@ impl Sessao {
                 .unwrap_or_default()
         };
         let ja_tinha = impedimentos(antes);
-        let novos = impedimentos(depois);
-        if let Some((_, motivo)) = novos
+        let agora = impedimentos(depois);
+
+        if let Some(saiam) = self.pecas_geradas_do_gaveteiro(movel, antes, item) {
+            let saem = self
+                .pecas_geradas_do_gaveteiro(movel, depois, item)
+                .unwrap_or_default();
+            let continua = |k: &Chave| match gavetas {
+                None => true,
+                Some(n) => {
+                    let n = u16::from(n);
+                    if k.papel == Papel::LateralGaveta {
+                        k.indice < 2 * n
+                    } else {
+                        k.indice < n
+                    }
+                }
+            };
+            if let Some(perdida) = saiam.iter().find(|k| continua(k) && !saem.contains(k)) {
+                let gaveta = if perdida.papel == Papel::LateralGaveta {
+                    perdida.indice / 2
+                } else {
+                    perdida.indice
+                } + 1;
+                let o_que = if perdida.papel == Papel::FrenteGaveta {
+                    "a frente"
+                } else {
+                    "a caixa"
+                };
+                // A frase do motor, se ele deu uma (a primeira pendência nova, senão a primeira).
+                let motivo = agora
+                    .iter()
+                    .find(|(c, _)| !ja_tinha.iter().any(|(a, _)| a == c))
+                    .or_else(|| agora.first())
+                    .map_or(String::new(), |(_, m)| format!(": {m}"));
+                return Err(ErroEdicao::GaveteiroNaoCabe(format!(
+                    "essa edição deixaria o gaveteiro sem gerar {o_que} da gaveta {gaveta}{motivo}"
+                )));
+            }
+        }
+
+        if let Some((_, motivo)) = agora
             .iter()
             .find(|(chave, _)| !ja_tinha.iter().any(|(c, _)| c == chave))
         {

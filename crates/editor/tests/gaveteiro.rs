@@ -678,3 +678,217 @@ fn edicoes_novas_nao_entram_em_lote_e_somente_leitura_recusa() {
         ErroEdicao::SomenteLeitura
     );
 }
+
+// ---- Revisão do PR D: a edição que apagaria o gaveteiro é recusada (I-1), N-1, N-2, N-3 ----
+
+/// A mesma sessão, com as frentes do gaveteiro trocadas (e as peças geradas de novo).
+fn com_frentes(s: &Sessao, m: Id<Movel>, frentes: Vec<modelo::Tamanho>) -> Sessao {
+    let mut p = s.projeto().clone();
+    p.transacao("frentes de teste", |tx| {
+        tx.alterar(m, |mv| {
+            let r = mv.receita.as_mut().unwrap();
+            let modelo::Conteudo::Livre(itens) = &mut r.trechos[0].interior.conteudo else {
+                panic!("o vão não é livre");
+            };
+            for i in itens.iter_mut() {
+                if let modelo::Item::Gaveteiro { frentes: f, .. } = i {
+                    f.clone_from(&frentes);
+                }
+            }
+        })
+        .map(drop)
+    })
+    .unwrap();
+    Sessao::com_projeto(p)
+}
+
+fn pecas_de(s: &Sessao, m: Id<Movel>, papel: Papel) -> usize {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.chave().is_some_and(|k| k.papel == papel))
+        .count()
+}
+
+/// Um gaveteiro de 3 gavetas em que a primeira (60 mm) é baixa demais para a caixa: já sai
+/// sem caixa e com a pendência "medida impossível" na frente 0.
+fn com_a_primeira_gaveta_sem_caixa() -> (Sessao, Id<Movel>, GaveteiroRef) {
+    let (s0, m, g) = com_gaveteiro();
+    let mut s = com_frentes(
+        &s0,
+        m,
+        vec![
+            modelo::Tamanho::Fixo(mm(60.0)),
+            modelo::Tamanho::Proporcao(1),
+            modelo::Tamanho::Proporcao(1),
+        ],
+    );
+    // Uma edição neutra só para o móvel ser gerado de novo com essas frentes.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::ConstrucaoDoGaveteiro {
+            item: g.item,
+            construcao: ConstrucaoDoGaveteiro {
+                recuo_frontal: Some(mm(1.0)),
+                ..Default::default()
+            },
+        },
+    )
+    .expect("edição neutra");
+    assert_eq!(pecas_de(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(
+        pecas_de(&s, m, Papel::FundoGaveta),
+        2,
+        "a primeira gaveta não tem caixa (pendência que já existia)"
+    );
+    (s, m, g)
+}
+
+#[test]
+fn medida_que_apagaria_o_gaveteiro_e_recusada_mesmo_com_pendencia_igual_de_antes() {
+    let (mut s, m, g) = com_a_primeira_gaveta_sem_caixa();
+    let n = passos(&s);
+    let painel = s.painel_do_gaveteiro(g).unwrap();
+    // Folga de 900 mm entre as frentes (dentro do limite): "as frentes não cabem no vão" tem a
+    // mesma chave da pendência que já existia, e o gaveteiro inteiro deixaria de sair.
+    let e = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::FolgaEntreFrentes, "900")
+        .unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = e else {
+        panic!("{e:?}");
+    };
+    assert!(frase.contains("sem gerar"), "{frase}");
+    assert_eq!(pecas_de(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+    assert_eq!(passos(&s), n);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), painel);
+    // Uma edição que não tira peça nenhuma segue valendo, com a gaveta 0 ainda sem caixa.
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoBaixo, "30")
+        .unwrap();
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+}
+
+#[test]
+fn corredica_e_puxador_que_apagariam_o_gaveteiro_sao_recusados_e_os_que_servem_passam() {
+    let (mut s, m, g) = com_a_primeira_gaveta_sem_caixa();
+    let n = passos(&s);
+    let painel = s.painel_do_gaveteiro(g).unwrap();
+    let longa = RegraCorredicaTelescopica {
+        comprimento_minimo: mm(900.0),
+        comprimento_maximo: mm(900.0),
+        ..RegraCorredicaTelescopica::default()
+    };
+    let longa = item_do_catalogo(
+        &mut s,
+        "COR-LONGA",
+        RegraFuracao::CorredicaTelescopica(longa),
+    );
+    let e = s.trocar_corredica_do_gaveteiro(g, longa).unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+    assert_eq!(passos(&s), n);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), painel);
+
+    // Sem puxador as frentes e as caixas continuam saindo: vale.
+    s.trocar_puxador_do_gaveteiro(g, None).unwrap();
+    assert_eq!(pecas_de(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+    // Outra corrediça que serve também.
+    let outra = item_do_catalogo(&mut s, "COR-60", RegraFuracao::corredica_telescopica());
+    s.trocar_corredica_do_gaveteiro(g, outra).unwrap();
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+}
+
+#[test]
+fn quantidade_que_apagaria_o_gaveteiro_e_recusada_e_a_que_serve_passa() {
+    let (mut s, m, g) = com_a_primeira_gaveta_sem_caixa();
+    let n = passos(&s);
+    let painel = s.painel_do_gaveteiro(g).unwrap();
+    // Doze gavetas num balcão de 720 mm: o motor só gera uma pendência ("as frentes não cabem
+    // no vão"), que tem a mesma chave da que já existia, mas o gaveteiro inteiro sumiria.
+    let e = s.mudar_quantidade_do_gaveteiro(g, 12).unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    assert_eq!(pecas_de(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+    assert_eq!(passos(&s), n);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), painel);
+    // As frentes viram iguais: a gaveta que não tinha caixa passa a ter. Vale.
+    s.mudar_quantidade_do_gaveteiro(g, 2).unwrap();
+    assert_eq!(pecas_de(&s, m, Papel::FrenteGaveta), 2);
+    assert_eq!(pecas_de(&s, m, Papel::FundoGaveta), 2);
+}
+
+#[test]
+fn reduzir_a_quantidade_com_a_frente_de_baixo_selecionada_mantem_o_painel_no_gaveteiro() {
+    let (mut s, m, g) = com_gaveteiro();
+    let frente = |s: &Sessao, i: u16| {
+        s.projeto()
+            .chapas_do_movel(m)
+            .find(|(_, c)| {
+                c.chave()
+                    .is_some_and(|k| k.papel == Papel::FrenteGaveta && k.indice == i)
+            })
+            .map(|(id, _)| id)
+            .unwrap()
+    };
+    let de_baixo = frente(&s, 2);
+    s.selecionar_chapa(m, de_baixo);
+    assert_eq!(s.gaveteiro_da_selecao(), Some(g));
+    s.mudar_quantidade_do_gaveteiro(g, 2).unwrap();
+    assert_eq!(
+        s.gaveteiro_da_selecao(),
+        Some(g),
+        "o painel segue no gaveteiro"
+    );
+    let selecionadas: Vec<_> = s.selecao().itens().collect();
+    assert_eq!(selecionadas.len(), 1);
+    assert_eq!(
+        selecionadas[0],
+        editor::Item::Chapa(frente(&s, 1)),
+        "a seleção passa para a última frente que sobrou"
+    );
+    // Aumentar não mexe na seleção.
+    s.mudar_quantidade_do_gaveteiro(g, 4).unwrap();
+    assert_eq!(s.gaveteiro_da_selecao(), Some(g));
+}
+
+#[test]
+fn quantidade_igual_nao_grava_e_mantem_as_alturas_personalizadas() {
+    let (mut s, m, g) = com_gaveteiro();
+    let vao = s.painel_do_gaveteiro(g).unwrap().vao;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaFrenteGaveta {
+            vao,
+            item: g.item,
+            indice: 0,
+            altura: modelo::Tamanho::Fixo(mm(200.0)),
+        },
+    )
+    .unwrap();
+    let alturas = frentes(&s, m);
+    assert_eq!(alturas[0], modelo::Tamanho::Fixo(mm(200.0)));
+    let n = passos(&s);
+    let r = s.mudar_quantidade_do_gaveteiro(g, 3).unwrap();
+    assert!(!r.mudou);
+    assert_eq!(passos(&s), n, "nenhum passo de desfazer");
+    assert_eq!(frentes(&s, m), alturas);
+}
+
+#[test]
+fn a_frase_de_no_maximo_cita_a_altura_minima_que_vale_para_o_gaveteiro() {
+    let (mut s, _m, g) = com_gaveteiro();
+    let frase_com = |s: &mut Sessao| {
+        let ErroEdicao::GaveteiroNaoCabe(f) = s.mudar_quantidade_do_gaveteiro(g, 12).unwrap_err()
+        else {
+            panic!("não é GaveteiroNaoCabe");
+        };
+        f
+    };
+    let padrao = frase_com(&mut s);
+    assert!(padrao.contains("pelo menos 60"), "{padrao}");
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::AlturaMinima, "100")
+        .unwrap();
+    let frase = frase_com(&mut s);
+    assert!(frase.contains("pelo menos 100"), "{frase}");
+    assert!(!frase.contains("pelo menos 60"), "{frase}");
+}

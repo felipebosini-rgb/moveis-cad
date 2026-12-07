@@ -542,12 +542,19 @@ impl Sessao {
             // não existe, que não é da regra certa, corrediça que não cabe).
             EdicaoDoMovel::CorredicaDoGaveteiro { item, .. }
             | EdicaoDoMovel::PuxadorDoGaveteiro { item, .. } => {
-                return self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item);
+                return self
+                    .conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item, None);
             }
             // A quantidade: primeiro a conta de "quantas cabem" das frentes, depois o resto.
             EdicaoDoMovel::QuantidadeDeGavetas { item, gavetas } => {
                 self.conferir_frentes_do_gaveteiro(movel, antes, depois, *item, Some(*gavetas))?;
-                return self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item);
+                return self.conferir_pendencia_nova_do_gaveteiro(
+                    movel,
+                    antes,
+                    depois,
+                    *item,
+                    Some(*gavetas),
+                );
             }
             _ => {}
         }
@@ -627,7 +634,13 @@ impl Sessao {
                         .is_some_and(|g| sem_caber(&g).is_empty())
                 })
                 .unwrap_or(0);
-            let minima = receita.padrao.gaveta.altura_minima;
+            // A altura mínima que vale para este gaveteiro (a sobrescrita dele, se houver).
+            let minima = super::gaveteiro::localizar(receita, item)
+                .and_then(|a| {
+                    let caixa = &receita.trecho(a.trecho)?.caixa;
+                    Some(a.construcao.efetiva(&receita.padrao, caixa).altura_minima)
+                })
+                .unwrap_or(receita.padrao.gaveta.altura_minima);
             return Err(ErroEdicao::GaveteiroNaoCabe(if cabem == 0 {
                 format!("este vão não comporta gavetas: {motivo}")
             } else {

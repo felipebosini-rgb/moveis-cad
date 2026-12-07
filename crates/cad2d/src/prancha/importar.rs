@@ -47,6 +47,7 @@ use modelo::{
     Ponto2D, TipoLinha, Vetor3D,
 };
 
+use super::carimbo::NOME_DO_BLOCO_PADRAO;
 use crate::comandos::transformacao::{Similaridade, transformar_forma};
 use crate::dxf::{ErroDxf, OpcoesLeitura, ler_dxf_com};
 
@@ -122,6 +123,9 @@ pub struct OpcoesDaImportacao {
     pub max_entidades: usize,
     pub max_profundidade: usize,
     pub max_expandidas: usize,
+    /// Só o bloco com este nome (limpo, sem diferença de caixa) é oferecido, e ele não conta no
+    /// teto de [`MAX_CANDIDATOS`]: é como o carimbo da empresa gravado é relido pelo nome.
+    pub so_o_bloco: Option<String>,
 }
 
 impl Default for OpcoesDaImportacao {
@@ -132,6 +136,7 @@ impl Default for OpcoesDaImportacao {
             max_entidades: MAX_ENTIDADES_DO_DXF_DO_CARIMBO,
             max_profundidade: MAX_PROFUNDIDADE_DE_BLOCOS,
             max_expandidas: MAX_ENTIDADES_EXPANDIDAS,
+            so_o_bloco: None,
         }
     }
 }
@@ -342,6 +347,14 @@ pub fn limpar_nome_de_bloco(nome: &str) -> String {
     }
 }
 
+/// Com que nome entra o bloco do escritório que se chamava como o carimbo padrão.
+const NOME_SUBSTITUTO_DO_RESERVADO: &str = "AX-CARIMBO-PADRAO-EMPRESA";
+
+/// O nome é o do bloco do carimbo padrão (sem diferença de caixa)?
+fn nome_reservado(nome: &str) -> bool {
+    nome.eq_ignore_ascii_case(NOME_DO_BLOCO_PADRAO)
+}
+
 /// O nome do bloco a partir do nome do arquivo: sem pasta nem extensão.
 fn nome_do_arquivo_para_bloco(arquivo: Option<&str>) -> String {
     let Some(a) = arquivo else {
@@ -383,6 +396,16 @@ struct Cabecalho {
     insbase: Option<(f64, f64)>,
 }
 
+/// O inteiro do cabeçalho como o leitor de DXF o aceita: `4`, ou o inteiro escrito como real
+/// (`4.0`, `4e0`), arredondado ao mais próximo.
+fn inteiro_ou_real(v: &str) -> Option<i32> {
+    let v = v.trim();
+    v.parse::<i32>().ok().or_else(|| {
+        let d: f64 = v.parse().ok()?;
+        (d.is_finite() && d.abs() <= f64::from(i32::MAX)).then(|| d.round_ties_even() as i32)
+    })
+}
+
 fn ler_cabecalho(dados: &[u8]) -> Cabecalho {
     let dados = dados.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(dados);
     let mut linhas = dados
@@ -403,7 +426,7 @@ fn ler_cabecalho(dados: &[u8]) -> Cabecalho {
             ("2", _) if !na_secao => {}
             _ if !na_secao => {}
             ("9", v) => variavel = v.to_owned(),
-            ("70", v) if variavel == "$INSUNITS" => c.unidade = v.parse().ok(),
+            ("70", v) if variavel == "$INSUNITS" => c.unidade = inteiro_ou_real(v),
             ("10", v) if variavel == "$INSBASE" => bx = v.parse::<f64>().ok(),
             ("20", v) if variavel == "$INSBASE" => by = v.parse::<f64>().ok(),
             _ => {}
@@ -543,7 +566,13 @@ pub fn importar_carimbo_dxf(
     if modelo_tem_atributos {
         raizes.push(Raiz::Modelo);
     }
-    raizes.extend(blocos_com_atributos.iter().map(|&i| Raiz::Bloco(i)));
+    // Até o teto, a ordem é a do arquivo; acima dele, o que fica na lista é escolhido (ver
+    // `escolher_os_mais_provaveis`) e não o que veio primeiro.
+    if blocos_com_atributos.len() > MAX_CANDIDATOS {
+        raizes.extend(escolher_os_mais_provaveis(&doc, &blocos_com_atributos));
+    } else {
+        raizes.extend(blocos_com_atributos.iter().map(|&i| Raiz::Bloco(i)));
+    }
     if raizes.is_empty() {
         if modelo_com_desenho {
             raizes.push(Raiz::Modelo);
@@ -556,7 +585,12 @@ pub fn importar_carimbo_dxf(
                 .map(|(i, _)| Raiz::Bloco(i)),
         );
     }
-    if raizes.len() > MAX_CANDIDATOS {
+    if let Some(nome) = &opcoes.so_o_bloco {
+        raizes.retain(|r| match r {
+            Raiz::Bloco(i) => limpar_nome_de_bloco(&doc.blocos[*i].nome).eq_ignore_ascii_case(nome),
+            Raiz::Modelo => false,
+        });
+    } else if raizes.len() > MAX_CANDIDATOS {
         avisos.push(format!(
             "O arquivo oferece {} carimbos; só os {MAX_CANDIDATOS} primeiros foram listados.",
             raizes.len()
@@ -595,6 +629,39 @@ pub fn importar_carimbo_dxf(
         return Err(ErroDoCarimbo::SemCarimbo(motivo));
     }
     Ok(CarimboImportado { candidatos, avisos })
+}
+
+/// Os blocos candidatos em ordem de "provável carimbo", para o teto de [`MAX_CANDIDATOS`] cortar o
+/// que menos se parece com um: primeiro os que **nenhum outro candidato insere** (as raízes de
+/// verdade; as células de um carimbo grande não empurram o carimbo para fora da lista), depois os
+/// de **mais definições de atributo** (o carimbo tem muitos campos; a etiqueta de sala, um ou dois)
+/// e, por fim, a ordem do arquivo.
+fn escolher_os_mais_provaveis(doc: &Documento2D, candidatos: &[usize]) -> Vec<Raiz> {
+    let eh_candidato: HashSet<usize> = candidatos.iter().copied().collect();
+    let indice = indice_de_blocos(doc);
+    let mut inserido: HashSet<usize> = HashSet::new();
+    for &dono in candidatos {
+        for e in &doc.blocos[dono].entidades {
+            if let Forma2D::Insercao(i) = &e.forma
+                && let Some(&c) = indice.get(&i.nome_bloco.to_lowercase())
+                && c != dono
+                && eh_candidato.contains(&c)
+            {
+                inserido.insert(c);
+            }
+        }
+    }
+    let n_atributos = |i: usize| {
+        doc.blocos[i]
+            .entidades
+            .iter()
+            .filter(|e| matches!(e.forma, Forma2D::DefinicaoAtributo(_)))
+            .count()
+    };
+    let mut ordem: Vec<usize> = candidatos.to_vec();
+    // `sort_by_key` é estável: a ordem do arquivo desempata.
+    ordem.sort_by_key(|&i| (inserido.contains(&i), std::cmp::Reverse(n_atributos(i))));
+    ordem.into_iter().map(Raiz::Bloco).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -724,11 +791,27 @@ fn montar_candidato(
         Raiz::Modelo => nome_do_modelo.to_owned(),
         Raiz::Bloco(i) => limpar_nome_de_bloco(&doc.blocos[i].nome),
     };
+    // O nome do carimbo padrão do programa é reservado: um bloco do escritório com esse nome (o
+    // escritório editou o exportado) entra com outro, para "voltar ao padrão" não pegar o dele.
+    let mut nome_da_raiz = nome_da_raiz;
+    if nome_reservado(&nome_da_raiz) {
+        avisos.push(format!(
+            "O nome «{nome_da_raiz}» é reservado ao carimbo padrão do programa: o carimbo entrou              como «{NOME_SUBSTITUTO_DO_RESERVADO}»."
+        ));
+        nome_da_raiz = NOME_SUBSTITUTO_DO_RESERVADO.to_owned();
+    }
     let mut usados: HashSet<String> = HashSet::new();
     usados.insert(nome_da_raiz.to_lowercase());
+    usados.insert(NOME_DO_BLOCO_PADRAO.to_lowercase());
     let mut novo_nome: HashMap<usize, String> = HashMap::new();
     for &d in &dependencias_idx {
-        let n = nome_unico(&limpar_nome_de_bloco(&doc.blocos[d].nome), &usados);
+        let limpo = limpar_nome_de_bloco(&doc.blocos[d].nome);
+        let n = nome_unico(&limpo, &usados);
+        if nome_reservado(&limpo) {
+            avisos.push(format!(
+                "O nome «{limpo}» é reservado ao carimbo padrão do programa: o bloco aninhado                  entrou como «{n}»."
+            ));
+        }
         usados.insert(n.to_lowercase());
         novo_nome.insert(d, n);
     }

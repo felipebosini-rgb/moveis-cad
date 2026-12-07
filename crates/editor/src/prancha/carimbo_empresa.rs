@@ -233,7 +233,19 @@ impl CarimboDaEmpresa {
             .map(|t| destino_do_texto(t))
             .collect::<Option<_>>()
             .ok_or_else(|| ErroDoCarimboDaEmpresa::Json("destino de campo desconhecido".into()))?;
-        let importado = importar_carimbo_dxf(dxf, &OpcoesDaImportacao::default())?;
+        // Só o bloco do JSON, pelo nome: o carimbo não pode sumir por causa da ordem nem do teto de
+        // candidatos (um carimbo com dezenas de blocos aninhados com atributo).
+        let importado = importar_carimbo_dxf(
+            dxf,
+            &OpcoesDaImportacao {
+                so_o_bloco: Some(j.bloco.clone()),
+                ..OpcoesDaImportacao::default()
+            },
+        )
+        .map_err(|e| match e {
+            ErroDoCarimbo::SemCarimbo(_) => ErroDoCarimboDaEmpresa::BlocoNaoAchado(j.bloco.clone()),
+            outro => outro.into(),
+        })?;
         let candidato = importado
             .candidatos
             .into_iter()

@@ -469,11 +469,11 @@ fn receita_de_1_a_3_trechos() {
 
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            for no in 6..9 {
+            for no in 10..13 {
                 let t = trecho_vazio(r, no);
                 r.trechos.push(t);
             }
-            r.proximo_no = 9;
+            r.proximo_no = 13;
         })
     });
     assert_eq!(
@@ -487,11 +487,11 @@ fn receita_de_1_a_3_trechos() {
 
     let p = aceita(|tx| {
         alterar_receita(tx, |r| {
-            for no in 6..8 {
+            for no in 10..12 {
                 let t = trecho_vazio(r, no);
                 r.trechos.push(t);
             }
-            r.proximo_no = 8;
+            r.proximo_no = 12;
         })
     });
     let r = p
@@ -501,11 +501,11 @@ fn receita_de_1_a_3_trechos() {
         .clone()
         .unwrap();
     assert_eq!(r.trechos.len(), 3);
-    assert_eq!(r.nos().len(), 5 + 2);
-    assert_eq!(r.trecho_do_no(7), Some(2));
+    assert_eq!(r.nos().len(), r.trechos[0].nos().len() + 2);
+    assert_eq!(r.trecho_do_no(11), Some(2));
     assert_eq!(r.trecho_do_no(3), Some(0));
     assert_eq!(r.trecho_do_no(99), None);
-    assert!(r.nos_de_vao().contains(&6));
+    assert!(r.nos_de_vao().contains(&10));
 }
 
 #[test]
@@ -527,10 +527,10 @@ fn nos_unicos_no_movel_inteiro_e_frente_so_cobre_vao_do_proprio_trecho() {
     // Frente do trecho A cobrindo o vão do trecho B.
     let e = recusa(|tx| {
         alterar_receita(tx, |r| {
-            let t = trecho_vazio(r, 6);
+            let t = trecho_vazio(r, 10);
             r.trechos.push(t);
-            r.proximo_no = 7;
-            r.trechos[0].frentes[0].cobre = vec![2, 6];
+            r.proximo_no = 11;
+            r.trechos[0].frentes[0].cobre = vec![2, 10];
         })
     });
     assert_eq!(
@@ -538,7 +538,7 @@ fn nos_unicos_no_movel_inteiro_e_frente_so_cobre_vao_do_proprio_trecho() {
         Erro::FrenteCobreVaoDeOutroTrecho {
             movel: id(BALCAO),
             frente: 5,
-            no: 6,
+            no: 10,
             trecho: 0
         }
     );

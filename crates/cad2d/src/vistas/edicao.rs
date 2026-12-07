@@ -15,7 +15,7 @@ use modelo::{Chapa, Entidade2D, Id, IdQualquer, Movel, Projeto};
 
 use super::construtor::{Construtor, camadas};
 use super::ids::TipoDeVista;
-use super::movel::{caixa_do_movel, cantos_da_chapa};
+use super::movel::{caixa_das_chapas, cantos_da_chapa};
 use super::planta::vista_vazia;
 use super::vertical::{e_frente, retangulo};
 use super::{CodigoDeAviso, ParametrosVista, Vista};
@@ -40,6 +40,11 @@ pub struct PecaNaFrontal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrontalDeEdicao {
     pub vista: Vista,
+    /// Onde `(h, v) = (0, 0)` cai no sistema do móvel, em mm: `(x, z)` do canto frontal inferior
+    /// esquerdo da caixa das chapas mostradas. Quem tem retângulos no sistema do móvel (os vãos
+    /// do motor) os leva para o desenho com `h = x - origem.0` e `v = z - origem.1`. `(0, 0)`
+    /// quando a vista é vazia.
+    pub origem: (f64, f64),
     /// Da mais à frente para a de trás (por profundidade, depois por `Id`).
     pub pecas: Vec<PecaNaFrontal>,
 }
@@ -48,6 +53,7 @@ impl FrontalDeEdicao {
     fn vazia(vista: Vista) -> Self {
         FrontalDeEdicao {
             vista,
+            origem: (0.0, 0.0),
             pecas: Vec::new(),
         }
     }
@@ -62,6 +68,35 @@ pub fn gerar_frontal_de_edicao(
     parametros: &ParametrosVista,
     ocultar_frentes: bool,
 ) -> FrontalDeEdicao {
+    gerar(projeto, movel, parametros, ocultar_frentes, None)
+}
+
+/// Como [`gerar_frontal_de_edicao`], mas só com as chapas do trecho `trecho` (0 = "A"): o desenho
+/// e a tabela têm só elas, e a origem `(h, v)` é o canto da caixa **do trecho**. A chapa sem
+/// chave (manual) conta como do trecho A.
+pub fn gerar_frontal_de_edicao_do_trecho(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    parametros: &ParametrosVista,
+    ocultar_frentes: bool,
+    trecho: usize,
+) -> FrontalDeEdicao {
+    gerar(projeto, movel, parametros, ocultar_frentes, Some(trecho))
+}
+
+/// O trecho a que a chapa pertence (a manual é do A).
+fn trecho_da_chapa(chapa: &Chapa) -> usize {
+    chapa.chave().map_or(0, |k| usize::from(k.trecho))
+}
+
+fn gerar(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    parametros: &ParametrosVista,
+    ocultar_frentes: bool,
+    trecho: Option<usize>,
+) -> FrontalDeEdicao {
+    let do_trecho = |c: &Chapa| trecho.is_none_or(|t| trecho_da_chapa(c) == t);
     let mut c = Construtor::novo(parametros, TipoDeVista::Detalhe);
     if projeto.obter(movel).is_none() {
         c.aviso(
@@ -71,7 +106,7 @@ pub fn gerar_frontal_de_edicao(
         );
         return FrontalDeEdicao::vazia(vista_vazia(c));
     }
-    let Some(caixa) = caixa_do_movel(projeto, movel) else {
+    let Some(caixa) = caixa_das_chapas(projeto, movel, do_trecho) else {
         c.aviso(
             CodigoDeAviso::MovelSemChapas,
             Some(IdQualquer::de(movel)),
@@ -88,7 +123,7 @@ pub fn gerar_frontal_de_edicao(
     c.polilinha(id, camadas::MOVEL, &retangulo(a.0, a.1, b.0, b.1), true);
 
     let mut pecas: Vec<PecaNaFrontal> = Vec::new();
-    for (idc, ch) in projeto.chapas_do_movel(movel) {
+    for (idc, ch) in projeto.chapas_do_movel(movel).filter(|(_, c)| do_trecho(c)) {
         let frente = e_frente(&ch.papel);
         if frente && ocultar_frentes {
             continue;
@@ -134,5 +169,9 @@ pub fn gerar_frontal_de_edicao(
         moveis: 1,
         cotas: 0,
     };
-    FrontalDeEdicao { vista, pecas }
+    FrontalDeEdicao {
+        vista,
+        origem: (caixa.min[0], caixa.min[2]),
+        pecas,
+    }
 }

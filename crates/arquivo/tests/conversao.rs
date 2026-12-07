@@ -101,13 +101,14 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_1_para_2_2_para_3_3_para_4_e_4_para_5() {
-    assert_eq!(VERSAO_FORMATO, 5);
-    assert_eq!(CONVERSOES.len(), 4);
+fn lista_real_tem_as_conversoes_1_para_2_2_para_3_3_para_4_4_para_5_e_5_para_6() {
+    assert_eq!(VERSAO_FORMATO, 6);
+    assert_eq!(CONVERSOES.len(), 5);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
     assert_eq!(CONVERSOES[3].de, 4);
+    assert_eq!(CONVERSOES[4].de, 5);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -237,7 +238,8 @@ fn projeto_v1_minimo() -> Value {
         "ambientes": {"a1": {"nome": "Sala", "pe_direito": 2600.0, "ordem": 0, "etiquetas": []}},
         "paredes": {"p1": {"ambiente": "a1", "espessura": 100.0}, "p2": {"ambiente": "a1"}},
         "aberturas": {"b1": {"parede": "p1", "posicao": 10.0}},
-        "chapas": {}
+        "chapas": {},
+        "moveis": {}
     })
 }
 
@@ -565,7 +567,7 @@ use arquivo::conversao::de_3_para_4 as real_3_para_4;
 fn dados_v3() -> DadosJson {
     DadosJson {
         manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 3}),
-        projeto: json!({"meta": {"nome": "x", "versao_formato": 3}, "paredes": {}}),
+        projeto: json!({"meta": {"nome": "x", "versao_formato": 3}, "paredes": {}, "moveis": {}}),
         desenhos: json!({"a": {"dono": {"tipo": "projeto"}, "nome": "d", "documento": {}}})
             .as_object()
             .unwrap()
@@ -649,22 +651,25 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
     }
 }
 
-/// A cadeia inteira, de uma versão 1 até a atual, passa pela 4 → 5 por último.
+// ---- Cadeia e conversão real 4 → 5 (só sobe a versão) -----------------------------------
+
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 5 → 6 por último.
 #[test]
-fn cadeia_real_1_ate_a_atual_termina_na_versao_5() {
+fn cadeia_real_1_ate_a_atual_termina_na_versao_6() {
     let mut d = dados_v1(projeto_v1_minimo());
     converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
-    assert_eq!(d.manifesto["versao_formato"], json!(5));
-    assert_eq!(d.projeto["meta"]["versao_formato"], json!(5));
-    // Do 3 ao 5, passo a passo e de uma vez, dá o mesmo.
+    assert_eq!(d.manifesto["versao_formato"], json!(6));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(6));
+    // Do 3 ao 6, passo a passo e de uma vez, dá o mesmo.
     let mut a = dados_v3();
     let mut b = a.clone();
-    converter_em_cadeia(&mut a, 3, 5, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut a, 3, 6, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 3, 4, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 4, 5, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 5, 6, CONVERSOES).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.projeto["vistas"], json!({}));
-    assert_eq!(a.projeto["meta"]["versao_formato"], json!(5));
+    assert_eq!(a.projeto["meta"]["versao_formato"], json!(6));
 }
 
 // ---- A conversão real 4 → 5 (a conversão do sem fundo, do pistão e da folga de encaixe) ----
@@ -699,7 +704,8 @@ fn conversao_real_4_para_5_so_sobe_a_versao() {
     projeto["meta"]["versao_formato"] = json!(5);
     assert_eq!(d.projeto, projeto);
     assert_eq!(d.desenhos["a"], json!({"nome": "d"}));
-    // O projeto convertido abre no modelo de hoje.
+    // Pela 5 → 6 as receitas ganham `trechos` e o projeto convertido abre no modelo de hoje.
+    converter_em_cadeia(&mut d, 5, 6, CONVERSOES).unwrap();
     let aberto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
     assert_eq!(aberto.meta().versao_formato, VERSAO_FORMATO);
 }
@@ -797,4 +803,201 @@ fn conversao_de_diario_4_para_5_so_sobe_a_versao() {
     let intacta = base_ruim.clone();
     assert!(de_4_para_5_base(&mut base_ruim).is_err());
     assert_eq!(base_ruim, intacta);
+}
+
+// ---- A conversão real 5 → 6 ---------------------------------------------------------------
+
+use arquivo::conversao::de_5_para_6 as real_5_para_6;
+
+fn receita_v5() -> Value {
+    json!({
+        "motor": 1,
+        "caixa": {"largura": 6000},
+        "interior": {"no": 1, "conteudo": {"Livre": []}},
+        "frentes": [{"no": 2}],
+        "padrao": {},
+        "proximo_no": 3
+    })
+}
+
+fn dados_v5() -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 5}),
+        projeto: json!({
+            "meta": {"nome": "x", "versao_formato": 5},
+            "moveis": {
+                "m1": {"nome": "com receita", "receita": receita_v5()},
+                "m2": {"nome": "sem receita", "receita": null}
+            },
+            "paredes": {}
+        }),
+        desenhos: json!({"a": {"dono": {"tipo": "projeto"}, "nome": "d", "documento": {}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    }
+}
+
+#[test]
+fn conversao_real_5_para_6_poe_caixa_interior_e_frentes_em_um_trecho() {
+    let original = dados_v5();
+    let mut d = original.clone();
+    converter_em_cadeia(&mut d, 5, 6, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(6));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(6));
+    let receita = &d.projeto["moveis"]["m1"]["receita"];
+    assert_eq!(
+        receita["trechos"],
+        json!([{
+            "caixa": {"largura": 6000},
+            "interior": {"no": 1, "conteudo": {"Livre": []}},
+            "frentes": [{"no": 2}]
+        }])
+    );
+    for solto in ["caixa", "interior", "frentes"] {
+        assert!(receita.get(solto).is_none(), "{solto} ficou solto");
+    }
+    // O resto da receita, o móvel sem receita, os desenhos e as outras tabelas ficam como estavam.
+    assert_eq!(receita["motor"], json!(1));
+    assert_eq!(receita["proximo_no"], json!(3));
+    assert_eq!(d.projeto["moveis"]["m2"], original.projeto["moveis"]["m2"]);
+    assert_eq!(d.projeto["moveis"]["m1"]["nome"], json!("com receita"));
+    assert_eq!(d.desenhos, original.desenhos);
+    assert_eq!(d.projeto["paredes"], original.projeto["paredes"]);
+    // Depois da conversão, não há mais o que converter.
+    let antes = d.clone();
+    converter_em_cadeia(&mut d, 6, 6, CONVERSOES).unwrap();
+    assert_eq!(d, antes);
+}
+
+#[test]
+fn conversao_real_5_para_6_falha_sem_mexer_em_nada() {
+    type Estraga = Box<dyn Fn(&mut DadosJson)>;
+    let casos: Vec<(&str, Estraga, &str)> = vec![
+        (
+            "sem meta",
+            Box::new(|d| {
+                d.projeto.as_object_mut().unwrap().remove("meta");
+            }),
+            "meta",
+        ),
+        (
+            "projeto que não é objeto",
+            Box::new(|d| d.projeto = json!([1, 2])),
+            "não é um objeto",
+        ),
+        (
+            "versão do projeto diferente",
+            Box::new(|d| d.projeto["meta"]["versao_formato"] = json!(3)),
+            "discordam",
+        ),
+        (
+            "sem a tabela de móveis",
+            Box::new(|d| {
+                d.projeto.as_object_mut().unwrap().remove("moveis");
+            }),
+            "moveis",
+        ),
+        (
+            "móvel que não é objeto",
+            Box::new(|d| d.projeto["moveis"]["m2"] = json!(7)),
+            "m2",
+        ),
+        (
+            "receita que não é objeto (e um móvel bom antes dela)",
+            Box::new(|d| d.projeto["moveis"]["m2"]["receita"] = json!([1])),
+            "receita não é um objeto",
+        ),
+        (
+            "receita sem caixa",
+            Box::new(|d| {
+                d.projeto["moveis"]["m1"]["receita"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("caixa");
+            }),
+            "caixa",
+        ),
+        (
+            "receita com interior que não é objeto",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["interior"] = json!("x")),
+            "interior",
+        ),
+        (
+            "receita com frentes que não é lista",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["frentes"] = json!({})),
+            "frentes",
+        ),
+        (
+            "receita que já tem trechos",
+            Box::new(|d| d.projeto["moveis"]["m1"]["receita"]["trechos"] = json!([])),
+            "trechos",
+        ),
+    ];
+    for (nome, estraga, trecho) in casos {
+        let mut d = dados_v5();
+        estraga(&mut d);
+        let antes = d.clone();
+        let erro = real_5_para_6(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "{nome}: {erro}");
+        assert_eq!(d, antes, "{nome}: não pode deixar o JSON pela metade");
+    }
+}
+
+#[test]
+fn conversao_real_5_para_6_que_falha_vira_erro_do_pacote() {
+    let mut d = dados_v5();
+    d.projeto["moveis"]["m1"]["receita"]
+        .as_object_mut()
+        .unwrap()
+        .remove("interior");
+    let antes = d.clone();
+    match converter_em_cadeia(&mut d, 5, 6, CONVERSOES) {
+        Err(ErroPacote::ConversaoFalhou { de: 5, motivo }) => {
+            assert!(
+                motivo.contains("m1") && motivo.contains("interior"),
+                "{motivo}"
+            );
+        }
+        outro => panic!("{outro:?}"),
+    }
+    assert_eq!(d.projeto, antes.projeto);
+}
+
+/// O registro completo da versão 5 (alterações de todas as tabelas) vira, pela conversão do
+/// diário, exatamente o registro completo atual; ele lê como `Registro`, e converter de novo
+/// falha sem mexer em nada (o `meta` já está na versão 6).
+#[test]
+fn registro_completo_v5_converte_para_o_registro_completo_atual() {
+    let texto = std::fs::read_to_string(dados("registro-completo-v5.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&texto).unwrap();
+    arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
+    let atual: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
+            .unwrap();
+    assert_eq!(v, atual);
+    let lido: modelo::Registro = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(lido, registro_completo());
+
+    let antes = v.clone();
+    let erro = arquivo::conversao::de_5_para_6_registro(&mut v).unwrap_err();
+    assert!(erro.contains("esperava 5"), "{erro}");
+    assert_eq!(v, antes);
+}
+
+/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6: a 4 → 5
+/// só sobe a versão do `meta` (dá exatamente o `registro-completo-v5.json`) e a 5 → 6 acrescenta
+/// os `trechos` (dá exatamente o `registro-completo.json`).
+#[test]
+fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
+    let ler = |nome: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dados(nome)).unwrap()).unwrap()
+    };
+    let mut v = ler("registro-completo-v4.json");
+    arquivo::conversao::de_4_para_5_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo-v5.json"));
+    arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo.json"));
+    let lido: modelo::Registro = serde_json::from_value(v).unwrap();
+    assert_eq!(lido, registro_completo());
 }

@@ -1,8 +1,64 @@
 // A elevação frontal da edição do móvel (metade esquerda da área de vistas): o desenho 2D vem do
-// Rust como textura; aqui ficam as abas por trecho, "Ocultar frentes" e "Concluir". O ponteiro e a
-// roda voltam ao Rust em pixels físicos (o clique escolhe a chapa; o botão do meio desloca).
+// Rust como textura; aqui ficam as abas por trecho, "Ocultar frentes" e "Concluir", a faixa de
+// ferramentas (Selecionar, Vertical, Horizontal, Prateleira, Distribuir igual) e, com uma
+// ferramenta de inserir, os campos Abaixo/Acima (Esquerda/Direita) e "Aplicar às selecionadas".
+// O ponteiro e a roda voltam ao Rust em pixels físicos (o clique escolhe a chapa ou age no vão; o
+// botão do meio desloca). Toda a conta (vão sob o mouse, medidas, limites) é do Rust.
 
 import { Paleta, Botao } from "estilo.slint";
+
+// Um campo de medida da faixa: só o Enter aplica; cada tecla avisa o Rust (o outro campo se
+// ajusta). O texto vem do Rust, que não o reescreve enquanto a pessoa digita neste campo.
+component CampoDaElevacao inherits Rectangle {
+    in property <string> rotulo;
+    in property <string> origem;
+    in property <int> versao;
+    in property <bool> valido: true;
+    callback editado(string);
+    callback aceito(string);
+    callback esc();
+    changed origem => { entrada.text = root.origem; }
+    changed versao => { entrada.text = root.origem; }
+    horizontal-stretch: 1;
+    min-width: 96px;
+    height: 36px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.valido ? #c0392b : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
+    background: Paleta.campo;
+    Text {
+        x: 8px;
+        width: 62px;
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    entrada := TextInput {
+        x: 70px;
+        width: parent.width - 78px;
+        height: parent.height;
+        text: root.origem;
+        font-family: Paleta.mono;
+        font-size: 14px;
+        font-weight: 500;
+        color: Paleta.texto;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.editado(self.text); }
+        accepted => { root.aceito(self.text); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.esc();
+                return accept;
+            }
+            reject
+        }
+    }
+}
 
 export component TelaElevacao inherits Rectangle {
     in property <image> textura;
@@ -10,6 +66,22 @@ export component TelaElevacao inherits Rectangle {
     in property <[string]> trechos;
     in property <int> trecho;
     in property <string> texto-frentes: "Ocultar frentes";
+    // A faixa de ferramentas: os nomes, a escolhida e se o móvel aceita inserir (tem receita).
+    in property <[string]> ferramentas;
+    in property <int> ferramenta;
+    in property <bool> pode-inserir;
+    // Os campos da ferramenta de inserir: rótulos, texto de cada um, qual a pessoa digitou (-1:
+    // nenhum, 0 o primeiro, 1 o segundo), se a posição vale, a dica ou a frase do limite e
+    // quantos vãos estão escolhidos com Ctrl+clique.
+    in property <bool> tem-campos;
+    in property <string> rotulo-1;
+    in property <string> rotulo-2;
+    in property <string> texto-1;
+    in property <string> texto-2;
+    in property <int> versao-campos;
+    in property <bool> campos-validos: true;
+    in property <string> dica;
+    in property <int> escolhidos;
     // Tamanho da área do desenho em pixels físicos (a textura é desenhada exatamente nele).
     out property <int> largura: quadro.width / 1phx;
     out property <int> altura: quadro.height / 1phx;
@@ -19,6 +91,13 @@ export component TelaElevacao inherits Rectangle {
     callback escolher-trecho(int);
     callback alternar-frentes();
     callback concluir();
+    callback escolher-ferramenta(int);
+    callback campo-editado(int, string);
+    callback campo-aceito(int, string);
+    callback aplicar-selecionadas();
+    callback mouse-saiu();
+    // O Esc digitado num campo: vai para o teclado da edição (volta à ferramenta Selecionar).
+    callback esc();
 
     clip: true;
     background: Paleta.papel;
@@ -67,11 +146,95 @@ export component TelaElevacao inherits Rectangle {
         }
     }
 
+    // A faixa de ferramentas (só com móvel de receita).
+    faixa := Rectangle {
+        visible: root.pode-inserir;
+        height: root.pode-inserir ? 48px : 0px;
+        y: barra.height;
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Paleta.borda;
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 6px;
+            for nome[i] in root.ferramentas: Botao {
+                altura: 36px;
+                texto: nome;
+                ativo: i == root.ferramenta;
+                clicado => { root.escolher-ferramenta(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    // Os campos da ferramenta de inserir: Abaixo/Acima (Esquerda/Direita na Vertical), o botão
+    // "Aplicar às selecionadas" e a dica (ou a frase que explica a recusa).
+    campos := Rectangle {
+        visible: root.pode-inserir && root.ferramenta > 0;
+        height: (root.pode-inserir && root.ferramenta > 0) ? 80px : 0px;
+        y: barra.height + faixa.height;
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Paleta.borda;
+        }
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.tem-campos: CampoDaElevacao {
+                    rotulo: root.rotulo-1;
+                    origem: root.texto-1;
+                    versao: root.versao-campos;
+                    valido: root.campos-validos;
+                    editado(t) => { root.campo-editado(0, t); }
+                    aceito(t) => { root.campo-aceito(0, t); }
+                    esc => { root.esc(); }
+                }
+                if root.tem-campos: CampoDaElevacao {
+                    rotulo: root.rotulo-2;
+                    origem: root.texto-2;
+                    versao: root.versao-campos;
+                    valido: root.campos-validos;
+                    editado(t) => { root.campo-editado(1, t); }
+                    aceito(t) => { root.campo-aceito(1, t); }
+                    esc => { root.esc(); }
+                }
+                Botao {
+                    altura: 36px;
+                    texto: root.escolhidos > 0 ? "Aplicar às selecionadas (" + root.escolhidos + ")" : "Aplicar às selecionadas";
+                    habilitado: root.escolhidos > 0;
+                    clicado => { root.aplicar-selecionadas(); }
+                }
+                if !root.tem-campos: Rectangle { horizontal-stretch: 1; }
+            }
+            Text {
+                text: root.dica;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: root.campos-validos ? Paleta.texto-suave : #c0392b;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+                height: 28px;
+            }
+        }
+    }
+
     quadro := Rectangle {
         x: 0px;
-        y: barra.height;
+        y: barra.height + faixa.height + campos.height;
         width: parent.width;
-        height: parent.height - barra.height;
+        height: parent.height - barra.height - faixa.height - campos.height;
         clip: true;
 
         Image {
@@ -83,6 +246,9 @@ export component TelaElevacao inherits Rectangle {
 
         toque := TouchArea {
             mouse-cursor: MouseCursor.crosshair;
+            changed has-hover => {
+                if (!self.has-hover) { root.mouse-saiu(); }
+            }
             pointer-event(ev) => {
                 root.ponteiro(
                     ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),

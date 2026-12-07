@@ -694,8 +694,8 @@ impl Documento {
     /// Abre só para leitura: não cria trava, não lê nem grava recuperação, e recusa salvar
     /// no mesmo caminho ("salvar como" em outro caminho funciona e passa a editar lá).
     pub fn abrir_somente_leitura(caminho: &Path, cfg: Configuracao) -> Result<Aberto, Erro> {
-        let pacote = ler_pacote(caminho, &cfg)?;
-        let avisos = avisos_do_pacote(&pacote);
+        let (pacote, versao_lida) = ler_pacote(caminho, &cfg)?;
+        let avisos = avisos_do_pacote(&pacote, versao_lida);
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.definir_caminho(caminho);
@@ -816,11 +816,11 @@ impl Documento {
         avisos: Vec<Aviso>,
     ) -> Result<Abertura, Erro> {
         // Lido depois de travar: ninguém grava no meio. Se falhar, a trava é solta no `Drop`.
-        let pacote = ler_pacote(caminho, &cfg)?;
+        let (pacote, versao_lida) = ler_pacote(caminho, &cfg)?;
         let mut doc =
             Documento::vazio(cfg, pacote.manifesto.id_projeto, pacote.manifesto.criado_em);
         doc.avisos = avisos;
-        doc.avisos.extend(avisos_do_pacote(&pacote));
+        doc.avisos.extend(avisos_do_pacote(&pacote, versao_lida));
         doc.definir_caminho(caminho);
         doc.id_sessao = trava.dados().id_sessao;
         doc.trava = Some(trava);
@@ -2071,8 +2071,15 @@ fn soltar_sem_arquivo(espera: Espera<'_>, id_projeto: &Uuid, sem: SemArquivo) {
 }
 
 /// Avisos de uma abertura que deu certo, vindos do conteúdo do pacote.
-fn avisos_do_pacote(pacote: &Pacote) -> Vec<Aviso> {
+fn avisos_do_pacote(pacote: &Pacote, versao_lida: Option<u32>) -> Vec<Aviso> {
     let mut avisos = Vec::new();
+    // Arquivo de versão anterior: a primeira gravação o regrava na versão nova (O1 do 6A).
+    if let Some(arquivo) = versao_lida.filter(|v| *v < modelo::VERSAO_FORMATO) {
+        avisos.push(Aviso::ArquivoDeVersaoAnterior {
+            arquivo,
+            programa: modelo::VERSAO_FORMATO,
+        });
+    }
     let ausentes = pacote.recursos_ausentes();
     if !ausentes.is_empty() {
         avisos.push(Aviso::RecursosAusentes { nomes: ausentes });
@@ -2085,13 +2092,15 @@ fn avisos_do_pacote(pacote: &Pacote) -> Vec<Aviso> {
     avisos
 }
 
-/// Lê e abre o pacote de um arquivo.
-fn ler_pacote(caminho: &Path, cfg: &Configuracao) -> Result<Pacote, Erro> {
+/// Lê e abre o pacote de um arquivo, com a versão do formato em que ele estava gravado (antes da
+/// conversão), se o manifesto a diz.
+fn ler_pacote(caminho: &Path, cfg: &Configuracao) -> Result<(Pacote, Option<u32>), Erro> {
     let arquivo = File::open(caminho).map_err(|e| Erro::io(Operacao::Ler, caminho, e))?;
     let lidas = cfg
         .conteiner
         .ler_tolerante(&mut BufReader::new(arquivo), &cfg.limites)?;
-    Ok(Pacote::de_entradas_lidas(lidas, &cfg.limites)?)
+    let versao_lida = crate::pacote::versao_do_manifesto(&lidas.entradas);
+    Ok((Pacote::de_entradas_lidas(lidas, &cfg.limites)?, versao_lida))
 }
 
 /// Copia o definitivo atual (se existir) para `<arquivo>.bak`: para um temporário na mesma

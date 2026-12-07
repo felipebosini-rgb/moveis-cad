@@ -63,26 +63,54 @@ impl Papel {
     }
 }
 
-/// Chave estável de uma chapa ou ferragem gerada pela receita: o nó, o papel e o índice,
-/// por exemplo `nó 2 / prateleira regulável / 1`.
+/// Chave estável de uma chapa ou ferragem gerada pela receita: o trecho, o nó, o papel e o
+/// índice, por exemplo `nó 2 / prateleira regulável / 1` (trecho A) ou
+/// `trecho B / nó 7 / lateral esquerda / 0`.
 ///
 /// O número de nó nunca é reaproveitado dentro do móvel, então inserir uma divisão nova não
-/// muda a chave das peças vizinhas. A ordem (`Ord`) é por nó, depois papel, depois índice.
+/// muda a chave das peças vizinhas. A ordem (`Ord`) é por trecho, depois nó, depois papel,
+/// depois índice.
+///
+/// No JSON o trecho 0 (o "A") não aparece, então a chave do trecho A é igual à dos arquivos
+/// anteriores aos trechos.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Chave {
+    /// Posição do trecho na receita (0 = "A").
+    #[serde(default, skip_serializing_if = "trecho_e_zero")]
+    pub trecho: u8,
     pub no: u32,
     pub papel: Papel,
     pub indice: u16,
 }
 
+// O serde pede `&T`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn trecho_e_zero(trecho: &u8) -> bool {
+    *trecho == 0
+}
+
 impl Chave {
+    /// Chave do trecho A.
     pub fn nova(no: u32, papel: Papel, indice: u16) -> Self {
-        Chave { no, papel, indice }
+        Chave::no_trecho(0, no, papel, indice)
+    }
+
+    /// Chave de uma peça do trecho de posição `trecho`.
+    pub fn no_trecho(trecho: u8, no: u32, papel: Papel, indice: u16) -> Self {
+        Chave {
+            trecho,
+            no,
+            papel,
+            indice,
+        }
     }
 }
 
 impl std::fmt::Display for Chave {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.trecho != 0 {
+            write!(f, "trecho {} / ", crate::nome_do_trecho(self.trecho.into()))?;
+        }
         write!(
             f,
             "nó {} / {} / {}",

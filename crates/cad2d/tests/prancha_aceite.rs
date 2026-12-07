@@ -347,6 +347,43 @@ fn a_mesma_versao_nao_gera_de_novo_e_a_mesma_vista_em_varias_janelas_gera_uma_ve
     assert!(pequena.2 - pequena.0 >= 99.9, "{pequena:?}");
 }
 
+/// O4 da revisão do 6A: a área visível é em mm e a janela está na unidade do desenho; com o desenho
+/// da prancha em metros (`$INSUNITS` 6) a janela de 0,13 m x 0,12 m em (0,095; 0,16) é a de 130 x
+/// 120 mm em (95; 160) e cruza a área de 0 a 165 mm. Antes comparava metros com mm.
+#[test]
+fn area_visivel_em_mm_com_o_desenho_da_prancha_em_metros() {
+    let mut c = montar_cenario();
+    let desenho = c.p.vista().desenho_da_prancha(c.prancha).unwrap().0;
+    c.p.transacao("metros", |tx| {
+        tx.alterar(desenho, |d: &mut Desenho2D| {
+            d.documento.unidade = 6;
+            for e in &mut d.documento.folhas[0].entidades {
+                if let Forma2D::Janela(j) = &mut e.forma {
+                    j.centro.x /= 1000.0;
+                    j.centro.y /= 1000.0;
+                    j.largura /= 1000.0;
+                    j.altura /= 1000.0;
+                }
+            }
+        })
+    })
+    .unwrap();
+    let opcoes = OpcoesDaPrancha {
+        area_visivel: Some([0.0, 0.0, 165.0, 297.0]),
+        ..OpcoesDaPrancha::default()
+    };
+    let r = montar_prancha(&c.p, c.prancha, versao(1), &mut c.cache, &opcoes).unwrap();
+    let sit: Vec<_> = r.janelas.iter().map(|j| (j.numero, j.situacao)).collect();
+    assert_eq!(
+        sit,
+        vec![
+            (2, SituacaoDaJanela::Desenhada),
+            (3, SituacaoDaJanela::ForaDaArea)
+        ],
+        "a janela da planta cruza a área; a da elevação (x a partir de 170 mm) não"
+    );
+}
+
 #[test]
 fn janela_fora_da_area_visivel_nao_e_gerada() {
     let mut c = montar_cenario();

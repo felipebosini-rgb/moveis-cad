@@ -16,7 +16,11 @@
 use cad2d::GanchosCotas;
 use cad2d::comandos::{Comando, Contexto, MemoriaDosComandos, aplicar};
 use cad2d::edicao::ResultadoEdicao;
-use modelo::{Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, Projeto, Registro};
+use cad2d::prancha::{EstadoDaVista, estado_e_documentos_da_vista};
+use modelo::{
+    DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, Projeto,
+    Registro,
+};
 
 /// O projeto e o histórico emprestados à planta durante uma chamada.
 pub struct Mundo<'a> {
@@ -158,11 +162,49 @@ fn aplicar_lote(
 /// O nome do desenho livre que a planta cria quando o projeto ainda não tem um.
 pub const NOME_DO_DESENHO_LIVRE: &str = "Desenho livre";
 
+/// Onde um lote de comandos cai. Ver [`AlvoDaEdicao`](super::AlvoDaEdicao).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DestinoDoLote {
+    /// O desenho livre do projeto: o dado, ou um novo se `None`.
+    Livre(Option<Id<Desenho2D>>),
+    /// A folha `folha` do desenho de uma prancha (mm de papel).
+    Papel {
+        desenho: Id<Desenho2D>,
+        folha: usize,
+    },
+    /// O desenho livre da vista (criado agora se a vista ainda não tem), na escala dela.
+    Vista {
+        vista: Id<DefinicaoDeVista>,
+        denominador: u32,
+    },
+}
+
 /// Roda os comandos no desenho `desenho` (ou num desenho livre novo, se `None`) numa transação só:
 /// um passo de desfazer, com o nome `nome`. `Err` traz o motivo da recusa, já em português.
 pub fn executar_lote(
     mundo: &mut Mundo<'_>,
     desenho: Option<Id<Desenho2D>>,
+    nome: &str,
+    comandos: &[Comando],
+    memoria: &mut MemoriaDosComandos,
+) -> Result<Executado, String> {
+    executar_lote_em(
+        mundo,
+        DestinoDoLote::Livre(desenho),
+        nome,
+        comandos,
+        memoria,
+    )
+}
+
+/// [`executar_lote`] para qualquer [`DestinoDoLote`]. Nas vistas, antes dos comandos o desenho
+/// livre da vista é **posto na convenção da escala dela e religado ao modelo atual** (as cotas
+/// ligadas vão para onde os objetos estão agora): a religação é gravada no mesmo passo de
+/// desfazer do comando (pendência do 6A). Vista que não existe ou que não pode ser gerada (o alvo
+/// sumiu) recusa: sem a vista, o que se desenha ficaria solto no ar.
+pub fn executar_lote_em(
+    mundo: &mut Mundo<'_>,
+    destino: DestinoDoLote,
     nome: &str,
     comandos: &[Comando],
     memoria: &mut MemoriaDosComandos,
@@ -174,12 +216,54 @@ pub fn executar_lote(
         return Err("Não há nada a fazer.".to_owned());
     }
     let ganchos = GanchosCotas::novo();
-    let ctx = Contexto::novo(&ganchos);
+    let mut ctx = Contexto::novo(&ganchos);
+    // Para `Vista`: o desenho livre religado (se já existe) e o dono do desenho novo.
+    let mut religado: Option<Documento2D> = None;
+    let mut dono_novo = DonoDesenho::Projeto;
+    let mut nome_novo = NOME_DO_DESENHO_LIVRE.to_owned();
+    let desenho: Option<Id<Desenho2D>> = match destino {
+        DestinoDoLote::Livre(d) => d,
+        DestinoDoLote::Papel { desenho, folha } => {
+            ctx = ctx.na_folha(folha);
+            Some(desenho)
+        }
+        DestinoDoLote::Vista { vista, denominador } => {
+            ctx = ctx.na_escala_da_vista(denominador);
+            let definicao = mundo
+                .projeto
+                .obter(vista)
+                .ok_or_else(|| "A vista não existe mais.".to_owned())?;
+            nome_novo = definicao.nome.clone();
+            dono_novo = DonoDesenho::Vista { vista };
+            let (estado, docs) = estado_e_documentos_da_vista(
+                mundo.projeto,
+                vista,
+                cad2d::vistas::LimitesDaVista::default(),
+            );
+            if let EstadoDaVista::Indisponivel(motivo) = estado {
+                return Err(format!(
+                    "A vista «{nome_novo}» está indisponível ({motivo}): não dá para desenhar nela."
+                ));
+            }
+            let existente = mundo
+                .projeto
+                .vista()
+                .desenho_da_vista(vista)
+                .map(|(id, _)| id);
+            religado = docs.livre;
+            existente
+        }
+    };
     match desenho {
         Some(id) => {
             let mut mem = memoria.clone();
+            let religado = religado;
             let resultado = mundo.transacao(nome, |tx| {
                 tx.alterar(id, |d: &mut Desenho2D| {
+                    if let Some(r) = &religado {
+                        // A religação das cotas (e a convenção da escala) entram junto do comando.
+                        d.documento = r.clone();
+                    }
                     aplicar_lote(&mut d.documento, comandos, &ctx, &mut mem)
                 })
             })?;
@@ -194,9 +278,12 @@ pub fn executar_lote(
             })
         }
         None => {
-            // Não há desenho livre: roda sobre um documento vazio e, só se funcionou, o insere no
+            // Não há desenho: roda sobre um documento vazio e, só se funcionou, o insere no
             // projeto na mesma transação (um passo de desfazer que também desfaz a criação).
             let mut documento = Documento2D::novo();
+            if let DestinoDoLote::Vista { denominador, .. } = destino {
+                cad2d::vistas::preparar_desenho_da_vista(&mut documento, denominador);
+            }
             let mut mem = memoria.clone();
             let resultado = aplicar_lote(&mut documento, comandos, &ctx, &mut mem);
             if !resultado.mudou {
@@ -204,8 +291,8 @@ pub fn executar_lote(
             }
             let id = mundo.transacao(nome, |tx| {
                 Ok(tx.inserir(Desenho2D {
-                    dono: DonoDesenho::Projeto,
-                    nome: NOME_DO_DESENHO_LIVRE.to_owned(),
+                    dono: dono_novo,
+                    nome: nome_novo,
                     documento,
                 }))
             })?;

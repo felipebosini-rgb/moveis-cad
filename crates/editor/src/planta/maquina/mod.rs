@@ -235,6 +235,9 @@ pub struct ContextoDaMaquina<'a> {
     /// O estilo de cota do desenho.
     pub estilo_de_cota: &'a str,
     pub construcao: &'a ParametrosDeConstrucao,
+    /// O denominador da vista em que se desenha (1 fora de vista): a escala padrão da hachura
+    /// o acompanha, para o padrão sair como no papel (O5 do 6A).
+    pub escala_da_vista: u32,
 }
 
 /// Uma pergunta menor feita por uma opção (`Raio`, `Diâmetro`, `Camada`...).
@@ -429,6 +432,7 @@ impl Maquina {
             ultimo_ponto: None,
             estilo_de_cota: "",
             construcao: &c,
+            escala_da_vista: 1,
         };
         Some(self.pergunta(&ctx))
     }
@@ -496,7 +500,7 @@ impl Maquina {
         if matches!(self.verbo, Verbo::Cad(NomeDoComando::Alongar)) {
             self.modo_alongar = None;
         }
-        let _ = ctx;
+        self.escala_da_hachura = f64::from(ctx.escala_da_vista.max(1));
     }
 
     /// Um evento. Esc cancela sempre.

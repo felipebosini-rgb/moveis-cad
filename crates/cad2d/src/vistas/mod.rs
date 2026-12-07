@@ -54,7 +54,9 @@ pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use dxf::para_dxf;
-pub use edicao::{FrontalDeEdicao, PecaNaFrontal, gerar_frontal_de_edicao};
+pub use edicao::{
+    FrontalDeEdicao, PecaNaFrontal, gerar_frontal_de_edicao, gerar_frontal_de_edicao_do_trecho,
+};
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::gerar_planta;
@@ -130,6 +132,10 @@ pub struct ParametrosVista {
     pub nomes_dos_moveis: bool,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
+    /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
+    /// prancha desliga: ela escreve o nome da vista e a escala embaixo de cada janela, para
+    /// qualquer tipo de vista (a planta também), e o título do gerador duplicaria.
+    pub titulo: bool,
     pub limites: LimitesDaVista,
 }
 
@@ -142,6 +148,7 @@ impl Default for ParametrosVista {
             eixos: false,
             nomes_dos_moveis: true,
             cotas: true,
+            titulo: true,
             limites: LimitesDaVista::default(),
         }
     }

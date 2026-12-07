@@ -357,37 +357,39 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                 }];
                 let receita = Receita {
                     motor: 0,
-                    caixa: Caixa {
-                        largura: mm(600.0),
-                        altura: mm(720.0),
-                        profundidade: prof,
-                        material_caixa: id(MAT_A),
-                        material_fundo: id(MAT_B),
-                        material_frente: id(MAT_C),
-                        material_fita_caixa: Some(id(FITA_ID)),
-                        material_fita_frente: None,
-                        tampo: Tampo::Inteiro,
-                        base: Base::Chao,
-                        lateral_a_vista: [true, false],
-                    },
-                    interior: Vao {
-                        no: 0,
-                        conteudo: Conteudo::Livre(vec![]),
-                    },
-                    frentes: vec![Frente {
-                        no: 1,
-                        cobre: vec![0],
-                        tipo: if basculante {
-                            TipoFrente::Basculante
-                        } else {
-                            TipoFrente::Porta {
-                                lado: LadoPorta::Esquerda,
-                            }
+                    trechos: vec![Trecho {
+                        caixa: Caixa {
+                            largura: mm(600.0),
+                            altura: mm(720.0),
+                            profundidade: prof,
+                            material_caixa: id(MAT_A),
+                            material_fundo: id(MAT_B),
+                            material_frente: id(MAT_C),
+                            material_fita_caixa: Some(id(FITA_ID)),
+                            material_fita_frente: None,
+                            tampo: Tampo::Inteiro,
+                            base: Base::Chao,
+                            lateral_a_vista: [true, false],
                         },
-                        sobreposicao,
-                        dobradica: Some(id(DOBRADICA)),
-                        puxador: None,
-                        pistao: None,
+                        interior: Vao {
+                            no: 0,
+                            conteudo: Conteudo::Livre(vec![]),
+                        },
+                        frentes: vec![Frente {
+                            no: 1,
+                            cobre: vec![0],
+                            tipo: if basculante {
+                                TipoFrente::Basculante
+                            } else {
+                                TipoFrente::Porta {
+                                    lado: LadoPorta::Esquerda,
+                                }
+                            },
+                            sobreposicao,
+                            dobradica: Some(id(DOBRADICA)),
+                            puxador: None,
+                            pistao: None,
+                        }],
                     }],
                     padrao,
                     proximo_no: 2,

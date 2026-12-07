@@ -87,7 +87,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_v2_json_para_v5(projeto_completo_v2_json()),
+        projeto: projeto_v2_json_para_v6(projeto_completo_v2_json()),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
@@ -198,6 +198,11 @@ fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
             let mut meta = conteudo_antigo.clone();
             meta["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
             assert_eq!(novo["meta"], meta);
+        } else if tabela == "moveis" {
+            // As receitas ganharam `trechos` (conversão 5 → 6).
+            let antigo =
+                serde_json::json!({"meta": {"versao_formato": 4}, "moveis": conteudo_antigo});
+            assert_eq!(novo["moveis"], json_v4_para_v6(antigo)["moveis"]);
         } else {
             assert_eq!(&novo[tabela], conteudo_antigo, "tabela {tabela}");
         }
@@ -281,7 +286,15 @@ fn exemplo_v2_axarq_abre_como_documento_e_regrava_na_versao_atual() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
     assert_eq!(a.projeto, esperado().projeto);
-    assert!(a.avisos.is_empty());
+    // Arquivo de versão anterior: o único aviso é o de que o programa o regrava na versão atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 2, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje: já é um arquivo da versão atual, com o mesmo projeto,

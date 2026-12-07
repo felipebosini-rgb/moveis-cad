@@ -98,47 +98,49 @@ pub fn aereo() -> Movel {
     };
     let receita = Receita {
         motor: 1,
-        caixa: Caixa {
-            largura: mm(800.0),
-            altura: mm(700.0),
-            profundidade: mm(350.0),
-            material_caixa: id(MDF15),
-            material_fundo: id(MDF6),
-            material_frente: id(MDF18),
-            material_fita_caixa: None,
-            material_fita_frente: Some(id(FITA)),
-            tampo: Tampo::Inteiro,
-            base: Base::Suspenso,
-            lateral_a_vista: [true, false],
-        },
-        interior: Vao {
-            no: 0,
-            conteudo: Conteudo::Dividido {
-                sentido: Sentido::Horizontal,
-                partes: (1..=5).map(vao).collect(),
+        trechos: vec![Trecho {
+            caixa: Caixa {
+                largura: mm(800.0),
+                altura: mm(700.0),
+                profundidade: mm(350.0),
+                material_caixa: id(MDF15),
+                material_fundo: id(MDF6),
+                material_frente: id(MDF18),
+                material_fita_caixa: None,
+                material_fita_frente: Some(id(FITA)),
+                tampo: Tampo::Inteiro,
+                base: Base::Suspenso,
+                lateral_a_vista: [true, false],
             },
-        },
-        frentes: vec![
-            frente(
-                6,
-                1,
-                TipoFrente::Porta {
-                    lado: LadoPorta::Esquerda,
+            interior: Vao {
+                no: 0,
+                conteudo: Conteudo::Dividido {
+                    sentido: Sentido::Horizontal,
+                    partes: (1..=5).map(vao).collect(),
                 },
-                Sobreposicao::Meia,
-            ),
-            frente(
-                7,
-                2,
-                TipoFrente::Porta {
-                    lado: LadoPorta::Direita,
-                },
-                Sobreposicao::Embutida,
-            ),
-            com_pistao(frente(8, 3, TipoFrente::Basculante, Sobreposicao::Total)),
-            frente(9, 4, TipoFrente::Fixa, Sobreposicao::Total),
-            frente(10, 5, TipoFrente::Aberto, Sobreposicao::Total),
-        ],
+            },
+            frentes: vec![
+                frente(
+                    6,
+                    1,
+                    TipoFrente::Porta {
+                        lado: LadoPorta::Esquerda,
+                    },
+                    Sobreposicao::Meia,
+                ),
+                frente(
+                    7,
+                    2,
+                    TipoFrente::Porta {
+                        lado: LadoPorta::Direita,
+                    },
+                    Sobreposicao::Embutida,
+                ),
+                com_pistao(frente(8, 3, TipoFrente::Basculante, Sobreposicao::Total)),
+                frente(9, 4, TipoFrente::Fixa, Sobreposicao::Total),
+                frente(10, 5, TipoFrente::Aberto, Sobreposicao::Total),
+            ],
+        }],
         padrao,
         proximo_no: 11,
     };
@@ -208,27 +210,29 @@ pub fn torre() -> Movel {
         posicao: Transformacao::rotacao_z(180.0).com_translacao(3000.0, 600.0, 0.0),
         receita: Some(Receita {
             motor: 1,
-            caixa: Caixa {
-                largura: mm(600.0),
-                altura: mm(2100.0),
-                profundidade: mm(580.0),
-                material_caixa: id(MDF15),
-                material_fundo: id(MDF6),
-                material_frente: id(MDF18),
-                material_fita_caixa: Some(id(FITA)),
-                material_fita_frente: None,
-                tampo: Tampo::Nenhum,
-                base: Base::Chao,
-                lateral_a_vista: [false, false],
-            },
-            interior: Vao {
-                no: 0,
-                conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
-                    no: 1,
-                    altura: Tamanho::Proporcao(2),
-                }]),
-            },
-            frentes: vec![],
+            trechos: vec![Trecho {
+                caixa: Caixa {
+                    largura: mm(600.0),
+                    altura: mm(2100.0),
+                    profundidade: mm(580.0),
+                    material_caixa: id(MDF15),
+                    material_fundo: id(MDF6),
+                    material_frente: id(MDF18),
+                    material_fita_caixa: Some(id(FITA)),
+                    material_fita_frente: None,
+                    tampo: Tampo::Nenhum,
+                    base: Base::Chao,
+                    lateral_a_vista: [false, false],
+                },
+                interior: Vao {
+                    no: 0,
+                    conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
+                        no: 1,
+                        altura: Tamanho::Proporcao(2),
+                    }]),
+                },
+                frentes: vec![],
+            }],
             padrao,
             proximo_no: 2,
         }),
@@ -252,24 +256,26 @@ pub fn balcao_de_pia() -> Movel {
         posicao: Transformacao::identidade().com_translacao(1200.0, 0.0, 0.0),
         receita: Some(Receita {
             motor: 1,
-            caixa: Caixa {
-                largura: mm(800.0),
-                altura: mm(720.0),
-                profundidade: mm(560.0),
-                material_caixa: id(MDF15),
-                material_fundo: id(MDF6),
-                material_frente: id(MDF18),
-                material_fita_caixa: Some(id(FITA)),
-                material_fita_frente: None,
-                tampo: Tampo::Travessas { largura: mm(80.0) },
-                base: Base::Chao,
-                lateral_a_vista: [false, false],
-            },
-            interior: Vao {
-                no: 0,
-                conteudo: Conteudo::Livre(vec![]),
-            },
-            frentes: vec![],
+            trechos: vec![Trecho {
+                caixa: Caixa {
+                    largura: mm(800.0),
+                    altura: mm(720.0),
+                    profundidade: mm(560.0),
+                    material_caixa: id(MDF15),
+                    material_fundo: id(MDF6),
+                    material_frente: id(MDF18),
+                    material_fita_caixa: Some(id(FITA)),
+                    material_fita_frente: None,
+                    tampo: Tampo::Travessas { largura: mm(80.0) },
+                    base: Base::Chao,
+                    lateral_a_vista: [false, false],
+                },
+                interior: Vao {
+                    no: 0,
+                    conteudo: Conteudo::Livre(vec![]),
+                },
+                frentes: vec![],
+            }],
             padrao,
             proximo_no: 1,
         }),

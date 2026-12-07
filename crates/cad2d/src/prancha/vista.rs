@@ -255,6 +255,18 @@ pub fn gerar_documentos_da_vista(
     construir(projeto, id, limites, None).1
 }
 
+/// O estado da vista `id` e os documentos dela (como [`gerar_documentos_da_vista`]), sem montar
+/// primitivas: para quem vai **editar** o desenho livre da vista e precisa saber, antes, se a
+/// vista está disponível (alvo existente, definição que gera) e ter o desenho livre já religado.
+pub fn estado_e_documentos_da_vista(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+) -> (EstadoDaVista, DocumentosDaVista) {
+    let (vista, documentos) = construir(projeto, id, limites, None);
+    (vista.estado, documentos)
+}
+
 /// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam).
 fn construir(
     projeto: &Projeto,
@@ -275,6 +287,8 @@ fn construir(
     let parametros = ParametrosVista {
         escala: definicao.escala.como_f64(),
         limites,
+        // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
+        titulo: false,
         ..ParametrosVista::default()
     };
     let (vista, projecao) = gerar(projeto, definicao, &parametros);

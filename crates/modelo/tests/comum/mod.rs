@@ -34,21 +34,62 @@ pub fn projeto_v4_para_v5(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
+/// Move `caixa`, `interior` e `frentes` de uma receita da versão 5 para `trechos: [..]`, como a
+/// conversão 5 → 6 do pacote `arquivo` faz. Receita nula não muda.
+fn receita_v5_para_v6(movel: &mut serde_json::Value) {
+    let Some(receita) = movel.get_mut("receita").and_then(|r| r.as_object_mut()) else {
+        return;
+    };
+    let mut trecho = serde_json::Map::new();
+    for campo in ["caixa", "interior", "frentes"] {
+        trecho.insert(campo.into(), receita.remove(campo).expect("receita v5"));
+    }
+    receita.insert("trechos".into(), serde_json::json!([trecho]));
+}
+
+/// Leva o JSON de um projeto da versão 5 para a 6, como a conversão do pacote `arquivo` faz:
+/// versão 6 em `meta` e as receitas com `trechos`. Os arquivos de ouro das versões anteriores
+/// não são regravados; os testes os leem por aqui.
+pub fn projeto_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 5, "não é um projeto v5");
+    v["meta"]["versao_formato"] = serde_json::json!(6);
+    for movel in v["moveis"].as_object_mut().expect("moveis").values_mut() {
+        receita_v5_para_v6(movel);
+    }
+    v
+}
+
+/// A cadeia 4 → 5 → 6 sobre o JSON de um projeto.
+pub fn projeto_v4_para_v6(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v6(projeto_v4_para_v5(v))
+}
+
 /// A cadeia 3 → 4 → 5 sobre o JSON de um projeto.
 pub fn projeto_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
     projeto_v4_para_v5(projeto_v3_para_v4(v))
 }
 
-/// O projeto do arquivo de ouro v3 (texto), aberto como v5 (a versão atual).
-pub fn projeto_de_json_v3(texto: &str) -> Projeto {
-    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(projeto_v3_para_v5(v)).expect("projeto v3 abre como v5")
+/// A cadeia 3 → 4 → 5 → 6 sobre o JSON de um projeto.
+pub fn projeto_v3_para_v6(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v6(projeto_v3_para_v5(v))
 }
 
-/// O projeto do arquivo de ouro v4 (texto), aberto como v5 (a versão atual).
+/// O projeto do arquivo de ouro v3 (texto), aberto como v6 (a versão atual).
+pub fn projeto_de_json_v3(texto: &str) -> Projeto {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
+    serde_json::from_value(projeto_v3_para_v6(v)).expect("projeto v3 abre como v6")
+}
+
+/// O projeto do arquivo de ouro v4 (texto), aberto como v6 (a versão atual).
 pub fn projeto_de_json_v4(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(projeto_v4_para_v5(v)).expect("projeto v4 abre como v5")
+    serde_json::from_value(projeto_v4_para_v6(v)).expect("projeto v4 abre como v6")
+}
+
+/// O projeto do arquivo de ouro v5 (texto), aberto como v6 (a versão atual).
+pub fn projeto_de_json_v5(texto: &str) -> Projeto {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
+    serde_json::from_value(projeto_v5_para_v6(v)).expect("projeto v5 abre como v6")
 }
 
 /// Passa de `de` para `de + 1` a versão do formato das alterações dos dados gerais (`meta`) de
@@ -76,21 +117,59 @@ pub fn registro_v4_para_v5(v: serde_json::Value) -> serde_json::Value {
     registro_subir_versao(v, 4)
 }
 
+/// Leva o JSON de um registro da versão 5 para a 6: a versão em `meta` e as receitas dos móveis
+/// alterados (`antes` e `depois`) passam a ter `trechos`.
+pub fn registro_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
+    for alteracao in v["alteracoes"].as_array_mut().expect("alteracoes") {
+        match alteracao["tabela"].as_str() {
+            Some("meta") => {
+                for lado in ["antes", "depois"] {
+                    assert_eq!(alteracao[lado]["versao_formato"], 5);
+                    alteracao[lado]["versao_formato"] = serde_json::json!(6);
+                }
+            }
+            Some("moveis") => {
+                for lado in ["antes", "depois"] {
+                    receita_v5_para_v6(&mut alteracao[lado]);
+                }
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// A cadeia 4 → 5 → 6 sobre o JSON de um registro.
+pub fn registro_v4_para_v6(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v6(registro_v4_para_v5(v))
+}
+
 /// A cadeia 3 → 4 → 5 sobre o JSON de um registro.
 pub fn registro_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
     registro_v4_para_v5(registro_v3_para_v4(v))
 }
 
-/// O registro do arquivo de ouro v3 (texto), lido como v5 (a versão atual).
-pub fn registro_de_json_v3(texto: &str) -> Registro {
-    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(registro_v3_para_v5(v)).expect("registro v3 abre como v5")
+/// A cadeia 3 → 4 → 5 → 6 sobre o JSON de um registro.
+pub fn registro_v3_para_v6(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v6(registro_v3_para_v5(v))
 }
 
-/// O registro do arquivo de ouro v4 (texto), lido como v5 (a versão atual).
+/// O registro do arquivo de ouro v3 (texto), lido como v6 (a versão atual).
+pub fn registro_de_json_v3(texto: &str) -> Registro {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
+    serde_json::from_value(registro_v3_para_v6(v)).expect("registro v3 abre como v6")
+}
+
+/// O registro do arquivo de ouro v4 (texto), lido como v6 (a versão atual).
 pub fn registro_de_json_v4(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(registro_v4_para_v5(v)).expect("registro v4 abre como v5")
+    serde_json::from_value(registro_v4_para_v6(v)).expect("registro v4 abre como v6")
+}
+
+/// O registro do arquivo de ouro v5 (texto), lido como v6 (a versão atual).
+pub fn registro_de_json_v5(texto: &str) -> Registro {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
+    serde_json::from_value(registro_v5_para_v6(v)).expect("registro v5 abre como v6")
 }
 
 /// Tira de um JSON de hoje (projeto ou registro) o que a versão 5 acrescentou **sem mudar nada
@@ -373,71 +452,73 @@ pub fn receita() -> Receita {
     };
     Receita {
         motor: 1,
-        caixa: Caixa {
-            largura: mm(1200.0),
-            altura: mm(720.0),
-            profundidade: mm(560.0),
-            material_caixa: id(MDF15),
-            material_fundo: id(MDF6),
-            material_frente: id(MDF18),
-            material_fita_caixa: Some(id(FITA)),
-            material_fita_frente: Some(id(FITA)),
-            tampo: Tampo::Travessas { largura: mm(80.0) },
-            base: Base::Pes {
-                altura: mm(100.0),
-                recuo_rodape: mm(50.0),
+        trechos: vec![Trecho {
+            caixa: Caixa {
+                largura: mm(1200.0),
+                altura: mm(720.0),
+                profundidade: mm(560.0),
+                material_caixa: id(MDF15),
+                material_fundo: id(MDF6),
+                material_frente: id(MDF18),
+                material_fita_caixa: Some(id(FITA)),
+                material_fita_frente: Some(id(FITA)),
+                tampo: Tampo::Travessas { largura: mm(80.0) },
+                base: Base::Pes {
+                    altura: mm(100.0),
+                    recuo_rodape: mm(50.0),
+                },
+                lateral_a_vista: [false, true],
             },
-            lateral_a_vista: [false, true],
-        },
-        interior: Vao {
-            no: 0,
-            conteudo: Conteudo::Dividido {
-                sentido: Sentido::Vertical,
-                partes: vec![
-                    Parte::nova(
-                        Tamanho::Fixo(mm(400.0)),
-                        Vao {
-                            no: 1,
-                            conteudo: Conteudo::Livre(vec![Item::Gaveteiro {
-                                no: 3,
-                                frentes: vec![
-                                    Tamanho::Fixo(mm(140.0)),
-                                    Tamanho::Fixo(mm(140.0)),
-                                    Tamanho::Proporcao(1),
-                                ],
-                                corredica: id(CORREDICA),
-                                puxador: Some(id(PUXADOR)),
-                            }]),
-                        },
-                    ),
-                    Parte::nova(
-                        Tamanho::Proporcao(1),
-                        Vao {
-                            no: 2,
-                            conteudo: Conteudo::Livre(vec![
-                                Item::PrateleirasRegulaveis {
-                                    no: 4,
-                                    quantidade: 1,
-                                    recuo: mm(20.0),
-                                },
-                                Item::PrateleiraFixa {
-                                    no: 6,
-                                    altura: Tamanho::Fixo(mm(300.5)),
-                                },
-                            ]),
-                        },
-                    ),
-                ],
+            interior: Vao {
+                no: 0,
+                conteudo: Conteudo::Dividido {
+                    sentido: Sentido::Vertical,
+                    partes: vec![
+                        Parte::nova(
+                            Tamanho::Fixo(mm(400.0)),
+                            Vao {
+                                no: 1,
+                                conteudo: Conteudo::Livre(vec![Item::Gaveteiro {
+                                    no: 3,
+                                    frentes: vec![
+                                        Tamanho::Fixo(mm(140.0)),
+                                        Tamanho::Fixo(mm(140.0)),
+                                        Tamanho::Proporcao(1),
+                                    ],
+                                    corredica: id(CORREDICA),
+                                    puxador: Some(id(PUXADOR)),
+                                }]),
+                            },
+                        ),
+                        Parte::nova(
+                            Tamanho::Proporcao(1),
+                            Vao {
+                                no: 2,
+                                conteudo: Conteudo::Livre(vec![
+                                    Item::PrateleirasRegulaveis {
+                                        no: 4,
+                                        quantidade: 1,
+                                        recuo: mm(20.0),
+                                    },
+                                    Item::PrateleiraFixa {
+                                        no: 6,
+                                        altura: Tamanho::Fixo(mm(300.5)),
+                                    },
+                                ]),
+                            },
+                        ),
+                    ],
+                },
             },
-        },
-        frentes: vec![Frente {
-            no: 5,
-            cobre: vec![2],
-            tipo: TipoFrente::ParDePortas,
-            sobreposicao: Sobreposicao::Total,
-            dobradica: Some(id(DOBRADICA)),
-            puxador: Some(id(PUXADOR)),
-            pistao: None,
+            frentes: vec![Frente {
+                no: 5,
+                cobre: vec![2],
+                tipo: TipoFrente::ParDePortas,
+                sobreposicao: Sobreposicao::Total,
+                dobradica: Some(id(DOBRADICA)),
+                puxador: Some(id(PUXADOR)),
+                pistao: None,
+            }],
         }],
         padrao,
         proximo_no: 7,

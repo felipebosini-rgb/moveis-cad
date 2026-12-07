@@ -6,7 +6,7 @@
       "erp": "OBRA-77",
       "marcenaria_app": "PRJ-0001"
     },
-    "versao_formato": 5,
+    "versao_formato": 6,
     "proximo_numero_movel": 4
   },
   "niveis": {
@@ -324,114 +324,118 @@
       },
       "receita": {
         "motor": 1,
-        "caixa": {
-          "largura": 1200.0,
-          "altura": 720.0,
-          "profundidade": 560.0,
-          "material_caixa": "00000000-0000-0000-0000-00000000000a",
-          "material_fundo": "00000000-0000-0000-0000-00000000000b",
-          "material_frente": "00000000-0000-0000-0000-00000000000e",
-          "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-          "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
-          "tampo": {
-            "tipo": "travessas",
-            "largura": 80.0
-          },
-          "base": {
-            "tipo": "pes",
-            "altura": 100.0,
-            "recuo_rodape": 50.0
-          },
-          "lateral_a_vista": [
-            false,
-            true
-          ]
-        },
-        "interior": {
-          "no": 0,
-          "conteudo": {
-            "tipo": "dividido",
-            "valor": {
-              "sentido": "vertical",
-              "partes": [
-                {
-                  "tamanho": {
-                    "tipo": "fixo",
-                    "valor": 400.0
-                  },
-                  "vao": {
-                    "no": 1,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": [
-                        {
-                          "tipo": "gaveteiro",
-                          "no": 3,
-                          "frentes": [
-                            {
-                              "tipo": "fixo",
-                              "valor": 140.0
-                            },
-                            {
-                              "tipo": "fixo",
-                              "valor": 140.0
-                            },
-                            {
-                              "tipo": "proporcao",
-                              "valor": 1
-                            }
-                          ],
-                          "corredica": "00000000-0000-0000-0000-000000000018",
-                          "puxador": "00000000-0000-0000-0000-00000000001a"
-                        }
-                      ]
-                    }
-                  }
-                },
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 2,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": [
-                        {
-                          "tipo": "prateleiras_regulaveis",
-                          "no": 4,
-                          "quantidade": 1,
-                          "recuo": 20.0
-                        },
-                        {
-                          "tipo": "prateleira_fixa",
-                          "no": 6,
-                          "altura": {
-                            "tipo": "fixo",
-                            "valor": 300.5
-                          }
-                        }
-                      ]
-                    }
-                  }
-                }
-              ]
-            }
-          }
-        },
-        "frentes": [
+        "trechos": [
           {
-            "no": 5,
-            "cobre": [
-              2
-            ],
-            "tipo": {
-              "tipo": "par_de_portas"
+            "caixa": {
+              "largura": 1200.0,
+              "altura": 720.0,
+              "profundidade": 560.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+              "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+              "tampo": {
+                "tipo": "travessas",
+                "largura": 80.0
+              },
+              "base": {
+                "tipo": "pes",
+                "altura": 100.0,
+                "recuo_rodape": 50.0
+              },
+              "lateral_a_vista": [
+                false,
+                true
+              ]
             },
-            "sobreposicao": "total",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": "00000000-0000-0000-0000-00000000001a"
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "dividido",
+                "valor": {
+                  "sentido": "vertical",
+                  "partes": [
+                    {
+                      "tamanho": {
+                        "tipo": "fixo",
+                        "valor": 400.0
+                      },
+                      "vao": {
+                        "no": 1,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": [
+                            {
+                              "tipo": "gaveteiro",
+                              "no": 3,
+                              "frentes": [
+                                {
+                                  "tipo": "fixo",
+                                  "valor": 140.0
+                                },
+                                {
+                                  "tipo": "fixo",
+                                  "valor": 140.0
+                                },
+                                {
+                                  "tipo": "proporcao",
+                                  "valor": 1
+                                }
+                              ],
+                              "corredica": "00000000-0000-0000-0000-000000000018",
+                              "puxador": "00000000-0000-0000-0000-00000000001a"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 2,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": [
+                            {
+                              "tipo": "prateleiras_regulaveis",
+                              "no": 4,
+                              "quantidade": 1,
+                              "recuo": 20.0
+                            },
+                            {
+                              "tipo": "prateleira_fixa",
+                              "no": 6,
+                              "altura": {
+                                "tipo": "fixo",
+                                "valor": 300.5
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "frentes": [
+              {
+                "no": 5,
+                "cobre": [
+                  2
+                ],
+                "tipo": {
+                  "tipo": "par_de_portas"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": "00000000-0000-0000-0000-00000000001a"
+              }
+            ]
           }
         ],
         "padrao": {
@@ -776,164 +780,168 @@
       },
       "receita": {
         "motor": 1,
-        "caixa": {
-          "largura": 800.0,
-          "altura": 700.0,
-          "profundidade": 350.0,
-          "material_caixa": "00000000-0000-0000-0000-00000000000a",
-          "material_fundo": "00000000-0000-0000-0000-00000000000b",
-          "material_frente": "00000000-0000-0000-0000-00000000000e",
-          "material_fita_caixa": null,
-          "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
-          "tampo": {
-            "tipo": "inteiro"
-          },
-          "base": {
-            "tipo": "suspenso"
-          },
-          "lateral_a_vista": [
-            true,
-            false
-          ]
-        },
-        "interior": {
-          "no": 0,
-          "conteudo": {
-            "tipo": "dividido",
-            "valor": {
-              "sentido": "horizontal",
-              "partes": [
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 1,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": []
-                    }
-                  }
-                },
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 2,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": []
-                    }
-                  }
-                },
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 3,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": []
-                    }
-                  }
-                },
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 4,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": []
-                    }
-                  }
-                },
-                {
-                  "tamanho": {
-                    "tipo": "proporcao",
-                    "valor": 1
-                  },
-                  "vao": {
-                    "no": 5,
-                    "conteudo": {
-                      "tipo": "livre",
-                      "valor": []
-                    }
-                  }
-                }
+        "trechos": [
+          {
+            "caixa": {
+              "largura": 800.0,
+              "altura": 700.0,
+              "profundidade": 350.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": null,
+              "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+              "tampo": {
+                "tipo": "inteiro"
+              },
+              "base": {
+                "tipo": "suspenso"
+              },
+              "lateral_a_vista": [
+                true,
+                false
               ]
-            }
-          }
-        },
-        "frentes": [
-          {
-            "no": 6,
-            "cobre": [
-              1
-            ],
-            "tipo": {
-              "tipo": "porta",
-              "lado": "esquerda"
             },
-            "sobreposicao": "meia",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
-          },
-          {
-            "no": 7,
-            "cobre": [
-              2
-            ],
-            "tipo": {
-              "tipo": "porta",
-              "lado": "direita"
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "dividido",
+                "valor": {
+                  "sentido": "horizontal",
+                  "partes": [
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 1,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 2,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 3,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 4,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 5,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
             },
-            "sobreposicao": "embutida",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
-          },
-          {
-            "no": 8,
-            "cobre": [
-              3
-            ],
-            "tipo": {
-              "tipo": "basculante"
-            },
-            "sobreposicao": "total",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
-          },
-          {
-            "no": 9,
-            "cobre": [
-              4
-            ],
-            "tipo": {
-              "tipo": "fixa"
-            },
-            "sobreposicao": "total",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
-          },
-          {
-            "no": 10,
-            "cobre": [
-              5
-            ],
-            "tipo": {
-              "tipo": "aberto"
-            },
-            "sobreposicao": "total",
-            "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null
+            "frentes": [
+              {
+                "no": 6,
+                "cobre": [
+                  1
+                ],
+                "tipo": {
+                  "tipo": "porta",
+                  "lado": "esquerda"
+                },
+                "sobreposicao": "meia",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 7,
+                "cobre": [
+                  2
+                ],
+                "tipo": {
+                  "tipo": "porta",
+                  "lado": "direita"
+                },
+                "sobreposicao": "embutida",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 8,
+                "cobre": [
+                  3
+                ],
+                "tipo": {
+                  "tipo": "basculante"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 9,
+                "cobre": [
+                  4
+                ],
+                "tipo": {
+                  "tipo": "fixa"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 10,
+                "cobre": [
+                  5
+                ],
+                "tipo": {
+                  "tipo": "aberto"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              }
+            ]
           }
         ],
         "padrao": {
@@ -1544,43 +1552,47 @@
       },
       "receita": {
         "motor": 1,
-        "caixa": {
-          "largura": 600.0,
-          "altura": 2100.0,
-          "profundidade": 580.0,
-          "material_caixa": "00000000-0000-0000-0000-00000000000a",
-          "material_fundo": "00000000-0000-0000-0000-00000000000b",
-          "material_frente": "00000000-0000-0000-0000-00000000000e",
-          "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-          "material_fita_frente": null,
-          "tampo": {
-            "tipo": "nenhum"
-          },
-          "base": {
-            "tipo": "chao"
-          },
-          "lateral_a_vista": [
-            false,
-            false
-          ]
-        },
-        "interior": {
-          "no": 0,
-          "conteudo": {
-            "tipo": "livre",
-            "valor": [
-              {
-                "tipo": "prateleira_fixa",
-                "no": 1,
-                "altura": {
-                  "tipo": "proporcao",
-                  "valor": 2
-                }
+        "trechos": [
+          {
+            "caixa": {
+              "largura": 600.0,
+              "altura": 2100.0,
+              "profundidade": 580.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+              "material_fita_frente": null,
+              "tampo": {
+                "tipo": "nenhum"
+              },
+              "base": {
+                "tipo": "chao"
+              },
+              "lateral_a_vista": [
+                false,
+                false
+              ]
+            },
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "livre",
+                "valor": [
+                  {
+                    "tipo": "prateleira_fixa",
+                    "no": 1,
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 2
+                    }
+                  }
+                ]
               }
-            ]
+            },
+            "frentes": []
           }
-        },
-        "frentes": [],
+        ],
         "padrao": {
           "juncao": "parafuso",
           "itens": {

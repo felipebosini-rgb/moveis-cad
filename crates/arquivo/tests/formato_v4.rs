@@ -1,13 +1,14 @@
 //! O exemplo da versão 4 do formato (vistas nomeadas e pranchas, CAD 2D etapa 6A) continua
-//! abrindo, agora **pela conversão 4 → 5** (a "conversão do sem fundo, do pistão e da folga de
-//! encaixe": só sobe a versão), é igual ao esperado e faz ida e volta sem perda; a versão 3 abre
-//! pela cadeia 3 → 4 → 5.
+//! abrindo, agora **pela cadeia 4 → 5 → 6** (a 4 → 5 é a "conversão do sem fundo, do pistão e da
+//! folga de encaixe", que só sobe a versão; a 5 → 6 põe as receitas em `trechos`), é igual ao
+//! esperado e faz ida e volta sem perda; a versão 3 abre pela cadeia 3 → 4 → 5 → 6.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v4/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v4.axarq` (gravados pela etapa 6A e **nunca mais regravados**: o teste do
-//! SHA-256 acusa qualquer mudança no `.axarq`). O projeto é o [`projeto_completo_v4`]: o completo
-//! da versão 3 mais duas vistas, duas pranchas (carimbo, janelas com vista, uma solta e travada)
-//! e o desenho livre de uma vista. O exemplo da versão atual é o de `formato_v5.rs`.
+//! SHA-256 acusa qualquer mudança no `.axarq`). O projeto, já na forma da versão atual (receitas
+//! com `trechos`), é o [`projeto_completo_v4`]: o completo da versão 3 mais duas vistas, duas
+//! pranchas (carimbo, janelas com vista, uma solta e travada) e o desenho livre de uma vista. O
+//! exemplo da versão atual é o de `formato_v6.rs`.
 //!
 //! Os testes de gravar daqui recusam se o destino já existe.
 
@@ -97,15 +98,15 @@ fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v4 abre");
     assert_eq!(lido, esperado());
-    // Aberto, é um arquivo da versão atual (a conversão 4 → 5 do pacote).
+    // Aberto, é um arquivo da versão atual (a cadeia 4 → 5 → 6 do pacote).
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a conversão muda: a versão do
-    // manifesto e do `meta` e a folga de encaixe do padrão (valor padrão ao ler, da versão 5: o
-    // projeto de hoje a grava e o JSON da época não a tem). Os desenhos e os recursos saem iguais,
-    // byte a byte (no JSON, fora a troca de fim de linha que o git pode fazer ao baixar no
-    // Windows): ida e volta sem perda.
+    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a cadeia muda: a versão do
+    // manifesto e do `meta`, as receitas com `trechos` e a folga de encaixe do padrão (valor
+    // padrão ao ler, da versão 5: o projeto de hoje a grava e o JSON da época não a tem). Os
+    // desenhos e os recursos saem iguais, byte a byte (no JSON, fora a troca de fim de linha que
+    // o git pode fazer ao baixar no Windows): ida e volta sem perda.
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
@@ -132,14 +133,13 @@ fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
                 );
             }
             "projeto.json" => {
-                let mut p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
-                p["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                let p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
                 let mut hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
                 assert!(
                     sem_folga_de_encaixe(&mut hoje) > 0,
                     "o projeto de hoje a grava"
                 );
-                assert_eq!(hoje, p);
+                assert_eq!(hoje, json_v4_para_v6(p));
             }
             _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
         }
@@ -210,7 +210,15 @@ fn exemplo_v4_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v4());
-    assert!(a.avisos.is_empty());
+    // Versão anterior à atual: o único aviso é o de que a primeira gravação a passa para a atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 4, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.
@@ -285,11 +293,11 @@ fn programa_da_versao_3_recusa_o_arquivo_v4_sem_perda() {
     assert_eq!(fs::read(dados("exemplo-v4.axarq")).unwrap(), bytes);
 }
 
-/// Um arquivo da versão 3 abre como a versão atual pelo `Documento` (cadeia 3 → 4 → 5), aceita
+/// Um arquivo da versão 3 abre como a versão atual pelo `Documento` (cadeia 3 → 4 → 5 → 6), aceita
 /// vistas e pranchas novas, e o que se grava depois reabre igual.
 #[test]
 fn arquivo_v3_abre_como_v5_recebe_prancha_e_regrava_sem_perda() {
-    let pasta = PastaTemp::nova("v3-para-v5");
+    let pasta = PastaTemp::nova("v3-para-v6");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("exemplo.axarq");
     fs::copy(dados("exemplo-v3.axarq"), &caminho).unwrap();
@@ -385,13 +393,16 @@ fn arquivo_v4_hostil_e_recusado_ao_abrir() {
 }
 
 #[test]
-#[ignore = "só para gravar o exemplo do ZIP (nunca regrava um existente)"]
+#[ignore = "recusa: o exemplo da versão 4 nunca é regravado"]
 fn gravar_exemplo_zip() {
     if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
         return;
     }
     let destino = dados("exemplo-v4.axarq");
-    assert!(!destino.exists(), "exemplo-v4.axarq nunca é regravado");
+    assert!(
+        !destino.exists(),
+        "exemplo-v4.axarq nunca é regravado; para uma versão nova, grave exemplo-v6.axarq"
+    );
     let mut arquivo = fs::File::create(destino).unwrap();
     ConteinerZip
         .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
@@ -399,7 +410,7 @@ fn gravar_exemplo_zip() {
 }
 
 #[test]
-#[ignore = "só para gravar as entradas soltas do exemplo (nunca regrava)"]
+#[ignore = "recusa: as entradas da versão 4 nunca são regravadas"]
 fn gravar_exemplo() {
     if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
         return;
@@ -407,11 +418,66 @@ fn gravar_exemplo() {
     let raiz = dados("v4");
     assert!(
         !raiz.exists(),
-        "as entradas da versão 4 nunca são regravadas"
+        "as entradas da versão 4 nunca são regravadas; para a versão 6, grave v6/"
     );
     for e in esperado().para_entradas().unwrap() {
         let caminho = raiz.join(&e.nome);
         fs::create_dir_all(caminho.parent().unwrap()).unwrap();
         fs::write(caminho, &e.bytes).unwrap();
     }
+}
+
+/// O1 da revisão do 6A: abrir um arquivo de versão anterior avisa que a primeira gravação o passa
+/// para a versão nova (e que ele deixa de abrir nos programas antigos); um arquivo já na versão
+/// atual não avisa nada disso. O arquivo não é tocado na abertura.
+#[test]
+fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
+    for (exemplo, de) in [
+        ("exemplo-v5.axarq", 5),
+        ("exemplo-v4.axarq", 4),
+        ("exemplo-v3.axarq", 3),
+        ("exemplo-v2.axarq", 2),
+        ("exemplo-v1.axarq", 1),
+    ] {
+        let pasta = PastaTemp::nova("aviso-versao-anterior");
+        let relogio = RelogioFalso::novo();
+        let caminho = pasta.caminho("obra.axarq");
+        fs::copy(dados(exemplo), &caminho).unwrap();
+        let antes = fs::read(&caminho).unwrap();
+        let mut cfg = configuracao(&relogio);
+        cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+        let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
+        assert!(
+            a.avisos.iter().any(|x| matches!(x,
+                Aviso::ArquivoDeVersaoAnterior { arquivo, programa }
+                    if *arquivo == de && *programa == VERSAO_FORMATO)),
+            "{exemplo}: {:?}",
+            a.avisos
+        );
+        a.documento.fechar().unwrap();
+        assert_eq!(fs::read(&caminho).unwrap(), antes, "abrir não grava");
+        // Somente leitura: o mesmo aviso.
+        let ro = Documento::abrir_somente_leitura(&caminho, cfg).unwrap();
+        assert!(
+            ro.avisos
+                .iter()
+                .any(|x| matches!(x, Aviso::ArquivoDeVersaoAnterior { .. }))
+        );
+    }
+    let pasta = PastaTemp::nova("sem-aviso-atual");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("obra.axarq");
+    assert_eq!(
+        VERSAO_FORMATO, 6,
+        "atualizar o exemplo da versão atual abaixo"
+    );
+    fs::copy(dados("exemplo-v6.axarq"), &caminho).unwrap();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    assert!(
+        !a.avisos
+            .iter()
+            .any(|x| matches!(x, Aviso::ArquivoDeVersaoAnterior { .. }))
+    );
 }

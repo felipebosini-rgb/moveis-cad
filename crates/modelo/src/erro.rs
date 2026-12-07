@@ -189,6 +189,14 @@ pub enum Erro {
     /// Árvore de vãos da receita mais funda que
     /// [`PROFUNDIDADE_MAXIMA_VAOS`](crate::PROFUNDIDADE_MAXIMA_VAOS).
     VaosProfundosDemais { movel: Id<Movel>, maximo: usize },
+    /// Receita sem nenhum trecho (o mínimo é 1).
+    SemTrechos { movel: Id<Movel> },
+    /// Receita com mais trechos que [`TRECHOS_MAXIMOS`](crate::TRECHOS_MAXIMOS).
+    TrechosDemais {
+        movel: Id<Movel>,
+        quantidade: usize,
+        maximo: usize,
+    },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -255,6 +263,14 @@ pub enum Erro {
         movel: Id<Movel>,
         frente: u32,
         no: u32,
+    },
+    /// Frente que cobre um vão de outro trecho (uma frente só cobre vãos do próprio trecho).
+    FrenteCobreVaoDeOutroTrecho {
+        movel: Id<Movel>,
+        frente: u32,
+        no: u32,
+        /// Posição do trecho da frente.
+        trecho: usize,
     },
     /// Dois objetos gerados do mesmo móvel com a mesma chave.
     ChaveRepetida {
@@ -543,6 +559,18 @@ impl fmt::Display for Erro {
                 f,
                 "móvel {movel}: a receita tem vãos divididos em mais de {maximo} níveis"
             ),
+            Erro::SemTrechos { movel } => write!(
+                f,
+                "móvel {movel}: a receita não tem nenhum trecho (o mínimo é 1)"
+            ),
+            Erro::TrechosDemais {
+                movel,
+                quantidade,
+                maximo,
+            } => write!(
+                f,
+                "móvel {movel}: a receita tem {quantidade} trechos (o máximo é {maximo})"
+            ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,
                 "{objeto}: a usinagem extra {campo} precisa ter origem manual"
@@ -601,6 +629,16 @@ impl fmt::Display for Erro {
             Erro::NoDeVaoInexistente { movel, frente, no } => write!(
                 f,
                 "móvel {movel}: a frente {frente} cobre o nó {no}, que não é um vão do interior"
+            ),
+            Erro::FrenteCobreVaoDeOutroTrecho {
+                movel,
+                frente,
+                no,
+                trecho,
+            } => write!(
+                f,
+                "móvel {movel}: a frente {frente} do trecho {} cobre o nó {no}, que é de outro trecho",
+                crate::nome_do_trecho(*trecho)
             ),
             Erro::ChaveRepetida {
                 movel,

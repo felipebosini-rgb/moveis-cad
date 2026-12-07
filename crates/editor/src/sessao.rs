@@ -24,6 +24,7 @@ use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
 use crate::configuracao::Configuracao;
 use crate::edicao_movel::EdicaoDaElevacao;
+use crate::edicao_movel::insercao::VaoNaElevacao;
 use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
@@ -65,6 +66,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod elevacao;
 mod importar;
 mod movel;
 
@@ -332,19 +334,51 @@ pub struct Sessao {
     padrao_da_empresa: PadraoConstrutivo,
     /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
     planta: crate::planta::Planta,
+    /// A aba Prancha do CAD 2D (etapa 6C): estado e lógica, sem janela.
+    prancha: crate::prancha::EstadoDaPrancha,
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
     edicao_movel: Option<EdicaoDaElevacao>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
-    /// ocultas)`: gera-se uma vez por mudança, não por quadro nem por clique.
+    /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
+    /// Os vãos livres do trecho mostrado, como a elevação os desenha, com a chave `(versão do
+    /// projeto, móvel, trecho)`.
+    vaos_em_cache: Option<(ChaveDosVaos, Arc<Vec<VaoNaElevacao>>)>,
+    /// Por que o motor não deu os vãos da chave (o móvel não gera): a frase, para as ferramentas
+    /// da elevação dizerem por que pararam. Guardada com a chave, como os vãos.
+    erro_dos_vaos: Option<(ChaveDosVaos, String)>,
 }
 
-/// O que a frontal de edição depende: a versão do projeto, o móvel e as frentes ocultas.
-type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool);
+/// O que os vãos da elevação dependem: a versão do projeto, o móvel e o trecho escolhido.
+type ChaveDosVaos = (u64, Id<modelo::Movel>, usize);
+
+/// O que a frontal de edição depende: a versão do projeto, o móvel, as frentes ocultas e o
+/// trecho escolhido.
+type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool, usize);
+
+/// Dá desenho a toda prancha que veio sem (um arquivo montado por fora): **na hora de abrir**, antes
+/// de existir histórico, para que abrir a aba Prancha não grave passo no desfazer nem marque o
+/// projeto como alterado. Não entra no histórico; vai para o arquivo na próxima gravação.
+fn completar_desenhos_das_pranchas(projeto: &mut Projeto) {
+    let sem_desenho: Vec<Id<modelo::Prancha>> = projeto
+        .vista()
+        .pranchas_em_ordem()
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|&id| projeto.vista().desenho_da_prancha(id).is_none())
+        .collect();
+    for id in sem_desenho {
+        // Falhar aqui deixa a prancha sem desenho: `EstadoDaPrancha::ativar` ainda cria na hora.
+        let _ = projeto.transacao("Desenho da prancha", |tx| {
+            tx.garantir_desenho_da_prancha(id)
+        });
+    }
+}
 
 impl Sessao {
     /// Sessão sobre um projeto pronto (por exemplo, o que o pacote `arquivo` abrir).
-    pub fn com_projeto(projeto: Projeto) -> Self {
+    pub fn com_projeto(mut projeto: Projeto) -> Self {
+        completar_desenhos_das_pranchas(&mut projeto);
         let mut s = Sessao {
             projeto,
             historico: Historico::default(),
@@ -376,8 +410,11 @@ impl Sessao {
             retidos_no_arquivo: BTreeMap::new(),
             padrao_da_empresa: PadraoConstrutivo::default(),
             planta: crate::planta::Planta::nova(),
+            prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
             frontal_em_cache: None,
+            vaos_em_cache: None,
+            erro_dos_vaos: None,
         };
         s.enquadrar_tudo();
         s
@@ -897,7 +934,7 @@ impl Sessao {
         self.sincronizar_edicao_do_movel();
         self.edicao_movel
             .as_mut()
-            .is_some_and(|e| e.escolher_trecho(i))
+            .is_some_and(|e| e.escolher_trecho(&self.projeto, i))
     }
 
     /// Fecha a edição do móvel e volta ao contexto raiz com o móvel selecionado (como o Esc
@@ -921,6 +958,10 @@ impl Sessao {
     /// Fecha a edição se o móvel sumiu do projeto (desfazer, refazer, edição de fora), sem
     /// pânico. Já é chamada depois de desfazer, refazer e das mudanças da planta; a tela pode
     /// chamar por quadro para o caso de uma mudança que a sessão não vê.
+    ///
+    /// Também esquece o que a inserção pela elevação guardava (vãos escolhidos, alvo, medida
+    /// digitada) quando o projeto mudou desde a última vez: desfazer, refazer ou editar pelo
+    /// painel pode deixar o mesmo número de nó para **outro** vão.
     pub fn sincronizar_edicao_do_movel(&mut self) {
         if self
             .edicao_movel
@@ -928,6 +969,10 @@ impl Sessao {
             .is_some_and(|e| !e.valida(&self.projeto))
         {
             self.fechar_edicao_do_movel();
+        }
+        let versao = self.versao_do_projeto;
+        if let Some(e) = self.edicao_movel.as_mut() {
+            e.esquecer_se_o_projeto_mudou(versao);
         }
     }
 
@@ -938,6 +983,8 @@ impl Sessao {
         self.cena = None;
         self.reenquadrar_ao_mudar_o_tamanho = false;
         self.frontal_em_cache = None;
+        self.vaos_em_cache = None;
+        self.erro_dos_vaos = None;
         if let Some(camera) = self.camera_antes_da_edicao.take() {
             self.camera = camera;
         }
@@ -947,7 +994,7 @@ impl Sessao {
     /// A frontal do móvel em edição (o desenho e a tabela de peças). `None` sem edição aberta.
     /// Os parâmetros são os da elevação (sem cotas nem nome: a tabela não depende deles).
     ///
-    /// Guardada com a chave `(versão do projeto, móvel, frentes ocultas)`: só é gerada de novo
+    /// Guardada com a chave `(versão do projeto, móvel, frentes ocultas, trecho)`: só é gerada de novo
     /// quando algo disso muda (o quadro e o clique repetem a chamada).
     pub fn frontal_de_edicao(&mut self) -> Option<Arc<FrontalDeEdicao>> {
         let edicao = self.edicao_do_movel()?;
@@ -955,6 +1002,7 @@ impl Sessao {
             self.versao_do_projeto,
             edicao.movel(),
             edicao.ocultar_frentes(),
+            edicao.trecho(),
         );
         if let Some((c, f)) = &self.frontal_em_cache
             && *c == chave
@@ -976,8 +1024,29 @@ impl Sessao {
     /// chapa da frente e o clique repetido cicla). Só com a ferramenta de seleção, como o
     /// clique no 3D. A seleção é a mesma do 3D.
     pub fn clicar_na_elevacao(&mut self, ponto: (f64, f64), tolerancia: f64, mods: Modificadores) {
+        self.clicar_na_elevacao_em(ponto, tolerancia, mods, crate::edicao_movel::agora_ms());
+    }
+
+    /// O mesmo de [`Sessao::clicar_na_elevacao`], com o instante do clique em ms (o relógio
+    /// dos movimentos do mouse, [`Sessao::mover_na_elevacao_em`]): os testes não misturam
+    /// relógio falso com o de verdade.
+    pub fn clicar_na_elevacao_em(
+        &mut self,
+        ponto: (f64, f64),
+        tolerancia: f64,
+        mods: Modificadores,
+        agora_ms: u64,
+    ) {
         self.sincronizar_edicao_do_movel();
         if self.ferramenta != Ferramenta::Selecionar {
+            return;
+        }
+        // Com uma ferramenta de inserir ativa o clique age no vão, não na chapa.
+        if self
+            .edicao_do_movel()
+            .is_some_and(|e| e.ferramenta().e_de_insercao())
+        {
+            self.clicar_com_ferramenta_da_elevacao(ponto, tolerancia, mods, agora_ms);
             return;
         }
         let Some(frontal) = self.frontal_de_edicao() else {
@@ -1027,14 +1096,19 @@ impl Sessao {
         }
     }
 
-    /// Esc com a edição aberta, em dois tempos: havendo chapas selecionadas no móvel, limpa a
+    /// Esc com a edição aberta, em até três tempos: com uma ferramenta de inserir ativa, volta
+    /// para Selecionar (e continua na edição); havendo chapas selecionadas no móvel, limpa a
     /// seleção (e continua na edição); sem elas, sai da edição.
     fn esc_na_edicao_do_movel(&mut self) {
         self.sincronizar_edicao_do_movel();
-        let Some(edicao) = self.edicao_movel.as_ref() else {
+        let Some(edicao) = self.edicao_movel.as_mut() else {
             self.selecao.esc();
             return;
         };
+        if edicao.largar_a_ferramenta() {
+            self.mensagem.clear();
+            return;
+        }
         if edicao.chapas_realcadas(&self.selecao).is_empty() {
             self.sair_da_edicao_do_movel();
         } else {
@@ -1558,6 +1632,46 @@ impl Sessao {
         // veio antes ou no meio, fica pendente.
         if em_dia {
             self.versao_vista_pela_planta = self.versao_do_projeto;
+        }
+        r
+    }
+
+    /// O estado da aba Prancha (só leitura). Para agir, [`Sessao::prancha_com`].
+    pub fn prancha(&self) -> &crate::prancha::EstadoDaPrancha {
+        &self.prancha
+    }
+
+    /// Roda `f` com o [`EstadoDaPrancha`](crate::prancha::EstadoDaPrancha) e o
+    /// [`Mundo`](crate::planta::Mundo) da sessão. Os registros aplicados (um por operação, o
+    /// desfazer único do projeto) entram na fila de [`Sessao::tomar_registros`], o projeto passa a
+    /// contar como alterado, a cena 3D é refeita e a seleção 3D perde o que sumiu. A planta da
+    /// aba Planta fica por sincronizar ([`Sessao::planta_em_dia`] passa a `false`).
+    pub fn prancha_com<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::prancha::EstadoDaPrancha, &mut crate::planta::Mundo<'_>) -> R,
+    ) -> R {
+        let mut prancha = std::mem::take(&mut self.prancha);
+        if let Some(e) = self.configuracao.esquema_mouse {
+            prancha.planta_mut().definir_esquema_do_mouse(e);
+        }
+        let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
+            .com_versao(self.versao_do_projeto)
+            .somente_leitura(self.somente_leitura);
+        let r = f(&mut prancha, &mut mundo);
+        let aplicados = std::mem::take(&mut mundo.aplicados);
+        self.prancha = prancha;
+        if !aplicados.is_empty() {
+            for registro in &aplicados {
+                self.registrar_aplicado(registro);
+            }
+            self.invalidar_cena();
+            let projeto = &self.projeto;
+            self.selecao.manter_so(|i| match i {
+                Item::Movel(m) => projeto.moveis().contem(m),
+                Item::Chapa(c) => projeto.chapas().contem(c),
+                Item::Decoracao(d) => projeto.malhas().contem(d),
+            });
+            self.sincronizar_edicao_do_movel();
         }
         r
     }

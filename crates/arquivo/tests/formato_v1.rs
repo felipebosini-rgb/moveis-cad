@@ -1,5 +1,5 @@
 //! O exemplo da versão 1 do formato continua abrindo, agora **pela cadeia de conversões
-//! 1 → 2 → 3 → 4 → 5** (objetos de construção do Modo Arquitetura, o `documento` do desenho 2D,
+//! 1 → 2 → 3 → 4 → 5 → 6** (objetos de construção do Modo Arquitetura, o `documento` do desenho 2D,
 //! as tabelas de vistas e de pranchas e, por fim, só a versão do sem fundo, do pistão e da folga
 //! de encaixe).
 //!
@@ -42,9 +42,9 @@ const MINIATURA: &[u8] = &[
 ///
 /// - 1 → 2: sem nenhum objeto de construção (tabelas vazias), com as paredes e aberturas na
 ///   fase existente e os ambientes sem nível;
-/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v5`);
+/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v6`);
 /// - 3 → 4: as tabelas `vistas` e `pranchas`, vazias, e 4 → 5: só a versão (feitas no mesmo
-///   ponto).
+///   ponto); 5 → 6: as receitas com `trechos`.
 fn projeto_convertido() -> Projeto {
     let mut v = projeto_completo_v1_json();
     for tabela in ["niveis", "comodos", "pisos", "forros"] {
@@ -58,7 +58,7 @@ fn projeto_convertido() -> Projeto {
     for o in v["ambientes"].as_object_mut().unwrap().values_mut() {
         o["nivel"] = Value::Null;
     }
-    projeto_v2_json_para_v5(v)
+    projeto_v2_json_para_v6(v)
 }
 
 /// O pacote que o exemplo da versão 1 vira ao abrir (já na versão atual).
@@ -278,7 +278,15 @@ fn exemplo_v1_axarq_abre_como_documento_e_regrava_na_versao_atual() {
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_convertido());
     conferir_convertido(&a.projeto);
-    assert!(a.avisos.is_empty());
+    // Arquivo de versão anterior: o único aviso é o de que o programa o regrava na versão atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 1, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje, é o mesmo projeto, com os mesmos recursos, na
@@ -328,9 +336,10 @@ fn dados_do_exemplo_v1() -> DadosJson {
 
 /// A cadeia passo a passo sobre o JSON do exemplo: depois da 1 → 2 o desenho ainda tem
 /// `conteudo` (e já há objetos de construção); depois da 2 → 3 ele tem `documento`; depois da
-/// 3 → 4 há as tabelas de vistas e de pranchas; a 4 → 5 só sobe a versão.
+/// 3 → 4 há as tabelas de vistas e de pranchas; a 4 → 5 só sobe a versão; depois da 5 → 6 as
+/// receitas têm `trechos`.
 #[test]
-fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_5() {
+fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
     let mut dados = dados_do_exemplo_v1();
     assert_eq!(dados.manifesto["versao_formato"], 1);
 
@@ -373,9 +382,28 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_5() {
     assert_eq!(dados.desenhos, antes_da_5.desenhos);
     assert_eq!(dados.projeto["vistas"], antes_da_5.projeto["vistas"]);
 
+    // A 5 → 6 (receita com trechos) move `caixa`, `interior` e `frentes` para `trechos`.
+    assert!(
+        dados.projeto["moveis"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|m| m["receita"].is_null() || m["receita"].get("caixa").is_some())
+    );
+    converter_em_cadeia(&mut dados, 5, 6, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 6);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 6);
+    assert!(
+        dados.projeto["moveis"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|m| m["receita"].is_null() || m["receita"].get("trechos").is_some())
+    );
+
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 5, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 6, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

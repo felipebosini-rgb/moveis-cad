@@ -18,6 +18,7 @@ use editor::{
 use modelo::{
     Base, Fundo, Id, ItemFerragem, JuncaoCaixa, LadoPorta, Material, Medida, Movel,
     PadraoConstrutivo, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
+    nome_do_trecho,
 };
 
 use crate::formato;
@@ -105,6 +106,9 @@ pub struct Painel {
     pub movel: Id<Movel>,
     /// Largura, altura e profundidade em mm, como texto.
     pub dimensoes: [String; 3],
+    /// Título do grupo das medidas; com mais de um trecho diz de qual deles são as medidas e
+    /// onde as edições são gravadas.
+    pub cabecalho: String,
     pub secoes: Vec<SecaoDoPainel>,
     pub acoes: Vec<Acao>,
     /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
@@ -331,7 +335,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, base)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Base(base))))
+            .map(|(n, ativo, base)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Base {
+                        trecho: p.trecho,
+                        base,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "BASE".into(),
@@ -355,7 +368,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, t)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Tampo(t))))
+            .map(|(n, ativo, t)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Tampo {
+                        trecho: p.trecho,
+                        tampo: t,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "TAMPO".into(),
@@ -368,6 +390,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Esquerda",
                 esq,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: p.trecho,
                     esquerda: !esq,
                     direita: dir,
                 }),
@@ -376,6 +399,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Direita",
                 dir,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: p.trecho,
                     esquerda: esq,
                     direita: !dir,
                 }),
@@ -497,6 +521,11 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             medida_em_mm(p.altura_total),
             medida_em_mm(p.profundidade),
         ],
+        cabecalho: if p.trechos > 1 {
+            format!("PROPRIEDADES DO MÓVEL, TRECHO {}", nome_do_trecho(p.trecho))
+        } else {
+            "PROPRIEDADES DO MÓVEL".into()
+        },
         secoes,
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
@@ -782,6 +811,8 @@ fn executar_e_deixar_copias(
     movel: Id<Movel>,
     acao: &Acao,
 ) -> Result<Vec<String>, String> {
+    // O trecho que o painel mostra é o que recebe a edição.
+    let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
     let edicao = match acao {
         Acao::Editar(e) => e.clone(),
         Acao::MaterialDoCatalogo { papel, codigo } => {
@@ -789,6 +820,7 @@ fn executar_e_deixar_copias(
                 .trazer_material_do_catalogo(catalogo, codigo)
                 .map_err(|e| e.to_string())?;
             EdicaoDoMovel::Material {
+                trecho,
                 papel: *papel,
                 material,
             }
@@ -803,6 +835,7 @@ fn executar_e_deixar_copias(
                 None => None,
             };
             EdicaoDoMovel::Fita {
+                trecho,
                 papel: *papel,
                 material,
             }
@@ -885,12 +918,16 @@ pub fn mudar_dimensao(
         return Ok(Vec::new());
     }
     let edicao = match indice {
-        1 => EdicaoDoMovel::AlturaTotal { altura: nova },
+        1 => EdicaoDoMovel::AlturaTotal {
+            trecho: atual.trecho,
+            altura: nova,
+        },
         _ => {
             let mut medidas = [None, None, None];
             medidas[indice] = Some(nova);
             let [largura, altura, profundidade] = medidas;
             EdicaoDoMovel::Dimensoes {
+                trecho: atual.trecho,
                 largura,
                 altura,
                 profundidade,
@@ -1132,6 +1169,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         })
         .collect();
     ui.set_secoes(ModelRc::new(VecModel::from(secoes)));
+    ui.set_cabecalho(painel.cabecalho.as_str().into());
     ui.set_motor_defasado(painel.motor_defasado);
     ui.set_erro(e.painel_movel.erro.as_str().into());
     ui.set_pendencias(ModelRc::new(VecModel::from(

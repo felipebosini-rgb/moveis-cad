@@ -33,15 +33,16 @@ fn ler(nome: &str) -> String {
 #[test]
 fn exemplo_v5_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v5.json");
-    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v5 abre");
+    let lido = projeto_de_json_v5(&texto);
     assert_eq!(lido, exemplo_v5());
-    assert_eq!(lido.meta().versao_formato, 5);
+    assert_eq!(lido.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.vistas().len(), 4);
     assert_eq!(lido.pranchas().len(), 2);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo = projeto_v5_para_v6(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -59,7 +60,8 @@ fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
             _ => 0,
         }
     }
-    let mut json: serde_json::Value = serde_json::from_str(&ler("projeto-v5.json")).unwrap();
+    let mut json: serde_json::Value =
+        projeto_v5_para_v6(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     assert!(tirar(&mut json) > 0, "o exemplo grava a folga de encaixe");
     let lido: Projeto = serde_json::from_value(json).expect("abre sem o campo");
     let padroes: Vec<_> = lido
@@ -75,10 +77,11 @@ fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
 #[test]
 fn registro_v5_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v5.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v5 abre");
+    let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo = registro_v5_para_v6(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo completo (o antes dele tem de conferir; o exemplo da
@@ -96,10 +99,11 @@ fn registro_v5_abre_e_e_igual_ao_esperado() {
 #[test]
 fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v5-desenho-por-diferenca.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro por diferença abre");
+    let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_completo_com_diferenca());
     let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo = registro_v5_para_v6(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
@@ -119,13 +123,14 @@ fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
 
 #[test]
 fn versao_diferente_e_recusada() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v5.json")).unwrap();
-    v["meta"]["versao_formato"] = serde_json::json!(6);
+    let mut v: serde_json::Value =
+        projeto_v5_para_v6(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(7);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 6 diferente da que este programa abre (5)"),
+        erro.starts_with("versão do formato 7 diferente da que este programa abre (6)"),
         "{erro}"
     );
 }
@@ -157,19 +162,17 @@ fn exemplos_v3_e_v4_antigos_sao_recusados_pelo_modelo() {
     let erro = serde_json::from_str::<Projeto>(&ler("projeto-v3.json"))
         .unwrap_err()
         .to_string();
-    assert!(erro.starts_with("missing field `vistas`"), "{erro}");
+    assert!(erro.starts_with("missing field"), "{erro}");
     let erro = serde_json::from_str::<Projeto>(&ler("projeto-v4.json"))
         .unwrap_err()
         .to_string();
-    assert!(
-        erro.starts_with("versão do formato 4 diferente da que este programa abre (5)"),
-        "{erro}"
-    );
+    assert!(erro.starts_with("missing field `trechos`"), "{erro}");
 }
 
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v5.json")).unwrap();
+    let mut v: serde_json::Value =
+        projeto_v5_para_v6(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -274,7 +277,7 @@ fn conferir<T: Serialize + std::fmt::Debug>(
 /// JSON, e o JSON de um documento sem chamada não muda.
 #[test]
 fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v5() {
-    let lido: Projeto = serde_json::from_str(&ler("projeto-v5.json")).unwrap();
+    let lido = projeto_de_json_v5(&ler("projeto-v5.json"));
     assert_eq!(lido, exemplo_v5());
     assert!(!ler("projeto-v5.json").contains("chamada"));
 
@@ -376,7 +379,7 @@ fn camada_atual_so_aparece_no_json_quando_existe() {
     let v = serde_json::to_value(&d).unwrap();
     assert!(v.get("camada_atual").is_none());
     // Os exemplos de antes (v3 e v4 sem o campo) abrem sem o campo e gravam sem ele.
-    let p: Projeto = serde_json::from_str(&ler("projeto-v5.json")).unwrap();
+    let p = projeto_de_json_v5(&ler("projeto-v5.json"));
     for (_, desenho) in p.desenhos().iter() {
         assert_eq!(desenho.documento.camada_atual, None);
     }
@@ -1129,9 +1132,10 @@ fn campos_novos_so_aparecem_quando_usados() {
 #[test]
 fn registro_v5_abre_aplica_e_desfaz() {
     let texto = ler("registro-v5-vistas-e-pranchas.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v5 abre");
+    let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo = registro_v5_para_v6(do_arquivo);
     assert_eq!(serde_json::to_value(registro_v5()).unwrap(), do_arquivo);
 
     let mut p = exemplo_completo();
@@ -1144,9 +1148,10 @@ fn registro_v5_abre_aplica_e_desfaz() {
 #[test]
 fn registro_v5_de_edicao_abre_aplica_e_desfaz() {
     let texto = ler("registro-v5-edicao.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro de edição abre");
+    let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5_edicao());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo = registro_v5_para_v6(do_arquivo);
     assert_eq!(
         serde_json::to_value(registro_v5_edicao()).unwrap(),
         do_arquivo

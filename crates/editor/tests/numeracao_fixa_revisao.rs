@@ -24,7 +24,7 @@ fn como_antigo(p: &Projeto) -> Projeto {
 }
 
 fn quantidade_de_prateleiras(r: &mut Receita, q: u8) {
-    if let Conteudo::Livre(itens) = &mut r.interior.conteudo {
+    if let Conteudo::Livre(itens) = &mut r.trechos[0].interior.conteudo {
         for i in itens {
             if let Item::PrateleirasRegulaveis { quantidade, .. } = i {
                 *quantidade = q;
@@ -65,7 +65,7 @@ fn e1_recalculo_mantem_numero_e_nao_reaproveita() {
             tx.alterar(movel, |m| {
                 let r = m.receita.as_mut().unwrap();
                 quantidade_de_prateleiras(r, q);
-                r.caixa.largura = Medida::de_decimos((largura * 10.0) as i32);
+                r.trechos[0].caixa.largura = Medida::de_decimos((largura * 10.0) as i32);
             })
         })
         .unwrap();

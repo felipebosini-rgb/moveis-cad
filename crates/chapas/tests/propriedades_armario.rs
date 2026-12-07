@@ -218,7 +218,7 @@ fn conferir_invariantes(
     let folgas = r.padrao.folgas;
     // Par de portas: a folga entre as duas é a do padrão, e as duas larguras diferem no
     // máximo um décimo.
-    for f in &r.frentes {
+    for f in &r.trechos[0].frentes {
         if f.tipo != TipoFrente::ParDePortas {
             continue;
         }
@@ -237,7 +237,7 @@ fn conferir_invariantes(
 
     // Frentes de gaveta: entre duas seguidas, a folga entre gavetas do padrão.
     let mut gavs = Vec::new();
-    gaveteiros(&r.interior, &mut gavs);
+    gaveteiros(&r.trechos[0].interior, &mut gavs);
     for no in gavs {
         let frentes = caixas_do_papel(ger, no, &Papel::FrenteGaveta);
         for par in frentes.windows(2) {
@@ -258,7 +258,7 @@ fn conferir_invariantes(
         && let Conteudo::Dividido {
             sentido: Sentido::Vertical,
             partes,
-        } = &r.interior.conteudo
+        } = &r.trechos[0].interior.conteudo
         && let (Some(le), Some(ld)) = (
             caixa_da(ger, &Chave::nova(0, Papel::LateralEsquerda, 0)),
             caixa_da(ger, &Chave::nova(0, Papel::LateralDireita, 0)),

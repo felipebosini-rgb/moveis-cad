@@ -74,7 +74,7 @@ fn tem(p: &[Pendencia], codigo: CodigoPendencia) -> bool {
 #[test]
 fn n1_corredica_que_nao_cabe_vira_erro() {
     let mut r = exemplo_especificacao();
-    r.caixa.profundidade = mm(260.0);
+    r.trechos[0].caixa.profundidade = mm(260.0);
     let (p, pend) = gerado(r, vec![]);
     assert!(tem(&pend, CodigoPendencia::CorredicaNaoCabe), "{pend:?}");
     let a = verificar(&p);
@@ -97,7 +97,7 @@ fn n1_corredica_que_nao_cabe_vira_erro() {
 #[test]
 fn n1_frente_baixa_demais_para_a_caixa_vira_erro() {
     let mut r = exemplo_especificacao();
-    if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
         && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
         && let Item::Gaveteiro { frentes, .. } = &mut itens[0]
     {
@@ -142,7 +142,7 @@ fn n1_frente_baixa_demais_para_a_caixa_vira_erro() {
 fn caixa_de_gaveta_que_so_cabe_o_fundo_nao_gera_peca_nenhuma() {
     let mut r = exemplo_especificacao();
     r.padrao.gaveta.altura_minima = mm(0.0);
-    if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
         && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
         && let Item::Gaveteiro { frentes, .. } = &mut itens[0]
     {
@@ -244,7 +244,7 @@ fn n1_tabela_de_destinos() {
 #[test]
 fn n1_fundo_embaixo_da_travessa_estreita_so_informa() {
     let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(20.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(20.0) };
     let (p, pend) = gerado(r, vec![]);
     assert!(tem(&pend, CodigoPendencia::ReceitaAdaptada), "{pend:?}");
     let a = verificar(&p);
@@ -271,7 +271,7 @@ impl RevisoesDoCatalogo for CatalogoDaEmpresa {
 #[test]
 fn n2_contexto_novo_traz_a_previsao_do_motor() {
     let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
     let (p, _) = gerado(r, vec![]);
     let padrao = verificar(&p);
     assert!(!pode_exportar(&padrao));
@@ -295,7 +295,7 @@ fn n2_contexto_novo_traz_a_previsao_do_motor() {
 #[test]
 fn n3_puxador_sem_lugar_vira_erro() {
     let mut r = balcao();
-    r.caixa.largura = mm(PORTA_ESTREITA);
+    r.trechos[0].caixa.largura = mm(PORTA_ESTREITA);
     let (p, pend) = gerado(r, vec![]);
     let colisao = pend.iter().find(|x| {
         x.codigo == CodigoPendencia::ColisaoSemSolucao
@@ -325,8 +325,8 @@ type Mudar = fn(&mut Receita);
 #[test]
 fn n3_cavilha_sem_lugar_numa_juncao_com_ferragem_vira_erro() {
     let mut r = balcao();
-    r.caixa.largura = mm(90.0);
-    r.frentes[0].tipo = TipoFrente::Porta {
+    r.trechos[0].caixa.largura = mm(90.0);
+    r.trechos[0].frentes[0].tipo = TipoFrente::Porta {
         lado: LadoPorta::Esquerda,
     };
     let (p, pend) = gerado(r, vec![]);
@@ -346,9 +346,11 @@ fn n3_cavilha_sem_lugar_numa_juncao_com_ferragem_vira_erro() {
 #[test]
 fn n4_receita_editada_sem_recalcular_tem_um_erro_so() {
     let casos: [(&str, Mudar); 4] = [
-        ("altura 2200", |r| r.caixa.altura = mm(2200.0)),
-        ("largura 1600", |r| r.caixa.largura = mm(1600.0)),
-        ("profundidade 250", |r| r.caixa.profundidade = mm(250.0)),
+        ("altura 2200", |r| r.trechos[0].caixa.altura = mm(2200.0)),
+        ("largura 1600", |r| r.trechos[0].caixa.largura = mm(1600.0)),
+        ("profundidade 250", |r| {
+            r.trechos[0].caixa.profundidade = mm(250.0)
+        }),
         ("junção de cavilha", |r| {
             r.padrao.juncao = JuncaoCaixa::Cavilha
         }),
@@ -426,7 +428,7 @@ fn n4_movel_de_motor_antigo_so_tem_a_informacao() {
     let (mut p, _) = gerado(balcao(), vec![]);
     mudar_receita(&mut p, |r| {
         r.motor = 0;
-        r.caixa.altura = mm(2200.0);
+        r.trechos[0].caixa.altura = mm(2200.0);
     });
     let a = verificar_com(&p, &Contexto::novo());
     assert_eq!(
@@ -444,7 +446,7 @@ fn n4_movel_de_motor_antigo_so_tem_a_informacao() {
 #[test]
 fn movel_de_motor_antigo_com_juncao_sem_ferragem_e_erro() {
     let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
     let (mut p, _) = gerado(r, vec![]);
     let atual = conta(&verificar(&p), Codigo::JuncaoSemFerragem);
     assert!(atual > 0);
@@ -467,7 +469,7 @@ fn movel_de_motor_antigo_com_juncao_sem_ferragem_e_erro() {
 #[test]
 fn movel_de_motor_mais_novo_tem_a_informacao_propria() {
     let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
     let (mut p, _) = gerado(r, vec![]);
     mudar_receita(&mut p, |r| r.motor = chapas::VERSAO_MOTOR + 1);
     let a = verificar(&p);
@@ -628,7 +630,7 @@ fn motor_que_nao_gera_o_movel_vira_erro() {
     let material = p
         .obter(id::<Movel>(MOVEL))
         .and_then(|m| m.receita.as_ref())
-        .map(|r| r.caixa.material_caixa)
+        .map(|r| r.trechos[0].caixa.material_caixa)
         .expect("receita");
     p.transacao("espessura", |tx| {
         tx.alterar(material, |m| {

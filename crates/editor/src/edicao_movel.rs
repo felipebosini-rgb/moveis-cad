@@ -17,19 +17,35 @@
 //! Atenção ao nome: [`crate::movel::EdicaoDoMovel`] é outra coisa (a edição das medidas pelos
 //! painéis); esta é a da elevação, por isso se chama [`EdicaoDaElevacao`].
 //!
+//! # Inserir pela elevação (PR B)
+//!
+//! Com uma ferramenta de inserir ativa ([`FerramentaDaElevacao`]), o mouse realça o **vão livre**
+//! sob o cursor e a peça-fantasma mostra onde a chapa nova ficaria; os campos Abaixo/Acima
+//! (Esquerda/Direita na vertical) mostram as distâncias livres e aceitam uma medida digitada;
+//! Ctrl+clique junta vãos para aplicar a ferramenta em todos de uma vez. Este módulo guarda esse
+//! estado (a ferramenta, o vão alvo, a medida digitada, os vãos escolhidos) e o lê contra a
+//! lista de vãos da elevação ([`VaoNaElevacao`]); **quem muda o móvel é a
+//! [`Sessao`](crate::Sessao)**, com uma [`crate::EdicaoDoMovel`] por ação.
+//!
 //! - [`visao`]: o enquadramento (pan e zoom) da elevação na tela, em pixels e mm.
 //! - [`desenho`]: a conversão da frontal e do realce para o renderizador 2D.
+//! - [`insercao`]: as ferramentas, os vãos na elevação, a peça-fantasma e os limites.
 
 pub mod desenho;
+pub mod insercao;
 pub mod visao;
 
-use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao};
-use modelo::{Chapa, Id, Movel, Projeto};
+use std::collections::BTreeSet;
+
+use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao_do_trecho};
+use modelo::{Chapa, Id, Medida, Movel, Projeto};
+
+use insercao::{
+    CamposDaElevacao, Entrada, Fantasma, FerramentaDaElevacao, Lado, RealceDeInsercao,
+    VaoNaElevacao, texto_da_medida, vao_sob,
+};
 
 use crate::selecao::{Contexto, Item, ModoSelecao, Selecao};
-
-/// Quantos trechos o móvel tem **hoje**: um só ("A"). A F1 traz a lista de trechos da receita.
-const NUMERO_DE_TRECHOS: usize = 1;
 
 /// O último clique (para o ciclo): onde foi, quem estava sob ele e qual foi a escolhida.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,14 +55,80 @@ struct Ciclo {
     indice: usize,
 }
 
-/// A edição do móvel aberta: qual móvel, qual trecho, se as frentes estão ocultas e o ciclo
-/// do último clique.
+/// Um vão com o ponto do mouse (em mm, no desenho) em que ele foi achado: o que está sob o
+/// mouse agora ([`EdicaoDaElevacao::mover_em`]) ou o que ficou fixado como alvo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Alvo {
+    no: u32,
+    ponto: (f64, f64),
+}
+
+/// Quanto tempo o mouse precisa ficar parado sobre um vão (ms) para ele virar o alvo dos
+/// campos. Passar por cima, a caminho dos campos, nunca para o mouse por tanto tempo.
+pub const PAUSA_PARA_FIXAR_O_ALVO_MS: u64 = 250;
+
+/// O relógio dos movimentos do mouse, em ms desde a primeira vez que foi lido (só a diferença
+/// entre dois movimentos conta). Os testes passam o tempo à mão ([`EdicaoDaElevacao::mover_em`]).
+pub fn agora_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static INICIO: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(INICIO.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A edição do móvel aberta: qual móvel, qual trecho, se as frentes estão ocultas, o ciclo
+/// do último clique e o estado da inserção (ferramenta, vão alvo, medida digitada, vãos
+/// escolhidos).
+///
+/// # O vão alvo dos campos e do Enter
+///
+/// A regra, simples e previsível: o campo age no vão **que está realçado** (sob o mouse) e, se o
+/// mouse não está sobre nenhum, no vão **fixado**. O vão fica fixado quando
+///
+/// 1. a pessoa **clica** nele (clique que aplica, que a medida recusa ou Ctrl+clique);
+/// 2. o mouse **para** sobre ele por [`PAUSA_PARA_FIXAR_O_ALVO_MS`] (ela olhou e decidiu); ou
+/// 3. a pessoa **começa a digitar** num campo com ele realçado.
+///
+/// Os vãos que o mouse só atravessa a caminho dos campos (que ficam fora do desenho) não são
+/// fixados: o realce e a peça-fantasma os seguem, mas o alvo continua sendo o vão em que o mouse
+/// estava parado antes. Sem nenhum vão fixado nem realçado, o Enter não tem alvo e diz isso.
+///
+/// O vão fixado **aparece no desenho** (contorno tracejado, [`RealceDeInsercao::alvo_fixado`])
+/// quando não é o realçado e não há vãos escolhidos (que o Enter usa no lugar dele): a pessoa vê
+/// onde o Enter vai agir antes de digitar.
+///
+/// **A própria ação não esquece o alvo**: dois Enter seguidos no mesmo vão funcionam. Só
+/// desfazer, refazer, uma edição pelo painel, a troca de trecho ou de ferramenta o esquecem
+/// (o número de nó pode ser de outro vão) e, depois da ação, o alvo que **deixou de existir**
+/// (o vão que a divisória dividiu).
+///
+/// # Limitação: o instante é o do tratamento do evento
+///
+/// A pausa de [`PAUSA_PARA_FIXAR_O_ALVO_MS`] é medida pelo relógio monotônico no momento em que
+/// o app **trata** o movimento, porque o `PointerEvent` do Slint não traz o instante em que o
+/// evento aconteceu. Se o laço da interface ficar parado 250 ms ou mais enquanto o mouse
+/// atravessa um vão (quadro lento, sistema ocupado), o primeiro movimento depois da parada
+/// fixa o vão atravessado. O contorno tracejado do alvo fixado mostra o que aconteceu antes de
+/// a pessoa digitar; o clique fixa sem depender do tempo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdicaoDaElevacao {
     movel: Id<Movel>,
     trecho: usize,
     ocultar_frentes: bool,
     ciclo: Option<Ciclo>,
+    ferramenta: FerramentaDaElevacao,
+    /// O vão fixado como alvo (ver acima).
+    alvo: Option<Alvo>,
+    /// O vão sob o mouse agora.
+    ao_vivo: Option<Alvo>,
+    /// Quando (ms) foi o último movimento do mouse sobre a elevação; `None` depois que ele sai.
+    ultimo_movimento_ms: Option<u64>,
+    digitado: Option<Entrada>,
+    escolhidos: BTreeSet<u32>,
+    /// A versão do projeto que o estado da inserção conhece: se o projeto mudou por outro
+    /// caminho (desfazer, refazer, o painel), os vãos escolhidos e o alvo perdem o sentido (o
+    /// número de nó pode ser de outro vão) e são esquecidos.
+    versao_vista: Option<u64>,
 }
 
 impl EdicaoDaElevacao {
@@ -57,6 +139,13 @@ impl EdicaoDaElevacao {
             trecho: 0,
             ocultar_frentes: false,
             ciclo: None,
+            ferramenta: FerramentaDaElevacao::Selecionar,
+            alvo: None,
+            ao_vivo: None,
+            ultimo_movimento_ms: None,
+            digitado: None,
+            escolhidos: BTreeSet::new(),
+            versao_vista: None,
         }
     }
 
@@ -64,10 +153,14 @@ impl EdicaoDaElevacao {
         self.movel
     }
 
-    /// Os nomes dos trechos (as abas da elevação). Hoje sempre `["A"]`; a F1 trará aqui a lista
-    /// de trechos da receita.
-    pub fn trechos(&self, _projeto: &Projeto) -> Vec<String> {
-        vec!["A".to_owned()]
+    /// Os nomes dos trechos da receita do móvel (as abas da elevação): "A", "B", "C". Móvel sem
+    /// receita (livre) ou que não existe mais tem um trecho só: `["A"]`.
+    pub fn trechos(&self, projeto: &Projeto) -> Vec<String> {
+        let n = projeto
+            .obter(self.movel)
+            .and_then(|m| m.receita.as_ref())
+            .map_or(1, |r| r.trechos.len().max(1));
+        (0..n).map(modelo::nome_do_trecho).collect()
     }
 
     /// O índice do trecho mostrado.
@@ -75,11 +168,14 @@ impl EdicaoDaElevacao {
         self.trecho
     }
 
-    /// Escolhe o trecho `i`. Só aceita índice válido (devolve se aceitou).
-    pub fn escolher_trecho(&mut self, i: usize) -> bool {
-        if i < NUMERO_DE_TRECHOS {
+    /// Escolhe o trecho `i`. Só aceita índice válido, conferido contra o número real de trechos
+    /// do móvel no `projeto` (devolve se aceitou).
+    pub fn escolher_trecho(&mut self, projeto: &Projeto, i: usize) -> bool {
+        if i < self.trechos(projeto).len() {
             self.trecho = i;
             self.ciclo = None;
+            // Os vãos são do trecho mostrado: nada do outro vale aqui.
+            self.limpar_a_insercao();
             true
         } else {
             false
@@ -97,14 +193,311 @@ impl EdicaoDaElevacao {
         self.ciclo = None;
     }
 
+    // ------------------------------------------------- inserir pela elevação
+
+    /// A ferramenta da faixa.
+    pub fn ferramenta(&self) -> FerramentaDaElevacao {
+        self.ferramenta
+    }
+
+    /// Escolhe a ferramenta. Trocar de ferramenta zera o que era da anterior (vão alvo, medida
+    /// digitada, vãos escolhidos) e o ciclo do clique. Devolve se mudou.
+    pub fn escolher_ferramenta(&mut self, ferramenta: FerramentaDaElevacao) -> bool {
+        if self.ferramenta == ferramenta {
+            return false;
+        }
+        self.ferramenta = ferramenta;
+        self.ciclo = None;
+        self.limpar_a_insercao();
+        true
+    }
+
+    fn limpar_a_insercao(&mut self) {
+        self.alvo = None;
+        self.ao_vivo = None;
+        self.ultimo_movimento_ms = None;
+        self.digitado = None;
+        self.escolhidos.clear();
+    }
+
+    /// O projeto está na versão `versao`: se mudou desde a última vez (desfazer, refazer, o
+    /// painel do móvel, a própria ação), esquece o alvo, a medida digitada e os vãos escolhidos
+    /// (o número de nó que valia antes pode ser de outro vão agora). Devolve se esqueceu.
+    pub fn esquecer_se_o_projeto_mudou(&mut self, versao: u64) -> bool {
+        let mudou = self.versao_vista.is_some_and(|v| v != versao);
+        self.versao_vista = Some(versao);
+        if mudou {
+            self.limpar_a_insercao();
+        }
+        mudou
+    }
+
+    /// Esc com uma ferramenta de inserir ativa: volta para Selecionar (e zera o estado dela).
+    /// Devolve se havia ferramenta para largar; sem ela, não faz nada (o Esc segue o caminho do
+    /// PR A).
+    pub fn largar_a_ferramenta(&mut self) -> bool {
+        if !self.ferramenta.e_de_insercao() {
+            return false;
+        }
+        self.escolher_ferramenta(FerramentaDaElevacao::Selecionar)
+    }
+
+    /// O alvo de agora: o vão realçado (sob o mouse) ou, se o mouse não está sobre nenhum, o
+    /// fixado.
+    fn alvo_de_agora(&self) -> Option<Alvo> {
+        self.ao_vivo.or(self.alvo)
+    }
+
+    /// Onde o mouse está, se está sobre um vão (`(h, v)` em mm).
+    pub fn ponto_sob_o_mouse(&self) -> Option<(f64, f64)> {
+        self.ao_vivo.map(|a| a.ponto)
+    }
+
+    /// O número de nó do vão alvo (o realçado ou, sem ele, o fixado), se há.
+    pub fn alvo(&self) -> Option<u32> {
+        self.alvo_de_agora().map(|a| a.no)
+    }
+
+    /// O vão fixado como alvo (número de nó e último ponto do mouse nele), se há; o realçado
+    /// não conta. Para a sessão o devolver depois de uma ação
+    /// ([`EdicaoDaElevacao::refixar_o_alvo`]).
+    pub(crate) fn alvo_fixado(&self) -> Option<(u32, (f64, f64))> {
+        self.alvo.map(|a| (a.no, a.ponto))
+    }
+
+    /// Depois de uma ação que mudou o projeto: fixa de novo o alvo de antes, **se o vão ainda
+    /// existe** (livre) em `vaos`; senão fica sem alvo. A ação esquece o alvo (o projeto
+    /// mudou), mas a própria ação não deve esquecê-lo.
+    pub(crate) fn refixar_o_alvo(
+        &mut self,
+        alvo: Option<(u32, (f64, f64))>,
+        vaos: &[VaoNaElevacao],
+    ) {
+        self.alvo = alvo
+            .filter(|(no, _)| vaos.iter().any(|v| v.no == *no))
+            .map(|(no, ponto)| Alvo { no, ponto });
+    }
+
+    /// Fixa como alvo o vão que está realçado (o clique, ou a primeira tecla digitada).
+    pub fn fixar_o_alvo(&mut self) {
+        if let Some(vivo) = self.ao_vivo {
+            self.alvo = Some(vivo);
+        }
+    }
+
+    /// Os vãos escolhidos com Ctrl+clique, em ordem de número de nó.
+    pub fn escolhidos(&self) -> Vec<u32> {
+        self.escolhidos.iter().copied().collect()
+    }
+
+    /// Junta o vão `no` à escolha ou o tira dela (Ctrl+clique).
+    pub fn alternar_escolhido(&mut self, no: u32) {
+        if !self.escolhidos.remove(&no) {
+            self.escolhidos.insert(no);
+        }
+    }
+
+    /// Esquece os vãos escolhidos e a medida digitada (depois de aplicar).
+    pub fn encerrar_a_acao(&mut self) {
+        self.escolhidos.clear();
+        self.digitado = None;
+    }
+
+    /// A medida digitada que vale no lugar da do cursor, se há.
+    pub fn digitado(&self) -> Option<Entrada> {
+        self.digitado
+    }
+
+    /// Guarda (ou, com `None`, esquece) a medida digitada num dos campos: o outro campo se
+    /// ajusta e a peça-fantasma vai para lá. Vale até o mouse voltar a andar sobre a elevação.
+    ///
+    /// Começar a digitar fixa o vão realçado como alvo (se há): é o vão que a pessoa estava
+    /// olhando.
+    pub fn digitar(&mut self, entrada: Option<Entrada>) {
+        if entrada.is_some() {
+            self.fixar_o_alvo();
+        }
+        self.digitado = entrada;
+    }
+
+    /// O mouse andou sobre a elevação em `ponto` `(h, v)` (`None`: saiu dela), agora. Ver
+    /// [`EdicaoDaElevacao::mover_em`].
+    pub fn mover(&mut self, vaos: &[VaoNaElevacao], ponto: Option<(f64, f64)>, tolerancia: f64) {
+        self.mover_em(vaos, ponto, tolerancia, agora_ms());
+    }
+
+    /// O mouse andou sobre a elevação em `ponto` `(h, v)` (`None`: saiu dela) no instante
+    /// `agora_ms`. Só conta com uma ferramenta de inserir: o vão livre sob o cursor (ou o mais
+    /// perto, dentro da `tolerancia`) fica **realçado**, com a peça-fantasma; o mouse que volta a
+    /// andar também descarta a medida digitada (o cursor volta a mandar). Fora de um vão (na
+    /// divisória, por exemplo) não há realce.
+    ///
+    /// O vão realçado **não vira o alvo** só por ser atravessado: o alvo é o fixado (ver a regra
+    /// em [`EdicaoDaElevacao`]). Aqui o mouse fixa o vão em que **parou**: se entre o movimento
+    /// anterior e este se passaram [`PAUSA_PARA_FIXAR_O_ALVO_MS`] ou mais, o mouse ficou parado
+    /// sobre o vão em que estava, e ele vira o alvo.
+    pub fn mover_em(
+        &mut self,
+        vaos: &[VaoNaElevacao],
+        ponto: Option<(f64, f64)>,
+        tolerancia: f64,
+        agora_ms: u64,
+    ) {
+        if !self.ferramenta.e_de_insercao() {
+            return;
+        }
+        if let (Some(antes), Some(vivo)) = (self.ultimo_movimento_ms, self.ao_vivo)
+            && agora_ms.saturating_sub(antes) >= PAUSA_PARA_FIXAR_O_ALVO_MS
+        {
+            self.alvo = Some(vivo);
+        }
+        let Some(ponto) = ponto else {
+            self.ao_vivo = None;
+            self.ultimo_movimento_ms = None;
+            return;
+        };
+        self.digitado = None;
+        self.ultimo_movimento_ms = Some(agora_ms);
+        self.ao_vivo = vao_sob(vaos, ponto, tolerancia).map(|v| Alvo { no: v.no, ponto });
+    }
+
+    /// Realça o vão sob `ponto` sem contar tempo: o que a sessão faz depois de uma ação, com o
+    /// mouse onde estava (a divisão feita fica realçada). Não registra o instante do movimento,
+    /// então não fabrica uma pausa para o movimento seguinte.
+    pub(crate) fn realcar_sem_relogio(
+        &mut self,
+        vaos: &[VaoNaElevacao],
+        ponto: (f64, f64),
+        tolerancia: f64,
+    ) {
+        if !self.ferramenta.e_de_insercao() {
+            return;
+        }
+        self.ultimo_movimento_ms = None;
+        self.ao_vivo = vao_sob(vaos, ponto, tolerancia).map(|v| Alvo { no: v.no, ponto });
+    }
+
+    /// O vão alvo (se ainda existe) e a medida livre abaixo/à esquerda da chapa nele: a digitada,
+    /// se há, senão a do último ponto do mouse (arredondada a 1 mm).
+    pub fn posicao<'a>(&self, vaos: &'a [VaoNaElevacao]) -> Option<(&'a VaoNaElevacao, Medida)> {
+        let alvo = self.alvo_de_agora()?;
+        let vao = vaos.iter().find(|v| v.no == alvo.no)?;
+        let primeira = match self.digitado {
+            Some(e) => vao.primeira_da_entrada(self.ferramenta, e),
+            None => vao.primeira_no_ponto(self.ferramenta, alvo.ponto),
+        };
+        Some((vao, primeira))
+    }
+
+    /// A medida que os campos pedem para o lote: a digitada, ou a do primeiro campo de agora
+    /// (a do último ponto do mouse). `None` sem uma nem outra.
+    pub fn entrada_dos_campos(&self, vaos: &[VaoNaElevacao]) -> Option<Entrada> {
+        if let Some(e) = self.digitado {
+            return Some(e);
+        }
+        let (_, primeira) = self.posicao(vaos)?;
+        Some(Entrada {
+            lado: Lado::Primeiro,
+            medida: primeira,
+        })
+    }
+
+    /// O que os campos da faixa mostram; `None` com Selecionar.
+    pub fn campos(&self, vaos: &[VaoNaElevacao]) -> Option<CamposDaElevacao> {
+        if !self.ferramenta.e_de_insercao() {
+            return None;
+        }
+        let mut campos = CamposDaElevacao {
+            ferramenta: self.ferramenta,
+            rotulos: self.ferramenta.rotulos(),
+            textos: (String::new(), String::new()),
+            digitando: self.digitado.map(|e| e.lado),
+            valido: true,
+            dica: self.ferramenta.dica().to_owned(),
+            escolhidos: self.escolhidos_em(vaos).len(),
+        };
+        if self.ferramenta.tem_medida()
+            && let Some((vao, primeira)) = self.posicao(vaos)
+        {
+            let (a, b) = vao.distancias(self.ferramenta, primeira);
+            campos.textos = (texto_da_medida(a), texto_da_medida(b));
+            if let Err(e) = vao.conferir(self.ferramenta, primeira) {
+                campos.valido = false;
+                campos.dica = capitalizada(&e.to_string());
+            }
+        }
+        Some(campos)
+    }
+
+    /// Os vãos escolhidos que ainda existem na lista de vãos (o móvel pode ter mudado).
+    pub fn escolhidos_em(&self, vaos: &[VaoNaElevacao]) -> Vec<u32> {
+        self.escolhidos
+            .iter()
+            .copied()
+            .filter(|n| vaos.iter().any(|v| v.no == *n))
+            .collect()
+    }
+
+    /// O que desenhar por cima da frontal: o vão sob o mouse, os escolhidos e a peça-fantasma.
+    /// Vazio com Selecionar.
+    pub fn realce(&self, vaos: &[VaoNaElevacao]) -> RealceDeInsercao {
+        if !self.ferramenta.e_de_insercao() {
+            return RealceDeInsercao::default();
+        }
+        let sob_o_mouse = self.ao_vivo.and_then(|a| {
+            vaos.iter()
+                .find(|v| v.no == a.no)
+                .map(VaoNaElevacao::retangulo)
+        });
+        let escolhidos = vaos
+            .iter()
+            .filter(|v| self.escolhidos.contains(&v.no))
+            .map(VaoNaElevacao::retangulo)
+            .collect();
+        let mostra_a_peca = self.ao_vivo.is_some() || self.digitado.is_some();
+        let fantasma = if self.ferramenta.tem_medida() && mostra_a_peca {
+            self.posicao(vaos).map(|(vao, primeira)| Fantasma {
+                no: vao.no,
+                ferramenta: self.ferramenta,
+                retangulo: vao.retangulo_da_peca(self.ferramenta, primeira),
+                valido: vao.conferir(self.ferramenta, primeira).is_ok(),
+            })
+        } else {
+            None
+        };
+        // Onde o Enter vai agir, quando não é o que já está realçado: o fixado, se não há
+        // vãos escolhidos (esses têm a precedência).
+        let alvo_fixado = self
+            .alvo
+            .filter(|a| self.escolhidos.is_empty() && self.ao_vivo.is_none_or(|v| v.no != a.no))
+            .and_then(|a| {
+                vaos.iter()
+                    .find(|v| v.no == a.no)
+                    .map(VaoNaElevacao::retangulo)
+            });
+        RealceDeInsercao {
+            sob_o_mouse,
+            escolhidos,
+            alvo_fixado,
+            fantasma,
+        }
+    }
+
     /// O móvel ainda existe no projeto?
     pub fn valida(&self, projeto: &Projeto) -> bool {
         projeto.obter(self.movel).is_some()
     }
 
-    /// A frontal do móvel (desenho e tabela de peças), do cad2d.
+    /// A frontal do trecho escolhido (desenho e tabela de peças), do cad2d: só as peças do
+    /// trecho (pela chave; as manuais aparecem no A).
     pub fn frontal(&self, projeto: &Projeto, parametros: &ParametrosVista) -> FrontalDeEdicao {
-        gerar_frontal_de_edicao(projeto, self.movel, parametros, self.ocultar_frentes)
+        gerar_frontal_de_edicao_do_trecho(
+            projeto,
+            self.movel,
+            parametros,
+            self.ocultar_frentes,
+            self.trecho,
+        )
     }
 
     /// As chapas cujo retângulo, ampliado pela `tolerancia` (mm), contém o `ponto` `(h, v)`, da
@@ -215,6 +608,15 @@ impl EdicaoDaElevacao {
     }
 }
 
+/// A frase com a primeira letra maiúscula (a dica da faixa é uma frase solta).
+pub(crate) fn capitalizada(frase: &str) -> String {
+    let mut letras = frase.chars();
+    match letras.next() {
+        Some(c) => c.to_uppercase().chain(letras).collect(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -222,7 +624,7 @@ mod testes {
 
     /// Uma frontal sintética só com a tabela (o desenho é o de um móvel inexistente).
     fn frontal_com(pecas: Vec<PecaNaFrontal>) -> FrontalDeEdicao {
-        let mut f = gerar_frontal_de_edicao(
+        let mut f = cad2d::vistas::gerar_frontal_de_edicao(
             &Projeto::novo("t"),
             Id::novo(),
             &ParametrosVista::default(),
@@ -440,12 +842,13 @@ mod testes {
     }
 
     #[test]
-    fn trechos_hoje_so_o_a_e_so_aceita_indice_valido() {
+    fn movel_sem_receita_tem_so_o_trecho_a_e_so_aceita_indice_valido() {
         let mut e = EdicaoDaElevacao::nova(Id::novo());
-        assert_eq!(e.trechos(&Projeto::novo("t")), vec!["A".to_owned()]);
+        let p = Projeto::novo("t");
+        assert_eq!(e.trechos(&p), vec!["A".to_owned()]);
         assert_eq!(e.trecho(), 0);
-        assert!(e.escolher_trecho(0));
-        assert!(!e.escolher_trecho(1));
+        assert!(e.escolher_trecho(&p, 0));
+        assert!(!e.escolher_trecho(&p, 1));
         assert_eq!(e.trecho(), 0);
     }
 
@@ -453,5 +856,247 @@ mod testes {
     fn valida_diz_se_o_movel_existe() {
         let e = EdicaoDaElevacao::nova(Id::novo());
         assert!(!e.valida(&Projeto::novo("t")));
+    }
+
+    // ------------------------------------------------- inserir pela elevação
+
+    fn vao_de(no: u32, x: (f64, f64), z: (f64, f64)) -> VaoNaElevacao {
+        let m = |v: f64| Medida::de_mm(v).unwrap();
+        VaoNaElevacao {
+            no,
+            trecho: 0,
+            min: (x.0, z.0),
+            max: (x.1, z.1),
+            largura: m(x.1 - x.0),
+            altura: m(z.1 - z.0),
+            espessura: m(18.0),
+            itens: Default::default(),
+        }
+    }
+
+    fn dois_vaos() -> Vec<VaoNaElevacao> {
+        vec![
+            vao_de(1, (0.0, 400.0), (0.0, 700.0)),
+            vao_de(2, (418.0, 800.0), (0.0, 700.0)),
+        ]
+    }
+
+    #[test]
+    fn com_selecionar_o_mouse_nao_faz_nada_e_nao_ha_campos_nem_realce() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        assert_eq!(e.ferramenta(), FerramentaDaElevacao::Selecionar);
+        e.mover(&vaos, Some((100.0, 100.0)), 1.0);
+        assert_eq!(e.alvo(), None);
+        assert!(e.campos(&vaos).is_none());
+        assert!(e.realce(&vaos).esta_vazio());
+        assert!(!e.largar_a_ferramenta());
+        assert!(!e.escolher_ferramenta(FerramentaDaElevacao::Selecionar));
+    }
+
+    fn medida(v: f64) -> Medida {
+        Medida::de_mm(v).unwrap()
+    }
+
+    #[test]
+    fn o_alvo_e_o_vao_em_que_o_mouse_parou_e_fica_quando_o_mouse_sai_ou_pisa_na_divisoria() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        e.mover_em(&vaos, Some((100.0, 300.0)), 0.0, 0);
+        // Realçado agora: é o alvo enquanto o mouse está sobre ele.
+        assert_eq!(e.alvo(), Some(1));
+        assert_eq!(e.ponto_sob_o_mouse(), Some((100.0, 300.0)));
+        assert!(e.realce(&vaos).sob_o_mouse.is_some());
+        // O mouse ficou parado ali (1 s) e só então andou: o vão 1 fica fixado.
+        // Na divisória (entre 400 e 418): sem realce, o alvo fixado fica.
+        e.mover_em(&vaos, Some((409.0, 300.0)), 0.0, 1000);
+        assert_eq!(e.alvo(), Some(1));
+        assert!(e.realce(&vaos).sob_o_mouse.is_none());
+        assert!(e.realce(&vaos).fantasma.is_none());
+        // Dentro da tolerância, o vão mais perto fica realçado (e é o alvo enquanto está sob o
+        // mouse).
+        e.mover_em(&vaos, Some((412.0, 300.0)), 10.0, 1010);
+        assert_eq!(e.alvo(), Some(2));
+        // Sair da elevação logo depois (10 ms): o realce some e o alvo volta ao fixado (o 1),
+        // porque o 2 foi só atravessado.
+        e.mover_em(&vaos, None, 0.0, 1020);
+        assert_eq!(e.alvo(), Some(1));
+        assert_eq!(e.ponto_sob_o_mouse(), None);
+        assert_eq!(e.posicao(&vaos).unwrap().0.no, 1);
+        // Digitar dá o fantasma mesmo sem o mouse; andar o descarta.
+        e.digitar(Some(Entrada {
+            lado: Lado::Primeiro,
+            medida: medida(200.0),
+        }));
+        assert!(e.realce(&vaos).fantasma.is_some());
+        let (vao, primeira) = e.posicao(&vaos).unwrap();
+        assert_eq!((vao.no, primeira), (1, medida(200.0)));
+        e.mover_em(&vaos, Some((600.0, 100.0)), 0.0, 5000);
+        assert_eq!(e.digitado(), None);
+        // Um alvo que não existe mais (o móvel mudou) não quebra.
+        assert!(e.posicao(&[]).is_none());
+        assert!(e.realce(&[]).fantasma.is_none());
+        assert_eq!(
+            e.campos(&[]).unwrap().textos,
+            (String::new(), String::new())
+        );
+    }
+
+    /// O caminho do mouse até os campos (acima do desenho) atravessa outros vãos: só o vão em que
+    /// o mouse ficou parado, o clicado ou o realçado ao começar a digitar é o alvo.
+    #[test]
+    fn atravessar_vaos_a_caminho_dos_campos_nao_troca_o_alvo() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        // Para sobre o vão 1 (300 ms, mais que a pausa), depois vai ao vão 2 passando
+        // rápido (movimentos a cada 8 ms) e sai pelo topo.
+        e.mover_em(&vaos, Some((100.0, 300.0)), 0.0, 0);
+        e.mover_em(&vaos, Some((200.0, 500.0)), 0.0, 300);
+        for (i, h) in [250.0, 300.0, 350.0, 420.0, 500.0, 600.0]
+            .iter()
+            .enumerate()
+        {
+            e.mover_em(&vaos, Some((*h, 600.0)), 0.0, 308 + 8 * i as u64);
+        }
+        assert_eq!(e.alvo(), Some(2), "sob o mouse, o realçado é o 2");
+        e.mover_em(&vaos, None, 0.0, 360);
+        assert_eq!(
+            e.alvo(),
+            Some(1),
+            "o 2 foi só atravessado: o alvo é o que parou"
+        );
+        // Digitar e Enter valem no 1; os campos mostram as medidas do ponto onde ele parou.
+        e.digitar(Some(Entrada {
+            lado: Lado::Primeiro,
+            medida: medida(200.0),
+        }));
+        assert_eq!(e.posicao(&vaos).unwrap().0.no, 1);
+        // Sem nunca ter parado (só atravessou) e sem clique, não há alvo: não adivinha.
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        e.mover_em(&vaos, Some((100.0, 300.0)), 0.0, 0);
+        e.mover_em(&vaos, Some((500.0, 300.0)), 0.0, 10);
+        e.mover_em(&vaos, None, 0.0, 20);
+        assert_eq!(e.alvo(), None);
+        assert!(e.posicao(&vaos).is_none());
+    }
+
+    #[test]
+    fn o_clique_e_a_primeira_tecla_fixam_o_vao_realcado() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        // Clique: fixa o vão sob o mouse, sem pausa nenhuma.
+        e.mover_em(&vaos, Some((100.0, 300.0)), 0.0, 0);
+        e.fixar_o_alvo();
+        e.mover_em(&vaos, Some((600.0, 300.0)), 0.0, 5);
+        e.mover_em(&vaos, None, 0.0, 10);
+        assert_eq!(e.alvo(), Some(1));
+        // Primeira tecla com um vão realçado: fixa ele (e o clique em outro depois, o outro).
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        e.mover_em(&vaos, Some((600.0, 300.0)), 0.0, 0);
+        e.digitar(Some(Entrada {
+            lado: Lado::Primeiro,
+            medida: medida(150.0),
+        }));
+        e.mover_em(&vaos, None, 0.0, 5);
+        assert_eq!(e.alvo(), Some(2));
+        // Texto apagado (sem medida) não fixa nada.
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        e.mover_em(&vaos, Some((600.0, 300.0)), 0.0, 0);
+        e.digitar(None);
+        e.mover_em(&vaos, None, 0.0, 5);
+        assert_eq!(e.alvo(), None);
+    }
+
+    #[test]
+    fn mudar_o_projeto_esquece_os_vaos_escolhidos_o_alvo_e_a_medida() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Prateleira);
+        // A primeira leitura da versão não esquece nada (não havia o que esquecer).
+        assert!(!e.esquecer_se_o_projeto_mudou(4));
+        e.mover_em(&vaos, Some((100.0, 300.0)), 0.0, 0);
+        e.fixar_o_alvo();
+        e.alternar_escolhido(1);
+        e.digitar(Some(Entrada {
+            lado: Lado::Primeiro,
+            medida: medida(150.0),
+        }));
+        assert!(!e.esquecer_se_o_projeto_mudou(4), "mesma versão: nada muda");
+        assert_eq!(e.escolhidos(), vec![1]);
+        assert!(e.esquecer_se_o_projeto_mudou(5));
+        assert!(e.escolhidos().is_empty());
+        assert_eq!(e.alvo(), None);
+        assert_eq!(e.ponto_sob_o_mouse(), None);
+        assert_eq!(e.digitado(), None);
+        // A ferramenta continua.
+        assert_eq!(e.ferramenta(), FerramentaDaElevacao::Prateleira);
+    }
+
+    #[test]
+    fn escolhidos_alternam_e_os_que_sumiram_do_movel_nao_contam() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Distribuir);
+        e.alternar_escolhido(2);
+        e.alternar_escolhido(1);
+        e.alternar_escolhido(9);
+        assert_eq!(e.escolhidos(), vec![1, 2, 9]);
+        assert_eq!(e.escolhidos_em(&vaos), vec![1, 2]);
+        e.alternar_escolhido(1);
+        assert_eq!(e.escolhidos(), vec![2, 9]);
+        assert_eq!(e.realce(&vaos).escolhidos.len(), 1);
+        e.encerrar_a_acao();
+        assert!(e.escolhidos().is_empty());
+        // Distribuir não tem medida: nada de fantasma nem de campos de texto.
+        e.mover(&vaos, Some((100.0, 100.0)), 0.0);
+        assert!(e.realce(&vaos).fantasma.is_none());
+        let c = e.campos(&vaos).unwrap();
+        assert_eq!(c.rotulos, None);
+        assert_eq!(c.textos, (String::new(), String::new()));
+    }
+
+    #[test]
+    fn largar_a_ferramenta_volta_a_selecionar_e_zera_o_estado() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Vertical);
+        e.mover(&vaos, Some((100.0, 100.0)), 0.0);
+        e.alternar_escolhido(1);
+        assert!(e.largar_a_ferramenta());
+        assert_eq!(e.ferramenta(), FerramentaDaElevacao::Selecionar);
+        assert_eq!(e.alvo(), None);
+        assert!(e.escolhidos().is_empty());
+        assert!(!e.largar_a_ferramenta());
+    }
+
+    #[test]
+    fn a_dica_dos_campos_vira_a_frase_do_limite_com_maiuscula() {
+        let vaos = dois_vaos();
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
+        e.escolher_ferramenta(FerramentaDaElevacao::Vertical);
+        e.mover(&vaos, Some((2.0, 100.0)), 0.0);
+        let c = e.campos(&vaos).unwrap();
+        assert!(!c.valido);
+        assert!(c.dica.starts_with("A divisória"), "{}", c.dica);
+        assert_eq!(c.textos.0, "-7");
+        e.mover(&vaos, Some((200.0, 100.0)), 0.0);
+        let c = e.campos(&vaos).unwrap();
+        assert!(c.valido);
+        assert_eq!(c.dica, FerramentaDaElevacao::Vertical.dica());
+        assert_eq!(c.textos, ("191".to_owned(), "191".to_owned()));
+        assert_eq!(c.digitando, None);
+        assert_eq!(
+            e.entrada_dos_campos(&vaos),
+            Some(Entrada {
+                lado: Lado::Primeiro,
+                medida: Medida::de_mm(191.0).unwrap()
+            })
+        );
     }
 }

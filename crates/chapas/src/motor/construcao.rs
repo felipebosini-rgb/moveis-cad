@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::{
     Base, BordasComFita, BordasDePainel, Chapa, Chave, Conteudo, Fitas, Fundo, Id, Item, Material,
-    Medida, Movel, Origem, Receita, Vao, Veio,
+    Medida, Movel, Origem, Receita, Trecho, Vao, Veio,
 };
 
 use crate::catalogo::{Catalogo, dados_chapa};
@@ -14,7 +14,7 @@ use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::intencao::Intencao;
-use crate::motor::interior::VaoGeo;
+use crate::motor::interior::{GeometriaDoVao, VaoGeo};
 use crate::pendencia::{CodigoPendencia, Pendencia};
 
 /// Chapa gerada e o que o motor precisa lembrar dela.
@@ -57,6 +57,11 @@ pub(crate) enum Fita {
 pub(crate) struct Construcao<'a> {
     pub movel: Id<Movel>,
     pub receita: &'a Receita,
+    /// O trecho que esta construção gera, a posição dele na receita (a do `trecho` das chaves)
+    /// e onde ele começa em X (a soma das larguras dos anteriores).
+    pub trecho: &'a Trecho,
+    pub indice: u8,
+    pub deslocamento_x: Medida,
     pub catalogo: &'a dyn Catalogo,
     pub m: Medidas,
     pub pecas: BTreeMap<Chave, Peca>,
@@ -98,8 +103,8 @@ fn espessura(
 }
 
 impl Medidas {
-    fn de(r: &Receita, c: &dyn Catalogo) -> Result<Self, ErroGeracao> {
-        let cx = &r.caixa;
+    fn de(r: &Receita, t: &Trecho, c: &dyn Catalogo) -> Result<Self, ErroGeracao> {
+        let cx = &t.caixa;
         let e = espessura(c, "caixa.material_caixa", cx.material_caixa)?;
         let ef = espessura(c, "caixa.material_fundo", cx.material_fundo)?;
         let efr = espessura(c, "caixa.material_frente", cx.material_frente)?;
@@ -210,9 +215,10 @@ impl<'a> Construcao<'a> {
         fita: Fita,
         eixo_veio: Eixo,
     ) -> bool {
+        // As faixas vêm no sistema do trecho; a peça fica no do móvel (trecho deslocado em X).
         let caixa = Aabb {
-            min: [x.0, y.0, z.0],
-            max: [x.1, y.1, z.1],
+            min: [x.0 + self.deslocamento_x, y.0, z.0],
+            max: [x.1 + self.deslocamento_x, y.1, z.1],
         };
         if Eixo::TODOS
             .iter()
@@ -293,19 +299,76 @@ fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTree
     }
 }
 
-/// Passo 1: monta as peças e as intenções de ferragem a partir da receita.
-pub(crate) fn construir<'a>(
+/// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho
+/// (cada um deslocado em X pela soma das larguras dos anteriores).
+pub(crate) fn construir(
+    movel: Id<Movel>,
+    receita: &Receita,
+    catalogo: &dyn Catalogo,
+) -> Result<Montagem, ErroGeracao> {
+    let mut base = Montagem::default();
+    for (i, trecho) in receita.trechos.iter().enumerate() {
+        let deslocamento_x = receita.inicio_do_trecho(i);
+        let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
+        base.vaos
+            .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {
+                no: *no,
+                trecho: i,
+                livre: matches!(
+                    achar_vao(&trecho.interior, *no).map(|v| &v.conteudo),
+                    Some(Conteudo::Livre(_))
+                ),
+                x: (g.x.0 + deslocamento_x, g.x.1 + deslocamento_x),
+                y: g.y,
+                z: g.z,
+                espessura: c.m.e,
+            }));
+        base.pecas.extend(c.pecas);
+        base.intencoes.extend(c.intencoes);
+        for p in c.pendencias {
+            if !base.pendencias.contains(&p) {
+                base.pendencias.push(p);
+            }
+        }
+    }
+    Ok(base)
+}
+
+/// O vão de número `no` na árvore de vãos, se ela o tem.
+fn achar_vao(vao: &Vao, no: u32) -> Option<&Vao> {
+    if vao.no == no {
+        return Some(vao);
+    }
+    match &vao.conteudo {
+        Conteudo::Livre(_) => None,
+        Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| achar_vao(&p.vao, no)),
+    }
+}
+
+/// O que a construção de todos os trechos devolve.
+#[derive(Default)]
+pub(crate) struct Montagem {
+    pub vaos: Vec<GeometriaDoVao>,
+    pub pecas: BTreeMap<Chave, Peca>,
+    pub intencoes: Vec<Intencao>,
+    pub pendencias: Vec<Pendencia>,
+}
+
+fn construir_trecho<'a>(
     movel: Id<Movel>,
     receita: &'a Receita,
+    trecho: &'a Trecho,
+    indice: usize,
+    deslocamento_x: Medida,
     catalogo: &'a dyn Catalogo,
 ) -> Result<Construcao<'a>, ErroGeracao> {
-    let m = Medidas::de(receita, catalogo)?;
-    let lista_conflitos = conflitos::conflitos(receita);
+    let m = Medidas::de(receita, trecho, catalogo)?;
+    let lista_conflitos = conflitos::conflitos_do_trecho(trecho);
     let ignorados: BTreeSet<Ignorado> = lista_conflitos.iter().map(|c| c.ignorado).collect();
     let mut com_gaveteiro = BTreeSet::new();
-    coletar_gaveteiros(&receita.interior, &ignorados, &mut com_gaveteiro);
+    coletar_gaveteiros(&trecho.interior, &ignorados, &mut com_gaveteiro);
     let frentes_validas = || {
-        receita
+        trecho
             .frentes
             .iter()
             .enumerate()
@@ -331,6 +394,9 @@ pub(crate) fn construir<'a>(
     let mut c = Construcao {
         movel,
         receita,
+        trecho,
+        indice: u8::try_from(indice).unwrap_or(u8::MAX),
+        deslocamento_x,
         catalogo,
         m,
         pecas: BTreeMap::new(),
@@ -350,7 +416,7 @@ pub(crate) fn construir<'a>(
     }
     let raiz = c.caixa();
     if let Some(g) = raiz {
-        c.vao(&receita.interior, g);
+        c.vao(&trecho.interior, g);
     }
     c.frentes();
     Ok(c)
@@ -402,7 +468,15 @@ mod testes {
         };
         let receita = balcao(&materiais, &FerragensPartida::default());
         let movel = Id::<Movel>::de_uuid(Uuid::from_u128(2));
-        let mut c = construir(movel, &receita, &catalogo).expect("construção");
+        let mut c = construir_trecho(
+            movel,
+            &receita,
+            &receita.trechos[0],
+            0,
+            Medida::ZERO,
+            &catalogo,
+        )
+        .expect("construção");
         c.pecas.clear();
         c.pendencias.clear();
 

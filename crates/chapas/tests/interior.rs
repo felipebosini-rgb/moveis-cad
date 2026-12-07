@@ -11,7 +11,7 @@ use modelo::*;
 #[test]
 fn embutida_recua_o_interior() {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    r.interior = Vao {
+    r.trechos[0].interior = Vao {
         no: 0,
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Horizontal,
@@ -36,7 +36,7 @@ fn embutida_recua_o_interior() {
             ],
         },
     };
-    r.frentes = vec![Frente {
+    r.trechos[0].frentes = vec![Frente {
         no: 4,
         cobre: vec![1, 2],
         tipo: TipoFrente::Porta {
@@ -54,7 +54,7 @@ fn embutida_recua_o_interior() {
     assert_eq!(y0(Papel::Divisoria), mm(18.0));
     assert_eq!(y0(Papel::PrateleiraFixa), mm(20.0));
     // Sem a frente, a divisória vem até a frente da caixa.
-    r.frentes.clear();
+    r.trechos[0].frentes.clear();
     let g = gerar_simples(&r, &[]);
     assert_eq!(
         caixa_envolvente(chapa(&g, Papel::Divisoria, 0))
@@ -68,8 +68,8 @@ fn embutida_recua_o_interior() {
 #[test]
 fn vao_estreito_vira_pendencia() {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    r.caixa.largura = mm(448.7);
-    r.interior = Vao {
+    r.trechos[0].caixa.largura = mm(448.7);
+    r.trechos[0].interior = Vao {
         no: 0,
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
@@ -96,7 +96,7 @@ fn vao_estreito_vira_pendencia() {
             ],
         },
     };
-    r.frentes.clear();
+    r.trechos[0].frentes.clear();
     r.proximo_no = 4;
     let g = gerar_simples(&r, &[]);
     assert!(
@@ -110,7 +110,7 @@ fn vao_estreito_vira_pendencia() {
             .any(|p| p.codigo == CodigoPendencia::MedidaImpossivel)
     );
 
-    r.interior = Vao {
+    r.trechos[0].interior = Vao {
         no: 0,
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,

@@ -91,6 +91,11 @@ impl LinhaDeComando {
         });
     }
 
+    /// Esvazia as mensagens (o histórico dos comandos digitados fica).
+    pub(super) fn limpar_mensagens(&mut self) {
+        self.linhas.clear();
+    }
+
     pub(super) fn ecoar(&mut self, texto: impl Into<String>) {
         self.empurrar(TipoDeLinha::Eco, texto);
     }

@@ -299,6 +299,9 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
         if e.dialogo.is_some() {
             return false;
         }
+        // Última chance das tabelas de penas que ainda não gravaram.
+        e.prancha
+            .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
         if e.projeto.alterado() {
             let d = dialogo_salvar_alteracoes(&e.projeto, Depois::Sair);
             abrir_dialogo(app, e, d);
@@ -332,6 +335,8 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
         }
         Depois::Abrir(caminho) => abrir_caminho(app, e, &caminho, descartar),
         Depois::Sair => {
+            e.prancha
+                .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
             let _ = e.projeto.encerrar(descartar);
             let _ = slint::quit_event_loop();
         }
@@ -349,6 +354,13 @@ pub fn substituir(
 ) {
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
+    // As tabelas de penas da empresa são do usuário, não do projeto: vêm do disco para a sessão
+    // nova (cada edição delas já foi gravada na hora).
+    textos.extend(crate::tabelas_disco::carregar(
+        &mut novo.sessao,
+        e.prancha.caminho_das_tabelas.as_deref(),
+    ));
+    e.prancha.projeto_trocou();
     novo.sessao
         .definir_modo_vista(e.projeto.sessao.modo_vista());
     // Uma perda de trava guardada era do projeto que está saindo.
@@ -784,6 +796,9 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             let _ = pendente.renovar_trava();
         }
     }
+    // As tabelas de penas que não gravaram (disco, arquivo aberto) são tentadas de novo.
+    e.prancha
+        .gravar_tabelas_pendentes(&mut e.projeto.sessao, false);
     espelhar(app, e);
 }
 

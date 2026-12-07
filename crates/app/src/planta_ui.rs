@@ -255,6 +255,56 @@ pub struct Rotulos {
     pub cursor_px: Option<(i32, i32)>,
 }
 
+/// O que muda de aba para aba nos [`Rotulos`]: o resto sai da [`Planta`] (a da aba Planta ou a da
+/// aba Prancha, que reaproveita a linha de comando).
+#[derive(Clone, Debug, Default)]
+pub struct DadosDosRotulos {
+    pub opcao: i32,
+    pub escala: String,
+    pub cursor: String,
+    pub aviso: String,
+    /// Os campos da entrada dinâmica do quadro (só valem com ponto de partida).
+    pub campos: Vec<editor::planta::modos::CampoDinamico>,
+    pub cursor_px: Option<(i32, i32)>,
+}
+
+/// Os rótulos que a janela mostra, de uma [`Planta`] (a linha de comando, os modos, os botões).
+pub fn rotulos_da_planta(
+    planta: &editor::planta::Planta,
+    so_leitura: bool,
+    d: DadosDosRotulos,
+) -> Rotulos {
+    Rotulos {
+        opcao: d.opcao,
+        escala: d.escala,
+        cursor: d.cursor,
+        aviso: d.aviso,
+        prompt: planta.prompt().to_owned(),
+        linhas: ultimas_linhas(planta, LINHAS_NA_TELA),
+        opcoes: planta
+            .opcoes_do_pedido()
+            .into_iter()
+            .map(|o| OpcaoDaTela {
+                rotulo: o.rotulo.to_owned(),
+                letra: o.atalho.to_string(),
+            })
+            .collect(),
+        comando: planta
+            .comando_ativo()
+            .map(|v| v.nome().to_owned())
+            .unwrap_or_default(),
+        modos: planta_botoes::estado_dos_modos(planta),
+        desenhados: planta_botoes::estado_dos_desenhados(planta, so_leitura),
+        extras: planta_botoes::estado_dos_extras(planta, so_leitura),
+        campos: if planta.tem_ponto_base() {
+            d.campos.iter().map(campo_da_tela).collect()
+        } else {
+            Vec::new()
+        },
+        cursor_px: d.cursor_px,
+    }
+}
+
 /// O que o teclado fez no campo de texto da linha de comando.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EfeitoNoCampo {
@@ -537,39 +587,21 @@ impl EstadoDaPlanta {
             self.aviso.clone()
         };
         let planta = sessao.planta();
-        let so_leitura = sessao.somente_leitura();
-        let rotulos = Rotulos {
-            opcao: OpcaoDeVista::de(&planta.que_mostrar()).indice() as i32,
-            escala: rotulo_da_escala(quadro.visao.escala(), escala_da_tela),
-            cursor: rotulo_do_cursor(quadro.cursor),
-            aviso,
-            prompt: planta.prompt().to_owned(),
-            linhas: ultimas_linhas(planta, LINHAS_NA_TELA),
-            opcoes: planta
-                .opcoes_do_pedido()
-                .into_iter()
-                .map(|o| OpcaoDaTela {
-                    rotulo: o.rotulo.to_owned(),
-                    letra: o.atalho.to_string(),
-                })
-                .collect(),
-            comando: planta
-                .comando_ativo()
-                .map(|v| v.nome().to_owned())
-                .unwrap_or_default(),
-            modos: planta_botoes::estado_dos_modos(planta),
-            desenhados: planta_botoes::estado_dos_desenhados(planta, so_leitura),
-            extras: planta_botoes::estado_dos_extras(planta, so_leitura),
-            campos: if planta.tem_ponto_base() {
-                quadro.campos.iter().map(campo_da_tela).collect()
-            } else {
-                Vec::new()
+        let rotulos = rotulos_da_planta(
+            planta,
+            sessao.somente_leitura(),
+            DadosDosRotulos {
+                opcao: OpcaoDeVista::de(&planta.que_mostrar()).indice() as i32,
+                escala: rotulo_da_escala(quadro.visao.escala(), escala_da_tela),
+                cursor: rotulo_do_cursor(quadro.cursor),
+                aviso,
+                campos: quadro.campos.clone(),
+                cursor_px: quadro
+                    .cursor
+                    .map(|c| quadro.visao.para_tela(c))
+                    .map(|(x, y)| (x.round() as i32, y.round() as i32)),
             },
-            cursor_px: quadro
-                .cursor
-                .map(|c| quadro.visao.para_tela(c))
-                .map(|(x, y)| (x.round() as i32, y.round() as i32)),
-        };
+        );
         self.suja = false;
         self.tamanho = Some((largura, altura));
         self.versao_do_ultimo = Some(sessao.versao_do_projeto());
@@ -653,7 +685,7 @@ fn campo_da_tela(c: &editor::planta::modos::CampoDinamico) -> CampoDaTela {
 }
 
 /// O móvel selecionado no 3D, se há (o detalhe do móvel começa por ele).
-fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
+pub fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
     sessao.selecao().itens().find_map(|i| match i {
         Item::Movel(m) => Some(m),
         _ => None,

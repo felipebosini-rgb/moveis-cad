@@ -751,3 +751,31 @@ fn desfazer_de_fora_ainda_sincroniza_a_planta_e_depois_ela_fica_em_dia() {
     quadro_como_a_tela(&mut s);
     assert!(s.planta_em_dia());
 }
+
+// ------------------------------------------------------------------------------ achado 8
+
+#[test]
+fn escala_repetida_pela_linha_de_comando_para_no_limite_do_desenho() {
+    let mut s = livre();
+    digitar(&mut s, &["L", "0,0", "1000,0", ""]);
+    let mut maior: f64 = 0.0;
+    for _ in 0..12 {
+        digitar(&mut s, &["SC", "ALL", "", "0,0", "1000"]);
+        s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+        for (_, d) in s.projeto().desenhos().iter() {
+            for e in &d.documento.modelo {
+                if let Forma2D::Linha(l) = &e.forma {
+                    maior = maior.max(l.fim.x.abs()).max(l.fim.y.abs());
+                }
+            }
+        }
+    }
+    assert!(maior <= 1e9, "a escala passou do limite: {maior:e}");
+    assert!(maior > 1e6, "as primeiras escalas valem: {maior:e}");
+    assert!(
+        tudo_que_a_linha_disse(&s).contains("além do limite do desenho"),
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    s.projeto().validar().unwrap();
+}

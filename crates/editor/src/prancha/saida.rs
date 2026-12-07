@@ -1,0 +1,547 @@
+//! Exportar o PDF e imprimir pelo PDF (etapa 6C), sem tela e sem disco.
+//!
+//! # Exportar
+//!
+//! [`gerar_pdfs`] monta as pranchas pedidas (com o cache de vistas da sessão), acha a tabela de
+//! penas de cada uma ([`resolver_tabela`](cad2d::penas::resolver_tabela): tabela ausente = aviso
+//! e a padrão), gera um PDF com uma página por prancha ou um PDF por prancha e devolve os
+//! **bytes** e **todos os avisos** (da montagem, das penas e do PDF), para a tela mostrar **antes
+//! de gravar**. Quem grava (o pacote `app`) escolhe o destino com o diálogo do sistema.
+//!
+//! - **A data de hoje** entra no carimbo na hora de gerar, como parâmetro (`hoje`, `AAAA-MM-DD`):
+//!   o modelo e o PDF não têm relógio, e o PDF segue **determinístico** (os mesmos bytes) para a
+//!   mesma entrada. O carimbo que tem data de emissão própria usa a dele.
+//! - Os metadados do PDF levam o nome do projeto (título), o responsável (autor) e o nome da
+//!   prancha (assunto), **sem data**.
+//!
+//! # Imprimir (pelo PDF)
+//!
+//! Decisão do Felipe: imprimir é **gerar o PDF numa pasta temporária e abri-lo no leitor de PDF
+//! do sistema**, já no tamanho da folha (o PDF leva `PrintScaling /None`). [`preparar_impressao`]
+//! devolve os bytes, o nome do arquivo temporário (único por impressão, ver
+//! [`nome_do_temporario`]) e o aviso que a tela mostra: "Imprima em tamanho real (100%), sem
+//! ajustar à página". [`comando_de_abrir`] monta o programa e os argumentos que abrem o arquivo
+//! (Windows, macOS, Linux), **sem executá-los**: o `app` os roda com `std::process::Command`.
+//! [`e_temporario_do_programa`] reconhece os arquivos que o programa deixou na pasta temporária,
+//! para a limpeza dos antigos.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use cad2d::penas::{OrigemDaTabela, TabelaDePenas, resolver_tabela};
+use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, VersaoDoModelo, montar_prancha};
+use cad2d::saida::pdf::{
+    MetadadosDoPdf, OpcoesDoPdf, PaginaDoPdf, gerar_pdf, gerar_pdfs_separados,
+};
+use modelo::{Id, Prancha, Projeto, data_valida};
+
+/// O aviso que a tela mostra ao imprimir.
+pub const AVISO_DE_TAMANHO_REAL: &str =
+    "Imprima em tamanho real (100%), sem ajustar à página: a escala das vistas só vale assim.";
+
+/// Quais pranchas exportar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Quais {
+    /// Todas, em ordem de número.
+    Todas,
+    /// As marcadas (em ordem de número; as que não existem mais são ignoradas).
+    Marcadas(Vec<Id<Prancha>>),
+}
+
+/// Como sai: um PDF só (uma página por prancha) ou um PDF por prancha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComoSai {
+    UmPdf,
+    UmPorPrancha,
+}
+
+/// O pedido de exportação.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PedidoDeExportacao {
+    pub quais: Quais,
+    pub como: ComoSai,
+    /// A data de hoje, `AAAA-MM-DD` (entra no carimbo sem data de emissão).
+    pub hoje: String,
+}
+
+/// De onde veio um aviso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrigemDoAviso {
+    /// A montagem da prancha (vista apagada, carimbo que não cabe...).
+    Montagem,
+    /// A tabela de penas (não existe, inválida).
+    Penas,
+    /// A geração do PDF (texto fora da codificação, coordenada ruim...).
+    Pdf,
+}
+
+/// Um aviso da saída, com a prancha a que se refere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvisoDaSaida {
+    pub prancha: Option<Id<Prancha>>,
+    pub origem: OrigemDoAviso,
+    pub mensagem: String,
+}
+
+/// Um PDF pronto para gravar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArquivoGerado {
+    /// O nome sugerido (`Obra - pranchas.pdf`, `01 - Planta e elevação.pdf`), sem pasta e sem
+    /// caractere que o sistema recuse.
+    pub nome_sugerido: String,
+    pub bytes: Vec<u8>,
+    /// As pranchas que estão nele, na ordem das páginas.
+    pub pranchas: Vec<Id<Prancha>>,
+}
+
+/// O que [`gerar_pdfs`] devolve: os arquivos e todos os avisos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaidaDePdfs {
+    pub arquivos: Vec<ArquivoGerado>,
+    pub avisos: Vec<AvisoDaSaida>,
+}
+
+/// O que [`preparar_impressao`] devolve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Impressao {
+    pub bytes: Vec<u8>,
+    /// O nome do PDF temporário (sem pasta), único por impressão.
+    pub nome_do_temporario: String,
+    /// "Imprima em tamanho real…" mais o formato da folha.
+    pub aviso: String,
+    pub avisos: Vec<AvisoDaSaida>,
+}
+
+/// Troca o que o sistema de arquivos recusa (ou que atrapalha: separadores, `:`, controle, os
+/// reservados do Windows) por `-`, apara pontas e limita o tamanho. Nunca devolve vazio.
+pub fn nome_de_arquivo_seguro(nome: &str) -> String {
+    let mut s: String = nome
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    s = s.trim().trim_matches('.').trim().chars().take(80).collect();
+    let reservado = {
+        let n = s.split('.').next().unwrap_or("").to_uppercase();
+        matches!(n.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (n.len() == 4
+                && (n.starts_with("COM") || n.starts_with("LPT"))
+                && n.ends_with(|c: char| c.is_ascii_digit()))
+    };
+    if s.is_empty() || reservado {
+        s = format!("prancha-{s}");
+        s = s.trim_end_matches('-').to_owned();
+    }
+    s
+}
+
+fn confere_hoje(hoje: &str) -> Result<(), String> {
+    if data_valida(hoje) {
+        Ok(())
+    } else {
+        Err(format!(
+            "A data de hoje («{hoje}») não é válida (AAAA-MM-DD)."
+        ))
+    }
+}
+
+struct Montada {
+    id: Id<Prancha>,
+    nome: String,
+    numero: u32,
+    exibicao: cad2d::prancha::ExibicaoDaPrancha,
+    tabela: TabelaDePenas,
+}
+
+fn montar_todas(
+    projeto: &Projeto,
+    ids: &[Id<Prancha>],
+    versao: VersaoDoModelo,
+    cache: &mut CacheDeVistas,
+    empresa: &[TabelaDePenas],
+    hoje: &str,
+    avisos: &mut Vec<AvisoDaSaida>,
+) -> Result<Vec<Montada>, String> {
+    let opcoes = OpcoesDaPrancha {
+        hoje: hoje.to_owned(),
+        area_visivel: None,
+        moldura_e_carimbo: true,
+        ..OpcoesDaPrancha::default()
+    };
+    let mut montadas = Vec::new();
+    for &id in ids {
+        let Some(p) = projeto.obter(id) else { continue };
+        let exibicao = montar_prancha(projeto, id, versao, cache, &opcoes)
+            .map_err(|e| format!("Prancha «{}»: {e}", p.nome))?;
+        for a in &exibicao.avisos {
+            avisos.push(AvisoDaSaida {
+                prancha: Some(id),
+                origem: OrigemDoAviso::Montagem,
+                mensagem: format!("Prancha «{}»: {}", p.nome, a.mensagem),
+            });
+        }
+        let resolvida = resolver_tabela(p.tabela_de_penas.as_deref(), empresa);
+        if let Some(a) = &resolvida.aviso {
+            avisos.push(AvisoDaSaida {
+                prancha: Some(id),
+                origem: OrigemDoAviso::Penas,
+                mensagem: format!("Prancha «{}»: {a}", p.nome),
+            });
+        }
+        debug_assert!(
+            resolvida.aviso.is_none() || resolvida.origem == OrigemDaTabela::PadraoPorFalta
+        );
+        montadas.push(Montada {
+            id,
+            nome: p.nome.clone(),
+            numero: p.numero,
+            exibicao,
+            tabela: resolvida.tabela,
+        });
+    }
+    Ok(montadas)
+}
+
+fn opcoes_do_pdf(projeto: &Projeto, assunto: Option<String>) -> OpcoesDoPdf {
+    let meta = projeto.meta();
+    OpcoesDoPdf {
+        comprimir: true,
+        metadados: MetadadosDoPdf {
+            titulo: Some(meta.nome.clone()),
+            autor: meta.responsavel.clone(),
+            assunto,
+            data: None,
+        },
+    }
+}
+
+/// Gera o(s) PDF(s) do pedido. `versao` é a [`VersaoDoModelo`] da sessão e `cache` o cache de
+/// vistas dela. Ver o módulo.
+///
+/// # Erros
+///
+/// Sem pranchas para exportar; data de hoje inválida; folha de tamanho inválido (o PDF recusa).
+pub fn gerar_pdfs(
+    projeto: &Projeto,
+    versao: VersaoDoModelo,
+    cache: &mut CacheDeVistas,
+    empresa: &[TabelaDePenas],
+    pedido: &PedidoDeExportacao,
+) -> Result<SaidaDePdfs, String> {
+    confere_hoje(&pedido.hoje)?;
+    let em_ordem = projeto.vista().pranchas_em_ordem();
+    let ids: Vec<Id<Prancha>> = match &pedido.quais {
+        Quais::Todas => em_ordem.iter().map(|(id, _)| *id).collect(),
+        Quais::Marcadas(m) => em_ordem
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| m.contains(id))
+            .collect(),
+    };
+    if ids.is_empty() {
+        return Err("Não há prancha para exportar: marque ao menos uma.".to_owned());
+    }
+    let mut avisos = Vec::new();
+    let montadas = montar_todas(
+        projeto,
+        &ids,
+        versao,
+        cache,
+        empresa,
+        &pedido.hoje,
+        &mut avisos,
+    )?;
+    let paginas: Vec<PaginaDoPdf<'_>> = montadas
+        .iter()
+        .map(|m| PaginaDoPdf {
+            prancha: &m.exibicao,
+            tabela: &m.tabela,
+        })
+        .collect();
+    let mut arquivos = Vec::new();
+    let mut do_pdf = |pagina: Option<usize>, ids_da_saida: &[usize], mensagem: String| {
+        avisos.push(AvisoDaSaida {
+            prancha: pagina
+                .or(ids_da_saida.first().copied())
+                .and_then(|i| montadas.get(i))
+                .map(|m| m.id),
+            origem: OrigemDoAviso::Pdf,
+            mensagem,
+        });
+    };
+    match pedido.como {
+        ComoSai::UmPdf => {
+            let saida =
+                gerar_pdf(&paginas, &opcoes_do_pdf(projeto, None)).map_err(|e| e.to_string())?;
+            let todas: Vec<usize> = (0..montadas.len()).collect();
+            for a in saida.avisos {
+                do_pdf(a.pagina, &todas, a.mensagem);
+            }
+            arquivos.push(ArquivoGerado {
+                nome_sugerido: format!(
+                    "{} - pranchas.pdf",
+                    nome_de_arquivo_seguro(&projeto.meta().nome)
+                ),
+                bytes: saida.bytes,
+                pranchas: montadas.iter().map(|m| m.id).collect(),
+            });
+        }
+        ComoSai::UmPorPrancha => {
+            let saidas = gerar_pdfs_separados(&paginas, &opcoes_do_pdf(projeto, None))
+                .map_err(|e| e.to_string())?;
+            for (i, saida) in saidas.into_iter().enumerate() {
+                for a in saida.avisos {
+                    do_pdf(a.pagina, &[i], a.mensagem);
+                }
+                let m = &montadas[i];
+                arquivos.push(ArquivoGerado {
+                    nome_sugerido: format!(
+                        "{:02} - {}.pdf",
+                        m.numero,
+                        nome_de_arquivo_seguro(&m.nome)
+                    ),
+                    bytes: saida.bytes,
+                    pranchas: vec![m.id],
+                });
+            }
+        }
+    }
+    // Nomes repetidos (duas pranchas de mesmo número e nome não existem, mas o nome seguro pode
+    // colidir): numera.
+    let mut vistos: Vec<String> = Vec::new();
+    for a in &mut arquivos {
+        let base = a.nome_sugerido.clone();
+        let mut k = 2;
+        while vistos
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&a.nome_sugerido))
+        {
+            a.nome_sugerido = format!("{} ({k}).pdf", base.trim_end_matches(".pdf"));
+            k += 1;
+        }
+        vistos.push(a.nome_sugerido.clone());
+    }
+    Ok(SaidaDePdfs { arquivos, avisos })
+}
+
+/// Prepara a impressão da prancha `prancha`: o PDF (no tamanho da folha), o nome do temporário e o
+/// aviso de tamanho real. `(pid, sequencia)`: `sequencia` é um número que muda a cada impressão do programa (um
+/// contador); junto do `pid` do processo, o nome do temporário é único.
+pub fn preparar_impressao(
+    projeto: &Projeto,
+    versao: VersaoDoModelo,
+    cache: &mut CacheDeVistas,
+    empresa: &[TabelaDePenas],
+    prancha: Id<Prancha>,
+    hoje: &str,
+    (pid, sequencia): (u32, u64),
+) -> Result<Impressao, String> {
+    confere_hoje(hoje)?;
+    let p = projeto
+        .obter(prancha)
+        .ok_or_else(|| "A prancha não existe mais.".to_owned())?;
+    let mut avisos = Vec::new();
+    let montadas = montar_todas(
+        projeto,
+        &[prancha],
+        versao,
+        cache,
+        empresa,
+        hoje,
+        &mut avisos,
+    )?;
+    let paginas: Vec<PaginaDoPdf<'_>> = montadas
+        .iter()
+        .map(|m| PaginaDoPdf {
+            prancha: &m.exibicao,
+            tabela: &m.tabela,
+        })
+        .collect();
+    let saida = gerar_pdf(&paginas, &opcoes_do_pdf(projeto, Some(p.nome.clone())))
+        .map_err(|e| e.to_string())?;
+    for a in saida.avisos {
+        avisos.push(AvisoDaSaida {
+            prancha: Some(prancha),
+            origem: OrigemDoAviso::Pdf,
+            mensagem: a.mensagem,
+        });
+    }
+    let (l, a) = p.formato.dimensoes();
+    Ok(Impressao {
+        bytes: saida.bytes,
+        nome_do_temporario: nome_do_temporario(&p.nome, pid, sequencia),
+        aviso: format!(
+            "{AVISO_DE_TAMANHO_REAL} Folha {} ({l} x {a} mm).",
+            p.formato.rotulo()
+        ),
+        avisos,
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// O temporário e o "abrir"
+// ---------------------------------------------------------------------------------------
+
+/// O começo do nome de todo PDF temporário do programa.
+pub const PREFIXO_DO_TEMPORARIO: &str = "axiordos-impressao-";
+
+/// O nome do PDF temporário de uma impressão: `axiordos-impressao-<pid>-<sequência>-<nome>.pdf`.
+/// Único por impressão (o `pid` separa dois programas abertos, a sequência separa duas impressões
+/// do mesmo).
+pub fn nome_do_temporario(nome_da_prancha: &str, pid: u32, sequencia: u64) -> String {
+    let nome: String = nome_de_arquivo_seguro(nome_da_prancha)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(40)
+        .collect();
+    format!("{PREFIXO_DO_TEMPORARIO}{pid}-{sequencia}-{nome}.pdf")
+}
+
+/// O arquivo é um temporário que o programa deixou (pelo nome)? Só estes se apagam na limpeza.
+pub fn e_temporario_do_programa(nome_do_arquivo: &str) -> bool {
+    nome_do_arquivo.starts_with(PREFIXO_DO_TEMPORARIO) && nome_do_arquivo.ends_with(".pdf")
+}
+
+/// O sistema em que se abre o arquivo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SistemaDeAbrir {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl SistemaDeAbrir {
+    /// O sistema para o qual o programa foi compilado.
+    pub const fn atual() -> Self {
+        if cfg!(windows) {
+            SistemaDeAbrir::Windows
+        } else if cfg!(target_os = "macos") {
+            SistemaDeAbrir::MacOs
+        } else {
+            SistemaDeAbrir::Linux
+        }
+    }
+}
+
+/// O programa e os argumentos que abrem um arquivo no aplicativo padrão do sistema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComandoDeAbrir {
+    pub programa: String,
+    pub argumentos: Vec<OsString>,
+}
+
+/// Monta o comando que abre `caminho` no leitor de PDF padrão do sistema, **sem executar**.
+///
+/// - Windows: `explorer.exe <caminho>` (sem passar pelo `cmd`, que interpreta `&`, `^`, `%`).
+/// - macOS: `open <caminho>`. Linux: `xdg-open <caminho>`.
+///
+/// O caminho tem de ser **absoluto** (um caminho que começa com `-` viraria opção do programa) e
+/// sem caractere de controle.
+pub fn comando_de_abrir(sistema: SistemaDeAbrir, caminho: &Path) -> Result<ComandoDeAbrir, String> {
+    if !caminho.is_absolute() {
+        return Err(format!(
+            "O caminho «{}» não é absoluto: o PDF não foi aberto.",
+            caminho.display()
+        ));
+    }
+    if caminho.to_string_lossy().chars().any(char::is_control) {
+        return Err("O caminho do PDF tem caractere de controle: não foi aberto.".to_owned());
+    }
+    let programa = match sistema {
+        SistemaDeAbrir::Windows => "explorer.exe",
+        SistemaDeAbrir::MacOs => "open",
+        SistemaDeAbrir::Linux => "xdg-open",
+    };
+    Ok(ComandoDeAbrir {
+        programa: programa.to_owned(),
+        argumentos: vec![caminho.as_os_str().to_owned()],
+    })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn nomes_de_arquivo_seguros() {
+        assert_eq!(
+            nome_de_arquivo_seguro("Planta e elevação"),
+            "Planta e elevação"
+        );
+        assert_eq!(
+            nome_de_arquivo_seguro("a/b\\c:d*e?f\"g<h>i|j"),
+            "a-b-c-d-e-f-g-h-i-j"
+        );
+        let h = nome_de_arquivo_seguro("..\\..\\x");
+        assert!(
+            !h.contains('\\') && !h.contains('/') && !h.starts_with('.'),
+            "{h}"
+        );
+        for ruim in ["", "   ", "...", "CON", "nul.txt", "COM1", "lpt9"] {
+            let n = nome_de_arquivo_seguro(ruim);
+            assert!(!n.is_empty(), "{ruim:?}");
+            assert!(n.starts_with("prancha"), "{ruim:?} -> {n:?}");
+        }
+        assert!(nome_de_arquivo_seguro(&"x".repeat(500)).chars().count() <= 80);
+        assert!(
+            !nome_de_arquivo_seguro("a\u{0}b\nc")
+                .chars()
+                .any(char::is_control)
+        );
+    }
+
+    #[test]
+    fn temporario_unico_e_reconhecivel() {
+        let a = nome_do_temporario("Planta e elevação", 10, 1);
+        let b = nome_do_temporario("Planta e elevação", 10, 2);
+        let c = nome_do_temporario("Planta e elevação", 11, 1);
+        assert!(a != b && a != c && b != c);
+        assert!(a.is_ascii(), "{a}");
+        assert!(e_temporario_do_programa(&a));
+        assert!(!e_temporario_do_programa("obra.pdf"));
+        assert!(!e_temporario_do_programa("axiordos-impressao-1.txt"));
+        // Nome hostil da prancha não escapa da pasta.
+        let h = nome_do_temporario("../../etc/passwd\0", 1, 1);
+        assert!(
+            !h.contains('/') && !h.contains('\\') && !h.contains('\0'),
+            "{h}"
+        );
+    }
+
+    #[test]
+    fn comando_de_abrir_por_sistema() {
+        let c = PathBuf::from(if cfg!(windows) {
+            "C:\\Temp\\a b.pdf"
+        } else {
+            "/tmp/a b.pdf"
+        });
+        for (sis, prog) in [
+            (SistemaDeAbrir::Windows, "explorer.exe"),
+            (SistemaDeAbrir::MacOs, "open"),
+            (SistemaDeAbrir::Linux, "xdg-open"),
+        ] {
+            let cmd = comando_de_abrir(sis, &c).unwrap();
+            assert_eq!(cmd.programa, prog);
+            assert_eq!(
+                cmd.argumentos,
+                vec![c.as_os_str().to_owned()],
+                "um argumento só, com espaço"
+            );
+        }
+    }
+
+    #[test]
+    fn comando_de_abrir_recusa_caminho_relativo_ou_com_controle() {
+        assert!(comando_de_abrir(SistemaDeAbrir::Linux, Path::new("-rf")).is_err());
+        assert!(comando_de_abrir(SistemaDeAbrir::Linux, Path::new("a.pdf")).is_err());
+        if !cfg!(windows) {
+            assert!(comando_de_abrir(SistemaDeAbrir::Linux, Path::new("/tmp/a\nb.pdf")).is_err());
+        }
+    }
+}

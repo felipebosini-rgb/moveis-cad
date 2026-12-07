@@ -328,6 +328,8 @@ pub struct Sessao {
     padrao_da_empresa: PadraoConstrutivo,
     /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
     planta: crate::planta::Planta,
+    /// A aba Prancha do CAD 2D (etapa 6C): estado e lógica, sem janela.
+    prancha: crate::prancha::EstadoDaPrancha,
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
     edicao_movel: Option<EdicaoDaElevacao>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
@@ -372,6 +374,7 @@ impl Sessao {
             retidos_no_arquivo: BTreeMap::new(),
             padrao_da_empresa: PadraoConstrutivo::default(),
             planta: crate::planta::Planta::nova(),
+            prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
             frontal_em_cache: None,
         };
@@ -1533,6 +1536,46 @@ impl Sessao {
         // veio antes ou no meio, fica pendente.
         if em_dia {
             self.versao_vista_pela_planta = self.versao_do_projeto;
+        }
+        r
+    }
+
+    /// O estado da aba Prancha (só leitura). Para agir, [`Sessao::prancha_com`].
+    pub fn prancha(&self) -> &crate::prancha::EstadoDaPrancha {
+        &self.prancha
+    }
+
+    /// Roda `f` com o [`EstadoDaPrancha`](crate::prancha::EstadoDaPrancha) e o
+    /// [`Mundo`](crate::planta::Mundo) da sessão. Os registros aplicados (um por operação, o
+    /// desfazer único do projeto) entram na fila de [`Sessao::tomar_registros`], o projeto passa a
+    /// contar como alterado, a cena 3D é refeita e a seleção 3D perde o que sumiu. A planta da
+    /// aba Planta fica por sincronizar ([`Sessao::planta_em_dia`] passa a `false`).
+    pub fn prancha_com<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::prancha::EstadoDaPrancha, &mut crate::planta::Mundo<'_>) -> R,
+    ) -> R {
+        let mut prancha = std::mem::take(&mut self.prancha);
+        if let Some(e) = self.configuracao.esquema_mouse {
+            prancha.planta_mut().definir_esquema_do_mouse(e);
+        }
+        let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
+            .com_versao(self.versao_do_projeto)
+            .somente_leitura(self.somente_leitura);
+        let r = f(&mut prancha, &mut mundo);
+        let aplicados = std::mem::take(&mut mundo.aplicados);
+        self.prancha = prancha;
+        if !aplicados.is_empty() {
+            for registro in &aplicados {
+                self.registrar_aplicado(registro);
+            }
+            self.invalidar_cena();
+            let projeto = &self.projeto;
+            self.selecao.manter_so(|i| match i {
+                Item::Movel(m) => projeto.moveis().contem(m),
+                Item::Chapa(c) => projeto.chapas().contem(c),
+                Item::Decoracao(d) => projeto.malhas().contem(d),
+            });
+            self.sincronizar_edicao_do_movel();
         }
         r
     }

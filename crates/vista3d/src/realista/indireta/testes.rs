@@ -408,7 +408,7 @@ fn espelho_vira_metal_liso_e_a_emissao_vira_cd_por_m2() {
     let mut e = Aparencia::opaca("lampada", [255, 255, 255], 0.5, 0.0);
     e.emissao = [1.0, 0.5, 0.0];
     e.intensidade_emissao = 300.0;
-    let m = materiais_da_cena(&[a, e]);
+    let m = materiais_da_cena(&[a, e], &[]);
     assert_eq!(m[1].metalico, 1.0);
     assert!(m[1].rugosidade <= 0.08 + 1e-6);
     assert_eq!(m[2].emissao, [300.0, 150.0, 0.0]);
@@ -631,4 +631,155 @@ fn o_gerador_de_raios_confere_com_raio_do_pixel_da_camera() {
         assert!(comprimento(subtrair(d, ed)) < 1e-5);
     }
     let _ = AtomicBool::new(false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b: a cor média das texturas no material do rebatimento
+// ---------------------------------------------------------------------------------------------
+
+mod cor_media_das_texturas {
+    use super::*;
+    use crate::realista::indireta::cor_media::{
+        CacheDeCores, calcular, cor_media, cor_media_em, media_de_rgba8,
+    };
+    use crate::realista::texturas::{TexturaCena, gerar};
+    use modelo::PadraoMaterial;
+
+    /// Uma imagem PNG de `l x a` pixels com a cor de cada um dada por `cor(x, y)`.
+    fn png(l: u32, a: u32, cor: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(l, a);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let c = cor(x, y);
+            *p = image::Rgba([c[0], c[1], c[2], 255]);
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    fn aparencia_com_textura(cor_base: [u8; 3]) -> Aparencia {
+        let mut a = Aparencia::opaca("textura", cor_base, 0.6, 0.0);
+        a.textura_cor = Some(0);
+        a
+    }
+
+    #[test]
+    fn o_xadrez_preto_e_branco_da_meio_em_luz_linear_e_nao_em_srgb() {
+        // Média em sRGB (127/128) dá 0,21 linear; a luz que bate no xadrez é a média em luz linear:
+        // metade dos texels reflete tudo e metade nada, 0,5.
+        let bytes = png(
+            8,
+            8,
+            |x, y| if (x + y) % 2 == 0 { [0; 3] } else { [255; 3] },
+        );
+        let t = TexturaCena::foto(bytes, [200.0, 200.0]);
+        // A cor de reserva é bem diferente de propósito: não pode aparecer.
+        let m = materiais_da_cena(&[aparencia_com_textura([200, 30, 30])], &[t]);
+        for c in 0..3 {
+            assert!((m[1].base[c] - 0.5).abs() < 1e-3, "{:?}", m[1].base);
+        }
+        // O erro que a média em sRGB cometeria: o byte 128 vale 0,2159 linear.
+        assert!((m[1].base[0] - 0.2159).abs() > 0.25);
+    }
+
+    #[test]
+    fn a_media_da_foto_confere_com_a_conta_a_mao() {
+        // 2 x 2 pixels: (255, 0, 0), (255, 0, 0), (0, 0, 0), (0, 128, 255).
+        // R: (1 + 1 + 0 + 0) / 4 = 0,5. G: (0 + 0 + 0 + 0,215861) / 4 = 0,053965 (o byte 128 vale
+        // ((128/255 + 0,055) / 1,055)^2,4 = 0,215861 linear). B: (0 + 0 + 0 + 1) / 4 = 0,25.
+        let bytes = png(2, 2, |x, y| match (x, y) {
+            (0, 0) | (1, 0) => [255, 0, 0],
+            (0, 1) => [0, 0, 0],
+            _ => [0, 128, 255],
+        });
+        let t = TexturaCena::foto(bytes, [100.0, 100.0]);
+        let m = cor_media(&t).expect("lê");
+        assert!((m.base[0] - 0.5).abs() < 1e-4, "{:?}", m.base);
+        assert!((m.base[1] - 0.053_965).abs() < 1e-4, "{:?}", m.base);
+        assert!((m.base[2] - 0.25).abs() < 1e-4, "{:?}", m.base);
+        // A fase A grava 128 no alfa de toda foto (a rugosidade do material).
+        assert_eq!(m.fator_de_rugosidade, 1.0);
+    }
+
+    #[test]
+    fn a_textura_gerada_vale_a_media_linear_da_grade_e_nao_a_cor_de_reserva() {
+        let padrao = PadraoMaterial::Madeira {
+            cor_clara: [218, 185, 143],
+            cor_escura: [138, 98, 56],
+            espacamento_mm: 6.0,
+            semente: 1,
+        };
+        let t = TexturaCena::gerada(padrao.clone());
+        let reserva = [90, 90, 90];
+        let m = materiais_da_cena(&[aparencia_com_textura(reserva)], std::slice::from_ref(&t));
+        // O resultado confere com a média linear de uma grade independente (de outra resolução).
+        let g = gerar(&padrao, 128);
+        let esperado = media_de_rgba8(&g.cor);
+        for c in 0..3 {
+            assert!(
+                (m[1].base[c] / esperado.base[c] - 1.0).abs() < 0.02,
+                "canal {c}: {} contra {}",
+                m[1].base[c],
+                esperado.base[c]
+            );
+        }
+        // E é uma madeira (mais clara que a reserva cinza-escura de 90/255 = 0,10 linear).
+        assert!(m[1].base[0] > 0.2 && m[1].base[0] != srgb_para_linear_teste(reserva[0]));
+    }
+
+    fn srgb_para_linear_teste(v: u8) -> f32 {
+        crate::realista::materiais::srgb_para_linear(v)
+    }
+
+    #[test]
+    fn o_resultado_vai_para_o_cache_e_nao_se_recalcula() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let t = TexturaCena::foto(png(4, 4, |x, _| [x as u8 * 60, 10, 10]), [100.0, 100.0]);
+        let ruim = TexturaCena::foto(b"lixo".to_vec(), [100.0, 100.0]);
+        let cache = CacheDeCores::default();
+        let contas = AtomicU32::new(0);
+        let conta = |f: &crate::realista::texturas::FonteTextura| {
+            contas.fetch_add(1, Ordering::SeqCst);
+            calcular(f)
+        };
+        let a = cor_media_em(&cache, &t, &conta).expect("lê");
+        assert_eq!(cor_media_em(&cache, &t, &conta), Some(a));
+        assert_eq!(
+            contas.load(Ordering::SeqCst),
+            1,
+            "a segunda vez vem do cache"
+        );
+        // A foto ruim também fica guardada (como `None`): não se decodifica de novo a cada reinício.
+        assert_eq!(cor_media_em(&cache, &ruim, &conta), None);
+        assert_eq!(cor_media_em(&cache, &ruim, &conta), None);
+        assert_eq!(contas.load(Ordering::SeqCst), 2);
+        // E o cache do processo devolve o mesmo valor que a conta direta.
+        assert_eq!(cor_media(&t), Some(a));
+    }
+
+    #[test]
+    fn a_foto_ilegivel_cai_na_cor_de_reserva_como_a_fase_a() {
+        let ruim = TexturaCena::foto(b"isto nao e uma imagem".to_vec(), [100.0, 100.0]);
+        let m = materiais_da_cena(&[aparencia_com_textura([188, 188, 188])], &[ruim]);
+        assert!((m[1].base[0] - 0.5029).abs() < 1e-3, "{:?}", m[1].base);
+    }
+
+    #[test]
+    fn a_rugosidade_leva_o_fator_medio_da_textura() {
+        // Textura gerada: o alfa guarda o fator de rugosidade (128 = o do material).
+        let padrao = PadraoMaterial::Madeira {
+            cor_clara: [218, 185, 143],
+            cor_escura: [138, 98, 56],
+            espacamento_mm: 6.0,
+            semente: 1,
+        };
+        let t = TexturaCena::gerada(padrao.clone());
+        let fator = media_de_rgba8(&gerar(&padrao, 128).cor).fator_de_rugosidade;
+        let m = materiais_da_cena(&[aparencia_com_textura([90; 3])], &[t]);
+        assert!(
+            (m[1].rugosidade - 0.6 * fator).abs() < 0.02,
+            "{} {fator}",
+            m[1].rugosidade
+        );
+    }
 }

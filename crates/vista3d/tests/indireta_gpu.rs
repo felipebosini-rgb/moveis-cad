@@ -2128,7 +2128,7 @@ fn bvh_em_pente(niveis: u32) -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
         },
         nos,
         triangulos,
-        materiais: materiais_da_cena(&[]),
+        materiais: materiais_da_cena(&[], &[]),
         origem: [0.0; 3],
         caixa: Caixa3 {
             min: [x_fim as f64, -R as f64, -R as f64],

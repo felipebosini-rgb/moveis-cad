@@ -45,8 +45,8 @@
 //!   de quem não tem aparência (rugosidade 0,6, a cor vem do triângulo) e `materiais[n]` é
 //!   `cena.aparencias[n - 1]`. Cor **linear**; emissão já em cd/m² (cor × luminância); espelho
 //!   (`reflexo` > [`LIMIAR_ESPELHO`]) vira metal liso, como a fase A faz sem o reflexo planar.
-//!   Texturas **não** entram (vale a `cor_base`, a cor de reserva que a fase A já guarda como a
-//!   média da textura nos exemplos); a cor média da textura é do B3.
+//!   Texturas **não** têm uv na BVH: com `textura_cor` vale a **cor média linear da textura** que a
+//!   fase A desenha (B3b, [`super::cor_media`]; sem textura legível, a `cor_base`).
 //!
 //! # A travessia (a que o WGSL repetirá)
 //!
@@ -554,7 +554,14 @@ fn interseccao_com_triangulo(
 }
 
 /// Material de cada aparência (índice = [`IdAparencia`]; o 0 é o de quem não tem aparência).
-pub fn materiais_da_cena(aparencias: &[Aparencia]) -> Vec<MaterialPlano> {
+///
+/// Com textura (`textura_cor`), a cor é a **média linear da textura** que a fase A desenha (ver
+/// [`super::cor_media`]) e a rugosidade leva o fator médio dela, como `carrega_material` do shader;
+/// sem textura, ou se ela não pôde ser lida, vale a `cor_base`.
+pub fn materiais_da_cena(
+    aparencias: &[Aparencia],
+    texturas: &[crate::realista::texturas::TexturaCena],
+) -> Vec<MaterialPlano> {
     let mut v = Vec::with_capacity(aparencias.len() + 1);
     v.push(MaterialPlano {
         base: [1.0; 3],
@@ -565,16 +572,26 @@ pub fn materiais_da_cena(aparencias: &[Aparencia]) -> Vec<MaterialPlano> {
     for a in aparencias {
         let espelho = a.reflexo > LIMIAR_ESPELHO;
         let lum = a.intensidade_emissao.max(0.0);
-        v.push(MaterialPlano {
-            base: [
+        let media = a
+            .textura_cor
+            .and_then(|i| texturas.get(i as usize))
+            .and_then(super::cor_media::cor_media);
+        let base = media.map_or(
+            [
                 srgb_para_linear(a.cor_base[0]),
                 srgb_para_linear(a.cor_base[1]),
                 srgb_para_linear(a.cor_base[2]),
             ],
+            |m| m.base,
+        );
+        let rugosidade =
+            (a.rugosidade * media.map_or(1.0, |m| m.fator_de_rugosidade)).clamp(0.0, 1.0);
+        v.push(MaterialPlano {
+            base,
             rugosidade: if espelho {
-                a.rugosidade.clamp(0.0, 1.0).min(RUGOSIDADE_DO_ESPELHO)
+                rugosidade.min(RUGOSIDADE_DO_ESPELHO)
             } else {
-                a.rugosidade.clamp(0.0, 1.0)
+                rugosidade
             },
             emissao: [
                 a.emissao[0].max(0.0) * lum,
@@ -739,7 +756,7 @@ pub fn montar_cancelavel(
     if parar() {
         return Err(ErroBvh::Cancelada);
     }
-    let materiais = materiais_da_cena(&cena.aparencias);
+    let materiais = materiais_da_cena(&cena.aparencias, &cena.texturas);
 
     // 3. A árvore.
     let (nos, triangulos, tempo_da_arvore) = if planos.is_empty() {

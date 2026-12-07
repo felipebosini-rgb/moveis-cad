@@ -1505,6 +1505,15 @@ impl Renderizador {
             .is_some_and(RenderRealista::pipelines_da_indireta_prontos)
     }
 
+    /// Só para os testes: o custo fixo do quadro (ms) que a política de faixas da luz indireta
+    /// aprendeu (a parede menos o compute), se já aprendeu.
+    #[cfg(feature = "exemplos")]
+    pub fn custo_fixo_da_indireta_ms(&self) -> Option<f64> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::custo_fixo_da_indireta_ms)
+    }
+
     /// Em quantas faixas a passada da luz indireta está dividida agora (1 = passadas inteiras).
     pub fn faixas_da_indireta_por_passada(&self) -> u32 {
         self.realista

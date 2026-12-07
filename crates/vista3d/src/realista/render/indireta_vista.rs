@@ -639,6 +639,13 @@ impl RenderRealista {
         self.indireta.pipelines_prontos()
     }
 
+    /// Só os testes: o custo fixo do quadro (ms) que a política de faixas aprendeu (parede menos o
+    /// compute), se já aprendeu.
+    #[cfg(feature = "exemplos")]
+    pub fn custo_fixo_da_indireta_ms(&self) -> Option<f64> {
+        self.indireta.custo_fixo_ms
+    }
+
     /// Faixas por passada da acumulação (1 = passadas inteiras).
     pub fn faixas_da_indireta_por_passada(&self) -> u32 {
         self.indireta.faixas.max(1)

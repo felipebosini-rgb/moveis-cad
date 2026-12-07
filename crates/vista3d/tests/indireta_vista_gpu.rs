@@ -1969,6 +1969,45 @@ fn com_timestamp_numa_placa_lenta_as_faixas_nao_perdem_a_vazao_das_passadas_inte
     );
 }
 
+/// I5b da revisão do PR 51 (mutação "custo fixo do quadro sempre zero"): com timestamp numa placa
+/// lenta (lavapipe, 1024 x 768, com a leitura da imagem a cada quadro) a parede passa de 33 ms
+/// com o compute de uma ou duas faixas, e a política tem de **aprender** esse custo fixo (parede
+/// menos compute) e fazer a faixa custar pelo menos o triplo dele: o número de faixas fica abaixo do
+/// que o custo-alvo fixo de 7,5 ms daria (`custo / 7,5`, dezenas de faixas). Sem aprender o custo fixo, a vazão
+/// medida em `...nao_perdem_a_vazao...` é só ruído; este teste é determinístico no que importa
+/// (o custo fixo ser medido e usado), não na taxa.
+#[test]
+fn com_timestamp_numa_placa_lenta_a_politica_aprende_o_custo_fixo_do_quadro_e_o_usa() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 100_000);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    let mut fixo = None;
+    let mut faixas = Vec::new();
+    let limite = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < limite {
+        quadro_em(&mut r, &camera, &o, 1024, 768);
+        fixo = r.custo_fixo_da_indireta_ms();
+        faixas.push(r.faixas_da_indireta_por_passada());
+        if fixo.is_some_and(|f| f > 10.0) && faixas.len() > 12 {
+            break;
+        }
+    }
+    let fixo = fixo.unwrap_or(0.0);
+    assert!(
+        fixo > 10.0,
+        "o custo fixo do quadro não foi aprendido: {fixo:.1} ms ({faixas:?})"
+    );
+    let ultimas = &faixas[faixas.len().saturating_sub(4)..];
+    assert!(
+        ultimas.iter().all(|&f| (2..=16).contains(&f)),
+        "com o custo fixo de {fixo:.1} ms a faixa devia custar o triplo dele (poucas faixas, não as ~40 \
+         de 7,5 ms): {faixas:?}"
+    );
+}
+
 /// V3: ao mudar as faixas por passada (a unidade do lote) o lote do quadro anterior vale na unidade
 /// nova. Passadas inteiras crescem o lote até o teto do quadro; ao passar a 5 faixas por passada, o
 /// lote do quadro seguinte é o do anterior vezes 5 (até o dobro disso), e não "o anterior" lido em

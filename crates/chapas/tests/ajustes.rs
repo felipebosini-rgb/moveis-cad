@@ -160,7 +160,7 @@ fn medida_somar_e_fixar() {
     assert_eq!((b.comprimento, b.largura), (mm(760.0), mm(500.0)));
     // Somar continua valendo quando o móvel muda; fixar trava.
     let mut r = balcao();
-    r.caixa.largura = mm(1000.0);
+    r.trechos[0].caixa.largura = mm(1000.0);
     let g = gerar_simples(
         &r,
         &[
@@ -385,7 +385,7 @@ fn orfao_volta_a_valer() {
     );
     // Com duas prateleiras a segunda reaparece e os ajustes voltam a valer.
     let mut r = balcao();
-    if let Conteudo::Livre(itens) = &mut r.interior.conteudo
+    if let Conteudo::Livre(itens) = &mut r.trechos[0].interior.conteudo
         && let Some(Item::PrateleirasRegulaveis { quantidade, .. }) = itens.first_mut()
     {
         *quantidade = 2;
@@ -435,8 +435,9 @@ fn divisao_inserida_preserva_chaves_e_ajustes() {
     ];
     let antes = gerar_simples(&balcao(), &ajustes);
     let mut r = balcao();
-    let prateleiras = std::mem::replace(&mut r.interior.conteudo, Conteudo::Livre(vec![]));
-    r.interior.conteudo = Conteudo::Dividido {
+    let prateleiras =
+        std::mem::replace(&mut r.trechos[0].interior.conteudo, Conteudo::Livre(vec![]));
+    r.trechos[0].interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![
             Parte::nova(

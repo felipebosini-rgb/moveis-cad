@@ -34,7 +34,7 @@ fn basculante() -> Receita {
 
 fn sem_pistao() -> Receita {
     let mut r = basculante();
-    r.frentes[0].pistao = None;
+    r.trechos[0].frentes[0].pistao = None;
     r
 }
 
@@ -278,7 +278,7 @@ fn sem_item_de_pistao_o_motor_nao_coloca_e_nao_gera_pendencia() {
 #[test]
 fn item_de_outra_regra_no_lugar_do_pistao_vira_pendencia() {
     let mut r = basculante();
-    r.frentes[0].pistao = Some(id(PUXADOR));
+    r.trechos[0].frentes[0].pistao = Some(id(PUXADOR));
     let g = gerar_simples(&r, &[]);
     assert!(do_pistao(&g).is_empty());
     assert!(
@@ -293,7 +293,7 @@ fn item_de_outra_regra_no_lugar_do_pistao_vira_pendencia() {
 #[test]
 fn pistao_numa_frente_que_nao_e_basculante_nao_fura() {
     let mut r = aereo(&materiais_partida(), &ferragens_partida());
-    r.frentes[0].pistao = Some(id(PISTAO));
+    r.trechos[0].frentes[0].pistao = Some(id(PISTAO));
     let g = gerar_simples(&r, &[]);
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
     assert!(do_pistao(&g).is_empty());
@@ -317,17 +317,17 @@ fn aereo_comum_e_porta_de_abrir_larga_continuam_com_porta_larga() {
 
     // Uma porta só de 1000 mm (limite do padrão: 600).
     let mut larga = comum.clone();
-    larga.caixa.largura = mm(1000.0);
-    larga.frentes[0].tipo = TipoFrente::Porta {
+    larga.trechos[0].caixa.largura = mm(1000.0);
+    larga.trechos[0].frentes[0].tipo = TipoFrente::Porta {
         lado: LadoPorta::Esquerda,
     };
     assert_eq!(porta_larga(&larga), 1);
 
     // A mesma frente, basculante, não avisa; nem com pistão nem sem.
     let mut bascula = larga.clone();
-    bascula.frentes[0].tipo = TipoFrente::Basculante;
+    bascula.trechos[0].frentes[0].tipo = TipoFrente::Basculante;
     assert_eq!(porta_larga(&bascula), 0);
-    bascula.frentes[0].pistao = Some(id(PISTAO));
+    bascula.trechos[0].frentes[0].pistao = Some(id(PISTAO));
     assert_eq!(porta_larga(&bascula), 0);
 }
 
@@ -390,7 +390,7 @@ fn frente_baixa_desliza_o_pistao_para_dentro_da_frente() {
     // Caixa de 110 mm: a frente tem ~107 e a regra pediria o centro a 100 mm do topo, com os
     // furos fora da peça. O motor desliza o pistão no passo de 32 mm até caber.
     let mut r = basculante();
-    r.caixa.altura = mm(110.0);
+    r.trechos[0].caixa.altura = mm(110.0);
     let g = gerar_simples(&r, &[]);
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
     let furos = furos_do_pistao(&g);
@@ -415,7 +415,7 @@ fn caixa_rasa_demais_para_o_pistao_vira_pendencia_e_nao_fura_fora_da_peca() {
     // Profundidade de 80 mm: a fixação a 100 mm da frente fica fora da lateral em qualquer
     // altura, e o motor diz que não colocou (nunca fura fora da peça).
     let mut r = basculante();
-    r.caixa.profundidade = mm(80.0);
+    r.trechos[0].caixa.profundidade = mm(80.0);
     let g = gerar_simples(&r, &[]);
     assert!(do_pistao(&g).is_empty());
     assert!(

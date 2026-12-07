@@ -87,7 +87,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_v2_json_para_v5(projeto_completo_v2_json()),
+        projeto: projeto_v2_json_para_v6(projeto_completo_v2_json()),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
@@ -198,6 +198,11 @@ fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
             let mut meta = conteudo_antigo.clone();
             meta["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
             assert_eq!(novo["meta"], meta);
+        } else if tabela == "moveis" {
+            // As receitas ganharam `trechos` (conversão 5 → 6).
+            let antigo =
+                serde_json::json!({"meta": {"versao_formato": 4}, "moveis": conteudo_antigo});
+            assert_eq!(novo["moveis"], json_v4_para_v6(antigo)["moveis"]);
         } else {
             assert_eq!(&novo[tabela], conteudo_antigo, "tabela {tabela}");
         }

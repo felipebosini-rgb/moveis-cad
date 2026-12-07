@@ -1,16 +1,18 @@
 //! O exemplo da versão 5 do formato (a "conversão do sem fundo, do pistão e da folga de encaixe":
-//! `Fundo::SemFundo`, o `pistao` da frente basculante e a `folga_de_encaixe` do padrão) abre, é
-//! igual ao esperado, faz ida e volta sem perda e carrega também o que a versão 4 trouxe (vistas
-//! nomeadas, pranchas e o desenho livre de uma vista, CAD 2D etapa 6A).
+//! `Fundo::SemFundo`, o `pistao` da frente basculante e a `folga_de_encaixe` do padrão) continua
+//! abrindo, agora **pela conversão 5 → 6** (a "receita com trechos": `caixa`, `interior` e
+//! `frentes` vão para `trechos: [{..}]`), é igual ao esperado, faz ida e volta sem perda e
+//! carrega também o que a versão 4 trouxe (vistas nomeadas, pranchas e o desenho livre de uma
+//! vista, CAD 2D etapa 6A).
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v5/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v5.axarq` (gravados pelo programa de hoje e **nunca mais regravados**: é
-//! a prova de que o que o programa gravou na versão 5 continua abrindo). Os recursos de exemplo
-//! têm o conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na tabela `recursos`. O
-//! projeto é o [`projeto_completo_v5`].
+//! `tests/dados/exemplo-v5.axarq` (gravados pelo programa da versão 5 e **nunca mais
+//! regravados**: é a prova de que o que o programa gravou na versão 5 continua abrindo). Os
+//! recursos de exemplo têm o conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na tabela
+//! `recursos`. O projeto é o [`projeto_completo_v5`] (já na forma da versão atual). O exemplo da
+//! versão atual é o de `formato_v6.rs`.
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v5 -- --ignored`.
+//! Os testes de gravar daqui recusam se o destino já existe.
 
 mod comum;
 
@@ -84,15 +86,29 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v5_abre_e_e_igual_ao_esperado() {
+fn exemplo_v5_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v5"));
+    // O arquivo é mesmo da versão 5: o manifesto e o projeto gravam 5.
+    let manifesto: serde_json::Value = serde_json::from_slice(
+        &entradas
+            .iter()
+            .find(|e| e.nome == "manifesto.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert_eq!(manifesto["versao_formato"], 5);
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v5 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 5);
+    // Aberto, é um arquivo da versão atual (a conversão 5 → 6 do pacote).
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que
-    // o git pode fazer ao baixar no Windows).
+    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a conversão muda: a versão do
+    // manifesto e do `meta` e a receita (`trechos` no lugar de `caixa`, `interior` e `frentes`).
+    // Os desenhos e os recursos saem iguais, byte a byte (no JSON, fora a troca de fim de linha
+    // que o git pode fazer ao baixar no Windows): ida e volta sem perda.
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
@@ -105,7 +121,27 @@ fn exemplo_v5_abre_e_e_igual_ao_esperado() {
             })
             .collect()
     };
-    assert_eq!(gravado, sem_cr(entradas));
+    let antigas = sem_cr(entradas);
+    assert_eq!(gravado.len(), antigas.len());
+    for (novo, velho) in gravado.iter().zip(&antigas) {
+        assert_eq!(novo.nome, velho.nome);
+        match novo.nome.as_str() {
+            "manifesto.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
+            }
+            "projeto.json" => {
+                let p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                let hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert_eq!(hoje, json_v5_para_v6(p));
+            }
+            _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
+        }
+    }
 }
 
 #[test]
@@ -173,7 +209,7 @@ fn exemplo_v5_tem_balcao_de_pia_sem_fundo() {
 fn exemplo_v5_tem_o_que_as_versoes_4_e_5_trazem() {
     let entradas = ler_pasta(&dados("v5"));
     let lido = Pacote::de_entradas(entradas.clone(), &Limites::default()).unwrap();
-    assert_eq!(lido.manifesto.versao_formato, 5);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     // Da versão 4.
     assert_eq!(lido.projeto.vistas().len(), 2);
     assert_eq!(lido.projeto.pranchas().len(), 2);
@@ -200,7 +236,11 @@ fn exemplo_v5_tem_o_que_as_versoes_4_e_5_trazem() {
         .projeto
         .moveis()
         .iter()
-        .flat_map(|(_, m)| m.receita.iter().flat_map(|r| r.frentes.iter()))
+        .flat_map(|(_, m)| {
+            m.receita
+                .iter()
+                .flat_map(|r| r.trechos.iter().flat_map(|t| t.frentes.iter()))
+        })
         .filter(|f| f.pistao.is_some())
         .collect();
     assert_eq!(com_pistao.len(), 1);
@@ -211,35 +251,6 @@ fn exemplo_v5_tem_o_que_as_versoes_4_e_5_trazem() {
         .filter_map(|(_, m)| m.receita.as_ref().map(|r| r.padrao.folga_de_encaixe.mm()))
         .collect();
     assert!(folgas.contains(&8.0) && folgas.contains(&5.0), "{folgas:?}");
-}
-
-/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 6) é recusado com o
-/// aviso de versão mais nova, antes de tentar ler o resto.
-#[test]
-fn versao_6_e_recusada_com_o_aviso_de_versao_mais_nova() {
-    let mut entradas = ler_pasta(&dados("v5"));
-    for e in &mut entradas {
-        if e.nome == "manifesto.json" {
-            let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(6);
-            e.bytes = serde_json::to_vec_pretty(&m).unwrap();
-        }
-    }
-    let erro = Pacote::de_entradas(entradas, &Limites::default()).unwrap_err();
-    assert!(
-        matches!(
-            erro,
-            ErroPacote::VersaoMaisNova {
-                arquivo: 6,
-                programa: 5
-            }
-        ),
-        "{erro:?}"
-    );
-    assert!(
-        erro.to_string().contains("versão 6") && erro.to_string().contains("mais nova"),
-        "{erro}"
-    );
 }
 
 /// Um programa que só conhece até a versão 4 recusa o arquivo v5 com a versão dele e a do
@@ -270,35 +281,6 @@ fn programa_da_versao_4_recusa_o_arquivo_v5_sem_perda() {
     assert_eq!(fs::read(dados("exemplo-v5.axarq")).unwrap(), bytes);
 }
 
-/// A cadeia inteira, de cada versão antiga real até a atual: o arquivo abre como versão 5 pelo
-/// `Documento`, regrava como versão 5 e reabre igual.
-#[test]
-fn cada_versao_antiga_abre_e_regrava_como_v5() {
-    for versao in 1..VERSAO_FORMATO {
-        let pasta = PastaTemp::nova(&format!("cadeia-v{versao}"));
-        let relogio = RelogioFalso::novo();
-        let caminho = pasta.caminho("exemplo.axarq");
-        fs::copy(dados(&format!("exemplo-v{versao}.axarq")), &caminho).unwrap();
-        let mut cfg = configuracao(&relogio);
-        cfg.conteiner = std::sync::Arc::new(ConteinerZip);
-        let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
-        assert_eq!(a.projeto.meta().versao_formato, 5, "v{versao}");
-        let mut doc = a.documento;
-        doc.salvar(&a.projeto).unwrap();
-        doc.fechar().unwrap();
-        let bytes = fs::read(&caminho).unwrap();
-        let relido = Pacote::de_entradas(
-            ConteinerZip
-                .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-                .unwrap(),
-            &Limites::default(),
-        )
-        .unwrap();
-        assert_eq!(relido.manifesto.versao_formato, 5, "v{versao}");
-        assert_eq!(relido.projeto, a.projeto, "v{versao}");
-    }
-}
-
 #[test]
 fn exemplo_v5_axarq_nao_foi_regravado() {
     let bytes = fs::read(dados("exemplo-v5.axarq")).expect("o exemplo da versão 5 existe");
@@ -318,7 +300,7 @@ fn exemplo_v5_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v5 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 5);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -359,10 +341,7 @@ fn gravar_exemplo_zip() {
         return;
     }
     let destino = dados("exemplo-v5.axarq");
-    assert!(
-        !destino.exists(),
-        "exemplo-v5.axarq nunca é regravado; para uma versão nova, grave exemplo-v6.axarq"
-    );
+    assert!(!destino.exists(), "exemplo-v5.axarq nunca é regravado");
     let mut arquivo = fs::File::create(destino).unwrap();
     ConteinerZip
         .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)

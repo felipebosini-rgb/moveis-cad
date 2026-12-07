@@ -18,14 +18,14 @@ const DECIMO: i32 = 100;
 /// A caixa do móvel inteiro: largura × profundidade (mais a frente de 18 adiante) × altura
 /// (mais os pés ou o rodapé).
 fn envolvente(r: &Receita) -> Aabb {
-    let extra = match r.caixa.base {
+    let extra = match r.trechos[0].caixa.base {
         Base::Pes { altura, .. } | Base::Rodape { altura, .. } => altura,
         Base::Chao | Base::Suspenso => Medida::ZERO,
     };
     Aabb::de_faixas(
-        (Medida::ZERO, r.caixa.largura),
-        (mm(-18.0), r.caixa.profundidade),
-        (Medida::ZERO, r.caixa.altura + extra),
+        (Medida::ZERO, r.trechos[0].caixa.largura),
+        (mm(-18.0), r.trechos[0].caixa.profundidade),
+        (Medida::ZERO, r.trechos[0].caixa.altura + extra),
     )
 }
 
@@ -124,7 +124,7 @@ proptest! {
         let ids_antes = ids_de(&p);
         p.transacao("largura", |tx| tx.alterar(id::<Movel>(MOVEL), |m| {
             if let Some(r) = m.receita.as_mut() {
-                r.caixa.largura = mm(f64::from(nova_largura) / 10.0);
+                r.trechos[0].caixa.largura = mm(f64::from(nova_largura) / 10.0);
             }
         })).unwrap();
         recalcular_movel(&mut p, id(MOVEL), &mut ids).unwrap();

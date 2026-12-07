@@ -16,18 +16,33 @@ use crate::padrao::PadraoConstrutivo;
 /// recursivas pela árvore curtas.
 pub const PROFUNDIDADE_MAXIMA_VAOS: usize = 16;
 
-/// Receita de um móvel: a caixa, o interior e as frentes, com a cópia do padrão construtivo.
+/// Quantos trechos um móvel pode ter: 1 (reto), 2 (em L) ou 3 (em U). A validação recusa
+/// mais que isto com [`Erro::TrechosDemais`](crate::Erro::TrechosDemais) e nenhum com
+/// [`Erro::SemTrechos`](crate::Erro::SemTrechos).
+pub const TRECHOS_MAXIMOS: usize = 3;
+
+/// Nome de um trecho pela posição na lista: 0 = "A", 1 = "B", 2 = "C"... (depois do "Z" o nome
+/// vira "?", o que a validação nunca deixa chegar: o máximo é [`TRECHOS_MAXIMOS`]).
+pub fn nome_do_trecho(indice: usize) -> String {
+    match u8::try_from(indice) {
+        Ok(i) if i < 26 => char::from(b'A' + i).to_string(),
+        _ => "?".to_owned(),
+    }
+}
+
+/// Receita de um móvel: os trechos (cada um com caixa, interior e frentes) e a cópia do padrão
+/// construtivo.
 ///
 /// **Nós.** Cada vão do interior, cada item de vão e cada frente recebe um número de nó tirado
-/// de `proximo_no`, que só cresce: número de nó nunca é reaproveitado no móvel. A transação
-/// exige números únicos e menores que `proximo_no`.
+/// de `proximo_no`, que só cresce: número de nó nunca é reaproveitado no móvel, e o contador é
+/// um só para todos os trechos. A transação exige números únicos (no móvel inteiro) e menores
+/// que `proximo_no`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Receita {
     /// Versão do motor que gerou as chapas gravadas.
     pub motor: u32,
-    pub caixa: Caixa,
-    pub interior: Vao,
-    pub frentes: Vec<Frente>,
+    /// De 1 a [`TRECHOS_MAXIMOS`] trechos, na ordem (o primeiro é o "A").
+    pub trechos: Vec<Trecho>,
     /// Cópia do padrão da empresa no momento da criação.
     pub padrao: PadraoConstrutivo,
     /// Próximo número de nó livre.
@@ -35,7 +50,88 @@ pub struct Receita {
 }
 
 impl Receita {
-    /// Todos os números de nó usados (vãos, itens e frentes), na ordem em que aparecem.
+    /// Receita de um móvel reto, com um trecho só.
+    pub fn um_trecho(
+        motor: u32,
+        caixa: Caixa,
+        interior: Vao,
+        frentes: Vec<Frente>,
+        padrao: PadraoConstrutivo,
+        proximo_no: u32,
+    ) -> Self {
+        Receita {
+            motor,
+            trechos: vec![Trecho {
+                caixa,
+                interior,
+                frentes,
+            }],
+            padrao,
+            proximo_no,
+        }
+    }
+
+    /// O trecho de posição `indice`, se existe.
+    pub fn trecho(&self, indice: usize) -> Option<&Trecho> {
+        self.trechos.get(indice)
+    }
+
+    /// O trecho de posição `indice`, para alterar, se existe.
+    pub fn trecho_mut(&mut self, indice: usize) -> Option<&mut Trecho> {
+        self.trechos.get_mut(indice)
+    }
+
+    /// Posição do trecho que tem o nó `no` (vão, item ou frente), se algum tem.
+    pub fn trecho_do_no(&self, no: u32) -> Option<usize> {
+        self.trechos.iter().position(|t| t.tem_no(no))
+    }
+
+    /// Largura somada de todos os trechos (a do móvel inteiro, enquanto os trechos ficam lado
+    /// a lado). Cada largura entra arredondada ao décimo de milímetro, como no motor.
+    pub fn largura_total(&self) -> Medida {
+        self.inicio_do_trecho(self.trechos.len())
+    }
+
+    /// Onde o trecho `indice` começa em X: a soma das larguras dos anteriores, cada uma
+    /// arredondada ao décimo de milímetro, como o motor de chapas desloca os trechos
+    /// (provisório, ver [`Trecho`]).
+    pub fn inicio_do_trecho(&self, indice: usize) -> Medida {
+        self.trechos
+            .iter()
+            .take(indice)
+            .map(|t| t.caixa.largura.arredondar_decimo())
+            .sum()
+    }
+
+    /// Todos os números de nó usados (vãos, itens e frentes) em todos os trechos, na ordem em
+    /// que aparecem (trecho a trecho).
+    pub fn nos(&self) -> Vec<u32> {
+        self.trechos.iter().flat_map(Trecho::nos).collect()
+    }
+
+    /// Números de nó dos vãos (os que uma frente pode cobrir) em todos os trechos.
+    pub fn nos_de_vao(&self) -> Vec<u32> {
+        self.trechos.iter().flat_map(Trecho::nos_de_vao).collect()
+    }
+}
+
+/// Um trecho reto do móvel: a caixa, o interior e as frentes. Um móvel reto tem um trecho; o
+/// em L e o em U têm dois e três (até [`TRECHOS_MAXIMOS`]).
+///
+/// **Posição (provisória).** Por enquanto não há posição nem ângulo: os trechos ficam lado a
+/// lado em X, na ordem da lista, e o trecho `i` começa na soma das larguras dos anteriores.
+/// Isto vale até o canto de verdade (L e U com ângulo), que ainda não existe.
+///
+/// Cada frente só pode cobrir vãos do próprio trecho.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Trecho {
+    pub caixa: Caixa,
+    pub interior: Vao,
+    pub frentes: Vec<Frente>,
+}
+
+impl Trecho {
+    /// Números de nó do trecho (vãos, itens e frentes), na ordem em que aparecem.
     pub fn nos(&self) -> Vec<u32> {
         let mut nos = Vec::new();
         self.interior.coletar_nos(&mut nos);
@@ -43,11 +139,16 @@ impl Receita {
         nos
     }
 
-    /// Números de nó dos vãos (os que uma frente pode cobrir).
+    /// Números de nó dos vãos do trecho (os que uma frente dele pode cobrir).
     pub fn nos_de_vao(&self) -> Vec<u32> {
         let mut nos = Vec::new();
         self.interior.coletar_nos_de_vao(&mut nos);
         nos
+    }
+
+    /// Se o nó `no` (vão, item ou frente) é deste trecho.
+    pub fn tem_no(&self, no: u32) -> bool {
+        self.nos().contains(&no)
     }
 }
 

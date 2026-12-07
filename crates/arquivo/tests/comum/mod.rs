@@ -198,9 +198,118 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// O projeto de exemplo da versão 4 do formato: o [`projeto_completo`] mais vistas nomeadas,
-/// pranchas (com carimbo e janelas de vista, uma delas solta e travada) e o desenho livre de uma
-/// vista. Montado por transação, com identificadores fixos.
+/// O projeto de exemplo da versão 6 do formato: o [`projeto_completo_v5`] (que já traz o balcão sem
+/// fundo, o pistão e a folga de encaixe de 8 mm) com um segundo trecho
+/// ("B", mais largo) no móvel que só tinha um, para o exemplo mostrar a lista de trechos. O B tem
+/// uma prateleira e uma porta (frente), as chapas e a dobradiça que o motor geraria para eles
+/// (chaves com `trecho` 1) e um ajuste de chapa do B (a chave com trecho dentro do alvo).
+pub fn projeto_completo_v6() -> Projeto {
+    use modelo::{
+        Ajuste, Alvo, Chapa, Chave, ChaveFerragem, Conteudo, FerragemAplicada, Fitas, Frente, Id,
+        Item, LadoPorta, Medida, Movel, Mudanca, Origem, Papel, Sobreposicao, Tamanho,
+        TipoFerragem, TipoFrente, Transformacao, Vao, Veio,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v5();
+    let movel: Id<Movel> = fixo(0x78);
+    let lateral = Chave::no_trecho(1, 2, Papel::LateralEsquerda, 0);
+    let prateleira = Chave::no_trecho(1, 3, Papel::PrateleiraFixa, 0);
+    let porta = Chave::no_trecho(1, 4, Papel::Porta, 0);
+    p.transacao("segundo trecho", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            let mut caixa = r.trechos[0].caixa.clone();
+            caixa.largura = Medida::de_decimos(9000);
+            // Nós do B: 2 (vão), 3 (prateleira) e 4 (frente).
+            r.proximo_no = 5;
+            r.trechos.push(modelo::Trecho {
+                caixa,
+                interior: Vao {
+                    no: 2,
+                    conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
+                        no: 3,
+                        altura: Tamanho::Proporcao(1),
+                    }]),
+                },
+                frentes: vec![Frente {
+                    no: 4,
+                    cobre: vec![2],
+                    tipo: TipoFrente::Porta {
+                        lado: LadoPorta::Esquerda,
+                    },
+                    sobreposicao: Sobreposicao::Total,
+                    dobradica: None,
+                    puxador: None,
+                    pistao: None,
+                }],
+            });
+            m.ajustes.push(Ajuste {
+                alvo: Alvo::Chapa(porta.clone()),
+                mudanca: Mudanca::Nota("porta do trecho B".into()),
+            });
+        })?;
+        let chapa = |chave: &Chave, papel: Papel, c: i32, l: i32, e: i32, material: u128| Chapa {
+            movel,
+            nome: None,
+            origem: Origem::Gerada {
+                chave: chave.clone(),
+            },
+            papel,
+            comprimento: Medida::de_decimos(c),
+            largura: Medida::de_decimos(l),
+            espessura: Medida::de_decimos(e),
+            material: fixo(material),
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: Vec::new(),
+            posicao: Transformacao::identidade(),
+            etiquetas: Vec::new(),
+            numero: 0,
+        };
+        tx.inserir_com_id(
+            fixo(0x500),
+            chapa(&lateral, Papel::LateralEsquerda, 21000, 5600, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x501),
+            chapa(&prateleira, Papel::PrateleiraFixa, 8700, 5400, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x502),
+            chapa(&porta, Papel::Porta, 20700, 8970, 180, 0x0e),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x503),
+            FerragemAplicada {
+                movel,
+                item: fixo(0x17),
+                origem: Origem::Gerada {
+                    chave: ChaveFerragem::juncao(
+                        TipoFerragem::Dobradica,
+                        lateral.clone(),
+                        porta.clone(),
+                        0,
+                    ),
+                },
+                chapas: vec![fixo(0x500), fixo(0x502)],
+                posicao: Medida::de_decimos(1000),
+                afastamento: Some(Medida::de_decimos(225)),
+                comprimento_nominal: None,
+                etiquetas: Vec::new(),
+            },
+        )?;
+        Ok(())
+    })
+    .expect("o exemplo v6 monta");
+    p
+}
+
+/// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
+/// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
+/// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
+/// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
 pub fn projeto_completo_v4() -> Projeto {
     use modelo::{
         DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,
@@ -328,8 +437,10 @@ pub fn sem_folga_de_encaixe(valor: &mut serde_json::Value) -> usize {
     }
 }
 
-/// O projeto de exemplo da versão 5 do formato: o [`projeto_completo_v4`] (vistas nomeadas,
-/// pranchas e o desenho livre de uma vista, da etapa 6A) mais o que a versão 5 acrescenta:
+/// O projeto de exemplo da versão 5 do formato, já na forma da versão atual (receitas com um
+/// único trecho): o [`projeto_completo_v4`] (vistas nomeadas, pranchas e o desenho livre de uma
+/// vista, da etapa 6A) mais o que a versão 5 acrescenta. Como o arquivo v5 abre convertido, é o
+/// que o exemplo v5 vira ao abrir:
 ///
 /// - um balcão de pia **sem fundo** (`padrao.fundo = {"tipo": "sem_fundo"}`), cópia da torre com
 ///   o contador de números de móvel adiantado;
@@ -364,7 +475,7 @@ pub fn projeto_completo_v5() -> Projeto {
     pistao["regra"] = serde_json::to_value(modelo::RegraFuracao::pistao()).unwrap();
     itens.insert("00000000-0000-0000-0000-00000000001b".into(), pistao);
     let aereo = &mut v["moveis"]["00000000-0000-0000-0000-00000000006e"]["receita"];
-    let basculante = aereo["frentes"]
+    let basculante = aereo["trechos"][0]["frentes"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
@@ -391,7 +502,7 @@ pub fn projeto_completo_v2_json() -> serde_json::Value {
 
 /// O projeto de exemplo da versão 4 do formato (vistas e pranchas, CAD 2D etapa 6A), como o JSON
 /// gravado na época (`projeto-completo-v4.json`, cópia do que era `projeto-completo.json` antes
-/// da versão 5): não abre direto no modelo, que só lê a versão atual.
+/// da versão 5; receitas ainda sem `trechos`): não abre direto no modelo, que só lê a atual.
 pub fn projeto_completo_v4_json() -> serde_json::Value {
     let texto = std::fs::read_to_string(dados("projeto-completo-v4.json")).unwrap();
     serde_json::from_str(&texto).unwrap()
@@ -405,33 +516,56 @@ pub fn projeto_completo_v3_json() -> serde_json::Value {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// A conversão 3 → 4 → 5 feita à mão sobre o JSON de um projeto (de propósito sem usar o código
-/// do pacote): a versão do `meta` sobe para a atual e as tabelas `vistas` e `pranchas` entram
-/// vazias (a 4 → 5 só sobe a versão).
-pub fn projeto_v3_json_para_v5(mut v: serde_json::Value) -> Projeto {
-    assert_eq!(v["meta"]["versao_formato"], 3);
+/// A conversão 5 → 6 feita à mão sobre o JSON de um projeto (de propósito sem usar o código do
+/// pacote): a versão do `meta` sobe para a atual e, em cada receita não nula, `caixa`, `interior`
+/// e `frentes` vão para `trechos: [{..}]`.
+pub fn json_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 5);
     v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
-    v["vistas"] = serde_json::json!({});
-    v["pranchas"] = serde_json::json!({});
-    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+    for (_, movel) in v["moveis"].as_object_mut().unwrap() {
+        if movel["receita"].is_null() {
+            continue;
+        }
+        let receita = movel["receita"].as_object_mut().unwrap();
+        let trecho = serde_json::json!({
+            "caixa": receita.remove("caixa").unwrap(),
+            "interior": receita.remove("interior").unwrap(),
+            "frentes": receita.remove("frentes").unwrap(),
+        });
+        receita.insert("trechos".into(), serde_json::json!([trecho]));
+    }
+    v
 }
 
-/// A conversão 4 → 5 feita à mão sobre o JSON de um projeto: só a versão do `meta` sobe.
-pub fn projeto_v4_json_para_v5(mut v: serde_json::Value) -> Projeto {
+/// A conversão 4 → 5 → 6 feita à mão: a 4 → 5 só sobe a versão do `meta`; o resto é o de
+/// [`json_v5_para_v6`].
+pub fn json_v4_para_v6(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 4);
-    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
-    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+    v["meta"]["versao_formato"] = serde_json::json!(5);
+    json_v5_para_v6(v)
 }
 
-/// As conversões 2 → 3, 3 → 4 e 4 → 5 feitas à mão sobre o JSON de um projeto (de propósito sem
-/// usar o código do pacote, para os testes de conversão não conferirem o código com ele mesmo):
-/// em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
-/// `{"legado_texto": <o texto>}`), a versão do `meta` sobe para a atual e as tabelas `vistas` e
-/// `pranchas` entram vazias.
-pub fn projeto_v2_json_para_v5(mut v: serde_json::Value) -> Projeto {
-    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+/// [`json_v4_para_v6`] e a leitura pelo modelo.
+pub fn projeto_v4_json_para_v6(v: serde_json::Value) -> Projeto {
+    serde_json::from_value(json_v4_para_v6(v)).expect("o projeto convertido à mão abre")
+}
+
+/// As conversões 3 → 4, 4 → 5 e 5 → 6 feitas à mão sobre o JSON de um projeto: as tabelas
+/// `vistas` e `pranchas` entram vazias e o resto é o de [`json_v4_para_v6`].
+pub fn projeto_v3_json_para_v6(mut v: serde_json::Value) -> Projeto {
+    assert_eq!(v["meta"]["versao_formato"], 3);
+    v["meta"]["versao_formato"] = serde_json::json!(4);
     v["vistas"] = serde_json::json!({});
     v["pranchas"] = serde_json::json!({});
+    projeto_v4_json_para_v6(v)
+}
+
+/// As conversões 2 → 3, 3 → 4, 4 → 5 e 5 → 6 feitas à mão sobre o JSON de um projeto (de
+/// propósito sem usar o código do pacote, para os testes de conversão não conferirem o código com
+/// ele mesmo): em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
+/// `{"legado_texto": <o texto>}`) e o resto é o de [`projeto_v3_json_para_v6`].
+pub fn projeto_v2_json_para_v6(mut v: serde_json::Value) -> Projeto {
+    v["meta"]["versao_formato"] = serde_json::json!(3);
     for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
         let objeto = desenho.as_object_mut().unwrap();
         let conteudo = objeto.remove("conteudo").unwrap();
@@ -444,7 +578,7 @@ pub fn projeto_v2_json_para_v5(mut v: serde_json::Value) -> Projeto {
             },
         );
     }
-    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+    projeto_v3_json_para_v6(v)
 }
 
 /// O registro de exemplo do `modelo`, que se aplica ao projeto completo.

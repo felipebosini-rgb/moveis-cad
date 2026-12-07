@@ -22,6 +22,7 @@ use crate::limites::LimitesDaCaixa;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
     ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, parametros,
+    parametros_do_trecho, trecho_do_vao,
 };
 use crate::selecao::Item;
 
@@ -56,7 +57,7 @@ impl PontoDePartida {
     /// total) é maior que a da caixa. Aéreo, aéreo basculante, nicho e os que se apoiam no
     /// chão não têm.
     pub fn tem_pes(self) -> bool {
-        altura_dos_pes(&receita_de_prova(self).caixa.base) > Medida::ZERO
+        altura_dos_pes(&receita_de_prova(self).trechos[0].caixa.base) > Medida::ZERO
     }
 }
 
@@ -80,9 +81,16 @@ fn receita_de_prova(partida: PontoDePartida) -> Receita {
 }
 
 impl Sessao {
-    /// O que o painel mostra do móvel (`None` se não existe ou é livre).
+    /// O que o painel mostra do móvel (`None` se não existe ou é livre). A caixa mostrada é a
+    /// do trecho escolhido na elevação, se ela está aberta neste móvel; senão, a do trecho A.
     pub fn parametros_do_movel(&self, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
-        parametros(&self.projeto, movel)
+        let trecho = self
+            .edicao_movel
+            .as_ref()
+            .filter(|e| e.movel() == movel)
+            .map_or(0, |e| e.trecho());
+        parametros_do_trecho(&self.projeto, movel, trecho)
+            .or_else(|| parametros(&self.projeto, movel))
     }
 
     /// Aplica uma edição ao móvel: muda a receita, **recalcula as chapas e as ferragens** e
@@ -141,29 +149,38 @@ impl Sessao {
             novo.nome = nome.trim().to_owned();
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
-            let espessura = self
-                .projeto
-                .obter(receita.caixa.material_caixa)
+            // A espessura que só a prateleira fixa usa: a da chapa da caixa do trecho do vão.
+            let trecho_da_prateleira = match edicao {
+                EdicaoDoMovel::PrateleiraFixa { no, .. } => trecho_do_vao(receita, *no),
+                _ => None,
+            };
+            let espessura = receita
+                .trecho(trecho_da_prateleira.unwrap_or(0))
+                .and_then(|t| self.projeto.obter(t.caixa.material_caixa))
                 .and_then(Material::espessura)
                 .unwrap_or(Medida::ZERO);
             aplicar(receita, edicao, espessura)?;
             // As medidas digitadas respeitam o mínimo e a chapa (F8); só o que a edição muda.
             let digitadas = match edicao {
                 EdicaoDoMovel::Dimensoes {
+                    trecho,
                     largura,
                     altura,
                     profundidade,
-                } => Some((*largura, *altura, *profundidade, Medida::ZERO)),
-                EdicaoDoMovel::AlturaTotal { altura } => Some((
-                    None,
-                    Some(*altura),
-                    None,
-                    altura_dos_pes(&receita.caixa.base),
-                )),
+                } => Some((*trecho, *largura, *altura, *profundidade, Medida::ZERO)),
+                EdicaoDoMovel::AlturaTotal { trecho, altura } => receita.trecho(*trecho).map(|t| {
+                    (
+                        *trecho,
+                        None,
+                        Some(*altura),
+                        None,
+                        altura_dos_pes(&t.caixa.base),
+                    )
+                }),
                 _ => None,
             };
-            if let Some((largura, altura, profundidade, pes)) = digitadas
-                && let Some(limites) = self.limites_da_caixa(receita)
+            if let Some((trecho, largura, altura, profundidade, pes)) = digitadas
+                && let Some(limites) = self.limites_da_caixa(receita, trecho)
             {
                 limites
                     .conferir_medidas(largura, altura, profundidade, pes)
@@ -220,12 +237,13 @@ impl Sessao {
             .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
     }
 
-    /// Os limites das medidas da caixa da receita (as chapas dela, no projeto): `None` se o
-    /// material da caixa não está no projeto ou não é chapa.
-    fn limites_da_caixa(&self, receita: &Receita) -> Option<LimitesDaCaixa> {
-        let caixa = self.projeto.obter(receita.caixa.material_caixa)?;
+    /// Os limites das medidas da caixa do trecho da receita (as chapas dele, no projeto): `None`
+    /// se o trecho não existe ou o material da caixa não está no projeto ou não é chapa.
+    fn limites_da_caixa(&self, receita: &Receita, trecho: usize) -> Option<LimitesDaCaixa> {
+        let t = receita.trecho(trecho)?;
+        let caixa = self.projeto.obter(t.caixa.material_caixa)?;
         let fundo = (receita.padrao.fundo != Fundo::SemFundo)
-            .then(|| self.projeto.obter(receita.caixa.material_fundo))
+            .then(|| self.projeto.obter(t.caixa.material_fundo))
             .flatten();
         LimitesDaCaixa::novo(caixa, fundo)
     }
@@ -505,7 +523,7 @@ impl Sessao {
         let prova = receita_de_prova(pedido.partida);
         // A altura digitada é a **total**, com os pés ou o rodapé da base do ponto de partida
         // (decisão F7); a caixa fica com o que sobra. O suspenso e o do chão não têm pés.
-        let pes = altura_dos_pes(&prova.caixa.base);
+        let pes = altura_dos_pes(&prova.trechos[0].caixa.base);
         let altura_da_caixa = altura_total.map(|total| total - pes);
         if altura_da_caixa.is_some_and(|caixa| caixa <= Medida::ZERO) {
             return Err(ErroEdicao::MedidaInvalida(
@@ -718,13 +736,13 @@ impl Sessao {
                     corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica);
                 if let Some(largura) = largura {
-                    receita.caixa.largura = largura;
+                    receita.trechos[0].caixa.largura = largura;
                 }
                 if let Some(altura) = altura_da_caixa {
-                    receita.caixa.altura = altura;
+                    receita.trechos[0].caixa.altura = altura;
                 }
                 if let Some(profundidade) = profundidade {
-                    receita.caixa.profundidade = profundidade;
+                    receita.trechos[0].caixa.profundidade = profundidade;
                 }
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
@@ -737,7 +755,7 @@ impl Sessao {
                         etiquetas: vec![],
                     }),
                 };
-                let z = partida.altura_de_instalacao(receita.caixa.altura.mm());
+                let z = partida.altura_de_instalacao(receita.trechos[0].caixa.altura.mm());
                 Ok(tx.inserir_movel(Movel {
                     proximo_numero_peca: 1,
                     ambiente,
@@ -780,6 +798,11 @@ impl Sessao {
 /// que está inclinado, não muda de lugar.
 fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
     let (Some(antes), Some(depois)) = (&atual.receita, &novo.receita) else {
+        return;
+    };
+    // Só o móvel de um trecho (o aéreo basculante de fábrica); com vários trechos não há "o"
+    // topo a manter, e o móvel fica onde está.
+    let ([antes], [depois]) = (&antes.trechos[..], &depois.trechos[..]) else {
         return;
     };
     let basculante = antes

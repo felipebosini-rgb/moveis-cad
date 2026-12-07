@@ -272,7 +272,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
             transacionar(p, "mudar receita", |tx| {
                 tx.alterar(m, |m| {
                     if let Some(r) = &mut m.receita {
-                        r.caixa.largura = Medida::de_decimos(*d);
+                        r.trechos[0].caixa.largura = Medida::de_decimos(*d);
                         r.padrao.folgas.entre_portas = Medida::de_decimos(*d % 50);
                     }
                 })

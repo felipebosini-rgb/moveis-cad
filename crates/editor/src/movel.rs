@@ -22,7 +22,7 @@ use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
 use modelo::{
     Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
     Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
-    Tampo, TipoFrente, Vao,
+    Tampo, TipoFrente, Trecho, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -62,10 +62,11 @@ pub enum AlteracaoDeFrente {
 pub enum EdicaoDoMovel {
     /// O nome do móvel (vale também para móvel livre).
     Nome(String),
-    /// Largura, altura e profundidade **da caixa**; o que vem `None` não muda. A `altura` aqui
-    /// é `Caixa::altura`, **sem os pés ou o rodapé**; para a altura total, que é o que a pessoa
-    /// digita (decisão F7), use [`EdicaoDoMovel::AlturaTotal`].
+    /// Largura, altura e profundidade **da caixa** do trecho `trecho` (0 = "A"); o que vem `None`
+    /// não muda. A `altura` aqui é `Caixa::altura`, **sem os pés ou o rodapé**; para a altura
+    /// total, que é o que a pessoa digita (decisão F7), use [`EdicaoDoMovel::AlturaTotal`].
     Dimensoes {
+        trecho: usize,
         largura: Option<Medida>,
         altura: Option<Medida>,
         profundidade: Option<Medida>,
@@ -76,20 +77,30 @@ pub enum EdicaoDoMovel {
     /// inteira. É a convenção da inserção e do painel do móvel: 870 com pés de 100 dão uma
     /// caixa de 770 e o topo a 870 do piso.
     AlturaTotal {
+        trecho: usize,
         altura: Medida,
     },
     Material {
+        trecho: usize,
         papel: PapelDoMaterial,
         material: Id<Material>,
     },
     Fita {
+        trecho: usize,
         papel: PapelDaFita,
         material: Option<Id<Material>>,
     },
-    Tampo(Tampo),
-    Base(Base),
+    Tampo {
+        trecho: usize,
+        tampo: Tampo,
+    },
+    Base {
+        trecho: usize,
+        base: Base,
+    },
     /// Lateral à vista (esquerda, direita): muda a fita e o tamponamento.
     LateralAVista {
+        trecho: usize,
         esquerda: bool,
         direita: bool,
     },
@@ -178,8 +189,8 @@ impl EdicaoDoMovel {
                 "Mudar medidas de"
             }
             EdicaoDoMovel::Material { .. } | EdicaoDoMovel::Fita { .. } => "Mudar material de",
-            EdicaoDoMovel::Tampo(_) => "Mudar tampo de",
-            EdicaoDoMovel::Base(_) => "Mudar base de",
+            EdicaoDoMovel::Tampo { .. } => "Mudar tampo de",
+            EdicaoDoMovel::Base { .. } => "Mudar base de",
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
@@ -207,6 +218,10 @@ pub enum ErroEdicao {
     MovelInexistente,
     /// O móvel não tem receita (é livre): não há o que editar nos painéis.
     MovelLivre,
+    /// O móvel não tem o trecho de posição pedida.
+    TrechoInexistente(usize),
+    /// A frente pediu vãos de trechos diferentes (uma frente só cobre vãos do próprio trecho).
+    FrenteDeVariosTrechos,
     VaoInexistente(u32),
     ItemInexistente(u32),
     FrenteInexistente(u32),
@@ -248,6 +263,14 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::MovelInexistente => f.write_str("o móvel não existe mais"),
             ErroEdicao::MovelLivre => f.write_str(
                 "este móvel é livre (só chapas soltas): não tem caixa, vãos nem frentes para editar",
+            ),
+            ErroEdicao::TrechoInexistente(i) => write!(
+                f,
+                "o móvel não tem o trecho {}",
+                modelo::nome_do_trecho(*i)
+            ),
+            ErroEdicao::FrenteDeVariosTrechos => f.write_str(
+                "uma frente só pode cobrir vãos de um trecho só; escolha vãos do mesmo trecho",
             ),
             ErroEdicao::VaoInexistente(n) => write!(f, "o vão {n} não existe neste móvel"),
             ErroEdicao::ItemInexistente(n) => write!(f, "o item {n} não existe neste móvel"),
@@ -323,9 +346,25 @@ fn achar_vao(vao: &mut Vao, no: u32) -> Option<&mut Vao> {
     None
 }
 
+/// O vão de número `no` em qualquer trecho da receita.
+fn achar_vao_na_receita(receita: &mut Receita, no: u32) -> Option<&mut Vao> {
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| achar_vao(&mut t.interior, no))
+}
+
+/// A caixa do trecho `trecho`, para alterar.
+fn caixa_do_trecho(receita: &mut Receita, trecho: usize) -> Result<&mut Caixa, ErroEdicao> {
+    receita
+        .trecho_mut(trecho)
+        .map(|t| &mut t.caixa)
+        .ok_or(ErroEdicao::TrechoInexistente(trecho))
+}
+
 /// O vão livre de número `no` (erro se não existe ou se está dividido).
 fn vao_livre(receita: &mut Receita, no: u32) -> Result<&mut Vec<Item>, ErroEdicao> {
-    let vao = achar_vao(&mut receita.interior, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let vao = achar_vao_na_receita(receita, no).ok_or(ErroEdicao::VaoInexistente(no))?;
     match &mut vao.conteudo {
         Conteudo::Livre(itens) => Ok(itens),
         Conteudo::Dividido { .. } => Err(ErroEdicao::VaoDividido(no)),
@@ -345,13 +384,32 @@ pub(crate) fn frentes_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&
             }
         }
     }
-    procurar(&mut receita.interior, item)
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| procurar(&mut t.interior, item))
 }
 
 fn novo_no(receita: &mut Receita) -> u32 {
     let n = receita.proximo_no;
     receita.proximo_no = receita.proximo_no.saturating_add(1);
     n
+}
+
+/// O trecho (0 = "A") cujo interior tem o vão `no`.
+pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
+    receita
+        .trechos
+        .iter()
+        .position(|t| nivel_do_vao(&t.interior, no, 1).is_some())
+}
+
+/// Quantos níveis há do vão da raiz do trecho que tem o vão `no` até ele (a raiz é 1).
+fn nivel_do_vao_na_receita(receita: &Receita, no: u32) -> Option<usize> {
+    receita
+        .trechos
+        .iter()
+        .find_map(|t| nivel_do_vao(&t.interior, no, 1))
 }
 
 /// A altura dos pés ou do rodapé da base, que fica **abaixo** da caixa (`Caixa::altura` não a
@@ -428,46 +486,63 @@ fn aplicar_na_copia(
     match edicao {
         EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
         EdicaoDoMovel::Dimensoes {
+            trecho,
             largura,
             altura,
             profundidade,
         } => {
+            let caixa = caixa_do_trecho(r, *trecho)?;
             if let Some(l) = largura {
-                r.caixa.largura = posicao_positiva(*l, "a largura precisa ser maior que zero")?;
+                caixa.largura = posicao_positiva(*l, "a largura precisa ser maior que zero")?;
             }
             if let Some(a) = altura {
-                r.caixa.altura = posicao_positiva(*a, "a altura precisa ser maior que zero")?;
+                caixa.altura = posicao_positiva(*a, "a altura precisa ser maior que zero")?;
             }
             if let Some(p) = profundidade {
-                r.caixa.profundidade =
+                caixa.profundidade =
                     posicao_positiva(*p, "a profundidade precisa ser maior que zero")?;
             }
         }
-        EdicaoDoMovel::AlturaTotal { altura } => {
-            let caixa = *altura - altura_dos_pes(&r.caixa.base);
-            if caixa <= Medida::ZERO {
+        EdicaoDoMovel::AlturaTotal { trecho, altura } => {
+            let caixa = caixa_do_trecho(r, *trecho)?;
+            let nova = *altura - altura_dos_pes(&caixa.base);
+            if nova <= Medida::ZERO {
                 return Err(ErroEdicao::MedidaInvalida(
                     "a altura total precisa passar da altura dos pés",
                 ));
             }
-            r.caixa.altura = caixa;
+            caixa.altura = nova;
         }
-        EdicaoDoMovel::Material { papel, material } => match papel {
-            PapelDoMaterial::Caixa => r.caixa.material_caixa = *material,
-            PapelDoMaterial::Fundo => r.caixa.material_fundo = *material,
-            PapelDoMaterial::Frente => r.caixa.material_frente = *material,
-        },
-        EdicaoDoMovel::Fita { papel, material } => match papel {
-            PapelDaFita::Caixa => r.caixa.material_fita_caixa = *material,
-            PapelDaFita::Frente => r.caixa.material_fita_frente = *material,
-        },
-        EdicaoDoMovel::Tampo(t) => {
-            if let Tampo::Travessas { largura } = t {
+        EdicaoDoMovel::Material {
+            trecho,
+            papel,
+            material,
+        } => {
+            let caixa = caixa_do_trecho(r, *trecho)?;
+            match papel {
+                PapelDoMaterial::Caixa => caixa.material_caixa = *material,
+                PapelDoMaterial::Fundo => caixa.material_fundo = *material,
+                PapelDoMaterial::Frente => caixa.material_frente = *material,
+            }
+        }
+        EdicaoDoMovel::Fita {
+            trecho,
+            papel,
+            material,
+        } => {
+            let caixa = caixa_do_trecho(r, *trecho)?;
+            match papel {
+                PapelDaFita::Caixa => caixa.material_fita_caixa = *material,
+                PapelDaFita::Frente => caixa.material_fita_frente = *material,
+            }
+        }
+        EdicaoDoMovel::Tampo { trecho, tampo } => {
+            if let Tampo::Travessas { largura } = tampo {
                 posicao_positiva(*largura, "a largura da travessa precisa ser maior que zero")?;
             }
-            r.caixa.tampo = *t;
+            caixa_do_trecho(r, *trecho)?.tampo = *tampo;
         }
-        EdicaoDoMovel::Base(b) => {
+        EdicaoDoMovel::Base { trecho, base: b } => {
             match b {
                 Base::Pes {
                     altura,
@@ -486,10 +561,14 @@ fn aplicar_na_copia(
                 }
                 Base::Chao | Base::Suspenso => {}
             }
-            r.caixa.base = *b;
+            caixa_do_trecho(r, *trecho)?.base = *b;
         }
-        EdicaoDoMovel::LateralAVista { esquerda, direita } => {
-            r.caixa.lateral_a_vista = [*esquerda, *direita];
+        EdicaoDoMovel::LateralAVista {
+            trecho,
+            esquerda,
+            direita,
+        } => {
+            caixa_do_trecho(r, *trecho)?.lateral_a_vista = [*esquerda, *direita];
         }
         EdicaoDoMovel::Juncao(j) => r.padrao.juncao = *j,
         EdicaoDoMovel::Fundo(f) => r.padrao.fundo = *f,
@@ -501,14 +580,14 @@ fn aplicar_na_copia(
             if !(2..=MAXIMO_DE_PARTES).contains(partes) {
                 return Err(ErroEdicao::PartesInvalidas(*partes));
             }
-            let nivel = nivel_do_vao(&r.interior, *no, 1).ok_or(ErroEdicao::VaoInexistente(*no))?;
+            let nivel = nivel_do_vao_na_receita(r, *no).ok_or(ErroEdicao::VaoInexistente(*no))?;
             if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
                 return Err(ErroEdicao::ProfundidadeMaxima);
             }
             // Confere antes de gastar números de nó.
             vao_livre(r, *no)?;
             let numeros: Vec<u32> = (0..*partes).map(|_| novo_no(r)).collect();
-            let vao = achar_vao(&mut r.interior, *no).expect("conferido acima");
+            let vao = achar_vao_na_receita(r, *no).expect("conferido acima");
             let Conteudo::Livre(itens) =
                 std::mem::replace(&mut vao.conteudo, Conteudo::Livre(vec![]))
             else {
@@ -533,7 +612,11 @@ fn aplicar_na_copia(
             };
         }
         EdicaoDoMovel::JuntarVao { no } => {
-            let vao = achar_vao(&mut r.interior, *no).ok_or(ErroEdicao::VaoInexistente(*no))?;
+            let trecho = r.trecho_do_no(*no).ok_or(ErroEdicao::VaoInexistente(*no))?;
+            let Trecho {
+                interior, frentes, ..
+            } = &mut r.trechos[trecho];
+            let vao = achar_vao(interior, *no).ok_or(ErroEdicao::VaoInexistente(*no))?;
             if matches!(vao.conteudo, Conteudo::Livre(_)) {
                 return Err(ErroEdicao::VaoNaoDividido(*no));
             }
@@ -549,8 +632,8 @@ fn aplicar_na_copia(
             // motor só gera uma: a segunda sai junto, em vez de ficar como pendência que
             // bloqueia a exportação.
             let mut frentes_vazias = Vec::new();
-            let mut vao_ja_coberto = r.frentes.iter().any(|f| f.cobre.contains(no));
-            for f in &mut r.frentes {
+            let mut vao_ja_coberto = frentes.iter().any(|f| f.cobre.contains(no));
+            for f in frentes.iter_mut() {
                 let cobria = f.cobre.iter().any(|n| saem.contains(n));
                 f.cobre.retain(|n| !saem.contains(n));
                 if cobria && !f.cobre.contains(no) {
@@ -565,7 +648,7 @@ fn aplicar_na_copia(
                     frentes_vazias.push(f.no);
                 }
             }
-            r.frentes.retain(|f| !frentes_vazias.contains(&f.no));
+            frentes.retain(|f| !frentes_vazias.contains(&f.no));
         }
         EdicaoDoMovel::TamanhoDaParte { no, tamanho } => {
             match tamanho {
@@ -579,7 +662,11 @@ fn aplicar_na_copia(
                 }
                 Tamanho::Proporcao(_) => {}
             }
-            if !troca_tamanho(&mut r.interior, *no, *tamanho) {
+            if !r
+                .trechos
+                .iter_mut()
+                .any(|t| troca_tamanho(&mut t.interior, *no, *tamanho))
+            {
                 return Err(ErroEdicao::VaoInexistente(*no));
             }
         }
@@ -707,7 +794,11 @@ fn aplicar_na_copia(
             *frente = *altura;
         }
         EdicaoDoMovel::RemoverItem { no } => {
-            if !remover_item(&mut r.interior, *no) {
+            if !r
+                .trechos
+                .iter_mut()
+                .any(|t| remover_item(&mut t.interior, *no))
+            {
                 return Err(ErroEdicao::ItemInexistente(*no));
             }
         }
@@ -720,14 +811,21 @@ fn aplicar_na_copia(
             if cobre.is_empty() {
                 return Err(ErroEdicao::FrenteSemVao);
             }
+            // A frente fica no trecho dos vãos que cobre, e todos têm de ser do mesmo trecho.
             let existentes = r.nos_de_vao();
             for n in cobre {
                 if !existentes.contains(n) {
                     return Err(ErroEdicao::VaoInexistente(*n));
                 }
             }
+            let trecho = r
+                .trecho_do_no(cobre[0])
+                .ok_or(ErroEdicao::VaoInexistente(cobre[0]))?;
+            if cobre.iter().any(|n| r.trecho_do_no(*n) != Some(trecho)) {
+                return Err(ErroEdicao::FrenteDeVariosTrechos);
+            }
             let no = novo_no(r);
-            r.frentes.push(Frente {
+            r.trechos[trecho].frentes.push(Frente {
                 no,
                 cobre: cobre.clone(),
                 tipo: *tipo,
@@ -738,16 +836,21 @@ fn aplicar_na_copia(
             });
         }
         EdicaoDoMovel::RemoverFrente { no } => {
-            let antes = r.frentes.len();
-            r.frentes.retain(|f| f.no != *no);
-            if r.frentes.len() == antes {
+            let trecho = r
+                .trecho_do_no(*no)
+                .ok_or(ErroEdicao::FrenteInexistente(*no))?;
+            let frentes = &mut r.trechos[trecho].frentes;
+            let antes = frentes.len();
+            frentes.retain(|f| f.no != *no);
+            if frentes.len() == antes {
                 return Err(ErroEdicao::FrenteInexistente(*no));
             }
         }
         EdicaoDoMovel::Frente { no, alteracao } => {
             let f = r
-                .frentes
+                .trechos
                 .iter_mut()
+                .flat_map(|t| t.frentes.iter_mut())
                 .find(|f| f.no == *no)
                 .ok_or(ErroEdicao::FrenteInexistente(*no))?;
             match alteracao {
@@ -859,6 +962,11 @@ pub struct LinhaDeFrente {
 pub struct ParametrosDoMovel {
     pub movel: Id<Movel>,
     pub nome: String,
+    /// O trecho a que pertencem a largura, altura, profundidade, materiais, tampo, base e
+    /// laterais abaixo (0 = "A").
+    pub trecho: usize,
+    /// Quantos trechos o móvel tem.
+    pub trechos: usize,
     pub largura: Medida,
     /// A altura da caixa, **sem os pés ou o rodapé** (`Caixa::altura`).
     pub altura: Medida,
@@ -984,16 +1092,32 @@ fn altura_da_frente_de_gaveta(
     Some(caixa.max[2] - caixa.min[2])
 }
 
-/// O que o painel mostra do móvel, ou `None` se o móvel não existe ou é livre.
+/// O que o painel mostra do móvel (a caixa do trecho 0, "A"), ou `None` se o móvel não existe
+/// ou é livre.
 pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
+    parametros_do_trecho(projeto, movel, 0)
+}
+
+/// O que o painel mostra do móvel, com a caixa do trecho `trecho`. Os vãos e as frentes são os
+/// de **todos** os trechos (os números de nó são únicos no móvel). `None` se o móvel não existe,
+/// é livre ou não tem o trecho.
+pub fn parametros_do_trecho(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    trecho: usize,
+) -> Option<ParametrosDoMovel> {
     let m = projeto.obter(movel)?;
     let r = m.receita.as_ref()?;
+    let t = r.trecho(trecho)?;
+    let caixa = &t.caixa;
     let mut vaos = Vec::new();
-    let espessura = projeto
-        .obter(r.caixa.material_caixa)
-        .and_then(Material::espessura)
-        .unwrap_or(Medida::ZERO);
-    linhas_de_vao(&r.interior, 0, None, espessura, &mut vaos);
+    for outro in &r.trechos {
+        let espessura = projeto
+            .obter(outro.caixa.material_caixa)
+            .and_then(Material::espessura)
+            .unwrap_or(Medida::ZERO);
+        linhas_de_vao(&outro.interior, 0, None, espessura, &mut vaos);
+    }
     for v in &mut vaos {
         if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
             v.alturas_geradas = (0..frentes.len())
@@ -1004,30 +1128,31 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
     Some(ParametrosDoMovel {
         movel,
         nome: m.nome.clone(),
-        largura: r.caixa.largura,
-        altura: r.caixa.altura,
-        altura_total: altura_total(&r.caixa),
-        profundidade: r.caixa.profundidade,
-        material_caixa: material_do_movel(projeto, r.caixa.material_caixa),
-        material_fundo: material_do_movel(projeto, r.caixa.material_fundo),
-        material_frente: material_do_movel(projeto, r.caixa.material_frente),
-        fita_caixa: r
-            .caixa
+        trecho,
+        trechos: r.trechos.len(),
+        largura: caixa.largura,
+        altura: caixa.altura,
+        altura_total: altura_total(caixa),
+        profundidade: caixa.profundidade,
+        material_caixa: material_do_movel(projeto, caixa.material_caixa),
+        material_fundo: material_do_movel(projeto, caixa.material_fundo),
+        material_frente: material_do_movel(projeto, caixa.material_frente),
+        fita_caixa: caixa
             .material_fita_caixa
             .and_then(|id| material_do_movel(projeto, id)),
-        fita_frente: r
-            .caixa
+        fita_frente: caixa
             .material_fita_frente
             .and_then(|id| material_do_movel(projeto, id)),
-        tampo: r.caixa.tampo,
-        base: r.caixa.base,
-        lateral_a_vista: r.caixa.lateral_a_vista,
+        tampo: caixa.tampo,
+        base: caixa.base,
+        lateral_a_vista: caixa.lateral_a_vista,
         juncao: r.padrao.juncao,
         fundo: r.padrao.fundo,
         vaos,
         frentes: r
-            .frentes
+            .trechos
             .iter()
+            .flat_map(|t| t.frentes.iter())
             .map(|f| LinhaDeFrente {
                 no: f.no,
                 tipo: f.tipo,

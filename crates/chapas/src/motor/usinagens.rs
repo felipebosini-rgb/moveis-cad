@@ -7,28 +7,47 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Chave, Fundo, OrigemUsinagem, Papel, Ponto2, Receita, Usinagem};
+use modelo::{Chave, Fundo, OrigemUsinagem, Papel, Ponto2, Receita, Trecho, Usinagem};
 
 use crate::geometria::{ChapaNoEspaco, Direcao, Eixo, centro, sinal_centros};
 use crate::regras::juncao::ponto;
 
-/// Rasgos por chapa.
+/// Rasgos por chapa, de todos os trechos.
 pub(crate) fn rasgos(
     receita: &Receita,
     geos: &BTreeMap<Chave, ChapaNoEspaco>,
 ) -> BTreeMap<Chave, Vec<Usinagem>> {
     let mut saida = BTreeMap::new();
+    for (i, trecho) in receita.trechos.iter().enumerate() {
+        rasgos_do_trecho(
+            receita,
+            trecho,
+            u8::try_from(i).unwrap_or(u8::MAX),
+            geos,
+            &mut saida,
+        );
+    }
+    saida
+}
+
+fn rasgos_do_trecho(
+    receita: &Receita,
+    trecho: &Trecho,
+    indice: u8,
+    geos: &BTreeMap<Chave, ChapaNoEspaco>,
+    saida: &mut BTreeMap<Chave, Vec<Usinagem>>,
+) {
     let Fundo::Rasgo {
         profundidade,
         folga_largura,
         ..
     } = receita.padrao.fundo
     else {
-        return saida;
+        return;
     };
-    let raiz = receita.interior.no;
-    let Some(gf) = geos.get(&Chave::nova(raiz, Papel::Fundo, 0)) else {
-        return saida;
+    let raiz = trecho.interior.no;
+    let Some(gf) = geos.get(&Chave::no_trecho(indice, raiz, Papel::Fundo, 0)) else {
+        return;
     };
     let cf = gf.caixa();
     let n = gf.orientacao.z.eixo;
@@ -41,7 +60,7 @@ pub(crate) fn rasgos(
         Papel::Tampo,
         Papel::TravessaTraseira,
     ] {
-        let chave = Chave::nova(raiz, papel, 0);
+        let chave = Chave::no_trecho(indice, raiz, papel, 0);
         let Some(g) = geos.get(&chave) else {
             continue;
         };
@@ -84,5 +103,4 @@ pub(crate) fn rasgos(
             }],
         );
     }
-    saida
 }

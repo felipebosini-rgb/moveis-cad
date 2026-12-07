@@ -108,7 +108,7 @@ fn chapa_do_papel(p: &Projeto, papel: Papel) -> (Id<Chapa>, &Chapa) {
 #[test]
 fn ch020_juncao_da_travessa_curta_sem_ferragem() {
     let mut r = balcao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(25.0) };
     let (p, pend, _) = gerar_proj(r, vec![]);
     assert!(!pend.is_empty());
     let achados = verificar(&p);
@@ -238,7 +238,7 @@ fn ch022_gaveta_sem_corredica() {
 #[test]
 fn suporte_acompanha_a_prateleira_recuada() {
     let mut r = balcao();
-    r.interior.conteudo = Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
+    r.trechos[0].interior.conteudo = Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
         no: 1,
         quantidade: 1,
         recuo: mm(60.0),
@@ -386,7 +386,7 @@ fn folga_impar_entre_portas_mantem_o_decimo() {
 #[test]
 fn frente_da_raiz_sobre_gaveteiro_do_filho() {
     let mut r = exemplo_especificacao();
-    r.frentes[0].cobre = vec![0];
+    r.trechos[0].frentes[0].cobre = vec![0];
     let (p, pend, _) = gerar_proj(r, vec![]);
     assert!(
         tem_pendencia(&pend, CodigoPendencia::ReceitaEmConflito),
@@ -419,7 +419,7 @@ fn frente_da_raiz_sobre_gaveteiro_do_filho() {
 #[test]
 fn gaveteiro_e_prateleira_no_mesmo_vao() {
     let mut r = balcao();
-    r.interior.conteudo = Conteudo::Livre(vec![
+    r.trechos[0].interior.conteudo = Conteudo::Livre(vec![
         Item::Gaveteiro {
             no: 3,
             frentes: vec![Tamanho::Proporcao(1), Tamanho::Proporcao(1)],
@@ -432,7 +432,7 @@ fn gaveteiro_e_prateleira_no_mesmo_vao() {
             recuo: mm(20.0),
         },
     ]);
-    r.frentes.clear();
+    r.trechos[0].frentes.clear();
     r.proximo_no = 4;
     let (p, pend, _) = gerar_proj(r, vec![]);
     assert!(
@@ -462,10 +462,10 @@ fn gaveteiro_e_prateleira_no_mesmo_vao() {
 #[test]
 fn duas_frentes_sobre_o_mesmo_vao() {
     let mut r = balcao();
-    let mut outra = r.frentes[0].clone();
+    let mut outra = r.trechos[0].frentes[0].clone();
     outra.no = r.proximo_no;
     r.proximo_no += 1;
-    r.frentes.push(outra);
+    r.trechos[0].frentes.push(outra);
     let (p, pend, _) = gerar_proj(r, vec![]);
     assert!(
         tem_pendencia(&pend, CodigoPendencia::ReceitaEmConflito),
@@ -492,7 +492,7 @@ fn frente_sobre_o_gaveteiro(
     sobreposicao: Sobreposicao,
     puxador: bool,
 ) {
-    r.frentes.push(Frente {
+    r.trechos[0].frentes.push(Frente {
         no: r.proximo_no,
         cobre: vec![1],
         tipo,
@@ -632,7 +632,7 @@ fn duas_portas_sobre_o_mesmo_gaveteiro() {
 #[test]
 fn gaveteiro_com_puxador_fura_as_frentes() {
     let mut r = exemplo_especificacao();
-    if let Conteudo::Dividido { partes, .. } = &mut r.interior.conteudo
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
         && let Conteudo::Livre(itens) = &mut partes[0].vao.conteudo
         && let Some(Item::Gaveteiro { puxador, .. }) = itens.first_mut()
     {
@@ -847,9 +847,9 @@ fn fita_do_rodape_e_das_pecas_de_gaveta_vem_do_padrao() {
 #[test]
 fn ch008_desconta_a_frente_embutida() {
     let mut r = exemplo_especificacao();
-    r.caixa.profundidade = mm(550.0);
+    r.trechos[0].caixa.profundidade = mm(550.0);
     // Frente embutida que cobre exatamente o vão do gaveteiro (empresta a sobreposição).
-    r.frentes.push(Frente {
+    r.trechos[0].frentes.push(Frente {
         no: r.proximo_no,
         cobre: vec![1],
         tipo: TipoFrente::Fixa,
@@ -899,9 +899,9 @@ fn ch008_frente_embutida_muda_a_corredica() {
         let mut r = exemplo_especificacao();
         // Interna sem frente: 545 − 24,2 (fundo) = 520,8, menos a folga traseira de 10 da
         // regra: cabe 500. Com a frente de 18: 502,8 − 10 = 492,8: cabe 450.
-        r.caixa.profundidade = mm(545.0);
+        r.trechos[0].caixa.profundidade = mm(545.0);
         if embutida {
-            r.frentes.push(Frente {
+            r.trechos[0].frentes.push(Frente {
                 no: r.proximo_no,
                 cobre: vec![1],
                 tipo: TipoFrente::Fixa,
@@ -1007,11 +1007,11 @@ fn trocar_corredica_recalcula_o_nominal() {
 #[test]
 fn dividido_sem_partes_e_pendencia() {
     let mut r = balcao();
-    r.interior.conteudo = Conteudo::Dividido {
+    r.trechos[0].interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![],
     };
-    r.frentes.clear();
+    r.trechos[0].frentes.clear();
     let g = gerar_simples(&r, &[]);
     assert!(
         tem_pendencia(&g.pendencias, CodigoPendencia::DivisaoInvalida),
@@ -1024,7 +1024,7 @@ fn dividido_sem_partes_e_pendencia() {
 #[test]
 fn partes_fixas_que_nao_somam_o_vao_sao_pendencia() {
     let mut r = balcao();
-    r.interior.conteudo = Conteudo::Dividido {
+    r.trechos[0].interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![
             Parte::nova(
@@ -1043,7 +1043,7 @@ fn partes_fixas_que_nao_somam_o_vao_sao_pendencia() {
             ),
         ],
     };
-    r.frentes.clear();
+    r.trechos[0].frentes.clear();
     r.proximo_no = 5;
     let g = gerar_simples(&r, &[]);
     assert!(
@@ -1089,7 +1089,7 @@ fn comprimento_nominal_com_incremento_minimo() {
 #[test]
 fn prateleiras_fixas_que_se_cruzam_sao_pendencia() {
     let mut r = balcao();
-    r.interior.conteudo = Conteudo::Livre(vec![
+    r.trechos[0].interior.conteudo = Conteudo::Livre(vec![
         Item::PrateleiraFixa {
             no: 1,
             altura: Tamanho::Fixo(mm(300.0)),
@@ -1121,7 +1121,7 @@ fn prateleiras_fixas_que_se_cruzam_sao_pendencia() {
 fn mensagens_da_prateleira_fixa_falam_do_vao_livre_embaixo() {
     let mensagens = |altura_a: f64, altura_b: f64| {
         let mut r = balcao();
-        r.interior.conteudo = Conteudo::Livre(vec![
+        r.trechos[0].interior.conteudo = Conteudo::Livre(vec![
             Item::PrateleiraFixa {
                 no: 1,
                 altura: Tamanho::Fixo(mm(altura_a)),
@@ -1189,7 +1189,7 @@ fn gaveteiro_em_vao_estreito_com_frente_embutida_e_pendencia() {
     };
     let r = montar(&g);
     // O nó do gaveteiro, lido da receita (a numeração é do gerador).
-    let no_gaveteiro = match &r.interior.conteudo {
+    let no_gaveteiro = match &r.trechos[0].interior.conteudo {
         Conteudo::Dividido { partes, .. } => match &partes[0].vao.conteudo {
             Conteudo::Livre(itens) => match itens.as_slice() {
                 [Item::Gaveteiro { no, .. }] => *no,

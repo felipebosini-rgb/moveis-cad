@@ -57,20 +57,17 @@ fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
     // A estrutura gravada hoje é a do arquivo, fora o número da versão (independente de espaços).
     let mut gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     sem_o_que_a_v5_acrescenta(&mut gravado_hoje);
-    assert_eq!(gravado_hoje, projeto_v4_para_v5(v));
+    assert_eq!(gravado_hoje, projeto_v4_para_v6(v));
 }
 
 /// O modelo só lê a versão atual: o JSON da versão 4, sem a conversão do pacote `arquivo`, é
-/// recusado pela versão.
+/// recusado (a receita ainda não tem `trechos`; a versão só é conferida depois).
 #[test]
 fn exemplo_v4_sem_a_conversao_e_recusado_pelo_modelo() {
     let erro = serde_json::from_str::<Projeto>(&ler("projeto-v4.json"))
         .unwrap_err()
         .to_string();
-    assert!(
-        erro.starts_with("versão do formato 4 diferente da que este programa abre (5)"),
-        "{erro}"
-    );
+    assert!(erro.starts_with("missing field `trechos`"), "{erro}");
 }
 
 #[test]
@@ -81,7 +78,7 @@ fn registro_v4_abre_aplica_e_desfaz() {
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     let mut gravado_hoje = serde_json::to_value(registro_v5()).unwrap();
     sem_o_que_a_v5_acrescenta(&mut gravado_hoje);
-    assert_eq!(gravado_hoje, registro_v4_para_v5(do_arquivo));
+    assert_eq!(gravado_hoje, registro_v4_para_v6(do_arquivo));
 
     let mut p = base_v4();
     p.aplicar(&lido).unwrap();
@@ -98,7 +95,7 @@ fn registro_v4_de_edicao_abre_aplica_e_desfaz() {
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     let mut gravado_hoje = serde_json::to_value(registro_v5_edicao()).unwrap();
     sem_o_que_a_v5_acrescenta(&mut gravado_hoje);
-    assert_eq!(gravado_hoje, registro_v4_para_v5(do_arquivo));
+    assert_eq!(gravado_hoje, registro_v4_para_v6(do_arquivo));
     // A janela mexida está por diferença, não como o desenho inteiro.
     assert!(texto.contains("\"tabela\": \"diferenca_desenho\""));
 
@@ -122,13 +119,13 @@ fn registro_v4_de_edicao_abre_aplica_e_desfaz() {
 /// Versão de formato diferente da atual é recusada (a 6 é mais nova que a do programa).
 #[test]
 fn versao_diferente_e_recusada() {
-    let mut v = projeto_v4_para_v5(serde_json::from_str(&ler("projeto-v4.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(6);
+    let mut v = projeto_v4_para_v6(serde_json::from_str(&ler("projeto-v4.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(7);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 6 diferente da que este programa abre (5)"),
+        erro.starts_with("versão do formato 7 diferente da que este programa abre (6)"),
         "{erro}"
     );
 }

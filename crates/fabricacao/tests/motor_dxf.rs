@@ -24,8 +24,8 @@ const DATA: &str = "2026-12-04";
 fn balcao(lateral_a_vista: bool) -> Projeto {
     let mut r =
         chapas::pontos_de_partida::balcao(&cc::materiais_partida(), &cc::ferragens_partida());
-    r.caixa.lateral_a_vista = [lateral_a_vista, false];
-    r.caixa.material_fita_caixa = Some(cc::id(cc::FITA));
+    r.trechos[0].caixa.lateral_a_vista = [lateral_a_vista, false];
+    r.trechos[0].caixa.material_fita_caixa = Some(cc::id(cc::FITA));
     let mut proj = cc::projeto_com(Some(r));
     proj.transacao("conferir", |tx| {
         tx.numerar_moveis_sem_numero();

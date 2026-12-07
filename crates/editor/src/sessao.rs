@@ -335,12 +335,13 @@ pub struct Sessao {
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
     edicao_movel: Option<EdicaoDaElevacao>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
-    /// ocultas)`: gera-se uma vez por mudança, não por quadro nem por clique.
+    /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
 }
 
-/// O que a frontal de edição depende: a versão do projeto, o móvel e as frentes ocultas.
-type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool);
+/// O que a frontal de edição depende: a versão do projeto, o móvel, as frentes ocultas e o
+/// trecho escolhido.
+type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool, usize);
 
 impl Sessao {
     /// Sessão sobre um projeto pronto (por exemplo, o que o pacote `arquivo` abrir).
@@ -897,7 +898,7 @@ impl Sessao {
         self.sincronizar_edicao_do_movel();
         self.edicao_movel
             .as_mut()
-            .is_some_and(|e| e.escolher_trecho(i))
+            .is_some_and(|e| e.escolher_trecho(&self.projeto, i))
     }
 
     /// Fecha a edição do móvel e volta ao contexto raiz com o móvel selecionado (como o Esc
@@ -947,7 +948,7 @@ impl Sessao {
     /// A frontal do móvel em edição (o desenho e a tabela de peças). `None` sem edição aberta.
     /// Os parâmetros são os da elevação (sem cotas nem nome: a tabela não depende deles).
     ///
-    /// Guardada com a chave `(versão do projeto, móvel, frentes ocultas)`: só é gerada de novo
+    /// Guardada com a chave `(versão do projeto, móvel, frentes ocultas, trecho)`: só é gerada de novo
     /// quando algo disso muda (o quadro e o clique repetem a chamada).
     pub fn frontal_de_edicao(&mut self) -> Option<Arc<FrontalDeEdicao>> {
         let edicao = self.edicao_do_movel()?;
@@ -955,6 +956,7 @@ impl Sessao {
             self.versao_do_projeto,
             edicao.movel(),
             edicao.ocultar_frentes(),
+            edicao.trecho(),
         );
         if let Some((c, f)) = &self.frontal_em_cache
             && *c == chave

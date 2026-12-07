@@ -46,12 +46,16 @@ use crate::realista::indireta::{
 };
 use crate::simplificacao::NiveisDaCena;
 
-/// Tempo de GPU por quadro para a luz indireta (ms).
-pub const ORCAMENTO_MS: f64 = 30.0;
-/// Máximo de amostras somadas num quadro.
-pub const PASSADAS_MAXIMAS_POR_QUADRO: u32 = 64;
-/// Amostras para a luz indireta tomar o lugar da fase A por inteiro (mistura no tempo).
-pub const AMOSTRAS_DA_MISTURA: u32 = 8;
+pub use crate::realista::indireta::orcamento::{
+    AMOSTRAS_DA_MISTURA, DiagnosticoDaIndireta, ORCAMENTO_DA_PAREDE_MS, ORCAMENTO_MS,
+    OrigemDaMedida, PASSADAS_MAXIMAS_POR_QUADRO, TEMPO_DA_MISTURA_MS, peso_da_mistura,
+};
+use crate::realista::indireta::orcamento::{
+    MedidasDoQuadro, amostras_por_segundo, escolher_lote, mistura_terminou, parede_do_quadro,
+    suavizar,
+};
+use std::time::Instant;
+
 /// Formato do G-buffer.
 // A tabela de luzes da GPU guarda tudo o que `preparar_com_limiar` deixa (o aviso de luzes cortadas
 // é o da fase A, em `planejar_indireta`).
@@ -63,30 +67,17 @@ const FORMATO_GBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Bytes por pixel dos alvos da luz indireta: os dois caches (HDR) e os dois G-buffers (16F x 4).
 const BYTES_POR_PIXEL_DOS_ALVOS: u64 = 4 * 8;
 
-/// O peso da luz indireta na imagem (`min(1, amostras / 8)`).
-pub fn peso_da_mistura(amostras: u32) -> f32 {
-    (amostras as f32 / AMOSTRAS_DA_MISTURA as f32).min(1.0)
-}
-
-/// Quantas amostras somar neste quadro: as que cabem em [`ORCAMENTO_MS`] segundo o custo medido
-/// **por amostra** (`None` = ainda não medido: 1), no mínimo 1, sem passar do que falta para o teto
-/// e **sem mais que o dobro** do lote anterior (`anterior`): a medida vem de um `callback` da fila
-/// que pode medir latência e não só custo, então o crescimento é gradual.
-pub fn passadas_do_quadro(ms_por_passada: Option<f64>, restantes: u32, anterior: u32) -> u32 {
-    let cabem = match ms_por_passada {
-        Some(ms) if ms.is_finite() && ms > 0.0 => (ORCAMENTO_MS / ms).floor() as u32,
-        _ => 1,
-    };
-    cabem
-        .clamp(1, PASSADAS_MAXIMAS_POR_QUADRO)
-        .min(anterior.max(1).saturating_mul(2))
-        .min(restantes)
-}
-
-/// O estado de uma acumulação em curso, a partir das amostras que o acumulador tem (função pura:
-/// o quadro a chama de novo depois de somar, para o estado nunca ficar um quadro atrasado).
-pub fn estado_da_acumulacao(amostras: u32, maximo: u32) -> EstadoDaIndireta {
-    if amostras >= maximo {
+/// O estado de uma acumulação em curso, a partir das amostras que o acumulador tem e de a mistura
+/// com a fase A já ter terminado (função pura: o quadro a chama de novo depois de somar, para o
+/// estado nunca ficar um quadro atrasado). No teto de amostras a acumulação só está `Completa`
+/// quando a mistura também terminou (M2): numa placa rápida o teto chega antes dos 300 ms da
+/// mistura, e a vista precisa de mais alguns quadros para acabar de trocar a imagem.
+pub fn estado_da_acumulacao(
+    amostras: u32,
+    maximo: u32,
+    mistura_completa: bool,
+) -> EstadoDaIndireta {
+    if amostras >= maximo && mistura_completa {
         EstadoDaIndireta::Completa { amostras }
     } else {
         EstadoDaIndireta::Acumulando { amostras, maximo }
@@ -164,6 +155,8 @@ pub struct EntradaDaDecisao {
     pub bvh: FaseDaBvh,
     pub amostras: u32,
     pub maximo: u32,
+    /// A mistura com a fase A já terminou (ver [`mistura_terminou`]).
+    pub mistura_completa: bool,
 }
 
 /// Decide o estado (função pura; os testes cobrem cada ramo).
@@ -187,7 +180,7 @@ pub fn decidir(e: &EntradaDaDecisao) -> EstadoDaIndireta {
     if !e.camera_parada {
         return EstadoDaIndireta::EmMovimento;
     }
-    estado_da_acumulacao(e.amostras, e.maximo)
+    estado_da_acumulacao(e.amostras, e.maximo, e.mistura_completa)
 }
 
 /// Alvos de tela da luz indireta.
@@ -214,6 +207,8 @@ struct UltimaComposicao {
     amostras: u32,
     peso: f32,
     exposicao: f32,
+    /// Milissegundos desde o reinício que valeram para o peso.
+    ms_da_mistura: f64,
 }
 
 /// Convertida de `f16` (IEEE 754 meia precisão) para `f32`.
@@ -239,6 +234,9 @@ pub struct ComposicaoLida {
     pub amostras: u32,
     /// O peso da mistura que a composição recebeu.
     pub peso: f32,
+    /// Os milissegundos desde o reinício com que `peso` foi calculado
+    /// (`peso_da_mistura(amostras, ms_da_mistura)`).
+    pub ms_da_mistura: f64,
     /// O fator de exposição que a composição recebeu.
     pub exposicao: f32,
     /// A fase A completa, antes do vidro.
@@ -287,6 +285,25 @@ pub(in crate::realista) struct RecursosIndireta {
     passadas_do_ultimo_lote: u32,
     /// O teto de amostras do último quadro planejado.
     maximo: u32,
+    /// Quando a acumulação atual recomeçou (o reinício mais recente): a mistura com a fase A (M2)
+    /// conta o tempo daqui.
+    inicio_da_acumulacao: Option<Instant>,
+    /// O instante em que o quadro atual foi planejado: o plano, a soma, a composição e o estado do
+    /// quadro usam todos este, e não cada um o seu relógio.
+    instante_do_quadro: Option<Instant>,
+    /// Começo do quadro anterior que acumulou (`None` no que reiniciou, que desenha a fase A três
+    /// vezes e não vale como medida): o tempo de parede é a diferença para o deste quadro.
+    inicio_do_quadro_anterior: Option<Instant>,
+    /// Média móvel das amostras por segundo.
+    taxa: Option<f64>,
+    /// O que o app e a bancada mostram.
+    diagnostico: DiagnosticoDaIndireta,
+    /// Fixa os milissegundos desde o reinício (só os testes: o relógio de verdade depende da
+    /// velocidade da máquina).
+    ms_da_mistura_fixos: Option<f64>,
+    /// Usa a consulta de tempo da GPU se o dispositivo a tem (desligada, a vista se comporta como
+    /// numa placa sem `TIMESTAMP_QUERY`: a bancada compara as duas políticas).
+    usar_timestamp: bool,
     /// Os parâmetros da última composição (para os testes).
     ultima_composicao: Option<UltimaComposicao>,
     pub camera_parada: bool,
@@ -318,6 +335,13 @@ impl Default for RecursosIndireta {
             chave: None,
             passadas_do_ultimo_lote: 1,
             maximo: 0,
+            inicio_da_acumulacao: None,
+            instante_do_quadro: None,
+            inicio_do_quadro_anterior: None,
+            taxa: None,
+            diagnostico: DiagnosticoDaIndireta::default(),
+            ms_da_mistura_fixos: None,
+            usar_timestamp: true,
             ultima_composicao: None,
             camera_parada: false,
             estado: EstadoDaIndireta::Desligada,
@@ -346,6 +370,33 @@ impl RecursosIndireta {
         self.estado = EstadoDaIndireta::Desligada;
         self.aviso_dado = None;
         self.aviso_de_luzes = None;
+        self.zerar_a_medida();
+    }
+
+    /// Esquece os relógios e a taxa da acumulação em curso (ela acabou ou vai recomeçar).
+    fn zerar_a_medida(&mut self) {
+        self.inicio_da_acumulacao = None;
+        self.inicio_do_quadro_anterior = None;
+        self.taxa = None;
+        self.diagnostico = DiagnosticoDaIndireta::default();
+    }
+
+    /// Milissegundos desde que a acumulação recomeçou, no instante do quadro.
+    fn ms_da_mistura(&self) -> f64 {
+        if let Some(ms) = self.ms_da_mistura_fixos {
+            return ms;
+        }
+        match (self.instante_do_quadro, self.inicio_da_acumulacao) {
+            (Some(agora), Some(inicio)) => {
+                agora.saturating_duration_since(inicio).as_secs_f64() * 1000.0
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// A mistura com a fase A já terminou com as amostras que há (ver [`mistura_terminou`]).
+    fn mistura_completa(&self) -> bool {
+        mistura_terminou(self.amostras(), self.maximo, self.ms_da_mistura())
     }
 
     /// A recusa do dispositivo que vale para o resto da vida do renderizador, se há uma: a dos
@@ -381,6 +432,7 @@ impl RecursosIndireta {
         self.alvos = None;
         self.acc = None;
         self.chave = None;
+        self.zerar_a_medida();
     }
 
     fn reconstrutor(&mut self) -> &ReconstrutorDaBvh {
@@ -455,11 +507,41 @@ impl RenderRealista {
         self.indireta.amostras()
     }
 
-    /// Tempo, em ms, da última leva de amostras na GPU.
+    /// O custo de **uma** passada, em ms, que a vista tem em mãos: o da consulta de tempo da GPU
+    /// quando o dispositivo a tem; senão a latência do callback (um limite superior). `None` sem
+    /// medida.
     pub fn ultima_duracao_da_indireta_ms(&self) -> Option<f64> {
         match self.indireta.caminho.as_ref() {
-            Some(Ok(c)) => Some(c.ultima_duracao_ms()),
+            Some(Ok(c)) => c
+                .ms_por_passada_da_gpu()
+                .or_else(|| Some(c.ultima_duracao_ms())),
             _ => None,
+        }
+    }
+
+    /// O que a acumulação mostra: de onde veio a medida (timestamp, parede ou callback), os ms por
+    /// passada, as passadas do último quadro e as amostras por segundo.
+    pub fn diagnostico_da_indireta(&self) -> DiagnosticoDaIndireta {
+        self.indireta.diagnostico
+    }
+
+    /// O dispositivo foi aberto com a consulta de tempo da GPU e a vista a está usando.
+    pub fn mede_a_indireta_por_timestamp(&self) -> bool {
+        matches!(self.indireta.caminho.as_ref(), Some(Ok(c)) if c.mede_por_timestamp())
+    }
+
+    /// Fixa os milissegundos desde que a câmera parou que a mistura com a fase A usa (`None` volta
+    /// ao relógio). Só para os testes: o tempo de verdade depende da velocidade da máquina.
+    pub fn fixar_o_tempo_da_mistura_da_indireta(&mut self, ms: Option<f64>) {
+        self.indireta.ms_da_mistura_fixos = ms;
+    }
+
+    /// Liga e desliga o uso da consulta de tempo (para a bancada comparar as duas políticas e para
+    /// os testes: desligada, a vista se comporta como numa placa sem `TIMESTAMP_QUERY`).
+    pub fn definir_timestamp_da_indireta(&mut self, usar: bool) {
+        self.indireta.usar_timestamp = usar;
+        if let Some(Ok(c)) = self.indireta.caminho.as_ref() {
+            c.definir_uso_do_timestamp(usar);
         }
     }
 
@@ -507,6 +589,7 @@ impl RenderRealista {
             altura: alvos.altura,
             amostras: ultima.amostras,
             peso: ultima.peso,
+            ms_da_mistura: ultima.ms_da_mistura,
             exposicao: ultima.exposicao,
             cache_a: ler(&alvos.cache_a)?,
             cache_b: ler(&alvos.cache_b)?,
@@ -674,6 +757,7 @@ impl RenderRealista {
             // entram na segunda decisão, depois do reinício.
             amostras: 0,
             maximo,
+            mistura_completa: false,
         };
         r.estado = decidir(&entrada);
         if let EstadoDaIndireta::Indisponivel(m) = &r.estado.clone() {
@@ -765,6 +849,8 @@ impl RenderRealista {
         }
 
         // A chave do quadro e o reinício, ANTES de decidir.
+        let agora = Instant::now();
+        r.instante_do_quadro = Some(agora);
         let chave = chave_do_quadro(g0, c, r.versao_da_cena, maximo);
         let reiniciar = r.chave != Some(chave);
         if reiniciar {
@@ -802,24 +888,57 @@ impl RenderRealista {
             }
             r.chave = Some(chave);
             r.passadas_do_ultimo_lote = 1;
+            // A mistura com a fase A (M2) conta o tempo daqui; o quadro que reinicia desenha a fase
+            // A três vezes e o intervalo até o seguinte não diz nada do custo das passadas.
+            r.inicio_da_acumulacao = Some(agora);
+            r.inicio_do_quadro_anterior = None;
+            r.taxa = None;
         }
+        // O intervalo entre este quadro e o anterior que acumulou (com o lote anterior no meio).
+        let parede = parede_do_quadro(
+            r.inicio_do_quadro_anterior
+                .map(|i| agora.saturating_duration_since(i).as_secs_f64() * 1000.0),
+        );
+        r.inicio_do_quadro_anterior = (!reiniciar).then_some(agora);
         // Só agora o acumulador tem as amostras que valem para este quadro.
         entrada.amostras = r.amostras();
+        entrada.mistura_completa = r.mistura_completa();
         r.estado = decidir(&entrada);
         let amostras = r.amostras();
-        let ms_por_passada = match r.caminho.as_ref() {
+        let usar_timestamp = r.usar_timestamp;
+        let medidas = match r.caminho.as_ref() {
             Some(Ok(cam)) if !reiniciar => {
-                // `ultima_duracao_ms` já é o custo de UMA passada.
-                let ms = cam.ultima_duracao_ms();
-                (ms > 0.0).then_some(ms)
+                cam.definir_uso_do_timestamp(usar_timestamp);
+                let callback = cam.ultima_duracao_ms();
+                MedidasDoQuadro {
+                    gpu_ms_por_passada: cam.ms_por_passada_da_gpu(),
+                    callback_ms_por_passada: (callback > 0.0).then_some(callback),
+                    parede_ms: parede,
+                }
             }
-            _ => None,
+            _ => MedidasDoQuadro::default(),
         };
         let restantes = maximo.saturating_sub(amostras);
-        let passadas = if restantes == 0 {
-            0
+        let anterior = r.passadas_do_ultimo_lote;
+        let (passadas, origem) = if restantes == 0 {
+            (0, r.diagnostico.origem)
         } else {
-            passadas_do_quadro(ms_por_passada, restantes, r.passadas_do_ultimo_lote)
+            let l = escolher_lote(&medidas, restantes, anterior);
+            (l.passadas, l.origem)
+        };
+        // As amostras por segundo do lote anterior, no intervalo que ele ocupou.
+        if let Some(taxa) = parede.and_then(|w| amostras_por_segundo(anterior, w)) {
+            r.taxa = Some(suavizar(r.taxa, taxa));
+        }
+        if restantes == 0 {
+            r.taxa = None;
+        }
+        r.diagnostico = DiagnosticoDaIndireta {
+            origem,
+            ms_por_passada: DiagnosticoDaIndireta::custo_mostrado(&medidas, origem, anterior),
+            passadas_no_quadro: passadas,
+            amostras_por_segundo: r.taxa,
+            parede_ms: parede,
         };
         Some(PlanoIndireta {
             reiniciar,
@@ -1097,7 +1216,7 @@ impl RenderRealista {
         }
         r.passadas_do_ultimo_lote = passadas;
         // O estado vale para a imagem que acaba de sair (não um quadro atrasado).
-        r.estado = estado_da_acumulacao(r.amostras(), r.maximo);
+        r.estado = estado_da_acumulacao(r.amostras(), r.maximo, r.mistura_completa());
     }
 
     /// Escreve os parâmetros da composição e a desenha em `destino` (o HDR).
@@ -1112,11 +1231,13 @@ impl RenderRealista {
         let Some(amostras) = r.acc.as_ref().map(|a| a.amostras) else {
             return;
         };
-        let peso = peso_da_mistura(amostras);
+        let ms_da_mistura = r.ms_da_mistura();
+        let peso = peso_da_mistura(amostras, ms_da_mistura);
         r.ultima_composicao = Some(UltimaComposicao {
             amostras,
             peso,
             exposicao,
+            ms_da_mistura,
         });
         let (Some(pc), Some(alvos), Some(acc)) =
             (r.compor.as_ref(), r.alvos.as_ref(), r.acc.as_ref())
@@ -1207,6 +1328,7 @@ mod testes {
             bvh: FaseDaBvh::Pronta,
             amostras: 0,
             maximo: 1024,
+            mistura_completa: true,
         }
     }
 
@@ -1327,52 +1449,20 @@ mod testes {
     }
 
     #[test]
-    fn a_mistura_no_tempo_sobe_ate_8_amostras() {
-        assert_eq!(peso_da_mistura(0), 0.0);
-        assert_eq!(peso_da_mistura(4), 0.5);
-        assert_eq!(peso_da_mistura(8), 1.0);
-        assert_eq!(peso_da_mistura(1024), 1.0);
-    }
-
-    #[test]
-    fn as_passadas_do_quadro_seguem_o_orcamento_e_o_teto() {
-        assert_eq!(passadas_do_quadro(None, 1024, 64), 1);
-        assert_eq!(passadas_do_quadro(Some(3.0), 1024, 64), 10);
-        assert_eq!(passadas_do_quadro(Some(100.0), 1024, 64), 1);
-        assert_eq!(
-            passadas_do_quadro(Some(0.01), 1024, 64),
-            PASSADAS_MAXIMAS_POR_QUADRO
-        );
-        assert_eq!(passadas_do_quadro(Some(1.0), 5, 64), 5);
-        assert_eq!(passadas_do_quadro(Some(f64::NAN), 9, 64), 1);
-        assert_eq!(passadas_do_quadro(Some(0.0), 9, 64), 1);
-    }
-
-    #[test]
-    fn as_passadas_crescem_no_maximo_o_dobro_por_quadro() {
-        // Uma medida minúscula (latência baixa demais, ou o primeiro quadro) não pode pôr 64
-        // passadas de uma vez no quadro seguinte.
-        assert_eq!(passadas_do_quadro(Some(0.01), 1024, 1), 2);
-        assert_eq!(passadas_do_quadro(Some(0.01), 1024, 2), 4);
-        assert_eq!(passadas_do_quadro(Some(0.01), 1024, 5), 10);
-        // Sem lote anterior (0) vale como 1.
-        assert_eq!(passadas_do_quadro(Some(0.01), 1024, 0), 2);
-        // O orçamento continua mandando: abaixo do dobro, vale o que cabe.
-        assert_eq!(passadas_do_quadro(Some(10.0), 1024, 64), 3);
-    }
-
-    #[test]
     fn a_cadeia_medida_para_plano_nao_divide_o_custo_duas_vezes() {
-        // A GPU mede o custo de UMA passada (`CaminhoGpu::ultima_duracao_ms`) e o plano o usa como
-        // está. Com 10 ms por passada cabem 3 em 30 ms, e o lote estabiliza em 3: dividir de novo
-        // pelo tamanho do lote anterior (o defeito do B2) fazia o custo "cair" a cada quadro e o
-        // lote crescer até 64 passadas (quadros de quase 1 s).
+        // A GPU mede o custo de UMA passada e o plano o usa como está. Com 10 ms por passada cabem
+        // 3 em 30 ms, e o lote estabiliza em 3: dividir de novo pelo tamanho do lote anterior (o
+        // defeito do B2) fazia o custo "cair" a cada quadro e o lote crescer até 64 passadas
+        // (quadros de quase 1 s).
         let ms_por_passada = 10.0;
         let mut lote = 1;
         let mut lotes = Vec::new();
         for quadro in 0..20 {
-            let medida = (quadro > 0).then_some(ms_por_passada);
-            lote = passadas_do_quadro(medida, 1024, lote);
+            let medidas = MedidasDoQuadro {
+                gpu_ms_por_passada: (quadro > 0).then_some(ms_por_passada),
+                ..Default::default()
+            };
+            lote = escolher_lote(&medidas, 1024, lote).passadas;
             lotes.push(lote);
         }
         assert_eq!(&lotes[..4], &[1, 2, 3, 3]);
@@ -1384,27 +1474,56 @@ mod testes {
     #[test]
     fn o_estado_da_acumulacao_segue_as_amostras() {
         assert_eq!(
-            estado_da_acumulacao(0, 8),
+            estado_da_acumulacao(0, 8, true),
             EstadoDaIndireta::Acumulando {
                 amostras: 0,
                 maximo: 8
             }
         );
         assert_eq!(
-            estado_da_acumulacao(7, 8),
+            estado_da_acumulacao(7, 8, true),
             EstadoDaIndireta::Acumulando {
                 amostras: 7,
                 maximo: 8
             }
         );
         assert_eq!(
-            estado_da_acumulacao(8, 8),
+            estado_da_acumulacao(8, 8, true),
             EstadoDaIndireta::Completa { amostras: 8 }
         );
         assert_eq!(
-            estado_da_acumulacao(9, 8),
+            estado_da_acumulacao(9, 8, true),
             EstadoDaIndireta::Completa { amostras: 9 }
         );
+    }
+
+    #[test]
+    fn no_teto_so_esta_completa_quando_a_mistura_terminou() {
+        // M2: numa placa rápida o teto chega antes dos 300 ms da mistura; até lá a vista continua
+        // pedindo quadros (senão a imagem ficaria parada em meia mistura).
+        let meia = estado_da_acumulacao(8, 8, false);
+        assert_eq!(
+            meia,
+            EstadoDaIndireta::Acumulando {
+                amostras: 8,
+                maximo: 8
+            }
+        );
+        assert!(meia.pede_novo_quadro());
+        assert_eq!(
+            estado_da_acumulacao(8, 8, true),
+            EstadoDaIndireta::Completa { amostras: 8 }
+        );
+        // Antes do teto, a mistura completa não basta.
+        assert!(matches!(
+            estado_da_acumulacao(7, 8, true),
+            EstadoDaIndireta::Acumulando { .. }
+        ));
+        let mut e = entrada();
+        e.amostras = 8;
+        e.maximo = 8;
+        e.mistura_completa = false;
+        assert!(decidir(&e).pede_novo_quadro());
     }
 
     #[test]

@@ -30,7 +30,7 @@
 //! o que a BVH ocupa ([`BvhPlana::bytes`]) mais 24 bytes por pixel do acumulador.
 
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -42,6 +42,7 @@ use crate::matematica::{Mat4, V3, inversa, para_f32};
 use super::ambiente::{FontesDeLuz, SolPlano};
 use super::bvh::{BvhPlana, MaterialPlano, NoBvh, TrianguloBvh};
 use super::caminho::OpcoesCaminho;
+use super::medidor::MedidorDeGpu;
 
 /// Quantas passadas cabem num comando (slots do uniforme de deslocamento dinâmico).
 pub const PASSADAS_POR_COMANDO: u32 = 64;
@@ -530,9 +531,16 @@ pub struct CaminhoGpu {
     /// Texturas de 1 x 1 para o modo da câmera (o layout pede as três).
     vazia_prof: wgpu::TextureView,
     vazia_cor: wgpu::TextureView,
-    /// Duração, em nanossegundos, da última leva de passadas (medida por
-    /// `on_submitted_work_done`): o orçamento de tempo do quadro.
+    /// Latência, em nanossegundos **por passada**, da última leva (medida por
+    /// `on_submitted_work_done`). **Não é o custo de GPU**: o callback só roda num `submit`
+    /// depois de a GPU terminar, então a medida inclui a espera até o `submit` seguinte. Vale só
+    /// como limite superior do custo (ver `orcamento`).
     ultima_duracao_ns: Arc<AtomicU64>,
+    /// A consulta de tempo da GPU (`TIMESTAMP_QUERY`), se o dispositivo a tem.
+    medidor: Option<MedidorDeGpu>,
+    /// Liga e desliga o uso do `medidor` (a bancada compara as duas políticas; os testes simulam a
+    /// placa sem a feature).
+    usar_timestamp: AtomicBool,
 }
 
 impl CaminhoGpu {
@@ -656,6 +664,8 @@ impl CaminhoGpu {
             vazia_prof: vazia(wgpu::TextureFormat::Depth32Float),
             vazia_cor: vazia(wgpu::TextureFormat::Rgba16Float),
             ultima_duracao_ns: Arc::new(AtomicU64::new(0)),
+            medidor: MedidorDeGpu::novo(device, queue),
+            usar_timestamp: AtomicBool::new(true),
         }
     }
 
@@ -693,9 +703,46 @@ impl CaminhoGpu {
             .len()
     }
 
-    /// A duração (ms) da última leva de passadas, medida pela GPU (0 antes da primeira).
+    /// A latência (ms) **por passada** da última leva, vista pelo callback `on_submitted_work_done`
+    /// (0 antes da primeira). É um limite superior do custo, não o custo (ver o campo).
     pub fn ultima_duracao_ms(&self) -> f64 {
         self.ultima_duracao_ns.load(Ordering::Relaxed) as f64 / 1.0e6
+    }
+
+    /// O dispositivo tem consulta de tempo e ela está em uso.
+    pub fn mede_por_timestamp(&self) -> bool {
+        self.medidor.is_some() && self.usar_timestamp.load(Ordering::Relaxed)
+    }
+
+    /// O dispositivo foi aberto com `TIMESTAMP_QUERY` (e o medidor saiu).
+    pub fn tem_timestamp(&self) -> bool {
+        self.medidor.is_some()
+    }
+
+    /// Liga ou desliga a consulta de tempo (desligada, o caminho se comporta como numa placa sem a
+    /// feature). Serve à bancada, que compara as duas políticas, e aos testes.
+    pub fn definir_uso_do_timestamp(&self, usar: bool) {
+        self.usar_timestamp.store(usar, Ordering::Relaxed);
+        if !usar && let Some(m) = &self.medidor {
+            m.esquecer();
+        }
+    }
+
+    /// O custo de **uma** passada na GPU (ms), pela consulta de tempo: a última medida que já
+    /// pôde ser lida (não espera a GPU). `None` sem a feature, com ela desligada ou antes da
+    /// primeira medida chegar.
+    pub fn ms_por_passada_da_gpu(&self) -> Option<f64> {
+        if !self.usar_timestamp.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.medidor.as_ref()?.ms_por_passada()
+    }
+
+    /// Medidas de timestamp válidas e descartadas até agora `(válidas, descartadas)`.
+    pub fn contagens_do_timestamp(&self) -> (u64, u64) {
+        self.medidor
+            .as_ref()
+            .map_or((0, 0), MedidorDeGpu::contagens)
     }
 
     fn parametros(
@@ -850,45 +897,74 @@ impl CaminhoGpu {
             ],
         });
         let (gx, gy) = (cfg.largura.div_ceil(8), cfg.altura.div_ceil(8));
-        let mut feitas = 0;
-        while feitas < passadas {
-            let n = (passadas - feitas).min(PASSADAS_POR_COMANDO);
-            for i in 0..n {
-                let mut p = base;
-                p.dims[2] = acc.amostras + feitas + i;
-                self.queue.write_buffer(
-                    &self.uniformes,
-                    u64::from(i) * PASSO_DO_UNIFORME,
-                    bytemuck::bytes_of(&p),
-                );
-            }
-            let mut enc = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("caminho de luz"),
-                });
-            {
-                let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("caminho de luz"),
-                    timestamp_writes: None,
-                });
-                c.set_pipeline(&self.pipeline);
+        let medidor = self
+            .medidor
+            .as_ref()
+            .filter(|_| self.usar_timestamp.load(Ordering::Relaxed));
+        let enviar = || {
+            let mut feitas = 0;
+            while feitas < passadas {
+                let n = (passadas - feitas).min(PASSADAS_POR_COMANDO);
                 for i in 0..n {
-                    c.set_bind_group(0, &grupo, &[(u64::from(i) * PASSO_DO_UNIFORME) as u32]);
-                    c.dispatch_workgroups(gx, gy, 1);
+                    let mut p = base;
+                    p.dims[2] = acc.amostras + feitas + i;
+                    self.queue.write_buffer(
+                        &self.uniformes,
+                        u64::from(i) * PASSO_DO_UNIFORME,
+                        bytemuck::bytes_of(&p),
+                    );
+                }
+                // Um slot do medidor, se houver livre: o comando segue sem medida se não houver.
+                let reserva = medidor.and_then(|m| m.reservar(n));
+                let mut enc = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("caminho de luz"),
+                    });
+                {
+                    let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("caminho de luz"),
+                        timestamp_writes: reserva.zip(medidor).map(|(r, m)| m.escritas(r)),
+                    });
+                    c.set_pipeline(&self.pipeline);
+                    for i in 0..n {
+                        c.set_bind_group(0, &grupo, &[(u64::from(i) * PASSO_DO_UNIFORME) as u32]);
+                        c.dispatch_workgroups(gx, gy, 1);
+                    }
+                }
+                if let Some((r, m)) = reserva.zip(medidor) {
+                    m.resolver(&mut enc, r);
+                }
+                let inicio = Instant::now();
+                self.queue.submit(Some(enc.finish()));
+                if let Some((r, m)) = reserva.zip(medidor) {
+                    m.pedir_leitura(r);
+                }
+                let medida = Arc::clone(&self.ultima_duracao_ns);
+                let por_passada = u64::from(n);
+                self.queue.on_submitted_work_done(move || {
+                    medida.store(
+                        inicio.elapsed().as_nanos() as u64 / por_passada.max(1),
+                        Ordering::Relaxed,
+                    );
+                });
+                feitas += n;
+            }
+        };
+        match medidor {
+            // Com a consulta de tempo, os comandos vão dentro dos escopos de erro: se a placa
+            // recusar o `timestamp_writes` (validação ou erro interno do driver), o medidor sai de
+            // uso para sempre e a vista segue com a política sem timestamp, sem pânico.
+            Some(m) => {
+                if let Err(e) = crate::gpu::com_escopos_de_erro(&self.device, enviar) {
+                    self.usar_timestamp.store(false, Ordering::Relaxed);
+                    m.esquecer();
+                    return Err(format!(
+                        "a consulta de tempo da GPU foi recusada e saiu de uso: {e}"
+                    ));
                 }
             }
-            let inicio = Instant::now();
-            self.queue.submit(Some(enc.finish()));
-            let medida = Arc::clone(&self.ultima_duracao_ns);
-            let por_passada = u64::from(n);
-            self.queue.on_submitted_work_done(move || {
-                medida.store(
-                    inicio.elapsed().as_nanos() as u64 / por_passada.max(1),
-                    Ordering::Relaxed,
-                );
-            });
-            feitas += n;
+            None => enviar(),
         }
         acc.amostras += passadas;
         Ok(())

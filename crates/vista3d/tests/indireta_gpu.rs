@@ -1437,3 +1437,172 @@ fn a_imagem_com_a_bvh_dividida_em_dois_bindings_e_identica_a_inteira() {
     let dividida = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
     assert_eq!(inteira, dividida);
 }
+
+// ---------------------------------------------------------------------------------------------
+// A consulta de tempo da GPU (B3a, N1)
+// ---------------------------------------------------------------------------------------------
+
+/// A BVH, as fontes e o acumulador da cozinha para as medidas de tempo.
+struct CenaDeMedida {
+    na_gpu: BvhNaGpu,
+    fontes: FontesNaGpu,
+    acc: AcumuladorGpu,
+    camera: CameraVista,
+}
+
+fn cena_de_medida(aberto: &DispositivoAberto) -> CenaDeMedida {
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    CenaDeMedida {
+        na_gpu: BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe"),
+        fontes: FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes"),
+        acc: AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe"),
+        camera: cen.camera,
+    }
+}
+
+fn somar(caminho: &CaminhoGpu, c: &mut CenaDeMedida, passadas: u32) {
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho
+        .acumular(
+            &c.na_gpu,
+            &c.fontes,
+            &mut c.acc,
+            &cfg,
+            &Primario::Camera(&c.camera),
+            passadas,
+        )
+        .expect("acumula");
+}
+
+/// Espera (nos testes pode) a GPU terminar e coleta as medidas que já saíram.
+fn esperar_e_coletar(aberto: &DispositivoAberto, caminho: &CaminhoGpu) -> Option<f64> {
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    caminho.ms_por_passada_da_gpu()
+}
+
+#[test]
+fn o_timestamp_mede_o_custo_de_uma_passada_na_gpu_e_nao_o_do_lote() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    if !caminho.tem_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    caminho.definir_uso_do_timestamp(true);
+    let mut c = cena_de_medida(aberto);
+    // Uma passada, depois oito: o custo por passada tem de ser parecido (dividido pelo lote).
+    somar(caminho, &mut c, 1); // fria
+    esperar_e_coletar(aberto, caminho);
+    let t = std::time::Instant::now();
+    somar(caminho, &mut c, 1);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    let parede_1 = t.elapsed().as_secs_f64() * 1000.0;
+    let uma = caminho
+        .ms_por_passada_da_gpu()
+        .expect("medida de 1 passada");
+    let t = std::time::Instant::now();
+    somar(caminho, &mut c, 8);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    let parede_8 = t.elapsed().as_secs_f64() * 1000.0;
+    let oito = caminho
+        .ms_por_passada_da_gpu()
+        .expect("medida de 8 passadas");
+    eprintln!(
+        "timestamp: 1 passada {uma:.3} ms (parede {parede_1:.3}); 8 passadas {oito:.3} ms por passada (parede {:.3} por passada)",
+        parede_8 / 8.0
+    );
+    assert!(uma > 0.0 && oito > 0.0);
+    // Por passada, não por lote: oito passadas não custam oito vezes uma (nem uma oitava parte).
+    assert!(
+        oito > uma / 3.0 && oito < uma * 3.0,
+        "1 passada {uma} ms contra {oito} ms por passada no lote de 8"
+    );
+    // O tempo da GPU não passa do tempo de parede de esperar por ela (e não é uma fração mínima).
+    assert!(
+        oito <= parede_8 / 8.0 * 1.05 + 0.05,
+        "{oito} > {}",
+        parede_8 / 8.0
+    );
+    assert!(
+        oito >= parede_8 / 8.0 / 20.0,
+        "{oito} << {}",
+        parede_8 / 8.0
+    );
+    let (validas, _descartadas) = caminho.contagens_do_timestamp();
+    assert!(validas >= 2);
+}
+
+#[test]
+fn a_medida_so_chega_depois_e_sem_bloquear_e_comandos_demais_ficam_sem_medida() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    if !caminho.tem_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    caminho.definir_uso_do_timestamp(true);
+    let mut c = cena_de_medida(aberto);
+    let (antes, _) = caminho.contagens_do_timestamp();
+    // Mais comandos que slots (4), sem nenhuma coleta no meio: os que não acharam slot livre
+    // seguem sem medida (e nada bloqueia nem entra em pânico).
+    for _ in 0..10 {
+        somar(caminho, &mut c, 1);
+    }
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    caminho.ms_por_passada_da_gpu();
+    let (depois, descartadas) = caminho.contagens_do_timestamp();
+    let novas = depois - antes;
+    assert!(
+        (1..=10).contains(&novas),
+        "{novas} medidas de 10 comandos ({descartadas} descartadas)"
+    );
+    // Depois de coletar, os slots voltam e o comando seguinte é medido de novo.
+    somar(caminho, &mut c, 1);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    caminho.ms_por_passada_da_gpu();
+    assert!(caminho.contagens_do_timestamp().0 > depois);
+}
+
+#[test]
+fn desligado_o_timestamp_nao_ha_medida_e_o_callback_continua_valendo() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut c = cena_de_medida(aberto);
+    caminho.definir_uso_do_timestamp(false);
+    let (antes, _) = caminho.contagens_do_timestamp();
+    somar(caminho, &mut c, 2);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    assert_eq!(caminho.ms_por_passada_da_gpu(), None);
+    assert!(!caminho.mede_por_timestamp());
+    assert_eq!(
+        caminho.contagens_do_timestamp().0,
+        antes,
+        "nenhuma medida nova"
+    );
+    // O callback de `on_submitted_work_done` (a latência, limite superior) segue medindo.
+    somar(caminho, &mut c, 2);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    somar(caminho, &mut c, 1);
+    assert!(caminho.ultima_duracao_ms() > 0.0);
+    caminho.definir_uso_do_timestamp(true);
+    assert_eq!(caminho.mede_por_timestamp(), caminho.tem_timestamp());
+}

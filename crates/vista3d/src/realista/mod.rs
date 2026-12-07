@@ -40,6 +40,7 @@ pub mod tom;
 pub use ceu::Ceu;
 pub use compat::Capacidades;
 pub use hdr::{ErroHdr, ImagemHdr, ler_hdr};
+pub use indireta::orcamento::{DiagnosticoDaIndireta, OrigemDaMedida};
 pub use janela::JanelaImagem;
 pub use luzes::{Fluxo, Luz, TipoLuz};
 pub use memoria::{

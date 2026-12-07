@@ -494,7 +494,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         movel,
         dimensoes: [
             medida_em_mm(p.largura),
-            medida_em_mm(p.altura),
+            medida_em_mm(p.altura_total),
             medida_em_mm(p.profundidade),
         ],
         secoes,
@@ -862,6 +862,9 @@ fn executar_e_deixar_copias(
 
 /// Muda uma das três medidas (0 = largura, 1 = altura, 2 = profundidade) a partir do texto
 /// digitado ("720", "72cm", "0,72m"). Texto igual ao que já vale não faz nada.
+///
+/// A altura é a **total, com os pés ou o rodapé** (decisão F7): o painel mostra e edita
+/// `ParametrosDoMovel::altura_total`, e a caixa fica com ela menos a altura da base.
 pub fn mudar_dimensao(
     sessao: &mut Sessao,
     movel: Id<Movel>,
@@ -875,24 +878,27 @@ pub fn mudar_dimensao(
     let atual = sessao
         .parametros_do_movel(movel)
         .ok_or("o móvel não tem caixa para editar")?;
-    let antiga = [atual.largura, atual.altura, atual.profundidade][indice];
+    let antiga = [atual.largura, atual.altura_total, atual.profundidade][indice];
     // Medida gravada fora do décimo (720,55, vinda de arquivo) aparece como 720,5: digitar o que
     // aparece não deve mudar nada.
     if nova == antiga || nova == antiga.arredondar_decimo() {
         return Ok(Vec::new());
     }
-    let mut edicao = [None, None, None];
-    edicao[indice] = Some(nova);
-    let [largura, altura, profundidade] = edicao;
-    sessao
-        .editar_movel(
-            movel,
+    let edicao = match indice {
+        1 => EdicaoDoMovel::AlturaTotal { altura: nova },
+        _ => {
+            let mut medidas = [None, None, None];
+            medidas[indice] = Some(nova);
+            let [largura, altura, profundidade] = medidas;
             EdicaoDoMovel::Dimensoes {
                 largura,
                 altura,
                 profundidade,
-            },
-        )
+            }
+        }
+    };
+    sessao
+        .editar_movel(movel, edicao)
         .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
         .map_err(|e| e.to_string())
 }
@@ -1345,7 +1351,8 @@ mod testes {
     fn o_painel_mostra_as_medidas_a_juncao_ativa_e_as_secoes() {
         let (s, m, c) = com_balcao();
         let p = montar(&s, &c, m).unwrap();
-        assert_eq!(p.dimensoes, ["800", "720", "560"]);
+        // A altura é a total, com os pés de 100 mm do balcão (F7): a caixa tem 720.
+        assert_eq!(p.dimensoes, ["800", "820", "560"]);
         // Medida com decimal vai com vírgula (o campo lê assim).
         assert_eq!(medida_em_mm(Medida::de_decimos(7205)), "720,5");
         assert!(!p.motor_defasado);
@@ -2036,11 +2043,11 @@ mod testes {
             s.parametros_do_movel(m).unwrap().largura,
             Medida::de_decimos(10000)
         );
+        // A altura digitada é a total, com os pés de 100 mm: a caixa fica com 800.
         mudar_dimensao(&mut s, m, 1, "0,9m").unwrap();
-        assert_eq!(
-            s.parametros_do_movel(m).unwrap().altura,
-            Medida::de_decimos(9000)
-        );
+        let parametros = s.parametros_do_movel(m).unwrap();
+        assert_eq!(parametros.altura_total, Medida::de_decimos(9000));
+        assert_eq!(parametros.altura, Medida::de_decimos(8000));
         mudar_dimensao(&mut s, m, 2, "60cm").unwrap();
         assert_eq!(
             s.parametros_do_movel(m).unwrap().profundidade,

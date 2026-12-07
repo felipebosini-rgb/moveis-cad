@@ -1671,6 +1671,164 @@ fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
     assert!(s.projeto().moveis().is_empty());
 }
 
+/// O topo do móvel, em mm do piso: a posição do móvel mais a altura máxima das chapas dele.
+fn topo_do_movel(s: &Sessao, m: Id<Movel>) -> f64 {
+    let base = altura_da_base(s, m);
+    let max = s
+        .projeto()
+        .chapas_do_movel(m)
+        .map(|(_, c)| caixa_envolvente(c).unwrap().max[2].mm())
+        .fold(f64::MIN, f64::max);
+    base + max
+}
+
+#[test]
+fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
+    let c = catalogo();
+    // Balcão (pés de 100 mm): 870 total → caixa de 770 e o topo a 870 do piso.
+    let mut s = Sessao::nova();
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [None, Some(Medida::de_decimos(8700)), None],
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty());
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.altura, Medida::de_decimos(7700), "a caixa");
+    assert_eq!(
+        p.altura_total,
+        Medida::de_decimos(8700),
+        "o painel devolve a digitada"
+    );
+    assert_eq!(topo_do_movel(&s, m), 870.0);
+    assert_eq!(altura_da_base(&s, m), 0.0, "apoiado no piso");
+
+    // O móvel de fábrica tem a caixa de 720 e a altura total de 820.
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (720.0, 820.0));
+    assert_eq!(topo_do_movel(&s, m), 820.0);
+
+    // Sem pés (aéreo, nicho, basculante) a caixa fica com a altura inteira, e a base segue
+    // a altura de instalação.
+    for (partida, base) in [
+        (PontoDePartida::Aereo, 1500.0),
+        (PontoDePartida::Nicho, 1500.0),
+        (PontoDePartida::AereoBasculante, 1800.0),
+    ] {
+        let mut s = Sessao::nova();
+        let (m, _) = s
+            .inserir_movel_com_medidas(
+                &pedido(partida),
+                &c,
+                [None, Some(Medida::de_decimos(4000)), None],
+            )
+            .unwrap();
+        let p = s.parametros_do_movel(m).unwrap();
+        assert_eq!(
+            (p.altura.mm(), p.altura_total.mm()),
+            (400.0, 400.0),
+            "{partida:?}"
+        );
+        assert_eq!(altura_da_base(&s, m), base, "{partida:?}");
+    }
+    // O topo do basculante continua a 2200 com qualquer altura digitada.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::AereoBasculante),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
+    assert_eq!(topo_do_movel(&s, m), 2200.0);
+
+    // A torre (pés): 2000 total → caixa de 1900.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Torre),
+            &c,
+            [None, Some(Medida::de_decimos(20000)), None],
+        )
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 1900.0);
+
+    // Altura total que não passa dos pés não deixa caixa: recusada sem mudar nada.
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for total in [1000, 500] {
+        let erro = s
+            .inserir_movel_com_medidas(
+                &pedido(PontoDePartida::Balcao),
+                &c,
+                [None, Some(Medida::de_decimos(total)), None],
+            )
+            .unwrap_err();
+        assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+    }
+    assert_eq!(*s.projeto(), antes);
+}
+
+#[test]
+fn altura_total_no_painel_desconta_os_pes_e_muda_com_a_base() {
+    let (mut s, m, _) = com_balcao();
+    let passos = s.historico().passos_desfazer();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(9000),
+        },
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (800.0, 900.0));
+    assert_eq!(topo_do_movel(&s, m), 900.0);
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura_total.mm(), 820.0);
+
+    // Trocar a base muda a total (a caixa é a mesma): rodapé de 150 → 720 + 150.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base(Base::Rodape {
+            altura: Medida::de_decimos(1500),
+            recuo: Medida::de_decimos(500),
+        }),
+    )
+    .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.altura.mm(), p.altura_total.mm()), (720.0, 870.0));
+    // Sem pés (no chão) a total é a da caixa.
+    s.editar_movel(m, EdicaoDoMovel::Base(Base::Chao)).unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura_total.mm(), 720.0);
+    // Altura total que não passa da altura dos pés é recusada.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base(Base::Pes {
+            altura: Medida::de_decimos(1000),
+            recuo_rodape: Medida::de_decimos(500),
+        }),
+    )
+    .unwrap();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(1000),
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+    assert_eq!(*s.projeto(), antes);
+}
+
 #[test]
 fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
     let c = catalogo();

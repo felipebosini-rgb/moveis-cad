@@ -13,14 +13,14 @@ use chapas::{
     CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Registro, RegraFuracao,
-    Tamanho, Transformacao,
+    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, Registro,
+    RegraFuracao, Tamanho, Transformacao,
 };
 
 use super::Sessao;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros,
+    ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, parametros,
 };
 use crate::selecao::Item;
 
@@ -32,6 +32,48 @@ const FOLGA_DA_INSERCAO: f64 = 100.0;
 enum CorredicaEscolhida<'a> {
     DoProjeto(Id<ItemFerragem>),
     DoCatalogo(&'a ItemFerragem),
+}
+
+/// A receita de fábrica do ponto de partida. `corredica` é obrigatória nos pontos de partida com
+/// gavetas (`PontoDePartida::usa_corredica`).
+fn receita_do_ponto(
+    partida: PontoDePartida,
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Option<Id<ItemFerragem>>,
+) -> Receita {
+    match (partida, corredica) {
+        (PontoDePartida::Balcao, _) => balcao(m, f),
+        (PontoDePartida::Aereo, _) => aereo(m, f),
+        (PontoDePartida::Torre, _) => torre(m, f),
+        (PontoDePartida::AereoBasculante, _) => aereo_basculante(m, f),
+        (PontoDePartida::Nicho, _) => nicho(m, f),
+        (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(m, f),
+        (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(m, f, i),
+        (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(m, f, i),
+        (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
+            unreachable!("a corrediça foi conferida antes da transação")
+        }
+    }
+}
+
+/// A receita de fábrica do ponto de partida com identificadores de mentira, só para ler o que
+/// ela define antes de tocar no projeto (a base, o fundo). Nada dela entra no projeto.
+fn receita_de_prova(partida: PontoDePartida) -> Receita {
+    let material = Id::<Material>::novo();
+    let m = MateriaisPartida {
+        caixa: material,
+        fundo: material,
+        frente: material,
+        fita_caixa: None,
+        fita_frente: None,
+    };
+    receita_do_ponto(
+        partida,
+        &m,
+        &FerragensPartida::default(),
+        partida.usa_corredica().then(Id::novo),
+    )
 }
 
 impl Sessao {
@@ -361,8 +403,12 @@ impl Sessao {
             .map(|(id, _)| id)
     }
 
-    /// Usa as dimensões informadas (largura, altura, profundidade da caixa; `None` fica a de
-    /// fábrica) já na inserção e na primeira geração de peças. Devolve também o resultado da
+    /// Usa as medidas informadas (largura, **altura total** e profundidade; `None` fica a de
+    /// fábrica) já na inserção e na primeira geração de peças. A altura é a do piso ao topo, com
+    /// os pés ou o rodapé da base do ponto de partida (decisão F7): o balcão de 870 com pés de
+    /// 100 tem a caixa de 770 e o topo a 870. O que não tem pés (aéreo, nicho, aéreo
+    /// basculante) fica com a altura inteira na caixa, e a altura de instalação segue a da
+    /// caixa (`PontoDePartida::altura_de_instalacao`). Devolve também o resultado da
     /// geração: as pendências do motor, que a barra de status também menciona, como na edição.
     pub fn inserir_movel_com_medidas(
         &mut self,
@@ -405,7 +451,22 @@ impl Sessao {
         if medidas.iter().flatten().any(|m| *m <= Medida::ZERO) {
             return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
         }
-        let [largura, altura, profundidade] = medidas;
+        let [largura, altura_total, profundidade] = medidas;
+        // A altura digitada é a **total**, com os pés ou o rodapé da base do ponto de partida
+        // (decisão F7); a caixa fica com o que sobra. O suspenso e o do chão não têm pés.
+        let altura_da_caixa = match altura_total {
+            Some(total) => {
+                let pes = altura_dos_pes(&receita_de_prova(pedido.partida).caixa.base);
+                let caixa = total - pes;
+                if caixa <= Medida::ZERO {
+                    return Err(ErroEdicao::MedidaInvalida(
+                        "a altura total precisa passar da altura dos pés",
+                    ));
+                }
+                Some(caixa)
+            }
+            None => None,
+        };
         // Confere o pedido contra o catálogo antes de tocar no projeto.
         let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
             let m = catalogo.material(codigo).ok_or_else(|| {
@@ -598,23 +659,11 @@ impl Sessao {
                     Some(CorredicaEscolhida::DoCatalogo(i)) => Some(copiar_item(tx, i)),
                     None => None,
                 };
-                let mut receita = match (partida, corredica(tx)) {
-                    (PontoDePartida::Balcao, _) => balcao(&m, &f),
-                    (PontoDePartida::Aereo, _) => aereo(&m, &f),
-                    (PontoDePartida::Torre, _) => torre(&m, &f),
-                    (PontoDePartida::AereoBasculante, _) => aereo_basculante(&m, &f),
-                    (PontoDePartida::Nicho, _) => nicho(&m, &f),
-                    (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(&m, &f),
-                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, i),
-                    (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(&m, &f, i),
-                    (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
-                        unreachable!("a corrediça foi conferida antes da transação")
-                    }
-                };
+                let mut receita = receita_do_ponto(partida, &m, &f, corredica(tx));
                 if let Some(largura) = largura {
                     receita.caixa.largura = largura;
                 }
-                if let Some(altura) = altura {
+                if let Some(altura) = altura_da_caixa {
                     receita.caixa.altura = altura;
                 }
                 if let Some(profundidade) = profundidade {

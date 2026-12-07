@@ -20,9 +20,9 @@ use std::fmt;
 
 use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
 use modelo::{
-    Base, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel,
-    PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoFrente, Vao,
+    Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
+    Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
+    Tampo, TipoFrente, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -61,11 +61,21 @@ pub enum AlteracaoDeFrente {
 pub enum EdicaoDoMovel {
     /// O nome do móvel (vale também para móvel livre).
     Nome(String),
-    /// Largura, altura e profundidade da caixa; o que vem `None` não muda.
+    /// Largura, altura e profundidade **da caixa**; o que vem `None` não muda. A `altura` aqui
+    /// é `Caixa::altura`, **sem os pés ou o rodapé**; para a altura total, que é o que a pessoa
+    /// digita (decisão F7), use [`EdicaoDoMovel::AlturaTotal`].
     Dimensoes {
         largura: Option<Medida>,
         altura: Option<Medida>,
         profundidade: Option<Medida>,
+    },
+    /// A altura **total** do móvel, do piso ao topo, com os pés ou o rodapé da base (decisão F7
+    /// do dono do produto): a caixa fica com ela menos a altura da base de agora
+    /// ([`altura_dos_pes`]). Suspenso e no chão não têm pés, e a caixa fica com a altura
+    /// inteira. É a convenção da inserção e do painel do móvel: 870 com pés de 100 dão uma
+    /// caixa de 770 e o topo a 870 do piso.
+    AlturaTotal {
+        altura: Medida,
     },
     Material {
         papel: PapelDoMaterial,
@@ -163,7 +173,9 @@ impl EdicaoDoMovel {
     pub fn nome_do_passo(&self, movel: &str) -> String {
         let o_que = match self {
             EdicaoDoMovel::Nome(_) => "Renomear",
-            EdicaoDoMovel::Dimensoes { .. } => "Mudar medidas de",
+            EdicaoDoMovel::Dimensoes { .. } | EdicaoDoMovel::AlturaTotal { .. } => {
+                "Mudar medidas de"
+            }
             EdicaoDoMovel::Material { .. } | EdicaoDoMovel::Fita { .. } => "Mudar material de",
             EdicaoDoMovel::Tampo(_) => "Mudar tampo de",
             EdicaoDoMovel::Base(_) => "Mudar base de",
@@ -337,6 +349,21 @@ fn novo_no(receita: &mut Receita) -> u32 {
     n
 }
 
+/// A altura dos pés ou do rodapé da base, que fica **abaixo** da caixa (`Caixa::altura` não a
+/// inclui). Zero para o móvel no chão e para o suspenso.
+pub fn altura_dos_pes(base: &Base) -> Medida {
+    match base {
+        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => *altura,
+        Base::Chao | Base::Suspenso => Medida::ZERO,
+    }
+}
+
+/// A altura **total** do móvel, do piso ao topo: a da caixa mais a dos pés (decisão F7). É a que
+/// a inserção e o painel do móvel pedem e mostram.
+pub fn altura_total(caixa: &Caixa) -> Medida {
+    caixa.altura + altura_dos_pes(&caixa.base)
+}
+
 /// Quantos níveis há do vão da raiz até o vão `no` (a raiz é 1).
 fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
     if vao.no == no {
@@ -410,6 +437,15 @@ fn aplicar_na_copia(
                 r.caixa.profundidade =
                     posicao_positiva(*p, "a profundidade precisa ser maior que zero")?;
             }
+        }
+        EdicaoDoMovel::AlturaTotal { altura } => {
+            let caixa = *altura - altura_dos_pes(&r.caixa.base);
+            if caixa <= Medida::ZERO {
+                return Err(ErroEdicao::MedidaInvalida(
+                    "a altura total precisa passar da altura dos pés",
+                ));
+            }
+            r.caixa.altura = caixa;
         }
         EdicaoDoMovel::Material { papel, material } => match papel {
             PapelDoMaterial::Caixa => r.caixa.material_caixa = *material,
@@ -811,7 +847,11 @@ pub struct ParametrosDoMovel {
     pub movel: Id<Movel>,
     pub nome: String,
     pub largura: Medida,
+    /// A altura da caixa, **sem os pés ou o rodapé** (`Caixa::altura`).
     pub altura: Medida,
+    /// A altura total do móvel, com os pés ou o rodapé da base: a que o painel mostra e edita
+    /// (ver [`EdicaoDoMovel::AlturaTotal`]).
+    pub altura_total: Medida,
     pub profundidade: Medida,
     pub material_caixa: Option<MaterialDoMovel>,
     pub material_fundo: Option<MaterialDoMovel>,
@@ -953,6 +993,7 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
         nome: m.nome.clone(),
         largura: r.caixa.largura,
         altura: r.caixa.altura,
+        altura_total: altura_total(&r.caixa),
         profundidade: r.caixa.profundidade,
         material_caixa: material_do_movel(projeto, r.caixa.material_caixa),
         material_fundo: material_do_movel(projeto, r.caixa.material_fundo),

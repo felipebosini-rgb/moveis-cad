@@ -112,10 +112,17 @@ pub enum EdicaoDoMovel {
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
     },
+    /// Uma prateleira fixa no vão livre `no`. `altura` é a medida da **face de cima** da
+    /// prateleira, contada do piso do vão (o motor a posiciona assim; ver `Item::PrateleiraFixa`).
+    /// Vão com prateleiras reguláveis ou gaveteiro recusa: o motor não gera a mistura.
     PrateleiraFixa {
         no: u32,
         altura: Medida,
     },
+    /// A altura da frente de gaveta de número `indice` (de cima para baixo, desde 0) do
+    /// gaveteiro `item`, que está no vão livre `vao`. `altura` é a altura **da frente**, em
+    /// mm (`Tamanho::Fixo`) ou em partes do que sobra (`Tamanho::Proporcao`). A sessão recusa
+    /// a combinação que não cabe no vão ou em que a medida fixa não sairia como digitada.
     AlturaFrenteGaveta {
         vao: u32,
         item: u32,
@@ -198,6 +205,11 @@ pub enum ErroEdicao {
     /// Medida zero, negativa ou que não se representa.
     MedidaInvalida(&'static str),
     GavetasInvalidas(u8),
+    /// O gaveteiro não tem a gaveta de número `indice + 1`.
+    GavetaInexistente(usize),
+    /// A edição deixaria o gaveteiro sem gerar as frentes ou as caixas das gavetas, ou com
+    /// uma medida diferente da pedida. A frase diz o porquê.
+    GaveteiroNaoCabe(String),
     FrenteSemVao,
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
@@ -236,6 +248,10 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GavetasInvalidas(n) => {
                 write!(f, "um gaveteiro tem de 1 a 12 gavetas (pediu {n})")
             }
+            ErroEdicao::GavetaInexistente(i) => {
+                write!(f, "o gaveteiro não tem a gaveta {}", i.saturating_add(1))
+            }
+            ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
@@ -497,6 +513,17 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                     motivo: "tem gaveteiro; tire o gaveteiro antes de pôr prateleiras",
                 });
             }
+            if *quantidade > 0
+                && itens
+                    .iter()
+                    .any(|i| matches!(i, Item::PrateleiraFixa { .. }))
+            {
+                return Err(ErroEdicao::VaoOcupado {
+                    no: *no,
+                    motivo: "tem prateleira fixa; tire-a ou divida o vão antes de pôr \
+                             prateleiras reguláveis",
+                });
+            }
             let existente = itens
                 .iter()
                 .position(|i| matches!(i, Item::PrateleirasRegulaveis { .. }));
@@ -555,6 +582,18 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                     motivo: "tem gaveteiro; tire o gaveteiro antes de pôr prateleiras",
                 });
             }
+            // O motor não mistura fixa e reguláveis no mesmo vão (`motor::conflitos`): o que a
+            // receita não aceita, a edição recusa, em vez de deixar um erro de fabricação.
+            if itens
+                .iter()
+                .any(|i| matches!(i, Item::PrateleirasRegulaveis { .. }))
+            {
+                return Err(ErroEdicao::VaoOcupado {
+                    no: *no,
+                    motivo: "tem prateleiras reguláveis; tire-as ou divida o vão antes de pôr \
+                             prateleira fixa",
+                });
+            }
             itens.push(Item::PrateleiraFixa {
                 no: proximo,
                 altura: Tamanho::Fixo(altura),
@@ -583,7 +622,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
             };
             let frente = frentes
                 .get_mut(*indice)
-                .ok_or(ErroEdicao::MedidaInvalida("a gaveta não existe mais"))?;
+                .ok_or(ErroEdicao::GavetaInexistente(*indice))?;
             *frente = *altura;
         }
         EdicaoDoMovel::RemoverItem { no } => {
@@ -702,6 +741,8 @@ pub struct LinhaDeVao {
     /// O tamanho que esta parte tem dentro do vão dividido (`None` na raiz).
     pub tamanho: Option<Tamanho>,
     pub conteudo: ConteudoDoVao,
+    /// O gaveteiro do vão livre: o número de nó dele e a altura de cada frente de gaveta, de
+    /// cima para baixo (`None` se o vão não tem gaveteiro ou está dividido).
     pub frentes_do_gaveteiro: Option<(u32, Vec<Tamanho>)>,
 }
 
@@ -767,7 +808,10 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                     .iter()
                     .map(|i| {
                         let texto = match i {
-                            Item::PrateleiraFixa { .. } => "Prateleira fixa".to_owned(),
+                            Item::PrateleiraFixa { altura, .. } => match altura {
+                                Tamanho::Fixo(m) => format!("Prateleira fixa a {m}"),
+                                Tamanho::Proporcao(_) => "Prateleira fixa".to_owned(),
+                            },
                             Item::PrateleirasRegulaveis { quantidade, .. } => format!(
                                 "{quantidade} {}",
                                 if *quantidade == 1 {
@@ -866,10 +910,15 @@ pub enum PontoDePartida {
     Aereo,
     /// 600 × 2100 × 560.
     Torre,
+    /// 600 × 720 × 560, gaveteiro de 3 gavetas na proporção 1 : 1 : 2, sem prateleiras.
     Gaveteiro,
+    /// 1000 × 720 × 560, a metade esquerda com prateleira e porta, a direita com 3 gavetas.
     BalcaoMisto,
+    /// 800 × 350 × 350, suspenso, com uma porta basculante (dobradiças em cima, sem pistão).
     AereoBasculante,
+    /// 600 × 350 × 350, aberto (sem frente nem prateleira), apoiado no piso.
     Nicho,
+    /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
 }
 
@@ -885,10 +934,12 @@ impl PontoDePartida {
         PontoDePartida::BalcaoDePia,
     ];
 
+    /// Fica pendurado na altura de instalação, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
         matches!(self, Self::Aereo | Self::AereoBasculante)
     }
 
+    /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
     pub fn usa_corredica(self) -> bool {
         matches!(self, Self::Gaveteiro | Self::BalcaoMisto)
     }

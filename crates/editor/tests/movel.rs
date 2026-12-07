@@ -1,6 +1,7 @@
 //! Editar e inserir móveis paramétricos pela sessão: um passo de desfazer por edição.
 
 use catalogo::CatalogoDaEmpresa;
+use chapas::geometria::caixa_envolvente;
 use editor::exemplo::projeto_de_exemplo;
 use editor::movel::{ConteudoDoVao, MAXIMO_DE_PARTES};
 use editor::{
@@ -8,8 +9,8 @@ use editor::{
     PontoDePartida, Sessao,
 };
 use modelo::{
-    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Projeto, RegraFuracao,
-    Sentido, Sobreposicao, Tamanho, TipoFrente, TipoMaterial,
+    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Papel, Projeto,
+    RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoFrente, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -765,4 +766,306 @@ fn juntar_vao_com_uma_porta_em_cada_parte_nao_deixa_duas_frentes_no_mesmo_vao() 
     // Desfazer devolve as duas portas.
     s.desfazer().unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+}
+
+// ------------------------------------------------------------------ módulos novos
+
+/// As pendências do motor para o móvel agora (recalcula num passo, sem mudar nada).
+fn pendencias_do_motor(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
+    s.editar_movel(m, EdicaoDoMovel::Recalcular)
+        .unwrap()
+        .pendencias()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Os achados da verificação de fabricação que citam o móvel.
+fn achados_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<chapas::Achado> {
+    chapas::verificar(s.projeto())
+        .into_iter()
+        .filter(|a| a.movel == Some(m))
+        .collect()
+}
+
+fn chapas_do_papel(s: &Sessao, m: Id<Movel>, papel: Papel) -> usize {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel)
+        .count()
+}
+
+fn com_gaveteiro() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    (s, m, c)
+}
+
+#[test]
+fn todos_os_pontos_de_partida_saem_sem_pendencia_e_sem_erro_de_fabricacao() {
+    let c = catalogo();
+    for partida in PontoDePartida::TODOS {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert!(
+            pendencias_do_motor(&mut s, m).is_empty(),
+            "{partida:?} nasceu com pendência"
+        );
+        let achados = achados_do_movel(&s, m);
+        let erros: Vec<_> = achados
+            .iter()
+            .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+            .collect();
+        assert!(erros.is_empty(), "{partida:?}: {erros:?}");
+        // O único aviso conhecido de fábrica é o da porta larga do basculante (decisão de
+        // produto em aberto, F2 da revisão do PR 40).
+        if partida != PontoDePartida::AereoBasculante {
+            assert!(achados.is_empty(), "{partida:?}: {achados:?}");
+        }
+    }
+}
+
+#[test]
+fn balcao_misto_tem_porta_e_gavetas_lado_a_lado_sem_sobreposicao() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
+        .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::Porta), 1);
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(chapas_do_papel(&s, m, Papel::Divisoria), 1);
+    let x = |papel: Papel| -> Vec<(Medida, Medida)> {
+        s.projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, ch)| ch.papel == papel)
+            .map(|(_, ch)| {
+                let b = caixa_envolvente(ch).unwrap();
+                (b.min[0], b.max[0])
+            })
+            .collect()
+    };
+    let porta = x(Papel::Porta)[0];
+    for gaveta in x(Papel::FrenteGaveta) {
+        assert!(porta.1 <= gaveta.0, "{porta:?} encosta em {gaveta:?}");
+    }
+}
+
+// ------------------------------------------------------------------ prateleira fixa
+
+#[test]
+fn prateleira_fixa_gera_a_peca_e_desfaz_e_refaz_num_passo_so() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    let antes = movel_receita(&s, m);
+    let passos = s.historico().passos_desfazer();
+
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000),
+            },
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+    assert!(achados_do_movel(&s, m).is_empty());
+    let depois = movel_receita(&s, m);
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(movel_receita(&s, m), antes);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    s.refazer().unwrap();
+    assert_eq!(movel_receita(&s, m), depois);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+
+    // Duas prateleiras fixas no mesmo vão são aceitas.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(5000),
+        },
+    )
+    .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 2);
+    assert!(achados_do_movel(&s, m).is_empty());
+}
+
+#[test]
+fn prateleira_fixa_num_vao_com_regulaveis_e_recusada_sem_deixar_erro_no_vao() {
+    // O balcão de fábrica já nasce com 1 prateleira regulável no vão 0.
+    let (mut s, m, _c) = com_balcao();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
+        "{erro:?}"
+    );
+    assert!(erro.to_string().contains("reguláveis"), "{erro}");
+    assert!(
+        s.mensagem().contains("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert!(achados_do_movel(&s, m).is_empty());
+
+    // A ordem inversa: com a fixa no vão, as reguláveis são recusadas.
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Prateleiras {
+                no: 0,
+                quantidade: 2,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
+        "{erro:?}"
+    );
+    assert!(erro.to_string().contains("fixa"), "{erro}");
+    // Tirar (0) continua valendo.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: 0,
+            quantidade: 0,
+        },
+    )
+    .unwrap();
+    assert!(achados_do_movel(&s, m).is_empty());
+}
+
+#[test]
+fn prateleira_fixa_outras_recusas() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    let antes = s.projeto().clone();
+    for altura in [Medida::ZERO, Medida::de_decimos(-100)] {
+        assert!(matches!(
+            s.editar_movel(m, EdicaoDoMovel::PrateleiraFixa { no: 0, altura })
+                .unwrap_err(),
+            ErroEdicao::MedidaInvalida(_)
+        ));
+    }
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 99,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoInexistente(99)
+    );
+    assert_eq!(*s.projeto(), antes);
+    // Com gaveteiro no vão.
+    let (mut g, mg, _) = com_gaveteiro();
+    assert!(matches!(
+        g.editar_movel(
+            mg,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoOcupado { no: 0, .. }
+    ));
+    // Vão dividido.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoDividido(0)
+    );
+    // Uma das partes aceita.
+    let parte = s.parametros_do_movel(m).unwrap().vaos[1].no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: parte,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+}
+
+#[test]
+fn prateleira_fixa_acima_do_vao_vira_pendencia_e_o_painel_mostra_a_altura() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(50000),
+            },
+        )
+        .unwrap();
+    assert_eq!(r.pendencias().len(), 1, "{:?}", r.pendencias());
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    s.projeto().validar().unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    let vaos = s.parametros_do_movel(m).unwrap().vaos;
+    let ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
+        panic!()
+    };
+    assert_eq!(itens[0].1, "Prateleira fixa a 5000 mm");
+    assert_eq!(itens[1].1, "Prateleira fixa a 300 mm");
 }

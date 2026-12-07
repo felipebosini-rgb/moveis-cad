@@ -153,6 +153,14 @@ impl std::fmt::Display for ErroDeEnvio {
     }
 }
 
+impl ErroDeEnvio {
+    /// A placa recusou por falta de memória (o escopo `OutOfMemory`): vale tentar de novo com
+    /// menos (os níveis de detalhe), como no [`NaoCabe`](Self::NaoCabe).
+    pub fn e_falta_de_memoria(&self) -> bool {
+        matches!(self, ErroDeEnvio::Recusado(m) if m.starts_with(crate::gpu::PREFIXO_FALTA_DE_MEMORIA))
+    }
+}
+
 impl std::error::Error for ErroDeEnvio {}
 
 // ---------------------------------------------------------------------------------------------

@@ -23,7 +23,7 @@ use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
 };
-use vista3d::realista::{EstadoDaIndireta, OpcoesRealista, QualidadeRealista};
+use vista3d::realista::{EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista};
 use vista3d::wgpu as wgpu_;
 use vista3d::{CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador};
 
@@ -696,6 +696,105 @@ fn uma_vista_grande_demais_nao_deixa_a_indireta_indisponivel_para_sempre() {
         r.estado_da_indireta()
     );
     assert!(r.amostras_indiretas() >= 1);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 8);
+}
+
+#[test]
+fn redesenhar_sem_mudar_nada_depois_de_completar_continua_completa() {
+    // N7 (sonda P4, mutação A1a): sem a segunda decisão, depois de completar um redesenho sem
+    // mudança (clicar para selecionar) deixava `Acumulando { 0/8 }` e pedia quadro sem parar.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    for i in 0..2 {
+        quadro(&mut r, &camera, &o);
+        assert_eq!(
+            r.estado_da_indireta(),
+            EstadoDaIndireta::Completa { amostras: 8 },
+            "redesenho {i}"
+        );
+        assert!(!r.pede_novo_quadro(), "redesenho {i} pede quadro");
+        assert_eq!(r.amostras_indiretas(), 8);
+    }
+}
+
+#[test]
+fn voltar_do_tamanho_grande_demais_da_a_imagem_de_um_renderizador_novo() {
+    // N7 (sonda P5, mutação N2b): pequena, grande demais e pequena de novo: os alvos voltam novos
+    // (caches e G-buffer em branco) e só o zerar da chave os redesenha. Compara a imagem, não só o
+    // estado.
+    let (_g, a) = precisa_de_compute!();
+    let binding = a.dispositivo.limits().max_storage_buffer_binding_size;
+    let lado = ((binding / 24) as f64).sqrt() as u32 + 16;
+    if lado > 4096 {
+        eprintln!(
+            "AVISO: o binding de {} MiB é grande demais para o teste",
+            binding >> 20
+        );
+        return;
+    }
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let (l, h) = (48, 32);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto_em(&mut r, &camera, &o, l, h);
+    quadro_em(&mut r, &camera, &o, lado, lado);
+    assert!(matches!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Indisponivel(_)
+    ));
+    let volta = acumular_ate_o_teto_em(&mut r, &camera, &o, l, h);
+    let mut nova = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut nova, &camera, &o);
+    let referencia = acumular_ate_o_teto_em(&mut nova, &camera, &o, l, h);
+    confere_quase_iguais(
+        "de volta ao tamanho pequeno contra renderizador novo",
+        &volta,
+        &referencia,
+    );
+}
+
+#[test]
+fn no_modo_de_compatibilidade_a_cena_velha_nao_fica_retida() {
+    // N2 (sonda P2): com a compatibilidade ligada `tratar_bvh` não roda e o `Arc` da cena da BVH
+    // segurava a cena velha (e a BVH, as fontes e os alvos) enquanto a pessoa editava.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_cornell(true, 8);
+    let velha = Arc::new(cornell_de_teste());
+    let fraca = Arc::downgrade(&velha);
+    let mut r = Renderizador::novo(&a.dispositivo, &a.fila);
+    r.definir_cena(velha, camera.alvo);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    quadro(&mut r, &camera, &o);
+    assert!(r.memoria_realista().expect("memória").indireta > 0);
+    o.compatibilidade = ModoCompatibilidade::Compativel;
+    for _ in 0..3 {
+        r.definir_cena(Arc::new(cornell_de_teste()), camera.alvo);
+        quadro(&mut r, &camera, &o);
+    }
+    assert!(matches!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Indisponivel(_)
+    ));
+    assert!(
+        fraca.upgrade().is_none(),
+        "a cena velha continua viva no modo de compatibilidade"
+    );
+    assert_eq!(
+        r.memoria_realista().expect("memória").indireta,
+        0,
+        "a BVH, as fontes e os alvos continuam na placa"
+    );
+    // Desligar a compatibilidade traz a luz indireta de volta (a BVH é refeita).
+    o.compatibilidade = ModoCompatibilidade::Automatico;
+    esperar_a_bvh(&mut r, &camera, &o);
     acumular_ate_o_teto(&mut r, &camera, &o);
     assert_eq!(r.amostras_indiretas(), 8);
 }

@@ -53,6 +53,12 @@ pub const PASSADAS_MAXIMAS_POR_QUADRO: u32 = 64;
 /// Amostras para a luz indireta tomar o lugar da fase A por inteiro (mistura no tempo).
 pub const AMOSTRAS_DA_MISTURA: u32 = 8;
 /// Formato do G-buffer.
+// A tabela de luzes da GPU guarda tudo o que `preparar_com_limiar` deixa (o aviso de luzes cortadas
+// é o da fase A, em `planejar_indireta`).
+const _: () = assert!(
+    crate::realista::indireta::gpu::LUZES_MAXIMAS_NA_GPU >= crate::realista::luzes::MAX_LUZES
+);
+
 const FORMATO_GBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Bytes por pixel dos alvos da luz indireta: os dois caches (HDR) e os dois G-buffers (16F x 4).
 const BYTES_POR_PIXEL_DOS_ALVOS: u64 = 4 * 8;
@@ -264,8 +270,10 @@ pub(in crate::realista) struct RecursosIndireta {
     bvh: Option<BvhNaGpu>,
     /// A BVH (e só ela): ausente, montando, pronta ou indisponível para esta cena.
     pub fase: FaseDaBvh,
-    /// Pipelines que o driver recusou (vale para o dispositivo todo: só a opção desligada e ligada
-    /// de novo tenta outra vez).
+    /// Pipelines que o driver recusou no G-buffer ou na composição (vale para o dispositivo todo:
+    /// só a opção desligada e ligada de novo, via [`liberar`](Self::liberar), tenta outra vez).
+    /// O `CaminhoGpu` recusado (`caminho` com `Err`) **não** é refeito nunca: o dispositivo é o
+    /// mesmo, e a recusa vale enquanto o renderizador viver.
     falha_permanente: Option<String>,
     /// O quadro deste tamanho não cabe (acumulador acima do binding, ou alvos recusados): o
     /// tamanho e o motivo. Recalculado quando o tamanho muda; não mexe na BVH.
@@ -338,6 +346,34 @@ impl RecursosIndireta {
         self.estado = EstadoDaIndireta::Desligada;
         self.aviso_dado = None;
         self.aviso_de_luzes = None;
+    }
+
+    /// A recusa do dispositivo que vale para o resto da vida do renderizador, se há uma: a dos
+    /// pipelines (até o próximo [`liberar`](Self::liberar)) ou a do `CaminhoGpu`, que nunca é
+    /// recriado. Com ela não se monta nem se envia BVH nenhuma.
+    fn recusa_do_dispositivo(&self) -> Option<String> {
+        match &self.caminho {
+            Some(Err(m)) => Some(m.clone()),
+            _ => self.falha_permanente.clone(),
+        }
+    }
+
+    /// Solta tudo o que a luz indireta guarda da cena e do quadro (a cena da BVH, os níveis, a
+    /// BVH, as fontes, os alvos e o acumulador), mas **mantém** o `caminho`, os pipelines e a
+    /// `falha_permanente`. Para quando a luz indireta não pode rodar (modo de compatibilidade,
+    /// sem compute, o driver recusou o compute): o `Arc` da cena velha não fica retido enquanto
+    /// a pessoa edita. A BVH volta a ser pedida quando a opção voltar a valer.
+    fn soltar_a_cena(&mut self) {
+        if let Some(rc) = &self.reconstrutor {
+            rc.cancelar();
+        }
+        self.cena_da_bvh = None;
+        self.niveis = None;
+        self.com_niveis = false;
+        self.bvh = None;
+        self.fase = FaseDaBvh::Ausente;
+        self.fontes = None;
+        self.soltar_alvos();
     }
 
     /// Solta o que depende do tamanho do quadro (alvos, acumulador) e do que vai ser desenhado.
@@ -537,7 +573,7 @@ impl RenderRealista {
                     r.fase = FaseDaBvh::Pronta;
                     r.chave = None;
                 }
-                Err(e @ ErroDeEnvio::NaoCabe { .. }) => {
+                Err(e) if matches!(e, ErroDeEnvio::NaoCabe { .. }) || e.e_falta_de_memoria() => {
                     match se_nao_couber(r.niveis.is_some(), r.com_niveis) {
                         SeNaoCouber::RefazerComNiveis => {
                             r.com_niveis = true;
@@ -545,9 +581,11 @@ impl RenderRealista {
                             r.reconstrutor().pedir(cena, niveis, OpcoesBvh::default());
                         }
                         SeNaoCouber::Desistir => {
-                            r.fase = FaseDaBvh::Indisponivel(format!(
-                                "a cena não cabe na memória da placa ({e})"
-                            ));
+                            r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
+                                e.to_string()
+                            } else {
+                                format!("a cena não cabe na memória da placa ({e})")
+                            });
                         }
                     }
                 }
@@ -581,9 +619,7 @@ impl RenderRealista {
         r: &mut RecursosIndireta,
         motivo: String,
     ) -> Option<PlanoIndireta> {
-        r.bvh = None;
-        r.fontes = None;
-        r.soltar_alvos();
+        r.soltar_a_cena();
         r.estado = EstadoDaIndireta::Indisponivel(motivo.clone());
         self.avisar_uma_vez(r, &motivo);
         r.falha_permanente = Some(motivo);
@@ -617,7 +653,11 @@ impl RenderRealista {
             .amostras_indireta_maximas
             .clamp(1, super::super::opcoes::AMOSTRAS_INDIRETA_MAXIMAS);
         r.maximo = maximo;
-        if self.capacidades.compute && !compativel && r.falha_permanente.is_none() {
+        // Sem compute, no modo de compatibilidade ou com o dispositivo tendo recusado o compute: a
+        // luz indireta não roda e nada da cena fica guardado (nem a BVH, nem o `Arc` da cena).
+        let recusa = r.recusa_do_dispositivo();
+        let nao_roda = !self.capacidades.compute || compativel || recusa.is_some();
+        if !nao_roda {
             self.tratar_bvh(r);
         }
         let mut entrada = EntradaDaDecisao {
@@ -626,7 +666,7 @@ impl RenderRealista {
             compativel,
             so_vista,
             camera_parada: r.camera_parada,
-            bvh: match &r.falha_permanente {
+            bvh: match &recusa {
                 Some(m) => FaseDaBvh::Indisponivel(m.clone()),
                 None => r.fase.clone(),
             },
@@ -637,6 +677,9 @@ impl RenderRealista {
         };
         r.estado = decidir(&entrada);
         if let EstadoDaIndireta::Indisponivel(m) = &r.estado.clone() {
+            if nao_roda {
+                r.soltar_a_cena();
+            }
             self.avisar_uma_vez(r, m);
             return None;
         }
@@ -725,9 +768,10 @@ impl RenderRealista {
         let chave = chave_do_quadro(g0, c, r.versao_da_cena, maximo);
         let reiniciar = r.chave != Some(chave);
         if reiniciar {
-            // Mais luzes que a tabela da fase A (e a da GPU) guardam: só as mais intensas contam,
-            // na fase A e na luz indireta. Avisa uma vez por quantidade.
-            let n_luzes = c.opcoes.luzes.len();
+            // Mais luzes válidas que a tabela da fase A (e a da GPU) guardam: só as mais intensas
+            // contam, na fase A e na luz indireta. Conta as que entram na tabela (as inválidas
+            // saem antes, em `preparar_com_limiar`). Avisa uma vez por quantidade.
+            let n_luzes = c.opcoes.luzes.iter().filter(|l| l.e_valida()).count();
             if n_luzes > crate::realista::luzes::MAX_LUZES
                 && r.aviso_de_luzes != Some(n_luzes as u32)
             {
@@ -741,14 +785,9 @@ impl RenderRealista {
             let fontes = FontesDeLuz::de_opcoes(c.opcoes, origem, LARGURA_DO_CEU);
             match FontesNaGpu::enviar(&self.device, &fontes) {
                 Ok(f) => {
-                    if f.luzes_cortadas > 0 {
-                        // A tabela da fase A já guarda no máximo as mesmas 1024; se a da CPU
-                        // passar um dia disso, a GPU não pode calar.
-                        self.avisos.push(format!(
-                            "A luz indireta usa só as primeiras {} luzes da cena ({} ficaram de fora).",
-                            f.n_luzes, f.luzes_cortadas
-                        ));
-                    }
+                    // `preparar_com_limiar` já corta em `MAX_LUZES`, que não passa do que a GPU
+                    // guarda (ver a asserção no topo do módulo): nada é cortado aqui.
+                    debug_assert_eq!(f.luzes_cortadas, 0);
                     r.fontes = Some(f);
                 }
                 Err(e) => {
@@ -1250,6 +1289,41 @@ mod testes {
         assert_eq!(se_nao_couber(true, false), SeNaoCouber::RefazerComNiveis);
         assert_eq!(se_nao_couber(true, true), SeNaoCouber::Desistir);
         assert_eq!(se_nao_couber(false, false), SeNaoCouber::Desistir);
+    }
+
+    #[test]
+    fn o_oom_conta_como_nao_cabe_e_a_recusa_do_caminho_vale_para_sempre() {
+        // N5: a falta de memória (escopo `OutOfMemory`) tenta os níveis como o `NaoCabe`.
+        let oom = ErroDeEnvio::Recusado(format!(
+            "{}: sem espaço",
+            crate::gpu::PREFIXO_FALTA_DE_MEMORIA
+        ));
+        assert!(oom.e_falta_de_memoria());
+        assert!(!ErroDeEnvio::Recusado("a placa recusou: x".into()).e_falta_de_memoria());
+        assert!(!ErroDeEnvio::SemCompute("x".into()).e_falta_de_memoria());
+        // N3: o `CaminhoGpu` recusado não é refeito, mesmo depois do `liberar`.
+        let mut r = RecursosIndireta::default();
+        assert_eq!(r.recusa_do_dispositivo(), None);
+        r.caminho = Some(Err("o compute foi recusado".into()));
+        assert_eq!(
+            r.recusa_do_dispositivo().as_deref(),
+            Some("o compute foi recusado")
+        );
+        r.liberar();
+        assert_eq!(
+            r.recusa_do_dispositivo().as_deref(),
+            Some("o compute foi recusado")
+        );
+        // Os pipelines recusados valem só até o `liberar`.
+        let mut r = RecursosIndireta {
+            falha_permanente: Some("x".into()),
+            ..Default::default()
+        };
+        assert_eq!(r.recusa_do_dispositivo().as_deref(), Some("x"));
+        r.soltar_a_cena();
+        assert_eq!(r.recusa_do_dispositivo().as_deref(), Some("x"));
+        r.liberar();
+        assert_eq!(r.recusa_do_dispositivo(), None);
     }
 
     #[test]

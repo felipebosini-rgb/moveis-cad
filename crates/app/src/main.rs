@@ -63,6 +63,8 @@ struct Estado {
     /// `indireta_ui`).
     indireta_disponivel: bool,
     relogio: indireta_ui::RelogioDaParada,
+    /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
+    avisos_impressos: Vec<String>,
     botoes: Botoes,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
@@ -1006,6 +1008,7 @@ fn main() {
         sujo: true,
         indireta_disponivel: abertura.indireta_disponivel,
         relogio: indireta_ui::RelogioDaParada::novo(Instant::now()),
+        avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
@@ -1416,6 +1419,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         realista,
         niveis,
         relogio,
+        avisos_impressos,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1495,6 +1499,11 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     }
     *sujo = false;
     relogio.quadro_desenhado();
+    // Os avisos do Realista (a luz indireta indisponível e por quê, luzes cortadas, texturas
+    // reduzidas) vão para o terminal, cada um uma vez.
+    for aviso in indireta_ui::avisos_novos(&render.avisos_realista(), avisos_impressos) {
+        eprintln!("Aviso: {aviso}");
+    }
     // Acumulando: o próximo quadro já (a montagem da BVH é acompanhada pelo relógio).
     if matches!(
         render.estado_da_indireta(),

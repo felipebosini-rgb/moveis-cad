@@ -1673,6 +1673,8 @@ pub(crate) fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::
 /// pânico) agir. Serve à criação de pipelines (o compilador do backend, FXC/DXC/Metal/GLSL, recusa
 /// como `Internal`) e de buffers e alvos grandes (falta de memória). O erro vira "indisponível" com
 /// aviso, nunca queda do programa.
+pub(crate) const PREFIXO_FALTA_DE_MEMORIA: &str = "falta de memória na placa";
+
 pub(crate) fn com_escopos_de_erro<T>(
     device: &wgpu::Device,
     f: impl FnOnce() -> T,
@@ -1686,7 +1688,7 @@ pub(crate) fn com_escopos_de_erro<T>(
     let erro_interno = resolvido_na_hora(interno.pop()).flatten();
     let erro_de_validacao = resolvido_na_hora(validacao.pop()).flatten();
     if let Some(e) = erro_de_memoria {
-        Err(format!("falta de memória na placa: {e}"))
+        Err(format!("{PREFIXO_FALTA_DE_MEMORIA}: {e}"))
     } else if let Some(e) = erro_interno {
         Err(format!("erro interno do driver: {e}"))
     } else if let Some(e) = erro_de_validacao {

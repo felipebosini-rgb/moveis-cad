@@ -33,8 +33,31 @@ pub fn texto_do_botao(ligada: bool, disponivel: bool, estado: &EstadoDaIndireta)
         EstadoDaIndireta::Completa { amostras } => {
             format!("Luz indireta: {amostras} (completa)")
         }
-        EstadoDaIndireta::Indisponivel(_) => "Luz indireta: indisponível".into(),
+        EstadoDaIndireta::Indisponivel(motivo) => {
+            if motivo.chars().count() <= MOTIVO_CURTO_MAXIMO {
+                format!("Luz indireta: indisponível ({motivo})")
+            } else {
+                // O motivo completo vai para o terminal (ver [`avisos_novos`]).
+                "Luz indireta: indisponível".into()
+            }
+        }
     }
+}
+
+/// O motivo de "indisponível" só entra no botão se couber (o botão é estreito).
+const MOTIVO_CURTO_MAXIMO: usize = 40;
+
+/// Os avisos de `atuais` que ainda não saíram: devolve só os novos e os registra em `impressos`
+/// (cada aviso sai uma vez, mesmo que a lista do renderizador seja refeita e o repita).
+pub fn avisos_novos(atuais: &[String], impressos: &mut Vec<String>) -> Vec<String> {
+    let mut novos = Vec::new();
+    for a in atuais {
+        if !impressos.contains(a) {
+            impressos.push(a.clone());
+            novos.push(a.clone());
+        }
+    }
+    novos
 }
 
 /// O que, na vista, conta como "mexeu": a câmera, o tamanho do quadro e a cena. Um redesenho que
@@ -284,9 +307,46 @@ mod testes {
             texto_do_botao(true, true, &EstadoDaIndireta::Completa { amostras: 1024 }),
             "Luz indireta: 1024 (completa)"
         );
+        // O motivo curto aparece; o longo fica só no terminal.
         assert_eq!(
-            texto_do_botao(true, true, &EstadoDaIndireta::Indisponivel("x".into())),
+            texto_do_botao(
+                true,
+                true,
+                &EstadoDaIndireta::Indisponivel("o modo de compatibilidade está ligado".into())
+            ),
+            "Luz indireta: indisponível (o modo de compatibilidade está ligado)"
+        );
+        assert_eq!(
+            texto_do_botao(
+                true,
+                true,
+                &EstadoDaIndireta::Indisponivel(
+                    "a placa não tem compute (ou os limites dela são pequenos demais)".into()
+                )
+            ),
             "Luz indireta: indisponível"
         );
+    }
+
+    #[test]
+    fn cada_aviso_do_realista_sai_uma_vez() {
+        let mut impressos = Vec::new();
+        let a = "A luz indireta não está disponível: x.".to_string();
+        let b = "A cena tem 1100 luzes; só as 1024 mais intensas iluminam.".to_string();
+        assert_eq!(avisos_novos(&[], &mut impressos), Vec::<String>::new());
+        assert_eq!(
+            avisos_novos(std::slice::from_ref(&a), &mut impressos),
+            vec![a.clone()]
+        );
+        // O mesmo aviso, quadro após quadro: nada novo.
+        assert!(avisos_novos(std::slice::from_ref(&a), &mut impressos).is_empty());
+        // Um novo ao lado do velho: só o novo.
+        assert_eq!(
+            avisos_novos(&[a.clone(), b.clone()], &mut impressos),
+            vec![b.clone()]
+        );
+        // A lista foi limpa e refeita: continua sem repetir.
+        assert!(avisos_novos(&[], &mut impressos).is_empty());
+        assert!(avisos_novos(&[b, a], &mut impressos).is_empty());
     }
 }

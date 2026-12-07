@@ -221,6 +221,19 @@ fn tamanho_em_texto(t: Option<Tamanho>) -> String {
 
 /// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
 /// ambíguo) e com vírgula nos decimais.
+/// O texto ao lado do campo da gaveta. Quando a medida fixa pedida não é a da peça gerada
+/// (a altura do móvel mudou depois, ou há ajuste manual na peça), diz a que saiu: o campo
+/// mostra o que foi pedido, e a pessoa vê que a peça tem outra medida.
+fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
+    const PADRAO: &str = "mm ou proporção (ex. 2x)";
+    match (pedida, gerada) {
+        (Tamanho::Fixo(p), Some(g)) if (g.um() - p.um()).abs() > 50 => {
+            format!("a peça saiu com {} mm; {PADRAO}", medida_em_mm(g))
+        }
+        _ => PADRAO.to_owned(),
+    }
+}
+
 fn medida_em_mm(m: Medida) -> String {
     let mm = m.mm();
     if (mm - mm.round()).abs() < 1e-9 {
@@ -604,9 +617,10 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
                         Tamanho::Fixo(m) => medida_em_mm(*m),
                         Tamanho::Proporcao(p) => format!("{p}x"),
                     };
+                    let gerada = v.alturas_geradas.get(indice).copied().flatten();
                     linhas.push(c.campo(
                         &format!("Gaveta {}", indice + 1),
-                        "mm ou proporção (ex. 2x)",
+                        &detalhe_da_gaveta(altura, gerada),
                         nivel + 1,
                         valor,
                         Acao::AlturaFrenteGaveta {
@@ -1534,6 +1548,54 @@ mod testes {
         let erro = executar_campo(&mut s, &c, m, &acao, "5m").unwrap_err();
         assert!(erro.contains("não cabe"), "{erro}");
         assert_eq!(*s.projeto(), antes);
+    }
+
+    #[test]
+    fn campo_da_gaveta_diz_a_altura_que_a_peca_tem_quando_difere_da_pedida() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let detalhe = |s: &Sessao, titulo: &str| {
+            montar(s, &c, m)
+                .unwrap()
+                .secoes
+                .iter()
+                .flat_map(|sec| &sec.linhas)
+                .find(|l| l.titulo == titulo)
+                .map(|l| l.detalhe.clone())
+                .unwrap()
+        };
+        let (g1, g2, g3) = (
+            acao_do_campo(&s, &c, m, "Gaveta 1").unwrap(),
+            acao_do_campo(&s, &c, m, "Gaveta 2").unwrap(),
+            acao_do_campo(&s, &c, m, "Gaveta 3").unwrap(),
+        );
+        executar_campo(&mut s, &c, m, &g1, "150").unwrap();
+        executar_campo(&mut s, &c, m, &g2, "150").unwrap();
+        // As três fixas, a última com o espaço que sobra: o campo e a peça concordam.
+        let sobra = s.parametros_do_movel(m).unwrap().vaos[0].alturas_geradas[2].unwrap();
+        executar_campo(&mut s, &c, m, &g3, &medida_em_mm(sobra)).unwrap();
+        for g in ["Gaveta 1", "Gaveta 2", "Gaveta 3"] {
+            assert_eq!(detalhe(&s, g), "mm ou proporção (ex. 2x)", "{g}");
+        }
+        // A altura do móvel muda: a gaveta 3 continua pedida em `sobra`, e o painel diz a
+        // altura da peça, que é outra.
+        mudar_dimensao(&mut s, m, 1, "800").unwrap();
+        let gerada = s.parametros_do_movel(m).unwrap().vaos[0].alturas_geradas[2].unwrap();
+        assert_ne!(gerada, sobra);
+        assert_eq!(
+            detalhe(&s, "Gaveta 3"),
+            format!(
+                "a peça saiu com {} mm; mm ou proporção (ex. 2x)",
+                medida_em_mm(gerada)
+            )
+        );
+        assert_eq!(detalhe(&s, "Gaveta 1"), "mm ou proporção (ex. 2x)");
+        // Proporcional nunca diverge.
+        executar_campo(&mut s, &c, m, &g3, "1x").unwrap();
+        assert_eq!(detalhe(&s, "Gaveta 3"), "mm ou proporção (ex. 2x)");
     }
 
     #[test]

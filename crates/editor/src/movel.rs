@@ -760,6 +760,11 @@ pub struct LinhaDeVao {
     /// O gaveteiro do vão livre: o número de nó dele e a altura de cada frente de gaveta, de
     /// cima para baixo (`None` se o vão não tem gaveteiro ou está dividido).
     pub frentes_do_gaveteiro: Option<(u32, Vec<Tamanho>)>,
+    /// A altura que cada frente de gaveta tem **na peça gerada** (do mesmo tamanho e na mesma
+    /// ordem de `frentes_do_gaveteiro`; vazio sem gaveteiro). `None` se a peça não existe
+    /// (o motor não a gerou). Difere da pedida quando a medida mudou por outro caminho (a
+    /// altura do móvel, por exemplo) ou há ajuste manual na peça.
+    pub alturas_geradas: Vec<Option<Medida>>,
 }
 
 /// Uma linha da lista de frentes.
@@ -819,6 +824,7 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                 Item::Gaveteiro { no, frentes, .. } => Some((*no, frentes.clone())),
                 _ => None,
             }),
+            alturas_geradas: Vec::new(),
             conteudo: ConteudoDoVao::Livre(
                 itens
                     .iter()
@@ -857,6 +863,7 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                 nivel,
                 tamanho,
                 frentes_do_gaveteiro: None,
+                alturas_geradas: Vec::new(),
                 conteudo: ConteudoDoVao::Dividido {
                     sentido: *sentido,
                     partes: partes.len(),
@@ -869,12 +876,37 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
     }
 }
 
+/// A altura da peça gerada da frente de gaveta `indice` do gaveteiro `item` (a extensão em Z).
+fn altura_da_frente_de_gaveta(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    item: u32,
+    indice: usize,
+) -> Option<Medida> {
+    let (_, chapa) = projeto.chapas_do_movel(movel).find(|(_, c)| {
+        c.chave().is_some_and(|k| {
+            k.no == item
+                && k.papel == modelo::Papel::FrenteGaveta
+                && usize::from(k.indice) == indice
+        })
+    })?;
+    let caixa = chapas::geometria::caixa_envolvente(chapa).ok()?;
+    Some(caixa.max[2] - caixa.min[2])
+}
+
 /// O que o painel mostra do móvel, ou `None` se o móvel não existe ou é livre.
 pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
     let m = projeto.obter(movel)?;
     let r = m.receita.as_ref()?;
     let mut vaos = Vec::new();
     linhas_de_vao(&r.interior, 0, None, &mut vaos);
+    for v in &mut vaos {
+        if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
+            v.alturas_geradas = (0..frentes.len())
+                .map(|i| altura_da_frente_de_gaveta(projeto, movel, *item, i))
+                .collect();
+        }
+    }
     Some(ParametrosDoMovel {
         movel,
         nome: m.nome.clone(),

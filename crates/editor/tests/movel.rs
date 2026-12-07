@@ -1394,6 +1394,67 @@ fn copias_do_catalogo_de_uma_acao_recusada_saem_e_as_de_uma_aceita_ficam() {
     s.projeto().validar().unwrap();
 }
 
+/// As alturas das frentes de gaveta que o painel recebe (a pedida e a da peça gerada).
+fn pedidas_e_geradas(s: &Sessao, m: Id<Movel>) -> (Vec<Tamanho>, Vec<Option<Medida>>) {
+    let v = &s.parametros_do_movel(m).unwrap().vaos[0];
+    (
+        v.frentes_do_gaveteiro.clone().unwrap().1,
+        v.alturas_geradas.clone(),
+    )
+}
+
+#[test]
+fn o_painel_recebe_a_altura_gerada_da_gaveta_mesmo_quando_ela_difere_da_pedida() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    // Aceito: o campo e a peça concordam.
+    let (pedidas, geradas) = pedidas_e_geradas(&s, m);
+    assert_eq!(pedidas[2], Tamanho::Fixo(ultima));
+    assert_eq!(
+        geradas,
+        vec![
+            Some(Medida::de_decimos(1500)),
+            Some(Medida::de_decimos(1500)),
+            Some(ultima)
+        ]
+    );
+
+    // A altura do móvel sobe: a gaveta 3 continua pedida em `ultima`, mas a peça fica maior.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(8000)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let (pedidas, geradas) = pedidas_e_geradas(&s, m);
+    assert_eq!(
+        pedidas[2],
+        Tamanho::Fixo(ultima),
+        "o pedido não muda sozinho"
+    );
+    let gerada = geradas[2].unwrap();
+    assert!(gerada > ultima, "{gerada} deveria passar de {ultima}");
+    assert_eq!(alturas_do_papel(&s, m, Papel::FrenteGaveta)[2], gerada);
+    assert_eq!(geradas[0], Some(Medida::de_decimos(1500)));
+
+    // Sem gaveteiro, a lista vem vazia.
+    let (mut b, mb, _) = com_balcao();
+    b.editar_movel(mb, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    assert!(
+        b.parametros_do_movel(mb).unwrap().vaos[0]
+            .alturas_geradas
+            .is_empty()
+    );
+}
+
 #[test]
 fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
     let (mut s, m, c) = com_balcao();

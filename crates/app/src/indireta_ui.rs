@@ -69,6 +69,7 @@ impl RelogioDaParada {
     }
 
     /// A câmera vale como parada (o que o renderizador recebe).
+    #[cfg(test)]
     pub fn parada(&self) -> bool {
         self.parada
     }

@@ -1064,14 +1064,17 @@ fn amostras_nao_finitas_sao_contadas_pela_gpu_como_pela_cpu() {
 
 /// Meia precisão (IEEE) dos números que o teste usa (1, 0,5, 0,8, 0 e os negativos).
 fn meia(x: f32) -> u16 {
-    match x {
-        v if v == 0.0 => 0,
-        v if v == 1.0 => 0x3C00,
-        v if v == -1.0 => 0xBC00,
-        v if v == 0.5 => 0x3800,
-        v if v == 0.8 => 0x3A66,
-        _ => panic!("sem meia precisão para {x}"),
-    }
+    [
+        (0.0, 0),
+        (1.0, 0x3C00),
+        (-1.0, 0xBC00),
+        (0.5, 0x3800),
+        (0.8, 0x3A66),
+    ]
+    .into_iter()
+    .find(|(v, _)| *v == x)
+    .map(|(_, bits)| bits)
+    .unwrap_or_else(|| panic!("sem meia precisão para {x}"))
 }
 
 /// Os alvos de um G-buffer de um plano horizontal: profundidade constante, a normal `(0, 0, nz)`
@@ -1230,8 +1233,8 @@ fn o_gbuffer_sintetico_confere_com_a_cpu_com_a_origem_da_vista_longe_e_a_normal_
                     1024,
                 );
                 assert!(!c.invalida);
-                for k in 0..3 {
-                    soma[k] += c.indireta[k] / 9.0;
+                for (s, v) in soma.iter_mut().zip(c.indireta) {
+                    *s += v / 9.0;
                 }
             }
         }

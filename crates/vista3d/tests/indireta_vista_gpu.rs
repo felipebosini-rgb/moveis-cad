@@ -744,7 +744,8 @@ fn trocar_as_luzes_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_novo() {
     assert_eq!(r.amostras_indiretas(), 16);
     // Primeiro uma troca que NÃO muda a quantidade de luzes (a temperatura de cor de uma delas):
     // nada nos globais da fase A a denuncia, só a chave do quadro (R5); depois, uma luz a menos.
-    let edicoes: [(&str, fn(&mut OpcoesRealista)); 2] = [
+    type Edicao = (&'static str, fn(&mut OpcoesRealista));
+    let edicoes: [Edicao; 2] = [
         ("temperatura de uma luz", |o| {
             o.luzes[0].temperatura_k = 2200.0
         }),
@@ -873,9 +874,9 @@ fn confere_a_composicao(r: &Renderizador, o: &OpcoesRealista) -> SensibilidadeDa
             (a[i] + (composto - a[i]) * peso, termo)
         };
         let mut ok = true;
-        for i in 0..3 {
+        for (i, &valor) in h.iter().enumerate().take(3) {
             let (esperado, _) = canal(i);
-            if (h[i] - esperado).abs() > 0.004 * esperado.abs() + 2e-3 {
+            if (valor - esperado).abs() > 0.004 * esperado.abs() + 2e-3 {
                 ok = false;
             }
         }

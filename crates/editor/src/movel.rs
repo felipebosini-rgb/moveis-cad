@@ -202,6 +202,28 @@ pub enum EdicaoDoMovel {
         item: u32,
         construcao: ConstrucaoDoGaveteiro,
     },
+    /// Muda a quantidade de gavetas do gaveteiro `item` (1 a 12, o mesmo limite de
+    /// [`EdicaoDoMovel::AdicionarGaveteiro`]): as frentes viram **proporções iguais** (as alturas
+    /// que a pessoa tinha pedido se perdem), e as medidas de construção, a corrediça e o puxador
+    /// ficam. A sessão recusa a quantidade que não cabe no vão
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    QuantidadeDeGavetas {
+        item: u32,
+        gavetas: u8,
+    },
+    /// Troca a corrediça do gaveteiro `item` por outra do projeto. A sessão recusa o item que
+    /// não é corrediça telescópica ou que não existe, e a que não cabe nas gavetas
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    CorredicaDoGaveteiro {
+        item: u32,
+        corredica: Id<ItemFerragem>,
+    },
+    /// Troca o puxador das frentes de gaveta do gaveteiro `item` (`None` = sem puxador). A
+    /// sessão recusa o item que não é puxador ou que não existe.
+    PuxadorDoGaveteiro {
+        item: u32,
+        puxador: Option<Id<ItemFerragem>>,
+    },
     /// Tira um item (prateleiras ou gaveteiro) pelo número de nó dele.
     RemoverItem {
         no: u32,
@@ -379,6 +401,9 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::PrateleiraFixa { .. } => "Pôr prateleira fixa em",
             EdicaoDoMovel::AlturaFrenteGaveta { .. } => "Mudar frente de gaveta em",
             EdicaoDoMovel::ConstrucaoDoGaveteiro { .. } => "Mudar medidas da gaveta em",
+            EdicaoDoMovel::QuantidadeDeGavetas { .. } => "Mudar quantidade de gavetas em",
+            EdicaoDoMovel::CorredicaDoGaveteiro { .. } => "Trocar corrediça da gaveta em",
+            EdicaoDoMovel::PuxadorDoGaveteiro { .. } => "Trocar puxador da gaveta em",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
@@ -659,6 +684,44 @@ pub(crate) fn construcao_do_gaveteiro(
         match &mut vao.conteudo {
             Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
                 Item::Gaveteiro { no, construcao, .. } if *no == item => Some(construcao),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter_mut().find_map(|p| procurar(&mut p.vao, item))
+            }
+        }
+    }
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| procurar(&mut t.interior, item))
+}
+
+/// A corrediça do gaveteiro de nó `item`, em qualquer vão livre da receita.
+fn corredica_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&mut Id<ItemFerragem>> {
+    gaveteiro_mut(receita, item).map(|(corredica, _)| corredica)
+}
+
+/// O puxador do gaveteiro de nó `item`, em qualquer vão livre da receita.
+fn puxador_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&mut Option<Id<ItemFerragem>>> {
+    gaveteiro_mut(receita, item).map(|(_, puxador)| puxador)
+}
+
+/// A corrediça e o puxador do gaveteiro de nó `item`.
+fn gaveteiro_mut(
+    receita: &mut Receita,
+    item: u32,
+) -> Option<(&mut Id<ItemFerragem>, &mut Option<Id<ItemFerragem>>)> {
+    type Ferragens<'a> = (&'a mut Id<ItemFerragem>, &'a mut Option<Id<ItemFerragem>>);
+    fn procurar(vao: &mut Vao, item: u32) -> Option<Ferragens<'_>> {
+        match &mut vao.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro {
+                    no,
+                    corredica,
+                    puxador,
+                    ..
+                } if *no == item => Some((corredica, puxador)),
                 _ => None,
             }),
             Conteudo::Dividido { partes, .. } => {
@@ -1270,6 +1333,21 @@ fn aplicar_na_copia(
                 .map_err(ErroEdicao::ConstrucaoInvalida)?;
             *construcao_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? =
                 *construcao;
+        }
+        EdicaoDoMovel::QuantidadeDeGavetas { item, gavetas } => {
+            if !(1..=12).contains(gavetas) {
+                return Err(ErroEdicao::GavetasInvalidas(*gavetas));
+            }
+            let frentes =
+                frentes_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))?;
+            *frentes = vec![Tamanho::Proporcao(1); usize::from(*gavetas)];
+        }
+        EdicaoDoMovel::CorredicaDoGaveteiro { item, corredica } => {
+            *corredica_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? =
+                *corredica;
+        }
+        EdicaoDoMovel::PuxadorDoGaveteiro { item, puxador } => {
+            *puxador_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? = *puxador;
         }
         EdicaoDoMovel::RemoverItem { no } => {
             if !r

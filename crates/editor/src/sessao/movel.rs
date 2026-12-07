@@ -533,8 +533,23 @@ impl Sessao {
     ) -> Result<(), ErroEdicao> {
         // As medidas de construção têm a conferência própria (qualquer pendência nova do
         // gaveteiro, não só a de medida).
-        if let EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } = edicao {
-            return self.conferir_construcao_do_gaveteiro(movel, antes, depois, *item, construcao);
+        match edicao {
+            EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } => {
+                return self
+                    .conferir_construcao_do_gaveteiro(movel, antes, depois, *item, construcao);
+            }
+            // A corrediça e o puxador: qualquer pendência nova do gaveteiro recusa (item que
+            // não existe, que não é da regra certa, corrediça que não cabe).
+            EdicaoDoMovel::CorredicaDoGaveteiro { item, .. }
+            | EdicaoDoMovel::PuxadorDoGaveteiro { item, .. } => {
+                return self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item);
+            }
+            // A quantidade: primeiro a conta de "quantas cabem" das frentes, depois o resto.
+            EdicaoDoMovel::QuantidadeDeGavetas { item, gavetas } => {
+                self.conferir_frentes_do_gaveteiro(movel, antes, depois, *item, Some(*gavetas))?;
+                return self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item);
+            }
+            _ => {}
         }
         let (item, quantas) = match (edicao, &antes.receita) {
             (EdicaoDoMovel::AdicionarGaveteiro { gavetas, .. }, Some(a)) => {
@@ -543,6 +558,20 @@ impl Sessao {
             (EdicaoDoMovel::AlturaFrenteGaveta { item, .. }, _) => (*item, None),
             _ => return Ok(()),
         };
+        self.conferir_frentes_do_gaveteiro(movel, antes, depois, item, quantas)
+    }
+
+    /// A conta de [`Self::conferir_gaveteiro`] para o gaveteiro `item`: `quantas` é a
+    /// quantidade pedida de gavetas (para a frase de "cabem no máximo"), ou `None` quando a
+    /// edição é a altura de uma frente.
+    fn conferir_frentes_do_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        item: u32,
+        quantas: Option<u8>,
+    ) -> Result<(), ErroEdicao> {
         let Some(receita) = &depois.receita else {
             return Ok(());
         };

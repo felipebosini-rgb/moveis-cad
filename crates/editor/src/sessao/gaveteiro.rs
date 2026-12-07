@@ -377,6 +377,88 @@ impl Sessao {
         self.gravar_construcao(g, atual, nova)
     }
 
+    /// Muda a quantidade de gavetas do gaveteiro (1 a 12): as frentes viram proporções iguais.
+    /// Recusado (nada muda): fora de 1 a 12 e a quantidade que não cabe no vão (a frase diz
+    /// até quantas cabem). A mesma quantidade com as frentes já iguais não grava nada.
+    pub fn mudar_quantidade_do_gaveteiro(
+        &mut self,
+        g: GaveteiroRef,
+        gavetas: u8,
+    ) -> Result<ResultadoDoGaveteiro, ErroEdicao> {
+        self.edicao_de_gaveteiro(
+            g,
+            |a| {
+                a.frentes.len() == usize::from(gavetas)
+                    && a.frentes.iter().all(|f| *f == Tamanho::Proporcao(1))
+            },
+            EdicaoDoMovel::QuantidadeDeGavetas {
+                item: g.item,
+                gavetas,
+            },
+        )
+    }
+
+    /// Troca a corrediça do gaveteiro por outra do projeto. Recusado (nada muda): item que
+    /// não existe, que não é corrediça telescópica ou que não cabe nas gavetas.
+    pub fn trocar_corredica_do_gaveteiro(
+        &mut self,
+        g: GaveteiroRef,
+        corredica: Id<ItemFerragem>,
+    ) -> Result<ResultadoDoGaveteiro, ErroEdicao> {
+        self.edicao_de_gaveteiro(
+            g,
+            |a| a.corredica == corredica,
+            EdicaoDoMovel::CorredicaDoGaveteiro {
+                item: g.item,
+                corredica,
+            },
+        )
+    }
+
+    /// Troca o puxador das frentes de gaveta do gaveteiro (`None` = sem puxador). Recusado
+    /// (nada muda): item que não existe ou que não é puxador.
+    pub fn trocar_puxador_do_gaveteiro(
+        &mut self,
+        g: GaveteiroRef,
+        puxador: Option<Id<ItemFerragem>>,
+    ) -> Result<ResultadoDoGaveteiro, ErroEdicao> {
+        self.edicao_de_gaveteiro(
+            g,
+            |a| a.puxador == puxador,
+            EdicaoDoMovel::PuxadorDoGaveteiro {
+                item: g.item,
+                puxador,
+            },
+        )
+    }
+
+    /// Aplica a `edicao` ao móvel do gaveteiro, a menos que `ja_esta` diga que ele já está
+    /// assim (então não grava nada).
+    fn edicao_de_gaveteiro(
+        &mut self,
+        g: GaveteiroRef,
+        ja_esta: impl Fn(&Achado<'_>) -> bool,
+        edicao: EdicaoDoMovel,
+    ) -> Result<ResultadoDoGaveteiro, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let movel = self
+            .projeto
+            .obter(g.movel)
+            .ok_or(ErroEdicao::MovelInexistente)?;
+        let receita = movel.receita.as_ref().ok_or(ErroEdicao::MovelLivre)?;
+        let a = localizar(receita, g.item).ok_or(ErroEdicao::ItemInexistente(g.item))?;
+        if ja_esta(&a) {
+            return Ok(ResultadoDoGaveteiro::default());
+        }
+        let resultado = self.editar_movel(g.movel, edicao)?;
+        Ok(ResultadoDoGaveteiro {
+            resultado,
+            mudou: true,
+        })
+    }
+
     /// Confere a edição de construção do gaveteiro antes de gravar: o material tem de ser
     /// chapa do projeto, e a medida nova não pode fazer uma gaveta que hoje sai (ou a
     /// corrediça) deixar de sair. `antes` e `depois` são o móvel antes e depois da edição; o
@@ -410,8 +492,20 @@ impl Sessao {
                 Some(_) => {}
             }
         }
-        // Só o que a edição **passa** a impedir: a gaveta (ou a corrediça) que não saía antes
-        // continua só como aviso. A chave de comparação é o código e a peça.
+        self.conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, item)
+    }
+
+    /// Recusa a edição que faria uma gaveta (ou a corrediça) que hoje sai deixar de sair: as
+    /// pendências do gaveteiro `item` que existem depois e não existiam antes. A gaveta que
+    /// não saía antes continua só como aviso no painel. A chave de comparação é o código e a
+    /// peça. O projeto não muda.
+    pub(super) fn conferir_pendencia_nova_do_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        item: u32,
+    ) -> Result<(), ErroEdicao> {
         let impedimentos = |m: &Movel| -> Vec<((CodigoPendencia, Papel, u16), String)> {
             self.simular(movel, m)
                 .map(|geracao| {
@@ -433,7 +527,7 @@ impl Sessao {
             .find(|(chave, _)| !ja_tinha.iter().any(|(c, _)| c == chave))
         {
             return Err(ErroEdicao::GaveteiroNaoCabe(format!(
-                "essa medida deixaria o gaveteiro sem gerar: {motivo}"
+                "essa edição deixaria o gaveteiro sem gerar: {motivo}"
             )));
         }
         Ok(())

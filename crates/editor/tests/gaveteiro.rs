@@ -7,8 +7,8 @@ use editor::{
     PedidoDeInsercao, PontoDePartida, QualSobrescrita, Sessao,
 };
 use modelo::{
-    ConstrucaoDoGaveteiro, Id, ItemFerragem, Material, Medida, Movel, Papel, RegraFuracao,
-    TipoMaterial,
+    ConstrucaoDoGaveteiro, Id, ItemFerragem, Material, Medida, Movel, Papel,
+    RegraCorredicaTelescopica, RegraFuracao, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -489,4 +489,192 @@ fn somente_leitura_recusa() {
         .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoCima, "10")
         .unwrap_err();
     assert_eq!(e, ErroEdicao::SomenteLeitura);
+}
+
+// ------------------------------------------------ quantidade, corrediça e puxador
+
+fn item_do_catalogo(s: &mut Sessao, codigo: &str, regra: RegraFuracao) -> Id<ItemFerragem> {
+    let mut c = catalogo();
+    c.itens.push(item(codigo, regra));
+    s.trazer_item_do_catalogo(&c, codigo).unwrap()
+}
+
+fn frentes(s: &Sessao, m: Id<Movel>) -> Vec<modelo::Tamanho> {
+    let r = s.projeto().obter(m).unwrap().receita.clone().unwrap();
+    let modelo::Conteudo::Livre(itens) = &r.trechos[0].interior.conteudo else {
+        panic!("o vão não é livre");
+    };
+    itens
+        .iter()
+        .find_map(|i| match i {
+            modelo::Item::Gaveteiro { frentes, .. } => Some(frentes.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn quantidade_de_gavetas_vira_proporcoes_iguais_num_passo_e_desfaz() {
+    let (mut s, m, g) = com_gaveteiro();
+    // Uma altura própria numa frente, para ver que a quantidade nova a zera.
+    let vao = s.painel_do_gaveteiro(g).unwrap().vao;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaFrenteGaveta {
+            vao,
+            item: g.item,
+            indice: 0,
+            altura: modelo::Tamanho::Fixo(mm(200.0)),
+        },
+    )
+    .unwrap();
+    let antes = s.painel_do_gaveteiro(g).unwrap();
+    assert_eq!(antes.quantidade, 3);
+    let n = passos(&s);
+
+    let r = s.mudar_quantidade_do_gaveteiro(g, 4).unwrap();
+    assert!(r.mudou);
+    assert_eq!(passos(&s), n + 1);
+    assert_eq!(frentes(&s, m), vec![modelo::Tamanho::Proporcao(1); 4]);
+    let depois = s.painel_do_gaveteiro(g).unwrap();
+    assert_eq!(depois.quantidade, 4);
+    assert_eq!(depois.gavetas.len(), 4);
+    assert!(depois.gavetas.iter().all(Option::is_some));
+    assert_eq!(depois.titulo, "Gaveteiro de 4 gavetas");
+    assert!(s.mensagem().starts_with("Mudar quantidade de gavetas em"));
+    s.projeto().validar().unwrap();
+
+    // Menos gavetas também vale; a mesma quantidade com as frentes iguais não grava.
+    s.mudar_quantidade_do_gaveteiro(g, 1).unwrap();
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap().gavetas.len(), 1);
+    let n = passos(&s);
+    assert!(!s.mudar_quantidade_do_gaveteiro(g, 1).unwrap().mudou);
+    assert_eq!(passos(&s), n);
+
+    s.desfazer().unwrap();
+    s.desfazer().unwrap();
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), antes);
+    s.refazer().unwrap();
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), depois);
+}
+
+#[test]
+fn quantidade_de_gavetas_mantem_a_construcao_e_recusa_o_que_nao_cabe() {
+    let (mut s, m, g) = com_gaveteiro();
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoBaixo, "30")
+        .unwrap();
+    s.mudar_quantidade_do_gaveteiro(g, 5).unwrap();
+    assert_eq!(construcao(&s, m).recuo_baixo, Some(mm(30.0)));
+
+    // Fora de 1 a 12.
+    for n in [0u8, 13] {
+        let e = s.mudar_quantidade_do_gaveteiro(g, n).unwrap_err();
+        assert_eq!(e, ErroEdicao::GavetasInvalidas(n));
+    }
+    // Doze gavetas num balcão de 720 mm não cabem: a frase diz até quantas cabem.
+    let (passos_antes, painel) = (passos(&s), s.painel_do_gaveteiro(g).unwrap());
+    let e = s.mudar_quantidade_do_gaveteiro(g, 12).unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = e else {
+        panic!("{e:?}");
+    };
+    assert!(frase.contains("no máximo"), "{frase}");
+    assert_eq!(passos(&s), passos_antes);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), painel);
+}
+
+#[test]
+fn trocar_corredica_e_puxador_um_passo_cada_e_desfaz() {
+    let (mut s, m, g) = com_gaveteiro();
+    let antes = s.painel_do_gaveteiro(g).unwrap();
+    let outra = item_do_catalogo(&mut s, "COR-60", RegraFuracao::corredica_telescopica());
+    let n = passos(&s);
+    let r = s.trocar_corredica_do_gaveteiro(g, outra).unwrap();
+    assert!(r.mudou);
+    assert_eq!(passos(&s), n + 1);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap().corredica, outra);
+    assert!(s.mensagem().starts_with("Trocar corrediça da gaveta em"));
+    // A mesma corrediça não grava.
+    assert!(!s.trocar_corredica_do_gaveteiro(g, outra).unwrap().mudou);
+    assert_eq!(passos(&s), n + 1);
+
+    // Puxador: trocar por outro, tirar e pôr de volta.
+    let novo = item_do_catalogo(&mut s, "PUX-160", RegraFuracao::puxador());
+    s.trocar_puxador_do_gaveteiro(g, Some(novo)).unwrap();
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap().puxador, Some(novo));
+    s.trocar_puxador_do_gaveteiro(g, None).unwrap();
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap().puxador, None);
+    assert!(!s.trocar_puxador_do_gaveteiro(g, None).unwrap().mudou);
+    assert_eq!(passos(&s), n + 3);
+    assert!(s.mensagem().starts_with("Trocar puxador da gaveta em"));
+    s.projeto().validar().unwrap();
+
+    for _ in 0..3 {
+        s.desfazer().unwrap();
+    }
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), antes);
+    assert!(s.projeto().obter(m).is_some());
+}
+
+#[test]
+fn corredica_e_puxador_que_nao_servem_sao_recusados_sem_mudar_nada() {
+    let (mut s, _m, g) = com_gaveteiro();
+    let painel = s.painel_do_gaveteiro(g).unwrap();
+    let n = passos(&s);
+    let puxador = painel.puxador.unwrap();
+    // Um puxador no lugar da corrediça, e uma corrediça no lugar do puxador.
+    let e = s.trocar_corredica_do_gaveteiro(g, puxador).unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    let e = s
+        .trocar_puxador_do_gaveteiro(g, Some(painel.corredica))
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    // Um item que não existe.
+    let fantasma = Id::de_uuid(modelo::Uuid::from_u128(77));
+    assert!(s.trocar_corredica_do_gaveteiro(g, fantasma).is_err());
+    assert!(s.trocar_puxador_do_gaveteiro(g, Some(fantasma)).is_err());
+    // Uma corrediça mínima de 900 mm não cabe numa caixa de 600 mm.
+    let longa = RegraCorredicaTelescopica {
+        comprimento_minimo: mm(900.0),
+        comprimento_maximo: mm(900.0),
+        ..RegraCorredicaTelescopica::default()
+    };
+    let longa = item_do_catalogo(
+        &mut s,
+        "COR-LONGA",
+        RegraFuracao::CorredicaTelescopica(longa),
+    );
+    let e = s.trocar_corredica_do_gaveteiro(g, longa).unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    assert_eq!(passos(&s), n);
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), painel);
+}
+
+#[test]
+fn edicoes_novas_nao_entram_em_lote_e_somente_leitura_recusa() {
+    let (mut s, m, g) = com_gaveteiro();
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Lote(vec![EdicaoDoMovel::QuantidadeDeGavetas {
+                item: g.item,
+                gavetas: 2,
+            }]),
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::LoteSoDeVaos { .. }), "{e:?}");
+    s.definir_somente_leitura(true);
+    assert_eq!(
+        s.mudar_quantidade_do_gaveteiro(g, 2).unwrap_err(),
+        ErroEdicao::SomenteLeitura
+    );
+    let painel = s.painel_do_gaveteiro(g).unwrap();
+    assert_eq!(
+        s.trocar_puxador_do_gaveteiro(g, None).unwrap_err(),
+        ErroEdicao::SomenteLeitura
+    );
+    assert_eq!(
+        s.trocar_corredica_do_gaveteiro(g, painel.corredica)
+            .unwrap_err(),
+        ErroEdicao::SomenteLeitura
+    );
 }

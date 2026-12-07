@@ -17,16 +17,17 @@ use super::geometria::{
 };
 use super::hachura as hach;
 use super::janelas::{
-    contorno_com_poligono, contorno_da_janela, matriz_da_janela, poligono_do_contorno_limitado,
+    contorno_com_poligono, contorno_da_janela, matriz_da_janela, matriz_da_janela_com_escala,
+    poligono_do_contorno_limitado,
 };
 use super::mtexto::{
     TextoDesenhado, TrechoLocal, TrechoSimples, trecho_do_texto_simples, trechos_do_mtext,
 };
 use super::tracejado::{Padrao, Peca, Tracejador, Trecho, recortar, varredura};
 use super::{
-    CARACTERES_POR_TRECHO, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva, NIVEL_MAXIMO,
-    OpcoesExibicao, Primitiva, Recorte, aviso_de_teto, aviso_de_teto_de_caracteres,
-    aviso_de_teto_de_pontos, aviso_de_trabalho_da_montagem,
+    CARACTERES_POR_TRECHO, ConteudoDaVista, ESPESSURA_DE_LINHA_PADRAO, Exibicao, FormaPrimitiva,
+    NIVEL_MAXIMO, OpcoesExibicao, Primitiva, Recorte, VistasDasJanelas, aviso_de_teto,
+    aviso_de_teto_de_caracteres, aviso_de_teto_de_pontos, aviso_de_trabalho_da_montagem,
 };
 use crate::cotas::PADRAO_DIMASZ;
 use crate::documento::{Documento2D, Folha};
@@ -99,6 +100,9 @@ struct Montador<'d, 'x> {
     /// Camadas congeladas só na janela cujo modelo está sendo desenhado.
     congeladas_da_janela: Option<Vec<String>>,
     lista_folha: Option<&'d [Entidade2D]>,
+    /// O que cada janela de vista mostra (só na montagem de uma prancha; ver
+    /// [`Exibicao::montar_folha_com_vistas`]). `None`: a janela com vista mostra só a borda.
+    vistas: Option<&'d VistasDasJanelas<'d>>,
     origem: Option<modelo::Id<Entidade2D>>,
     profundidade: usize,
     visitas: usize,
@@ -141,6 +145,23 @@ pub(super) fn montar_folha(doc: &Documento2D, folha: &Folha, opcoes: &OpcoesExib
         // referência depois de voltar.
         let entidades: &[Entidade2D] = &folha.entidades;
         m.lista_folha = Some(entidades);
+        m.lista(entidades, &Ctx::raiz());
+    }
+    x
+}
+
+pub(super) fn montar_folha_com_vistas<'d>(
+    doc: &'d Documento2D,
+    folha: &'d Folha,
+    vistas: &'d VistasDasJanelas<'d>,
+    opcoes: &'d OpcoesExibicao,
+) -> Exibicao {
+    let mut x = Exibicao::nova();
+    {
+        let mut m = Montador::novo(doc, opcoes, &mut x);
+        let entidades: &'d [Entidade2D] = &folha.entidades;
+        m.lista_folha = Some(entidades);
+        m.vistas = Some(vistas);
         m.lista(entidades, &Ctx::raiz());
     }
     x
@@ -227,6 +248,7 @@ impl<'d, 'x> Montador<'d, 'x> {
             recorte: None,
             congeladas_da_janela: None,
             lista_folha: None,
+            vistas: None,
             origem: None,
             profundidade: 0,
             visitas: 0,
@@ -1333,7 +1355,13 @@ impl<'d, 'x> Montador<'d, 'x> {
                 self.segmento(base, a, b);
             }
         }
-        if j.estado == 0 || !(j.altura_vista > 0.0) || !(j.largura > 0.0) || !(j.altura > 0.0) {
+        // A janela de vista (etapa 6A) não depende de `altura_vista`: a escala vem da vista.
+        let de_vista = j.vista;
+        if j.estado == 0
+            || !(j.largura > 0.0)
+            || !(j.altura > 0.0)
+            || (de_vista.is_none() && !(j.altura_vista > 0.0))
+        {
             return;
         }
         if j.direcao.x.abs() > 1e-9 || j.direcao.y.abs() > 1e-9 || j.direcao.z <= 0.0 {
@@ -1346,7 +1374,41 @@ impl<'d, 'x> Montador<'d, 'x> {
             // Janela dentro de janela ou de bloco: não existe no AutoCAD.
             return;
         }
-        let v = matriz_da_janela(j);
+        // De onde vem o conteúdo: o modelo do próprio desenho (janela comum) ou os documentos da
+        // vista (gerado + desenho livre), na escala da vista.
+        let mut da_vista: Option<(Vec<&'d Exibicao>, f64)> = None;
+        let v = match de_vista {
+            None => matriz_da_janela(j),
+            Some(id) => {
+                let conteudo = self.vistas.and_then(|mapa| mapa.get(&id));
+                match conteudo {
+                    Some(ConteudoDaVista::Pronto {
+                        exibicoes,
+                        denominador,
+                    }) => {
+                        let mm = mm_por_unidade(self.doc.unidade);
+                        let s = 1.0 / (f64::from(*denominador) * mm);
+                        if !(s.is_finite() && s > 0.0) {
+                            return;
+                        }
+                        da_vista = Some((exibicoes.clone(), s));
+                        matriz_da_janela_com_escala(j, s)
+                    }
+                    // Só a borda: não gerada (fora da área visível), indisponível (o motivo está
+                    // nos avisos de quem montou o mapa) ou sem mapa (montagem sem vistas).
+                    Some(ConteudoDaVista::Adiada) | Some(ConteudoDaVista::Indisponivel(_)) => {
+                        return;
+                    }
+                    None => {
+                        self.avisar(
+                            "Janela do papel com vista, numa montagem sem vistas: só a borda foi \
+                             desenhada.",
+                        );
+                        return;
+                    }
+                }
+            }
+        };
         let (a, b) = (m.aplicar(c0), m.aplicar(c2));
         let mut min = Ponto2D::novo(a.x.min(b.x), a.y.min(b.y));
         let mut max = Ponto2D::novo(a.x.max(b.x), a.y.max(b.y));
@@ -1383,9 +1445,79 @@ impl<'d, 'x> Montador<'d, 'x> {
             tipo_pai: None,
             nivel: ctx.nivel + 1,
         };
-        let doc = self.doc;
-        self.lista(&doc.modelo, &filho);
+        match da_vista {
+            None => {
+                let doc = self.doc;
+                self.lista(&doc.modelo, &filho);
+            }
+            Some((exibicoes, escala)) => {
+                let giro = j.giro;
+                let m = filho.m;
+                for x in exibicoes {
+                    for p in &x.primitivas {
+                        if self.cheio {
+                            break;
+                        }
+                        self.primitiva_da_vista(p, &m, escala, giro);
+                    }
+                }
+            }
+        }
         self.recorte = antes;
         self.congeladas_da_janela = antes_congeladas;
+    }
+
+    /// Uma primitiva de uma vista (em mm do modelo, já resolvida: camada, cor, espessura) posta no
+    /// papel pela matriz `m` da janela (semelhança: escala `escala` e giro `giro`, sem espelho),
+    /// com o recorte e as camadas congeladas da janela. Passa pelos mesmos tetos e conferências de
+    /// [`Montador::por`].
+    fn primitiva_da_vista(&mut self, p: &Primitiva, m: &Matriz2D, escala: f64, giro: f64) {
+        if self
+            .congeladas_da_janela
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|n| mesmo_nome(n, &p.camada)))
+        {
+            return;
+        }
+        let forma = match &p.forma {
+            FormaPrimitiva::Segmento { a, b } => FormaPrimitiva::Segmento {
+                a: m.aplicar(*a),
+                b: m.aplicar(*b),
+            },
+            FormaPrimitiva::Arco {
+                centro,
+                raio,
+                angulo_inicio,
+                angulo_fim,
+                circulo,
+            } => FormaPrimitiva::Arco {
+                centro: m.aplicar(*centro),
+                raio: raio * escala,
+                angulo_inicio: normalizar(angulo_inicio + giro),
+                angulo_fim: normalizar(angulo_fim + giro),
+                circulo: *circulo,
+            },
+            FormaPrimitiva::Poligono {
+                pontos,
+                inicio_aneis,
+            } => FormaPrimitiva::Poligono {
+                pontos: pontos.iter().map(|q| m.aplicar(*q)).collect(),
+                inicio_aneis: inicio_aneis.clone(),
+            },
+            FormaPrimitiva::Texto(t) => FormaPrimitiva::Texto(TextoDesenhado {
+                texto: t.texto.clone(),
+                base: m.aplicar(t.base),
+                altura: t.altura * escala,
+                largura: t.largura * escala,
+                rotacao: t.rotacao + giro,
+                espelhado: t.espelhado,
+            }),
+        };
+        let base = Base {
+            camada: p.camada.clone(),
+            cor: p.cor,
+            espessura: p.espessura,
+        };
+        self.por(&base, forma);
     }
 }

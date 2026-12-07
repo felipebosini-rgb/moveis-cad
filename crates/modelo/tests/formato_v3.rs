@@ -27,27 +27,27 @@ fn ler(nome: &str) -> String {
 #[test]
 fn exemplo_v3_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v3.json");
-    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v3 abre");
+    let lido: Projeto = projeto_de_json_v3(&texto);
     assert_eq!(lido, exemplo_completo());
-    assert_eq!(lido.meta().versao_formato, 3);
+    assert_eq!(lido.meta().versao_formato, 4);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = projeto_v3_para_v4(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
 #[test]
 fn registro_v3_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v3.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v3 abre");
+    let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = registro_v3_para_v4(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
-    let mut p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     p.aplicar(&lido).unwrap();
     assert_ne!(p, exemplo_completo());
     p.aplicar(&lido.inverso()).unwrap();
@@ -60,20 +60,20 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
 #[test]
 fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v3-desenho-por-diferenca.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro por diferença abre");
+    let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_completo_com_diferenca());
     let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = registro_v3_para_v4(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
         "o desenho 2D tem de estar por diferença"
     );
 
-    let mut p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     p.aplicar(&lido).unwrap();
     // O mesmo projeto que a forma antiga dá.
-    let mut q: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let mut q: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     q.aplicar(&registro_completo()).unwrap();
     assert_eq!(p, q);
     assert_ne!(p, exemplo_completo());
@@ -83,14 +83,21 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
 
 #[test]
 fn versao_diferente_e_recusada() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
-    v["meta"]["versao_formato"] = serde_json::json!(4);
+    let mut v: serde_json::Value =
+        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(5);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 4 diferente da que este programa abre (3)"),
+        erro.starts_with("versão do formato 5 diferente da que este programa abre (4)"),
         "{erro}"
+    );
+    // O JSON da versão 3, sem a conversão do pacote `arquivo`, é recusado pelo modelo.
+    let v3: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    assert!(
+        serde_json::from_value::<Projeto>(v3).is_err(),
+        "o modelo só lê a versão atual"
     );
 }
 
@@ -113,7 +120,8 @@ fn exemplos_v1_e_v2_antigos_sao_recusados_pelo_modelo() {
 
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
-    let mut v: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let mut v: serde_json::Value =
+        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -218,7 +226,7 @@ fn conferir<T: Serialize + std::fmt::Debug>(
 /// JSON, e o JSON de um documento sem chamada não muda.
 #[test]
 fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3() {
-    let lido: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let lido: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     assert_eq!(lido, exemplo_completo());
     assert!(!ler("projeto-v3.json").contains("chamada"));
 
@@ -321,7 +329,7 @@ fn camada_atual_so_aparece_no_json_quando_existe() {
     let v = serde_json::to_value(&d).unwrap();
     assert!(v.get("camada_atual").is_none());
     // Os exemplos v3 de antes abrem sem o campo e gravam sem ele.
-    let p: Projeto = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     for (_, desenho) in p.desenhos().iter() {
         assert_eq!(desenho.documento.camada_atual, None);
     }
@@ -335,7 +343,8 @@ fn camada_atual_so_aparece_no_json_quando_existe() {
 
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
-    let projeto: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let projeto: serde_json::Value =
+        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     let a = assinaturas(&projeto);
     let m = Medida::ZERO;
     let ch = || Chave::nova(0, Papel::Base, 0);
@@ -787,7 +796,13 @@ fn exemplo_v3_tem_todas_as_variantes() {
         variantes![DonoDesenho:
             DonoDesenho::Projeto => DonoDesenho::Projeto,
             DonoDesenho::Ambiente { ambiente: id(1) } => DonoDesenho::Ambiente { .. },
-        ],
+            DonoDesenho::Vista { vista: id(1) } => DonoDesenho::Vista { .. },
+            DonoDesenho::Prancha { prancha: id(1) } => DonoDesenho::Prancha { .. },
+        ]
+        .into_iter()
+        // Os donos de vista e de prancha são da versão 4 (ver `formato_v4`).
+        .filter(|d| !matches!(d, DonoDesenho::Vista { .. } | DonoDesenho::Prancha { .. }))
+        .collect(),
     );
     // A chamada (LEADER, `Forma2D::Chamada`) entrou depois do exemplo, como variante nova que não
     // muda nada do que já estava gravado (o exemplo não é regravado): fica de fora desta conferência
@@ -866,7 +881,8 @@ fn exemplo_v3_tem_todas_as_variantes() {
     );
 
     // O registro de exemplo: uma alteração de cada tabela e dos dados gerais.
-    let registro: serde_json::Value = serde_json::from_str(&ler("registro-v3.json")).unwrap();
+    let registro: serde_json::Value =
+        registro_v3_para_v4(serde_json::from_str(&ler("registro-v3.json")).unwrap());
     let r = assinaturas(&registro);
     conferir(
         &r,
@@ -892,8 +908,12 @@ fn exemplo_v3_tem_todas_as_variantes() {
             NomeTabela::Etiquetas => NomeTabela::Etiquetas,
             NomeTabela::Recursos => NomeTabela::Recursos,
             NomeTabela::AvisosAceitos => NomeTabela::AvisosAceitos,
+            NomeTabela::Vistas => NomeTabela::Vistas,
+            NomeTabela::Pranchas => NomeTabela::Pranchas,
         ]
         .into_iter()
+        // Vistas e pranchas são da versão 4 (ver `formato_v4`).
+        .filter(|t| !matches!(t, NomeTabela::Vistas | NomeTabela::Pranchas))
         .map(|t| serde_json::json!({ "tabela": t }))
         .collect(),
     );
@@ -933,19 +953,19 @@ fn gravar_exemplo_v3_por_diferenca() {
     std::fs::write(destino, texto).unwrap();
 }
 
+/// Os arquivos de ouro `projeto-v3.json` e `registro-v3.json` **não são mais regravados**: o
+/// `exemplo_completo()` agora é da versão 4 e não seria mais o v3 (o exemplo da versão 4 tem o
+/// teste `gravar_exemplo_v4`, em `formato_v4.rs`). Só o documento da camada atual, que não
+/// carrega versão, ainda se grava aqui, e nunca por cima de um que existe.
 #[test]
-#[ignore = "regrava os arquivos de exemplo; usar só ao criar versão nova do formato"]
+#[ignore = "grava o exemplo do documento da camada atual se ele ainda não existe"]
 fn gravar_exemplo_v3() {
     if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
         return;
     }
-    let mut texto = serde_json::to_string_pretty(&exemplo_completo()).unwrap();
-    texto.push('\n');
-    std::fs::write(caminho("projeto-v3.json"), texto).unwrap();
-    let mut texto = serde_json::to_string_pretty(&registro_completo()).unwrap();
-    texto.push('\n');
-    std::fs::write(caminho("registro-v3.json"), texto).unwrap();
+    let destino = caminho("documento-camada-atual-v3.json");
+    assert!(!destino.exists(), "o exemplo já existe: não se regrava");
     let mut texto = serde_json::to_string_pretty(&documento_com_camada_atual_esperado()).unwrap();
     texto.push('\n');
-    std::fs::write(caminho("documento-camada-atual-v3.json"), texto).unwrap();
+    std::fs::write(destino, texto).unwrap();
 }

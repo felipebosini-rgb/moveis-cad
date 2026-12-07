@@ -2735,6 +2735,373 @@ Revisão independente (Opus, 2026-12-07, `/mnt/project-files/cad2d-etapa5/revisa
 - Não foi possível dirigir a janela de verdade (Xvfb) nesta sessão: aba escondida e troca de vista
   foram verificadas por teste sem janela e com GPU de software.
 
+## Etapa 6A: vistas nomeadas, pranchas e formato v4 (parte 1: `modelo` e `arquivo`)
+
+Plano aprovado: `/mnt/project-files/cad2d-etapa6/plano-etapa6-texto.md`, seção "PR 6A". Esta é a
+**parte 1** (dados, validação, desfazer e arquivo). A parte 2 (exibição da prancha gerando as vistas
+com cache, desenho do carimbo, cota no estilo da vista, aceite 1:50 + 1:25) não está aqui. A tela
+(`editor`, `app`) não foi tocada; `cad2d` só teve um comentário. Código: `crates/modelo/src/vista.rs`,
+`crates/modelo/src/prancha.rs`, `Tx::*_em_cascata` em `transacao.rs`, validação em `validacao.rs`,
+conversão em `crates/arquivo/src/conversao.rs` (`de_3_para_4`). Testes: `modelo/tests/prancha_vista.rs`,
+`formato_v4.rs` (nos dois pacotes) e `arquivo/tests/conversao.rs`.
+
+### Decisões (numeradas, novas)
+
+1. **Vistas e pranchas são objetos do projeto**: duas tabelas novas, `vistas` (`DefinicaoDeVista`) e
+   `pranchas` (`Prancha`), com `Id`, passando por `Tx`, `Registro`, `Historico` e a validação como as
+   demais. Nada de caminho paralelo de desfazer.
+2. **A vista gravada é só a definição** (nome, escala, tipo e os parâmetros do seletor). As linhas
+   geradas nunca entram no arquivo. O que o usuário desenha por cima é um `Desenho2D` de dono novo
+   `DonoDesenho::Vista { vista }` (no máximo um por vista, criado quando se desenha:
+   `Tx::garantir_desenho_da_vista`), em coordenadas da própria vista. Reaproveita a diferença de
+   desenho da etapa 4A (mexer numa nota não copia o desenho). Isto derruba, **no dado**, a regra
+   "elevação, corte e detalhe somente leitura" da 5; a tela só muda na parte 2.
+3. **O conteúdo do papel é um `Desenho2D` de dono `DonoDesenho::Prancha { prancha }`** (no máximo um por
+   prancha), com uma `Folha` (a aberta) que leva as janelas, textos e linhas de papel. A `Prancha`
+   guarda só nome, número, formato, margens, carimbo e penas, **nunca linhas copiadas das vistas**.
+   Vantagem: janelas usam a diferença de desenho (arrastar uma janela custa o que ela pesa), o
+   DXF da prancha (6D) sai do mesmo documento. `Tx::criar_prancha` insere prancha e desenho inicial
+   no mesmo passo.
+4. **Referência de vista a objeto do modelo é solta.** A vista cita ambiente, nível, parede ou móvel,
+   mas a validação **não exige que existam**. Apagar uma parede (inclusive em cascata, ao apagar o
+   ambiente) não apaga nem recusa a elevação: ela sai vazia com o aviso `ObjetoInexistente` de
+   `cad2d::vistas`, e desfazer a remoção da parede traz a vista inteira sem mais nada. A alternativa
+   (cascata) apagaria sem querer as anotações do usuário. Mesma ideia da ligação de cota solta (D13
+   da 4B).
+5. **Apagar vista ou prancha** (decisão pedida pelo plano): `Tx::remover_vista_em_cascata` e
+   `remover_prancha_em_cascata` levam junto o desenho de dono delas. `Tx::remover` sozinho num objeto
+   que ainda tem desenho é **recusado** (o desenho ficaria sem dono: `dono.vista`/`dono.prancha` é
+   referência validada), sem rastro. As janelas de prancha que apontavam para a vista apagada **ficam
+   como estão**, com a referência solta; não há outro estado inválido possível. Tudo num passo só de
+   desfazer.
+6. **Janela apontando para vista inexistente é permitido no dado** (`Janela::vista` solta). A exibição
+   (parte 2) mostra só a borda com aviso. Janela sem vista (`None`) continua mostrando o modelo do
+   próprio desenho, como antes.
+7. **Escala própria**: `EscalaDaVista`, um número inteiro (denominador) que só existe se for 1, 2, 5, 10,
+   20, 25, 50, 75, 100, 200 ou 500 (`ESCALAS_NORMALIZADAS`); no JSON é o próprio número (`50`).
+   Qualquer outro valor (0, 3, 4 bilhões, texto, decimal) **não abre** o arquivo e não se constrói.
+   Sem escalas de ampliação (2:1): o plano não as lista.
+8. **Tipos que espelham o seletor** (o `modelo` não importa `cad2d`): `EscopoDaVista`
+   (ambiente ou nível), `DirecaoCardeal` e `LadoDoOlhar`. A **elevação grava a direção cardeal** (o lado
+   da parede sai dela na hora de gerar, como `olhar_da_elevacao` do seletor faz) e o **corte grava o
+   lado do olhar**. As opções do `ParametrosVista` (altura de corte, hachura, eixos, nomes, cotas) **não
+   são gravadas ainda**: a vista usa o padrão. Acrescentar um campo opcional depois é compatível.
+9. **Folha e margens.** Formato `Normalizado { serie A0..A4, orientacao }` ou `Personalizado { largura,
+   altura }` com **cada lado entre 50 e 5 000 mm** (`PAPEL_LADO_MINIMO`, `PAPEL_LADO_MAXIMO`; 5 m passa
+   de qualquer plotter comum; é o limite que a validação e a abertura do arquivo aplicam: folha
+   gigante é recusada). Margens NBR 10068 por padrão (`MargensDaPrancha::nbr_10068`): **25 mm à
+   esquerda** e **10 mm** nos outros lados em A0 e A1, **7 mm** em A2, A3 e A4; personalizada 25/10.
+   As margens são gravadas (o usuário pode mudá-las): finitas, não negativas e deixando pelo menos
+   10 mm de área útil em cada eixo. Origem do papel no canto inferior esquerdo, Y para cima.
+10. **Número da prancha**: inteiro maior que zero e **único** no projeto; ordena as pranchas. "Folha n de
+    N" é a posição por número entre as pranchas (números 1, 2 e 5 dão "1 de 3", "2 de 3", "3 de 3").
+    Trocar números entre pranchas na mesma transação vale: só o fim é validado.
+11. **Carimbo**: dados no modelo, **valores automáticos nunca gravados**. `Carimbo` guarda o modelo
+    (`AxiordosPadrao` ou `Bloco { nome }`, para a empresa trocar pelo dela), a revisão (`R00`), a data de
+    emissão opcional e os campos que o usuário preenche, por etiqueta. Os campos automáticos
+    (`CampoAutomatico`): projeto, cliente, endereço, responsável, data, escala das vistas, folha n de N,
+    revisão e **título (acrescentei: é o nome da prancha)**, calculados por `valores_automaticos` só a
+    partir do projeto. Escala: `1:50` se todas as vistas mostradas têm a mesma, `Indicadas` se há mais
+    de uma, vazio se nenhuma (janela sem vista ou com vista solta não conta). Data: a do carimbo ou
+    a de hoje, **informada por quem chama** (o modelo não tem relógio). Etiqueta de campo automático não
+    entra nos campos livres. `CAMPOS_DO_CARIMBO_PADRAO` lista os 12 atributos do carimbo padrão
+    Axiordos (9 automáticos mais desenhista, fase e observações). **O desenho do bloco (geometria) é da
+    parte 2.**
+12. **`Meta::endereco` e `Meta::responsavel`** (novos, opcionais, ausentes no JSON quando vazios): o
+    endereço e o responsável do carimbo não existiam no projeto.
+13. **`Janela::vista` e `Janela::travada`**: ausentes no JSON quando vazios, então nenhum arquivo antigo
+    muda ao ser regravado. A trava é **só dado nesta parte**: os comandos do `cad2d` (mover, apagar,
+    girar) ainda não a respeitam, e o DXF não grava o bit de trava; ficam para a parte 2 e o 6D.
+14. **Penas**: `Prancha::tabela_de_penas` é `Option<String>` (nome da tabela), só o campo, ausente quando
+    vazio. O 6B decide o que é a tabela.
+15. **Tetos** (arquivo hostil): nome de vista, prancha e etiqueta até 200 caracteres, sem caractere de
+    controle e sem ficar só em espaços; 5 000 vistas; 2 000 pranchas; revisão até 16 caracteres; 64 campos
+    livres de até 2 000 caracteres (quebra de linha só no valor); data `AAAA-MM-DD` de calendário
+    real (1900 a 2999). Vale na transação e na abertura.
+16. **.axarq v4**: `VERSAO_FORMATO = 4`. Conversão 3 → 4 (`de_3_para_4`, em cadeia, igual às anteriores):
+    só acrescenta as tabelas `vistas` e `pranchas` vazias e sobe a versão do `meta`; tudo o mais da
+    versão é opcional e ausente quando vazio, então os desenhos passam intactos (provado em teste
+    byte a byte). Falha sem mexer em nada se versão ou tabelas não batem.
+17. **Arquivo v4 em programa que só conhece até a 3**: já era recusado antes de olhar o resto, com a
+    versão do arquivo e a do programa e "atualize o programa para abrir"
+    (`ErroPacote::VersaoMaisNova`); nada é escrito. Provado com o `exemplo-v4.axarq` real, a lista
+    de conversões e o destino da versão anterior.
+18. **Diário de recuperação**: depende da versão (`versao_formato` no cabeçalho). Diário da versão 3 é
+    **guardado ao lado, intacto, e nunca aplicado** (como os da 1 e 2). Não converti: os registros de
+    alteração dos dados gerais (`Alteracao::Meta`) levam a versão do formato dentro, então um registro
+    v3 não confere com o projeto convertido. Teste novo em `recuperacao.rs`. **Substituída pela correção
+    I1 da revisão** (ver "Correções da revisão do PR 6A"): o diário v3 agora é convertido.
+19. **Arquivos de ouro**: nenhum `.axarq` de ouro nem pasta `vN/` existente foi regravado
+    (`exemplo-v3.axarq` continua com o mesmo SHA-256, conferido por teste). Os testes que gravavam
+    "o exemplo atual por cima" (`gravar_exemplo` do v3 no `arquivo`, `gravar_exemplo_v3` no `modelo`)
+    agora **recusam** (senão gravariam v4 por cima do v3). Os JSON do `modelo` (`projeto-v3.json`,
+    `registro-v3*.json`) ficam como estão e os testes os leem por `projeto_de_json_v3`, que faz em
+    memória a mesma conversão. Em `arquivo/tests/dados`, `projeto-completo.json` e
+    `registro-completo.json` (que são "a versão atual" dos testes, não ouro por versão) **passaram para
+    v4 (só a versão e as duas tabelas vazias)** e as cópias da versão 3 ficam em
+    `projeto-completo-v3.json` e `registro-completo-v3.json`. Exemplos novos: `exemplo-v4.axarq` e
+    `v4/` (gerados pelo código desta branch pelo teste `GRAVAR_EXEMPLO=1 ... --ignored`, que recusa se o
+    destino existe) e `projeto-v4.json`, `registro-v4.json`, `registro-v4-edicao.json` no `modelo`.
+    Não foi preciso gerar exemplo v3 novo: o `exemplo-v3.axarq` da main já cobre a conversão.
+20. **Chave repetida no JSON de uma tabela**: o `serde_json` fica com a **última** e não avisa (vale
+    para toda tabela do projeto, é anterior a esta etapa). Fixado em teste; não mudei porque exigiria
+    um leitor próprio de mapas. Ver Pendências.
+
+### Testes (os de aceite da parte 1)
+
+- Ida e volta do v4 sem perda: JSON (`formato_v4`, `modelo`) e `.axarq` real e pastas (`formato_v4`,
+  `arquivo`); toda variante dos tipos novos vai e volta.
+- v3 abre como v4: `exemplo-v3.axarq` e `v3/` (iguais ao esperado; só mudam a versão e as tabelas novas),
+  abrir, acrescentar prancha, salvar e reabrir.
+- Desfazer e refazer de cada operação (criar, renomear, mudar escala e tipo de vista; desenhar na
+  vista; criar prancha, formato, carimbo; criar, mover, travar e trocar a vista de uma janela; apagar
+  vista e prancha), de um arrasto de janela em grupo (um passo) e de sequências aleatórias
+  (proptest), sempre voltando ao estado exato e ao mesmo JSON.
+- Hostis: escala absurda, folha gigante ou minúscula (e NaN), nome vazio ou com controle, números e
+  ids repetidos, dois desenhos para o mesmo dono, dono inexistente, tetos, e 40 mutações de JSON
+  (sem pânico, todas recusadas).
+
+### Pendências e o que fica para a parte 2
+
+- **Feito na parte 2** (seção seguinte, decisões 21 a 30): exibição da prancha com cache por vista e versão, janela
+  sem vista, vista solta e fora da área, carimbo e moldura, cota na escala da vista, `Janela::travada`
+  nos comandos, teste de aceite 1:50 + 1:25 e medida de tempo da prancha A0. Fica para o 6C a tela tratar
+  a vista como editável (anotação por vista).
+- Chave repetida no JSON (decisão 20) e o `Projeto::validar` com vistas/pranchas em projeto enorme
+  (a validação completa percorre as duas tabelas e os donos de todos os desenhos; não medi).
+
+### [CONFERIR] com o Felipe
+
+1. As **margens da NBR 10068** (25 mm à esquerda; 10 mm em A0 e A1; 7 mm em A2, A3 e A4) foram postas
+   **de memória**, sem a norma à mão: conferir com a norma ou com a prancha que ele usa.
+2. O limite de **5 m** para a folha personalizada e os tetos de 5 000 vistas e 2 000 pranchas servem?
+3. Elevação grava **direção cardeal** (Norte, Sul...), e não "olhar para a esquerda/direita da
+   parede": se ele inverte a parede, a elevação "Sul" continua mostrando a face voltada para o sul.
+
+## Etapa 6A, parte 2: a prancha montada no `cad2d` (exibição, cache, carimbo, cota na escala da vista)
+
+Código: `crates/cad2d/src/prancha/` (`mod.rs`, `vista.rs`, `cache.rs`, `carimbo.rs`),
+`exibicao::ConteudoDaVista` e `Exibicao::montar_folha_com_vistas`, `vistas/estilo.rs`,
+`Contexto::na_escala_da_vista`, `Recusa::JanelaTravada`. Testes: `cad2d/tests/prancha_aceite.rs`
+(aceite), `prancha_hostil.rs`, `prancha_carimbo.rs`, `prancha_cache.rs`, `prancha_cota_da_vista.rs`,
+`prancha_janela_travada.rs`, `prancha_tempo.rs`. Sem tela: a aba Prancha é do 6C.
+
+### Decisões (continuação da numeração da parte 1)
+
+21. **`montar_prancha(projeto, prancha, versao, cache, opcoes)`** devolve uma `Exibicao` (as mesmas
+    primitivas da aba Planta e do futuro PDF) e uma lista de `AvisoDaPrancha` tipados; **nada é
+    gravado** (nem as linhas das vistas, nem a moldura, nem o carimbo). O único erro é a prancha não
+    existir; tudo o mais (vista apagada, alvo sumido, desenho da prancha ausente, número ruim) vira aviso.
+    A montagem reaproveita o percurso de `Exibicao::montar_folha` (recorte pelo retângulo ou pelo
+    contorno, giro, camadas congeladas só na janela, janela desligada, janela 1): só o **conteúdo** da
+    janela de vista muda, e vem do mapa `VistasDasJanelas` que `montar_prancha` monta.
+22. **A escala da janela de vista é a da vista, não a da janela.** Papel/modelo = `1/denominador`
+    (mm de papel por mm do modelo; o desenho da prancha é lido em mm); a `altura_vista` gravada na
+    janela (grupo 45 do VIEWPORT) é **ignorada** e não é exigida (janela criada sem ela funciona). Janela
+    que veio de um DXF com outra escala gravada continua valendo e mostra a vista na escala da vista,
+    com o aviso `EscalaDaJanelaDiferente` ("a escala gravada nela (1:100) não é a da vista (1:50)";
+    tolerância de 1 parte em mil). `centro_vista`, `alvo` e `giro` valem como no AutoCAD (o giro é em
+    torno do alvo; `centro_vista` é o ponto, já girado, que fica no meio da janela). Medido: a parede de
+    5000 mm mede 100,00 mm na janela 1:50 e 200,00 mm na 1:25 (altura 2700 mm: 108,00 mm).
+23. **Cache por vista e por versão**, chave = `(Id<DefinicaoDeVista>, versao, definição, limites,
+    opções da exibição)`. **Não existe contador de versão no `Projeto` nem no `Historico`**: o
+    `Historico::id_do_topo` identifica o passo do topo, mas é `None` com grupo aberto e não cobre
+    mudança por fora do histórico (abrir arquivo, recuperação). A chave mais barata e correta é a
+    **versão do modelo que quem chama informa** (um `u64` que sobe a cada aplicar, desfazer, refazer e
+    abrir): a sessão do editor já tem `Sessao::versao_do_projeto`, que a planta usa para os mesmos
+    caches. Conferir também a definição da vista e as opções é barato e pega quem esquece de subir a
+    versão ao mudar a vista. O cache guarda no máximo 16 vistas (`MAX_VISTAS_NO_CACHE`, a menos usada
+    sai), os documentos gerados e **as primitivas** (em mm do modelo, com a tolerância das curvas em mm
+    de papel levada ao modelo pela escala): a janela só as posiciona (escala, giro, deslocamento, recorte,
+    camadas congeladas), pelos mesmos tetos de `Montador::por`. A mesma vista em várias janelas, e a
+    prancha remontada sem mudança, não geram nada.
+24. **Janela fora da área visível não é gerada**: `OpcoesDaPrancha::area_visivel` (retângulo do papel
+    em mm); a janela que não o cruza mostra só a borda, **sem aviso** (`SituacaoDaJanela::ForaDaArea`), e a
+    vista nem entra no cache. Janela desligada e janela 1 também não pedem vista.
+25. **Hostis.** Janela sem vista: o modelo do próprio desenho da prancha, igual a antes da 6A (teste
+    compara com `Exibicao::montar_folha`). Vista apagada: borda e `VistaInexistente` ("Janela 3: A vista
+    não existe (foi apagada)."). Alvo sumido (parede da elevação, móvel do detalhe, ambiente ou nível da
+    planta e do corte) e elevação por um lado paralelo à parede (`CodigoDeAviso::VistaInvalida`, novo):
+    borda e `VistaIndisponivel`; **o desenho livre da vista também não aparece** (ficaria solto no ar),
+    e volta com o desfazer. Janela com vista numa montagem sem mapa (`Exibicao::montar_folha` pura): só a
+    borda, com aviso. Número absurdo (extremos finitos, NaN e infinito direto na exibição): nenhuma
+    primitiva com número não finito, sem travar. Escala absurda não existe no dado (decisão 7).
+    No máximo 20 avisos por vista entram nos da prancha (o resto vira "e mais N avisos").
+26. **O desenho livre da vista é lido na convenção da vista**: mm, `$LTSCALE` = denominador e estilo de
+    cota `AX-COTA` com `DIMSCALE` = denominador (`vistas::preparar_desenho_da_vista`, idempotente); se a vista
+    mudou de escala depois de a cota ser desenhada, a exibição a refaz na escala nova (o texto continua
+    com 2,5 mm de papel). As cotas dele **ligadas a objetos** (`AlvoDaLigacao::Objeto`) são religadas
+    (`religar_cotas`, com a projeção da vista) **na exibição**: a medida gravada no projeto não muda; quem
+    edita a vista (6C) grava a religação num passo de desfazer. Gerada e livre ficam em camadas e tabelas
+    próprias (a exibição de cada uma é independente: não há fusão de tabelas).
+27. **Cota à mão na vista**: `Contexto::na_escala_da_vista(n)`. A cota nova num desenho livre de vista usa
+    o estilo `AX-COTA` da vista (criado ou ajustado no próprio documento: altura de texto, setas e
+    afastamento em mm de papel multiplicados por n, como as cotas automáticas da etapa 4). O pedido
+    `Standard` ou vazio vira o estilo da vista; um estilo nomeado de propósito é respeitado. Recusa não deixa
+    rastro nem do preparo. Só a cota muda: a altura do texto comum vem de quem chama
+    (`vistas::papel_para_modelo(n, mm)`).
+28. **Carimbo padrão Axiordos**: quadro de 175 mm de largura e 52 mm de altura no canto inferior direito
+    da área útil, em quatro linhas de células com os 12 campos de `CAMPOS_DO_CARIMBO_PADRAO` (legenda de
+    1,8 mm no alto da célula e valor embaixo, 5 mm no projeto e no título e 3,5 mm nos outros). Valor
+    maior que a célula diminui até 55% da altura e depois é cortado com `...`; quebra de linha vira espaço.
+    Área útil menor que 100 x 70 mm: o carimbo não é desenhado (`CarimboNaoCabe`); a moldura sai sempre.
+    Moldura da área útil (0,5 mm) e contorno do papel (0,13 mm). Camadas `AX-PAPEL`, `AX-MOLDURA`,
+    `AX-CARIMBO`, `AX-CARIMBO-TEXTO`. Os valores são os de `valores_automaticos` (a data de hoje vem de
+    `OpcoesDaPrancha::hoje`; vazia, o campo fica vazio). **Carimbo `Bloco { nome }`**: usa o bloco de mesmo
+    nome (sem diferença de maiúsculas) da tabela de blocos do desenho da prancha, com a base encostada no
+    canto inferior direito da área útil; cada ATTDEF recebe o valor do campo de mesma etiqueta
+    (automático ou livre), o resto fica com o padrão do bloco. Sem o bloco: aviso `CarimboSemBloco` e nada
+    desenhado; bloco sem atributos: desenhado como está, com aviso. Desenho da prancha que não está em mm
+    (unidade diferente de 0 e 4): a moldura e o carimbo não são desenhados (`UnidadeDoPapel`).
+29. **`Janela::travada`**. Os comandos do `cad2d` **já não tocam em janelas**: `resolver_alvos` tira a janela
+    de todo comando (mover, girar, escalar, apagar...), e `apagar_entidades` recusa apagar janela
+    (`JanelasNaoSeApagam`). A única edição que mexe numa janela é a do **contorno de recorte** (a janela
+    acompanha a caixa dele). Janela travada: o `ajustar_janelas_do_contorno` a pula, e o **contorno dela é
+    tratado como entidade travada** nos comandos (`Situacao::JanelaTravada`), na alça e no apagar:
+    `Recusa::JanelaTravada` ("Destrave a janela antes"), com aviso quando só parte da seleção fica. Mudar o
+    nome ou apagar uma camada continua atualizando o nome em `camadas_congeladas` da janela travada (é
+    manutenção de referência, não mudança de enquadramento). O DXF ainda não grava o bit de trava (6D).
+30. **O que ficou fora, de propósito**: a tela (`editor`, `app`) não foi tocada; a planta continua tratando
+    elevação, corte e detalhe como somente leitura até o 6C; a espessura de linha das primitivas é em mm de
+    papel e não é escalada; sem corte (cull) das primitivas fora da janela (o recorte é metadado, como na
+    janela do AutoCAD).
+
+### Tempo (medido em release, `prancha_tempo.rs`)
+
+Prancha A0 paisagem (1189 x 841 mm) com a planta de 500 paredes e 5 000 móveis a 1:200, duas janelas da
+mesma vista (a geral e um detalhe), 227 496 primitivas, sem avisos:
+
+| | tempo |
+|---|---|
+| montagem **fria** (gera a vista, monta as primitivas dela, posiciona nas duas janelas, moldura e carimbo) | 1,2 a 1,5 s (cinco execuções: 1,18, 1,50, 1,28, 1,33 e 1,24 s) |
+| só gerar a vista e montar as primitivas dela (`gerar_vista`, parte da fria) | 1,21 e 1,32 s |
+| montagem **com cache** (mesma versão) | 21 a 26 ms (21,3, 21,6, 21,3, 25,9 e 25,5 ms) |
+
+Antes de guardar as primitivas no cache, a montagem "com cache" custava 1,3 s (só a geração, 0,46 s, era
+poupada): a janela repassava os documentos pelo montador. A fria é dominada pela geração da vista (as
+11 500 cotas e os blocos `*D`) e pelas primitivas dela; mexer num móvel regera a vista inteira (o cache é
+por vista, não por objeto). Em debug o teste pequeno (10 salas) roda em 0,2 s.
+
+### Para o 6B, 6C e 6D
+
+- **6C (tela Prancha)**: a janela de vista na tela, mover e redimensionar a janela (respeitando
+  `travada`), o seletor de vista editável (o desenho livre da vista como alvo das edições em elevação,
+  corte e detalhe: hoje `Planta::desenho_livre` devolve `None` fora da planta; o `executar_lote` já aceita
+  qualquer `Id<Desenho2D>`, falta passar `Contexto::na_escala_da_vista` e as coordenadas da vista),
+  captura de pontos sobre a vista gerada (a `VistaDaPrancha` guarda os documentos), gravar a religação das
+  cotas ligadas num passo de desfazer, chamar `montar_prancha` com `Sessao::versao_do_projeto` e a área
+  visível da tela.
+- **6B**: penas e `.ctb` (a espessura de linha das primitivas já é em centésimos de mm de papel), PDF.
+- **6D**: bit de trava no DXF, carimbo da empresa por DXF (o bloco do desenho da prancha), DXF da prancha.
+
+### [CONFERIR] com o Felipe (parte 2)
+
+1. As **medidas do carimbo padrão** (175 x 52 mm, quatro linhas, a ordem e a largura das células) foram
+   postas pelo programador: conferir com o carimbo que ele usa.
+2. A **escala da janela de vista vale a da vista** e a gravada na janela é ignorada, com aviso: é o que o
+   plano pede ("a escala pertence à vista"); confirmar que não quer o contrário (janela mandar e a vista
+   seguir).
+3. Vista cujo alvo sumiu **esconde as anotações** dela (em vez de mostrá-las soltas): confirmar.
+4. O cache guarda 16 vistas; o 6C pode querer mais com projeto grande (cada vista da prancha A0 de teste
+   tem cerca de 114 mil primitivas). Depois da revisão também há teto de 128 MiB estimados (ver
+   "Correções da revisão do PR 6A").
+
+## Correções da revisão do PR 6A
+
+Revisão independente do PR 6A (`revisao-pr6a.md`): veredito "mesclar após correções", nenhum bloqueante.
+Corrigidos aqui I1, I2, I3, M1, M2, M3, M4, M6, O2 e O3, cada um com teste no repositório (as sondas S01,
+S03, S04 e S02 foram portadas). M5 e os demais O* só estão registrados abaixo. Nenhum arquivo de ouro ou
+exemplo existente foi regravado e nenhuma dependência foi acrescentada.
+
+### O que mudou
+
+- **I1, diário de recuperação v3 convertido para v4** (`arquivo::conversao::CONVERSOES_DE_DIARIO`,
+  `recuperacao::ler_com_conversao`). Quem atualiza o programa depois de uma queda reabre a obra na
+  versão 4 e o trabalho não salvo volta. A conversão de 3 para 4 é em memória: troca `versao_formato`
+  3 por 4 nas alterações de `meta` de cada registro (`de_3_para_4_registro`) e leva o projeto de partida
+  do cabeçalho (projeto ainda sem arquivo) pela mesma `de_3_para_4` do `projeto.json`
+  (`de_3_para_4_base`). É uma lista em cadeia como a do pacote (`cadeia_de_diario`), mas só há a 3 para 4.
+  - **O original fica intacto ao lado** (`<diário>.outra-versao-<data>`, cópia sincronizada com o disco)
+    antes de a recuperação ser oferecida; aplicar regrava o diário na versão 4 e descartar o move de
+    lado como sempre. Se a cópia não sai, nada é oferecido e vale o comportamento antigo (guardado de
+    lado, nunca aplicado, com o aviso), então o diário nunca se perde. Uma recuperação que o usuário não
+    resolve gera uma cópia nova a cada abertura.
+  - **Mensagens**: conversão que falha (por exemplo um `meta` que diz outra versão dentro) ou diário
+    de versão sem conversão: com arquivo, `SituacaoRecuperacao::DeOutraVersaoDoFormato` como antes
+    (guardado intacto); projeto sem arquivo, o erro diz "escrita na versão N do formato ... e a
+    conversão para a 4 falhou (motivo); o arquivo não foi alterado" ou "este programa lê a 4 (sem
+    conversão do diário dessa versão)", em vez de "cabeçalho ilegível".
+  - **Diários das versões 1 e 2 continuam sem conversão** (guardados, nunca aplicados): os registros
+    deles carregam desenhos com `conteudo` (em vez de `documento`) e objetos sem `fase` e `nivel`, o que
+    não é barato nem pequeno; o precedente das migrações 1 para 2 e 2 para 3 era o mesmo. Fica para quem
+    precisar (a lista aceita a entrada `de: 2`).
+  - Testes: `crates/arquivo/tests/recuperacao_versao_anterior.rs` (com arquivo, sem arquivo, linha
+    estragada, descartar, conversão que falha, mensagem da versão sem conversão) e o diário v3 de ouro
+    `tests/dados/diario-v3.recuperacao` (gravado uma vez, sobre o `exemplo-v3.axarq`).
+- **I3, a chave do cache identifica o projeto**: `VersaoDoModelo { projeto: IdentidadeDoProjeto, numero }`
+  no lugar do `u64`; `IdentidadeDoProjeto::nova()` dá um número por instância do projeto (uma por sessão
+  do editor, por abertura do arquivo) e `de_numero(n)` serve a quem numera por conta própria. Contrato
+  documentado: **um cache por sessão** e `limpar()` ao trocar de projeto; compartilhar é seguro mas os
+  projetos se despejam. Prova: `cache_compartilhado_nao_serve_a_vista_de_outro_projeto` (sonda S03a: B
+  mostra 160 mm, não os 100 mm de A).
+- **I2, memória do cache**: o cache tem teto de bytes estimados além da contagem
+  (`MAX_BYTES_DO_CACHE` = 128 MiB, `CacheDeVistas::com_limites`), e `VistaDaPrancha` **deixou de
+  guardar** o `Documento2D` gerado e o desenho livre (só as primitivas). Quem precisa deles (a captura
+  de pontos do 6C) chama `gerar_documentos_da_vista`, que os gera sob demanda, fora do cache.
+  `Exibicao::bytes_estimados` e `VistaDaPrancha::bytes_estimados` fazem a conta (primitivas, pontos dos
+  polígonos, textos, avisos).
+  - **O teto**: a planta da meta da etapa (500 paredes e 5 000 móveis, 1:200, 113 724 primitivas) é
+    estimada em 23,2 MB por vista; o que se mediu de memória residente a mais por vista guardada caiu de
+    cerca de 187 MB para 50 a 65 MB (a estimativa fica abaixo do real porque o alocador não devolve o
+    heap do documento gerado, descartado após a geração). Com 128 MiB estimados cabem cinco dessas
+    plantas, uns 300 a 350 MB residentes no pior caso, contra os cerca de 3 GB do teto antigo (16 vistas
+    de 187 MB). Uma vista só, maior que o teto, fica guardada sozinha. O teto de **bytes** é duro depois
+    da montagem; durante uma montagem o cache pode passar dele até as vistas da prancha (M4).
+- **M4, prancha com mais vistas que a capacidade**: `montar_prancha` chama `comecar_montagem(n)` e
+  `encerrar_montagem()`; durante a montagem nada é despejado e a capacidade em número de vistas passa
+  a ser, no mínimo, `n` (as vistas da prancha). Com 17 vistas as montagens dão `(17, 0)`, `(0, 17)`,
+  `(0, 17)` (antes `(17, 0)` sempre). O orçamento de bytes manda no resto: se as vistas da prancha
+  somam mais que o teto, acertam as que couberem (teste com meio orçamento), em vez de nenhuma.
+- **M6, `vale()` coerente com `obter()`**: recebe `versao`, `limites` e `opcoes` e usa a mesma conferência
+  (`Entrada::confere`).
+- **M1, corte com início = fim**: o **dado continua aceito na validação** (recusar faria um arquivo com
+  esse corte deixar de abrir, e nenhuma tela o cria); em vez disso a vista fica `Indisponivel` (o aviso
+  sem objeto do corte, `NumeroNaoFinito`, conta como definição que não gera), então a janela mostra a
+  borda com `VistaIndisponivel` e as anotações ficam escondidas, como na decisão 25.
+- **M2, campo ESCALA**: `modelo::vistas_da_prancha` conta só a folha aberta (`folha_ativa`, senão a
+  primeira) e nela só as janelas ligadas que não são a janela 1, a regra da montagem.
+- **M3, carimbo de bloco que não cabe**: o bloco maior que a área útil é desenhado mesmo assim
+  (encostado no canto inferior direito; é o carimbo da empresa e esconder o que o usuário pôs seria
+  pior) e a montagem avisa `CarimboNaoCabe`, com o nome do bloco e as medidas. O 6D, que traz o carimbo
+  da empresa por DXF, herda isso.
+- **O2**: `Regras::situacao` testa camada desligada ou congelada antes de janela travada (o contorno
+  numa camada desligada volta a ficar fora da seleção).
+- **O3**: o pedido "STANDARD" (qualquer caixa) vira o estilo da vista, como "Standard".
+
+### Registrado, sem mudança
+
+- **M5, `projeto-completo.json` e `registro-completo.json` agora são v4** (versão 4 e as tabelas novas),
+  e as cópias do conteúdo v3 ficaram em `projeto-completo-v3.json` e `registro-completo-v3.json`, com o
+  mesmo SHA-256 da `main`. Não foi revertido. As subidas de versão anteriores fizeram o mesmo; a
+  aprovação do Felipe foi só para os dois `resumo.txt` dos quantitativos.
+- **O1, primeira gravação de um arquivo convertido**: não há aviso na abertura de que o arquivo será
+  gravado em v4 e não abrirá mais na versão anterior, e o `.bak` guarda o v3 só até a segunda gravação.
+  Vale para as conversões 1 para 2, 2 para 3 e 3 para 4. Sugestão da revisão para o 6C: copiar
+  `obra.v3.axarq` na primeira gravação depois de uma conversão (sem sobrescrever), ou avisar na tela.
+- **O4, `area_visivel` em mm com desenho da prancha em polegadas**: `cruza()` compara coordenadas da
+  janela, na unidade do desenho, com a área em mm. Só importa no 6D (prancha de DXF em polegadas).
+- **O5, hachura e texto comum no desenho livre da vista**: só a cota é ajustada à escala (decisão 27);
+  a escala do padrão de hachura e a altura do texto ficam com quem chama (`papel_para_modelo`, 6C).
+- **O6, centro da vista com giro**: `centro_vista` é o ponto **já girado** (convenção do AutoCAD); a
+  tela do 6C que centraliza a vista tem de girar o ponto antes de gravar.
+
+### Para o 6C
+
+- Criar uma `IdentidadeDoProjeto::nova()` junto com a `Sessao` e passar `VersaoDoModelo::nova(id, versao)`
+  a `montar_prancha`; `limpar()` o cache ao trocar de projeto. Chamar `gerar_documentos_da_vista` só
+  quando a captura de pontos precisar.
+- Os testes `prancha_*` do `cad2d` usam `versao(n)` (identidade 1 fixa) de `comum_prancha`.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

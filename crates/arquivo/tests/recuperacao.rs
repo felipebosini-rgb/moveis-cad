@@ -836,3 +836,30 @@ fn edicao_de_desenho_grande_grava_so_a_diferenca_no_diario() {
     let b = b.aplicar().unwrap();
     assert_eq!(b.projeto, p);
 }
+
+/// O diário de uma gravação da versão 3 (antes das vistas e pranchas) não é convertido: os
+/// registros de alteração dos dados gerais levam a versão do formato dentro e não conferem com o
+/// projeto já na versão 4. Continua sendo guardado ao lado, intacto, e nunca aplicado.
+#[test]
+fn recuperacao_da_versao_3_e_guardada_e_nao_convertida() {
+    let (pasta, relogio, mut a) = preparar("versao-3", Projeto::novo("Original"));
+    mexer(&mut a, 2);
+    queda(a);
+    let versao = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
+    mexer_no_cabecalho(&rec(&pasta), &versao, "\"versao_formato\":3");
+    let velha = fs::read(rec(&pasta)).unwrap();
+
+    let b = aberto(reabrir(&pasta, &relogio));
+    match &b.recuperacao {
+        SituacaoRecuperacao::DeOutraVersaoDoFormato {
+            versao_formato,
+            movido_para,
+        } => {
+            assert_eq!(*versao_formato, 3);
+            assert_eq!(fs::read(movido_para).unwrap(), velha, "guardada intacta");
+        }
+        outro => panic!("{outro:?}"),
+    }
+    assert!(!rec(&pasta).exists());
+    assert_eq!(b.projeto.meta().nome, "Original");
+}

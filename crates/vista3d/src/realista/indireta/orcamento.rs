@@ -17,8 +17,32 @@
 //! 2. **Tempo de parede do quadro** (o intervalo entre dois quadros seguidos): sem timestamp, é o
 //!    que sobra de honesto. Enquanto a GPU dá conta (o quadro dura o mesmo que o intervalo da tela,
 //!    16,7 ms a 60 Hz) ele não diz o custo; o lote cresce. Quando o lote passa a pesar mais que o
-//!    intervalo da tela, o quadro alonga e o intervalo passa a ser `lote × custo`: a regra
-//!    proporcional `lote × orçamento / parede` converge para o lote que cabe, sem oscilar.
+//!    intervalo da tela, o quadro alonga e a parede passa a refletir `lote × custo`.
+//!
+//!    **A parede chega atrasada.** O Slint pede à superfície até 2 quadros em voo
+//!    (`desired_maximum_frame_latency = 2`, Fifo): a parede do quadro `k` mostra o lote do quadro
+//!    `k - 2` (e o `k - 3` em placas que enfileiram mais). Uma regra proporcional pura
+//!    (`lote × orçamento / parede`) tem, nesse atraso, raízes sobre o círculo unitário: **oscila sem
+//!    amortecer** (lotes de 1 a 22 e quadros de 100 ms a 60 Hz, na revisão do PR 45). Por isso a
+//!    regra tem **memória** ([`EstadoDoLote`]) e uma **faixa morta**:
+//!    - depois de **mudar** o lote, espera [`ESPERA_DEPOIS_DE_MUDAR`] quadros sem mexer (o tempo de o
+//!      efeito aparecer na parede);
+//!    - decide pela **média das duas últimas paredes** (a fila Fifo alterna quadros de 16,7 e 50 ms
+//!      para o mesmo custo médio de 33,3 ms);
+//!    - parede acima de [`PAREDE_CORTA_ACIMA`] × orçamento (1,05): corta na proporção do excesso;
+//!    - abaixo de [`PAREDE_CRESCE_ABAIXO`] × orçamento (0,8): cresce (no máximo o dobro);
+//!    - entre as duas: fica.
+//!
+//!    A faixa morta custa vazão num modelo sem quantização (o lote pode parar um pouco abaixo do
+//!    ideal) e **não resolve** a tela de 30 Hz sem timestamp: a parede nunca fica abaixo de 33,3 ms,
+//!    o que cai na faixa morta e o lote para onde está (1 a 4 passadas). Quem tem
+//!    `TIMESTAMP_QUERY` (as duas placas do notebook do Felipe têm) não depende disto.
+//!
+//!    Com timestamp a parede também é uma **proteção** (M1): o lote é `⌊30 ms / custo⌋`, mas se o
+//!    quadro estoura [`PAREDE_EXCESSO_COM_TIMESTAMP`] × orçamento de forma sustentada (composição,
+//!    interface e CPU não entram no custo do compute; um timestamp com período errado pode dar um
+//!    custo pequeno demais), o lote é cortado na proporção e esse corte vira um **teto** que vale até
+//!    a acumulação reiniciar. Uma vblank perdida isolada não conta.
 //! 3. **Callback** de `on_submitted_work_done`: mede **latência** (o wgpu só o chama num `submit`
 //!    depois de a GPU terminar), nunca o custo. Vale como **limite superior** do custo por passada:
 //!    `⌊30 ms / medida⌋` é um lote que com certeza cabe, e serve de piso enquanto o quadro não
@@ -30,9 +54,23 @@ pub const ORCAMENTO_MS: f64 = 30.0;
 /// pouco acima de [`ORCAMENTO_MS`] porque a parede inclui, além do compute, a composição e a
 /// interface (e o ciclo de 30 ms exatos já estouraria por uma fração).
 pub const ORCAMENTO_DA_PAREDE_MS: f64 = 1000.0 / 30.0;
-/// Abaixo desta parede (ms) o quadro está na cadência da tela e a medida não informa o custo: o lote
-/// cresce de um em um se a regra proporcional não o fizer crescer.
-pub const PAREDE_SEM_INFORMACAO_MS: f64 = 18.0;
+/// Sem timestamp: a parede acima de `PAREDE_CORTA_ACIMA × ORCAMENTO_DA_PAREDE_MS` corta o lote na
+/// proporção do excesso. A folga de 5 % existe porque o orçamento são exatamente 2 vblanks a 60 Hz e
+/// 0,1 ms de ruído já tirava uma passada (`⌊n × 33,33 / 33,43⌋ = n - 1`).
+pub const PAREDE_CORTA_ACIMA: f64 = 1.05;
+/// Sem timestamp: a parede abaixo de `PAREDE_CRESCE_ABAIXO × ORCAMENTO_DA_PAREDE_MS` mostra folga e o
+/// lote cresce. Entre este limite e [`PAREDE_CORTA_ACIMA`] o lote fica (faixa morta).
+pub const PAREDE_CRESCE_ABAIXO: f64 = 0.8;
+/// Quadros que a regra da parede espera, sem mexer no lote, depois de o mudar: a parede de hoje
+/// mostra o lote de 2 quadros atrás (3 em algumas placas).
+pub const ESPERA_DEPOIS_DE_MUDAR: u32 = 3;
+/// Com timestamp: a parede acima de `PAREDE_EXCESSO_COM_TIMESTAMP × ORCAMENTO_DA_PAREDE_MS` (46,7 ms:
+/// a 60 Hz, 3 vblanks e não 2) conta como excesso do quadro.
+pub const PAREDE_EXCESSO_COM_TIMESTAMP: f64 = 1.4;
+/// Pontos de excesso para a proteção da parede cortar o lote com timestamp: cada quadro em excesso
+/// soma 2, cada quadro bom tira 1. Uma vblank perdida isolada (a 60 Hz acontece com ruído) nunca
+/// chega lá; dois quadros em excesso seguidos, ou três a cada quatro, chegam.
+pub const EXCESSOS_PARA_CORTAR: u32 = 4;
 /// Intervalos mais longos que isto (ms) não são "o quadro seguinte": a janela foi minimizada ou a
 /// vista ficou parada sem pedir quadros, e o tempo não diz nada do custo. Um quadro lento de
 /// verdade (placa fraca a 1080p chega a mais de 500 ms) ainda vale: é ele que corta o lote.
@@ -88,11 +126,29 @@ pub struct MedidasDoQuadro {
     pub parede_ms: Option<f64>,
 }
 
-/// O lote escolhido e a medida que o decidiu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// O que a política do lote lembra de um quadro para o outro (a parede chega com atraso; ver o
+/// cabeçalho). Começa em [`Default`] e volta a ele quando a acumulação reinicia.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EstadoDoLote {
+    /// Quadros que ainda faltam esperar antes de a parede poder mexer de novo no lote.
+    pub espera: u32,
+    /// A parede do quadro anterior, desde a última mudança do lote (sem timestamp): a regra decide
+    /// pela média das duas últimas. A fila Fifo alterna quadros de 16,7 e 50 ms para o mesmo custo
+    /// médio (33,3 ms), e uma parede só faria o lote subir e descer nesse ritmo.
+    pub parede_anterior: Option<f64>,
+    /// Teto que a parede impôs ao lote com timestamp (M1), até o reinício.
+    pub teto_da_parede: Option<u32>,
+    /// Pontos de excesso da parede com timestamp (ver [`EXCESSOS_PARA_CORTAR`]).
+    pub excessos: u32,
+}
+
+/// O lote escolhido, a medida que o decidiu e a memória para o próximo quadro.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lote {
     pub passadas: u32,
     pub origem: OrigemDaMedida,
+    /// O estado a passar a [`escolher_lote`] no quadro seguinte.
+    pub estado: EstadoDoLote,
 }
 
 fn valida(x: Option<f64>) -> Option<f64> {
@@ -101,63 +157,120 @@ fn valida(x: Option<f64>) -> Option<f64> {
 
 /// Quantas passadas somar neste quadro (função pura).
 ///
-/// `anterior` é o lote do quadro anterior (0 conta como 1) e `restantes` quantas amostras faltam
-/// para o teto. O resultado fica entre 1 e [`PASSADAS_MAXIMAS_POR_QUADRO`], **no máximo o dobro**
-/// de `anterior` (a medida pode estar errada ou velha: o crescimento é gradual) e sem passar de
-/// `restantes`. A ordem das medidas é a do cabeçalho:
+/// `anterior` é o lote do quadro anterior (0 conta como 1), `restantes` quantas amostras faltam
+/// para o teto e `estado` o que a política lembra (o `estado` do [`Lote`] anterior). O resultado
+/// fica entre 1 e [`PASSADAS_MAXIMAS_POR_QUADRO`], **no máximo o dobro** de `anterior` (a medida
+/// pode estar errada ou velha: o crescimento é gradual) e sem passar de `restantes`. A ordem das
+/// medidas é a do cabeçalho:
 ///
-/// 1. com timestamp: `⌊ORCAMENTO_MS / custo⌋`;
-/// 2. com a parede do quadro: `⌊anterior × ORCAMENTO_DA_PAREDE_MS / parede⌋` (cresce se a parede
-///    está abaixo do orçamento, corta na proporção do excesso se passou; abaixo de
-///    [`PAREDE_SEM_INFORMACAO_MS`] a parede não informa e o lote cresce de um em um no mínimo),
-///    com o limite superior do callback como piso enquanto o quadro não estoura;
+/// 1. com timestamp: `⌊ORCAMENTO_MS / custo⌋`, limitado pelo teto que a proteção da parede aprendeu
+///    (M1);
+/// 2. com a parede do quadro e sem timestamp: a regra com espera e faixa morta do cabeçalho; o
+///    callback **não** entra (é latência, e com parede ele só desfazia a espera);
 /// 3. só com o callback: `⌊ORCAMENTO_MS / medida⌋`, que é seguro mas pessimista;
 /// 4. sem nada: 1.
-pub fn escolher_lote(m: &MedidasDoQuadro, restantes: u32, anterior: u32) -> Lote {
+pub fn escolher_lote(
+    m: &MedidasDoQuadro,
+    restantes: u32,
+    anterior: u32,
+    estado: EstadoDoLote,
+) -> Lote {
     let anterior = anterior.max(1);
     let limitar = |n: u32| {
         n.clamp(1, PASSADAS_MAXIMAS_POR_QUADRO)
             .min(anterior.saturating_mul(2))
             .min(restantes)
     };
+    let parede = valida(m.parede_ms);
+    let corte_da_parede =
+        |w: f64| ((f64::from(anterior) * ORCAMENTO_DA_PAREDE_MS / w).floor() as u32).max(1);
+    let mut e = estado;
     if let Some(ms) = valida(m.gpu_ms_por_passada) {
-        return Lote {
-            passadas: limitar((ORCAMENTO_MS / ms).floor() as u32),
-            origem: OrigemDaMedida::Timestamp,
-        };
-    }
-    // O que cabe com certeza: o custo real não passa da medida do callback.
-    let seguro = valida(m.callback_ms_por_passada).map(|ms| (ORCAMENTO_MS / ms).floor() as u32);
-    if let Some(parede) = valida(m.parede_ms) {
-        let proporcional =
-            ((f64::from(anterior) * ORCAMENTO_DA_PAREDE_MS / parede).floor() as u32).max(1);
-        let mut n = if parede < PAREDE_SEM_INFORMACAO_MS && proporcional <= anterior {
-            anterior.saturating_add(1)
-        } else {
-            proporcional
-        };
-        let mut origem = OrigemDaMedida::Parede;
-        if parede <= ORCAMENTO_DA_PAREDE_MS
-            && let Some(s) = seguro
-            && s > n
-        {
-            n = s;
-            origem = OrigemDaMedida::Callback;
+        let mut n = (ORCAMENTO_MS / ms).floor() as u32;
+        // M1: a parede como proteção, sem tocar na medida exata enquanto o quadro cabe.
+        if let Some(w) = parede {
+            if e.espera > 0 {
+                e.espera -= 1;
+                e.excessos = 0;
+            } else if w > PAREDE_EXCESSO_COM_TIMESTAMP * ORCAMENTO_DA_PAREDE_MS {
+                e.excessos += 2;
+            } else {
+                e.excessos = e.excessos.saturating_sub(1);
+            }
+            if e.excessos >= EXCESSOS_PARA_CORTAR {
+                let corte = corte_da_parede(w);
+                e.teto_da_parede = Some(e.teto_da_parede.map_or(corte, |t| t.min(corte)));
+                e.excessos = 0;
+                e.espera = ESPERA_DEPOIS_DE_MUDAR;
+            }
+        }
+        if let Some(t) = e.teto_da_parede {
+            n = n.min(t);
         }
         return Lote {
             passadas: limitar(n),
-            origem,
+            origem: OrigemDaMedida::Timestamp,
+            estado: e,
         };
     }
-    if let Some(s) = seguro {
+    if let Some(parede) = parede {
+        let w = e.parede_anterior.map_or(parede, |p| (p + parede) / 2.0);
+        e.parede_anterior = Some(parede);
+        let n = if e.espera > 0 {
+            e.espera -= 1;
+            anterior
+        } else if w > PAREDE_CORTA_ACIMA * ORCAMENTO_DA_PAREDE_MS {
+            corte_da_parede(w)
+        } else if w < PAREDE_CRESCE_ABAIXO * ORCAMENTO_DA_PAREDE_MS {
+            // Cresce, pelo menos um (a parede na cadência da tela não diz quanto cabe).
+            corte_da_parede(w).max(anterior.saturating_add(1))
+        } else {
+            anterior
+        };
+        let n = limitar(n);
+        if n != anterior {
+            e.espera = ESPERA_DEPOIS_DE_MUDAR;
+            e.parede_anterior = None;
+        }
         return Lote {
-            passadas: limitar(s),
+            passadas: n,
+            origem: OrigemDaMedida::Parede,
+            estado: e,
+        };
+    }
+    // O que cabe com certeza: o custo real não passa da medida do callback.
+    if let Some(ms) = valida(m.callback_ms_por_passada) {
+        return Lote {
+            passadas: limitar((ORCAMENTO_MS / ms).floor() as u32),
             origem: OrigemDaMedida::Callback,
+            estado: e,
         };
     }
     Lote {
         passadas: limitar(1),
         origem: OrigemDaMedida::Nenhuma,
+        estado: e,
+    }
+}
+
+/// Monta as medidas do quadro (função pura, M6 do PR 45): o que a vista sabe no começo de um quadro
+/// que **reiniciou** (`reiniciou`: o quadro que zera o acumulador não tem medida que valha, ele
+/// desenha a fase A três vezes) ou que continua. `gpu_ms` vem do timestamp, `callback_ms` do
+/// `on_submitted_work_done` (0 = ainda não houve) e `ms_desde_o_anterior` é o intervalo até o
+/// começo do quadro anterior que acumulou. O intervalo passa por [`parede_do_quadro`].
+pub fn montar_medidas(
+    reiniciou: bool,
+    gpu_ms: Option<f64>,
+    callback_ms: f64,
+    ms_desde_o_anterior: Option<f64>,
+) -> MedidasDoQuadro {
+    if reiniciou {
+        return MedidasDoQuadro::default();
+    }
+    MedidasDoQuadro {
+        gpu_ms_por_passada: gpu_ms,
+        callback_ms_por_passada: (callback_ms > 0.0).then_some(callback_ms),
+        parede_ms: parede_do_quadro(ms_desde_o_anterior),
     }
 }
 
@@ -287,6 +400,11 @@ impl DiagnosticoDaIndireta {
 mod testes {
     use super::*;
 
+    /// A política sem memória (estado inicial): o que cada quadro decide sozinho.
+    fn escolher(m: &MedidasDoQuadro, restantes: u32, anterior: u32) -> Lote {
+        escolher_lote(m, restantes, anterior, EstadoDoLote::default())
+    }
+
     fn so_gpu(ms: f64) -> MedidasDoQuadro {
         MedidasDoQuadro {
             gpu_ms_por_passada: Some(ms),
@@ -296,21 +414,21 @@ mod testes {
 
     #[test]
     fn com_timestamp_o_lote_e_o_que_cabe_nos_30_ms_ate_o_teto_e_o_dobro() {
-        let l = escolher_lote(&so_gpu(3.0), 1024, 64);
+        let l = escolher(&so_gpu(3.0), 1024, 64);
         assert_eq!(l.passadas, 10);
         assert_eq!(l.origem, OrigemDaMedida::Timestamp);
-        assert_eq!(escolher_lote(&so_gpu(100.0), 1024, 64).passadas, 1);
+        assert_eq!(escolher(&so_gpu(100.0), 1024, 64).passadas, 1);
         assert_eq!(
-            escolher_lote(&so_gpu(0.01), 1024, 64).passadas,
+            escolher(&so_gpu(0.01), 1024, 64).passadas,
             PASSADAS_MAXIMAS_POR_QUADRO
         );
-        assert_eq!(escolher_lote(&so_gpu(1.0), 5, 64).passadas, 5);
+        assert_eq!(escolher(&so_gpu(1.0), 5, 64).passadas, 5);
         // No máximo o dobro do lote anterior (e o anterior 0 vale 1).
-        assert_eq!(escolher_lote(&so_gpu(0.01), 1024, 1).passadas, 2);
-        assert_eq!(escolher_lote(&so_gpu(0.01), 1024, 2).passadas, 4);
-        assert_eq!(escolher_lote(&so_gpu(0.01), 1024, 5).passadas, 10);
-        assert_eq!(escolher_lote(&so_gpu(0.01), 1024, 0).passadas, 2);
-        assert_eq!(escolher_lote(&so_gpu(10.0), 1024, 64).passadas, 3);
+        assert_eq!(escolher(&so_gpu(0.01), 1024, 1).passadas, 2);
+        assert_eq!(escolher(&so_gpu(0.01), 1024, 2).passadas, 4);
+        assert_eq!(escolher(&so_gpu(0.01), 1024, 5).passadas, 10);
+        assert_eq!(escolher(&so_gpu(0.01), 1024, 0).passadas, 2);
+        assert_eq!(escolher(&so_gpu(10.0), 1024, 64).passadas, 3);
     }
 
     #[test]
@@ -321,17 +439,14 @@ mod testes {
                 callback_ms_por_passada: Some(ruim),
                 parede_ms: Some(ruim),
             };
-            let l = escolher_lote(&m, 9, 64);
+            let l = escolher(&m, 9, 64);
             assert_eq!(
                 (l.passadas, l.origem),
                 (1, OrigemDaMedida::Nenhuma),
                 "{ruim}"
             );
         }
-        assert_eq!(
-            escolher_lote(&MedidasDoQuadro::default(), 1024, 64).passadas,
-            1
-        );
+        assert_eq!(escolher(&MedidasDoQuadro::default(), 1024, 64).passadas, 1);
     }
 
     #[test]
@@ -342,7 +457,7 @@ mod testes {
             callback_ms_por_passada: Some(16.7),
             parede_ms: Some(80.0),
         };
-        let l = escolher_lote(&m, 1024, 64);
+        let l = escolher(&m, 1024, 64);
         assert_eq!((l.passadas, l.origem), (10, OrigemDaMedida::Timestamp));
     }
 
@@ -352,12 +467,12 @@ mod testes {
             callback_ms_por_passada: Some(ms),
             ..Default::default()
         };
-        let l = escolher_lote(&cb(3.0), 1024, 64);
+        let l = escolher(&cb(3.0), 1024, 64);
         assert_eq!((l.passadas, l.origem), (10, OrigemDaMedida::Callback));
         // A 60 Hz o callback de uma passada só mede ~16,7 ms: o lote não sai de 1. É isto que a
         // parede do quadro resolve.
-        assert_eq!(escolher_lote(&cb(16.7), 1024, 1).passadas, 1);
-        assert_eq!(escolher_lote(&cb(16.7), 1024, 8).passadas, 1);
+        assert_eq!(escolher(&cb(16.7), 1024, 1).passadas, 1);
+        assert_eq!(escolher(&cb(16.7), 1024, 8).passadas, 1);
     }
 
     #[test]
@@ -367,14 +482,14 @@ mod testes {
             ..Default::default()
         };
         // Parede na cadência da tela (16,7 ms), sem informação: cresce de um em um no mínimo...
-        assert_eq!(escolher_lote(&parede(16.7), 1024, 1).passadas, 2);
+        assert_eq!(escolher(&parede(16.7), 1024, 1).passadas, 2);
         // ...e na proporção quando ela dá mais: 3 x 33,3 / 16,7 = 5,99 -> 5, no máximo o dobro (6).
-        assert_eq!(escolher_lote(&parede(16.7), 1024, 3).passadas, 5);
+        assert_eq!(escolher(&parede(16.7), 1024, 3).passadas, 5);
         // Já informativa (25 ms com 5 passadas): 5 x 33,3 / 25 = 6,66 -> 6.
-        let l = escolher_lote(&parede(25.0), 1024, 5);
+        let l = escolher(&parede(25.0), 1024, 5);
         assert_eq!((l.passadas, l.origem), (6, OrigemDaMedida::Parede));
         // No orçamento: fica.
-        assert_eq!(escolher_lote(&parede(33.0), 1024, 6).passadas, 6);
+        assert_eq!(escolher(&parede(33.0), 1024, 6).passadas, 6);
     }
 
     #[test]
@@ -384,37 +499,151 @@ mod testes {
             ..Default::default()
         };
         // 8 passadas em 66,6 ms: a metade.
-        assert_eq!(escolher_lote(&parede(66.6), 1024, 8).passadas, 4);
+        assert_eq!(escolher(&parede(66.6), 1024, 8).passadas, 4);
         // 4 passadas em 56 ms (14 ms cada): 4 x 33,3 / 56 = 2,38 -> 2.
-        assert_eq!(escolher_lote(&parede(56.0), 1024, 4).passadas, 2);
+        assert_eq!(escolher(&parede(56.0), 1024, 4).passadas, 2);
         // Nunca abaixo de 1.
-        assert_eq!(escolher_lote(&parede(400.0), 1024, 2).passadas, 1);
+        assert_eq!(escolher(&parede(400.0), 1024, 2).passadas, 1);
     }
 
     #[test]
-    fn o_callback_e_o_piso_do_lote_enquanto_o_quadro_nao_estoura() {
-        // Parede 16,7 ms (a parede sozinha daria 5) e o callback diz que 7 passadas (30 / 4 = 7)
-        // cabem com certeza: o lote sobe a 6, o dobro do anterior (3).
+    fn com_a_parede_o_callback_nao_entra_porque_e_latencia_e_desfazia_a_espera() {
+        // Parede 16,7 ms com o lote 3: cresce (a parede sozinha dá 5); o callback, que diz que 7
+        // passadas (30 / 4) caberiam, não manda mais: a origem é a parede.
         let m = MedidasDoQuadro {
             callback_ms_por_passada: Some(4.0),
             parede_ms: Some(16.7),
             ..Default::default()
         };
-        let l = escolher_lote(&m, 1024, 3);
-        assert_eq!((l.passadas, l.origem), (6, OrigemDaMedida::Callback));
-        // Um callback pior que a parede não atrapalha: vale o maior.
-        let pior = MedidasDoQuadro {
-            callback_ms_por_passada: Some(16.7),
+        let l = escolher(&m, 1024, 3);
+        assert_eq!((l.passadas, l.origem), (5, OrigemDaMedida::Parede));
+        // Sem parede, o callback volta a valer (limite seguro).
+        let so_cb = MedidasDoQuadro {
+            parede_ms: None,
             ..m
         };
-        let l = escolher_lote(&pior, 1024, 3);
-        assert_eq!((l.passadas, l.origem), (5, OrigemDaMedida::Parede));
-        // Mas se o quadro estourou o orçamento (outra coisa pesada), a parede corta e o piso não vale.
+        let l = escolher(&so_cb, 1024, 3);
+        assert_eq!((l.passadas, l.origem), (6, OrigemDaMedida::Callback));
+        // Se o quadro estourou o orçamento (outra coisa pesada), a parede corta.
         let estourou = MedidasDoQuadro {
             parede_ms: Some(80.0),
             ..m
         };
-        assert_eq!(escolher_lote(&estourou, 1024, 4).passadas, 1);
+        assert_eq!(escolher(&estourou, 1024, 4).passadas, 1);
+    }
+
+    #[test]
+    fn depois_de_mudar_o_lote_a_parede_espera_antes_de_mexer_de_novo() {
+        // Cresceu de 4 para 5 com a parede em 16,7 ms; nos 3 quadros seguintes a parede ainda
+        // mostra o lote velho (a fila do Slint) e a regra não pode agir sobre ela.
+        let leve = MedidasDoQuadro {
+            parede_ms: Some(16.7),
+            ..Default::default()
+        };
+        let pesada = MedidasDoQuadro {
+            parede_ms: Some(80.0),
+            ..Default::default()
+        };
+        let mut l = escolher_lote(&leve, 1024, 4, EstadoDoLote::default());
+        assert_eq!(l.passadas, 7, "4 x 33,3 / 16,7");
+        assert_eq!(l.estado.espera, ESPERA_DEPOIS_DE_MUDAR);
+        let mut lote = l.passadas;
+        for _ in 0..ESPERA_DEPOIS_DE_MUDAR {
+            l = escolher_lote(&pesada, 1024, lote, l.estado);
+            assert_eq!(l.passadas, lote, "dentro da espera o lote não muda");
+            lote = l.passadas;
+        }
+        assert_eq!(l.estado.espera, 0);
+        // Passada a espera, a parede volta a valer.
+        let l = escolher_lote(&pesada, 1024, lote, l.estado);
+        assert_eq!(l.passadas, 2, "7 x 33,3 / 80");
+        assert_eq!(l.estado.espera, ESPERA_DEPOIS_DE_MUDAR);
+    }
+
+    #[test]
+    fn a_faixa_morta_deixa_o_lote_onde_esta_e_tem_folga_de_5_por_cento() {
+        let parede = |w| MedidasDoQuadro {
+            parede_ms: Some(w),
+            ..Default::default()
+        };
+        // Entre 0,8 e 1,05 x o orçamento (26,7 a 35 ms): fica, e sem espera nova.
+        for w in [27.0, 30.0, 33.3, 33.43, 34.9] {
+            let l = escolher(&parede(w), 1024, 6);
+            assert_eq!(l.passadas, 6, "parede {w}");
+            assert_eq!(l.estado.espera, 0, "parede {w}");
+        }
+        // 0,1 ms de ruído acima do orçamento não tira mais uma passada (a regra de antes dava 5).
+        assert_eq!(escolher(&parede(33.43), 1024, 6).passadas, 6);
+        // Fora da faixa: corta acima e cresce abaixo.
+        assert_eq!(escolher(&parede(36.0), 1024, 6).passadas, 5);
+        assert_eq!(escolher(&parede(26.0), 1024, 6).passadas, 7);
+    }
+
+    #[test]
+    fn com_timestamp_um_quadro_estourado_isolado_nao_corta_mas_dois_seguidos_sim() {
+        let m = |w| MedidasDoQuadro {
+            gpu_ms_por_passada: Some(5.0),
+            parede_ms: Some(w),
+            ..Default::default()
+        };
+        // Uma vblank perdida a 60 Hz (50 ms) no meio de quadros bons: nada acontece.
+        let mut e = EstadoDoLote::default();
+        for w in [33.3, 50.0, 33.3, 33.3, 50.0, 33.3, 50.0, 33.3] {
+            let l = escolher_lote(&m(w), 1024, 6, e);
+            assert_eq!(l.passadas, 6, "parede {w}");
+            assert_eq!(l.estado.teto_da_parede, None);
+            e = l.estado;
+        }
+        // Dois quadros seguidos estourados: corta na proporção (6 x 33,3 / 50 = 4) e fixa o teto.
+        let mut e = EstadoDoLote::default();
+        let l = escolher_lote(&m(50.0), 1024, 6, e);
+        assert_eq!(l.passadas, 6);
+        e = l.estado;
+        let l = escolher_lote(&m(50.0), 1024, 6, e);
+        assert_eq!((l.passadas, l.origem), (4, OrigemDaMedida::Timestamp));
+        assert_eq!(l.estado.teto_da_parede, Some(4));
+        assert_eq!(l.estado.espera, ESPERA_DEPOIS_DE_MUDAR);
+        // O teto fica: a parede volta ao normal e o timestamp continua dizendo 6, mas vale 4.
+        let mut e = l.estado;
+        for _ in 0..10 {
+            let l = escolher_lote(&m(33.3), 1024, 4, e);
+            assert_eq!(l.passadas, 4);
+            e = l.estado;
+        }
+        // Sem a parede (primeiro quadro depois do reinício) o timestamp manda, mas o teto vale.
+        let so_gpu = MedidasDoQuadro {
+            gpu_ms_por_passada: Some(5.0),
+            ..Default::default()
+        };
+        assert_eq!(escolher_lote(&so_gpu, 1024, 4, e).passadas, 4);
+        // O reinício (estado novo) esquece o teto.
+        assert_eq!(escolher(&so_gpu, 1024, 4).passadas, 6);
+    }
+
+    #[test]
+    fn com_timestamp_a_espera_depois_do_corte_evita_cortar_duas_vezes_pela_mesma_parede() {
+        // A parede de 100 ms ainda é a do lote velho nos quadros seguintes ao corte.
+        let m = MedidasDoQuadro {
+            gpu_ms_por_passada: Some(1.0),
+            parede_ms: Some(100.0),
+            ..Default::default()
+        };
+        let mut e = EstadoDoLote::default();
+        let mut lote = 30;
+        let mut lotes = Vec::new();
+        for _ in 0..8 {
+            let l = escolher_lote(&m, 1024, lote, e);
+            lote = l.passadas;
+            e = l.estado;
+            lotes.push(lote);
+        }
+        // 30 x 33,3 / 100 = 10: um corte só, depois a espera (3 quadros) e só então outro, a partir
+        // do 10 e não do 30.
+        assert_eq!(&lotes[..2], &[30, 10], "{lotes:?}");
+        assert!(
+            lotes[2..5].iter().all(|&n| n == 10),
+            "a espera segura o lote em 10: {lotes:?}"
+        );
     }
 
     #[test]
@@ -423,113 +652,376 @@ mod testes {
             parede_ms: Some(16.7),
             ..Default::default()
         };
-        assert_eq!(escolher_lote(&m, 1, 8).passadas, 1);
-        assert_eq!(escolher_lote(&m, 3, 8).passadas, 3);
+        assert_eq!(escolher(&m, 1, 8).passadas, 1);
+        assert_eq!(escolher(&m, 3, 8).passadas, 3);
     }
 
     // -------------------------------------------------------------------------------------------
-    // O cenário do revisor (N1): a política dentro do modelo de callback de `simula_orcamento.py`.
+    // A política numa fila de apresentação de verdade (N1 e I1 do PR 45): porta de
+    // `simula_apresentacao.py` (sondas-pr45), que reproduz o teste do PR 45 no modelo antigo e
+    // acrescenta a fila do Slint.
     // -------------------------------------------------------------------------------------------
 
-    /// O resultado da simulação: o lote de cada quadro e as amostras feitas.
+    /// Ruído determinístico (xorshift64*), sem dependência.
+    struct Ruido(u64);
+
+    impl Ruido {
+        fn uniforme(&mut self, a: f64, b: f64) -> f64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            let x = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
+            a + (b - a) * (x as f64 / (1u64 << 53) as f64)
+        }
+    }
+
+    /// Como o quadro chega à tela.
+    #[derive(Clone, Copy)]
+    enum Fila {
+        /// O modelo do PR 45 (`t = max(t + P, gpu_livre - P)`): a CPU fica no máximo UM quadro à
+        /// frente, a parede do quadro `k` mostra o lote do `k - 1` e a regra proporcional acerta de
+        /// primeira.
+        Pr,
+        /// Fifo com `latencia` quadros em voo (o Slint pede 2): o quadro `k` só começa depois de o
+        /// `k + 1 - latencia` ser exibido e a parede mostra o lote do `k - latencia`.
+        Fifo { latencia: usize },
+    }
+
+    #[derive(Clone, Copy)]
+    struct Cenario {
+        /// Intervalo da tela (ms).
+        periodo: f64,
+        /// Custo real de uma passada (ms).
+        real: f64,
+        fila: Fila,
+        /// Composição e interface na GPU (ms).
+        base: f64,
+        /// CPU por quadro (ms).
+        cpu: f64,
+        /// Ruído do custo (fração) e do despertar da CPU (ms).
+        jitter: f64,
+        jitter_t: f64,
+        quadros: usize,
+        /// O que o timestamp informa (chega 2 quadros depois do começo): o custo real, ou um valor
+        /// errado de propósito.
+        timestamp: Option<f64>,
+    }
+
+    impl Cenario {
+        fn novo(hz: f64, real: f64) -> Self {
+            Cenario {
+                periodo: 1000.0 / hz,
+                real,
+                fila: Fila::Fifo { latencia: 2 },
+                base: 1.5,
+                cpu: 4.0,
+                jitter: 0.0,
+                jitter_t: 0.0,
+                quadros: 240,
+                timestamp: None,
+            }
+        }
+        fn latencia(self, n: usize) -> Self {
+            Cenario {
+                fila: Fila::Fifo { latencia: n },
+                ..self
+            }
+        }
+        fn com_ruido(self) -> Self {
+            Cenario {
+                jitter: 0.1,
+                jitter_t: 0.5,
+                ..self
+            }
+        }
+    }
+
+    /// O resultado da simulação.
     struct Simulado {
         lotes: Vec<u32>,
-        amostras: u32,
+        paredes: Vec<Option<f64>>,
+        amostras: u64,
+        total_ms: f64,
     }
 
-    /// Porta de `simula_orcamento.py` (sondas-pr42-segunda): o quadro k começa em `t`, com a tela
-    /// em `periodo` ms (Fifo, no máximo um quadro na fila). O compute de `n` passadas é submetido
-    /// em `t` e a GPU o termina em `max(t, gpu_livre) + n × real`. Os submits que fazem o wgpu
-    /// chamar o callback são o do começo do quadro, o da composição (`t + 0,2`) e o da interface
-    /// (`t + 2`). A medida do callback é `(1º submit >= fim - início) / n`. A política recebe a
-    /// medida do callback e a **parede** (o intervalo entre os dois últimos quadros); `com_parede`
-    /// desliga a parede, que é a política de antes do B3a.
-    fn simular(periodo: f64, real: f64, com_parede: bool, quadros: usize) -> Simulado {
-        let (mut t, mut gpu_livre, mut anterior) = (0.0f64, 0.0f64, 1u32);
-        let (mut callback, mut amostras) = (None::<f64>, 0u32);
-        let mut pendentes: Vec<(f64, f64, u32)> = Vec::new(); // (fim na GPU, início, n)
-        let mut lotes = Vec::new();
-        let mut inicio_anterior: Option<f64> = None;
-        let disparar = |s: f64, pendentes: &mut Vec<(f64, f64, u32)>| {
-            let mut medida = None;
-            pendentes.retain(|&(fim, ini, n)| {
+    /// Quadros que contam como regime (os primeiros ainda estão crescendo).
+    const REGIME: usize = 60;
+
+    impl Simulado {
+        fn regime(&self) -> &[u32] {
+            &self.lotes[REGIME..]
+        }
+        fn parede_maxima(&self) -> f64 {
+            self.paredes[REGIME..]
+                .iter()
+                .flatten()
+                .copied()
+                .fold(0.0, f64::max)
+        }
+        fn amostras_por_segundo(&self) -> f64 {
+            self.amostras as f64 / (self.total_ms / 1000.0)
+        }
+        fn minimo_e_maximo(&self) -> (u32, u32) {
+            let r = self.regime();
+            (*r.iter().min().unwrap(), *r.iter().max().unwrap())
+        }
+    }
+
+    /// A política de cada quadro: `(medidas, restantes, anterior) -> lote`.
+    type Politica = dyn FnMut(&MedidasDoQuadro, u32, u32) -> u32;
+
+    /// A política de hoje, com a memória que o laço da vista guarda.
+    fn politica_atual() -> impl FnMut(&MedidasDoQuadro, u32, u32) -> u32 {
+        let mut e = EstadoDoLote::default();
+        move |m, restantes, anterior| {
+            let l = escolher_lote(m, restantes, anterior, e);
+            e = l.estado;
+            l.passadas
+        }
+    }
+
+    /// A regra de parede do B3a antes da correção do I1 (proporcional pura, o callback como piso e
+    /// o crescimento de um em um abaixo de 18 ms), só para mostrar que o simulador reproduz a
+    /// oscilação que a revisão mediu.
+    fn regra_antiga(m: &MedidasDoQuadro, restantes: u32, anterior: u32) -> u32 {
+        let anterior = anterior.max(1);
+        let limitar = |n: u32| {
+            n.clamp(1, PASSADAS_MAXIMAS_POR_QUADRO)
+                .min(anterior * 2)
+                .min(restantes)
+        };
+        if let Some(ms) = valida(m.gpu_ms_por_passada) {
+            return limitar((ORCAMENTO_MS / ms).floor() as u32);
+        }
+        let seguro = valida(m.callback_ms_por_passada).map(|ms| (ORCAMENTO_MS / ms).floor() as u32);
+        if let Some(w) = valida(m.parede_ms) {
+            let proporcional =
+                ((f64::from(anterior) * ORCAMENTO_DA_PAREDE_MS / w).floor() as u32).max(1);
+            let mut n = if w < 18.0 && proporcional <= anterior {
+                anterior + 1
+            } else {
+                proporcional
+            };
+            if w <= ORCAMENTO_DA_PAREDE_MS
+                && let Some(s) = seguro
+                && s > n
+            {
+                n = s;
+            }
+            return limitar(n);
+        }
+        limitar(seguro.unwrap_or(1))
+    }
+
+    fn simular(c: &Cenario, politica: &mut Politica) -> Simulado {
+        let mut ruido = Ruido(0x9E37_79B9_7F4A_7C15);
+        let (mut t, mut gpu_livre, mut gpu_fim_ant) = (0.0f64, 0.0f64, 0.0f64);
+        let mut exibicoes: Vec<f64> = Vec::new();
+        let mut pendentes: Vec<(f64, f64, u32)> = Vec::new(); // (fim do compute, submit, n)
+        let mut callback: Option<f64> = None;
+        let (mut anterior, mut amostras) = (1u32, 0u64);
+        let mut t_anterior: Option<f64> = None;
+        let (mut lotes, mut paredes) = (Vec::new(), Vec::new());
+        // O callback de `on_submitted_work_done` dispara no primeiro submit depois de a GPU terminar.
+        let disparar = |s: f64, pendentes: &mut Vec<(f64, f64, u32)>, cb: &mut Option<f64>| {
+            pendentes.retain(|&(fim, submit, n)| {
                 if fim <= s {
-                    medida = Some((s - ini) / f64::from(n));
+                    *cb = Some((s - submit) / f64::from(n));
                     false
                 } else {
                     true
                 }
             });
-            medida
         };
-        for k in 0..quadros {
-            if let Some(m) = disparar(t, &mut pendentes) {
-                callback = Some(m);
-            }
-            // O quadro 0 reinicia (lote 1, sem parede); o 1 tem uma parede que inclui o reinício.
-            let parede = if com_parede && k >= 2 {
-                parede_do_quadro(inicio_anterior.map(|i| t - i))
-            } else {
+        for k in 0..c.quadros {
+            disparar(t, &mut pendentes, &mut callback);
+            // O quadro 0 reinicia (lote 1, sem medida); o 1 tem uma parede que inclui o reinício.
+            let parede = if k <= 1 {
                 None
+            } else {
+                parede_do_quadro(t_anterior.map(|a| t - a))
             };
             let n = if k == 0 {
                 1
             } else {
-                escolher_lote(
+                let gpu = if k >= 3 { c.timestamp } else { None };
+                politica(
                     &MedidasDoQuadro {
-                        gpu_ms_por_passada: None,
+                        gpu_ms_por_passada: gpu,
                         callback_ms_por_passada: callback,
                         parede_ms: parede,
                     },
-                    1_000_000 - amostras,
+                    u32::MAX,
                     anterior,
                 )
-                .passadas
             };
-            let inicio_gpu = t.max(gpu_livre);
-            let fim = inicio_gpu + f64::from(n) * real;
-            gpu_livre = fim + 0.3;
-            pendentes.push((fim, t, n));
+            paredes.push(parede);
+            lotes.push(n);
+            amostras += u64::from(n);
+            let ruido_do_custo = if c.jitter > 0.0 {
+                ruido.uniforme(-c.jitter, c.jitter)
+            } else {
+                0.0
+            };
+            let custo = f64::from(n) * c.real * (1.0 + ruido_do_custo);
             anterior = n;
-            amostras += n;
-            for s in [t + 0.2, t + 2.0] {
-                if let Some(m) = disparar(s, &mut pendentes) {
-                    callback = Some(m);
+            t_anterior = Some(t);
+            match c.fila {
+                Fila::Pr => {
+                    let inicio = t.max(gpu_livre);
+                    let fim_compute = inicio + f64::from(n) * c.real;
+                    gpu_livre = fim_compute + 0.3;
+                    pendentes.push((fim_compute, t, n));
+                    for s in [t + 0.2, t + 2.0] {
+                        disparar(s, &mut pendentes, &mut callback);
+                    }
+                    t = (t + c.periodo).max(gpu_livre - c.periodo);
+                }
+                Fila::Fifo { latencia } => {
+                    let submit = t + 0.2;
+                    let fim_compute = submit.max(gpu_fim_ant) + custo;
+                    let fim = fim_compute + c.base;
+                    gpu_fim_ant = fim;
+                    pendentes.push((fim_compute, submit, n));
+                    for s in [t + 1.0, t + c.cpu] {
+                        disparar(s, &mut pendentes, &mut callback);
+                    }
+                    // Exibição: a 1ª vblank depois do fim, uma imagem por vblank.
+                    let mut v = (fim / c.periodo - 1e-9).ceil() * c.periodo;
+                    if let Some(&ultima) = exibicoes.last()
+                        && v <= ultima + 1e-9
+                    {
+                        v = ultima + c.periodo;
+                    }
+                    exibicoes.push(v);
+                    // O próximo quadro: CPU livre e o acquire (o quadro k + 1 - latência já exibido).
+                    let porta = (k + 1).checked_sub(latencia).map_or(0.0, |i| exibicoes[i]);
+                    let acorda = if c.jitter_t > 0.0 {
+                        ruido.uniforme(0.0, c.jitter_t)
+                    } else {
+                        0.0
+                    };
+                    t = (t + c.cpu).max(porta) + acorda;
                 }
             }
-            lotes.push(n);
-            inicio_anterior = Some(t);
-            t = (t + periodo).max(gpu_livre - periodo);
         }
-        Simulado { lotes, amostras }
+        Simulado {
+            lotes,
+            paredes,
+            amostras,
+            total_ms: t,
+        }
+    }
+
+    /// O maior lote que cabe nos 30 ms (o que o timestamp diria).
+    fn ideal(real: f64) -> u32 {
+        ((ORCAMENTO_MS / real).floor() as u32).clamp(1, PASSADAS_MAXIMAS_POR_QUADRO)
     }
 
     #[test]
-    fn a_60_hz_sem_a_parede_o_lote_fica_preso_em_1_como_na_revisao() {
-        // A política de antes (só o callback) com passadas reais de 5, 10 e 14 ms.
-        for real in [5.0, 10.0, 14.0] {
-            let s = simular(1000.0 / 60.0, real, false, 60);
-            assert!(
-                s.lotes.iter().all(|&n| n == 1),
-                "passada de {real} ms: {:?}",
-                s.lotes
+    fn o_simulador_reproduz_o_teste_do_pr_45_no_modelo_antigo_e_a_oscilacao_da_revisao() {
+        // Modelo do PR (1 quadro na fila): a regra antiga converge, como o PR dizia.
+        let pr = Cenario {
+            fila: Fila::Pr,
+            ..Cenario::novo(60.0, 5.0)
+        };
+        let s = simular(&pr, &mut regra_antiga);
+        assert!(s.regime().iter().all(|&n| n == 6), "{:?}", s.regime());
+        // Fila do Slint (2 quadros em voo): a mesma regra oscila e os quadros chegam a 100 ms.
+        let slint = Cenario::novo(60.0, 5.0);
+        let s = simular(&slint, &mut regra_antiga);
+        let (mn, mx) = s.minimo_e_maximo();
+        assert!(mx >= 4 * mn, "lotes de {mn} a {mx}: {:?}", s.regime());
+        assert!(s.parede_maxima() > 80.0, "{}", s.parede_maxima());
+        // Tela de 30 Hz: a regra antiga prende o lote em 1.
+        let s = simular(&Cenario::novo(30.0, 2.0), &mut regra_antiga);
+        assert!(s.regime().iter().all(|&n| n <= 2), "{:?}", s.regime());
+    }
+
+    #[test]
+    fn sem_timestamp_o_lote_nao_oscila_nem_estoura_o_quadro_com_latencia_1_2_e_3() {
+        let mut vistos = 0;
+        for latencia in [1, 2, 3] {
+            for hz in [30.0, 60.0, 144.0] {
+                for real in [0.5, 2.0, 5.0, 10.0, 14.0] {
+                    let c = Cenario::novo(hz, real).latencia(latencia).com_ruido();
+                    let s = simular(&c, &mut politica_atual());
+                    let nome = format!("{hz} Hz, {latencia} em voo, {real} ms por passada");
+                    // O quadro não passa de ~2 x o orçamento (a regra antiga chegava a 100-133 ms).
+                    assert!(
+                        s.parede_maxima() <= 70.0,
+                        "{nome}: parede de {:.1} ms, lotes {:?}",
+                        s.parede_maxima(),
+                        s.regime()
+                    );
+                    // E o lote não passa de 2 x o que cabe (a regra antiga chegava a 7 x).
+                    let (_, mx) = s.minimo_e_maximo();
+                    assert!(mx <= 2 * ideal(real) + 1, "{nome}: {:?}", s.regime());
+                    // A vazão: a 60 Hz e a 144 Hz, mais da metade do ideal (30 Hz sem timestamp
+                    // não tem como saber: fica no que a faixa morta deixa, e não estoura).
+                    if hz >= 60.0 {
+                        let ideal_por_s = f64::from(ideal(real)) * 1000.0 / ORCAMENTO_DA_PAREDE_MS;
+                        assert!(
+                            s.amostras_por_segundo() >= 0.55 * ideal_por_s,
+                            "{nome}: {:.0} amostras/s contra ~{ideal_por_s:.0} ideais",
+                            s.amostras_por_segundo()
+                        );
+                    }
+                    vistos += 1;
+                }
+            }
+        }
+        assert_eq!(vistos, 45);
+    }
+
+    #[test]
+    fn a_60_hz_na_fila_do_slint_o_lote_fica_em_poucos_valores_e_nao_vai_a_1_com_ruido() {
+        // 5 ms por passada, latência 2, ruído: a regra antiga ia de 1 a 22; a nova fica entre
+        // 4 e 12 (ideal 6) e a parede máxima cai de ~100-133 ms para ~67 ms.
+        let c = Cenario::novo(60.0, 5.0).com_ruido();
+        let s = simular(&c, &mut politica_atual());
+        let (mn, mx) = s.minimo_e_maximo();
+        assert!(
+            mn >= 3 && mx <= 12,
+            "lotes de {mn} a {mx}: {:?}",
+            s.regime()
+        );
+        let antiga = simular(&c, &mut regra_antiga);
+        assert!(antiga.parede_maxima() > s.parede_maxima());
+        assert!(s.amostras_por_segundo() >= 0.9 * antiga.amostras_por_segundo());
+    }
+
+    #[test]
+    fn a_tela_de_30_hz_sem_timestamp_nao_estoura_o_quadro_mas_nao_acha_o_ideal() {
+        // Limitação conhecida (documentada no cabeçalho): a parede nunca fica abaixo de 33,3 ms, cai
+        // na faixa morta e o lote para onde está. O que a política garante é não estourar.
+        for latencia in [1, 2, 3] {
+            let s = simular(
+                &Cenario::novo(30.0, 5.0).latencia(latencia).com_ruido(),
+                &mut politica_atual(),
             );
-            assert_eq!(s.amostras, 60);
+            assert!(s.parede_maxima() <= 36.0, "{:?}", s.regime());
+            let (mn, mx) = s.minimo_e_maximo();
+            assert!(mn >= 1 && mx <= 4, "{:?}", s.regime());
         }
     }
 
     #[test]
-    fn a_60_hz_com_a_parede_o_lote_chega_a_6_3_e_2() {
-        // O que o orçamento permite: ⌊30/5⌋ = 6, ⌊30/10⌋ = 3, ⌊30/14⌋ = 2.
+    fn no_modelo_do_pr_a_60_hz_com_5_10_e_14_ms_o_lote_fica_perto_de_6_3_e_2() {
+        // O cenário do revisor do PR 42 (a política de antes dava 1): sem a quantização da fila do
+        // Slint, a parede mostra o custo e o lote chega ao que cabe (6, 3 e 2).
         for (real, esperado) in [(5.0, 6u32), (10.0, 3), (14.0, 2)] {
-            let s = simular(1000.0 / 60.0, real, true, 60);
+            let c = Cenario {
+                fila: Fila::Pr,
+                ..Cenario::novo(60.0, real)
+            };
+            let s = simular(&c, &mut politica_atual());
             let fim = &s.lotes[s.lotes.len() - 10..];
             assert!(
                 fim.iter().all(|&n| n == esperado),
                 "passada de {real} ms: esperava {esperado}, lotes {:?}",
                 s.lotes
             );
-            // E o lote não ultrapassa o que um quadro de 30 Hz comporta, nem de passagem.
             for &n in &s.lotes {
                 assert!(f64::from(n) * real <= 2.0 * ORCAMENTO_DA_PAREDE_MS + 1e-9);
             }
@@ -537,36 +1029,175 @@ mod testes {
     }
 
     #[test]
-    fn a_144_hz_e_com_passadas_baratas_o_lote_tambem_converge_e_respeita_o_maximo() {
-        let s = simular(1000.0 / 144.0, 5.0, true, 60);
-        assert!(
-            s.lotes[s.lotes.len() - 10..].iter().all(|&n| n == 6),
-            "{:?}",
-            s.lotes
-        );
+    fn a_144_hz_e_com_passadas_baratas_o_lote_respeita_o_maximo_e_o_crescimento() {
         // Passada de 0,5 ms: o lote sobe até o máximo por quadro (64).
-        let s = simular(1000.0 / 60.0, 0.5, true, 60);
+        let s = simular(&Cenario::novo(60.0, 0.5), &mut politica_atual());
         assert_eq!(*s.lotes.last().unwrap(), PASSADAS_MAXIMAS_POR_QUADRO);
-        // 25 ms por passada: não cabe mais de uma.
-        let s = simular(1000.0 / 60.0, 25.0, true, 60);
-        assert!(
-            s.lotes[s.lotes.len() - 10..].iter().all(|&n| n == 1),
-            "{:?}",
-            s.lotes
-        );
-    }
-
-    #[test]
-    fn o_lote_cresce_no_maximo_o_dobro_por_quadro_na_simulacao() {
+        // 25 ms por passada: não cabe mais de uma (a quantização da fila faz o lote espiar o 2 de
+        // vez em quando, mas o quadro não passa de 70 ms).
+        let s = simular(&Cenario::novo(60.0, 25.0), &mut politica_atual());
+        assert!(s.regime().iter().all(|&n| n <= 2), "{:?}", s.regime());
+        assert!(s.parede_maxima() <= 70.0, "{}", s.parede_maxima());
+        // O lote cresce no máximo o dobro por quadro.
         for real in [0.5, 2.0, 5.0, 10.0, 14.0] {
-            let s = simular(1000.0 / 60.0, real, true, 60);
+            let s = simular(
+                &Cenario::novo(60.0, real).com_ruido(),
+                &mut politica_atual(),
+            );
             for par in s.lotes.windows(2) {
                 assert!(par[1] <= par[0] * 2, "passada de {real} ms: {:?}", s.lotes);
             }
         }
     }
 
-    // -------------------------------------------------------------------------------------------
+    #[test]
+    fn com_timestamp_o_lote_e_o_ideal_e_fica_sem_a_parede_interferir() {
+        // O caminho que as placas do Felipe usam: o lote vai a ⌊30 / custo⌋ e fica lá, em qualquer
+        // fila e frequência. A proteção da parede não pode tirar passada de quem cabe, mesmo com o
+        // despertar da CPU variando.
+        for latencia in [1, 2, 3] {
+            // (A 30 Hz o orçamento de 30 ms mais o resto já passa de uma vblank, e a proteção da
+            // parede corta de propósito.)
+            for hz in [60.0, 144.0] {
+                for real in [2.0, 5.0, 10.0, 14.0] {
+                    for base in [0.5, 1.5] {
+                        let c = Cenario {
+                            timestamp: Some(real),
+                            base,
+                            jitter_t: 0.5,
+                            ..Cenario::novo(hz, real).latencia(latencia)
+                        };
+                        let s = simular(&c, &mut politica_atual());
+                        assert!(
+                            s.regime().iter().all(|&n| n == ideal(real)),
+                            "{hz} Hz, {latencia} em voo, {real} ms, resto {base}: {:?}",
+                            s.regime()
+                        );
+                    }
+                }
+            }
+        }
+        // Com ruído no custo (3 %: uma GPU real é mais estável que isto) o orçamento de 30 ms, quase
+        // uma vblank dupla, estoura de vez em quando de verdade, e a proteção pode cortar: no pior
+        // caso, metade do ideal (o teto vale até o reinício, que a câmera provoca a cada movimento).
+        for latencia in [1, 2, 3] {
+            for real in [2.0, 5.0, 10.0] {
+                let c = Cenario {
+                    timestamp: Some(real),
+                    jitter: 0.03,
+                    jitter_t: 0.5,
+                    ..Cenario::novo(60.0, real).latencia(latencia)
+                };
+                let s = simular(&c, &mut politica_atual());
+                let (mn, _) = s.minimo_e_maximo();
+                assert!(
+                    f64::from(mn) >= 0.5 * f64::from(ideal(real)),
+                    "{latencia} em voo, {real} ms: {:?}",
+                    s.regime()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn com_timestamp_e_o_quadro_estourando_por_causa_do_resto_a_parede_corta_e_o_lote_se_firma() {
+        // M1: composição, G-buffer, interface e CPU somam 20 ms e não entram no timestamp do
+        // compute. 6 passadas de 5 ms + 20 ms = 50 ms (3 vblanks) para sempre, se só o timestamp
+        // mandasse. Com a proteção da parede o lote cai para o que cabe nas 2 vblanks (2) e fica.
+        let c = Cenario {
+            timestamp: Some(5.0),
+            base: 20.0,
+            ..Cenario::novo(60.0, 5.0).com_ruido()
+        };
+        let s = simular(&c, &mut politica_atual());
+        let (mn, mx) = s.minimo_e_maximo();
+        assert_eq!((mn, mx), (2, 2), "{:?}", s.regime());
+        assert!(s.parede_maxima() <= 36.0, "{}", s.parede_maxima());
+        // O exemplo do revisor (30 ms de compute e 3,4 ms de resto, que parecem 3 vblanks): com a GPU
+        // em fila o quadro leva 33,6 ms de GPU e o Fifo entrega um por ~33,6 ms, com um 50 ms de vez
+        // em quando. Não é excesso sustentado, e a proteção não pode tirar passada de quem cabe.
+        let c = Cenario {
+            timestamp: Some(5.0),
+            base: 3.4,
+            jitter_t: 0.5,
+            ..Cenario::novo(60.0, 5.0)
+        };
+        let s = simular(&c, &mut politica_atual());
+        assert!(s.regime().iter().all(|&n| n == 6), "{:?}", s.regime());
+        // Sem a proteção (só o timestamp) o quadro fica em 50 ms.
+        let c = Cenario { base: 20.0, ..c };
+        let so_gpu = simular(&c, &mut |m, r, a| {
+            escolher_lote(
+                &MedidasDoQuadro {
+                    parede_ms: None,
+                    ..*m
+                },
+                r,
+                a,
+                EstadoDoLote::default(),
+            )
+            .passadas
+        });
+        assert!(so_gpu.parede_maxima() >= 49.0, "{}", so_gpu.parede_maxima());
+    }
+
+    #[test]
+    fn um_timestamp_pequeno_demais_nao_leva_o_lote_a_64_para_sempre() {
+        // O driver devolve um período errado: o timestamp diz 0,5 ms por passada, o custo real é
+        // 5 ms. Sem a parede o lote iria a 64 (quadros de 300 ms); com ela é contido.
+        let c = Cenario {
+            timestamp: Some(0.5),
+            ..Cenario::novo(60.0, 5.0).com_ruido()
+        };
+        let s = simular(&c, &mut politica_atual());
+        assert!(s.parede_maxima() <= 70.0 * 2.0, "{}", s.parede_maxima());
+        let (_, mx) = s.minimo_e_maximo();
+        assert!(mx <= 12, "{:?}", s.regime());
+        let sem = simular(&c, &mut |m, r, a| {
+            escolher_lote(
+                &MedidasDoQuadro {
+                    parede_ms: None,
+                    ..*m
+                },
+                r,
+                a,
+                EstadoDoLote::default(),
+            )
+            .passadas
+        });
+        assert_eq!(*sem.regime().last().unwrap(), 60, "30 / 0,5");
+    }
+
+    #[test]
+    fn as_medidas_do_quadro_levam_a_parede_o_callback_e_o_timestamp_e_o_reinicio_zera_tudo() {
+        let m = montar_medidas(false, Some(3.0), 9.0, Some(40.0));
+        assert_eq!(
+            m,
+            MedidasDoQuadro {
+                gpu_ms_por_passada: Some(3.0),
+                callback_ms_por_passada: Some(9.0),
+                parede_ms: Some(40.0),
+            }
+        );
+        // Callback 0 = ainda não houve; intervalo velho demais não vale; sem quadro anterior, nada.
+        let m = montar_medidas(false, None, 0.0, Some(PAREDE_VELHA_MS + 1.0));
+        assert_eq!(m, MedidasDoQuadro::default());
+        assert_eq!(
+            montar_medidas(false, None, 0.0, None).parede_ms,
+            None,
+            "sem quadro anterior"
+        );
+        // O quadro que reinicia não tem medida nenhuma, mesmo havendo timestamp e intervalo.
+        assert_eq!(
+            montar_medidas(true, Some(3.0), 9.0, Some(40.0)),
+            MedidasDoQuadro::default()
+        );
+        // E a parede escolhe o lote: sem ela, o quadro de 80 ms não cortaria nada.
+        let com = montar_medidas(false, None, 4.0, Some(80.0));
+        let sem = montar_medidas(false, None, 4.0, None);
+        assert_eq!(escolher(&com, 1024, 8).passadas, 3);
+        assert_eq!(escolher(&sem, 1024, 8).passadas, 7);
+    }
 
     #[test]
     fn a_parede_so_vale_como_o_intervalo_do_quadro_seguinte() {

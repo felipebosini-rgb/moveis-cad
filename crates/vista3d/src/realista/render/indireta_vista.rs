@@ -51,8 +51,8 @@ pub use crate::realista::indireta::orcamento::{
     OrigemDaMedida, PASSADAS_MAXIMAS_POR_QUADRO, TEMPO_DA_MISTURA_MS, peso_da_mistura,
 };
 use crate::realista::indireta::orcamento::{
-    MedidasDoQuadro, amostras_por_segundo, escolher_lote, mistura_terminou, parede_do_quadro,
-    suavizar,
+    EstadoDoLote, MedidasDoQuadro, amostras_por_segundo, escolher_lote, mistura_terminou,
+    montar_medidas, suavizar,
 };
 use std::time::Instant;
 
@@ -283,6 +283,9 @@ pub(in crate::realista) struct RecursosIndireta {
     compor: Option<PipelineCompor>,
     chave: Option<u64>,
     passadas_do_ultimo_lote: u32,
+    /// A memória da política do lote (espera depois de mudar, teto da parede); volta ao inicial
+    /// quando a acumulação reinicia.
+    estado_do_lote: EstadoDoLote,
     /// O teto de amostras do último quadro planejado.
     maximo: u32,
     /// Quando a acumulação atual recomeçou (o reinício mais recente): a mistura com a fase A (M2)
@@ -334,6 +337,7 @@ impl Default for RecursosIndireta {
             compor: None,
             chave: None,
             passadas_do_ultimo_lote: 1,
+            estado_do_lote: EstadoDoLote::default(),
             maximo: 0,
             inicio_da_acumulacao: None,
             instante_do_quadro: None,
@@ -896,6 +900,7 @@ impl RenderRealista {
             }
             r.chave = Some(chave);
             r.passadas_do_ultimo_lote = 1;
+            r.estado_do_lote = EstadoDoLote::default();
             // A mistura com a fase A (M2) conta o tempo daqui; o quadro que reinicia desenha a fase
             // A três vezes e o intervalo até o seguinte não diz nada do custo das passadas.
             r.inicio_da_acumulacao = Some(agora);
@@ -903,10 +908,9 @@ impl RenderRealista {
             r.taxa = None;
         }
         // O intervalo entre este quadro e o anterior que acumulou (com o lote anterior no meio).
-        let parede = parede_do_quadro(
-            r.inicio_do_quadro_anterior
-                .map(|i| agora.saturating_duration_since(i).as_secs_f64() * 1000.0),
-        );
+        let ms_desde_o_anterior = r
+            .inicio_do_quadro_anterior
+            .map(|i| agora.saturating_duration_since(i).as_secs_f64() * 1000.0);
         r.inicio_do_quadro_anterior = (!reiniciar).then_some(agora);
         // Só agora o acumulador tem as amostras que valem para este quadro.
         entrada.amostras = r.amostras();
@@ -915,23 +919,25 @@ impl RenderRealista {
         let amostras = r.amostras();
         let usar_timestamp = r.usar_timestamp;
         let medidas = match r.caminho.as_ref() {
-            Some(Ok(cam)) if !reiniciar => {
+            Some(Ok(cam)) => {
                 cam.definir_uso_do_timestamp(usar_timestamp);
-                let callback = cam.ultima_duracao_ms();
-                MedidasDoQuadro {
-                    gpu_ms_por_passada: cam.ms_por_passada_da_gpu(),
-                    callback_ms_por_passada: (callback > 0.0).then_some(callback),
-                    parede_ms: parede,
-                }
+                montar_medidas(
+                    reiniciar,
+                    cam.ms_por_passada_da_gpu(),
+                    cam.ultima_duracao_ms(),
+                    ms_desde_o_anterior,
+                )
             }
             _ => MedidasDoQuadro::default(),
         };
+        let parede = medidas.parede_ms;
         let restantes = maximo.saturating_sub(amostras);
         let anterior = r.passadas_do_ultimo_lote;
         let (passadas, origem) = if restantes == 0 {
             (0, r.diagnostico.origem)
         } else {
-            let l = escolher_lote(&medidas, restantes, anterior);
+            let l = escolher_lote(&medidas, restantes, anterior, r.estado_do_lote);
+            r.estado_do_lote = l.estado;
             (l.passadas, l.origem)
         };
         // As amostras por segundo do lote anterior, no intervalo que ele ocupou.
@@ -1470,7 +1476,7 @@ mod testes {
                 gpu_ms_por_passada: (quadro > 0).then_some(ms_por_passada),
                 ..Default::default()
             };
-            lote = escolher_lote(&medidas, 1024, lote).passadas;
+            lote = escolher_lote(&medidas, 1024, lote, EstadoDoLote::default()).passadas;
             lotes.push(lote);
         }
         assert_eq!(&lotes[..4], &[1, 2, 3, 3]);

@@ -1345,11 +1345,11 @@ fn sem_timestamp_a_vista_se_guia_pelo_tempo_de_parede_e_cresce_no_maximo_o_dobro
         .find(|d| d.parede_ms.is_some())
         .expect("a parede foi medida");
     assert!(com_parede.parede_ms.unwrap() > 0.0);
-    // Com a parede o lote é decidido por ela (ou pelo piso do callback), nunca "sem medida".
+    // Com a parede o lote é decidido por ela (o callback só vale sem parede), nunca "sem medida".
     assert!(
         diag.iter()
             .skip(3)
-            .all(|d| matches!(d.origem, OrigemDaMedida::Parede | OrigemDaMedida::Callback)),
+            .all(|d| d.origem == OrigemDaMedida::Parede),
         "{diag:?}"
     );
     // As amostras por segundo aparecem e o custo mostrado é um limite superior positivo.
@@ -1364,6 +1364,77 @@ fn sem_timestamp_a_vista_se_guia_pelo_tempo_de_parede_e_cresce_no_maximo_o_dobro
     }
     // As amostras seguem somando (o defeito do N1 era o lote preso em 1: sem a parede nunca sairia).
     assert!(r.amostras_indiretas() > 1);
+}
+
+#[test]
+fn sem_timestamp_um_quadro_lento_de_verdade_chega_a_politica_como_parede_e_o_lote_nao_cresce() {
+    // M6/V1 do PR 45: se a vista não passasse a parede à política, o callback (que mede latência,
+    // nunca o custo) prenderia o lote em 1 numa placa sem timestamp, o N1 de volta. Aqui os quadros
+    // vêm espaçados de 90 ms (o `sleep` é um limite inferior: não depende da velocidade da máquina)
+    // e a parede tem de aparecer no diagnóstico, ser a origem da decisão e impedir o crescimento.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    r.definir_timestamp_da_indireta(false);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let (lotes_antes, _) = quadros_parados(&mut r, &camera, &o, 10);
+    let lote_antes = *lotes_antes.last().unwrap();
+    let (mut lotes, mut diag) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(90));
+        let antes = r.amostras_indiretas();
+        quadro(&mut r, &camera, &o);
+        lotes.push(r.amostras_indiretas() - antes);
+        diag.push(r.diagnostico_da_indireta());
+    }
+    for d in &diag {
+        assert!(
+            d.parede_ms.is_some_and(|w| w >= 90.0),
+            "a parede não chegou à política: {d:?}"
+        );
+        assert_eq!(d.origem, OrigemDaMedida::Parede, "{d:?}");
+    }
+    assert!(
+        lotes.iter().all(|&n| n <= lote_antes.max(1)),
+        "o lote cresceu com quadros de 90 ms: antes {lote_antes}, depois {lotes:?}"
+    );
+    if lote_antes >= 4 {
+        assert!(
+            *lotes.last().unwrap() < lote_antes,
+            "a parede de 90 ms devia cortar o lote: antes {lote_antes}, depois {lotes:?}"
+        );
+    }
+}
+
+#[test]
+fn o_tempo_da_mistura_recomeca_no_reinicio_da_acumulacao() {
+    // M6/V3 do PR 45: o quadro que reinicia (a câmera mexeu) tem de zerar o relógio da mistura.
+    // Sem isso a mistura continua da acumulação velha e a imagem de fase A some de uma vez.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 64);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    for _ in 0..6 {
+        quadro(&mut r, &camera, &o);
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    quadro(&mut r, &camera, &o);
+    let velho = r.ler_composicao_da_indireta().expect("composição");
+    assert!(velho.ms_da_mistura >= 400.0, "{}", velho.ms_da_mistura);
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    // O quadro que reinicia: tempo da mistura ~0, então o peso tem de ser ~0 (a imagem é a fase A).
+    quadro(&mut r, &outra, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    assert!(
+        c.ms_da_mistura < 100.0,
+        "o relógio da mistura não recomeçou: {} ms",
+        c.ms_da_mistura
+    );
+    assert!(c.peso < 0.05, "peso {} no quadro do reinício", c.peso);
 }
 
 #[test]

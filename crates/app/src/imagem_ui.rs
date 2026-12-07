@@ -83,7 +83,16 @@ pub fn tamanho_escolhido(indice: i32, proporcao_da_vista: bool, vista: (u32, u32
     (l, a)
 }
 
-/// O texto do diálogo: tamanho, blocos e memória estimada.
+/// A memória de GPU que a luz indireta da vista segura durante a exportação (0 fora do Realista ou
+/// com a opção desligada, quando a vista não tem `MemoriaRealista`).
+fn indireta_segurada(vista: Option<vista3d::MemoriaRealista>) -> u64 {
+    vista.map_or(0, |m| m.indireta)
+}
+
+/// O texto do diálogo: tamanho, blocos e memória estimada. `indireta_da_vista` é a memória de GPU
+/// que a luz indireta da vista segura enquanto a exportação roda (outro `Renderizador`, mesma
+/// placa: `Renderizador::memoria_realista().indireta`; 0 fora do Realista ou com a opção desligada).
+#[allow(clippy::too_many_arguments)]
 pub fn resumo(
     largura: u32,
     altura: u32,
@@ -92,6 +101,7 @@ pub fn resumo(
     opcoes: &OpcoesRealista,
     cena: &CenaVista,
     capacidades: &Capacidades,
+    indireta_da_vista: u64,
 ) -> String {
     let triangulos: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
     let conteudo = ConteudoDaCena {
@@ -103,6 +113,7 @@ pub fn resumo(
         ),
         com_espelho: false,
         triangulos_de_vidro: triangulos_de_vidro(cena),
+        indireta_da_vista,
     };
     let mut o = opcoes.clone();
     o.qualidade = QualidadeRealista::imagem_final();
@@ -510,7 +521,21 @@ fn atualizar_resumo(
         .as_ref()
         .map(|r| r.capacidades().clone())
         .unwrap_or_default();
-    app.set_imagem_resumo(resumo(l, a, passes, limite, &e.realista, &cena, &capacidades).into());
+    // A luz indireta da vista continua alocada durante a exportação (M5).
+    let indireta_da_vista = indireta_segurada(e.render.as_ref().and_then(|r| r.memoria_realista()));
+    app.set_imagem_resumo(
+        resumo(
+            l,
+            a,
+            passes,
+            limite,
+            &e.realista,
+            &cena,
+            &capacidades,
+            indireta_da_vista,
+        )
+        .into(),
+    );
 }
 
 /// Liga os callbacks da janela.
@@ -632,6 +657,47 @@ mod testes {
         assert_eq!(tamanho_escolhido(1, true, (0, 0)), (1920, 1080));
         // Índice fora da faixa: o mais próximo.
         assert_eq!(tamanho_escolhido(9, false, (1, 1)), (3840, 2160));
+    }
+
+    #[test]
+    fn o_dialogo_pega_a_indireta_da_memoria_realista_da_vista() {
+        // E2 do PR 45: a passagem da memória da vista ao diálogo (o `0` fixo sobrevivia).
+        let m = vista3d::MemoriaRealista {
+            indireta: 123 * 1_048_576,
+            alvos: 9,
+            ..Default::default()
+        };
+        assert_eq!(indireta_segurada(Some(m)), 123 * 1_048_576);
+        assert_eq!(
+            indireta_segurada(Some(vista3d::MemoriaRealista::default())),
+            0
+        );
+        assert_eq!(indireta_segurada(None), 0);
+    }
+
+    #[test]
+    fn o_resumo_da_exportacao_desconta_a_indireta_que_a_vista_segura() {
+        // M5: a luz indireta da vista (BVH, acumulador, caches) fica alocada enquanto a exportação
+        // roda e entra na memória de GPU do diálogo.
+        let cena = CenaVista::default();
+        let o = OpcoesRealista::default();
+        let mib_na_placa = |indireta_da_vista: u64| -> u64 {
+            let t = resumo(
+                1280,
+                720,
+                false,
+                8192,
+                &o,
+                &cena,
+                &Capacidades::default(),
+                indireta_da_vista,
+            );
+            let depois = t.split("Memória estimada: ").nth(1).expect(&t);
+            depois.split(' ').next().unwrap().parse().expect(&t)
+        };
+        let sem = mib_na_placa(0);
+        assert_eq!(mib_na_placa(200 * 1_048_576), sem + 200);
+        assert_eq!(mib_na_placa(1_048_576 * 1024), sem + 1024);
     }
 
     #[test]

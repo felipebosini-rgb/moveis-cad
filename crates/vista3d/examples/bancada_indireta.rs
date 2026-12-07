@@ -17,6 +17,28 @@
 //!   --triangulos-total N apartamento: triângulos da cena toda (padrão 2 790 000)
 //!   --imagem-apartamento também renderiza o apartamento (sem níveis de detalhe: a BVH de 2,8 M)
 //!   --medir-taxa         mede as amostras por segundo a 1080p e a 540p em cada cena
+//!   --placa-real         a bancada da PLACA REAL (B3a): em 1080p (ou no `--largura`/`--altura`
+//!                        dado), na cozinha e no apartamento (`--cena`), com o G-buffer da vista,
+//!                        mede o custo de GPU por passada (timestamp), a compilação do pipeline, e
+//!                        simula o laço de 60 Hz pelo `Renderizador`: parede por quadro, lote,
+//!                        amostras por segundo e o tempo até 64 e 1024 amostras, com e sem a
+//!                        consulta de tempo. Grava um relatório .txt (ver abaixo). Sem as outras
+//!                        medidas (BVH da CPU, taxa da CPU, PNG)
+//!   --backend B          dx12, vulkan, gl ou metal (só a bancada da placa real; equivale a
+//!                        `WGPU_BACKEND`, mas dá erro se o nome for desconhecido)
+//!   --adaptador A        programa (padrão), baixo ou alto. `programa` abre a placa como o app abre
+//!                        (backends do Slint, preferência de energia nenhuma, `WGPU_ADAPTER_NAME`);
+//!                        `baixo` é a integrada primeiro, `alto` a dedicada primeiro. O relatório
+//!                        diz qual placa o app escolheria e se a rodada mediu essa
+//!   --apartamento-em LxA o tamanho do quadro SÓ no apartamento (por exemplo `960x540`), para a placa
+//!                        integrada: uma passada de 1080p no apartamento leva de 1,5 a 2 s nela e
+//!                        encosta no TDR do Windows (2 s). O `--largura`/`--altura` valem para as
+//!                        outras cenas
+//!   --hz N               a tela simulada (padrão 60)
+//!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
+//!   --relatorio ARQ      onde gravar o relatório (padrão:
+//!                        `relatorio-bancada-indireta[-backend]-adaptador.txt` ao lado do executável)
+//!   --pausa              espera Enter no fim (duplo clique no Windows)
 //!   --gpu                faz o mesmo no compute da GPU (a que o programa abriria: `WGPU_ADAPTER_NAME`
 //!                        escolhe; sem placa, o lavapipe): amostras/s, memória e, com `--salvar`, os PNG
 //!                        `*-gpu-indireta.png` e `*-gpu-ceu-visivel.png`
@@ -28,6 +50,9 @@
 
 use std::path::PathBuf;
 use std::time::Instant;
+
+#[path = "bancada_indireta/placa.rs"]
+mod placa;
 
 use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
@@ -58,6 +83,19 @@ struct Args {
     imagem_apartamento: bool,
     medir_taxa: bool,
     gpu: bool,
+    /// A bancada da placa real (`placa.rs`).
+    placa_real: bool,
+    backend: Option<String>,
+    adaptador: String,
+    hz: f64,
+    limite_s: f64,
+    relatorio: Option<PathBuf>,
+    pausa: bool,
+    /// `--largura` e `--altura` como foram dados (a placa real usa 1920 x 1080 sem eles).
+    largura_pedida: Option<u32>,
+    altura_pedida: Option<u32>,
+    /// `--apartamento-em LxA`: o tamanho do quadro só no apartamento (N4 do PR 45).
+    apartamento_em: Option<(u32, u32)>,
 }
 
 fn ler_args() -> Args {
@@ -75,14 +113,30 @@ fn ler_args() -> Args {
         imagem_apartamento: false,
         medir_taxa: false,
         gpu: false,
+        placa_real: false,
+        backend: None,
+        adaptador: "programa".into(),
+        hz: 60.0,
+        limite_s: 90.0,
+        relatorio: None,
+        pausa: false,
+        largura_pedida: None,
+        altura_pedida: None,
+        apartamento_em: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_default();
         match k.as_str() {
             "--cena" => a.cena = v(),
-            "--largura" => a.largura = v().parse().unwrap_or(960).max(1),
-            "--altura" => a.altura = v().parse().unwrap_or(540).max(1),
+            "--largura" => {
+                a.largura = v().parse().unwrap_or(960).max(1);
+                a.largura_pedida = Some(a.largura);
+            }
+            "--altura" => {
+                a.altura = v().parse().unwrap_or(540).max(1);
+                a.altura_pedida = Some(a.altura);
+            }
             "--amostras" => a.amostras = v().parse().unwrap_or(64).max(1),
             "--fios" => a.fios = v().parse().unwrap_or(0),
             "--salvar" => a.salvar = Some(PathBuf::from(v())),
@@ -99,6 +153,34 @@ fn ler_args() -> Args {
             "--imagem-apartamento" => a.imagem_apartamento = true,
             "--medir-taxa" => a.medir_taxa = true,
             "--gpu" => a.gpu = true,
+            "--placa-real" => a.placa_real = true,
+            "--backend" => a.backend = Some(v()),
+            "--adaptador" => a.adaptador = v(),
+            "--apartamento-em" => {
+                let t = v();
+                a.apartamento_em = placa::ler_tamanho(&t);
+                if a.apartamento_em.is_none() {
+                    eprintln!(
+                        "--apartamento-em: use LARGURAxALTURA (por exemplo 960x540), não {t:?}"
+                    );
+                }
+            }
+            "--hz" => {
+                a.hz = v()
+                    .replace(',', ".")
+                    .parse()
+                    .unwrap_or(60.0f64)
+                    .clamp(1.0, 1000.0)
+            }
+            "--limite-s" => {
+                a.limite_s = v()
+                    .replace(',', ".")
+                    .parse()
+                    .unwrap_or(90.0f64)
+                    .clamp(1.0, 7200.0);
+            }
+            "--relatorio" => a.relatorio = Some(PathBuf::from(v())),
+            "--pausa" => a.pausa = true,
             outro => eprintln!("opção desconhecida: {outro}"),
         }
     }
@@ -127,10 +209,10 @@ struct Cenario {
     opcoes: OpcoesRealista,
 }
 
-fn cenarios(args: &Args) -> Vec<Cenario> {
+fn cenarios(args: &Args, quais: &str) -> Vec<Cenario> {
     let q = QualidadeRealista::navegacao();
     let mut v = Vec::new();
-    if matches!(args.cena.as_str(), "cozinha" | "todas") {
+    if matches!(quais, "cozinha" | "todas") {
         v.push(Cenario {
             nome: "cozinha",
             cena: cozinha_de_teste(),
@@ -138,7 +220,7 @@ fn cenarios(args: &Args) -> Vec<Cenario> {
             opcoes: opcoes_da_cozinha(15.5, q),
         });
     }
-    if matches!(args.cena.as_str(), "cornell" | "todas") {
+    if matches!(quais, "cornell" | "todas") {
         v.push(Cenario {
             nome: "cornell",
             cena: cornell_de_teste(),
@@ -146,7 +228,7 @@ fn cenarios(args: &Args) -> Vec<Cenario> {
             opcoes: opcoes_do_cornell(q),
         });
     }
-    if matches!(args.cena.as_str(), "apartamento" | "todas") {
+    if matches!(quais, "apartamento" | "todas") {
         // `apartamento_com(n)` tem n triângulos de decoração mais a mobília e o ambiente: ajusta n
         // para a cena toda ter `triangulos_total` (duas tentativas).
         let total = |c: &CenaVista| {
@@ -177,10 +259,10 @@ fn cenarios(args: &Args) -> Vec<Cenario> {
 
 /// Abre o dispositivo como o programa abre (com compute) e diz qual placa é.
 fn abrir_a_gpu() -> Option<DispositivoAberto> {
-    let instancia = vista3d::wgpu::Instance::new(
-        vista3d::wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-    );
-    match abrir_dispositivo(instancia, vista3d::wgpu::PowerPreference::HighPerformance) {
+    let mut d = vista3d::wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    d.backends = vista3d::abertura::backends_do_slint(d.backends);
+    let instancia = vista3d::wgpu::Instance::new(d);
+    match abrir_dispositivo(instancia, vista3d::abertura::preferencia_do_programa()) {
         Ok(a) if a.decisao.indireta_disponivel() => {
             let i = a.adaptador.get_info();
             println!("GPU: {} ({:?}, {:?})", i.name, i.device_type, i.backend);
@@ -441,10 +523,55 @@ fn renderizar(args: &Args, c: &Cenario, bvh: &BvhPlana, fontes: &FontesDeLuz) {
     }
 }
 
+/// Mensagem do último pânico (para o relatório da placa real: a bancada não fecha sem mostrá-la).
+static PANICO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn bancada_da_placa_real(args: &Args) {
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(mut m) = PANICO.lock() {
+            *m = info.to_string();
+        }
+    }));
+    let mut saida = placa::Saida::default();
+    let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        placa::executar(&mut saida, args)
+    }));
+    let mut falhou = false;
+    match resultado {
+        Ok(Ok(())) => {}
+        Ok(Err(erro)) => {
+            falhou = true;
+            saida.texto.push_str(&format!("\nERRO: {erro}\n"));
+            println!("\nERRO: {erro}");
+        }
+        Err(_) => {
+            falhou = true;
+            let msg = PANICO.lock().map(|m| m.clone()).unwrap_or_default();
+            saida
+                .texto
+                .push_str(&format!("\nERRO INESPERADO (a bancada parou): {msg}\n"));
+            println!("\nERRO INESPERADO (a bancada parou): {msg}");
+        }
+    }
+    placa::gravar(args, &saida.texto);
+    if args.pausa {
+        println!("\nPressione Enter para fechar ...");
+        let mut resto = String::new();
+        let _ = std::io::stdin().read_line(&mut resto);
+    }
+    if falhou {
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let args = ler_args();
+    if args.placa_real {
+        bancada_da_placa_real(&args);
+        return;
+    }
     let aberto = args.gpu.then(abrir_a_gpu).flatten();
-    for c in cenarios(&args) {
+    for c in cenarios(&args, &args.cena) {
         let bvh = match medir_bvh(&args, &c) {
             Ok(b) => b,
             Err(e) => {

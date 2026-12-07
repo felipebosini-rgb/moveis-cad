@@ -574,6 +574,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
                 ),
                 com_espelho: false,
                 triangulos_de_vidro: vista3d::realista::materiais::triangulos_de_vidro(&cena),
+                indireta_da_vista: 0,
             },
         );
         // Por baixo, o que o próprio renderizador soma dos descritores que criou.
@@ -1768,6 +1769,7 @@ fn o_vidro_deixa_ver_o_que_esta_atras_e_sem_transparencia_vira_parede() {
                 texturas: (1, 1),
                 com_espelho: false,
                 triangulos_de_vidro: 12,
+                indireta_da_vista: 0,
             },
         )
     );
@@ -1916,6 +1918,7 @@ fn o_espelho_mostra_o_que_esta_atras_da_camera_do_lado_certo() {
                 texturas: (0, 0),
                 com_espelho: true,
                 triangulos_de_vidro: 0,
+                indireta_da_vista: 0,
             },
         )
     );

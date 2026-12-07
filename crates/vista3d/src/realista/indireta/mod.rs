@@ -19,6 +19,8 @@
 //! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
 //!   PNG.
 //! - [`gpu`]: o mesmo caminho de luz em **compute WGSL** (B2): envio da BVH, acumulador e passadas.
+//! - [`medidor`]: o custo do passe de compute medido pela GPU (`TIMESTAMP_QUERY`), lido sem bloquear (B3a).
+//! - [`orcamento`]: quantas passadas cabem no quadro, a mistura com a fase A e o diagnóstico (B3a).
 
 pub mod acumulador;
 pub mod ambiente;
@@ -27,6 +29,8 @@ pub mod bvh;
 pub mod caminho;
 pub mod composicao;
 pub mod gpu;
+pub mod medidor;
+pub mod orcamento;
 mod vetor;
 
 #[cfg(test)]

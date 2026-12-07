@@ -103,6 +103,10 @@ pub enum Fundo {
     },
     /// Pregado ou parafusado por trás.
     Sobreposto,
+    /// Sem fundo (decisão F4 do dono do produto): a caixa fica aberta atrás. O motor não gera a
+    /// chapa de fundo nem o rasgo nas outras peças, e o vão interno vai até a traseira da caixa
+    /// (balcão de pia, por exemplo, que fica aberto para a tubulação).
+    SemFundo,
 }
 
 /// Como a caixa é montada.

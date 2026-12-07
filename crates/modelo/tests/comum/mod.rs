@@ -8,6 +8,40 @@ use std::collections::BTreeMap;
 use modelo::*;
 
 /// Códigos externos de exemplo: um sistema só.
+/// Abre um projeto gravado na versão 3 do formato (arquivo histórico de teste, nunca regravado)
+/// como projeto da versão atual. O modelo só abre a versão atual; a única diferença entre o v3
+/// e o v4 é o número da versão em `meta` (a variante `SemFundo` só acrescenta), que é a
+/// conversão que o pacote `arquivo` faz. Só os testes com arquivos históricos usam isto.
+pub fn projeto_de_v3(texto: &str) -> Projeto {
+    let mut v: serde_json::Value = serde_json::from_str(texto).expect("json do projeto v3");
+    assert_eq!(
+        v["meta"]["versao_formato"], 3,
+        "o arquivo histórico é da versão 3"
+    );
+    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    serde_json::from_value(v).expect("o projeto v3 abre como v4")
+}
+
+/// O mesmo para um registro gravado na versão 3: o `meta` do antes e do depois, se estiver no
+/// registro, passa a dizer a versão atual (senão o registro não confere com o projeto aberto).
+pub fn registro_de_v3(texto: &str) -> Registro {
+    fn trocar(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(mapa) => {
+                if mapa.get("versao_formato") == Some(&serde_json::json!(3)) {
+                    mapa.insert("versao_formato".into(), serde_json::json!(VERSAO_FORMATO));
+                }
+                mapa.values_mut().for_each(trocar);
+            }
+            serde_json::Value::Array(itens) => itens.iter_mut().for_each(trocar),
+            _ => {}
+        }
+    }
+    let mut v: serde_json::Value = serde_json::from_str(texto).expect("json do registro v3");
+    trocar(&mut v);
+    serde_json::from_value(v).expect("o registro v3 abre como v4")
+}
+
 pub fn codigos(sistema: &str, codigo: &str) -> BTreeMap<String, String> {
     [(sistema.to_owned(), codigo.to_owned())].into()
 }

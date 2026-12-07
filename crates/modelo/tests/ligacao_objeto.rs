@@ -94,10 +94,14 @@ fn objeto_so_aparece_no_json_quando_existe() {
     let l = serde_json::to_value(LigacaoCota::default()).unwrap();
     assert!(l.get("objeto").is_none());
     // Os exemplos antigos abrem sem o campo, sem mudar, e gravam sem ele.
-    for nome in ["projeto-v3.json", "projeto-v3-antes-da-numeracao-fixa.json"] {
+    for nome in ["projeto-v4.json", "projeto-v3-antes-da-numeracao-fixa.json"] {
         let texto = ler(nome);
         assert!(!texto.contains("\"objeto\""), "{nome}");
-        let p: Projeto = serde_json::from_str(&texto).unwrap();
+        let p = if nome.contains("-v3-") {
+            projeto_de_v3(&texto)
+        } else {
+            serde_json::from_str(&texto).unwrap()
+        };
         for (_, d) in p.desenhos().iter() {
             for e in d.documento.modelo.iter() {
                 if let Forma2D::Cota(c) = &e.forma {
@@ -111,7 +115,7 @@ fn objeto_so_aparece_no_json_quando_existe() {
             .unwrap()
             .contains("\"objeto\":{")
     );
-    let do_arquivo: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let do_arquivo: serde_json::Value = serde_json::from_str(&ler("projeto-v4.json")).unwrap();
     assert_eq!(
         serde_json::to_value(exemplo_completo()).unwrap(),
         do_arquivo

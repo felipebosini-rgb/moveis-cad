@@ -288,6 +288,11 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 matches!(p.fundo, Fundo::Sobreposto),
                 Acao::Editar(EdicaoDoMovel::Fundo(Fundo::Sobreposto)),
             ),
+            c.botao(
+                "Sem fundo",
+                matches!(p.fundo, Fundo::SemFundo),
+                Acao::Editar(EdicaoDoMovel::Fundo(Fundo::SemFundo)),
+            ),
         ];
         secoes.push(SecaoDoPainel {
             titulo: "FUNDO".into(),
@@ -1384,6 +1389,13 @@ mod testes {
             Fundo::Sobreposto
         ));
         let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "FUNDO", "", "Sem fundo"));
+        assert!(matches!(
+            s.parametros_do_movel(m).unwrap().fundo,
+            Fundo::SemFundo
+        ));
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "FUNDO", "", "Sem fundo").ativo);
         clicar(
             &mut s,
             &c,
@@ -1415,7 +1427,7 @@ mod testes {
         );
 
         s.projeto().validar().unwrap();
-        for _ in 0..6 {
+        for _ in 0..7 {
             s.desfazer().unwrap();
         }
         assert_eq!(s.projeto(), &antes);

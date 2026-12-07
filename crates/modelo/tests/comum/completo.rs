@@ -16,6 +16,7 @@ pub const MALHA_Y: u128 = 105;
 pub const CENA_ORTOGONAL: u128 = 106;
 pub const AEREO: u128 = 110;
 pub const TORRE: u128 = 120;
+pub const PIA: u128 = 125;
 pub const LIVRE: u128 = 130;
 pub const CHAPA_LIVRE: u128 = 131;
 pub const CORREDICA_MANUAL: u128 = 132;
@@ -230,6 +231,47 @@ pub fn torre() -> Movel {
     }
 }
 
+/// Balcão de pia: sem fundo (decisão F4, formato v4), sem tampo inteiro (travessas), pés.
+pub fn balcao_de_pia() -> Movel {
+    let padrao = PadraoConstrutivo {
+        fundo: Fundo::SemFundo,
+        ..PadraoConstrutivo::default()
+    };
+    Movel {
+        proximo_numero_peca: 1,
+        ambiente: id(COZINHA),
+        nome: "Balcão da pia".into(),
+        posicao: Transformacao::identidade().com_translacao(1200.0, 0.0, 0.0),
+        receita: Some(Receita {
+            motor: 1,
+            caixa: Caixa {
+                largura: mm(800.0),
+                altura: mm(720.0),
+                profundidade: mm(560.0),
+                material_caixa: id(MDF15),
+                material_fundo: id(MDF6),
+                material_frente: id(MDF18),
+                material_fita_caixa: Some(id(FITA)),
+                material_fita_frente: None,
+                tampo: Tampo::Travessas { largura: mm(80.0) },
+                base: Base::Chao,
+                lateral_a_vista: [false, false],
+            },
+            interior: Vao {
+                no: 0,
+                conteudo: Conteudo::Livre(vec![]),
+            },
+            frentes: vec![],
+            padrao,
+            proximo_no: 1,
+        }),
+        ajustes: vec![],
+        encostado_em: None,
+        etiquetas: vec![],
+        numero: 4,
+    }
+}
+
 /// Móvel livre (sem receita) com uma chapa manual usinada nas outras faces e uma corrediça
 /// manual.
 pub fn movel_livre() -> Movel {
@@ -329,7 +371,7 @@ pub fn exemplo_completo() -> Projeto {
         tx.alterar_meta(|m| {
             m.codigos_externos.insert("erp".into(), "OBRA-77".into());
             // Três móveis numerados (1, 2, 3); o balcão do exemplo base ficou sem número.
-            m.proximo_numero_movel = 4;
+            m.proximo_numero_movel = 5;
         });
         // Corrediça vendida em par (duas por unidade) e com a regra conferida.
         tx.alterar(id::<ItemFerragem>(CORREDICA), |i| {
@@ -523,6 +565,7 @@ pub fn exemplo_completo() -> Projeto {
         )?;
         tx.inserir_com_id(id(AEREO), aereo())?;
         tx.inserir_com_id(id(TORRE), torre())?;
+        tx.inserir_com_id(id(PIA), balcao_de_pia())?;
         tx.inserir_com_id(id(LIVRE), movel_livre())?;
         tx.inserir_com_id(id(CHAPA_LIVRE), chapa_livre())?;
         tx.inserir_com_id(id(CORREDICA_MANUAL), corredica_manual())?;

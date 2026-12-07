@@ -95,6 +95,8 @@ fn comprimento(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>)
     let ocupado = match receita.padrao.fundo {
         Fundo::Rasgo { recuo, .. } => i64::from(recuo.um()) + i64::from(espessura_fundo.um()),
         Fundo::Sobreposto => i64::from(espessura_fundo.um()),
+        // Sem fundo, nada ocupa o comprimento atrás da caixa.
+        Fundo::SemFundo => 0,
     };
 
     let mut ocorrencias = Ocorrencias::default();

@@ -164,10 +164,8 @@ fn conferir_invariantes(p: &Projeto) -> Result<(), String> {
 /// inverso dele (dois passos que tocam a cozinha, a chapa NICHO, a meta...).
 #[test]
 fn s1_diario_antigo_com_dois_passos_no_mesmo_objeto_aplica() {
-    let mut p: Projeto =
-        serde_json::from_str(&ler("projeto-v3-antes-da-numeracao-fixa.json")).unwrap();
-    let r: Registro =
-        serde_json::from_str(&ler("registro-v3-antes-da-numeracao-fixa.json")).unwrap();
+    let mut p = projeto_de_v3(&ler("projeto-v3-antes-da-numeracao-fixa.json"));
+    let r = registro_de_v3(&ler("registro-v3-antes-da-numeracao-fixa.json"));
     let original = p.clone();
     p.aplicar(&r).expect("passo 1 do diário antigo aplica");
     // O passo 1 deu número a quem ele tocou (fora do que o registro diz).

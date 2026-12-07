@@ -263,9 +263,22 @@ fn variantes_de_enums() {
             0,
         )));
     }
-    for f in [Fundo::Sobreposto, PadraoConstrutivo::default().fundo] {
+    for f in [
+        Fundo::Sobreposto,
+        Fundo::SemFundo,
+        PadraoConstrutivo::default().fundo,
+    ] {
         ida_e_volta(&f);
     }
+    // A variante "sem fundo" (decisão F4) grava só a etiqueta, no estilo das outras.
+    assert_eq!(
+        serde_json::to_value(Fundo::SemFundo).unwrap(),
+        serde_json::json!({"tipo": "sem_fundo"})
+    );
+    assert_eq!(
+        serde_json::from_str::<Fundo>(r#"{"tipo":"sem_fundo"}"#).unwrap(),
+        Fundo::SemFundo
+    );
     for j in [
         JuncaoCaixa::MinifixCavilha,
         JuncaoCaixa::Cavilha,
@@ -415,7 +428,7 @@ fn formato_do_json_legivel() {
 
     let v = serde_json::to_value(exemplo()).unwrap();
     assert!(v["chapas"]["00000000-0000-0000-0000-00000000002a"].is_object());
-    assert_eq!(v["meta"]["versao_formato"], 3);
+    assert_eq!(v["meta"]["versao_formato"], 4);
     assert_eq!(
         v["meta"]["codigos_externos"],
         serde_json::json!({"marcenaria_app": "PRJ-0001"})

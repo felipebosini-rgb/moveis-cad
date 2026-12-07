@@ -342,8 +342,7 @@ fn ler(nome: &str) -> String {
 
 #[test]
 fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje() {
-    let mut antigo: Projeto =
-        serde_json::from_str(&ler("projeto-v3-antes-da-numeracao-fixa.json")).expect("abre");
+    let mut antigo = projeto_de_v3(&ler("projeto-v3-antes-da-numeracao-fixa.json"));
     assert!(antigo.ambientes().iter().all(|(_, a)| a.codigo == 0));
     assert!(antigo.chapas().iter().all(|(_, c)| c.numero == 0));
     assert!(
@@ -362,6 +361,11 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
     let mut esperado = serde_json::to_value(exemplo_completo()).unwrap();
     esperado["meta"]["proximo_numero_movel"] = 5.into();
     esperado["moveis"][id::<Movel>(40).to_string()]["numero"] = 4.into();
+    // O arquivo antigo (v3) não tem o balcão de pia sem fundo, acrescentado ao exemplo na v4.
+    esperado["moveis"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&id::<Movel>(comum::completo::PIA).to_string());
     let migrado = serde_json::to_value(&antigo).unwrap();
     let mut diferencas = Vec::new();
     diferenca_de_json("", &migrado, &esperado, &mut diferencas);

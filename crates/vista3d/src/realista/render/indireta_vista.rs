@@ -66,6 +66,8 @@ const TAMANHO_DO_UNIFORME_DA_COMPOSICAO: u64 = 112;
 /// e a parede do fundo estão a muitos pixels de distância, e uma superfície inclinada, a zero.
 pub(super) const TOLERANCIA_DO_PLANO_EM_PIXELS: f32 = 6.0;
 
+/// O pipeline da composição para o teste sintético (a vista usa o mesmo, criado na thread).
+#[cfg(feature = "exemplos")]
 pub(super) fn pipeline_de_compor(
     device: &wgpu::Device,
     formato_hdr: wgpu::TextureFormat,

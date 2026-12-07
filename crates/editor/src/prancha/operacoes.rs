@@ -172,17 +172,85 @@ pub fn numerar_prancha(
 }
 
 /// Muda o formato do papel; as margens voltam às da NBR 10068 do formato novo.
+///
+/// **Nenhuma janela se perde**: as janelas destravadas que ficariam fora da folha nova são trazidas
+/// para dentro (o centro anda o mínimo, o tamanho não muda; se a janela é maior que a folha nova,
+/// fica centrada), no mesmo passo de desfazer. As travadas não se mexem. Devolve o aviso para a
+/// tela, se houve o que avisar: quantas janelas foram trazidas e quais travadas ficaram fora (a
+/// montagem da prancha também avisa de toda janela que sai da folha).
 pub fn mudar_formato(
     mundo: &mut Mundo<'_>,
     prancha: Id<Prancha>,
     formato: FormatoDaPrancha,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    let desenho = mundo
+        .projeto
+        .vista()
+        .desenho_da_prancha(prancha)
+        .map(|(id, _)| id);
+    let limite = {
+        let (l, a) = formato.dimensoes();
+        Retangulo {
+            x0: 0.0,
+            y0: 0.0,
+            x1: l,
+            y1: a,
+        }
+    };
+    let mut trazidas = 0usize;
+    let mut presas: Vec<i32> = Vec::new();
     mundo.transacao("Formato da prancha", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| {
             p.formato = formato;
             p.margens = MargensDaPrancha::nbr_10068(&formato);
-        })
-    })
+        })?;
+        if let Some(desenho) = desenho {
+            tx.alterar(desenho, |d: &mut Desenho2D| {
+                let Some(folha) = folha_aberta(&d.documento) else {
+                    return;
+                };
+                for e in &mut d.documento.folhas[folha].entidades {
+                    let Forma2D::Janela(j) = &mut e.forma else {
+                        continue;
+                    };
+                    if j.numero == 1 {
+                        continue;
+                    }
+                    let r = Retangulo::da_janela(j);
+                    let dentro = r.x0 >= limite.x0 - 1e-9
+                        && r.y0 >= limite.y0 - 1e-9
+                        && r.x1 <= limite.x1 + 1e-9
+                        && r.y1 <= limite.y1 + 1e-9;
+                    if dentro {
+                        continue;
+                    }
+                    if j.travada {
+                        presas.push(j.numero);
+                        continue;
+                    }
+                    let c = mover(&r, r.centro(), &limite).centro();
+                    j.centro.x = c.x;
+                    j.centro.y = c.y;
+                    trazidas += 1;
+                }
+            })?;
+        }
+        Ok(())
+    })?;
+    let mut avisos: Vec<String> = Vec::new();
+    if trazidas > 0 {
+        avisos.push(format!(
+            "{trazidas} janela(s) foram trazidas para dentro da folha nova."
+        ));
+    }
+    if !presas.is_empty() {
+        let lista: Vec<String> = presas.iter().map(i32::to_string).collect();
+        avisos.push(format!(
+            "A(s) janela(s) travada(s) {} ficaram fora da folha nova: destrave e mova.",
+            lista.join(", ")
+        ));
+    }
+    Ok((!avisos.is_empty()).then(|| avisos.join(" ")))
 }
 
 /// Apaga a prancha e o desenho dela (as vistas não mudam).
@@ -964,8 +1032,9 @@ pub fn extensao_da_vista(
 }
 
 /// Alarga a caixa do que a vista desenha com a folga da janela nova. Os limites contam só o ponto
-/// de inserção dos textos, e o título da vista ("ELEVAÇÃO" e, abaixo dele, "ESC. 1:25") sairia
-/// cortado na borda da janela: a folga de baixo é maior para caber as duas linhas.
+/// de inserção dos textos, e o título que a montagem da prancha escreve embaixo da janela (o nome
+/// da vista e, abaixo dele, "ESC. 1:25"; ver `cad2d::prancha`) ocupa a faixa de baixo da janela: a
+/// folga de baixo é maior para caber as duas linhas.
 pub fn alargar_extensao((mn, mx): (Ponto2D, Ponto2D), denominador: u32) -> (Ponto2D, Ponto2D) {
     let d = f64::from(denominador.max(1));
     let (lado, baixo) = (FOLGA_DA_JANELA_MM * d, FOLGA_INFERIOR_DA_JANELA_MM * d);

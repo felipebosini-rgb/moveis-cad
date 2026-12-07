@@ -287,6 +287,8 @@ fn construir(
     let parametros = ParametrosVista {
         escala: definicao.escala.como_f64(),
         limites,
+        // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
+        titulo: false,
         ..ParametrosVista::default()
     };
     let (vista, projecao) = gerar(projeto, definicao, &parametros);

@@ -171,6 +171,8 @@ fn montar_todas(
         hoje: hoje.to_owned(),
         area_visivel: None,
         moldura_e_carimbo: true,
+        // A borda das janelas é só da tela: não sai no PDF nem na impressão.
+        bordas_das_janelas: false,
         ..OpcoesDaPrancha::default()
     };
     let mut montadas = Vec::new();
@@ -534,6 +536,68 @@ mod testes {
                 "um argumento só, com espaço"
             );
         }
+    }
+
+    #[test]
+    fn o_pdf_e_a_impressao_saem_sem_a_borda_das_janelas_e_com_o_nome_da_vista() {
+        use crate::planta::Mundo;
+        use cad2d::exibicao::FormaPrimitiva;
+        use modelo::{EscopoDaVista, FormatoDaPrancha, Historico, TipoDaVista};
+        let mut projeto = Projeto::novo("T");
+        let mut historico = Historico::default();
+        let (prancha, janela) = {
+            let mut m = Mundo::novo(&mut projeto, &mut historico);
+            let prancha =
+                super::super::operacoes::criar_prancha(&mut m, "P", FormatoDaPrancha::A3_PAISAGEM)
+                    .unwrap();
+            let vista = super::super::operacoes::criar_vista(
+                &mut m,
+                "Planta térrea",
+                50,
+                TipoDaVista::Planta {
+                    escopo: EscopoDaVista::Nivel { nivel: None },
+                },
+            )
+            .unwrap();
+            let janela =
+                super::super::operacoes::criar_janela(&mut m, prancha, vista, None, None).unwrap();
+            (prancha, janela)
+        };
+        let versao = VersaoDoModelo::nova(cad2d::prancha::IdentidadeDoProjeto::nova(), 1);
+        let mut cache = CacheDeVistas::novo();
+        let mut avisos = Vec::new();
+        let montadas = montar_todas(
+            &projeto,
+            &[prancha],
+            versao,
+            &mut cache,
+            &[],
+            "2026-12-07",
+            &mut avisos,
+        )
+        .unwrap();
+        let x = &montadas[0].exibicao.exibicao;
+        let bordas = |x: &cad2d::exibicao::Exibicao| {
+            x.primitivas
+                .iter()
+                .filter(|p| p.origem == Some(janela))
+                .count()
+        };
+        assert_eq!(bordas(x), 0, "o PDF não leva a borda da janela");
+        // O mesmo projeto montado para a tela tem a borda (4 lados).
+        let tela =
+            montar_prancha(&projeto, prancha, versao, &mut cache, &Default::default()).unwrap();
+        assert_eq!(bordas(&tela.exibicao), 4);
+        // E o nome e a escala da vista saem embaixo da janela, no PDF também.
+        let textos: Vec<&str> = x
+            .primitivas
+            .iter()
+            .filter_map(|p| match &p.forma {
+                FormaPrimitiva::Texto(t) => Some(t.texto.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(textos.contains(&"Planta térrea") && textos.contains(&"ESC. 1:50"));
     }
 
     #[test]

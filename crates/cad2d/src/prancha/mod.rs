@@ -21,6 +21,16 @@
 //! | desligada | só a borda |
 //! | fora da área visível ([`OpcoesDaPrancha::area_visivel`]) | só a borda; a vista **não é gerada** |
 //!
+//! # O título de cada janela
+//!
+//! Embaixo de cada janela de vista desenhada a montagem escreve o **nome da vista** e
+//! "ESC. 1:n" (ver o módulo `titulos`), na faixa de 12 mm que a janela nova reserva. Vale para
+//! todo tipo de vista, e o título genérico que o gerador das vistas verticais escrevia dentro do
+//! desenho ("ELEVAÇÃO") fica desligado na prancha ([`ParametrosVista::titulo`]
+//! (crate::vistas::ParametrosVista)); fora da prancha o gerador continua escrevendo.
+//! [`OpcoesDaPrancha::titulos_das_janelas`] desliga. A **borda** das janelas só aparece na tela
+//! ([`OpcoesDaPrancha::bordas_das_janelas`]): o PDF e a impressão a tiram.
+//!
 //! # A escala da janela de vista
 //!
 //! **A escala é da vista, não da janela.** O papel/modelo de uma janela de vista é
@@ -55,6 +65,7 @@
 
 mod cache;
 mod carimbo;
+mod titulos;
 mod vista;
 
 use std::collections::HashMap;
@@ -99,6 +110,13 @@ pub struct OpcoesDaPrancha {
     pub area_visivel: Option<[f64; 4]>,
     /// Desenha o contorno do papel, a moldura da área útil e o carimbo.
     pub moldura_e_carimbo: bool,
+    /// Escreve embaixo de cada janela de vista desenhada o nome da vista e a escala
+    /// ("ESC. 1:50"), na camada `AX-TITULO-VISTA`.
+    pub titulos_das_janelas: bool,
+    /// Desenha a borda das janelas. `true` na tela (é por onde se pega e se vê a janela);
+    /// `false` no PDF e na impressão: a borda é só enquadramento, como a viewport numa camada que
+    /// não imprime (`Defpoints`) do AutoCAD.
+    pub bordas_das_janelas: bool,
 }
 
 impl Default for OpcoesDaPrancha {
@@ -109,6 +127,8 @@ impl Default for OpcoesDaPrancha {
             hoje: String::new(),
             area_visivel: None,
             moldura_e_carimbo: true,
+            titulos_das_janelas: true,
+            bordas_das_janelas: true,
         }
     }
 }
@@ -134,6 +154,9 @@ pub enum CodigoDoAvisoDaPrancha {
     CarimboNaoCabe,
     /// O bloco do carimbo não existe, está vazio ou não tem atributos.
     CarimboSemBloco,
+    /// A janela não cabe inteira na folha (por exemplo depois de trocar o formato com a janela
+    /// travada): o que passa da borda do papel não sai na impressão.
+    JanelaForaDaFolha,
     /// Aviso da exibição (curva simplificada, teto de primitivas...).
     DaExibicao,
 }
@@ -228,6 +251,20 @@ fn cruza(j: &Janela, area: [f64; 4], mm_por_unidade: f64) -> bool {
         return false;
     }
     x1 >= area[0] && x0 <= area[2] && y1 >= area[1] && y0 <= area[3]
+}
+
+/// A janela cabe inteira no papel `[0, largura] x [0, altura]` (mm)? Números que não são finitos
+/// contam como fora.
+fn janela_cabe_no_papel(j: &Janela, mm_por_unidade: f64, largura: f64, altura: f64) -> bool {
+    let (hl, ha) = (j.largura / 2.0, j.altura / 2.0);
+    let (x0, y0, x1, y1) = (
+        (j.centro.x - hl) * mm_por_unidade,
+        (j.centro.y - ha) * mm_por_unidade,
+        (j.centro.x + hl) * mm_por_unidade,
+        (j.centro.y + ha) * mm_por_unidade,
+    );
+    let tol = 1e-6;
+    x0 >= -tol && y0 >= -tol && x1 <= largura + tol && y1 <= altura + tol
 }
 
 /// Monta a prancha `prancha_id` do projeto para a `versao` dele (a identidade da instância do
@@ -326,8 +363,22 @@ pub fn montar_prancha(
         mapa.insert(*id, conteudo);
     }
     let mut janelas: Vec<JanelaMontada> = Vec::new();
+    let mut titulos: Vec<titulos::TituloDeJanela> = Vec::new();
     let mut avisadas: Vec<Id<DefinicaoDeVista>> = Vec::new();
+    let (papel_l, papel_a) = prancha.formato.dimensoes();
     for (id_j, j) in janelas_da_folha(folha) {
+        if j.numero != 1 && !janela_cabe_no_papel(j, mm_do_papel, papel_l, papel_a) {
+            avisos.push(AvisoDaPrancha {
+                codigo: CodigoDoAvisoDaPrancha::JanelaForaDaFolha,
+                janela: Some(id_j),
+                vista: j.vista,
+                mensagem: format!(
+                    "Janela {}: passa da borda da folha ({papel_l:.0} x {papel_a:.0} mm); o que \
+                     sai do papel não é impresso.",
+                    j.numero
+                ),
+            });
+        }
         let situacao = match j.vista {
             _ if j.numero == 1 || j.estado == 0 => SituacaoDaJanela::Desligada,
             None => SituacaoDaJanela::DoModelo,
@@ -369,6 +420,21 @@ pub fn montar_prancha(
                             });
                         }
                     }
+                    let nome = projeto.obter(v).map(|d| {
+                        if d.nome.trim().is_empty() {
+                            d.tipo.rotulo().to_owned()
+                        } else {
+                            d.nome.clone()
+                        }
+                    });
+                    titulos.push(titulos::TituloDeJanela {
+                        centro_x: j.centro.x * mm_do_papel,
+                        y_baixo: (j.centro.y - j.altura / 2.0) * mm_do_papel,
+                        largura: j.largura * mm_do_papel,
+                        altura: j.altura * mm_do_papel,
+                        nome: nome.unwrap_or_default(),
+                        escala: format!("ESC. 1:{denominador}"),
+                    });
                     SituacaoDaJanela::Desenhada
                 }
             },
@@ -409,6 +475,30 @@ pub fn montar_prancha(
     }
 
     let mut exibicao = Exibicao::montar_folha_com_vistas(desenho, folha, &mapa, &opcoes.exibicao);
+
+    // A borda das janelas só aparece na tela: no papel ela é enquadramento (as primitivas dela
+    // vêm da entidade janela, ou do contorno que a recorta).
+    if !opcoes.bordas_das_janelas {
+        let mut bordas: std::collections::HashSet<Id<Entidade2D>> =
+            std::collections::HashSet::new();
+        for (id_j, j) in janelas_da_folha(folha) {
+            bordas.insert(id_j);
+            bordas.extend(j.contorno);
+        }
+        exibicao
+            .primitivas
+            .retain(|p| p.origem.is_none_or(|o| !bordas.contains(&o)));
+    }
+
+    // O nome e a escala de cada vista, embaixo da janela.
+    if opcoes.titulos_das_janelas && !titulos.is_empty() {
+        let doc = titulos::desenhar(&titulos, desenho);
+        let x = Exibicao::montar(&doc, &opcoes.exibicao);
+        exibicao.primitivas.extend(x.primitivas);
+        for a in x.avisos {
+            exibicao.avisar(a);
+        }
+    }
 
     // A moldura e o carimbo, por cima.
     if opcoes.moldura_e_carimbo {

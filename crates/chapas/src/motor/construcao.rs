@@ -14,7 +14,7 @@ use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::intencao::Intencao;
-use crate::motor::interior::VaoGeo;
+use crate::motor::interior::{GeometriaDoVao, VaoGeo};
 use crate::pendencia::{CodigoPendencia, Pendencia};
 
 /// Chapa gerada e o que o motor precisa lembrar dela.
@@ -310,6 +310,19 @@ pub(crate) fn construir(
     for (i, trecho) in receita.trechos.iter().enumerate() {
         let deslocamento_x = receita.inicio_do_trecho(i);
         let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
+        base.vaos
+            .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {
+                no: *no,
+                trecho: i,
+                livre: matches!(
+                    achar_vao(&trecho.interior, *no).map(|v| &v.conteudo),
+                    Some(Conteudo::Livre(_))
+                ),
+                x: (g.x.0 + deslocamento_x, g.x.1 + deslocamento_x),
+                y: g.y,
+                z: g.z,
+                espessura: c.m.e,
+            }));
         base.pecas.extend(c.pecas);
         base.intencoes.extend(c.intencoes);
         for p in c.pendencias {
@@ -321,9 +334,21 @@ pub(crate) fn construir(
     Ok(base)
 }
 
+/// O vão de número `no` na árvore de vãos, se ela o tem.
+fn achar_vao(vao: &Vao, no: u32) -> Option<&Vao> {
+    if vao.no == no {
+        return Some(vao);
+    }
+    match &vao.conteudo {
+        Conteudo::Livre(_) => None,
+        Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| achar_vao(&p.vao, no)),
+    }
+}
+
 /// O que a construção de todos os trechos devolve.
 #[derive(Default)]
 pub(crate) struct Montagem {
+    pub vaos: Vec<GeometriaDoVao>,
     pub pecas: BTreeMap<Chave, Peca>,
     pub intencoes: Vec<Intencao>,
     pub pendencias: Vec<Pendencia>,

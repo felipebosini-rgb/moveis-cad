@@ -12,9 +12,6 @@ const TAU: f32 = 6.28318530717959;
 const FRAC_1_PI: f32 = 0.31830988618379;
 const LONGE: f32 = 1.0e30;
 const SEM_ACERTO: u32 = 0xffffffffu;
-// A pilha da travessia: no máximo a profundidade da BVH que a GPU aceita (`PROFUNDIDADE_MAXIMA_NA_GPU`,
-// conferida na montagem); a do apartamento de 2,8 M de triângulos tem 46.
-const PILHA_MAXIMA: u32 = 64u;
 const RUGOSIDADE_MINIMA: f32 = 0.045;
 const DISTANCIA_MINIMA_DA_LUZ_MM: f32 = 8.0;
 const B_MINIMO_FITA: f32 = 8.0;
@@ -43,6 +40,14 @@ override LADO_X: u32 = 8;
 override LADO_Y: u32 = 8;
 override DOIS_BINDINGS: bool = true;
 override INVOCACOES: u32 = LADO_X * LADO_Y;
+// A pilha (I4 da revisão do PR 51; a GPU de verdade escolhe, ver `PilhaDaIndireta` em `gpu.rs`):
+// `PILHA_NIVEIS` níveis (64 ou 32) em memória de grupo (`PILHA_PRIVADA` falso, o padrão) ou em
+// `var<private>` (`PILHA_PRIVADA` verdadeiro; `PILHA_GRUPO` vale 1 e a memória de grupo some).
+// A profundidade da BVH que a GPU aceita é a de `PILHA_NIVEIS` (conferida na montagem e no envio; a do
+// apartamento de 2,8 M de triângulos tem 46).
+override PILHA_NIVEIS: u32 = 64;
+override PILHA_PRIVADA: bool = false;
+override PILHA_GRUPO: u32 = PILHA_NIVEIS * INVOCACOES;
 
 // A pilha da travessia, **por invocação**, na memória de grupo: o WGSL manda zerar todo `var` local e
 // o naga emite `uint pilha[96] = (uint[96])0` a cada travessia (10 por pixel), 384 B de escrita cada.
@@ -50,9 +55,28 @@ override INVOCACOES: u32 = LADO_X * LADO_Y;
 // produção desliga `zero_initialize_workgroup_memory`; a travessia só lê o que escreveu). A entrada
 // da invocação `i` no nível `n` fica em `pilha[n * INVOCACOES + i]` (as invocações vizinhas em bancos
 // vizinhos). Com 64 invocações e 64 níveis são 16 KiB, o mínimo que as APIs garantem.
-var<workgroup> pilha: array<u32, PILHA_MAXIMA * INVOCACOES>;
+var<workgroup> pilha: array<u32, PILHA_GRUPO>;
+// A variante privada: 64 entradas por invocação, zeradas **uma vez por invocação** (não a cada
+// travessia) e fora da memória de grupo (não limita a ocupação). O tamanho de um `var<private>` é
+// constante: com `PILHA_NIVEIS` 32 só os 32 primeiros níveis são usados.
+var<private> pilha_privada: array<u32, 64>;
 // O índice da invocação no grupo (a coluna da pilha), posto no começo de cada entrada.
 var<private> coluna: u32;
+
+fn pilha_escrever(nivel: u32, no: u32) {
+    if (PILHA_PRIVADA) {
+        pilha_privada[nivel] = no;
+    } else {
+        pilha[nivel * INVOCACOES + coluna] = no;
+    }
+}
+
+fn pilha_ler(nivel: u32) -> u32 {
+    if (PILHA_PRIVADA) {
+        return pilha_privada[nivel];
+    }
+    return pilha[nivel * INVOCACOES + coluna];
+}
 
 struct NoBvh {
     minimo: vec3<f32>,
@@ -344,15 +368,15 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
                 if (acerta_a && acerta_b) {
                     // Desce pelo filho mais perto e empilha o outro.
                     if (ta <= tb) {
-                        pilha[sp * INVOCACOES + coluna] = b;
+                        pilha_escrever(sp, b);
                         n = na;
                         t_no = ta;
                     } else {
-                        pilha[sp * INVOCACOES + coluna] = a;
+                        pilha_escrever(sp, a);
                         n = nb;
                         t_no = tb;
                     }
-                    sp = min(sp + 1u, PILHA_MAXIMA - 1u);
+                    sp = min(sp + 1u, PILHA_NIVEIS - 1u);
                     continue;
                 }
                 if (acerta_a) {
@@ -371,7 +395,7 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
             break;
         }
         sp = sp - 1u;
-        n = nos[pilha[sp * INVOCACOES + coluna]];
+        n = nos[pilha_ler(sp)];
         let te = entrada_na_caixa(n, o, inv, r.t);
         t_no = select(3.0e38, te, te >= 0.0);
     }
@@ -1048,10 +1072,14 @@ fn caminho_gbuffer(
 // (o mesmo código, outro buffer no binding 6), e só a fusão mexe no acumulador: a imagem composta
 // mostra **só amostras completas**, nunca metade das linhas com uma amostra a mais.
 @compute @workgroup_size(8, 8, 1)
-fn fundir(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // O despacho é 2D (o limite é de 65535 grupos por dimensão): `faixa.z` é a largura, em
-    // invocações, de uma linha de grupos.
-    let i = gid.x + gid.y * P.faixa.z;
+fn fundir(
+    @builtin(workgroup_id) grupo: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    // O despacho é 2D (o limite é de 65535 grupos por dimensão): `faixa.z` é quantos grupos cabem
+    // numa linha do despacho. O índice é linear, `grupo linear * 64 + invocação local`: as 64
+    // leituras de um grupo ficam contíguas na memória (M6 do PR 51), em vez de 8 retalhos de 32 B.
+    let i = (grupo.x + grupo.y * P.faixa.z) * 64u + local;
     if (i >= P.dims.x * P.dims.y * 6u) {
         return;
     }

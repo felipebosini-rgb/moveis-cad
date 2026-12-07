@@ -2055,8 +2055,8 @@ fn o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_d
 // (S8b)
 // ---------------------------------------------------------------------------------------------
 
-/// Uma BVH em **pente** de 64 níveis (a profundidade que a pilha da GPU aceita) em que a pilha chega
-/// a 63 entradas. O nó interno `k` tem a folha `L_k` à esquerda e o interno `k + 1` à direita (o
+/// Uma BVH em **pente** de `niveis` níveis (64: a profundidade que a pilha da GPU aceita) em que a
+/// pilha chega a `niveis - 1` entradas. O nó interno `k` tem a folha `L_k` à esquerda e o interno `k + 1` à direita (o
 /// último, a folha `F`). Cada folha tem um triângulo **fino** na diagonal `y = z` (a caixa dele cobre
 /// o quadro todo, o triângulo nenhum raio) e as folhas `L_k` têm, além dele, um triângulo de verdade
 /// em `(y_k, z_k)`, fora da diagonal. Os planos `x` diminuem com a profundidade: o filho de baixo
@@ -2064,15 +2064,15 @@ fn o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_d
 /// e só o triângulo de verdade da folha `L_k` acerta o raio que passa por `(y_k, z_k)`. A folha
 /// `L_k` sai da pilha por último quanto menor o `k`: uma pilha rasa perde as folhas empilhadas
 /// depois do nível dela.
-fn bvh_em_pente_de_64_niveis() -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
+fn bvh_em_pente(niveis: u32) -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
     use vista3d::Caixa3;
     use vista3d::realista::indireta::{EstatisticasBvh, NoBvh, TrianguloBvh, materiais_da_cena};
     const R: f32 = 1000.0;
-    const INTERNOS: u32 = 63;
+    let internos: u32 = niveis - 1;
     let x_de = |k: u32| 1000.0 - 10.0 * k as f32;
-    let x_fim = x_de(INTERNOS);
+    let x_fim = x_de(internos);
     let caixa = |x0: f32, x1: f32| ([x0 - 1.0, -R - 1.0, -R - 1.0], [x1 + 1.0, R + 1.0, R + 1.5]);
-    let mut nos = vec![NoBvh::default(); 2 * INTERNOS as usize + 1];
+    let mut nos = vec![NoBvh::default(); 2 * internos as usize + 1];
     let mut triangulos = Vec::new();
     let fino = |x: f32| TrianguloBvh {
         v0: [x, -R, -R],
@@ -2081,7 +2081,7 @@ fn bvh_em_pente_de_64_niveis() -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
         ..TrianguloBvh::default()
     };
     let mut raios = Vec::new();
-    for k in 0..INTERNOS {
+    for k in 0..internos {
         let (y, z) = (20.0 + 5.0 * k as f32, -(20.0 + 5.0 * k as f32));
         let (min, max) = caixa(x_fim, x_de(k));
         nos[2 * k as usize] = NoBvh {
@@ -2107,7 +2107,7 @@ fn bvh_em_pente_de_64_niveis() -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
         });
     }
     let (min, max) = caixa(x_fim, x_fim);
-    nos[2 * INTERNOS as usize] = NoBvh {
+    nos[2 * internos as usize] = NoBvh {
         minimo: min,
         contagem: 1,
         maximo: max,
@@ -2118,9 +2118,9 @@ fn bvh_em_pente_de_64_niveis() -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
         estatisticas: EstatisticasBvh {
             triangulos: triangulos.len(),
             nos: nos.len(),
-            folhas: INTERNOS as usize + 1,
+            folhas: internos as usize + 1,
             triangulos_nas_folhas: triangulos.len(),
-            profundidade: INTERNOS + 1,
+            profundidade: internos + 1,
             ..EstatisticasBvh::default()
         },
         nos,
@@ -2140,7 +2140,7 @@ fn bvh_em_pente_de_64_niveis() -> (BvhPlana, Vec<([f32; 3], u32, f32)>) {
 fn a_bvh_em_pente_de_64_niveis_enche_a_pilha_e_a_gpu_acerta_a_folha_que_a_cpu_acerta() {
     use vista3d::realista::indireta::gpu::PROFUNDIDADE_MAXIMA_NA_GPU;
     let (_g, aberto, caminho) = precisa_de_compute!();
-    let (bvh, alvos) = bvh_em_pente_de_64_niveis();
+    let (bvh, alvos) = bvh_em_pente(64);
     bvh.validar().expect("o pente é uma BVH válida");
     assert_eq!(bvh.estatisticas.profundidade, PROFUNDIDADE_MAXIMA_NA_GPU);
     let na_gpu = BvhNaGpu::enviar(
@@ -2343,4 +2343,102 @@ fn a_cozinha_com_sol_e_luzes_iguala_a_cpu_com_as_duas_contribuicoes_grandes() {
         camera,
         opcoes: de_dia,
     });
+}
+
+/// I4 da revisão do PR 51: a pilha da travessia é configurável (memória de grupo de 64 ou de 32
+/// níveis, ou `var<private>`; grupos de 8 x 8 e 8 x 4) e **todas** as variantes dão a mesma travessia
+/// (nos raios hostis da cozinha e no pente cheio) e a mesma imagem, bit a bit: onde a pilha mora não
+/// muda nenhuma conta.
+#[test]
+fn todas_as_variantes_da_pilha_e_do_grupo_dao_a_mesma_travessia_e_a_mesma_imagem() {
+    use vista3d::realista::indireta::gpu::{PilhaDaIndireta, VarianteDoCaminho};
+    let (_g, aberto, _padrao) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let raios = raios_hostis(&bvh, 3000, 5);
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let variantes = [
+        (PilhaDaIndireta::Grupo, (8, 8)),
+        (PilhaDaIndireta::Grupo, (8, 4)),
+        (PilhaDaIndireta::Privada, (8, 8)),
+        (PilhaDaIndireta::Privada, (8, 4)),
+        (PilhaDaIndireta::Grupo32, (8, 8)),
+        (PilhaDaIndireta::Grupo32, (8, 4)),
+    ];
+    let mut de_referencia = None;
+    for (pilha, grupo) in variantes {
+        let v = VarianteDoCaminho { grupo, pilha };
+        let rotulo = v.texto();
+        let caminho = CaminhoGpu::novo_com(&aberto.dispositivo, &aberto.fila, v).expect("pipeline");
+        // A travessia confere com a CPU.
+        let (ruins, acertos) = conferir_travessia(&caminho, &na_gpu, &bvh, &raios);
+        assert!(
+            ruins.is_empty(),
+            "{rotulo}: {} divergências, por exemplo {:?}",
+            ruins.len(),
+            ruins.first()
+        );
+        assert!(acertos > 800, "{rotulo}: {acertos} acertos");
+        // O pente que enche a pilha (64 níveis; 32 na pilha curta, que recusa o de 64).
+        let (pente, alvos) = bvh_em_pente(pilha.niveis());
+        let pente_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &pente, limites).expect("cabe");
+        let entrada: Vec<_> = alvos
+            .iter()
+            .map(|(o, _, _)| (*o, [1.0, 0.0, 0.0], 1e30, false))
+            .collect();
+        let gpu = caminho.executar_raios(&pente_gpu, &entrada).expect("GPU");
+        for ((_, tri, _), g) in alvos.iter().zip(&gpu) {
+            assert_eq!(
+                g.triangulo,
+                Some(*tri),
+                "{rotulo}: pente de {} níveis",
+                pilha.niveis()
+            );
+        }
+        // A imagem (4 amostras): a mesma de todas as variantes, bit a bit.
+        let acc = {
+            let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+            let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+            let cfg = ConfigGpu {
+                largura: L,
+                altura: A,
+                opcoes: OpcoesCaminho::default(),
+                demodular: false,
+            };
+            caminho
+                .acumular(
+                    &na_gpu,
+                    &f,
+                    &mut acc,
+                    &cfg,
+                    &Primario::Camera(&cen.camera),
+                    4,
+                )
+                .expect("acumula");
+            acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê")
+        };
+        let bits: Vec<u32> = acc.media_indireta().iter().map(|x| x.to_bits()).collect();
+        match &de_referencia {
+            None => de_referencia = Some((rotulo, bits)),
+            Some((r, ref_bits)) => assert_eq!(&bits, ref_bits, "{rotulo} difere de {r}"),
+        }
+    }
+    // A pilha curta recusa a BVH que passa dos 32 níveis dela, em vez de estourar em silêncio.
+    let curta = CaminhoGpu::novo_com(
+        &aberto.dispositivo,
+        &aberto.fila,
+        VarianteDoCaminho {
+            grupo: (8, 8),
+            pilha: PilhaDaIndireta::Grupo32,
+        },
+    )
+    .expect("pipeline");
+    let (pente64, _) = bvh_em_pente(64);
+    let pente64_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &pente64, limites).expect("cabe");
+    let e = curta
+        .executar_raios(&pente64_gpu, &[([0.0; 3], [1.0, 0.0, 0.0], 1e30, false)])
+        .expect_err("a pilha de 32 níveis não guarda 64");
+    assert!(e.contains("64 níveis") && e.contains("grupo32"), "{e}");
 }

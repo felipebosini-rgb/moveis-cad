@@ -290,6 +290,9 @@ pub(in crate::realista) struct RecursosIndireta {
     /// tamanho e o motivo. Recalculado quando o tamanho muda; não mexe na BVH.
     sem_espaco: Option<((u32, u32), String)>,
     fontes: Option<FontesNaGpu>,
+    /// A placa não deu memória para a amostra em curso das faixas (M4 do PR 51): as passadas voltam
+    /// a ser inteiras até o acumulador ser refeito (outro tamanho, ou a opção ligada de novo).
+    sem_memoria_para_faixas: bool,
     pub acc: Option<AcumuladorGpu>,
     pub alvos: Option<AlvosIndireta>,
     pub pipeline_gbuffer: Option<wgpu::RenderPipeline>,
@@ -384,6 +387,7 @@ impl Default for RecursosIndireta {
             falha_permanente: None,
             sem_espaco: None,
             fontes: None,
+            sem_memoria_para_faixas: false,
             acc: None,
             alvos: None,
             pipeline_gbuffer: None,
@@ -432,6 +436,7 @@ impl RecursosIndireta {
         self.falha_permanente = None;
         self.sem_espaco = None;
         self.fontes = None;
+        self.sem_memoria_para_faixas = false;
         self.acc = None;
         self.alvos = None;
         self.chave = None;
@@ -951,7 +956,10 @@ impl RenderRealista {
         if r.acc.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
             match AcumuladorGpu::novo(&self.device, c.largura, c.altura, limites) {
-                Ok(a) => r.acc = Some(a),
+                Ok(a) => {
+                    r.acc = Some(a);
+                    r.sem_memoria_para_faixas = false;
+                }
                 Err(e) => {
                     return self.sem_espaco_neste_tamanho(
                         r,
@@ -1097,6 +1105,12 @@ impl RenderRealista {
             faixas_pedidas
         } else {
             r.faixas_forcadas.unwrap_or(faixas_pedidas)
+        };
+        // Sem memória para a amostra em curso, nada de faixas (M4).
+        let faixas_pedidas = if r.sem_memoria_para_faixas && linhas_feitas == 0 {
+            1
+        } else {
+            faixas_pedidas
         };
         let plano_f = plano_de_faixas(altura, faixas_pedidas);
         // A unidade do lote mudou: os dois lotes e o teto da parede valem na unidade nova.
@@ -1508,6 +1522,14 @@ impl RenderRealista {
             caminho.acumular_linhas(bvh, fontes, acc, &cfg, &Primario::GBuffer(&g), plano.linhas)
         {
             eprintln!("luz indireta: {e}");
+            // M4: sem memória para a amostra em curso, o laço não pode repetir a alocação a cada
+            // quadro, em silêncio: cai para passadas inteiras (`faixas = 1`) e segue.
+            if r.faixas > 1 && r.acc.as_ref().is_some_and(|a| !a.tem_amostra_em_curso()) {
+                r.sem_memoria_para_faixas = true;
+                r.lotes_recentes.reescalar(r.faixas, 1);
+                r.estado_do_lote = r.estado_do_lote.reescalar(r.faixas, 1);
+                r.faixas = 1;
+            }
             return;
         }
         r.lotes_recentes.registrar(plano.passadas);

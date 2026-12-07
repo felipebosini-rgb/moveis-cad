@@ -75,16 +75,178 @@ pub const GRUPO_PADRAO: (u32, u32) = (8, 8);
 
 /// A versão do shader do caminho de luz, para os relatórios da bancada dizerem de que shader vêm os
 /// números (a GPU de verdade é quem decide se ele ficou mais rápido).
-/// `B3` (2026-12-07): ponto único de travessia, any-hit nas sombras, escolha da luz uma vez por
-/// ponto (reservatório), pilha de 64 níveis em memória de grupo sem zerar, passada em faixas.
-/// `B3a` (antes): 4 cópias da travessia, pilha de 96 níveis zerada por invocação.
-pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, any-hit na sombra, reservatório de luz, pilha de 64 em memória de grupo sem zerar, faixas)";
+/// `B3` (2026-12-07): ponto único de travessia (uma chamada de `percorrer` em vez de quatro
+/// inlinadas), escolha da luz uma vez por ponto (reservatório), pilha de 64 níveis em memória de
+/// grupo sem zerar (`var<workgroup>`; as variantes `var<private>` e de 32 níveis, e o grupo 8 x 4,
+/// saem por `AXIORDOS_PILHA_INDIRETA` e `AXIORDOS_GRUPO_INDIRETA`), entradas separadas da vista e da
+/// câmera, `tri_em` sem desvio com a BVH num binding, passada em faixas e leitura única do nó ao
+/// desempilhar.
+/// `B3a` (antes): 4 cópias da travessia, pilha de 96 níveis zerada a cada travessia, duas passadas
+/// de `peso_da_luz` por luz. O **any-hit** nas sombras e o **filho mais perto primeiro** já eram do
+/// B3a: não são mudança do B3.
+pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, escolha da luz uma vez por ponto, pilha de 64 em memória de grupo sem zerar, entradas separadas da vista e da câmera, faixas)";
+
+/// Onde mora a pilha da travessia e quantos níveis ela tem (I4 da revisão do PR 51). A GPU de
+/// verdade decide qual serve: a pilha em memória de grupo limita quantos grupos ficam residentes
+/// (16 KiB por grupo de 64 invocações), e a privada vai para a memória de rascunho da invocação.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PilhaDaIndireta {
+    /// `var<workgroup>`, 64 níveis, 16 KiB por grupo de 64 invocações: **o padrão**, o do B3.
+    #[default]
+    Grupo,
+    /// `var<private>`, 64 níveis: zerada uma vez por invocação, não ocupa memória de grupo e não
+    /// limita a ocupação (a pilha do B3a, mas sem zerar a cada travessia).
+    Privada,
+    /// `var<workgroup>`, 32 níveis (8 KiB por grupo de 64), com a BVH limitada a 32 níveis na
+    /// montagem (`OpcoesBvh::profundidade_maxima`): o dobro de grupos residentes. As folhas do
+    /// fundo ficam com mais triângulos.
+    Grupo32,
+}
+
+impl PilhaDaIndireta {
+    /// A variante pedida em texto (`grupo`, `privada` ou `grupo32`); qualquer outra coisa vale o
+    /// padrão.
+    pub fn do_texto(pedido: Option<&str>) -> Self {
+        match pedido.map(|t| t.trim().to_lowercase()).as_deref() {
+            Some("privada") => PilhaDaIndireta::Privada,
+            Some("grupo32") => PilhaDaIndireta::Grupo32,
+            _ => PilhaDaIndireta::Grupo,
+        }
+    }
+
+    /// O nome que o relatório e `AXIORDOS_PILHA_INDIRETA` usam.
+    pub fn nome(self) -> &'static str {
+        match self {
+            PilhaDaIndireta::Grupo => "grupo",
+            PilhaDaIndireta::Privada => "privada",
+            PilhaDaIndireta::Grupo32 => "grupo32",
+        }
+    }
+
+    /// Níveis da pilha: a maior profundidade de BVH que a variante aceita.
+    pub fn niveis(self) -> u32 {
+        match self {
+            PilhaDaIndireta::Grupo | PilhaDaIndireta::Privada => 64,
+            PilhaDaIndireta::Grupo32 => 32,
+        }
+    }
+
+    /// A pilha mora em `var<private>` (e a memória de grupo não é usada).
+    pub fn e_privada(self) -> bool {
+        self == PilhaDaIndireta::Privada
+    }
+
+    /// Bytes de memória de grupo por grupo de `invocacoes` invocações.
+    pub fn memoria_de_grupo(self, invocacoes: u32) -> u32 {
+        if self.e_privada() {
+            0
+        } else {
+            self.niveis() * invocacoes * 4
+        }
+    }
+
+    /// Profundidade a que a BVH da montagem é limitada com esta pilha (só a de 32 níveis limita:
+    /// nas de 64, uma BVH mais funda é recusada no envio, como no B3).
+    pub fn limite_da_bvh(self) -> Option<u32> {
+        (self == PilhaDaIndireta::Grupo32).then_some(self.niveis())
+    }
+}
+
+/// A variante do shader do caminho: o grupo de trabalho e a pilha. O padrão é a do B3 (8 x 8, pilha
+/// de 64 níveis em memória de grupo); a bancada mede as outras (`AXIORDOS_GRUPO_INDIRETA`,
+/// `AXIORDOS_PILHA_INDIRETA`, ou a rodada `--ab-pilha`). O app usa sempre a do ambiente (o padrão).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VarianteDoCaminho {
+    pub grupo: (u32, u32),
+    pub pilha: PilhaDaIndireta,
+}
+
+impl Default for VarianteDoCaminho {
+    fn default() -> Self {
+        VarianteDoCaminho {
+            grupo: GRUPO_PADRAO,
+            pilha: PilhaDaIndireta::default(),
+        }
+    }
+}
+
+/// A variante que a bancada força numa rodada A/B (vale para quem cria o caminho depois: a thread de
+/// compilação da vista e a montagem da BVH leem [`VarianteDoCaminho::em_uso`]).
+static VARIANTE_FORCADA: Mutex<Option<VarianteDoCaminho>> = Mutex::new(None);
+
+impl VarianteDoCaminho {
+    /// A do ambiente: `AXIORDOS_GRUPO_INDIRETA` e `AXIORDOS_PILHA_INDIRETA` (o padrão sem eles).
+    pub fn do_ambiente() -> Self {
+        VarianteDoCaminho {
+            grupo: grupo_de_trabalho(std::env::var("AXIORDOS_GRUPO_INDIRETA").ok().as_deref()),
+            pilha: PilhaDaIndireta::do_texto(
+                std::env::var("AXIORDOS_PILHA_INDIRETA").ok().as_deref(),
+            ),
+        }
+    }
+
+    /// A que vale agora: a forçada por [`forcar`](Self::forcar), senão a do ambiente.
+    pub fn em_uso() -> Self {
+        let forcada = *VARIANTE_FORCADA.lock().unwrap_or_else(|e| e.into_inner());
+        forcada.unwrap_or_else(Self::do_ambiente)
+    }
+
+    /// Força a variante (`None` volta ao ambiente). Só para a rodada A/B da bancada.
+    pub fn forcar(variante: Option<Self>) {
+        *VARIANTE_FORCADA.lock().unwrap_or_else(|e| e.into_inner()) = variante;
+    }
+
+    /// Uma linha para o relatório: o grupo, a pilha e a memória de grupo por grupo de trabalho.
+    pub fn texto(&self) -> String {
+        let invocacoes = self.grupo.0 * self.grupo.1;
+        format!(
+            "grupo de trabalho {}x{} | pilha `{}` de {} níveis ({} KiB de memória de grupo por grupo de {invocacoes} invocações)",
+            self.grupo.0,
+            self.grupo.1,
+            self.pilha.nome(),
+            self.pilha.niveis(),
+            self.pilha.memoria_de_grupo(invocacoes) / 1024
+        )
+    }
+
+    /// As constantes de pipeline que o WGSL espera (`LADO_X`, `LADO_Y`, `PILHA_NIVEIS`,
+    /// `PILHA_PRIVADA`, `PILHA_GRUPO`).
+    fn constantes(&self) -> [(&'static str, f64); 5] {
+        let invocacoes = self.grupo.0 * self.grupo.1;
+        let niveis = self.pilha.niveis();
+        [
+            ("LADO_X", f64::from(self.grupo.0)),
+            ("LADO_Y", f64::from(self.grupo.1)),
+            ("PILHA_NIVEIS", f64::from(niveis)),
+            ("PILHA_PRIVADA", f64::from(u8::from(self.pilha.e_privada()))),
+            // A memória de grupo da pilha: some (1 elemento) quando a pilha é privada.
+            (
+                "PILHA_GRUPO",
+                f64::from(if self.pilha.e_privada() {
+                    1
+                } else {
+                    niveis * invocacoes
+                }),
+            ),
+        ]
+    }
+}
 
 /// O grupo de trabalho que o pipeline do caminho usa nesta execução (o padrão, ou o de
 /// `AXIORDOS_GRUPO_INDIRETA`).
 pub fn grupo_de_trabalho_em_uso() -> String {
-    let (x, y) = grupo_de_trabalho(std::env::var("AXIORDOS_GRUPO_INDIRETA").ok().as_deref());
+    let (x, y) = VarianteDoCaminho::em_uso().grupo;
     format!("{x}x{y}")
+}
+
+/// A pilha da travessia em uso (a padrão, a de `AXIORDOS_PILHA_INDIRETA` ou a forçada pela bancada).
+pub fn pilha_em_uso() -> PilhaDaIndireta {
+    VarianteDoCaminho::em_uso().pilha
+}
+
+/// A maior profundidade de BVH que a pilha em uso guarda ([`PilhaDaIndireta::niveis`]).
+pub fn profundidade_maxima_na_gpu() -> u32 {
+    pilha_em_uso().niveis()
 }
 
 /// O grupo de trabalho pedido por `AXIORDOS_GRUPO_INDIRETA` (`LxA`: 8x8, 8x4 ou 4x8); qualquer outra
@@ -98,20 +260,22 @@ pub fn grupo_de_trabalho(pedido: Option<&str>) -> (u32, u32) {
         Some(_) => GRUPO_PADRAO,
     }
 }
-/// A maior profundidade de BVH que a pilha da GPU guarda (`PILHA_MAXIMA` do WGSL). A BVH do
+/// A maior profundidade de BVH que a pilha **padrão** da GPU guarda (64 níveis; as variantes da
+/// pilha têm a sua, [`profundidade_maxima_na_gpu`]). A BVH do
 /// apartamento de 2,8 milhões de triângulos tem 46 níveis; mais que isto, o envio é recusado e a vista
 /// tenta os níveis de detalhe ([`ErroDeEnvio::ProfundaDemais`]).
 pub const PROFUNDIDADE_MAXIMA_NA_GPU: u32 = 64;
 /// Invocações da fusão por grupo (`@workgroup_size(8, 8)` de `fundir`: o dispositivo da vista abre
 /// com grupos de no máximo 8 x 8).
 const INVOCACOES_DA_FUSAO: u32 = 64;
-/// Invocações da fusão numa linha de grupos (o despacho é 2D para não passar de 65535 por dimensão).
-const LARGURA_DA_FUSAO: u32 = 8;
 /// Grupos da fusão por linha de despacho.
 const GRUPOS_DA_FUSAO_POR_LINHA: u32 = 256;
 /// Operações (passadas, faixas e fusões) por comando. O uniforme tem 2 slots a mais: a fusão que
 /// fecha uma amostra entra mesmo com o comando cheio, e uma faixa que fecha a amostra a traz junto.
 const OPERACOES_POR_COMANDO: usize = PASSADAS_POR_COMANDO as usize;
+
+/// As variantes compiladas sob demanda: `(entrada, dois bindings, pipeline ou recusa)`.
+type OutrasVariantes = Vec<(&'static str, bool, Result<wgpu::ComputePipeline, String>)>;
 
 const SHADER: &str = include_str!("caminho.wgsl");
 /// O "nenhuma luz" da escolha de luz do WGSL (`SEM_ACERTO`).
@@ -299,6 +463,8 @@ pub struct BvhNaGpu {
     /// A origem (mundo) a que a BVH é relativa.
     pub origem: V3,
     pub vies_mm: f32,
+    /// Níveis da BVH (a pilha da travessia tem de ter pelo menos isto).
+    pub profundidade: u32,
     /// Bytes de GPU dos quatro buffers.
     pub bytes: u64,
 }
@@ -310,10 +476,11 @@ impl BvhNaGpu {
         bvh: &BvhPlana,
         limites: LimitesDeEnvio,
     ) -> Result<Self, ErroDeEnvio> {
-        if bvh.estatisticas.profundidade > PROFUNDIDADE_MAXIMA_NA_GPU {
+        let maximo = profundidade_maxima_na_gpu();
+        if bvh.estatisticas.profundidade > maximo {
             return Err(ErroDeEnvio::ProfundaDemais {
                 profundidade: bvh.estatisticas.profundidade,
-                maximo: PROFUNDIDADE_MAXIMA_NA_GPU,
+                maximo,
             });
         }
         let plano = planejar_bindings(bvh.triangulos.len() as u64, bvh.nos.len() as u64, limites);
@@ -361,6 +528,7 @@ impl BvhNaGpu {
             plano,
             origem: bvh.origem,
             vies_mm: bvh.vies_mm,
+            profundidade: bvh.estatisticas.profundidade,
             bytes,
         })
     }
@@ -418,6 +586,9 @@ pub struct AcumuladorGpu {
     pub largura: u32,
     pub altura: u32,
     pub(crate) acc: wgpu::Buffer,
+    /// O contador de amostras inválidas. **Diagnóstico apenas** (M2 do PR 51): as faixas o somam
+    /// na hora, e não na fusão, então com uma amostra em curso ele já inclui linhas dela que ainda
+    /// não entraram no acumulador. Ao fim de cada amostra completa o valor é o certo.
     pub(crate) invalidas: wgpu::Buffer,
     /// A amostra em curso, linha a linha (só existe depois da primeira faixa).
     pub(crate) parcial: Option<wgpu::Buffer>,
@@ -507,6 +678,11 @@ impl AcumuladorGpu {
     /// Bytes de GPU (a soma, o contador e, se já houve faixas, a amostra em curso).
     pub fn bytes(&self) -> u64 {
         self.acc.size() + self.invalidas.size() + self.parcial.as_ref().map_or(0, |p| p.size())
+    }
+
+    /// Se o buffer da amostra em curso (das faixas) já existe.
+    pub fn tem_amostra_em_curso(&self) -> bool {
+        self.parcial.is_some()
     }
 
     /// Cria o buffer da amostra em curso, se ainda não existe (a primeira faixa o pede). Sem
@@ -652,11 +828,15 @@ fn criar_pipeline_da_passada(
     modulo: &wgpu::ShaderModule,
     entrada: &str,
     dois_bindings: bool,
-    grupo: (u32, u32),
+    variante: VarianteDoCaminho,
 ) -> wgpu::ComputePipeline {
+    let [x, y, niveis, privada, grupo] = variante.constantes();
     let constantes = [
-        ("LADO_X", f64::from(grupo.0)),
-        ("LADO_Y", f64::from(grupo.1)),
+        x,
+        y,
+        niveis,
+        privada,
+        grupo,
         ("DOIS_BINDINGS", f64::from(u8::from(dois_bindings))),
     ];
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -678,8 +858,8 @@ pub struct CaminhoGpu {
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     layout_do_pipeline: wgpu::PipelineLayout,
-    /// O grupo de trabalho (largura, altura) dos pipelines da passada.
-    grupo: (u32, u32),
+    /// O grupo de trabalho e a pilha dos pipelines da passada.
+    variante: VarianteDoCaminho,
     /// A entrada da vista (`caminho_gbuffer`), com a BVH num binding só: a única que a compilação
     /// de produção cria (ver [`novo`](Self::novo)).
     pipeline: wgpu::ComputePipeline,
@@ -689,8 +869,10 @@ pub struct CaminhoGpu {
     /// O módulo WGSL (as entradas de teste dele só viram pipeline sob demanda).
     modulo: wgpu::ShaderModule,
     /// As outras variantes da passada (a entrada do raio da câmera, a BVH em dois bindings),
-    /// compiladas quando alguém as pede: `(entrada, dois bindings, pipeline)`.
-    outras_variantes: Mutex<Vec<(&'static str, bool, wgpu::ComputePipeline)>>,
+    /// compiladas quando alguém as pede: `(entrada, dois bindings, pipeline ou o motivo da recusa)`.
+    /// A recusa do driver também fica guardada (M3 do PR 51): sem isso a vista recompilaria, e o
+    /// FXC do DX12 leva segundos, a cada quadro.
+    outras_variantes: Mutex<OutrasVariantes>,
     pipelines_de_teste: Mutex<Vec<(&'static str, wgpu::ComputePipeline)>>,
     uniformes: wgpu::Buffer,
     /// Texturas de 1 x 1 para o modo da câmera (o layout pede as três).
@@ -719,12 +901,21 @@ impl CaminhoGpu {
     /// Só o pipeline de produção é criado aqui; os das entradas de teste (`executar_*`) são
     /// compilados sob demanda ([`pipeline_de_teste`](Self::pipeline_de_teste)).
     pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, ErroDeEnvio> {
+        Self::novo_com(device, queue, VarianteDoCaminho::em_uso())
+    }
+
+    /// Como [`novo`](Self::novo), com a variante do shader (grupo de trabalho e pilha) dada.
+    pub fn novo_com(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        variante: VarianteDoCaminho,
+    ) -> Result<Self, ErroDeEnvio> {
         if !crate::realista::compat::limites_servem_a_indireta(&device.limits()) {
             return Err(ErroDeEnvio::SemCompute(
                 "o dispositivo foi aberto sem compute nem armazenamento suficientes".into(),
             ));
         }
-        protegido(device, || Ok(Self::criar(device, queue))).map_err(|e| match e {
+        protegido(device, || Ok(Self::criar(device, queue, variante))).map_err(|e| match e {
             ErroDeEnvio::Recusado(m) => {
                 ErroDeEnvio::Recusado(format!("o compute da luz indireta foi recusado: {m}"))
             }
@@ -732,8 +923,7 @@ impl CaminhoGpu {
         })
     }
 
-    fn criar(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let grupo = grupo_de_trabalho(std::env::var("AXIORDOS_GRUPO_INDIRETA").ok().as_deref());
+    fn criar(device: &wgpu::Device, queue: &wgpu::Queue, variante: VarianteDoCaminho) -> Self {
         let modulo = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("caminho de luz"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
@@ -791,7 +981,7 @@ impl CaminhoGpu {
             immediate_size: 0,
         });
         let pipeline =
-            criar_pipeline_da_passada(device, &pl, &modulo, "caminho_gbuffer", false, grupo);
+            criar_pipeline_da_passada(device, &pl, &modulo, "caminho_gbuffer", false, variante);
         let layout_da_fusao = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("caminho de luz fusao"),
             entries: &[
@@ -851,7 +1041,7 @@ impl CaminhoGpu {
             queue: queue.clone(),
             layout,
             layout_do_pipeline: pl,
-            grupo,
+            variante,
             pipeline,
             fusao,
             layout_da_fusao,
@@ -886,7 +1076,12 @@ impl CaminhoGpu {
                     layout: None,
                     module: &self.modulo,
                     entry_point: Some(ponto),
-                    compilation_options: Default::default(),
+                    // As mesmas constantes (grupo e pilha) e a mesma memória de grupo sem zerar do
+                    // pipeline de produção: o teste da travessia exercita a variante em uso.
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &self.variante.constantes(),
+                        zero_initialize_workgroup_memory: false,
+                    },
                     cache: None,
                 })
         })?;
@@ -900,7 +1095,9 @@ impl CaminhoGpu {
         self.outras_variantes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .len()
+            .iter()
+            .filter(|(_, _, p)| p.is_ok())
+            .count()
     }
 
     /// Quantos pipelines de teste já foram compilados (produção: 0).
@@ -1059,6 +1256,21 @@ impl CaminhoGpu {
         p
     }
 
+    /// A BVH cabe na pilha da variante em uso? (Uma pilha rasa estouraria sem erro e daria acertos
+    /// errados: o envio já recusa a BVH funda demais para a variante do ambiente, e esta conferência
+    /// vale para quem criou o caminho com outra variante.)
+    fn confere_a_pilha(&self, bvh: &BvhNaGpu) -> Result<(), String> {
+        let niveis = self.variante.pilha.niveis();
+        if bvh.profundidade > niveis {
+            return Err(format!(
+                "a BVH tem {} níveis e a pilha `{}` da travessia guarda {niveis}: monte uma BVH menor",
+                bvh.profundidade,
+                self.variante.pilha.nome()
+            ));
+        }
+        Ok(())
+    }
+
     /// O pipeline do modo `primario` com a BVH `bvh`: o de produção (`caminho_gbuffer`, num binding
     /// só) já existe; as outras variantes (o raio da câmera, a BVH dividida) são compiladas na
     /// primeira vez que se pedem, **na thread de quem pede** (testes, bancada e o raro caso da BVH
@@ -1084,7 +1296,7 @@ impl CaminhoGpu {
             .iter()
             .find(|(e, d, _)| *e == entrada && *d == dividido)
         {
-            return Ok(p.clone());
+            return p.clone();
         }
         let p = crate::gpu::com_escopos_de_erro(&self.device, || {
             criar_pipeline_da_passada(
@@ -1093,15 +1305,21 @@ impl CaminhoGpu {
                 &self.modulo,
                 entrada,
                 dividido,
-                self.grupo,
+                self.variante,
             )
-        })?;
+        });
         guardados.push((entrada, dividido, p.clone()));
-        Ok(p)
+        p
     }
 
     /// Soma `passadas` amostras (1 por pixel cada) ao acumulador. O resultado de cada pixel só
     /// depende de `(pixel, número da amostra)`: duas levas de 2 dão o mesmo que uma de 4.
+    ///
+    /// Com uma amostra **em curso** (faixas já feitas e ainda não fundidas), as `passadas × altura`
+    /// linhas começam onde ela parou: ela se completa, vêm as seguintes e a última fica
+    /// pela metade (M8 do PR 51). O `amostras()` sobe as mesmas `passadas`, e o que sobra é uma
+    /// nova amostra em curso. Para amostras inteiras, chame sem faixa pendente (como os testes e a
+    /// bancada) ou use [`acumular_linhas`](Self::acumular_linhas).
     pub fn acumular(
         &self,
         bvh: &BvhNaGpu,
@@ -1137,6 +1355,7 @@ impl CaminhoGpu {
         if (cfg.largura, cfg.altura) != (acc.largura, acc.altura) {
             return Err("o acumulador tem outro tamanho".into());
         }
+        self.confere_a_pilha(bvh)?;
         if linhas == 0 {
             return Ok(());
         }
@@ -1207,10 +1426,11 @@ impl CaminhoGpu {
             })
         };
         let buffer_do_acumulador = acc.acc.clone();
-        let grupo_inteiro = grupo_de(&buffer_do_acumulador);
+        // O bind group da passada inteira só nasce quando alguma passada inteira o pede (M9).
+        let mut grupo_inteiro: Option<wgpu::BindGroup> = None;
         let mut grupo_das_faixas: Option<wgpu::BindGroup> = None;
         let mut grupo_da_fusao: Option<wgpu::BindGroup> = None;
-        let (grupo_x, grupo_y) = self.grupo;
+        let (grupo_x, grupo_y) = self.variante.grupo;
         let gx = cfg.largura.div_ceil(grupo_x);
         let medidor = self.medidor_em_uso();
 
@@ -1241,6 +1461,10 @@ impl CaminhoGpu {
                         f2 = 0;
                     }
                 }
+            }
+            if grupo_inteiro.is_none() && ops.iter().any(|o| matches!(o, Operacao::Passada { .. }))
+            {
+                grupo_inteiro = Some(grupo_de(&buffer_do_acumulador));
             }
             // A amostra em curso só existe (e só ocupa memória) quando há faixas.
             if ops
@@ -1292,7 +1516,7 @@ impl CaminhoGpu {
                             p.faixa = [y0, y1, 0, 0];
                         }
                         Operacao::Fundir => {
-                            p.faixa = [0, altura, fusao_gx * LARGURA_DA_FUSAO, 0];
+                            p.faixa = [0, altura, fusao_gx, 0];
                         }
                     }
                     self.queue.write_buffer(
@@ -1318,9 +1542,11 @@ impl CaminhoGpu {
                         let desloc = (i as u64 * PASSO_DO_UNIFORME) as u32;
                         match op {
                             Operacao::Passada { .. } => {
-                                c.set_pipeline(&pipeline);
-                                c.set_bind_group(0, &grupo_inteiro, &[desloc]);
-                                c.dispatch_workgroups(gx, altura.div_ceil(grupo_y), 1);
+                                if let Some(g) = grupo_inteiro.as_ref() {
+                                    c.set_pipeline(&pipeline);
+                                    c.set_bind_group(0, g, &[desloc]);
+                                    c.dispatch_workgroups(gx, altura.div_ceil(grupo_y), 1);
+                                }
                             }
                             Operacao::Faixa { y0, y1, .. } => {
                                 if let Some(g) = grupo_das_faixas.as_ref() {
@@ -1471,6 +1697,7 @@ impl CaminhoGpu {
         bvh: &BvhNaGpu,
         raios: &[([f32; 3], [f32; 3], f32, bool)],
     ) -> Result<Vec<RespostaDeRaio>, String> {
+        self.confere_a_pilha(bvh)?;
         let mut dados: Vec<[f32; 4]> = Vec::with_capacity(raios.len() * 2);
         for (o, d, t, q) in raios {
             dados.push([o[0], o[1], o[2], *t]);
@@ -1763,6 +1990,88 @@ mod testes {
         assert_eq!(
             planejar_bindings(150, 10, limites(1 << 30, 4800)),
             PlanoDeBindings::Dividido { n_a: 100 }
+        );
+    }
+
+    #[test]
+    fn as_variantes_da_pilha_dizem_niveis_memoria_de_grupo_e_limite_da_bvh() {
+        assert_eq!(PilhaDaIndireta::do_texto(None), PilhaDaIndireta::Grupo);
+        assert_eq!(
+            PilhaDaIndireta::do_texto(Some(" Privada ")),
+            PilhaDaIndireta::Privada
+        );
+        assert_eq!(
+            PilhaDaIndireta::do_texto(Some("grupo32")),
+            PilhaDaIndireta::Grupo32
+        );
+        assert_eq!(
+            PilhaDaIndireta::do_texto(Some("lixo")),
+            PilhaDaIndireta::Grupo
+        );
+        // O padrão é o do B3: 64 níveis em memória de grupo, 16 KiB por grupo de 64 invocações (o que a
+        // abertura do dispositivo exige), sem limitar a BVH.
+        let (g, p, g32) = (
+            PilhaDaIndireta::Grupo,
+            PilhaDaIndireta::Privada,
+            PilhaDaIndireta::Grupo32,
+        );
+        assert_eq!((g.niveis(), p.niveis(), g32.niveis()), (64, 64, 32));
+        assert_eq!(
+            g.memoria_de_grupo(64),
+            crate::abertura::MEMORIA_DE_GRUPO_NECESSARIA
+        );
+        assert_eq!(g.memoria_de_grupo(32), 8 << 10);
+        assert_eq!(p.memoria_de_grupo(64), 0);
+        assert_eq!(g32.memoria_de_grupo(64), 8 << 10);
+        assert_eq!(
+            (g.limite_da_bvh(), p.limite_da_bvh(), g32.limite_da_bvh()),
+            (None, None, Some(32))
+        );
+        assert_eq!(PilhaDaIndireta::default(), g);
+        assert_eq!(VarianteDoCaminho::default().grupo, GRUPO_PADRAO);
+        assert_eq!(VarianteDoCaminho::default().pilha, g);
+    }
+
+    #[test]
+    fn as_constantes_do_pipeline_dizem_o_grupo_e_onde_mora_a_pilha() {
+        let c = |v: VarianteDoCaminho| v.constantes().to_vec();
+        assert_eq!(
+            c(VarianteDoCaminho::default()),
+            vec![
+                ("LADO_X", 8.0),
+                ("LADO_Y", 8.0),
+                ("PILHA_NIVEIS", 64.0),
+                ("PILHA_PRIVADA", 0.0),
+                ("PILHA_GRUPO", 4096.0)
+            ]
+        );
+        let privada = VarianteDoCaminho {
+            pilha: PilhaDaIndireta::Privada,
+            ..VarianteDoCaminho::default()
+        };
+        // Privada: a memória de grupo some (1 elemento).
+        assert_eq!(
+            c(privada)[3..],
+            [("PILHA_PRIVADA", 1.0), ("PILHA_GRUPO", 1.0)]
+        );
+        let curta = VarianteDoCaminho {
+            grupo: (8, 4),
+            pilha: PilhaDaIndireta::Grupo32,
+        };
+        assert_eq!(
+            c(curta),
+            vec![
+                ("LADO_X", 8.0),
+                ("LADO_Y", 4.0),
+                ("PILHA_NIVEIS", 32.0),
+                ("PILHA_PRIVADA", 0.0),
+                ("PILHA_GRUPO", 1024.0)
+            ]
+        );
+        let t = curta.texto();
+        assert!(
+            t.contains("8x4") && t.contains("grupo32") && t.contains("4 KiB"),
+            "{t}"
         );
     }
 

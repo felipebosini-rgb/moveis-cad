@@ -1964,6 +1964,7 @@ mod testes {
         let p = montar(&s, &c, m).unwrap();
         assert!(botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
 
+        let antes = s.projeto().clone();
         let passos = s.historico().passos_desfazer();
         clicar(
             &mut s,
@@ -1977,14 +1978,30 @@ mod testes {
                 .pistao
                 .is_some()
         );
-        // Um pistão por lateral, e um passo só de desfazer (a cópia do item vem junto, ou antes).
+        // Um pistão por lateral, e um passo só de desfazer (a cópia do item vem junto).
         assert_eq!(pistoes_do_movel(&s, m), 2);
-        assert!(s.historico().passos_desfazer() <= passos + 2);
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
         s.projeto().validar().unwrap();
 
         // Com o pistão posto, o botão some.
         let p = montar(&s, &c, m).unwrap();
         assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+
+        // Desfazer volta ao móvel de antes, de uma vez (sem pistão e sem os furos). A cópia do
+        // item do catálogo no projeto não é um passo de desfazer (fica, como o material
+        // trazido do catálogo), e por isso o projeto inteiro não é igual: só ela sobra.
+        s.desfazer().unwrap();
+        assert_eq!(s.historico().passos_desfazer(), passos);
+        assert_eq!(s.projeto().moveis(), antes.moveis());
+        assert_eq!(s.projeto().chapas(), antes.chapas());
+        assert_eq!(s.projeto().ferragens(), antes.ferragens());
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+        assert_eq!(
+            s.projeto().itens_ferragem().len(),
+            antes.itens_ferragem().len() + 1,
+            "só a cópia do item do catálogo sobra"
+        );
+        s.projeto().validar().unwrap();
     }
 
     #[test]

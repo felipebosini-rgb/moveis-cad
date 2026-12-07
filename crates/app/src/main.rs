@@ -1651,8 +1651,8 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
             .sessao
             .projeto()
             .chapas_do_movel(movel)
-            .map(|(id, _)| id)
-            .next();
+            .find(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+            .map(|(id, _)| id);
         if let Some(chapa) = chapa {
             e.projeto.sessao.selecionar_chapa(movel, chapa);
         }
@@ -1683,14 +1683,24 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
             .sessao
             .projeto()
             .chapas_do_movel(movel)
-            .map(|(id, _)| id)
-            .next();
+            // Com as frentes ocultas, uma prateleira (as frentes saem da seleção).
+            .find(|(_, c)| {
+                if modo == "sem_frentes" {
+                    matches!(
+                        c.papel,
+                        modelo::Papel::PrateleiraFixa | modelo::Papel::PrateleiraRegulavel
+                    )
+                } else {
+                    matches!(c.papel, modelo::Papel::Porta)
+                }
+            })
+            .map(|(id, _)| id);
+        if modo == "sem_frentes" {
+            e.projeto.sessao.alternar_frentes_na_elevacao();
+        }
         if let Some(chapa) = chapa {
             e.projeto.sessao.selecionar_chapa(movel, chapa);
         }
-    }
-    if modo == "sem_frentes" {
-        e.projeto.sessao.alternar_frentes_na_elevacao();
     }
     e.elevacao.suja = true;
 }

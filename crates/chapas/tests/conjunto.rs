@@ -464,3 +464,25 @@ mod propriedade {
         }
     }
 }
+
+/// A impressão do aviso de um móvel de 1 trecho é a mesma da versão 4 do arquivo (receita com
+/// `caixa`, `interior` e `frentes` direto), para que os avisos aceitos continuem aceitos depois
+/// da conversão 4 → 5. O valor foi calculado na `main`, antes dos trechos: se este teste
+/// quebrar, os "cientes" já dados em projetos existentes voltam todos.
+#[test]
+fn impressao_do_aviso_do_movel_de_um_trecho_e_a_da_versao_4() {
+    let r = balcao(&materiais_partida(), &ferragens_partida());
+    let mut inexistente = minifix_base_esquerda();
+    inexistente.indice = 9;
+    let (p, _) = gerar_com(
+        r,
+        vec![Ajuste {
+            alvo: Alvo::Ferragem(inexistente),
+            mudanca: Mudanca::Nota("sumiu".into()),
+        }],
+    );
+    let achados = verificar(&p);
+    let orfaos = do_codigo(&achados, Codigo::AjusteOrfao);
+    assert_eq!(orfaos.len(), 1, "{}", texto(&achados));
+    assert_eq!(orfaos[0].impressao, 16_016_572_647_552_820_179);
+}

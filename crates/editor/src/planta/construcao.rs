@@ -23,7 +23,7 @@ use modelo::{
     TipoAbertura,
 };
 
-use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede};
+use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede, limites};
 use super::seletor::paredes_do_escopo;
 use super::vista::QueMostrar;
 use super::{Mundo, Planta};
@@ -91,10 +91,34 @@ impl Planta {
         {
             segmentos.push((ultimo, primeiro));
         }
+        // Pontos repetidos (clique duplo) são só ignorados; segmento de verdade tem de ter um
+        // comprimento com sentido físico.
         segmentos.retain(|(a, b)| (a.x - b.x).hypot(a.y - b.y) > 0.0);
         if segmentos.is_empty() {
             return Err("A parede precisa de dois pontos diferentes.".to_owned());
         }
+        let (minimo, maximo) = limites::COMPRIMENTO_DA_PAREDE;
+        for (a, b) in &segmentos {
+            let c = (a.x - b.x).hypot(a.y - b.y);
+            if c < minimo || c > maximo {
+                let n = cad2d::comandos::numero_em_texto;
+                return Err(if c < minimo {
+                    format!(
+                        "A parede tem {} mm: precisa ter pelo menos {} mm.",
+                        n(c),
+                        n(minimo)
+                    )
+                } else {
+                    format!(
+                        "A parede tem {} mm: pode ter no máximo {} mm.",
+                        n(c),
+                        n(maximo)
+                    )
+                });
+            }
+        }
+        limites::conferir("A espessura", p.espessura, limites::ESPESSURA)?;
+        limites::conferir("A altura da parede", p.altura, limites::ALTURA_DA_PAREDE)?;
         let (lado_referencia, fase) = (self.construcao.lado_referencia, self.construcao.fase);
         let n = segmentos.len();
         mundo.transacao("Parede", |tx| {
@@ -163,6 +187,17 @@ impl Planta {
                 "A abertura ({} mm) é maior que a parede ({} mm).",
                 cad2d::comandos::numero_em_texto(par.largura),
                 cad2d::comandos::numero_em_texto(comprimento)
+            ));
+        }
+        // A abertura tem de caber na altura da parede (porta de 2100 mm numa parede de 900 mm não).
+        if par.peitoril + par.altura > w.altura {
+            let n = cad2d::comandos::numero_em_texto;
+            return Err(format!(
+                "A abertura (peitoril {} + altura {} = {} mm) passa do topo da parede ({} mm).",
+                n(par.peitoril),
+                n(par.altura),
+                n(par.peitoril + par.altura),
+                n(w.altura)
             ));
         }
         let s =

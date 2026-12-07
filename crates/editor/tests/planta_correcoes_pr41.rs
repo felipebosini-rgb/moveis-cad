@@ -547,3 +547,147 @@ fn parede_num_nivel_sem_ambiente_recusa() {
     digitar(&mut s, &["PAR", "0,0", "@1000,0", ""]);
     assert_eq!(s.projeto().paredes().len(), paredes);
 }
+
+// ------------------------------------------------------------------------------ achado 5
+
+fn com_um_ambiente() -> Sessao {
+    let mut p = Projeto::novo("t");
+    p.transacao("amb", |tx| {
+        tx.inserir(Ambiente {
+            nome: "Sala".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+            codigo: 0,
+        });
+        Ok(())
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+    s
+}
+
+fn tudo_que_a_linha_disse(s: &Sessao) -> String {
+    s.planta()
+        .linha_de_comando()
+        .linhas()
+        .iter()
+        .map(|l| l.texto.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[test]
+fn porta_mais_alta_que_a_parede_e_recusada() {
+    let mut s = com_um_ambiente();
+    digitar(&mut s, &["PAR", "A", "900", "0,0", "@4000,0", ""]);
+    assert_eq!(s.projeto().paredes().len(), 1);
+    digitar(&mut s, &["ABR", "2000,0", ""]);
+    assert_eq!(
+        s.projeto().aberturas().len(),
+        0,
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    assert!(
+        tudo_que_a_linha_disse(&s).contains("passa do topo da parede"),
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+}
+
+#[test]
+fn janela_que_passa_do_topo_da_parede_e_recusada_e_a_que_cabe_e_aceita() {
+    let mut s = com_um_ambiente();
+    digitar(&mut s, &["PAR", "0,0", "@4000,0", ""]);
+    digitar(
+        &mut s,
+        &["ABR", "T", "Janela", "P", "2500", "A", "1200", "2000,0", ""],
+    );
+    assert_eq!(s.projeto().aberturas().len(), 0);
+    assert!(tudo_que_a_linha_disse(&s).contains("passa do topo da parede"));
+    // Peitoril 1000 + altura 1200 = 2200 cabe em 2700.
+    digitar(
+        &mut s,
+        &["ABR", "T", "Janela", "P", "1000", "A", "1200", "2000,0", ""],
+    );
+    assert_eq!(
+        s.projeto().aberturas().len(),
+        1,
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn espessura_e_altura_fora_dos_limites_sao_recusadas_na_digitacao() {
+    for (opcao, valor) in [
+        ("E", "1000000000"),
+        ("E", "0.5"),
+        ("E", "2500"),
+        ("A", "50"),
+        ("A", "30000"),
+    ] {
+        let mut s = com_um_ambiente();
+        digitar(&mut s, &["PAR", opcao, valor]);
+        let dito = tudo_que_a_linha_disse(&s);
+        assert!(
+            dito.contains("precisa estar entre"),
+            "{opcao} {valor}: {dito}"
+        );
+        s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+        digitar(&mut s, &["PAR", "0,0", "@4000,0", ""]);
+        let (_, w) = s.projeto().paredes().iter().next().expect("parede");
+        assert!(
+            (10.0..=2000.0).contains(&w.espessura) && (100.0..=20000.0).contains(&w.altura),
+            "{opcao} {valor}: espessura {} altura {}",
+            w.espessura,
+            w.altura
+        );
+    }
+}
+
+#[test]
+fn largura_altura_e_peitoril_fora_dos_limites_da_abertura_sao_recusados() {
+    for (opcao, valor) in [
+        ("L", "0.5"),
+        ("L", "50000"),
+        ("A", "20"),
+        ("A", "50000"),
+        ("P", "50000"),
+    ] {
+        let mut s = com_um_ambiente();
+        digitar(&mut s, &["ABR", opcao, valor]);
+        let dito = tudo_que_a_linha_disse(&s);
+        assert!(
+            dito.contains("precisa estar entre") || dito.contains("não pode"),
+            "{opcao} {valor}: {dito}"
+        );
+    }
+}
+
+#[test]
+fn parede_curta_demais_ou_comprida_demais_e_recusada_e_ponto_repetido_segue_ignorado() {
+    let mut s = com_um_ambiente();
+    digitar(&mut s, &["PAR", "10000,0", "@0.000001,0", ""]);
+    assert_eq!(s.projeto().paredes().len(), 0);
+    assert!(
+        tudo_que_a_linha_disse(&s).contains("pelo menos"),
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    digitar(&mut s, &["PAR", "0,0", "@500000,0", ""]);
+    assert_eq!(s.projeto().paredes().len(), 0);
+    assert!(
+        tudo_que_a_linha_disse(&s).contains("no máximo"),
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    // Ponto repetido (clique duplo) continua sendo só ignorado.
+    digitar(&mut s, &["PAR", "0,0", "0,0", "@3000,0", ""]);
+    assert_eq!(s.projeto().paredes().len(), 1);
+    s.projeto().validar().unwrap();
+}

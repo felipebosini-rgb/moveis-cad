@@ -15,6 +15,38 @@ pub const ESPESSURA_PADRAO: f64 = 150.0;
 /// Altura padrão da parede nova, em mm.
 pub const ALTURA_PADRAO: f64 = 2700.0;
 
+/// Limites de sentido físico das medidas de `PAREDE` e `ABERTURA`, em mm. Fora deles o comando
+/// recusa, com mensagem, e não grava nada (o `Projeto::validar` só pede números finitos e não
+/// negativos). Mínimo e máximo são **inclusivos**.
+pub mod limites {
+    /// Espessura da parede.
+    pub const ESPESSURA: (f64, f64) = (10.0, 2000.0);
+    /// Altura da parede.
+    pub const ALTURA_DA_PAREDE: (f64, f64) = (100.0, 20_000.0);
+    /// Comprimento de cada segmento de parede (do eixo inicial ao final).
+    pub const COMPRIMENTO_DA_PAREDE: (f64, f64) = (10.0, 100_000.0);
+    /// Largura da abertura.
+    pub const LARGURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
+    /// Altura da abertura.
+    pub const ALTURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
+    /// Peitoril (do chão à base da abertura); o mínimo é zero.
+    pub const PEITORIL: (f64, f64) = (0.0, 10_000.0);
+
+    /// `Err` com a mensagem em português se `v` não está em `faixa` (inclusive). `nome` vem com o
+    /// artigo («A espessura»).
+    pub fn conferir(nome: &str, v: f64, faixa: (f64, f64)) -> Result<(), String> {
+        if v.is_finite() && v >= faixa.0 && v <= faixa.1 {
+            return Ok(());
+        }
+        let n = cad2d::comandos::numero_em_texto;
+        Err(format!(
+            "{nome} precisa estar entre {} e {} mm.",
+            n(faixa.0),
+            n(faixa.1)
+        ))
+    }
+}
+
 /// As medidas de uma abertura nova.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParametrosDaAbertura {
@@ -353,42 +385,51 @@ impl Maquina {
         v: f64,
         _ctx: &ContextoDaMaquina<'_>,
     ) -> Saida {
-        let positivo = v.is_finite() && v > 0.0;
+        use limites::{ALTURA_DA_ABERTURA, ALTURA_DA_PAREDE, ESPESSURA, LARGURA_DA_ABERTURA};
+        let conferido = |nome: &str, faixa| limites::conferir(nome, v, faixa);
+        let recusa = match qual {
+            MudancaDeParametroPendente::Espessura => conferido("A espessura", ESPESSURA),
+            MudancaDeParametroPendente::AlturaDaParede => {
+                conferido("A altura da parede", ALTURA_DA_PAREDE)
+            }
+            MudancaDeParametroPendente::Largura => {
+                conferido("A largura da abertura", LARGURA_DA_ABERTURA)
+            }
+            MudancaDeParametroPendente::AlturaDaAbertura => {
+                conferido("A altura da abertura", ALTURA_DA_ABERTURA)
+            }
+            MudancaDeParametroPendente::Peitoril => {
+                if v.is_finite() && v < 0.0 {
+                    Err("O peitoril não pode ser negativo.".to_owned())
+                } else {
+                    conferido("O peitoril", limites::PEITORIL)
+                }
+            }
+            MudancaDeParametroPendente::Tipo => Err("Escolha Porta, Janela ou Vão.".to_owned()),
+        };
+        if let Err(m) = recusa {
+            return Saida::aviso(m);
+        }
         match qual {
             MudancaDeParametroPendente::Espessura => {
-                if !positivo {
-                    return Saida::aviso("A espessura precisa ser maior que zero.");
-                }
                 Saida::com(Acao::Parametro(MudancaDeParametro::Espessura(v)))
             }
             MudancaDeParametroPendente::AlturaDaParede => {
-                if !positivo {
-                    return Saida::aviso("A altura precisa ser maior que zero.");
-                }
                 Saida::com(Acao::Parametro(MudancaDeParametro::Altura(v)))
             }
             MudancaDeParametroPendente::Largura => {
-                if !positivo {
-                    return Saida::aviso("A largura precisa ser maior que zero.");
-                }
                 self.abertura.largura = v;
                 Saida::com(Acao::Parametro(MudancaDeParametro::Abertura(self.abertura)))
             }
             MudancaDeParametroPendente::AlturaDaAbertura => {
-                if !positivo {
-                    return Saida::aviso("A altura precisa ser maior que zero.");
-                }
                 self.abertura.altura = v;
                 Saida::com(Acao::Parametro(MudancaDeParametro::Abertura(self.abertura)))
             }
             MudancaDeParametroPendente::Peitoril => {
-                if !(v.is_finite() && v >= 0.0) {
-                    return Saida::aviso("O peitoril não pode ser negativo.");
-                }
                 self.abertura.peitoril = v;
                 Saida::com(Acao::Parametro(MudancaDeParametro::Abertura(self.abertura)))
             }
-            MudancaDeParametroPendente::Tipo => Saida::aviso("Escolha Porta, Janela ou Vão."),
+            MudancaDeParametroPendente::Tipo => Saida::continua(),
         }
     }
 

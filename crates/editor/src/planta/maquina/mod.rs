@@ -35,7 +35,7 @@ use modelo::{Entidade2D, Id, Ponto2D};
 
 pub use construcao::{
     MudancaDeParametro, ParametrosDaAbertura, ParametrosDeConstrucao, PedidoDeAbertura,
-    PedidoDeParede,
+    PedidoDeParede, limites,
 };
 
 use super::modos::polar;

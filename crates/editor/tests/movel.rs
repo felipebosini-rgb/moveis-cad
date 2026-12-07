@@ -1100,7 +1100,6 @@ fn altura_da_gaveta(indice: usize, altura: Tamanho) -> EdicaoDoMovel {
     }
 }
 
-
 #[test]
 fn altura_da_frente_de_gaveta_aplica_preserva_as_outras_e_desfaz_e_refaz() {
     let (mut s, m, _c) = com_gaveteiro();

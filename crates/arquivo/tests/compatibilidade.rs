@@ -102,6 +102,11 @@ fn unzip_do_sistema_abre_o_exemplo_da_versao_3() {
 }
 
 #[test]
+fn unzip_do_sistema_abre_o_exemplo_da_versao_4() {
+    conferir_com_unzip(&dados("exemplo-v4.axarq"), 4);
+}
+
+#[test]
 fn python_abre_o_arquivo_gravado() {
     if !python_funciona() {
         return;

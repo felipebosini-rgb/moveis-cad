@@ -1,5 +1,6 @@
 //! O exemplo da versão 1 do formato continua abrindo, agora **pela cadeia de conversões
-//! 1 → 2 → 3** (objetos de construção do Modo Arquitetura, depois o `documento` do desenho 2D).
+//! 1 → 2 → 3 → 4** (objetos de construção do Modo Arquitetura, depois o `documento` do desenho
+//! 2D, depois só a versão do sem fundo).
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v1/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v1.axarq` (gravado pela etapa 2 e **nunca mais regravado**: é a prova
@@ -40,7 +41,8 @@ const MINIATURA: &[u8] = &[
 ///
 /// - 1 → 2: sem nenhum objeto de construção (tabelas vazias), com as paredes e aberturas na
 ///   fase existente e os ambientes sem nível;
-/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v3`).
+/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v3`);
+/// - 3 → 4: só a versão do `meta` (a variante nova só acrescenta), feita no mesmo ponto.
 fn projeto_convertido() -> Projeto {
     let mut v = projeto_completo_v1_json();
     for tabela in ["niveis", "comodos", "pisos", "forros"] {
@@ -325,7 +327,7 @@ fn dados_do_exemplo_v1() -> DadosJson {
 /// A cadeia passo a passo sobre o JSON do exemplo: depois da 1 → 2 o desenho ainda tem
 /// `conteudo` (e já há objetos de construção); só depois da 2 → 3 ele tem `documento`.
 #[test]
-fn cadeia_do_exemplo_v1_passa_pela_versao_2_e_chega_na_3() {
+fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_e_3_e_chega_na_4() {
     let mut dados = dados_do_exemplo_v1();
     assert_eq!(dados.manifesto["versao_formato"], 1);
 
@@ -353,9 +355,16 @@ fn cadeia_do_exemplo_v1_passa_pela_versao_2_e_chega_na_3() {
     let planta = &dados.desenhos["00000000-0000-0000-0000-000000000046"];
     assert_eq!(planta["documento"], json!({}));
 
+    // A 3 → 4 (a conversão do sem fundo) só sobe a versão.
+    let antes_da_4 = dados.clone();
+    converter_em_cadeia(&mut dados, 3, 4, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 4);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 4);
+    assert_eq!(dados.desenhos, antes_da_4.desenhos);
+
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 3, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 4, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

@@ -212,12 +212,19 @@ pub fn projeto_completo_v2_json() -> serde_json::Value {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// A conversão 2 → 3 feita à mão sobre o JSON de um projeto (de propósito sem usar o código
-/// do pacote, para os testes de conversão não conferirem o código com ele mesmo): a versão do
-/// `meta` sobe para 3 e, em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
+/// O projeto de exemplo da versão 3 do formato, como o JSON gravado na época: o modelo de hoje
+/// o recusa pela versão (a conversão 3 → 4 só muda o número em `meta`).
+pub fn projeto_completo_v3_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v3.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// A conversão 2 → 3 (seguida da 3 → 4, que só sobe a versão) feita à mão sobre o JSON de um
+/// projeto (de propósito sem usar o código do pacote, para os testes de conversão não
+/// conferirem o código com ele mesmo): a versão do `meta` sobe para a atual e, em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
 /// `{"legado_texto": <o texto>}`).
 pub fn projeto_v2_json_para_v3(mut v: serde_json::Value) -> Projeto {
-    v["meta"]["versao_formato"] = serde_json::json!(3);
+    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
     for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
         let objeto = desenho.as_object_mut().unwrap();
         let conteudo = objeto.remove("conteudo").unwrap();

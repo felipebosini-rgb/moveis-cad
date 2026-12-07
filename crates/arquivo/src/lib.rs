@@ -113,10 +113,12 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq`, `exemplo-v2.axarq`, `exemplo-v3.axarq`) e nunca é
-//! regravado. A conversão 1 → 2 acrescenta os objetos de construção do Modo Arquitetura; a 2 → 3
-//! troca o `conteudo` (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto
-//! antigo, se havia, em `legado_texto`. Um arquivo da versão 1 passa pelas duas.
+//! `tests/dados/` (`exemplo-v1.axarq` a `exemplo-v4.axarq`) e nunca é regravado. A conversão
+//! 1 → 2 acrescenta os objetos de construção do Modo Arquitetura; a 2 → 3 troca o `conteudo`
+//! (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto antigo, se havia,
+//! em `legado_texto`; a 3 → 4 (a "conversão do sem fundo", decisão F4: `Fundo::SemFundo`) só
+//! sobe a versão, para que um programa antigo recuse o arquivo novo com o aviso de versão mais
+//! nova. Um arquivo da versão 1 passa pelas três.
 //!
 //! # Recursos
 //!

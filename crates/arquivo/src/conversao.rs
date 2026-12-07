@@ -34,9 +34,10 @@ pub struct Conversao {
 ///
 /// - 1 → 2: objetos de construção do Modo Arquitetura ([`de_1_para_2`]);
 /// - 2 → 3: o desenho 2D troca o texto opaco `conteudo` pelo `documento` do CAD 2D
-///   ([`de_2_para_3`]).
+///   ([`de_2_para_3`]);
+/// - 3 → 4: a conversão do sem fundo, só sobe a versão ([`de_3_para_4`]).
 ///
-/// Um arquivo da versão 1 passa pelas duas, em cadeia.
+/// Um arquivo da versão 1 passa pelas três, em cadeia.
 ///
 /// O diário de recuperação não é convertido: ele guarda registros da versão em que foi
 /// escrito, e um diário de outra versão do formato é guardado ao lado, intacto, e nunca
@@ -49,6 +50,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 2,
         converter: de_2_para_3,
+    },
+    Conversao {
+        de: 3,
+        converter: de_3_para_4,
     },
 ];
 
@@ -197,6 +202,43 @@ pub fn de_2_para_3(dados: &mut DadosJson) -> Result<(), String> {
     if let Some(meta) = dados.projeto.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("versao_formato".into(), Value::from(3));
     }
+    Ok(())
+}
+
+/// 3 → 4: a conversão do sem fundo (decisão F4: `Fundo::SemFundo`, no JSON
+/// `{"tipo": "sem_fundo"}`).
+///
+/// A variante nova só **acrescenta**: todo `padrao.fundo` da versão 3 (`rasgo` ou `sobreposto`)
+/// continua válido e igual na versão 4. Por isso a conversão só passa `meta.versao_formato` do
+/// projeto para 4 (o do manifesto é atualizado pela cadeia). A versão sobe mesmo assim para que
+/// um programa antigo, que não conhece `sem_fundo`, recuse o arquivo novo com o aviso claro de
+/// versão mais nova em vez de falhar no meio da leitura.
+///
+/// Exige `meta.versao_formato == 3` no projeto: se faltar ou divergir do manifesto, falha sem
+/// mexer em nada. Os desenhos não mudam. É autocontida (para renumerar com facilidade se outra
+/// mudança de formato chegar antes): o `4` aparece só aqui, na entrada de [`CONVERSOES`] e em
+/// [`modelo::VERSAO_FORMATO`].
+pub fn de_3_para_4(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(3) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 3, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 3, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(4));
     Ok(())
 }
 

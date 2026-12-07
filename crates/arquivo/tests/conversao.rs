@@ -1,6 +1,7 @@
 //! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira
 //! (1000, 1001 e 1002, bem acima das reais, para não colidir com as conversões reais 1 → 2 e
-//! 2 → 3, que têm testes próprios no fim deste arquivo e em `formato_v1.rs` e `formato_v2.rs`).
+//! 2 → 3 e 3 → 4, que têm testes próprios no fim deste arquivo e em `formato_v1.rs`,
+//! `formato_v2.rs` e `formato_v3.rs`).
 
 mod comum;
 
@@ -100,11 +101,12 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_a_conversao_1_para_2_e_a_2_para_3() {
-    assert_eq!(VERSAO_FORMATO, 3);
-    assert_eq!(CONVERSOES.len(), 2);
+fn lista_real_tem_as_conversoes_1_para_2_2_para_3_e_3_para_4() {
+    assert_eq!(VERSAO_FORMATO, 4);
+    assert_eq!(CONVERSOES.len(), 3);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
+    assert_eq!(CONVERSOES[2].de, 3);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -546,9 +548,109 @@ fn pacote_v2_com_projeto_de_outra_versao_e_recusado() {
     let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
     manifesto["versao_formato"] = json!(2);
     entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
-    // O projeto continua dizendo 3 em `meta.versao_formato`.
+    // O projeto continua dizendo a versão atual em `meta.versao_formato`.
     match Pacote::de_entradas(entradas, &Limites::default()) {
         Err(ErroPacote::ConversaoFalhou { de: 2, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
+    }
+}
+
+// ---- A conversão real 3 → 4 (a conversão do sem fundo) ------------------------------------
+
+use arquivo::conversao::de_3_para_4 as real_3_para_4;
+
+fn dados_v3(projeto: Value) -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 3}),
+        projeto,
+        desenhos: serde_json::Map::new(),
+    }
+}
+
+/// A conversão só sobe a versão: tudo o mais, inclusive um `padrao.fundo` de cada variante da
+/// versão 3, fica como estava (a variante `sem_fundo` só acrescenta).
+#[test]
+fn conversao_real_3_para_4_so_sobe_a_versao() {
+    let mut projeto = projeto_completo_v3_json();
+    assert_eq!(projeto["meta"]["versao_formato"], json!(3));
+    // Os dois fundos da versão 3 estão no exemplo.
+    let texto = projeto.to_string();
+    assert!(texto.contains(r#""fundo":{"tipo":"rasgo""#) || texto.contains(r#""tipo":"rasgo""#));
+    assert!(texto.contains(r#""tipo":"sobreposto""#));
+    let mut d = dados_v3(projeto.clone());
+    d.desenhos.insert("a".into(), json!({"nome": "d"}));
+    converter_em_cadeia(&mut d, 3, 4, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(4));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(4));
+    projeto["meta"]["versao_formato"] = json!(4);
+    assert_eq!(d.projeto, projeto);
+    assert_eq!(d.desenhos["a"], json!({"nome": "d"}));
+    // O projeto convertido abre no modelo de hoje.
+    let aberto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
+    assert_eq!(aberto.meta().versao_formato, VERSAO_FORMATO);
+}
+
+#[test]
+fn conversao_real_3_para_4_falha_sem_mexer_em_nada() {
+    let casos: Vec<(Value, &str)> = vec![
+        (
+            json!({"meta": {"versao_formato": 1}}),
+            "projeto.json diz versão 1",
+        ),
+        (
+            json!({"meta": {"versao_formato": 4}}),
+            "projeto.json diz versão 4",
+        ),
+        (
+            json!({"meta": {"versao_formato": "3"}}),
+            "não tem meta.versao_formato",
+        ),
+        (
+            json!({"meta": {"nome": "x"}}),
+            "não tem meta.versao_formato",
+        ),
+        (json!({}), "\"meta\""),
+        (json!({"meta": 7}), "\"meta\""),
+    ];
+    for (projeto, trecho) in casos {
+        let mut d = dados_v3(projeto);
+        let antes = d.clone();
+        let erro = real_3_para_4(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(d, antes, "a conversão que falha não mexe em nada");
+    }
+}
+
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 3 → 4 por último.
+#[test]
+fn cadeia_real_1_ate_a_atual_termina_na_versao_4() {
+    let mut d = dados_v1(projeto_v1_minimo());
+    converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(VERSAO_FORMATO));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(VERSAO_FORMATO));
+}
+
+/// Um pacote que o manifesto diz ser da versão 3 mas cujo projeto diz outra é recusado pela
+/// conversão 3 → 4.
+#[test]
+fn pacote_v3_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(3);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    // O projeto continua dizendo a versão atual em `meta.versao_formato`.
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 3, motivo }) => {
             assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
         }
         outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),

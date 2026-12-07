@@ -30,11 +30,12 @@ impl Construcao<'_> {
     /// vão interno).
     pub(crate) fn caixa(&mut self) -> Option<VaoGeo> {
         let r = self.receita;
-        let cx = &r.caixa;
+        let cx = &self.trecho.caixa;
         let pd = &r.padrao;
         let m = self.m;
-        let raiz = r.interior.no;
-        let k = |papel: Papel| Chave::nova(raiz, papel, 0);
+        let raiz = self.trecho.interior.no;
+        let ti = self.indice;
+        let k = |papel: Papel| Chave::no_trecho(ti, raiz, papel, 0);
         let fita = cx.material_fita_caixa;
         let (z0, z1) = (m.zb, m.zb + m.a);
         let (l, e, pc) = (m.l, m.e, m.pc);
@@ -147,8 +148,8 @@ impl Construcao<'_> {
     fn fundo(&mut self, z0: Medida, z1: Medida) {
         let r = self.receita;
         let m = self.m;
-        let chave = Chave::nova(r.interior.no, Papel::Fundo, 0);
-        let mat = r.caixa.material_fundo;
+        let chave = Chave::no_trecho(self.indice, self.trecho.interior.no, Papel::Fundo, 0);
+        let mat = self.trecho.caixa.material_fundo;
         let (l, e) = (m.l, m.e);
         let caixa = match r.padrao.fundo {
             Fundo::Rasgo {
@@ -158,7 +159,7 @@ impl Construcao<'_> {
             } => {
                 let entra = (arredondar(profundidade) - arredondar(folga_profundidade)).max(mm(0));
                 let y = (m.yf, m.yf + m.ef);
-                let topo = match r.caixa.tampo {
+                let topo = match self.trecho.caixa.tampo {
                     Tampo::Inteiro => z1 - e + entra,
                     Tampo::Travessas { largura } => {
                         let lt = crate::medidas::arredondar(largura);
@@ -202,7 +203,7 @@ impl Construcao<'_> {
     fn rodape(&mut self) {
         let r = self.receita;
         let m = self.m;
-        let recuo = match r.caixa.base {
+        let recuo = match self.trecho.caixa.base {
             Base::Pes { recuo_rodape, .. } => arredondar(recuo_rodape),
             Base::Rodape { recuo, .. } => arredondar(recuo),
             Base::Chao | Base::Suspenso => return,
@@ -210,13 +211,13 @@ impl Construcao<'_> {
         if m.zb <= mm(0) {
             return;
         }
-        let chave = Chave::nova(r.interior.no, Papel::Rodape, 0);
+        let chave = Chave::no_trecho(self.indice, self.trecho.interior.no, Papel::Rodape, 0);
         self.nova_peca(
             chave,
-            r.caixa.material_frente,
+            self.trecho.caixa.material_frente,
             ((mm(0), m.l), (recuo, recuo + m.efr), (mm(0), m.zb)),
             ori::PAINEL_FRONTAL,
-            Fita::Painel(r.padrao.fita.rodape, r.caixa.material_fita_frente),
+            Fita::Painel(r.padrao.fita.rodape, self.trecho.caixa.material_fita_frente),
             Eixo::X,
         );
     }

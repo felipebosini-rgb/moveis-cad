@@ -17,10 +17,12 @@ pub(super) fn materiais_usados(
         usados.extend(chapa.fitas.iter().filter_map(|(_, fita)| fita));
     }
     if let Some(receita) = &movel.receita {
-        let c = &receita.caixa;
-        usados.extend([c.material_caixa, c.material_fundo, c.material_frente]);
-        usados.extend(c.material_fita_caixa);
-        usados.extend(c.material_fita_frente);
+        for trecho in &receita.trechos {
+            let c = &trecho.caixa;
+            usados.extend([c.material_caixa, c.material_fundo, c.material_frente]);
+            usados.extend(c.material_fita_caixa);
+            usados.extend(c.material_fita_frente);
+        }
     }
     for ajuste in &movel.ajustes {
         match &ajuste.mudanca {
@@ -47,11 +49,13 @@ pub(super) fn itens_usados(
         .map(|(_, f)| f.item)
         .collect();
     if let Some(receita) = &movel.receita {
-        for frente in &receita.frentes {
-            usados.extend(frente.dobradica);
-            usados.extend(frente.puxador);
+        for trecho in &receita.trechos {
+            for frente in &trecho.frentes {
+                usados.extend(frente.dobradica);
+                usados.extend(frente.puxador);
+            }
+            itens_do_vao(&trecho.interior, &mut usados);
         }
-        itens_do_vao(&receita.interior, &mut usados);
         let p = &receita.padrao.itens;
         usados.extend(p.minifix);
         usados.extend(p.cavilha);

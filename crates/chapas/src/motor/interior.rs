@@ -107,8 +107,8 @@ impl Construcao<'_> {
         }
         let r = self.receita;
         let e = self.m.e;
-        let mat = r.caixa.material_caixa;
-        let fita = Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa);
+        let mat = self.trecho.caixa.material_caixa;
+        let fita = Fita::Regra(r.padrao.fita.caixa, self.trecho.caixa.material_fita_caixa);
         let tamanhos: Vec<Tamanho> = partes.iter().map(|p| p.tamanho).collect();
         let extensao = match sentido {
             Sentido::Vertical => g.x.1 - g.x.0,
@@ -157,7 +157,7 @@ impl Construcao<'_> {
                     }
                     if !ultima {
                         let xd = cursor + s;
-                        let chave = Chave::nova(filho.no, Papel::Divisoria, 0);
+                        let chave = Chave::no_trecho(self.indice, filho.no, Papel::Divisoria, 0);
                         let ok = self.nova_peca(
                             chave.clone(),
                             mat,
@@ -186,7 +186,7 @@ impl Construcao<'_> {
                     }
                     if !ultima {
                         let zd = cursor - s;
-                        let chave = Chave::nova(filho.no, Papel::Divisoria, 0);
+                        let chave = Chave::no_trecho(self.indice, filho.no, Papel::Divisoria, 0);
                         let ok = self.nova_peca(
                             chave.clone(),
                             mat,
@@ -299,7 +299,7 @@ impl Construcao<'_> {
                     {
                         self.pendencia(
                             CodigoPendencia::MedidaImpossivel,
-                            Some(Chave::nova(*no, Papel::PrateleiraFixa, 0)),
+                            Some(Chave::no_trecho(self.indice, *no, Papel::PrateleiraFixa, 0)),
                             format!(
                                 "a prateleira fixa a {} do fundo do vão cruza a prateleira fixa \
                                  do nó {outra}; mude a altura de uma delas",
@@ -331,7 +331,7 @@ impl Construcao<'_> {
     fn prateleira_fixa(&mut self, no: u32, topo: Medida, g: &VaoGeo) -> bool {
         let r = self.receita;
         let e = self.m.e;
-        let chave = Chave::nova(no, Papel::PrateleiraFixa, 0);
+        let chave = Chave::no_trecho(self.indice, no, Papel::PrateleiraFixa, 0);
         if topo - e < g.z.0 || topo > g.z.1 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
@@ -345,14 +345,14 @@ impl Construcao<'_> {
         }
         let ok = self.nova_peca(
             chave.clone(),
-            r.caixa.material_caixa,
+            self.trecho.caixa.material_caixa,
             (
                 g.x,
                 (arredondar(r.padrao.recuo_prateleira).max(g.y.0), g.y.1),
                 (topo - e, topo),
             ),
             ori::DEITADA,
-            Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa),
+            Fita::Regra(r.padrao.fita.caixa, self.trecho.caixa.material_fita_caixa),
             Eixo::X,
         );
         if ok {
@@ -372,7 +372,7 @@ impl Construcao<'_> {
         if espacos.iter().any(|s| *s <= mm(0)) {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::nova(no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
                 format!("{quantidade} prateleiras não cabem no vão do nó {}", g.no),
             );
             return;
@@ -392,7 +392,7 @@ impl Construcao<'_> {
         if x.1 <= x.0 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::nova(no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
                 format!(
                     "o vão do nó {} é estreito demais para prateleira regulável",
                     g.no
@@ -408,7 +408,7 @@ impl Construcao<'_> {
         if y.1 <= y.0 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::nova(no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
                 format!(
                     "o vão do nó {} é raso demais para a prateleira regulável com recuo de {}",
                     g.no, recuo
@@ -419,13 +419,13 @@ impl Construcao<'_> {
         let mut z = g.z.0;
         for (i, s) in espacos.iter().take(n).enumerate() {
             z += *s;
-            let chave = Chave::nova(no, Papel::PrateleiraRegulavel, indice(i));
+            let chave = Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, indice(i));
             let ok = self.nova_peca(
                 chave.clone(),
-                r.caixa.material_caixa,
+                self.trecho.caixa.material_caixa,
                 (x, y, (z, z + e)),
                 ori::DEITADA,
-                Fita::Regra(r.padrao.fita.caixa, r.caixa.material_fita_caixa),
+                Fita::Regra(r.padrao.fita.caixa, self.trecho.caixa.material_fita_caixa),
                 Eixo::X,
             );
             z += e;

@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use modelo::{Conteudo, Item, Receita, TipoFrente, Vao};
+use modelo::{Conteudo, Item, Receita, TipoFrente, Trecho, Vao};
 
 /// O que fica de fora por causa de um conflito.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,14 +113,20 @@ fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTr
     meus
 }
 
-/// Os conflitos da receita, na ordem: itens (na ordem da árvore), depois frentes (na ordem da
-/// lista). Receita sem conflito: vazio.
+/// Os conflitos da receita: os de cada trecho, na ordem dos trechos (ver
+/// [`conflitos_do_trecho`]). Receita sem conflito: vazio.
 pub fn conflitos(receita: &Receita) -> Vec<Conflito> {
+    receita.trechos.iter().flat_map(conflitos_do_trecho).collect()
+}
+
+/// Os conflitos de um trecho, na ordem: itens (na ordem da árvore), depois frentes (na ordem
+/// da lista). Cada frente só cobre vãos do próprio trecho.
+pub fn conflitos_do_trecho(trecho: &Trecho) -> Vec<Conflito> {
     let mut saida = Vec::new();
     let mut arvore = Arvore::default();
-    percorrer(&receita.interior, &mut arvore, &mut saida);
+    percorrer(&trecho.interior, &mut arvore, &mut saida);
     let mut ocupados: BTreeMap<u32, u32> = BTreeMap::new();
-    for f in &receita.frentes {
+    for f in &trecho.frentes {
         if f.tipo == TipoFrente::Aberto {
             continue;
         }

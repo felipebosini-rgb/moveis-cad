@@ -69,9 +69,9 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
         ..PadraoConstrutivo::default()
     };
     let recuo: Medida = padrao.recuo_prateleira;
-    Receita {
-        motor: VERSAO_MOTOR,
-        caixa: Caixa {
+    Receita::um_trecho(
+        VERSAO_MOTOR,
+        Caixa {
             largura: mm(d.l),
             altura: mm(d.a),
             profundidade: mm(d.p),
@@ -84,7 +84,7 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             base: (d.base)(&padrao),
             lateral_a_vista: [false, false],
         },
-        interior: Vao {
+        Vao {
             no: 0,
             conteudo: Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
                 no: 1,
@@ -92,7 +92,7 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
                 recuo,
             }]),
         },
-        frentes: vec![Frente {
+        vec![Frente {
             no: 2,
             cobre: vec![0],
             tipo: d.frente,
@@ -101,8 +101,8 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             puxador: f.puxador,
         }],
         padrao,
-        proximo_no: 3,
-    }
+        3,
+    )
 }
 
 /// Balcão 800 × 720 × 560, travessas, pés com rodapé de encaixe.
@@ -167,9 +167,9 @@ pub fn gaveteiro(
     corredica: Id<ItemFerragem>,
 ) -> Receita {
     let mut r = balcao(m, f);
-    r.caixa.largura = mm(600);
-    r.interior.conteudo = Conteudo::Livre(vec![gavetas(1, corredica, f.puxador)]);
-    r.frentes.clear();
+    r.trechos[0].caixa.largura = mm(600);
+    r.trechos[0].interior.conteudo = Conteudo::Livre(vec![gavetas(1, corredica, f.puxador)]);
+    r.trechos[0].frentes.clear();
     r
 }
 
@@ -193,9 +193,9 @@ pub fn balcao_misto(
     corredica: Id<ItemFerragem>,
 ) -> Receita {
     let mut r = balcao(m, f);
-    r.caixa.largura = mm(1000);
-    let prateleiras = std::mem::replace(&mut r.interior.conteudo, Conteudo::Livre(Vec::new()));
-    r.interior.conteudo = Conteudo::Dividido {
+    r.trechos[0].caixa.largura = mm(1000);
+    let prateleiras = std::mem::replace(&mut r.trechos[0].interior.conteudo, Conteudo::Livre(Vec::new()));
+    r.trechos[0].interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![
             Parte::nova(
@@ -214,8 +214,8 @@ pub fn balcao_misto(
             ),
         ],
     };
-    r.frentes[0].cobre = vec![3];
-    r.frentes[0].tipo = TipoFrente::Porta {
+    r.trechos[0].frentes[0].cobre = vec![3];
+    r.trechos[0].frentes[0].tipo = TipoFrente::Porta {
         lado: LadoPorta::Esquerda,
     };
     r.proximo_no = 6;
@@ -225,20 +225,20 @@ pub fn balcao_misto(
 /// Aéreo com frente basculante; a ferragem segue o catálogo selecionado.
 pub fn aereo_basculante(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = aereo(m, f);
-    r.caixa.altura = mm(350);
-    r.interior.conteudo = Conteudo::Livre(Vec::new());
-    r.frentes[0].tipo = TipoFrente::Basculante;
+    r.trechos[0].caixa.altura = mm(350);
+    r.trechos[0].interior.conteudo = Conteudo::Livre(Vec::new());
+    r.trechos[0].frentes[0].tipo = TipoFrente::Basculante;
     r
 }
 
 /// Nicho aberto com caixa completa para uso apoiado.
 pub fn nicho(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = aereo(m, f);
-    r.caixa.largura = mm(600);
-    r.caixa.altura = mm(350);
-    r.caixa.base = Base::Chao;
-    r.interior.conteudo = Conteudo::Livre(Vec::new());
-    r.frentes.clear();
+    r.trechos[0].caixa.largura = mm(600);
+    r.trechos[0].caixa.altura = mm(350);
+    r.trechos[0].caixa.base = Base::Chao;
+    r.trechos[0].interior.conteudo = Conteudo::Livre(Vec::new());
+    r.trechos[0].frentes.clear();
     r
 }
 
@@ -247,6 +247,6 @@ pub fn nicho(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
 /// comum. O padrão da empresa não entra aqui.
 pub fn balcao_de_pia(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = balcao(m, f);
-    r.interior.conteudo = Conteudo::Livre(Vec::new());
+    r.trechos[0].interior.conteudo = Conteudo::Livre(Vec::new());
     r
 }

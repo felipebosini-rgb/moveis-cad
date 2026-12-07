@@ -18,7 +18,7 @@
 //!   escalar acima de 0,5).
 //! - Borda da frente exigida e sem fita, ou qualquer borda exigida sem fita, é aviso.
 
-use modelo::{Borda, BordasComFita, Chapa, Papel, Receita, RegraFita};
+use modelo::{Borda, BordasComFita, Chapa, Papel, RegraFita, Trecho};
 
 use super::achado::Codigo;
 use super::espaco::{FRENTE, direcao_no_movel, escalar, normal_local_da_borda};
@@ -36,7 +36,11 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
         if !chapa_com_medidas_validas(chapa) {
             continue;
         }
-        let Some(exigencia) = exigencia(receita, regra, &chapa.papel) else {
+        let trecho = chapa.chave().map_or(0, |k| k.trecho);
+        let Some(trecho) = receita.trecho(trecho.into()) else {
+            continue;
+        };
+        let Some(exigencia) = exigencia(trecho, regra, &chapa.papel) else {
             continue;
         };
         let faltando: Vec<&str> = bordas_exigidas(chapa, exigencia)
@@ -67,15 +71,15 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
     );
 }
 
-fn exigencia(receita: &Receita, regra: &RegraFita, papel: &Papel) -> Option<BordasComFita> {
+fn exigencia(trecho: &Trecho, regra: &RegraFita, papel: &Papel) -> Option<BordasComFita> {
     match papel {
         Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa => Some(regra.frentes),
-        Papel::LateralEsquerda => Some(if receita.caixa.lateral_a_vista[0] {
+        Papel::LateralEsquerda => Some(if trecho.caixa.lateral_a_vista[0] {
             regra.lateral_a_vista
         } else {
             regra.caixa
         }),
-        Papel::LateralDireita => Some(if receita.caixa.lateral_a_vista[1] {
+        Papel::LateralDireita => Some(if trecho.caixa.lateral_a_vista[1] {
             regra.lateral_a_vista
         } else {
             regra.caixa

@@ -51,8 +51,8 @@ pub use crate::realista::indireta::orcamento::{
     OrigemDaMedida, PASSADAS_MAXIMAS_POR_QUADRO, TEMPO_DA_MISTURA_MS, peso_da_mistura,
 };
 use crate::realista::indireta::orcamento::{
-    EstadoDoLote, MedidasDoQuadro, amostras_por_segundo, escolher_lote, mistura_terminou,
-    montar_medidas, suavizar,
+    EstadoDoLote, HistoricoDeLotes, MedidasDoQuadro, amostras_por_segundo, escolher_lote,
+    mistura_terminou, montar_medidas, suavizar,
 };
 use std::time::Instant;
 
@@ -282,7 +282,8 @@ pub(in crate::realista) struct RecursosIndireta {
     pub pipeline_gbuffer: Option<wgpu::RenderPipeline>,
     compor: Option<PipelineCompor>,
     chave: Option<u64>,
-    passadas_do_ultimo_lote: u32,
+    /// Os lotes dos dois últimos quadros desenhados (a parede mostra o de dois quadros atrás).
+    lotes_recentes: HistoricoDeLotes,
     /// A memória da política do lote (espera depois de mudar, teto da parede); volta ao inicial
     /// quando a acumulação reinicia.
     estado_do_lote: EstadoDoLote,
@@ -337,7 +338,7 @@ impl Default for RecursosIndireta {
             pipeline_gbuffer: None,
             compor: None,
             chave: None,
-            passadas_do_ultimo_lote: 1,
+            lotes_recentes: HistoricoDeLotes::default(),
             estado_do_lote: EstadoDoLote::default(),
             maximo: 0,
             inicio_da_acumulacao: None,
@@ -906,7 +907,7 @@ impl RenderRealista {
                 acc.zerar(&self.device, &self.queue);
             }
             r.chave = Some(chave);
-            r.passadas_do_ultimo_lote = 1;
+            r.lotes_recentes = HistoricoDeLotes::default();
             r.estado_do_lote = EstadoDoLote::default();
             // A mistura com a fase A (M2) conta o tempo daqui; o quadro que reinicia desenha a fase
             // A três vezes e o intervalo até o seguinte não diz nada do custo das passadas.
@@ -939,7 +940,10 @@ impl RenderRealista {
         };
         let parede = medidas.parede_ms;
         let restantes = maximo.saturating_sub(amostras);
-        let anterior = r.passadas_do_ultimo_lote;
+        let anterior = r.lotes_recentes.ultimo();
+        // A parede de agora mostra o lote de dois quadros atrás (fila do Slint): é por ele que se
+        // divide o diagnóstico (N6).
+        let na_parede = r.lotes_recentes.na_parede();
         let (passadas, origem) = if restantes == 0 {
             (0, r.diagnostico.origem)
         } else {
@@ -948,7 +952,7 @@ impl RenderRealista {
             (l.passadas, l.origem)
         };
         // As amostras por segundo do lote anterior, no intervalo que ele ocupou.
-        if let Some(taxa) = parede.and_then(|w| amostras_por_segundo(anterior, w)) {
+        if let Some(taxa) = parede.and_then(|w| amostras_por_segundo(na_parede, w)) {
             r.taxa = Some(suavizar(r.taxa, taxa));
         }
         if restantes == 0 {
@@ -956,7 +960,7 @@ impl RenderRealista {
         }
         r.diagnostico = DiagnosticoDaIndireta {
             origem,
-            ms_por_passada: DiagnosticoDaIndireta::custo_mostrado(&medidas, origem, anterior),
+            ms_por_passada: DiagnosticoDaIndireta::custo_mostrado(&medidas, origem, na_parede),
             passadas_no_quadro: passadas,
             amostras_por_segundo: r.taxa,
             parede_ms: parede,
@@ -1235,7 +1239,7 @@ impl RenderRealista {
             eprintln!("luz indireta: {e}");
             return;
         }
-        r.passadas_do_ultimo_lote = passadas;
+        r.lotes_recentes.registrar(passadas);
         // O estado vale para a imagem que acaba de sair (não um quadro atrasado).
         r.estado = estado_da_acumulacao(r.amostras(), r.maximo, r.mistura_completa());
     }

@@ -342,7 +342,8 @@ impl Construcao<'_> {
                     frentes,
                     corredica,
                     puxador,
-                } => self.gaveteiro(*no, frentes, *corredica, *puxador, g),
+                    construcao,
+                } => self.gaveteiro(*no, frentes, *corredica, *puxador, construcao, g),
             }
         }
     }

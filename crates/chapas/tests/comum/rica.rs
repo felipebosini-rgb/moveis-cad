@@ -206,6 +206,7 @@ fn montar_vao(v: &VaoRico, no: &mut u32, vaos: &mut Vec<u32>, folhas: &mut Vec<u
                                 frentes,
                                 corredica: id(CORREDICA),
                                 puxador: puxador.then(|| id(PUXADOR)),
+                                construcao: Default::default(),
                             }
                         }
                     }

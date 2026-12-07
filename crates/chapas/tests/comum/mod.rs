@@ -192,6 +192,7 @@ pub fn exemplo_especificacao() -> Receita {
                             ],
                             corredica: id(CORREDICA),
                             puxador: None,
+                            construcao: Default::default(),
                         }]),
                     },
                 ),

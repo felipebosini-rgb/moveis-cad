@@ -24,9 +24,9 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Ajuste, Alvo, Base, Caixa, Campo, Chave, Conteudo, Frente, Fundo, Id, Item, ItemFerragem,
-    JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto,
-    Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Chave, ConstrucaoDoGaveteiro, Conteudo, Frente, Fundo, Id,
+    Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS,
+    Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -1169,6 +1169,7 @@ fn aplicar_na_copia(
                 frentes: vec![Tamanho::Proporcao(1); usize::from(*gavetas)],
                 corredica: *corredica,
                 puxador: *puxador,
+                construcao: ConstrucaoDoGaveteiro::default(),
             });
             r.proximo_no = r.proximo_no.saturating_add(1);
         }

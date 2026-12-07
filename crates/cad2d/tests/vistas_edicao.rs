@@ -98,3 +98,32 @@ fn movel_inexistente_ou_sem_chapas_da_vista_vazia_com_aviso() {
     assert!(f.pecas.is_empty());
     assert_eq!(f.vista.avisos[0].codigo, CodigoDeAviso::MovelSemChapas);
 }
+
+#[test]
+fn a_origem_diz_onde_o_desenho_comeca_no_sistema_do_movel() {
+    let (mut p, m) = projeto_com_movel();
+    let par = ParametrosVista::default();
+    let f = gerar_frontal_de_edicao(&p, m, &par, false);
+    assert_eq!(f.origem, (0.0, 0.0));
+    // Desloca todas as chapas 250 mm em X e 40 mm em Z no sistema do móvel: o desenho continua
+    // começando em (0, 0), e a origem diz o quanto o sistema do móvel andou.
+    let chapas: Vec<_> = p.chapas_do_movel(m).map(|(i, _)| i).collect();
+    p.transacao("deslocar", |tx| {
+        for c in &chapas {
+            tx.alterar(*c, |ch: &mut modelo::Chapa| {
+                ch.posicao.translacao[0] += 250.0;
+                ch.posicao.translacao[2] += 40.0;
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let g = gerar_frontal_de_edicao(&p, m, &par, false);
+    assert_eq!(g.origem, (250.0, 40.0));
+    assert_eq!(g.pecas[0].min, (0.0, 0.0));
+    // Ocultar as frentes não muda a origem (o desenho não pula).
+    assert_eq!(gerar_frontal_de_edicao(&p, m, &par, true).origem, g.origem);
+    // Vista vazia: origem zero.
+    let vazia = gerar_frontal_de_edicao(&p, modelo::Id::novo(), &par, false);
+    assert_eq!(vazia.origem, (0.0, 0.0));
+}

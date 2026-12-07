@@ -58,6 +58,26 @@ pub(crate) struct VaoGeo {
     pub cima: Limite,
 }
 
+/// Onde um vão da receita fica no móvel, como o motor o calculou: a mesma conta que posiciona as
+/// divisórias, as prateleiras e as frentes, para quem precisa **mostrar** o vão (a elevação da
+/// edição do móvel) não a refazer. Sistema do móvel, em mm: X para a direita (com o
+/// deslocamento do trecho), Y da frente para o fundo, Z para cima, a partir do piso (a face de
+/// cima da base do trecho é `z.0` do vão da raiz).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeometriaDoVao {
+    /// O número de nó do vão.
+    pub no: u32,
+    /// A posição do trecho a que o vão pertence (0 = "A").
+    pub trecho: usize,
+    /// É um vão livre (folha da árvore de vãos, com ou sem itens) e não um vão dividido?
+    pub livre: bool,
+    pub x: (Medida, Medida),
+    pub y: (Medida, Medida),
+    pub z: (Medida, Medida),
+    /// A espessura da chapa da caixa do trecho: a das divisórias e das prateleiras do vão.
+    pub espessura: Medida,
+}
+
 fn n_i32(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }

@@ -1,5 +1,6 @@
 //! As operações da prancha sobre o projeto (etapa 6C): criar, renomear e apagar pranchas e vistas,
-//! pôr, mover, redimensionar, travar e apagar janelas, e preencher o carimbo.
+//! pôr, mover, redimensionar, travar e apagar janelas, e preencher o carimbo (inclusive aplicar o
+//! carimbo importado de um DXF e voltar ao padrão, etapa 6D).
 //!
 //! **Uma operação, um passo de desfazer** do `Historico` do projeto (o mesmo desfazer único do
 //! resto do programa): cada função abre **uma** transação do [`Mundo`] e, se recusa, não deixa
@@ -19,13 +20,16 @@
 //! "a escala gravada na janela não é a da vista".
 
 use cad2d::exibicao::OpcoesExibicao;
-use cad2d::prancha::{EstadoDaVista, estado_e_documentos_da_vista};
+use cad2d::prancha::{
+    DestinoDoCampo, EstadoDaVista, PacoteDoCarimbo, estado_e_documentos_da_vista,
+    incorporar_carimbo,
+};
 use cad2d::vistas::{Escopo, LimitesDaVista, Olhar};
 use modelo::{
     CampoAutomatico, DefinicaoDeVista, Desenho2D, DirecaoCardeal, Documento2D, Entidade2D,
     EscalaDaVista, EscopoDaVista, Forma2D, FormatoDaPrancha, Id, Janela, LadoDoOlhar,
-    MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, Ponto2D, PontoPlanta, Prancha, Projeto,
-    TipoDaVista, Vetor3D, data_valida,
+    MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, ModeloDoCarimbo, Ponto2D, PontoPlanta, Prancha,
+    Projeto, TipoDaVista, Vetor3D, data_valida,
 };
 
 use super::janela::{Retangulo, centro_vista_para_ponto, mover, redimensionar, tamanho_inicial};
@@ -338,6 +342,144 @@ pub fn definir_data_do_carimbo(
     let data = data.map(str::to_owned);
     mundo.transacao("Data do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.carimbo.data = data)
+    })
+}
+
+/// Em quais pranchas aplicar o carimbo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscopoDoCarimbo {
+    /// Só nesta prancha.
+    Prancha(Id<Prancha>),
+    /// Em todas as pranchas do projeto, num passo só do desfazer.
+    Todas,
+}
+
+/// O que [`aplicar_carimbo_importado`] fez.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarimboAplicado {
+    /// Quantas pranchas passaram a usar o carimbo.
+    pub pranchas: usize,
+    /// Avisos da aplicação (bloco renomeado por conflito, camada com outra definição...). Com mais de
+    /// uma prancha, cada aviso diz a prancha.
+    pub avisos: Vec<String>,
+}
+
+fn pranchas_do_escopo(
+    projeto: &Projeto,
+    escopo: EscopoDoCarimbo,
+) -> Result<Vec<Id<Prancha>>, String> {
+    match escopo {
+        EscopoDoCarimbo::Prancha(id) => {
+            if projeto.obter(id).is_some() {
+                Ok(vec![id])
+            } else {
+                Err("A prancha não existe mais.".to_owned())
+            }
+        }
+        EscopoDoCarimbo::Todas => {
+            let ids: Vec<Id<Prancha>> = projeto
+                .vista()
+                .pranchas_em_ordem()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            if ids.is_empty() {
+                Err("O projeto ainda não tem prancha.".to_owned())
+            } else {
+                Ok(ids)
+            }
+        }
+    }
+}
+
+/// Aplica o carimbo importado (**um passo do desfazer**, em quantas pranchas forem): casa as
+/// etiquetas conforme `destinos` (um por atributo do bloco, na ordem dele; ver
+/// [`PacoteDoCarimbo::com_destinos`]), põe o bloco e o que ele usa na tabela de blocos do desenho
+/// de cada prancha (renomeando em conflito, ver [`incorporar_carimbo`]) e muda o modelo do
+/// carimbo para `Bloco { nome }`. Os campos livres que o usuário já preencheu ficam.
+///
+/// # Erros
+///
+/// Prancha que não existe, projeto sem pranchas (`Todas`), destinos que não conferem, projeto
+/// somente leitura. Se recusa, nada muda e nada entra no histórico.
+pub fn aplicar_carimbo_importado(
+    mundo: &mut Mundo<'_>,
+    escopo: EscopoDoCarimbo,
+    pacote: &PacoteDoCarimbo,
+    destinos: &[DestinoDoCampo],
+) -> Result<CarimboAplicado, String> {
+    let pacote = pacote.com_destinos(destinos).map_err(|e| e.to_string())?;
+    let pranchas = pranchas_do_escopo(mundo.projeto, escopo)?;
+    let nomes: Vec<String> = pranchas
+        .iter()
+        .map(|&id| {
+            mundo
+                .projeto
+                .obter(id)
+                .map(|p| p.nome.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    let varias = pranchas.len() > 1;
+    mundo.transacao("Aplicar carimbo", |tx| {
+        let mut avisos: Vec<String> = Vec::new();
+        for (&id, nome_da_prancha) in pranchas.iter().zip(&nomes) {
+            let desenho = tx.garantir_desenho_da_prancha(id)?;
+            let incorporado = tx.alterar(desenho, |d: &mut Desenho2D| {
+                incorporar_carimbo(&mut d.documento, &pacote)
+            })?;
+            for a in incorporado.avisos {
+                avisos.push(if varias {
+                    format!("Prancha «{nome_da_prancha}»: {a}")
+                } else {
+                    a
+                });
+            }
+            let nome_do_bloco = incorporado.nome_do_bloco;
+            tx.alterar(id, |p: &mut Prancha| {
+                p.carimbo.modelo = ModeloDoCarimbo::Bloco {
+                    nome: nome_do_bloco,
+                }
+            })?;
+        }
+        Ok(CarimboAplicado {
+            pranchas: pranchas.len(),
+            avisos,
+        })
+    })
+}
+
+/// Volta ao carimbo padrão Axiordos (**um passo do desfazer**). O bloco da empresa continua na
+/// tabela de blocos do desenho (sem uso, até a limpeza de blocos que o CAD 2D ainda não tem); o
+/// próximo "aplicar" o reaproveita. Devolve quantas pranchas mudaram.
+///
+/// # Erros
+///
+/// Prancha que não existe; nenhuma das pranchas do escopo usa carimbo de bloco (nada a fazer, e
+/// nenhum passo vazio entra no histórico).
+pub fn voltar_ao_carimbo_padrao(
+    mundo: &mut Mundo<'_>,
+    escopo: EscopoDoCarimbo,
+) -> Result<usize, String> {
+    let pranchas: Vec<Id<Prancha>> = pranchas_do_escopo(mundo.projeto, escopo)?
+        .into_iter()
+        .filter(|&id| {
+            mundo
+                .projeto
+                .obter(id)
+                .is_some_and(|p| p.carimbo.modelo != ModeloDoCarimbo::AxiordosPadrao)
+        })
+        .collect();
+    if pranchas.is_empty() {
+        return Err("O carimbo já é o padrão Axiordos.".to_owned());
+    }
+    mundo.transacao("Voltar ao carimbo padrão", |tx| {
+        for &id in &pranchas {
+            tx.alterar(id, |p: &mut Prancha| {
+                p.carimbo.modelo = ModeloDoCarimbo::AxiordosPadrao
+            })?;
+        }
+        Ok(pranchas.len())
     })
 }
 

@@ -25,7 +25,8 @@ use super::janela::{
 };
 use super::operacoes::{self, InfoDaJanela, folha_aberta, lugar_da_janela};
 use super::saida::{
-    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDePdfs, gerar_pdfs, preparar_impressao,
+    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs, gerar_dxfs,
+    gerar_pdfs, preparar_impressao,
 };
 use super::tabelas::GerenciadorDeTabelas;
 use crate::mouse::Modificadores;
@@ -1357,6 +1358,26 @@ impl EstadoDaPrancha {
             versao,
             &mut self.cache,
             self.tabelas.da_empresa(),
+            &PedidoDeExportacao {
+                quais,
+                como,
+                hoje: self.hoje.clone(),
+            },
+        )
+    }
+
+    /// Gera o(s) DXF(s) do pedido (um layout por prancha; a data de hoje é a de
+    /// [`definir_hoje`](Self::definir_hoje)). Os avisos vêm junto para a tela mostrar **antes de
+    /// gravar**.
+    pub fn exportar_dxf(
+        &mut self,
+        mundo: &Mundo<'_>,
+        quais: Quais,
+        como: ComoSai,
+    ) -> Result<SaidaDeDxfs, String> {
+        self.sincronizar(mundo);
+        gerar_dxfs(
+            mundo.projeto,
             &PedidoDeExportacao {
                 quais,
                 como,

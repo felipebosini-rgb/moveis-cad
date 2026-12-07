@@ -60,9 +60,9 @@ pub use estado::{
     PIXELS_POR_MM_A_100, QuadroDaPrancha, TOLERANCIA_DA_ALCA_PX,
 };
 pub use janela::{Canto, Retangulo, TransformacaoDaVista};
-pub use operacoes::InfoDaJanela;
+pub use operacoes::{CarimboAplicado, EscopoDoCarimbo, InfoDaJanela};
 pub use saida::{
     ArquivoGerado, AvisoDaSaida, ComandoDeAbrir, ComoSai, Impressao, PedidoDeExportacao, Quais,
-    SaidaDePdfs, SistemaDeAbrir,
+    SaidaDeDxfs, SaidaDePdfs, SistemaDeAbrir,
 };
 pub use tabelas::{GerenciadorDeTabelas, LinhaDaTabela, RelatorioDaImportacao, TipoDeTabela};

@@ -1,0 +1,2362 @@
+{
+  "chapas": [
+    {
+      "id": "00000000-0000-0000-0000-000000001000",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "lateral_esquerda"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "lateral_esquerda"
+        },
+        "comprimento": 720.0,
+        "largura": 560.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [
+          {
+            "tipo": "rasgo",
+            "face": "principal",
+            "de": {
+              "x": 0.0,
+              "y": 538.8
+            },
+            "ate": {
+              "x": 720.0,
+              "y": 538.8
+            },
+            "largura": 6.5,
+            "profundidade": 8.0,
+            "origem": {
+              "tipo": "receita"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 50.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001009"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 280.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100a"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 510.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 24.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100c"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 520.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 82.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001013"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 312.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001014"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 478.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001015"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 56.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001016"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 634.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 602.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 117.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101c"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 85.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101c"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            0.0,
+            0.0,
+            820.0
+          ],
+          "rotacao": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              -1.0,
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001001",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "lateral_direita"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "lateral_direita"
+        },
+        "comprimento": 720.0,
+        "largura": 560.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [
+          {
+            "tipo": "rasgo",
+            "face": "principal",
+            "de": {
+              "x": 0.0,
+              "y": 538.8
+            },
+            "ate": {
+              "x": 720.0,
+              "y": 538.8
+            },
+            "largura": 6.5,
+            "profundidade": 8.0,
+            "origem": {
+              "tipo": "receita"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 50.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100e"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 280.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100f"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 510.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001010"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 24.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001011"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 520.0,
+            "diametro": 5.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001012"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 82.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001017"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 312.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001018"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 7.5,
+            "y": 478.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001019"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 712.5,
+            "y": 56.0,
+            "diametro": 8.0,
+            "profundidade": 11.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101a"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 85.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 117.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 602.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101e"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 634.5,
+            "y": 37.0,
+            "diametro": 5.0,
+            "profundidade": 12.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101e"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            800.0,
+            0.0,
+            100.0
+          ],
+          "rotacao": [
+            [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001002",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "base"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "base"
+        },
+        "comprimento": 770.0,
+        "largura": 560.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [
+          {
+            "tipo": "rasgo",
+            "face": "principal",
+            "de": {
+              "x": 0.0,
+              "y": 538.8
+            },
+            "ate": {
+              "x": 770.0,
+              "y": 538.8
+            },
+            "largura": 6.5,
+            "profundidade": 8.0,
+            "origem": {
+              "tipo": "receita"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 50.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001009"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 34.0,
+            "y": 50.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001009"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 280.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100a"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 34.0,
+            "y": 280.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100a"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 510.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 34.0,
+            "y": 510.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 50.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100e"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 736.0,
+            "y": 50.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100e"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 280.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100f"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 736.0,
+            "y": 280.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100f"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 510.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001010"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 736.0,
+            "y": 510.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001010"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 82.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001013"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 312.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001014"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 478.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001015"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 82.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001017"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 312.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001018"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 478.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001019"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            15.0,
+            0.0,
+            100.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001003",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "travessa_frontal"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "travessa_frontal"
+        },
+        "comprimento": 770.0,
+        "largura": 80.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 24.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100c"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "verso",
+            "x": 34.0,
+            "y": 24.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100c"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 24.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001011"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "verso",
+            "x": 736.0,
+            "y": 24.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001011"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 56.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001016"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 56.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 20.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101a"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            15.0,
+            0.0,
+            805.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001004",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "travessa_traseira"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "travessa_traseira"
+        },
+        "comprimento": 770.0,
+        "largura": 80.0,
+        "espessura": 15.0,
+        "material": "00000000-0000-0000-0000-00000000000a",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [
+          {
+            "tipo": "rasgo",
+            "face": "verso",
+            "de": {
+              "x": 0.0,
+              "y": 58.8
+            },
+            "ate": {
+              "x": 770.0,
+              "y": 58.8
+            },
+            "largura": 6.5,
+            "profundidade": 8.0,
+            "origem": {
+              "tipo": "receita"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l1",
+            "x": 40.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "verso",
+            "x": 34.0,
+            "y": 40.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000100d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "l2",
+            "x": 40.0,
+            "y": 7.5,
+            "diametro": 8.0,
+            "profundidade": 34.0,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001012"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "verso",
+            "x": 736.0,
+            "y": 40.0,
+            "diametro": 15.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001012"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            15.0,
+            480.0,
+            805.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001005",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "fundo"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "fundo"
+        },
+        "comprimento": 784.0,
+        "largura": 704.0,
+        "espessura": 6.0,
+        "material": "00000000-0000-0000-0000-00000000000b",
+        "veio": "indiferente",
+        "fitas": {
+          "c1": null,
+          "c2": null,
+          "l1": null,
+          "l2": null
+        },
+        "usinagens": [],
+        "posicao": {
+          "translacao": [
+            8.0,
+            541.8,
+            108.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001006",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 0,
+            "papel": {
+              "tipo": "rodape"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "rodape"
+        },
+        "comprimento": 800.0,
+        "largura": 100.0,
+        "espessura": 18.0,
+        "material": "00000000-0000-0000-0000-00000000000c",
+        "veio": "comprimento",
+        "fitas": {
+          "c1": null,
+          "c2": "00000000-0000-0000-0000-00000000000d",
+          "l1": "00000000-0000-0000-0000-00000000000d",
+          "l2": "00000000-0000-0000-0000-00000000000d"
+        },
+        "usinagens": [],
+        "posicao": {
+          "translacao": [
+            0.0,
+            68.0,
+            0.0
+          ],
+          "rotacao": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001007",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 2,
+            "papel": {
+              "tipo": "porta"
+            },
+            "indice": 0
+          }
+        },
+        "papel": {
+          "tipo": "porta"
+        },
+        "comprimento": 717.0,
+        "largura": 397.0,
+        "espessura": 18.0,
+        "material": "00000000-0000-0000-0000-00000000000c",
+        "veio": "comprimento",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": "00000000-0000-0000-0000-00000000000d",
+          "l1": "00000000-0000-0000-0000-00000000000d",
+          "l2": "00000000-0000-0000-0000-00000000000d"
+        },
+        "usinagens": [
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 100.0,
+            "y": 22.5,
+            "diametro": 35.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101b"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 617.0,
+            "y": 22.5,
+            "diametro": 35.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101c"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 539.0,
+            "y": 347.0,
+            "diametro": 5.0,
+            "profundidade": 18.0,
+            "passante": true,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101f"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 667.0,
+            "y": 347.0,
+            "diametro": 5.0,
+            "profundidade": 18.0,
+            "passante": true,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101f"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            1.5,
+            -18.0,
+            101.5
+          ],
+          "rotacao": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001008",
+      "chapa": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "nome": null,
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "no": 2,
+            "papel": {
+              "tipo": "porta"
+            },
+            "indice": 1
+          }
+        },
+        "papel": {
+          "tipo": "porta"
+        },
+        "comprimento": 717.0,
+        "largura": 397.0,
+        "espessura": 18.0,
+        "material": "00000000-0000-0000-0000-00000000000c",
+        "veio": "comprimento",
+        "fitas": {
+          "c1": "00000000-0000-0000-0000-00000000000d",
+          "c2": "00000000-0000-0000-0000-00000000000d",
+          "l1": "00000000-0000-0000-0000-00000000000d",
+          "l2": "00000000-0000-0000-0000-00000000000d"
+        },
+        "usinagens": [
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 100.0,
+            "y": 374.5,
+            "diametro": 35.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101d"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 617.0,
+            "y": 374.5,
+            "diametro": 35.0,
+            "profundidade": 12.5,
+            "passante": false,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-00000000101e"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 539.0,
+            "y": 50.0,
+            "diametro": 5.0,
+            "profundidade": 18.0,
+            "passante": true,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001020"
+            }
+          },
+          {
+            "tipo": "furo",
+            "face": "principal",
+            "x": 667.0,
+            "y": 50.0,
+            "diametro": 5.0,
+            "profundidade": 18.0,
+            "passante": true,
+            "escareado": false,
+            "origem": {
+              "tipo": "ferragem",
+              "valor": "00000000-0000-0000-0000-000000001020"
+            }
+          }
+        ],
+        "posicao": {
+          "translacao": [
+            401.5,
+            -18.0,
+            101.5
+          ],
+          "rotacao": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        "etiquetas": []
+      }
+    }
+  ],
+  "ferragens": [
+    {
+      "id": "00000000-0000-0000-0000-000000001009",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 50.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100a",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 280.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100b",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 2
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 510.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100c",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_frontal"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001003"
+        ],
+        "posicao": 24.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100d",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_traseira"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001004"
+        ],
+        "posicao": 40.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100e",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 50.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000100f",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 280.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001010",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 2
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 510.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001011",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_frontal"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001003"
+        ],
+        "posicao": 24.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001012",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000014",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "minifix",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_traseira"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001004"
+        ],
+        "posicao": 40.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001013",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 82.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001014",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 312.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001015",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 2
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 478.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001016",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_frontal"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001003"
+        ],
+        "posicao": 56.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001017",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 82.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001018",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 312.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001019",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "base"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 2
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001002"
+        ],
+        "posicao": 478.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101a",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000015",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "cavilha",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 0,
+                "papel": {
+                  "tipo": "travessa_frontal"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001003"
+        ],
+        "posicao": 56.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101b",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000017",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "dobradica",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001007"
+        ],
+        "posicao": 100.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101c",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000017",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "dobradica",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_esquerda"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001000",
+          "00000000-0000-0000-0000-000000001007"
+        ],
+        "posicao": 617.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101d",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000017",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "dobradica",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 1
+              }
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001008"
+        ],
+        "posicao": 100.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101e",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-000000000017",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "dobradica",
+            "chapas": {
+              "primeira": {
+                "no": 0,
+                "papel": {
+                  "tipo": "lateral_direita"
+                },
+                "indice": 0
+              },
+              "segunda": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 1
+              }
+            },
+            "indice": 1
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001001",
+          "00000000-0000-0000-0000-000000001008"
+        ],
+        "posicao": 617.0,
+        "afastamento": null,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000101f",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-00000000001a",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "puxador",
+            "chapas": {
+              "primeira": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 0
+              },
+              "segunda": null
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001007"
+        ],
+        "posicao": 603.0,
+        "afastamento": 347.0,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000001020",
+      "ferragem": {
+        "movel": "00000000-0000-0000-0000-000000000028",
+        "item": "00000000-0000-0000-0000-00000000001a",
+        "origem": {
+          "tipo": "gerada",
+          "chave": {
+            "tipo": "puxador",
+            "chapas": {
+              "primeira": {
+                "no": 2,
+                "papel": {
+                  "tipo": "porta"
+                },
+                "indice": 1
+              },
+              "segunda": null
+            },
+            "indice": 0
+          }
+        },
+        "chapas": [
+          "00000000-0000-0000-0000-000000001008"
+        ],
+        "posicao": 603.0,
+        "afastamento": 50.0,
+        "comprimento_nominal": null,
+        "etiquetas": []
+      }
+    }
+  ],
+  "ajustes_orfaos": [],
+  "pendencias": []
+}

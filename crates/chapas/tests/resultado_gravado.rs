@@ -8,7 +8,9 @@ mod comum;
 use std::path::PathBuf;
 
 use chapas::geometria::{ChapaNoEspaco, Eixo, caixa_envolvente};
-use chapas::pontos_de_partida::{aereo, balcao, torre};
+use chapas::pontos_de_partida::{
+    aereo, aereo_basculante, balcao, balcao_de_pia, balcao_misto, gaveteiro, nicho, torre,
+};
 use chapas::verificacao::fnv1a_64;
 use comum::*;
 use modelo::{Chapa, Id, Medida, OrigemUsinagem, Papel, Receita, TipoFerragem, Usinagem};
@@ -49,6 +51,99 @@ fn aereo_gravado() {
 #[test]
 fn torre_gravado() {
     conferir("torre", &torre(&materiais_partida(), &ferragens_partida()));
+}
+
+#[test]
+fn gaveteiro_gravado() {
+    conferir(
+        "gaveteiro",
+        &gaveteiro(&materiais_partida(), &ferragens_partida(), id(CORREDICA)),
+    );
+}
+
+#[test]
+fn balcao_misto_gravado() {
+    conferir(
+        "balcao_misto",
+        &balcao_misto(&materiais_partida(), &ferragens_partida(), id(CORREDICA)),
+    );
+}
+
+#[test]
+fn aereo_basculante_gravado() {
+    conferir(
+        "aereo_basculante",
+        &aereo_basculante(&materiais_partida(), &ferragens_partida()),
+    );
+}
+
+#[test]
+fn nicho_gravado() {
+    conferir("nicho", &nicho(&materiais_partida(), &ferragens_partida()));
+}
+
+#[test]
+fn balcao_de_pia_gravado() {
+    conferir(
+        "balcao_de_pia",
+        &balcao_de_pia(&materiais_partida(), &ferragens_partida()),
+    );
+}
+
+/// Os cinco pontos de partida novos saem sem pendência e com as peças esperadas, conferidas à
+/// mão: o gaveteiro de 600 × 720 com 3 frentes 1 : 1 : 2, o misto com uma porta e 3 gavetas
+/// lado a lado, o basculante e o nicho sem prateleira, o balcão de pia sem prateleira.
+#[test]
+fn pontos_de_partida_novos_tem_as_pecas_esperadas() {
+    let m = materiais_partida();
+    let f = ferragens_partida();
+    let contar = |g: &chapas::Geracao, papel: Papel| {
+        g.chapas.iter().filter(|c| c.chapa.papel == papel).count()
+    };
+
+    let g = gerar_simples(&gaveteiro(&m, &f, id(CORREDICA)), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(contar(&g, Papel::FrenteGaveta), 3);
+    assert_eq!(contar(&g, Papel::LateralGaveta), 6);
+    assert_eq!(contar(&g, Papel::Porta), 0);
+    assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 0);
+    let alturas: Vec<_> = (0..3u16)
+        .map(|i| chapa(&g, Papel::FrenteGaveta, i))
+        .map(|c| (c.comprimento.min(c.largura), c.comprimento.max(c.largura)))
+        .collect();
+    // Largura da frente: 600 − 2 · 1,5 de borda; a altura da última é o dobro das outras
+    // (menos o arredondamento).
+    assert!(
+        alturas.iter().all(|(_, mais)| *mais == mm(597.0)),
+        "{alturas:?}"
+    );
+    let h: Vec<Medida> = alturas.iter().map(|(menos, _)| *menos).collect();
+    assert_eq!(h[0], h[1]);
+    assert!((i64::from(h[2].um()) - 2 * i64::from(h[0].um())).abs() <= 3_000);
+
+    let g = gerar_simples(&balcao_misto(&m, &f, id(CORREDICA)), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(contar(&g, Papel::Porta), 1);
+    assert_eq!(contar(&g, Papel::FrenteGaveta), 3);
+    assert_eq!(contar(&g, Papel::Divisoria), 1);
+    assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 1);
+
+    let g = gerar_simples(&aereo_basculante(&m, &f), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(contar(&g, Papel::Porta), 1);
+    assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 0);
+
+    let g = gerar_simples(&nicho(&m, &f), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(contar(&g, Papel::Porta), 0);
+    assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 0);
+    assert!(contar(&g, Papel::Fundo) == 1);
+
+    let g = gerar_simples(&balcao_de_pia(&m, &f), &[]);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(contar(&g, Papel::Porta), 2);
+    assert_eq!(contar(&g, Papel::PrateleiraRegulavel), 0);
+    assert_eq!(contar(&g, Papel::Fundo), 1);
 }
 
 #[test]
@@ -261,7 +356,17 @@ fn medidas_do_exemplo_da_especificacao() {
 fn versao_do_motor_anda_com_os_resultados_gravados() {
     let dados = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dados");
     let mut impressoes = serde_json::Map::new();
-    for nome in ["aereo", "balcao", "exemplo_especificacao", "torre"] {
+    for nome in [
+        "aereo",
+        "aereo_basculante",
+        "balcao",
+        "balcao_de_pia",
+        "balcao_misto",
+        "exemplo_especificacao",
+        "gaveteiro",
+        "nicho",
+        "torre",
+    ] {
         let bytes = std::fs::read(dados.join(format!("{nome}.json"))).expect("resultado gravado");
         impressoes.insert(
             nome.into(),

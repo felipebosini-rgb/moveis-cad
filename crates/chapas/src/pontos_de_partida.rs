@@ -5,10 +5,18 @@
 //! | Balcão | travessas (largura do padrão) | pés com rodapé de encaixe (do padrão) | 800 × 720 × 560 | 1 prateleira regulável, par de portas |
 //! | Aéreo | inteiro | suspenso | 800 × 700 × 350 | 1 prateleira regulável, par de portas |
 //! | Torre | inteiro | pés (do padrão) | 600 × 2100 × 560 | 4 prateleiras reguláveis, 1 porta com dobradiças à esquerda |
+//! | Balcão gaveteiro | travessas | pés com rodapé | 600 × 720 × 560 | gaveteiro de 3 gavetas (1 : 1 : 2, gavetão embaixo), sem outra frente |
+//! | Balcão misto | travessas | pés com rodapé | 1000 × 720 × 560 | vão dividido em duas partes iguais: à esquerda 1 prateleira regulável e 1 porta; à direita gaveteiro de 3 gavetas |
+//! | Aéreo basculante | inteiro | suspenso | 800 × 350 × 350 | sem prateleira, 1 frente basculante (dobradiças de caneco em cima; o motor não tem pistão) |
+//! | Nicho aberto | inteiro | direto no chão | 600 × 350 × 350 | sem prateleira e sem frente |
+//! | Balcão de pia | travessas | pés com rodapé | 800 × 720 × 560 | sem prateleira, par de portas |
 //!
 //! Todas com o padrão construtivo de fábrica ([`PadraoConstrutivo::default`]), os itens de
-//! ferragem dados, sobreposição total e laterais sem fita de lateral à vista. Nós: 0 = vão da
-//! caixa, 1 = prateleiras, 2 = frente.
+//! ferragem dados, sobreposição total e laterais sem fita de lateral à vista. Os números de nó
+//! da receita-base são 0 = vão da caixa, 1 = prateleiras e 2 = frente. O gaveteiro usa o nó 1
+//! para o gaveteiro e não tem frente; o balcão misto acrescenta 3 e 4 (as duas partes do vão) e
+//! 5 (o gaveteiro) e termina com `proximo_no` 6. As receitas com gavetas pedem o item de
+//! corrediça, que o chamador escolhe.
 
 use modelo::{
     Base, Caixa, Conteudo, Frente, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material,
@@ -234,7 +242,9 @@ pub fn nicho(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     r
 }
 
-/// Balcão para pia com interior livre. O fundo e as travessas seguem o padrão da empresa.
+/// Balcão para pia com interior livre (sem prateleira). Como os outros pontos de partida, usa o
+/// padrão construtivo de fábrica: o fundo inteiro, a travessa traseira e a base do balcão
+/// comum. O padrão da empresa não entra aqui.
 pub fn balcao_de_pia(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = balcao(m, f);
     r.interior.conteudo = Conteudo::Livre(Vec::new());

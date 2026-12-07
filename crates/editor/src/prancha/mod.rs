@@ -11,6 +11,8 @@
 //!   histórico.
 //! - [`tabelas`]: as tabelas de penas da empresa (texto JSON entra e sai; o disco é do `app`).
 //! - [`saida`]: gerar os PDFs, preparar a impressão e montar o comando de abrir o leitor.
+//! - [`desenho2d`]: a prancha montada e o quadro viram as camadas do renderizador 2D (recorte das
+//!   janelas, penas, alças, retângulo do arrasto, a vista aberta).
 //! - [`estado`]: [`EstadoDaPrancha`], que junta as peças para a tela: mouse, teclado, zoom, enquadrar,
 //!   a prancha montada com cache, o quadro por cima, entrar e sair da vista.
 //!
@@ -46,6 +48,7 @@
 //! guardadas no desenho livre da vista; as linhas geradas ficam só de leitura e capturam. Esc ou
 //! duplo clique fora da janela sai.
 
+pub mod desenho2d;
 pub mod estado;
 pub mod janela;
 pub mod operacoes;

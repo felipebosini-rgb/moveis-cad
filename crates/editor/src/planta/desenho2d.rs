@@ -340,7 +340,7 @@ fn mesma(a: &Option<Ligada>, b: &Option<Ligada>) -> bool {
 }
 
 /// O que o desenho tem de realce: as primitivas das entidades de `ids`, mais grossas e na cor.
-fn realce(d: &Desenho, k: f64, ids: &HashSet<Id<Entidade2D>>, cor: [u8; 4]) -> Vec<Camada2D> {
+pub(crate) fn realce(d: &Desenho, k: f64, ids: &HashSet<Id<Entidade2D>>, cor: [u8; 4]) -> Vec<Camada2D> {
     let mut c = Camada2D::nova();
     for t in &d.triangulos {
         if t.origem.is_some_and(|o| ids.contains(&o)) {
@@ -409,7 +409,7 @@ pub(crate) fn camadas_do_desenho(
 /// A grade (F7): um ponto a cada `passo` unidades a partir da origem, só os visíveis, e só se o
 /// espaçamento passa de [`GRADE_MINIMA_PX`] pixels (e a conta não passa de
 /// [`GRADE_MAXIMA_DE_PONTOS`]).
-fn grade(v: &super::visao::Visao, g: &GradeVisivel, k: f64) -> Camada2D {
+pub(crate) fn grade(v: &super::visao::Visao, g: &GradeVisivel, k: f64) -> Camada2D {
     let mut c = Camada2D::nova();
     let passo = g.passo;
     if !(passo.is_finite() && passo > 0.0) || v.em_unidades(GRADE_MINIMA_PX) > passo {
@@ -444,7 +444,7 @@ fn grade(v: &super::visao::Visao, g: &GradeVisivel, k: f64) -> Camada2D {
 
 /// Tudo o que o retorno visual desenha por cima: a prévia, o elástico, a caixa de seleção, as
 /// alças e o marcador da captura, nesta ordem (o marcador por cima de tudo).
-fn retorno_visual(q: &Quadro, k: f64) -> Camada2D {
+pub(crate) fn retorno_visual(q: &Quadro, k: f64) -> Camada2D {
     let mut c = Camada2D::nova();
     let u = q.visao.escala() * k;
     let mut pincel = Pincel { c: &mut c, u, k };
@@ -469,12 +469,12 @@ fn retorno_visual(q: &Quadro, k: f64) -> Camada2D {
 
 /// Desenha em unidades do desenho com tamanhos em pixels lógicos (`u` = unidades por pixel
 /// físico... multiplicado pela escala da tela, para o tamanho lógico).
-struct Pincel<'a> {
-    c: &'a mut Camada2D,
+pub(crate) struct Pincel<'a> {
+    pub(crate) c: &'a mut Camada2D,
     /// Unidades do desenho por pixel **lógico** (unidades por pixel físico vezes a escala).
-    u: f64,
+    pub(crate) u: f64,
     /// Pixels físicos por lógico.
-    k: f64,
+    pub(crate) k: f64,
 }
 
 type P = Ponto2D;
@@ -484,7 +484,7 @@ impl Pincel<'_> {
         pixels * self.u
     }
 
-    fn linha(&mut self, a: P, b: P, cor: [u8; 4], largura_logica: f64) {
+    pub(crate) fn linha(&mut self, a: P, b: P, cor: [u8; 4], largura_logica: f64) {
         self.c.segmento(
             [a.x, a.y],
             [b.x, b.y],
@@ -494,7 +494,7 @@ impl Pincel<'_> {
     }
 
     /// Uma linha tracejada com traço e vão em pixels lógicos.
-    fn tracejada(&mut self, a: P, b: P, cor: [u8; 4], largura: f64, traco_px: f64, vao_px: f64) {
+    pub(crate) fn tracejada(&mut self, a: P, b: P, cor: [u8; 4], largura: f64, traco_px: f64, vao_px: f64) {
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let comp = dx.hypot(dy);
         let (traco, vao) = (self.px(traco_px), self.px(vao_px));
@@ -517,7 +517,7 @@ impl Pincel<'_> {
         }
     }
 
-    fn quadrado(&mut self, centro: P, lado_px: f64, cor: [u8; 4], largura: f64) {
+    pub(crate) fn quadrado(&mut self, centro: P, lado_px: f64, cor: [u8; 4], largura: f64) {
         let m = self.px(lado_px) / 2.0;
         let q = [
             P::novo(centro.x - m, centro.y - m),
@@ -530,7 +530,7 @@ impl Pincel<'_> {
         }
     }
 
-    fn quadrado_cheio(&mut self, centro: P, lado_px: f64, cor: [u8; 4], contorno: [u8; 4]) {
+    pub(crate) fn quadrado_cheio(&mut self, centro: P, lado_px: f64, cor: [u8; 4], contorno: [u8; 4]) {
         let m = self.px(lado_px) / 2.0;
         let (a, b, c, d) = (
             [centro.x - m, centro.y - m],
@@ -543,7 +543,7 @@ impl Pincel<'_> {
         self.quadrado(centro, lado_px, contorno, 1.0);
     }
 
-    fn circulo(&mut self, centro: P, raio_px: f64, cor: [u8; 4], largura: f64) {
+    pub(crate) fn circulo(&mut self, centro: P, raio_px: f64, cor: [u8; 4], largura: f64) {
         let r = self.px(raio_px);
         const LADOS: usize = 20;
         for i in 0..LADOS {
@@ -560,7 +560,7 @@ impl Pincel<'_> {
         }
     }
 
-    fn poligono(&mut self, pontos: &[P], cor: [u8; 4], largura: f64) {
+    pub(crate) fn poligono(&mut self, pontos: &[P], cor: [u8; 4], largura: f64) {
         for i in 0..pontos.len() {
             self.linha(pontos[i], pontos[(i + 1) % pontos.len()], cor, largura);
         }

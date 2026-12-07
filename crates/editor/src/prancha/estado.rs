@@ -120,6 +120,8 @@ pub struct QuadroDaPrancha {
     /// A visão em mm de papel (centro, mm por pixel, tamanho em pixels).
     pub visao: Visao,
     pub dentro: Option<DentroDaVista>,
+    /// Largura e altura da folha, em mm.
+    pub papel: (f64, f64),
     /// As janelas de vista da folha, na ordem (a última fica por cima).
     pub janelas: Vec<InfoDaJanela>,
     pub janela_selecionada: Option<Id<Entidade2D>>,
@@ -626,6 +628,10 @@ impl EstadoDaPrancha {
             planta,
             visao: self.visao_do_papel(),
             dentro: self.dentro,
+            papel: self
+                .prancha
+                .and_then(|p| mundo.projeto.obter(p))
+                .map_or((0.0, 0.0), |p| p.formato.dimensoes()),
             janelas,
             janela_selecionada: selecionada.map(|i| i.id),
             alcas,

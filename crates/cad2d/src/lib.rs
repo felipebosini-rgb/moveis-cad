@@ -16,6 +16,9 @@
 //!   pilha de desfazer própria).
 //! - [`vistas`]: planta, elevação, corte e detalhe de móvel **gerados do modelo** (`Projeto`),
 //!   com cotas automáticas ligadas aos objetos; nunca gravados no arquivo do projeto.
+//! - [`prancha`]: a prancha do projeto montada com as vistas geradas do modelo atual na escala de
+//!   cada vista, o desenho livre da vista, a moldura e o carimbo (etapa 6A), com cache por vista
+//!   e por versão do modelo.
 //! - [`captura`]: captura de pontos (seção 6): 15 tipos, raio em pixels, regra de escolha, camadas,
 //!   blocos, passe digitado, modos de entrada (ortogonal, polar, grade, passo) e a estrutura do
 //!   rastreio (F11), sobre um índice espacial; nunca muda o documento.
@@ -47,6 +50,7 @@ pub mod edicao;
 pub mod exibicao;
 pub mod fonte;
 pub mod indice;
+pub mod prancha;
 pub mod selecao;
 pub mod setas;
 pub mod vistas;

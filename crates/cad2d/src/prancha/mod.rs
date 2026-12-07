@@ -1,0 +1,444 @@
+//! A prancha na tela e no papel (etapa 6A do CAD 2D, parte 2): a folha do projeto montada com
+//! as vistas **geradas do modelo atual**, na escala de cada vista, o desenho livre de cada
+//! vista por cima, a moldura da área útil e o carimbo com os campos automáticos.
+//!
+//! [`montar_prancha`] lê o [`Projeto`] e devolve uma [`Exibicao`] (as mesmas primitivas que a
+//! aba Planta e o futuro PDF desenham), sem gravar nada: as linhas geradas, a moldura e o
+//! carimbo existem só na exibição. A prancha muda sozinha quando o modelo muda.
+//!
+//! # Como cada janela é montada
+//!
+//! A folha é a aberta do desenho de dono `Prancha` ([`DonoDesenho::Prancha`](modelo::DonoDesenho)).
+//! A montagem reaproveita o percurso de [`Exibicao::montar_folha`] (recorte pelo retângulo ou
+//! pelo contorno, giro, camadas congeladas só na janela, janela desligada, janela 1 que é a
+//! própria folha) e só troca **o que a janela mostra**:
+//!
+//! | A janela | Mostra |
+//! |---|---|
+//! | sem vista (`vista` vazia) | o modelo do próprio desenho da prancha, na escala gravada na janela (comportamento de antes da 6A) |
+//! | com vista que existe | a vista gerada do modelo atual e, por cima, o desenho livre da vista, **na escala da vista** |
+//! | com vista apagada, ou cujo alvo (parede, móvel, ambiente, nível) sumiu | só a borda, e um [`AvisoDaPrancha`] |
+//! | desligada | só a borda |
+//! | fora da área visível ([`OpcoesDaPrancha::area_visivel`]) | só a borda; a vista **não é gerada** |
+//!
+//! # A escala da janela de vista
+//!
+//! **A escala é da vista, não da janela.** O papel/modelo de uma janela de vista é
+//! `1 / denominador` (mm de papel por mm do modelo; o desenho da prancha é lido em mm). A
+//! `altura_vista` gravada na janela (grupo 45 do VIEWPORT, o que o AutoCAD usaria para a escala)
+//! é **ignorada**: a vista manda, porque o texto, as setas e as cotas dela já estão na escala
+//! da vista. Uma janela que veio de um DXF com outra escala gravada continua válida: mostra a
+//! vista na escala da vista e a montagem avisa
+//! ([`CodigoDoAvisoDaPrancha::EscalaDaJanelaDiferente`]). O centro da janela (`centro_vista`), o
+//! `alvo` e o `giro` valem como sempre: `centro_vista` é o ponto da vista, em mm do modelo, que
+//! fica no meio da janela.
+//!
+//! # Cache e versão
+//!
+//! Cada vista é gerada uma vez por versão do modelo e guardada no [`CacheDeVistas`]; ver a
+//! chave lá. A mesma vista em várias janelas, e uma prancha remontada sem mudança no modelo, não
+//! geram nada de novo. O que **não** fica em cache é a montagem das primitivas (percorrer os
+//! documentos e posicionar no papel); o custo medido está no rastreio.
+//!
+//! # O desenho livre da vista
+//!
+//! É lido como o gerado: em mm do modelo, com os tipos de linha em mm de papel
+//! (`$LTSCALE` = denominador) e o estilo de cota `AX-COTA` na escala da vista
+//! ([`preparar_desenho_da_vista`](crate::vistas::preparar_desenho_da_vista)); as cotas dele
+//! ligadas a objetos do projeto são religadas ([`religar_cotas`](crate::vistas::religar_cotas))
+//! ao modelo atual **na exibição** (o que está gravado no projeto não muda; quem edita a vista
+//! grava a religação num passo de desfazer).
+
+mod cache;
+mod carimbo;
+mod vista;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use modelo::{
+    DefinicaoDeVista, Documento2D, Entidade2D, Folha, Forma2D, Id, Janela, Prancha, Projeto,
+};
+
+pub use cache::{CacheDeVistas, MAX_VISTAS_NO_CACHE};
+pub use carimbo::{AREA_MINIMA_DO_CARIMBO, LARGURA_DO_CARIMBO, altura_do_carimbo};
+pub use vista::{EstadoDaVista, VistaDaPrancha, gerar_vista, olhar_da_elevacao};
+
+use crate::exibicao::{ConteudoDaVista, Exibicao, OpcoesExibicao, VistasDasJanelas};
+use crate::vistas::LimitesDaVista;
+
+/// Quantos avisos de uma mesma vista entram nos avisos da prancha (o resto vira uma linha de
+/// resumo): uma vista com milhares de cotas soltas não pode encher a lista.
+pub const MAX_AVISOS_POR_VISTA: usize = 20;
+
+/// Diferença relativa (1 parte em mil) a partir da qual a escala gravada na janela é dita
+/// diferente da da vista.
+const TOLERANCIA_DA_ESCALA: f64 = 1e-3;
+
+/// As opções da montagem da prancha.
+#[derive(Clone, Debug)]
+pub struct OpcoesDaPrancha {
+    /// As opções da exibição (tolerância das curvas, tetos).
+    pub exibicao: OpcoesExibicao,
+    /// Os tetos de geração de cada vista.
+    pub limites_das_vistas: LimitesDaVista,
+    /// A data de hoje (`AAAA-MM-DD`) para o campo "data" do carimbo quando ele não tem data de
+    /// emissão: o `modelo` não tem relógio, quem chama informa. Vazia: o campo fica vazio.
+    pub hoje: String,
+    /// A área visível do papel, `[x mínimo, y mínimo, x máximo, y máximo]` em mm. Janela de vista
+    /// que não cruza a área **não é gerada** (só a borda aparece). `None`: tudo é visível.
+    pub area_visivel: Option<[f64; 4]>,
+    /// Desenha o contorno do papel, a moldura da área útil e o carimbo.
+    pub moldura_e_carimbo: bool,
+}
+
+impl Default for OpcoesDaPrancha {
+    fn default() -> Self {
+        OpcoesDaPrancha {
+            exibicao: OpcoesExibicao::default(),
+            limites_das_vistas: LimitesDaVista::default(),
+            hoje: String::new(),
+            area_visivel: None,
+            moldura_e_carimbo: true,
+        }
+    }
+}
+
+/// O tipo de problema que um aviso da prancha conta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CodigoDoAvisoDaPrancha {
+    /// A prancha não tem desenho (folha): foi montada como uma folha vazia.
+    SemDesenho,
+    /// A janela aponta para uma vista que não existe (apagada): só a borda.
+    VistaInexistente,
+    /// A vista existe mas o alvo dela sumiu, ou ela não pode ser gerada: só a borda.
+    VistaIndisponivel,
+    /// Aviso da geração da vista (objeto de fora, cota solta, teto...).
+    DaVista,
+    /// A escala gravada na janela não é a da vista: vale a da vista.
+    EscalaDaJanelaDiferente,
+    /// O desenho da prancha não está em mm: a moldura e o carimbo não foram desenhados.
+    UnidadeDoPapel,
+    /// O carimbo não cabe na área útil.
+    CarimboNaoCabe,
+    /// O bloco do carimbo não existe, está vazio ou não tem atributos.
+    CarimboSemBloco,
+    /// Aviso da exibição (curva simplificada, teto de primitivas...).
+    DaExibicao,
+}
+
+/// Um aviso da montagem da prancha.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AvisoDaPrancha {
+    pub codigo: CodigoDoAvisoDaPrancha,
+    /// A janela a que o aviso se refere, se houver.
+    pub janela: Option<Id<Entidade2D>>,
+    /// A vista a que o aviso se refere, se houver.
+    pub vista: Option<Id<DefinicaoDeVista>>,
+    /// A mensagem, em português.
+    pub mensagem: String,
+}
+
+/// O que a montagem fez com uma janela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SituacaoDaJanela {
+    /// Sem vista: mostra o modelo do próprio desenho da prancha.
+    DoModelo,
+    /// Janela de vista desenhada.
+    Desenhada,
+    /// Fora da área visível: só a borda, a vista não foi gerada (nem tirada do cache).
+    ForaDaArea,
+    /// Vista apagada ou com o alvo sumido: só a borda, com aviso.
+    Indisponivel,
+    /// Janela desligada (ou a janela 1, a da própria folha): só a borda.
+    Desligada,
+}
+
+/// O resumo de uma janela da prancha montada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JanelaMontada {
+    pub janela: Id<Entidade2D>,
+    pub numero: i32,
+    pub vista: Option<Id<DefinicaoDeVista>>,
+    pub situacao: SituacaoDaJanela,
+}
+
+/// A prancha montada.
+#[derive(Clone, Debug)]
+pub struct ExibicaoDaPrancha {
+    /// Tudo o que se desenha: as entidades da folha, as vistas nas janelas, a moldura e o carimbo.
+    pub exibicao: Exibicao,
+    /// Largura e altura do papel, em mm.
+    pub papel: (f64, f64),
+    pub avisos: Vec<AvisoDaPrancha>,
+    pub janelas: Vec<JanelaMontada>,
+    /// Quantas vistas esta chamada gerou (cache frio ou modelo mudado).
+    pub vistas_geradas: usize,
+    /// Quantas vistas esta chamada tirou do cache.
+    pub vistas_do_cache: usize,
+}
+
+/// Por que a prancha não pôde ser montada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErroDaPrancha {
+    /// A prancha não existe no projeto.
+    PranchaInexistente,
+}
+
+impl std::fmt::Display for ErroDaPrancha {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroDaPrancha::PranchaInexistente => f.write_str("A prancha não existe no projeto."),
+        }
+    }
+}
+
+impl std::error::Error for ErroDaPrancha {}
+
+fn janelas_da_folha(folha: &Folha) -> impl Iterator<Item = (Id<Entidade2D>, &Janela)> {
+    folha.entidades.iter().filter_map(|e| match &e.forma {
+        Forma2D::Janela(j) => Some((e.id, j)),
+        _ => None,
+    })
+}
+
+/// O retângulo da janela cruza a área visível? (`false` se o retângulo não é finito.)
+fn cruza(j: &Janela, area: [f64; 4]) -> bool {
+    let (hl, ha) = (j.largura / 2.0, j.altura / 2.0);
+    let (x0, y0, x1, y1) = (
+        j.centro.x - hl,
+        j.centro.y - ha,
+        j.centro.x + hl,
+        j.centro.y + ha,
+    );
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return false;
+    }
+    x1 >= area[0] && x0 <= area[2] && y1 >= area[1] && y0 <= area[3]
+}
+
+/// Monta a prancha `prancha_id` do projeto para a `versao` dele (o número que sobe a cada mudança
+/// do projeto; ver [`CacheDeVistas`]).
+///
+/// # Erros
+///
+/// Só [`ErroDaPrancha::PranchaInexistente`]. Todo o resto (vista apagada, alvo sumido, janela com
+/// números ruins, desenho da prancha ausente) vira aviso e a prancha sai montada.
+pub fn montar_prancha(
+    projeto: &Projeto,
+    prancha_id: Id<Prancha>,
+    versao: u64,
+    cache: &mut CacheDeVistas,
+    opcoes: &OpcoesDaPrancha,
+) -> Result<ExibicaoDaPrancha, ErroDaPrancha> {
+    let prancha = projeto
+        .obter(prancha_id)
+        .ok_or(ErroDaPrancha::PranchaInexistente)?;
+    let mut avisos: Vec<AvisoDaPrancha> = Vec::new();
+
+    // O desenho da prancha e a folha aberta.
+    let inicial;
+    let desenho: &Documento2D = match projeto.vista().desenho_da_prancha(prancha_id) {
+        Some((_, d)) => &d.documento,
+        None => {
+            avisos.push(AvisoDaPrancha {
+                codigo: CodigoDoAvisoDaPrancha::SemDesenho,
+                janela: None,
+                vista: None,
+                mensagem: "A prancha ainda não tem desenho: foi montada vazia.".to_owned(),
+            });
+            inicial = prancha.documento_inicial();
+            &inicial
+        }
+    };
+    let vazia;
+    let folha: &Folha = match desenho
+        .folha_ativa
+        .and_then(|i| desenho.folhas.get(i))
+        .or_else(|| desenho.folhas.first())
+    {
+        Some(f) => f,
+        None => {
+            vazia = Folha::nova(prancha.nome.clone());
+            &vazia
+        }
+    };
+
+    // Que vistas as janelas pedem: as visíveis, sem repetir.
+    let mut pedidas: Vec<Id<DefinicaoDeVista>> = Vec::new();
+    for (_, j) in janelas_da_folha(folha) {
+        let Some(v) = j.vista else { continue };
+        if j.numero == 1 || j.estado == 0 || pedidas.contains(&v) {
+            continue;
+        }
+        if opcoes.area_visivel.is_none_or(|a| cruza(j, a)) {
+            pedidas.push(v);
+        }
+    }
+    let (geradas_antes, acertos_antes) = (cache.geradas(), cache.acertos());
+    let prontas: Vec<(Id<DefinicaoDeVista>, Arc<VistaDaPrancha>)> = pedidas
+        .iter()
+        .map(|&v| {
+            (
+                v,
+                cache.obter(projeto, v, versao, opcoes.limites_das_vistas),
+            )
+        })
+        .collect();
+    let vistas_geradas = usize::try_from(cache.geradas() - geradas_antes).unwrap_or(usize::MAX);
+    let vistas_do_cache = usize::try_from(cache.acertos() - acertos_antes).unwrap_or(usize::MAX);
+
+    // O mapa do que cada vista mostra.
+    let mut mapa: VistasDasJanelas<'_> = HashMap::new();
+    for (id, v) in &prontas {
+        let conteudo = match (&v.estado, &v.definicao) {
+            (EstadoDaVista::Pronta, Some(d)) => ConteudoDaVista::Pronto {
+                documentos: v.documentos(),
+                denominador: d.escala.denominador(),
+            },
+            (EstadoDaVista::Indisponivel(m), _) => ConteudoDaVista::Indisponivel(m.clone()),
+            (EstadoDaVista::Pronta, None) => {
+                ConteudoDaVista::Indisponivel("A vista não existe.".to_owned())
+            }
+        };
+        mapa.insert(*id, conteudo);
+    }
+    let mut janelas: Vec<JanelaMontada> = Vec::new();
+    let mut avisadas: Vec<Id<DefinicaoDeVista>> = Vec::new();
+    for (id_j, j) in janelas_da_folha(folha) {
+        let situacao = match j.vista {
+            _ if j.numero == 1 || j.estado == 0 => SituacaoDaJanela::Desligada,
+            None => SituacaoDaJanela::DoModelo,
+            Some(v) => match mapa.get(&v) {
+                None => {
+                    mapa.insert(v, ConteudoDaVista::Adiada);
+                    SituacaoDaJanela::ForaDaArea
+                }
+                Some(ConteudoDaVista::Adiada) => SituacaoDaJanela::ForaDaArea,
+                Some(ConteudoDaVista::Indisponivel(m)) => {
+                    let codigo = if projeto.obter(v).is_none() {
+                        CodigoDoAvisoDaPrancha::VistaInexistente
+                    } else {
+                        CodigoDoAvisoDaPrancha::VistaIndisponivel
+                    };
+                    avisos.push(AvisoDaPrancha {
+                        codigo,
+                        janela: Some(id_j),
+                        vista: Some(v),
+                        mensagem: format!("Janela {}: {m}", j.numero),
+                    });
+                    SituacaoDaJanela::Indisponivel
+                }
+                Some(ConteudoDaVista::Pronto { denominador, .. }) => {
+                    let esperada = 1.0 / f64::from(*denominador);
+                    if j.altura_vista > 0.0 && j.altura > 0.0 {
+                        let gravada = j.altura / j.altura_vista;
+                        if (gravada - esperada).abs() > esperada * TOLERANCIA_DA_ESCALA {
+                            avisos.push(AvisoDaPrancha {
+                                codigo: CodigoDoAvisoDaPrancha::EscalaDaJanelaDiferente,
+                                janela: Some(id_j),
+                                vista: Some(v),
+                                mensagem: format!(
+                                    "Janela {}: a escala gravada nela (1:{}) não é a da vista \
+                                     (1:{denominador}); vale a da vista.",
+                                    j.numero,
+                                    arredondar(1.0 / gravada)
+                                ),
+                            });
+                        }
+                    }
+                    SituacaoDaJanela::Desenhada
+                }
+            },
+        };
+        janelas.push(JanelaMontada {
+            janela: id_j,
+            numero: j.numero,
+            vista: j.vista,
+            situacao,
+        });
+    }
+    // Os avisos de cada vista desenhada, uma vez cada.
+    for (id, v) in &prontas {
+        if avisadas.contains(id) || !matches!(v.estado, EstadoDaVista::Pronta) {
+            continue;
+        }
+        avisadas.push(*id);
+        let nome = v.definicao.as_ref().map_or("", |d| d.nome.as_str());
+        for a in v.avisos.iter().take(MAX_AVISOS_POR_VISTA) {
+            avisos.push(AvisoDaPrancha {
+                codigo: CodigoDoAvisoDaPrancha::DaVista,
+                janela: None,
+                vista: Some(*id),
+                mensagem: format!("Vista «{nome}»: {}", a.mensagem),
+            });
+        }
+        if v.avisos.len() > MAX_AVISOS_POR_VISTA {
+            avisos.push(AvisoDaPrancha {
+                codigo: CodigoDoAvisoDaPrancha::DaVista,
+                janela: None,
+                vista: Some(*id),
+                mensagem: format!(
+                    "Vista «{nome}»: e mais {} avisos.",
+                    v.avisos.len() - MAX_AVISOS_POR_VISTA
+                ),
+            });
+        }
+    }
+
+    let mut exibicao = Exibicao::montar_folha_com_vistas(desenho, folha, &mapa, &opcoes.exibicao);
+
+    // A moldura e o carimbo, por cima.
+    if opcoes.moldura_e_carimbo {
+        if desenho.unidade == 4 || desenho.unidade == 0 {
+            let moldura = carimbo::desenhar(projeto, prancha_id, prancha, desenho, &opcoes.hoje);
+            let x = Exibicao::montar(&moldura.documento, &opcoes.exibicao);
+            exibicao.primitivas.extend(x.primitivas);
+            for a in x.avisos {
+                exibicao.avisar(a);
+            }
+            for (codigo, mensagem) in moldura.avisos {
+                avisos.push(AvisoDaPrancha {
+                    codigo,
+                    janela: None,
+                    vista: None,
+                    mensagem,
+                });
+            }
+        } else {
+            avisos.push(AvisoDaPrancha {
+                codigo: CodigoDoAvisoDaPrancha::UnidadeDoPapel,
+                janela: None,
+                vista: None,
+                mensagem: "O desenho da prancha não está em milímetros: a moldura e o carimbo \
+                           não foram desenhados."
+                    .to_owned(),
+            });
+        }
+    }
+    for texto in &exibicao.avisos {
+        avisos.push(AvisoDaPrancha {
+            codigo: CodigoDoAvisoDaPrancha::DaExibicao,
+            janela: None,
+            vista: None,
+            mensagem: texto.clone(),
+        });
+    }
+    Ok(ExibicaoDaPrancha {
+        exibicao,
+        papel: prancha.formato.dimensoes(),
+        avisos,
+        janelas,
+        vistas_geradas,
+        vistas_do_cache,
+    })
+}
+
+fn arredondar(x: f64) -> String {
+    if x.is_finite() {
+        format!("{}", x.round())
+    } else {
+        "?".to_owned()
+    }
+}

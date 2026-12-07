@@ -210,7 +210,15 @@ fn exemplo_v4_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v4());
-    assert!(a.avisos.is_empty());
+    // Versão anterior à atual: o único aviso é o de que a primeira gravação a passa para a atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 4, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.
@@ -425,6 +433,8 @@ fn gravar_exemplo() {
 #[test]
 fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
     for (exemplo, de) in [
+        ("exemplo-v5.axarq", 5),
+        ("exemplo-v4.axarq", 4),
         ("exemplo-v3.axarq", 3),
         ("exemplo-v2.axarq", 2),
         ("exemplo-v1.axarq", 1),
@@ -454,10 +464,14 @@ fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
                 .any(|x| matches!(x, Aviso::ArquivoDeVersaoAnterior { .. }))
         );
     }
-    let pasta = PastaTemp::nova("sem-aviso-v4");
+    let pasta = PastaTemp::nova("sem-aviso-atual");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("obra.axarq");
-    fs::copy(dados("exemplo-v4.axarq"), &caminho).unwrap();
+    assert_eq!(
+        VERSAO_FORMATO, 6,
+        "atualizar o exemplo da versão atual abaixo"
+    );
+    fs::copy(dados("exemplo-v6.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());

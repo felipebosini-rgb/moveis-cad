@@ -609,11 +609,19 @@ fn a_edicao_de_baixo_nivel_recusa_natureza_que_nao_e_do_painel() {
         },
         EdicaoDoMovel::RemoverAjustes {
             alvo: alvo.clone(),
-            indices: vec![0],
+            esperados: vec![(
+                0,
+                Ajuste {
+                    alvo: Alvo::Chapa(alvo.clone()),
+                    mudanca: Mudanca::Suprimir,
+                },
+            )],
+            deixar: None,
         },
         EdicaoDoMovel::RemoverAjustes {
             alvo: alvo.clone(),
-            indices: vec![],
+            esperados: vec![],
+            deixar: None,
         },
         EdicaoDoMovel::RemoverAjustesOrfaos,
         EdicaoDoMovel::LoteDeAjustes(vec![]),
@@ -860,16 +868,17 @@ fn lista_de_ajustes_em_frases_com_desfazer_individual_e_voltar_ao_calculado() {
     let linha = p.ajustes()[2].clone();
     assert_eq!(linha.indices.len(), 2);
     let antes = s.projeto().clone();
-    s.desfazer_ajuste(linha.alvo.clone(), &linha.indices)
-        .unwrap();
+    s.desfazer_ajuste(&linha).unwrap();
     assert_eq!(faixa_y(&chapa_atual(&s, id)), (Medida::ZERO, mm(560.0)));
     assert_eq!(s.pecas_do_painel().unwrap().principal().ajustes.len(), 3);
     s.desfazer().unwrap();
     assert_eq!(*s.projeto(), antes);
     s.refazer().unwrap();
-    // Índice velho (a lista mudou): recusa sem mudar nada.
+    // Linha velha (a lista mudou): recusa sem mudar nada.
     let antes = s.projeto().clone();
-    let erro = s.desfazer_ajuste(linha.alvo.clone(), &[40]).unwrap_err();
+    let mut velha = linha.clone();
+    velha.indices = vec![40];
+    let erro = s.desfazer_ajuste(&velha).unwrap_err();
     assert!(erro_da_peca(erro).contains("a lista de ajustes mudou"));
     assert_eq!(*s.projeto(), antes);
     // Voltar ao calculado: todos os ajustes da peça, um passo.

@@ -23,12 +23,12 @@ use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
 };
 use crate::limites::LimitesDaCaixa;
-use crate::peca::nome_da_peca;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
     ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, frentes_do_gaveteiro,
     itens_do_vao, parametros, parametros_do_trecho, trecho_do_vao,
 };
+use crate::peca::nome_da_peca;
 use crate::selecao::Item;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.

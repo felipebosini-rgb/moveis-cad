@@ -34,9 +34,9 @@ use modelo::{Ajuste, Alvo, Chapa, Chave, Id, Material, Medida, Movel, Mudanca, V
 use super::Sessao;
 use crate::movel::{EdicaoDoMovel, ErroEdicao, NaturezaDeAjuste, material_do_movel};
 use crate::peca::{
-    AVISO_DE_ESPESSURA, AjusteOrfao, CalculadoDoMovel, CampoDaPeca, Comum, PainelDaPeca,
-    PecaDoPainel, PedidoDoPainel, ResultadoDaPeca, frase_da_mudanca, ler_campo, lista_de_ajustes,
-    motivo_sem_profundidade, nome_da_peca, papel_e_da_estrutura,
+    AVISO_DE_ESPESSURA, AjusteNaLista, AjusteOrfao, CalculadoDoMovel, CampoDaPeca, Comum,
+    PainelDaPeca, PecaDoPainel, PedidoDoPainel, ResultadoDaPeca, frase_da_mudanca, ler_campo,
+    lista_de_ajustes, motivo_sem_profundidade, nome_da_peca, papel_e_da_estrutura,
 };
 use crate::selecao::{Contexto, Item};
 
@@ -260,23 +260,17 @@ impl Sessao {
         self.aplicar_pedido(&PedidoDoPainel::Material(material), true)
     }
 
-    /// "Desfazer este ajuste": tira da peça `alvo` os ajustes de uma linha da lista
-    /// ([`AjusteNaLista`](crate::AjusteNaLista)), num passo só.
+    /// "Desfazer este ajuste": tira da peça os ajustes de uma linha da lista, num passo só. Se a
+    /// lista de ajustes do móvel mudou desde que a linha foi montada, recusa sem mudar nada.
     pub fn desfazer_ajuste(
         &mut self,
-        alvo: Chave,
-        indices: &[usize],
+        linha: &AjusteNaLista,
     ) -> Result<crate::ResultadoDaEdicao, ErroEdicao> {
         let Some(sel) = self.selecionadas_do_painel() else {
             return self.recusar_peca(recusa("nenhuma peça da receita selecionada"));
         };
-        self.editar_movel(
-            sel.movel,
-            EdicaoDoMovel::RemoverAjustes {
-                alvo,
-                indices: indices.to_vec(),
-            },
-        )
+        // Só tira se a lista ainda tem exatamente o que a linha mostrava.
+        self.editar_movel(sel.movel, linha.edicao_de_desfazer())
     }
 
     fn tem_ajuste_a_voltar(&self, movel: Id<Movel>, chave: &Chave) -> bool {

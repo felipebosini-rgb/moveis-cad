@@ -40,7 +40,7 @@ use modelo::{
 };
 
 use crate::limites::MEDIDA_MINIMA;
-use crate::movel::MaterialDoMovel;
+use crate::movel::{EdicaoDoMovel, MaterialDoMovel};
 
 /// O texto fixo ao lado da espessura (só leitura: o motor não tem ajuste de espessura solto).
 pub const TEXTO_DA_ESPESSURA: &str = "vem do material; troque o material para mudar";
@@ -117,9 +117,31 @@ pub struct AjusteNaLista {
     /// As posições em `Movel::ajustes`: mais de uma quando a linha junta a medida e o
     /// deslocamento da profundidade (desfazer uma sem a outra deixaria a peça no meio).
     pub indices: Vec<usize>,
+    /// Os ajustes que estavam nessas posições quando a lista foi montada (um por posição):
+    /// "Desfazer este ajuste" só tira se a lista ainda tem exatamente eles.
+    pub ajustes: Vec<Ajuste>,
+    /// O deslocamento que a linha deixa no lugar ao ser desfeita: o `dx` e o `dz` (ou o `dy`)
+    /// que a linha não descreve e que não são dela.
+    pub deixar: Option<Mudanca>,
     /// "Material trocado para MDF Branco 18", "Recuada 20 mm na frente (profundidade 20 mm
     /// menor)", "Suprimida"...
     pub frase: String,
+}
+
+impl AjusteNaLista {
+    /// A edição de "Desfazer este ajuste" desta linha.
+    pub fn edicao_de_desfazer(&self) -> EdicaoDoMovel {
+        EdicaoDoMovel::RemoverAjustes {
+            alvo: self.alvo.clone(),
+            esperados: self
+                .indices
+                .iter()
+                .copied()
+                .zip(self.ajustes.iter().cloned())
+                .collect(),
+            deixar: self.deixar.clone(),
+        }
+    }
 }
 
 /// Um ajuste cujo alvo o motor não gera mais.
@@ -540,8 +562,10 @@ fn frase_da_profundidade(y: &MedidasEmY, delta: Medida, dy: Medida) -> String {
     crate::edicao_movel::capitalizada(&format!("{}{sufixo}", partes.join(" e ")))
 }
 
-/// A lista "Ajustes nesta peça": uma linha por ajuste da chapa `alvo`, com a medida e o
-/// deslocamento da profundidade (quando a peça tem `y`) juntos numa só.
+/// A lista "Ajustes nesta peça": uma linha por ajuste da chapa `alvo`, com a medida e **todo**
+/// deslocamento com `dy` (quando a peça tem `y`) juntos numa só, a da profundidade. O `dx` e o
+/// `dz` desses deslocamentos viram uma linha própria ("Deslocada 5 mm em X"); desfazer uma
+/// linha deixa no lugar o que é da outra.
 pub(crate) fn lista_de_ajustes(
     alvo: &Chave,
     ajustes: &[Ajuste],
@@ -551,7 +575,11 @@ pub(crate) fn lista_de_ajustes(
     let a = Alvo::Chapa(alvo.clone());
     let campo_y = y.map(|y| y.campo);
     let mut linhas = Vec::new();
-    let (mut grupo, mut delta, mut dy) = (Vec::new(), Medida::ZERO, Medida::ZERO);
+    let mut grupo: Vec<usize> = Vec::new();
+    // Os deslocamentos com `dy` (dentro do grupo) e o que somam.
+    let mut deslocamentos: Vec<usize> = Vec::new();
+    let (mut delta, mut dx, mut dy, mut dz) =
+        (Medida::ZERO, Medida::ZERO, Medida::ZERO, Medida::ZERO);
     for (i, aj) in ajustes.iter().enumerate().filter(|(_, x)| x.alvo == a) {
         let agrupa = match (&aj.mudanca, y) {
             (
@@ -564,10 +592,18 @@ pub(crate) fn lista_de_ajustes(
                 delta += *d;
                 true
             }
-            (Mudanca::Deslocar { dx, dy: d, dz }, Some(_))
-                if *dx == Medida::ZERO && *dz == Medida::ZERO =>
-            {
+            (
+                Mudanca::Deslocar {
+                    dx: x,
+                    dy: d,
+                    dz: z,
+                },
+                Some(_),
+            ) if *d != Medida::ZERO => {
+                dx += *x;
                 dy += *d;
+                dz += *z;
+                deslocamentos.push(i);
                 true
             }
             _ => false,
@@ -578,14 +614,42 @@ pub(crate) fn lista_de_ajustes(
             linhas.push(AjusteNaLista {
                 alvo: alvo.clone(),
                 indices: vec![i],
+                ajustes: vec![aj.clone()],
+                deixar: None,
                 frase: frase_da_mudanca(&aj.mudanca, campo_y, nome_do_material),
             });
         }
     }
+    let da_posicao = |indices: &[usize]| -> Vec<Ajuste> {
+        indices.iter().map(|i| ajustes[*i].clone()).collect()
+    };
     if let (false, Some(y)) = (grupo.is_empty(), y) {
+        let sobra_em_xz = Mudanca::Deslocar {
+            dx,
+            dy: Medida::ZERO,
+            dz,
+        };
+        let tem_xz = dx != Medida::ZERO || dz != Medida::ZERO;
+        if tem_xz {
+            // O dx e o dz do deslocamento: uma linha própria, que deixa o dy no lugar.
+            linhas.push(AjusteNaLista {
+                alvo: alvo.clone(),
+                ajustes: da_posicao(&deslocamentos),
+                indices: deslocamentos.clone(),
+                deixar: Some(Mudanca::Deslocar {
+                    dx: Medida::ZERO,
+                    dy,
+                    dz: Medida::ZERO,
+                }),
+                frase: frase_da_mudanca(&sobra_em_xz, campo_y, nome_do_material),
+            });
+        }
         linhas.push(AjusteNaLista {
             alvo: alvo.clone(),
+            ajustes: da_posicao(&grupo),
             indices: grupo,
+            // Desfazer a profundidade não leva junto o dx e o dz da peça.
+            deixar: tem_xz.then_some(sobra_em_xz),
             frase: frase_da_profundidade(y, delta, dy),
         });
     }

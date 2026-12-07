@@ -258,7 +258,10 @@ fn prateleira_meia_profundidade_e_caixa_que_encolhe() {
     s.editar_movel(m, dimensoes(300.0)).unwrap();
     let (_, lateral) = peca(&s, m, Papel::LateralEsquerda, 0);
     let f = faixa_y(&chapa_atual(&s, id));
-    assert!(f.1 <= faixa_y(&lateral).1, "prateleira saiu pelo fundo: {f:?}");
+    assert!(
+        f.1 <= faixa_y(&lateral).1,
+        "prateleira saiu pelo fundo: {f:?}"
+    );
 }
 
 /// A caixa que cresce, e a que encolhe sem passar do recuo, continuam valendo.
@@ -271,4 +274,135 @@ fn caixa_que_encolhe_sem_passar_do_recuo_e_aceita() {
     assert_eq!(faixa_y(&chapa_atual(&s, id)).0, mm(100.0));
     s.editar_movel(m, dimensoes(700.0)).unwrap();
     assert_eq!(faixa_y(&chapa_atual(&s, id)), (mm(100.0), mm(700.0)));
+}
+
+// ============================================================ desfazer conferido pelo ajuste
+/// "Desfazer este ajuste" com a lista velha: a linha do material, usada duas vezes, não pode
+/// tirar o ajuste da profundidade que passou a ocupar a mesma posição.
+#[test]
+fn desfazer_com_a_lista_velha_e_recusado_e_nao_tira_outro_ajuste_da_peca() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    s.trocar_material_da_peca(material_por_nome(&s, "MDF Madeirado 18"))
+        .unwrap();
+    s.aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "500")
+        .unwrap();
+    let velho = s.pecas_do_painel().unwrap();
+    let material = velho
+        .ajustes()
+        .iter()
+        .find(|l| l.frase.starts_with("Material"))
+        .unwrap()
+        .clone();
+    // A pessoa desfaz o material (a lista muda) ...
+    s.desfazer_ajuste(&material).unwrap();
+    // ... e um clique com a lista velha repete a linha do material.
+    let antes = s.projeto().clone();
+    let erro = s.desfazer_ajuste(&material).unwrap_err();
+    assert!(erro_da_peca(erro).contains("a lista de ajustes mudou"));
+    assert_eq!(*s.projeto(), antes);
+    assert_eq!(faixa_y(&chapa_atual(&s, id)), (mm(60.0), mm(560.0)));
+    assert_eq!(ajustes(&s, m).len(), 2, "a medida e o deslocamento ficam");
+}
+
+// ============================================================ deslocar com dx/dz
+/// Peça com `Deslocar{dx: 5}` feito à mão (a profundidade 500 vem depois): a frase da linha
+/// da profundidade diz que a **frente** recuou, o dx vira uma linha própria, e desfazer a
+/// profundidade deixa o dx (`Deslocar{dx: 5, 0, 0}`) em vez de remover o deslocamento todo.
+#[test]
+fn linha_da_profundidade_com_deslocar_em_x() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    let alvo = Alvo::Chapa(chave_da(&chapa_atual(&s, id)));
+    let mut movel = s.projeto().obter(m).unwrap().clone();
+    movel.ajustes.push(Ajuste {
+        alvo: alvo.clone(),
+        mudanca: Mudanca::Deslocar {
+            dx: mm(5.0),
+            dy: Medida::ZERO,
+            dz: Medida::ZERO,
+        },
+    });
+    s = com_movel_trocado(&s, m, movel);
+    selecionar(&mut s, m, &[id]);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "500")
+        .unwrap();
+    assert_eq!(faixa_y(&chapa_atual(&s, id)), (mm(60.0), mm(560.0)));
+    let p = s.pecas_do_painel().unwrap();
+    let frases: Vec<_> = p.ajustes().iter().map(|l| l.frase.clone()).collect();
+    assert_eq!(frases.len(), 2, "{frases:?}");
+    let profundidade = p
+        .ajustes()
+        .iter()
+        .find(|l| l.frase.contains("profundidade"))
+        .unwrap()
+        .clone();
+    assert!(
+        profundidade.frase.contains("na frente"),
+        "{}",
+        profundidade.frase
+    );
+    assert!(
+        !profundidade.frase.contains("no fundo"),
+        "{}",
+        profundidade.frase
+    );
+    let em_x = p
+        .ajustes()
+        .iter()
+        .find(|l| l.frase.contains("em X"))
+        .unwrap()
+        .clone();
+    assert_eq!(em_x.frase, "Deslocada 5 mm em X");
+
+    // Desfazer a profundidade: a peça volta à caixa e o dx fica.
+    s.desfazer_ajuste(&profundidade).unwrap();
+    assert_eq!(faixa_y(&chapa_atual(&s, id)), (Medida::ZERO, mm(560.0)));
+    assert_eq!(
+        ajustes(&s, m),
+        vec![Ajuste {
+            alvo: alvo.clone(),
+            mudanca: Mudanca::Deslocar {
+                dx: mm(5.0),
+                dy: Medida::ZERO,
+                dz: Medida::ZERO
+            },
+        }]
+    );
+}
+
+/// O contrário: desfazer a linha do dx deixa o dy (e a medida).
+#[test]
+fn desfazer_a_linha_do_dx_deixa_o_recuo_da_profundidade() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    let alvo = Alvo::Chapa(chave_da(&chapa_atual(&s, id)));
+    let mut movel = s.projeto().obter(m).unwrap().clone();
+    movel.ajustes.push(Ajuste {
+        alvo: alvo.clone(),
+        mudanca: Mudanca::Deslocar {
+            dx: mm(5.0),
+            dy: Medida::ZERO,
+            dz: Medida::ZERO,
+        },
+    });
+    s = com_movel_trocado(&s, m, movel);
+    selecionar(&mut s, m, &[id]);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "500")
+        .unwrap();
+    let p = s.pecas_do_painel().unwrap();
+    let em_x = p
+        .ajustes()
+        .iter()
+        .find(|l| l.frase.contains("em X"))
+        .unwrap()
+        .clone();
+    s.desfazer_ajuste(&em_x).unwrap();
+    assert_eq!(faixa_y(&chapa_atual(&s, id)), (mm(60.0), mm(560.0)));
+    let aj = ajustes(&s, m);
+    assert!(aj.iter().any(|a| matches!(
+        a.mudanca,
+        Mudanca::Deslocar { dx, dy, dz } if dx == Medida::ZERO && dy == mm(60.0) && dz == Medida::ZERO
+    )), "{aj:?}");
+    assert!(
+        aj.iter()
+            .any(|a| matches!(a.mudanca, Mudanca::Medida { .. }))
+    );
 }

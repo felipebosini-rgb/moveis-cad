@@ -285,7 +285,7 @@ pub fn desfazer_ajuste(
         .get(indice)
         .ok_or("Esse ajuste não vale mais; tente de novo.")?;
     sessao
-        .desfazer_ajuste(ajuste.alvo.clone(), &ajuste.indices)
+        .desfazer_ajuste(ajuste)
         .map(Resposta::from)
         .map_err(frase)
 }

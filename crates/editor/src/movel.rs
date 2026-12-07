@@ -227,11 +227,14 @@ pub enum EdicaoDoMovel {
         naturezas: Vec<NaturezaDeAjuste>,
         novos: Vec<Mudanca>,
     },
-    /// Tira ajustes da chapa `alvo` pela posição deles em `Movel::ajustes`. Se a posição
-    /// deixou de ser de um ajuste dessa chapa (a lista mudou), recusa sem mudar nada.
+    /// Tira ajustes da chapa `alvo` pela posição deles em `Movel::ajustes`, cada uma com o
+    /// ajuste que a pessoa viu nela (`esperados`). Se a posição já não tem **exatamente** esse
+    /// ajuste (a lista mudou), recusa sem mudar nada. `deixar`, se há, é um deslocamento
+    /// gravado no lugar do primeiro ajuste tirado (o que a linha desfeita não descrevia).
     RemoverAjustes {
         alvo: Chave,
-        indices: Vec<usize>,
+        esperados: Vec<(usize, Ajuste)>,
+        deixar: Option<Mudanca>,
     },
     /// "Voltar ao calculado": tira **todos** os ajustes da chapa `alvo`.
     RemoverAjustesDaPeca {
@@ -781,24 +784,40 @@ fn aplicar_nos_ajustes_na_copia(
                 mudanca: m.clone(),
             }));
         }
-        EdicaoDoMovel::RemoverAjustes { alvo, indices } => {
-            if indices.is_empty() {
+        EdicaoDoMovel::RemoverAjustes {
+            alvo,
+            esperados,
+            deixar,
+        } => {
+            if esperados.is_empty() {
                 return Err(ErroEdicao::DaPeca("nenhum ajuste para desfazer".into()));
             }
             let a = Alvo::Chapa(alvo.clone());
-            let mut ordem: Vec<usize> = indices.clone();
-            ordem.sort_unstable();
-            ordem.dedup();
+            let mut ordem: Vec<&(usize, Ajuste)> = esperados.iter().collect();
+            ordem.sort_by_key(|(i, _)| *i);
+            ordem.dedup_by_key(|(i, _)| *i);
             if ordem
                 .iter()
-                .any(|i| ajustes.get(*i).is_none_or(|x| x.alvo != a))
+                .any(|(i, esperado)| esperado.alvo != a || ajustes.get(*i) != Some(esperado))
             {
                 return Err(ErroEdicao::DaPeca(
-                    "a lista de ajustes mudou: esse ajuste já não é desta peça".into(),
+                    "a lista de ajustes mudou: esse ajuste já não é o que estava na lista; \
+                     veja a lista de novo"
+                        .into(),
                 ));
             }
-            for i in ordem.into_iter().rev() {
-                ajustes.remove(i);
+            let primeiro = ordem[0].0;
+            for (i, _) in ordem.into_iter().rev() {
+                ajustes.remove(*i);
+            }
+            if let Some(m) = deixar {
+                ajustes.insert(
+                    primeiro.min(ajustes.len()),
+                    Ajuste {
+                        alvo: a,
+                        mudanca: m.clone(),
+                    },
+                );
             }
         }
         EdicaoDoMovel::RemoverAjustesDaPeca { alvo } => {

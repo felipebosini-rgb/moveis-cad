@@ -3556,6 +3556,60 @@ dependência nova; `cad2d` continua compilando para `wasm32`.
   do campo Título no PDF. Vem do carimbo da etapa 6A; resolver com ajuste de altura/largura do texto.
 - Entrar numa janela **girada** continua recusado (decisão da parte 1).
 
+## Correções da revisão do PR 6C
+
+Revisão independente: `cad2d-etapa6/6c/revisao-pr6c.md` (veredito "mesclar após correções"). Todas as correções abaixo têm
+teste; o `.axarq` continua **v4** (nada novo no arquivo, nenhuma dependência nova).
+
+| Achado | O que mudou | Teste |
+|---|---|---|
+| **I1** planta sem título nem escala | A montagem da prancha (`cad2d::prancha`, módulo `titulos`) escreve **embaixo de cada janela de vista** o nome que o usuário deu à vista (3,5 mm) e "ESC. 1:n" (2,5 mm), centrados, na faixa de 12 mm que a janela nova já reserva, camada `AX-TITULO-VISTA`. Vale para planta, elevação, corte e detalhe. Nome comprido diminui até 55% e termina em `...`; janela com menos de 12 mm de altura leva uma linha só; com menos de 5 mm, nada; janela indisponível, desligada ou fora da área visível não leva. O título genérico do gerador das verticais ("ELEVAÇÃO" / "ESC. 1:n") fica **desligado na prancha** (`ParametrosVista::titulo`, `true` por padrão, `false` em `gerar_vista`): não duplica, e fora da prancha o gerador escreve como antes | `cad2d/tests/prancha_titulos.rs` (8): nome e escala da planta e da elevação dentro da faixa e centrados, "ESC. 1:50" e "ESC. 1:25" uma vez cada com o carimbo em "Indicadas", sem "ELEVAÇÃO" na prancha e com ele fora dela, opção desligada, nome comprido, janela baixa, indisponível |
+| **I2** "File exists" ao imprimir | `gravar_temporario` tenta `-2`, `-3`... (até 1000) quando o nome existe, sempre com `create_new`; o nome continua com o prefixo e o `.pdf` do programa, então a limpeza dos antigos também apaga os numerados | `saida_disco`: duas sessões com a mesma prancha imprimem as duas, ligação simbólica no nome não é seguida |
+| **M1** trocar o formato com janela fora | `mudar_formato` traz as janelas **destravadas** para dentro da folha nova (o centro anda o mínimo, o tamanho não muda), **no mesmo passo** do desfazer, e devolve o aviso para a tela ("N janela(s) foram trazidas…"; "A(s) janela(s) travada(s) … ficaram fora"). Nenhuma janela se perde. Além disso a montagem avisa de **toda** janela que passa da borda da folha (`JanelaForaDaFolha`), cobrindo a travada | `editor/tests/prancha_revisao_6c.rs`, `cad2d/tests/prancha_titulos.rs` |
+| **M2** renomear tabela e desfazer | Em projeto **somente leitura** a renomeação é recusada antes de mexer em qualquer coisa. O desfazer/refazer do passo "Renomear tabela de penas" **leva a tabela junto**: a sessão lembra as renomeações que mudaram pranchas e, quando o estado das pranchas muda (desfazer, refazer), renomeia a tabela de volta/adiante, olhando só o estado. Assim a prancha nunca aponta para uma tabela que não existe. A tela avisa que pranchas de **outros projetos** com o nome antigo passam a usar a padrão | idem (desfazer e refazer; somente leitura) |
+| **M3** teste abria o leitor de PDF | `imprimir_com` recebe o executor (`&dyn Fn(&ComandoDeAbrir)`); o teste usa um executor falso que só guarda o comando, em pasta própria apagada no fim. O modo `AXIORDOS_TESTE_SEM_LEITOR` passou a usar o mesmo caminho (com limpeza) e um executor que não faz nada; os roteiros de captura mudam `TMPDIR` para uma pasta própria e a apagam | `saida_disco` |
+| **M4** "100%" em tela com escala do sistema | `EstadoDaPrancha::definir_fator_da_tela` (chamado a cada quadro com o `scale_factor`); `zoom_100` e o rótulo do zoom usam 96 dpi **lógicos** x fator, em pixels físicos. A 150% a folha a "100%" tem 150% de pixels físicos | `cem_por_cento_usa_pixels_logicos_vezes_o_fator_da_tela` |
+| **M5** prancha sem desenho | `Sessao::com_projeto` dá o desenho às pranchas que vieram sem, **na abertura, fora do histórico**; abrir a aba não grava passo e não marca "alterado". Em `sincronizar`, se o desenho do alvo `Papel` some (desfazer pela barra), o alvo é refeito; sem desenho, a prancha é largada com a mensagem "A prancha ficou sem desenho…" (nunca fica apontando para o que não existe). `ativar` ainda cria o desenho se faltar (rede de segurança) | idem |
+| **M6** duas instâncias apagam as tabelas | **Escolhi mesclar na gravação** em vez de gravar só o alterado e sem trava de instância única: antes de gravar relê o arquivo e junta o que **esta instância mudou** desde que leu ou gravou (tabelas novas/editadas entram no lugar da de mesmo nome; as apagadas e as renomeadas saem) com o que o arquivo tem agora; as da outra instância ficam. Depois de gravar, o resultado vale também na memória. Arquivo que não se aproveita: valem as desta instância. Se a gravação falha, nada se perde (a marca de alterado volta e a mesclagem se repete). Limite: as duas mexerem na **mesma** tabela, a última a gravar vence | `GerenciadorDeTabelas::tomar_para_gravar_mesclando`; `duas_instancias_*` (editor, `tabelas_disco`, `prancha_teste`) |
+| **M7** `.ctb` pela tela | `ler_arquivo_do_ctb`: só arquivo regular (pasta, FIFO e `/dev/zero` recusados antes de abrir, e conferido de novo com o arquivo aberto), leitura com `take(16 MiB + 1)` | `ctb_so_de_arquivo_regular_e_com_limite_de_leitura` |
+| **M8** doc trocada | `versao_do_manifesto` foi para cima da documentação de `ler_cabeca_do_manifesto`; cada função tem a sua | só comentário (sem teste) |
+| **O1** zumbi | `iniciar` guarda o `Child` numa thread pequena que faz `wait()`; `executar` usa `iniciar` | `o_processo_filho_e_recolhido_e_nao_vira_zumbi` (some do `/proc`) |
+| **O2** temporário da gravação atômica | `criar_sem_sobrescrever` (`create_new`, nome `.<pid>.<sequência>.<k>.tmp`, próximo número se existe, teto de 1000); vale também para o PDF exportado | `temporario_da_gravacao_nao_segue_ligacao_simbolica_e_tem_nome_unico`, `criar_sem_sobrescrever_tem_teto_de_tentativas` |
+| **O5** "Planta: digite um comando" | A linha de comando da aba Prancha diz "Prancha:" e, dentro de uma janela, "Vista «nome»:"; a aba Planta continua com "Planta:" | `a_linha_de_comando_da_prancha_diz_prancha_e_depois_vista_com_o_nome` |
+| **O6** gravação de tabelas que falhou | Nova tentativa a cada tique da janela (no máximo uma vez a cada 5 s depois de uma falha) e **ao fechar** o programa (tenta já); só avisa quando consegue | `gravacao_de_tabelas_que_falhou_e_tentada_de_novo_sem_nova_edicao_e_ao_fechar` |
+
+### O4: bordas das janelas no PDF (decisão pendente de confirmação do Felipe)
+
+As bordas das janelas **não saem mais no PDF nem na impressão** e continuam aparecendo na tela (como a viewport numa camada
+que não imprime, o `Defpoints` do AutoCAD). A montagem tem `OpcoesDaPrancha::bordas_das_janelas` (`true` na tela, `false`
+em `saida.rs`, que serve o PDF e a impressão) e tira as primitivas da entidade janela e do contorno que a recorta. Foi feito
+na montagem, e não por `Camada::imprime`, porque o PDF não lê esse campo da camada. **Falta o Felipe confirmar** que é
+assim que ele quer (a alternativa é "imprimir a borda" como opção por janela ou por prancha, desligada por padrão); voltar
+atrás é trocar uma linha em `saida.rs`.
+Teste: `cad2d/tests/prancha_titulos.rs` (a borda aparece na tela e some no papel, o resto fica igual) e
+`o_pdf_e_a_impressao_saem_sem_a_borda_das_janelas_e_com_o_nome_da_vista` (`editor`).
+
+### O3: `explorer.exe` e caminhos com vírgula
+
+**[CONFERIR no Windows]** O `explorer.exe` trata a vírgula como separador de opções (`/select,`); com a pasta temporária de um
+usuário "Silva, J" o PDF pode não abrir. Nada mudou no código. Testar com uma pasta temporária com espaço, vírgula e acento;
+se falhar, a alternativa sem dependência é `rundll32.exe url.dll,FileProtocolHandler <caminho>`.
+
+### Ouros
+
+Nenhum ouro mudou: `tests/ouro_pdf/prancha_ouro.pdf` é uma prancha montada à mão (não passa pelo gerador de vistas nem pela
+montagem de janelas de vista), e os testes das vistas verticais usam o gerador com `titulo: true` (o padrão). Os testes que
+medem a prancha (`prancha_aceite`, `prancha_hostil`, `saida_pdf_aceite`) continuam iguais: o título entra numa camada nova
+(`AX-TITULO-VISTA`) e fora do recorte das janelas, então as caixas das camadas que eles medem não mudam. O que mudou de
+conteúdo foi o PDF de exemplo e a captura 01 (regeneradas).
+
+### Capturas e PDF regenerados
+
+`telas/01-prancha-a3-planta-e-elevacao.png` e `pdf/prancha-a3-cozinha.pdf`, do programa de verdade (Xvfb :99, lavapipe,
+`SLINT_WGPU_CPU=1`, `HOME`, `XDG_CONFIG_HOME` e `TMPDIR` limpos). Conferido por fora (`pdftotext`, `pdftoppm`): "Planta baixa /
+ESC. 1:50" e "Elevação Sul / ESC. 1:25" embaixo das janelas, carimbo em "Indicadas", sem bordas de janela. As capturas 02 a 07
+**não** foram refeitas: ainda mostram a linha "Planta: digite um comando…" e a faixa vazia de antes.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

@@ -6,6 +6,7 @@ import { AboutSlint, CheckBox } from "std-widgets.slint";
 import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
+    SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
@@ -41,6 +42,31 @@ export struct EstruturaUi {
     // 0 = ambiente, 1 = grupo, 2 = item
     nivel: int,
     selecionado: bool,
+}
+
+// A linha de comando da planta: uma linha de mensagem (tipo: 0 eco, 1 pedido, 2 informação, 3 aviso,
+// 4 erro), uma opção do pedido, um campo da entrada dinâmica e um botão.
+export struct LinhaPlantaUi {
+    tipo: int,
+    texto: string,
+}
+
+export struct OpcaoPlantaUi {
+    rotulo: string,
+    letra: string,
+}
+
+export struct CampoPlantaUi {
+    rotulo: string,
+    valor: string,
+    ativo: bool,
+    travado: bool,
+}
+
+export struct BotaoPlantaUi {
+    rotulo: string,
+    habilitado: bool,
+    ativo: bool,
 }
 
 export component Janela inherits Window {
@@ -98,7 +124,39 @@ export component Janela inherits Window {
     in property <length> caixa-y;
     in property <length> caixa-largura;
     in property <length> caixa-altura;
-    in property <string> texto-planta: "Planta 2D em breve";
+    // Aba Planta (CAD 2D): a textura desenhada pelo renderizador 2D, o seletor de vista e os
+    // rótulos da barra de baixo.
+    in property <image> planta-textura;
+    in property <[string]> planta-opcoes;
+    in property <int> planta-vista;
+    in property <string> planta-escala;
+    in property <string> planta-cursor;
+    in property <string> planta-aviso;
+    // Linha de comando da planta: o pedido, as mensagens, as opções do pedido, o comando em
+    // andamento, os modos (ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN), os botões da paleta (na ordem
+    // de `planta_botoes::IDS_DESENHADOS`) e da faixa PLANTA 2D, e a entrada dinâmica.
+    in property <string> planta-prompt: "Comando:";
+    in property <[LinhaPlantaUi]> planta-linhas;
+    in property <int> planta-linhas-versao;
+    in property <[OpcaoPlantaUi]> planta-opcoes-pedido;
+    in property <string> planta-comando;
+    in property <[bool]> planta-modos;
+    in property <[BotaoPlantaUi]> planta-desenhados;
+    in property <[BotaoPlantaUi]> planta-extras;
+    in property <[CampoPlantaUi]> planta-campos;
+    in property <bool> planta-cursor-valido;
+    in property <int> planta-cursor-x;
+    in property <int> planta-cursor-y;
+    in-out property <string> planta-linha-texto;
+    // O campo de texto da linha de comando tem o teclado.
+    out property <bool> planta-linha-com-foco: linha-entrada.has-focus;
+    // Os botões da paleta, o menu Editar e Desenhar falam com a planta (e não com o 3D) quando
+    // ela é a vista que recebe o teclado.
+    property <bool> modo-planta: root.dividida ? linha-entrada.has-focus : root.aba-ativa == 0;
+    // Quantas linhas o histórico de mensagens da planta está rolado para cima (0: no fim).
+    property <int> planta-rolagem: 0;
+    // Altura do rodapé da planta: mensagens (4 linhas), linha de comando e barra de modos.
+    property <length> planta-rodape: 126px;
     in property <string> nome-projeto;
     // arquivo do projeto: cabeçalho, título da janela e menu
     in property <string> estado-arquivo;
@@ -133,12 +191,30 @@ export component Janela inherits Window {
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
+    // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
+    out property <int> planta-largura: planta-quadro.width / 1phx;
+    out property <int> planta-altura: planta-quadro.height / 1phx;
     property <bool> em-maquete: root.modo-vista >= 4 && root.modo-vista <= 6;
     property <bool> em-realista: root.modo-vista == 7;
 
     // ---- chamadas para o Rust
     callback ponteiro(int, int, float, float, bool, bool, bool);
     callback roda(float, float, float);
+    // Planta 2D: ponteiro (botão, tipo, x, y, shift, ctrl, alt; tipo 0 apertou, 1 soltou, 2 moveu),
+    // roda (rolagem, x, y), escolha no seletor de vista e "Enquadrar tudo".
+    callback planta-ponteiro(int, int, float, float, bool, bool, bool);
+    callback planta-roda(float, float, float);
+    callback planta-escolher-vista(int);
+    callback planta-enquadrar();
+    // Teclado da planta: (texto, ctrl, shift, alt) -> a planta tratou a tecla (senão o campo de
+    // texto da linha de comando a recebe).
+    callback planta-tecla(string, bool, bool, bool) -> bool;
+    callback planta-acionar(int);
+    callback planta-acionar-extra(int);
+    callback planta-alternar-modo(int);
+    callback planta-escolher-opcao(string);
+    // Um comando da planta pelo nome lógico do ícone (menus Editar e Desenhar).
+    callback planta-executar(string);
     callback tecla(string, bool, bool);
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
@@ -165,7 +241,36 @@ export component Janela inherits Window {
     callback importar();
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
     public function focar-vista() {
-        foco.focus();
+        root.focar-area();
+    }
+    // O teclado vai para quem a aba ativa mostra: a linha de comando na Planta, a vista 3D na
+    // aba 3D (na área dividida, fica com quem já o tem).
+    public function focar-area() {
+        if (root.dividida) {
+            if (!linha-entrada.has-focus) {
+                foco.focus();
+            }
+        } else if (root.aba-ativa == 0) {
+            linha-entrada.focus();
+        } else {
+            foco.focus();
+        }
+    }
+    function clicar-ferr(id: string, indice: int) {
+        if (root.modo-planta) {
+            root.planta-acionar(indice);
+        } else {
+            root.escolher-ferramenta(id);
+        }
+    }
+    pure function hab(indice: int, base: bool) -> bool {
+        return root.modo-planta ? root.planta-desenhados[indice].habilitado : base;
+    }
+    pure function aceso(indice: int, id: string) -> bool {
+        return root.modo-planta ? root.planta-desenhados[indice].ativo : root.ferramenta-id == id;
+    }
+    changed planta-linhas-versao => {
+        root.planta-rolagem = 0;
     }
     callback novo();
     callback abrir();
@@ -307,8 +412,18 @@ export component Janela inherits Window {
                             ativado => { root.refazer(); }
                         }
                         SeparadorMenu {}
-                        ItemMenu { texto: "Selecionar tudo"; atalho: "Ctrl+A"; habilitado: false; }
-                        ItemMenu { texto: "Apagar"; atalho: "Del"; habilitado: false; }
+                        ItemMenu {
+                            texto: "Selecionar tudo";
+                            atalho: "Ctrl+A";
+                            habilitado: root.modo-planta;
+                            ativado => { root.planta-executar("selecionar-tudo"); }
+                        }
+                        ItemMenu {
+                            texto: "Apagar";
+                            atalho: "Del";
+                            habilitado: root.modo-planta && root.planta-desenhados[1].habilitado;
+                            ativado => { root.planta-executar("apagar"); }
+                        }
                     }
                     MenuCab {
                         titulo: "Exibir";
@@ -406,10 +521,14 @@ export component Janela inherits Window {
                     MenuCab {
                         titulo: "Desenhar";
                         largura-menu: 240px;
-                        ItemMenu { texto: "Linha"; atalho: "L"; habilitado: false; }
-                        ItemMenu { texto: "Arco"; atalho: "A"; habilitado: false; }
-                        ItemMenu { texto: "Retângulo"; atalho: "R"; habilitado: false; }
-                        ItemMenu { texto: "Círculo"; atalho: "C"; habilitado: false; }
+                        ItemMenu { texto: "Linha"; atalho: "L"; habilitado: root.modo-planta; ativado => { root.planta-executar("linha"); } }
+                        ItemMenu { texto: "Arco"; atalho: "A"; habilitado: root.modo-planta; ativado => { root.planta-executar("arco"); } }
+                        ItemMenu { texto: "Retângulo"; atalho: "REC"; habilitado: root.modo-planta; ativado => { root.planta-executar("retangulo"); } }
+                        ItemMenu { texto: "Círculo"; atalho: "C"; habilitado: root.modo-planta; ativado => { root.planta-executar("circulo"); } }
+                        ItemMenu { texto: "Polilinha"; atalho: "PL"; habilitado: root.modo-planta; ativado => { root.planta-executar("polilinha"); } }
+                        SeparadorMenu {}
+                        ItemMenu { texto: "Parede"; atalho: "PAR"; habilitado: root.modo-planta; ativado => { root.planta-executar("parede"); } }
+                        ItemMenu { texto: "Porta ou janela"; atalho: "ABR"; habilitado: root.modo-planta; ativado => { root.planta-executar("abertura"); } }
                     }
                     MenuCab {
                         titulo: "Móveis";
@@ -742,24 +861,24 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/selecionar.svg");
                                 titulo: "Selecionar (Espaço)";
-                                ativa: root.ferramenta-id == "selecionar";
-                                habilitada: true;
-                                clicado => { root.escolher-ferramenta("selecionar"); }
+                                ativa: root.aceso(0, "selecionar");
+                                habilitada: root.hab(0, true);
+                                clicado => { root.clicar-ferr("selecionar", 0); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/borracha.svg");
                                 titulo: "Borracha (E)";
-                                ativa: root.ferramenta-id == "borracha";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("borracha"); }
+                                ativa: root.aceso(1, "borracha");
+                                habilitada: root.hab(1, false);
+                                clicado => { root.clicar-ferr("borracha", 1); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/pintar.svg");
                                 titulo: "Aplicar material (B)";
-                                ativa: root.ferramenta-id == "pintar";
-                                habilitada: false;
+                                ativa: !root.modo-planta && root.ferramenta-id == "pintar";
+                                habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("pintar"); }
                             }
                         }
@@ -773,31 +892,31 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/parede.svg");
                                 titulo: "Parede (W)";
-                                ativa: root.ferramenta-id == "parede";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("parede"); }
+                                ativa: root.aceso(2, "parede");
+                                habilitada: root.hab(2, false);
+                                clicado => { root.clicar-ferr("parede", 2); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/abertura.svg");
                                 titulo: "Porta ou janela (N)";
-                                ativa: root.ferramenta-id == "abertura";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("abertura"); }
+                                ativa: root.aceso(3, "abertura");
+                                habilitada: root.hab(3, false);
+                                clicado => { root.clicar-ferr("abertura", 3); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/movel.svg");
                                 titulo: "Inserir móvel (I)";
-                                ativa: root.ferramenta-id == "movel";
-                                habilitada: false;
+                                ativa: !root.modo-planta && root.ferramenta-id == "movel";
+                                habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("movel"); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/chapa.svg");
                                 titulo: "Chapa avulsa (U)";
-                                ativa: root.ferramenta-id == "chapa";
-                                habilitada: false;
+                                ativa: !root.modo-planta && root.ferramenta-id == "chapa";
+                                habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("chapa"); }
                             }
                         }
@@ -811,32 +930,32 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/linha.svg");
                                 titulo: "Linha (L)";
-                                ativa: root.ferramenta-id == "linha";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("linha"); }
+                                ativa: root.aceso(4, "linha");
+                                habilitada: root.hab(4, false);
+                                clicado => { root.clicar-ferr("linha", 4); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/arco.svg");
                                 titulo: "Arco (A)";
-                                ativa: root.ferramenta-id == "arco";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("arco"); }
+                                ativa: root.aceso(5, "arco");
+                                habilitada: root.hab(5, false);
+                                clicado => { root.clicar-ferr("arco", 5); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/retangulo.svg");
                                 titulo: "Retângulo (R)";
-                                ativa: root.ferramenta-id == "retangulo";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("retangulo"); }
+                                ativa: root.aceso(6, "retangulo");
+                                habilitada: root.hab(6, false);
+                                clicado => { root.clicar-ferr("retangulo", 6); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/circulo.svg");
                                 titulo: "Círculo (C)";
-                                ativa: root.ferramenta-id == "circulo";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("circulo"); }
+                                ativa: root.aceso(7, "circulo");
+                                habilitada: root.hab(7, false);
+                                clicado => { root.clicar-ferr("circulo", 7); }
                             }
                         }
                     }
@@ -849,47 +968,47 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/empurrar.svg");
                                 titulo: "Empurrar/Puxar (P)";
-                                ativa: root.ferramenta-id == "empurrar";
-                                habilitada: false;
+                                ativa: !root.modo-planta && root.ferramenta-id == "empurrar";
+                                habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("empurrar"); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/mover.svg");
                                 titulo: "Mover (M)";
-                                ativa: root.ferramenta-id == "mover";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("mover"); }
+                                ativa: root.aceso(8, "mover");
+                                habilitada: root.hab(8, false);
+                                clicado => { root.clicar-ferr("mover", 8); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/girar.svg");
                                 titulo: "Girar (Q)";
-                                ativa: root.ferramenta-id == "girar";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("girar"); }
+                                ativa: root.aceso(9, "girar");
+                                habilitada: root.hab(9, false);
+                                clicado => { root.clicar-ferr("girar", 9); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/escala.svg");
                                 titulo: "Escala (S)";
-                                ativa: root.ferramenta-id == "escala";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("escala"); }
+                                ativa: root.aceso(10, "escala");
+                                habilitada: root.hab(10, false);
+                                clicado => { root.clicar-ferr("escala", 10); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/deslocar.svg");
                                 titulo: "Deslocar (F)";
-                                ativa: root.ferramenta-id == "deslocar";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("deslocar"); }
+                                ativa: root.aceso(11, "deslocar");
+                                habilitada: root.hab(11, false);
+                                clicado => { root.clicar-ferr("deslocar", 11); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/seguir.svg");
                                 titulo: "Siga-me (J)";
-                                ativa: root.ferramenta-id == "seguir";
-                                habilitada: false;
+                                ativa: !root.modo-planta && root.ferramenta-id == "seguir";
+                                habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("seguir"); }
                             }
                         }
@@ -903,25 +1022,41 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/fita.svg");
                                 titulo: "Fita métrica (T)";
-                                ativa: root.ferramenta-id == "fita";
-                                habilitada: true;
+                                ativa: !root.modo-planta && root.ferramenta-id == "fita";
+                                habilitada: !root.modo-planta && true;
                                 clicado => { root.escolher-ferramenta("fita"); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/cota.svg");
                                 titulo: "Cota (D)";
-                                ativa: root.ferramenta-id == "cota";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("cota"); }
+                                ativa: root.aceso(12, "cota");
+                                habilitada: root.hab(12, false);
+                                clicado => { root.clicar-ferr("cota", 12); }
                             }
                         }
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/texto.svg");
                                 titulo: "Texto (X)";
-                                ativa: root.ferramenta-id == "texto";
-                                habilitada: false;
-                                clicado => { root.escolher-ferramenta("texto"); }
+                                ativa: root.aceso(13, "texto");
+                                habilitada: root.hab(13, false);
+                                clicado => { root.clicar-ferr("texto", 13); }
+                            }
+                        }
+                    }
+                }
+                // Os outros comandos do CAD 2D (só na planta): o mesmo caminho da linha de comando.
+                if root.modo-planta: GrupoFerr {
+                    nome: "PLANTA 2D";
+                    VerticalLayout {
+                        spacing: 3px;
+                        for b[i] in root.planta-extras: BotaoLista {
+                            texto: b.rotulo;
+                            habilitado: b.habilitado;
+                            ativo: b.ativo;
+                            clicado => {
+                                root.planta-acionar-extra(i);
+                                linha-entrada.focus();
                             }
                         }
                     }
@@ -946,15 +1081,271 @@ export component Janela inherits Window {
                     y: 0px;
                     width: area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px;
                     height: parent.height;
-                    background: Paleta.campo;
-                    Text {
-                        text: root.texto-planta;
-                        font-family: Paleta.titulo;
-                        font-weight: 600;
-                        font-size: 22px;
-                        color: Paleta.petroleo;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    clip: true;
+                    // O papel do desenho: o mesmo `#fffdf8` do fundo que o renderizador 2D pinta.
+                    background: Paleta.papel;
+
+                    // O quadro do desenho: a área menos o rodapé (a textura 2D é desenhada
+                    // exatamente nesse tamanho, em pixels físicos).
+                    planta-quadro := Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - root.planta-rodape;
+                        clip: true;
+
+                        Image {
+                            source: root.planta-textura;
+                            image-fit: fill;
+                            width: parent.width;
+                            height: parent.height;
+                        }
+
+                        // Ponteiro e roda da planta: o clique esquerdo marca o ponto capturado do
+                        // comando em andamento; o direito é Enter; o do meio desloca. O cursor é
+                        // em cruz. Apertar aqui leva o teclado à linha de comando.
+                        planta-toque := TouchArea {
+                            mouse-cursor: MouseCursor.crosshair;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) {
+                                    linha-entrada.focus();
+                                }
+                                root.planta-ponteiro(
+                                    ev.button == PointerEventButton.left ? 0 : (ev.button == PointerEventButton.middle ? 1 : (ev.button == PointerEventButton.right ? 2 : 3)),
+                                    ev.kind == PointerEventKind.down ? 0 : (ev.kind == PointerEventKind.up ? 1 : (ev.kind == PointerEventKind.move ? 2 : 3)),
+                                    planta-toque.mouse-x / 1phx,
+                                    planta-toque.mouse-y / 1phx,
+                                    ev.modifiers.shift,
+                                    ev.modifiers.control,
+                                    ev.modifiers.alt);
+                            }
+                            scroll-event(ev) => {
+                                root.planta-roda(ev.delta-y / 1px, planta-toque.mouse-x / 1phx, planta-toque.mouse-y / 1phx);
+                                accept
+                            }
+                        }
+
+                        // Entrada dinâmica (F12): comprimento e ângulo junto do cursor, quando há
+                        // um ponto de partida.
+                        if root.planta-campos.length > 0 && root.planta-cursor-valido: Rectangle {
+                            x: max(0px, min(root.planta-cursor-x * 1phx + 18px, parent.width - self.width - 4px));
+                            y: max(0px, min(root.planta-cursor-y * 1phx + 18px, parent.height - self.height - 4px));
+                            width: campos-din.preferred-width + 16px;
+                            height: 24px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Paleta.petroleo;
+                            background: Paleta.papel;
+                            opacity: 0.96;
+                            campos-din := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 12px;
+                                for c in root.planta-campos: Text {
+                                    text: c.rotulo + " " + c.valor;
+                                    font-family: Paleta.mono;
+                                    font-size: 12px;
+                                    font-weight: c.ativo || c.travado ? 700 : 400;
+                                    color: c.travado ? Paleta.petroleo : Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Seletor de vista (planta, elevações, corte, detalhe) e "Enquadrar tudo".
+                    HorizontalLayout {
+                        x: 12px;
+                        y: 12px;
+                        height: 36px;
+                        width: parent.width - 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        SeletorDeVista {
+                            opcoes: root.planta-opcoes;
+                            atual: root.planta-vista;
+                            escolhida(i) => { root.planta-escolher-vista(i); }
+                        }
+                        Botao {
+                            altura: 36px;
+                            texto: "Enquadrar tudo";
+                            clicado => { root.planta-enquadrar(); }
+                        }
+                    }
+
+                    // O que a vista gerada avisou ou o motivo de a opção não valer.
+                    if root.planta-aviso != "": Rectangle {
+                        x: 12px;
+                        y: 56px;
+                        width: min(parent.width - 24px, aviso-planta.preferred-width + 20px);
+                        height: 26px;
+                        border-radius: 13px;
+                        background: Paleta.ambar-fundo;
+                        aviso-planta := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: root.planta-aviso;
+                            font-size: 12px;
+                            color: Paleta.ambar-texto;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // O rodapé da planta: mensagens, linha de comando e barra de modos.
+                    Rectangle {
+                        y: parent.height - root.planta-rodape;
+                        height: root.planta-rodape;
+                        background: Paleta.papel;
+                        Rectangle {
+                            height: 1px;
+                            background: Paleta.borda;
+                        }
+                        VerticalLayout {
+                            // As últimas mensagens: mostra as 4 mais novas; a roda do mouse rola para
+                            // as mais antigas (e uma mensagem nova volta ao fim).
+                            historico-planta := Rectangle {
+                                height: 68px;
+                                clip: true;
+                                lista-planta := VerticalLayout {
+                                    y: (root.planta-linhas.length > 4 ? (4 - root.planta-linhas.length) * 16px - 2px : 0px)
+                                        + root.planta-rolagem * 16px;
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 2px;
+                                    for l in root.planta-linhas: Text {
+                                        height: 16px;
+                                        text: l.texto;
+                                        font-family: Paleta.mono;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                        color: l.tipo == 4 ? #b3261e : (l.tipo == 3 ? Paleta.ambar-texto : (l.tipo == 0 ? Paleta.petroleo : (l.tipo == 1 ? Paleta.texto-suave : Paleta.texto)));
+                                        font-weight: l.tipo == 0 ? 600 : 400;
+                                    }
+                                }
+                                TouchArea {
+                                    scroll-event(ev) => {
+                                        root.planta-rolagem = max(0, min(root.planta-linhas.length - 4, root.planta-rolagem + (ev.delta-y > 0px ? 1 : -1)));
+                                        accept
+                                    }
+                                }
+                            }
+                            // A linha de comando: o pedido atual e o campo de texto. As letras vão
+                            // para cá; F3, F7 a F12, Ctrl+Z, Ctrl+Y, Ctrl+A, Ctrl+W, Delete, Esc
+                            // e as setas vão para a sessão (ver `teclado.rs`).
+                            Rectangle {
+                                height: 30px;
+                                background: Paleta.creme;
+                                foco-planta := FocusScope {
+                                    focus-on-click: false;
+                                    capture-key-pressed(ev) => {
+                                        if (root.planta-tecla(ev.text, ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt)) {
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 8px;
+                                        Text {
+                                            max-width: parent.width * 0.55;
+                                            text: root.planta-prompt;
+                                            font-family: Paleta.mono;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Paleta.petroleo;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            linha-entrada := TextInput {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text <=> root.planta-linha-texto;
+                                                font-family: Paleta.mono;
+                                                font-size: 14px;
+                                                font-weight: 500;
+                                                color: Paleta.texto;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                accessible-role: text-input;
+                                                accessible-label: "Linha de comando";
+                                            }
+                                        }
+                                        for o in root.planta-opcoes-pedido: Rectangle {
+                                            width: opcao-txt.preferred-width + 16px;
+                                            height: 22px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: Paleta.borda-forte;
+                                            background: opcao-toque.has-hover ? Paleta.hover : Paleta.papel;
+                                            accessible-role: button;
+                                            accessible-label: o.rotulo;
+                                            opcao-txt := Text {
+                                                text: o.rotulo;
+                                                font-size: 12px;
+                                                color: Paleta.texto;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            opcao-toque := TouchArea {
+                                                mouse-cursor: MouseCursor.pointer;
+                                                clicked => {
+                                                    root.planta-escolher-opcao(o.letra);
+                                                    linha-entrada.focus();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // A barra de modos: coordenadas do cursor, ORTO, POLAR, CAPTURA, GRADE,
+                            // SALTO, DIN e a escala.
+                            Rectangle {
+                                height: 28px;
+                                background: Paleta.papel;
+                                Rectangle {
+                                    height: 1px;
+                                    background: Paleta.borda;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.planta-cursor;
+                                        font-family: Paleta.mono;
+                                        font-size: 12px;
+                                        color: Paleta.texto-suave;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    for nome[i] in ["ORTO", "POLAR", "CAPTURA", "GRADE", "SALTO", "DIN"]: BotaoModo {
+                                        texto: nome;
+                                        horizontal-stretch: 0;
+                                        ativo: root.planta-modos[i];
+                                        clicado => {
+                                            root.planta-alternar-modo(i);
+                                            linha-entrada.focus();
+                                        }
+                                    }
+                                    Text {
+                                        text: root.planta-escala;
+                                        font-family: Paleta.mono;
+                                        font-size: 12px;
+                                        color: Paleta.texto;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: right;
+                                        min-width: 100px;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

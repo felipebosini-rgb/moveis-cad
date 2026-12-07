@@ -2296,6 +2296,445 @@ contra o código novo: todas passam (M12 só imprime, é o [CONFERIR]).
 - **Tolerância de Unir** em desenhos de coordenadas muito diferentes no mesmo lote (1e-9 da maior): o lote
   com uma linha em 1e9 mm afrouxa a tolerância das outras; documentado, não observado.
 
+## Etapa 5C: a lógica da tela Planta (`editor::planta`)
+
+Tudo o que a tela "Planta" decide, **sem janela e sem GPU**, no módulo novo `editor::planta`
+(`crates/editor/src/planta/`). O `editor` passou a depender do `cad2d` (`cad2d.workspace = true`, sem
+crate novo de fora; **avisar o Felipe** por ser dependência nova entre crates do projeto). A tela
+desenha o que `Planta::quadro` devolve e repassa o mouse (`mover_mouse`, `botao_baixo`, `botao_cima`,
+`roda`), o teclado (`TeclaDeComando`), o texto da linha de comando (`linha_enter`) e os botões
+(`acionar`). `Sessao::planta_com` empresta o projeto e o histórico à planta e entrega os registros
+aplicados à fila do arquivo (`tomar_registros`).
+
+### Peças
+
+| Módulo | O quê |
+|---|---|
+| `visao` | centro, zoom (unidades do desenho por pixel, 1e-6 a 1e7), enquadrar tudo (margem de 24 px), zoom no cursor (o ponto sob o mouse fica parado), deslocar, tela <-> desenho com Y para cima, `ZOOM Anterior` (16 vistas) |
+| `vista` | o seletor: desenho livre, planta, elevação (pela bússola), corte, detalhe de móvel; cache por `Mundo::versao` e pelas mudanças da própria planta |
+| `quadro` | `Quadro`, por valor: `Arc<Exibicao>` do fundo (vista gerada) e do desenho livre, seleção, destaque, lista sob a mira, marcador da captura (com tipo), elástico, prévia, caixa de seleção (janela ou cruzamento), alças, campos da entrada dinâmica, grade, prompt, avisos |
+| `verbos` | tabela de apelidos (AutoCAD, português, inglês; 149 textos normalizados, sem acento e sem caixa) e `analisar` |
+| `linha` | mensagens (lista de até 500 linhas), histórico (100), números digitados, escolha de opção (sinônimo em inglês, rótulo, letra maiúscula, prefixo único de 2 letras) |
+| `maquina` | máquina de estados **pura** por comando: consome `Evento` (ponto, objeto, seleção, número, texto, opção, Enter, Esc) e devolve o próximo pedido ou `Acao`s |
+| `modos` | ortogonal F8, polar F10, captura F3, grade F7, salto F9, rastreamento F11, entrada dinâmica F12 (estado e campos), mira 0 a 50, `TeclaDeComando` |
+| `ferramentas` | `Ferramenta2D`: 39 botões com rótulo pt-BR, nome lógico do ícone, atalho e "precisa de seleção" |
+| `mundo` | `Mundo` (projeto, histórico, somente leitura, versão, registros aplicados) e `executar_lote` |
+
+### Decisões técnicas
+
+1. **A vista gerada é somente leitura; o desenho livre é editado por cima dela.** A vista vem de
+   `cad2d::vistas`, nunca é gravada, é refeita quando o modelo muda e fica atrás do desenho livre.
+   Não se seleciona, não se apaga e não tem alça. O que se desenha cai no desenho livre e **captura**
+   pontos nela (quina de parede, meio de abertura...). Editar o objeto gerado é editar o modelo, o
+   que se faz por `PAREDE`, `ABERTURA` e pelo painel.
+2. **Uma operação, um passo de desfazer.** `executar_lote` roda os comandos do `cad2d` numa
+   transação do projeto. Lote de vários comandos (os segmentos de um `LINE`) roda sobre uma cópia e
+   só vale se todos funcionaram (atômico). Sem desenho livre ainda, o primeiro comando roda sobre
+   um documento vazio e só então o insere, na mesma transação (desfazer remove o desenho também).
+3. **Quando grava.** Comandos de acúmulo (`LINE`, `PLINE`, cópia múltipla, `PAREDE`) só gravam no
+   Enter, no `Fechar` ou no último ponto: **Esc descarta o que ainda não foi gravado**. Comandos de
+   passos independentes (`TRIM`, `EXTEND`, `OFFSET`, `FILLET`, `CHAMFER`, `LENGTHEN`, `BREAK`
+   repetido) gravam cada operação na hora, **um passo por operação** (a especificação, seção 8, diz
+   que cada aparo é um passo); a opção `Desfazer` do comando desfaz o último passo dele.
+4. **Alça arrastada aplica uma vez, ao soltar.** A prévia do arrasto é o `esboco_da_alca` do `cad2d`,
+   que não toca no documento. Um arrasto, um registro: não foi preciso o grupo do histórico
+   (`iniciar_grupo`). Só há arrasto de alça; clicar numa alça sem arrastar não faz nada.
+5. **Seleção como o AutoCAD com `PICKADD = 2`.** Clicar soma, Shift tira, clicar no vazio limpa,
+   Esc limpa; arrastar para a direita é janela, para a esquerda é cruzamento (`e_cruzada`). Sem
+   comando, os objetos selecionados são a seleção prévia: o comando que vem a usa (menos o `STRETCH`,
+   que precisa da janela de cruzamento, e o `SELECT`). Depois de um comando que usou a seleção, ela
+   é limpa e guardada para a palavra `P`. No "Selecione objetos": `W`, `C`, `ALL`, `L`, `P`, `R`,
+   `A`, `U`; `F`, `WP` e `CP` avisam que ainda não existem. O clique repetido no mesmo ponto troca
+   o objeto pelo de baixo (regra do `cad2d`); Ctrl+W liga a lista dos objetos sob a mira no quadro.
+6. **Botão e linha de comando passam pelo mesmo caminho.** `acionar` escreve o apelido na linha de
+   comando como se digitado. Botão com comando ativo cancela o anterior.
+7. **Esquema de mouse.** O `EsquemaMouse` da configuração vale na planta: botão do meio desloca
+   (a órbita do esquema vira deslocar, a planta é 2D); a roda dá zoom sempre no cursor; duplo clique
+   no meio enquadra tudo (esquema AutoCAD). Botão direito com comando ativo é Enter.
+8. **Unidade.** 1 unidade do desenho = 1 mm. Coordenadas digitadas valem em mm e convertem pela
+   unidade do documento (`mm_por_unidade`).
+9. **Digitar.** Primeiro as opções do pedido (sinônimo em inglês, rótulo, letra maiúscula, prefixo
+   único de 2 letras), depois, conforme o pedido, passe de captura (`END`, `MID`, `NON`; vale para o
+   próximo clique só), `@` (último ponto; no `BREAK`, quebrar no ponto), coordenada (`cad2d::coordenadas`,
+   com a distância direta respeitando ortogonal e polar), número (vírgula decimal, até 1e9) ou
+   texto. Linha de mais de 512 caracteres é cortada; caractere de controle é descartado.
+10. **PAREDE e ABERTURA.** Cada comando é uma transação. A parede entra no ambiente escolhido
+    (`definir_ambiente_de_construcao`), senão no do escopo da planta gerada, senão no primeiro por
+    ordem; **sem ambiente a ferramenta recusa** e diz para criar um. A abertura acha a parede mais
+    perto do clique (até meia espessura mais a mira), fica centrada na projeção do clique no eixo
+    (empurrada para dentro se passaria da ponta), e é recusada se for maior que a parede ou cair
+    sobre outra abertura. Só a porta leva `SentidoAbertura` (o segundo clique diz o lado; sem ele, o
+    lado de referência); janela e vão ficam com `sentido: None`. A recusa encerra o comando (Enter o
+    repete, com os valores lembrados).
+11. **Elevação pela bússola.** `QueMostrar::Elevacao { parede, olhando_para }`: "olhando para o
+    Norte" é o observador olhando para o norte. `olhar_da_elevacao` escolhe `ParaEsquerda` se a
+    normal à esquerda do eixo (+n) aponta para o lado pedido, `ParaDireita` se aponta para o oposto;
+    parede paralela à direção não tem elevação por esse lado (erro em português, sem pânico).
+
+### O que foi feito e está testado
+
+Comandos: `L`, `PL` (arco, fechar, desfazer), `C` (centro-raio, diâmetro, 2P, 3P), `A` (3 pontos,
+centro), `REC` (cantos, dimensões, concordância), `T`, `MT`, `DLI`, `DAL`, `H` (SOLID, ANSI31,
+ANSI37, USER; ângulo e escala), `M`, `CO` (múltipla), `RO` e `SC` (cópia e referência), `MI`, `S`,
+`O` (passando, apagar, camada, múltiplo), `TR` e `EX` (rápido, arestas, aresta estendida, apagar),
+`F`, `CHA`, `J`, `BR` (dois pontos e `@`), `LEN` (delta, porcentagem, total), `X`, `E`, `AR`
+(retangular e polar), `DR`, `TOFRONT`, `TOBACK`, `MA`, `LA`, `COR`, `LT`, `Z` (E, A, W, P, O, fator),
+`P`, `U`, `REDO`, `SELECT`, `SELECT ALL`, `ORTHO`, `POLAR`, `OSNAP`, `GRID`, `SNAP`, `OTRACK`, `DYN`,
+`PAR`, `ABR`. Teclas: Enter, Espaço, Esc, Tab, Delete, setas (histórico), F3, F7, F8, F9, F10, F11,
+F12, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+W.
+
+Casos da especificação dirigidos pela linha de comando e pelo mouse: E2 (concordar, raio zero e
+com arco), E3 (deslocar 18, um passo por deslocamento, distância lembrada), E4 (unir), E11 (aparar
+rápido), E14 (espelhar texto, com e sem apagar a origem), E15 (explodir), E16 (camada travada não
+entra na seleção, nada muda).
+
+### Testes e medidas (reais, desta máquina)
+
+- `cargo test -p editor -p cad2d -p modelo`: **1 403 passaram, 0 falharam, 12 ignorados** (os 11
+  de antes e o de desempenho desta etapa). Da planta: 23 de unidade (apelidos, visão, linha, modos)
+  e 67 de sessão (`planta_grupo1` a `4`, `planta_extras`, `planta_sessao`, `planta_desempenho`).
+- `cargo fmt --all -- --check`: 0. `cargo clippy -p editor -p cad2d -p modelo --all-targets -- -D
+  warnings`: 0. `cargo check -p editor --target wasm32-unknown-unknown`: passa (o `editor` já
+  compilava para wasm).
+- **100 mil entidades** (`planta_desempenho`, release, 400 x 250 linhas): montar o quadro (exibição,
+  fonte de captura e índice) **75 ms**; quadro seguinte (cache) 0,0 ms; mover o mouse (captura e
+  destaque) 5,6 ms; **um clique de seleção 10,7 ms**; `L` com dois pontos (transação, um passo)
+  118 ms; quadro depois da mudança (cache refeito) 74 ms. Rodar:
+  `cargo test -p editor --release --test planta_desempenho -- --ignored --nocapture`.
+
+### O que ficou de fora (registrado, não esquecido)
+
+- Seleção por cerca (`F`) e por polígono (`WP`, `CP`): a palavra avisa que não existe. `PEDIT` (`PE`) é
+  reconhecido e avisa que não existe.
+- Opções de `TRIM`/`EXTEND` `Cerca`, `cRuzamento` e `Projeção`; de `FILLET`/`CHAMFER` `Polilinha`,
+  `Múltiplo`, `Ângulo` e `mEtodo`: avisam "ainda não disponível".
+- `ZOOM` Centro, Dinâmico e Escala `nXP`; `ZOOM Tudo` vale como Extensão.
+- Alça: clicar nela sem arrastar (modo "alça quente" do AutoCAD) e os modos de alça (mover, girar,
+  escalar, espelhar); só o arrasto de estiramento.
+- Cotas: só `DLI` e `DAL`; a cota do desenho livre usa o estilo `Standard` (texto de 2,5 mm), que
+  fica pequeno numa planta em mm; o estilo `AX-COTA` (escala 1:50) só existe na vista gerada.
+- Rastreamento de captura (F11): a tecla liga e desliga o estado do `cad2d`, mas a planta ainda não
+  desenha o rastro (o `cad2d` só tem a estrutura).
+- Entrada dinâmica: só o estado e os campos (comprimento e ângulo); a tela desenha as caixinhas.
+- Lado de referência e fase da parede, e o lado da dobradiça da porta: estão em
+  `Planta::construcao_mut`, sem opção na linha de comando.
+
+### [CONFERIR] com o Felipe
+
+1. **Sem ambiente, `PAREDE` recusa** em vez de criar um "Ambiente 1".
+2. **Esc no `LINE` e no `PLINE` descarta todos os segmentos ainda não gravados** (um comando, um
+   passo); o AutoCAD mantém os segmentos já desenhados.
+3. **Estilo da cota no desenho livre** (`Standard`, 2,5 mm) contra `AX-COTA` (1:50).
+4. **Convenção da elevação** ("olhando para o Norte") e o lado de referência da parede para o
+   sentido da porta (`Esquerdo` e `Centro` valem como +n, `Direito` como -n).
+5. **Sinônimos `D` (distância) e `T` (aparar) no `CHAMFER`**, que o AutoCAD usa, mas que não são a
+   letra maiúscula dos rótulos do `cad2d` (`disTância`, `apaRar`).
+6. **Clicar no vazio limpa a seleção** (o AutoCAD faz o mesmo com a seleção prévia).
+
+## Etapa 5D-1: a planta desenhada de verdade (renderizador 2D e aba Planta)
+
+A aba **Planta** deixou de ser o texto "Planta 2D em breve": o `Quadro` do `editor::planta` (5C) vira
+primitivas, o renderizador 2D do `vista3d` as pinta numa textura wgpu e o Slint a mostra, com pan,
+zoom, escala e coordenadas. **Sem dependência nova** (o `pollster` já era do workspace; o teste do
+`app` usa um executor de 10 linhas). Cinco commits locais, sem push e sem PR:
+
+| Commit | O quê |
+|---|---|
+| `91377e7` | `vista3d::desenho2d` (+ `desenho2d.wgsl`): `Segmento2D`, `Triangulo2D`, `Camada2D`, `Cena2D`, `Janela2D`, `Renderizador2D` |
+| `dba8334` | `editor::planta::desenho2d` (`ConversorDeQuadro`) e `exemplo::projeto_de_exemplo_com_obra` |
+| `d632d23` | `editor::planta::seletor` (`OpcaoDeVista`, `Planta::escolher_vista`) |
+| `0f62002` | `app`: `planta_ui`, `principal.slint` e `estilo.slint` (aba, seletor, barra de baixo) |
+| `704cc3f`, `6d04c81` | medida de 100 mil linhas até a textura; testes da aba sem janela |
+
+### Decisões técnicas
+
+1. **O `vista3d` não conhece o CAD.** Recebe primitivas prontas em coordenadas do desenho (`f64`, Y para
+   cima): segmento (dois pontos, cor RGBA, **espessura em pixels**), triângulo (hachura sólida, texto,
+   marcadores). Tipos de linha (tracejado, eixo) chegam como segmentos curtos; curvas, ligadas em retas.
+2. **Linha com distância ao segmento, não geometria de linha do wgpu.** Cada segmento é um retângulo
+   esticado em volta dele e o fragmento calcula a distância: borda com cobertura fracionária, pontas
+   redondas, espessura exata em pixels com **mínimo de 1 px** (`LARGURA_MINIMA_PX`; linha fina nunca
+   some) e máximo de 64. Segmento de comprimento zero é um ponto redondo (grade, marcadores).
+   Alvo multiamostrado 4x (bordas dos triângulos). Textura `Rgba8Unorm`, a mesma do 3D.
+3. **Estática por geração, dinâmica por quadro.** A vista gerada e o desenho livre viram buffers da GPU
+   **uma vez por `Cena2D::geracao`**; pan, zoom e redimensionar só trocam o uniforme. Grade, seleção,
+   marcador, elástico, prévia, caixa e alças (dezenas de itens) são reescritas a cada quadro nos mesmos
+   buffers (que só crescem). 24 bytes por segmento, 36 por triângulo.
+4. **Precisão.** Vértices em `f32` **relativos a uma origem** (centro da caixa da estática; centro da
+   janela nas dinâmicas): obra grande não treme. Limite conhecido: mais de uns 10 milhões de pixels
+   entre as pontas de um segmento perde precisão (o CAD em mm não chega perto).
+5. **Cores no papel** (`#fffdf8`): ACI 7 vira a tinta `#1d2a2d` e as cores muito claras são escurecidas
+   mantendo o matiz. Camadas esmaecidas (e a vista gerada com `esmaecer_fundo`) saem a 35% de opacidade.
+6. **Espessura em pixels a 96 dpi** (3,78 px/mm) vezes a escala da tela, mínimo de 1 px lógico, sem mudar
+   com o zoom (como o AutoCAD com espessuras ligadas): 0,25 mm dá cerca de 1 px; a parede de 0,5 mm, 1,9 px.
+7. **Tolerância das curvas = meio pixel de flecha, quantizada em potências de dois** das unidades por
+   pixel: zoom dentro do mesmo nível não refaz a estática; mudar de nível refaz (e muda a geração).
+8. **Seletor de vista** (`OpcaoDeVista`): desenho livre, planta, elevação N/S/L/O, corte, detalhe do
+   móvel. Padrões: planta do primeiro ambiente por ordem; elevação = parede do escopo mais atravessada
+   à direção e **mais longe do observador** ("Elevação Sul" é a parede do fundo de quem olha para o sul);
+   corte A-A horizontal pelo meio da caixa das paredes, olhando para o norte, 300 mm de sobra;
+   detalhe = móvel selecionado no 3D, senão o primeiro por nome. Opção que não vale (sem parede,
+   sem móvel) **não troca a vista** e mostra o motivo no aviso da tela.
+9. **Entrada.** O Slint manda botão (0/1/2), tipo (0 apertou, 1 soltou, 2 moveu, outro cancelado) e
+   posição em pixels físicos; `EstadoDaPlanta::ponteiro` repassa a `Sessao::planta_com`
+   (`botao_baixo`, `botao_cima`, `mover_mouse`). Roda: 60 px do Slint = 1 passo, limitado a +-5, zoom no
+   cursor. Duplo clique do botão do meio (menos de 400 ms) enquadra tudo. Valem o esquema de mouse da
+   configuração e as regras da 5C (nenhum esquema desloca só com o botão direito). **Cada evento
+   suja a planta e a janela pede um quadro; sem mudança, nenhum quadro é montado**
+   (`precisa_de_quadro`: suja, tamanho novo, versão do projeto nova ou projeto novo).
+10. **Tamanho = a área.** A textura é desenhada em pixels físicos do tamanho de `planta-quadro` (a área
+    menos a barra de baixo de 28 px). Aba escondida ou dividida com largura 0 não desenha
+    (`planta_ui::tamanho_da_area`). Dividida, a planta fica à esquerda com metade da largura, o 3D à
+    direita; redimensionar muda o alvo e **não** o zoom nem o centro, e a estática não é reenviada.
+11. **Vista inicial por projeto.** A primeira vez em cada projeto (contador `trocas_de_projeto`) escolhe a
+    **planta** enquadrada; a escolha da pessoa vale até trocar de projeto.
+12. **`Sessao::versao_do_projeto`** (público): a tela compara o contador de mudanças sem montar a cena 3D.
+13. **O programa abre com `projeto_de_exemplo_com_obra`**: quatro paredes (3600 x 3000 mm, 150 de
+    espessura), porta e duas janelas, mais os dois móveis; cotas e hachura saem da vista gerada.
+14. **Ganchos de captura só em compilação de debug**: `AXIORDOS_TESTE_ABA=planta|dividida|3d` e
+    `AXIORDOS_TESTE_PLANTA_VISTA=<índice do seletor>` (capturas sob Xvfb sem clicar).
+
+### Testes (reais, desta máquina; GPU de software lavapipe via `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json`)
+
+Teste de GPU sem adaptador avisa e passa; **`AXIORDOS_EXIGIR_GPU=1` transforma a falta em falha**
+(foi assim que rodaram os números abaixo, então os testes de GPU rodaram de fato).
+
+- `vista3d/tests/desenho2d_gpu.rs` (12 + 1 de medida): linha onde deve (X para a direita, Y para cima),
+  fundo de papel e cor de fundo da janela, linha diagonal suavizada, espessura mínima, triângulo e
+  segmento por cima, borda multiamostrada, **camada esmaecida** misturada ao papel, **pan e zoom sem
+  reenvio** e geração nova com reenvio, dinâmica sem tocar na estática, coordenadas enormes sem tremer
+  e entrada hostil sem quebrar.
+- `editor/tests/planta_desenho2d.rs` (9 + 1 de medida; as de conversão rodam sem GPU): a planta do
+  exemplo com parede, **hachura** (ACI 8 dentro da parede), papel no resto e no canto; marcador,
+  caixa e seleção sobre a planta; elevação, corte e detalhe; desenho livre por cima da vista;
+  estática refeita só quando deve; pan e zoom sem reenvio. Capturas com `AXIORDOS_CAPTURAS=<pasta>`.
+- `app/src/planta_ui.rs` (21, **sem janela**): botões e roda do Slint, rótulos (escala 1:N e N:1, HiDPI,
+  coordenadas no jeito brasileiro), primeira vista, seletor (todas as opções e o aviso), pan com botão
+  do meio, zoom no cursor, duplo clique, esquerdo apertado/movido/solto (a caixa aparece e some),
+  botão direito e evento cancelado, entradas inválidas, **dividida** (as duas abas visíveis, metade
+  da largura, união), **redimensionar** várias vezes sem perder a âncora do zoom, projeto novo,
+  e um teste **com GPU** que desenha a textura do tamanho da área e confere papel no canto, tinta no
+  meio e a estática enviada uma vez só depois de um pan.
+- `cargo fmt --all -- --check`: 0. `cargo clippy -p vista3d -p editor -p app -p cad2d --all-targets --
+  -D warnings`: 0 avisos. `cargo test -p vista3d -p editor -p app`: **891 passaram, 0 falharam, 11
+  ignorados** (os de medida e os de antes), em 3 min 48 s. `cargo check -p cad2d -p editor --target
+  wasm32-unknown-unknown`: passa.
+
+### Medidas (release, 100 mil segmentos, lavapipe de 4 núcleos: **CPU, não GPU**)
+
+| O quê | Tempo |
+|---|---|
+| `vista3d`, 1000 x 700: primeiro quadro (envio + desenho + leitura) | 96 a 102 ms |
+| `vista3d`: quadro sem mudança nenhuma (desenho + leitura) | 74 ms |
+| `vista3d`: quadro de pan (só desenho + leitura) | 66 a 71 ms |
+| `vista3d`: reenvio de uma geração nova | 3,4 ms |
+| `editor`, 1280 x 800: montar o quadro (exibição, captura e índice) | 53 a 55 ms |
+| `editor`: converter o quadro em 100 mil segmentos | 11 ms |
+| `editor`: primeiro desenho (envio + desenho + leitura) | 97 a 111 ms |
+| `editor`: quadro de pan (converter + desenhar + ler), média de 10 | 70 a 72 ms |
+
+O quadro seguinte custa quase o mesmo que o sem mudança porque o rasterizador de software refaz tudo:
+o tempo é do **lavapipe** (rasterização em CPU com MSAA 4x e leitura de volta, que o app não faz). O
+que a medida prova é que a estática **sobe uma vez** (`envios_da_estatica == 1`) e que montar e
+converter 100 mil linhas não é o gargalo (11 ms de conversão; 53 ms do `Quadro`, que só se paga quando
+o modelo muda). **Não foi medido em GPU de verdade** (não há nesta máquina). Rodar:
+`cargo test -p vista3d --release --test desenho2d_gpu -- --ignored --nocapture` e
+`cargo test -p editor --release --test planta_desenho2d -- --ignored --nocapture`.
+
+### Capturas (`/mnt/project-files/cad2d-etapa5/telas/`)
+
+Do renderizador sem janela: `planta.png`, `planta-retorno-visual.png`, `planta-com-desenho-livre.png`,
+`elevacao-sul.png`, `corte.png`, `detalhe-do-movel.png`. **Do programa de verdade (Xvfb)**:
+`app-planta.png`, `app-planta-dividida.png`, `app-elevacao-sul.png`, `app-corte.png`,
+`app-detalhe.png`, `app-interacao-seletor-aberto.png`, `app-interacao-zoom-na-roda.png`,
+`app-interacao-montagem.png`.
+
+### O que ficou de fora (vai para a 5D-2)
+
+- **Clique de desenho e linha de comando na tela**: o ponteiro esquerdo e os quatro eventos (movido,
+  apertado, solto, roda) já passam pela sessão (a seleção por caixa funciona), mas a aba ainda não
+  mostra a linha de comando, não repassa o teclado e não liga os botões de ferramenta à planta.
+- **Retorno visual na tela do app**: marcador da captura, elástico e prévia são desenhados e testados
+  no renderizador (`planta-retorno-visual.png`), mas sem clique de desenho no app só aparecem nas
+  capturas do renderizador sem janela.
+- **Rastro do F11** e **caixinhas da entrada dinâmica** (só o estado existe no `cad2d`/`planta`).
+- **Medida em GPU de verdade** e em tela de alta resolução (só houve lavapipe).
+
+### [CONFERIR] com o Felipe
+
+1. **Abrir o programa já com o exemplo com obra** (quatro paredes, porta e janelas) em vez da
+   cozinha só com móveis: facilita ver a planta, mas muda o que se vê ao abrir.
+2. **Mínimo de 1 px para toda linha** (a de 0,05 mm do desenho sai com 1 px) e **espessura que não muda
+   com o zoom**: confere com o jeito de trabalhar dele?
+3. **Escala "1:49"** é a de impressão a 96 dpi para o zoom de agora; se ele preferir só zoom em %,
+   troca-se o rótulo.
+
+## Etapa 5D-2: a aba Planta usável com teclado e mouse
+
+A aba **Planta** agora se **usa**: linha de comando na tela, teclado roteado, clique ligado ao comando
+ativo, botões e menus pelo mesmo caminho da linha, barra de modos e uma planta simples feita de ponta a
+ponta (e testada sem janela). **Sem dependência nova.** Quatro commits locais, sem push e sem PR:
+
+| Commit | O quê |
+|---|---|
+| `cf906fd` | `editor::planta`: `OpcaoDoPedido`, `opcoes_do_pedido`, `pedindo_texto`, `tem_ponto_base`, `sincronizar` |
+| `2ca9306` | `app`: linha de comando, `teclado.rs`, clique ligado ao comando, `planta_botoes.rs`, barra de modos, testes (`planta_interacao`, `planta_simples`) |
+| `0da1f6a` | `app`: teste com GPU da planta simples e do comando em andamento (capturas `5d2-`) |
+| (este) | docs: esta seção, `docs/cad2d-comandos.md`, cabeçalhos do `main.rs` e do `planta_ui.rs` |
+
+### Decisões técnicas
+
+1. **Quem recebe a tecla é uma função pura** (`app/src/teclado.rs::rotear`, com 8 testes): o Slint só
+   entrega texto e modificadores, e a decisão sai de (foco, texto, Ctrl/Shift/Alt, estado do campo).
+   Destinos: `Arquivo`, `Planta` (a sessão), `EnviarLinha`, `CampoDeTexto`, `Vista3d`.
+2. **Regras de foco.** Clicar na planta ou trocar para a aba Planta leva o foco à linha de comando;
+   clicar na vista 3D ou trocar para a aba 3D leva o foco à vista 3D; na área dividida vale o último
+   clique. Com o foco na planta, **letras, números e edição do texto** (Backspace, setas laterais, Home,
+   End, colar) vão para a linha; **F3, F7, F8, F9, F10, F11, F12, Ctrl+Z, Ctrl+Y (e Ctrl+Shift+Z),
+   Ctrl+A, Ctrl+W, Delete, Esc, Tab, setas para cima e para baixo, Enter e Espaço** vão para a
+   sessão. Os atalhos do arquivo (Ctrl+N, O, S, Shift+S) valem nas duas vistas. Com o foco na vista 3D
+   **nada mudou** (O, H, Z, E..., Esc, Ctrl+Z e Ctrl+Y de antes), verificado no programa de verdade.
+3. **Enter e Espaço** mandam a linha; com a linha vazia **repetem o último comando**; o Espaço é parte
+   do texto quando o pedido é um texto livre (`pedindo_texto`). **Botão direito = Enter.**
+4. **Um caminho só para comandar.** Botão, menu, apelido digitado e clique chegam à mesma
+   `EstadoDaPlanta::acionar` (e `Sessao::planta_com`); por isso "um comando = um passo de desfazer" e as
+   mensagens da linha são as mesmas por qualquer caminho. Os 39 `Ferramenta2D`: 14 têm botão desenhado na
+   paleta (`IDS_DESENHADOS`), 21 estão na faixa **PLANTA 2D** (`extras()`) e os demais nos menus.
+   Habilitar e desabilitar vem da seleção (`estado_dos_desenhados`, `estado_dos_extras`).
+5. **Modos** (ORTO, POLAR, CAPTURA, GRADE, SALTO, DIN) na barra de baixo e nas teclas F3 a F12; o
+   estado é o do `Planta`, a tela só espelha (`espelhar` escreve na janela só o que mudou).
+6. **Retorno visual** (marcador da captura, elástico, prévia, alças) vem do `Quadro` e é desenhado pelo
+   renderizador 2D da 5D-1; o cursor da planta é a mira. Campos da entrada dinâmica (F12) aparecem
+   perto do cursor.
+7. **Desfazer e refazer da barra de cima** valem para a planta quando ela é a aba ativa; o histórico é
+   o da sessão. O que muda o projeto vai ao arquivo por `depois_da_planta` (o mesmo caminho do 3D:
+   registros e autosave).
+8. **A planta simples é um teste sem janela** (`planta_simples.rs`, com a `Mesa` de `planta_teste.rs`
+   que conduz a `Sessao` pelos mesmos eventos da janela): projeto vazio com um ambiente, quatro paredes
+   digitadas com PAR (`@3000,0`...), porta e janela com ABR, uma cota, desfazer e refazer, salvar e
+   reabrir o `.axarq`, e a vista gerada com as camadas `AX-PAREDE`, `AX-HACHURA`, `AX-ABERTURA`,
+   `AX-COTA`. Os esquemas **AutoCAD** e **SketchUp** de mouse (roda e botão do meio) têm teste próprio.
+
+### Testes e números
+
+- `cargo fmt --all -- --check`: limpo.
+- `cargo clippy -p vista3d -p editor -p app -p cad2d --all-targets -- -D warnings`: limpo.
+- `cargo test -p vista3d -p editor -p app -p cad2d -p modelo` (com `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json
+  AXIORDOS_EXIGIR_GPU=1`): **2008 passaram, 0 falharam, 22 ignorados** (os ignorados são as medidas de
+  tempo e de capacidade, de propósito). O `app` tem 193 testes; os da 5D-2 são 8 (`teclado`), 4
+  (`planta_botoes`), 21 (`planta_interacao`) e 6 (`planta_simples`, um com GPU de software).
+- `cargo check -p cad2d -p editor --target wasm32-unknown-unknown`: passa.
+
+### Capturas (`/mnt/project-files/cad2d-etapa5/telas/`, prefixo `5d2-`)
+
+Do teste com GPU (lavapipe, sem janela): `5d2-planta-simples.png` (a planta feita: quatro paredes,
+porta, janela e cota) e `5d2-comando-em-andamento.png` (um comando em andamento, com o pedido na
+linha de comando, o elástico e o marcador da captura). **Do programa de verdade (Xvfb + lavapipe + xdotool, teclas e
+cliques reais)**: `5d2-app-comando-em-andamento.png`, `5d2-app-planta-feita-no-app.png`,
+`5d2-app-selecao-e-faixa-de-botoes.png` (seleção e botões habilitados) e
+`5d2-app-modos-e-desfazer.png` (modos ligados e desfazer). A fonte do Xvfb é a do sistema e a GPU é
+de software: a aparência é a do programa, não a medida de velocidade.
+
+### O que ficou de fora
+
+- **Digitar nos campos da entrada dinâmica** (F12): eles aparecem perto do cursor, mas só mostram.
+  A medida e o ângulo continuam sendo digitados na linha de comando.
+- **Menu do botão direito sem comando** (o botão direito só faz Enter).
+- **Comando `DIST`** (medir distância); `PEDIT` continua "não feito".
+- **Criar um ambiente pela tela**: a planta pede um ambiente já existente no projeto.
+- **Tab** não faz nada (no AutoCAD alterna campos da entrada dinâmica).
+- **Rastro do F11** (OTRACK) só liga o modo; o desenho do rastro não foi feito.
+- A cota desenhada à mão usa o estilo **Standard**, não o `AX-COTA` das vistas geradas.
+- As **dicas** (tooltips) da paleta da esquerda ainda mostram as letras antigas do 3D.
+- Medida em GPU de verdade e em tela de alta resolução (só houve lavapipe).
+
+### [CONFERIR] com o Felipe
+
+1. **Ctrl+W**: na planta passa pelo ciclo de seleção (como no AutoCAD) e na vista 3D fecha o projeto.
+   Ele prefere que feche o projeto nas duas, ou que o atalho do projeto mude?
+2. **Entrada dinâmica**: quer digitar nas caixinhas perto do cursor (como no AutoCAD) ou a linha de
+   comando embaixo basta?
+3. **Estilo da cota** desenhada à mão: Standard (como está) ou o `AX-COTA` das vistas?
+4. **Ambiente**: criar pela tela (qual botão?) ou continua vindo do projeto?
+5. **Menu do botão direito** (Enter, repetir, últimos comandos) e **DIST**: entram na próxima fatia?
+6. Esquema de mouse: o escolhido na primeira abertura vale para a Planta e para o 3D. Confere com o
+   jeito de trabalhar dele?
+
+## Correções da revisão do PR 41
+
+Revisão independente (Opus, 2026-12-07, `/mnt/project-files/cad2d-etapa5/revisao-pr41.md`, sondas em
+`sondas-pr41/`): veredito "mesclar após correções". Os testes novos estão em
+`crates/editor/tests/planta_correcoes_pr41.rs` (cada um nasceu de uma sonda que falhava antes),
+`crates/modelo/tests/historico.rs`, `crates/cad2d/tests/comandos_movimento.rs` e
+`crates/app/src/planta_ui.rs` (GPU). Um commit por achado (4 e 6 juntos).
+
+### O que mudou
+
+1. **[I] Desfazer de fora no meio do comando.** O contador `gravadas` virou a lista das
+   **identidades** dos passos que o comando gravou (`Historico::id_do_topo`, nova, em `modelo`: id
+   único por passo, estável em desfazer/refazer). `U` e Ctrl+Z do comando só agem se o topo do
+   histórico ainda é um deles; senão avisam e não tocam em nada. Passos que um desfazer de fora tirou
+   do topo são esquecidos; um refazer de fora que os traz de volta os reabilita.
+2. **[I] PAR/ABR com elevação, corte ou detalhe na tela.** Recusa em pt-BR («... é somente leitura
+   ...»), também para o comando que já estava em andamento quando a vista mudou; botões
+   desabilitados (`Planta::habilitada`).
+3. **[I] Um só "Desenho livre" para todas as vistas.** **Decisão: regra mais simples e segura, sem
+   mudar o `.axarq` (sem v4):** desenhar, editar e construir só valem com o **desenho livre** ou a
+   **planta** na tela (`QueMostrar::permite_edicao`). Elevação, corte e detalhe são **somente
+   leitura**: todo comando que modifica é recusado com mensagem, e o desenho livre (que está em
+   coordenadas da planta) **não aparece, não captura, não entra no ZOOM E nem na seleção** nelas.
+   `U`, `REDO`, zoom e pan seguem valendo. Consequência assumida: **não se cota nem se anota mais
+   sobre a elevação** (a decisão 1 da 5C valia para a planta; para as outras vistas fica no
+   [CONFERIR]).
+4. **[I] ABERTURA entre todos os níveis.** A disputa da parede mais perto só considera as paredes do
+   escopo da planta na tela (`paredes_do_escopo`: o nível ou o ambiente); com o desenho livre valem
+   todas.
+5. **[M] Medidas sem sentido físico.** Limites em mm, inclusivos, em `maquina::limites` (código e
+   mensagens em pt-BR): espessura 10 a 2000; altura da parede 100 a 20 000; comprimento de cada
+   segmento 10 a 100 000; abertura: largura 50 a 10 000, altura 50 a 10 000, peitoril 0 a 10 000;
+   **peitoril + altura não pode passar da altura da parede**. A digitação das opções recusa na hora e
+   a criação confere de novo. Ponto repetido (clique duplo) segue só ignorado. (Os números são
+   escolhas minhas, ver [CONFERIR]; `Projeto::validar` continua só pedindo finito e não negativo: pôr
+   isso lá é fora deste PR.)
+6. **[M] Parede no ambiente de outro nível.** Com a planta de um nível na tela, a parede vai para o
+   primeiro ambiente (ordem, código) **desse nível**; nível sem ambiente recusa («Não há ambiente
+   neste nível...»).
+7. **[M] Cache refeito duas vezes.** `Sessao` guarda a versão que a planta já viu
+   (`planta_em_dia`, `sincronizar_planta`): a mudança da própria planta não conta como «de fora». A
+   tela só sincroniza depois de desfazer/refazer pela barra ou pelo 3D. **Medida** (release, 100 mil
+   linhas, sonda s06b, esta máquina): quadro depois de um L com sincronizar **75 ms -> 0 ms**; mover
+   o mouse (único rebuild) 71 -> 56 ms. `Planta::reconstrucoes_do_cache` conta as refeitas.
+8. **Notas menores.**
+   - `Renderizador2D::liberar` agora é chamado: aba escondida (área de largura ou altura zero) solta
+     a textura 2D, a multiamostrada e a estática, larga a imagem do Slint e pede quadro novo na
+     volta (`EstadoDaPlanta::area_escondida`, teste com GPU). Sem temporizador: solta na hora.
+   - `SC` repetido: `cad2d::comandos::movimento::escalar` recusa a escala que levaria a caixa de um
+     alvo além de 1e9 mm (`LIMITE_DE_VALOR_MM`, o teto dos números digitados), com mensagem e sem
+     mexer no documento; encolher segue livre.
+   - Espaço/Enter vazio repetindo `APAGAR` com seleção prévia apaga na hora: **não mudei** (é o que o
+     AutoCAD faz, e o desfazer volta); fica como [CONFERIR] 1.
+
+### [CONFERIR] com o Felipe
+
+1. **Repetir APAGAR** com Enter/Espaço vazio e seleção prévia apaga sem perguntar (como o AutoCAD).
+   Fica assim?
+2. **Cotar/anotar sobre a elevação, o corte e o detalhe** não é mais possível (somente leitura).
+   Quer isso de volta? Exigiria um desenho livre **por vista** (chave no `Desenho2D`, gravada no
+   `.axarq`: formato v4).
+3. Os **limites de medida** de PAR/ABR (espessura 10 a 2000 mm, parede 10 mm a 100 m e 100 mm a 20 m
+   de altura, abertura 50 mm a 10 m) servem para a marcenaria/obra dele? Muro de arrimo grosso ou
+   vão de galpão passam de algum?
+4. Aba escondida solta a GPU na hora (e a volta custa um quadro). Prefere um atraso de alguns
+   segundos?
+
+### Pendências
+
+- Os menus do `principal.slint` (Parede, Porta ou janela) só se habilitam por `modo-planta`; fora da
+  planta eles chamam o comando e recebem a recusa em pt-BR (os botões da faixa já ficam apagados).
+- `Projeto::validar` não tem regra física (porta mais alta que a parede etc.); só o editor confere.
+- Não foi possível dirigir a janela de verdade (Xvfb) nesta sessão: aba escondida e troca de vista
+  foram verificadas por teste sem janela e com GPU de software.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

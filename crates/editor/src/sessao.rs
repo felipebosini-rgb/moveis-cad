@@ -293,6 +293,10 @@ pub struct Sessao {
     /// Sobe a cada registro aplicado; comparada com `versao_salva` diz se há alteração sem
     /// gravar.
     versao_do_projeto: u64,
+    /// A versão do projeto que a planta já viu: as mudanças feitas pela própria planta
+    /// ([`Sessao::planta_com`]) a acompanham; as de fora (desfazer pela barra ou pelo 3D) não, até
+    /// [`Sessao::sincronizar_planta`].
+    versao_vista_pela_planta: u64,
     versao_salva: u64,
     somente_leitura: bool,
     limites_de_decoracao: Option<LimitesDeDecoracao>,
@@ -301,6 +305,8 @@ pub struct Sessao {
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
+    /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
+    planta: crate::planta::Planta,
 }
 
 impl Sessao {
@@ -327,11 +333,13 @@ impl Sessao {
             mensagem: String::new(),
             registros_aplicados: Vec::new(),
             versao_do_projeto: 0,
+            versao_vista_pela_planta: 0,
             versao_salva: 0,
             somente_leitura: false,
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
             padrao_da_empresa: PadraoConstrutivo::default(),
+            planta: crate::planta::Planta::nova(),
         };
         s.enquadrar_tudo();
         s
@@ -1044,6 +1052,13 @@ impl Sessao {
         std::mem::take(&mut self.registros_aplicados)
     }
 
+    /// O contador de mudanças do projeto: sobe a cada transação, desfazer e refazer aplicados. A
+    /// tela da planta o compara com o do quadro anterior para saber se o modelo mudou (sem montar
+    /// a cena 3D, que [`Sessao::versao_da_cena`] monta).
+    pub fn versao_do_projeto(&self) -> u64 {
+        self.versao_do_projeto
+    }
+
     /// Há registros na fila ainda não tomados.
     pub fn tem_registros_pendentes(&self) -> bool {
         !self.registros_aplicados.is_empty()
@@ -1125,6 +1140,67 @@ impl Sessao {
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
         self.passo_do_historico(true)
+    }
+
+    /// A tela Planta, sem emprestar o projeto: para ler o estado dela (a linha de comando, os modos,
+    /// a seleção). Para agir, [`Sessao::planta_com`].
+    pub fn planta(&self) -> &crate::planta::Planta {
+        &self.planta
+    }
+
+    /// Roda `f` com a [`Planta`](crate::planta::Planta) e o [`Mundo`](crate::planta::Mundo) da
+    /// sessão (o projeto e o histórico emprestados). Os registros que a planta aplicou (um por
+    /// operação) entram na fila de [`Sessao::tomar_registros`], o projeto passa a contar como
+    /// alterado, a cena 3D é refeita e a seleção 3D perde o que sumiu. O esquema de mouse da
+    /// configuração vale na planta.
+    pub fn planta_com<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
+    ) -> R {
+        let em_dia = self.planta_em_dia();
+        let mut planta = std::mem::take(&mut self.planta);
+        if let Some(e) = self.configuracao.esquema_mouse {
+            planta.definir_esquema_do_mouse(e);
+        }
+        let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
+            .com_versao(self.versao_do_projeto)
+            .somente_leitura(self.somente_leitura);
+        let r = f(&mut planta, &mut mundo);
+        let aplicados = std::mem::take(&mut mundo.aplicados);
+        self.planta = planta;
+        if !aplicados.is_empty() {
+            for registro in &aplicados {
+                self.registrar_aplicado(registro);
+            }
+            self.invalidar_cena();
+            let projeto = &self.projeto;
+            self.selecao.manter_so(|i| match i {
+                Item::Movel(m) => projeto.moveis().contem(m),
+                Item::Chapa(c) => projeto.chapas().contem(c),
+                Item::Decoracao(d) => projeto.malhas().contem(d),
+            });
+        }
+        // O que a planta mesma mudou ela já viu (e já refez os caches); só a mudança de fora, que
+        // veio antes ou no meio, fica pendente.
+        if em_dia {
+            self.versao_vista_pela_planta = self.versao_do_projeto;
+        }
+        r
+    }
+
+    /// A planta já viu todas as mudanças do projeto? `false` depois de um desfazer ou refazer de
+    /// fora dela (a barra, a vista 3D): a tela chama [`Sessao::sincronizar_planta`] antes do
+    /// próximo quadro. As mudanças da própria planta **não** contam (ela já refez os caches), o que
+    /// evita refazer o cache da planta duas vezes por mudança.
+    pub fn planta_em_dia(&self) -> bool {
+        self.versao_vista_pela_planta == self.versao_do_projeto
+    }
+
+    /// Põe a planta em dia depois de o projeto mudar por fora dela
+    /// ([`Planta::sincronizar`](crate::planta::Planta::sincronizar)) e marca a versão como vista.
+    pub fn sincronizar_planta(&mut self) {
+        self.planta_com(|p, m| p.sincronizar(m));
+        self.versao_vista_pela_planta = self.versao_do_projeto;
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem

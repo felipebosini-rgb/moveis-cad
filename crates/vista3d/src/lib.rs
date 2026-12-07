@@ -13,6 +13,8 @@
 //!   teste do render realista). O app e o editor não a ligam.
 //! - [`simplificacao`]: simplificação de malhas pesadas por erro quadrático e níveis de detalhe.
 //! - [`maquete`]: o estilo Maquete (variantes, degraus de tom, grupos da silhueta).
+//! - [`desenho2d`]: o [`Renderizador2D`](desenho2d::Renderizador2D) da planta, da elevação, do corte e
+//!   do detalhe (segmentos com espessura em pixels, triângulos, suavização, textura do Slint).
 //! - [`gpu`]: o [`Renderizador`] wgpu: sombreado, sombreado com arestas, raio X, só arestas,
 //!   Maquete, contorno de seleção, a imagem de id e as miniaturas.
 //!
@@ -24,6 +26,7 @@ pub mod abertura;
 pub mod camera;
 pub mod cena;
 pub mod desenho;
+pub mod desenho2d;
 #[cfg(feature = "exemplos")]
 pub mod exemplos;
 pub mod exportacao;

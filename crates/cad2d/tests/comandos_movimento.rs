@@ -657,3 +657,30 @@ fn i8_texto_alinhado_espelhado_de_verdade_continua_refletido() {
     };
     assert!((n.posicao.x - 40.0).abs() < 1e-9 && (n.ponto_alinhamento.x - 30.0).abs() < 1e-9);
 }
+
+/// Revisão do PR 41 (achado 8): `SC` repetido levava as coordenadas a 1e300. A escala que levaria
+/// algum objeto além do limite de 1e9 mm do desenho é recusada, e o documento fica como estava.
+#[test]
+fn escala_que_passa_do_limite_de_coordenada_e_recusada() {
+    let mut d = Documento2D::novo();
+    let l = faz_linha(&mut d, 0.0, 0.0, 1000.0, 0.0);
+    let ctx = ctx();
+    // 1000 x 1e5 = 1e8: cabe.
+    let r = escalar(&mut d, &[l], p(0.0, 0.0), 1e5, false, &ctx);
+    assert!(r.mudou, "{}", r.mensagem());
+    // De 1e8 para 1e13: passa do limite, recusa com mensagem e sem mudar nada.
+    let antes = d.clone();
+    let r = escalar(&mut d, &[l], p(0.0, 0.0), 1e5, false, &ctx);
+    assert!(!r.mudou && r.recusa.is_some());
+    assert!(r.mensagem().contains("limite"), "{}", r.mensagem());
+    assert!(d == antes, "o documento mudou numa escala recusada");
+    // Encolher sempre vale, e o mesmo vale com cópia e pela referência.
+    assert!(escalar(&mut d, &[l], p(0.0, 0.0), 1e-3, false, &ctx).mudou);
+    let r = escalar_por_referencia(&mut d, &[l], p(0.0, 0.0), 1.0, 1e12, true, &ctx);
+    assert!(!r.mudou && r.recusa.is_some());
+    // Base longe da origem: o que conta é o resultado, não o fator.
+    let mut d2 = Documento2D::novo();
+    let m = faz_linha(&mut d2, 9e8, 0.0, 9e8 + 10.0, 0.0);
+    assert!(!escalar(&mut d2, &[m], p(0.0, 0.0), 2.0, false, &ctx).mudou);
+    assert!(escalar(&mut d2, &[m], p(9e8, 0.0), 2.0, false, &ctx).mudou);
+}

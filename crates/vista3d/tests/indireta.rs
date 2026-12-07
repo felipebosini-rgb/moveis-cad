@@ -388,8 +388,10 @@ fn cornell_a_parede_branca_pega_a_tinta_da_vizinha_colorida() {
         r_g(vermelho),
         r_g(b1)
     );
+    // (0,85 antes do B3b; com o difuso a `1 − F(n·v)` o reflexo neutro do especular pesa um pouco
+    // mais e a tinta da vizinha diluiu: 0,862 medido. Continua longe do 1,0 de "sem tinta".)
     assert!(
-        r_g(verde) < 0.85 * r_g(b2),
+        r_g(verde) < 0.9 * r_g(b2),
         "perto do verde R/G = {}, controle {}",
         r_g(verde),
         r_g(b2)
@@ -605,8 +607,8 @@ fn indireta_em_forno(
 
 #[test]
 fn forno_branco_com_a_brdf_completa_a_energia_nao_explode() {
-    // Com o lobo especular da fase A (F0 = 0,04, que a fase A não tira do difuso) cada rebatimento
-    // soma um pouco mais de 1: o limite é ρ_efetivo ≤ 1,1, e nenhum pixel pode ser NaN ou infinito.
+    // Com o lobo especular (F0 = 0,04) e o difuso a `1 − F(n·v)` (B3b: conservação de energia) cada
+    // rebatimento soma no máximo 1, e nenhum pixel pode ser NaN ou infinito.
     let le = 100.0f32;
     let cena = forno(255, le);
     let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
@@ -630,8 +632,11 @@ fn forno_branco_com_a_brdf_completa_a_energia_nao_explode() {
         }
     }
     let media = soma / (img.len() * 3) as f64;
-    // Com ρ = 1 e só difuso daria 3 · L_e = 300; com o especular, um pouco mais, nunca o dobro.
-    assert!(media > 295.0 && media < 345.0, "média {media}");
+    // Com ρ = 1 e só difuso daria 3 · L_e = 300. Antes do B3b o especular somava um pouco mais
+    // (295 a 345, média de ~320); com o difuso a `1 − F(n·v)` o albedo direcional é ≤ 1 e a soma de
+    // três rebatimentos nunca passa de 3 · L_e (273,8 medido: o GGX de rugosidade 0,6 perde um pouco
+    // de energia por espalhamento múltiplo).
+    assert!(media > 250.0 && media < 305.0, "média {media}");
     let maior = img.iter().flatten().copied().fold(0.0f32, f32::max);
     assert!(maior < 600.0, "o maior pixel: {maior}");
 }
@@ -1279,7 +1284,9 @@ fn amostras_nao_finitas_sao_zeradas_e_contadas() {
 // O3: testes que matam as mutações que sobreviviam à revisão do PR 39
 // ---------------------------------------------------------------------------------------------
 
-/// BRDF da fase A, **independente** (f64), para a referência numérica.
+/// BRDF do caminho de luz, **independente** (f64), para a referência numérica: a da fase A
+/// (`difusa/π + D · V · F`) com o difuso multiplicado por `1 − F(n·v)` (a conservação de energia do
+/// B3b; a fase A não a tem).
 fn brdf_da_fase_a(n_l: f64, n_v: f64, n_h: f64, v_h: f64, base: f64, rug: f64, metal: f64) -> f64 {
     let rug = rug.clamp(0.045, 1.0);
     let alfa = rug * rug;
@@ -1293,10 +1300,12 @@ fn brdf_da_fase_a(n_l: f64, n_v: f64, n_h: f64, v_h: f64, base: f64, rug: f64, m
     let vis = 0.5 / (gv + gl).max(1e-5);
     let f0 = 0.04 + (base - 0.04) * metal;
     let f = f0 + (1.0 - f0) * (1.0 - v_h).powi(5);
-    base * (1.0 - metal) / std::f64::consts::PI + d * vis * f
+    let f_saida = f0 + (1.0 - f0) * (1.0 - n_v).powi(5);
+    base * (1.0 - metal) * (1.0 - f_saida) / std::f64::consts::PI + d * vis * f
 }
 
-/// O albedo direcional `∫ f · cos dω` pela quadratura numérica (μ = cos θ uniforme × φ).
+/// O albedo direcional `∫ f · cos dω` pela quadratura numérica (μ = cos θ uniforme × φ). Só serve
+/// para lobos que a grade enxerga (rugosidade a partir de ~0,3).
 fn albedo_numerico(theta_o: f64, base: f64, rug: f64, metal: f64) -> f64 {
     let wo = [theta_o.sin(), 0.0, theta_o.cos()];
     let (nt, nf) = (1500usize, 750usize);
@@ -1379,6 +1388,51 @@ fn o_albedo_do_sorteio_misto_confere_com_a_integral_da_brdf_da_fase_a() {
         assert_eq!(a.indireta, [0.0; 3], "nada para rebater (com sol e céu)");
     }
     assert!(pior < 0.02);
+}
+
+#[test]
+fn o_albedo_direcional_nunca_passa_de_1_em_nenhum_angulo_rugosidade_ou_metalico() {
+    // B3b, conservação de energia: sem o `(1 − F(n·v))` no difuso, um dielétrico branco passava de 1
+    // em ângulo rasante (1,0028 com base 0,8 a 75°; 1,9 a 89° com a base 1; o difuso e o reflexo
+    // especular somavam mais do que a luz que chega). Sob um céu uniforme de radiância 1, o
+    // `ceu_visivel` de um ponto de um chão aberto é o albedo direcional `∫ f · cos dω`. Grade de
+    // ângulos × rugosidades × metálicos × bases: nunca acima de 1 (mais a tolerância do Monte Carlo).
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, OpcoesCaminho::default());
+    let (mut maior, mut onde) = (0.0f32, String::new());
+    for theta_graus in [0.0, 30.0, 60.0, 75.0, 85.0, 89.0] {
+        let t: f64 = f64::to_radians(theta_graus);
+        let wo = [t.sin() as f32, 0.0, t.cos() as f32];
+        for rug in [0.045, 0.15, 0.4, 0.8, 1.0] {
+            for metal in [0.0, 0.25, 0.5, 1.0] {
+                for base in [1.0, 0.8] {
+                    let a = ctx.amostrar_ponto(
+                        [0.0; 3],
+                        [0.0, 0.0, 1.0],
+                        wo,
+                        [base; 3],
+                        rug,
+                        metal,
+                        20_000,
+                    );
+                    assert_eq!(a.indireta, [0.0; 3]);
+                    let albedo = a.ceu_visivel[1];
+                    if albedo > maior {
+                        maior = albedo;
+                        onde = format!("θ {theta_graus}°, rug {rug}, metal {metal}, base {base}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(maior <= 1.0 + 0.01, "albedo direcional {maior} em {onde}");
+    // O teste não é vazio: o pior caso (dielétrico branco, perto do rasante) fica perto de 1, não
+    // de 0, porque a energia que o difuso perde vai para o reflexo.
+    assert!(maior > 0.95, "{maior} em {onde}");
 }
 
 #[test]

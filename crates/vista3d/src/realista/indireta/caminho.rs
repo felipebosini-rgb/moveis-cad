@@ -53,7 +53,9 @@
 //!
 //! # A BRDF
 //!
-//! A mesma do shader da fase A (`brdf_direta`): `f = difusa / π + D · V · F`, com `D` a GGX
+//! A do shader da fase A (`brdf_direta`), com **um** acréscimo (B3b, conservação de energia): o
+//! difuso leva `1 − F(n·v)`, o Fresnel de Schlick do ângulo de saída, por canal (a fase A não faz
+//! isso; ver a especificação). `f = difusa · (1 − F(n·v)) / π + D · V · F`, com `D` a GGX
 //! (`alfa = rugosidade²`, `D` com `alfa²`), `V` a visibilidade de Smith correlacionada e `F` o
 //! Schlick, `f0 = mix(0,04; cor; metálico)`, `difusa = cor · (1 − metálico)` e a rugosidade
 //! limitada a [0,045; 1]. A direção é sorteada por uma **mistura**: com probabilidade `ps` o
@@ -370,11 +372,25 @@ impl<'a> ContextoDoCaminho<'a> {
             0.04 + (s.base[1] - 0.04) * metalico,
             0.04 + (s.base[2] - 0.04) * metalico,
         ];
+        let n_v = dot(s.n, wo).max(1e-4);
+        let mut difusa = escalar(s.base, 1.0 - metalico);
+        if !self.opcoes.so_difuso {
+            // Conservação de energia (B3b): o que o especular reflete não vai para o difuso. O
+            // difuso leva `1 − F(n·v)` (o Fresnel de Schlick do ângulo de saída, por canal), e o
+            // albedo direcional `∫ f · cos dω` fica ≤ 1 em todos os ângulos e rugosidades (o
+            // máximo medido é 1,0001). A fase A não faz isso (ver a especificação, B3b).
+            let f = schlick(f0, n_v);
+            difusa = [
+                difusa[0] * (1.0 - f[0]),
+                difusa[1] * (1.0 - f[1]),
+                difusa[2] * (1.0 - f[2]),
+            ];
+        }
         Lobos {
             alfa,
             f0,
-            difusa: escalar(s.base, 1.0 - metalico),
-            n_v: dot(s.n, wo).max(1e-4),
+            difusa,
+            n_v,
         }
     }
 

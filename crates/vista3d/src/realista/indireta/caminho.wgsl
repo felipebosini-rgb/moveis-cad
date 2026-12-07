@@ -589,8 +589,12 @@ fn lobos_de(s: Sup, wo: vec3<f32>) -> Lobos {
     var lb: Lobos;
     lb.alfa = rug * rug;
     lb.f0 = vec3<f32>(0.04) + (s.base - vec3<f32>(0.04)) * metalico;
-    lb.difusa = s.base * (1.0 - metalico);
     lb.n_v = max(dot(s.n, wo), 1e-4);
+    lb.difusa = s.base * (1.0 - metalico);
+    if (!so_difuso()) {
+        // Conservação de energia (B3b, `Lobos` da CPU): o difuso leva `1 - F(n·v)`.
+        lb.difusa = lb.difusa * (vec3<f32>(1.0) - schlick(lb.f0, lb.n_v));
+    }
     return lb;
 }
 

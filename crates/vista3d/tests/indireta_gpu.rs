@@ -28,7 +28,7 @@ use vista3d::realista::indireta::amostragem::{
 };
 use vista3d::realista::indireta::gpu::{
     AcumuladorGpu, BvhNaGpu, CaminhoGpu, ConfigGpu, ErroDeEnvio, FontesNaGpu, LimitesDeEnvio,
-    PlanoDeBindings, Primario,
+    PASSADAS_POR_COMANDO, PlanoDeBindings, Primario,
 };
 use vista3d::realista::indireta::{
     Acerto, BvhPlana, ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
@@ -1652,6 +1652,91 @@ fn se_a_placa_recusa_o_timestamp_o_comando_vira_erro_o_medidor_sai_de_uso_e_nada
         .dispositivo
         .poll(wgpu_::PollType::wait_indefinitely());
     assert_eq!(caminho.ms_por_passada_da_gpu(), None);
+}
+
+#[test]
+fn a_recusa_no_segundo_comando_conta_so_as_amostras_do_primeiro() {
+    // M2 do PR 45: acima de 64 passadas o envio vai em vários comandos. Se o 2º é recusado, o 1º
+    // já foi para a GPU e as amostras dele entram no acumulador: a conta tem de bater, senão a
+    // imagem fica mais clara (soma de mais amostras do que o divisor) até o reinício.
+    let (_g, aberto, _compartilhado) = precisa_de_compute!();
+    let caminho = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("caminho");
+    if !caminho.tem_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    let mut c = cena_de_medida(aberto);
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho.provocar_recusa_do_timestamp_no_comando(2);
+    let erro = caminho
+        .acumular(
+            &c.na_gpu,
+            &c.fontes,
+            &mut c.acc,
+            &cfg,
+            &Primario::Camera(&c.camera.clone()),
+            PASSADAS_POR_COMANDO + 6,
+        )
+        .expect_err("o 2º comando é recusado");
+    assert!(erro.contains("consulta de tempo"), "{erro}");
+    assert_eq!(
+        c.acc.amostras, PASSADAS_POR_COMANDO,
+        "só o comando que passou conta"
+    );
+    assert!(caminho.timestamp_foi_recusado());
+    // E o que o 1º comando somou é o que o acumulador diz: o resultado é o de 64 amostras.
+    let lido = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    let mut c2 = cena_de_medida(aberto);
+    let outro = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("caminho");
+    outro.definir_uso_do_timestamp(false);
+    somar(&outro, &mut c2, PASSADAS_POR_COMANDO);
+    let esperado = c2.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(lido, esperado);
+}
+
+#[test]
+fn ler_o_timestamp_com_a_gpu_ocupada_nao_espera_por_ela() {
+    // M5 do PR 45: a leitura do custo (`ms_por_passada_da_gpu`, chamada a cada quadro da vista) não
+    // pode bloquear. Primeiro mede quanto a GPU leva para 128 passadas; depois envia outras 128 e lê
+    // a medida na hora: tem de voltar muito antes de a GPU terminar.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    if !caminho.tem_timestamp() {
+        eprintln!("AVISO: este adaptador não tem TIMESTAMP_QUERY; teste ignorado");
+        return;
+    }
+    caminho.definir_uso_do_timestamp(true);
+    let mut c = cena_de_medida(aberto);
+    somar(caminho, &mut c, 1);
+    esperar_e_coletar(aberto, caminho);
+    let t = std::time::Instant::now();
+    somar(caminho, &mut c, 128);
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    let total_ms = t.elapsed().as_secs_f64() * 1000.0;
+    if total_ms < 150.0 {
+        eprintln!("AVISO: a GPU leva só {total_ms:.0} ms para 128 passadas; sem como distinguir");
+        return;
+    }
+    somar(caminho, &mut c, 128);
+    let t = std::time::Instant::now();
+    for _ in 0..50 {
+        let _ = caminho.ms_por_passada_da_gpu();
+    }
+    let leitura_ms = t.elapsed().as_secs_f64() * 1000.0;
+    // Espera a GPU acabar antes de sair (os outros testes dividem a fila).
+    let _ = aberto
+        .dispositivo
+        .poll(wgpu_::PollType::wait_indefinitely());
+    assert!(
+        leitura_ms < total_ms / 4.0,
+        "50 leituras levaram {leitura_ms:.1} ms contra {total_ms:.0} ms da GPU: a leitura espera a GPU"
+    );
 }
 
 #[test]

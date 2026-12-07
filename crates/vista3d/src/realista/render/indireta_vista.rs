@@ -303,6 +303,7 @@ pub(in crate::realista) struct RecursosIndireta {
     diagnostico: DiagnosticoDaIndireta,
     /// Fixa os milissegundos desde o reinício (só os testes: o relógio de verdade depende da
     /// velocidade da máquina).
+    #[cfg(feature = "exemplos")]
     ms_da_mistura_fixos: Option<f64>,
     /// Usa a consulta de tempo da GPU se o dispositivo a tem (desligada, a vista se comporta como
     /// numa placa sem `TIMESTAMP_QUERY`: a bancada compara as duas políticas).
@@ -344,6 +345,7 @@ impl Default for RecursosIndireta {
             inicio_do_quadro_anterior: None,
             taxa: None,
             diagnostico: DiagnosticoDaIndireta::default(),
+            #[cfg(feature = "exemplos")]
             ms_da_mistura_fixos: None,
             usar_timestamp: true,
             ultima_composicao: None,
@@ -387,6 +389,7 @@ impl RecursosIndireta {
 
     /// Milissegundos desde que a acumulação recomeçou, no instante do quadro.
     fn ms_da_mistura(&self) -> f64 {
+        #[cfg(feature = "exemplos")]
         if let Some(ms) = self.ms_da_mistura_fixos {
             return ms;
         }
@@ -536,12 +539,14 @@ impl RenderRealista {
 
     /// Fixa os milissegundos desde que a câmera parou que a mistura com a fase A usa (`None` volta
     /// ao relógio). Só para os testes: o tempo de verdade depende da velocidade da máquina.
+    #[cfg(feature = "exemplos")]
     pub fn fixar_o_tempo_da_mistura_da_indireta(&mut self, ms: Option<f64>) {
         self.indireta.ms_da_mistura_fixos = ms;
     }
 
     /// Só para os testes: o próximo comando de passadas é recusado pela placa por causa da consulta
     /// de tempo (a vista tem de seguir sem ela, sem pânico).
+    #[cfg(feature = "exemplos")]
     pub fn provocar_recusa_do_timestamp_da_indireta(&self) {
         if let Some(Ok(c)) = self.indireta.caminho.as_ref() {
             c.provocar_recusa_do_timestamp();
@@ -549,7 +554,9 @@ impl RenderRealista {
     }
 
     /// Liga e desliga o uso da consulta de tempo (para a bancada comparar as duas políticas e para
-    /// os testes: desligada, a vista se comporta como numa placa sem `TIMESTAMP_QUERY`).
+    /// os testes: desligada, a vista se comporta como numa placa sem `TIMESTAMP_QUERY`). Atrás da
+    /// feature `exemplos`.
+    #[cfg(feature = "exemplos")]
     pub fn definir_timestamp_da_indireta(&mut self, usar: bool) {
         self.indireta.usar_timestamp = usar;
         if let Some(Ok(c)) = self.indireta.caminho.as_ref() {

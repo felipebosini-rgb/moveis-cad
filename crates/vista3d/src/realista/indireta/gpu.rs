@@ -733,9 +733,19 @@ impl CaminhoGpu {
 
     /// Faz o próximo comando com medida escrever fora do `QuerySet`, o que a validação recusa. Só
     /// para os testes do caminho de recusa (a placa que não aceita o `timestamp_writes`).
+    #[cfg(feature = "exemplos")]
     pub fn provocar_recusa_do_timestamp(&self) {
         if let Some(m) = &self.medidor {
             m.provocar_erro_no_proximo_comando();
+        }
+    }
+
+    /// Como [`provocar_recusa_do_timestamp`](Self::provocar_recusa_do_timestamp), mas no `n`-ésimo
+    /// comando daqui em diante (1 = o próximo): com `n = 2` o primeiro passa e o segundo é recusado.
+    #[cfg(feature = "exemplos")]
+    pub fn provocar_recusa_do_timestamp_no_comando(&self, n: u32) {
+        if let Some(m) = &self.medidor {
+            m.provocar_erro_no_comando(n);
         }
     }
 
@@ -920,72 +930,79 @@ impl CaminhoGpu {
         });
         let (gx, gy) = (cfg.largura.div_ceil(8), cfg.altura.div_ceil(8));
         let medidor = self.medidor_em_uso();
-        let enviar = || {
-            let mut feitas = 0;
-            while feitas < passadas {
-                let n = (passadas - feitas).min(PASSADAS_POR_COMANDO);
+        // Um comando de `n` passadas, a primeira com o número de amostra `primeira`.
+        let um_comando = |primeira: u32, n: u32| {
+            for i in 0..n {
+                let mut p = base;
+                p.dims[2] = primeira + i;
+                self.queue.write_buffer(
+                    &self.uniformes,
+                    u64::from(i) * PASSO_DO_UNIFORME,
+                    bytemuck::bytes_of(&p),
+                );
+            }
+            // Um slot do medidor, se houver livre: o comando segue sem medida se não houver.
+            let reserva = medidor.and_then(|m| m.reservar(n));
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("caminho de luz"),
+                });
+            {
+                let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("caminho de luz"),
+                    timestamp_writes: reserva.zip(medidor).map(|(r, m)| m.escritas(r)),
+                });
+                c.set_pipeline(&self.pipeline);
                 for i in 0..n {
-                    let mut p = base;
-                    p.dims[2] = acc.amostras + feitas + i;
-                    self.queue.write_buffer(
-                        &self.uniformes,
-                        u64::from(i) * PASSO_DO_UNIFORME,
-                        bytemuck::bytes_of(&p),
-                    );
+                    c.set_bind_group(0, &grupo, &[(u64::from(i) * PASSO_DO_UNIFORME) as u32]);
+                    c.dispatch_workgroups(gx, gy, 1);
                 }
-                // Um slot do medidor, se houver livre: o comando segue sem medida se não houver.
-                let reserva = medidor.and_then(|m| m.reservar(n));
-                let mut enc = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("caminho de luz"),
-                    });
-                {
-                    let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("caminho de luz"),
-                        timestamp_writes: reserva.zip(medidor).map(|(r, m)| m.escritas(r)),
-                    });
-                    c.set_pipeline(&self.pipeline);
-                    for i in 0..n {
-                        c.set_bind_group(0, &grupo, &[(u64::from(i) * PASSO_DO_UNIFORME) as u32]);
-                        c.dispatch_workgroups(gx, gy, 1);
+            }
+            if let Some((r, m)) = reserva.zip(medidor) {
+                m.resolver(&mut enc, r);
+            }
+            let inicio = Instant::now();
+            self.queue.submit(Some(enc.finish()));
+            if let Some((r, m)) = reserva.zip(medidor) {
+                m.pedir_leitura(r);
+            }
+            let medida = Arc::clone(&self.ultima_duracao_ns);
+            let por_passada = u64::from(n);
+            self.queue.on_submitted_work_done(move || {
+                medida.store(
+                    inicio.elapsed().as_nanos() as u64 / por_passada.max(1),
+                    Ordering::Relaxed,
+                );
+            });
+        };
+        let mut feitas = 0;
+        while feitas < passadas {
+            let n = (passadas - feitas).min(PASSADAS_POR_COMANDO);
+            let primeira = acc.amostras;
+            match medidor {
+                // Com a consulta de tempo cada comando vai dentro dos escopos de erro: se a placa
+                // recusar o `timestamp_writes` (validação ou erro interno do driver), o medidor sai
+                // de uso para sempre e a vista segue com a política sem timestamp, sem pânico. O
+                // escopo é **por comando** (M2 do PR 45): as amostras dos comandos que já passaram
+                // entram na conta, e as do comando recusado não.
+                Some(m) => {
+                    if let Err(e) =
+                        crate::gpu::com_escopos_de_erro(&self.device, || um_comando(primeira, n))
+                    {
+                        self.timestamp_recusado.store(true, Ordering::Relaxed);
+                        m.esquecer();
+                        return Err(format!(
+                            "a consulta de tempo da GPU foi recusada e saiu de uso: {e}"
+                        ));
                     }
                 }
-                if let Some((r, m)) = reserva.zip(medidor) {
-                    m.resolver(&mut enc, r);
-                }
-                let inicio = Instant::now();
-                self.queue.submit(Some(enc.finish()));
-                if let Some((r, m)) = reserva.zip(medidor) {
-                    m.pedir_leitura(r);
-                }
-                let medida = Arc::clone(&self.ultima_duracao_ns);
-                let por_passada = u64::from(n);
-                self.queue.on_submitted_work_done(move || {
-                    medida.store(
-                        inicio.elapsed().as_nanos() as u64 / por_passada.max(1),
-                        Ordering::Relaxed,
-                    );
-                });
-                feitas += n;
+                None => um_comando(primeira, n),
             }
-        };
-        match medidor {
-            // Com a consulta de tempo, os comandos vão dentro dos escopos de erro: se a placa
-            // recusar o `timestamp_writes` (validação ou erro interno do driver), o medidor sai de
-            // uso para sempre e a vista segue com a política sem timestamp, sem pânico.
-            Some(m) => {
-                if let Err(e) = crate::gpu::com_escopos_de_erro(&self.device, enviar) {
-                    self.timestamp_recusado.store(true, Ordering::Relaxed);
-                    m.esquecer();
-                    return Err(format!(
-                        "a consulta de tempo da GPU foi recusada e saiu de uso: {e}"
-                    ));
-                }
-            }
-            None => enviar(),
+            // Só depois de o comando passar: o número da amostra do próximo parte daqui.
+            acc.amostras += n;
+            feitas += n;
         }
-        acc.amostras += passadas;
         Ok(())
     }
 

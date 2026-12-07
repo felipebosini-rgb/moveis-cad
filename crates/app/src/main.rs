@@ -39,6 +39,11 @@ mod planta_simples;
 mod planta_teste;
 mod planta_ui;
 mod projeto_aberto;
+// A tela da prancha (etapa 6C, parte 2) usa estes dois; por ora só os testes os chamam.
+#[allow(dead_code)]
+mod saida_disco;
+#[allow(dead_code)]
+mod tabelas_disco;
 mod teclado;
 
 use std::cell::{Cell, RefCell};

@@ -204,6 +204,12 @@ impl GerenciadorDeTabelas {
         }
     }
 
+    /// Marca como alterado de novo: quem tomou o texto e não conseguiu gravar chama isto, para a
+    /// próxima tentativa não perder a mudança.
+    pub fn remarcar_para_gravar(&mut self) {
+        self.alterado = true;
+    }
+
     /// Mudou desde a última [`tomar_para_gravar`](Self::tomar_para_gravar)?
     pub fn alterado(&self) -> bool {
         self.alterado

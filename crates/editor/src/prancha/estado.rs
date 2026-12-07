@@ -1151,6 +1151,11 @@ impl EstadoDaPrancha {
         self.tabelas.tomar_para_gravar()
     }
 
+    /// A gravação falhou: marca as tabelas como alteradas de novo, para a próxima tentativa.
+    pub fn remarcar_tabelas_para_gravar(&mut self) {
+        self.tabelas.remarcar_para_gravar();
+    }
+
     /// Renomeia uma tabela da empresa **e** as pranchas que a usavam (um passo de desfazer para as
     /// pranchas; as tabelas são configuração da empresa, fora do desfazer).
     pub fn renomear_tabela(

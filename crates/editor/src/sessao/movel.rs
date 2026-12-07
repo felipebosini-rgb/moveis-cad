@@ -96,7 +96,12 @@ impl Sessao {
             novo.nome = nome.trim().to_owned();
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
-            aplicar(receita, edicao)?;
+            let espessura = self
+                .projeto
+                .obter(receita.caixa.material_caixa)
+                .and_then(Material::espessura)
+                .unwrap_or(Medida::ZERO);
+            aplicar(receita, edicao, espessura)?;
         }
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;

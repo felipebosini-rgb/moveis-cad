@@ -1068,8 +1068,78 @@ fn prateleira_fixa_acima_do_vao_vira_pendencia_e_o_painel_mostra_a_altura() {
     let ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
         panic!()
     };
-    assert_eq!(itens[0].1, "Prateleira fixa a 5000 mm");
-    assert_eq!(itens[1].1, "Prateleira fixa a 300 mm");
+    // O painel mostra de volta o número digitado (o vão livre embaixo), e não a face de cima.
+    assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 5000 mm embaixo");
+    assert_eq!(itens[1].1, "Prateleira fixa, vão livre de 300 mm embaixo");
+}
+
+/// O vão livre embaixo da prateleira fixa `no` no móvel, medido nas chapas geradas: da face de
+/// cima da base (o piso do vão) até a face de baixo da prateleira.
+fn vao_livre_medido(s: &Sessao, m: Id<Movel>) -> f64 {
+    let z = |papel: Papel| {
+        let (_, chapa) = s
+            .projeto()
+            .chapas_do_movel(m)
+            .find(|(_, c)| c.papel == papel)
+            .unwrap_or_else(|| panic!("o móvel não tem chapa {papel:?}"));
+        caixa_envolvente(chapa).unwrap()
+    };
+    let base = z(Papel::Base);
+    let prateleira = z(Papel::PrateleiraFixa);
+    (prateleira.min[2] - base.max[2]).mm()
+}
+
+#[test]
+fn prateleira_fixa_a_300_deixa_300_livres_com_qualquer_espessura() {
+    for espessura in [15, 18, 25] {
+        let mut c = catalogo();
+        c.materiais.push(chapa(
+            "MDF-X",
+            &format!("MDF {espessura}"),
+            espessura,
+            false,
+        ));
+        let mut p = pedido(PontoDePartida::Balcao);
+        p.material_caixa = "MDF-X".into();
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+            .unwrap();
+        let r = s
+            .editar_movel(
+                m,
+                EdicaoDoMovel::PrateleiraFixa {
+                    no: 0,
+                    altura: Medida::de_decimos(3000),
+                },
+            )
+            .unwrap();
+        assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+        assert_eq!(
+            vao_livre_medido(&s, m),
+            300.0,
+            "com chapa de {espessura} mm"
+        );
+        // A receita guarda a face de cima (o que o motor entende), o painel devolve os 300.
+        let ConteudoDoVao::Livre(itens) = &s.parametros_do_movel(m).unwrap().vaos[0].conteudo
+        else {
+            panic!()
+        };
+        assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 300 mm embaixo");
+        let guardada = movel_receita(&s, m);
+        let modelo::Conteudo::Livre(itens) = &guardada.interior.conteudo else {
+            panic!()
+        };
+        assert_eq!(
+            itens[0],
+            modelo::Item::PrateleiraFixa {
+                no: itens[0].no(),
+                altura: Tamanho::Fixo(Medida::de_decimos(3000 + espessura * 10)),
+            }
+        );
+        s.projeto().validar().unwrap();
+        assert!(achados_do_movel(&s, m).is_empty());
+    }
 }
 
 // ------------------------------------------------------------------ gavetas

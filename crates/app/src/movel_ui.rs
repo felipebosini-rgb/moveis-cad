@@ -605,7 +605,7 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
             if !tem_gaveteiro {
                 linhas.push(c.campo(
                     "Prateleira fixa",
-                    "altura interna em mm",
+                    "Vão livre embaixo (mm)",
                     nivel + 1,
                     String::new(),
                     Acao::PrateleiraFixa { no: v.no },
@@ -1690,6 +1690,15 @@ mod testes {
         let (mut s, m, c) = com_balcao();
         // O balcão de fábrica tem 1 prateleira regulável: a fixa é recusada, com a frase.
         let acao = acao_do_campo(&s, &c, m, "Prateleira fixa").unwrap();
+        // O rótulo diz o que o número mede (F6): o vão livre embaixo da prateleira.
+        let painel = montar(&s, &c, m).unwrap();
+        let campo = painel
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Prateleira fixa" && l.campo.is_some())
+            .unwrap();
+        assert_eq!(campo.detalhe, "Vão livre embaixo (mm)");
         let antes = s.projeto().clone();
         let erro = executar_campo(&mut s, &c, m, &acao, "300").unwrap_err();
         assert!(erro.contains("reguláveis"), "{erro}");
@@ -1711,12 +1720,12 @@ mod testes {
                 .iter()
                 .any(|(_, ch)| ch.movel == m && ch.papel == modelo::Papel::PrateleiraFixa)
         );
-        // A altura aparece na lista de itens do vão.
+        // O vão livre embaixo (o que se digitou) aparece na lista de itens do vão.
         let vaos = s.parametros_do_movel(m).unwrap().vaos;
         let editor::movel::ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
             panic!()
         };
-        assert_eq!(itens[0].1, "Prateleira fixa a 300 mm");
+        assert_eq!(itens[0].1, "Prateleira fixa, vão livre de 300 mm embaixo");
         // Um clique no "campo" sem valor não faz nada de errado.
         assert!(executar(&mut s, &c, m, &acao).is_err());
     }

@@ -114,9 +114,13 @@ pub enum EdicaoDoMovel {
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
     },
-    /// Uma prateleira fixa no vão livre `no`. `altura` é a medida da **face de cima** da
-    /// prateleira, contada do piso do vão (o motor a posiciona assim; ver `Item::PrateleiraFixa`).
-    /// Vão com prateleiras reguláveis ou gaveteiro recusa: o motor não gera a mistura.
+    /// Uma prateleira fixa no vão livre `no`. `altura` é o **vão livre embaixo** dela (decisão
+    /// F6 do dono do produto): do piso do vão até a **face de baixo** da prateleira, de modo
+    /// que 300 deixa exatamente 300 mm livres, qualquer que seja a espessura da chapa. A
+    /// receita guarda a face de cima (`Item::PrateleiraFixa`, que é como o motor posiciona a
+    /// peça), então a edição soma a espessura da chapa da caixa; ver [`aplicar`] e
+    /// [`vao_livre_embaixo`]. Vão com prateleiras reguláveis ou gaveteiro recusa: o motor não
+    /// gera a mistura.
     PrateleiraFixa {
         no: u32,
         altura: Medida,
@@ -361,17 +365,34 @@ fn coletar_nos_do_vao(vao: &Vao, saida: &mut Vec<u32>) {
 }
 
 /// Aplica a edição à receita. Se devolve erro, a receita **não** foi tocada (a edição é
-/// conferida antes de mudar).
-pub fn aplicar(receita: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroEdicao> {
+/// conferida antes de mudar). `espessura_da_caixa` é a espessura da chapa do material da caixa
+/// (`caixa.material_caixa`), de que só a prateleira fixa precisa: a altura digitada é o vão
+/// livre embaixo dela, e a receita guarda a face de cima (vão livre mais a espessura).
+pub fn aplicar(
+    receita: &mut Receita,
+    edicao: &EdicaoDoMovel,
+    espessura_da_caixa: Medida,
+) -> Result<(), ErroEdicao> {
     // Trabalha numa cópia e só entrega no fim: o erro no meio de uma edição de vários passos
     // não deixa a receita pela metade.
     let mut copia = receita.clone();
-    aplicar_na_copia(&mut copia, edicao)?;
+    aplicar_na_copia(&mut copia, edicao, espessura_da_caixa)?;
     *receita = copia;
     Ok(())
 }
 
-fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroEdicao> {
+/// O vão livre embaixo de uma prateleira fixa guardada com a face de cima a `face_de_cima` do
+/// piso do vão, numa caixa de chapa de espessura `espessura`: a conta que desfaz a da edição
+/// (`PrateleiraFixa`) para o painel mostrar de volta o que a pessoa digitou.
+pub fn vao_livre_embaixo(face_de_cima: Medida, espessura: Medida) -> Medida {
+    face_de_cima - espessura
+}
+
+fn aplicar_na_copia(
+    r: &mut Receita,
+    edicao: &EdicaoDoMovel,
+    espessura_da_caixa: Medida,
+) -> Result<(), ErroEdicao> {
     match edicao {
         EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
         EdicaoDoMovel::Dimensoes {
@@ -591,7 +612,7 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
         EdicaoDoMovel::PrateleiraFixa { no, altura } => {
-            let altura = posicao_positiva(*altura, "altura da prateleira")?;
+            let altura = posicao_positiva(*altura, "o vão livre embaixo da prateleira")?;
             let proximo = r.proximo_no;
             let itens = vao_livre(r, *no)?;
             if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
@@ -612,9 +633,10 @@ fn aplicar_na_copia(r: &mut Receita, edicao: &EdicaoDoMovel) -> Result<(), ErroE
                              prateleira fixa",
                 });
             }
+            // O vão livre embaixo vira a face de cima: mais a espessura da própria prateleira.
             itens.push(Item::PrateleiraFixa {
                 no: proximo,
-                altura: Tamanho::Fixo(altura),
+                altura: Tamanho::Fixo(altura + espessura_da_caixa),
             });
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
@@ -819,7 +841,13 @@ fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMo
     })
 }
 
-fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut Vec<LinhaDeVao>) {
+fn linhas_de_vao(
+    vao: &Vao,
+    nivel: usize,
+    tamanho: Option<Tamanho>,
+    espessura: Medida,
+    saida: &mut Vec<LinhaDeVao>,
+) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
             no: vao.no,
@@ -836,7 +864,11 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                     .map(|i| {
                         let texto = match i {
                             Item::PrateleiraFixa { altura, .. } => match altura {
-                                Tamanho::Fixo(m) => format!("Prateleira fixa a {m}"),
+                                // O mesmo número que a pessoa digitou: o vão livre embaixo.
+                                Tamanho::Fixo(m) => format!(
+                                    "Prateleira fixa, vão livre de {} embaixo",
+                                    vao_livre_embaixo(*m, espessura)
+                                ),
                                 Tamanho::Proporcao(_) => "Prateleira fixa".to_owned(),
                             },
                             Item::PrateleirasRegulaveis { quantidade, .. } => format!(
@@ -875,7 +907,7 @@ fn linhas_de_vao(vao: &Vao, nivel: usize, tamanho: Option<Tamanho>, saida: &mut 
                 },
             });
             for p in partes {
-                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), saida);
+                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), espessura, saida);
             }
         }
     }
@@ -904,7 +936,11 @@ pub fn parametros(projeto: &Projeto, movel: Id<Movel>) -> Option<ParametrosDoMov
     let m = projeto.obter(movel)?;
     let r = m.receita.as_ref()?;
     let mut vaos = Vec::new();
-    linhas_de_vao(&r.interior, 0, None, &mut vaos);
+    let espessura = projeto
+        .obter(r.caixa.material_caixa)
+        .and_then(Material::espessura)
+        .unwrap_or(Medida::ZERO);
+    linhas_de_vao(&r.interior, 0, None, espessura, &mut vaos);
     for v in &mut vaos {
         if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
             v.alturas_geradas = (0..frentes.len())

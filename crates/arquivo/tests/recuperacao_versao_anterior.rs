@@ -10,6 +10,8 @@
 //! `dados/diario-v3.recuperacao` (gravado uma vez, nunca regravado) é o mesmo diário congelado.
 //! O diário v4 é produzido do mesmo jeito (só a versão muda) sobre o `exemplo-v4.axarq`, e o
 //! `dados/diario-v4.recuperacao` é o dele congelado.
+//! Há também um diário v4 com a edição de um **móvel** (receita sem `folga_de_encaixe` e frente
+//! sem `pistao`, os campos novos da v5), produzido na hora, que a cadeia leva até a v5.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -537,6 +539,101 @@ fn diario_sem_arquivo_v4_que_nao_converte_diz_que_a_conversao_falhou() {
     );
     assert_eq!(fs::read(&rec).unwrap(), bytes, "o arquivo não mudou");
     assert!(copias_de(&rec).is_empty());
+}
+
+/// O móvel com receita do exemplo v4 que a edição de móvel do diário toca (o "Aéreo").
+fn aereo_v4() -> modelo::Id<modelo::Movel> {
+    modelo::Id::de_uuid(modelo::Uuid::from_u128(0x6e))
+}
+
+/// Simula o programa v4 editando um **móvel**: abre o `exemplo-v4.axarq`, muda a largura da
+/// caixa e o nome do aéreo, cai sem salvar, e o diário fica escrito como a versão 4 o
+/// escreveria: sem a `folga_de_encaixe` do padrão da receita (campo novo da v5) e sem o
+/// `pistao` das frentes (que já sai ausente quando vazio), com a versão 4 no cabeçalho.
+fn diario_v4_de_edicao_de_movel(pasta: &Pasta) -> (PathBuf, PathBuf) {
+    let obra = pasta.0.join("obra.axarq");
+    fs::copy(EXEMPLO_V4, &obra).unwrap();
+    let Abertura::Aberto(mut a) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("o exemplo v4 abre sem recuperação")
+    };
+    let movel = aereo_v4();
+    let mut p = a.projeto.clone();
+    let (_, registro) = p
+        .transacao("editar o aéreo", |tx| {
+            tx.alterar(movel, |m| {
+                m.nome = "Aéreo da copa".into();
+                m.receita.as_mut().expect("receita").caixa.largura =
+                    modelo::Medida::de_decimos(9000);
+            })
+            .map(drop)
+        })
+        .unwrap();
+    a.documento.registrar(&registro).unwrap();
+    drop(a); // queda: nada salvo
+    let rec = pasta.0.join("obra.axarq.recuperacao");
+    assert!(rec.exists());
+    let atual = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
+    // Cabeçalho (1); o registro do móvel não leva a versão (só o `meta` leva).
+    assert_eq!(reescrever(&rec, &[(&atual, "\"versao_formato\":4")]), 1);
+    // O padrão da receita do v4 não tinha a folga de encaixe: sai de antes e de depois.
+    let folgas = reescrever(&rec, &[(",\"folga_de_encaixe\":5.0", "")]);
+    assert_eq!(folgas, 2, "a folga de encaixe do padrão, antes e depois");
+    (obra, rec)
+}
+
+/// Diário v4 com uma edição de móvel (receita sem `folga_de_encaixe` e frente sem `pistao`)
+/// passa pela cadeia até a v5, é aplicado, e a receita ganha o valor inicial da folga e fica
+/// sem pistão.
+#[test]
+fn diario_v4_com_edicao_de_movel_e_convertido_e_aplicado() {
+    let pasta = Pasta::nova("v4-movel");
+    let (obra, rec) = diario_v4_de_edicao_de_movel(&pasta);
+    let texto_v4 = fs::read_to_string(&rec).unwrap();
+    assert!(!texto_v4.contains("folga_de_encaixe"));
+    assert!(!texto_v4.contains("\"pistao\""));
+    assert!(texto_v4.contains("Aéreo da copa"));
+
+    let movel = aereo_v4();
+    let Abertura::Recuperacao(pendente) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("esperava a recuperação oferecida")
+    };
+    assert_eq!(
+        pendente.situacao(),
+        SituacaoRecuperacao::Disponivel {
+            passos: 1,
+            problema: None
+        }
+    );
+    let antes = pendente.projeto().obter(movel).unwrap();
+    assert_ne!(antes.nome, "Aéreo da copa");
+    let b = pendente.aplicar().unwrap();
+    assert_eq!(b.projeto.meta().versao_formato, modelo::VERSAO_FORMATO);
+    let m = b.projeto.obter(movel).unwrap();
+    assert_eq!(m.nome, "Aéreo da copa");
+    let r = m.receita.as_ref().expect("receita");
+    assert_eq!(r.caixa.largura, modelo::Medida::de_decimos(9000));
+    // Os campos que a v4 não tinha vêm com o valor inicial: folga de 5 mm e frentes sem pistão.
+    assert_eq!(
+        r.padrao.folga_de_encaixe,
+        modelo::PadraoConstrutivo::default().folga_de_encaixe
+    );
+    assert!(!r.frentes.is_empty());
+    assert!(r.frentes.iter().all(|f| f.pistao.is_none()));
+    b.projeto.validar().unwrap();
+    // O diário convertido ficou na versão atual e, ao cair de novo, volta como qualquer outro.
+    let atual = fs::read_to_string(&rec).unwrap();
+    assert!(
+        atual
+            .lines()
+            .next()
+            .unwrap()
+            .contains(&format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO))
+    );
+    drop(b);
+    let Abertura::Recuperacao(de_novo) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("o diário convertido é oferecido de novo")
+    };
+    assert_eq!(de_novo.passos(), 1);
 }
 
 /// A cadeia de diário vai da 3 até a atual sem buraco, e o diário de 1 ou de 2 (ou de uma versão

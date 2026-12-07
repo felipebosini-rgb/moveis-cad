@@ -1171,3 +1171,54 @@ impl Sessao {
         nome
     }
 }
+
+#[cfg(test)]
+mod testes_da_largura_da_fita {
+    use super::*;
+
+    fn medicao(inicio: [f64; 3], fim: [f64; 3]) -> Medicao {
+        let d = ((fim[0] - inicio[0]).powi(2)
+            + (fim[1] - inicio[1]).powi(2)
+            + (fim[2] - inicio[2]).powi(2))
+        .sqrt();
+        Medicao {
+            inicio,
+            fim,
+            distancia: d,
+            digitada: false,
+        }
+    }
+
+    #[test]
+    fn sem_medida_guardada_nao_ha_largura() {
+        assert_eq!(Sessao::nova().largura_da_fita(), None);
+    }
+
+    #[test]
+    fn medida_horizontal_vira_a_largura_e_vale_a_ultima() {
+        let mut s = Sessao::nova();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), Some(900.0));
+        s.guias
+            .push(medicao([0.0, 0.0, 700.0], [0.0, 1234.5, 700.0]));
+        assert_eq!(s.largura_da_fita(), Some(1234.5));
+        // Depois de limpar as guias, nada.
+        s.limpar_guias();
+        assert_eq!(s.largura_da_fita(), None);
+    }
+
+    #[test]
+    fn medida_inclinada_ou_sem_comprimento_nao_serve() {
+        let mut s = Sessao::nova();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 100.0]));
+        assert_eq!(s.largura_da_fita(), None, "com desnível não é largura");
+        s.guias.clear();
+        s.guias.push(medicao([5.0, 5.0, 0.0], [5.0, 5.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), None, "distância zero");
+        // Só a última conta: uma inclinada depois de uma boa também recusa.
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
+        s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 0.0, 800.0]));
+        assert_eq!(s.largura_da_fita(), None);
+    }
+}
